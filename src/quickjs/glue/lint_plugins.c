@@ -35,6 +35,21 @@ static LintPluginsState *lint_plugins_state(JSContext *ctx)
     return lk_state(ctx, LK_UNIT_LINT_PLUGINS, &lint_plugins_state_ops);
 }
 
+static int lint_plugins_materialize(JSContext *ctx, JSValueConst object, JSAtom atom);
+
+static void lint_plugins_leave_lazy(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    JSObject *native = JS_VALUE_GET_OBJ(object);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, native, atom);
+    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsUndefined(property->u.value) || js_shape_prepare_update(ctx, native, &shape) < 0)
+        return;
+    property = &native->prop[shape - get_shape_prop(native->shape)];
+    shape->flags = (shape->flags & ~JS_PROP_TMASK) | JS_PROP_AUTOINIT;
+    property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
+    property->u.init.opaque = (void *)lint_plugins_materialize;
+}
+
 static int lint_plugins_materialize(JSContext *ctx, JSValueConst object, JSAtom atom)
 {
     LintPluginsState *state = lint_plugins_state(ctx);
@@ -48,8 +63,10 @@ static int lint_plugins_materialize(JSContext *ctx, JSValueConst object, JSAtom 
     JSValue value = JS_Call(ctx, compute, JS_UNDEFINED, 2, arguments);
     JS_FreeValue(ctx, compute);
     JS_FreeValue(ctx, key);
-    if (JS_IsException(value))
+    if (JS_IsException(value)) {
+        lint_plugins_leave_lazy(ctx, object, atom);
         return -1;
+    }
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), atom);
     if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL) {

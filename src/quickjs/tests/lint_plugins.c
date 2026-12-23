@@ -78,6 +78,9 @@ static void has_lazy_properties(void)
     js("globalThis.other = {}; native.lazy(other, 'bad');");
     js("other.bad");
     CHECK(threw("RangeError"));
+    js("other.bad");
+    CHECK(threw("RangeError"));
+    CHECK(holds("computed.filter(it => it === 'bad').length === 2"));
     js("globalThis.unread = {}; native.lazy(unread, 'never');");
     js("globalThis.written = {}; native.lazy(written, 'set'); written.set = 3;");
     CHECK(holds("written.set === 3"));

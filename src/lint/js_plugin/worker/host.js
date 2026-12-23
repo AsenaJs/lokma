@@ -815,8 +815,7 @@
       token.range = range;
       defineProperty(token, "loc", oxlintLocProperty);
     } else if (!isEspree()) {
-      token = { type, loc: undefined };
-      delete token.loc;
+      token = { type };
       lazy(token, "loc");
       if (hasStartEnd()) {
         token.start = start;
@@ -2995,7 +2994,6 @@
   native.setCompute((object, key) => {
     if (key === "loc") {
       if (weakHas(sourceCodes, object)) return undefined;
-      if (!isEspree() || isOxlint()) return createLocOf(object);
       if (!weakHas(otherLocs, object)) return createLocOf(object);
       const range = object.range;
       return createLoc(ESPREE_OTHER_LOC, NumberOf(range[0]), NumberOf(range[1]));
