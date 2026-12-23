@@ -23,6 +23,8 @@
     X(offsetof(JSStackFrame, cur_pc)) \
     X(offsetof(JSStackFrame, cur_sp)) \
     X(offsetof(JSStackFrame, closure_refs)) \
+    X(offsetof(JSStackFrame, var_refs)) \
+    X(offsetof(JSStackFrame, t2_this)) \
     X(offsetof(T2IC, way)) \
     X(offsetof(T2Way, shape)) \
     X(offsetof(T2Way, holder)) \

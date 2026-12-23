@@ -922,7 +922,14 @@ static int t2_instruction(T2Builder *t, int at)
 
     case OP_special_object: if (pc[1] == OP_SPECIAL_OBJECT_ARGUMENTS) t->uses_arguments = true; t2_helper(t, T2H_special_object, pc); break;
     case OP_rest: t->uses_arguments = true; t2_helper(t, T2H_rest, pc); break;
-    case OP_push_this: t2_helper(t, T2H_push_this, pc); break;
+    case OP_push_this:
+        if (!b->is_strict_mode) {
+            t2_helper(t, T2H_push_this, pc);
+            break;
+        }
+        t2_emit(t, OP_WORD(this), 0, 0, STACK_AT(t->depth), 0, NULL);
+        t2_push_placed(t);
+        break;
     case OP_fclosure: case OP_fclosure8: t2_helper(t, T2H_closure, pc); break;
     case OP_array_from: t2_helper(t, T2H_array_from, pc); break;
     case OP_apply: t2_helper(t, T2H_apply, pc); break;
@@ -957,7 +964,12 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_delete: t2_helper(t, T2H_delete, pc); break;
     case OP_private_in: t2_helper(t, T2H_private_in, pc); break;
     case OP_put_var: case OP_put_var_init: t2_helper(t, T2H_put_var, pc); break;
-    case OP_close_loc: t2_place_names_of(t, b->arg_count + get_u16(pc + 1)); t2_helper(t, T2H_close_loc, pc); break;
+    case OP_close_loc: {
+        int index = b->arg_count + get_u16(pc + 1);
+        t2_place_names_of(t, index);
+        t2_emit(t, OP_WORD(close_loc), STACK_AT(t->depth), T2H_close_loc, b->vardefs[index].var_ref_idx * sizeof(JSVarRef *), t2_exit_at(t, t->depth), pc);
+        break;
+    }
     case OP_check_ctor: t2_helper(t, T2H_check_ctor, pc); break;
     case OP_init_ctor: t->uses_arguments = true; t2_helper(t, T2H_init_ctor, pc); break;
     case OP_keep_thrown: t2_helper(t, T2H_keep_thrown, pc); break;
@@ -1066,7 +1078,10 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 #endif
     if (!code)
         goto done;
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= 16 };
+    uint32_t refs_at = (b->arg_count + b->var_count + b->stack_size + T2_ROOM) * sizeof(JSValue);
+    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
+        .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
+        .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);
