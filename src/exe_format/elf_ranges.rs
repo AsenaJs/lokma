@@ -88,6 +88,7 @@ pub(crate) fn remove_ranges(
     if cuts.is_empty() {
         return Ok(());
     }
+    elf.truncate(elf.len() - lokma_cut::length_of_tables(elf));
     let ehdr = read_header(elf)?;
     let mut table = ProgramHeaderTable::read(elf, &ehdr)?;
     let removal = Removal {
