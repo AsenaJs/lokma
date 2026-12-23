@@ -7,7 +7,7 @@
 use core::ops::Range;
 
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
-use crate::rules::{Builtin, Kept, Rules, flag};
+use crate::rules::{Kept, Rules, flag};
 use crate::{Error, Reference, ReferenceKind, Tables};
 
 const PAGE: u64 = 4096;
