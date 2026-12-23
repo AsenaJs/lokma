@@ -481,6 +481,9 @@ impl WorkerThread {
             std::thread::Builder::new()
                 .stack_size(stack_size)
                 .spawn(move || {
+                    bun_core::StackCheck::limit_native_to(
+                        bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize,
+                    );
                     let start = worker.thread_start.lock().take().expect("not started");
                     worker.thread_main(start.init);
                     // The parent ticket drops here.

@@ -75,6 +75,11 @@ mod linux {
         let left = address_of_a_local().wrapping_sub(bun_stack::end());
         assert!(left < expected && left > expected - 1024 * 1024, "{left}");
         assert_eq!(stack_limit().rlim_cur, limit.rlim_cur);
+        let here = address_of_a_local();
+        assert_eq!(
+            bun_stack::end_for_native(here),
+            bun_stack::end().max(here - soft)
+        );
         assert!(descend(64 * 1024) > 1);
         unsafe { libc::_exit(0) }
     }

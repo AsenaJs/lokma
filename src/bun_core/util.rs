@@ -1774,22 +1774,25 @@ impl StackCheck {
     }
     /// What a thread that runs JavaScript gets.
     pub const FOR_JAVASCRIPT: usize = bun_stack::FOR_JAVASCRIPT;
-    /// For [`with_at_most`](Self::with_at_most), where the time or the output grows with the square of the depth.
-    pub const FOR_QUADRATIC_WORK: usize = 8 * 1024 * 1024;
     /// [`configure_thread`](Self::configure_thread) for the initial thread, before there is another one.
     #[inline]
     pub fn configure_initial_thread() {
         bun_stack::initialize_for_javascript()
     }
+    /// The most stack that native code may recurse through on this thread, on which JavaScript has more.
+    #[inline]
+    pub fn limit_native_to(bytes: usize) {
+        bun_stack::limit_native_to(bytes)
+    }
     #[inline]
     pub fn init() -> Self {
         Self {
-            cached_stack_end: bun_stack::end(),
+            cached_stack_end: bun_stack::end_for_native(Self::frame_address()),
         }
     }
     #[inline]
     pub fn update(&mut self) {
-        self.cached_stack_end = bun_stack::end();
+        self.cached_stack_end = bun_stack::end_for_native(Self::frame_address());
     }
     /// Stack reserved for the work a frame does before the next check. One
     /// `WTF::StringBuilder` growth reallocates through libpas, a ~35 frame

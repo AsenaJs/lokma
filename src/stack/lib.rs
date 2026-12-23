@@ -4,6 +4,7 @@ use core::cell::Cell;
 
 thread_local! {
     static END: Cell<usize> = const { Cell::new(0) };
+    static MOST_FOR_NATIVE: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 /// Asks the system where the stack of the current thread ends. A thread's bounds are fixed, so
@@ -19,6 +20,19 @@ pub fn initialize() {
 #[inline]
 pub fn end() -> usize {
     END.get()
+}
+
+/// The end for a recursion of native code that begins at `here`. On a thread with a stack for JavaScript such a recursion
+/// gets no more than [`limit_native_to`] allows: its frames are as large as in the stock Bun, so it ends at the same depth
+/// and with the same error, and there is stack left for what walks its result without a check.
+#[inline]
+pub fn end_for_native(here: usize) -> usize {
+    END.get().max(here.saturating_sub(MOST_FOR_NATIVE.get()))
+}
+
+/// The most that a recursion of native code gets on the current thread, wherever it begins.
+pub fn limit_native_to(bytes: usize) {
+    MOST_FOR_NATIVE.set(bytes);
 }
 
 /// Ends the stack of the current thread `remaining` bytes below the caller, for a program that
@@ -44,6 +58,7 @@ pub fn initialize_for_javascript() {
     #[cfg(all(any(target_os = "linux", target_os = "android"), not(bun_hardened)))]
     if let Some(end) = system::grow_initial_stack(FOR_JAVASCRIPT) {
         END.set(end);
+        limit_native_to(main_stack_limit().unwrap_or(UNLIMITED_MAIN_STACK));
     }
     initialize();
 }
