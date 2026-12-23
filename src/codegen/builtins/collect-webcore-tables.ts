@@ -523,14 +523,9 @@ export const tablesReadByNobody: readonly string[] = [
   "ImportMetaObjectBakePrototypeValues", // ImportMetaObject.cpp
   "ImportMetaObjectPrototypeValues", // ImportMetaObject.cpp
   "JSBundlerPluginHashTable", // JSBundlerPlugin.cpp
-  "JSDatabaseSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSHashPrototypeTableValues", // node/crypto/JSHash.cpp
   "JSHmacPrototypeTableValues", // node/crypto/JSHmac.cpp
-  "JSNodeSqliteSessionPrototypeTableValues", // sqlite/NodeSqlite.cpp
-  "JSNodeSqliteTagStorePrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSReadableStreamAsyncIteratorPrototypeTableValues", // webcore/streams/JSReadableStreamAsyncIterator.cpp
-  "JSStatementSyncIteratorPrototypeTableValues", // sqlite/NodeSqlite.cpp
-  "JSStatementSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSWasmStreamingCompilerPrototypeTableValues", // webcore/JSWasmStreamingCompiler.cpp
   "JSX509CertificatePrototypeTableValues", // JSX509CertificatePrototype.cpp
   "NodeVMModulePrototypeTableValues", // NodeVMModule.cpp
