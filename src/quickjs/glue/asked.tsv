@@ -150,7 +150,7 @@ named	p:process.argv	p:Bun.argv m:node:util
 named	p:process.dlopen	-
 named	p:process.env	q:env
 named	p:process.execArgv	m:node:util build:options
-named	p:process.nextTick	p:process.emitWarning p:process.on p:process.once g:setTimeout g:setInterval m:node:timers m:node:timers/promises q:addEventListener g:MessageChannel g:MessagePort g:Worker m:node:worker_threads m:node:crypto m:node:child_process p:Bun.redis p:Bun.RedisClient p:process.binding p:process.execve build:options
+named	p:process.nextTick	p:process.emitWarning p:process.on p:process.once g:setTimeout g:setInterval m:node:timers m:node:timers/promises q:addEventListener g:MessageChannel g:MessagePort g:Worker m:node:worker_threads m:node:crypto m:node:child_process p:Bun.redis p:Bun.RedisClient p:process.binding p:process.execve p:process.send build:options
 named	p:process.noDeprecation	-
 named	p:process.stderr	p:console._stderr
 named	p:process.stdout	p:console._stdout

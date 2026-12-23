@@ -1264,6 +1264,29 @@ static LkValue write_warning(const char *text, const char *file)
     return Bun__Process__writeWarning(ctx, &frame);
 }
 
+/// Whether a warning reaches the file of errors with exactly these bytes.
+static bool goes_to_the_file_of_errors(const char *text, const char *file, bool has_stream, const char *expected)
+{
+    LkValue arguments[] = { js(text), js(file) };
+    LkCallFrame frame = { .ctx = ctx, .argc = 2, .argv = arguments };
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    fflush(stderr);
+    int before = dup(STDERR_FILENO);
+    dup2(ends[1], STDERR_FILENO);
+    close(ends[1]);
+    LkValue result = process_write_warning(ctx, &frame, has_stream);
+    dup2(before, STDERR_FILENO);
+    close(before);
+    char written[256];
+    size_t length = 0;
+    ssize_t count;
+    while (length < sizeof(written) && (count = read(ends[0], written + length, sizeof(written) - length)) > 0)
+        length += count;
+    close(ends[0]);
+    return result == LK_UNDEFINED && length == strlen(expected) && !memcmp(written, expected, length);
+}
+
 static void warnings_are_written(void)
 {
     can_append = true;
@@ -1271,7 +1294,11 @@ static void warnings_are_written(void)
     CHECK(noted("append(/log,kept);"));
     CHECK(!lk_process_writes_warnings_itself());
     can_append = false;
-    CHECK(write_warning("'to the file of errors\\n'", "true") == LK_UNDEFINED && noted(""));
+    CHECK(goes_to_the_file_of_errors("'direct \\u4e16\\n'", "true", true, "direct \xe4\xb8\x96\n") && noted(""));
+    CHECK(goes_to_the_file_of_errors("'no stream\\n'", "'/log'", false, "no stream\n") && noted("append(/log,no stream\n);"));
+    can_append = true;
+    CHECK(goes_to_the_file_of_errors("'kept'", "'/log'", false, "") && noted("append(/log,kept);"));
+    can_append = false;
     CHECK(write_warning("Symbol()", "true") == LK_EMPTY && threw("TypeError"));
     CHECK(write_warning("'text'", "'/log'") == LK_UNDEFINED);
     CHECK(noted("append(/log,text);"));
