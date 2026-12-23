@@ -713,14 +713,6 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
 }
 
-static no_inline void t2_own_var_refs(JSStackFrame *sf, JSFunctionBytecode *b)
-{
-    sf->var_refs = (JSVarRef **)(sf->arg_buf + b->arg_count + b->var_count + b->stack_size + T2_ROOM);
-    sf->t2_held |= INT32_MIN;
-    #pragma clang loop unroll(disable) vectorize(disable)
-    for (int i = 0; i < b->var_ref_count; i++)
-        sf->var_refs[i] = NULL;
-}
 static no_inline __attribute__((cold)) void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
 {
     close_var_refs(rt, sf);
@@ -1088,7 +1080,6 @@ _Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 
         && offsetof(JSStackFrame, arg_count) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, arg_count)
         && offsetof(JSStackFrame, is_strict_mode) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_strict_mode)
         && offsetof(JSStackFrame, is_constructor) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_constructor)
-        && offsetof(JSStackFrame, t2_held) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, held)
         && offsetof(JSStackFrame, cur_sp) - offsetof(JSStackFrame, var_ref_count) == sizeof(T2FrameHead), "a frame lies as T2FrameHead says");
 
 /// The ways into a function from machine code. On the stack of `caller` lie the object, if it is a method, the function and `argc`
@@ -1135,45 +1126,13 @@ taken:
     return JS_IsException(ret);
 }
 
-/// The last eight in a row, first to last, and what comes before them in a loop: most frames hold fewer.
-#define T2_EACH_OF_EIGHT(DO) \
-    case 8: DO(8); case 7: DO(7); case 6: DO(6); case 5: DO(5); case 4: DO(4); case 3: DO(3); case 2: DO(2); case 1: DO(1); case 0: break;
-
-static inline __attribute__((always_inline)) void t2_fill_frame(JSValue *end, int count)
-{
-    #define T2_FILL(i) *(T2Pair *)(end - i) = T2_NOTHING
-    switch (count) {
-    default:
-        #pragma clang loop unroll(disable) vectorize(disable)
-        do T2_FILL(count); while (--count > 8);
-    T2_EACH_OF_EIGHT(T2_FILL)
-    }
-}
-
-static no_inline __attribute__((cold)) void t2_free_place(JSRuntime *rt, const JSValue *place) { js_free_value_rt(rt, *place); }
-
-static inline __attribute__((always_inline)) void t2_let_go_of_frame(JSRuntime *rt, JSValue *at, int count)
-{
-    JSValue *end = at + count;
-    #define T2_LET_GO_AT(i) do { \
-        if ((unsigned)T2_TAG(end[-(i)]) >= (unsigned)JS_TAG_FIRST && unlikely(JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(end[-(i)])) == 0)) \
-            t2_free_place(rt, &end[-(i)]); \
-    } while (0)
-    switch (count) {
-    default:
-        #pragma clang loop unroll(disable) vectorize(disable)
-        do T2_LET_GO_AT(count); while (--count > 8);
-    T2_EACH_OF_EIGHT(T2_LET_GO_AT)
-    }
-}
-
 static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *caller_ctx, JSStackFrame *caller, JSStackFrame *sf, JSValue *fp, JSValue *argv, int argc, bool is_method, bool is_small)
 {
     JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
     JSFunctionBytecode *b = p->u.func.function_bytecode;
     T2Code *code = b->t2;
     JSRuntime *rt;
-    JSValue *end = fp + code->held, ret;
+    JSValue *at = fp + argc, *end = fp + code->held, ret;
 
     assert(caller_ctx->rt->current_stack_frame == caller);
     if (argc > 0) {
@@ -1184,15 +1143,17 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
                 t2_copy_values(fp + 2, argv + 2, argc - 2);
         }
     }
-    t2_fill_frame(end, (int)code->held - argc);
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (; at < end; at++)
+        *(T2Pair *)at = T2_NOTHING;
     sf->prev_frame = caller;
     T2_COPY(&sf->cur_func, &argv[-1]);
     sf->arg_buf = fp;
     sf->var_buf = (JSValue *)((char *)fp + code->var_at);
-    sf->var_refs = is_small ? NULL : (JSVarRef **)js_no_var_refs;
+    sf->var_refs = NULL;
     sf->cur_pc = NULL;
     T2_COPY(&sf->var_ref_count, &code->head);
-    if (!is_small && unlikely(code->head.held < 0)) {
+    if (!is_small) {
         sf->var_refs = (JSVarRef **)((char *)fp + code->refs_at);
         #pragma clang loop unroll(disable) vectorize(disable)
         for (int i = 0; i < code->head.var_ref_count; i++)
@@ -1212,7 +1173,7 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     rt = sf->t2_caller->rt;
     if (unlikely(JS_IsException(ret)))
         return t2_call_unwind(sf->t2_caller, sf, 0, false, sf->t2_argc);
-    if (!is_small && sf->t2_held < 0) {
+    if (!is_small) {
         #pragma clang loop unroll(disable) vectorize(disable)
         for (int i = 0; i < sf->var_ref_count; i++) {
             if (unlikely(sf->var_refs[i] != NULL)) {
@@ -1221,7 +1182,11 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
             }
         }
     }
-    t2_let_go_of_frame(rt, sf->arg_buf, is_small ? sf->t2_held : sf->t2_held & INT32_MAX);
+    at = sf->arg_buf;
+    end = at + t2_code_of(sf)->t2->held;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (; at < end; at++)
+        JS_FreeValueRT(rt, *at);
     rt->current_stack_frame = sf->prev_frame;
     return ret;
 }

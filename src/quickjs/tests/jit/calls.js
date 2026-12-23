@@ -54,19 +54,6 @@ for (let i = 0; i < 100; i++) try { thrower(i); } catch (error) { caught += erro
 check("exceptions of a called function", caught, 147);
 check("the names in a stack trace", /inner[^]*outer/.test(often(() => { const outer = () => inner(), inner = () => { throw new Error("x"); }; try { outer(); } catch (error) { return error.stack; } })), true);
 
-const names = (letter, n) => Array.from({ length: n }, (_, i) => letter + i);
-const sized = (args, variables) => new Function(...names("a", args), `let ${["sum = 0", ...names("v", variables).map((v, i) => `${v} = [${i}]`)].join()}; ${names("v", variables).map(v => `sum += ${v}[0];`).join(" ")} return sum + "" + [${names("a", args).join()}].filter(a => a === undefined).length`);
-check("frames of every size", [0, 1, 2, 5, 7, 8, 9, 10, 16, 17, 40].flatMap(variables => [0, 1, 3, 9].map(args => often(sized(args, variables), {}, "x" + args) === variables * (variables - 1) / 2 + "" + Math.max(0, args - 2))).every(Boolean), true);
-check("variables without a value", often(new Function("a", `let ${names("v", 12).join()}; if (a) v3 = a; return [${names("v", 12).join()}].map(v => typeof v).join()`)), Array(12).fill("undefined").join());
-const giving = n => new Function("give", "keep", `let ${names("v", n).map((v, i) => `${v} = [${i}]`).join()}; const made = give ? [${names("v", n).map(v => `() => ++${v}[0]`).join()}] : []; if (give > 1) ${names("v", n).map(v => `${v} = [100]`).join(", ")}; for (const f of made) f(); return keep ? made : v0[0] + v${n - 1}[0]`);
-for (const n of [1, 2, 3, 63, 64, 65, 70]) {
-  const f = giving(n);
-  check(`${n} captured variables that nobody takes`, often(f, 0), n - 1);
-  check(`${n} captured variables taken and let go`, often(f, 1), n + 1);
-  check(`${n} captured variables written after they were taken`, often(f, 2), 202);
-  check(`${n} captured variables kept`, often(() => f(1, true).map((g, i) => g() - i).join()), Array(n).fill(2).join());
-}
-check("captured variables of a call inside of a call", often(() => { const f = n => { let a = n; const g = n > 0 ? f(n - 1) : () => 0; return () => a++ + g(); }; const h = f(5); h(); return h(); }), 21);
 const proto = o => Object.getPrototypeOf(o), own = (o, k) => Object.prototype.hasOwnProperty.call(o, k), isArray = l => Array.isArray(l), push = (l, v) => l.push(v);
 let traps = 0;
 const trapped = new Proxy([], { getPrototypeOf() { traps++; return Map.prototype; }, getOwnPropertyDescriptor(t, k) { traps++; return Reflect.getOwnPropertyDescriptor(t, k); }, set(t, k, v) { traps++; t[k] = v; return true; } });

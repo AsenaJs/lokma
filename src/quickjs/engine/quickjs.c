@@ -519,9 +519,6 @@ typedef struct JSStackFrame {
     uint32_t arg_count;
     bool is_strict_mode;
     bool is_constructor; /* true if invoked as a constructor (new) */
-    /// In a frame of machine code: how many arguments and variables it lets go of at its end. The sign says that it has a table `var_refs`
-    /// of its own.
-    int32_t t2_held;
     /* only used in generators. Current stack pointer value. NULL if
        the function is running. */
     JSValue *cur_sp;
@@ -535,13 +532,6 @@ typedef struct JSStackFrame {
     int t2_argc;
     uint8_t t2_status;
 } JSStackFrame;
-
-#ifdef LOKMA_JIT
-/// `var_refs` of every frame of machine code that has given no variable to a function yet. get_var_ref() is the only place that puts something
-/// into such a table, and gives the frame one of its own first.
-enum { JS_FEW_VAR_REFS = 64 };
-static struct JSVarRef *const js_no_var_refs[JS_FEW_VAR_REFS];
-#endif
 
 typedef enum {
     JS_GC_OBJ_TYPE_JS_OBJECT,
@@ -1674,9 +1664,6 @@ static int typed_array_init(JSContext *ctx, JSValue obj, JSValue buffer,
 static JSValue JS_ThrowTypeErrorDetachedArrayBuffer(JSContext *ctx);
 static JSValue JS_ThrowTypeErrorImmutableArrayBuffer(JSContext *ctx);
 static JSValue JS_ThrowTypeErrorArrayBufferOOB(JSContext *ctx);
-#ifdef LOKMA_JIT
-static void t2_own_var_refs(JSStackFrame *sf, JSFunctionBytecode *b);
-#endif
 static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
                              bool is_arg);
 static JSVarRef *js_create_var_ref(JSContext *ctx, bool is_gc_object);
@@ -19840,10 +19827,6 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
         var_ref->is_const = false;
         var_ref->var_ref_idx = var_ref_idx;
         var_ref->stack_frame = sf;
-#ifdef LOKMA_JIT
-        if (sf->var_refs == (JSVarRef **)js_no_var_refs)
-            t2_own_var_refs(sf, b);
-#endif
         sf->var_refs[var_ref_idx] = var_ref;
         var_ref->pvalue = pvalue;
         // keep the coroutine alive while a closure references its local
