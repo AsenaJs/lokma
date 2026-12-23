@@ -25,7 +25,7 @@ Constants and numbers have the same bits as JSC's, the inline tests in `src/jsc/
 
 1. **Pool.** For every heap value given to Rust, the pool holds one reference. It releases it when the scope closes.
 2. **A JS → Rust call is a scope.** The arguments and `this` are borrowed. The result is copied before the scope closes.
-3. **The entry of the event loop is a scope:** `EventLoop::enter` / `exit` (`src/jsc/event_loop.rs:366`).
+3. **The entry of the event loop is a scope:** `EventLoop::enter` / `exit` (`src/jsc/event_loop.rs`).
 4. **A long loop opens an inner scope.** A value that will go out is carried with `escape`. With a million items the peak of the pool is 1,000,001 in a single scope, 2 with a scope per item [measured].
 5. **A `Strong` is a reference.** When released it drops not immediately, but when the scope closes.
 6. **Class fields** (`internalFields`, cached properties) are in the instance's `slots` array and `gc_mark` walks them. A class without `gc_mark` leaks 1000 of 1000 objects in a cycle [measured].
@@ -70,7 +70,7 @@ Both sides use the same two encodings: 8-bit Latin-1 or 16-bit.
 
 *Shim*: a new function in a file that `#include`s `quickjs.c`. It reaches the engine's internal functions without forking. *Patch*: a change inside `quickjs.c`, a numbered file under `src/quickjs/patches/`, each with its own experiment.
 
-The table is the design as it was written before the port. The patches that exist are those in `src/quickjs/patches/`, and there are many more by now.
+The table is the design as it was written before the port. The patches that exist are those in `src/quickjs/patches/`, and there are many more by now. Line numbers of `quickjs.c` in it are those of the original.
 
 | # | Need | Kind | Status | Phase |
 |---|---|---|---|---|
@@ -103,12 +103,13 @@ The table is the design as it was written before the port. The patches that exis
 | `import.meta` | `JS_GetImportMeta` | The loader fills it |
 | Classes | `JS_NewClass`, `gc_mark`, `finalizer`, `call`, exotic methods | Generator backend |
 | `Buffer` | `JS_CallConstructor2(Uint8Array, new_target)` | Without a copy |
-| Bytecode | `JS_WriteObject`, `JS_ReadObject`, version 30 | Independent of the target platform, cross-compilation gets easier |
+| Bytecode | `JS_WriteObject`, `JS_ReadObject`, version 32 with our patches (`BC_VERSION`), 30 in the original | Independent of the target platform, cross-compilation gets easier |
 | Worker | One `JSRuntime` per thread | Values go through our own serializer |
 | `structuredClone` | `JS_WriteObject`: no Error, DataView, class instances | Written in Rust |
 | `console`, `URL`, `setTimeout`, `TextEncoder` | None | Comes from Bun |
 | Memory figures | `JS_ComputeMemoryUsage` | No count per type |
-| `Intl`, `WebAssembly`, Temporal, ShadowRealm, `Atomics.waitAsync`, inspector, heap snapshot | None | Out of scope or deferred |
+| `Intl`, Temporal, ShadowRealm, `Atomics.waitAsync`, heap snapshot | None in the original | Written by us, in `src/quickjs/glue/`, `src/temporal/` and the patches. What is open: [LOSSES.md](LOSSES.md) |
+| `WebAssembly`, inspector | None | Given up: V14 and V3 in [LOSSES.md](LOSSES.md) |
 
 ## 4. Traps
 

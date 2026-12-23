@@ -138,7 +138,7 @@ Conflicts in a month, step on step [M]. Each step needs one build.
 | 1 | The rule of section 1, and a check for new pull requests | - | stops the growth |
 | 2 | 286 places without effect go back, and later the 67 files that only say `removable` | 202 | 8 |
 | 3 | 66 more files that the engine does not need | 175 | 27 |
-| 4 | Without the switch that leaves the code tools out, 57 files go back. Without it the build is slower and the binary much larger until the new way of cutting programs works, so the switch stays until then | 148 | 27 |
+| 4 | Without the switch that leaves the code tools out, 57 files go back. Without it a release build took 10 min 13 s instead of 8 min 51 s and the binary had 67.1 MB instead of 49.4 (measured separately, one build each of the same commit [M]). The switch stays until the new way of cutting programs works | 148 | 27 |
 | 5 | Move the new code of ours out of 79 files of Bun | at best 119 | up to 29 |
 | 6 | Error texts of the engine in a table | - | 15 of 58 places a month in quickjs-ng |
 
