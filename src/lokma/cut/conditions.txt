@@ -58,7 +58,8 @@ p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?
 p:Bun.Image q:image	^<?&?\[?bun_(webp|image|png|jpeg|resize)[a-z_]*::|^<?bun_runtime::image::
 p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::
 build:options build:bunfig build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.XML p:Bun.YAML p:Bun.TOML p:Bun.JSON5 p:Bun.JSONC q:s3 q:S3Client	^<?&?\[?bun_parsers::(xml|yaml|toml|json5)
-p:Bun.Archive m:node:zlib	^<?bun_runtime::api::archive
+p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_ms)$
+p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:h3 q:http3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
 q:h2 q:http2 m:node:http2	^<?bun_http::h2_client|^<?bun_runtime::api::h2|uWS::Http2

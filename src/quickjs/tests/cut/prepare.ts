@@ -291,7 +291,11 @@ for (const [condition, names] of [
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
   ["always", ["<bun_uws_sys::h3::Endpoint>::stop"]],
   ["q:h3 q:http3 m:node:quic", ["<bun_uws_sys::h3::Endpoint>::listen", "uws_h3_app_close"]],
-  ["p:Bun.Archive m:node:zlib", ["bun_runtime::api::archive::error_to_js"]],
+  [
+    "p:Bun.Archive m:node:zlib",
+    ["bun_runtime::api::archive::error_to_js", "bun_runtime::api::archive::dos_time_to_ms"],
+  ],
+  ["p:Bun.Archive", ["<bun_runtime::api::archive::Archive>::write_to_blob"]],
   [
     "q:perMessageDeflate n:WebSocket m:ws m:undici",
     ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
