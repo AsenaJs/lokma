@@ -228,20 +228,30 @@ double Bun__parseDate(JSContext *ctx, const BunString *string)
     return time;
 }
 
+#define SERVICES_CYCLE_YEARS 400
+#define SERVICES_CYCLE_MS (146097 * 86400000.0)
+#define SERVICES_LAST_DATE 8.64e15
+
 double Bun__gregorianDateTimeToMS(JSContext *ctx, int year, int month, int day, int hour, int minute, int second, int millisecond, bool local)
 {
     double fields[7] = { year, month - 1.0, day, hour, minute, second, millisecond };
-    return set_date_fields(ctx, fields, local);
+    double time = set_date_fields(ctx, fields, local);
+    if (!isnan(time))
+        return time;
+    int cycles = year > 1970 ? 1 : -1;
+    fields[0] -= cycles * SERVICES_CYCLE_YEARS;
+    return set_date_fields(ctx, fields, local) + cycles * SERVICES_CYCLE_MS;
 }
 
 void Bun__msToGregorianDateTime(JSContext *ctx, double ms, bool local, int *year, int *month, int *day, int *hour, int *minute, int *second, int *weekday)
 {
     double fields[9] = { 0 };
-    JSValue date = JS_NewDate(ctx, ms);
+    int cycles = ms > SERVICES_LAST_DATE ? 1 : ms < -SERVICES_LAST_DATE ? -1 : 0;
+    JSValue date = JS_NewDate(ctx, ms - cycles * SERVICES_CYCLE_MS);
     if (JS_IsException(date) || get_date_fields(ctx, date, fields, local, 1) < 0)
         JS_FreeValue(ctx, JS_GetException(ctx));
     JS_FreeValue(ctx, date);
-    *year = (int)fields[0];
+    *year = (int)fields[0] + cycles * SERVICES_CYCLE_YEARS;
     *month = (int)fields[1] + 1;
     *day = (int)fields[2];
     *hour = (int)fields[3];
