@@ -128,10 +128,20 @@ static void a_var_does_not_hide_a_binding_of_the_module(void)
     }
 }
 
+static void a_look_ahead_leaves_no_error_behind(void)
+{
+    CHECK(holds("[`a` / 2].length === 1 && [`${1}` / 2, {}.in / 2, { of: 4 }?.of / 2].length === 3"));
+    CHECK(holds("(() => { const of = 4, o = { default: 6 }; return [of / 2, o.default / 2, `x${/y/.source}` / 1].join() })() === '2,3,NaN'"));
+    CHECK(holds("typeof ((a = `x` / 2) => a) === 'function' && ((a = `6` / 2) => a)() === 3"));
+    CHECK(holds("eval('var p, q; [p = `8` / 2, q] = [undefined, {}.of / 1]; p') === 4"));
+    CHECK(!JS_HasException(ctx));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "local time is right around a change", local_time_is_right_around_a_change },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
-    { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module })
+    { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
+    { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind })
