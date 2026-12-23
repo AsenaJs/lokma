@@ -8,16 +8,13 @@
 //! The runtime does not count as trimmed. A trimmed one reads the `execArgv` of each Worker with the parser of options,
 //! which no cut program has.
 
-use bun_removable_features::{Feature, RemovableFeatureState, Removal};
+use bun_removable_features::{Feature, RemovableFeatureState};
 
 use crate::Error;
+use crate::rules::{Kept, Rules};
 
-const NEVER_THERE: [Feature; 4] = [
-    Feature::Bundler,
-    Feature::BunInfo,
-    Feature::ReactCompiler,
-    Feature::Tools,
-];
+/// No line of `conditions.txt` lets a function of these stay.
+const NEVER_THERE: [Feature; 3] = [Feature::BunInfo, Feature::ReactCompiler, Feature::Tools];
 
 /// The features that are there with one of some words. `conditions.txt` has the same words for their functions.
 const THERE_WITH: [(Feature, &[&[u8]]); 1] = [(
@@ -33,7 +30,12 @@ const THERE_WITH: [(Feature, &[&[u8]]); 1] = [(
 
 /// Marks the features as gone in a runtime that [`cut`](crate::cut) made, whose words `knows` tells. Their table is the only place with its magic in
 /// front of nothing but zeros.
-pub fn mark_features(runtime: &mut [u8], knows: impl Fn(&[u8]) -> bool) -> Result<(), Error> {
+pub fn mark_features(
+    runtime: &mut [u8],
+    rules: &Rules,
+    kept: &Kept,
+    knows: impl Fn(&[u8]) -> bool,
+) -> Result<(), Error> {
     let size = size_of::<RemovableFeatureState>();
     let magic = RemovableFeatureState::MAGIC;
     let is_table = |bytes: &[u8]| {
@@ -49,9 +51,11 @@ pub fn mark_features(runtime: &mut [u8], knows: impl Fn(&[u8]) -> bool) -> Resul
     let left_out = THERE_WITH
         .iter()
         .filter(|(_, words)| !words.iter().any(|word| knows(word)))
-        .map(|&(feature, _)| feature);
-    for feature in NEVER_THERE.into_iter().chain(left_out) {
-        runtime[removal + usize::from(feature.index())] = Removal::Unused as u8;
+        .map(|&(feature, _)| Some(feature));
+    let gone = rules.gone_features(kept).map(Feature::from_name);
+    for feature in gone.chain(left_out).chain(NEVER_THERE.map(Some)) {
+        let feature = feature.ok_or(Error::MalformedTables)?;
+        runtime[removal + usize::from(feature.index())] = RemovableFeatureState::LEFT_OUT_BY_CUT;
     }
     Ok(())
 }
@@ -59,7 +63,8 @@ pub fn mark_features(runtime: &mut [u8], knows: impl Fn(&[u8]) -> bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bun_removable_features::RuntimeRequirement;
+    use crate::rules::tests::rules;
+    use bun_removable_features::{Removal, RuntimeRequirement};
 
     fn table() -> Vec<u8> {
         let mut table = vec![0; size_of::<RemovableFeatureState>()];
@@ -67,31 +72,51 @@ mod tests {
         table
     }
 
+    fn mark(runtime: &mut [u8], words: &[&[u8]]) -> Result<(), Error> {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let kept = rules.keep(&tables, words.iter().copied());
+        mark_features(runtime, &rules, &kept, |_| true)
+    }
+
     #[test]
     fn the_features_are_marked_in_the_table_alone() {
-        let text = [&RemovableFeatureState::MAGIC[..], &[1; 600]].concat();
-        let before = [&text[..], &table()].concat();
-        let mut runtime = before.clone();
-        mark_features(&mut runtime, |_| true).unwrap();
-        let marked: Vec<_> = (0..runtime.len())
-            .filter(|&at| runtime[at] != before[at])
-            .collect();
-        let removal = text.len() + core::mem::offset_of!(RemovableFeatureState, removal);
-        let mut expected = NEVER_THERE.map(|feature| removal + usize::from(feature.index()));
-        expected.sort_unstable();
-        assert_eq!(marked, expected);
-        assert!(
-            expected
-                .iter()
-                .all(|&at| runtime[at] == Removal::Unused as u8)
-        );
+        let with_resolver: &[&[u8]] = &[b"g:fetch", b"x:read"];
+        let cases = [
+            (
+                &[][..],
+                &[&[Feature::FileResolution], &NEVER_THERE[..]].concat()[..],
+            ),
+            (with_resolver, &NEVER_THERE),
+        ];
+        for (words, gone) in cases {
+            let text = [&RemovableFeatureState::MAGIC[..], &[1; 600]].concat();
+            let before = [&text[..], &table()].concat();
+            let mut runtime = before.clone();
+            mark(&mut runtime, words).unwrap();
+            let marked: Vec<_> = (0..runtime.len())
+                .filter(|&at| runtime[at] != before[at])
+                .collect();
+            let place = |field: usize| text.len() + field;
+            let removal = place(core::mem::offset_of!(RemovableFeatureState, removal));
+            let mut expected: Vec<_> = (gone.iter())
+                .map(|feature| removal + usize::from(feature.index()))
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(marked, expected);
+            let mark = RemovableFeatureState::LEFT_OUT_BY_CUT;
+            assert!((expected.iter()).all(|&at| runtime[at] == mark));
+        }
     }
 
     #[test]
     fn a_feature_is_there_with_one_of_its_words() {
         let has_s3 = |word: &[u8]| {
             let mut runtime = table();
-            mark_features(&mut runtime, |known| known == word).unwrap();
+            let (tables, bytes) = rules();
+            let rules = Rules::decode(&bytes, 8).unwrap();
+            let kept = rules.keep(&tables, []);
+            mark_features(&mut runtime, &rules, &kept, |known| known == word).unwrap();
             let removal = core::mem::offset_of!(RemovableFeatureState, removal);
             runtime[removal + usize::from(Feature::S3Client.index())] == Removal::Present as u8
         };
@@ -129,8 +154,8 @@ mod tests {
 
     #[test]
     fn a_runtime_without_the_table_or_with_two_is_refused() {
-        assert!(mark_features(&mut vec![0; 2000], |_| true).is_err());
-        assert!(mark_features(&mut [table(), table()].concat(), |_| true).is_err());
-        assert!(mark_features(&mut Vec::new(), |_| true).is_err());
+        assert!(mark(&mut vec![0; 2000], &[]).is_err());
+        assert!(mark(&mut [table(), table()].concat(), &[]).is_err());
+        assert!(mark(&mut Vec::new(), &[]).is_err());
     }
 }

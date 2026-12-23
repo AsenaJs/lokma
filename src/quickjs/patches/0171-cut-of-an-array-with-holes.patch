@@ -1,0 +1,22 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12104,8 +12104,8 @@
+                     }
+                 }
+ 
+-                for(i = 0, pr = get_shape_prop(sh); i < sh->prop_count;
+-                    i++, pr++) {
++                for (i = sh->prop_count - 1; i >= 0; i--) {
++                    pr = &get_shape_prop(sh)[i];
+                     if (pr->atom != JS_ATOM_NULL &&
+                         JS_AtomIsArrayIndex(ctx, &idx, pr->atom)) {
+                         if (idx >= cur_len) {
+@@ -12113,7 +12113,7 @@
+                             delete_property(ctx, p, pr->atom);
+                             /* WARNING: the shape may have been modified */
+                             sh = p->shape;
+-                            pr = &get_shape_prop(sh)[i];
++                            i = min_int(i, sh->prop_count);
+                         }
+                     }
+                 }

@@ -47,6 +47,14 @@ static void describe(const char *name, const char *trim_name, uint8_t removal, b
     };
 }
 
+static const char *value_that_keeps;
+
+const char *Lokma__valueThatKeeps(uint16_t feature)
+{
+    (void)feature;
+    return value_that_keeps;
+}
+
 static uint16_t last_code;
 
 LkValue Bun__createErrorWithCode(JSContext *context, uint16_t code, const BunString *message)
@@ -482,6 +490,20 @@ static void throws_for_a_removed_feature(void)
     CHECK(holds("thrown.message === \"Bun.sql isn't in this executable: it was built with compile.trim.remove in Bun.build().\""));
 }
 
+static void names_the_option_that_keeps_a_feature(void)
+{
+    describe("Bun.build", "", 1, true);
+    value_that_keeps = "Bun.build";
+    CHECK(Bun__throwForRemovedFeature(ctx, 132) == LK_EMPTY);
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown.code === 'ERR_FEATURE_REMOVED' && thrown.message === \"Bun.build was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=Bun.build\""));
+    value_that_keeps = "";
+    CHECK(Bun__throwForRemovedFeature(ctx, 133) == LK_EMPTY);
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown.message.endsWith('ask for it by name.')"));
+    value_that_keeps = NULL;
+}
+
 static void refuses_a_removed_module(void)
 {
     static const uint8_t specifier[] = "node:w\xc4\x9f";
@@ -515,6 +537,9 @@ static void says_that_a_module_is_not_in_the_executable(void)
     static const uint16_t wide[] = { '/', 0x11f };
     BunString string = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)((uintptr_t)wide | LK_SLICE_UTF16), 2 } };
     CHECK(answers("result.message.startsWith(\"Cannot load '/\\u011f': it isn't\")", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
+    value_that_keeps = "build:transpiler";
+    CHECK(answers("result.message.endsWith('build with --keep=build:transpiler to load code from disk.')", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
+    value_that_keeps = NULL;
     code_generation_is_strict = true;
     CHECK(answers("result === 'no code from strings'", not_compiled_in("/a/b.js")));
     CHECK(answers("result.message.includes('Import it by name')", not_compiled_in("left-pad")));
@@ -581,6 +606,7 @@ RUN_TESTS({ "reads what a function is bound to", reads_what_a_function_is_bound_
     { "dumps a stack", dumps_a_stack },
     { "sets the mode of a terminal", sets_the_mode_of_a_terminal },
     { "throws for a removed feature", throws_for_a_removed_feature },
+    { "names the option that keeps a feature", names_the_option_that_keeps_a_feature },
     { "refuses a removed module", refuses_a_removed_module },
     { "says that a module is not in the executable", says_that_a_module_is_not_in_the_executable },
     { "ends a program that needs removed code", ends_a_program_that_needs_removed_code })

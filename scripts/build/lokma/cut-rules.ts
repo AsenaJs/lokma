@@ -65,6 +65,8 @@ export interface Rules {
   builtins: BuiltinRule[];
   /** Whether the rows of the built-in modules have bytecode, and not the texts that LOKMA_BUILTIN_TEXTS=1 keeps. */
   hasBytecode: boolean;
+  /** For a removable feature (`src/trim/features/bun.def`), the functions that do its work. It is gone where none stays. */
+  features: Map<string, number[]>;
   /** What stands in the place of what is left out: `src/quickjs/glue/cut.c`. */
   stubs: { call: number; throw: number; nothing: number; data: number };
 }
@@ -735,6 +737,18 @@ class RuleBuilder {
       this.#names.set(node, { name, prefix: "n:" });
   }
 
+  #findFeatures(): Map<string, number[]> {
+    const features = new Map(featureFunctions.map(([name]) => [name, [] as number[]]));
+    this.#allNames.forEach((names, node) => {
+      if (!this.#isCode(node)) return;
+      for (const [feature, pattern] of featureFunctions)
+        if (names.some(name => pattern.test(name))) features.get(feature)!.push(node);
+    });
+    for (const [name, nodes] of features)
+      if (nodes.length === 0) this.#fail(`no function has the name that ${name} is known by`);
+    return features;
+  }
+
   #finish(): Rules {
     const heard = new Set([
       ...this.#conditions.flatMap(condition => condition.words),
@@ -760,6 +774,7 @@ class RuleBuilder {
         }),
       ),
       builtins: [...this.#builtins.values()],
+      features: this.#findFeatures(),
       hasBytecode: this.#hasBytecode(),
       stubs: {
         call: stub("lokma_cut_call"),
@@ -770,6 +785,19 @@ class RuleBuilder {
     };
   }
 }
+
+/**
+ * The guards of these features answer without their functions, or throw an error that can be caught, once a cut has marked
+ * them as gone (`src/lokma/cut/features.rs`).
+ */
+const featureFunctions: [name: string, pattern: RegExp][] = [
+  ["FileResolution", /^<bun_jsc::virtual_machine::VirtualMachine>::resolve_with_resolver\b/],
+  ["RuntimeTranspiler", /^bun_runtime::jsc_hooks::transpile_file::<false>/],
+  ["DataFileLoaders", /^bun_runtime::jsc_hooks::transpile_file::<true>/],
+  ["BunInfo", /^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b/],
+  ["Bundler", /^Bun__Bindgen__JSBundler__build$/],
+  ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
+];
 
 /** What a value is released with that lies in one of these is released with it. */
 const containers =
