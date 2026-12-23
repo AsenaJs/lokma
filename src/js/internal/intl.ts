@@ -1,6 +1,3 @@
-// The classes of ECMA-402 that are written in JavaScript, for English. `src/quickjs/glue/intl_object.c` calls this once
-// for each `Intl` it makes: the function adds the classes to it and returns what gives the tag of an `Intl.Locale`.
-
 const ObjectDefineProperty = Object.defineProperty;
 
 function define(object, name, value) {
