@@ -704,6 +704,45 @@ static void a_commonjs_file_that_required_a_mock_leaves_with_the_test_file(void)
     end();
 }
 
+static void a_second_do_mock_gives_the_original_back(void)
+{
+    begin();
+    CHECK(run("const real = await import('./leaf.js'); vi.doMock('./leaf.js', () => ({ name: 'one' })); vi.doMock('./leaf.js', () => ({ name: 'two' }));"
+              "const mocked = (await import('./leaf.js')).name; vi.doUnmock('./leaf.js'); const again = await import('./leaf.js'); globalThis.inner = [mocked, again.name, again === real].join()"));
+    CHECK(holds("inner === 'two,leaf,true'"));
+    end();
+    begin();
+    CHECK(run("const real = await import('./leaf.js'); vi.doMock('./leaf.js', () => ({ name: 'one' })); await import('./leaf.js'); vi.doMock('./leaf.js', () => ({ name: 'two' }));"
+              "const mocked = (await import('./leaf.js')).name; vi.doUnmock('./leaf.js'); const again = await import('./leaf.js'); globalThis.inner = [mocked, again.name, again === real].join()"));
+    CHECK(holds("inner === 'two,leaf,true'"));
+    end();
+}
+
+static void a_proxy_whose_trap_throws_as_the_result(void)
+{
+    begin();
+    CHECK(run("let asked = 0; jest.mock('virtual', () => new Proxy({ z: 1 }, { has(target, key) { if (key === 'default' && asked++) throw new Error('has'); return key in target } }));"
+              "globalThis.inner = Object.keys(await import('virtual')).join()"));
+    CHECK(holds("inner === 'z'"));
+    end();
+}
+
+static void a_do_mock_of_a_preload_comes_back(void)
+{
+    begin();
+    file("/app/other.js", ESM, "export const name = 'other'");
+    is_in_preload = true;
+    CHECK(run("await import('./leaf.js'); await import('./other.js'); vi.doMock('./leaf.js', () => ({ name: 'preload' })); vi.doMock('./other.js', () => ({ name: 'preload' })); await import('./other.js')"));
+    lk_module_keep_loaded(ctx);
+    is_in_preload = false;
+    CHECK(run("vi.doMock('./leaf.js', () => ({ name: 'test' })); vi.doMock('./other.js', () => ({ name: 'test' })); globalThis.inner = [(await import('./leaf.js')).name, (await import('./other.js')).name].join()"));
+    CHECK(holds("inner === 'test,test'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(run("globalThis.inner = [(await import('./leaf.js')).name, (await import('./other.js')).name].join()"));
+    CHECK(holds("inner === 'preload,preload'"));
+    end();
+}
+
 static void a_namespace_of_a_builtin_that_nobody_has_read(void)
 {
     begin();
@@ -1276,6 +1315,9 @@ RUN_TESTS(
     { "a factory gets the original when files arrive later", a_factory_gets_the_original_when_files_arrive_later },
     { "a namespace of a builtin that nobody has read", a_namespace_of_a_builtin_that_nobody_has_read },
     { "a circle is reported", a_circle_is_reported },
+    { "a doMock of a preload comes back", a_do_mock_of_a_preload_comes_back },
+    { "a second doMock gives the original back", a_second_do_mock_gives_the_original_back },
+    { "a proxy whose trap throws as the result", a_proxy_whose_trap_throws_as_the_result },
     { "a factory cannot return what re-exports its module", a_factory_cannot_return_what_re_exports_its_module },
     { "a CommonJS file that required a mock leaves with the test file", a_commonjs_file_that_required_a_mock_leaves_with_the_test_file },
     { "what a preload loaded is left to those who had it", what_a_preload_loaded_is_left_to_those_who_had_it },
