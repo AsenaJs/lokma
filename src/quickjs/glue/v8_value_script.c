@@ -15,6 +15,7 @@ enum {
     V8_MESSAGE_EXCEPTION,
     V8_MESSAGE_LINE,
     V8_MESSAGE_COLUMN,
+    V8_MESSAGE_FILE,
     V8_MESSAGE_FIELDS,
 };
 
@@ -22,6 +23,8 @@ static void v8_try_forget(V8TryCatch *this)
 {
     V8Cell *cell = this->has_caught ? v8_cell_of(this->exception) : NULL;
     this->has_caught = false;
+    JS_FreeAtomRT(this->isolate->runtime->rt, this->file);
+    this->file = JS_ATOM_NULL;
     if (cell)
         v8_drop(this->isolate, cell);
 }
@@ -96,8 +99,18 @@ V8_EXPORT V8Local _ZNK2v88TryCatch7MessageEv(const V8TryCatch *this)
         return v8_local(isolate, message);
     V8Fields *fields = v8_fields_of(isolate, message);
     fields->fields[V8_MESSAGE_EXCEPTION].value = lk_dup(v8_value(this->exception));
-    fields->fields[V8_MESSAGE_LINE].value = js_int32(this->line);
-    fields->fields[V8_MESSAGE_COLUMN].value = js_int32(this->column);
+    int32_t line = this->line, column = this->column;
+    if (this->file != JS_ATOM_NULL && line) {
+        JSValue name = JS_AtomToString(ctx, this->file);
+        BunString file = lk_to_bun(ctx, name);
+        JS_FreeValue(ctx, name);
+        lk_error_remap_position(ctx, &file, &line, &column);
+        fields->fields[V8_MESSAGE_FILE].value = lk_from_bun(ctx, &file);
+        if (file.tag == LK_BUN_STRING_IMPL)
+            lk_impl_deref(file.impl.wtf);
+    }
+    fields->fields[V8_MESSAGE_LINE].value = js_int32(line);
+    fields->fields[V8_MESSAGE_COLUMN].value = js_int32(column);
     return v8_local(isolate, message);
 }
 
@@ -163,6 +176,13 @@ static int v8_message_number(V8Local this, int field)
 V8_EXPORT V8MaybeInt32 _ZNK2v87Message13GetLineNumberENS_5LocalINS_7ContextEEE(V8Local this, V8Local context)
 {
     return (V8MaybeInt32){ true, v8_message_number(this, V8_MESSAGE_LINE) };
+}
+
+/// `v8::Message::GetScriptResourceName() const`: undefined when it was thrown in native code.
+V8_EXPORT V8Local _ZNK2v87Message21GetScriptResourceNameEv(V8Local this)
+{
+    V8Isolate *isolate = v8_current();
+    return v8_local(isolate, js_dup(v8_fields_of(isolate, v8_get(this))->fields[V8_MESSAGE_FILE].value));
 }
 
 /// `v8::Message::GetStartColumn() const`: counted from 0.

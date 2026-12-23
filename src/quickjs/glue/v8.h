@@ -226,6 +226,8 @@ struct V8TryCatch {
     bool has_caught;
     bool is_rethrown;
     bool is_verbose;
+    /// The script that threw, where `line` and `column` are. They are those of the code that runs, not of the program.
+    JSAtom file;
 };
 
 _Static_assert(sizeof(V8TryCatch) == 48, "the size of v8::TryCatch");

@@ -473,8 +473,13 @@ static void v8_failed(V8Isolate *isolate)
     JSContext *ctx = v8_realm(isolate);
     JSValue error = JS_GetException(ctx);
     JSValueConst function;
+    JS_FreeAtomRT(rt, tried->file);
     tried->line = tried->column = 0;
-    lk_error_throw_site(ctx, error, &function, &tried->line, &tried->column);
+    tried->file = JS_ATOM_NULL;
+    if (lk_error_throw_site(ctx, error, &function, &tried->line, &tried->column)) {
+        const JSFunctionBytecode *code = JS_IsObject(function) ? JS_GetFunctionBytecode(function) : NULL;
+        tried->file = code ? JS_DupAtomRT(rt, code->filename) : JS_ATOM_NULL;
+    }
     V8Cell *previous = tried->has_caught ? v8_cell_of(tried->exception) : NULL;
     v8_cell_of_value(isolate, error, &tried->exception);
     tried->has_caught = true;

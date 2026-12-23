@@ -3,6 +3,8 @@
 
 #include "v8.h"
 
+#include <dlfcn.h>
+
 static bool v8_is_class_between(V8Local this, JSClassID first, JSClassID last)
 {
     JSClassID id = JS_GetClassID(v8_get(this));
@@ -51,9 +53,21 @@ static V8Lent *v8_lent_new(V8Lent content)
     return lent;
 }
 
+/// A function of the C library's allocator, which `new` and `delete` of an addon use. `malloc` and `free` of a whole
+/// program are its own, and memory that changes hands has to be freed where it came from.
+static void *v8_addon_allocator(const char *name)
+{
+    void *function = dlsym(RTLD_DEFAULT, name);
+    if (!function)
+        v8_fatal("the allocator of the C library is not there");
+    return function;
+}
+
+/// The caller frees it with `operator delete`.
 static V8Store *v8_store_new(JSValue buffer)
 {
-    V8Store *store = malloc(sizeof(*store));
+    void *(*allocate)(size_t) = (void *(*)(size_t))v8_addon_allocator("malloc");
+    V8Store *store = allocate(sizeof(*store));
     if (!store)
         abort();
     *store = (V8Store){ .runtime = lk_thread_runtime, .buffer = buffer };
@@ -156,19 +170,10 @@ static uint8_t *v8_view_bytes(V8Local this, size_t *length)
     *length = 0;
     if (!_ZNK2v85Value17IsArrayBufferViewEv(this))
         return NULL;
-    JSObject *object = JS_VALUE_GET_OBJ(v8_get(this));
-    const JSTypedArray *view = object->u.typed_array;
-    const JSArrayBuffer *buffer = view->buffer->u.array_buffer;
-    if (buffer->detached || view->offset > buffer->byte_length)
-        return NULL;
-    size_t available = buffer->byte_length - view->offset;
-    size_t shown = view->track_rab ? available : view->length;
-    if (object->class_id != JS_CLASS_DATAVIEW)
-        shown = (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
-    if (shown > available)
-        return NULL;
-    *length = shown;
-    return buffer->data + view->offset;
+    size_t offset;
+    v8_view_range(this, &offset, length);
+    uint8_t *data = v8_array_view(this)->u.typed_array->buffer->u.array_buffer->data;
+    return data ? data + offset : NULL;
 }
 
 /// `v8::ArrayBufferView::CopyContents(void*, unsigned long)`.
@@ -192,7 +197,9 @@ V8_EXPORT bool _ZNK2v815ArrayBufferView9HasBufferEv(V8Local this)
 /// `v8::TypedArray::Length()`.
 V8_EXPORT size_t _ZN2v810TypedArray6LengthEv(V8Local this)
 {
-    return v8_view_number(this, "length");
+    size_t offset, length;
+    v8_view_range(this, &offset, &length);
+    return length >> typed_array_size_log2(v8_array_view(this)->class_id);
 }
 
 #define V8_TYPED_ARRAY(name, type)                                                                                           \
@@ -293,7 +300,7 @@ V8_EXPORT V8Local _ZN4node6Buffer3NewEPN2v87IsolateEPcmPFvS4_PvES5_(V8Isolate *i
 
 static void v8_free_bytes(char *data, void *hint)
 {
-    free(data);
+    ((void (*)(void *))v8_addon_allocator("free"))(data);
 }
 
 /// `node::Buffer::New(v8::Isolate*, char*, unsigned long)`: takes memory of `malloc`.

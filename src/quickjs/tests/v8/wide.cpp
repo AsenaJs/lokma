@@ -236,6 +236,8 @@ void Try(const FunctionCallbackInfo<Value>& info) {
     if (!message.IsEmpty()) {
       Set(result, "message", message->Get());
       Set(result, "line", Integer::New(isolate, message->GetLineNumber(context).FromJust()));
+      Local<Value> file = message->GetScriptResourceName();
+      Set(result, "file", Boolean::New(isolate, file->IsString() && strstr(*String::Utf8Value(isolate, file), "wide.js")));
     }
     Local<Value> stack;
     Set(result, "hasStack", Boolean::New(isolate, tried.StackTrace(context).ToLocal(&stack) && stack->IsString()));
@@ -288,6 +290,7 @@ void Buffers(const FunctionCallbackInfo<Value>& info) {
   static int released = 0;
   Local<Object> external = node::Buffer::New(isolate, lent, 4, [](char*, void* count) { ++*static_cast<int*>(count); }, &released).ToLocalChecked();
   Set(result, "copy", copy);
+  Set(result, "taken", node::Buffer::New(isolate, strdup("taken"), 5).ToLocalChecked());
   Set(result, "blank", blank);
   Set(result, "external", external);
   Set(result, "text", node::Buffer::New(isolate, text(isolate, "6869"), node::HEX).ToLocalChecked());
