@@ -222,10 +222,12 @@ static void check_definitions(void)
     int accessor = JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE | JS_PROP_HAS_GET;
     JSValue getter = lk_decode(js("(() => 'spied')"));
     CHECK(!lk_process_env_force(ctx, lk_decode(object), name, js_int32(1), JS_UNDEFINED, JS_UNDEFINED, data));
+    js("env.SPIED = 'first'; env.AFTER_SPIED = '1'; var order = Object.keys(env).join()");
     CHECK(lk_process_env_force(ctx, lk_decode(object), name, JS_UNDEFINED, getter, JS_UNDEFINED, accessor));
-    CHECK(holds("env.SPIED === 'spied'"));
+    CHECK(holds("env.SPIED === 'spied' && Object.keys(env).join() === order"));
     CHECK(lk_process_env_force(ctx, lk_decode(object), name, lk_decode(js("'back'")), JS_UNDEFINED, JS_UNDEFINED, data));
-    CHECK(holds("env.SPIED === 'back' && delete env.SPIED"));
+    CHECK(holds("env.SPIED === 'back' && Object.keys(env).join() === order && Object.getOwnPropertyDescriptor(env, 'SPIED').writable"));
+    CHECK(holds("delete env.SPIED && delete env.AFTER_SPIED"));
     CHECK(!lk_process_env_force(ctx, lk_decode(js("({})")), name, JS_UNDEFINED, getter, JS_UNDEFINED, accessor));
     JS_FreeAtom(ctx, name);
     js("Object.freeze(env)");

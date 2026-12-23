@@ -3900,16 +3900,45 @@ static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, in
     return JS_UNDEFINED;
 }
 
-/// `data`: what settles the promise of an `import()`, and what fulfills the one that the test runner watches.
-static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+/// Fulfills the promise that the test runner watches once the one of the program settles. Whether anybody handles a
+/// rejection of that one is left as it is.
+static void module_watch_adopted(JSContext *ctx, JSValueConst promise, JSValueConst fulfill)
 {
-    JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
-    return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    JSPromiseData *program = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+    bool was_handled = program->is_handled;
+    JSValue handlers[] = { js_dup(fulfill), js_dup(fulfill) };
+    bool is_waiting = program->promise_state == JS_PROMISE_PENDING && module_react(ctx, promise, handlers);
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    if (is_waiting) {
+        program->is_handled = was_handled;
+        return;
+    }
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, JS_Call(ctx, fulfill, JS_UNDEFINED, 0, NULL));
 }
 
-/// For `vi.dynamicImportSettled()`: tells the test runner of an `import()`. It gets a promise beside the one of the program,
-/// which is fulfilled just before that one settles either way, so the program's promise behaves as without it. That promise
-/// is the result, undefined if there is none. The caller owns it.
+/// `data`: what settles the promise of an `import()`, and what fulfills the one that the test runner watches. A module that
+/// exports `then` may keep the program's promise waiting, and the test runner waits with it.
+static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    int may_wait = !is_rejected && JS_IsObject(argv[0]) ? JS_HasProperty(ctx, argv[0], JS_ATOM_then) : 0;
+    if (may_wait < 0)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (may_wait <= 0) {
+        JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
+        return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    }
+    JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    if (!JS_IsException(result))
+        module_watch_adopted(ctx, JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise, data[1]);
+    return result;
+}
+
+/// For `vi.dynamicImportSettled()`: a promise beside the one of the program, which is fulfilled just before that one settles
+/// either way, so the program's promise behaves as without it. Undefined if there is none, and then `settlers` stay as they
+/// are. The caller owns it.
 static JSValue module_watch_import(JSContext *ctx, JSValue settlers[2])
 {
     JSValue own[2];
@@ -3918,20 +3947,24 @@ static JSValue module_watch_import(JSContext *ctx, JSValue settlers[2])
         JS_FreeValue(ctx, JS_GetException(ctx));
         return JS_UNDEFINED;
     }
+    JSValue wrappers[2];
     for (int i = 0; i < 2; i++) {
         JSValueConst data[] = { settlers[i], own[0] };
-        JSValue wrapper = JS_NewCFunctionData(ctx, module_import_watched, 1, 0, 2, data);
-        if (JS_IsException(wrapper)) {
-            JS_FreeValue(ctx, JS_GetException(ctx));
-            continue;
-        }
-        JS_FreeValue(ctx, settlers[i]);
-        settlers[i] = wrapper;
+        wrappers[i] = JS_NewCFunctionData(ctx, module_import_watched, 1, i, 2, data);
     }
     JS_FreeValue(ctx, own[0]);
     JS_FreeValue(ctx, own[1]);
-    if (Bun__Mock__didStartDynamicImport(ctx, lk_peek(watched), LK_UNDEFINED) == LK_EMPTY)
+    if (JS_IsException(wrappers[0]) || JS_IsException(wrappers[1])) {
         JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, wrappers[0]);
+        JS_FreeValue(ctx, wrappers[1]);
+        JS_FreeValue(ctx, watched);
+        return JS_UNDEFINED;
+    }
+    for (int i = 0; i < 2; i++) {
+        JS_FreeValue(ctx, settlers[i]);
+        settlers[i] = wrappers[i];
+    }
     return watched;
 }
 
@@ -4031,6 +4064,8 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
         JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes, watched };
         is_started = JS_EnqueueJob(ctx, module_import_job, countof(arguments), arguments) >= 0;
     }
+    if (is_started && JS_IsObject(watched) && Bun__Mock__didStartDynamicImport(ctx, lk_peek(watched), LK_UNDEFINED) == LK_EMPTY)
+        JS_FreeValue(ctx, JS_GetException(ctx));
     if (is_started && JS_IsFunction(ctx, finish)) {
         JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
         is_started = !JS_IsException(done);

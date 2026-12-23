@@ -295,8 +295,7 @@ bool lk_process_env_force(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
         js_free_desc(ctx, &descriptor);
     if (!was_accessor && !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)))
         return false;
-    if (JS_DeleteProperty(ctx, env->values, name, 0) >= 0)
-        JS_DefineProperty(ctx, env->values, name, value, getter, setter, flags);
+    JS_DefineProperty(ctx, env->values, name, value, getter, setter, flags);
     return true;
 }
 

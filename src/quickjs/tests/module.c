@@ -371,13 +371,19 @@ JSValue lk_process_env(JSContext *realm)
     return env;
 }
 
+static bool keeps_watched_imports;
+
 LkValue Bun__Mock__didStartDynamicImport(JSContext *realm, LkValue import, LkValue key)
 {
+    if (keeps_watched_imports)
+        give("watched", import);
     return LK_UNDEFINED;
 }
 
 LkValue Bun__Mock__didResolveDynamicImport(JSContext *realm, LkValue import, LkValue key)
 {
+    if (keeps_watched_imports)
+        give("watchedKey", key);
     return LK_UNDEFINED;
 }
 
@@ -1466,6 +1472,51 @@ static void define_getters(const char *body)
 static void delete_getters(void)
 {
     js("for (const name of ['node:process', 'node:fs']) delete require(name).seen");
+}
+
+static bool watched_is(JSPromiseStateEnum state)
+{
+    return JS_PromiseState(ctx, lk_decode(js("watched"))) == state;
+}
+
+static void tells_the_test_runner_of_an_import(void)
+{
+    reset();
+    isBunTest = keeps_watched_imports = true;
+    file("/app/main.js", ESM, "export const load = name => import(name)");
+    file("/app/plain.js", ESM, "export const v = 1");
+    file("/app/no-function.js", ESM, "export const then = 1");
+    file("/app/bad.js", ESM, "throw new Error('bad')");
+    file("/app/waits.js", ESM, "export function then(settle, refuse) { globalThis.settle = settle; globalThis.refuse = refuse; globalThis.calls = (globalThis.calls ?? 0) + 1 }");
+    load("/app/main.js");
+    static const char *const settled[] = { "/app/plain.js", "/app/no-function.js", "/app/bad.js" };
+    for (size_t i = 0; i < countof(settled); i++) {
+        give("name", lk_own(ctx, JS_NewString(ctx, settled[i])));
+        js("globalThis.done = false; ns.load(name).then(() => { done = true }, () => { done = true })");
+        CHECK(watched_is(JS_PROMISE_PENDING));
+        jobs();
+        CHECK(holds("done && watchedKey === name"));
+        CHECK(watched_is(JS_PROMISE_FULFILLED));
+    }
+    static const char *const ends[] = { "settle(1)", "refuse(new Error('no'))" };
+    for (size_t i = 0; i < countof(ends); i++) {
+        js("globalThis.done = false; globalThis.calls = 0; ns.load('/app/waits.js').then(() => { done = true }, () => { done = true })");
+        jobs();
+        CHECK(holds("!done && calls === 1"));
+        CHECK(watched_is(JS_PROMISE_PENDING));
+        js(ends[i]);
+        jobs();
+        CHECK(holds("done && calls === 1"));
+        CHECK(watched_is(JS_PROMISE_FULFILLED));
+    }
+    js("globalThis.program = ns.load('/app/waits.js'); undefined");
+    jobs();
+    JSPromiseData *program = JS_GetOpaque(lk_decode(js("program")), JS_CLASS_PROMISE);
+    CHECK(watched_is(JS_PROMISE_PENDING) && !program->is_handled);
+    js("program.catch(() => {}); settle(1)");
+    jobs();
+    js("delete globalThis.watched; delete globalThis.watchedKey; delete globalThis.program; delete globalThis.settle; delete globalThis.refuse");
+    isBunTest = keeps_watched_imports = false;
 }
 
 static void a_getter_of_the_program_runs_with_the_module(void)
@@ -2654,6 +2705,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
+    { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif
