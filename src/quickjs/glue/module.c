@@ -273,12 +273,14 @@ typedef enum ModuleValue {
     MODULE_EVALUATION_HOOK,
     MODULE_GRAPH_MAIN,
     MODULE_REALM,
+    MODULE_REQUIRED_BY_PRELOADS,
     MODULE_VALUE_COUNT,
 } ModuleValue;
 
 typedef struct ModuleState {
     bool is_ready;
     bool has_mock_modules;
+    bool has_evicted_all;
     uint32_t factories;
     struct list_head entries;
     struct list_head evicted;
@@ -4569,6 +4571,7 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
+    state->has_evicted_all = true;
     struct list_head *el, *next;
     list_for_each_safe(el, next, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
@@ -4586,12 +4589,36 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
     }
 }
 
+/// The keys and values of `require.cache` as the preloads left them, in turns.
+static void module_keep_required(JSContext *ctx, ModuleState *state)
+{
+    JSMapState *map = JS_GetOpaque(module_require_map(ctx, state), JS_CLASS_MAP);
+    JSValue kept = JS_NewArray(ctx);
+    if (!map || JS_IsException(kept)) {
+        JS_FreeValue(ctx, kept);
+        return;
+    }
+    uint32_t at = 0;
+    struct list_head *el;
+    list_for_each(el, &map->records) {
+        const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+        if (record->empty)
+            continue;
+        JS_SetPropertyUint32(ctx, kept, at++, js_dup(record->key));
+        JS_SetPropertyUint32(ctx, kept, at++, js_dup(record->value));
+    }
+    JS_FreeValue(ctx, state->values[MODULE_REQUIRED_BY_PRELOADS]);
+    state->values[MODULE_REQUIRED_BY_PRELOADS] = kept;
+}
+
 void lk_module_keep_loaded(JSContext *ctx)
 {
     ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
     struct list_head *el;
-    list_for_each(el, &module_state(ctx)->entries)
+    list_for_each(el, &state->entries)
         list_entry(el, ModuleEntry, link)->is_of_preload = true;
+    module_keep_required(ctx, state);
 }
 
 bool lk_module_is_of_preload(JSContext *ctx, JSValueConst key)
@@ -4684,19 +4711,52 @@ void lk_module_count_factory(JSContext *ctx, int change)
     module_state(ctx)->factories += change;
 }
 
-void lk_module_restore(JSContext *ctx, JSModuleDef *definition)
+static void module_entry_bring_back(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
 {
-    ctx = module_file_ctx(ctx);
-    ModuleState *state = module_state(ctx);
-    ModuleEntry *entry = module_entry_of_definition(state, definition);
-    if (!entry || !entry->is_evicted)
-        return;
     ModuleEntry *successor;
     while ((successor = module_entry_find(state, entry->key, entry->type)))
         module_entry_evict(ctx, state, successor);
     list_del(&entry->link);
     entry->is_evicted = false;
     module_entry_index(state, entry);
+}
+
+void lk_module_restore(JSContext *ctx, JSModuleDef *definition)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    ModuleEntry *entry = module_entry_of_definition(state, definition);
+    if (entry && entry->is_evicted)
+        module_entry_bring_back(ctx, state, entry);
+}
+
+void lk_module_restore_loaded(JSContext *ctx)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    if (!state->has_evicted_all)
+        return;
+    state->has_evicted_all = false;
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &state->evicted) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->is_of_preload)
+            continue;
+        const ModuleEntry *current = module_entry_find(state, entry->key, entry->type);
+        if (!current || !current->is_of_preload)
+            module_entry_bring_back(ctx, state, entry);
+    }
+    JSValueConst kept = state->values[MODULE_REQUIRED_BY_PRELOADS];
+    int64_t length = 0;
+    if (!JS_IsObject(kept) || JS_GetLength(ctx, kept, &length))
+        return;
+    for (int64_t at = 0; at + 1 < length; at += 2) {
+        JSValue key = JS_GetPropertyInt64(ctx, kept, at);
+        JSValue value = JS_GetPropertyInt64(ctx, kept, at + 1);
+        module_map_set(ctx, module_require_map(ctx, state), key, value);
+        JS_FreeValue(ctx, value);
+        JS_FreeValue(ctx, key);
+    }
 }
 
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition)
