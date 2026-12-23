@@ -38,11 +38,11 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
 }
 
 /**
- * Where the JIT is part of a build. `src/quickjs/jit` has machine code for Linux and macOS on arm64 and for Windows on x64 as well, but it has
- * not run there yet. Until it has, the interpreter runs everything there.
+ * Where the JIT is part of a build: where the engine's tests, test262 and random programs give the same with every function translated as
+ * without it (`src/quickjs/tests/jit/engine.sh`). Elsewhere the interpreter runs everything.
  */
 function hasJit(cfg: Config): boolean {
-  return cfg.linux && cfg.x64 && cfg.abi !== "android";
+  return cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64);
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {
