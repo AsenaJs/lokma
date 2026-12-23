@@ -12,6 +12,7 @@ use crate::diagnostics_channel::{self, DiagnosticsHook};
 use crate::generated_bindgen::process::js_ProcessState as js;
 use crate::js_function::{CreateJSFunctionOptions, ImplementationVisibility};
 use crate::process_signals;
+use crate::task::report_error_or_terminate;
 use crate::{
     EncodedSliceJsc as _, ErrorCode, JSArray, JSFunction, JSGlobalObject, JSHostFn, JSObject,
     JSString, JSValue, JsError, JsResult, StringJsc as _,
@@ -104,7 +105,8 @@ extern "C" fn Bun__Process__didCreate(global: &JSGlobalObject, emitter_prototype
     JsScope::of(global, |cx| {
         let state = state(&cx.heap);
         let mut read = |name: &[u8]| {
-            let value = emitter_prototype.get(cx.global(), name).ok().flatten();
+            let value = emitter_prototype.get(cx.global(), name);
+            let value = value.expect("a method of EventEmitter");
             let value = JsLocal::new(&cx.heap, value.unwrap_or(JSValue::UNDEFINED));
             value.as_callable().expect("a method of EventEmitter")
         };
@@ -1215,7 +1217,13 @@ pub(crate) fn on_signal(global: &JSGlobalObject, number: i32) -> bool {
         if names.is_empty() {
             return false;
         }
-        let context = context_of_signal(cx, number);
+        let context = match context_of_signal(cx, number) {
+            Ok(context) => context,
+            Err(error) => {
+                let _ = report_error_or_terminate(cx.global(), error);
+                return false;
+            }
+        };
         cx.with_async_context(context, |cx| {
             let mut has_fired = false;
             for name in names {
@@ -1231,10 +1239,12 @@ pub(crate) fn on_signal(global: &JSGlobalObject, number: i32) -> bool {
 }
 
 /// The async context that the first listener of the signal was added in
-fn context_of_signal<'a>(cx: &mut JsScope<'a>, number: i32) -> Option<JsLocal<'a>> {
-    let contexts = js::contexts_of_signals(state(&cx.heap), &cx.heap)?.to_js();
-    let context = contexts.get_index(cx.global(), number as u32).ok()?;
-    (!context.is_undefined_or_null()).then(|| JsLocal::new(&cx.heap, context))
+fn context_of_signal<'a>(cx: &mut JsScope<'a>, number: i32) -> JsResult<Option<JsLocal<'a>>> {
+    let Some(contexts) = js::contexts_of_signals(state(&cx.heap), &cx.heap) else {
+        return Ok(None);
+    };
+    let context = contexts.to_js().get_index(cx.global(), number as u32)?;
+    Ok((!context.is_undefined_or_null()).then(|| JsLocal::new(&cx.heap, context)))
 }
 
 fn set_context_of_signal(cx: &mut JsScope<'_>, number: i32, context: JSValue) -> JsResult<()> {

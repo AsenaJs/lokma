@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../module_live.h"
 
 #include <dlfcn.h>
 #include <inttypes.h>
@@ -129,7 +130,7 @@ bool Bun__JSValue__isGeneratorObject(LkValue value)
 
 bool Bun__JSValue__isModuleNamespaceObject(LkValue value)
 {
-    return misc_has_class(value, JS_CLASS_MODULE_NS) || misc_has_class(value, JS_CLASS_DEFERRED_MODULE_NS);
+    return misc_has_class(value, JS_CLASS_MODULE_NS) || lk_module_live_is(lk_decode(value)) || misc_has_class(value, JS_CLASS_DEFERRED_MODULE_NS);
 }
 
 /// `Error.prototype` of any realm. The prototypes of `TypeError` and the other kinds are not.

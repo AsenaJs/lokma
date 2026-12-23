@@ -113,7 +113,10 @@ bun_test_schedule.workspace = true
 bun_text_diff.workspace = true
 bun_threading.workspace = true
 lokma_cut = { path = "../lokma/cut" }
+lokma_marks = { path = "../lokma/marks" }
 bun_trim.workspace = true
+lokma_compile_defaults = { path = "../lokma/compile_defaults" }
+lokma_pack = { path = "../lokma/pack" }
 bun_url.workspace = true
 bun_uws.workspace = true
 bun_uws_sys.workspace = true

@@ -1,9 +1,11 @@
 #include "../builtins.h"
+#include "../module_live.h"
 #include "../realm.h"
 #include "ErrorCode.generated.h"
 
 #include <signal.h>
 
+void lk_error_ensure_stack(JSContext *ctx, JSValueConst error);
 bool json_install(JSContext *ctx);
 bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
@@ -951,6 +953,7 @@ static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
     return JS_DefinePropertyValue(ctx, global->real, JS_ATOM_globalThis, js_dup(object), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0;
 }
 
+static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueConst text, JSValueConst filename, int line_offset, int padding);
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
 static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque);
 static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque);
@@ -1161,24 +1164,38 @@ static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length,
     return program;
 }
 
-/// The code that runs `eval` or `new Function`. What those compile can `import()` like the code itself.
-static LkInstance *node_vm_calling_code(JSRuntime *rt)
+/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called.
+static JSFunctionBytecode *node_vm_calling_function(JSRuntime *rt)
 {
     for (JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
         JSFunctionBytecode *function = JS_GetFunctionBytecode(frame->cur_func);
         if (function)
-            return node_vm_code_of(rt, function);
+            return function;
     }
     return NULL;
+}
+
+/// What `eval` and `new Function` compile can `import()` like the code that calls them. If that is neither of `node:vm` nor of
+/// this context, it cannot, and `null` in place of a callback says so.
+static JSValue node_vm_code_for_eval(JSContext *ctx)
+{
+    JSFunctionBytecode *caller = node_vm_calling_function(ctx->rt);
+    LkInstance *code = node_vm_code_of(ctx->rt, caller);
+    if (code)
+        return lk_instance_wrapper(code);
+    bool is_from_outside = caller && caller->realm != ctx && node_vm_realm(ctx)->is_context;
+    return is_from_outside ? node_vm_new_code(ctx, JS_NULL, JS_UNDEFINED, JS_UNDEFINED, 0, 0) : JS_UNDEFINED;
 }
 
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
 {
     int type = flags & JS_EVAL_TYPE_MASK;
-    LkInstance *code = type == JS_EVAL_TYPE_DIRECT || type == JS_EVAL_TYPE_INDIRECT ? node_vm_calling_code(ctx->rt) : NULL;
-    if (!code || (flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)))
+    bool is_eval = type == JS_EVAL_TYPE_DIRECT || type == JS_EVAL_TYPE_INDIRECT;
+    JSValue holder = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_code_for_eval(ctx) : JS_UNDEFINED;
+    if (JS_IsException(holder))
+        return holder;
+    if (JS_IsUndefined(holder))
         return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
-    JSValue holder = lk_instance_wrapper(code);
     JSValue program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
     JS_FreeValue(ctx, holder);
     if (JS_IsException(program))
@@ -1230,6 +1247,15 @@ static bool node_vm_is_module(JSContext *ctx, JSValueConst value)
     return false;
 }
 
+/// Throws an error of `import()`, which has a `stack` also where no JavaScript is running.
+static JSValue node_vm_throw_import_error(JSContext *ctx, JSValue error)
+{
+    if (JS_IsException(error))
+        return error;
+    lk_error_ensure_stack(ctx, error);
+    return JS_Throw(ctx, error);
+}
+
 /// No `vm.Module` has a module source object.
 static JSValue node_vm_throw_no_source(JSContext *ctx, JSValue identifier)
 {
@@ -1245,7 +1271,7 @@ static JSValue node_vm_throw_no_source(JSContext *ctx, JSValue identifier)
         JS_FreeValue(ctx, error);
         return JS_EXCEPTION;
     }
-    return JS_Throw(ctx, error);
+    return node_vm_throw_import_error(ctx, error);
 }
 
 static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module, bool wants_source)
@@ -1261,7 +1287,7 @@ static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module, bool w
     if (wants_source && !is_errored)
         return node_vm_throw_no_source(ctx, JS_GetPropertyStr(ctx, module, "identifier"));
     if (is_unlinked)
-        return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_STATUS", "Module status must not be unlinked or linking"));
+        return node_vm_throw_import_error(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_STATUS", "Module status must not be unlinked or linking"));
     JSValue result = JS_GetPropertyStr(ctx, module, is_errored ? "error" : "namespace");
     return is_errored && !JS_IsException(result) ? JS_Throw(ctx, result) : result;
 }
@@ -1270,7 +1296,7 @@ static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module, bool w
 static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int others)
 {
     bool wants_source = others == NODE_VM_WANTS_SOURCE;
-    if (!wants_source && JS_IsObject(result) && js_is_module_ns(JS_VALUE_GET_OBJ(result)))
+    if (!wants_source && JS_IsObject(result) && (js_is_module_ns(JS_VALUE_GET_OBJ(result)) || lk_module_live_is(result)))
         return js_dup(result);
     if (node_vm_is_module(ctx, result))
         return node_vm_import_module(ctx, result, wants_source);
@@ -1281,7 +1307,7 @@ static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int ot
     }
     if (others != NODE_VM_REJECT_OTHERS && !wants_source && !JS_IsUndefined(result) && !JS_IsNull(result))
         return js_dup(result);
-    return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_NOT_MODULE", "Provided module is not an instance of Module"));
+    return node_vm_throw_import_error(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_NOT_MODULE", "Provided module is not an instance of Module"));
 }
 
 static JSValue node_vm_import_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int others, JSValueConst *data)
@@ -1289,13 +1315,108 @@ static JSValue node_vm_import_settled(JSContext *ctx, JSValueConst this_value, i
     return node_vm_finish_import(ctx, argc ? argv[0] : JS_UNDEFINED, others);
 }
 
-/// Settles the promise of `import()` with what the callback gave: one job finds the namespace, a second one hands it on, as in Bun. The `then` of a promise is not asked.
-static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int others, JSValueConst *resolving_functions)
+enum {
+    NODE_VM_IMPORT_DID_RUN,
+    NODE_VM_IMPORT_REALM,
+    NODE_VM_IMPORT_RESOLVE,
+    NODE_VM_IMPORT_REJECT,
+    NODE_VM_IMPORT_DATA,
+    NODE_VM_IMPORT_FAILED = 1 << 8,
+};
+
+/// The job that settles the promise of `import()` for a context with its own queue. It is in two queues, and the first run counts.
+/// What the context hangs on the promise goes to its own queue, whichever queue this job is in.
+static JSValue node_vm_import_settled_once(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    if (JS_VALUE_GET_BOOL(data[NODE_VM_IMPORT_DID_RUN]))
+        return JS_UNDEFINED;
+    ((JSValue *)data)[NODE_VM_IMPORT_DID_RUN] = JS_TRUE;
+    JSContext *importing = JS_GetFunctionRealm(ctx, data[NODE_VM_IMPORT_REALM]);
+    bool is_rejected = magic & NODE_VM_IMPORT_FAILED;
+    JSValueConst given = argc ? argv[0] : JS_UNDEFINED;
+    JSValue value = is_rejected ? js_dup(given) : node_vm_finish_import(importing, given, magic);
+    if (JS_IsException(value)) {
+        if (JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+            return value;
+        value = JS_GetException(ctx);
+        is_rejected = true;
+    }
+    JSValue settled = JS_Call(importing, data[is_rejected ? NODE_VM_IMPORT_REJECT : NODE_VM_IMPORT_RESOLVE], JS_UNDEFINED, 1, vc(&value));
+    JS_FreeValue(ctx, value);
+    return settled;
+}
+
+/// Calls its first argument, which is bound, with the others.
+static JSValue node_vm_call_bound(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_Call(ctx, argv[0], JS_UNDEFINED, argc - 1, argv + 1);
+}
+
+/// Has the job in the queue of `queue`, whoever settles the promise. A pending promise only looks at the realm of the handler for
+/// that, and a function with data has none: hence a function of `queue` around it.
+static bool node_vm_wait_in_queue_of(JSContext *queue, JSValueConst promise, JSValueConst finish, JSValueConst fail)
+{
+    JSValue call = JS_NewCFunction(queue, node_vm_call_bound, "", 1);
+    if (JS_IsException(call))
+        return false;
+    JSValueConst finishing[] = { JS_UNDEFINED, finish }, failing[] = { JS_UNDEFINED, fail };
+    JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
+    JSValue handlers[] = { js_function_bind(queue, call, countof(finishing), finishing), JS_UNDEFINED };
+    if (!JS_IsException(handlers[0]))
+        handlers[1] = js_function_bind(queue, call, countof(failing), failing);
+    bool waits = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1])
+        && perform_promise_then(queue, promise, vc(handlers), nowhere) >= 0;
+    JS_FreeValue(queue, handlers[0]);
+    JS_FreeValue(queue, handlers[1]);
+    JS_FreeValue(queue, call);
+    return waits;
+}
+
+/// A context with its own queue runs the job there during an evaluation, and the main queue does outside of one. For a module it
+/// is always the main queue: that of the context would run it before those that import the module.
+static bool node_vm_wait_in_queues(JSContext *ctx, JSValueConst promise, int others, bool is_of_module, JSValueConst *resolving_functions)
+{
+    JSValueConst data[NODE_VM_IMPORT_DATA] = { JS_FALSE, ctx->promise_ctor, resolving_functions[0], resolving_functions[1] };
+    JSValue finish = JS_NewCFunctionData(ctx, node_vm_import_settled_once, 1, others, countof(data), data);
+    JSValue fail = JS_NewCFunctionData(ctx, node_vm_import_settled_once, 1, NODE_VM_IMPORT_FAILED, countof(data), data);
+    bool waits = !JS_IsException(finish) && !JS_IsException(fail)
+        && (is_of_module || node_vm_wait_in_queue_of(ctx, promise, finish, fail))
+        && node_vm_wait_in_queue_of(lk_realm_default(ctx), promise, finish, fail);
+    JS_FreeValue(ctx, finish);
+    JS_FreeValue(ctx, fail);
+    return waits;
+}
+
+/// Whether nobody could tell `await` from a call of the `then` of this promise: it inherits that of its context, or that of
+/// the main one, also if it was replaced there. A `then` that nobody has read yet is not made. Runs no JavaScript.
+static bool node_vm_is_ordinary_promise(JSContext *ctx, JSValueConst value)
+{
+    if (!JS_IsPromise(value))
+        return false;
+    JSObject *main_prototype = JS_VALUE_GET_OBJ(lk_realm_default(ctx)->class_proto[JS_CLASS_PROMISE]);
+    for (JSObject *object = JS_VALUE_GET_OBJ(value); object && object->class_id != JS_CLASS_PROXY; object = object->shape->proto) {
+        JSProperty *property;
+        JSShapeProperty *found = find_own_property(&property, object, JS_ATOM_then);
+        if (!found)
+            continue;
+        if (object == JS_VALUE_GET_OBJ(value))
+            return false;
+        if (object == main_prototype)
+            return true;
+        int kind = found->flags & JS_PROP_TMASK;
+        return kind == JS_PROP_AUTOINIT || (!kind && JS_IsCFunction(ctx, property->u.value, js_promise_then, 0));
+    }
+    return false;
+}
+
+/// Settles the promise of `import()` with what the callback gave: one job finds the namespace, a second one hands it on, as in Bun.
+/// The `then` of an ordinary promise is not asked.
+static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int others, bool is_of_module, JSValueConst *resolving_functions)
 {
     if (JS_IsException(result))
         return result;
     JSValue functions[2];
-    if (!JS_IsPromise(result)) {
+    if (!node_vm_is_ordinary_promise(ctx, result)) {
         JSValue promise = JS_NewPromiseCapability(ctx, functions);
         if (!JS_IsException(promise)) {
             JS_FreeValue(ctx, JS_Call(ctx, functions[0], JS_UNDEFINED, 1, vc(&result)));
@@ -1306,6 +1427,11 @@ static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int other
         if (JS_IsException(promise))
             return promise;
         result = promise;
+    }
+    if (node_vm_realm(ctx)->has_own_queue) {
+        bool is_waiting = node_vm_wait_in_queues(ctx, result, others, is_of_module, resolving_functions);
+        JS_FreeValue(ctx, result);
+        return is_waiting ? JS_UNDEFINED : JS_EXCEPTION;
     }
     JSValue imported = JS_NewPromiseCapability(ctx, functions);
     if (JS_IsException(imported)) {
@@ -1331,6 +1457,17 @@ static bool node_vm_is_default_loader(JSContext *ctx, JSValueConst value)
     return JS_IsSymbol(value) && lk_peek(value) == lk_peek(node_vm_realm(lk_realm_default(ctx))->use_default_loader);
 }
 
+/// For what the `eval` of a context gets from outside. The callback of the context is not asked for it, as in Bun.
+static JSValue node_vm_throw_not_imported(JSContext *ctx, JSValueConst specifier)
+{
+    JSValue message = JS_ConcatString3(ctx, "Could not import the module '", js_dup(specifier), "'.");
+    if (JS_IsException(message))
+        return message;
+    JSValue error = JS_CallConstructor(ctx, ctx->error_ctor, 1, vc(&message));
+    JS_FreeValue(ctx, message);
+    return node_vm_throw_import_error(ctx, error);
+}
+
 /// Asks the callback of the code that runs `import()` during the call, as Bun does.
 static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
@@ -1338,6 +1475,7 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
     LkRuntime *runtime = lk_runtime(ctx);
     LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
     NodeVmRealm *realm = node_vm_realm(ctx);
+    bool is_from_outside = code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]);
     JSValueConst callback = code ? code->slots[NODE_VM_CODE_CALLBACK] : realm->importer;
     bool is_default = code ? node_vm_is_default_loader(ctx, callback) : !realm->is_context;
     if (is_default && state->default_import)
@@ -1345,7 +1483,9 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
     size_t mark = lk_scope_open(runtime);
     JSValue outcome;
     if (!JS_IsFunction(ctx, callback)) {
-        outcome = JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING", NODE_VM_NO_IMPORT_CALLBACK));
+        outcome = is_from_outside
+            ? node_vm_throw_not_imported(ctx, specifier)
+            : node_vm_throw_import_error(ctx, lk_error_with_code(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING", NODE_VM_NO_IMPORT_CALLBACK));
     } else {
         JSValue arguments[] = {
             js_dup(specifier),
@@ -1357,11 +1497,12 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
         for (size_t i = 0; i < countof(arguments); i++)
             JS_FreeValue(ctx, arguments[i]);
         int others = JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE;
-        if (code && node_vm_is_module(ctx, code->slots[NODE_VM_CODE_OWNER]))
+        bool is_of_module = code && node_vm_is_module(ctx, code->slots[NODE_VM_CODE_OWNER]);
+        if (is_of_module)
             others = NODE_VM_REJECT_OTHERS;
         if (phase == JS_IMPORT_PHASE_SOURCE)
             others = NODE_VM_WANTS_SOURCE;
-        outcome = node_vm_wait_for_import(ctx, result, others, resolving_functions);
+        outcome = node_vm_wait_for_import(ctx, result, others, is_of_module, resolving_functions);
     }
     lk_scope_close(runtime, mark);
     return JS_IsException(outcome) ? -1 : 0;
@@ -1638,6 +1779,8 @@ static void node_vm_decorate_pending(JSContext *ctx)
     if (JS_IsError(error) && lk_error_throw_site(ctx, error, &thrower, &line, &column)) {
         JSFunctionBytecode *function = JS_GetFunctionBytecode(thrower);
         LkInstance *code = node_vm_is_eval(ctx, function) ? NULL : node_vm_code_of(ctx->rt, function);
+        if (code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]))
+            code = NULL;
         JSValue url = code ? js_dup(code->slots[NODE_VM_CODE_FILENAME]) : function ? JS_AtomToString(ctx, function->filename) : JS_NewString(ctx, "[native code]");
         if (JS_IsEmptyString(url)) {
             JS_FreeValue(ctx, url);
@@ -1662,9 +1805,19 @@ static void node_vm_decorate_pending(JSContext *ctx)
         JS_Throw(ctx, error);
 }
 
+static void node_vm_ensure_pending_has_stack(JSContext *ctx)
+{
+    if (!JS_HasException(ctx) || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+        return;
+    JSValue error = JS_GetException(ctx);
+    lk_error_ensure_stack(ctx, error);
+    JS_Throw(ctx, error);
+}
+
 /// Decorates the SyntaxError that is pending after a source did not compile.
 static void node_vm_decorate_syntax_error(JSContext *ctx, JSValueConst url, JSValueConst text, const char *utf8, const NodeVmFailure *failure, int reported_line, int padding)
 {
+    node_vm_ensure_pending_has_stack(ctx);
     if (!failure->has_position || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         return;
     JSValue error = JS_GetException(ctx);
@@ -2801,8 +2954,10 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
     JS_FreeAtom(ctx, name);
     js_free(ctx, input);
     JS_FreeCString(ctx, bytes);
-    if (JS_IsException(owner))
+    if (JS_IsException(owner)) {
+        node_vm_ensure_pending_has_stack(realm);
         return false;
+    }
     node_vm_module_put(ctx, instance, NODE_VM_MODULE_DEFINITION, owner);
     node_vm_module_put(ctx, instance, NODE_VM_MODULE_META, JS_UNDEFINED);
     return true;
@@ -3003,6 +3158,7 @@ static bool node_vm_link_graph(JSContext *ctx, LkInstance *root)
     }
     if (!is_linked && has_begun && !JSC__JSGlobalObject__hasPendingTerminationException(ctx)) {
         JSValue error = JS_GetException(ctx);
+        lk_error_ensure_stack(realm, error);
         for (size_t i = 0; i < graph.length; i++)
             if (node_vm_definition(graph.modules[i])->status == JS_MODULE_STATUS_UNLINKED && !node_vm_module_compile(ctx, graph.modules[i]))
                 JSGlobalObject__clearExceptionExceptTermination(ctx);

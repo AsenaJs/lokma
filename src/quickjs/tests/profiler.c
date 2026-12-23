@@ -242,6 +242,79 @@ static void a_stack_trace_shows_whole_and_displayed_names(void)
     profiler_log_stop(rt, PROFILER_JSC_LOG);
 }
 
+static void precise_coverage(void)
+{
+    define("startPreciseCoverage", jsFunction_startPreciseCoverage, 0);
+    define("stopPreciseCoverage", jsFunction_stopPreciseCoverage, 0);
+    define("collectPreciseCoverage", jsFunction_collectPreciseCoverage, 0);
+    CHECK(holds("collectPreciseCoverage() === null"));
+    js("startPreciseCoverage()");
+    static const char *const source =
+        "function classify(n) { if (n < 0) { return 'negative'; } return 'positive'; }\n"
+        "function parameter(v = one()) { return v; }\n"
+        "function chain(o) { return o?.a(one()); }\n"
+        "function assign(o) { o.a ||= one(); return o; }\n"
+        "function* generator() { yield 1; one(); }\n"
+        "function neverCalled() { return 3; }\n"
+        "function cases(n) { switch (n) { case 1: n = 2; break; case 7: n = 3; default: n = 4 } try { n++ } catch (e) { n-- } finally { n = 1 } "
+        "for (let i = 0; i < n; i++) { if (i > 100) break; } while (n > 5) n--; do { n++ } while (n < 2); return n ? 'y' : 'n' }\n"
+        "const one = () => 1;\n"
+        "classify(1); classify(2); parameter(1); parameter(); chain(); assign({ a: 1 }); generator().next(); cases(3); /* \xc3\xa9 */";
+    run_file(source, "file:///counted.js");
+    give("source", lk_own(ctx, JS_NewString(ctx, source)));
+    CHECK(holds("globalThis.script = JSON.parse(collectPreciseCoverage()).find(s => s.url === 'file:///counted.js'),"
+                "script.sourceLength === source.length"));
+    CHECK(holds("globalThis.text = ([start, end, count]) => count + ':' + source.slice(start, end),"
+                "globalThis.blocks = script.blocks.map(text), globalThis.functions = script.functions.map(text), true"));
+    CHECK(holds("blocks[0] === '1:' + source && functions.length === 8"));
+    CHECK(holds("blocks.includes(\"0:{ return 'negative'; }\") && blocks.includes(\"2:function classify(n) { if (n < 0) { return 'negative'; } return 'positive'; }\")"));
+    CHECK(holds("blocks.includes('1: one()') && blocks.includes('0:?.a(one())') && blocks.includes('0: one()') && blocks.includes('0: one(); ')"));
+    CHECK(holds("blocks.includes('0:case 1: n = 2; break;') && blocks.includes('0:case 7: n = 3;') && blocks.includes('1:default: n = 4')"));
+    CHECK(holds("blocks.includes('0: catch (e) { n-- }') && blocks.includes(\"0: : 'n'\") && blocks.includes('0:break;') && blocks.includes('0:n--;')"));
+    CHECK(holds("functions.includes('0:function neverCalled() { return 3; }') && functions.includes('1:() => 1')"));
+    static const char *const shapes =
+        "function after(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\n"
+        "function other(x) { if (x) { x++ } else { x-- } do { x++ } while (x < 3); return g(); function g() {} }\n"
+        "function* notResumed() { yield 4; }\n"
+        "class Held { static { notResumed; } }\n"
+        "after(1); other(1); notResumed();";
+    run_file(shapes, "file:///shapes.js");
+    give("shapes", lk_own(ctx, JS_NewString(ctx, shapes)));
+    CHECK(holds("globalThis.shaped = JSON.parse(collectPreciseCoverage()).find(s => s.url === 'file:///shapes.js').blocks"
+                ".map(([start, end, count]) => count + ':' + shapes.slice(start, end)), true"));
+    CHECK(holds("shaped.includes('0:\\n  return 2;\\n') && shaped.includes('0: else { x-- }') && shaped.includes('1: while (x < 3);')"));
+    CHECK(holds("shaped.includes('1:function* notResumed() { yield 4; }') && shaped.includes('1:static { notResumed; }')"));
+    CHECK(holds("!shaped.some(range => range.startsWith('0: function g()'))"));
+    static const char *const adjacent =
+        "function fallback(v=()=>1){v();v()}fallback();\n"
+        "var arm=1?()=>2:0;arm();arm();arm();\n"
+        "var unused=1?()=>3:0;\n"
+        "var either;either||=(a=()=>4)=>a();either();either();\n"
+        "async function waits(p){for await(const x of p){x}after()}waits([new Promise(()=>{})]);\n"
+        "const [element = absent(1)] = [1];\n"
+        "(({ property } = absent(2)) => property)({});\n"
+        "const [[inner] = absent(3)] = [[1]];\n"
+        "const [taken = Object(4)] = [];";
+    run_file(adjacent, "file:///adjacent.js");
+    give("adjacent", lk_own(ctx, JS_NewString(ctx, adjacent)));
+    CHECK(holds("globalThis.beside = JSON.parse(collectPreciseCoverage()).find(s => s.url === 'file:///adjacent.js').blocks"
+                ".map(([start, end, count]) => count + ':' + adjacent.slice(start, end)),"
+                "globalThis.only = text => beside.filter(range => range.slice(range.indexOf(':') + 1) === text).join(), true"));
+    CHECK(holds("only('()=>1') === '2:()=>1' && only('()=>2') === '3:()=>2' && only('()=>3') === '0:()=>3'"));
+    CHECK(holds("only('()=>4') === '2:()=>4' && only('(a=()=>4)=>a()') === '2:(a=()=>4)=>a()' && only('after()') === '0:after()'"));
+    CHECK(holds("[1, 2, 3].every(n => only(` absent(${n})`) === `0: absent(${n})`) && !beside.includes('0: Object(4)')"));
+    js("startPreciseCoverage(); stopPreciseCoverage()");
+    run_file("function late() {}", "file:///late.js");
+    CHECK(holds("JSON.parse(collectPreciseCoverage()).some(s => s.url === 'file:///late.js')"));
+    js("delete globalThis.shaped; delete globalThis.shapes; delete globalThis.adjacent; delete globalThis.beside; delete globalThis.only");
+    js("stopPreciseCoverage()");
+    run_file("function uncounted() {}", "file:///uncounted.js");
+    CHECK(holds("!JSON.parse(collectPreciseCoverage()).some(s => s.url === 'file:///uncounted.js')"));
+    js("startPreciseCoverage()");
+    CHECK(holds("(() => { try { eval('(') } catch {} return true })()"));
+    js("stopPreciseCoverage(); delete globalThis.script; delete globalThis.blocks; delete globalThis.functions; delete globalThis.source");
+}
+
 static void closures_of_one_function_show_their_own_displayed_names(void)
 {
     define("startSamplingProfiler", lk_profiler_start_sampling, 1);
@@ -553,6 +626,7 @@ static void ends_with_a_profiler_running(void)
 RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "the V8 form names what holds what", v8_form_names_what_holds_what },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
+    { "precise coverage", precise_coverage },
     { "the process of a realm has its own class", the_process_of_a_realm_has_its_own_class },
     { "fields of native code have names", fields_of_native_code_have_names },
     { "arguments and counting", arguments_and_counting },

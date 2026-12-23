@@ -778,7 +778,10 @@ impl ExitHandler {
     pub(crate) extern "C" fn Bun__VM__entryRootKey(
         vm: &VirtualMachine,
     ) -> bun_core::StringView<'_> {
-        if !vm.disables_transpilation() && vm.main_entry_point.get() == MainEntryPoint::File {
+        if !vm.disables_transpilation()
+            && vm.main_entry_point.get() == MainEntryPoint::File
+            && !Lokma__runsWithoutParser(vm.global())
+        {
             bun_core::StringView::static_(MAIN_FILE_NAME)
         } else {
             // With no entry module there is no root, and no key matches.
@@ -820,7 +823,9 @@ impl ExitHandler {
         }
         let exit_code = vm.exit_handler.exit_code.get();
         let global = vm.global();
-        let _ = crate::process::dispatch_on_before_exit(global, exit_code);
+        let _ = jsc::from_js_host_call_generic(global, || {
+            crate::process::dispatch_on_before_exit(global, exit_code)
+        });
     }
 }
 
@@ -2685,6 +2690,7 @@ unsafe extern "C" {
         global: &JSGlobalObject,
         entry_point: BuiltinEntryPoint,
     ) -> Option<&JSInternalPromise>;
+    safe fn Lokma__runsWithoutParser(global: &JSGlobalObject) -> bool;
     safe fn NodeModuleModule__callOverriddenRunMain(
         global: &JSGlobalObject,
         argv1: JSValue,
@@ -3209,7 +3215,8 @@ impl VirtualMachine {
             }
             jsc::from_js_host_call_generic(global, || Bun__loadBuiltinEntryPoint(global, builtin))?
                 .ok_or(crate::CrateError::JSError)?
-        } else if self.main_entry_point.get() != MainEntryPoint::File
+        } else if (self.main_entry_point.get() != MainEntryPoint::File
+            || Lokma__runsWithoutParser(global))
             && !self.disables_transpilation()
         {
             // The path is the key of the module: there is nothing to resolve.

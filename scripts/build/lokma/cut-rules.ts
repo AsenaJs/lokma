@@ -11,20 +11,23 @@
  * | `w:emit` | the program or JavaScript that stays has the word anywhere |
  * | `q:http2` | the program itself has the word anywhere |
  * | `g:fetch`, `g:*` | it is used as a global |
- * | `n:WebSocket`, `n:*` | the same, but in a built-in module only where it reads the native one |
+ * | `n:WebSocket`, `n:*` | the same, but in a built-in module only where it reads the native one, and in the program only if more than its constants are read |
  * | `p:Bun.serve`, `p:Bun.*` | it is read from `Bun`, `process` or `console` |
  * | `b:toClass` | a built-in module uses `$toClass` |
  * | `x:node:fs:readFile`, `x:node:fs:*` | it is taken from what a built-in module exports |
  * | `i:fs`, `i:*` | the program imports the module |
  * | `m:node:fs` | the built-in module stays |
- * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
+ * | `task:12`, `timer:3`, `poll:5` | code that stays makes a task, a timer or a file poll with the tag (`src/lokma/marks`) |
+ * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
+ * | `build:texts` | the built-in modules of the runtime are texts |
+ * | `build:serves` | an entry point exports something that `bun:main` may serve |
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, pathsIn } from "./cut-text.ts";
+import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn } from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -57,7 +60,7 @@ export interface Rules {
   conditions: Condition[];
   /** A node that stays only when one of the words is known, whatever refers to it. Without a word it never stays. */
   guards: Map<number, number[]>;
-  /** For a function in a table, the name of its first row: an error can say it. */
+  /** For a function that a program can name, what an error says of it: `nameInError` of it. */
   names: Map<number, string>;
   builtins: BuiltinRule[];
   /** Whether the rows of the built-in modules have bytecode, and not the texts that LOKMA_BUILTIN_TEXTS=1 keeps. */
@@ -84,6 +87,7 @@ type TableKind =
   | "native modules"
   | "builtins"
   | "class list"
+  | "members"
   | "repl";
 
 interface TableShape {
@@ -116,28 +120,41 @@ const objectOf: Record<string, string> = {
   vm_console_functions: "p:console.",
   vm_globals: "g:",
   vm_more_globals: "g:",
+  "lk_intl_define.intl": "g:",
   "vm_define_natives.natives": "g:",
 };
+
+const engineFunctionLists =
+  /^(intl_format_(number|bigint|date|string)_functions|lk_temporal_define_date\.temporal_date_functions)$/;
+
+const calledMembers = new Set(["inspect", "toLocaleString", "toString"]);
 
 const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop/;
+const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_simdutf_use_fast$|^lk_parser_use$|::fix_dead_code_elimination$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
   /::exec_|bun_create|bun_info|getcompletes|print_version|print_revision|HelpCommand|::which|load_program_file/;
-const dispatchers: [name: string, word: string][] = [
+const dispatchers: [name: string, word: string, onlyMarked?: boolean][] = [
   ["bun_runtime::dispatch::run_task", "task:"],
   ["bun_jsc.__bun_release_task_unrun", "task:"],
   ["bun_runtime::dispatch::fire_timer", "timer:"],
+  ["bun_io.__bun_run_io", "poll:", true],
 ];
-const marks: Record<string, string> = { lokma_made_task: "task:", lokma_made_timer: "timer:" };
+const marks: Record<string, string> = {
+  lokma_made_task: "task:",
+  lokma_made_timer: "timer:",
+  lokma_made_poll: "poll:",
+};
 
 function shapeOf(label: string, size: number): TableShape | undefined {
   const prefix = objectOf[label];
   if (label === "vm_console_functions") return { kind: "functions", stride: 16, prefix: prefix! };
+  if (engineFunctionLists.test(label)) return { kind: "functions", stride: 32, prefix: "w:" };
+  if (/^node_buffer_(prototype|constructor)_members$/.test(label)) return { kind: "members", stride: 32, prefix: "w:" };
   if (prefix !== undefined) return { kind: "properties", stride: 32, prefix };
   if (label === "vm_module_globals") return { kind: "repl", stride: 32, prefix: "" };
   if (/^bindgen_.*_(prototype|constructor|functions|own|properties)$/.test(label) && size % 32 === 0)
@@ -182,7 +199,7 @@ class RuleBuilder {
   readonly #learns = new Map<number, Set<number>>();
   readonly #conditions: Condition[] = [];
   readonly #guards = new Map<number, number[]>();
-  readonly #names = new Map<number, string>();
+  readonly #names = new Map<number, { name: string; prefix: string }>();
   readonly #builtins = new Map<string, BuiltinRule>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
   #nodeCount: number;
@@ -227,8 +244,10 @@ class RuleBuilder {
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
     this.#addQuestionsForClasses();
     this.#addNativeLoads(loads);
+    this.#addAliases();
+    if (!this.#hasBytecode()) this.#learn(this.#always(), "build:texts");
     this.#addStart();
-    for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
+    for (const [name, prefix, onlyMarked] of dispatchers) this.#addDispatcher(name, prefix, onlyMarked);
     this.#addGuards();
     return this.#finish();
   }
@@ -345,7 +364,13 @@ class RuleBuilder {
         if (kind === "class list" || isText) continue;
         this.#edge(text === undefined ? row.node : table, reference.target);
         if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
-          this.#names.set(reference.target, row.name);
+          this.#names.set(reference.target, { name: row.name, prefix });
+      }
+      if (kind === "members") {
+        const isBuiltin = !row.fields.some(field => field.at === 16);
+        if (row.name === undefined || isBuiltin || calledMembers.has(row.name)) this.#edge(table, row.node);
+        else this.#when(table, [prefix + row.name], row.node);
+        if (isBuiltin && row.name !== undefined) this.#load(row.node, row.name, ["*"]);
       }
       if (kind === "properties" || kind === "functions" || kind === "bindings" || kind === "classes") {
         const isAlways =
@@ -367,6 +392,21 @@ class RuleBuilder {
       if (kind === "classes" && row.kind === bindgenBuiltin) this.#load(row.node, text, ["*"]);
       if (kind === "classes" && row.kind === bindgenAlias)
         for (const other of rows) if (other.name === text) this.#edge(row.node, other.node);
+    }
+  }
+
+  #addAliases(): void {
+    const table = this.#byLabel.get("node_buffer_aliases");
+    if (table === undefined) return;
+    const texts = [...this.#references[table]!]
+      .sort((a, b) => a.offset - b.offset)
+      .map(reference => this.#textAt(this.#addressOf(table, reference) ?? 0));
+    for (let at = 0; at + 1 < texts.length; at += 2) {
+      const [alias, original] = [texts[at], texts[at + 1]];
+      if (alias === undefined || original === undefined) this.#fail("an alias of `Buffer` has no text");
+      const node = this.#node();
+      this.#when(this.#always(), ["w:" + alias], node);
+      this.#learn(node, "w:" + original);
     }
   }
 
@@ -569,7 +609,12 @@ class RuleBuilder {
    * read from the machine code. One that is not reached from a single arm counts always, and so do all of them where the
    * code does not have the shape that is known.
    */
-  #addDispatcher(name: string, prefix: string): void {
+  #addDispatcher(name: string, prefix: string, onlyMarked = false): void {
+    const marked = new Set(
+      this.#references.flatMap(references =>
+        references.flatMap(({ mark }) => (mark !== undefined && marks[mark.name] === prefix ? [mark.number] : [])),
+      ),
+    );
     const node = this.#functionNamed(name);
     const arms = armsOf(this.input, this.#linked, this.#graph.address[node]!, this.#graph.size[node]!);
     if (arms === undefined) {
@@ -580,7 +625,8 @@ class RuleBuilder {
     for (const { offset, target } of this.#references[node]!) {
       const tags = arms(this.#graph.address[node]! + offset);
       const before = tagsOf.get(target);
-      if (tags === undefined || before === "always") tagsOf.set(target, "always");
+      if (tags === undefined || before === "always" || (onlyMarked && tags.some(tag => !marked.has(tag))))
+        tagsOf.set(target, "always");
       else tagsOf.set(target, new Set([...(before ?? []), ...tags]));
     }
     this.#makeExplicit(node, ({ target }) => tagsOf.get(target) === "always");
@@ -631,9 +677,20 @@ class RuleBuilder {
         return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
       });
       add(node, subjects.map(conditionOf));
+      this.#nameConstructor(node);
     }
     for (const { pattern, matches } of guards)
       if (matches === 0) console.log(`rules for a cut: nothing fits the condition ${pattern.source.slice(0, 80)}`);
+  }
+
+  /**
+   * A class whose constants are read stays without its native code, and its constructor can still be reached: it throws
+   * with the name of the class where a `n:` word keeps it.
+   */
+  #nameConstructor(node: number): void {
+    const name = this.#allNames[node]!.map(classOfConstructor).find(name => name !== undefined);
+    if (name !== undefined && this.#guards.get(node)?.includes(this.#word("n:" + name)))
+      this.#names.set(node, { name, prefix: "n:" });
   }
 
   #finish(): Rules {
@@ -641,6 +698,7 @@ class RuleBuilder {
       ...this.#conditions.flatMap(condition => condition.words),
       ...[...this.#guards.values()].flat(),
     ]);
+    const words = [...this.#words.keys()];
     const kept = [...this.#words].filter(([, number]) => heard.has(number));
     const renumbered = new Map(kept.map(([, old], number) => [old, number]));
     const renumber = (words: Iterable<number>) => [...words].flatMap(word => renumbered.get(word) ?? []);
@@ -653,7 +711,12 @@ class RuleBuilder {
       learns: new Map([...this.#learns].map(([node, words]) => [node, new Set(renumber(words))])),
       conditions: this.#conditions.map(condition => ({ ...condition, words: renumber(condition.words) })),
       guards: new Map([...this.#guards].map(([node, words]) => [node, renumber(words)])),
-      names: this.#names,
+      names: new Map(
+        [...this.#names].map(([node, { name, prefix }]) => {
+          const guard = this.#guards.get(node)?.map(number => words[number]!);
+          return [node, nameInError(name, prefix, guard)];
+        }),
+      ),
       builtins: [...this.#builtins.values()],
       hasBytecode: this.#hasBytecode(),
       stubs: {

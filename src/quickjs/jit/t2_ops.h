@@ -87,7 +87,7 @@ T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_
 T2_OP(ref) { SD = js_dup(*sf->closure_refs[B]->pvalue); NEXT; }
 T2_OP(ref_check) {
     JSValue v = *sf->closure_refs[B]->pvalue;
-    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
     NEXT;
 }
@@ -388,7 +388,7 @@ T2_OP(in) {
     if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(right);
         if (likely(p->shape == ic->way[0].shape)
-            && likely((T2_TAG(left) == JS_TAG_SYMBOL || T2_TAG(left) == JS_TAG_STRING)
+            && likely(t2_is_plain_name(left)
                       && ctx->rt->atom_array[ic->way[0].atom] == JS_VALUE_GET_PTR(left))) {
             bool r = ic->way[0].offset != 0;
             if (OWNED_A) FREE(left);
