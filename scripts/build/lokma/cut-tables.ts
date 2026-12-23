@@ -676,7 +676,7 @@ export function writeCutTables(
 ): { rules: Rules; references: Reference[][] } | undefined {
   if (graph.format !== "elf" || graph.isArm64) return undefined;
   const elf = openElf(executable, "r");
-  if (elf === undefined) throw new BuildError(`${executable} is not an ELF file`);
+  if (elf === undefined) return undefined;
   const linked = new Linked(elf, executable);
   closeSync(elf.fd);
   const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];

@@ -117,6 +117,7 @@ AsenaJS through the reader of the bytecode: 10,738,272 bytes in place of 18,315,
 - **One failure was silent:** an uncaught error printed nothing and the program ended with 0, because native code asks `process` for `emit` and got a stub that throws.
 - Rust asks for a class by its number (`constructorForClass(31)`). No linker sees that edge. It should name the class.
 - The engine calls `toString`, `valueOf`, `toJSON` and `then` without the program naming them.
+- Text that only looks like a use keeps megabytes. A built-in function with a parameter `process` counted as one that hands the whole object on, so `process.on` brought the standard streams, `node:fs` and `node:net`: 10.2 MB in place of 5.0 [M]. `Url.prototype = {}` kept the old parser of URLs behind every `util.inspect`, and `Function.prototype` the parser of the engine. The other way round, `console.log(new URL(…))` failed: a condition asked for words of the program, and native code had made the object that prints itself with `util.inspect`.
 - C passes module names through helpers, so the text stands in another function than the call.
 
 ## 6. Techniques of others

@@ -43,6 +43,8 @@ never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
 never	^<?bun_runtime::(bake::|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
+never	^lokma_command_line_use$
+p:process.stderr	^lk_stream_of_errors_use$
 never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$
 p:Bun.plugin	^module_mock|^lk_module_mock
 #
@@ -69,8 +71,8 @@ g:ReadableStream g:WritableStream g:TransformStream g:Response g:Request g:Blob 
 w:localeCompare g:Intl	^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))
 q:asyncIterator p:console.*	^mod:asyncIterator$
 g:Blob g:File g:Response g:Request p:Bun.file g:fetch m:node:fs p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:Bun.serve p:Bun.spawn p:Bun.write p:Bun.stdin p:Bun.stdout p:Bun.stderr p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles q:blob g:FormData g:HTMLRewriter n:WebSocket m:ws m:undici m:node:buffer	^<?bun_runtime::webcore::(blob|body|response|request)
-q:custom p:Bun.inspect m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel q:on q:once q:addListener q:prependListener q:nodejs q:styleText m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^Zig__GlobalObject__utilInspect|^mod:internal:util/inspect$
-p:process.nextTick p:process.on p:process.once p:process.emitWarning	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
+q:nodejs p:Bun.inspect q:styleText m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^Zig__GlobalObject__utilInspect|^mod:(internal:util/inspect|stylizeWithNoColor|getStylizeWithColor)$
+p:process.nextTick p:process.on p:process.once p:process.emitWarning g:setTimeout g:setInterval m:node:timers m:node:timers/promises q:addEventListener g:MessageChannel g:MessagePort g:Worker m:node:worker_threads m:node:crypto m:node:child_process p:Bun.redis p:Bun.RedisClient p:process.binding p:process.execve p:process.send build:options	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.color	^<?&?\[?bun_css::
@@ -83,7 +85,6 @@ p:console.Console	^vm_console_constructor$
 g:Bun p:process.mainModule	^createBunObject$
 g:crypto m:node:crypto	^CryptoObject__create$
 g:File m:node:buffer	^createJSDOMFileConstructor$
-q:custom p:Bun.inspect q:styleText m:node:util q:nodejs m:node:assert m:node:child_process m:node:diagnostics_channel m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^mod:(stylizeWithNoColor|getStylizeWithColor)$
 m:node:net m:node:tls q:trace_events q:createTracing m:node:http m:node:https m:node:trace_events m:node:worker_threads m:node:inspector	^mod:(internal:|node:)trace_events
 g:Worker w:MessageChannel i:worker_threads m:node:v8 m:node:inspector	^mod:node:worker_threads
 g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)

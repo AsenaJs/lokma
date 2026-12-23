@@ -1,3 +1,7 @@
+static char operations[1024];
+struct T2Builder;
+static void note_operations(const struct T2Builder *t);
+#define T2_MAKES(builder) note_operations(builder)
 #include "harness.h"
 
 #include <time.h>
@@ -28,6 +32,31 @@ static const char properties[] = {
 
 static const char names[] = {
 #embed "jit/names.js"
+    , 0
+};
+
+static const char conditions[] = {
+#embed "jit/conditions.js"
+    , 0
+};
+
+static const char lent[] = {
+#embed "jit/lent.js"
+    , 0
+};
+
+static const char empty[] = {
+#embed "jit/empty.js"
+    , 0
+};
+
+static const char loops_and_closures[] = {
+#embed "jit/loops.js"
+    , 0
+};
+
+static const char random_loops[] = {
+#embed "jit/loops-random.js"
     , 0
 };
 
@@ -150,6 +179,76 @@ static void nothing_is_wrong_in_the_corners(void)
 static void nothing_is_wrong_with_the_properties(void)
 {
     says_with_each_setting(properties, "properties.js", "nothing wrong with the properties");
+}
+
+static void no_condition_goes_wrong(void)
+{
+    says_with_each_setting(conditions, "conditions.js", "every condition is right");
+}
+
+static void what_is_lent_stays(void)
+{
+    says_with_each_setting(lent, "lent.js", "nobody takes what is lent");
+}
+
+/// A live binding of a module has no value of its own: each read calls a function, whose result nobody else holds.
+static void a_live_binding_is_read_each_time(void)
+{
+    static const uint32_t settings[] = { NEVER, 1 };
+    static const struct { const char *use, *expected; int reads; } uses[] = {
+        { "() => bound.id", "number", 1 }, { "() => 'id' in bound", "true", 1 }, { "() => { if ('id' in bound) return 1; return 2; }", "1", 1 },
+        { "() => bound === bound", "false", 2 }, { "() => typeof bound", "object", 1 }, { "() => (bound ? 1 : 2)", "1", 1 }, { "() => (bound == null ? 1 : 2)", "2", 1 },
+        { "() => bound['i' + 'd'] > 0", "true", 1 }, { "() => bound instanceof Object", "true", 1 }, { "() => [bound, bound].length", "2", 2 }, { "() => { const mine = bound; return mine === mine; }", "true", 1 },
+    };
+    for (size_t i = 0; i < countof(uses) * countof(settings); i++) {
+        const char *use = uses[i / countof(settings)].use, *expected = uses[i / countof(settings)].expected;
+        char source[512];
+        translate_after(settings[i % countof(settings)]);
+        snprintf(source, sizeof(source), "(() => { const use = %s; let bound = 1; return use; })()", use);
+        JSValue function = JS_Eval(ctx, source, strlen(source), "live.js", JS_EVAL_TYPE_GLOBAL);
+        JSValue reads = JS_Eval(ctx, "globalThis.reads = 0; () => ({ id: ++reads })", 45, "live.js", JS_EVAL_TYPE_GLOBAL);
+        JSVarRef *variable = JS_VALUE_GET_OBJ(function)->u.func.var_refs[0];
+        CHECK(variable->is_detached && variable->pvalue == &variable->value);
+        set_value(ctx, &variable->value, reads);
+        variable->pvalue = (JSValue *)&js_live_binding;
+        for (int turn = 1; turn <= 5; turn++) {
+            JSValue ret = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+            const char *text = JS_ToCString(ctx, ret);
+            CHECK(text && (!strcmp(expected, "number") ? JS_IsNumber(ret) && atoi(text) == turn : !strcmp(text, expected)));
+            JS_FreeCString(ctx, text);
+            JS_FreeValue(ctx, ret);
+            snprintf(source, sizeof(source), "reads === %d", turn * uses[i / countof(settings)].reads);
+            CHECK(holds(source));
+        }
+        CHECK((JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL) == (settings[i % countof(settings)] != NEVER));
+        JS_FreeValue(ctx, function);
+    }
+    translate_after(1);
+}
+
+static void nothing_is_wrong_in_the_loops(void)
+{
+    says_with_each_setting(loops_and_closures, "loops.js", "nothing wrong in the loops");
+}
+
+/// The number is the digest of what `bun loops-random.js 1 200` of the stock Bun prints, without the newline at its end.
+static void closures_see_the_variables_of_bun(void)
+{
+    static const uint32_t settings[] = { NEVER, 1, 7 };
+    for (size_t i = 0; i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], random_loops, "loops-random.js", JS_EVAL_TYPE_GLOBAL, 1, 200);
+        uint32_t digest = 2166136261u;
+        for (const char *p = seen; p && *p; p++)
+            digest = (digest ^ (uint8_t)*p) * 16777619u;
+        CHECK(digest == 208182744u);
+        free(seen);
+    }
+    translate_after(1);
+}
+
+static void variables_hold_what_they_get(void)
+{
+    says_with_each_setting(empty, "empty.js", "every variable holds its value");
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -454,9 +553,80 @@ static void a_loop_is_translated_while_it_runs(void)
     translate_after(1);
 }
 
+/// Keeps the operations of the last function that was translated, without the questions that only a debug build asks.
+static void note_operations(const T2Builder *t)
+{
+    static const char *const names[] = {
+#define X_(name) [T2O_##name] = #name,
+        T2_LIST(X_)
+#undef X_
+    };
+    char *at = operations;
+    *at = 0;
+    for (uint32_t i = 0; i + T2_WORDS < t->word_count; i += T2_WORDS) {
+        const uint64_t *word = t->words + i;
+        if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
+            continue;
+        size_t room = operations + sizeof(operations) - at;
+        int length = snprintf(at, room, "%s%s", at == operations ? "" : " ", names[word[0]]);
+        if (length < 0 || (size_t)length >= room)
+            break;
+        at += length;
+    }
+}
+
+/// Which operations a function becomes. A thought of the translator that is no longer taken changes nothing that a script could see.
+static const struct { const char *source, *operations; } becomes[] = {
+    /// Conditions of several parts and questions about two values are jumps, and nothing is kept to be asked again.
+    { "(a, b) => { if (a || b) return 1; return 2; }", "jtrue jntrue return_imm return_imm" },
+    { "(a, b) => { if (!a || typeof a !== 'object') return 1; return 2; }", "jntrue jtype return_imm return_imm" },
+    { "(k, o) => { if (k in o) return 1; return 2; }", "jnin return_imm return_imm" },
+    { "(v, C) => { if (!(v instanceof C)) return 1; return 2; }", "jinstanceof return_imm return_imm" },
+    { "(k, o) => k in o", "in return" },
+    { "() => !0", "return_imm" },
+    { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+    /// A captured variable that is only looked at is lent, any other gets a count.
+    { "captured => k => k in captured", "ref_lend in return" },
+    { "captured => k => captured === k", "ref_lend seq_ss return" },
+    { "captured => k => captured[k]", "ref_lend element return" },
+    { "captured => f => f(captured)", "ref dup call return" },
+    { "captured => k => captured + k", "ref add_ss return" },
+    { "captured => o => captured === o.x", "ref get seq_ss return" },
+    /// The first result of a variable goes straight there, the second one frees what is there.
+    { "o => { const n = o.x; return n; }", "get return_dup" },
+    { "o => { let n = o.x; n = o.y; return n; }", "get get put return_dup" },
+    { "o => { o = o.x; return o; }", "get put return_dup" },
+    { "o => { let n = o; return n; }", "dup return_dup" },
+    { "o => { let n = o(); return n; }", "dup call move return_dup" },
+    { "o => { let n, m = () => n; n = o.x; return m; }", "put_imm put_imm helper helper move get put return_dup" },
+};
+
+static void functions_become_these_operations(void)
+{
+    translate_after(NEVER);
+    for (size_t i = 0; i < countof(becomes); i++) {
+        JSValue function = JS_Eval(ctx, becomes[i].source, strlen(becomes[i].source), "becomes.js", JS_EVAL_TYPE_GLOBAL);
+        if (!strncmp(becomes[i].source, "captured", 8)) {
+            JSValue inner = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+            JS_FreeValue(ctx, function);
+            function = inner;
+        }
+        t2_enabled = true;
+        t2_translate(ctx, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode);
+        t2_enabled = false;
+        bool is_right = !strcmp(operations, becomes[i].operations);
+        CHECK(is_right);
+        if (!is_right)
+            printf("     %s\n     becomes %s\n     and not %s\n", becomes[i].source, operations, becomes[i].operations);
+        JS_FreeValue(ctx, function);
+    }
+    translate_after(1);
+}
+
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
+    { "functions become these operations", functions_become_these_operations },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
@@ -467,7 +637,13 @@ RUN_TESTS(
 #endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
+    { "nothing is wrong in the loops", nothing_is_wrong_in_the_loops },
+    { "closures see the variables of Bun", closures_see_the_variables_of_bun },
     { "a symbol is not its text", a_symbol_is_not_its_text },
+    { "no condition goes wrong", no_condition_goes_wrong },
+    { "what is lent stays", what_is_lent_stays },
+    { "a live binding is read each time", a_live_binding_is_read_each_time },
+    { "variables hold what they get", variables_hold_what_they_get },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
