@@ -76,6 +76,7 @@ class Writable extends Queue<WriteRequest> {
     defineMember(this.prototype, "state", "writable");
     defineMember(this.prototype, "storedError", undefined);
     defineMember(this.prototype, "writer", undefined);
+    defineMember(this.prototype, "controller", undefined);
     defineMember(this.prototype, "inFlightWriteRequest", undefined);
     defineMember(this.prototype, "closeRequest", undefined);
     defineMember(this.prototype, "inFlightCloseRequest", undefined);

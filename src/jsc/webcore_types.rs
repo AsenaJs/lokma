@@ -676,7 +676,7 @@ pub mod store {
             }
         }
 
-        /// `None` for the bytes of [`Self::init_static`], which are read-only.
+        /// `None` for the bytes of [`Self::init_static`] and [`Self::borrow_string`], which are read-only.
         pub fn as_mut_ptr(&mut self) -> Option<*mut u8> {
             match &mut self.storage {
                 Storage::Heap(bytes) => Some(bytes.as_mut_ptr()),

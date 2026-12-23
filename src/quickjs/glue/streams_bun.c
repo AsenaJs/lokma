@@ -313,7 +313,8 @@ static JSValueConst streams_bun_field(JSObject *internal, StreamsBunName name)
     return JS_UNDEFINED;
 }
 
-/// `value` has no reference: a number or a boolean.
+/// `value` has no reference: a number or a boolean. A stream that is locked only in part is not safe to go on with, so
+/// the program ends if there is no memory for the field.
 static void streams_bun_set_field(JSObject *internal, StreamsBunName name, JSValue value)
 {
     JSRuntime *rt = lk_thread_runtime->rt;
@@ -321,8 +322,9 @@ static void streams_bun_set_field(JSObject *internal, StreamsBunName name, JSVal
     JSValue *place = streams_bun_place(internal, atom);
     if (!place) {
         JSProperty *property = add_property(list_entry(rt->context_list.next, JSContext, link), internal, atom, JS_PROP_C_W_E);
-        if (property)
-            property->u.value = value;
+        if (!property)
+            abort();
+        property->u.value = value;
         return;
     }
     JSValue before = *place;

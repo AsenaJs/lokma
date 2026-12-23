@@ -324,7 +324,8 @@ function failStream(stream: Readable, reason: unknown): void {
   const { reader } = stream;
   if (reader === undefined) return;
   const { madeClosedPromise } = reader;
-  native.attachAsyncStack(reason, reader.first?.awaited ?? madeClosedPromise);
+  const awaited = reader.first?.awaited ?? madeClosedPromise;
+  if (awaited !== undefined) native.attachAsyncStack(reason, awaited);
   if (madeClosedPromise !== undefined) rejectAsHandled(madeClosedPromise, reason);
   errorRequests(reader, reason);
 }
