@@ -2355,6 +2355,57 @@ void Bun__stopCPUProfiler(JSRuntime *rt, BunString *out_json, BunString *out_tex
     profiler_log_stop(rt, PROFILER_CPU_LOG);
 }
 
+LkValue jsFunction_startPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
+{
+    JS_SetBlockCounting(ctx->rt, true);
+    return LK_UNDEFINED;
+}
+
+LkValue jsFunction_stopPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
+{
+    JS_SetBlockCounting(ctx->rt, false);
+    return LK_UNDEFINED;
+}
+
+/// The ranges of a script as `[start, end, count]`, or those of its functions as `[start, end, has_run]`.
+static void profiler_put_counted(DynBuf *out, const JSCountedScript *script, bool functions)
+{
+    bool has_one = false;
+    for (int i = 0; i < script->range_count; i++) {
+        const JSCountedRange *range = &script->ranges[i];
+        if (range->start >= range->end || (functions && range->kind != JS_COUNTED_FUNCTION))
+            continue;
+        dbuf_printf(out, "%s[%" PRIu32 ",%" PRIu32 ",%" PRIu32 "]", has_one ? "," : "", range->start, range->end,
+            functions ? range->count > 0 : range->count);
+        has_one = true;
+    }
+}
+
+/// The JSON that `node:inspector` makes the answer of `Profiler.takePreciseCoverage` of, `null` if nothing was counted.
+LkValue jsFunction_collectPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
+{
+    if (!JS_GetCountedScript(ctx->rt, 0))
+        return LK_NULL;
+    DynBuf out;
+    dbuf_init(&out);
+    dbuf_putc(&out, '[');
+    const JSCountedScript *script;
+    for (int i = 0; (script = JS_GetCountedScript(ctx->rt, i)); i++) {
+        dbuf_printf(&out, "%s{\"url\":", i ? "," : "");
+        profiler_put_json_text(&out, script->filename);
+        dbuf_printf(&out, ",\"scriptId\":%d,\"sourceLength\":%" PRIu32 ",\"blocks\":[", i + 1, script->length);
+        profiler_put_counted(&out, script, false);
+        dbuf_putstr(&out, "],\"functions\":[");
+        profiler_put_counted(&out, script, true);
+        dbuf_putstr(&out, "]}");
+    }
+    dbuf_putc(&out, ']');
+    const char *text = profiler_text(&out);
+    JSValue result = JS_NewStringLen(ctx, text, out.size);
+    dbuf_free(&out);
+    return lk_own(ctx, result);
+}
+
 LkValue jsFunction_startCPUProfiler(JSContext *ctx, LkCallFrame *frame)
 {
     Bun__startCPUProfiler(ctx->rt);

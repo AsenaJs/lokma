@@ -574,6 +574,29 @@ JS_EXTERN void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook);
 /// Called with the address of a cell, a text or any other memory of the runtime that is about to be freed, or that has just moved elsewhere. It must not read what is there.
 typedef void JSFreeHook(JSRuntime *rt, void *ptr);
 JS_EXTERN void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook);
+
+typedef enum JSCountedKind {
+    JS_COUNTED_BLOCK,
+    JS_COUNTED_FUNCTION,
+    JS_COUNTED_REST,
+    JS_COUNTED_CHAIN,
+} JSCountedKind;
+/// A part of a source that was run `count` times. `start` and `end` are offsets in UTF-16 units.
+typedef struct JSCountedRange {
+    uint32_t start, end, count;
+    JSCountedKind kind;
+} JSCountedRange;
+/// A source that was parsed while blocks were counted. The first range is all of it.
+typedef struct JSCountedScript {
+    char *filename;
+    uint32_t length;
+    JSCountedRange *ranges;
+    int range_count, range_size;
+} JSCountedScript;
+/// Code that is parsed from now on counts how often each of its parts runs. Code that was parsed before does not.
+JS_EXTERN void JS_SetBlockCounting(JSRuntime *rt, bool is_on);
+/// The sources parsed with counters since the runtime was made. NULL past the last one.
+JS_EXTERN const JSCountedScript *JS_GetCountedScript(JSRuntime *rt, int index);
 JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
 
 JS_EXTERN JSContext *JS_NewContext(JSRuntime *rt);

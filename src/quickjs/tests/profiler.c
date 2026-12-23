@@ -227,6 +227,44 @@ static void a_stack_trace_shows_whole_and_displayed_names(void)
     profiler_log_stop(rt, PROFILER_JSC_LOG);
 }
 
+static void precise_coverage(void)
+{
+    define("startPreciseCoverage", jsFunction_startPreciseCoverage, 0);
+    define("stopPreciseCoverage", jsFunction_stopPreciseCoverage, 0);
+    define("collectPreciseCoverage", jsFunction_collectPreciseCoverage, 0);
+    CHECK(holds("collectPreciseCoverage() === null"));
+    js("startPreciseCoverage()");
+    static const char *const source =
+        "function classify(n) { if (n < 0) { return 'negative'; } return 'positive'; }\n"
+        "function parameter(v = one()) { return v; }\n"
+        "function chain(o) { return o?.a(one()); }\n"
+        "function assign(o) { o.a ||= one(); return o; }\n"
+        "function* generator() { yield 1; one(); }\n"
+        "function neverCalled() { return 3; }\n"
+        "function cases(n) { switch (n) { case 1: n = 2; break; case 7: n = 3; default: n = 4 } try { n++ } catch (e) { n-- } finally { n = 1 } "
+        "for (let i = 0; i < n; i++) { if (i > 100) break; } while (n > 5) n--; do { n++ } while (n < 2); return n ? 'y' : 'n' }\n"
+        "const one = () => 1;\n"
+        "classify(1); classify(2); parameter(1); parameter(); chain(); assign({ a: 1 }); generator().next(); cases(3); /* \xc3\xa9 */";
+    run_file(source, "file:///counted.js");
+    give("source", lk_own(ctx, JS_NewString(ctx, source)));
+    CHECK(holds("globalThis.script = JSON.parse(collectPreciseCoverage()).find(s => s.url === 'file:///counted.js'),"
+                "script.sourceLength === source.length"));
+    CHECK(holds("globalThis.text = ([start, end, count]) => count + ':' + source.slice(start, end),"
+                "globalThis.blocks = script.blocks.map(text), globalThis.functions = script.functions.map(text), true"));
+    CHECK(holds("blocks[0] === '1:' + source && functions.length === 8"));
+    CHECK(holds("blocks.includes(\"0:{ return 'negative'; }\") && blocks.includes(\"2:function classify(n) { if (n < 0) { return 'negative'; } return 'positive'; }\")"));
+    CHECK(holds("blocks.includes('1: one()') && blocks.includes('0:?.a(one())') && blocks.includes('0: one()') && blocks.includes('0: one(); ')"));
+    CHECK(holds("blocks.includes('0:case 1: n = 2; break;') && blocks.includes('0:case 7: n = 3;') && blocks.includes('1:default: n = 4')"));
+    CHECK(holds("blocks.includes('0: catch (e) { n-- }') && blocks.includes(\"0: : 'n'\") && blocks.includes('0:break;') && blocks.includes('0:n--;')"));
+    CHECK(holds("functions.includes('0:function neverCalled() { return 3; }') && functions.includes('1:() => 1')"));
+    js("stopPreciseCoverage()");
+    run_file("function uncounted() {}", "file:///uncounted.js");
+    CHECK(holds("!JSON.parse(collectPreciseCoverage()).some(s => s.url === 'file:///uncounted.js')"));
+    js("startPreciseCoverage()");
+    CHECK(holds("(() => { try { eval('(') } catch {} return true })()"));
+    js("stopPreciseCoverage(); delete globalThis.script; delete globalThis.blocks; delete globalThis.functions; delete globalThis.source");
+}
+
 static void numbers_stay_from_one_snapshot_to_the_next(void)
 {
     js("globalThis.heap = undefined; globalThis.leak = undefined; globalThis.stable = new class Stable { };"
@@ -502,6 +540,7 @@ static void ends_with_a_profiler_running(void)
 RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "the V8 form names what holds what", v8_form_names_what_holds_what },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
+    { "precise coverage", precise_coverage },
     { "process has its own class", process_has_its_own_class },
     { "fields of native code have names", fields_of_native_code_have_names },
     { "arguments and counting", arguments_and_counting },

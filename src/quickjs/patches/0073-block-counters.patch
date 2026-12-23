@@ -1,0 +1,679 @@
+diff --git a/quickjs.c b/quickjs.c
+index 2f385afe565..7512ab5c902 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -460,6 +460,9 @@ struct JSRuntime {
+     int deferred_evaluations;
+     JSCollectionHook *collection_hook;
+     JSFreeHook *free_hook;
++    bool counts_blocks;
++    JSCountedScript **counted;
++    int counted_count, counted_size;
+     JSImportCallFunc *import_call;
+     void *import_call_opaque;
+     JSImportMetaFunc *import_meta;
+@@ -1866,6 +1869,23 @@ void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook)
+     rt->collection_hook = hook;
+ }
+ 
++static void js_free_counted_script(JSRuntime *rt, JSCountedScript *script)
++{
++    js_free_rt(rt, script->filename);
++    js_free_rt(rt, script->ranges);
++    js_free_rt(rt, script);
++}
++
++void JS_SetBlockCounting(JSRuntime *rt, bool is_on)
++{
++    rt->counts_blocks = is_on;
++}
++
++const JSCountedScript *JS_GetCountedScript(JSRuntime *rt, int index)
++{
++    return index >= 0 && index < rt->counted_count ? rt->counted[index] : NULL;
++}
++
+ void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook)
+ {
+     rt->free_hook = hook;
+@@ -3080,6 +3100,11 @@ void JS_SetRuntimeInfo(JSRuntime *rt, const char *s)
+ 
+ void JS_FreeRuntime(JSRuntime *rt)
+ {
++    for (int counted = 0; counted < rt->counted_count; counted++)
++        js_free_counted_script(rt, rt->counted[counted]);
++    js_free_rt(rt, rt->counted);
++    rt->counted = NULL;
++    rt->counted_count = rt->counted_size = 0;
+     struct list_head *el, *el1;
+     bool leak = false;
+     int i;
+@@ -23931,6 +23956,7 @@ typedef struct JSFunctionDef {
+     int func_var_idx; /* variable containing the current function (-1
+                          if none, only used if is_func_expr is true) */
+     int eval_ret_idx; /* variable containing the return value of the eval, -1 if none */
++    int counter_constant;
+     int this_var_idx; /* variable containg the 'this' value, -1 if none */
+     int new_target_var_idx; /* variable containg the 'new.target' value, -1 if none */
+     int this_active_func_var_idx; /* variable containg the 'this.active_func' value, -1 if none */
+@@ -24050,6 +24076,10 @@ typedef struct JSParseState {
+     bool is_module; /* parsing a module */
+     bool keeps_completion;
+     bool allow_html_comments;
++    JSCountedScript *counted;
++    int counted_index;
++    bool left;
++    const uint8_t *chain_start;
+ } JSParseState;
+ 
+ typedef struct JSOpCode {
+@@ -26821,6 +26851,152 @@ static int cpool_add(JSParseState *s, JSValue val)
+     return fd->cpool_count - 1;
+ }
+ 
++static JSValue js_run_counted_block(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic)
++{
++    JSRuntime *rt = ctx->rt;
++    if (magic < rt->counted_count && argc > 0 && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT) {
++        JSCountedScript *script = rt->counted[magic];
++        int range = JS_VALUE_GET_INT(argv[0]);
++        if (range >= 0 && range < script->range_count && script->ranges[range].count < UINT32_MAX)
++            script->ranges[range].count++;
++    }
++    return JS_UNDEFINED;
++}
++
++static int js_count_block(JSParseState *s, const uint8_t *start, JSCountedKind kind)
++{
++    JSCountedScript *script = s->counted;
++    JSFunctionDef *fd = s->cur_func;
++
++    if (likely(!script))
++        return -1;
++    if (js_resize_array(s->ctx, (void *)&script->ranges, sizeof(script->ranges[0]),
++                        &script->range_size, script->range_count + 1))
++        return -1;
++    if (!fd->counter_constant) {
++        JSValue counter = JS_NewCFunctionMagic(s->ctx, js_run_counted_block, "", 1, JS_CFUNC_generic_magic, s->counted_index);
++        if (JS_IsException(counter))
++            return -1;
++        int constant = cpool_add(s, counter);
++        if (constant < 0) {
++            JS_FreeValue(s->ctx, counter);
++            return -1;
++        }
++        fd->counter_constant = constant + 1;
++    }
++    int range = script->range_count++;
++    script->ranges[range] = (JSCountedRange){ start - s->buf_start, UINT32_MAX, 0, kind };
++    emit_op(s, OP_push_const);
++    emit_u32(s, fd->counter_constant - 1);
++    emit_op(s, OP_push_i32);
++    emit_u32(s, range);
++    emit_op(s, OP_call);
++    emit_u16(s, 1);
++    emit_op(s, OP_drop);
++    return range;
++}
++
++static void js_count_end(JSParseState *s, int range, const uint8_t *end)
++{
++    if (range >= 0)
++        s->counted->ranges[range].end = end - s->buf_start;
++}
++
++static int js_count_mark(JSParseState *s)
++{
++    return s->counted ? s->counted->range_count : 0;
++}
++
++static void js_count_close(JSParseState *s, int first, JSCountedKind kind, const uint8_t *end)
++{
++    for (int i = first; s->counted && i < s->counted->range_count; i++) {
++        JSCountedRange *range = &s->counted->ranges[i];
++        if (range->kind == kind && range->end == UINT32_MAX)
++            range->end = end - s->buf_start;
++    }
++}
++
++typedef struct JSCountedList {
++    int first;
++    bool left_before, left;
++} JSCountedList;
++
++static JSCountedList js_count_list_begin(JSParseState *s)
++{
++    JSCountedList list = { js_count_mark(s), s->left, false };
++    s->left = false;
++    return list;
++}
++
++static void js_count_after_statement(JSParseState *s, JSCountedList *list)
++{
++    if (!s->left)
++        return;
++    s->left = false;
++    list->left = true;
++    if (s->token.val != '}' && s->token.val != TOK_EOF && s->token.val != TOK_CASE && s->token.val != TOK_DEFAULT)
++        js_count_block(s, s->last_ptr, JS_COUNTED_REST);
++}
++
++static void js_count_list_end(JSParseState *s, const JSCountedList *list)
++{
++    js_count_close(s, list->first, JS_COUNTED_REST, s->token.ptr);
++    s->left = s->left || list->left || list->left_before;
++}
++
++static void js_count_script(JSParseState *s, int eval_type)
++{
++    JSRuntime *rt = s->ctx->rt;
++    if (likely(!rt->counts_blocks) || eval_type == JS_EVAL_TYPE_DIRECT || !s->filename || *s->filename == '<'
++        || !strncmp(s->filename, "builtin:", 8) || rt->counted_count >= INT16_MAX)
++        return;
++    if (js_resize_array(s->ctx, (void *)&rt->counted, sizeof(rt->counted[0]), &rt->counted_size, rt->counted_count + 1))
++        return;
++    JSCountedScript *script = js_mallocz_rt(rt, sizeof(*script));
++    size_t size = strlen(s->filename) + 1;
++    char *filename = js_malloc_rt(rt, size);
++    if (!script || !filename) {
++        js_free_rt(rt, script);
++        js_free_rt(rt, filename);
++        return;
++    }
++    script->filename = memcpy(filename, s->filename, size);
++    s->counted = script;
++    s->counted_index = rt->counted_count;
++    rt->counted[rt->counted_count++] = script;
++}
++
++static void js_count_finish(JSParseState *s, bool is_parsed)
++{
++    JSCountedScript *script = s->counted;
++    JSRuntime *rt = s->ctx->rt;
++    if (!script)
++        return;
++    s->counted = NULL;
++    size_t length = s->buf_end - s->buf_start;
++    uint32_t *units = is_parsed ? js_malloc_rt(rt, (length + 1) * sizeof(*units)) : NULL;
++    if (!units) {
++        script->range_count = 0;
++        script->length = 0;
++        return;
++    }
++    uint32_t count = 0;
++    for (size_t i = 0; i < length; i++) {
++        units[i] = count;
++        uint8_t byte = s->buf_start[i];
++        if ((byte & 0xc0) != 0x80)
++            count += byte >= 0xf0 ? 2 : 1;
++    }
++    units[length] = count;
++    script->length = count;
++    for (int i = 0; i < script->range_count; i++) {
++        JSCountedRange *range = &script->ranges[i];
++        range->start = units[min_uint32(range->start, length)];
++        range->end = units[min_uint32(range->end, length)];
++    }
++    js_free_rt(rt, units);
++}
++
+ static __exception int emit_push_const(JSParseState *s, JSValue val,
+                                        bool as_atom)
+ {
+@@ -29685,8 +29861,10 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
+                 if (next_token(s))
+                     goto var_error;
+                 emit_op(s, OP_drop);
++                int fallback = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
+                 if (js_parse_assign_expr(s))
+                     goto var_error;
++                js_count_end(s, fallback, s->last_ptr);
+                 if (opcode == OP_scope_get_var || opcode == OP_get_ref_value)
+                     set_object_name(s, var_name);
+                 emit_label(s, label_hasval);
+@@ -29900,6 +30078,7 @@ static void optional_chain_test(JSParseState *s, int *poptional_chaining_label,
+     emit_op(s, OP_undefined);
+     emit_goto(s, OP_goto, *poptional_chaining_label);
+     emit_label(s, label_next);
++    js_count_block(s, s->chain_start, JS_COUNTED_CHAIN);
+ }
+ 
+ static void js_note_import_meta(JSFunctionDef *fd)
+@@ -30235,6 +30414,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+     }
+ 
+     optional_chaining_label = -1;
++    int chain_first = js_count_mark(s);
+     for(;;) {
+         JSFunctionDef *fd = s->cur_func;
+         bool has_optional_chain = false;
+@@ -30243,6 +30423,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+ 
+         if (s->token.val == TOK_QUESTION_MARK_DOT) {
+             /* optional chaining */
++            s->chain_start = s->last_ptr;
+             if (next_token(s))
+                 return -1;
+             has_optional_chain = true;
+@@ -30610,6 +30791,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+     if (optional_chaining_label >= 0) {
+         JSFunctionDef *fd = s->cur_func;
+         int opcode;
++        js_count_close(s, chain_first, JS_COUNTED_CHAIN, s->last_ptr);
+         emit_label_raw(s, optional_chaining_label);
+         /* modify the last opcode so that it is an indicator of an
+            optional chain */
+@@ -30825,6 +31007,7 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+             return js_parse_error(s, "unexpected 'await' keyword");
+         if (!s->cur_func->in_function_body)
+             return js_parse_error(s, "await in default expression");
++        s->left = true;
+         await_line_num = s->token.line_num;
+         await_col_num = s->token.col_num;
+         if (next_token(s))
+@@ -31093,11 +31276,13 @@ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
+         label1 = new_label(s);
+ 
+         for(;;) {
++            const uint8_t *left_end = s->last_ptr;
+             if (next_token(s))
+                 return -1;
+             emit_op(s, OP_dup);
+             emit_goto(s, op == TOK_LAND ? OP_if_false : OP_if_true, label1);
+             emit_op(s, OP_drop);
++            int right = js_count_block(s, left_end, JS_COUNTED_BLOCK);
+ 
+             if (op == TOK_LAND) {
+                 if (js_parse_expr_binary(s, 8, parse_flags))
+@@ -31106,6 +31291,7 @@ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
+                 if (js_parse_logical_and_or(s, TOK_LAND, parse_flags))
+                     return -1;
+             }
++            js_count_end(s, right, s->last_ptr);
+             if (s->token.val != op) {
+                 if (s->token.val == TOK_DOUBLE_QUESTION_MARK)
+                     return js_parse_error(s, "cannot mix ?? with && or ||");
+@@ -31129,6 +31315,7 @@ static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
+     if (s->token.val == TOK_DOUBLE_QUESTION_MARK) {
+         label1 = new_label(s);
+         for(;;) {
++            const uint8_t *left_end = s->last_ptr;
+             if (next_token(s))
+                 return -1;
+ 
+@@ -31136,9 +31323,11 @@ static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
+             emit_op(s, OP_is_undefined_or_null);
+             emit_goto(s, OP_if_false, label1);
+             emit_op(s, OP_drop);
++            int right = js_count_block(s, left_end, JS_COUNTED_BLOCK);
+ 
+             if (js_parse_expr_binary(s, 8, parse_flags))
+                 return -1;
++            js_count_end(s, right, s->last_ptr);
+             if (s->token.val != TOK_DOUBLE_QUESTION_MARK)
+                 break;
+         }
+@@ -31160,8 +31349,11 @@ static __exception int js_parse_cond_expr(JSParseState *s, int parse_flags)
+             return -1;
+         label1 = emit_goto(s, OP_if_false, -1);
+ 
++        int arm = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
+         if (js_parse_assign_expr(s))
+             return -1;
++        js_count_end(s, arm, s->last_ptr);
++        const uint8_t *arm_end = s->last_ptr;
+         if (js_parse_expect(s, ':'))
+             return -1;
+ 
+@@ -31169,8 +31361,10 @@ static __exception int js_parse_cond_expr(JSParseState *s, int parse_flags)
+ 
+         emit_label(s, label1);
+ 
++        arm = js_count_block(s, arm_end, JS_COUNTED_BLOCK);
+         if (js_parse_assign_expr2(s, parse_flags & PF_IN_ACCEPTED))
+             return -1;
++        js_count_end(s, arm, s->last_ptr);
+ 
+         emit_label(s, label2);
+     }
+@@ -31194,6 +31388,7 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
+             return js_parse_error(s, "unexpected 'yield' keyword");
+         if (!s->cur_func->in_function_body)
+             return js_parse_error(s, "yield in default expression");
++        s->left = true;
+         if (next_token(s))
+             return -1;
+         /* XXX: is there a better method to detect 'yield' without
+@@ -31424,10 +31619,12 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
+                            -1);
+         emit_op(s, OP_drop);
+ 
++        int assigned = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
+         if (js_parse_assign_expr2(s, parse_flags)) {
+             JS_FreeAtom(s->ctx, name);
+             return -1;
+         }
++        js_count_end(s, assigned, s->last_ptr);
+ 
+         if ((opcode == OP_get_ref_value || opcode == OP_scope_get_var) && name == name0) {
+             set_object_name(s, name);
+@@ -31782,9 +31979,11 @@ static __exception int js_parse_block(JSParseState *s)
+ 
+         push_scope(s);
+         scope_level = fd->scope_level;
++        JSCountedList list = js_count_list_begin(s);
+         for(;;) {
+             if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
+                 return -1;
++            js_count_after_statement(s, &list);
+             if (!has_using_be && fd->scopes[scope_level].has_using) {
+                 has_using_be = 1;
+                 push_break_entry(fd, &using_be, JS_ATOM_NULL, -1, -1, 1);
+@@ -31794,6 +31993,7 @@ static __exception int js_parse_block(JSParseState *s)
+             if (s->token.val == '}')
+                 break;
+         }
++        js_count_list_end(s, &list);
+         if (has_using_be) {
+             int label_catch = fd->scopes[scope_level].using_label_catch;
+             int label_end = fd->scopes[scope_level].using_label_end;
+@@ -32346,8 +32546,10 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+             had_using_be = 1;
+         }
+ 
++        int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+         if (js_parse_statement(s))
+             return -1;
++        js_count_end(s, body, s->last_ptr);
+ 
+         if (had_using_be) {
+             pop_break_entry(fd);
+@@ -32497,6 +32699,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             goto fail;
+         break;
+     case TOK_RETURN:
++        s->left = true;
+         if (s->cur_func->is_eval) {
+             js_parse_error(s, "return not in a function");
+             goto fail;
+@@ -32518,6 +32721,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             goto fail;
+         break;
+     case TOK_THROW:
++        s->left = true;
+         if (next_token(s))
+             goto fail;
+         if (s->got_lf) {
+@@ -32593,8 +32797,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             else
+                 mask = DECL_MASK_FUNC; /* Annex B.3.4 */
+ 
++            int range = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+             if (js_parse_statement_or_decl(s, mask))
+                 goto fail;
++            js_count_end(s, range, s->last_ptr);
+ 
+             if (s->token.val == TOK_ELSE) {
+                 label2 = emit_goto(s, OP_goto, -1);
+@@ -32602,8 +32808,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     goto fail;
+ 
+                 emit_label(s, label1);
++                range = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+                 if (js_parse_statement_or_decl(s, mask))
+                     goto fail;
++                js_count_end(s, range, s->last_ptr);
+ 
+                 label1 = label2;
+             }
+@@ -32632,8 +32840,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                 goto fail;
+             emit_goto(s, OP_if_false, label_break);
+ 
++            int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+             if (js_parse_statement(s))
+                 goto fail;
++            js_count_end(s, body, s->last_ptr);
+             emit_goto(s, OP_goto, label_cont);
+ 
+             emit_label(s, label_break);
+@@ -32660,8 +32870,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+ 
+             set_eval_ret_undefined(s);
+ 
++            int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+             if (js_parse_statement(s))
+                 goto fail;
++            js_count_end(s, body, s->last_ptr);
+ 
+             emit_label(s, label_cont);
+             if (js_parse_expect(s, TOK_WHILE))
+@@ -32838,8 +33050,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+ 
+             pos_body = s->cur_func->byte_code.size;
+             emit_label(s, label_body);
++            int body = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
+             if (js_parse_statement(s))
+                 goto fail;
++            js_count_end(s, body, s->last_ptr);
+ 
+             /* close the closures before the next iteration */
+             /* XXX: check continue case */
+@@ -32898,6 +33112,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+         break;
+     case TOK_BREAK:
+     case TOK_CONTINUE:
++        s->left = true;
+         {
+             int is_cont = s->token.val - TOK_BREAK;
+             int label;
+@@ -32941,8 +33156,17 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+ 
+             default_label_pos = -1;
+             label_case = -1;
++            int clause = -1;
++            JSCountedList list = js_count_list_begin(s);
+             while (s->token.val != '}') {
++                if (s->token.val == TOK_CASE || s->token.val == TOK_DEFAULT) {
++                    js_count_end(s, clause, s->last_ptr);
++                    js_count_list_end(s, &list);
++                    list = js_count_list_begin(s);
++                    clause = -1;
++                }
+                 if (s->token.val == TOK_CASE) {
++                    const uint8_t *clause_start = s->token.ptr;
+                     label1 = -1;
+                     if (label_case >= 0) {
+                         /* skip the case if needed */
+@@ -32965,10 +33189,12 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                         } else {
+                             label_case = emit_goto(s, OP_if_false, -1);
+                             emit_label(s, label1);
++                            clause = js_count_block(s, clause_start, JS_COUNTED_BLOCK);
+                             break;
+                         }
+                     }
+                 } else if (s->token.val == TOK_DEFAULT) {
++                    const uint8_t *clause_start = s->token.ptr;
+                     if (next_token(s))
+                         goto fail;
+                     if (js_parse_expect(s, ':'))
+@@ -32989,6 +33215,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     emit_op(s, OP_label);
+                     emit_u32(s, 0);
+                     default_label_pos = s->cur_func->byte_code.size - 4;
++                    clause = js_count_block(s, clause_start, JS_COUNTED_BLOCK);
+                 } else {
+                     if (label_case < 0) {
+                         /* falling thru direct from switch expression */
+@@ -33024,8 +33251,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     }
+                     if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
+                         goto fail;
++                    js_count_after_statement(s, &list);
+                 }
+             }
++            js_count_end(s, clause, s->last_ptr);
++            js_count_list_end(s, &list);
+             if (js_parse_expect(s, '}'))
+                 goto fail;
+             if (default_label_pos >= 0) {
+@@ -33080,6 +33310,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             }
+ 
+             if (s->token.val == TOK_CATCH) {
++                const uint8_t *catch_start = s->last_ptr;
+                 if (next_token(s))
+                     goto fail;
+ 
+@@ -33124,8 +33355,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                                  -1, -1, 1);
+                 block_env.label_finally = label_finally;
+ 
++                int caught = js_count_block(s, catch_start, JS_COUNTED_BLOCK);
+                 if (js_parse_block(s))
+                     goto fail;
++                js_count_end(s, caught, s->last_ptr);
+ 
+                 pop_break_entry(s->cur_func);
+                 pop_scope(s);  /* catch block */
+@@ -33164,6 +33397,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             emit_label(s, label_finally);
+             if (s->token.val == TOK_FINALLY) {
+                 int saved_eval_ret_idx = 0; /* avoid warning */
++                const uint8_t *finally_start = s->last_ptr;
+ 
+                 if (next_token(s))
+                     goto fail;
+@@ -33185,8 +33419,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     set_eval_ret_undefined(s);
+                 }
+ 
++                int finalized = js_count_block(s, finally_start, JS_COUNTED_BLOCK);
+                 if (js_parse_block(s))
+                     goto fail;
++                js_count_end(s, finalized, s->last_ptr);
+ 
+                 if (s->cur_func->eval_ret_idx >= 0) {
+                     emit_op(s, OP_get_loc);
+@@ -41666,8 +41902,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+                     emit_op(s, OP_strict_eq);
+                     emit_goto(s, OP_if_false, label);
+                     emit_op(s, OP_drop);
++                    int fallback = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
+                     if (js_parse_assign_expr(s))
+                         goto fail;
++                    js_count_end(s, fallback, s->last_ptr);
+                     set_object_name(s, name);
+                     emit_op(s, OP_dup);
+                     emit_op(s, OP_put_arg);
+@@ -41758,6 +41996,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+     push_scope(s);  /* enter body scope */
+     fd->body_scope = fd->scope_level;
+ 
++    bool outer_left = s->left;
+     if (s->token.val == TOK_ARROW) {
+         if (next_token(s))
+             goto fail;
+@@ -41766,8 +42005,11 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+             if (js_parse_function_check_names(s, fd, func_name))
+                 goto fail;
+ 
++            int called = js_count_block(s, ptr, JS_COUNTED_FUNCTION);
+             if (js_parse_assign_expr(s))
+                 goto fail;
++            js_count_end(s, called, s->last_ptr);
++            s->left = outer_left;
+ 
+             if (func_kind != JS_FUNC_NORMAL)
+                 emit_op(s, OP_return_async);
+@@ -41799,9 +42041,12 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+         BlockEnv using_be;
+         int has_using_be = 0;
+ 
++        int called = js_count_block(s, ptr, JS_COUNTED_FUNCTION);
++        JSCountedList list = js_count_list_begin(s);
+         while (s->token.val != '}') {
+             if (js_parse_source_element(s))
+                 goto fail;
++            js_count_after_statement(s, &list);
+             /* Check if a 'using' was encountered in the body scope */
+             if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
+                 has_using_be = 1;
+@@ -41811,6 +42056,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+             }
+         }
+ 
++        js_count_list_end(s, &list);
++        s->left = outer_left;
++        js_count_end(s, called, s->buf_ptr);
++
+         /* save the function source code */
+         js_set_function_source(s, fd, ptr, s->buf_ptr);
+ 
+@@ -42003,9 +42252,13 @@ static __exception int js_parse_program(JSParseState *s)
+             return -1;
+     }
+ 
++    int program = js_count_block(s, s->buf_start, JS_COUNTED_BLOCK);
++    js_count_end(s, program, s->buf_end);
++    JSCountedList list = js_count_list_begin(s);
+     while (s->token.val != TOK_EOF) {
+         if (js_parse_source_element(s))
+             return -1;
++        js_count_after_statement(s, &list);
+         /* Check if a 'using' was encountered at the body scope level */
+         if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
+             has_using_be = 1;
+@@ -42014,6 +42267,7 @@ static __exception int js_parse_program(JSParseState *s)
+             using_be.using_scope_level = fd->body_scope;
+         }
+     }
++    js_count_list_end(s, &list);
+ 
+     if (has_using_be) {
+         int label_catch = fd->scopes[fd->body_scope].using_label_catch;
+@@ -42236,7 +42490,9 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+     push_scope(s); /* body scope */
+     fd->body_scope = fd->scope_level;
+ 
++    js_count_script(s, eval_type);
+     err = js_parse_program(s);
++    js_count_finish(s, !err);
+     if (err) {
+     fail:
+         free_token(s, &s->token);
+diff --git a/quickjs.h b/quickjs.h
+index fcc8655f117..50325d7abf0 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -574,6 +574,29 @@ JS_EXTERN void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook);
+ /// Called with the address of a cell, a text or any other memory of the runtime that is about to be freed, or that has just moved elsewhere. It must not read what is there.
+ typedef void JSFreeHook(JSRuntime *rt, void *ptr);
+ JS_EXTERN void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook);
++
++typedef enum JSCountedKind {
++    JS_COUNTED_BLOCK,
++    JS_COUNTED_FUNCTION,
++    JS_COUNTED_REST,
++    JS_COUNTED_CHAIN,
++} JSCountedKind;
++/// A part of a source that was run `count` times. `start` and `end` are offsets in UTF-16 units.
++typedef struct JSCountedRange {
++    uint32_t start, end, count;
++    JSCountedKind kind;
++} JSCountedRange;
++/// A source that was parsed while blocks were counted. The first range is all of it.
++typedef struct JSCountedScript {
++    char *filename;
++    uint32_t length;
++    JSCountedRange *ranges;
++    int range_count, range_size;
++} JSCountedScript;
++/// Code that is parsed from now on counts how often each of its parts runs. Code that was parsed before does not.
++JS_EXTERN void JS_SetBlockCounting(JSRuntime *rt, bool is_on);
++/// The sources parsed with counters since the runtime was made. NULL past the last one.
++JS_EXTERN const JSCountedScript *JS_GetCountedScript(JSRuntime *rt, int index);
+ JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
+ 
+ JS_EXTERN JSContext *JS_NewContext(JSRuntime *rt);
