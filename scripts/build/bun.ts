@@ -39,7 +39,7 @@ import {
   versionScriptPaths,
 } from "./flags.ts";
 import type { Graph } from "./graph.ts";
-import { addCutTables } from "./lokma/cut-tables.ts";
+import { addCutTables, cutTablesOf } from "./lokma/cut-tables.ts";
 import { emitRust, windowsShimPath, type RustOutputs } from "./rust.ts";
 import { quote, slash } from "./shell.ts";
 import { emitShims, machoPostlinkCommand, machoPostlinkImplicitInputs } from "./shims.ts";
@@ -873,6 +873,7 @@ function emitStrip(n: Graph, cfg: Config, inputExe: string, stripflags: string[]
   }
 
   const postlinkInputs = [...machoPostlinkImplicitInputs(cfg), ...(cfg.hardened ? [closeElfGapsPath] : [])];
+  postlinkInputs.push(...cutTablesOf(cfg, inputExe));
   const verified = strippedVerifyStamp(cfg);
   const node = {
     outputs: [out],

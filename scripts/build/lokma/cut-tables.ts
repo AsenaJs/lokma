@@ -66,9 +66,17 @@ const X64 = {
   RexGotPcRelX: 42,
 } as const;
 
+/** The dynamic relocation that writes the address of a symbol into an entry of the global offset table. */
+const globalData = 6;
+
 /** The linked executable: the bytes at an address, and the addresses of a name. */
 class Linked {
   readonly sections: LoadedSection[];
+  /**
+   * What the dynamic linker writes into an entry of the global offset table that the file has no address for, by the
+   * address of the entry. Such a symbol can still be in the executable: a variable of a library that was copied into it.
+   */
+  readonly filledByLoader = new Map<number, number>();
   readonly #addresses = new Map<string, number[]>();
 
   constructor(elf: ElfFile, path: string) {
@@ -90,6 +98,16 @@ class Linked {
       const list = this.#addresses.get(name);
       if (list === undefined) this.#addresses.set(name, [address]);
       else if (!list.includes(address)) list.push(address);
+    }
+    const relocations = elf.sections.find(section => section.name === ".rela.dyn");
+    const exported = elf.sections.find(section => section.type === 11);
+    if (relocations === undefined || exported === undefined) return;
+    const entries = readAt(elf.fd, relocations.offset, relocations.size);
+    const values = readAt(elf.fd, exported.offset, exported.size);
+    for (let at = 0; at < entries.length; at += 24) {
+      if (entries.readUInt32LE(at + 8) !== globalData) continue;
+      const value = values.readBigUInt64LE(entries.readUInt32LE(at + 12) * 24 + 8);
+      this.filledByLoader.set(Number(entries.readBigUInt64LE(at)), Number(value));
     }
   }
 
@@ -272,6 +290,8 @@ class TableBuilder {
       if (isAfterThreadLocal) {
         if (this.#isInTable(place + 4 + bytes.readInt32LE(base + offset)))
           fail("a call for a thread local that was kept");
+        else if (type === X64.TlsGd && this.#isInTable(place + 12 + bytes.readInt32LE(base + offset + 8)))
+          fail("a thread local that became initial-exec");
         continue;
       }
       if (type === X64.GotTpOff) {
@@ -295,7 +315,11 @@ class TableBuilder {
       };
       switch (type) {
         case X64.None: {
-          if (known >= 0) list.push({ offset, kind: Kind.Mark, target: known });
+          if (symbol === 0) break;
+          let target = known;
+          if (target < 0 && new Set(candidates).size === 1) target = this.nodeAt(candidates[0]!);
+          if (target >= 0) list.push({ offset, kind: Kind.Mark, target });
+          else fail(`a mark needs one section, the name is at [${[...new Set(candidates)].map(hex)}]`);
           break;
         }
         case X64.Absolute64:
@@ -310,7 +334,8 @@ class TableBuilder {
           const address = value - addend;
           const kind = type === X64.Absolute64 ? Kind.Absolute64 : Kind.Absolute32;
           if (matches(address)) add(kind, address);
-          else if (this.#isMerged(value)) list.push({ offset, kind, target: this.nodeAt(value) });
+          else if (this.#isMerged(value, sections[symbols.section(symbol)]!))
+            list.push({ offset, kind, target: this.nodeAt(value) });
           else if (address !== 0 || candidates.length > 0)
             fail(`stands for ${hex(address)}, expected ${candidates.map(hex)}`);
           break;
@@ -320,7 +345,7 @@ class TableBuilder {
           const value = place + bytes.readInt32LE(base + offset);
           const address = value - addend;
           if (matches(address)) add(Kind.Relative32, address);
-          else if (this.#isMerged(value + 4))
+          else if (this.#isMerged(value + 4, sections[symbols.section(symbol)]!))
             list.push({ offset, kind: Kind.Relative32, target: this.nodeAt(value + 4) });
           else fail(`stands for ${hex(address)}, expected ${candidates.map(hex)}`);
           break;
@@ -329,10 +354,20 @@ class TableBuilder {
         case X64.GotPcRelX:
         case X64.RexGotPcRelX: {
           const value = place + 4 + bytes.readInt32LE(base + offset);
-          if (this.#isInTable(value)) {
-            const target = candidates.length > 0 ? targetAt(candidates[0]!) : -1;
+          const entry = place + bytes.readInt32LE(base + offset) - addend;
+          if (this.#isInTable(entry)) {
+            const table = this.#table!;
+            let held = Number(table.bytes!.readBigUInt64LE(entry - table.address));
+            if (held === 0 && candidates.length > 0) held = this.#linked.filledByLoader.get(entry) ?? 0;
+            let target = -1;
+            if (matches(held)) {
+              target = targetAt(held);
+              if (target < 0 && !this.#isUnmoved(held)) fail(`no section at ${hex(held)}, which the table holds`);
+            } else if (held !== 0 || candidates.length > 0) {
+              fail(`the table holds ${hex(held)}, expected ${candidates.map(hex)}`);
+            }
             list.push({ offset, kind: Kind.ToUnmoved32, target: target >= 0 ? target : source });
-            if (target >= 0) this.#targetOfEntry.set(value, target);
+            if (target >= 0) this.#targetOfEntry.set(entry, target);
           } else if (matches(value)) add(Kind.Relative32, value);
           else if (matches(bytes.readUInt32LE(base + offset))) add(Kind.Absolute32, bytes.readUInt32LE(base + offset));
           else if (matches(value - 1 + bytes.readInt32LE(base + offset - 1) - bytes.readInt32LE(base + offset)))
@@ -351,8 +386,12 @@ class TableBuilder {
     return table !== undefined && address >= table.address && address < table.address + table.size;
   }
 
-  /** Whether the linker made the section at `address` out of equal pieces of several objects. */
-  #isMerged(address: number): boolean {
+  /**
+   * Whether the linker made the section at `address` out of equal pieces of several objects. Only a reference to a
+   * section that allows this, one with the flag SHF_MERGE, may lead elsewhere than its name says.
+   */
+  #isMerged(address: number, referenced: SectionHeader): boolean {
+    if ((referenced.flags & 0x10) === 0) return false;
     const node = this.nodeAt(address);
     return node >= 0 && this.#graph.object[node] === "<internal>" && /^\.rodata/.test(this.#graph.section[node]!);
   }
@@ -517,9 +556,16 @@ function openMembers(object: string, archives: ArchiveCache): ElfFile[] {
 
 const tablesOf = (executable: string) => executable + ".cut";
 
+/** The file that the link of `executable` writes beside it, where `cfg` asks for one: an output of the link, and an input of the strip. */
+export function cutTablesOf(cfg: Pick<Config, "trimmable" | "linux" | "x64">, executable: string): string[] {
+  return cfg.trimmable && cfg.linux && cfg.x64 ? [tablesOf(executable)] : [];
+}
+
 /** What the command of the strip rule ends with, where the link before it wrote tables. */
 export function addCutTables(cfg: Pick<Config, "trimmable" | "linux" | "x64">): string {
-  return cfg.trimmable && cfg.linux && cfg.x64 ? ` && cat ${tablesOf("$in")} >> $out` : "";
+  return cutTablesOf(cfg, "$in")
+    .map(tables => ` && cat ${tables} >> $out`)
+    .join("");
 }
 
 /** Writes the tables of the linked `executable` beside it. `log` is what the linker printed, with `--print-icf-sections`. */
