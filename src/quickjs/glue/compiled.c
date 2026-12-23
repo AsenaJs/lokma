@@ -135,7 +135,7 @@ static uint8_t *compiled_join(uint32_t kind, CompiledText source, const uint8_t 
     return bytes;
 }
 
-static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind, CompiledText source, size_t *size)
+static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind, CompiledText source, bool keeps_source, size_t *size)
 {
     size_t attributes_length = 0;
     uint8_t *attributes = NULL;
@@ -151,7 +151,7 @@ static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind,
         }
     }
     size_t length;
-    uint8_t *written = JS_WriteObject(ctx, &length, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
+    uint8_t *written = JS_WriteObject(ctx, &length, code, JS_WRITE_OBJ_BYTECODE | (keeps_source ? 0 : JS_WRITE_OBJ_STRIP_SOURCE));
     uint8_t *bytes = written ? compiled_join(kind, source, attributes, attributes_length, written, length, size) : NULL;
     js_free(ctx, written);
     js_free(ctx, attributes);
@@ -159,7 +159,7 @@ static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind,
 }
 
 /// Compiles in an engine instance of its own, on any thread, whether that thread runs JavaScript or not.
-static uint8_t *compiled_make(const BunString *url, const BunString *source, uint32_t kind, size_t *size)
+static uint8_t *compiled_make(const BunString *url, const BunString *source, uint32_t kind, bool keeps_source, size_t *size)
 {
     JSRuntime *rt = JS_NewRuntime();
     if (!rt)
@@ -180,7 +180,7 @@ static uint8_t *compiled_make(const BunString *url, const BunString *source, uin
         int type = kind == COMPILED_MODULE ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
         JSValue compiled = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
         if (!JS_IsException(compiled))
-            bytes = compiled_write(ctx, compiled, kind, measured, size);
+            bytes = compiled_write(ctx, compiled, kind, measured, keeps_source, size);
         JS_FreeValue(ctx, compiled);
     }
     JS_FreeCString(ctx, name);
@@ -205,14 +205,21 @@ static bool compiled_give(uint8_t *made, size_t size, uint8_t **bytes, size_t *l
 bool generateCachedModuleByteCodeFromSourceCode(const BunString *url, const BunString *source, uint32_t depth, bool optimize, uint8_t **bytes, size_t *length, void **handle, void *external_strings)
 {
     size_t size = 0;
-    uint8_t *made = compiled_make(url, source, COMPILED_MODULE, &size);
+    uint8_t *made = compiled_make(url, source, COMPILED_MODULE, false, &size);
     return compiled_give(made, size, bytes, length, handle);
 }
 
 bool generateCachedCommonJSProgramByteCodeFromSourceCode(const BunString *url, const BunString *source, uint32_t depth, bool optimize, uint8_t **bytes, size_t *length, void **handle, void *external_strings)
 {
     size_t size = 0;
-    uint8_t *made = compiled_make(url, source, COMPILED_SCRIPT, &size);
+    uint8_t *made = compiled_make(url, source, COMPILED_SCRIPT, false, &size);
+    return compiled_give(made, size, bytes, length, handle);
+}
+
+bool lk_compiled_with_source(const BunString *url, const BunString *source, bool is_module, uint8_t **bytes, size_t *length, void **handle)
+{
+    size_t size = 0;
+    uint8_t *made = compiled_make(url, source, is_module ? COMPILED_MODULE : COMPILED_SCRIPT, true, &size);
     return compiled_give(made, size, bytes, length, handle);
 }
 

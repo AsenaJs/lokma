@@ -168,7 +168,7 @@ pub(super) fn tokenize(
     policy: Policy,
     tokens: &mut Tokens,
 ) -> Result<(), PatternError> {
-    let max_tokens = bun_core::String::max_length() / WEBKIT_TOKEN_SIZE;
+    let max_tokens = bun_core::String::max_buffer_length() / WEBKIT_TOKEN_SIZE;
     let mut add = |token| {
         if tokens.len() >= max_tokens || tokens.try_reserve(1).is_err() {
             return Err(PatternError::Type(

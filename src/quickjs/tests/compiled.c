@@ -4,6 +4,7 @@
     { "keeps the attributes of an import", keeps_the_attributes_of_an_import }, \
     { "keeps names, places and lines", keeps_names_places_and_lines }, \
     { "holds no source text", holds_no_source_text }, \
+    { "keeps the text for the compile cache", keeps_the_text_for_the_compile_cache }, \
     { "refuses the bytes of another engine", refuses_the_bytes_of_another_engine }, \
     { "says no to a syntax error", says_no_to_a_syntax_error }, \
     { "reads wide text", reads_wide_text },                         \
@@ -18,6 +19,7 @@ static void everything_runs_from_bytecode(void);
 static void keeps_the_attributes_of_an_import(void);
 static void keeps_names_places_and_lines(void);
 static void holds_no_source_text(void);
+static void keeps_the_text_for_the_compile_cache(void);
 static void refuses_the_bytes_of_another_engine(void);
 static void says_no_to_a_syntax_error(void);
 static void reads_wide_text(void);
@@ -104,6 +106,28 @@ static void holds_no_source_text(void)
     give("compiledFunction", run(&made));
     CHECK(holds("String(compiledFunction()) === 'class Kept { [bytecode] }'"));
     free(made.bytes);
+}
+
+static Made make_with_source(const char *name, const char *text, bool is_module)
+{
+    BunString url = bun(name);
+    BunString source = owned(text);
+    Made made = { .name = name };
+    void *handle = NULL;
+    bool succeeded = lk_compiled_with_source(&url, &source, is_module, &made.bytes, &made.length, &handle);
+    CHECK(succeeded == (made.bytes != NULL) && handle == made.bytes);
+    module_string_free(&source);
+    return made;
+}
+
+static void keeps_the_text_for_the_compile_cache(void)
+{
+    Made made = make_with_source("/app/kept.js", "(function () { return class Kept { method() { const o = {}; o.missing() } } })", false);
+    give("compiledFunction", run(&made));
+    CHECK(holds("String(compiledFunction()) === 'class Kept { method() { const o = {}; o.missing() } }'"));
+    CHECK(holds("(() => { try { new (compiledFunction())().method() } catch (e) { return e.message.includes('o.missing') } })()"));
+    free(made.bytes);
+    CHECK(!make_with_source("/app/wrong.js", "let = = 1", true).bytes);
 }
 
 static void refuses_the_bytes_of_another_engine(void)

@@ -73,13 +73,15 @@ typedef enum LkLazyKind {
     LK_LAZY_OBJECT,
     LK_LAZY_BUILTIN_MODULE,
     LK_LAZY_BUILTIN_FUNCTION,
+    LK_LAZY_UNNAMED_BUILTIN_FUNCTION,
     LK_LAZY_TEXT,
     LK_LAZY_LIVE,
     LK_LAZY_ACCESSOR,
 } LkLazyKind;
 
 /// A data property whose value is made at the first read. `LK_LAZY_LIVE` is one that asks `live.get` each time and
-/// gives what is assigned to `live.set`. A failing function returns LK_EMPTY with the exception pending.
+/// gives what is assigned to `live.set`. A failing function returns LK_EMPTY with the exception pending. The function of
+/// `LK_LAZY_UNNAMED_BUILTIN_FUNCTION` has the empty string as its `name`.
 ///
 /// `LK_LAZY_ACCESSOR` is a property that script sees as a getter and a setter. The two functions are made when one is
 /// needed. They are called as any other: `this_value` is the receiver, which can be another object. Without
