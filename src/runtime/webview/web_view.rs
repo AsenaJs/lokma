@@ -860,9 +860,8 @@ impl WebView {
         let name = js_text(cx, name.as_bytes())?;
         let data = JsLocal::new(&cx.heap, data);
         let base = object.base();
-        base.payload_guard()
-            .fire_message_event(base, cx, name, data)
-            .map_err(|error| bun_jsc::bindgen::IntoError::into_thrown(error, &cx.heap))
+        let fired = base.payload_guard().fire_message_event(base, cx, name, data);
+        fired.map_err(|error| error.into_js_error(cx.global()))
     }
 
     pub(crate) fn navigate<'a>(

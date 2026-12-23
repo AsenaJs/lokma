@@ -160,6 +160,12 @@ fn c_bytes(bytes: &[u8]) -> CString {
     CString::new(&bytes[..end]).unwrap_or_default()
 }
 
+/// `None` for an empty string, which is an argument that was not given.
+fn given(string: &CString) -> Option<CStrRef<'_>> {
+    (!string.as_bytes().is_empty())
+        .then(|| CStrRef::from_slice_with_nul(string.as_bytes_with_nul()))
+}
+
 pub(crate) fn error(global: &JSGlobalObject, message: &str) -> JSValue {
     global.create_error_instance(format_args!("{message}"))
 }
@@ -297,14 +303,10 @@ impl Transport {
             .iter()
             .map(|it| CStrRef::from_slice_with_nul(it.as_bytes_with_nul()))
             .collect();
-        let optional = |it: &'_ CString| {
-            (!it.as_bytes().is_empty())
-                .then(|| CStrRef::from_slice_with_nul(it.as_bytes_with_nul()))
-        };
         let fd = chrome_process::Bun__Chrome__ensure(
             cx.global(),
-            optional(&user_data_dir),
-            optional(&path),
+            given(&user_data_dir),
+            given(&path),
             FfiSlice::new(&argv),
             spawn.stdout_inherit,
             spawn.stderr_inherit,
@@ -657,7 +659,6 @@ impl Transport {
         let Some(view) = self.view(entry.view) else {
             return Ok(());
         };
-        let global = self.global.get();
 
         if !failure.is_empty() {
             let message = json::string(json::field(failure, "message"));
@@ -668,8 +669,6 @@ impl Transport {
             let error = error(cx.global(), message);
             return self.settle_failure(cx, &view, slot, method, error);
         }
-        debug_assert!(!global.is_null());
-
         match method {
             Method::TargetCreateTarget => {
                 let target = json::string(json::field(result, "targetId")).to_vec();
