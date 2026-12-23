@@ -258,6 +258,13 @@ static bool node_module_define(JSContext *ctx, JSValueConst object, const char *
     return !JS_IsException(value) && JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E) >= 0;
 }
 
+void lk_node_module_set_cache(JSContext *ctx)
+{
+    JSValueConst module = node_module_state(ctx)->values[NODE_MODULE_CONSTRUCTOR];
+    if (!JS_IsUndefined(module) && !node_module_define(ctx, module, "_cache", lk_module_require_cache(ctx)))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 static LkValue node_module_construct(JSContext *ctx, LkCallFrame *frame)
 {
     if (lk_peek(lk_decode(frame->new_target)) == LK_UNDEFINED)

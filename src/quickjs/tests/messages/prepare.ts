@@ -13,7 +13,7 @@ const cases = readFileSync(file, "utf8")
   .trimEnd()
   .split("\n")
   .map(line => line.split("\t") as [string, string]);
-const text = (value: string) => JSON.stringify(value);
+const text = (value: string) => JSON.stringify(value).replaceAll("??", "?\\?");
 
 if (process.argv[2] === "--stock") {
   const asked = cases.map(([source]) => `${source}\t${(globalThis as any).messageOf(source)}\n`);
