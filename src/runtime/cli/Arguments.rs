@@ -963,7 +963,7 @@ const BUILD_PARAMS: &[ParamType] =
 
 pub(crate) const COMPILE_ONLY_PARAMS: &[ParamType] = &[
     parse_param!(
-        "--no-aot                         Bundle the JavaScript into the executable instead of compiling it to machine code, like bun build --compile"
+        "--no-aot                         Does nothing: compile always bundles the JavaScript into the executable, like bun build --compile"
     ),
     parse_param!(
         "--no-script                      Run this command even if package.json has a \"compile\" script"

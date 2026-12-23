@@ -1107,7 +1107,7 @@ mod draft {
                                 let native_plugin_name =
                                     unsafe { bun_core::ffi::cstr(name) }.to_bytes();
                                 if write!(writer, bun_core::pretty_fmt!(
-                                "Bun has encountered a crash while running the <red><d>\"{s}\"<r> native plugin.\n\nTo send a redacted crash report to Bun's team,\nplease file a GitHub issue using the link below:\n\n",
+                                "Bun has encountered a crash while running the <red><d>\"{s}\"<r> native plugin.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n",
                                 true,
                             ), bstr::BStr::new(native_plugin_name)).is_err() { abort(); }
                             } else if bun_analytics::features::unsupported_uv_function
@@ -1128,11 +1128,11 @@ mod draft {
                                 }
                             } else if matches!(reason, CrashReason::OutOfMemory) {
                                 if writer.write_all(
-                                b"Bun has run out of memory.\n\nTo send a redacted crash report to Bun's team,\nplease file a GitHub issue using the link below:\n\n",
+                                b"Bun has run out of memory.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n",
                             ).is_err() { abort(); }
                             } else {
                                 if writer.write_all(
-                                b"Bun has crashed. This indicates a bug in Bun, not your code.\n\nTo send a redacted crash report to Bun's team,\nplease file a GitHub issue using the link below:\n\n",
+                                b"Bun has crashed. This indicates a bug in Bun, not your code.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n",
                             ).is_err() { abort(); }
                             }
                         }
@@ -1438,7 +1438,7 @@ mod draft {
                 "a file or folder that Bun needed does not exist, and this part of Bun does not say which one",
                 (),
             );
-            bun_core::note!("Report this at https://github.com/oven-sh/bun/issues");
+            bun_core::note!("Report this at https://github.com/AsenaJs/lokma/issues");
         } else if name == b"MissingPackageJSON" {
             err_generic!("Bun could not find a package.json file to install from");
             bun_core::note!("Run \"bun init\" to initialize a project");
@@ -1486,6 +1486,9 @@ mod draft {
         *BASE_URL.get_or_init(|| {
             if let Some(url) = env_var::BUN_CRASH_REPORT_URL::get() {
                 return strings::without_trailing_slash(url);
+            }
+            if !is_reporting_enabled() {
+                return b"";
             }
             DEFAULT_REPORT_BASE_URL.as_bytes()
         })
@@ -1994,8 +1997,7 @@ mod draft {
                 }
                 let _ = writer.write_all(
                     b"Bun has crashed. This indicates a bug in Bun, not your code.\n\n\
-                  To send a redacted crash report to Bun's team,\n\
-                  please file a GitHub issue using the link below:\n\n ",
+                  Please report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n ",
                 );
                 if enable_ansi_colors_stderr() {
                     let _ = writer.write_all(pretty_fmt!("<cyan>", true).as_bytes());
@@ -2877,7 +2879,7 @@ mod draft {
         }
 
         // A hardened build starts no other program and opens no connection that nobody asked for.
-        if cfg!(bun_hardened) {
+        if cfg!(any(bun_hardened, bun_engine_quickjs)) {
             return false;
         }
 

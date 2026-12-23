@@ -973,7 +973,7 @@ pub(crate) fn keys_refused_beside_compile(is_aot: bool) -> impl Iterator<Item = 
 
 pub(crate) fn is_aot_requested(cmd: Tag, args: &clap::Args<clap::Help>) -> bool {
     if cmd == Tag::CompileCommand {
-        !args.flag(b"--no-aot")
+        args.flag(b"--aot")
     } else {
         args.flag(b"--aot")
     }
