@@ -1,9 +1,10 @@
 #define JSON_KEYS 128
-#define JSON_SITES 32
+#define JSON_SITES 64
 #define JSON_TEXTS 64
 #define JSON_SHORT_TEXT 16
 #define JSON_NUMBER_TEXT 128
 #define JSON_TEMPLATES 128
+#define JSON_KEPT_NAMES 48
 #define JSON_TEMPLATE_LIMIT 96
 #define JSON_TEMPLATE_NAMES 48
 #define JSON_TEMPLATE_SIZE 1024
@@ -194,6 +195,8 @@ typedef struct JsonMemory {
     JsonTemplate *templates[JSON_TEMPLATES];
     uint32_t seen[JSON_SEEN][JSON_SEEN_WAYS];
     uint32_t templates_made;
+    /// The layout that the last object behind a name had. Only a guess: each name of a text is compared with it.
+    JSShape *sites[JSON_SITES];
 } JsonMemory;
 
 static void json_template_free(JSRuntime *rt, JsonTemplate *t)
@@ -211,6 +214,8 @@ static void json_forget(JSRuntime *rt)
     rt->json_memory = NULL;
     for (int i = 0; i < JSON_TEMPLATES; i++)
         json_template_free(rt, memory->templates[i]);
+    for (int i = 0; i < JSON_SITES; i++)
+        js_free_shape_null(rt, memory->sites[i]);
     js_free_rt(rt, memory);
 }
 
@@ -326,7 +331,10 @@ typedef struct JsonParser {
     size_t frame_capacity;
     uint16_t *scratch;
     size_t scratch_capacity;
-    JSShape *sites[JSON_SITES];
+    /// Which places of the two tables below are in use, and behind which names a layout stands that is too long to be kept.
+    uint64_t used_keys[JSON_KEYS / 64];
+    uint64_t used_texts;
+    uint64_t long_sites;
     JSAtom keys[JSON_KEYS];
     JSString *texts[JSON_TEXTS];
     JSValue inline_values[32];
@@ -368,21 +376,40 @@ static inline bool json_push_atom(JsonParser *s, JSAtom atom)
     return true;
 }
 
-static inline JSShape **json_site(JsonParser *s, JSAtom site)
+static inline uint32_t json_site(JSAtom site)
 {
-    return &s->sites[(uint32_t)(site * 0x9e3779b1u) >> 27];
+    return (uint32_t)(site * 0x9e3779b1u) >> 26;
+}
+
+/// The layout to expect behind a name. The one of another realm has another prototype.
+static inline JSShape *json_expected(JsonParser *s, JSAtom site)
+{
+    JsonMemory *memory = s->rt->json_memory;
+    JSShape *shape = memory ? memory->sites[json_site(site)] : NULL;
+    return shape && shape->proto == JS_VALUE_GET_OBJ(s->ctx->class_proto[JS_CLASS_OBJECT]) ? js_dup_shape(shape) : NULL;
+}
+
+static inline void json_expect(JsonParser *s, JSAtom site, JSShape *shape)
+{
+    JsonMemory *memory = json_memory(s->rt);
+    uint32_t place = json_site(site);
+    if (!memory)
+        return;
+    js_free_shape_null(s->rt, memory->sites[place]);
+    memory->sites[place] = js_dup_shape(shape);
+    if (unlikely(shape->prop_count > JSON_KEPT_NAMES))
+        s->long_sites |= 1ull << place;
 }
 
 static inline bool json_push_frame(JsonParser *s, JSAtom site, bool is_array)
 {
     if (unlikely(s->frame_count == s->frame_capacity) && !json_grow(s->ctx, (void **)&s->frames, s->inline_frames, &s->frame_capacity, sizeof(JsonFrame)))
         return false;
-    JSShape *expected = is_array ? NULL : *json_site(s, site);
     s->frames[s->frame_count++] = (JsonFrame){
         .base = s->value_count,
         .atom_base = s->atom_count,
         .key_limit = JSON_MANY_KEYS,
-        .expected = expected ? js_dup_shape(expected) : NULL,
+        .expected = is_array ? NULL : json_expected(s, site),
         .site = site,
         .is_array = is_array,
     };
@@ -405,9 +432,9 @@ static void json_parser_init(JsonParser *s, JSContext *ctx)
     s->scratch = NULL;
     s->scratch_capacity = 0;
     s->rest = NULL;
-    memset(s->sites, 0, sizeof(s->sites));
-    memset(s->keys, 0, sizeof(s->keys));
-    memset(s->texts, 0, sizeof(s->texts));
+    memset(s->used_keys, 0, sizeof(s->used_keys));
+    s->used_texts = 0;
+    s->long_sites = 0;
 }
 
 /// Gives back what a document that was not finished left on the stacks, and keeps the first `count` values.
@@ -424,13 +451,16 @@ static void json_parser_unwind(JsonParser *s, size_t count)
 static void json_parser_free(JsonParser *s)
 {
     json_parser_unwind(s, 0);
-    for (int i = 0; i < JSON_SITES; i++)
-        js_free_shape_null(s->rt, s->sites[i]);
-    for (int i = 0; i < JSON_KEYS; i++)
-        JS_FreeAtom(s->ctx, s->keys[i]);
-    for (int i = 0; i < JSON_TEXTS; i++)
-        if (s->texts[i])
-            js_free_string(s->rt, s->texts[i]);
+    JsonMemory *memory = s->rt->json_memory;
+    for (uint64_t left = memory ? s->long_sites : 0; left; left &= left - 1) {
+        js_free_shape_null(s->rt, memory->sites[ctz64(left)]);
+        memory->sites[ctz64(left)] = NULL;
+    }
+    for (int i = 0; i < countof(s->used_keys); i++)
+        for (uint64_t left = s->used_keys[i]; left; left &= left - 1)
+            JS_FreeAtom(s->ctx, s->keys[i * 64 + ctz64(left)]);
+    for (uint64_t left = s->used_texts; left; left &= left - 1)
+        js_free_string(s->rt, s->texts[ctz64(left)]);
     if (s->values != s->inline_values)
         js_free(s->ctx, s->values);
     if (s->atoms != s->inline_atoms)
@@ -459,8 +489,9 @@ static JSValue json_text8(JsonParser *s, const uint8_t *p, size_t length)
         return js_empty_string(s->rt);
     if (length > JSON_SHORT_TEXT)
         return js_new_string8_len(s->ctx, (const char *)p, length);
-    JSString **slot = &s->texts[json_hash8(p, length) % JSON_TEXTS];
-    JSString *known = *slot;
+    uint32_t place = json_hash8(p, length) % JSON_TEXTS;
+    JSString **slot = &s->texts[place];
+    JSString *known = s->used_texts >> place & 1 ? *slot : NULL;
     if (known && known->len == length && json_equal8((const uint8_t *)(known + 1), p, length))
         return js_dup(JS_MKPTR(JS_TAG_STRING, known));
     JSValue text = js_new_string8_len(s->ctx, (const char *)p, length);
@@ -469,6 +500,7 @@ static JSValue json_text8(JsonParser *s, const uint8_t *p, size_t length)
     if (known)
         js_free_string(s->rt, known);
     *slot = JS_VALUE_GET_STRING(js_dup(text));
+    s->used_texts |= 1ull << place;
     return text;
 }
 
@@ -597,11 +629,8 @@ static JSValue json_close_object(JsonParser *s)
             return JS_EXCEPTION;
         while (s->atom_count > frame->atom_base)
             JS_FreeAtom(s->ctx, s->atoms[--s->atom_count]);
-        if (!frame->escaped) {
-            JSShape **site = json_site(s, frame->site);
-            js_free_shape_null(s->rt, *site);
-            *site = js_dup_shape(shape);
-        }
+        if (!frame->escaped)
+            json_expect(s, frame->site, shape);
         s->frame_count--;
     }
     s->value_count = frame->base;
@@ -778,16 +807,20 @@ JSON_TEMPLATE JSAtom json_key(JsonParser *s, const uint8_t *p, size_t length, bo
     } else {
         hash = json_hash8(p, length);
     }
-    JSAtom *slot = &s->keys[hash % JSON_KEYS];
-    if (*slot != JS_ATOM_NULL && json_is_key(s->rt->atom_array[*slot], p, length, wide))
+    hash %= JSON_KEYS;
+    JSAtom *slot = &s->keys[hash];
+    uint64_t *used = &s->used_keys[hash / 64], bit = 1ull << hash % 64;
+    if ((*used & bit) && json_is_key(s->rt->atom_array[*slot], p, length, wide))
         return JS_DupAtom(s->ctx, *slot);
     JSAtom atom = wide ? JS_ATOM_NULL : __JS_FindAtom(s->rt, (const char *)p, length, JS_ATOM_TYPE_STRING);
     if (atom == JS_ATOM_NULL)
         atom = json_atom_of(s, wide ? json_text16(s, (const uint16_t *)p, length) : js_new_string8_len(s->ctx, (const char *)p, length));
     if (atom == JS_ATOM_NULL)
         return atom;
-    JS_FreeAtom(s->ctx, *slot);
+    if (*used & bit)
+        JS_FreeAtom(s->ctx, *slot);
     *slot = JS_DupAtom(s->ctx, atom);
+    *used |= bit;
     return atom;
 }
 

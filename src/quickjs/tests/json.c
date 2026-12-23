@@ -511,6 +511,41 @@ static void remembers_the_names_of_a_layout(void)
     CHECK(rt->json_memory == NULL);
 }
 
+/// The layouts of one document are the guess for the next one. A guess is compared, and it must not hold much.
+static void remembers_layouts_between_documents(void)
+{
+    CHECK(holds("['{\"a\":1,\"b\":[{\"c\":1,\"d\":2}]}', '{\"a\":1,\"b\":[{\"d\":1,\"c\":2},{\"c\":1}]}', '{\"b\":1}', '{\"a\":1,\"a\":2}', '{}', '{\"a\":1,\"b\":2,\"c\":3}', '{\"a\":{\"a\":{\"a\":{}}}}', '{\"\\\\u0061\":1,\"b\":2}', '{\"0\":1,\"a\":2}', '{\"\\u20ac\":1,\"a\":2}']"
+                ".slice(-" FEW ").every((t, i, all) => all.every(u => agree('parse', t) && agree('parse', u) && agree('parse', t)))"));
+    CHECK(holds("(() => { const t = '{\"p\":1,\"q\":{\"r\":2}}'; for (let i = 0; i < 5; i++) { const o = JSON.parse(t); if (Object.isFrozen(o) || Object.keys(o).join() !== 'p,q') return false;"
+                " o.extra = 1; delete o.p; Object.freeze(o.q); Object.defineProperty(o, 'q', { enumerable: false }) } return agree('parse', t) })()"));
+    CHECK(holds("['{\"p\":1,\"q\":}', '{\"p\":1,\"q\":{\"r\":2', '{\"p\":1 \"q\"', '{\"p\":1,\"q\":{\"r\":2}}'].every(t => agree('parse', t))"));
+#ifndef FORCE_GC_AT_MALLOC
+    collect();
+    LkValue one = js("JSON.parse('{\"p\":1,\"q\":{\"r\":2}}')"), two = js("JSON.parse('{\"p\":3,\"q\":{\"r\":4}}')");
+    JSObject *first = JS_VALUE_GET_OBJ(lk_decode(one));
+    CHECK(rt->json_memory && rt->json_memory->sites[json_site(JS_ATOM_NULL)] == first->shape && JS_VALUE_GET_OBJ(lk_decode(two))->shape == first->shape);
+
+    size_t before = rt->malloc_state.malloc_size, threshold = rt->malloc_gc_threshold;
+    rt->malloc_gc_threshold = SIZE_MAX;
+    js("globalThis.size = Object.keys(JSON.parse('{' + Array.from({ length: 100000 }, (_, i) => Q + 'a name of its own ' + i + Q + ':1').join() + '}')).length; undefined");
+    CHECK(holds("size === 100000") && rt->json_memory->sites[json_site(JS_ATOM_NULL)] == NULL);
+    CHECK(rt->malloc_state.malloc_size < before + 2000000);
+    rt->malloc_gc_threshold = threshold;
+
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    CHECK(json_install(other));
+    static const char text[] = "Object.getPrototypeOf(JSON.parse('{\"p\":1,\"q\":{\"r\":2}}').q) === Object.prototype";
+    for (int i = 0; i < 3; i++) {
+        CHECK(holds(text));
+        JSValue result = JS_Eval(other, text, strlen(text), "other.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(result) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(result));
+        JS_FreeValue(other, result);
+    }
+    lk_context_destroy(other);
+#endif
+    js("delete globalThis.size");
+}
+
 static void reads_lines(void)
 {
     give("JSONL", lk_jsonl_object(ctx));
@@ -592,4 +627,5 @@ RUN_TESTS({ "prepare", prepare },
     { "writes numbers as the engine does", writes_numbers_as_the_engine_does },
     { "writes every character", writes_every_character },
     { "remembers the names of a layout", remembers_the_names_of_a_layout },
+    { "remembers layouts between documents", remembers_layouts_between_documents },
     { "reads lines", reads_lines })
