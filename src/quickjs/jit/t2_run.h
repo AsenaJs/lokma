@@ -47,6 +47,16 @@ static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ct
     JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), index, is_ref);
 }
 
+static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, JSValue *to, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    JSValue v = js_read_uninitialized(ctx, sf->closure_refs[index], t2_code_of(sf)->closure_var[index].var_name);
+    if (JS_IsException(v))
+        return 1;
+    *to = v;
+    return 0;
+}
+
 static no_inline int t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;

@@ -110,6 +110,7 @@ typedef struct LkRuntime {
     bool settling;
     JSClassID host_function_class;
     JSClassID realm_class;
+    JSClassID live_namespace_class;
     LkInstance *dead;
     LkInstance *ending;
     LkClass *classes;
