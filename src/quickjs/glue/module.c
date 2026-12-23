@@ -121,6 +121,7 @@ BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, 
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
 LkValue Bun__resolveSyncWithPaths(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length);
 bool Bun__resolveWithOnResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
+bool Bun__AOT__isFileInExecutable(const BunString *path);
 void Bun__importMetaResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
 LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *ctx, bool use_dirname);
 bool ModuleLoader__isBuiltin(const char *name, size_t length);
@@ -3013,6 +3014,15 @@ static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSVa
     return module_string_take(ctx, &path);
 }
 
+/// A file that the executable holds is one module, whatever query it is asked with.
+static bool module_is_held_by_executable(JSContext *ctx, JSValueConst path)
+{
+    BunString file = lk_to_bun(ctx, path);
+    bool held = Bun__AOT__isFileInExecutable(&file);
+    module_string_free(&file);
+    return held;
+}
+
 static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom referrer, bool is_statement, uint32_t *path_length)
 {
     *path_length = 0;
@@ -3058,7 +3068,8 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
             module_string_free(&result.result.value);
         if (!module_string_is_empty(&found_query)) {
             resolved = JS_ConcatString(ctx, resolved, lk_from_bun(ctx, &found_query));
-        } else if (!JS_IsUndefined(query) && !JS_IsException(resolved) && lk_view(ctx, resolved, &view) && module_is_absolute(&view)) {
+        } else if (!JS_IsUndefined(query) && !JS_IsException(resolved) && lk_view(ctx, resolved, &view) && module_is_absolute(&view)
+            && !module_is_held_by_executable(ctx, resolved)) {
             *path_length = view.length;
             resolved = JS_ConcatString(ctx, resolved, js_dup(query));
         }

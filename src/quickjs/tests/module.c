@@ -269,6 +269,11 @@ LkValue BunObject_getter_main(JSContext *realm)
     return lk_own(realm, JS_NewString(realm, main_path));
 }
 
+bool Bun__AOT__isFileInExecutable(const BunString *path)
+{
+    return false;
+}
+
 bool Bun__isMainThreadVM(void)
 {
     return true;
