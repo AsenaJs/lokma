@@ -1130,6 +1130,16 @@ static void code_types_and_async_frames_reach_rust(void)
     CHECK(frame_is(holder, 0, "", "/module.js", 1, 2));
     drop(holder);
     js("kept = undefined");
+    static const char *const names[][2] = { { "/queried.js?x=1", "/queried.js" }, { "queried.js?x=1", "queried.js?x=1" } };
+    for (int k = 0; k < 2; k++) {
+        lk_own(ctx, JS_Eval(ctx, module, strlen(module), names[k][0], JS_EVAL_TYPE_MODULE));
+        jobs();
+        IS("kept.sourceURL", names[k][1]);
+    }
+    const char *script = "new Error('script').sourceURL";
+    LkValue url = lk_own(ctx, JS_Eval(ctx, script, strlen(script), "/script.js?x=1", JS_EVAL_TYPE_GLOBAL));
+    give("url", url);
+    IS("url", "/script.js?x=1");
 }
 
 static void frames_are_read_from_the_text_of_a_stack(void)
