@@ -14,7 +14,8 @@ use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use lokma_cut::{
-    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, modules_in_doubt, words_to_keep,
+    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features, modules_in_doubt,
+    words_to_keep,
 };
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
@@ -87,7 +88,11 @@ fn make_runtime(
                     false => Ok(text.to_vec()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked)
+            let mut new = cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked);
+            if let Ok(new) = &mut new {
+                mark_features(new).map_err(|error| error.to_string())?;
+            }
+            new
         }
         number => {
             let number = core::str::from_utf8(number)

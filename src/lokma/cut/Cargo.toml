@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 bun_core.workspace = true
+bun_removable_features.workspace = true
 bun_zstd.workspace = true
 thiserror.workspace = true
 
