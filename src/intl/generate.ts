@@ -592,7 +592,7 @@ function rangeLetters(tag: string, part: Part, asked: Intl.DateTimeFormatOptions
       return { long: "{EEEE}", short: "{E}", narrow: "{EEEEE}" }[at(names.weekdays, "weekday")];
     case "timeZoneName": {
       const kinds = zoneNameKinds(tag).filter(([, name]) => name === value);
-      const wanted = ["{Z}", "{ZZZZ}", "{O}", "{OOOO}"][zoneNameOptions.indexOf(asked.timeZoneName) - 1];
+      const wanted = ["{Z}", "{ZZZZ}", "{O}", "{OOOO}"][zoneNameOptions.findIndex(name => name === asked.timeZoneName) - 1];
       const kind = kinds.find(([code]) => code === wanted) ?? kinds[0];
       if (!kind) throw new Error("a zone name of no kind: " + value);
       return kind[0];
