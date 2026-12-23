@@ -69,9 +69,9 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 
 ## What Rust does
 
-`bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
+`bun_jsc` calls C for almost everything. Where Bun read JavaScriptCore's memory in Rust, the same function has another form here.
 
-| In Rust | Under `cfg(bun_engine_quickjs)` |
+| In Rust | With quickjs-ng |
 |---|---|
 | `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
 | `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
@@ -180,7 +180,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
 - A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
-- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
+- There is no `WebAssembly`, so its attachments do not exist.
 
 ## `process.env`
 
@@ -319,6 +319,10 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0033-date-now.patch` | `JS_SetDateNow` sets the time of one realm, in milliseconds with their fraction, for `jest.setSystemTime()` |
 | `0034-link-again.patch` | A module that is linked again after a failure frees the bindings of the first try. Test: `engine.c` |
 | `0035-module-redeclaration.patch` | `let a; { var a }` is a `SyntaxError` in a module at every depth. Only the outermost block was checked. Test: `engine.c` |
+| `0045-lookahead-regexp.patch` | The look-ahead for arrow functions and patterns takes a `/` behind a template or behind `.in` as a division, and a wrong guess leaves no `SyntaxError` pending. Test: `engine.c` |
+| `0046-field-named-prototype.patch` | An instance field may be named `prototype`, only a static one may not. Test: `engine.c` |
+| `0047-export-of-an-import.patch` | `export { x }` of an imported `x` is a re-export of the binding it comes from, so it resolves in a cycle. Test: `engine.c` |
+| `0048-atomics-wait-deadline.patch` | `Atomics.wait` wakes when the time of a run of `node:vm` is over and asks the interrupt handler. Test: `node_vm.c` |
 | `0036-import-phases.patch` | `import defer * as ns from` and `import.defer()`: the module is loaded and linked, and runs at the first access to an export (`JS_GetModuleNamespaceOfPhase`, `JS_EvaluateModuleOfPhase`). What it needs with a top-level `await` runs before. `import source` and `import.source()` are parsed, no module has a source object without WebAssembly. test262: `import-defer`, 114 cases. Tests: `module.c`, `node_vm.c` |
 | `0037-waiting-modules.patch` | A module that waits at a top-level `await` holds its suspended body. Only the promise held it, and with a promise that nobody holds the body was freed: the warning about an unsettled `await` had no line, and what the body held was collected. Its `await` has a position of its own, also in front of an operand without one. Test: `module.c` |
 | `0038-thrown-context.patch` | `JS_GetExceptionAsyncContext`: the async context in which the pending exception was thrown. A `finally` block, `using` and the end of an iteration throw it on with that context, `catch (e) { throw e }` with the current one, as in Bun. `Bun.ModuleGraph` finds the graph of an uncaught error with it. Test: `engine.c` |

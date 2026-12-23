@@ -3,7 +3,6 @@ use core::ptr;
 use core::slice;
 use core::sync::atomic::{AtomicIsize, Ordering};
 
-#[cfg(bun_engine_quickjs)]
 use crate::TrimFeature;
 use crate::{Feature, Removal};
 
@@ -135,7 +134,6 @@ pub fn is_trimmed() -> bool {
     state().is_trimmed != 0
 }
 
-#[cfg(bun_engine_quickjs)]
 #[unsafe(no_mangle)]
 extern "C" fn Bun__RemovableFeature__isRemoved(index: u16) -> bool {
     state()
@@ -145,7 +143,6 @@ extern "C" fn Bun__RemovableFeature__isRemoved(index: u16) -> bool {
 }
 
 /// What `src/quickjs/glue/misc.c` says about a feature when a program asks for code that was removed.
-#[cfg(bun_engine_quickjs)]
 #[repr(C)]
 pub(crate) struct FeatureDescription {
     text: *const u8,
@@ -157,7 +154,6 @@ pub(crate) struct FeatureDescription {
 }
 
 /// An index that no executable can hold counts as removed, one that no feature has as "a part of Bun".
-#[cfg(bun_engine_quickjs)]
 #[unsafe(no_mangle)]
 extern "C" fn Bun__RemovableFeature__describe(index: u16) -> FeatureDescription {
     let feature = Feature::from_index(index);

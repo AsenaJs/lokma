@@ -116,24 +116,17 @@ fn __bun_create_x509_certificate(heap: &JsHeap<'_>, cert: OwnedX509) -> JSValue 
 
 /// Whether two keys are the same, for the deep equality of the test runner: their content is no property. True if
 /// neither object is a key.
-#[cfg(bun_engine_quickjs)]
 #[unsafe(no_mangle)]
 extern "C" fn lk_crypto_keys_equal(a: JSValue, b: JSValue) -> bool {
     use bun_crypto::webcrypto;
     use bun_jsc::webcore::CryptoKey;
 
     if a.is::<KeyObject>() || b.is::<KeyObject>() {
-        let keys = (
-            a.as_class_ref::<KeyObject>(),
-            b.as_class_ref::<KeyObject>(),
-        );
+        let keys = (a.as_class_ref::<KeyObject>(), b.as_class_ref::<KeyObject>());
         return matches!(keys, (Some(a), Some(b)) if a.data() == b.data());
     }
     if a.is::<CryptoKey>() || b.is::<CryptoKey>() {
-        let keys = (
-            a.as_class_ref::<CryptoKey>(),
-            b.as_class_ref::<CryptoKey>(),
-        );
+        let keys = (a.as_class_ref::<CryptoKey>(), b.as_class_ref::<CryptoKey>());
         return matches!(&keys, (Some(a), Some(b)) if {
             let (a, b): (&webcrypto::CryptoKey, &webcrypto::CryptoKey) = (a, b);
             a == b

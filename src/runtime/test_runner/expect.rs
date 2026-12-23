@@ -5,6 +5,7 @@ use bun_core::Output;
 use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper};
 use bun_jsc::bun_string_jsc;
 use bun_jsc::{
+    HeldValue,
     JSGlobalObject, JSValue, JsError, JsResult,
     ConsoleObject, JSFunction, JSPropertyIterator,
 };
@@ -577,7 +578,7 @@ impl Expect {
             return Err(global_this.throw(format_args!("Expected value must be a function")));
         }
 
-        let mut reported = FirstReport { value: JSValue::ZERO, is_calling: true, outer: vm.unhandled_rejection_scope() };
+        let mut reported = FirstReport { value: HeldValue::empty(), is_calling: true, outer: vm.unhandled_rejection_scope() };
         let question = Question { asked: Asked::Call, who: JSValue::UNDEFINED, what: value };
         let return_value_from_function = Pass::once(global_this, question, &mut || {
             let _earlier = EarlierRejections::hold(vm.global());
@@ -596,7 +597,7 @@ impl Expect {
             Ok(returned)
         })?;
         let return_value = Pass::once(global_this, question, &mut || {
-            Ok(if reported.value.is_empty() { return_value_from_function } else { reported.value })
+            Ok(if reported.value.is_empty() { return_value_from_function } else { reported.value.get() })
         })?;
 
         if let Some(promise) = return_value.as_any_promise() {
@@ -2067,7 +2068,7 @@ impl HintColor {
 /// Catches errors that `toThrow()`'s function reports instead of throwing, e.g. from a native emitter's listener.
 /// The first one counts as thrown and the rest go to the outer handler.
 struct FirstReport {
-    value: JSValue,
+    value: HeldValue,
     /// False while draining the rejections the call left behind, which are dropped.
     is_calling: bool,
     outer: bun_jsc::virtual_machine::UnhandledRejectionScope,
@@ -2082,7 +2083,7 @@ impl FirstReport {
             return;
         }
         if this.value.is_empty() {
-            this.value = value;
+            this.value.set(value);
             return;
         }
         let inner = vm.unhandled_rejection_scope();

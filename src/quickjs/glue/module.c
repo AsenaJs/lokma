@@ -123,6 +123,7 @@ BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, 
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
 LkValue Bun__resolveSyncWithPaths(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length);
 bool Bun__resolveWithOnResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
+bool Bun__AOT__isFileInExecutable(const BunString *path);
 void Bun__importMetaResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
 LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *ctx, bool use_dirname);
 bool ModuleLoader__isBuiltin(const char *name, size_t length);
@@ -3018,6 +3019,41 @@ static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSVa
     return module_string_take(ctx, &path);
 }
 
+/// The file that an `import()` comes from: its module without the query.
+static BunString module_path_of_caller(JSContext *ctx, JSAtom referrer)
+{
+    JSValue key = JS_AtomToString(ctx, referrer);
+    LkStringView view;
+    if (!JS_IsException(key) && lk_view(ctx, key, &view) && module_is_absolute(&view)) {
+        int64_t query = module_index_of(&view, '?');
+        if (query >= 0) {
+            JSValue path = module_substring(ctx, key, 0, query);
+            JS_FreeValue(ctx, key);
+            key = path;
+        }
+    }
+    BunString string = lk_to_bun(ctx, key);
+    JS_FreeValue(ctx, key);
+    return string;
+}
+
+/// A file that the executable holds is one module, whatever query it is asked with.
+static bool module_is_held_by_executable(JSContext *ctx, JSValueConst path)
+{
+    BunString file = lk_to_bun(ctx, path);
+    bool held = Bun__AOT__isFileInExecutable(&file);
+    module_string_free(&file);
+    return held;
+}
+
+/// Whether the loader has the source text of an ES module under `key`. It has none of a CommonJS module that calls
+/// `import()`, or a module that was made from its exports.
+static bool module_is_source_text(JSContext *ctx, JSAtom key)
+{
+    const ModuleEntry *entry = module_entry_of_key(module_state(ctx), key);
+    return entry && entry->definition && !entry->definition->init_func;
+}
+
 static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom referrer, bool is_statement, uint32_t *path_length)
 {
     *path_length = 0;
@@ -3036,7 +3072,9 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
     }
     JSValue asked = JS_IsUndefined(query) ? js_dup(text) : JS_ConcatString(ctx, js_dup(text), js_dup(query));
     BunString request = lk_to_bun(ctx, asked);
-    BunString importer = referrer == JS_ATOM_NULL ? (BunString){ .tag = LK_BUN_STRING_EMPTY } : module_string_of_atom(ctx, referrer);
+    BunString importer = referrer == JS_ATOM_NULL ? (BunString){ .tag = LK_BUN_STRING_EMPTY }
+        : is_statement                             ? module_string_of_atom(ctx, referrer)
+                                                   : module_path_of_caller(ctx, referrer);
     JS_FreeValue(ctx, asked);
     JSValue resolved = JS_UNDEFINED;
     if (!JS_HasException(ctx)) {
@@ -3063,7 +3101,8 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
             module_string_free(&result.result.value);
         if (!module_string_is_empty(&found_query)) {
             resolved = JS_ConcatString(ctx, resolved, lk_from_bun(ctx, &found_query));
-        } else if (!JS_IsUndefined(query) && !JS_IsException(resolved) && lk_view(ctx, resolved, &view) && module_is_absolute(&view)) {
+        } else if (!JS_IsUndefined(query) && !JS_IsException(resolved) && lk_view(ctx, resolved, &view) && module_is_absolute(&view)
+            && !module_is_held_by_executable(ctx, resolved)) {
             *path_length = view.length;
             resolved = JS_ConcatString(ctx, resolved, js_dup(query));
         }
@@ -3075,6 +3114,11 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
         JSValue asking = is_statement && referrer != JS_ATOM_NULL ? JS_AtomToString(ctx, referrer) : JS_UNDEFINED;
         resolved = lk_module_mock_redirect(ctx, resolved, asking);
         JS_FreeValue(ctx, asking);
+    }
+    if (isBunTest && referrer != JS_ATOM_NULL && !JS_HasException(ctx)) {
+        JSValue from = JS_AtomToString(ctx, referrer);
+        resolved = lk_module_mock_package_import(ctx, resolved, from, module_is_source_text(ctx, referrer));
+        JS_FreeValue(ctx, from);
     }
     JSAtom key = JS_HasException(ctx) || JS_IsException(resolved) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, resolved);
     if (key != JS_ATOM_NULL && is_statement) {
@@ -5532,6 +5576,8 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
     JS_FreeValue(ctx, paths);
     if (state->factories && !JS_IsException(id) && (isBunTest || !module_is_builtin_name(ctx, id)))
         id = lk_module_mock_redirect(ctx, id, JS_UNDEFINED);
+    if (isBunTest && !JS_IsException(id))
+        id = lk_module_mock_package_import(ctx, id, parent_filename, false);
     LkStringView view;
     JSValue exports = JS_EXCEPTION;
     if (!JS_IsException(id) && lk_view(ctx, id, &view)) {

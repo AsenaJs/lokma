@@ -158,6 +158,8 @@ pub(crate) mod filter_run;
 #[cfg(not(bun_no_code_tools))]
 #[path = "format_command.rs"]
 pub(crate) mod format_command;
+#[cfg(bun_no_code_tools)]
+pub(crate) mod left_out;
 #[path = "link_command.rs"]
 pub(crate) mod link_command;
 #[cfg(not(bun_no_code_tools))]
@@ -166,8 +168,6 @@ pub(crate) mod lint_command;
 #[cfg(not(bun_no_code_tools))]
 #[path = "lint_js.rs"]
 pub(crate) mod lint_js;
-#[cfg(bun_no_code_tools)]
-pub(crate) mod left_out;
 #[cfg(bun_no_code_tools)]
 pub(crate) use left_out::{format_command, lint_command};
 #[path = "multi_run.rs"]
@@ -1552,17 +1552,8 @@ pub(crate) mod command {
     #[cold]
     #[inline(never)]
     fn exec_test(uninit: UninitContext<'_>) -> CmdResult {
-        #[cfg(not(bun_engine_quickjs))]
-        unsafe extern "C" {
-            safe fn Bun__zeroStackForTestCommand();
-        }
-
         let ctx = init(Tag::TestCommand, uninit)?;
-        // `init` leaves freed pointers in slots that `exec` never writes and every GC scans.
-        #[cfg(not(bun_engine_quickjs))]
-        Bun__zeroStackForTestCommand();
-        // A tail call would put its frame above what was zeroed.
-        core::hint::black_box(super::test_command::TestCommand::exec(ctx))
+        super::test_command::TestCommand::exec(ctx)
     }
 
     /// Stamps out `#[cold] #[inline(never)] fn $name(log) { init($tag)?; $exec(ctx) }`

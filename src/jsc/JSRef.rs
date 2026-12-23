@@ -104,16 +104,9 @@ impl JsRef {
     }
 
     /// The field sees the death of the object at once: it is empty then.
-    #[cfg(bun_engine_quickjs)]
     pub fn try_get(&self) -> Option<JSValue> {
         let value = self.value.get();
         (!value.is_empty_or_undefined_or_null()).then_some(value)
-    }
-
-    #[cfg(not(bun_engine_quickjs))]
-    pub fn try_get(&self) -> Option<JSValue> {
-        let value = self.value.get();
-        (self.is_strong() || (self.is_not_empty() && value.is_live_cell())).then_some(value)
     }
 
     pub fn get_or_undefined(&self) -> JSValue {
@@ -199,17 +192,8 @@ pub unsafe trait HasJsRef: Sized {
     ///
     /// quickjs-ng can give that one the address of the collected one, so there it matters which of them is alive.
     #[doc(hidden)]
-    #[cfg(bun_engine_quickjs)]
     fn finalize_js_ref_to(&self, _collected: JSValue) {
         if self.js_ref().value.get().is_empty_or_undefined_or_null() {
-            self.finalize_js_ref();
-        }
-    }
-    #[doc(hidden)]
-    #[cfg(not(bun_engine_quickjs))]
-    fn finalize_js_ref_to(&self, collected: JSValue) {
-        let value = self.js_ref().value.get();
-        if !value.is_cell() || value == collected {
             self.finalize_js_ref();
         }
     }

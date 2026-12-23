@@ -1259,6 +1259,8 @@ function methodSource(
   const refuse = {
     undefined: "return LK_UNDEFINED;",
     throwAsNode: `return bindgen_throw_invalid_this_as_node(ctx, ${self});`,
+    throwAsMember: `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${cString(declared.name)});`,
+    throwAsReceiver: `return bindgen_throw_incompatible_receiver(ctx, ${cString(declared.name)});`,
     throw: type.webIDL
       ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${cString(declared.name)});`
       : `return bindgen_throw_invalid_this(ctx, frame, ${self});`,
@@ -1295,11 +1297,13 @@ function accessorReceiver(type: ClassType, getter: Getter, access: "getter" | "s
       ? "return LK_UNDEFINED;"
       : getter.invalidThis === "throwAsNode"
         ? `return bindgen_throw_invalid_this_as_node(ctx, ${self});`
-        : getter.invalidThis === undefined
-          ? `return bindgen_throw_invalid_${access}_this(ctx, ${self}, ${name});`
-          : type.webIDL
-            ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
-            : `return bindgen_throw_invalid_this(ctx, frame, ${self});`;
+        : getter.invalidThis === "throwAsMember"
+          ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
+          : getter.invalidThis === undefined
+            ? `return bindgen_throw_invalid_${access}_this(ctx, ${self}, ${name});`
+            : type.webIDL
+              ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
+              : `return bindgen_throw_invalid_this(ctx, frame, ${self});`;
   return `    LkValue self = bindgen_receiver(frame, ${self});
     if (self == LK_EMPTY)
         ${refuse}

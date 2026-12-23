@@ -7,6 +7,7 @@
 bool json_install(JSContext *ctx);
 bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
+bool lk_vm_define_temporal(JSContext *ctx);
 bool JSC__VM__executionForbidden(JSRuntime *rt);
 bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *ctx);
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx);
@@ -96,6 +97,7 @@ struct NodeVmRun {
     NodeVmListener *listener;
     int64_t timeout;
     uint64_t deadline;
+    uint64_t enclosing_wake_at;
     bool is_late;
     bool is_interrupted;
 };
@@ -1006,7 +1008,7 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->has_own_queue = options->has_own_queue;
     realm->importer = js_dup(options->importer);
     bool is_made = json_install(ctx) && collation_install(ctx) && intl_format_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
-        && node_vm_define_shadow_realm(ctx) && lk_intl_define(ctx) && lk_coverage_define_counters(ctx);
+        && node_vm_define_shadow_realm(ctx) && lk_vm_define_temporal(ctx) && lk_intl_define(ctx) && lk_coverage_define_counters(ctx);
     ctx->holds_jobs = options->has_own_queue;
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
         JSC__JSGlobalObject__addGc(ctx);
@@ -1484,6 +1486,9 @@ static void node_vm_run_begin(JSRuntime *rt, NodeVmRun *run, const NodeVmOptions
         uint64_t most = (UINT64_MAX - now) / 1000000;
         run->deadline = now + ((uint64_t)options->timeout < most ? options->timeout : most) * 1000000;
     }
+    run->enclosing_wake_at = rt->atomics_wake_at;
+    if (run->deadline && (!rt->atomics_wake_at || run->deadline < rt->atomics_wake_at))
+        rt->atomics_wake_at = run->deadline;
     if (!state->innermost) {
         state->enclosing_handler = rt->interrupt_handler;
         state->enclosing_handler_opaque = rt->interrupt_opaque;
@@ -1501,6 +1506,7 @@ static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
     if (run->listener && node_vm_stop_listening(run->listener))
         run->is_interrupted = true;
     state->innermost = run->enclosing;
+    rt->atomics_wake_at = run->enclosing_wake_at;
     if (!state->innermost)
         JS_SetInterruptHandler(rt, state->enclosing_handler, state->enclosing_handler_opaque);
     if ((!run->is_late && !run->is_interrupted) || JSC__VM__executionForbidden(rt))

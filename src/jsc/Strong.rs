@@ -206,18 +206,9 @@ impl Impl {
         unsafe { self.slot_ptr().read() }.is_empty()
     }
 
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     fn get(self) -> JSValue {
         Bun__StrongRef__get(self)
-    }
-
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline(always)]
-    fn get(self) -> JSValue {
-        // SAFETY: StrongRef.cpp guarantees that the low 48 bits address a live `WriteBarrier<Unknown>`,
-        // which is an `EncodedJSValue`, until `destroy` or the VM's final collection.
-        unsafe { self.slot_ptr().read() }
     }
 
     fn set(self, global: &JSGlobalObject, value: JSValue) {
@@ -226,18 +217,9 @@ impl Impl {
         unsafe { Bun__StrongRef__set(self.0, global, value) };
     }
 
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     fn clear(self) {
         Bun__StrongRef__clear(self);
-    }
-
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline(always)]
-    fn clear(self) {
-        // SAFETY: same slot-pointer invariant as `get`; clearing holds no
-        // barrier (WriteBarrier<Unknown>::clear() just stores encoded 0).
-        unsafe { self.slot_ptr().write(JSValue::ZERO) };
     }
 
     /// SAFETY: no copy of `self` is used again.
@@ -286,8 +268,6 @@ unsafe extern "C" {
     fn Bun__StrongRef__delete(this: NonNull<c_void>);
     safe fn Bun__StrongRef__new(global: &JSGlobalObject, value: JSValue) -> Option<Impl>;
     fn Bun__StrongRef__set(this: NonNull<c_void>, global: &JSGlobalObject, value: JSValue);
-    #[cfg(bun_engine_quickjs)]
     safe fn Bun__StrongRef__get(this: Impl) -> JSValue;
-    #[cfg(bun_engine_quickjs)]
     safe fn Bun__StrongRef__clear(this: Impl);
 }

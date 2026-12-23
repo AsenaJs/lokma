@@ -29,11 +29,6 @@ unsafe extern "C" {
     );
     safe fn Bun__FakeTimers__originalOf(originals: JSValue, value: JSValue) -> JSValue;
     safe fn Bun__FakeTimers__isNativeFunction(value: JSValue) -> bool;
-    safe fn Bun__FakeTimers__markBuiltinForCompiledCode(
-        global: &JSGlobalObject,
-        set_timeout: JSValue,
-        is_faked: bool,
-    );
     safe fn Bun__FakeTimers__putDirect(
         global: &JSGlobalObject,
         owner: JSValue,
@@ -783,9 +778,6 @@ impl FakeTimers {
         this.forget_installation(global);
         let (mut uninstalled, drives) = (this.replaced.take(), this.drives.take());
         for replaced in &uninstalled {
-            if cfg!(not(bun_engine_quickjs)) && replaced.api == Api::SetTimeout {
-                Bun__FakeTimers__markBuiltinForCompiledCode(global, replaced.original.get(), false);
-            }
             // @testing-library/dom detects fake timers by `setTimeout.clock`, and a test can put this fake back later.
             if replaced.api == Api::SetTimeout
                 && let Err(err) = replaced.fake.get().delete_property(global, "clock")
@@ -830,16 +822,8 @@ impl FakeTimers {
         let replaced = Self::fakes(global, options.faked, date_now.floor())?;
         let drives = Self::uninstall(global, Restore::Always);
         timer_all().fake_timers.activate(global, options, date_now);
-        for Replaced {
-            api,
-            fake,
-            original,
-        } in &replaced
-        {
+        for Replaced { api, fake, .. } in &replaced {
             api.put(global, fake.get());
-            if cfg!(not(bun_engine_quickjs)) && *api == Api::SetTimeout {
-                Bun__FakeTimers__markBuiltinForCompiledCode(global, original.get(), true);
-            }
         }
         timer_all().fake_timers.replaced.set(replaced);
         Self::set_tick_mode(options.tick_mode);

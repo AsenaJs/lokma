@@ -218,6 +218,36 @@ static void realms_go_with_their_objects(void)
     collect();
 }
 
+static void keyed_promises_collect_the_values(void)
+{
+    CHECK(lk_language_define_keyed_promises(ctx));
+    js("var out = {}; var note = (name, promise) => promise.then(value => { out[name] = value }, error => { out[name] = 'rejected ' + error.message })");
+    js("var s = Symbol('s'); var late = Promise.withResolvers()");
+    js("note('all', Promise.allKeyed({ late: late.promise, v: 1, then2: { then(r) { r(3) } }, 2: 'i', [s]: Promise.resolve(4) })); late.resolve('last')");
+    js("note('settled', Promise.allSettledKeyed({ a: Promise.reject(new Error('no')), b: 2 }))");
+    js("note('empty', Promise.allKeyed({})); note('bad', Promise.allKeyed(1)); note('first', Promise.allKeyed({ a: new Promise(() => {}), b: Promise.reject(new Error('r')) }))");
+    js("note('hidden', Promise.allKeyed(Object.create({ i: 1 }, { h: { value: 1 }, s: { value: 2, enumerable: true } })))");
+    jobs();
+    CHECK(holds("Object.getPrototypeOf(out.all) === null && Reflect.ownKeys(out.all).map(String).join() === '2,late,v,then2,Symbol(s)'"));
+    CHECK(holds("out.all.late === 'last' && out.all.v === 1 && out.all.then2 === 3 && out.all[2] === 'i' && out.all[s] === 4"));
+    CHECK(holds("out.settled.a.status === 'rejected' && out.settled.a.reason.message === 'no' && out.settled.b.status === 'fulfilled' && out.settled.b.value === 2"));
+    CHECK(holds("Reflect.ownKeys(out.empty).length === 0 && Object.getPrototypeOf(out.empty) === null"));
+    CHECK(holds("out.bad === 'rejected Keyed promise combinators require that the first argument be an object'"));
+    CHECK(holds("out.first === 'rejected r' && Object.keys(out.hidden).join() === 's'"));
+    CHECK(holds("Promise.allKeyed.name === 'allKeyed' && Promise.allKeyed.length === 1 && !Object.keys(Promise).length"));
+    js("class Derived extends Promise {}; var made = Derived.allKeyed({ k: 1 }); note('derived', made)");
+    jobs();
+    CHECK(holds("made instanceof Derived && out.derived.k === 1"));
+    js("var both = settle => { var given = [], seen = []; function Made(run) { run(value => { seen.push(JSON.stringify(value)) }, () => {}) }"
+       "    Made.resolve = () => ({ then(...functions) { given.push(functions) } });"
+       "    Promise.allSettledKeyed.call(Made, { x: 1, y: 2 }); settle(given); return seen.join() }");
+    CHECK(holds("both(([x]) => { x[0](1); x[1](2); x[0](3) }) === ''"));
+    CHECK(holds("both(([x, y]) => { x[1](1); x[0](2); y[0](3); y[1](4) }) === '{\"x\":{\"status\":\"rejected\",\"reason\":1},\"y\":{\"status\":\"fulfilled\",\"value\":3}}'"));
+    js("try { Promise.allKeyed.call(1, {}) } catch (e) { out.thrown = e.constructor.name }");
+    CHECK(holds("out.thrown === 'TypeError'"));
+    js("made = late = s = out = note = both = undefined");
+}
+
 RUN_TESTS(
     { "the constructor has the shape of bun", the_constructor_has_the_shape_of_bun },
     { "evaluate runs in a realm of its own", evaluate_runs_in_a_realm_of_its_own },
@@ -227,4 +257,5 @@ RUN_TESTS(
     { "deep wrapping ends in an error", deep_wrapping_ends_in_an_error },
     { "importValue gives exports", import_value_gives_exports },
     { "a termination goes through", a_termination_goes_through },
-    { "realms go with their objects", realms_go_with_their_objects })
+    { "realms go with their objects", realms_go_with_their_objects },
+    { "keyed promises collect the values", keyed_promises_collect_the_values })

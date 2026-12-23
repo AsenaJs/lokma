@@ -949,12 +949,10 @@ export const privateGlobalFunctions: Record<string, (...operands: any[]) => unkn
   webStreamClosedPromise: stream => $webStreamClosedPromise(stream),
   webStreamControllerError: (stream, error) => $webStreamControllerError(stream, error),
 };
-/** The entries of this Bun's `builtin-uses.json`: every built-in of this platform that uses a removable feature. */
-export const builtinFeatureUses: () => import("../../scripts/build/trim/types.ts").BuiltinEntry[] = $newCppFunction(
-  "InternalForTesting.cpp",
-  "jsFunction_builtinFeatureUses",
-  0,
-);
+const declaredFeatureUsesNative = $bindgen("trim_testing.bind.ts", "declaredFeatureUses") as () => string;
+/** What `src/codegen/builtins/host/features-*.builtins.ts` declare: every path that uses a removable feature. */
+export const builtinFeatureUses = (): import("../../scripts/build/trim/types.ts").BuiltinEntry[] =>
+  JSON.parse(declaredFeatureUsesNative());
 /** In an executable compiled ahead of time: asks for every module of the library that the image holds, once. The path of each, and behind a blank what asking for it threw. */
 export const aotRunEveryLibraryModule: () => string[] = $newCppFunction(
   "InternalForTesting.cpp",

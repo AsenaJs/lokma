@@ -128,6 +128,46 @@ static void a_var_does_not_hide_a_binding_of_the_module(void)
     }
 }
 
+static JSModuleDef *load_cycle(JSContext *context, const char *name, void *opaque)
+{
+    const char *text = strcmp(name, "index") == 0 ? "import { f } from 'jsx'; import { F, F as G } from 'render'; export { F, G as H }; export const g = f"
+        : strcmp(name, "jsx") == 0 ? "import { F, H } from 'index'; export function f() { return F + H }"
+        : "export const F = 1";
+    JSValue module = JS_Eval(context, text, strlen(text), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSModuleDef *definition = JS_IsException(module) ? NULL : JS_VALUE_GET_PTR(module);
+    JS_FreeValue(context, module);
+    return definition;
+}
+
+static void an_import_that_is_exported_is_found_in_a_cycle(void)
+{
+    static const char text[] = "import { g } from 'index'; globalThis.seen = g()";
+    JS_SetModuleLoaderFunc(rt, NULL, load_cycle, NULL);
+    JSValue result = JS_Eval(ctx, text, strlen(text), "cycle", JS_EVAL_TYPE_MODULE);
+    CHECK(!JS_IsException(result));
+    JS_FreeValue(ctx, result);
+    CHECK(holds("seen === 2"));
+    js("delete globalThis.seen");
+    JS_SetModuleLoaderFunc(rt, NULL, NULL, NULL);
+}
+
+static void a_look_ahead_leaves_no_error_behind(void)
+{
+    CHECK(holds("[`a` / 2].length === 1 && [`${1}` / 2, {}.in / 2, { of: 4 }?.of / 2].length === 3"));
+    CHECK(holds("(() => { const of = 4, o = { default: 6 }; return [of / 2, o.default / 2, `x${/y/.source}` / 1].join() })() === '2,3,NaN'"));
+    CHECK(holds("typeof ((a = `x` / 2) => a) === 'function' && ((a = `6` / 2) => a)() === 3"));
+    CHECK(holds("eval('var p, q; [p = `8` / 2, q] = [undefined, {}.of / 1]; p') === 4"));
+    CHECK(holds("((a = (x => x)?.(/[)]/)) => a)().source === '[)]' && ((a = { b: 7 }?.[/[)]/.test(')') ? 'b' : 'c']) => a)() === 7"));
+    CHECK(holds("[function (x) { if (x) {} /[`${x}]/.test(x); return 3 }][0]('') === 3"));
+    CHECK(!JS_HasException(ctx));
+}
+
+static void an_instance_has_a_field_named_prototype(void)
+{
+    CHECK(holds("new class { prototype = 1 }().prototype === 1 && new class { 'prototype' = 2 }().prototype === 2"));
+    CHECK(holds("['static prototype', 'constructor', 'static constructor', `'constructor'`].every(field => { try { eval(`(class { ${field} })`); return false } catch (error) { return error instanceof SyntaxError } })"));
+}
+
 static void syntax_errors_speak_as_in_bun(void)
 {
     static const char *const programs[][2] = {
@@ -258,6 +298,9 @@ RUN_TESTS({ "prepare", prepare },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
+    { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
+    { "an instance has a field named prototype", an_instance_has_a_field_named_prototype },
+    { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },

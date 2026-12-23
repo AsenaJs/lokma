@@ -9,6 +9,7 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, of th
 | File | Lines | A line |
 | --- | --- | --- |
 | `en-dates.zst` | 1296 | A pattern for one set of fields. `date.rs` has the order: 864 for era, weekday, year, month, day, then 432 for hour cycle, hour, minute, second, day period, fraction digits |
+| `en-names.zst` | 2488 | `type;code`, a tab and the name, as `Intl.DisplayNames` says it |
 | `en-currencies.zst` | 307 | `code;digits;symbol;narrow symbol;name of one;name of others` |
 | `zone-list.zst` | 445 | A zone of `Intl.supportedValuesOf("timeZone")` |
 | `zones.zst` | 597 | `zone;name;summer;long name;summer;short name;summer[;offset]`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset |
@@ -28,4 +29,14 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, of th
 
 These throw a `RangeError`: `style: "unit"`, numbering systems other than `latn`, calendars other than `gregory`, `timeZoneName: "shortGeneric"` and `"longGeneric"`.
 
-`formatRange` and `formatRangeToParts` are not there. `Intl` has `Collator`, `DateTimeFormat`, `NumberFormat`, `getCanonicalLocales` and `supportedValuesOf`.
+`formatRange` and `formatRangeToParts` are not there.
+
+## The classes in JavaScript
+
+`PluralRules`, `ListFormat`, `RelativeTimeFormat`, `DisplayNames`, `Segmenter`, `Locale` and `DurationFormat` are in `src/js/internal/intl.ts`, with their English texts. Where they differ from the stock `bun`:
+
+- Words are found by the rules of UAX #29. ICU has dictionaries for Chinese, Japanese, Thai, Lao, Khmer and Burmese: here an ideograph or a letter of these is a word of its own.
+- `Locale` knows the likely subtags of the most used languages only, and `maximize` of another one throws, as does one without a language. `getCalendars` and `getCollations` list only what there is, `getTimeZones` of a region throws.
+- `DisplayNames` has no names of language variants: `de-1901` is treated as a code without a name.
+- An `Intl.Locale` of another realm (`node:vm`) is not recognized in a list of locales.
+- `DurationFormat` does not read an ISO 8601 text.

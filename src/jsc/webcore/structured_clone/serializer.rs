@@ -2085,22 +2085,6 @@ impl<'a> Serializer<'_, 'a> {
                 let shared = Box::new(CryptoKey::clone(&key));
                 self.out.attach(tag::ATTACHMENT, Attachment::Native(shared));
             }
-            #[cfg(not(bun_engine_quickjs))]
-            Class::WasmModule(module) => {
-                if self.purpose.context == Context::Default {
-                    return self.plain_object(object);
-                }
-                let module = Attachment::Module(module.module());
-                self.out.attach(tag::ATTACHMENT, module);
-            }
-            #[cfg(not(bun_engine_quickjs))]
-            Class::WasmMemory(memory) => {
-                if !memory.is_shared() || self.purpose.context != Context::WorkerPostMessage {
-                    return Err(Failure::DataClone);
-                }
-                let memory = Attachment::Memory(memory.shared());
-                self.out.attach(tag::ATTACHMENT, memory);
-            }
             Class::DomException(exception) => {
                 if self.record(object) {
                     self.out.writer.u8(tag::DOM_EXCEPTION);

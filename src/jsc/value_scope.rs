@@ -11,28 +11,10 @@ use crate::JSValue;
 /// out through [`close_with`](Self::close_with).
 #[must_use = "it closes when it is dropped"]
 pub struct ValueScope {
-    #[cfg(bun_engine_quickjs)]
     mark: usize,
     _not_send: core::marker::PhantomData<*mut ()>,
 }
 
-#[cfg(not(bun_engine_quickjs))]
-impl ValueScope {
-    #[inline(always)]
-    pub fn open() -> Self {
-        Self {
-            _not_send: core::marker::PhantomData,
-        }
-    }
-
-    /// `value`, held by the scope around this one.
-    #[inline(always)]
-    pub fn close_with(self, value: JSValue) -> JSValue {
-        value
-    }
-}
-
-#[cfg(bun_engine_quickjs)]
 unsafe extern "C" {
     safe fn Lokma__Scope__open() -> usize;
     safe fn Lokma__Scope__close(mark: usize);
@@ -40,7 +22,6 @@ unsafe extern "C" {
     safe fn Lokma__Scope__closeWith(mark: usize, value: JSValue) -> JSValue;
 }
 
-#[cfg(bun_engine_quickjs)]
 impl ValueScope {
     #[inline]
     pub fn open() -> Self {
@@ -62,7 +43,6 @@ impl ValueScope {
     }
 }
 
-#[cfg(bun_engine_quickjs)]
 impl Drop for ValueScope {
     #[inline]
     fn drop(&mut self) {

@@ -437,7 +437,7 @@ function emitBunError({ n, cfg, sources, o }: Ctx): void {
  * first use instead of carrying the plain text in `.rodata`. Anything that runs
  * inside Bun (builtin modules, bake.server.js, FFI headers, …) stays as-is,
  * except text that only `bun lint`, `bun fmt`, `bun check` and a build with
- * `--aot` read.
+ * `--aot` read, and the declared feature uses that only Bun's own tests read.
  * Output: `<codegenDir>/compressed/<name>.zst`.
  */
 function emitCompressedEmbeds(ctx: Ctx): void {
@@ -477,6 +477,7 @@ function emitCompressedEmbeds(ctx: Ctx): void {
       "bun-error/bun-error.css",
       "node-fallbacks/react-refresh.js",
       LINT_DOCS,
+      "trim-declared-uses.json",
     ].map(rel => ({ inputs: [resolve(cfg.codegenDir, rel)], name: `codegen/${rel}` })),
     // Files that are read together share a frame. The Rust side relies on the order.
     {
