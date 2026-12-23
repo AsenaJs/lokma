@@ -1271,6 +1271,46 @@ static void a_text_beyond_every_bigint_is_compared_by_its_sign(void)
     js("delete globalThis.big; delete globalThis.all");
 }
 
+static void a_number_is_ordered_beside_a_bigint(void)
+{
+    js("globalThis.wrong = () => {"
+       "  const numbers = [-Infinity, -Number.MAX_VALUE, -1e300, -(2 ** 64), -(2 ** 63), -(2 ** 53), -2147483649, -2147483648, -3, -2, -1.5, -1, -0.5, -5e-324];"
+       "  numbers.push(-0, ...numbers.map(n => -n), NaN);"
+       "  const sizes = [0n, 1n, 2n, 3n, 2147483647n, 2147483649n, 2n ** 53n + 1n, 2n ** 63n - 1n, 2n ** 63n, 2n ** 64n, 2n ** 64n + 1n, 2n ** 1023n, 2n ** 1100n, 10n ** 300n];"
+       "  const order = (n, b) => { if (n !== n) return NaN; if (!isFinite(n)) return n > 0 ? 1 : -1; const i = BigInt(Math.floor(n)); return i < b ? -1 : i > b ? 1 : n > Math.floor(n) ? 1 : 0 };"
+       "  for (const n of numbers) for (const b of [...sizes, ...sizes.map(x => -x)]) { const o = order(n, b), got = [n < b, n <= b, n > b, n >= b, n == b, b < n, b <= n, b > n, b >= n, b == n];"
+       "    const want = [o < 0, o <= 0, o > 0, o >= 0, o === 0, o > 0, o >= 0, o < 0, o <= 0, o === 0]; if (got.join() !== want.join()) return n + ' ' + b } return '' }; undefined");
+    CHECK(holds("wrong() === ''"));
+    CHECK(holds("!(-0.5 < -1n) && -2147483649 < -1n && !(-1n < -2147483649) && -1n < -0.5 && '-0.5' > -1n === false"));
+    js("delete globalThis.wrong");
+}
+
+static void a_next_of_another_realm_makes_its_pairs_there(void)
+{
+    JSContext *other = JS_NewContext(rt);
+    const char *text = "({ map: new Map([[1, 2]]), set: new Set([1]), list: [1], Array, TypeError })";
+    JSValue made = JS_Eval(other, text, strlen(text), "other.js", JS_EVAL_TYPE_GLOBAL);
+    give("other", lk_own(ctx, made));
+    CHECK(holds("(() => { const first = from => { for (const value of from) return value }, { Array: Theirs } = other;"
+                "  return [other.map, other.map.entries(), other.set.entries(), other.list.entries()].every(from => first(from) instanceof Theirs)"
+                "    && [...other.map][0] instanceof Theirs && Array.from(other.map)[0] instanceof Theirs && first(new Map([[1, 2]])) instanceof Array })()"));
+    CHECK(holds("(() => { const next = other.map[Symbol.iterator]().next;"
+                "  try { for (const value of { [Symbol.iterator]: () => ({ next }) }) value } catch (e) { return e instanceof other.TypeError } })()"));
+    js("delete globalThis.other");
+    JS_FreeContext(other);
+}
+
+static void nothing_does_not_ask_its_key(void)
+{
+    js("globalThis.asked = code => { const log = [], key = { toString() { log.push('key'); return 'x' } }, value = () => { log.push('value'); return 1 };"
+       "  try { new Function('key', 'value', code)(key, value) } catch (e) { return e.constructor.name + ' ' + log.join() } return 'ran ' + log.join() }; undefined");
+    CHECK(holds("['null', 'undefined'].every(base => ['B[key] = value()', \"'use strict'; B[key] = value()\", '[B[key]] = [value()]', 'for (B[key] of [value()]);']"
+                "  .every(code => asked(code.replace('B', base)) === 'TypeError value'))"));
+    CHECK(holds("['null', 'undefined'].every(base => ['delete B[key]', 'B[key] += 1', 'B[key]++', 'return B[key]'].every(code => asked(code.replace('B', base)) === 'TypeError '))"));
+    CHECK(holds("asked(\"'s'[key] = value()\") === 'ran value,key' && asked('const o = {}; o[key] = value(); delete o[key]') === 'ran value,key,key'"));
+    js("delete globalThis.asked");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -1332,4 +1372,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a few digits are a number", a_few_digits_are_a_number },
     { "a cut array with holes keeps no element", a_cut_array_with_holes_keeps_no_element },
     { "a refused property leaves the length of an array", a_refused_property_leaves_the_length_of_an_array },
-    { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign })
+    { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign },
+    { "a number is ordered beside a BigInt", a_number_is_ordered_beside_a_bigint },
+    { "a next of another realm makes its pairs there", a_next_of_another_realm_makes_its_pairs_there },
+    { "nothing does not ask its key", nothing_does_not_ask_its_key })
