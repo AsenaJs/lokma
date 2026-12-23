@@ -359,6 +359,24 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
     end();
 }
 
+static void require_keeps_the_default_of_the_original(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/itself.cjs", CJS, "exports.__esModule = true; exports.name = 'real'; exports.other = 'other'; exports.default = exports");
+    CHECK(run("mockModule('./itself.cjs', () => ({ ...jest.requireActual('./itself.cjs'), name: 'mocked' }));"
+              "globalThis.inner = [jest.requireActual('./itself.cjs').name, (await import('./itself.cjs')).name].join()"));
+    CHECK(holds("inner === 'real,mocked'"));
+    CHECK(holds("require('./itself.cjs').name === 'mocked' && require('./itself.cjs').other === 'other'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/other.cjs", CJS, "exports.__esModule = true; exports.default = () => 'real'; exports.name = 'real'");
+    CHECK(run("mockModule('./other.cjs', () => ({ __esModule: true, default: () => 'mock', name: 'mocked' }))"));
+    CHECK(holds("require('./other.cjs')() === 'mock'"));
+    end();
+}
+
 static void mocks_the_exports_without_a_factory(void)
 {
     begin();
@@ -1708,6 +1726,7 @@ RUN_TESTS(
     { "packages get the original", packages_get_the_original },
     { "packages get what was patched in place", packages_get_what_was_patched_in_place },
     { "gives the original", gives_the_original },
+    { "require keeps the default of the original", require_keeps_the_default_of_the_original },
     { "the original runs ahead of a factory that names it", the_original_runs_ahead_of_a_factory_that_names_it },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },

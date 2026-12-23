@@ -1316,6 +1316,90 @@ static bool module_mock_waits_for_import(LkInstance *instance)
     return module_mock_of(instance)->stage == MODULE_MOCK_NOT_CALLED && module_mock_awaits(instance->slots[MODULE_MOCK_FACTORY]);
 }
 
+/// Whether the factory's object has every property that `value` has, if that is an object that is no function.
+static bool module_mock_has_all_of(JSContext *ctx, JSValueConst object, JSValueConst value)
+{
+    if (!JS_IsObject(value) || JS_IsFunction(ctx, value))
+        return true;
+    JSValue holder = js_dup(value);
+    bool has_all = true;
+    while (has_all && JS_IsObject(holder)) {
+        JSPropertyEnum *names;
+        uint32_t count;
+        if (JS_GetOwnPropertyNames(ctx, &names, &count, holder, JS_GPN_STRING_MASK) < 0) {
+            has_all = false;
+            break;
+        }
+        JSValue prototype = JS_GetPrototype(ctx, holder);
+        for (uint32_t i = 0; i < count && has_all && !(JS_IsNull(prototype)); i++) {
+            const char *name = JS_AtomToCString(ctx, names[i].atom);
+            has_all = name && (!strcmp(name, "__esModule") || JS_HasProperty(ctx, object, names[i].atom) > 0);
+            JS_FreeCString(ctx, name);
+        }
+        JS_FreePropertyEnum(ctx, names, count);
+        JS_FreeValue(ctx, holder);
+        holder = prototype;
+    }
+    JS_FreeValue(ctx, holder);
+    return has_all;
+}
+
+/// Compares `value` with the `default` of one object that the original exports with. `is_function` is set if that object is
+/// one.
+static bool module_mock_is_default_of(JSContext *ctx, LkValue exports, JSValueConst value, bool *is_function)
+{
+    if (exports == LK_EMPTY) {
+        module_mock_swallow(ctx);
+        return false;
+    }
+    if (!JS_IsObject(lk_decode(exports)))
+        return false;
+    *is_function |= JS_IsFunction(ctx, lk_decode(exports));
+    JSValue original = JS_GetProperty(ctx, lk_decode(exports), JS_ATOM_default);
+    if (JS_IsException(original)) {
+        module_mock_swallow(ctx);
+        return false;
+    }
+    bool is_same = js_same_value(ctx, original, value);
+    JS_FreeValue(ctx, original);
+    return is_same;
+}
+
+bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst object, JSValueConst value)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    JSPropertyEnum *names = NULL;
+    uint32_t count = 0;
+    bool has_other = false;
+    if (instance && JS_GetOwnPropertyNames(ctx, &names, &count, object, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) >= 0) {
+        for (uint32_t i = 0; i < count && !has_other; i++) {
+            const char *name = JS_AtomToCString(ctx, names[i].atom);
+            has_other = name && strcmp(name, "__esModule") && strcmp(name, "default");
+            JS_FreeCString(ctx, name);
+        }
+        JS_FreePropertyEnum(ctx, names, count);
+    }
+    bool is_same = false;
+    if (has_other && module_mock_has_all_of(ctx, object, value)) {
+        bool is_function = false;
+        bool is_commonjs;
+        is_same = module_mock_is_default_of(ctx, module_mock_known_original(ctx, instance, &is_commonjs), value, &is_function);
+        LkValue original = module_mock_key_of_original(ctx, key);
+        if (original != LK_EMPTY && module_mock_builtin_id(ctx, key) < 0) {
+            is_same |= module_mock_is_default_of(ctx, module_mock_commonjs_exports(ctx, lk_decode(original)), value, &is_function);
+            bool is_stale;
+            JSModuleDef *definition = lk_module_linked(ctx, lk_decode(original), &is_stale);
+            if (definition)
+                is_same |= module_mock_is_default_of(ctx, lk_own(ctx, JS_GetModuleNamespace(ctx, definition)), value, &is_function);
+        }
+        is_same = is_same && !is_function;
+    }
+    lk_scope_close(runtime, mark);
+    return is_same;
+}
+
 JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst value, bool is_import)
 {
     LkInstance *instance = module_mock_instance(ctx, value);

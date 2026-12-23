@@ -6114,7 +6114,7 @@ static JSValue module_exports_of_existing(JSContext *ctx, JSValue existing, JSVa
     return exports;
 }
 
-static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst object, bool is_mock);
+static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst key, JSValueConst object, bool is_mock);
 
 
 static JSValue module_require_builtin(JSContext *ctx, JSValueConst id)
@@ -6122,7 +6122,7 @@ static JSValue module_require_builtin(JSContext *ctx, JSValueConst id)
     if (isBunTest) {
         JSValue mocked = lk_module_mock_require(ctx, id);
         if (!JS_IsUninitialized(mocked)) {
-            JSValue exports = JS_IsException(mocked) ? mocked : module_exports_of_answer(ctx, mocked, true);
+            JSValue exports = JS_IsException(mocked) ? mocked : module_exports_of_answer(ctx, id, mocked, true);
             JS_FreeValue(ctx, mocked);
             return exports;
         }
@@ -6275,7 +6275,7 @@ static ModuleRequired module_use_result(JSContext *ctx, ModuleState *state, JSVa
     return module_provide_entry(ctx, state, key, result);
 }
 
-static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst object, bool is_mock)
+static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst key, JSValueConst object, bool is_mock)
 {
     if (is_mock && module_instance(ctx, object))
         return JS_GetPropertyStr(ctx, object, "exports");
@@ -6284,8 +6284,9 @@ static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst object, boo
         return marker;
     if (JS_ToBoolFree(ctx, marker) > 0) {
         JSValue exported = JS_GetProperty(ctx, object, JS_ATOM_default);
-        if (!JS_IsUndefined(exported))
+        if (!JS_IsUndefined(exported) && !(is_mock && lk_module_mock_keeps_default(ctx, key, object, exported)))
             return exported;
+        JS_FreeValue(ctx, exported);
     }
     return is_mock ? js_dup(object) : JS_UNINITIALIZED;
 }
@@ -6327,7 +6328,7 @@ static ModuleRequired module_ask_plugins_for_require(JSContext *ctx, ModuleState
         return MODULE_REQUIRED_NOTHING;
     if (!answer.is_object)
         return module_use_result(ctx, state, target, key, &answer.result, false, type != NULL);
-    JSValue exports = module_exports_of_answer(ctx, answer.object, is_mock);
+    JSValue exports = module_exports_of_answer(ctx, key, answer.object, is_mock);
     if (!JS_IsUninitialized(exports)) {
         JS_FreeValue(ctx, answer.object);
         return module_finish_required(ctx, target, exports, false);

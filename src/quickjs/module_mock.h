@@ -29,6 +29,10 @@ JSValue lk_module_mock_behind_original(JSContext *ctx, JSValueConst key, JSValue
 /// Whether no factory of the mock has given its exports yet: reading one is as reading a variable before its declaration.
 bool lk_module_mock_has_no_exports_yet(JSContext *ctx, JSValueConst mock);
 
+/// Whether `value`, the `default` of the `object` that the factory of the mock of `key` has returned, is that of the original,
+/// and the object has other exports: `require()` gets the object then, not its `default`.
+bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst object, JSValueConst value);
+
 /// The object that the exports of a mock are read from, `JS_UNDEFINED` if its factory has not settled. The caller owns it.
 JSValue lk_module_mock_exports(JSContext *ctx, JSValueConst mock);
 

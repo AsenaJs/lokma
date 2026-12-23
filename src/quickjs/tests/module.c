@@ -869,6 +869,11 @@ JSValue lk_module_mock_behind_original(JSContext *realm, JSValueConst key, JSVal
     return JS_UNDEFINED;
 }
 
+bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueConst object, JSValueConst value)
+{
+    return false;
+}
+
 bool lk_module_mock_has_no_exports_yet(JSContext *realm, JSValueConst mock)
 {
     return false;
