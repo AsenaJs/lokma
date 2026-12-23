@@ -2810,7 +2810,11 @@ pub(crate) mod __gated_printer {
                     self.print(b"static");
                     self.print_space();
                     let csb = item.class_static_block_ref().unwrap();
-                    self.print_block(csb.loc, csb.stmts.slice(), None);
+                    if self.counts() {
+                        self.print_counted_static_block(csb.loc, csb.stmts.slice());
+                    } else {
+                        self.print_block(csb.loc, csb.stmts.slice(), None);
+                    }
                     self.print_newline();
                     continue;
                 }
@@ -4088,7 +4092,7 @@ pub(crate) mod __gated_printer {
                         && e.optional_chain.is_none();
 
                     let is_indirect = is_unbound_eval || self.must_drop_this(e.kind, &target);
-                    let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
+                    let chain = (self.counts_chains() && e.optional_chain.is_some()).then(|| self.enter_chain());
                     if chain.is_some() {
                         self.enter_chain_target(&target);
                     }
@@ -4101,7 +4105,7 @@ pub(crate) mod __gated_printer {
                     self.print(b"(");
                     let args = e.args.slice();
 
-                    if self.counts() && e.optional_chain == Some(js_ast::OptionalChain::Start) {
+                    if self.counts_chains() && e.optional_chain == Some(js_ast::OptionalChain::Start) {
                         self.print_counted_call_args(args);
                     } else {
                         self.print_call_args(args);
@@ -4273,7 +4277,7 @@ pub(crate) mod __gated_printer {
                 ExprData::EDot(e) => {
                     js_ast::prefetch_after(&raw const **e);
                     let is_optional_chain = e.optional_chain == Some(js_ast::OptionalChain::Start);
-                    let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
+                    let chain = (self.counts_chains() && e.optional_chain.is_some()).then(|| self.enter_chain());
 
                     let mut wrap = false;
                     if e.optional_chain.is_none() {
@@ -4310,7 +4314,7 @@ pub(crate) mod __gated_printer {
                         (flags & ExprFlag::ENDS_OPTIONAL_CHAIN) | ExprFlag::IsPropertyAccessTarget,
                     );
 
-                    if is_optional_chain && self.counts() {
+                    if is_optional_chain && self.counts_chains() {
                         let counter = self.begin_rest_of_chain();
                         self.print(b"?.[");
                         self.print_after_count(counter);
@@ -4384,7 +4388,7 @@ pub(crate) mod __gated_printer {
                         flags -= ExprFlag::ENDS_OPTIONAL_CHAIN;
                     }
 
-                    let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
+                    let chain = (self.counts_chains() && e.optional_chain.is_some()).then(|| self.enter_chain());
                     if chain.is_some() {
                         self.enter_chain_target(&e.target);
                     }
@@ -4411,7 +4415,7 @@ pub(crate) mod __gated_printer {
                             }
                             self.print_symbol_at(e.index.loc, priv_.ref_);
                         }
-                        _ if is_optional_chain_start && self.counts() => {
+                        _ if is_optional_chain_start && self.counts_chains() => {
                             let counter = self.begin_rest_of_chain();
                             self.print(b"[");
                             self.print_after_count(counter);
@@ -6740,7 +6744,9 @@ pub(crate) mod __gated_printer {
                             if core::mem::take(&mut must_name_functions) {
                                 self.print_function_names_of_cases(&s.cases);
                             }
+                            self.set_in_case_label(true);
                             self.print_expr(*val, Level::LogicalAnd, ExprFlag::none());
+                            self.set_in_case_label(false);
                         } else {
                             self.print(b"default");
                         }

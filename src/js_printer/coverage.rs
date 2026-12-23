@@ -82,6 +82,8 @@ pub(crate) struct Counting {
     pub(crate) suspends: bool,
     /// What is printed next is the object or callee of an optional chain.
     pub(crate) in_chain: bool,
+    /// The label of a `case` is printed. What a `?.` in it skips is not counted apart, as in JavaScriptCore.
+    in_case_label: bool,
 }
 
 /// What a function changes in [`Counting`] while it is printed.
@@ -158,6 +160,17 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
     #[inline]
     pub(crate) fn counts(&self) -> bool {
         self.counting.is_some()
+    }
+
+    #[inline]
+    pub(crate) fn counts_chains(&self) -> bool {
+        (self.counting.as_ref()).is_some_and(|counting| !counting.in_case_label)
+    }
+
+    pub(crate) fn set_in_case_label(&mut self, is_in_label: bool) {
+        if let Some(counting) = &mut self.counting {
+            counting.in_case_label = is_in_label;
+        }
     }
 
     fn counting(&mut self) -> &mut Counting {
@@ -498,6 +511,17 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         self.count_next_block(counter);
         self.print_block(loc, stmts, None);
         self.add_counted(start, counter);
+    }
+
+    /// A static block is counted like a function, but is none: the functions in it are only known of once it has run.
+    pub(crate) fn print_counted_static_block(&mut self, loc: bun_ast::Loc, stmts: &[Stmt]) {
+        let counter = self.new_counter();
+        let outer = core::mem::replace(&mut self.counting().function, counter);
+        let start = self.position();
+        self.count_next_block(counter);
+        self.print_block(loc, stmts, None);
+        self.add_counted(start, counter);
+        self.counting().function = outer;
     }
 
     pub(crate) fn print_counted_if(&mut self, s: &S::If) {
