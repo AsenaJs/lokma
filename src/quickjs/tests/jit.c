@@ -26,11 +26,16 @@ static const char properties[] = {
     , 0
 };
 
+static const char names[] = {
+#embed "jit/names.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
-enum { PROGRAMS = 150 };
+enum { PROGRAMS = 150, STEPS = 6000 };
 #else
-enum { PROGRAMS = 25 };
+enum { PROGRAMS = 25, STEPS = 1500 };
 #endif
 enum { NEVER = 0 };
 
@@ -94,13 +99,13 @@ static void say_difference(const char *a, const char *b)
     }
 }
 
-static void same_programs(uint32_t first)
+static void same_with_each_setting(const char *script, const char *name, uint32_t first, int count)
 {
     static const uint32_t settings[] = { 1, 2, 7 };
-    char *expected = seen_by(NEVER, programs, "random.js", JS_EVAL_TYPE_GLOBAL, first, PROGRAMS);
+    char *expected = seen_by(NEVER, script, name, JS_EVAL_TYPE_GLOBAL, first, count);
     CHECK(expected != NULL);
     for (size_t i = 0; expected && i < countof(settings); i++) {
-        char *seen = seen_by(settings[i], programs, "random.js", JS_EVAL_TYPE_GLOBAL, first, PROGRAMS);
+        char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_GLOBAL, first, count);
         bool is_same = seen && !strcmp(seen, expected);
         CHECK(is_same);
         if (seen && !is_same)
@@ -109,6 +114,17 @@ static void same_programs(uint32_t first)
     }
     free(expected);
     translate_after(1);
+}
+
+static void same_programs(uint32_t first)
+{
+    same_with_each_setting(programs, "random.js", first, PROGRAMS);
+}
+
+static void a_symbol_is_not_its_text(void)
+{
+    for (uint32_t number = 1; number <= 4; number++)
+        same_with_each_setting(names, "names.js", number, STEPS);
 }
 
 static void says_with_each_setting(const char *script, const char *name, const char *right)
@@ -451,6 +467,7 @@ RUN_TESTS(
 #endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
+    { "a symbol is not its text", a_symbol_is_not_its_text },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
