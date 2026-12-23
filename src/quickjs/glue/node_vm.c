@@ -1231,35 +1231,18 @@ static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int ot
     return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_NOT_MODULE", "Provided module is not an instance of Module"));
 }
 
-static void node_vm_settle(JSContext *ctx, JSValueConst resolve, JSValueConst reject, JSValue value)
-{
-    JSValueConst function = resolve;
-    if (JS_IsException(value)) {
-        if (JSC__JSGlobalObject__hasPendingTerminationException(ctx))
-            return;
-        value = JS_GetException(ctx);
-        function = reject;
-    }
-    JS_FreeValue(ctx, JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&value)));
-    JS_FreeValue(ctx, value);
-}
-
 static JSValue node_vm_import_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int others, JSValueConst *data)
 {
-    JSValueConst result = argc ? argv[0] : JS_UNDEFINED;
-    if (others < 0)
-        JS_Throw(ctx, js_dup(result));
-    node_vm_settle(ctx, data[0], data[1], others < 0 ? JS_EXCEPTION : node_vm_finish_import(ctx, result, others));
-    return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
+    return node_vm_finish_import(ctx, argc ? argv[0] : JS_UNDEFINED, others);
 }
 
-/// Settles the promise of `import()` with what the callback gave. The `then` of a promise is not asked, as in Bun.
-static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int others, JSValueConst resolve, JSValueConst reject)
+/// Settles the promise of `import()` with what the callback gave: one job finds the namespace, a second one hands it on, as in Bun. The `then` of a promise is not asked.
+static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int others, JSValueConst *resolving_functions)
 {
     if (JS_IsException(result))
         return result;
+    JSValue functions[2];
     if (!JS_IsPromise(result)) {
-        JSValue functions[2];
         JSValue promise = JS_NewPromiseCapability(ctx, functions);
         if (!JS_IsException(promise)) {
             JS_FreeValue(ctx, JS_Call(ctx, functions[0], JS_UNDEFINED, 1, vc(&result)));
@@ -1271,15 +1254,21 @@ static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int other
             return promise;
         result = promise;
     }
-    JSValueConst data[] = { resolve, reject };
-    JSValue handlers[] = {
-        JS_NewCFunctionData(ctx, node_vm_import_settled, 1, others, countof(data), data),
-        JS_NewCFunctionData(ctx, node_vm_import_settled, 1, -1, countof(data), data),
-    };
+    JSValue imported = JS_NewPromiseCapability(ctx, functions);
+    if (JS_IsException(imported)) {
+        JS_FreeValue(ctx, result);
+        return imported;
+    }
+    JSValue finish = JS_NewCFunctionData(ctx, node_vm_import_settled, 1, others, 0, NULL);
+    JSValueConst handlers[] = { finish, JS_UNDEFINED };
     JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
-    bool waits = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && perform_promise_then(ctx, result, vc(handlers), nowhere) >= 0;
-    JS_FreeValue(ctx, handlers[0]);
-    JS_FreeValue(ctx, handlers[1]);
+    bool waits = !JS_IsException(finish)
+        && perform_promise_then(ctx, result, handlers, vc(functions)) >= 0
+        && perform_promise_then(ctx, imported, resolving_functions, nowhere) >= 0;
+    JS_FreeValue(ctx, finish);
+    JS_FreeValue(ctx, functions[0]);
+    JS_FreeValue(ctx, functions[1]);
+    JS_FreeValue(ctx, imported);
     JS_FreeValue(ctx, result);
     return waits ? JS_UNDEFINED : JS_EXCEPTION;
 }
@@ -1317,7 +1306,7 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
         int others = JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE;
         if (code && node_vm_is_module(ctx, code->slots[NODE_VM_CODE_OWNER]))
             others = NODE_VM_REJECT_OTHERS;
-        outcome = node_vm_wait_for_import(ctx, result, others, resolving_functions[0], resolving_functions[1]);
+        outcome = node_vm_wait_for_import(ctx, result, others, resolving_functions);
     }
     lk_scope_close(runtime, mark);
     return JS_IsException(outcome) ? -1 : 0;

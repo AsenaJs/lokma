@@ -34392,32 +34392,25 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
     return JS_UNDEFINED;
 }
 
-static JSValue js_run_module_body(JSContext *ctx, JSModuleDef *m)
+static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
 {
     JSRuntime *rt = ctx->rt;
     JSValue meta;
 
-    if (rt->import_meta && m->has_import_meta) {
-        meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
-        if (JS_IsException(meta)) {
-            JSValue error, promise;
-            if (JS_IsUncatchableError(rt->current_exception))
-                return meta;
-            error = JS_GetException(ctx);
-            promise = JS_NewSettledPromise(ctx, true, error);
-            JS_FreeValue(ctx, error);
-            return promise;
-        }
-        JS_FreeValue(ctx, meta);
-    }
-    return js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
+    if (!rt->import_meta || !m->has_import_meta)
+        return 0;
+    meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
+    if (JS_IsException(meta))
+        return -1;
+    JS_FreeValue(ctx, meta);
+    return 0;
 }
 
 static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
 {
     JSValue promise, m_obj;
     JSValue resolve_funcs[2], ret_val;
-    promise = js_run_module_body(ctx, m);
+    promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
     if (JS_IsException(promise))
         return -1;
     m_obj = JS_NewModuleValue(ctx, m);
@@ -34444,7 +34437,7 @@ static int js_execute_sync_module(JSContext *ctx, JSModuleDef *m,
         JSValue promise;
         JSPromiseStateEnum state;
 
-        promise = js_run_module_body(ctx, m);
+        promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
         if (JS_IsException(promise))
             goto fail;
         state = JS_PromiseState(ctx, promise);
@@ -34548,6 +34541,11 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
             }
             m1->async_parent_modules[m1->async_parent_modules_count++] = m;
         }
+    }
+
+    if (js_make_import_meta(ctx, m)) {
+        *pvalue = JS_GetException(ctx);
+        return -1;
     }
 
     if (m->pending_async_dependencies > 0) {
