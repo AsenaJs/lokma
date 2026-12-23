@@ -30,6 +30,8 @@ export interface WebStreamsBinding {
   abortReason(signal: AbortSignal): unknown;
   /** The value as it stands in the message of an error: a function by its name, an object in one line. */
   inspectValue(value: unknown): string;
+  /** Gives an error without a stack position the frames of the functions that await `promise`. */
+  attachAsyncStack(error: unknown, promise: Promise<unknown>): void;
   /** `Function.prototype.bind`, whatever the program has made of it. */
   bind: Function["bind"];
   /** A constructor that calls `body` with `new.target` as `this`, and gives what it returns. */

@@ -18,6 +18,7 @@ STREAMS_BINDGEN_CALL LkValue Bun__Bindgen__AbortSignalMemberFunction__removeAbor
 STREAMS_BINDGEN_CALL LkValue Bun__Bindgen__AbortControllerMemberFunction__createForStream(JSContext *ctx);
 STREAMS_BINDGEN_CALL LkValue Bun__Bindgen__AbortControllerMemberFunction__abortForStream(JSContext *ctx, LkValue controller, LkValue reason);
 STREAMS_BINDGEN_CALL LkValue Bun__Bindgen__AbortControllerMemberFunction__signal(JSContext *ctx, LkValue controller);
+void Bun__attachAsyncStackFromPromise(JSContext *ctx, LkValue error, LkValue promise);
 
 static JSValue streams_rethrow(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
@@ -124,6 +125,15 @@ static LkValue streams_remove_abort_algorithm(JSContext *ctx, LkCallFrame *frame
     return Bun__Bindgen__AbortSignalMemberFunction__removeAbortAlgorithm(ctx, streams_argument(frame, 0), id);
 }
 
+static LkValue streams_attach_async_stack(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue error = streams_argument(frame, 0);
+    LkValue promise = streams_argument(frame, 1);
+    if (JS_IsError(lk_decode(error)) && JS_IsPromise(lk_decode(promise)))
+        Bun__attachAsyncStackFromPromise(ctx, error, promise);
+    return LK_UNDEFINED;
+}
+
 static LkValue streams_inspect_value(JSContext *ctx, LkCallFrame *frame)
 {
     JSValue text = lk_error_inspected(ctx, streams_argument(frame, 0));
@@ -176,6 +186,7 @@ LkValue createWebStreamsBinding(JSContext *ctx)
         { "addAbortAlgorithm", 2, streams_add_abort_algorithm },
         { "removeAbortAlgorithm", 2, streams_remove_abort_algorithm },
         { "inspectValue", 1, streams_inspect_value },
+        { "attachAsyncStack", 2, streams_attach_async_stack },
     };
     JSValue rethrow = JS_NewCFunction(ctx, streams_rethrow, "", 1);
     JSValue binding = JS_IsException(rethrow) ? JS_EXCEPTION : JS_NewObjectProto(ctx, JS_NULL);

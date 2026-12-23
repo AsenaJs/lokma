@@ -85,6 +85,13 @@ static bool jobs_end_well(void)
     return result == 0;
 }
 
+static int attached;
+
+void Bun__attachAsyncStackFromPromise(JSContext *asked, LkValue error, LkValue promise)
+{
+    attached++;
+}
+
 static void binds(void)
 {
     LkValue binding = createWebStreamsBinding(ctx);
@@ -92,8 +99,16 @@ static void binds(void)
     give("binding", binding);
     CHECK(holds("Object.getPrototypeOf(binding) === null"));
     CHECK(holds("Object.keys(binding).join() === 'react,defer,isPlainPromise,isStackLow,constructorOf,bind,createAbortController,abort,"
-                "signalOf,isAbortSignal,isAborted,abortReason,addAbortAlgorithm,removeAbortAlgorithm,inspectValue'"));
+                "signalOf,isAbortSignal,isAborted,abortReason,addAbortAlgorithm,removeAbortAlgorithm,inspectValue,attachAsyncStack'"));
     js("var seen = []; var note = name => value => void seen.push(name + value);");
+}
+
+static void attaches_stacks(void)
+{
+    js("binding.attachAsyncStack('text', Promise.resolve()); binding.attachAsyncStack(new Error(), {});");
+    CHECK(attached == 0);
+    js("binding.attachAsyncStack(new Error(), Promise.resolve());");
+    CHECK(attached == 1);
 }
 
 static void constructs(void)
@@ -243,4 +258,5 @@ RUN_TESTS(
     { "inspects", inspects },
     { "gives exports", gives_exports },
     { "makes constructors", constructs },
+    { "attaches async stacks", attaches_stacks },
     { "binds functions", binds_functions })

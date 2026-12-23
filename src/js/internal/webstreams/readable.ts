@@ -50,6 +50,8 @@ export interface ReadRequest extends Linked {
   chunk(chunk: any): void;
   close(chunk?: ArrayBufferView): void;
   error(reason: unknown): void;
+  /** What the program awaits while this read waits, if that is a promise. */
+  readonly awaited?: Promise<unknown>;
 }
 
 /** [[pullAlgorithm]] and [[cancelAlgorithm]] of a controller. */
@@ -300,6 +302,8 @@ function failStream(stream: Readable, reason: unknown): void {
   if (stream.closedPromise !== undefined) rejectAsHandled(stream.closedPromise, reason);
   const { reader } = stream;
   if (reader === undefined) return;
+  const awaited = reader.requests.first?.awaited;
+  if (awaited !== undefined) native.attachAsyncStack(reason, awaited);
   rejectAsHandled(reader.closedPromise, reason);
   errorRequests(reader, reason);
 }
@@ -499,6 +503,10 @@ class PromiseRequest implements ReadRequest {
 
   constructor(promise: Promise<any>) {
     this.#promise = promise;
+  }
+
+  get awaited(): Promise<any> {
+    return this.#promise;
   }
 
   chunk(value: unknown): void {

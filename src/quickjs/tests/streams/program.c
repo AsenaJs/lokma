@@ -70,6 +70,10 @@ void Bun__NativePromiseContext__destroy(void *native, uint8_t tag)
     abort();
 }
 
+void Bun__attachAsyncStackFromPromise(JSContext *asked, LkValue error, LkValue promise)
+{
+}
+
 static void drop_exception(void)
 {
     JS_FreeValue(ctx, JS_GetException(ctx));
