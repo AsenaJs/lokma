@@ -233,6 +233,12 @@ static const LkLazyProperty vm_more_globals[] = {
 };
 #undef L
 
+bool lk_intl_define(JSContext *ctx)
+{
+    static const LkLazyProperty intl = { "Intl", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_intl_object };
+    return lk_lazy_define(ctx, ctx->global_obj, &intl, 1) >= 0;
+}
+
 /// Options of the process: `BUN_JSC_*` is read once, before the first engine instance is made.
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
@@ -486,6 +492,15 @@ static JSValue vm_make(JSContext *ctx, JSValueConst object, const LkLazyProperty
         return vm_builtin_module(ctx, property->text);
     case LK_LAZY_BUILTIN_FUNCTION:
         return vm_take_builtin(ctx, property->text);
+    case LK_LAZY_UNNAMED_BUILTIN_FUNCTION: {
+        JSValue function = vm_take_builtin(ctx, property->text);
+        if (!JS_IsException(function)
+            && JS_DefinePropertyValue(ctx, function, JS_ATOM_name, js_empty_string(JS_GetRuntime(ctx)), JS_PROP_CONFIGURABLE) < 0) {
+            JS_FreeValue(ctx, function);
+            return JS_EXCEPTION;
+        }
+        return function;
+    }
     case LK_LAZY_TEXT:
         return JS_NewString(ctx, property->text);
     default:
@@ -2299,6 +2314,7 @@ static bool vm_define_globals(JSContext *ctx)
     JSValue setter = lk_new_host_function(ctx, "set", 0, vm_set_self, false);
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
+        && lk_intl_define(ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
         && vm_define_temporal_date(ctx);
 }
@@ -2632,7 +2648,9 @@ static void vm_destroy(JSContext *ctx)
     lk_context_destroy(ctx);
     if (rt->current_stack_frame)
         vm_finalize_below_frames(runtime);
-    lk_runtime_destroy(rt);
+    int64_t left = lk_runtime_destroy(rt);
+    if (getenv("LOKMA_REPORT_LEFT_OBJECTS"))
+        fprintf(stderr, "lokma: %" PRId64 " objects left at exit\n", left);
     if (lasting)
         Bun__Bindgen__DomContextNative__deref(lasting_dom_context);
     Bun__Bindgen__DomContextNative__deref(dom_context);

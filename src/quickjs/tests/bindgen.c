@@ -370,6 +370,24 @@ static void a_live_constructor_has_a_realm(void)
     lk_context_destroy(other);
 }
 
+static void a_member_of_a_changed_class(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    give("Counter", bindgen_constructor(ctx, &bindgen_class_TestCounter));
+    give("memberOf", lk_own(ctx, lk_new_host_function(ctx, "memberOf", 2, jsBindgenClassMember, false)));
+    js("var saved = Object.getOwnPropertyDescriptors(Counter.prototype);"
+       "delete Counter.prototype.count; Counter.prototype.increment = () => 'of the program';"
+       "var counter = new Counter(5); var increment = memberOf(counter, 'increment'); var count = memberOf(counter, 'count');"
+       "Object.defineProperties(Counter.prototype, saved);"
+       "var refused = [[counter, 'missing'], [{}, 'count'], [counter]].map(values => { try { memberOf(...values); } catch (error) { return error.name; } });"
+       "var thrown = new RangeError(); try { memberOf(counter, { toString() { throw thrown; } }); } catch (error) { var caught = error; }");
+    CHECK(holds("increment.call(counter, 2) === 7 && count.call(counter) === 7"));
+    CHECK(holds("increment.name === 'increment' && increment.length === saved.increment.value.length"));
+    CHECK(holds("refused.join() === 'TypeError,TypeError,TypeError' && caught === thrown"));
+    js("Counter = memberOf = counter = saved = increment = count = undefined");
+    lk_scope_close(runtime, mark);
+}
+
 static int interrupt(JSContext *realm, void *stops)
 {
     return *(bool *)stops;
@@ -509,6 +527,7 @@ static int run_shard(int index)
         { "a property table in C", a_property_table_in_c },
         { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
         { "a live constructor has a realm", a_live_constructor_has_a_realm },
+        { "a member of a changed class", a_member_of_a_changed_class },
         { "running out of memory can be caught", running_out_of_memory_can_be_caught },
         { "every thread has the classes", every_thread_has_the_classes },
         { "a removed feature is not reached", a_removed_feature_is_not_reached },

@@ -110,6 +110,11 @@ static LkValue emitter_prototype(JSContext *ctx)
     return lk_peek(realm->emitter);
 }
 
+LkValue JSGlobalObject__tryTakeException(JSContext *context)
+{
+    return lk_own(context, JS_GetException(context));
+}
+
 LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototype, void *wrapped)
 {
     if (emitter_fails) {
@@ -685,6 +690,11 @@ JSContext *lk_node_vm_create_shadow(JSContext *from)
 }
 
 LkValue lk_temporal_object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
+LkValue lk_intl_object(JSContext *ctx)
 {
     return LK_UNDEFINED;
 }

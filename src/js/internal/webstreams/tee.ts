@@ -270,6 +270,10 @@ const close = (tee: DefaultTee | ByteTee) => tee.close();
 class TeeRequest implements ReadRequest {
   next: ReadRequest | undefined = undefined;
   readonly #tee: DefaultTee | ByteTee;
+  declare readonly awaited: undefined;
+  static {
+    defineMember(this.prototype, "awaited", undefined);
+  }
 
   constructor(tee: DefaultTee | ByteTee) {
     this.#tee = tee;
@@ -297,6 +301,10 @@ class TeeIntoRequest implements ReadRequest {
   next: ReadRequest | undefined = undefined;
   readonly #tee: ByteTee;
   readonly #isForSecond: boolean;
+  declare readonly awaited: undefined;
+  static {
+    defineMember(this.prototype, "awaited", undefined);
+  }
 
   constructor(tee: ByteTee, isForSecond: boolean) {
     this.#tee = tee;

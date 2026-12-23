@@ -29,6 +29,8 @@ const {
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
+  constructorOf,
+  createFrom,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 
 /** Lets native code find the internal part of a stream without a call. */
@@ -48,6 +50,8 @@ export interface ReadRequest extends Linked {
   chunk(chunk: any): void;
   close(chunk?: ArrayBufferView): void;
   error(reason: unknown): void;
+  /** What the program awaits while this read waits. Every class has it: an inherited one would be of the program. */
+  readonly awaited: Promise<unknown> | undefined;
 }
 
 /** [[pullAlgorithm]] and [[cancelAlgorithm]] of a controller. */
@@ -123,6 +127,8 @@ class Readable {
   lazySource: LazySource | undefined = undefined;
   /** The lazy source failed to start and its first user got the error. `cancel()` succeeds then. */
   didLazyStartFail = false;
+  /** A cancel closes the first of the waiting reads after the others, as Bun does with a direct stream. */
+  answersFirstReadLast = false;
   /** For Request and Response, `BodyFacts` in Rust. Both branches of a tee get them. */
   bodyFacts = 0;
   /** The native source, started or not. */
@@ -296,6 +302,7 @@ function failStream(stream: Readable, reason: unknown): void {
   if (stream.closedPromise !== undefined) rejectAsHandled(stream.closedPromise, reason);
   const { reader } = stream;
   if (reader === undefined) return;
+  native.attachAsyncStack(reason, reader.requests.first?.awaited ?? reader.closedPromise);
   rejectAsHandled(reader.closedPromise, reason);
   errorRequests(reader, reason);
 }
@@ -314,8 +321,11 @@ function cancelStream(stream: Readable, reason: unknown): Promise<unknown> {
   if (stream.state === "errored") {
     return stream.didLazyStartFail ? resolvedWith(undefined) : rejectedWith(stream.storedError);
   }
-  closeStream(stream);
   const { reader, controller, lazySource } = stream;
+  if (stream.answersFirstReadLast && reader !== undefined && readRequestCount(stream) > 1) {
+    reader.requests.push(reader.requests.shift()!);
+  }
+  closeStream(stream);
   if (reader !== undefined && reader.isBYOB) closeRequests(reader);
   stream.lazySource = undefined;
   const cancelled =
@@ -463,12 +473,15 @@ class DefaultReader extends Reader {
     if (stream.state === "closed" || controller?.refusesReads) return { value: [], size: 0, done: true };
     if (controller === undefined) throw $ERR_INVALID_STATE_TypeError("This ReadableStream has no controller");
     const promise = $newPromise<any>();
-    controller.pullSteps(new PromiseRequest(promise));
-    return chain(promise, ({ value, done }: IteratorResult<unknown>) => {
+    const request = new ManyRequest(promise);
+    controller.pullSteps(request);
+    return (request.result = chain(promise, (result: IteratorResult<unknown>) => {
+      if (!$isObject(result)) return { value: [], size: 0, done: true };
+      const { done, value } = result;
       if (done) return { value: value ? [value] : [], size: 0, done: true };
       const current = this.stream?.controller;
       return current === undefined ? { value: [value], size: 1, done: false } : takeQueue(current, [value]);
-    });
+    }));
   }
 }
 
@@ -492,6 +505,10 @@ class PromiseRequest implements ReadRequest {
     this.#promise = promise;
   }
 
+  get awaited(): Promise<any> | undefined {
+    return this.#promise;
+  }
+
   chunk(value: unknown): void {
     $resolvePromise(this.#promise, { value, done: false });
   }
@@ -502,6 +519,15 @@ class PromiseRequest implements ReadRequest {
 
   error(reason: unknown): void {
     $rejectPromise(this.#promise, reason);
+  }
+}
+
+/** The read of `readMany()`, whose program waits for `result`. */
+class ManyRequest extends PromiseRequest {
+  result: Promise<ReadManyResult> | undefined = undefined;
+
+  get awaited(): Promise<ReadManyResult> | undefined {
+    return this.result;
   }
 }
 
@@ -747,20 +773,25 @@ function toUnderlyingSource(source: any): UnderlyingSource {
   return { object: source, autoAllocateChunkSize, cancel, pull, start, type };
 }
 
-function ReadableStream(this: object, underlyingSource: any = undefined, strategy: any = undefined) {
-  if (new.target === undefined) throwCalledWithoutNew("ReadableStream");
+const ReadableStream = constructorOf(function ReadableStream(
+  this: Function | undefined,
+  underlyingSource: any = undefined,
+  strategy: any = undefined,
+) {
+  if (this === undefined) throwCalledWithoutNew("ReadableStream");
   if (underlyingSource !== undefined && !$isObject(underlyingSource)) {
     $throwTypeError("ReadableStream constructor takes an object as first argument");
   }
   const converted = toStrategy(strategy, "ReadableStream constructor takes an object as second argument, if any");
+  const object = createFrom(this, readableStreamPrototype);
   const source = underlyingSource === undefined ? undefined : toUnderlyingSource(underlyingSource);
-  const stream = new Readable(this);
+  const stream = new Readable(object);
   stream.highWaterMark = converted.highWaterMark;
   if (source?.type === "direct") {
     const { DirectSource } = require("internal/webstreams/direct") as typeof import("./direct").default;
     const close = callbackMember(source.object, "close", "underlying source");
     stream.lazySource = new DirectSource(source.object, source.pull, source.cancel, close);
-    return;
+    return object;
   }
   let controller: PullingController;
   if (source?.type === "bytes") {
@@ -777,7 +808,8 @@ function ReadableStream(this: object, underlyingSource: any = undefined, strateg
   }
   const started = callStart(source, controller);
   reactToStart(started, controllerStarted, controllerFailed, controller);
-}
+  return object;
+});
 
 function algorithmsOf(stream: Readable, source: UnderlyingSource | undefined): SourceAlgorithms {
   return source === undefined || (source.pull === undefined && source.cancel === undefined)
@@ -973,15 +1005,20 @@ const { from } = {
 };
 defineMember(ReadableStream, "from", from);
 
-function ReadableStreamDefaultReader(this: object, stream: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("ReadableStreamDefaultReader");
+const ReadableStreamDefaultReader = constructorOf(function ReadableStreamDefaultReader(
+  this: Function | undefined,
+  stream: unknown,
+) {
+  if (this === undefined) throwCalledWithoutNew("ReadableStreamDefaultReader");
   const readable = readableBrand.of(stream);
   if (readable === undefined) {
     $throwTypeError("ReadableStreamDefaultReader constructor requires a ReadableStream as its first argument");
   }
+  const object = createFrom(this, defaultReaderPrototype);
   startLazySource(readable);
-  defaultReaderBrand.attach(this, acquireReader(readable));
-}
+  defaultReaderBrand.attach(object, acquireReader(readable));
+  return object;
+});
 
 const defaultReaderPrototype = {
   constructor: ReadableStreamDefaultReader,

@@ -43,6 +43,16 @@ fn row(name: &[u8]) -> Option<&'static str> {
         .map(|index| lines[index])
 }
 
+/// The identifiers of `Intl.supportedValuesOf("timeZone")`.
+pub fn supported_names() -> &'static [&'static str] {
+    tables::ZONE_LIST.lines()
+}
+
+/// The identifier with its letters in the case that the list of zones has them in.
+pub fn canonical_name(name: &[u8]) -> Option<&'static str> {
+    row(name).and_then(|row| row.split(';').next())
+}
+
 /// The column of the zone for summer time or not. A line with an offset at its end says summer time by the offset, not
 /// by the flag of the zone file.
 fn field(row: &'static str, column: usize, zone: &ZoneAt) -> &'static str {

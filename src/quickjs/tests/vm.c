@@ -565,6 +565,11 @@ LkValue lk_temporal_object(JSContext *ctx)
     return LK_UNDEFINED;
 }
 
+LkValue lk_intl_object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
 bool lk_temporal_define_date(JSContext *ctx)
 {
     return true;
@@ -1418,7 +1423,7 @@ static void each_test_file_gets_a_realm(void)
     CHECK(holds("typeof leftover === 'undefined' && Bun.kind === 'Bun'"));
 }
 
-static int import_nothing(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
+static int import_nothing(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     return 0;
 }

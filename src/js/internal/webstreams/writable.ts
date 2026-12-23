@@ -25,6 +25,8 @@ const {
   throwCalledWithoutNew,
   throwIllegalConstructor,
   defineMember,
+  constructorOf,
+  createFrom,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 
 const { react } = native;
@@ -584,19 +586,25 @@ function toUnderlyingSink(sink: any): UnderlyingSink {
   return { object: sink, abort, close, start, write };
 }
 
-function WritableStream(this: object, underlyingSink: any = undefined, strategy: any = undefined) {
-  if (new.target === undefined) throwCalledWithoutNew("WritableStream");
+const WritableStream = constructorOf(function WritableStream(
+  this: Function | undefined,
+  underlyingSink: any = undefined,
+  strategy: any = undefined,
+) {
+  if (this === undefined) throwCalledWithoutNew("WritableStream");
   if (underlyingSink !== undefined && !$isObject(underlyingSink)) {
     $throwTypeError("WritableStream constructor takes an object as first argument");
   }
   const converted = toStrategy(strategy, "The queuing strategy must be an object");
+  const object = createFrom(this, writableStreamPrototype);
   const sink = underlyingSink === undefined ? undefined : toUnderlyingSink(underlyingSink);
   const highWaterMark = highWaterMarkOf(converted, 1);
   const algorithms = sink === undefined ? nowhereToWrite : new ScriptSink(sink);
-  const controller = new WritableController(new Writable(this), algorithms, highWaterMark, converted.size);
+  const controller = new WritableController(new Writable(object), algorithms, highWaterMark, converted.size);
   const started = callStart(sink, controller);
   reactToStart(started, controllerStarted, failedToStart, controller);
-}
+  return object;
+});
 
 function toWritable(value: unknown): Writable {
   const stream = writableBrand.of(value);
@@ -644,14 +652,19 @@ defineInterface(WritableStream, writableStreamPrototype, value => {
   return stream && { locked: stream.writer !== undefined, state: stream.state };
 });
 
-function WritableStreamDefaultWriter(this: object, stream: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("WritableStreamDefaultWriter");
+const WritableStreamDefaultWriter = constructorOf(function WritableStreamDefaultWriter(
+  this: Function | undefined,
+  stream: unknown,
+) {
+  if (this === undefined) throwCalledWithoutNew("WritableStreamDefaultWriter");
   const writable = writableBrand.of(stream);
   if (writable === undefined) {
     $throwTypeError("WritableStreamDefaultWriter constructor requires a WritableStream as its first argument");
   }
-  writerBrand.attach(this, new Writer(writable));
-}
+  const object = createFrom(this, writerPrototype);
+  writerBrand.attach(object, new Writer(writable));
+  return object;
+});
 
 const wrongGetter = (name: string) =>
   $makeTypeError(`The '${name}' getter can only be used on a WritableStreamDefaultWriter`);

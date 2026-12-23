@@ -167,7 +167,9 @@
     if (typeof chunk === "string")
       return Uint8Array.from(unescape(encodeURIComponent(chunk.toWellFormed())), c => c.charCodeAt());
     if (ArrayBuffer.isView(chunk)) {
-      return chunk.buffer.detached ? new Uint8Array(0) : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      return chunk.buffer.detached
+        ? new Uint8Array(0)
+        : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     }
     if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
     throw Object.assign(new TypeError("write() expects a string, ArrayBufferView, or ArrayBuffer"), {
@@ -300,4 +302,8 @@
     }
   };
   globalThis.TextDecoder = natives.TextDecoder;
+  const { prototype } = natives.TextDecoder;
+  const members = { decode: prototype.decode, encoding: Object.getOwnPropertyDescriptor(prototype, "encoding").get };
+  standins.getTextDecoderConstructor = natives.TextDecoder;
+  standins.jsBindgenClassMember = (instance, name) => members[name];
 })();

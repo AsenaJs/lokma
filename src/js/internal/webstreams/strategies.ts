@@ -1,7 +1,7 @@
 /** ByteLengthQueuingStrategy and CountQueuingStrategy. */
 import type { Brand } from "./shared";
 
-const { createBrand, defineInterface, throwCalledWithoutNew } =
+const { createBrand, defineInterface, throwCalledWithoutNew, constructorOf, createFrom } =
   require("internal/webstreams/shared") as typeof import("./shared").default;
 
 interface HighWaterMark {
@@ -46,17 +46,31 @@ function define(constructor: Function, brand: Brand<HighWaterMark>, size: Functi
 const byteLengths: Brand<HighWaterMark> = createBrand();
 const counts: Brand<HighWaterMark> = createBrand();
 
-function ByteLengthQueuingStrategy(this: object, init: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("ByteLengthQueuingStrategy");
-  if ($argumentCount() < 1) $throwTypeError("Not enough arguments");
-  byteLengths.attach(this, toHighWaterMark(init));
-}
+const ByteLengthQueuingStrategy = constructorOf(
+  {
+    ByteLengthQueuingStrategy(this: Function | undefined, init: unknown) {
+      if (this === undefined) throwCalledWithoutNew("ByteLengthQueuingStrategy");
+      if ($argumentCount() < 1) $throwTypeError("Not enough arguments");
+      const strategy = toHighWaterMark(init);
+      const object = createFrom(this, ByteLengthQueuingStrategy.prototype);
+      byteLengths.attach(object, strategy);
+      return object;
+    },
+  }.ByteLengthQueuingStrategy,
+);
 
-function CountQueuingStrategy(this: object, init: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("CountQueuingStrategy");
-  if ($argumentCount() < 1) $throwTypeError("Not enough arguments");
-  counts.attach(this, toHighWaterMark(init));
-}
+const CountQueuingStrategy = constructorOf(
+  {
+    CountQueuingStrategy(this: Function | undefined, init: unknown) {
+      if (this === undefined) throwCalledWithoutNew("CountQueuingStrategy");
+      if ($argumentCount() < 1) $throwTypeError("Not enough arguments");
+      const strategy = toHighWaterMark(init);
+      const object = createFrom(this, CountQueuingStrategy.prototype);
+      counts.attach(object, strategy);
+      return object;
+    },
+  }.CountQueuingStrategy,
+);
 
 const byteLengthSize = {
   size(chunk: any): unknown {

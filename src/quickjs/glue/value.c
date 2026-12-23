@@ -1651,6 +1651,7 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
     case JS_CLASS_DATE:
         return VALUE_TYPE_DATE;
     case JS_CLASS_MODULE_NS:
+    case JS_CLASS_DEFERRED_MODULE_NS:
         return VALUE_TYPE_MODULE_NAMESPACE;
     case JS_CLASS_REGEXP:
         return VALUE_TYPE_REG_EXP;

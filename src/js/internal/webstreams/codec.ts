@@ -43,13 +43,15 @@ const {
   defineInterface,
   throwCalledWithoutNew,
   wrongType,
+  constructorOf,
+  createFrom,
+  originalDecoding,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const { Transform } = require("internal/webstreams/transform") as typeof import("./transform").default;
 const {
   native: { concatenate, byteLengthOf },
 } = require("internal/webstreams/direct") as typeof import("./direct").default;
 
-const { getOwnPropertyDescriptor } = Object;
 const { trunc } = Math;
 type Transform = InstanceType<typeof Transform>;
 type TransformController = Transform["controller"];
@@ -371,8 +373,6 @@ class TextEncoderCodec extends ByteCodec {
   release(): void {}
 }
 
-const { decode } = TextDecoder.prototype;
-const getEncoding = getOwnPropertyDescriptor(TextDecoder.prototype, "encoding")!.get!;
 const unfinished = { __proto__: null as any, stream: true };
 
 class TextDecoderCodec implements TransformAlgorithms {
@@ -382,7 +382,8 @@ class TextDecoderCodec implements TransformAlgorithms {
   readonly ignoreBOM: boolean;
 
   constructor(label: string | undefined, fatal: boolean, ignoreBOM: boolean) {
-    this.#decoder = new TextDecoder(label as any, { __proto__: null as any, fatal, ignoreBOM });
+    const { Decoder, getEncoding } = originalDecoding();
+    this.#decoder = new Decoder(label as any, { __proto__: null as any, fatal, ignoreBOM });
     this.encoding = getEncoding.$call(this.#decoder);
     this.fatal = fatal;
     this.ignoreBOM = ignoreBOM;
@@ -392,7 +393,8 @@ class TextDecoderCodec implements TransformAlgorithms {
     try {
       const byteLength = byteLengthOf(chunk);
       if (byteLength < 0) throw wrongType("chunk", "BufferSource", chunk);
-      if (byteLength > 0) this.#give(decode.$call(this.#decoder, chunk as Bytes, unfinished), controller);
+      if (byteLength > 0)
+        this.#give(originalDecoding().decode.$call(this.#decoder, chunk as Bytes, unfinished), controller);
       return resolvedWith(undefined);
     } catch (error) {
       return rejectedWith(error);
@@ -401,7 +403,7 @@ class TextDecoderCodec implements TransformAlgorithms {
 
   flush(controller: TransformController): Promise<unknown> {
     try {
-      this.#give(decode.$call(this.#decoder), controller);
+      this.#give(originalDecoding().decode.$call(this.#decoder), controller);
       return resolvedWith(undefined);
     } catch (error) {
       return rejectedWith(error);
@@ -468,23 +470,35 @@ interface Compression {
 const compressionBrand: Brand<Compression> = createBrand();
 const decompressionBrand: Brand<Compression> = createBrand();
 
-function CompressionStream(this: object, format: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("CompressionStream");
-  const number = toFormat(format);
-  const strategy = arguments[1];
-  const highWaterMark = toHighWaterMark(strategy);
-  const coder = native.createCoder(number, false, highWaterMark, toLevel(strategy, number));
-  if (coder === undefined) $throwTypeError("failed to initialize compressor");
-  compressionBrand.attach(this, { transform: new CompressionCodec(coder).attachTo(this) });
-}
+const CompressionStream = constructorOf(
+  {
+    CompressionStream(this: Function | undefined, format: unknown) {
+      if (this === undefined) throwCalledWithoutNew("CompressionStream");
+      const number = toFormat(format);
+      const strategy = arguments[1];
+      const highWaterMark = toHighWaterMark(strategy);
+      const coder = native.createCoder(number, false, highWaterMark, toLevel(strategy, number));
+      if (coder === undefined) $throwTypeError("failed to initialize compressor");
+      const object = createFrom(this, CompressionStream.prototype);
+      compressionBrand.attach(object, { transform: new CompressionCodec(coder).attachTo(object) });
+      return object;
+    },
+  }.CompressionStream,
+);
 
-function DecompressionStream(this: object, format: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("DecompressionStream");
-  const number = toFormat(format);
-  const coder = native.createCoder(number, true, toHighWaterMark(arguments[1]), undefined);
-  if (coder === undefined) $throwTypeError("failed to initialize decompressor");
-  decompressionBrand.attach(this, { transform: new CompressionCodec(coder).attachTo(this) });
-}
+const DecompressionStream = constructorOf(
+  {
+    DecompressionStream(this: Function | undefined, format: unknown) {
+      if (this === undefined) throwCalledWithoutNew("DecompressionStream");
+      const number = toFormat(format);
+      const coder = native.createCoder(number, true, toHighWaterMark(arguments[1]), undefined);
+      if (coder === undefined) $throwTypeError("failed to initialize decompressor");
+      const object = createFrom(this, DecompressionStream.prototype);
+      decompressionBrand.attach(object, { transform: new CompressionCodec(coder).attachTo(object) });
+      return object;
+    },
+  }.DecompressionStream,
+);
 
 function toTransformOf(brand: Brand<Compression>, name: string): (value: unknown) => Transform {
   return value => {
@@ -530,10 +544,16 @@ defineCodecStream(
 
 const textEncoderBrand: Brand<Compression> = createBrand();
 
-function TextEncoderStream(this: object) {
-  if (new.target === undefined) throwCalledWithoutNew("TextEncoderStream");
-  textEncoderBrand.attach(this, { transform: new TextEncoderCodec().attachTo(this) });
-}
+const TextEncoderStream = constructorOf(
+  {
+    TextEncoderStream(this: Function | undefined) {
+      if (this === undefined) throwCalledWithoutNew("TextEncoderStream");
+      const object = createFrom(this, TextEncoderStream.prototype);
+      textEncoderBrand.attach(object, { transform: new TextEncoderCodec().attachTo(object) });
+      return object;
+    },
+  }.TextEncoderStream,
+);
 
 const toEncoderTransform = toTransformOf(textEncoderBrand, "TextEncoderStream");
 
@@ -562,19 +582,25 @@ interface Decoder extends Compression {
 
 const textDecoderBrand: Brand<Decoder> = createBrand();
 
-function TextDecoderStream(this: object) {
-  if (new.target === undefined) throwCalledWithoutNew("TextDecoderStream");
-  const options = arguments[1];
-  let fatal = false;
-  let ignoreBOM = false;
-  if (options != null) {
-    if (!$isObject(options)) throw $ERR_INVALID_ARG_TYPE("options", "object", options);
-    fatal = !!(options as any).fatal;
-    ignoreBOM = !!(options as any).ignoreBOM;
-  }
-  const codec = new TextDecoderCodec(arguments[0], fatal, ignoreBOM);
-  textDecoderBrand.attach(this, { codec, transform: attachTransform(this, codec) });
-}
+const TextDecoderStream = constructorOf(
+  {
+    TextDecoderStream(this: Function | undefined) {
+      if (this === undefined) throwCalledWithoutNew("TextDecoderStream");
+      const options = arguments[1];
+      let fatal = false;
+      let ignoreBOM = false;
+      if (options != null) {
+        if (!$isObject(options)) throw $ERR_INVALID_ARG_TYPE("options", "object", options);
+        fatal = !!(options as any).fatal;
+        ignoreBOM = !!(options as any).ignoreBOM;
+      }
+      const codec = new TextDecoderCodec(arguments[0], fatal, ignoreBOM);
+      const object = createFrom(this, TextDecoderStream.prototype);
+      textDecoderBrand.attach(object, { codec, transform: attachTransform(object, codec) });
+      return object;
+    },
+  }.TextDecoderStream,
+);
 
 const toDecoderTransform = toTransformOf(textDecoderBrand, "TextDecoderStream");
 
