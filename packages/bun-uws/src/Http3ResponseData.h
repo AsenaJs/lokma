@@ -5,7 +5,7 @@
 #include "Utilities.h"
 #include "quic.h"
 
-#include "InlineVector.h"
+#include <wtf/Vector.h>
 #include <cstdint>
 #include <cstring>
 
@@ -53,8 +53,8 @@ struct Http3ResponseData {
      * bytes, ≤ 6 headers) entirely off the heap. hdrs stores byte offsets
      * (cast through name/value pointers) so hdrBuf can grow; resolved
      * against hdrBuf.data() once at send time. */
-    Vector<char, 256> hdrBuf;
-    Vector<us_quic_header_t, 16> hdrs;
+    WTF::Vector<char, 256> hdrBuf;
+    WTF::Vector<us_quic_header_t, 16> hdrs;
 
     /* Body bytes the QUIC stream couldn't accept yet. */
     BackPressure backpressure;

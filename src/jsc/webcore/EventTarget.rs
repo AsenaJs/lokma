@@ -10,8 +10,6 @@ use bun_ptr::CellExt as _;
 use super::abort_signal::{AbortSignalRef, ListenerRemoval};
 use super::event::{Event, EventType};
 use super::global_scope::GlobalScope;
-pub(super) use super::kept_values::Slot;
-use super::kept_values::{KeepsValues, Kept};
 use super::message_event::MessageEvent;
 use super::ordered::{Cursor, Ordered};
 use crate::bindgen::{
@@ -110,13 +108,22 @@ impl Group {
     }
 }
 
+/// Where the object keeps a value: 0 is `firstKept`, the others are in `otherKept`.
+#[derive(Clone, Copy)]
+pub(super) struct Slot(u32);
+
 #[derive(Default)]
 struct Listeners {
     groups: RefCell<SmallVec<[Group; 1]>>,
     next_id: Cell<u64>,
     has_had_capture: Cell<bool>,
-    kept: Kept,
+    first_is_taken: Cell<bool>,
+    others_taken: Cell<u32>,
+    /// An index in `otherKept`. What is there is the index of the next free one, or nothing if none from here on has been used.
+    first_free: Cell<u32>,
 }
+
+const FEW_SLOTS: u32 = 4;
 
 /// How far a dispatch has got.
 #[derive(Default)]
@@ -226,7 +233,39 @@ impl EventTarget {
         value: Callback<'a>,
     ) -> Result<'a, Slot> {
         let target = this.payload_guard();
-        target.listeners().kept.keep(this, heap, value.as_value())
+        let listeners = target.listeners();
+        if !listeners.first_is_taken.replace(true) {
+            js::set_first_kept(this, heap, value.as_value());
+            return Ok(Slot(0));
+        }
+        let index = listeners.first_free.get();
+        let slots = match js::other_kept(this, heap) {
+            Some(slots) if index < slots.count() => slots,
+            full => Self::grow(this, heap, full)?,
+        };
+        let next = slots.get(index).and_then(JsLocal::as_int32);
+        (listeners.first_free).set(next.map_or(index + 1, i32::cast_unsigned));
+        listeners.others_taken.update(|it| it + 1);
+        slots.set(heap, index, value.as_value());
+        Ok(Slot(index + 1))
+    }
+
+    #[cold]
+    fn grow<'a>(
+        this: Target<'a>,
+        heap: &JsHeap<'a>,
+        full: Option<JsHidden<'a, Slots<JSValue>>>,
+    ) -> Result<'a, JsHidden<'a, Slots<JSValue>>> {
+        let count = full.map_or(0, JsHidden::count);
+        let slots = heap.try_create_slots((count * 2).max(FEW_SLOTS));
+        let slots = slots.ok_or(bun_alloc::AllocError)?;
+        for index in 0..count {
+            if let Some(value) = full.and_then(|it| it.get(index)) {
+                slots.set(heap, index, value);
+            }
+        }
+        js::set_other_kept(this, heap, slots);
+        Ok(slots)
     }
 
     pub(super) fn kept<'a>(
@@ -234,12 +273,39 @@ impl EventTarget {
         heap: &JsHeap<'a>,
         slot: Slot,
     ) -> Option<Callback<'a>> {
-        Kept::get(this, heap, slot)?.downcast()
+        match slot.0.checked_sub(1) {
+            None => js::first_kept(this, heap),
+            Some(index) => js::other_kept(this, heap)?.get(index),
+        }?
+        .downcast()
+    }
+
+    fn keep_instead<'a>(this: Target<'a>, heap: &JsHeap<'a>, slot: Slot, value: Callback<'a>) {
+        let Some(index) = slot.0.checked_sub(1) else {
+            return js::set_first_kept(this, heap, value.as_value());
+        };
+        if let Some(slots) = js::other_kept(this, heap) {
+            slots.set(heap, index, value.as_value());
+        }
     }
 
     pub(super) fn release<'a>(this: Target<'a>, heap: &JsHeap<'a>, slot: Slot) {
         let target = this.payload_guard();
-        target.listeners().kept.release(this, heap, slot);
+        let listeners = target.listeners();
+        let Some(index) = slot.0.checked_sub(1) else {
+            listeners.first_is_taken.set(false);
+            return js::clear_first_kept(this);
+        };
+        let Some(slots) = js::other_kept(this, heap) else {
+            return;
+        };
+        listeners.others_taken.update(|it| it - 1);
+        if listeners.others_taken.get() == 0 && slots.count() > FEW_SLOTS {
+            listeners.first_free.set(0);
+            return js::clear_other_kept(this);
+        }
+        let next = listeners.first_free.replace(index);
+        slots.set(heap, index, JsLocal::int32(next.cast_signed()));
     }
 
     // ── listeners ──
@@ -352,7 +418,7 @@ impl EventTarget {
             (None, Some(new)) => target.add(this, heap, kind, new, Flags::ATTRIBUTE, None)?,
             (Some((id, _)), None) => target.remove(this, heap, id),
             (Some((id, slot)), Some(new)) => {
-                Kept::replace(this, heap, slot, new.as_value());
+                Self::keep_instead(this, heap, slot, new);
                 target.listeners().with_group(kind.atom(), |group| {
                     group.listeners.get_mut(id)?.callback = NonZeroUsize::new(new.address())?;
                     Some(())
@@ -621,36 +687,6 @@ impl EventTarget {
             Ok((PropertyKey::Name(kind), described.as_value()))
         }))?;
         Ok(by_type.as_value())
-    }
-}
-
-impl KeepsValues for EventTarget {
-    fn first_kept<'a>(this: Target<'a>, heap: &JsHeap<'a>) -> Option<JsLocal<'a>> {
-        js::first_kept(this, heap)
-    }
-
-    fn set_first_kept<'a>(this: Target<'a>, heap: &JsHeap<'a>, value: JsLocal<'a>) {
-        js::set_first_kept(this, heap, value);
-    }
-
-    fn clear_first_kept(this: Target<'_>) {
-        js::clear_first_kept(this);
-    }
-
-    fn other_kept<'a>(this: Target<'a>, heap: &JsHeap<'a>) -> Option<JsHidden<'a, Slots<JSValue>>> {
-        js::other_kept(this, heap)
-    }
-
-    fn set_other_kept<'a>(
-        this: Target<'a>,
-        heap: &JsHeap<'a>,
-        slots: JsHidden<'a, Slots<JSValue>>,
-    ) {
-        js::set_other_kept(this, heap, slots);
-    }
-
-    fn clear_other_kept(this: Target<'_>) {
-        js::clear_other_kept(this);
     }
 }
 

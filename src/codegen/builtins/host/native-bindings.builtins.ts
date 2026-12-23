@@ -18,6 +18,7 @@ const answers = (binding: b.BuiltinPath, answer: b.TableType) =>
   b.static(binding, { getter: answer, capability: "heap", implementation: b.generic });
 
 const ttyFunctions = "%BunTTYFunctions%";
+const httpFunctions = "%NodeHTTPInternalBinding%";
 const vmBinding = "%NodeVMBinding%";
 const undeclaredFunction = b.otherwiseBy(b.generic);
 
@@ -115,9 +116,13 @@ export default b.declarations(
   }),
   // The function is called ttySetMode, so only its native code tells that it is this one.
   b.extend(`${ttyFunctions}.setRawMode`, {
-    functionObjectCode: { symbol: "jsTTYSetMode", header: "GeneratedNodeTTY.h" },
+    functionObjectCode: { symbol: "Bun::jsTTYSetMode", header: "ProcessBindingTTYWrap.h" },
     length: 0,
   }),
+  bagOfFunctions(httpFunctions, {
+    drainMicrotasks: { returns: b.undefined, capability: "js", throws: true, implementation: b.generic },
+  }),
+  answers("native:Cpp:NodeHTTP.cpp:createNodeHTTPInternalBinding", b.builtin(httpFunctions)),
 
   // src/jsc/bindings/NodeVM.cpp. unseen-code.builtins.ts and runtime-dependencies.builtins.ts say which of them evaluate a text and start a realm.
   bagOfFunctions(vmBinding, {

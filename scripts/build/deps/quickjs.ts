@@ -65,5 +65,5 @@ export const quickjs: Dependency = {
     cflags: ["-funsigned-char", "-w"],
   }),
 
-  provides: () => ({ libs: [], includes: [], defines: ["LOKMA_QUICKJS=1"] }),
+  provides: () => ({ libs: [], includes: ["compat"], defines: ["LOKMA_QUICKJS=1"] }),
 };

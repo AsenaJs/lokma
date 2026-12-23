@@ -124,7 +124,6 @@ const patterns = {
       "src/jsc/bindings/highway_*.cpp",
       "src/jsc/bindings/image_*.cpp",
       "src/jsc/bindings/linux_perf_tracing.cpp",
-      "src/jsc/bindings/process_startup.cpp",
       "src/jsc/bindings/spawn.cpp",
       "src/jsc/bindings/workaround-missing-symbols.cpp",
       "src/jsc/bindings/xxhash3.cpp",

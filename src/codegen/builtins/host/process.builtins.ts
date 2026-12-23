@@ -701,10 +701,9 @@ export default b.declarations(
     },
   }),
   b.class("%EventEmitter%", {
-    instanceCppClass: b.cppClass("Bun::Bindgen::Generated::JSEventEmitter", "GeneratedNodeProcess.h"),
-    prototypeCppExpression: "Bun::Bindgen::prototypeForClass<Bun::Bindgen::Generated::JSEventEmitter>(globalObject)",
-    instanceStructureCppExpression:
-      "globalObject->m_bindgenAdditions.m_classes[Bun::Bindgen::Generated::JSEventEmitter::classIndex].getConcurrently()",
+    instanceCppClass: b.cppClass("WebCore::JSEventEmitter", "JSEventEmitter.h"),
+    prototypeCppExpression: "WebCore::JSEventEmitter::prototype(globalObject->vm(), *globalObject)",
+    instanceStructureCppExpression: "globalObject->domStructure(WebCore::DOMStructureSlot::JSEventEmitter)",
     hasConstructor: false,
     instancesAreEntries: true,
     lockedMembers: ["prototype"],
