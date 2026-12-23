@@ -19,6 +19,8 @@
  * | `m:node:fs` | the built-in module stays |
  * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
  * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
+ * | `build:texts` | the built-in modules of the runtime are texts |
+ * | `build:serves` | an entry point exports something that `bun:main` may serve |
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -130,7 +132,7 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_simdutf_use_fast$/;
+const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_simdutf_use_fast$|^lk_parser_use$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -237,6 +239,7 @@ class RuleBuilder {
     this.#addQuestionsForClasses();
     this.#addNativeLoads(loads);
     this.#addAliases();
+    if (!this.#hasBytecode()) this.#learn(this.#always(), "build:texts");
     this.#addStart();
     for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
     this.#addGuards();

@@ -141,6 +141,9 @@ impl Program {
         if !is_run {
             return;
         }
+        if file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice()) {
+            self.add(b"build:", b"serves");
+        }
         for word in identifiers(file.value.as_slice()) {
             self.add(b"w:", word);
             self.add(b"q:", word);
@@ -192,6 +195,26 @@ impl Program {
             }
             _ => self.add_path(path),
         }
+    }
+}
+
+/// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
+/// CommonJS bundle names `exports` once, so a second time means that something is exported.
+fn may_serve(text: &[u8]) -> bool {
+    let is_commonjs = strings::contains(&text[..text.len().min(64)], b"@bun-cjs");
+    let (mut exports, mut export, mut named) = (0_usize, false, false);
+    for word in identifiers(text) {
+        match word {
+            b"exports" => exports += 1,
+            b"export" => export = true,
+            b"default" | b"then" => named = true,
+            _ => {}
+        }
+    }
+    if is_commonjs {
+        exports > 1
+    } else {
+        export && named
     }
 }
 
