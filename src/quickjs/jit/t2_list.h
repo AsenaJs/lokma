@@ -12,6 +12,7 @@
     X(put_imm) \
     X(check) \
     X(ref) \
+    X(ref_lend) \
     X(ref_check) \
     X(ref_put) \
     X(ref_put_check) \

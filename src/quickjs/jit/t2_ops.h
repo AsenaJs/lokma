@@ -19,6 +19,8 @@
 #undef CALL_HELPER
 #undef FAR
 #undef OWNED_A
+#undef OWNED_B
+#undef REF
 #undef T2_OP
 
 #define S(offset) (*(JSValue *)((char *)fp + (intptr_t)(offset)))
@@ -42,13 +44,14 @@
 #define CALL_HELPER T2_HOLE_CALL(ctx, sf, &SA, PTR)
 /// A function of the runtime as the stencils see it: nothing is known about it but its arguments.
 #define FAR(name) T2_FAR_##name
-#ifdef T2_STENCILS_OWNED
-#define OWNED_A 1
-#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
-#else
-#define OWNED_A 0
-#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
-#endif
+/// T2_STENCILS is one of four numbers: which of the two operands are taken over.
+#define OWNED_A (T2_STENCILS & 1)
+#define OWNED_B (T2_STENCILS & 2)
+#define T2_NAMED_FORM(form, name) t2_form##form##_##name
+#define T2_FORM(form, name) T2_NAMED_FORM(form, name)
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue T2_FORM(T2_STENCILS, name)(T2_PARAMS)
+/// Reads a captured variable's place. `B` counts in bytes.
+#define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + (uintptr_t)T2_HOLE_B))
 #else
 #define A (((const int32_t *)ip)[2])
 #define B (((const int32_t *)ip)[3])
@@ -61,6 +64,8 @@
 #define SB S(B)
 #define SD S(D)
 #define OWNED_A (X & T2_X_OWNS_A)
+#define OWNED_B (X & T2_X_OWNS_B)
+#define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + B))
 #define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
 #define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
@@ -84,16 +89,19 @@ T2_OP(put) { JSValue old = SD; SD = SA; FREE(old); NEXT; }
 T2_OP(put_dup) { JSValue old = SD; SD = js_dup(SA); FREE(old); NEXT; }
 T2_OP(put_imm) { JSValue old = SD; SD = JS_MKVAL(B, A); FREE(old); NEXT; }
 T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, false, PTR); THROW; } NEXT; }
-T2_OP(ref) { SD = js_dup(*sf->closure_refs[B]->pvalue); NEXT; }
+T2_OP(ref) { SD = js_dup(*REF->pvalue); NEXT; }
+/// The value of a captured variable without a count of its own, for an operation that only looks at it and comes before anything that could
+/// change the variable. A variable that may be unborn is never lent: reading it can run a script (js_read_uninitialized).
+T2_OP(ref_lend) { T2_COPY(&SD, REF->pvalue); NEXT; }
 T2_OP(ref_check) {
-    JSValue v = *sf->closure_refs[B]->pvalue;
+    JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
     NEXT;
 }
-T2_OP(ref_put) { JSValue *at = sf->closure_refs[B]->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
+T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
 T2_OP(ref_put_check) {
-    JSValue *at = sf->closure_refs[B]->pvalue, old = *at;
+    JSValue *at = REF->pvalue, old = *at;
     if (unlikely(T2_TAG(old) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
     *at = SA;
     FREE(old);
@@ -164,14 +172,14 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         bool same = JS_VALUE_GET_PTR(SA) == JS_VALUE_GET_PTR(SB); \
         if ((T2_TAG(SA) == JS_TAG_OBJECT || T2_TAG(SA) == JS_TAG_SYMBOL \
                 || (T2_TAG(SA) == JS_TAG_STRING && (same || (T2_IS_NAME(JS_VALUE_GET_PTR(SA)) && T2_IS_NAME(JS_VALUE_GET_PTR(SB)))))) \
-            && likely((!OWNED_A || JS_REF_COUNT(JS_VALUE_GET_PTR(SA)) > 1 + same) && (!(X & T2_X_OWNS_B) || JS_REF_COUNT(JS_VALUE_GET_PTR(SB)) > 1 + same))) { \
+            && likely((!OWNED_A || JS_REF_COUNT(JS_VALUE_GET_PTR(SA)) > 1 + same) && (!OWNED_B || JS_REF_COUNT(JS_VALUE_GET_PTR(SB)) > 1 + same))) { \
             if (OWNED_A) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SA)); \
-            if (X & T2_X_OWNS_B) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SB)); \
+            if (OWNED_B) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SB)); \
             WAY; \
         } \
-    } else if ((T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL) && likely(!(X & T2_X_OWNS_B) || T2_LIVES(SB))) { \
+    } else if ((T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL) && likely(!OWNED_B || T2_LIVES(SB))) { \
         bool same = false; \
-        if (X & T2_X_OWNS_B) T2_LET_GO(SB); \
+        if (OWNED_B) T2_LET_GO(SB); \
         WAY; \
     }
 
@@ -378,7 +386,7 @@ T2_OP(element) {
             const T2Known *known = t2_known(ctx->rt, p->shape, JS_VALUE_GET_PTR(SB));
             if (likely(t2_is_known(known, p->shape, JS_VALUE_GET_PTR(SB)))) {
                 const JSValue *at = t2_found_at(known->holder, known->offset, p);
-                if (X & T2_X_OWNS_B) FREE(SB);
+                if (OWNED_B) FREE(SB);
                 JSValue v = js_dup(*at);
                 if (OWNED_A) FREE(SA);
                 SD = v;
@@ -515,7 +523,7 @@ T2_OP(increment) {
         if (likely(t2_is_known(known, shape, JS_VALUE_GET_PTR(left)))) { \
             bool r = !(known->atom & T2_ABSENT); \
             if (OWNED_A) FREE(left); \
-            if (X & T2_X_OWNS_B) FREE(SB); \
+            if (OWNED_B) FREE(SB); \
             ANSWER; \
         } \
     } \
@@ -549,7 +557,7 @@ T2_QUESTION(in, T2_ASK_IN)
                     if (unlikely(!r && p->class_id == JS_CLASS_PROXY)) goto general; \
                 } \
                 if (OWNED_A) FREE(left); \
-                if (X & T2_X_OWNS_B) FREE(SB); \
+                if (OWNED_B) FREE(SB); \
                 ANSWER; \
             } \
         } \

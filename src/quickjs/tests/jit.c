@@ -40,6 +40,11 @@ static const char conditions[] = {
     , 0
 };
 
+static const char lent[] = {
+#embed "jit/lent.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
 enum { PROGRAMS = 150, STEPS = 6000 };
@@ -164,6 +169,45 @@ static void nothing_is_wrong_with_the_properties(void)
 static void no_condition_goes_wrong(void)
 {
     says_with_each_setting(conditions, "conditions.js", "every condition is right");
+}
+
+static void what_is_lent_stays(void)
+{
+    says_with_each_setting(lent, "lent.js", "nobody takes what is lent");
+}
+
+/// A live binding of a module has no value of its own: each read calls a function, whose result nobody else holds.
+static void a_live_binding_is_read_each_time(void)
+{
+    static const uint32_t settings[] = { NEVER, 1 };
+    static const struct { const char *use, *expected; } uses[] = {
+        { "() => bound.id", "number" }, { "() => 'id' in bound", "true" }, { "() => { if ('id' in bound) return 1; return 2; }", "1" },
+        { "() => bound === bound", "false" }, { "() => typeof bound", "object" }, { "() => (bound ? 1 : 2)", "1" }, { "() => (bound == null ? 1 : 2)", "2" },
+        { "() => bound['i' + 'd'] > 0", "true" }, { "() => bound instanceof Object", "true" }, { "() => [bound, bound].length", "2" }, { "() => { const mine = bound; return mine === mine; }", "true" },
+    };
+    for (size_t i = 0; i < countof(uses) * countof(settings); i++) {
+        const char *use = uses[i / countof(settings)].use, *expected = uses[i / countof(settings)].expected;
+        char source[512];
+        translate_after(settings[i % countof(settings)]);
+        snprintf(source, sizeof(source), "(() => { const use = %s; let bound = 1; return use; })()", use);
+        JSValue function = JS_Eval(ctx, source, strlen(source), "live.js", JS_EVAL_TYPE_GLOBAL);
+        JSValue reads = JS_Eval(ctx, "globalThis.reads = 0; () => ({ id: ++reads })", 45, "live.js", JS_EVAL_TYPE_GLOBAL);
+        JSVarRef *variable = JS_VALUE_GET_OBJ(function)->u.func.var_refs[0];
+        CHECK(variable->is_detached && variable->pvalue == &variable->value);
+        set_value(ctx, &variable->value, reads);
+        variable->pvalue = (JSValue *)&js_live_binding;
+        for (int turn = 1; turn <= 5; turn++) {
+            JSValue ret = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+            const char *text = JS_ToCString(ctx, ret);
+            CHECK(text && (!strcmp(expected, "number") ? JS_IsNumber(ret) && atoi(text) == turn : !strcmp(text, expected)));
+            JS_FreeCString(ctx, text);
+            JS_FreeValue(ctx, ret);
+        }
+        CHECK((JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL) == (settings[i % countof(settings)] != NEVER));
+        JS_FreeValue(ctx, function);
+    }
+    CHECK(holds("reads > 0"));
+    translate_after(1);
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -498,6 +542,13 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "(k, o) => k in o", "in return" },
     { "() => !0", "return_imm" },
     { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+    /// A captured variable that is only looked at is lent, any other gets a count.
+    { "captured => k => k in captured", "ref_lend in return" },
+    { "captured => k => captured === k", "ref_lend seq_ss return" },
+    { "captured => k => captured[k]", "ref_lend element return" },
+    { "captured => f => f(captured)", "ref dup call return" },
+    { "captured => k => captured + k", "ref add_ss return" },
+    { "captured => o => captured === o.x", "ref get seq_ss return" },
 };
 
 static void functions_become_these_operations(void)
@@ -538,6 +589,8 @@ RUN_TESTS(
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
+    { "what is lent stays", what_is_lent_stays },
+    { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },

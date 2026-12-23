@@ -17,11 +17,12 @@
 /// - `t2_put_hole` writes a value into an instruction.
 /// - `t2_put_way` writes a jump of `T2_WAY_SIZE` bytes that reaches every address.
 
+/// stencils.ts makes sure that everything fits.
 typedef struct T2Hole {
-    uint16_t at;
-    uint8_t what;
-    uint8_t kind;
-    int32_t addend;
+    uint32_t at : 10;
+    uint32_t what : 6;
+    uint32_t kind : 3;
+    int32_t addend : 13;
 } T2Hole;
 
 typedef struct T2Stencil {
@@ -160,7 +161,8 @@ static bool t2_native_works(void)
 
 static const T2Stencil *t2_stencil_of(const uint64_t *word)
 {
-    return &t2_stencils[(uint32_t)(word[2] >> 32) & T2_X_OWNS_A ? 1 : 0][word[0]];
+    _Static_assert(T2_X_OWNS_B == 2 * T2_X_OWNS_A, "the two bits are the number of a form");
+    return &t2_stencils[t2_forms[(uint32_t)(word[2] >> 32) / T2_X_OWNS_A & 3][word[0]]];
 }
 
 /// What code jumps to for a function.

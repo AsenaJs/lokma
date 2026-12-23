@@ -260,7 +260,7 @@ class Stencils {
     return { what: IS_CONSTANT, addend: this.#constant(symbol.section, offset - inside, size) + inside - behind };
   }
 
-  /** The row of `t2_stencils` for the operation that is this function. A jump to the next operation at the very end is left out. */
+  /** A row of `t2_stencils` for the operation that is this function. A jump to the next operation at the very end is left out. */
   add(operation: string, name: string): string {
     const part = this.object.part(name);
     const values = part.relocations.map(relocation => ({ ...relocation, ...this.#value(operation, relocation) }));
@@ -275,6 +275,8 @@ class Stencils {
     } catch (error) {
       throw new Error(`${operation}: ${(error as Error).message}`);
     }
+    const isSmall = (hole: Hole) => hole.at < 1 << 10 && hole.what < 1 << 6 && hole.kind < 1 << 3 && hole.addend >= -(1 << 12) && hole.addend < 1 << 12;
+    if (!holes.every(isSmall)) throw new Error(`${operation}: something does not fit into the bits of T2Hole`);
     const last = holes.at(-1);
     const jump = last?.what === IS_NEXT ? this.processor.sizeOfLastJump(code, last) : 0;
     if (jump) {
@@ -301,9 +303,15 @@ function inRows<T>(items: T[], width: number, print: (item: T) => string, betwee
 
 function stencilsOf({ object, frame }: Compiled, name: string, { processor }: Target, names: string[]): string {
   const stencils = new Stencils(object, processor);
-  const tables = ["t2_st_", "t2_own_"].map(prefix =>
-    names.map(name => `        [T2O_${name}] = ${stencils.add(name, prefix + name)},`).join("\n"),
+  const rows: string[] = [];
+  const forms = [0, 1, 2, 3].map(form =>
+    names.map(name => {
+      const row = stencils.add(name, `t2_form${form}_${name}`);
+      if (!rows.includes(row)) rows.push(row);
+      return `        [T2O_${name}] = ${rows.indexOf(row)},`;
+    }),
   );
+  if (rows.length > 256) throw new Error("a byte is not enough for the number of a stencil");
   const layout = object.part("t2_layout").bytes;
   const expressions = layoutExpressions();
   if (layout.length !== 4 * expressions.length) throw new Error("t2_layout.h was not read right");
@@ -326,8 +334,12 @@ static const _Alignas(16) uint8_t t2_stencil_constants[${Math.max(1, constants.l
 static const void *const t2_stencil_addresses[] = {
 ${addresses.map(name => `    (const void *)${name},`).join("\n")}
 };
-static const T2Stencil t2_stencils[2][T2O_COUNT] = {
-${tables.map(rows => `    {\n${rows}\n    },`).join("\n")}
+static const T2Stencil t2_stencils[${rows.length}] = {
+${inRows(rows, 4, row => `${row},`, " ")}
+};
+/// Which of them an operation is. The first number says which operands it takes over: 1 for the first, 2 for the second.
+static const uint8_t t2_forms[4][T2O_COUNT] = {
+${forms.map(form => `    {\n${form.join("\n")}\n    },`).join("\n")}
 };
 `;
 }
