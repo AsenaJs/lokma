@@ -114,6 +114,9 @@ impl Words {
         {
             self.add(b"p:", b"process.dlopen");
         }
+        if self.loads_text_as_module(&texts) {
+            self.add(b"build:", b"transpiler");
+        }
         for (name, is_made) in core::mem::take(&mut self.globals) {
             self.add(b"g:", &name);
             if is_made {
@@ -154,6 +157,24 @@ impl Words {
             }
         }
         names_without_prefix
+    }
+
+    /// The program starts a Worker or imports a module from a URL that it makes from text, or that has the text. The loader
+    /// reads such a text as it reads a file.
+    fn loads_text_as_module(&self, texts: &[Box<[u8]>]) -> bool {
+        let is_worker = |name: &[u8]| name == b"Worker";
+        let starts_worker = self.has_one_of(&[b"i:worker_threads"])
+            || (self.globals.iter()).any(|(name, is_made)| *is_made && is_worker(name));
+        let is_code = |text: &[u8]| {
+            text.strip_prefix(b"data:").is_some_and(|rest| {
+                let mut parts = rest.split(|byte| matches!(byte, b',' | b';'));
+                parts.next().is_some_and(|kind| kind.ends_with(b"script"))
+            })
+        };
+        texts.iter().any(|text| is_code(text))
+            || (starts_worker || self.loads_by_computed_name)
+                && self.has_one_of(&[b"q:createObjectURL"])
+            || self.has_one_of(&[b"i:worker_threads"]) && self.has_one_of(&[b"q:eval"])
     }
 
     /// A text is the name of such an event, or code that is made from text quotes one.
@@ -561,6 +582,35 @@ mod tests {
         };
         assert!(has_native(b"WebSocket"));
         assert!(!has_native(b"createServer"));
+    }
+
+    #[test]
+    fn a_text_that_is_loaded_as_a_module_needs_the_transpiler() {
+        let needs = |uses: &[(u32, &str)], names: &[&str]| {
+            let mut words = Words::default();
+            for &(kind, name) in uses {
+                words.note(kind, name.as_bytes());
+            }
+            for name in names {
+                words.add(b"q:", name.as_bytes());
+            }
+            let words = words.finish().unwrap().words;
+            words.contains(&b"build:transpiler".to_vec())
+        };
+        let url = &["createObjectURL"][..];
+        assert!(needs(&[(CALL, "Worker")], url));
+        assert!(needs(&[(ANY_IMPORT, "")], url));
+        assert!(needs(&[(MODULE, "node:worker_threads")], &["eval"]));
+        assert!(needs(
+            &[(TEXT, "data:text/javascript,export default 1")],
+            &[]
+        ));
+        assert!(!needs(
+            &[(CALL, "Worker"), (TEXT, "data:text/css,a{}")],
+            &[]
+        ));
+        assert!(!needs(&[(PATH, "Worker")], url));
+        assert!(!needs(&[(TEXT, "data:")], &["eval"]));
     }
 
     #[test]

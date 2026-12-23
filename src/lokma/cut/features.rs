@@ -11,12 +11,14 @@
 use bun_removable_features::{Feature, RemovableFeatureState, Removal};
 
 use crate::Error;
+use crate::rules::{Kept, Rules};
 
-const NEVER_THERE: [Feature; 2] = [Feature::Bundler, Feature::ReactCompiler];
+/// No line of `conditions.txt` lets a function of these stay.
+const NEVER_THERE: [Feature; 1] = [Feature::ReactCompiler];
 
 /// Marks the features as gone in a runtime that [`cut`](crate::cut) made. Their table is the only place with its magic in
 /// front of nothing but zeros.
-pub fn mark_features(runtime: &mut [u8]) -> Result<(), Error> {
+pub fn mark_features(runtime: &mut [u8], rules: &Rules, kept: &Kept) -> Result<(), Error> {
     let size = size_of::<RemovableFeatureState>();
     let magic = RemovableFeatureState::MAGIC;
     let is_table = |bytes: &[u8]| {
@@ -29,7 +31,9 @@ pub fn mark_features(runtime: &mut [u8]) -> Result<(), Error> {
         return Err(Error::Missing("table of its removable features"));
     };
     let removal = table + core::mem::offset_of!(RemovableFeatureState, removal);
-    for feature in NEVER_THERE {
+    let gone = rules.gone_features(kept).map(Feature::from_name);
+    for feature in gone.chain(NEVER_THERE.map(Some)) {
+        let feature = feature.ok_or(Error::MalformedTables)?;
         runtime[removal + usize::from(feature.index())] = Removal::Unused as u8;
     }
     Ok(())
@@ -38,7 +42,7 @@ pub fn mark_features(runtime: &mut [u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bun_removable_features::RuntimeRequirement;
+    use crate::rules::tests::rules;
 
     fn table() -> Vec<u8> {
         let mut table = vec![0; size_of::<RemovableFeatureState>()];
@@ -46,36 +50,48 @@ mod tests {
         table
     }
 
-    #[test]
-    fn the_features_are_marked_in_the_table_alone() {
-        let text = [&RemovableFeatureState::MAGIC[..], &[1; 600]].concat();
-        let before = [&text[..], &table()].concat();
-        let mut runtime = before.clone();
-        mark_features(&mut runtime).unwrap();
-        let marked: Vec<_> = (0..runtime.len())
-            .filter(|&at| runtime[at] != before[at])
-            .collect();
-        let removal = text.len() + core::mem::offset_of!(RemovableFeatureState, removal);
-        let mut expected = NEVER_THERE.map(|feature| removal + usize::from(feature.index()));
-        expected.sort_unstable();
-        assert_eq!(marked, expected);
-        assert!(
-            expected
-                .iter()
-                .all(|&at| runtime[at] == Removal::Unused as u8)
-        );
+    fn mark(runtime: &mut [u8], words: &[&[u8]]) -> Result<(), Error> {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        mark_features(runtime, &rules, &rules.keep(&tables, words.iter().copied()))
     }
 
     #[test]
-    fn a_marked_runtime_is_not_whole() {
-        let is_gone = |feature| NEVER_THERE.contains(&feature);
-        assert!(!RuntimeRequirement::WholeRuntime.is_available_with(is_gone));
+    fn the_features_are_marked_in_the_table_alone() {
+        let with_resolver: &[&[u8]] = &[b"g:fetch", b"x:read"];
+        let cases = [
+            (
+                &[][..],
+                &[Feature::FileResolution, Feature::ReactCompiler][..],
+            ),
+            (with_resolver, &[Feature::ReactCompiler]),
+        ];
+        for (words, gone) in cases {
+            let text = [&RemovableFeatureState::MAGIC[..], &[1; 600]].concat();
+            let before = [&text[..], &table()].concat();
+            let mut runtime = before.clone();
+            mark(&mut runtime, words).unwrap();
+            let marked: Vec<_> = (0..runtime.len())
+                .filter(|&at| runtime[at] != before[at])
+                .collect();
+            let place = |field: usize| text.len() + field;
+            let removal = place(core::mem::offset_of!(RemovableFeatureState, removal));
+            let mut expected: Vec<_> = (gone.iter())
+                .map(|feature| removal + usize::from(feature.index()))
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(marked[1..], expected);
+            assert!((expected.iter()).all(|&at| runtime[at] == Removal::Unused as u8));
+            let is_trimmed = place(core::mem::offset_of!(RemovableFeatureState, is_trimmed));
+            let mark = RemovableFeatureState::CUT_TO_PROGRAM as u8;
+            assert_eq!((marked[0], runtime[is_trimmed]), (is_trimmed, mark));
+        }
     }
 
     #[test]
     fn a_runtime_without_the_table_or_with_two_is_refused() {
-        assert!(mark_features(&mut vec![0; 2000]).is_err());
-        assert!(mark_features(&mut [table(), table()].concat()).is_err());
-        assert!(mark_features(&mut Vec::new()).is_err());
+        assert!(mark(&mut vec![0; 2000], &[]).is_err());
+        assert!(mark(&mut [table(), table()].concat(), &[]).is_err());
+        assert!(mark(&mut Vec::new(), &[]).is_err());
     }
 }

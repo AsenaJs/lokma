@@ -94,6 +94,17 @@ If a program computes the name of a module and has bare names in its texts, the 
 
 `--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). The whole value has to name a module, a global or a member, and behind `node:` only a module. A value that names nothing ends the build with an error. What is kept counts as used: what follows from a use follows from it too.
 
+**A start of our own.** A cut program finds what it holds by name (`src/jsc/embedded_modules.rs`): its entry point, `import()` of a file in the executable, Workers. It has no resolver and no transpiler, and makes neither. The cut marks both as gone in the table of removable features (`src/lokma/cut/features.rs`), so Bun's own guards answer in their place. On disk such a program finds a file by its whole name only. These programs keep them:
+
+| In the program | What stays |
+|---|---|
+| `Bun.resolve`, `Bun.resolveSync`, `Bun.FileSystemRouter` | The resolver |
+| `Bun.Transpiler`, `Bun.build`, `Bun.plugin` | The resolver and the transpiler |
+| A Worker or an `import()` by a computed name beside `URL.createObjectURL`, a text `data:text/javascript,…`, `eval` beside `node:worker_threads` | The same: the loader reads such a text as it reads a file |
+| `--keep=build:resolver`, `--keep=build:transpiler` | What they name. For `require.resolve` of a package on disk, and for code on disk |
+
+Without them, code from disk and a name that only the search of `bun run` finds throw an error that can be caught and names the option. `GET /bun:info` of a server in development mode goes to the program's own handler.
+
 `--trim` leaves out whole features, so it knows modules and names, with `i:`, `m:`, `g:`, `n:` or `p:` in front or without. It ends the build at a module that there is not, at a `Bun.x` that `Bun` does not have, and at a word that starts with `w:`, `q:`, `x:`, `b:`, `task:` or `timer:`. A name that it never leaves out, such as `fetch` or `Bun.file`, is accepted. A name that it has in no list, and everything of `process` and `console`, gets one line on stderr that it changes nothing.
 
 AsenaJS through the reader of the bytecode: 10,738,272 bytes in place of 18,315,872, with the output of the uncut program [M: runtime for size without a JIT, 79 of 79 programs the same].

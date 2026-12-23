@@ -29,7 +29,7 @@ pub(crate) fn replace_runtime(options: &mut BundlerOptions, output_files: &[Outp
     }
     if let Some(path) = setting.strip_prefix(b"words=") {
         let written = bun_sys::File::create(bun_sys::Fd::cwd(), path, true)
-            .and_then(|file| file.write_all(&describe(words_of(output_files))));
+            .and_then(|file| file.write_all(&describe(words_of(options, output_files))));
         if let Err(reason) = written {
             Output::err_generic("cannot write the words: {}", (reason.to_string().as_str(),));
             Global::exit(1);
@@ -69,7 +69,7 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let mut words = words_of(output_files);
+            let mut words = words_of(options, output_files);
             for name in &options.trim.keep {
                 words.keep(words_to_keep(&rules, name).ok_or_else(|| {
                     let name = bstr::BStr::new(name);
@@ -90,7 +90,7 @@ fn make_runtime(
                 .collect::<Result<Vec<_>, _>>()?;
             let mut new = cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked);
             if let Ok(new) = &mut new {
-                mark_features(new).map_err(|error| error.to_string())?;
+                mark_features(new, &rules, &kept).map_err(|error| error.to_string())?;
             }
             new
         }
@@ -127,8 +127,11 @@ fn tell_modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) {
     Output::flush();
 }
 
-fn words_of(output_files: &[OutputFile]) -> Words {
+fn words_of(options: &BundlerOptions, output_files: &[OutputFile]) -> Words {
     let mut words = Words::default();
+    if options.compile_autoload_bunfig {
+        words.add(b"build:", b"bunfig");
+    }
     for file in output_files {
         add_file(&mut words, file, output_files);
     }

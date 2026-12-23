@@ -8,10 +8,11 @@
 #   never     no sealed program has it
 #   words     one of the words is known, as the first lines of cut-rules.ts describe them
 #
-# Every start makes a transpiler with its options, also of a program that never uses one.
+# The start sets up what a transpiler would need, and makes none.
 always	^<?bun_bundler::(options_impl|analyze_transpiled_module)::|^<bun_bundler::entry_points::ServerEntryPoint>::generate$
-always	^<bun_bundler::transpiler::Transpiler>::(init|prepare|configure_defines|text_of_defined_node_env|run_env_loader|note_stated_jsx)$|^bun_bundler::transpiler::resolver_bundle_options_subset$
-always	^<?bun_js_parser::defines::|^<bun_js_parser::parser::Runtime::Features>::init_bundler_feature_flags$
+always	^<bun_bundler::transpiler::Transpiler>::prepare\b
+build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter	^<bun_bundler::transpiler::Transpiler>::|^bun_bundler::transpiler::resolver_bundle_options_subset$
+build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter	^<?bun_js_parser::defines::|^<bun_js_parser::parser::Runtime::Features>::init_bundler_feature_flags$
 always	^bun_runtime::jsc_hooks::ensure_debugger$
 #
 # Every start asks for open databases, reads the proxy from the environment and has a loop for sockets.
@@ -27,25 +28,35 @@ always	^<?bun_watcher::inotify_watcher::Event(Iterator)?\b|^<bun_watcher::watche
 always	^bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start$
 always	^lk_module_mock_(is|original_builtin|evict_loaded)$|^module_mock_(instance|class|view_of_commonjs|has|copy_exports|original_builtin_id|evict_table|take_table|state|evict_keys|table)$
 #
-# `GET /bun:info` of a server in development mode prints JSON with the printer.
-p:Bun.serve	^<?&?\[?bun_js_printer::(?!print_ast|print_with_writer|print_common_js|get_source_map_builder|analyze_transpiled_module::|coverage::)
+# `GET /bun:info` of a server in development mode prints JSON with the printer, and what the transpiler knows.
+build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter	^<?&?\[?bun_js_printer::(?!print_ast|print_with_writer|print_common_js|get_source_map_builder|analyze_transpiled_module::|coverage::)
 #
-# A sealed program loads no code from disk: without parser, bundler, package manager, debugger and command line.
-never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install_types|patch|patch_jsc|js_parser|exe_format|ini|lint|format|sema|clap|watcher)::
+# A sealed program loads no code from disk. It finds its modules by name (`src/jsc/embedded_modules.rs`), and the resolver
+# stays only for a program that asks for it. `scripts/build/lokma/cut-rules.ts` names the features that go with it.
+never	^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
+build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter	^<bun_resolver::resolver::Resolver>::(?!import_path_names_directory\b)|^<?bun_resolver::(tsconfig_json|node_fallbacks)::|^<?bun_js_parser::lexer::
+build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter	^<bun_jsc::lazy_transpiler::LazyTranspiler>::(new|init_deferred|make)\b|^<bun_jsc::virtual_machine::VirtualMachine>::resolve_with_resolver\b|^bun_jsc::compiled_program::find_without_plugins\b|^bun_runtime::jsc_hooks::(begin_preloads|continue_load)\b|^bun_runtime::api::bun_object::resolve_with_paths\b|^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b
+build:bunfig	^<?bun_bunfig::(?!error::)
+#
+# The transpiler, and the bundler of `Bun.build`.
+build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^<?&?\[?bun_(js_printer|bundler|js_parser)::|^<?bun_runtime::(jsc_hooks::transpile_|api::(js_bundler|js_bundle_completion_task|js_transpiler))|^JSBundlerPlugin__loadAndResolvePluginsForServe$
+build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^mod:(loadAndResolvePluginsForServe|runSetupFunction)$
+#
+# Without package manager, debugger and command line.
+never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode)|open_full::)
-never	^<?bun_runtime::(jsc_hooks::transpile_|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler))
-never	^<?bun_resolver::(tsconfig_json|node_fallbacks)|^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
+never	^<?bun_runtime::(bake::|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
 never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
 #
 # What only some programs use.
-build:sourcemap w:SourceMap w:findSourceMap	^<?&?\[?bun_sourcemap(_jsc)?::(?!SavedSourceMap::MissingSourceMapNoteInfo)|::ParseMappingsImpl|^highway_parse_mappings
+build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin build:sourcemap w:SourceMap w:findSourceMap	^<?&?\[?bun_sourcemap(_jsc)?::(?!SavedSourceMap::MissingSourceMapNoteInfo)|::ParseMappingsImpl|^highway_parse_mappings
 p:Bun.serve p:Bun.listen p:Bun.connect p:Bun.udpSocket p:Bun.fetch p:Bun.FetchSession g:fetch n:WebSocket g:Request g:Response m:node:net m:node:http m:node:https m:node:http2 m:node:tls m:node:dgram m:node:dns q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici p:Bun.file p:Bun.write p:Bun.stdin p:Bun.stdout p:Bun.stderr p:process.stdin p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles m:node:fs m:node:zlib g:Blob g:File g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:stream m:node:stream/web p:Bun.readableStreamToText p:Bun.ArrayBufferSink g:HTMLRewriter q:Buffer g:TextDecoder g:TextEncoder m:node:string_decoder p:Bun.spawn p:Bun.spawnSync p:Bun.$ p:Bun.Shell p:Bun.Terminal m:node:child_process m:node:cluster p:process.send g:Worker m:node:worker_threads	^lokma_simdutf_use_fast$|simdutf::(haswell|icelake)::
-g:eval g:Function g:ShadowRealm q:eval q:_compile q:runMain build:serves m:node:vm m:node:repl p:process.dlopen i:* build:texts	^__JS_EvalInternal$|^lk_parser_use$
+build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin g:eval g:Function g:ShadowRealm q:eval q:_compile q:runMain build:serves m:node:vm m:node:repl p:process.dlopen i:* build:texts	^__JS_EvalInternal$|^lk_parser_use$
 p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?bun_sql(_jsc|_types)?::|^sqlite3|obj:.*sqlite3\.c
 p:Bun.Image q:image	^<?&?\[?bun_(webp|image|png|jpeg|resize)[a-z_]*::|^<?bun_runtime::image::
 p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::
-p:Bun.XML p:Bun.YAML p:Bun.TOML p:Bun.JSON5 p:Bun.JSONC q:s3 q:S3Client	^<?&?\[?bun_parsers::(xml|yaml|toml|json5)
+build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.XML p:Bun.YAML p:Bun.TOML p:Bun.JSON5 p:Bun.JSONC q:s3 q:S3Client	^<?&?\[?bun_parsers::(xml|yaml|toml|json5)
 p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:h3 q:http3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
@@ -64,7 +75,7 @@ q:custom p:Bun.inspect m:node:util m:node:assert m:node:child_process m:node:dia
 p:process.nextTick p:process.on p:process.once p:process.emitWarning	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
-p:Bun.color	^<?&?\[?bun_css::
+build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.color	^<?&?\[?bun_css::
 q:compress q:compression q:perMessageDeflate g:CompressionStream p:Bun.gzipSync p:Bun.deflateSync p:Bun.zstdCompress p:Bun.zstdCompressSync m:node:zlib n:WebSocket m:ws m:undici p:Bun.Archive p:Bun.Image q:image	^<?&?\[?bun_(brotli::encoder|zstd_encoder|deflate)::|^bun_zstd::compress|highway_zstd|bun::zstd::N_|^<bun_websocket::deflate::Compressor>::compress|^bun_websocket::deflate::
 g:Response g:Request g:FormData g:fetch p:Bun.fetch p:Bun.FetchSession q:formData p:Bun.readableStreamToFormData m:undici	^<?bun_runtime::webcore::form_data
 g:TextDecoder g:TextDecoderStream g:HTMLRewriter p:Bun.Archive	^getTextDecoderConstructor$|^<?encoding_rs::
