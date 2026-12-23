@@ -624,25 +624,23 @@ bool lk_shared_adopt(void *bytes, void (*release)(void *bytes, void *hint), void
     while (*end)
         end = &(*end)->next;
     *end = record;
+    (*lk_foreign_find(bytes))->references++;
     atomic_fetch_add(&lk_foreign_count, 1);
     pthread_mutex_unlock(&lk_foreign_lock);
     return true;
 }
 
-void lk_shared_disown(void *bytes, void *hint)
+void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), void *hint)
 {
     pthread_mutex_lock(&lk_foreign_lock);
-    LkForeignMemory **found = NULL;
-    for (LkForeignMemory **link = &lk_foreign; *link; link = &(*link)->next)
-        if ((*link)->bytes == bytes && (*link)->hint == hint)
-            found = link;
-    if (found) {
-        LkForeignMemory *record = *found;
-        *found = record->next;
-        free(record);
-        atomic_fetch_sub(&lk_foreign_count, 1);
-    }
+    LkForeignMemory *found = NULL;
+    for (LkForeignMemory *record = lk_foreign; record; record = record->next)
+        if (record->bytes == bytes && record->release == release && record->hint == hint)
+            found = record;
+    if (found)
+        found->release = NULL;
     pthread_mutex_unlock(&lk_foreign_lock);
+    lk_shared_release(bytes);
 }
 
 /// Changes the count of `bytes` if they are memory of somebody else, and runs their functions when it gets to zero.

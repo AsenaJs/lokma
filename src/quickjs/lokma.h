@@ -367,11 +367,12 @@ void *lk_shared_alloc(size_t size);
 void lk_shared_retain(void *bytes);
 void lk_shared_release(void *bytes);
 
-/// Gives memory of somebody else to the three functions above, with no reference yet: the next retain is the first one.
-/// `release` runs when the last reference goes, on the thread that drops it. False without memory.
+/// Gives memory of somebody else to the three functions above, with one reference, which belongs to the caller until
+/// `lk_shared_release` or `lk_shared_disown`. `release` runs when the last reference goes, on the thread that drops it.
+/// False without memory.
 bool lk_shared_adopt(void *bytes, void (*release)(void *bytes, void *hint), void *hint);
-/// Takes back what `lk_shared_adopt` was given, without running `release`: the buffer was not made.
-void lk_shared_disown(void *bytes, void *hint);
+/// Drops the reference of `lk_shared_adopt` and never runs `release`: the buffer was not made.
+void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), void *hint);
 
 /// A string over `length` characters of somebody else, Latin-1 or with `is_16_bit` UTF-16, which are not copied.
 /// `release` runs when the engine frees the string, which is in the middle of whatever lets go of it: it must not call

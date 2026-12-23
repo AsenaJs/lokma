@@ -696,6 +696,14 @@ static JSValue ffi_function_entry(JSContext *ctx, JSValueConst callee, JSValueCo
     return lk_call_native(function->realm, ffi_function_invoke, callee, this_value, argc, argv, flags);
 }
 
+static bool ffi_uses_napi(const uint8_t *types, uint32_t count, uint8_t return_type)
+{
+    for (uint32_t i = 0; i < count; i++)
+        if (types[i] == FFI_NAPI_ENV || types[i] == FFI_NAPI_VALUE)
+            return true;
+    return return_type == FFI_NAPI_VALUE;
+}
+
 static bool ffi_takes_signature(const uint8_t *types, uint32_t count, uint8_t return_type, bool is_callback, bool has_napi_env)
 {
     for (uint32_t i = 0; i < count; i++) {
@@ -746,7 +754,7 @@ LkValue Bun__CreateJSCFFIFunction(JSContext *ctx, const EncodedSlice *name, cons
     function->target = target;
     function->realm = JS_DupContext(ctx);
     function->owner = lk_dup(owner);
-    function->env = env;
+    function->env = ffi_uses_napi(types, count, return_type) ? env : NULL;
     function->count = count;
     function->return_type = return_type;
     function->is_of_cc = is_of_cc;

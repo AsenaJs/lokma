@@ -567,6 +567,18 @@ static void shares_memory_of_the_addon_without_a_copy(void)
     lk_shared_release(bytes);
     CHECK(released_memory == 2 && released_hint == &second);
 
+    released_memory = 0;
+    CHECK(lk_shared_adopt(bytes, release_memory, &first));
+    lk_shared_retain(bytes);
+    lk_shared_release(bytes);
+    CHECK(released_memory == 0);
+    CHECK(lk_shared_adopt(bytes, release_memory, &second));
+    lk_shared_release(bytes);
+    CHECK(released_memory == 0);
+    lk_shared_disown(bytes, release_memory, &second);
+    CHECK(released_memory == 1 && released_hint == &first);
+    released_memory = 2;
+
     mark = lk_scope_open(runtime);
     give("nothing", (LkValue)(uintptr_t)shared_memory(env, NULL, 0, &first));
     lk_scope_close(runtime, mark);

@@ -254,12 +254,14 @@ static void results_of_c(void)
 /// Stand-ins for the handle scopes of Node-API, which count what is open.
 struct NapiEnv {
     int open;
+    int opened;
     size_t mark;
 };
 
 void *NapiHandleScope__open(struct NapiEnv *env, bool is_escapable)
 {
     env->open++;
+    env->opened++;
     env->mark = lk_scope_open(lk_runtime(ctx));
     return env;
 }
@@ -286,6 +288,13 @@ static void a_function_of_cc_takes_and_returns_values_of_node_api(void)
     answer = 0;
     CHECK(holds("nothing() === undefined"));
     CHECK(env.open == 0);
+
+    int opened = env.opened;
+    CHECK(opened > 0);
+    uint8_t number[] = { FFI_INT32 };
+    give("plain", Bun__CreateJSCFFIFunction(ctx, NULL, number, 1, FFI_INT32, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true, &env));
+    CHECK(holds("plain(7) === 7"));
+    CHECK(env.opened == opened);
 
     CHECK(Bun__CreateJSCFFIFunction(ctx, NULL, types, 2, FFI_NAPI_VALUE, (void *)echo_first, LK_UNDEFINED, false, &env) == LK_EMPTY);
     CHECK(threw("TypeError"));

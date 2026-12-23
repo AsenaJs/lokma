@@ -3174,7 +3174,9 @@ napi_status node_api_create_external_sharedarraybuffer(napi_env env, void *data,
         NAPI_REQUIRE(env, lk_shared_adopt(data, callback, hint), napi_generic_failure);
         buffer = JS_NewArrayBuffer(ctx, data, length, 0, NULL, NULL, true);
         if (JS_IsException(buffer))
-            lk_shared_disown(data, hint);
+            lk_shared_disown(data, callback, hint);
+        else
+            lk_shared_release(data);
     } else {
         uint8_t *bytes;
         buffer = napi_array_buffer(ctx, length, JS_CLASS_SHARED_ARRAY_BUFFER, &bytes);
