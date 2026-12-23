@@ -80,7 +80,7 @@ static int module_live_get_own_property(JSContext *ctx, JSPropertyDescriptor *de
     return true;
 }
 
-/// Without a call of a getter. What the factory's object does not enumerate, the namespace does not either.
+/// Without a call of a getter. As in the stock Bun every export is enumerable, also one that is not listed.
 static int module_live_get_own_property_flags(JSContext *ctx, int *flags, JSValueConst namespace, JSAtom name)
 {
     if (module_live_is_symbol(ctx, name)) {
@@ -93,14 +93,15 @@ static int module_live_get_own_property_flags(JSContext *ctx, int *flags, JSValu
     int own;
     int has = JS_GetOwnPropertyFlagsInternal(ctx, &own, JS_VALUE_GET_OBJ(exports), name);
     JS_FreeValue(ctx, exports);
-    *flags = has > 0 ? JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | (own & JS_PROP_ENUMERABLE) : JS_PROP_C_W_E;
+    *flags = JS_PROP_C_W_E;
     return has ? has : module_live_has(ctx, namespace, name);
 }
 
+/// What the object of the factory does not enumerate is not listed.
 static int module_live_get_own_property_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *count, JSValueConst namespace)
 {
     JSValue exports = module_live_exports(ctx, module_live_source(namespace));
-    int result = JS_IsException(exports) ? -1 : JS_GetOwnPropertyNames(ctx, names, count, exports, JS_GPN_STRING_MASK);
+    int result = JS_IsException(exports) ? -1 : JS_GetOwnPropertyNames(ctx, names, count, exports, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY);
     JS_FreeValue(ctx, exports);
     if (result < 0)
         return -1;
