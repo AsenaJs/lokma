@@ -2629,7 +2629,7 @@ static void vm_destroy(JSContext *ctx)
     if (rt->current_stack_frame)
         vm_finalize_below_frames(runtime);
     int64_t left = lk_runtime_destroy(rt);
-    if (left && getenv("LOKMA_REPORT_LEFT_OBJECTS"))
+    if (getenv("LOKMA_REPORT_LEFT_OBJECTS"))
         fprintf(stderr, "lokma: %" PRId64 " objects left at exit\n", left);
     if (lasting)
         Bun__Bindgen__DomContextNative__deref(lasting_dom_context);

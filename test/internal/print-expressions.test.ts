@@ -11,6 +11,7 @@ const open = new Set([
   `[new String("ab"), new Boolean(false), Object(1n), Object(Symbol("b"))]`,
   `[..."abc"].entries()`,
   `[1, 2, 3].values()`,
+  `new Intl.NumberFormat("en-US").format(1234.5)`,
 ]);
 
 async function print(expression: string) {
@@ -39,7 +40,7 @@ async function print(expression: string) {
 async function printsWhatStockBunPrints(expression: string) {
   expect(await print(expression)).toEqual({
     stdout: stockOutput[expression],
-    leftAtExit: null,
+    leftAtExit: "0 objects left at exit",
     stderr: "",
     exitCode: 0,
   });

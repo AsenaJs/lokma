@@ -279,7 +279,7 @@ src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, the
 
 A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
 
-With `LOKMA_REPORT_LEFT_OBJECTS` in the environment, a binary that destroys its engine says on stderr how many objects were left. `BUN_DESTRUCT_VM_ON_EXIT=1` makes it destroy the engine at exit. An object that is left is a reference that somebody lost.
+With `LOKMA_REPORT_LEFT_OBJECTS` in the environment, a binary that destroys its engine says on stderr how many objects were left, also when it is none. `BUN_DESTRUCT_VM_ON_EXIT=1` makes it destroy the engine at exit. An object that is left is a reference that somebody lost.
 
 `tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
 
