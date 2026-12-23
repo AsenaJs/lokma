@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -54551,28 +54551,49 @@ static double js_math_round(double a)
+@@ -54680,28 +54680,49 @@ static double js_math_round(double a)
      return u.d;
  }
  

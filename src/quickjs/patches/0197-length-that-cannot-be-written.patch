@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -12320,6 +12320,10 @@ retry:
+@@ -12322,6 +12322,10 @@ retry:
          } else if (prs->flags & JS_PROP_LENGTH) {
              assert(p->class_id == JS_CLASS_ARRAY);
              assert(prop == JS_ATOM_length);

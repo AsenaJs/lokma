@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -55427,8 +55427,12 @@ static JSValue js_regexp_get_source(JSCo
+@@ -55556,8 +55556,12 @@ static JSValue js_regexp_get_source(JSCo
          c2 = -1;
          switch (c = string_get(p, i++)) {
          case '\\':
@@ -15,7 +15,7 @@
              break;
          case ']':
              bra = 0;
-@@ -55448,6 +55452,10 @@ static JSValue js_regexp_get_source(JSCo
+@@ -55577,6 +55581,10 @@ static JSValue js_regexp_get_source(JSCo
              c = '\\';
              c2 = 'r';
              break;
@@ -26,7 +26,7 @@
          case '/':
              if (!bra) {
                  c = '\\';
-@@ -55613,30 +55621,21 @@ static JSValue js_regexp_escape(JSContex
+@@ -55742,30 +55750,21 @@ static JSValue js_regexp_escape(JSContex
      string_buffer_init2(ctx, b, 0, p->is_wide_char);
      for (i = 0; i < p->len; i++) {
          c = p->is_wide_char ? (uint32_t)str16(p)[i] : (uint32_t)str8(p)[i];

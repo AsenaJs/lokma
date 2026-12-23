@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -58772,6 +58772,8 @@ static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc
+@@ -58914,6 +58914,8 @@ static int js_proxy_get_own_property(JSC
          JS_FreeValue(ctx, trap_result_obj);
          if (res < 0)
              return -1;
