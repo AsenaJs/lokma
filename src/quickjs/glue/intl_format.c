@@ -99,6 +99,8 @@ static bool intl_format_listed(const char *list, const char *word, size_t length
 /// What the first requested locale of the language that there is says in its keywords.
 typedef struct IntlFormatLocale {
     bool is_found;
+    bool is_american;
+    bool has_hour12;
     int hour_cycle;
     char numbering[24];
     char calendar[24];
@@ -111,6 +113,7 @@ static void intl_format_add_tag(void *opaque, const IntlOptionsTag *tag)
     if (locale->is_found || strcmp(tag->language, "en"))
         return;
     locale->is_found = true;
+    locale->is_american = tag->is_american;
     strcpy(locale->numbering, tag->nu.type);
     strcpy(locale->calendar, tag->ca.type);
     for (size_t i = 0; i < countof(hour_cycles); i++)
@@ -446,17 +449,17 @@ static bool intl_format_number_fields(JSContext *ctx, JSValueConst options, cons
     return true;
 }
 
-/// What `new Intl.NumberFormat(locales, options)` resolves.
-static bool intl_format_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options_value, IntlFormatNumber *out)
+/// What `new Intl.NumberFormat(locales, options)` resolves. `locale` starts empty.
+static bool intl_format_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options_value, IntlFormatNumber *out,
+    IntlFormatLocale *locale)
 {
-    IntlFormatLocale locale = { 0 };
-    if (!intl_options_read_locales(ctx, locales, intl_format_add_tag, &locale))
+    if (!intl_options_read_locales(ctx, locales, intl_format_add_tag, locale))
         return false;
     JSValue options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
     if (JS_IsException(options))
         return false;
     *out = (IntlFormatNumber){ 0 };
-    bool is_read = intl_format_number_fields(ctx, options, &locale, out);
+    bool is_read = intl_format_number_fields(ctx, options, locale, out);
     JS_FreeValue(ctx, options);
     return is_read;
 }
@@ -479,8 +482,8 @@ static bool intl_format_read_number(JSContext *ctx, JSValueConst locales, JSValu
             js_free(ctx, out);                                             \
     } while (0)
 
-/// The number in `value`, which is a Number or a `BigInt`, in the text that `ToString` makes of it.
-static JSValue intl_format_number(JSContext *ctx, const IntlFormatNumber *options, JSValueConst value)
+/// `ToString` of `value`, with `-0` for negative zero.
+static const char *intl_format_digits(JSContext *ctx, JSValueConst value, size_t *length)
 {
     double number;
     bool is_negative_zero = false;
@@ -490,10 +493,17 @@ static JSValue intl_format_number(JSContext *ctx, const IntlFormatNumber *option
     }
     JSValue text = is_negative_zero ? js_new_string8(ctx, "-0") : JS_ToString(ctx, value);
     if (JS_IsException(text))
-        return JS_EXCEPTION;
-    size_t length;
-    const char *digits = JS_ToCStringLen(ctx, &length, text);
+        return NULL;
+    const char *digits = JS_ToCStringLen(ctx, length, text);
     JS_FreeValue(ctx, text);
+    return digits;
+}
+
+/// The number in `value`, which is a Number, a `BigInt` or the text of a decimal literal.
+static JSValue intl_format_number(JSContext *ctx, const IntlFormatNumber *options, JSValueConst value)
+{
+    size_t length;
+    const char *digits = intl_format_digits(ctx, value, &length);
     if (!digits)
         return JS_EXCEPTION;
     JSValue result;
@@ -507,8 +517,9 @@ static JSValue intl_format_locale_number(JSContext *ctx, JSValue value, int argc
     if (JS_IsException(value))
         return JS_EXCEPTION;
     IntlFormatNumber options;
+    IntlFormatLocale locale = { 0 };
     JSValue result = JS_EXCEPTION;
-    if (intl_format_read_number(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, &options))
+    if (intl_format_read_number(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, &options, &locale))
         result = intl_format_number(ctx, &options, value);
     JS_FreeValue(ctx, value);
     return result;
@@ -525,7 +536,7 @@ static JSValue intl_format_bigint_to_locale_string(JSContext *ctx, JSValueConst 
 }
 
 /// The options of `Intl.DateTimeFormat` after the locale, in the order of the standard. `*zone` is the handle.
-static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, const IntlFormatLocale *locale, IntlFormatDate *out, int64_t *zone)
+static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, IntlFormatLocale *locale, IntlFormatDate *out, int64_t *zone)
 {
     static const char *const hour_cycles[] = { "h11", "h12", "h23", "h24" };
     static const char *const texts[] = { "narrow", "short", "long" };
@@ -547,6 +558,7 @@ static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, const 
     int hour_cycle = intl_options_choice(ctx, options, "hourCycle", hour_cycles, countof(hour_cycles), "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\"");
     if (hour_cycle == -2)
         return false;
+    locale->has_hour12 = hour12 >= 0;
     if (!intl_format_refuse(ctx, "calendar", intl_format_calendars, "gregory", calendar, locale->calendar)
         || !intl_format_refuse(ctx, "numbering system", intl_format_numbering_systems, "latn", numbering, locale->numbering))
         return false;
@@ -601,18 +613,17 @@ static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, const 
 }
 
 /// What `CreateDateTimeFormat` resolves. `required` says which fields a call needs, `defaults` which ones it adds if
-/// there is none of them.
+/// there is none of them. `locale` starts empty.
 static bool intl_format_read_date(JSContext *ctx, JSValueConst locales, JSValueConst options_value, IntlFormatParts required,
-    IntlFormatParts defaults, IntlFormatDate *out, int64_t *zone)
+    IntlFormatParts defaults, IntlFormatDate *out, int64_t *zone, IntlFormatLocale *locale)
 {
-    IntlFormatLocale locale = { 0 };
-    if (!intl_options_read_locales(ctx, locales, intl_format_add_tag, &locale))
+    if (!intl_options_read_locales(ctx, locales, intl_format_add_tag, locale))
         return false;
     JSValue options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
     if (JS_IsException(options))
         return false;
     *out = (IntlFormatDate){ 0 };
-    bool is_read = intl_format_date_fields(ctx, options, &locale, out, zone);
+    bool is_read = intl_format_date_fields(ctx, options, locale, out, zone);
     JS_FreeValue(ctx, options);
     if (!is_read)
         return false;
@@ -664,7 +675,8 @@ static JSValue intl_format_date_to_locale_string(JSContext *ctx, JSValueConst th
         return js_new_string8(ctx, "Invalid Date");
     IntlFormatDate options;
     int64_t zone;
-    if (!intl_format_read_date(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, magic, magic, &options, &zone))
+    IntlFormatLocale locale = { 0 };
+    if (!intl_format_read_date(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, magic, magic, &options, &zone, &locale))
         return JS_EXCEPTION;
     return intl_format_date(ctx, &options, ms, zone);
 }

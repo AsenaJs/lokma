@@ -2,6 +2,7 @@
 //!
 //! A pattern is text with fields in braces: `{EEEE}, {MMMM} {d}, {y}`.
 
+use crate::parts::Parts;
 use crate::tables;
 use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, name_of};
 use bun_time_zone::{Date, weekday_of_day};
@@ -102,7 +103,26 @@ struct Writer<'a> {
     fields: Fields,
     zone: &'a ZoneAt<'a>,
     ms: f64,
-    out: String,
+    value: String,
+    out: Parts,
+}
+
+/// The type of the part that a field of a pattern writes.
+fn part_kind(field: &str) -> &'static str {
+    match field.as_bytes().first() {
+        Some(b'G') => "era",
+        Some(b'y') => "year",
+        Some(b'M') => "month",
+        Some(b'd') => "day",
+        Some(b'E') => "weekday",
+        Some(b'h' | b'H') => "hour",
+        Some(b'm') => "minute",
+        Some(b's') => "second",
+        Some(b'S') => "fractionalSecond",
+        Some(b'a' | b'B') => "dayPeriod",
+        Some(b'z') => "timeZoneName",
+        _ => "literal",
+    }
 }
 
 impl Writer<'_> {
@@ -113,11 +133,11 @@ impl Writer<'_> {
             4 => name.len(),
             _ => 3,
         };
-        self.out.push_str(&name[..length]);
+        self.value.push_str(&name[..length]);
     }
 
     fn number(&mut self, value: i64, letters: usize) {
-        let _ = write!(self.out, "{value:0letters$}");
+        let _ = write!(self.value, "{value:0letters$}");
     }
 
     fn field(&mut self, field: &str, pattern: &str) {
@@ -132,7 +152,7 @@ impl Writer<'_> {
         match field.as_bytes().first() {
             Some(b'G') => {
                 let is_common = fields.year > 0;
-                self.out.push_str(match letters {
+                self.value.push_str(match letters {
                     4 if is_common => "Anno Domini",
                     4 => "Before Christ",
                     5 if is_common => "A",
@@ -164,12 +184,12 @@ impl Writer<'_> {
                 let value = fields.millisecond / [100, 10, 1][digits - 1];
                 self.number(value, digits);
             }
-            Some(b'a') => self.out.push_str(if hour < 12 { "AM" } else { "PM" }),
+            Some(b'a') => self.value.push_str(if hour < 12 { "AM" } else { "PM" }),
             Some(b'B') => {
                 let is_noon = hour == 12
                     && (fields.minute == 0 || !pattern.contains("{m"))
                     && (fields.second == 0 || !pattern.contains("{s"));
-                self.out.push_str(match hour {
+                self.value.push_str(match hour {
                     12 if is_noon && self.options.day_period == 1 => "n",
                     12 if is_noon => "noon",
                     0..12 => "in the morning",
@@ -184,7 +204,7 @@ impl Writer<'_> {
                     4 => NAME_LONG,
                     _ => self.options.zone_name,
                 };
-                self.out.push_str(&name_of(self.zone, kind, self.ms));
+                self.value.push_str(&name_of(self.zone, kind, self.ms));
             }
             _ => {}
         }
@@ -193,14 +213,17 @@ impl Writer<'_> {
     fn pattern(&mut self, pattern: &str) {
         let mut rest = pattern;
         while let Some(start) = rest.find('{') {
-            self.out.push_str(&rest[..start]);
+            self.out.push("literal", &rest[..start]);
             let Some(length) = rest[start..].find('}') else {
                 return;
             };
-            self.field(&rest[start + 1..start + length], pattern);
+            let field = &rest[start + 1..start + length];
+            self.value.clear();
+            self.field(field, pattern);
+            self.out.push(part_kind(field), &self.value);
             rest = &rest[start + length + 1..];
         }
-        self.out.push_str(rest);
+        self.out.push("literal", rest);
     }
 }
 
@@ -230,6 +253,17 @@ fn styled(options: &DateOptions) -> String {
         _ => ", ",
     };
     format!("{date}{connector}{time}")
+}
+
+/// A time pattern with the name of the zone, as the stock Bun puts it next to what it shows in brackets: before a
+/// fraction of a second, and in the place of a day period.
+fn with_zone_name(time: &str) -> String {
+    const FRACTION: &str = " ├F14: {S}┤";
+    if let Some(before) = time.strip_suffix(FRACTION) {
+        return format!("{before} {{z}}{FRACTION}");
+    }
+    let before = time.strip_suffix(" ├AM/PM: {B}┤").unwrap_or(time);
+    format!("{before} {{z}}")
 }
 
 /// The pattern for the fields that are asked for.
@@ -264,7 +298,7 @@ fn composed(options: &DateOptions) -> String {
         _ if options.zone_name == 0 => time.to_string(),
         "" => "{z}".to_string(),
         "{B}" => "{z} ├AM/PM: {B}┤".to_string(),
-        time => format!("{time} {{z}}"),
+        time => with_zone_name(time),
     };
     if date.is_empty() {
         return time;
@@ -287,20 +321,84 @@ fn composed(options: &DateOptions) -> String {
     format!("{date}{connector}{time}")
 }
 
-/// `ms` is a time value of `Date`: finite, and within 8.64e15 of 1970.
-pub fn format_date(options: &DateOptions, ms: f64, zone: &ZoneAt) -> String {
-    let pattern = if options.date_style != 0 || options.time_style != 0 {
+fn pattern_of(options: &DateOptions) -> String {
+    if options.date_style != 0 || options.time_style != 0 {
         styled(options)
     } else {
         composed(options)
-    };
+    }
+}
+
+/// `ms` is a time value of `Date`: finite, and within 8.64e15 of 1970.
+pub fn format_date(options: &DateOptions, ms: f64, zone: &ZoneAt) -> String {
+    date_parts(options, ms, zone).into_text()
+}
+
+/// What `format_date` writes, in its parts.
+pub fn date_parts(options: &DateOptions, ms: f64, zone: &ZoneAt) -> Parts {
+    let pattern = pattern_of(options);
     let mut writer = Writer {
         options,
         fields: Fields::new(ms, zone.offset),
         zone,
         ms,
-        out: String::with_capacity(pattern.len() + 16),
+        value: String::new(),
+        out: Parts::default(),
     };
     writer.pattern(&pattern);
     writer.out
+}
+
+/// What `resolvedOptions` of a format with these options says: the widths are the ones of its pattern, so a minute
+/// after an hour has two digits. `hour_cycle` is 0 for a format without an hour.
+pub fn resolved(options: &DateOptions) -> DateOptions {
+    let pattern = pattern_of(options);
+    let is_styled = options.date_style != 0 || options.time_style != 0;
+    let mut result = DateOptions {
+        date_style: options.date_style,
+        time_style: options.time_style,
+        ..DateOptions::default()
+    };
+    for field in pattern.split('{').skip(1) {
+        let Some(field) = field.split('}').next() else {
+            continue;
+        };
+        let letters = field.len().min(5) as u8;
+        let text = |letters: u8| match letters {
+            5 => 1,
+            4 => 3,
+            _ => 2,
+        };
+        let number = letters.min(2);
+        match field.as_bytes().first() {
+            Some(b'G') => result.era = text(letters),
+            Some(b'E') => result.weekday = text(letters),
+            Some(b'y') => result.year = if letters == 2 { 2 } else { 1 },
+            Some(b'M') => result.month = [1, 1, 2, 4, 5, 3][usize::from(letters)],
+            Some(b'd') => result.day = number,
+            Some(&hour @ (b'h' | b'H')) => {
+                result.hour = number;
+                result.hour_cycle = match options.hour_cycle {
+                    0 if hour == b'h' => HOUR_CYCLE_H12,
+                    0 => HOUR_CYCLE_H23,
+                    cycle => cycle,
+                };
+            }
+            Some(b'm') => result.minute = number,
+            Some(b's') => result.second = number,
+            Some(b'S') => result.fraction_digits = options.fraction_digits,
+            Some(b'B') => result.day_period = options.day_period,
+            Some(b'z') => result.zone_name = options.zone_name,
+            _ => {}
+        }
+    }
+    if is_styled {
+        return DateOptions {
+            hour_cycle: result.hour_cycle,
+            date_style: options.date_style,
+            time_style: options.time_style,
+            ..DateOptions::default()
+        };
+    }
+    result
 }

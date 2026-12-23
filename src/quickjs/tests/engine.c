@@ -166,6 +166,129 @@ static void an_instance_has_a_field_named_prototype(void)
     CHECK(holds("['static prototype', 'constructor', 'static constructor', `'constructor'`].every(field => { try { eval(`(class { ${field} })`); return false } catch (error) { return error instanceof SyntaxError } })"));
 }
 
+static void syntax_errors_speak_as_in_bun(void)
+{
+    static const char *const programs[][2] = {
+        { "const =", "Unexpected token '='. Expected a parameter pattern or a ')' in parameter list." },
+        { "var 1", "Unexpected number '1'. Expected a parameter pattern or a ')' in parameter list." },
+        { "var if = 1", "Cannot use the keyword 'if' as a variable name." },
+        { "const if = 1", "Cannot use the keyword 'if' as a lexical variable name." },
+        { "let a b", "Unexpected identifier 'b'. Expected ';' after variable declaration." },
+        { "class A { x y }", "Unexpected identifier 'y'. Expected a ';' following a class field." },
+        { "'a' 'b'", "Unexpected string literal 'b'" },
+        { "x = if", "Unexpected keyword 'if'" },
+        { "x = (", "Unexpected end of script" },
+        { "let a; let a", "Cannot declare a let variable twice: 'a'." },
+        { "class K {}; class K {}", "Cannot declare a class twice: 'K'." },
+        { "(function () { let a; { var a } })", "Cannot declare a var variable that shadows a let/const/class variable: 'a'." },
+        { "(function (a) { const a = 1 })", "Cannot declare a const variable twice: 'a'." },
+        { "let q; function q() {}", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(0, eval)('let q; function q() {}')", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "eval('const q = 1; function q() {}')", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(function () { 'use strict'; eval('class q {} function q() {}') })()", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(0, eval)('function q() {} let q')", "Cannot declare a let variable twice: 'q'." },
+        { "(function () { let q; function q() {} })", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "import.defers('a')", "Unexpected identifier 'defers'. \"import.\" can only be followed with meta, defer or source." },
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        JSValue result = JS_Eval(ctx, programs[i][0], strlen(programs[i][0]), "syntax.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result));
+        JSValue error = JS_GetException(ctx);
+        JSValue message = JS_GetPropertyStr(ctx, error, "message");
+        const char *text = JS_ToCString(ctx, message);
+        CHECK(text && strcmp(text, programs[i][1]) == 0);
+        JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, message);
+        JS_FreeValue(ctx, error);
+    }
+    CHECK(holds("(0, eval)('var a; function a() {} function a() {} var a; 1') === 1"));
+    CHECK(holds("[0, eval].every(run => (run || (text => eval(text)))('let q; { function q() {} } if (1) { function q() {} } { let r } function r() {} function r() {} 1') === 1)"));
+    CHECK(holds("String(Math.max) === 'function max() { [native code] }'"));
+    CHECK(holds("String(function f() {}.bind()) === 'function f() { [native code] }'"));
+    CHECK(holds("String(new Proxy(function x() {}, {})) === 'function ProxyObject() { [native code] }'"));
+}
+
+static void a_call_takes_many_arguments(void)
+{
+    js("globalThis.many = Array.from({ length: 200000 }, (v, i) => i); 0");
+    CHECK(holds("Math.max(...many) === 199999 && ((...rest) => rest.length)(...many) === 200000"));
+    CHECK(holds("(function (a, b) { return arguments.length + b }).apply(null, many) === 200001"));
+    CHECK(holds("new (class { constructor(...all) { this.n = all.length } })(...many).n === 200000 && [].push(...many) === 200000"));
+    CHECK(holds("[...(function* (...all) { yield all.at(-1) })(...many)][0] === 199999"));
+    js("Math.max(...Array(700000))");
+    CHECK(threw("RangeError"));
+    js("(() => 7).bind(null, ...many)(...many)");
+    CHECK(threw("RangeError"));
+    JS_SetMaxStackSize(rt, 6 * 1024 * 1024);
+    CHECK(holds("((...all) => [all.length, all[0], all[99999], all[100000], all[199999]].join())"
+                ".bind(null, ...many.slice(0, 100000))(...many.slice(100000)) === '200000,0,99999,100000,199999'"));
+    JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
+    js("delete globalThis.many");
+}
+
+static void precompiled_builtins_can_be_read(void)
+{
+    CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
+    CHECK(holds("JSON.stringify([...Iterator.zipKeyed({ a: [1], b: [2] })]) === '[{\"a\":1,\"b\":2}]'"));
+    js("globalThis.made = undefined; Array.fromAsync([1, 2], x => x * 2).then(made => { globalThis.made = made }); 0");
+    jobs();
+    CHECK(holds("made.join() === '2,4'"));
+    js("delete globalThis.made");
+}
+
+static JSValue run_inside(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSValue previous = JS_GetAsyncContext(rt);
+    JS_SetAsyncContext(rt, js_dup(argv[0]));
+    JSValue result = JS_Call(context, argv[1], JS_UNDEFINED, 0, NULL);
+    JS_SetAsyncContext(rt, previous);
+    return result;
+}
+
+static void an_error_keeps_its_async_context(void)
+{
+    static const struct {
+        const char *text;
+        bool is_inside;
+    } programs[] = {
+        { "inside(frame, () => { throw 1 })", true },
+        { "try { inside(frame, () => { throw 1 }) } finally { inside(other, () => { try { throw 2 } catch {} }) }", true },
+        { "try { try { inside(frame, () => { throw 1 }) } finally { [1].map(x => x) } } finally { try { throw 2 } catch {} }", true },
+        { "try { null.x } catch { try { inside(frame, () => { throw 1 }) } finally {} }", true },
+        { "for (const x of [1]) inside(frame, () => { throw 1 })", true },
+        { "for (const x of (function* () { try { yield 1 } finally { inside(other, () => 1) } })()) inside(frame, () => { throw 1 })", true },
+        { "inside(other, () => { try { inside(frame, () => { null.x }) } finally {} })", true },
+        { "{ using d = { [Symbol.dispose]() {} }; inside(frame, () => { throw 1 }) }", true },
+        { "(() => { using d = { [Symbol.dispose]() {} }, e = null; inside(frame, () => { throw 1 }) })()", true },
+        { "for (using d of [null]) inside(frame, () => { throw 1 })", true },
+        { "{ using d = { [Symbol.dispose]() { throw 2 } }; inside(frame, () => { throw 1 }) }", false },
+        { "try { inside(frame, () => { throw 1 }) } catch (e) { throw e }", false },
+        { "try { throw 1 } finally { inside(frame, () => 1) }", false },
+        { "try { inside(frame, () => { throw 1 }) } finally { null.x }", false },
+        { "let kept; try { inside(frame, () => { throw 1 }) } catch (e) { kept = e } throw kept", false },
+    };
+    JSValue frame = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, ctx->global_obj, "frame", js_dup(frame));
+    JS_SetPropertyStr(ctx, ctx->global_obj, "inside", JS_NewCFunction(ctx, run_inside, "inside", 2));
+    js("globalThis.other = {}");
+    for (size_t i = 0; i < countof(programs); i++) {
+        JSValue result = JS_Eval(ctx, programs[i].text, strlen(programs[i].text), "thrown.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result));
+        JSValue context = JS_GetExceptionAsyncContext(rt);
+        CHECK(JS_IsStrictEqual(ctx, context, programs[i].is_inside ? frame : JS_UNDEFINED));
+        JS_FreeValue(ctx, context);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    JSValue left = JS_GetExceptionAsyncContext(rt);
+    CHECK(JS_IsUndefined(left));
+    CHECK(holds("(() => { try { using d = { [Symbol.dispose]() { throw 2 } }; inside(frame, () => { throw 1 }) } catch (e) { return e.error + e.suppressed } })() === 3"));
+    CHECK(holds("(() => { try { try { inside(frame, () => { throw 7 }) } finally {} } catch (e) { return e } })() === 7"));
+    CHECK(holds("(() => { for (;;) { try { inside(frame, () => { throw 7 }) } finally { break } } return 8 })() === 8"));
+    CHECK(holds("[...(function* () { try { inside(frame, () => { throw 7 }) } finally { yield 9; return 1 } })()][0] === 9"));
+    JS_FreeValue(ctx, frame);
+    js("delete globalThis.frame; delete globalThis.inside; delete globalThis.other");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -175,4 +298,8 @@ RUN_TESTS({ "prepare", prepare },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
     { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
     { "an instance has a field named prototype", an_instance_has_a_field_named_prototype },
-    { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle })
+    { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle },
+    { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
+    { "a call takes many arguments", a_call_takes_many_arguments },
+    { "precompiled builtins can be read", precompiled_builtins_can_be_read },
+    { "an error keeps its async context", an_error_keeps_its_async_context })

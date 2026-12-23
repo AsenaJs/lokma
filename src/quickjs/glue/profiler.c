@@ -802,26 +802,32 @@ static void profiler_graph_free(ProfilerGraph *graph)
     profiler_strings_free(&graph->strings);
 }
 
+/// The next cell at this address gets a number of its own.
+static void profiler_on_free(JSRuntime *rt, void *pointer)
+{
+    uint32_t *id = profiler_map_find(&profiler_state(rt)->ids, (uintptr_t)pointer);
+    if (id)
+        *id = 0;
+}
+
 /// Numbers that stay the same from one snapshot to the next for as long as a cell lives, so that the tools can compare
-/// two of them. A cell that gets the address of a freed one of the same class takes over its number.
+/// two of them.
 static void profiler_number_nodes(ProfilerState *state, ProfilerGraph *graph)
 {
     ProfilerMap ids = { 0 };
     for (size_t i = 2; i < graph->count; i++) {
         ProfilerNode *node = &graph->nodes[i];
-        uint64_t kind = node->kind == PROFILER_NODE_LEAF ? (uint64_t)(32 + node->type)
-            : node->tag == JS_GC_OBJ_TYPE_JS_OBJECT      ? 64 + ((const JSObject *)node->pointer)->class_id
-                                                         : (uint64_t)node->tag;
-        uint64_t key = (uintptr_t)node->pointer | kind << 48;
+        uint64_t key = (uintptr_t)node->pointer;
         uint32_t *old = profiler_map_find(&state->ids, key);
-        if (!old)
+        if (!old || !*old)
             state->last_id += 2;
-        node->id = old ? *old : state->last_id;
+        node->id = old && *old ? *old : state->last_id;
         bool is_new;
         *profiler_map_add(&ids, key, &is_new) = node->id;
     }
     profiler_map_free(&state->ids);
     state->ids = ids;
+    JS_SetFreeHook(graph->rt, profiler_on_free);
 }
 
 /// The heap as the collector sees it. Node 0 is the root of the snapshot, node 1 holds what has more references than the
@@ -1731,6 +1737,8 @@ static void profiler_state_release(JSRuntime *rt, void *opaque)
     }
     if (state->session_count)
         lk_collection_observer = NULL;
+    JS_SetCollectionHook(rt, NULL);
+    JS_SetFreeHook(rt, NULL);
     profiler_forget_functions(rt, state);
 }
 
@@ -2612,8 +2620,8 @@ LkValue lk_profiler_start_remote_debugger(JSContext *ctx, LkCallFrame *frame)
     return LK_EMPTY;
 }
 
-/// `node:v8`'s `GCProfiler` sees the collections that Bun starts: `gc()`, `Bun.gc()` and the timer. Those that the engine
-/// starts by itself while it allocates have no hook.
+/// `node:v8`'s `GCProfiler` sees the collections that Bun starts, `gc()`, `Bun.gc()` and the timer, and those that the engine
+/// starts by itself while it allocates.
 static void profiler_on_collection(JSRuntime *rt, bool is_done)
 {
     ProfilerState *state = profiler_state(rt);
@@ -2642,6 +2650,7 @@ static LkValue profiler_start_gc(JSContext *ctx, LkCallFrame *frame)
     state->sessions = profiler_grow(state->sessions, &state->session_capacity, state->session_count + 1, sizeof(*state->sessions));
     state->sessions[state->session_count++] = (ProfilerSession){ .id = ++state->last_session };
     lk_collection_observer = profiler_on_collection;
+    JS_SetCollectionHook(ctx->rt, profiler_on_collection);
     return lk_own(ctx, JS_NewUint32(ctx, state->last_session));
 }
 
@@ -2657,8 +2666,10 @@ static bool profiler_take_session(JSContext *ctx, LkCallFrame *frame, ProfilerSe
             continue;
         *session = state->sessions[i];
         state->sessions[i] = state->sessions[--state->session_count];
-        if (!state->session_count)
+        if (!state->session_count) {
             lk_collection_observer = NULL;
+            JS_SetCollectionHook(ctx->rt, NULL);
+        }
         return true;
     }
     return false;
