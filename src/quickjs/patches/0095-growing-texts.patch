@@ -161,7 +161,12 @@
      }
      return js_new_string_rope(ctx, op1, op2);
  }
-@@ -22709,6 +22736,7 @@
+@@ -22704,16 +22731,17 @@
+                 sp[-1] = ret_val;
+             }
+             BREAK;
+ 
+         CASE(OP_to_propkey):
              switch (JS_VALUE_GET_TAG(sp[-1])) {
              case JS_TAG_INT:
              case JS_TAG_STRING:
@@ -169,6 +174,11 @@
              case JS_TAG_SYMBOL:
                  break;
              default:
+                 sf->cur_pc = pc;
+                 ret_val = JS_ToPropertyKey(ctx, sp[-1]);
+                 if (JS_IsException(ret_val))
+                     goto exception;
+                 JS_FreeValue(ctx, sp[-1]);
 @@ -47759,6 +47787,8 @@
      JSString *text;
      JSValue rest;
