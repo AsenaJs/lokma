@@ -1636,7 +1636,7 @@ static bool module_mock_is_of_package(JSContext *ctx, JSValueConst specifier)
 
 /// Whether a mock first ends the one that it replaces, so that it finds what that one has set aside: `vi.doMock()`, and
 /// `vi.mock()` of a package. Any other lets go of it, and the module is loaded again when the mock ends.
-static bool module_mock_takes_over(JSContext *ctx, const LkInstance *instance, LkInstance *previous)
+static bool module_mock_takes_over(JSContext *ctx, LkInstance *instance, LkInstance *previous)
 {
     if (!previous || !module_mock_of(previous)->has_left)
         return false;
