@@ -46,6 +46,12 @@ export const nowPlainTimeISO = b.fn({
   ...hook("timeZone"),
 });
 
+export const nowZonedDateTimeISO = b.fn({
+  name: "zonedDateTimeISO",
+  export: "Bun__Temporal__nowZonedDateTimeISO",
+  ...hook("timeZone"),
+});
+
 export const Duration = b.class(
   temporalClass("Duration", "duration", {
     ...construct(
@@ -83,6 +89,7 @@ export const Instant = b.class(
       since: method("other options", 1),
       round: method("roundTo", 1),
       equals: method("other", 1),
+      toZonedDateTimeISO: method("timeZone", 1),
       toString: method("options"),
       toJSON: method(),
       toLocaleString: method(),
@@ -102,6 +109,8 @@ export const PlainDate = b.class(
   temporalClass("PlainDate", "plain_date", {
     ...construct("year month day calendar", 3),
     proto: {
+      toPlainMonthDay: method(),
+      toPlainYearMonth: method(),
       withCalendar: method("calendar", 1),
       add: method("duration options", 1),
       subtract: method("duration options", 1),
@@ -110,6 +119,7 @@ export const PlainDate = b.class(
       since: method("other options", 1),
       equals: method("other", 1),
       toPlainDateTime: method("time"),
+      toZonedDateTime: method("item", 1),
       toString: method("options"),
       toJSON: method(),
       toLocaleString: method(),
@@ -140,6 +150,7 @@ export const PlainDateTime = b.class(
       equals: method("other", 1),
       toPlainDate: method(),
       toPlainTime: method(),
+      toZonedDateTime: method("timeZone options", 1),
       toString: method("options"),
       toJSON: method(),
       toLocaleString: method(),
@@ -171,6 +182,84 @@ export const PlainTime = b.class(
       toLocaleString: method(),
       valueOf: method(),
       ...getters("hour minute second millisecond microsecond nanosecond"),
+    },
+    static: {
+      from: fn("item options", 1),
+      compare: fn("one two", 2),
+    },
+  }),
+);
+
+export const PlainMonthDay = b.class(
+  temporalClass("PlainMonthDay", "plain_month_day", {
+    ...construct("month day calendar referenceYear", 2),
+    proto: {
+      toPlainDate: method("item", 1),
+      toString: method("options"),
+      toJSON: method(),
+      toLocaleString: method(),
+      with: { rustName: "with_fields", ...method("fields options", 1) },
+      equals: method("other", 1),
+      valueOf: method(),
+      ...getters("calendarId day monthCode"),
+    },
+    static: {
+      from: fn("item options", 1),
+    },
+  }),
+);
+
+export const PlainYearMonth = b.class(
+  temporalClass("PlainYearMonth", "plain_year_month", {
+    ...construct("year month calendar referenceDay", 2),
+    proto: {
+      add: method("duration options", 1),
+      subtract: method("duration options", 1),
+      until: method("other options", 1),
+      since: method("other options", 1),
+      toPlainDate: method("item", 1),
+      toString: method("options"),
+      toJSON: method(),
+      toLocaleString: method(),
+      with: { rustName: "with_fields", ...method("fields options", 1) },
+      equals: method("other", 1),
+      valueOf: method(),
+      ...getters("calendarId year month monthCode daysInMonth daysInYear monthsInYear inLeapYear era eraYear"),
+    },
+    static: {
+      from: fn("item options", 1),
+      compare: fn("one two", 2),
+    },
+  }),
+);
+
+export const ZonedDateTime = b.class(
+  temporalClass("ZonedDateTime", "zoned_date_time", {
+    ...construct("epochNanoseconds timeZone calendar", 2),
+    proto: {
+      with: { rustName: "with_fields", ...method("fields options", 1) },
+      withPlainTime: method("time"),
+      withTimeZone: method("timeZone", 1),
+      withCalendar: method("calendar", 1),
+      add: method("duration options", 1),
+      subtract: method("duration options", 1),
+      until: method("other options", 1),
+      since: method("other options", 1),
+      round: method("roundTo", 1),
+      startOfDay: method(),
+      getTimeZoneTransition: method("direction", 1),
+      equals: method("other", 1),
+      toInstant: method(),
+      toPlainDateTime: method(),
+      toPlainDate: method(),
+      toPlainTime: method(),
+      toString: method("options"),
+      toJSON: method(),
+      toLocaleString: method(),
+      valueOf: method(),
+      ...getters(
+        "epochNanoseconds timeZoneId calendarId year month monthCode day hour minute second millisecond microsecond nanosecond offset offsetNanoseconds dayOfWeek dayOfYear weekOfYear yearOfWeek hoursInDay daysInWeek daysInMonth daysInYear monthsInYear inLeapYear era eraYear epochMilliseconds",
+      ),
     },
     static: {
       from: fn("item options", 1),

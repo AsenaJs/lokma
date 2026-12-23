@@ -7,6 +7,7 @@ use temporal_rs::options::{DisplayCalendar, ToStringRoundingOptions, Unit};
 use crate::convert::{self, lib, range_error, type_error};
 use crate::from;
 use crate::plain_date::same_calendar;
+use crate::provider::Zones;
 use crate::receiver::{calendar_getters, receiver, time_getters, value_of};
 
 pub(crate) struct PlainDateTime(pub(crate) temporal_rs::PlainDateTime);
@@ -251,6 +252,24 @@ impl PlainDateTime {
         let g = cx.global();
         let time = Self::this(g, this, "toPlainTime")?.0.to_plain_time();
         Ok(crate::plain_time::PlainTime(time).to_js(g))
+    }
+
+    pub(crate) fn to_zoned_date_time<'a>(
+        this: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+        time_zone: JsLocal<'a>,
+        options: JsLocal<'a>,
+    ) -> JsResult<JSValue> {
+        let g = cx.global();
+        let date_time = Self::this(g, this, "toZonedDateTime")?.0.clone();
+        let time_zone = convert::time_zone(g, time_zone.to_js())?;
+        let options = convert::options(g, options.to_js())?;
+        let disambiguation = convert::disambiguation_option(g, options)?;
+        let zoned = lib(
+            g,
+            date_time.to_zoned_date_time_with_provider(time_zone, disambiguation, &Zones),
+        )?;
+        Ok(crate::zoned_date_time::ZonedDateTime::new(zoned).to_js(g))
     }
 
     pub(crate) fn to_string<'a>(
