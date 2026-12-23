@@ -388,7 +388,7 @@ T2_OP(in) {
     if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(right);
         if (likely(p->shape == ic->way[0].shape)
-            && likely((T2_TAG(left) == JS_TAG_SYMBOL || T2_TAG(left) == JS_TAG_STRING)
+            && likely(t2_is_plain_name(left)
                       && ctx->rt->atom_array[ic->way[0].atom] == JS_VALUE_GET_PTR(left))) {
             bool r = ic->way[0].offset != 0;
             if (OWNED_A) FREE(left);
