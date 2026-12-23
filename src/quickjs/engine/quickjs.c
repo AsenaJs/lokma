@@ -6873,6 +6873,19 @@ static __maybe_unused void JS_DumpShapes(JSRuntime *rt)
     printf("}\n");
 }
 
+_Static_assert(offsetof(JSObject, class_id) == sizeof(JSGCObjectHeader) + sizeof(uint16_t), "the flags and the class of an object fill one word");
+
+/// Writes the flags and the class of a new object with one store: extensible, every other flag off. Flag by flag the compiler
+/// reads the word back that it has just written a part of, and the processor has to wait until that part is in the cache.
+static inline void js_init_object_head(JSObject *p, JSClassID class_id)
+{
+    const size_t at = sizeof(JSGCObjectHeader);
+    JSObject born = { .extensible = true, .class_id = class_id };
+    uint32_t word;
+    memcpy(&word, (uint8_t *)&born + at, sizeof(word));
+    memcpy((uint8_t *)p + at, &word, sizeof(word));
+}
+
 /* 'props[]' is used to initialized the object properties. The number
    of elements depends on the shape. */
 static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
@@ -6885,17 +6898,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     p = js_malloc(ctx, sizeof(JSObject));
     if (unlikely(!p))
         goto fail;
-    p->class_id = class_id;
-    p->extensible = true;
-    p->free_mark = 0;
-    p->is_exotic = 0;
-    p->fast_array = 0;
-    p->is_constructor = 0;
-    p->is_uncatchable_error = 0;
-    p->tmp_mark = 0;
-    p->is_HTMLDDA = 0;
-    p->has_immutable_prototype = 0;
-    p->is_prototype = 0;
+    js_init_object_head(p, class_id);
     p->first_weak_ref = NULL;
     p->u.opaque = NULL;
     p->shape = sh;
