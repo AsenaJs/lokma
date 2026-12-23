@@ -9,8 +9,9 @@
  * - `loads`: a built-in module or function that native code loads by this name. It stays while the
  *   code that says the name stays.
  * - `mentions`: the text says the name of a built-in module and loads nothing.
- * - `given`: a function (`file:function`) that loads by a name that it gets from JavaScript or from
- *   a table, which whoever cuts reads by itself.
+ * - `given`: a function (`file:function`) that loads, or reads from `process`, `Bun` or the global
+ *   object, by a name that it gets from JavaScript or from a table, which whoever cuts reads by
+ *   itself.
  *
  * A name that this script finds and the table does not have is an error.
  *
@@ -44,8 +45,9 @@ const row = ["always", "named"];
 
 /** The C text without comments, with every string literal left as it is. */
 function code(text: string) {
-  return text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/g, (all, literal) =>
-    literal ?? all.replace(/[^\n]/g, " "),
+  return text.replace(
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/g,
+    (all, literal) => literal ?? all.replace(/[^\n]/g, " "),
   );
 }
 
@@ -69,45 +71,6 @@ for (const file of [...cFiles, ...engine]) {
     /\bJS_(?:Invoke|InvokeFree|GetProperty|HasProperty|GetPropertyInternal)\((?:[^;()]|\((?:[^()]|\([^()]*\))*\))*?JS_ATOM_(\w+)/g,
   ))
     ask(`w:${call[1]}`, row, at(file, call.index));
-}
-
-const holders = new Map([
-  ["process", "p:process."],
-  ["bun", "p:Bun."],
-  ["bun_object", "p:Bun."],
-  ["ctx->global_obj", "g:"],
-  ["global", "g:"],
-  ["global_obj", "g:"],
-]);
-for (const file of cFiles) {
-  for (const read of file.text.matchAll(/\bJS_(?:Get|Has)PropertyStr\(\s*\w+,\s*([\w>-]+),\s*"(\w+)"/g)) {
-    const holder = holders.get(read[1]);
-    if (holder) ask(holder + read[2], row, at(file, read.index));
-  }
-}
-
-for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" })) {
-  if (!entry.endsWith(".rs") || entry.startsWith("aot/") || entry.startsWith("sema/")) continue;
-  const file = { path: entry, text: readFileSync(join(src, entry), "utf8") };
-  for (const read of file.text.matchAll(
-    /\b(process|bun_object|global(?:_this)?)(?:\.to_js(?:_value)?\(\))?\s*\.\s*(?:get|get_own|get_stringish|get_truthy|get_function)\(\s*[\w.()&]+,\s*b?"(\w+)"/g,
-  ))
-    ask((holders.get(read[1]) ?? "g:") + read[2], row, at(file, read.index));
-}
-
-const modules = new Set<string>();
-const functions = new Set<string>();
-for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "utf8" })) {
-  const module = /^(node|bun|internal|thirdparty)\/(.+)\.[mc]?[tj]s$/.exec(entry);
-  if (module) {
-    const rest = module[2].replaceAll(".", "/");
-    modules.add(module[1] === "thirdparty" ? rest : `${module[1]}:${rest}`);
-  } else if (entry.startsWith("builtins/")) {
-    for (const made of readFileSync(join(src, "js", entry), "utf8").matchAll(
-      /^export (?:async )?function\*? +(\$?\w+)/gm,
-    ))
-      functions.add(made[1].replace(/^\$/, ""));
-  }
 }
 
 /** The arguments of the call that opens at `open`, or of the parameter list. */
@@ -150,11 +113,165 @@ for (const file of cFiles) {
   }
 }
 
+/** The string literals that `argument` is, or that the variable or array that it names in `f` starts with. */
+function written(argument: string, f: Function) {
+  const literal = /^((?:"[^"]*"\s*)+)$/.exec(argument);
+  const variable = /^(\w+)(?:\[[^\]]*\])?$/.exec(argument)?.[1];
+  const initial =
+    variable &&
+    (new RegExp(`\\b${variable}(?:\\[\\w*\\])*\\s*=\\s*(\\{[^;]*\\}|"[^"]*")\\s*;`).exec(f.body)?.[1] ??
+      new RegExp(`^static[^\\n;=]*\\b${variable}(?:\\[\\w*\\])*\\s*=\\s*(\\{[^;]*\\}|"[^"]*")\\s*;`, "m").exec(
+        f.file.text,
+      )?.[1]);
+  const names = literal ? [literal[1]] : initial ? [...initial.matchAll(/"[^"]*"/g)].map(m => m[0]) : [];
+  return names.map(n => n.replaceAll(/"\s*"/g, "").slice(1, -1));
+}
+
+/** Every name that `argument`, written in `f`, can be, or `undefined` if the source does not say. */
+function namesOf(argument: string, f: Function, seen = new Set<string>()): string[] | undefined {
+  const place = f.parameters.indexOf(argument);
+  if (place < 0) {
+    const names = written(argument, f);
+    return names.length ? names : undefined;
+  }
+  if (seen.has(f.name)) return [];
+  seen.add(f.name);
+  const names: string[] = [];
+  let calls = 0;
+  for (const caller of bodies) {
+    for (const call of caller.body.matchAll(new RegExp(`\\b${f.name}\\(`, "g"))) {
+      calls++;
+      const passed = namesOf(list(caller.body, call.index + call[0].length - 1)[place] ?? "", caller, seen);
+      if (!passed) return;
+      names.push(...passed);
+    }
+  }
+  return calls ? names : undefined;
+}
+
+const holders = new Map([
+  ["process", "p:process."],
+  ["bun", "p:Bun."],
+  ["bun_object", "p:Bun."],
+  ["ctx->global_obj", "g:"],
+  ["global", "g:"],
+  ["global_obj", "g:"],
+]);
+const realms = new Map([
+  ["LK_REALM_PROCESS", "p:process."],
+  ["LK_REALM_BUN", "p:Bun."],
+]);
+const globals = new Map([
+  ["process", "p:process."],
+  ["Bun", "p:Bun."],
+]);
+
+/** The key of `holders` for the object that `expression`, written in `f`, is, if it is one of them. */
+function holderOf(expression: string, f: Function, seen = new Set<string>()): string | undefined {
+  const named = holders.get(expression) ?? (expression.endsWith("->global_obj") ? "g:" : undefined);
+  if (named) return named;
+  const key = `${f.name}:${expression}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  if (/^\w+$/.test(expression)) {
+    for (const assigned of f.body.matchAll(new RegExp(`\\b${expression}\\s*=(?!=)\\s*([^;]+);`, "g"))) {
+      const holder = holderOf(assigned[1], f, seen);
+      if (holder) return holder;
+    }
+    return;
+  }
+  const call = /^(\w+)\(/.exec(expression);
+  if (!call) return;
+  const passed = list(expression, call[0].length - 1);
+  if (/^(lk_decode|lk_peek|lk_dup|lk_own|js_dup|vc)$/.test(call[1]))
+    return holderOf(passed.at(-1)!.replace(/^&/, ""), f, seen);
+  if (call[1] === "lk_realm_object") return realms.get(passed[1]);
+  if (/^JS_GetProperty(Str|Internal)?$/.test(call[1])) {
+    if (holderOf(passed[1], f, seen) !== "g:") return;
+    const atom = new RegExp(`\\b${passed[2]}\\s*=\\s*JS_NewAtom\\(\\w+,\\s*("\\w+")\\)`);
+    return globals.get(written(atom.exec(f.body)?.[1] ?? passed[2], f)[0]);
+  }
+  for (const made of bodies.filter(b => b.name === call[1])) {
+    for (const returned of made.body.matchAll(/\breturn\s+([^;]+);/g)) {
+      const holder = holderOf(returned[1], made, seen);
+      if (holder) return holder;
+    }
+  }
+}
+
+for (const file of cFiles) {
+  for (const read of file.text.matchAll(/\bJS_(?:Get|Has)PropertyStr\(/g)) {
+    const f = bodies.findLast(b => b.file === file && b.from <= read.index && read.index < b.from + b.body.length);
+    if (!f) continue;
+    const [, object, name] = list(file.text, read.index + read[0].length - 1);
+    const holder = holderOf(object, f);
+    if (!holder) continue;
+    const names = namesOf(name, f);
+    if (!names) ask(`${file.path.replace("quickjs/", "")}:${f.name}`, ["given"], at(file, read.index));
+    for (const each of names ?? []) ask(holder + each, row, at(file, read.index));
+  }
+}
+
+for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+  if (!entry.endsWith(".rs") || entry.startsWith("aot/") || entry.startsWith("sema/")) continue;
+  const file = { path: entry, text: readFileSync(join(src, entry), "utf8").replace(/'[a-z_]+\b(?!')/g, "") };
+  for (const read of file.text.matchAll(
+    /\b(process|bun_object|global(?:_this)?)(?:\.to_js(?:_value)?\(\))?\s*\.\s*(?:get|get_own|get_stringish|get_truthy|get_function)\(/g,
+  )) {
+    const name = list(file.text, read.index + read[0].length - 1)[1];
+    if (!name) continue;
+    const holder = holders.get(read[1]) ?? "g:";
+    const names = rustNames(name, file.text, read.index);
+    if (!names) {
+      const inside = [...file.text.slice(0, read.index).matchAll(/\bfn\s+(\w+)/g)].at(-1)?.[1];
+      ask(`${file.path}:${inside}`, ["given"], at(file, read.index));
+    }
+    for (const each of names ?? []) ask(holder + each, row, at(file, read.index));
+  }
+}
+
+/**
+ * `namesOf` for Rust: a literal, or a parameter of a function or closure that the same file calls with literals.
+ */
+function rustNames(argument: string, text: string, index: number) {
+  const literal = (it: string) => /^b?"([^"\\]+)"$/.exec(it)?.[1];
+  if (literal(argument)) return [literal(argument)!];
+  const definitions = text
+    .slice(0, index)
+    .matchAll(/\bfn\s+(\w+)(?:<[^()]*>)?\(|\blet\s+(\w+)\s*=\s*(?:move\s+)?\|([^|]*)\|/g);
+  for (const definition of [...definitions].reverse()) {
+    const parameters = definition[1]
+      ? list(text, definition.index + definition[0].length - 1)
+      : definition[3].split(",");
+    const names = parameters.map(p => /^\s*(?:mut\s+)?&?(\w+)/.exec(p)?.[1]).filter(p => p !== "self");
+    const place = names.indexOf(argument);
+    if (place < 0) continue;
+    const calls = [...text.matchAll(new RegExp(`(?<!\\bfn\\s+)\\b${definition[1] ?? definition[2]}\\(`, "g"))];
+    const passed = calls.map(call => literal(list(text, call.index + call[0].length - 1)[place] ?? ""));
+    return passed.length && passed.every(Boolean) ? (passed as string[]) : undefined;
+  }
+}
+
+const modules = new Set<string>();
+const functions = new Set<string>();
+for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "utf8" })) {
+  const module = /^(node|bun|internal|thirdparty)\/(.+)\.[mc]?[tj]s$/.exec(entry);
+  if (module) {
+    const rest = module[2].replaceAll(".", "/");
+    modules.add(module[1] === "thirdparty" ? rest : `${module[1]}:${rest}`);
+  } else if (entry.startsWith("builtins/")) {
+    for (const made of readFileSync(join(src, "js", entry), "utf8").matchAll(
+      /^export (?:async )?function\*? +(\$?\w+)/gm,
+    ))
+      functions.add(made[1].replace(/^\$/, ""));
+  }
+}
+
 const loaders = new Map<string, number>([
   ["lk_builtin_module_id", 0],
   ["lk_builtin_function", 1],
 ]);
-for (let grew = true; grew; ) {
+for (let grew = true; grew;) {
   grew = false;
   for (const f of bodies) {
     for (const [loader, place] of loaders) {
@@ -172,16 +289,8 @@ for (let grew = true; grew; ) {
           continue;
         }
         const inner = /^\w+\(\s*\w+,\s*("[^"]*")\s*\)$/.exec(argument)?.[1] ?? argument;
-        const literal = /^((?:"[^"]*"\s*)+)$/.exec(inner);
-        const variable = /^(\w+)(?:\[[^\]]*\])?$/.exec(inner)?.[1];
-        const initial =
-          variable &&
-          (new RegExp(`\\b${variable}(?:\\[\\w*\\])*\\s*=\\s*(\\{[^;]*\\}|"[^"]*")\\s*;`).exec(f.body)?.[1] ??
-            new RegExp(`^static[^\\n;=]*\\b${variable}(?:\\[\\w*\\])*\\s*=\\s*(\\{[^;]*\\}|"[^"]*")\\s*;`, "m").exec(
-              f.file.text,
-            )?.[1]);
-        const names = literal ? [literal[1]] : initial ? [...initial.matchAll(/"[^"]*"/g)].map(m => m[0]) : [];
-        for (const name of names.map(n => n.replaceAll(/"\s*"/g, "").slice(1, -1))) {
+        const names = written(inner, f);
+        for (const name of names) {
           if (modules.has(name) || functions.has(name)) ask(name, ["loads"], where);
         }
         if (!names.length) ask(`${f.file.path.replace("quickjs/", "")}:${f.name}`, ["given"], where);
