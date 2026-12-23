@@ -3200,12 +3200,15 @@ static bool module_load_visit(JSContext *ctx, ModuleLoad *load, ModuleEntry *ent
     return true;
 }
 
+static bool module_entry_has_live_load(ModuleState *state, const ModuleEntry *entry);
+
 static void module_load_settle(JSContext *ctx, ModuleLoad *load, bool succeeded, JSValue value)
 {
     load->is_done = true;
     if (!succeeded)
         for (int i = 0; i < load->stack_count; i++)
-            load->stack[i].entry->threw_in_require = false;
+            if (load->stack[i].entry->threw_in_require && !module_entry_has_live_load(module_state(ctx), load->stack[i].entry))
+                load->stack[i].entry->threw_in_require = false;
     if (load->is_synchronous) {
         load->error = succeeded ? JS_UNDEFINED : value;
         return;

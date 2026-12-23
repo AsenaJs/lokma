@@ -1923,6 +1923,15 @@ static void a_required_import_that_has_thrown_is_not_run_again(void)
     js("try { require('./two.cjs') } catch {}");
     load("/app/two.cjs");
     CHECK(holds("log.join() === 'two,two' && ns.value === 2"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "try { require('./two.cjs') } catch {} try { require('./inner.js') } catch { log.push('inner') }");
+    file("/app/inner.js", ESM, "import './bad.cjs'; import './two.cjs'");
+    file("/app/bad.cjs", CJS, "throw new Error('bad')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(holds("log.join() === 'two,inner'"));
 }
 
 static void holds_commonjs_files_back(void)
