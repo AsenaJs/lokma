@@ -74,7 +74,8 @@ struct ProcessStack {
 }
 
 /// Looks for `[stack]` in the text of `/proc/<pid>/maps`, whose lines are sorted by address and
-/// start with `from-to `, both in hexadecimal.
+/// start with `from-to `, both in hexadecimal. A file may be called `[stack]` too, but its line
+/// has its path, which contains a `/`; the line of the kernel's own `[stack]` has none.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn process_stack(mut maps: impl std::io::BufRead) -> Option<ProcessStack> {
     fn hex(digits: &mut impl Iterator<Item = u8>, stop: u8) -> Option<usize> {
@@ -99,7 +100,7 @@ fn process_stack(mut maps: impl std::io::BufRead) -> Option<ProcessStack> {
         let mut bytes = line.iter().copied();
         let from = hex(&mut bytes, b'-')?;
         let to = hex(&mut bytes, b' ')?;
-        if line.ends_with(b" [stack]\n") {
+        if line.ends_with(b" [stack]\n") && !bytes.any(|byte| byte == b'/') {
             return Some(ProcessStack {
                 mapped: from..to,
                 below,
@@ -114,9 +115,12 @@ mod system {
     use core::mem::MaybeUninit;
     use core::ops::Range;
 
-    /// The stack that the thread library describes for the calling thread, from the end of its
-    /// guard to its top. A thread that runs on memory of the program's own has no guard, and the
-    /// range is that memory. `attr` is filled before it is read and destroyed once.
+    /// The stack that the thread library describes for the calling thread: the range that
+    /// pthread_attr_getstack(3) gives. glibc since 2.27, musl and FreeBSD give a lowest address
+    /// above the guard. Older glibc counts the guard in, by default one page, which is far less
+    /// than what the users of the end keep in reserve. For a thread that runs on memory of the
+    /// program's own the range is that memory. `attr` is filled before it is read and destroyed
+    /// once.
     fn described() -> Option<Range<usize>> {
         let mut attr = MaybeUninit::<libc::pthread_attr_t>::uninit();
 
@@ -137,22 +141,16 @@ mod system {
 
         let mut lowest = core::ptr::null_mut();
         let mut size = 0;
-        let mut guard = 0;
-        let (stack_read, guard_read) = unsafe {
-            let stack_read =
-                libc::pthread_attr_getstack(attr.as_ptr(), &raw mut lowest, &raw mut size);
-            let guard_read = libc::pthread_attr_getguardsize(attr.as_ptr(), &raw mut guard);
+        let read = unsafe {
+            let read = libc::pthread_attr_getstack(attr.as_ptr(), &raw mut lowest, &raw mut size);
             libc::pthread_attr_destroy(attr.as_mut_ptr());
-            (stack_read, guard_read)
+            read
         };
-        if stack_read != 0 || lowest.is_null() || size == 0 {
+        if read != 0 || lowest.is_null() || size == 0 {
             return None;
         }
-        if guard_read != 0 {
-            guard = 0;
-        }
         let lowest = lowest.addr();
-        Some(lowest.saturating_add(guard)..lowest.saturating_add(size))
+        Some(lowest..lowest.saturating_add(size))
     }
 
     #[cfg(target_os = "freebsd")]
@@ -171,7 +169,10 @@ mod system {
     /// The initial thread is the one whose described stack lies in `[stack]`: after fork(2) from
     /// another thread the only thread has the process id and still its own stack. Without
     /// `/proc` there is no telling, and no answer.
+    ///
+    /// The file is read with `std::fs::File` because `bun_sys` is built on this crate.
     #[cfg(not(target_os = "freebsd"))]
+    #[allow(clippy::disallowed_types)]
     pub(super) fn current_thread_end() -> Option<usize> {
         let described = described()?;
         if unsafe { libc::gettid() != libc::getpid() } {

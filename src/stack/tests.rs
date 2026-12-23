@@ -85,11 +85,12 @@ fn the_c_side_sees_the_same_end() {
 fn the_process_stack_is_found_in_the_maps_of_proc() {
     let maps: &[u8] = b"00400000-00452000 r-xp 00000000 08:02 173521 /usr/bin/a [stack] program\n\
         7f0000000000-7f0000021000 rw-p 00000000 00:00 0 \n\
+        7f1000000000-7f1000001000 r--s 00000000 08:02 173522 /tmp/a [stack]\n\
         7ffd2c000000-7ffd2c021000 rw-p 00000000 00:00 0                          [stack]\n\
         7ffd2c1fe000-7ffd2c200000 r-xp 00000000 00:00 0                          [vdso]\n";
     let stack = process_stack(maps).unwrap();
     assert_eq!(stack.mapped, 0x7ffd_2c00_0000..0x7ffd_2c02_1000);
-    assert_eq!(stack.below, 0x7f00_0002_1000);
+    assert_eq!(stack.below, 0x7f10_0000_1000);
 
     assert!(
         process_stack(&b"00400000-00452000 r-xp 00000000 08:02 173521 /usr/bin/a\n"[..]).is_none()
@@ -133,6 +134,35 @@ fn a_stack_that_the_program_made_ends_where_its_memory_begins() {
         assert_eq!(found, memory.addr());
         libc::munmap(memory, SIZE);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guard_as_large_as_the_stack_takes_nothing_from_it() {
+    extern "C" fn run(left: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
+        initialize();
+        unsafe { *left.cast::<usize>() = address_of_a_local().saturating_sub(end()) };
+        core::ptr::null_mut()
+    }
+
+    const SIZE: usize = 256 * 1024;
+    const GUARD: usize = 64 * 1024 * 1024;
+    let mut left = 0usize;
+    unsafe {
+        let mut attr = core::mem::zeroed();
+        assert_eq!(libc::pthread_attr_init(&raw mut attr), 0);
+        assert_eq!(libc::pthread_attr_setstacksize(&raw mut attr, SIZE), 0);
+        assert_eq!(libc::pthread_attr_setguardsize(&raw mut attr, GUARD), 0);
+        let mut thread = core::mem::zeroed();
+        let argument = (&raw mut left).cast();
+        assert_eq!(
+            libc::pthread_create(&raw mut thread, &raw const attr, run, argument),
+            0
+        );
+        assert_eq!(libc::pthread_join(thread, core::ptr::null_mut()), 0);
+        libc::pthread_attr_destroy(&raw mut attr);
+    }
+    assert!(left > SIZE / 2, "{left} of {SIZE}");
 }
 
 /// The only thread of a forked child has the id of its process, like an initial thread, and the

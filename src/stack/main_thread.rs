@@ -19,7 +19,8 @@ mod linux {
     }
 
     /// Runs in a forked child, which keeps the stack of the initial thread: sets the limit, asks
-    /// for the end and recurses down to it. `expected` is the size the end should leave.
+    /// for the end and recurses down to it. `expected` is the size the end should leave. A limit
+    /// that cannot be set is a failure.
     fn child(limit: libc::rlim_t, expected: usize) -> ! {
         let mut stack = libc::rlimit {
             rlim_cur: 0,
@@ -29,7 +30,7 @@ mod linux {
             assert_eq!(libc::getrlimit(libc::RLIMIT_STACK, &raw mut stack), 0);
             stack.rlim_cur = limit;
             if libc::setrlimit(libc::RLIMIT_STACK, &raw const stack) != 0 {
-                libc::_exit(0);
+                libc::_exit(2);
             }
         }
         bun_stack::initialize();
@@ -40,11 +41,25 @@ mod linux {
 
     pub(crate) fn run() {
         const MIB: usize = 1024 * 1024;
+        let mut own = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &raw mut own) };
+        assert_eq!(read, 0);
+        let mut ran = 0;
         for (limit, expected) in [
             (2 * MIB as libc::rlim_t, 2 * MIB),
             (32 * MIB as libc::rlim_t, 32 * MIB),
             (libc::RLIM_INFINITY, 8 * MIB),
         ] {
+            if limit > own.rlim_max {
+                println!(
+                    "main thread: limit of {limit} bytes left out, the hard limit is {}",
+                    own.rlim_max
+                );
+                continue;
+            }
             let mut status = 0;
             unsafe {
                 let forked = libc::fork();
@@ -55,7 +70,9 @@ mod linux {
                 assert_eq!(libc::waitpid(forked, &raw mut status, 0), forked);
             }
             assert_eq!(status, 0, "limit of {limit} bytes");
+            ran += 1;
         }
+        assert_ne!(ran, 0, "no limit was run");
         println!("main thread: ok");
     }
 }
