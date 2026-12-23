@@ -1,0 +1,19 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -36658,6 +36658,16 @@
+         }
+         break;
+     case OP_scope_in_private_field:
++        if (var_kind == JS_VAR_PRIVATE_SETTER) {
++            JSAtom setter_name = get_private_setter_name(ctx, var_name);
++            if (setter_name == JS_ATOM_NULL)
++                return -1;
++            idx = resolve_scope_private_field1(ctx, &is_ref, &var_kind, s,
++                                               setter_name, scope_level);
++            JS_FreeAtom(ctx, setter_name);
++            if (idx < 0)
++                return -1;
++        }
+         get_loc_or_ref(bc, is_ref, idx);
+         put_source_range(s, bc, range_start, range_end);
+         dbuf_putc(bc, OP_private_in);
