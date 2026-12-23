@@ -79,8 +79,7 @@ impl VM {
     }
 
     pub fn run_gc(&self, sync: bool) -> usize {
-        // A tail call would put its frame above what was zeroed.
-        core::hint::black_box(JSC__VM__runGC(self, sync))
+        JSC__VM__runGC(self, sync)
     }
 
     pub(crate) fn heap_size(&self) -> usize {

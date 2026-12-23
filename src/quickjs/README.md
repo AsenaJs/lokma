@@ -69,9 +69,9 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 
 ## What Rust does
 
-`bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
+`bun_jsc` calls C for almost everything. Where Bun read JavaScriptCore's memory in Rust, the same function has another form here.
 
-| In Rust | Under `cfg(bun_engine_quickjs)` |
+| In Rust | With quickjs-ng |
 |---|---|
 | `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
 | `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
@@ -179,7 +179,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
 - A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
-- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
+- There is no `WebAssembly`, so its attachments do not exist.
 
 ## `process.env`
 

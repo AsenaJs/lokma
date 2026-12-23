@@ -481,7 +481,6 @@ impl WorkerThread {
             .stack_size(bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize)
             .spawn(move || {
                 let start = worker.thread_start.lock().take().expect("not started");
-                let _pages = table_pages.adopt();
                 worker.thread_main(start.init);
                 // The parent ticket drops here.
             });
@@ -887,7 +886,6 @@ impl WebWorker {
         // so buffered postMessageToThread deliveries drain and the sender's
         // Atomics.waitAsync settles.
         entry_settled(vm);
-        crate::compiled_program::did_start_thread();
         // The hook runs JS, which can request termination. If it did, stop before the start sequence's GC.
         if self.has_requested_terminate() {
             self.flush_logs(vm);

@@ -1088,37 +1088,16 @@ pub extern "C" fn Bun__AOT__allowsCodeFromDisk() -> bool {
 /// quickjs-ng.
 pub(crate) struct ReservedPages(*mut c_void);
 
-// SAFETY: it is address space that nothing uses before a thread adopts it.
-unsafe impl Send for ReservedPages {}
-
 impl ReservedPages {
     pub(crate) fn try_new(threads_are_ending: bool) -> Option<Self> {
-        {
-            let _ = threads_are_ending;
-            Some(Self(core::ptr::null_mut()))
-        }
+        let _ = threads_are_ending;
+        Some(Self(core::ptr::null_mut()))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_null()
     }
-
-    pub(crate) fn adopt(self) -> PagesOfThread {
-        PagesOfThread(core::marker::PhantomData)
-    }
 }
-
-/// What the current thread has not used of the pages that it adopted.
-#[must_use]
-pub(crate) struct PagesOfThread(core::marker::PhantomData<*const ()>);
-
-impl Drop for PagesOfThread {
-    fn drop(&mut self) {
-        did_start_thread();
-    }
-}
-
-pub(crate) fn did_start_thread() {}
 
 pub(crate) fn record_worker_run_from_source(global: &JSGlobalObject, path: &[u8]) {
     Bun__AOT__recordWorkerRunFromSource(global, &bun_core::String::clone_utf8(path));

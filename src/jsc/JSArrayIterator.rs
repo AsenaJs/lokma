@@ -10,8 +10,7 @@ pub struct JSArrayIterator<'a> {
 }
 
 impl<'a> JSArrayIterator<'a> {
-    /// Iterating straight out of the butterfly (see `fast`), so `next()`
-    /// cannot run user JS.
+    /// Whether `next()` cannot run user JS. The elements of a quickjs-ng array are no [`JSValue`]s, so none is read in place.
     pub fn is_fast(&self) -> bool {
         false
     }

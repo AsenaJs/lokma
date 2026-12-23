@@ -927,13 +927,10 @@ impl Drop for EnsureStillAlive {
     }
 }
 
-type WrapperOwner = HeldValue;
-
-/// What a JS wrapper owns. Keeps the wrapper visible to the conservative stack scan until dropped. No root on the heap.
-/// Under quickjs-ng it holds a reference.
+/// What a JS wrapper owns. Holds a reference to the wrapper until dropped.
 pub struct WrapperGuard<'a, T, const MAPPED: bool = false> {
     native: core::ptr::NonNull<T>,
-    wrapper: WrapperOwner,
+    wrapper: HeldValue,
     /// Borrows the value that was cast.
     _value: core::marker::PhantomData<&'a JSValue>,
 }
