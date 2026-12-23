@@ -290,6 +290,10 @@ for (const [what, turn] of [["a symbol", t => Symbol(t)], ["a symbol for all", t
     for (const o of some(false)) { putBlock(o, text, "text"); check(`${what}: a new property under its text`, [hasBlock(o, symbol), sameBlock(o, text), Object.keys(o).at(-1)].join(), `false,text,${letters}`); }
     check(`${what}: a field and a literal`, [new (fieldBlock(text, 1))()[letters], symbol in new (fieldBlock(text, 1))(), literalBlock(text, 2)[letters], symbol in literalBlock(text, 2)].join(), "1,false,2,false");
   }
+  const above = some(true), below = above.map(o => Object.create(o));
+  often(() => { for (const o of below) { sameBlock(o, symbol); hasBlock(o, symbol); } }, 300);
+  for (const text of texts) check(`${what} on a prototype`, below.map(o => [sameBlock(o, text), hasBlock(o, text), sameBlock(o, symbol)]).join(), Array(6).fill(",false,symbol").join());
+  for (const o of below) { putBlock(o, given, "text"); check(`${what} on a prototype, a write below it`, [o[letters], o[symbol], Reflect.ownKeys(o).join()].join(), `text,symbol,${letters}`); }
   const first = `<text first, ${what}>`.slice(1, -1), named = some(false); for (const o of named) o[first] = "text";
   often(() => { for (const o of named) { sameBlock(o, first); hasBlock(o, first); putBlock(o, first, "text"); } }, 300);
   const second = turn(first); for (const o of named) { check(`${what} of a name`, [sameBlock(o, second), hasBlock(o, second)].join(), ",false"); putBlock(o, second, "symbol"); check(`${what} of a name, written`, [o[first], o[second]].join(), "text,symbol"); }
