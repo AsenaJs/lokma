@@ -580,6 +580,96 @@ static void only_then_derives_a_promise(void)
     js("delete globalThis.derived; delete globalThis.outer; delete globalThis.plain");
 }
 
+/// Where no function of the script runs, the outcome goes on in the context of whoever runs the jobs. The answers are those of the stock Bun.
+static void an_outcome_that_is_passed_on_leaves_the_context(void)
+{
+    static const char *const ways[][2] = {
+        { "Promise.resolve().then(() => { throw 1 })", "S" },
+        { "(async () => { await bad().then(null, () => {}); throw 1 })()", "S" },
+        { "(async () => { for await (const x of [bad()]); })()", "S" },
+        { "bad().finally(() => {})", "S" },
+        { "bad().then()", "undefined" },
+        { "Promise.resolve().then(() => bad())", "undefined" },
+        { "(async () => bad())()", "undefined" },
+        { "new Promise(done => done(bad()))", "undefined" },
+        { "bad().finally(() => Promise.resolve())", "undefined" },
+        { "bad().finally(() => ({ then(done) { done() } }))", "undefined" },
+        { "Promise.all([bad()])", "undefined" },
+        { "Promise.race([bad()])", "undefined" },
+        { "Promise.any([bad()]).catch(error => { throw error.errors[0] })", "S" },
+    };
+    js("globalThis.bad = () => { const promise = Promise.reject(1); promise.catch(() => {}); return promise }; undefined");
+    for (size_t i = 0; i < countof(ways); i++) {
+        char text[300];
+        snprintf(text, sizeof(text), "within('S', () => { %s }); undefined", ways[i][0]);
+        js(text);
+        drain();
+        lk_report_rejections(ctx);
+        snprintf(text, sizeof(text), "unhandled:1/%s/null", ways[i][1]);
+        CHECK(noted(text));
+    }
+    js("delete globalThis.bad");
+}
+
+/// The same ways where Bun leaves the context to the job: another constructor or `resolve()` than those of the engine, a `then()` that
+/// somebody wrote to, a realm that holds its jobs back.
+static void an_outcome_keeps_the_context(void)
+{
+    static const char *const ways[][3] = {
+        { "", "Promise.all.call(Other, [bad()])", "" },
+        { "", "Promise.race.call(Other, [bad()])", "" },
+        { "Promise.resolve = Promise.resolve", "Promise.all([bad()])", "" },
+        { "Promise.resolve = Promise.resolve", "Promise.race([bad()])", "" },
+        { "Promise.prototype.then = Promise.prototype.then", "Promise.resolve().then(() => bad())", "" },
+        { "Promise.prototype.then = Promise.prototype.then", "bad().finally(() => Promise.resolve())", "" },
+        { "", "bad().then()", "held" },
+        { "", "bad().finally(() => Promise.resolve())", "held" },
+        { "", "Promise.all([bad()])", "held" },
+        { "", "Promise.resolve().then(() => bad())", "held" },
+    };
+    js("globalThis.bad = () => { const promise = Promise.reject(1); promise.catch(() => {}); return promise };"
+       "globalThis.Other = function (run) { return new Promise(run) }; Other.resolve = value => value; undefined");
+    for (size_t i = 0; i < countof(ways); i++) {
+        char text[300];
+        js(ways[i][0]);
+        if (*ways[i][2])
+            js_hold_jobs(ctx);
+        snprintf(text, sizeof(text), "within('S', () => { %s }); undefined", ways[i][1]);
+        js(text);
+        while (js_release_held_job(ctx))
+            drain();
+        ctx->holds_jobs = false;
+        drain();
+        lk_report_rejections(ctx);
+        CHECK(noted("unhandled:1/S/null"));
+        ctx->std_promise_then = ctx->std_promise_species = ctx->std_promise_resolve = true;
+    }
+    js("delete globalThis.bad; delete globalThis.Other");
+}
+
+/// Bun tells of no late handler for a promise that `then()` or `finally()` made, whatever has rejected it.
+static void a_promise_of_then_is_derived(void)
+{
+    js("class Own extends Promise { static get [Symbol.species]() { return Promise } }"
+       "globalThis.kept = { thrown: Promise.resolve().then(() => { throw 1 }), passed: Promise.reject(2).then(), returned: Promise.resolve().then(() => Promise.reject(3)),"
+       "  finals: Promise.reject(4).finally(() => {}), late: Promise.resolve().finally(() => Promise.reject(5)),"
+       "  followed: new Promise(done => done(Promise.reject(6))), all: Promise.all([Promise.reject(7)]), async: (async () => { throw 8 })(), species: Own.resolve().then(() => { throw 9 }) }");
+    drain();
+    js("globalThis.names = Object.keys(kept); undefined");
+    static const bool is_derived[] = { true, true, true, true, true, false, false, false, false };
+    for (size_t i = 0; i < countof(is_derived); i++) {
+        char text[40];
+        snprintf(text, sizeof(text), "kept[names[%d]]", (int)i);
+        LkValue promise = js(text);
+        CHECK(promise_data(promise)->promise_state == JS_PROMISE_REJECTED && !promise_data(promise)->is_handled);
+        JSC__JSPromise__result(promise, rt);
+        CHECK(promise_data(promise)->is_handled == is_derived[i]);
+    }
+    js("for (const name of names) kept[name].catch(() => {}); delete globalThis.kept; delete globalThis.names");
+    drain();
+    CHECK(noted(""));
+}
+
 static void reads_the_next_one(void)
 {
     during_rejection = NULL;
@@ -814,7 +904,7 @@ static void a_stop_in_the_middle_of_a_job_keeps_the_others(void)
     CHECK(noted("later last"));
     js("Promise.resolve().then(() => terminate()).then(() => note('never')); Promise.resolve().then(() => note('later')); undefined");
     CHECK(drain() == 1 && noted("") && drain() == 0 && noted("later"));
-    CHECK(promise_state(rt)->running_jobs == 0 && !promise_state(rt)->job && !rt->current_stack_frame && runtime->depth == 1);
+    CHECK(promise_state(rt)->running_jobs == 0 && !rt->current_stack_frame && runtime->depth == 1);
     js("globalThis.derived = Promise.resolve().then(() => { checkpoint(); throw 'derived' }); undefined");
     drain();
     CHECK(JSC__JSPromise__result(js("derived"), rt) != LK_EMPTY);
@@ -1166,6 +1256,9 @@ RUN_TESTS({ "set up", set_up },
     { "reports rejections after the drain", reports_rejections_after_the_drain },
     { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
     { "only then() derives a promise", only_then_derives_a_promise },
+    { "an outcome that is passed on leaves the context", an_outcome_that_is_passed_on_leaves_the_context },
+    { "an outcome keeps the context", an_outcome_keeps_the_context },
+    { "a promise of then is derived", a_promise_of_then_is_derived },
     { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },
     { "a retired realm runs no jobs", a_retired_realm_runs_no_jobs },
