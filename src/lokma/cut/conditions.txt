@@ -27,6 +27,9 @@ always	^<?bun_watcher::inotify_watcher::Event(Iterator)?\b|^<bun_watcher::watche
 always	^bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start$
 always	^lk_module_mock_(is|original_builtin|evict_loaded)$|^module_mock_(instance|class|view_of_commonjs|has|copy_exports|original_builtin_id|evict_table|take_table|state|evict_keys|table)$
 #
+# `GET /bun:info` of a server in development mode prints JSON with the printer.
+p:Bun.serve	^<?&?\[?bun_js_printer::(?!print_ast|print_with_writer|print_common_js|get_source_map_builder|analyze_transpiled_module::|coverage::)
+#
 # A sealed program loads no code from disk: without parser, bundler, package manager, debugger and command line.
 never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install_types|patch|patch_jsc|js_parser|exe_format|ini|lint|format|sema|clap|watcher)::
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode)|open_full::)

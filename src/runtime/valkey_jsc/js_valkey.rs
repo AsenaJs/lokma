@@ -290,6 +290,7 @@ pub(crate) struct RefCountedTimer<T> {
 const _: () = assert!(core::mem::offset_of!(RefCountedTimer<()>, event_loop_timer) == 0);
 
 impl<T> RefCountedTimer<T> {
+    #[inline(always)]
     fn new(tag: Timer::Tag) -> Self {
         Self {
             event_loop_timer: Timer::OwnedTimer::init_paused(tag),

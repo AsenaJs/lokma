@@ -76,6 +76,12 @@ typedef enum LkUnit {
     LK_UNIT_COUNT,
 } LkUnit;
 
+/// Work whose time grows with the square of the depth ends after this much stack: that is where it ends in the stock Bun.
+#define LK_STACK_FOR_QUADRATIC_WORK ((size_t)8 << 20)
+
+/// Whether the stack is used up, or what quadratic work may use of it. `start` is 0 at first and keeps where the work began.
+bool lk_quadratic_work_is_too_deep(JSRuntime *rt, uintptr_t *start);
+
 typedef struct LkInstance LkInstance;
 typedef struct LkClass LkClass;
 

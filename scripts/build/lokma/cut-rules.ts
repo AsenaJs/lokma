@@ -489,8 +489,11 @@ class RuleBuilder {
       this.#learn(node, "w:" + word);
       if (word.startsWith("$")) this.#learn(node, "b:" + word.slice(1));
     }
-    for (const word of globalsIn(text, uses.words)) this.#learn(node, "g:" + word);
-    for (const [, name] of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) this.#learn(node, "n:" + name);
+    const globals = globalsIn(text, uses.words);
+    for (const word of globals) this.#learn(node, "g:" + word);
+    if (globals.has("*")) this.#learn(node, "n:*");
+    for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
+      this.#learn(node, "n:" + name);
     for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
   }
 

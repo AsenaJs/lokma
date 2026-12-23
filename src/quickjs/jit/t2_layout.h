@@ -1,0 +1,35 @@
+/// What the machine code of t2_stencils.h knows about the engine: where fields lie, and numbers that are part of it. stencils.ts writes the
+/// value of each line into t2_stencils.h, and an engine that says otherwise does not compile. An operation of t2_ops.h that uses more of the
+/// engine needs a line more.
+#define T2_LAYOUT(X) \
+    X(sizeof(JSValue)) \
+    X(offsetof(JSValue, u)) \
+    X(offsetof(JSValue, tag)) \
+    X(offsetof(JSMallocBlockHeader, user_data)) \
+    X(offsetof(JSMallocBlockHeader, ref_count)) \
+    X(sizeof(((JSMallocBlockHeader *)0)->ref_count)) \
+    X(sizeof(JSProperty)) \
+    X(offsetof(JSProperty, u.value)) \
+    X(offsetof(JSObject, class_id)) \
+    X(sizeof(((JSObject *)0)->class_id)) \
+    X(offsetof(JSObject, shape)) \
+    X(offsetof(JSObject, prop)) \
+    X(offsetof(JSObject, u.array.count)) \
+    X(offsetof(JSObject, u.array.u.values)) \
+    X(offsetof(JSVarRef, pvalue)) \
+    X(offsetof(JSContext, interrupt_counter)) \
+    X(offsetof(JSContext, global_obj)) \
+    X(offsetof(JSContext, global_var_obj)) \
+    X(offsetof(JSStackFrame, cur_pc)) \
+    X(offsetof(JSStackFrame, cur_sp)) \
+    X(offsetof(JSStackFrame, closure_refs)) \
+    X(offsetof(T2IC, way)) \
+    X(offsetof(T2Way, shape)) \
+    X(offsetof(T2Way, holder)) \
+    X(offsetof(T2Way, next_shape)) \
+    X(offsetof(T2Way, offset)) \
+    X(JS_CLASS_ARRAY) \
+    X(JS_TAG_FIRST) X(JS_TAG_STRING) X(JS_TAG_STRING_ROPE) X(JS_TAG_OBJECT) X(JS_TAG_INT) X(JS_TAG_BOOL) X(JS_TAG_NULL) \
+    X(JS_TAG_UNDEFINED) X(JS_TAG_UNINITIALIZED) X(JS_TAG_CATCH_OFFSET) X(JS_TAG_EXCEPTION) X(JS_TAG_FLOAT64) \
+    X(OP_add) X(OP_sub) X(OP_mul) X(OP_div) X(OP_mod) X(OP_pow) X(OP_and) X(OP_or) X(OP_xor) X(OP_shl) X(OP_sar) X(OP_shr) \
+    X(OP_lt) X(OP_lte) X(OP_gt) X(OP_gte) X(OP_eq) X(OP_strict_eq)

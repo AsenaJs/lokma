@@ -41,6 +41,10 @@ for (const text of [
 ])
   assert.ok(globals(text).has("*"), `* in ${JSON.stringify(text)}`);
 assert.ok(pathsIn("var ffi = globalThis.Bun.FFI;").has("Bun.FFI"));
+for (const text of ["var own=globalThis.console;", "$ = console;", "$={...globalThis.console,context}", "make(console)"])
+  assert.ok(pathsIn(text).has("console.*"), `console.* in ${JSON.stringify(text)}`);
+for (const text of ["var {log}=console;", "globalThis.console.log(1)", "console.error(1)", "$={console:1}"])
+  assert.ok(!pathsIn(text).has("console.*"), `no console.* in ${JSON.stringify(text)}`);
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];
@@ -125,6 +129,11 @@ for (const name of [
   "module_mock_install",
 ])
   assert.equal(conditionOf(name), "never", name);
+for (const name of [
+  "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
+  "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
+])
+  assert.equal(conditionOf(name), "p:Bun.serve", name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

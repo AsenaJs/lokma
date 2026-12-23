@@ -89,7 +89,7 @@ export function pathsIn(text: string): Set<string> {
       found.add(`${holder}.${member}`);
   for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
     found.add(`${holder}.*`);
-  if (/(?<!\})=console\b(?!\.)/.test(text)) found.add("console.*");
+  if (/(?:(?<!\}\s*)=|\.\.\.|[:(])\s*(?:globalThis\.)?console\b(?!\s*(?:\??\.|[:\w\[-]))/.test(text)) found.add("console.*");
   return found;
 }
 

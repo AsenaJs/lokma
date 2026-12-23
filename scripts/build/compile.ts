@@ -15,7 +15,7 @@ import { missingFunctionsFile, type StubInputs } from "./engine-stubs.ts";
 import { assert } from "./error.ts";
 import { btiScriptPath, usesBranchProtection } from "./flags.ts";
 import type { BuildNode, Graph, Rule } from "./graph.ts";
-import { cutLinkInputs } from "./lokma/link-inputs.ts";
+import { cutLinkInputs, cutTablesOf } from "./lokma/link-inputs.ts";
 import { quote } from "./shell.ts";
 import { machoPostlinkCommand } from "./shims.ts";
 import { toolIdentityFile } from "./tools.ts";
@@ -532,6 +532,7 @@ const trimScripts = (cfg: Config) => [
     .sort()
     .map(name => trimScript(cfg, name)),
   resolve(cfg.cwd, "scripts", "build", "error.ts"),
+  resolve(cfg.cwd, "scripts", "build", "lokma", "cut-tables.ts"),
 ];
 const trimReviewFiles = ["entry-points.txt", "requires.txt", "needs.txt", "groups.txt", "retained-by.txt"];
 
@@ -576,6 +577,7 @@ function linkEdge(n: Graph, cfg: Config, absOut: string, objects: string[], opts
   // Linker maps are implicit outputs (not in $out)
   const implicitOutputs = (opts.linkerMapOutputs ?? []).map(map => resolve(cfg.buildDir, map));
   if (trimmable) implicitOutputs.push(...trimReviewFiles.map(name => resolve(absOut + ".trim", name)));
+  if (trimmable) implicitOutputs.push(...cutTablesOf(cfg, absOut));
 
   const lazy = opts.lazyObjects ?? [];
   const lazyInputs: string[] = [];

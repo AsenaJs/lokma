@@ -118,6 +118,7 @@ mod tests {
     use super::*;
 
     const PATH: u32 = 0;
+    const ALL_OF: u32 = 1;
     const MODULE: u32 = 2;
     const ANY_MODULE: u32 = 3;
     const ANY_IMPORT: u32 = 4;
@@ -174,11 +175,22 @@ mod tests {
                 "i:string_decoder",
                 "i:@scope/a-b",
                 "g:Database",
+                "n:Database",
                 "p:Bun.require",
             ] {
                 assert!(says(&words, word), "{word} with {eval}");
             }
         }
+    }
+
+    #[test]
+    fn a_global_counts_as_the_native_one_too() {
+        assert_eq!(
+            words(&[(PATH, "WebSocket")]),
+            ["g:WebSocket", "n:WebSocket"]
+        );
+        assert!(says(&words(&[(ALL_OF, "")]), "n:*"));
+        assert!(!says(&words(&[(ALL_OF, "Bun")]), "n:*"));
     }
 
     #[test]

@@ -1,0 +1,63 @@
+# A release with a recorded profile
+
+A release that knows which of its code runs: that part is compiled for speed, the rest for size.
+
+```sh
+bun scripts/build/lokma/profile.ts --lto=off --trimmable=on --code-tools=on --build-type=MinSizeRel
+```
+
+Words that the script does not know go to `scripts/build.ts`. Without `--build-type=MinSizeRel` the base is
+`-O3` and `opt-level` 3 instead of `-Os` and `opt-level` s, and the profile only takes size away from cold code.
+
+## What it does
+
+1. An instrumented build in `<build-dir>-record` (`--pgo-generate`), without the trimmable link: that link cannot
+   order the sections of the instrumentation.
+2. The load of [load.ts](load.ts) with it, one process for each phase.
+3. The counts of the phases are merged with the shares below.
+4. A build in `<build-dir>` with `--pgo-use`.
+
+| Phase | Share of all counts | What runs |
+|---|---|---|
+| `serve` | 50 | `Bun.serve` with middleware, JSON, headers, cookies, query, forms, files, streams, errors, a WebSocket, `Bun.sql` against [a Postgres of 200 lines](postgres.ts) |
+| `node` | 10 | `node:http`, `node:fs`, events, streams, `node:crypto`, WebCrypto, zlib, `Buffer`, `spawn` |
+| `engine` | 25 | loops over calls, objects, arrays, text, regular expressions, `Map`, JSON, exceptions, promises |
+| `tools` | 15 | `build --compile`, with and without bytecode, `build`, running TypeScript, `Bun.Transpiler` |
+
+The load needs no network and no database, so whoever builds can record. One build folder takes one recording at a time.
+
+`--wrap="<command>"` stands in front of every run of the instrumented runtime, for a memory limit.
+`--record-only` stops after the profile. `LLVM_PROFDATA` names another `llvm-profdata`.
+
+## The profile
+
+It is made anew for every release and is not checked in: it weighs about 44 MB and belongs to one state of the source
+and one compiler. A function whose code changed since the recording loses its counts and is compiled as if there were
+no profile. The file's name carries a hash of its content, so a new one compiles everything again.
+
+A build without `--pgo-generate`, `--pgo-use` and `--build-type=MinSizeRel` is what it was. `MinSizeRel` gave C and
+C++ `-Os` before, it now gives Rust `opt-level` s as well.
+
+## What it costs
+
+A sealed program (`build --compile --sealed`) keeps mostly hot code, and hot code grows with `hotCutoff`. Against a
+release without a profile:
+
+| `hotCutoff` | Runtime | Sealed program | Requests a second, AsenaJS example |
+|---|---|---|---|
+| 900000 (in use) | 13.1 MB smaller | 4 MB smaller | 100 to 110 % |
+| 999000 | 8.1 MB smaller | 1.1 MB larger | 105 to 116 % |
+
+Measured on a commit without the JIT.
+
+## The flags
+
+They stand in [`../lokma.ts`](../lokma.ts).
+
+- `hotCutoff` is the one number to turn. In a recorded profile, 900000 makes code hot that ran 4 million times and
+  more, 999000 goes down to 24,000.
+- The runtime ends without exit handlers, so the counters are written while it runs (`-runtime-counter-relocation`,
+  `%c` in `LLVM_PROFILE_FILE`). Such a profile cannot hold values, so there is no promotion of indirect calls
+  (`-disable-vp`).
+- Functions that never ran get `minsize` in C and C++. rustc has no option for it, there they get LLVM's own
+  size optimizations for cold code.

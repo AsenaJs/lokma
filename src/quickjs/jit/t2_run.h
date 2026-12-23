@@ -1,0 +1,1316 @@
+/// What the operations of t2_ops.h call: caches of properties, calls, the slow half of arithmetic, and one function for each
+/// instruction that has no operation of its own.
+
+
+#define T2_X_LAZY_SHIFT 10
+#define T2_X_LAZY_BITS 18
+#define T2_X_OWNS_A (1u << 28)
+#define T2_X_OWNS_B (1u << 29)
+#define T2_X_NUMBER_B (1u << 30)
+#define T2_X_VARIABLE (1u << 31)
+
+static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
+
+static JSFunctionBytecode *t2_code_of(const JSStackFrame *sf)
+{
+    return JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+}
+
+/// An exception: the stack is as deep as `x` says. Places that hold no value yet, because the value is still only named, get
+/// one, so that the interpreter can let go of all of them while it looks for the handler.
+static no_inline __attribute__((cold)) JSValue t2_throw(JSStackFrame *sf, JSValue *fp, uint32_t x)
+{
+    JSFunctionBytecode *b = t2_code_of(sf);
+    JSValue *sp = fp + b->arg_count + b->var_count + (x & ((1u << T2_X_LAZY_SHIFT) - 1));
+    uint32_t lazy = (x >> T2_X_LAZY_SHIFT) & ((1u << T2_X_LAZY_BITS) - 1);
+
+    for (int i = 0; lazy; i++, lazy >>= 1)
+        if (lazy & 1)
+            sp[-1 - i] = JS_UNDEFINED;
+    sf->cur_sp = sp;
+    sf->t2_status = T2_THROWN;
+    return JS_EXCEPTION;
+}
+
+/// The interpreter goes on at `pc`.
+static no_inline __attribute__((cold)) JSValue t2_leave(JSStackFrame *sf, JSValue *sp, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    sf->cur_sp = sp;
+    sf->t2_status = T2_LEFT;
+    return JS_EXCEPTION;
+}
+
+static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), index, is_ref);
+}
+
+static no_inline int t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    return __js_poll_interrupts(ctx);
+}
+
+/// Each text is there only once among the names of the engine. The description of a symbol is none of them.
+static bool t2_same_text(JSString *a, JSString *b)
+{
+    return a->len == b->len && !(a->atom_type == JS_ATOM_TYPE_STRING && b->atom_type == JS_ATOM_TYPE_STRING) && js_string_eq(a, b);
+}
+
+static no_inline bool t2_truth(JSContext *ctx, JSValueConst v)
+{
+    return JS_ToBool(ctx, v);
+}
+
+static no_inline int t2_operator(JSContext *ctx, JSValue *sp, int opcode)
+{
+    switch (opcode) {
+    case OP_add: return js_add_slow(ctx, sp);
+    case OP_shl: case OP_sar: case OP_and: case OP_or: case OP_xor: return js_binary_logic_slow(ctx, sp, opcode);
+    case OP_shr: return js_shr_slow(ctx, sp);
+    default: return js_binary_arith_slow(ctx, sp, opcode);
+    }
+}
+
+static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, int32_t d, uint32_t x, const uint8_t *pc, int opcode)
+{
+    JSValue pair[2];
+
+#define AT(offset) (*(JSValue *)((char *)fp + (offset)))
+    sf->cur_pc = (uint8_t *)pc;
+    pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
+    pair[1] = x & T2_X_NUMBER_B ? js_int32(b) : x & T2_X_OWNS_B ? AT(b) : js_dup(AT(b));
+    if (t2_operator(ctx, pair + 2, opcode))
+        return -1;
+    AT(d) = pair[0];
+    return 0;
+}
+
+static no_inline int t2_compare_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc, int opcode)
+{
+    JSValue pair[2], left = AT(a), right = x & T2_X_NUMBER_B ? js_int32(b) : AT(b);
+    int result;
+
+    if (opcode == OP_strict_eq) {
+        if (T2_TAG(left) == T2_TAG(right) && T2_TAG(left) == JS_TAG_OBJECT)
+            result = JS_VALUE_GET_PTR(left) == JS_VALUE_GET_PTR(right);
+        else
+            result = js_strict_eq(ctx, left, right);
+        if (x & T2_X_OWNS_A)
+            JS_FreeValue(ctx, left);
+        if (x & T2_X_OWNS_B)
+            JS_FreeValue(ctx, right);
+        return result;
+    }
+    double p, q;
+    if (T2_TAG(left) == JS_TAG_FLOAT64) p = JS_VALUE_GET_FLOAT64(left); else if (T2_TAG(left) == JS_TAG_INT) p = T2_INT(left); else goto other;
+    if (T2_TAG(right) == JS_TAG_FLOAT64) q = JS_VALUE_GET_FLOAT64(right); else if (T2_TAG(right) == JS_TAG_INT) q = T2_INT(right); else goto other;
+    switch (opcode) {
+    case OP_lt: return p < q;
+    case OP_lte: return p <= q;
+    case OP_gt: return p > q;
+    case OP_gte: return p >= q;
+    default: return p == q;
+    }
+other:
+    sf->cur_pc = (uint8_t *)pc;
+    pair[0] = x & T2_X_OWNS_A ? left : js_dup(left);
+    pair[1] = x & (T2_X_OWNS_B | T2_X_NUMBER_B) ? right : js_dup(right);
+    if (opcode == OP_eq ? js_eq_slow(ctx, pair + 2, 0) : js_relational_slow(ctx, pair + 2, opcode))
+        return -1;
+    return JS_VALUE_GET_BOOL(pair[0]);
+}
+
+static no_inline int t2_increment_slow(JSContext *ctx, JSStackFrame *sf, JSValue *at, int step, const uint8_t *pc)
+{
+    JSValue v = js_dup(*at);
+
+    sf->cur_pc = (uint8_t *)pc;
+    if (js_unary_arith_slow(ctx, &v + 1, step > 0 ? OP_inc : OP_dec))
+        return -1;
+    set_value(ctx, at, v);
+    return 0;
+}
+
+static void t2_empty_way(JSRuntime *rt, T2Way *way)
+{
+    JSShape *shape = way->shape, *next = way->next_shape;
+
+    way->shape = NULL;
+    way->next_shape = NULL;
+    way->holder = NULL;
+    js_free_shape_null(rt, shape);
+    js_free_shape_null(rt, next);
+}
+
+/// Empties the caches before a full collection, or those that depend on a prototype when one changes. From one full collection to the
+/// next a cache may be filled 200 times: a place that sees ever new shapes, or prototypes that change all the time, are not worth more.
+/// Emptying can free a prototype, and with it any function. So each one is held for as long as its caches are looked at, and the list
+/// is taken apart and put together again.
+static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
+{
+    struct list_head done;
+
+    rt->t2_uses_prototypes = false;
+    for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
+        if (rt->t2_lookups[i].shape && (!only_prototypes || rt->t2_lookups[i].holder))
+            t2_empty_way(rt, &rt->t2_lookups[i]);
+    init_list_head(&done);
+    while (!list_empty(&rt->t2_codes)) {
+        T2Code *code = list_entry(rt->t2_codes.next, T2Code, link);
+        JSFunctionBytecode *b = code->b;
+        list_del(&code->link);
+        list_add_tail(&code->link, &done);
+        JS_REF_COUNT_INC(b);
+        for (uint32_t i = 0; i < code->ic_count; i++) {
+            if (!only_prototypes)
+                code->ics[i].refills = 0;
+            for (int w = 0; w < T2_WAYS; w++)
+                if (code->ics[i].way[w].shape && (!only_prototypes || code->ics[i].way[w].holder))
+                    t2_empty_way(rt, &code->ics[i].way[w]);
+        }
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+    }
+    list_move_all(&done, &rt->t2_codes);
+}
+
+/// `holder` is set for whatever depends on a prototype, also for a property that is added because no prototype has it.
+static void t2_remember(JSRuntime *rt, T2IC *ic, JSShape *shape, JSObject *holder, JSShape *next, uint32_t offset, JSAtom atom)
+{
+    T2Way *way;
+
+    if (ic->refills > 200)
+        return;
+    ic->refills++;
+    for (way = ic->way; way < ic->way + T2_WAYS && way->shape; way++);
+    if (way == ic->way + T2_WAYS)
+        way = &ic->way[ic->next++ % T2_WAYS];
+    JS_REF_COUNT_INC(shape);
+    if (next)
+        JS_REF_COUNT_INC(next);
+    t2_empty_way(rt, way);
+    if (holder)
+        rt->t2_uses_prototypes = true;
+    *way = (T2Way){ .shape = shape, .holder = holder, .next_shape = next, .offset = offset, .atom = atom };
+}
+
+/// The value that way 0 of a cache leads to, for an object of the right shape.
+static inline JSValue *t2_found(const T2Way *way, JSObject *p)
+{
+    JSObject *holder = way->holder;
+    return (JSValue *)((char *)(holder ? holder : p)->prop + way->offset);
+}
+
+static inline bool t2_passes_names(JSObject *p)
+{
+    return !p->is_exotic || (p->fast_array && !is_typed_array(p->class_id));
+}
+
+/// Looks for an ordinary property with a value. Returns NULL if there is none or if only the general way can tell.
+static JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint32_t *offset, bool *is_absent)
+{
+    JSObject *start = p;
+
+    *is_absent = false;
+    for (;;) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, p, atom);
+        if (prs) {
+            if (prs->flags & JS_PROP_TMASK)
+                return NULL;
+            *holder = p == start ? NULL : p;
+            *offset = (char *)pr - (char *)p->prop;
+            return &pr->u.value;
+        }
+        if (!t2_passes_names(p))
+            return NULL;
+        p = p->shape->proto;
+        if (!p) {
+            *is_absent = true;
+            return NULL;
+        }
+    }
+}
+
+/// Places that see many kinds of objects share this table: which property a name leads to for a shape. The rules are those of
+/// a single cache.
+static T2Way *t2_lookup(JSRuntime *rt, const JSShape *shape, JSAtom atom)
+{
+    uint32_t h = ((uint32_t)((uintptr_t)shape >> 4) * 31 + atom * 0x9e3779b1u);
+    if (unlikely(!rt->t2_lookups) && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Way) * T2_LOOKUPS)))
+        return NULL;
+    return &rt->t2_lookups[(h ^ h >> 15) % T2_LOOKUPS];
+}
+
+/// Holds what a read of a property gives that no object of the chain has.
+static JSValue t2_no_value = { { .uint64 = 0 }, JS_TAG_UNDEFINED };
+static JSObject t2_nothing = { .prop = (JSProperty *)&t2_no_value };
+
+/// The value of an ordinary property, by the table or by looking for it, which fills the table and the cache.
+static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, T2IC *ic, bool *is_absent)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Way *way = t2_lookup(rt, p->shape, atom);
+    JSObject *holder;
+    uint32_t offset;
+    JSValue *found;
+
+    *is_absent = false;
+    if (likely(way != NULL) && way->shape == p->shape && way->atom == atom) {
+        t2_remember(rt, ic, p->shape, way->holder, NULL, way->offset, atom);
+        return (JSValue *)((char *)(way->holder ? way->holder : p)->prop + way->offset);
+    }
+    found = t2_find(p, atom, &holder, &offset, is_absent);
+    if (!found) {
+        if (!*is_absent)
+            return NULL;
+        holder = &t2_nothing;
+        offset = 0;
+        found = &t2_no_value;
+    }
+    t2_remember(rt, ic, p->shape, holder, NULL, offset, atom);
+    if (way) {
+        JS_REF_COUNT_INC(p->shape);
+        t2_empty_way(rt, way);
+        if (holder)
+            rt->t2_uses_prototypes = true;
+        *way = (T2Way){ .shape = p->shape, .holder = holder, .offset = offset, .atom = atom };
+    }
+    return found;
+}
+
+static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, T2IC *ic)
+{
+    if (T2_TAG(object) == JS_TAG_OBJECT) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        bool is_absent;
+        for (int w = 1; w < T2_WAYS; w++)
+            if (p->shape == ic->way[w].shape)
+                return js_dup(*(JSValue *)((char *)(ic->way[w].holder ? ic->way[w].holder : p)->prop + ic->way[w].offset));
+        if (!__JS_AtomIsTaggedInt(ic->atom)) {
+            JSValue *found = t2_find_shared(ctx, p, ic->atom, ic, &is_absent);
+            if (found)
+                return js_dup(*found);
+        }
+    }
+    sf->cur_pc = (uint8_t *)ic->pc;
+    return JS_GetPropertyInternal(ctx, object, ic->atom, object, false);
+}
+
+/// Adds the property that leads from the shape of the object to `next_shape`. Takes over `value`.
+static int t2_add_known(JSContext *ctx, JSObject *p, const T2Way *way, JSValue value)
+{
+    JSShape *old = p->shape, *next = way->next_shape;
+
+    if (next->prop_size != old->prop_size) {
+        JSProperty *props = js_realloc(ctx, p->prop, sizeof(JSProperty) * next->prop_size);
+        if (!props) {
+            JS_FreeValue(ctx, value);
+            return -1;
+        }
+        p->prop = props;
+    }
+    p->prop[next->prop_count - 1].u.value = value;
+    JS_REF_COUNT_INC(next);
+    p->shape = next;
+    js_free_shape(ctx->rt, old);
+    return 0;
+}
+
+static bool t2_leads_to(JSShape *old, JSShape *next, JSAtom atom, int flags)
+{
+    return old->is_hashed && next->is_hashed && next->prop_count == old->prop_count + 1 && get_shape_prop(next)[old->prop_count].atom == atom
+        && get_shape_prop(next)[old->prop_count].flags == flags && next->proto == old->proto;
+}
+
+/// Takes over `value`.
+static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue value, T2IC *ic)
+{
+    int ret;
+
+    if (T2_TAG(object) == JS_TAG_OBJECT) {
+        JSObject *p = JS_VALUE_GET_OBJ(object), *holder;
+        JSProperty *pr;
+        JSShapeProperty *prs;
+        for (int w = 0; w < T2_WAYS; w++) {
+            T2Way *way = &ic->way[w];
+            if (p->shape != way->shape)
+                continue;
+            if (way->next_shape) {
+                if (unlikely(!p->extensible || p->is_prototype))
+                    break;
+                return t2_add_known(ctx, p, way, value);
+            }
+            set_value(ctx, (JSValue *)((char *)p->prop + way->offset), value);
+            return 0;
+        }
+        prs = find_own_property(&pr, p, ic->atom);
+        if (prs) {
+            if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE) {
+                t2_remember(ctx->rt, ic, p->shape, NULL, NULL, (char *)pr - (char *)p->prop, ic->atom);
+                set_value(ctx, &pr->u.value, value);
+                return 0;
+            }
+        } else if (p->extensible && !p->is_exotic && !p->is_prototype && p->shape->is_hashed && !__JS_AtomIsTaggedInt(ic->atom)) {
+            uint32_t offset;
+            bool is_absent;
+            if (!t2_find(p, ic->atom, &holder, &offset, &is_absent) && is_absent) {
+                JSShape *old = js_dup_shape(p->shape);
+                js_dup(object);
+                sf->cur_pc = (uint8_t *)ic->pc;
+                ret = JS_SetPropertyInternal2(ctx, object, ic->atom, value, object, JS_PROP_THROW_STRICT);
+                if (ret >= 0 && t2_leads_to(old, p->shape, ic->atom, JS_PROP_C_W_E))
+                    t2_remember(ctx->rt, ic, old, old->proto, p->shape, 0, ic->atom);
+                js_free_shape(ctx->rt, old);
+                JS_FreeValue(ctx, object);
+                return ret;
+            }
+        }
+    }
+    sf->cur_pc = (uint8_t *)ic->pc;
+    return JS_SetPropertyInternal2(ctx, object, ic->atom, value, object, JS_PROP_THROW_STRICT);
+}
+
+/// Takes over `value`.
+static no_inline int t2_define_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue value, T2IC *ic)
+{
+    int ret;
+
+    sf->cur_pc = (uint8_t *)ic->pc;
+    if (T2_TAG(object) == JS_TAG_OBJECT) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        for (int w = 1; w < T2_WAYS; w++)
+            if (p->shape == ic->way[w].shape && likely(p->extensible && !p->is_prototype))
+                return t2_add_known(ctx, p, &ic->way[w], value);
+        if (p->extensible && !p->is_exotic && !p->is_prototype && p->shape->is_hashed && !__JS_AtomIsTaggedInt(ic->atom)) {
+            JSShape *old = js_dup_shape(p->shape);
+            ret = JS_DefinePropertyValue(ctx, object, ic->atom, value, JS_PROP_C_W_E | JS_PROP_THROW);
+            if (ret >= 0 && t2_leads_to(old, p->shape, ic->atom, JS_PROP_C_W_E))
+                t2_remember(ctx->rt, ic, old, NULL, p->shape, 0, ic->atom);
+            js_free_shape(ctx->rt, old);
+            return ret;
+        }
+    }
+    return JS_DefinePropertyValue(ctx, object, ic->atom, value, JS_PROP_C_W_E | JS_PROP_THROW);
+}
+
+static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC *ic, bool throws)
+{
+    JSObject *vars = JS_VALUE_GET_OBJ(ctx->global_var_obj), *global = JS_VALUE_GET_OBJ(ctx->global_obj);
+
+    if (!find_own_property1(vars, ic->atom)) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, global, ic->atom);
+        if (prs && !(prs->flags & JS_PROP_TMASK)) {
+            t2_empty_way(ctx->rt, &ic->way[0]);
+            ic->way[0] = (T2Way){ .shape = js_dup_shape(global->shape), .next_shape = js_dup_shape(vars->shape), .offset = (char *)pr - (char *)global->prop };
+            return js_dup(pr->u.value);
+        }
+    }
+    sf->cur_pc = (uint8_t *)ic->pc;
+    return JS_GetGlobalVar(ctx, ic->atom, throws);
+}
+
+/// The way of a key that is a name: a symbol, or a text that is an atom.
+static T2Way *t2_way_of_key(JSContext *ctx, T2IC *ic, JSObject *p, JSValueConst key)
+{
+    for (int w = 0; w < T2_WAYS; w++)
+        if (p->shape == ic->way[w].shape && ctx->rt->atom_array[ic->way[w].atom] == JS_VALUE_GET_PTR(key))
+            return &ic->way[w];
+    return NULL;
+}
+
+static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
+{
+    if (T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING)) {
+        JSAtom atom = js_get_atom_index(ctx->rt, JS_VALUE_GET_PTR(key));
+        return __JS_AtomIsTaggedInt(atom) ? JS_ATOM_NULL : atom;
+    }
+    return JS_ATOM_NULL;
+}
+
+static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, T2IC *ic)
+{
+    if (T2_TAG(object) == JS_TAG_OBJECT && (T2_TAG(key) == JS_TAG_SYMBOL || T2_TAG(key) == JS_TAG_STRING)) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        T2Way *way = t2_way_of_key(ctx, ic, p, key);
+        JSValue *found = way ? (JSValue *)((char *)(way->holder ? way->holder : p)->prop + way->offset) : NULL;
+        JSValue v;
+        if (!found) {
+            JSAtom atom = t2_name_of_key(ctx, key);
+            bool is_absent;
+            if (atom != JS_ATOM_NULL)
+                found = t2_find_shared(ctx, p, atom, ic, &is_absent);
+        }
+        if (found) {
+            v = js_dup(*found);
+            if (x & T2_X_OWNS_B)
+                JS_FreeValue(ctx, key);
+            return v;
+        }
+    }
+    sf->cur_pc = (uint8_t *)ic->pc;
+    return JS_GetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key));
+}
+
+static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, JSValue value, uint32_t x, const uint8_t *pc)
+{
+    if (T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(key) == JS_TAG_INT) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        uint32_t index = T2_INT(key);
+        if (p->class_id == JS_CLASS_ARRAY && index == p->u.array.count && p->fast_array && p->extensible
+            && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) && ctx->std_array_prototype
+            && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && index + 1 <= p->u.array.u1.size) {
+            p->u.array.u.values[index] = value;
+            p->u.array.count = index + 1;
+            if (index + 1 > (uint32_t)T2_INT(p->prop[0].u.value))
+                p->prop[0].u.value = js_int32(index + 1);
+            return 0;
+        }
+    }
+    sf->cur_pc = (uint8_t *)pc;
+    return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
+}
+
+/// Runs a function in its second form. `argv` belongs to the caller, or goes over to the function if `moves`.
+static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves)
+{
+    JSRuntime *rt = caller_ctx->rt;
+    JSFunctionBytecode *b = p->u.func.function_bytecode;
+    JSContext *ctx = b->realm;
+    T2Code *code = b->t2;
+    JSStackFrame frame, *sf = &frame;
+    int arg_count = b->arg_count, held = arg_count + b->var_count, room = b->stack_size + T2_ROOM, i, given;
+    size_t size = sizeof(JSValue) * (held + room) + sizeof(JSVarRef *) * b->var_ref_count;
+    JSValue *fp, ret;
+
+    if (js_check_stack_overflow(rt, size)) {
+        ret = JS_ThrowStackOverflow(caller_ctx);
+        given = 0;
+        goto end;
+    }
+    fp = alloca(size);
+    given = min_int(argc, arg_count);
+    if (moves)
+        for (i = 0; i < given; i++)
+            fp[i] = argv[i];
+    else
+        for (i = 0; i < given; i++)
+            fp[i] = js_dup(argv[i]);
+    for (; i < held; i++)
+        fp[i] = JS_UNDEFINED;
+    sf->is_strict_mode = b->is_strict_mode;
+    sf->is_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
+    sf->cur_func = JS_MKPTR(JS_TAG_OBJECT, p);
+    sf->arg_count = max_int(argc, arg_count);
+    sf->arg_buf = fp;
+    sf->var_buf = fp + arg_count;
+    sf->var_refs = (JSVarRef **)(fp + held + room);
+    sf->var_ref_count = b->var_ref_count;
+    for (i = 0; i < b->var_ref_count; i++)
+        sf->var_refs[i] = NULL;
+    sf->cur_gc_obj = NULL;
+    sf->cur_pc = NULL;
+    sf->closure_refs = p->u.func.var_refs;
+    sf->t2_this = this_obj;
+    sf->t2_new_target = new_target;
+    sf->t2_caller = caller_ctx;
+    sf->t2_argc = argc;
+    sf->t2_argv = vc(argv);
+    sf->prev_frame = rt->current_stack_frame;
+    rt->current_stack_frame = sf;
+    ret = t2_go(code, code->start, fp, ctx, sf);
+    if (likely(!JS_IsException(ret))) {
+        if (unlikely(b->var_ref_count != 0))
+            close_var_refs(rt, sf);
+        for (i = 0; i < held; i++)
+            JS_FreeValue(ctx, fp[i]);
+        rt->current_stack_frame = sf->prev_frame;
+    } else {
+        ret = JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, sf), this_obj, new_target, argc, vc(argv), JS_CALL_FLAG_T2_FRAME | (flags & JS_CALL_FLAG_CONSTRUCTOR));
+    }
+end:
+    if (moves)
+        for (i = given; i < argc; i++)
+            JS_FreeValue(ctx, argv[i]);
+    return ret;
+}
+
+/// Calls whatever `func` is and takes over the arguments.
+static JSValue t2_invoke(JSContext *ctx, JSValueConst func, JSValueConst this_obj, int argc, JSValue *argv)
+{
+    JSValue ret;
+
+    if (likely(T2_TAG(func) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(func);
+        if (likely(--ctx->interrupt_counter > 0)) {
+            if (p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode->t2)
+                return t2_call(ctx, p, this_obj, JS_UNDEFINED, argc, argv, 0, true);
+            if (p->class_id == JS_CLASS_C_FUNCTION) {
+                ret = js_call_c_function(ctx, func, this_obj, argc, vc(argv), 0);
+                goto done;
+            }
+        }
+    }
+    ret = JS_CallInternal(ctx, func, this_obj, JS_UNDEFINED, argc, vc(argv), 0);
+done:
+    for (int i = 0; i < argc; i++)
+        JS_FreeValue(ctx, argv[i]);
+    return ret;
+}
+
+static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
+{
+    JSValue ret = JS_CallConstructorInternal(ctx, argv[-2], argv[-1], argc, vc(argv), 0);
+
+    for (int i = -2; i < argc; i++)
+        JS_FreeValue(ctx, argv[i]);
+    return ret;
+}
+
+static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *sp, int offset, const uint8_t *pc)
+{
+    if (T2_TAG(sp[offset]) == JS_TAG_OBJECT && T2_TAG(sp[offset + 1]) == JS_TAG_OBJECT) {
+        JSObject *iterator = JS_VALUE_GET_OBJ(sp[offset]), *next = JS_VALUE_GET_OBJ(sp[offset + 1]);
+        if (iterator->class_id == JS_CLASS_ARRAY_ITERATOR && next->class_id == JS_CLASS_C_FUNCTION
+            && next->u.cfunc.c_function.iterator_next == js_array_iterator_next && next->u.cfunc.magic == 0) {
+            JSArrayIteratorData *it = iterator->u.array_iterator_data;
+            if (it->kind == JS_ITERATOR_KIND_VALUE && T2_TAG(it->obj) == JS_TAG_OBJECT) {
+                JSObject *list = JS_VALUE_GET_OBJ(it->obj);
+                if (list->class_id == JS_CLASS_ARRAY && it->idx < list->u.array.count && T2_TAG(list->prop[0].u.value) == JS_TAG_INT
+                    && it->idx < (uint32_t)T2_INT(list->prop[0].u.value)) {
+                    sp[0] = js_dup(list->u.array.u.values[it->idx++]);
+                    sp[1] = JS_FALSE;
+                    return 0;
+                }
+            }
+        }
+    }
+    sf->cur_pc = (uint8_t *)pc;
+    return js_for_of_next(ctx, sp, offset);
+}
+
+/// The first of the long ways of the operations, `t2_far_…`. Each stores its result itself and returns whether there was an
+/// exception.
+static no_inline void t2_free(JSContext *ctx, JSValue v) { js_free_value_rt(ctx->rt, v); }
+
+static no_inline int t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *object, JSValue *to, T2IC *ic)
+{
+    JSValue v = t2_get_slow(ctx, sf, *object, ic);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline int t2_far_get_free(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic)
+{
+    JSValue object = *at, v = t2_get_slow(ctx, sf, object, ic);
+    JS_FreeValue(ctx, object);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline int t2_far_length(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic, bool frees)
+{
+    JSValue object = *at, v = T2_TAG(object) == JS_TAG_STRING ? js_int32(JS_VALUE_GET_STRING(object)->len) : t2_get_slow(ctx, sf, object, ic);
+    if (frees)
+        JS_FreeValue(ctx, object);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline int t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *value, T2IC *ic, bool frees)
+{
+    JSValue object = *at;
+    int r = t2_set_slow(ctx, sf, object, *value, ic);
+    if (frees)
+        JS_FreeValue(ctx, object);
+    return r < 0;
+}
+static no_inline int t2_far_define(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *value, T2IC *ic)
+{
+    if (likely(T2_TAG(*object) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(*object);
+        if (likely(p->shape == ic->way[0].shape) && likely(p->extensible && !p->is_prototype))
+            return t2_add_known(ctx, p, &ic->way[0], *value);
+    }
+    return t2_define_slow(ctx, sf, *object, *value, ic) < 0;
+}
+static no_inline int t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *to, T2IC *ic, int throws)
+{
+    JSValue v = t2_get_var_slow(ctx, sf, ic, throws);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline int t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, T2IC *ic)
+{
+    JSValue object = *at, v;
+    if (T2_TAG(object) != JS_TAG_OBJECT || T2_TAG(*key) != JS_TAG_INT || !js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(object), T2_INT(*key), &v))
+        v = t2_element_slow(ctx, sf, object, *key, x, ic);
+    if (x & T2_X_OWNS_A)
+        JS_FreeValue(ctx, object);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline int t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, const JSValue *value, uint32_t x, const uint8_t *pc)
+{
+    JSValue object = *at;
+    int r = t2_set_element_slow(ctx, sf, object, *key, *value, x, pc);
+    if (x & T2_X_OWNS_A)
+        JS_FreeValue(ctx, object);
+    return r < 0;
+}
+static no_inline int t2_far_call(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
+{
+    JSValue func = argv[-1], v;
+    sf->cur_pc = (uint8_t *)pc;
+    v = t2_invoke(ctx, func, JS_UNDEFINED, argc, argv);
+    JS_FreeValue(ctx, func);
+    argv[-1] = v;
+    return JS_IsException(v);
+}
+static no_inline int t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
+{
+    JSValue func = argv[-1], object = argv[-2], v;
+    sf->cur_pc = (uint8_t *)pc;
+    v = t2_invoke(ctx, func, object, argc, argv);
+    JS_FreeValue(ctx, func);
+    JS_FreeValue(ctx, object);
+    argv[-2] = v;
+    return JS_IsException(v);
+}
+static no_inline int t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
+{
+    JSValue v;
+    sf->cur_pc = (uint8_t *)pc;
+    v = t2_construct(ctx, argc, argv);
+    argv[-2] = v;
+    return JS_IsException(v);
+}
+static no_inline int t2_far_object(JSContext *ctx, JSValue *to)
+{
+    JSValue v = JS_NewObject(ctx);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
+static no_inline void t2_raise(JSContext *ctx, JSStackFrame *sf, JSValue v, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    js_throw_kept(ctx, v);
+}
+static no_inline const uint64_t *t2_return_from_finally(JSStackFrame *sf, JSValueConst position)
+{
+    return T2_TAG(position) == JS_TAG_INT ? t2_entry(t2_code_of(sf)->t2, T2_INT(position)) : NULL;
+}
+
+/// An instruction that has no operation of its own.
+typedef int T2Helper(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_t *pc);
+
+#define HELPER(name) static no_inline int t2h_##name(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_t *pc)
+#define AFTER(operands) (sf->cur_pc = (uint8_t *)pc + 1 + (operands))
+#define FAILED(v) unlikely(JS_IsException(v))
+
+HELPER(special_object)
+{
+    JSValue v;
+    switch (pc[1]) {
+    case OP_SPECIAL_OBJECT_ARGUMENTS: v = js_build_arguments(ctx, sf->t2_argc, sf->t2_argv); break;
+    case OP_SPECIAL_OBJECT_THIS_FUNC: v = js_dup(sf->cur_func); break;
+    case OP_SPECIAL_OBJECT_NEW_TARGET: v = js_dup(sf->t2_new_target); break;
+    case OP_SPECIAL_OBJECT_HOME_OBJECT: {
+        JSObject *home = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.home_object;
+        v = home ? js_dup(JS_MKPTR(JS_TAG_OBJECT, home)) : JS_UNDEFINED;
+        break;
+    }
+    case OP_SPECIAL_OBJECT_VAR_OBJECT: v = JS_NewObjectProto(ctx, JS_NULL); break;
+    case OP_SPECIAL_OBJECT_IMPORT_META: v = js_import_meta(ctx); break;
+    default: v = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_OBJECT); break;
+    }
+    AFTER(1);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(rest)
+{
+    int first = min_int(get_u16(pc + 1), sf->t2_argc), n = sf->t2_argc - first;
+    JSValue v = js_create_array(ctx, n, n ? &sf->t2_argv[first] : NULL);
+    AFTER(2);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(push_this)
+{
+    JSValueConst this_obj = sf->t2_this;
+    int tag = T2_TAG(this_obj);
+    JSValue v;
+    if (sf->is_strict_mode || tag == JS_TAG_OBJECT)
+        v = js_dup(this_obj);
+    else if (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED)
+        v = js_dup(ctx->global_obj);
+    else
+        v = JS_ToObject(ctx, this_obj);
+    AFTER(0);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(closure)
+{
+    JSFunctionBytecode *b = t2_code_of(sf);
+    JSValue v = js_closure(ctx, js_dup(b->cpool[pc[0] == OP_fclosure8 ? pc[1] : get_u32(pc + 1)]), sf->closure_refs, sf);
+    AFTER(pc[0] == OP_fclosure8 ? 1 : 4);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(array_from)
+{
+    int n = get_u16(pc + 1);
+    JSValue v;
+    AFTER(2);
+    v = JS_NewArrayFrom(ctx, n, sp - n);
+    if (FAILED(v)) {
+        for (int i = 0; i < n; i++)
+            sp[-1 - i] = JS_UNDEFINED;
+        return 1;
+    }
+    sp[-n] = v;
+    return 0;
+}
+HELPER(apply)
+{
+    JSValue v;
+    sf->cur_pc = (uint8_t *)pc + 1;
+    v = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), get_u16(pc + 1));
+    if (FAILED(v))
+        return 1;
+    JS_FreeValue(ctx, sp[-3]);
+    JS_FreeValue(ctx, sp[-2]);
+    JS_FreeValue(ctx, sp[-1]);
+    sp[-3] = v;
+    return 0;
+}
+HELPER(regexp)
+{
+    AFTER(0);
+    sp[-2] = js_regexp_constructor_internal(ctx, JS_UNDEFINED, sp[-2], sp[-1]);
+    sp[-1] = JS_UNDEFINED;
+    return FAILED(sp[-2]);
+}
+HELPER(get_super)
+{
+    JSValue v = JS_GetPrototype(ctx, sp[-1]);
+    AFTER(0);
+    if (FAILED(v))
+        return 1;
+    set_value(ctx, &sp[-1], v);
+    return 0;
+}
+HELPER(private_symbol)
+{
+    JSValue v = JS_NewSymbolFromAtom(ctx, get_u32(pc + 1), JS_ATOM_TYPE_PRIVATE);
+    AFTER(4);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(set_name) { AFTER(4); return JS_DefineObjectName(ctx, sp[-1], get_u32(pc + 1), JS_PROP_CONFIGURABLE) < 0; }
+HELPER(set_name_computed) { AFTER(0); return JS_DefineObjectNameComputed(ctx, sp[-1], sp[-2], JS_PROP_CONFIGURABLE) < 0; }
+HELPER(set_proto)
+{
+    JSValue proto = sp[-1];
+    AFTER(0);
+    if ((JS_IsObject(proto) || JS_IsNull(proto)) && JS_SetPrototypeInternal(ctx, sp[-2], proto, true) < 0)
+        return 1;
+    JS_FreeValue(ctx, proto);
+    return 0;
+}
+HELPER(set_home_object) { js_method_set_home_object(ctx, sp[-1], sp[-2]); return 0; }
+HELPER(define_method)
+{
+    bool computed = pc[0] == OP_define_method_computed;
+    JSAtom atom;
+    int ret, op_flags = computed ? pc[1] : pc[5], flags = JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE | JS_PROP_THROW;
+    JSValue getter = JS_UNDEFINED, setter = JS_UNDEFINED, value = JS_UNDEFINED, object = sp[-2 - computed];
+    if (computed) {
+        AFTER(0);
+        atom = JS_ValueToAtom(ctx, sp[-2]);
+        if (atom == JS_ATOM_NULL)
+            return 1;
+    } else {
+        atom = get_u32(pc + 1);
+        AFTER(5);
+    }
+    if (op_flags & OP_DEFINE_METHOD_ENUMERABLE)
+        flags |= JS_PROP_ENUMERABLE;
+    op_flags &= 3;
+    if (op_flags == OP_DEFINE_METHOD_METHOD) {
+        value = sp[-1];
+        flags |= JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE;
+    } else if (op_flags == OP_DEFINE_METHOD_GETTER) {
+        getter = sp[-1];
+        flags |= JS_PROP_HAS_GET;
+    } else {
+        setter = sp[-1];
+        flags |= JS_PROP_HAS_SET;
+    }
+    ret = js_method_set_properties(ctx, sp[-1], atom, flags, object);
+    if (ret >= 0)
+        ret = JS_DefineProperty(ctx, object, atom, value, getter, setter, flags);
+    JS_FreeValue(ctx, sp[-1]);
+    sp[-1] = JS_UNDEFINED;
+    if (computed) {
+        JS_FreeAtom(ctx, atom);
+        JS_FreeValue(ctx, sp[-2]);
+        sp[-2] = JS_UNDEFINED;
+    }
+    return ret < 0;
+}
+HELPER(define_class)
+{
+    AFTER(5);
+    return js_op_define_class(ctx, sp, get_u32(pc + 1), pc[5], sf->closure_refs, sf, pc[0] == OP_define_class_computed) < 0;
+}
+HELPER(define_array_el)
+{
+    int ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1], JS_PROP_C_W_E | JS_PROP_THROW);
+    AFTER(0);
+    sp[-1] = JS_UNDEFINED;
+    return ret < 0;
+}
+HELPER(append)
+{
+    AFTER(0);
+    if (js_append_enumerate(ctx, sp))
+        return 1;
+    JS_FreeValue(ctx, sp[-1]);
+    return 0;
+}
+HELPER(copy_data_properties)
+{
+    int mask = pc[1];
+    AFTER(1);
+    return JS_CopyDataProperties(ctx, sp[-1 - (mask & 3)], sp[-1 - ((mask >> 2) & 7)], sp[-1 - ((mask >> 5) & 7)], 0) != 0;
+}
+HELPER(for_in_start) { AFTER(0); return js_for_in_start(ctx, sp) != 0; }
+HELPER(for_in_next) { AFTER(0); return js_for_in_next(ctx, sp) != 0; }
+HELPER(for_of_start)
+{
+    AFTER(0);
+    if (js_for_of_start(ctx, sp, pc[0] == OP_for_await_of_start))
+        return 1;
+    sp[1] = JS_NewCatchOffset(ctx, 0);
+    return 0;
+}
+HELPER(iterator_get_value_done) { AFTER(0); return js_iterator_get_value_done(ctx, sp) != 0; }
+HELPER(iterator_close)
+{
+    JSValue object = sp[-3];
+    AFTER(0);
+    JS_FreeValue(ctx, sp[-2]);
+    sp[-1] = sp[-2] = JS_UNDEFINED;
+    if (!JS_IsUndefined(object)) {
+        if (JS_IteratorClose(ctx, object, false))
+            return 1;
+        JS_FreeValue(ctx, object);
+        sp[-3] = JS_UNDEFINED;
+    }
+    return 0;
+}
+HELPER(iterator_next)
+{
+    JSValue v;
+    AFTER(0);
+    v = JS_Call(ctx, sp[-3], sp[-4], 1, vc(sp - 1));
+    if (FAILED(v))
+        return 1;
+    set_value(ctx, &sp[-1], v);
+    return 0;
+}
+HELPER(iterator_call)
+{
+    JSValue method, v;
+    int flags = pc[1];
+    AFTER(1);
+    method = JS_GetProperty(ctx, sp[-4], (flags & 1) ? JS_ATOM_throw : JS_ATOM_return);
+    if (FAILED(method))
+        return 1;
+    if (JS_IsUndefined(method) || JS_IsNull(method)) {
+        sp[0] = JS_TRUE;
+        return 0;
+    }
+    v = JS_CallFree(ctx, method, sp[-4], (flags & 2) ? 0 : 1, (flags & 2) ? NULL : vc(sp - 1));
+    if (FAILED(v))
+        return 1;
+    set_value(ctx, &sp[-1], v);
+    sp[0] = JS_FALSE;
+    return 0;
+}
+HELPER(check_object)
+{
+    AFTER(0);
+    if (JS_IsObject(sp[-1]))
+        return 0;
+    JS_ThrowTypeErrorNotAnObject(ctx);
+    return 1;
+}
+HELPER(to_object)
+{
+    JSValue v;
+    AFTER(0);
+    if (JS_IsObject(sp[-1]))
+        return 0;
+    v = JS_ToObject(ctx, sp[-1]);
+    if (FAILED(v))
+        return 1;
+    set_value(ctx, &sp[-1], v);
+    return 0;
+}
+HELPER(to_propkey)
+{
+    int tag = T2_TAG(sp[-1]);
+    JSValue v;
+    AFTER(0);
+    if (pc[0] == OP_to_propkey2 && (JS_IsUndefined(sp[-2]) || JS_IsNull(sp[-2]))) {
+        js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
+        return 1;
+    }
+    if (tag == JS_TAG_INT || tag == JS_TAG_STRING || tag == JS_TAG_SYMBOL)
+        return 0;
+    v = JS_ToPropertyKey(ctx, sp[-1]);
+    if (FAILED(v))
+        return 1;
+    set_value(ctx, &sp[-1], v);
+    return 0;
+}
+HELPER(get_super_value)
+{
+    JSAtom atom;
+    JSValue v;
+    AFTER(0);
+    atom = JS_ValueToAtom(ctx, sp[-1]);
+    if (atom == JS_ATOM_NULL)
+        return 1;
+    v = JS_GetPropertyInternal(ctx, sp[-2], atom, sp[-3], false);
+    JS_FreeAtom(ctx, atom);
+    if (FAILED(v))
+        return 1;
+    JS_FreeValue(ctx, sp[-1]);
+    JS_FreeValue(ctx, sp[-2]);
+    set_value(ctx, &sp[-3], v);
+    return 0;
+}
+HELPER(get_private_field)
+{
+    JSValue v;
+    AFTER(0);
+    v = JS_GetPrivateField(ctx, sp[-2], sp[-1]);
+    JS_FreeValue(ctx, sp[-1]);
+    sp[-1] = JS_UNDEFINED;
+    set_value(ctx, &sp[-2], FAILED(v) ? JS_UNDEFINED : v);
+    return FAILED(v);
+}
+HELPER(put_private_field)
+{
+    int ret;
+    AFTER(0);
+    ret = JS_SetPrivateField(ctx, sp[-3], sp[-1], sp[-2]);
+    JS_FreeValue(ctx, sp[-3]);
+    JS_FreeValue(ctx, sp[-1]);
+    sp[-1] = sp[-2] = sp[-3] = JS_UNDEFINED;
+    return ret < 0;
+}
+HELPER(define_private_field)
+{
+    int ret;
+    AFTER(0);
+    ret = JS_DefinePrivateField(ctx, sp[-3], sp[-2], sp[-1]);
+    JS_FreeValue(ctx, sp[-2]);
+    sp[-1] = sp[-2] = JS_UNDEFINED;
+    return ret < 0;
+}
+HELPER(check_brand)
+{
+    int ret;
+    AFTER(0);
+    ret = JS_CheckBrand(ctx, sp[-2], sp[-1]);
+    if (!ret)
+        js_throw_evaluating(ctx, "Cannot access private method or acessor");
+    return ret <= 0;
+}
+HELPER(add_brand)
+{
+    AFTER(0);
+    if (JS_AddBrand(ctx, sp[-2], sp[-1]) < 0)
+        return 1;
+    JS_FreeValue(ctx, sp[-2]);
+    JS_FreeValue(ctx, sp[-1]);
+    return 0;
+}
+HELPER(delete) { AFTER(0); return js_operator_delete(ctx, sp) != 0; }
+HELPER(instanceof) { AFTER(0); return js_operator_instanceof(ctx, sp) != 0; }
+HELPER(private_in) { AFTER(0); return js_operator_private_in(ctx, sp) != 0; }
+HELPER(typeof)
+{
+    JSAtom atom = js_operator_typeof(ctx, sp[-1]);
+    set_value(ctx, &sp[-1], JS_AtomToString(ctx, atom));
+    return 0;
+}
+HELPER(unary)
+{
+    JSValue v = sp[-1];
+    int tag = T2_TAG(v);
+    AFTER(0);
+    switch (pc[0]) {
+    case OP_plus:
+        if (tag == JS_TAG_INT || tag == JS_TAG_FLOAT64)
+            return 0;
+        break;
+    case OP_neg:
+        if (tag == JS_TAG_INT && T2_INT(v) != 0 && T2_INT(v) != INT32_MIN) { sp[-1] = js_int32(-T2_INT(v)); return 0; }
+        if (tag == JS_TAG_INT) { sp[-1] = js_float64(-(double)T2_INT(v)); return 0; }
+        if (tag == JS_TAG_FLOAT64) { sp[-1] = js_float64(-JS_VALUE_GET_FLOAT64(v)); return 0; }
+        break;
+    case OP_not:
+        if (tag == JS_TAG_INT) { sp[-1] = js_int32(~T2_INT(v)); return 0; }
+        return js_not_slow(ctx, sp) != 0;
+    case OP_inc:
+        if (tag == JS_TAG_INT && T2_INT(v) != INT32_MAX) { sp[-1] = js_int32(T2_INT(v) + 1); return 0; }
+        break;
+    case OP_dec:
+        if (tag == JS_TAG_INT && T2_INT(v) != INT32_MIN) { sp[-1] = js_int32(T2_INT(v) - 1); return 0; }
+        break;
+    }
+    return js_unary_arith_slow(ctx, sp, pc[0]) != 0;
+}
+HELPER(post)
+{
+    int step = pc[0] == OP_post_inc ? 1 : -1, r;
+    AFTER(0);
+    if (T2_TAG(sp[-1]) == JS_TAG_INT && !__builtin_add_overflow(T2_INT(sp[-1]), step, &r)) {
+        sp[0] = js_int32(r);
+        return 0;
+    }
+    return js_post_inc_slow(ctx, sp, pc[0]) != 0;
+}
+HELPER(put_var)
+{
+    JSValue v = sp[-1];
+    AFTER(4);
+    sp[-1] = JS_UNDEFINED;
+    return JS_SetGlobalVar(ctx, get_u32(pc + 1), v, pc[0] - OP_put_var) < 0;
+}
+HELPER(shuffle)
+{
+    JSValue t, u;
+    switch (pc[0]) {
+    case OP_nip: JS_FreeValue(ctx, sp[-2]); sp[-2] = sp[-1]; break;
+    case OP_nip1: JS_FreeValue(ctx, sp[-3]); sp[-3] = sp[-2]; sp[-2] = sp[-1]; break;
+    case OP_dup1: sp[0] = sp[-1]; sp[-1] = js_dup(sp[-2]); break;
+    case OP_dup2: sp[0] = js_dup(sp[-2]); sp[1] = js_dup(sp[-1]); break;
+    case OP_dup3: sp[0] = js_dup(sp[-3]); sp[1] = js_dup(sp[-2]); sp[2] = js_dup(sp[-1]); break;
+    case OP_insert2: sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = js_dup(sp[0]); break;
+    case OP_insert3: sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = js_dup(sp[0]); break;
+    case OP_insert4: sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = sp[-4]; sp[-4] = js_dup(sp[0]); break;
+    case OP_perm3: t = sp[-2]; sp[-2] = sp[-3]; sp[-3] = t; break;
+    case OP_perm4: t = sp[-2]; sp[-2] = sp[-3]; sp[-3] = sp[-4]; sp[-4] = t; break;
+    case OP_perm5: t = sp[-2]; sp[-2] = sp[-3]; sp[-3] = sp[-4]; sp[-4] = sp[-5]; sp[-5] = t; break;
+    case OP_rot3l: t = sp[-3]; sp[-3] = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t; break;
+    case OP_rot3r: t = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = t; break;
+    case OP_rot4l: t = sp[-4]; sp[-4] = sp[-3]; sp[-3] = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t; break;
+    case OP_rot5l: t = sp[-5]; sp[-5] = sp[-4]; sp[-4] = sp[-3]; sp[-3] = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t; break;
+    case OP_swap: t = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t; break;
+    case OP_swap2: t = sp[-4]; u = sp[-3]; sp[-4] = sp[-2]; sp[-3] = sp[-1]; sp[-2] = t; sp[-1] = u; break;
+    }
+    return 0;
+}
+HELPER(close_loc) { close_lexical_var(ctx, t2_code_of(sf), sf, get_u16(pc + 1)); return 0; }
+HELPER(check_ctor)
+{
+    AFTER(0);
+    if (!JS_IsUndefined(sf->t2_new_target))
+        return 0;
+    char name[64];
+    js_copy_function_name(ctx, sf->cur_func, name, sizeof(name));
+    JS_ThrowTypeError(ctx, "Cannot call a class constructor%s%s without |new|", *name ? " " : "", name);
+    return 1;
+}
+HELPER(init_ctor)
+{
+    JSValue super, v;
+    AFTER(0);
+    if (JS_IsUndefined(sf->t2_new_target))
+        return t2h_check_ctor(ctx, sf, sp, pc);
+    super = JS_GetPrototype(ctx, sf->cur_func);
+    if (FAILED(super))
+        return 1;
+    v = JS_CallConstructor2(ctx, super, sf->t2_new_target, sf->t2_argc, sf->t2_argv);
+    JS_FreeValue(ctx, super);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(keep_thrown)
+{
+    sp[-1] = js_keep_thrown(ctx, sp[-1]);
+    set_value(ctx, &ctx->rt->exception_async_context, JS_UNDEFINED);
+    return 0;
+}
+HELPER(ref_init)
+{
+    JSValue *at = sf->closure_refs[get_u16(pc + 1)]->pvalue;
+    AFTER(2);
+    if (!JS_IsUninitialized(*at)) {
+        JS_ThrowReferenceErrorUninitialized2(ctx, t2_code_of(sf), get_u16(pc + 1), true);
+        return 1;
+    }
+    set_value(ctx, at, sp[-1]);
+    return 0;
+}
+HELPER(loc_init)
+{
+    JSValue *at = &sf->var_buf[get_u16(pc + 1)];
+    AFTER(2);
+    if (!JS_IsUninitialized(*at)) {
+        JS_ThrowReferenceError(ctx, "'super()' can't be called more than once in a constructor.");
+        return 1;
+    }
+    set_value(ctx, at, sp[-1]);
+    return 0;
+}
+
+static no_inline bool t2_in_known(JSContext *ctx, T2IC *ic, JSValueConst object, JSValueConst key)
+{
+    if (T2_TAG(object) == JS_TAG_OBJECT && (T2_TAG(key) == JS_TAG_SYMBOL || T2_TAG(key) == JS_TAG_STRING)) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        bool is_absent;
+        JSAtom atom;
+        T2Way *way = t2_way_of_key(ctx, ic, p, key);
+        if (way)
+            return way->holder != &t2_nothing;
+        atom = t2_name_of_key(ctx, key);
+        if (atom != JS_ATOM_NULL) {
+            JSValue *found = t2_find_shared(ctx, p, atom, ic, &is_absent);
+            return found && found != &t2_no_value;
+        }
+    }
+    return false;
+}
+
+/// `key in object`. Returns -1 after an exception, both operands are freed in any case.
+static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, JSValue *sp, T2IC *ic)
+{
+    if (t2_in_known(ctx, ic, sp[-1], sp[-2])) {
+        JS_FreeValue(ctx, sp[-1]);
+        JS_FreeValue(ctx, sp[-2]);
+        sp[-2] = JS_TRUE;
+        return 0;
+    }
+    sf->cur_pc = (uint8_t *)ic->pc;
+    return js_operator_in(ctx, sp);
+}
+
+HELPER(atom_value)
+{
+    JSValue v = JS_AtomToValue(ctx, get_u32(pc + 1));
+    AFTER(4);
+    sp[0] = FAILED(v) ? JS_UNDEFINED : v;
+    return FAILED(v);
+}
+HELPER(check_ctor_return)
+{
+    AFTER(0);
+    if (JS_IsObject(sp[-1])) {
+        sp[0] = JS_FALSE;
+        return 0;
+    }
+    if (!JS_IsUndefined(sp[-1])) {
+        char name[64];
+        js_copy_function_name(sf->t2_caller, sf->cur_func, name, sizeof(name));
+        JS_ThrowTypeError(sf->t2_caller, "Cannot return a non-object type in the constructor of a derived class%s%s.", *name ? " " : "", name);
+        return 1;
+    }
+    sp[0] = JS_TRUE;
+    return 0;
+}
+
+/// `value instanceof type` for an ordinary class or function. A way of the cache says that the shape of `type` leads to the
+/// built-in test, and where its `prototype` is. Only the test of `Function.prototype` counts, which no script can replace. A bound
+/// function can have the shape of a class, but its `prototype` says nothing.
+static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, JSValue *sp, T2IC *ic)
+{
+    if (T2_TAG(sp[-1]) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(sp[-1])->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+        JSObject *type = JS_VALUE_GET_OBJ(sp[-1]), *holder;
+        T2Way *way = NULL;
+        for (int w = 0; w < T2_WAYS && !way; w++)
+            if (type->shape == ic->way[w].shape)
+                way = &ic->way[w];
+        if (!way) {
+            uint32_t offset;
+            bool is_absent;
+            JSValue *test = t2_find(type, JS_ATOM_Symbol_hasInstance, &holder, &offset, &is_absent);
+            JSProperty *pr;
+            JSShapeProperty *prs = find_own_property(&pr, type, JS_ATOM_prototype);
+            if (test && holder == JS_VALUE_GET_OBJ(ctx->function_proto) && T2_TAG(*test) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(*test)->class_id == JS_CLASS_C_FUNCTION
+                && JS_VALUE_GET_OBJ(*test)->u.cfunc.c_function.generic == js_function_hasInstance && prs && !(prs->flags & JS_PROP_TMASK)) {
+                t2_remember(ctx->rt, ic, type->shape, holder, NULL, (char *)pr - (char *)type->prop, JS_ATOM_prototype);
+                for (int w = 0; w < T2_WAYS && !way; w++)
+                    if (type->shape == ic->way[w].shape)
+                        way = &ic->way[w];
+            }
+        }
+        if (way) {
+            JSValue wanted = *(JSValue *)((char *)type->prop + way->offset);
+            if (T2_TAG(wanted) == JS_TAG_OBJECT) {
+                bool result = false;
+                if (T2_TAG(sp[-2]) == JS_TAG_OBJECT) {
+                    JSObject *p = JS_VALUE_GET_OBJ(sp[-2]);
+                    for (;;) {
+                        JSObject *next = p->shape->proto;
+                        if (!next) {
+                            if (p->class_id == JS_CLASS_PROXY)
+                                goto general;
+                            break;
+                        }
+                        p = next;
+                        if (p == JS_VALUE_GET_OBJ(wanted)) {
+                            result = true;
+                            break;
+                        }
+                    }
+                }
+                JS_FreeValue(ctx, sp[-1]);
+                JS_FreeValue(ctx, sp[-2]);
+                sp[-2] = js_bool(result);
+                return 0;
+            }
+        }
+    }
+general:
+    sf->cur_pc = (uint8_t *)ic->pc;
+    return js_operator_instanceof(ctx, sp);
+}
+
+enum {
+    T2H_special_object, T2H_rest, T2H_push_this, T2H_closure, T2H_array_from, T2H_apply, T2H_regexp, T2H_get_super, T2H_private_symbol, T2H_set_name,
+    T2H_set_name_computed, T2H_set_proto, T2H_set_home_object, T2H_define_method, T2H_define_class, T2H_define_array_el, T2H_append,
+    T2H_copy_data_properties, T2H_for_in_start, T2H_for_in_next, T2H_for_of_start, T2H_iterator_get_value_done, T2H_iterator_close, T2H_iterator_next,
+    T2H_iterator_call, T2H_check_object, T2H_to_object, T2H_to_propkey, T2H_get_super_value, T2H_get_private_field, T2H_put_private_field,
+    T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
+    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_COUNT
+};
+
+static T2Helper *const t2_helpers[] = {
+    t2h_special_object, t2h_rest, t2h_push_this, t2h_closure, t2h_array_from, t2h_apply, t2h_regexp, t2h_get_super, t2h_private_symbol, t2h_set_name,
+    t2h_set_name_computed, t2h_set_proto, t2h_set_home_object, t2h_define_method, t2h_define_class, t2h_define_array_el, t2h_append,
+    t2h_copy_data_properties, t2h_for_in_start, t2h_for_in_next, t2h_for_of_start, t2h_iterator_get_value_done, t2h_iterator_close, t2h_iterator_next,
+    t2h_iterator_call, t2h_check_object, t2h_to_object, t2h_to_propkey, t2h_get_super_value, t2h_get_private_field, t2h_put_private_field,
+    t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
+    t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return,
+};
