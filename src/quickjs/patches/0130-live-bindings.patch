@@ -69,7 +69,7 @@
                      JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                      return -1;
                  }
-@@ -20839,10 +20854,13 @@
+@@ -20847,10 +20862,13 @@
                  pc += 2;
                  val = *var_refs[idx]->pvalue;
                  if (unlikely(JS_IsUninitialized(val))) {
