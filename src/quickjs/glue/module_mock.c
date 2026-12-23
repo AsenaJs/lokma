@@ -758,8 +758,8 @@ JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst import
 }
 
 /// For a file in `node_modules`. Vitest leaves packages to Node: it inlines only an ES module that Node would read as
-/// CommonJS. So a `require()` there, and an import of a module that Node reads as it is written, are no business of
-/// `vi.mock()`.
+/// CommonJS. So what a CommonJS module there asks for, and what an ES module does that Node reads as it is written, are
+/// no business of `vi.mock()`.
 static bool module_mock_is_outside_of_vitest(JSContext *ctx, JSValueConst importer, bool is_esm)
 {
     if (!is_esm)
@@ -777,8 +777,17 @@ static bool module_mock_is_outside_of_vitest(JSContext *ctx, JSValueConst import
     return is_esm_to_node;
 }
 
-/// What a module of a package gets for a key that `vi.mock()` or `vi.doMock()` has mocked: the original. Takes `key`.
-/// A module that was patched in place is the only instance there is.
+/// Whether what was loaded has become the mock, so that there is no other instance. A package, and what `vi.doMock()`
+/// mocks, stay the original for those who had it.
+static bool module_mock_is_only_instance(JSContext *ctx, LkInstance *instance)
+{
+    const ModuleMock *mock = module_mock_of(instance);
+    if (mock->function != MODULE_MOCK_VI || (!mock->patched && JS_IsUninitialized(instance->slots[MODULE_MOCK_COMMONJS])))
+        return false;
+    LkStringView specifier;
+    return lk_view(ctx, instance->slots[MODULE_MOCK_SPECIFIER], &specifier) && !module_mock_contains(&specifier, "/node_modules/");
+}
+
 JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
 {
     LkStringView view;
@@ -788,7 +797,7 @@ JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst 
     size_t mark = lk_scope_open(runtime);
     LkInstance *instance = module_mock_registered(ctx, key);
     ModuleMock *mock = instance ? module_mock_of(instance) : NULL;
-    if (mock && (mock->function == MODULE_MOCK_VI || mock->function == MODULE_MOCK_VI_DO) && !mock->patched
+    if (mock && (mock->function == MODULE_MOCK_VI || mock->function == MODULE_MOCK_VI_DO) && !module_mock_is_only_instance(ctx, instance)
         && module_mock_builtin_id(ctx, key) < 0 && module_mock_is_outside_of_vitest(ctx, importer, is_esm)) {
         LkValue original = module_mock_key_of_original(ctx, key);
         JS_FreeValue(ctx, key);

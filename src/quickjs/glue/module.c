@@ -3018,6 +3018,14 @@ static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSVa
     return module_string_take(ctx, &path);
 }
 
+/// Whether the loader has the source text of an ES module under `key`. It has none of a CommonJS module that calls
+/// `import()`, or a module that was made from its exports.
+static bool module_is_source_text(JSContext *ctx, JSAtom key)
+{
+    const ModuleEntry *entry = module_entry_of_key(module_state(ctx), key);
+    return entry && entry->definition && !entry->definition->init_func;
+}
+
 static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom referrer, bool is_statement, uint32_t *path_length)
 {
     *path_length = 0;
@@ -3078,7 +3086,7 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
     }
     if (isBunTest && referrer != JS_ATOM_NULL && !JS_HasException(ctx)) {
         JSValue from = JS_AtomToString(ctx, referrer);
-        resolved = lk_module_mock_package_import(ctx, resolved, from, true);
+        resolved = lk_module_mock_package_import(ctx, resolved, from, module_is_source_text(ctx, referrer));
         JS_FreeValue(ctx, from);
     }
     JSAtom key = JS_HasException(ctx) || JS_IsException(resolved) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, resolved);
