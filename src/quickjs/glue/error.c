@@ -1533,6 +1533,8 @@ static int error_define_function(JSContext *ctx, JSValueConst object, const char
 static int error_on_interrupt(JSContext *ctx, void *opaque)
 {
     ErrorRuntime *state = opaque;
+    if (unlikely(lk_sampler))
+        lk_sampler(ctx, false);
     if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel))
         return 0;
     JSC__JSGlobalObject__throwTerminationException(ctx);

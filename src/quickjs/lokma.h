@@ -68,6 +68,8 @@ typedef enum LkUnit {
     LK_UNIT_ATOMICS,
     LK_UNIT_FFI_CALLS,
     LK_UNIT_LANGUAGE,
+    LK_UNIT_MODULE_GRAPH,
+    LK_UNIT_PROFILER,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -105,6 +107,8 @@ typedef struct LkRuntime {
 
 typedef struct LkContext {
     JSContext *ctx;
+    struct LkContext *host;
+    JSContext *host_ctx;
     LkRuntime *runtime;
     void *bun_vm;
     bool is_retired;
@@ -195,6 +199,11 @@ _Static_assert(sizeof(LkStringImpl) == 24, "the layout of WTFStringImplStruct in
 _Static_assert(sizeof(BunString) == 24, "the layout of String in src/bun_core/string/mod.rs");
 
 extern _Thread_local LkRuntime *lk_thread_runtime;
+
+/// Set by the profiler while it samples this thread: called at each poll for interrupts and around native functions.
+extern _Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
+/// Set by the profiler while somebody watches the collections that Bun starts: called before and after each.
+extern _Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
 
 static inline LkRuntime *lk_runtime_of(JSRuntime *rt)
 {
@@ -316,6 +325,20 @@ JSRuntime *lk_runtime_create(void *bun_vm);
 int64_t lk_runtime_destroy(JSRuntime *rt);
 JSContext *lk_context_create(JSRuntime *rt, void *bun_vm);
 void lk_context_destroy(JSContext *ctx);
+
+/// A second context for the program of `host`: the same global object, intrinsics and state of the units, but its own
+/// registry of modules, its own `LK_UNIT_MODULE` and `LK_UNIT_MODULE_GRAPH` state, and `scope` as the object that holds
+/// the lexical variables of its code. With `JS_UNDEFINED` it shares that of `host`. A module graph runs in one. The
+/// caller owns the reference, `lk_context_release` gives it back.
+JSContext *lk_context_share(JSContext *host, JSValueConst scope);
+void lk_context_release(JSContext *ctx);
+
+/// The context that `ctx` shares its program with, or `ctx` itself.
+static inline JSContext *lk_context_host(JSContext *ctx)
+{
+    LkContext *context = (LkContext *)JS_GetContextOpaque(ctx);
+    return context && context->host ? context->host_ctx : ctx;
+}
 void *lk_state(JSContext *ctx, LkUnit unit, const LkStateOps *ops);
 void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops);
 

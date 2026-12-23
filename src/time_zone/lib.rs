@@ -95,6 +95,92 @@ impl Zone {
         let is_after = before != after && !fits(before) && fits(after);
         local.saturating_sub(if is_after { after } else { before })
     }
+
+    /// The offsets with which clocks showed `local`, the one of the earlier time first. Both are `None` if the clocks
+    /// skipped it.
+    pub fn offsets_of_local(&self, local: i64) -> [Option<i32>; 2] {
+        let start = self.offset_at(local.saturating_sub(2 * DAY));
+        let after_changes = self.changes_around_local(local).map(|change| self.offset_at(change));
+        let (mut most, mut least) = (None, None);
+        for offset in core::iter::once(start).chain(after_changes) {
+            if self.offset_at(local.saturating_sub(i64::from(offset))) == offset {
+                most = most.max(Some(offset));
+                least = Some(least.map_or(offset, |least: i32| least.min(offset)));
+            }
+        }
+        [most, least.filter(|&least| Some(least) != most)]
+    }
+
+    /// The change at which clocks skipped `local`: its time, the offset before it and the one after it.
+    pub fn gap_of_local(&self, local: i64) -> Option<(i64, i32, i32)> {
+        self.changes_around_local(local).find_map(|change| {
+            let before = self.offset_at(change.saturating_sub(1));
+            let after = self.offset_at(change);
+            let skipped = change.saturating_add(i64::from(before))..change.saturating_add(i64::from(after));
+            skipped.contains(&local).then_some((change, before, after))
+        })
+    }
+
+    /// The changes that can decide what clocks showed at `local`, in ascending order. No offset is as large as two days.
+    fn changes_around_local(&self, local: i64) -> impl Iterator<Item = i64> + '_ {
+        let end = local.saturating_add(2 * DAY);
+        let first = self.change_after(local.saturating_sub(2 * DAY));
+        core::iter::successors(first, |&change| self.change_after(change))
+            .take_while(move |&change| change <= end)
+    }
+
+    fn is_change(&self, time: i64) -> bool {
+        self.offset_at(time) != self.offset_at(time.saturating_sub(1))
+    }
+
+    /// The changes that the rule makes in the years around `time`.
+    fn rule_changes_around(&self, time: i64) -> impl Iterator<Item = i64> + '_ {
+        let summer = self.rule.as_ref().and_then(|rule| Some((rule.standard, rule.summer.as_ref()?)));
+        let year = Date::of_day(time.div_euclid(DAY)).year;
+        let last = self.changes.last().map_or(i64::MIN, |&(from, _)| from);
+        summer
+            .into_iter()
+            .flat_map(move |(standard, summer)| {
+                (year - 2..=year + 2).flat_map(move |year| {
+                    [
+                        summer.start.in_year(year) - i64::from(standard),
+                        summer.end.in_year(year) - i64::from(summer.offset),
+                    ]
+                })
+            })
+            .filter(move |&change| change > last && self.is_change(change))
+    }
+
+    /// The first time after `time` at which the offset changes.
+    pub fn change_after(&self, time: i64) -> Option<i64> {
+        let next = self.changes.partition_point(|&(from, _)| from <= time);
+        let from_file = self.changes[next..]
+            .iter()
+            .map(|&(from, _)| from)
+            .find(|&from| self.is_change(from));
+        from_file.or_else(|| {
+            let last = self.changes.last().map_or(time, |&(from, _)| from.max(time));
+            self.rule_changes_around(last)
+                .filter(|&change| change > time)
+                .min()
+        })
+    }
+
+    /// The last time before `time` at which the offset changed.
+    pub fn change_before(&self, time: i64) -> Option<i64> {
+        let from_rule = self
+            .rule_changes_around(time)
+            .filter(|&change| change < time)
+            .max();
+        from_rule.or_else(|| {
+            let past = self.changes.partition_point(|&(from, _)| from < time);
+            self.changes[..past]
+                .iter()
+                .rev()
+                .map(|&(from, _)| from)
+                .find(|&from| self.is_change(from))
+        })
+    }
 }
 
 /// One of the two parts of a zone file. The first has times of 4 bytes, for programs from before the second.

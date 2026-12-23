@@ -225,6 +225,7 @@ static const LkLazyProperty vm_globals[] = { VM_GLOBALS(F, F, V, V, O, C) };
 
 #define L(name, setter) { #name, LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { Bun__Bindgen__GlobalScopeMemberFunction__##name, Bun__Bindgen__GlobalScopeMemberFunction__##setter } }
 static const LkLazyProperty vm_more_globals[] = {
+    { "Temporal", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_temporal_object },
     { "ShadowRealm", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_shadow_realm_constructor },
     { "console", LK_LAZY_OBJECT, VM_HIDDEN, 0, .object = LK_REALM_CONSOLE },
     L(onmessage, setOnmessage),
@@ -938,9 +939,13 @@ static void vm_collect(JSRuntime *rt)
         return;
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
+    if (unlikely(lk_collection_observer))
+        lk_collection_observer(rt, false);
     JS_RunGC(rt);
     lk_scope_close(runtime, mark);
     vm_begin_cycle(rt, vm);
+    if (unlikely(lk_collection_observer))
+        lk_collection_observer(rt, true);
 }
 
 /// The engine sets the threshold anew when it collects by itself, so another threshold means another cycle.
@@ -1258,7 +1263,8 @@ bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
 
 JSContext *lk_realm_default(JSContext *ctx)
 {
-    return vm_realm(ctx)->is_bun ? ctx : vm_runtime(ctx->rt)->realm;
+    VmRealm *realm = vm_realm(ctx);
+    return realm->is_bun ? realm->ctx : vm_runtime(ctx->rt)->realm;
 }
 
 bool lk_realm_is_main(JSContext *ctx)
@@ -1269,7 +1275,8 @@ bool lk_realm_is_main(JSContext *ctx)
 
 bool lk_realm_is_retired(JSContext *ctx)
 {
-    return lk_context(ctx)->is_retired;
+    LkContext *context = lk_context(ctx);
+    return context->host ? context->host->is_retired : context->is_retired;
 }
 
 void lk_realm_derive(JSContext *derived, JSContext *from)
@@ -1334,7 +1341,7 @@ JSContext *Zig__GlobalObject__fromValue(LkValue value)
 JSContext *Zig__GlobalObject__fromReceiver(JSContext *ctx, LkValue receiver)
 {
     if (receiver == LK_UNDEFINED || receiver == LK_NULL)
-        return vm_realm(ctx)->is_bun ? ctx : NULL;
+        return vm_realm(ctx)->is_bun ? vm_realm(ctx)->ctx : NULL;
     return Zig__GlobalObject__fromValue(receiver);
 }
 
@@ -2297,7 +2304,8 @@ static bool vm_define_globals(JSContext *ctx)
     JSValue setter = lk_new_host_function(ctx, "set", 0, vm_set_self, false);
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
-        && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0;
+        && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
+        && lk_temporal_define_date(ctx);
 }
 
 /// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the
@@ -2459,7 +2467,11 @@ void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
         JSContext *derived = list_entry(el, JSContext, link);
-        if (lk_context(derived) && vm_realm(derived)->derived_from == serial)
+        if (!lk_context(derived))
+            continue;
+        if (lk_context_host(derived) == ctx && derived != ctx)
+            lk_drop_jobs_of(ctx->rt, derived);
+        else if (vm_realm(derived)->derived_from == serial)
             vm_retire(derived);
     }
 }

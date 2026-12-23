@@ -997,6 +997,19 @@ static bool promise_job_is_retired(LkRuntime *runtime, const JSJobEntry *job)
     return promise_realm_is_retired(promise_realm_of_function(runtime, job->ctx, function));
 }
 
+/// What a job lets escape is reported in the context of its `Bun.ModuleGraph`, whose `onError` takes it.
+static void promise_report_of_job(JSContext *ctx, PromiseState *state, JSValue error, JSValueConst of_job)
+{
+    if (!state->graphs || state->graphs->of_context(ctx, lk_peek(of_job), NULL) == LK_EMPTY) {
+        promise_report(ctx, error);
+        return;
+    }
+    JSValue previous = JS_GetAsyncContext(ctx->rt);
+    JS_SetAsyncContext(ctx->rt, js_dup(of_job));
+    promise_report(ctx, error);
+    JS_SetAsyncContext(ctx->rt, previous);
+}
+
 static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
 {
     JSContext *ctx = JS_DupContext(JS_GetPendingJobContext(runtime->rt));
@@ -1004,16 +1017,18 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
     JSContext *ran;
     const void *outer_derived = state->derived_by_job;
     state->derived_by_job = promise_derived_by(list_entry(runtime->rt->job_list.next, JSJobEntry, link));
+    JSValue of_job = state->graphs ? js_dup(list_entry(runtime->rt->job_list.next, JSJobEntry, link)->async_context) : JS_UNDEFINED;
     state->running_jobs++;
     int result = JS_ExecutePendingJob(runtime->rt, &ran);
     state->derived_by_job = outer_derived;
     if (result < 0 && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
-        promise_report(ctx, JS_GetException(ctx));
+        promise_report_of_job(ctx, state, JS_GetException(ctx), of_job);
     if (!JS_IsUninitialized(state->escaped)) {
         JSValue escaped = state->escaped;
         state->escaped = JS_UNINITIALIZED;
-        promise_report(ctx, escaped);
+        promise_report_of_job(ctx, state, escaped, of_job);
     }
+    JS_FreeValue(ctx, of_job);
     if (!JS_HasException(ctx))
         promise_run_ticks_of_new_queue(state);
     state->running_jobs--;
