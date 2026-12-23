@@ -7,7 +7,7 @@
 use core::cell::OnceCell;
 use core::ffi::{CStr, c_char};
 
-use bun_core::strings;
+use bun_core::{Utf8Bytes, strings};
 use bun_options_types::standalone_path::is_bun_standalone_file_path;
 use bun_paths::Path;
 use bun_removable_features::{Feature, RemovableFeatureState};
@@ -22,15 +22,7 @@ use crate::web_worker::Unresolved;
 use crate::{JSGlobalObject, JSValue, ResolveMessage};
 
 /// Specifiers that name a module by themselves. The loader reads them, or says what is wrong with them.
-const WHOLE_NAMES: [&[u8]; 7] = [
-    b"data:",
-    b"node:",
-    b"bun:",
-    b"macro:",
-    b"http://",
-    b"https://",
-    b"//",
-];
+const WHOLE_NAMES: [&[u8]; 5] = [b"data:", b"macro:", b"http://", b"https://", b"//"];
 
 /// What the resolver tries behind a name.
 const EXTENSIONS: [&[u8]; 9] = [
@@ -157,6 +149,16 @@ fn is_installed(folder: &[u8], specifier: &[u8]) -> bool {
 
 fn kind_of(path: &bun_core::ZStr) -> Option<ExistsAtType> {
     bun_sys::exists_at_type(Fd::cwd(), path).ok()
+}
+
+/// The text of the module of the executable at `path`, for the source line that a printed error shows.
+pub(crate) fn text_of(vm: &VirtualMachine, path: &bun_core::String) -> Utf8Bytes<'static> {
+    let path = path.to_utf8();
+    let graph = vm.standalone_module_graph;
+    match graph.and_then(|graph| graph.find(path.slice())) {
+        Some(file) => file.to_wtf_string().into_utf8(),
+        None => Utf8Bytes::EMPTY,
+    }
 }
 
 /// The file that `Bun.cron` is to run, from the folder of the file that asks for it.
