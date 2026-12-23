@@ -118,7 +118,6 @@ const patterns = {
       "src/runtime/bake/*.cpp",
       "src/boringssl_sys/*.cpp",
       "src/uws_sys/*.cpp",
-      "src/boringssl_sys/*.cpp",
       "src/simdutf_sys/*.cpp",
       "src/jsc/bindings/vm/*.cpp",
       "packages/bun-usockets/src/*.cpp",
