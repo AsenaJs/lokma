@@ -201,6 +201,7 @@ function answersOf({ text, cppClass }: WebCoreClass, name: string, seen: Set<str
     if (!line.endsWith(";")) return null;
     // One of two values: only where both throw is it plain what the line answers.
     if (line.includes(" ? ") && /\btoJS|\bencode\(|\bjs[A-Z]\w*\(/.test(line)) return null;
+    // A receiver of another class is answered with something else than a throw.
     if (line.includes("CastedThisErrorBehavior::") && !/CastedThisErrorBehavior::(?:Assert|Throw)\b/.test(line))
       return null;
     const conversions = Array.from(line.matchAll(/\btoJS(?:NewlyCreated)?</g));
@@ -212,6 +213,7 @@ function answersOf({ text, cppClass }: WebCoreClass, name: string, seen: Set<str
       }
       continue;
     }
+    // JSDOMOperationReturningPromise.h: the promise is made ahead of the body and answered whatever the body does. A receiver of another class rejects it.
     if (/\bIDLOperationReturningPromise<\w+>::call\w*</.test(line)) {
       answers.idlTypes.push("IDLPromise<IDLAny>");
       continue;
@@ -273,6 +275,7 @@ function typeProvenBy(idlType: string, context: TypeContext): b.TableType | null
   if (name === "IDLNull") return b.strictNull;
   if (name === "IDLBoolean") return b.bool;
   if (numberTypes.has(name)) return b.f64;
+  // JSDOMConvertEnumeration.h: the text of the enumerator.
   if (stringTypes.has(name) || name === "IDLEnumeration") return b.string;
   if (name === "IDLAtomStringAdaptor" || name === "IDLRequiresExistingAtomStringAdaptor") return proven[0];
   if (name === "IDLNullable") return proven[0] === null ? null : b.union(proven[0], b.strictNull);
@@ -284,8 +287,10 @@ function typeProvenBy(idlType: string, context: TypeContext): b.TableType | null
     const builtinClass = context.classOfInterface.get(typeArguments[0]);
     return builtinClass === undefined ? null : b.instance(builtinClass);
   }
+  // JSDOMConvertSequences.h: constructArray() over the converted values, at each call.
   if (name === "IDLSequence")
     return proven[0] === null ? null : b.instance("Array").holding({ element: proven[0] }).fresh;
+  // The promise is there. What it is settled with is made later, elsewhere.
   if (name === "IDLPromise") return b.instance("Promise").holding({ value: b.any, reason: b.any });
   return null;
 }
