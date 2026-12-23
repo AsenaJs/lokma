@@ -194,21 +194,35 @@ static JSValue bake_evaluate(JSContext *ctx, BunString *source, const char *url)
     return result;
 }
 
+/// The `import.meta` of the server runtime. Its `bakeBuiltin` gives the namespace of a built-in module, which
+/// `ImportMetaObject.cpp` had on a prototype of its own for `bake:` keys.
+static JSValue bake_runtime_meta(JSContext *ctx)
+{
+    JSValue url = JS_NewString(ctx, BAKE_SERVER_RUNTIME);
+    JSValue meta = JS_IsException(url) ? JS_EXCEPTION : lk_module_import_meta(ctx, url);
+    JS_FreeValue(ctx, url);
+    if (JS_IsException(meta))
+        return meta;
+    LkValue require = lk_builtin_function(ctx, "requireESM");
+    if (require != LK_EMPTY && JS_DefinePropertyValueStr(ctx, meta, "bakeBuiltin", lk_dup(require), JS_PROP_ENUMERABLE) >= 0)
+        return meta;
+    JS_FreeValue(ctx, meta);
+    return JS_EXCEPTION;
+}
+
 /// The server bundle is a function of `separateSSRGraph` and of the `import.meta` of the runtime.
 LkValue BakeLoadInitialServerCode(JSContext *ctx, BunString source, bool separate_ssr_graph)
 {
     JSValue function = bake_evaluate(ctx, &source, BAKE_SERVER_RUNTIME);
     if (JS_IsException(function))
         return LK_EMPTY;
-    JSValue url = JS_NewString(ctx, BAKE_SERVER_RUNTIME);
-    JSValue meta = JS_IsException(url) ? JS_EXCEPTION : lk_module_import_meta(ctx, url);
+    JSValue meta = bake_runtime_meta(ctx);
     JSValue result = JS_EXCEPTION;
     if (!JS_IsException(meta)) {
         JSValueConst arguments[] = { js_bool(separate_ssr_graph), meta };
         result = JS_Call(ctx, function, JS_UNDEFINED, 2, arguments);
         JS_FreeValue(ctx, meta);
     }
-    JS_FreeValue(ctx, url);
     JS_FreeValue(ctx, function);
     return lk_own(ctx, result);
 }

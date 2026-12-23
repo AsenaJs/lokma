@@ -112,6 +112,8 @@ LkValue JSC__JSModuleLoader__loadAndEvaluateModule(JSContext *context, const Bun
 
 LkValue lk_builtin_function(JSContext *context, const char *name)
 {
+    if (strcmp(name, "requireESM") == 0)
+        return js("(function (id) { return 'namespace of ' + id; })");
     return js("(function (...all) { return Promise.resolve(all.join()); })");
 }
 
@@ -129,6 +131,8 @@ static void the_server_bundle_is_called_with_its_meta(void)
     CHECK(result != LK_EMPTY);
     give("loaded", result);
     CHECK(holds("loaded.join() === 'true,bake://server-runtime.js'"));
+    give("builtin", BakeLoadInitialServerCode(ctx, owned_text("(function (separate, meta) { return meta.bakeBuiltin('node:fs'); })"), true));
+    CHECK(holds("builtin === 'namespace of node:fs'"));
     CHECK(BakeLoadInitialServerCode(ctx, owned_text("(function () { throw new RangeError('no'); })"), false) == LK_EMPTY);
     CHECK(threw("RangeError"));
     CHECK(BakeLoadInitialServerCode(ctx, owned_text("("), false) == LK_EMPTY);
