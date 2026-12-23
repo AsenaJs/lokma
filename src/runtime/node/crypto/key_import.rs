@@ -177,6 +177,8 @@ fn import_okp_or_akp_jwk<'a>(
         .ok_or_else(|| invalid_jwk(heap, invalid_message))
 }
 
+const PQC_PREFIXES: [&[u8]; 3] = [b"ml-dsa-", b"ml-kem-", b"slh-dsa-"];
+
 enum RawImportSupport {
     Supported(AsymmetricKeyType),
     /// `ed448` and `x448`
@@ -194,13 +196,10 @@ impl RawImportSupport {
             Some(key_type) => return Some(Self::Supported(key_type)),
             None => {}
         }
-        let slh_dsa_bits = (name.strip_prefix(b"slh-dsa-sha2-"))
-            .or_else(|| name.strip_prefix(b"slh-dsa-shake-"))
-            .and_then(|rest| rest.strip_suffix(b"f").or_else(|| rest.strip_suffix(b"s")));
-        match (name, slh_dsa_bits) {
-            (b"rsa-pss", _) => Some(Self::NoRawFormat),
-            (b"ed448" | b"x448", _) => Some(Self::UnavailableOkp),
-            (b"ml-kem-512", _) | (_, Some(b"128" | b"192" | b"256")) => Some(Self::UnavailablePqc),
+        match name {
+            b"rsa-pss" => Some(Self::NoRawFormat),
+            b"ed448" | b"x448" => Some(Self::UnavailableOkp),
+            _ if PQC_PREFIXES.iter().any(|it| name.starts_with(it)) => Some(Self::UnavailablePqc),
             _ => None,
         }
     }
@@ -216,7 +215,8 @@ fn validate_raw_key_import_format<'a>(
         Some(RawImportSupport::Supported(key_type)) => Some(key_type),
         Some(RawImportSupport::UnavailableOkp) => None,
         Some(RawImportSupport::UnavailablePqc) => {
-            let message = format_args!("Unsupported key type");
+            let message =
+                format_args!("The argument 'key' Unsupported key type. Received undefined");
             return Err(heap.error_with_code(ErrorCode::INVALID_ARG_VALUE, message));
         }
         Some(RawImportSupport::NoRawFormat) => {
@@ -258,12 +258,12 @@ pub(super) fn import_raw<'a>(
         None
     };
     let heap = &cx.heap;
-    let data = data.to_byte_source(heap)?;
+    let mut data = data.to_byte_source(heap)?;
     check_size_int32(heap, data.len(), KEY_DATA_TOO_BIG)?;
     let key_type = validate_raw_key_import_format(heap, type_name, format)?;
     let nid = curve.map(|it| curve_nid_by_name(heap, it)).transpose()?;
     let is_public = format == KeyFormatName::RawPublic;
-    let data = data.as_slice();
+    let data = data.copy_if_buffer()?;
     let _pop = MarkPopErrorOnReturn::new();
     let key = match (nid, key_type) {
         (Some(nid), _) if is_public => ec::import_raw_public(nid, data),

@@ -50,22 +50,24 @@ impl SecretKeyGenJob {
             [("hmac", SecretKeyType::Hmac), ("aes", SecretKeyType::Aes)];
         const LENGTH_OPTION: &str = "options.length";
         let r#type = cx.validate_string(r#type, &"type")?;
-        let length = cx
-            .validate_object(options, &"options")?
-            .get_named(cx, "length")?;
+        let options = cx.validate_object(options, &"options")?;
         let bits = match find_one_of(&cx.heap, r#type.as_value(), &SECRET_KEY_TYPES)? {
             Some(SecretKeyType::Hmac) => {
+                let length = options.get_named(cx, "length")?;
                 cx.validate_integer(length, &LENGTH_OPTION, 8..=i32::MAX.into())? as usize
             }
-            Some(SecretKeyType::Aes) => match length.to_js().get_number() {
-                Some(bits @ (128.0 | 192.0 | 256.0)) => bits as usize,
-                _ => {
-                    let message = format_args!(
-                        "The property '{LENGTH_OPTION}' must be one of: 128, 192, 256"
-                    );
-                    return Err((cx.heap).error_with_code(ErrorCode::INVALID_ARG_VALUE, message));
+            Some(SecretKeyType::Aes) => {
+                match options.get_named(cx, "length")?.to_js().get_number() {
+                    Some(bits @ (128.0 | 192.0 | 256.0)) => bits as usize,
+                    _ => {
+                        let message = format_args!(
+                            "The property '{LENGTH_OPTION}' must be one of: 128, 192, 256"
+                        );
+                        let code = ErrorCode::INVALID_ARG_VALUE;
+                        return Err(cx.heap.error_with_code(code, message));
+                    }
                 }
-            },
+            }
             None => return Err(unsupported_type(cx, r#type)),
         };
         Ok(Self {
@@ -228,8 +230,8 @@ fn parse_dh_params<'a>(
     options: JsLocal<'a, JSObject>,
 ) -> Result<'a, KeyPairParams> {
     let group = options.get_named(cx, "group")?;
-    let prime = options.get_named(cx, "prime")?;
     let prime_length = options.get_named(cx, "primeLength")?;
+    let prime = options.get_named(cx, "prime")?;
     let generator = options.get_named(cx, "generator")?;
     if !group.is_undefined_or_null() {
         let conflicting = [
@@ -290,7 +292,7 @@ fn parse_optional_key_encoding<'a, T>(
 ) -> Result<'a, Option<T>> {
     if value.is_undefined_or_null() {
         Ok(None)
-    } else if value.as_non_callable_object().is_some() {
+    } else if value.downcast::<JSObject>().is_some() {
         parse(cx, value, key_type, name).map(Some)
     } else {
         Err(cx.invalid_arg_value(&name, value))
@@ -318,7 +320,7 @@ impl KeyPairGenJob {
             ("dh", parse_dh_params),
         ];
         let r#type = cx.validate_string(r#type, &"type")?;
-        let options_object = cx.validate_optional_object(options, &"options")?;
+        let options_object = options.downcast::<JSObject>();
         let key_type = r#type.with_first_characters(&cx.heap, AsymmetricKeyType::from_name)?;
         let public_key_encoding = get_named_or_undefined(cx, options_object, "publicKeyEncoding")?;
         let private_key_encoding =
@@ -339,6 +341,9 @@ impl KeyPairGenJob {
                 parse_private_key_encoding,
             )?,
         };
+        if !options.is_undefined() {
+            cx.validate_object(options, &"options")?;
+        }
         let parse_params = find_one_of(&cx.heap, r#type.as_value(), &PARSERS)?;
         let is_curve_448 =
             r#type.with_first_characters(&cx.heap, |it| matches!(it, b"ed448" | b"x448"))?;

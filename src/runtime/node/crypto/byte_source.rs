@@ -127,7 +127,6 @@ impl<'a> StringOrBufferSource<'a> {
         cx: &mut JsScope<'a>,
         data: JsLocal<'a>,
         encoding: JsLocal<'a>,
-        caller: CalledFrom,
     ) -> Result<'a, Self> {
         if let Some(view) = data.downcast::<JSArrayBufferView>() {
             return Ok(view.upcast::<BufferSource>().into());
@@ -135,7 +134,7 @@ impl<'a> StringOrBufferSource<'a> {
         match (data.as_string(), encoding.as_string()) {
             (Some(text), None) => Ok(Self::from_string(text, Encoding::Utf8)),
             (Some(text), Some(encoding_name)) => {
-                let encoding = validate_encoding(cx, text, encoding_name, caller)?;
+                let encoding = validate_encoding(cx, text, encoding_name)?;
                 Ok(Self::from_string(text, encoding))
             }
             (None, _) => {
@@ -205,6 +204,27 @@ impl<'a> StringOrBufferSource<'a> {
         let result = f(bytes);
         self.value.keep_alive();
         Ok(result)
+    }
+
+    /// Refuses a string whose UTF-8 form as a whole is longer than `INT_MAX`, which the check of
+    /// each piece of [`for_each_chunk`](Self::for_each_chunk) does not see.
+    pub(super) fn check_utf8_length_int32(
+        self,
+        heap: &JsHeap<'a>,
+        too_long_message: &str,
+    ) -> Result<'a, ()> {
+        if self.encoding != Encoding::Utf8 {
+            return Ok(());
+        }
+        let BufferOrString::String(text) = self.buffer_or_string() else {
+            return Ok(());
+        };
+        let text = text.view(heap)?;
+        let units = text.to_encoded_slice();
+        if units.len > i32::MAX as usize / MAX_UTF8_BYTES_PER_UTF16_UNIT {
+            check_size_int32(heap, units.utf8_byte_length(), too_long_message)?;
+        }
+        Ok(())
     }
 
     pub(super) fn check_size_int32_and_copy(
@@ -288,10 +308,9 @@ fn validate_encoding<'a>(
     cx: &mut JsScope<'a>,
     text: Text<'a>,
     encoding_name: Text<'a>,
-    caller: CalledFrom,
 ) -> Result<'a, Encoding> {
     let encoding = encoding_by_name(&cx.heap, encoding_name)?.unwrap_or(Encoding::Utf8);
-    if encoding == Encoding::Hex && caller == CalledFrom::PublicMethod {
+    if encoding == Encoding::Hex {
         let len = text.view(&cx.heap)?.length();
         if len % 2 != 0 {
             let reason = format_args!("is invalid for data of length {len}");

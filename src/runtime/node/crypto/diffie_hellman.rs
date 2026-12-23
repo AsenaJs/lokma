@@ -24,8 +24,8 @@ use super::key_input::{KeyInputContext, PreparedAsymmetricKey, invalid_key_objec
 use super::key_object::KeyObject;
 use super::string_bytes::{encode_with_encoding_value, encoding_by_name};
 use super::util::{
-    POINT_FORMS, Text, check_size_int32, crypto_error_or_operation_failed, find_one_of,
-    invalid_curve, operation_failed, take_crypto_error_or,
+    POINT_FORMS, Text, check_size_int32, find_one_of, invalid_curve, operation_failed,
+    take_crypto_error_or,
 };
 
 #[cold]
@@ -80,7 +80,11 @@ enum SizeOrKey<'a> {
 
 enum Generator<'a> {
     Number(i32),
-    Bytes(StringOrBufferSource<'a>),
+    /// A string or a buffer, decoded only once the prime has been.
+    Bytes {
+        value: JsLocal<'a>,
+        encoding: JsLocal<'a>,
+    },
 }
 
 #[cold]
@@ -260,10 +264,11 @@ impl DiffieHellmanBase {
             Generator::Number(dh::STANDARD_GENERATOR as i32)
         } else if generator.to_js().is_number() {
             Generator::Number(cx.validate_int32(generator, &"generator", i32::MIN..)?)
-        } else if let Some(bytes) =
-            StringOrBufferSource::from_js(&cx.heap, generator, generator_encoding.as_string())?
-        {
-            Generator::Bytes(bytes)
+        } else if generator.as_string().is_some() || generator.as_buffer_source().is_some() {
+            Generator::Bytes {
+                value: generator,
+                encoding: generator_encoding,
+            }
         } else {
             return Err(cx.invalid_arg_type(
                 &"generator",
@@ -288,7 +293,7 @@ impl DiffieHellmanBase {
                 put_error(ERR_LIB_BN, BN_R_BITS_TOO_SMALL);
                 return Err(take_crypto_error_or(cx, "Invalid prime length"));
             }
-            (SizeOrKey::Size(_), Generator::Bytes(_)) => {
+            (SizeOrKey::Size(_), Generator::Bytes { .. }) => {
                 return Err(
                     heap.invalid_arguments(format_args!("Second argument must be an int32"))
                 );
@@ -307,9 +312,15 @@ impl DiffieHellmanBase {
                     prime.ok_or_else(|| invalid_arg_value_with_message(heap, "Invalid prime"))?;
                 let generator = match generator {
                     Generator::Number(number) => OwnedBignum::from_u64(number.max(0) as u64),
-                    Generator::Bytes(bytes) => bytes
-                        .throw_if_detached(heap)?
-                        .to_bignum(heap, "generator is too big")?,
+                    Generator::Bytes { value, encoding } => {
+                        let encoding = encoding.as_string();
+                        StringOrBufferSource::from_js(heap, value, encoding)?
+                            .ok_or_else(|| {
+                                invalid_arg_value_with_message(heap, "Invalid generator")
+                            })?
+                            .throw_if_detached(heap)?
+                            .to_bignum(heap, "generator is too big")?
+                    }
                 };
                 let generator = generator
                     .ok_or_else(|| invalid_arg_value_with_message(heap, "Invalid generator"))?;
@@ -420,9 +431,27 @@ fn parse_point_form<'a>(
     if !format.to_boolean() {
         return Ok(PointConversionForm::Uncompressed);
     }
+    let format = format.to_string(cx)?.as_value();
     find_one_of(&cx.heap, format, &POINT_FORMS)?.ok_or_else(|| {
         let code = ErrorCode::CRYPTO_ECDH_INVALID_FORMAT;
         cx.error_with_code_appending(code, "Invalid ECDH format: ", format)
+    })
+}
+
+#[cold]
+fn missing_ecdh_key<'a>(heap: &JsHeap<'a>, message: &str) -> Error<'a> {
+    heap.error_with_code(ErrorCode::CRYPTO_INVALID_STATE, format_args!("{message}"))
+}
+
+/// An absent key and an explicit `undefined` get different errors.
+fn required_key_argument<'a>(
+    cx: &mut JsScope<'a>,
+    args: &[JsLocal<'a>],
+    method: &str,
+) -> Result<'a, JsLocal<'a>> {
+    args.first().copied().ok_or_else(|| {
+        let message = format_args!("ECDH.prototype.{method} requires a key argument");
+        cx.heap.error_with_code(ErrorCode::MISSING_ARGS, message)
     })
 }
 
@@ -506,10 +535,11 @@ impl ECDH {
     pub(crate) fn compute_secret<'a>(
         &self,
         cx: &mut JsScope<'a>,
-        key: JsLocal<'a>,
-        input_encoding: JsLocal<'a>,
-        output_encoding: JsLocal<'a>,
+        args: &[JsLocal<'a>],
     ) -> Result<'a, JsLocal<'a>> {
+        let key = required_key_argument(cx, args, "computeSecret")?;
+        let [input_encoding, output_encoding] =
+            [1, 2].map(|index| args.get(index).copied().unwrap_or(JsLocal::UNDEFINED));
         let key = get_array_buffer_or_view(cx, key, &"key", input_encoding.as_string())?
             .throw_if_detached(&cx.heap)?;
         let secret = {
@@ -548,7 +578,7 @@ impl ECDH {
             let _clear = ClearErrorOnReturn::new();
             let key = self.key.get();
             let point = (key.public_key())
-                .ok_or_else(|| operation_failed(heap, "Failed to get ECDH public key"))?;
+                .ok_or_else(|| missing_ecdh_key(heap, "Failed to get ECDH public key"))?;
             (key.group().encode_point(point, form))
                 .ok_or_else(|| operation_failed(heap, ENCODE_POINT_FAILED))?
         };
@@ -561,7 +591,7 @@ impl ECDH {
         encoding: JsLocal<'a>,
     ) -> Result<'a, JsLocal<'a>> {
         let Some(key) = self.key.get().private_key() else {
-            return Err(operation_failed(&cx.heap, "Failed to get ECDH private key"));
+            return Err(missing_ecdh_key(&cx.heap, "Failed to get ECDH private key"));
         };
         let key = key.to_be_bytes().ok_or(AllocError)?;
         encode_with_encoding_value(cx, &key, encoding)
@@ -571,9 +601,10 @@ impl ECDH {
         &self,
         this: JsWrapper<'a, Self>,
         cx: &mut JsScope<'a>,
-        key: JsLocal<'a>,
-        encoding: JsLocal<'a>,
+        args: &[JsLocal<'a>],
     ) -> Result<'a, JsWrapper<'a, Self>> {
+        let key = required_key_argument(cx, args, "setPublicKey")?;
+        let encoding = args.get(1).copied().unwrap_or(JsLocal::UNDEFINED);
         let key = get_array_buffer_or_view(cx, key, &"key", encoding.as_string())?
             .throw_if_detached(&cx.heap)?;
         let heap = &cx.heap;
@@ -583,7 +614,8 @@ impl ECDH {
             .get()
             .group()
             .decode_point(key.to_byte_source(heap)?.as_racy_bytes());
-        let point = point.ok_or_else(|| operation_failed(heap, DECODE_POINT_FAILED))?;
+        let point =
+            point.ok_or_else(|| operation_failed(heap, "Failed to set EC_POINT from buffer"))?;
         if !self.key.with_mut(|key| key.set_public_key(&point)) {
             let message = "Failed to set EC_POINT as the public key";
             return Err(operation_failed(heap, message));
@@ -595,9 +627,10 @@ impl ECDH {
         &self,
         this: JsWrapper<'a, Self>,
         cx: &mut JsScope<'a>,
-        key: JsLocal<'a>,
-        encoding: JsLocal<'a>,
+        args: &[JsLocal<'a>],
     ) -> Result<'a, JsWrapper<'a, Self>> {
+        let key = required_key_argument(cx, args, "setPrivateKey")?;
+        let encoding = args.get(1).copied().unwrap_or(JsLocal::UNDEFINED);
         let key = get_array_buffer_or_view(cx, key, &"key", encoding.as_string())?
             .throw_if_detached(&cx.heap)?;
         let heap = &cx.heap;
@@ -639,9 +672,8 @@ impl CryptoJob for DhJob {
     }
 
     fn encode_output<'a>(cx: &mut JsScope<'a>, output: Self::Output) -> Result<'a, JobResult<'a>> {
-        let secret = output.map_err(|errors| {
-            crypto_error_or_operation_failed(cx, &errors, "diffieHellman operation failed")
-        })?;
+        let secret =
+            output.map_err(|_| operation_failed(&cx.heap, "diffieHellman operation failed"))?;
         Ok(cx.heap.create_non_moving_buffer(&secret)?.into())
     }
 }
@@ -700,6 +732,7 @@ pub(crate) fn diffie_hellman<'a>(
         KeyInputContext::ConsumePublic,
         PUBLIC_KEY_NAME,
     )?;
+    let public_key = public_key.into_asymmetric_key(cx)?;
     let private_key = PreparedAsymmetricKey::from_js(
         cx,
         private_key,
@@ -707,7 +740,7 @@ pub(crate) fn diffie_hellman<'a>(
         PRIVATE_KEY_NAME,
     )?;
     let job = DhJob {
-        public_key: public_key.into_asymmetric_key(cx)?,
+        public_key,
         private_key: private_key.into_asymmetric_key(cx)?,
     };
     job.run_or_schedule(cx, callback)

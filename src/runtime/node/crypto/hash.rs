@@ -132,7 +132,8 @@ pub(crate) struct Hash {
 }
 
 impl Hash {
-    /// An `outputLength` getter may have finalized `original`.
+    /// An `outputLength` getter may update or finalize `original`. A hasher of RustCrypto is
+    /// therefore copied before the options are read, a context of BoringSSL after.
     pub(crate) fn constructor<'a>(
         cx: &mut JsScope<'a>,
         algorithm: JsLocal<'a>,
@@ -153,12 +154,16 @@ impl Hash {
                 )
             }
         };
+        let mut snapshot = None;
         let supported_length = match &source {
             HashSource::Named(backend) => backend.supported_length(),
             HashSource::CopyOf(original) => match original.state.get() {
                 _ if original.is_finalized.get() => return Err(hash_finalized(&cx.heap)),
                 HashState::Evp(ctx) => SupportedLength::Fixed(ctx.md().size()),
-                HashState::RustCrypto(hasher) => SupportedLength::from_hasher(hasher),
+                HashState::RustCrypto(hasher) => {
+                    snapshot = Some(hasher.copy());
+                    SupportedLength::from_hasher(hasher)
+                }
                 HashState::InlineDigest(_) | HashState::HeapDigest(_) => {
                     return Err(hash_finalized(&cx.heap));
                 }
@@ -181,12 +186,12 @@ impl Hash {
             HashSource::Named(HashBackend::RustCrypto(hasher)) => {
                 (HashState::RustCrypto(hasher), 0)
             }
-            HashSource::CopyOf(original) => match original.state.get() {
-                HashState::Evp(it) => (HashState::Evp(it.clone()), DigestCtx::ESTIMATED_SIZE),
-                HashState::RustCrypto(it) => (HashState::RustCrypto(it.copy()), 0),
-                HashState::InlineDigest(_) | HashState::HeapDigest(_) => {
-                    return Err(cx.heap.error(format_args!("Digest copy error")));
+            HashSource::CopyOf(original) => match (snapshot, original.state.get()) {
+                (Some(hasher), _) => (HashState::RustCrypto(hasher), 0),
+                (None, HashState::Evp(it)) => {
+                    (HashState::Evp(it.clone()), DigestCtx::ESTIMATED_SIZE)
                 }
+                (None, _) => return Err(cx.heap.error(format_args!("Digest copy error"))),
             },
         };
         Ok(Self {
@@ -209,10 +214,10 @@ impl Hash {
         is_from_stream: bool,
     ) -> Result<'a, bool> {
         let caller = CalledFrom::new(is_from_stream);
-        if self.is_finalized.get() && caller == CalledFrom::PublicMethod {
-            return Err(hash_finalized(&cx.heap));
+        if self.is_finalized.get() {
+            return caller.fail_update(&cx.heap, hash_finalized);
         }
-        let data = StringOrBufferSource::from_update_args(cx, data, encoding, caller)?;
+        let data = StringOrBufferSource::from_update_args(cx, data, encoding)?;
         let heap = &cx.heap;
         let mut has_failed = false;
         data.for_each_chunk(heap, |chunk| {
@@ -422,7 +427,7 @@ impl Hmac {
         if self.ctx.get().is_none() {
             return caller.fail_update(&cx.heap, hash_finalized);
         }
-        let data = StringOrBufferSource::from_update_args(cx, data, encoding, caller)?;
+        let data = StringOrBufferSource::from_update_args(cx, data, encoding)?;
         data.for_each_chunk(&cx.heap, |chunk| {
             (self.ctx).with_mut(|ctx| ctx.as_mut().map(|it| it.update(chunk.into())));
         })?;
@@ -436,14 +441,10 @@ impl Hmac {
         encoding: JsLocal<'a>,
     ) -> Result<'a, JsLocal<'a>> {
         if self.ctx.get().is_none() {
-            let is_buffer = match encoding.as_string() {
-                Some(encoding_name) => encoding_name.view(&cx.heap)?.eq_ascii(b"buffer"),
-                None => false,
+            return match parse_digest_encoding(cx, encoding)? {
+                Encoding::Buffer => encode(&cx.heap, &[], Encoding::Buffer),
+                _ => Ok(cx.heap.empty_string().as_value()),
             };
-            if encoding.to_boolean() && !is_buffer {
-                return Ok(cx.heap.empty_string().as_value());
-            }
-            return encode(&cx.heap, &[], Encoding::Buffer);
         }
         let encoding = parse_digest_encoding(cx, encoding)?;
         self.estimated_size.store(0, Ordering::Relaxed);

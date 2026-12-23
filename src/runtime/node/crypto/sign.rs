@@ -7,19 +7,17 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use bun_boringssl_sys::{ClearErrorOnReturn, DigestCtx, EVP_MD, EVP_PKEY, OwnedEvpPkey};
 use bun_core::SensitiveBytes;
 use bun_crypto::CryptoErrorStore;
-use bun_crypto::sign::{
-    self, MAX_CONTEXT_STRING_LENGTH, MessageSignOptions, RsaSignOptions, SignDigestError, SignMode,
-};
-use bun_jsc::bindgen::{BufferSource, Error, JsHeap, JsLocal, JsScope, Result};
-use bun_jsc::{ErrorCode, JSArrayBufferView, JSObject, JsCell};
+use bun_crypto::sign::{self, MessageSignOptions, RsaSignOptions, SignDigestError, SignMode};
+use bun_jsc::bindgen::{Error, JsHeap, JsLocal, JsScope, Result};
+use bun_jsc::{ErrorCode, JSObject, JsCell};
 
-use super::byte_source::{CalledFrom, StringOrBufferSource, get_array_buffer_or_view};
+use super::byte_source::{StringOrBufferSource, get_array_buffer_or_view};
 use super::crypto_job::{CryptoJob, JobResult};
 use super::key_input::{self, KeyInputContext, PreparedAsymmetricKey};
 use super::string_bytes::encode_with_encoding_value;
 use super::util::{
-    EXPECTED_ARRAY_BUFFER_VIEW, Text, check_size_int32, digest_by_name, find_one_of,
-    get_named_or_undefined, operation_failed, take_crypto_error_or,
+    Text, check_size_int32, digest_by_name, find_one_of, get_named_or_undefined, operation_failed,
+    take_crypto_error_or,
 };
 
 #[cold]
@@ -158,8 +156,8 @@ impl SignBase {
         data: JsLocal<'a>,
         encoding: JsLocal<'a>,
     ) -> Result<'a, ()> {
-        let data =
-            StringOrBufferSource::from_update_args(cx, data, encoding, CalledFrom::PublicMethod)?;
+        let data = StringOrBufferSource::from_update_args(cx, data, encoding)?;
+        data.check_utf8_length_int32(&cx.heap, "data is too long")?;
         if self.ctx.get().is_none() {
             return Err(not_initialized(&cx.heap));
         }
@@ -195,10 +193,14 @@ impl SignBase {
         if !key.to_boolean() {
             return Err(key_required(&cx.heap));
         }
-        let key_context = KeyInputContext::ConsumePrivate;
-        let prepared = PreparedAsymmetricKey::from_js(cx, key, key_context, "privateKey")?;
+        if key.to_js().is_number() || key.to_js().is_boolean() {
+            let expected = "of type ArrayBuffer, Buffer, TypedArray, DataView, string, KeyObject, or CryptoKey";
+            return Err(cx.invalid_arg_type(&"key", expected, key));
+        }
         let options = SigningOptions::from_js(cx, key)?;
-        let key = prepared.into_asymmetric_key(cx)?;
+        let key_context = KeyInputContext::ConsumePrivate;
+        let key =
+            PreparedAsymmetricKey::from_js(cx, key, key_context, "key")?.into_asymmetric_key(cx)?;
         reject_one_shot_key(&cx.heap, &key)?;
         let signature = {
             let _clear = ClearErrorOnReturn::new();
@@ -230,19 +232,20 @@ impl SignBase {
         signature: JsLocal<'a>,
         encoding: JsLocal<'a>,
     ) -> Result<'a, bool> {
-        let prepared =
-            PreparedAsymmetricKey::from_js(cx, key, KeyInputContext::ConsumePublic, "key")?;
-        let options = SigningOptions::from_js(cx, key)?;
         let signature =
             get_array_buffer_or_view(cx, signature, &"signature", encoding.as_string())?
                 .throw_if_detached(&cx.heap)?;
-        let key = prepared.into_asymmetric_key(cx)?;
+        let prepared_key =
+            PreparedAsymmetricKey::from_js(cx, key, KeyInputContext::ConsumePublic, "key")?
+                .into_asymmetric_key(cx)?;
+        let options = SigningOptions::from_js(cx, key)?;
+        let key = prepared_key;
         reject_one_shot_key(&cx.heap, &key)?;
 
         let _clear = ClearErrorOnReturn::new();
         let is_valid = {
             let heap = &cx.heap;
-            let signature = signature.to_byte_source(heap)?;
+            let signature = signature.throw_if_detached(heap)?.to_byte_source(heap)?;
             let mut signature = signature.as_slice();
             let der;
             if let Some(bytes_of_rs) = options.dsa_encoding.p1363_bytes_of_rs(&key) {
@@ -261,6 +264,8 @@ struct SignConfiguration {
     key: OwnedEvpPkey,
     md: Option<&'static EVP_MD>,
     options: SigningOptions,
+    /// No key takes a context here, so one that is given fails the operation.
+    has_context: bool,
 }
 
 enum SignOutput {
@@ -278,16 +283,15 @@ impl SignConfiguration {
     fn sign_or_verify(
         &self,
         data: &[u8],
-        context_string: &[u8],
         signature: &[u8],
     ) -> core::result::Result<SignOutput, SignJobError> {
-        if !context_string.is_empty() && !sign::supports_context_string(&self.key) {
+        if self.has_context {
             return Err(SignJobError::ContextUnsupported);
         }
         let message_options = MessageSignOptions {
             md: self.md,
             rsa_options: self.options.rsa_options,
-            context: context_string,
+            context: &[],
         };
         let output = match (
             self.mode,
@@ -317,7 +321,6 @@ impl SignConfiguration {
 struct SignJob {
     params: SignConfiguration,
     data: SensitiveBytes,
-    context_string: SensitiveBytes,
     signature: SensitiveBytes,
 }
 
@@ -325,7 +328,7 @@ impl CryptoJob for SignJob {
     type Output = core::result::Result<SignOutput, SignJobError>;
 
     fn run(self, _: &dyn Fn() -> bool) -> Self::Output {
-        (self.params).sign_or_verify(&self.data, &self.context_string, &self.signature)
+        (self.params).sign_or_verify(&self.data, &self.signature)
     }
 
     fn encode_output<'a>(cx: &mut JsScope<'a>, output: Self::Output) -> Result<'a, JobResult<'a>> {
@@ -361,23 +364,17 @@ fn sign_or_verify_one_shot<'a>(
         Some(cx.validate_string(algorithm, &"algorithm")?)
     };
     let callback = cx.validate_optional_function(callback, &"callback")?;
-    let data = get_array_buffer_or_view(cx, data, &"data", None)?;
+    let data = get_array_buffer_or_view(cx, data, &"data", None)?
+        .check_size_int32_and_copy(&cx.heap, "data is too big")?;
     if matches!(mode, SignMode::Sign) && !key.to_boolean() {
         return Err(key_required(&cx.heap));
     }
-    let mut options = SigningOptions::from_js(cx, key)?;
-    options.rsa_options.padding = options.rsa_options.padding.filter(|&it| it >= 0);
-    let context_string = get_named_or_undefined(cx, key.downcast(), "context")?;
-    let context_string = match context_string.downcast::<JSArrayBufferView>() {
-        None if !context_string.is_undefined() => {
-            return Err(cx.invalid_arg_type(
-                &"options.context",
-                EXPECTED_ARRAY_BUFFER_VIEW,
-                context_string,
-            ));
-        }
-        view => view.map(|it| StringOrBufferSource::from(it.upcast::<BufferSource>())),
-    };
+    let options = SigningOptions::from_js(cx, key)?;
+    let context = get_named_or_undefined(cx, key.downcast(), "context")?;
+    let has_context = !context.is_undefined();
+    if has_context {
+        get_array_buffer_or_view(cx, context, &"context", None)?;
+    }
     let (signature, key_context) = match mode {
         SignMode::Sign => (SensitiveBytes::default(), KeyInputContext::ConsumePrivate),
         SignMode::Verify => {
@@ -388,43 +385,28 @@ fn sign_or_verify_one_shot<'a>(
         }
     };
     let key = key_input::parse_asymmetric_key(cx, key, key_context, "key")?;
-
-    let heap = &cx.heap;
-    let mut data = data.to_byte_source(heap)?;
-    let mut context_string = StringOrBufferSource::to_byte_source_or_empty(context_string, heap)?;
-    check_size_int32(heap, data.len(), "data is too big")?;
     let md = match algorithm {
-        Some(algorithm) => Some(digest_by_name(heap, algorithm)?),
+        Some(algorithm) => Some(digest_by_name(&cx.heap, algorithm)?),
         None => sign::default_digest(&key),
     };
-    if context_string.len() > MAX_CONTEXT_STRING_LENGTH {
-        let message =
-            format_args!("context string must be at most {MAX_CONTEXT_STRING_LENGTH} bytes");
-        return Err(heap.error_with_code(ErrorCode::OUT_OF_RANGE, message));
-    }
     let params = SignConfiguration {
         mode,
         key,
         md,
         options,
+        has_context,
     };
     if let Some(callback) = callback {
         let job = SignJob {
             params,
-            data: data.into_owned()?,
-            context_string: context_string.into_owned()?,
+            data,
             signature,
         };
         job.schedule(cx, callback);
         return Ok(JsLocal::UNDEFINED);
     }
     let _clear = ClearErrorOnReturn::new();
-    let output = params.sign_or_verify(
-        data.copy_if_buffer()?,
-        context_string.copy_if_buffer()?,
-        &signature,
-    );
-    drop((data, context_string));
+    let output = params.sign_or_verify(&data, &signature);
     Ok(SignJob::encode_output(cx, output)?.value)
 }
 

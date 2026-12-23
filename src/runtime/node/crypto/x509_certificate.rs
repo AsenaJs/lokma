@@ -7,8 +7,8 @@ use core::net::IpAddr;
 use bun_alloc::AllocError;
 use bun_boringssl::{certificate, check_x509_host, host_check};
 use bun_boringssl_sys::{
-    ASN1_TIME, CheckMatch, ClearErrorOnReturn, EVP_MD, EVP_sha1, EVP_sha256, EVP_sha512, OBJ_nid2ln,
-    OwnedEvpPkey, OwnedX509, X509, X509_NAME,
+    ASN1_TIME, CheckMatch, ClearErrorOnReturn, EVP_MD, EVP_sha1, EVP_sha256, EVP_sha512,
+    OBJ_nid2ln, OwnedEvpPkey, OwnedX509, X509, X509_NAME,
 };
 use bun_core::EncodedSlice;
 use bun_core::time::MS_PER_S;
@@ -26,6 +26,7 @@ use super::util::{
     EXPECTED_STRING_OR_ARRAY_BUFFER_VIEW, Text, find_one_of, operation_failed, take_crypto_error,
 };
 use crate::api::bun_x509;
+use crate::generated_bindgen::x509_certificate::js_X509Certificate;
 
 pub(crate) struct X509Certificate {
     x509: OwnedX509,
@@ -189,9 +190,7 @@ impl X509Certificate {
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
         let view = email.view(heap)?;
-        let Ok(utf8) = view.to_encoded_slice().try_to_utf8() else {
-            return Ok(None);
-        };
+        let utf8 = view.to_encoded_slice().try_to_utf8()?;
         let result = self.x509.check_email(&utf8, flags);
         Ok(handle_match_result(heap, result)?.map(|()| email))
     }
@@ -209,9 +208,7 @@ impl X509Certificate {
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
         let view = name.view(heap)?;
-        let Ok(utf8) = view.to_encoded_slice().try_to_utf8() else {
-            return Ok(None);
-        };
+        let utf8 = view.to_encoded_slice().try_to_utf8()?;
         let result = check_x509_host(&self.x509, &utf8, flags);
         create_optional_utf8_string(heap, handle_match_result(heap, result)?.as_deref())
     }
@@ -344,8 +341,22 @@ impl X509Certificate {
         heap.try_create_latin1_string(&self.x509.to_pem().ok_or(AllocError)?)
     }
 
-    pub(crate) fn to_legacy_object<'a>(&self, cx: &mut JsScope<'a>) -> Result<'a, JsLocal<'a>> {
+    /// Its `raw` is the cached `raw` of the certificate.
+    pub(crate) fn to_legacy_object<'a>(
+        &self,
+        this: JsWrapper<'a, Self>,
+        cx: &mut JsScope<'a>,
+    ) -> Result<'a, JsLocal<'a>> {
+        let raw = match js_X509Certificate::raw(this, &cx.heap) {
+            Some(raw) => raw,
+            None => {
+                let raw = self.get_raw(&cx.heap)?.as_value();
+                js_X509Certificate::set_raw(this, &cx.heap, raw);
+                raw
+            }
+        };
         let object = bun_x509::to_js(&self.x509, cx.global())?;
+        object.put(cx.global(), "raw", raw.to_js());
         Ok(JsLocal::new(&cx.heap, object))
     }
 

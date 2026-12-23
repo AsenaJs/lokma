@@ -93,8 +93,7 @@ fn validate_byte_source<'a>(
     value: JsLocal<'a>,
     name: &dyn Display,
 ) -> Result<'a, StringOrBufferSource<'a>> {
-    const EXPECTED_BYTE_SOURCE: &str =
-        "of type string or an instance of ArrayBuffer, TypedArray, DataView, or Buffer";
+    const EXPECTED_BYTE_SOURCE: &str = "of type string, ArrayBuffer, TypedArray, Buffer";
     StringOrBufferSource::from_js(&cx.heap, value, None)?
         .ok_or_else(|| cx.invalid_arg_type(name, EXPECTED_BYTE_SOURCE, value))
 }
@@ -133,16 +132,15 @@ fn run_hkdf<'a>(
         return Err(cx.out_of_range(&"info", &range, received));
     }
     let info = info.into_owned()?;
+    let md = digest_by_name(&cx.heap, digest)?;
+    if length > max_output_length(md) {
+        return Err(invalid_key_length(&cx.heap));
+    }
     let callback: Option<JsLocal<'a, Callable>> =
         (callback.map(|it| cx.validate_function(it, &"callback"))).transpose()?;
-
     let heap = &cx.heap;
-    let md = digest_by_name(heap, digest)?;
     let mut salt = salt.to_utf8_within_max_string_length(heap)?;
     check_size_int32(heap, salt.len(), "salt is too big")?;
-    if length > max_output_length(md) {
-        return Err(invalid_key_length(heap));
-    }
     let Some(callback) = callback else {
         let mut key = key.to_byte_source(heap)?;
         let _clear = ClearErrorOnReturn::new();
@@ -290,10 +288,14 @@ impl Pbkdf2OrScrypt {
         keylen: u32,
     ) -> Result<'a, JsLocal<'a, BufferSource>> {
         let heap = &cx.heap;
-        let PasswordAndSalt { password, salt } = read_password_and_salt(heap, password, salt)?;
+        let PasswordAndSalt {
+            mut password,
+            mut salt,
+        } = read_password_and_salt(heap, password, salt)?;
+        let (password_bytes, salt_bytes) = (password.copy_if_buffer()?, salt.copy_if_buffer()?);
         let _clear = ClearErrorOnReturn::new();
         let key = heap.create_non_moving_buffer_with(keylen as usize, |out| {
-            self.derive(password.as_slice(), salt.as_slice(), out)
+            self.derive(password_bytes, salt_bytes, out)
         })?;
         drop((password, salt));
         key.ok_or_else(|| {

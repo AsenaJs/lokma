@@ -31,11 +31,9 @@ const queuesCallback = {
 
 const stringOrBufferNames = ["string", "ArrayBuffer", "Buffer", "TypedArray", "DataView"];
 const passwordAndSaltNames = { password: stringOrBufferNames, salt: stringOrBufferNames };
-/** `.view` takes no reference to the string: dropping the last one can run the finalizer of an addon. */
 export const PasswordOrSalt = b.union({ text: b.string.allowStringObject.view, buffer: b.bufferSource.allowShared });
 const passwordAndSalt = { password: PasswordOrSalt, salt: PasswordOrSalt };
 const bufferNames = ["ArrayBuffer", "ArrayBufferView"];
-/** Setting the properties of an error from BoringSSL can run a setter. */
 const syncKdf = { returns: b.bufferSource, ...js } as const;
 const keylen = b.u32.validateInteger(0, INT32_MAX);
 
@@ -85,7 +83,6 @@ const argon2Parameters = {
   variant: b.u8.validateInteger(0, 2),
 };
 
-/** The body checks the arguments, in the order and with the messages of Node. */
 const anyParameters = (...names: string[]) => Object.fromEntries(names.map(name => [name, b.any]));
 const jsFunction = (args: Record<string, b.Type>, returns?: b.Type) => ({ args, returns, ...js }) as const;
 const jsMethod = (args: Record<string, b.Type>, returns?: b.Type, length = Object.keys(args).length) =>
@@ -93,7 +90,6 @@ const jsMethod = (args: Record<string, b.Type>, returns?: b.Type, length = Objec
 const heapMethod = { ...heap, invalidThis: "throwAsNode" } as const;
 const cryptoClass = { jsType: "JSC::ObjectType", configurable: true, estimatedSize: true } as const;
 const stringOrBufferResult = b.any.returning("string", "Buffer");
-/** `kFromStream` of `crypto.ts`. */
 const isFromStream = b.bool.default(false);
 const updateParameters = { ...anyParameters("data", "encoding"), isFromStream };
 
@@ -145,7 +141,7 @@ export const Cipher = b.class({
   ...cryptoClass,
   construct: jsFunction({ isDecipher: b.bool, ...anyParameters("cipher", "key", "iv", "options") }),
   proto: {
-    update: jsMethod(updateParameters, b.bufferSource, 2),
+    update: jsMethod(anyParameters("data", "encoding"), b.bufferSource, 2),
     final: jsMethod({}, b.bufferSource),
     setAutoPadding: { args: { autoPadding: b.bool.loose }, ...heapMethod },
     getAuthTag: { returns: b.bufferSource, ...heapMethod },
@@ -157,6 +153,7 @@ export const Cipher = b.class({
 const keySetter = (length: number) =>
   ({ ...jsMethod(anyParameters("key", "encoding"), b.self, length), passThis: true, answersThis: true }) as const;
 const computeSecretParameters = anyParameters("key", "inputEncoding", "outputEncoding");
+const variadic = { args: b.any.variadic };
 const diffieHellmanBase = {
   rustTarget: "crate::node::crypto::diffie_hellman::DiffieHellmanBase",
   ...cryptoClass,
@@ -202,10 +199,10 @@ export const ECDH = b.class({
   proto: {
     getPublicKey: jsMethod(anyParameters("encoding", "format"), stringOrBufferResult),
     getPrivateKey: jsMethod(anyParameters("encoding"), stringOrBufferResult),
-    setPublicKey: keySetter(2),
-    setPrivateKey: keySetter(2),
+    setPublicKey: { ...keySetter(2), args: variadic },
+    setPrivateKey: { ...keySetter(2), args: variadic },
     generateKeys: jsMethod(anyParameters("encoding", "format"), stringOrBufferResult, 0),
-    computeSecret: jsMethod(computeSecretParameters, stringOrBufferResult),
+    computeSecret: jsMethod(variadic, stringOrBufferResult, 3),
   },
 });
 
@@ -215,7 +212,6 @@ export const CipherInfo = b.dictionary(
     name: b.string.local,
     nid: b.i32,
     keyLength: b.u32,
-    /** This and the next are there as `undefined`, where `.optional` would leave them out. */
     blockSize: b.any,
     ivLength: b.any,
   },
@@ -224,7 +220,6 @@ export const CipherInfo = b.dictionary(
 export const KeyPair = b.dictionary({ publicKey: b.any, privateKey: b.any });
 
 const nameList = { returns: b.array(b.string.utf8) } as const;
-/** An empty string stands for what cannot be read. */
 const spkacFunction = (result: "boolean" | "Buffer") =>
   ({ args: { spkac: b.bufferSource.allowShared }, returns: b.any.returning(result, "string"), ...heap }) as const;
 const rsaCipher = jsFunction(anyParameters("key", "buffer"), b.bufferSource);

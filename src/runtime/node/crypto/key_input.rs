@@ -7,7 +7,7 @@ use bun_core::{RacyBytes, SensitiveBytes};
 use bun_crypto::key::{self, KeyInputFormat, KeyObjectData, KeyType, ParseKeyError, SecretKey};
 use bun_jsc::bindgen::{Error, JsHeap, JsLocal, JsScope, Result};
 use bun_jsc::webcore::{CryptoDeprecation, CryptoKey, GlobalScope};
-use bun_jsc::{BuiltinName, ErrorCode};
+use bun_jsc::{BuiltinName, ErrorCode, JSObject};
 use bun_ptr::RefPtr;
 
 use super::byte_source::{ByteSource, StringOrBufferSource};
@@ -33,18 +33,12 @@ pub(super) fn invalid_key_object_type<'a>(
     heap.error_with_code(ErrorCode::CRYPTO_INVALID_KEY_OBJECT_TYPE, message)
 }
 
-fn data_of_key_object_or_crypto_key<'a>(
-    cx: &mut JsScope<'a>,
-    value: JsLocal<'a>,
-) -> Result<'a, Option<KeyObjectData>> {
+fn data_of_key_object_or_crypto_key<'a>(value: JsLocal<'a>) -> Option<KeyObjectData> {
     if let Some(key_object) = value.as_class_ref::<KeyObject>() {
-        return Ok(Some(key_object.data().clone()));
+        return Some(key_object.data().clone());
     }
-    let Some(crypto_key) = value.as_class_ref::<CryptoKey>() else {
-        return Ok(None);
-    };
-    GlobalScope::emit_crypto_deprecation_warning(cx, CryptoDeprecation::CryptoKeyInNodeCrypto)?;
-    Ok(Some(crypto_key.handle().clone()))
+    let crypto_key = value.as_class_ref::<CryptoKey>()?;
+    Some(crypto_key.handle().clone())
 }
 
 pub(super) enum PreparedSecretKey<'a> {
@@ -74,8 +68,12 @@ impl<'a> PreparedSecretKey<'a> {
     }
 
     fn from_key_object_or_crypto_key(cx: &mut JsScope<'a>, value: JsLocal<'a>) -> Result<'a, Self> {
-        match data_of_key_object_or_crypto_key(cx, value)? {
-            Some(data) => Self::from_key_object_data(&cx.heap, data),
+        match data_of_key_object_or_crypto_key(value) {
+            Some(data) => {
+                let key = Self::from_key_object_data(&cx.heap, data)?;
+                warn_if_crypto_key(cx, value)?;
+                Ok(key)
+            }
             None => Err(cx.invalid_arg_type(&"key", EXPECTED_STRING_BUFFER_SOURCE_OR_KEY, value)),
         }
     }
@@ -139,6 +137,14 @@ impl KeyInputContext {
     }
 }
 
+/// DEP0203, only once the `CryptoKey` has been accepted: the warning comes once per realm.
+fn warn_if_crypto_key<'a>(cx: &mut JsScope<'a>, value: JsLocal<'a>) -> Result<'a, ()> {
+    if value.as_class_ref::<CryptoKey>().is_some() {
+        GlobalScope::emit_crypto_deprecation_warning(cx, CryptoDeprecation::CryptoKeyInNodeCrypto)?;
+    }
+    Ok(())
+}
+
 /// `data` is that of `value`.
 fn validate_asymmetric_key_type<'a>(
     cx: &mut JsScope<'a>,
@@ -148,7 +154,8 @@ fn validate_asymmetric_key_type<'a>(
 ) -> Result<'a, OwnedEvpPkey> {
     match (data, context) {
         (_, KeyInputContext::CreatePrivate) => {
-            Err(cx.invalid_arg_type(&"key", EXPECTED_STRING_OR_BUFFER_SOURCE, value))
+            let expected = "of type string, ArrayBuffer, Buffer, TypedArray, or DataView";
+            Err(cx.invalid_arg_type(&"key", expected, value))
         }
         (KeyObjectData::Private(key), _)
         | (KeyObjectData::Public(key), KeyInputContext::ConsumePublic) => Ok(key),
@@ -183,8 +190,10 @@ impl<'a> PreparedAsymmetricKey<'a> {
         context: KeyInputContext,
         name: &str,
     ) -> Result<'a, Self> {
-        if let Some(key_data) = data_of_key_object_or_crypto_key(cx, value)? {
-            return validate_asymmetric_key_type(cx, key_data, value, context).map(Self::Key);
+        if let Some(key_data) = data_of_key_object_or_crypto_key(value) {
+            let key = validate_asymmetric_key_type(cx, key_data, value, context)?;
+            warn_if_crypto_key(cx, value)?;
+            return Ok(Self::Key(key));
         }
         if let Some(data) = StringOrBufferSource::from_js(&cx.heap, value, None)? {
             return Ok(Self::Encoded {
@@ -194,14 +203,16 @@ impl<'a> PreparedAsymmetricKey<'a> {
                 context,
             });
         }
-        let Some(options) = value.as_non_callable_object() else {
+        let Some(options) = value.downcast::<JSObject>() else {
             return Err(cx.invalid_arg_type(&name, context.expected_arg_types(), value));
         };
         let data = options.get_named(cx, "key")?;
         let encoding = options.get(cx, BuiltinName::encoding)?.as_string();
         let format = options.get_named(cx, "format")?;
-        if let Some(key_data) = data_of_key_object_or_crypto_key(cx, data)? {
-            return validate_asymmetric_key_type(cx, key_data, data, context).map(Self::Key);
+        if let Some(key_data) = data_of_key_object_or_crypto_key(data) {
+            let key = validate_asymmetric_key_type(cx, key_data, data, context)?;
+            warn_if_crypto_key(cx, data)?;
+            return Ok(Self::Key(key));
         }
         let data_name = format_args!("{name}.key");
         match KeyFormatName::from_js(&cx.heap, format)? {
@@ -231,7 +242,8 @@ impl<'a> PreparedAsymmetricKey<'a> {
                     ));
                 };
                 let key_type = context.is_private_key_input().then_some(KeyType::Private);
-                let (format, passphrase) = parse_input_key_encoding(cx, value, key_type, "options")?;
+                let (format, passphrase) =
+                    parse_input_key_encoding(cx, value, key_type, "options")?;
                 Ok(Self::Encoded {
                     data,
                     format,
@@ -258,9 +270,9 @@ impl<'a> PreparedAsymmetricKey<'a> {
             key::parse_public_or_private
         };
         let parsed = {
-            let data = data.to_byte_source(&cx.heap)?;
+            let mut data = data.to_byte_source(&cx.heap)?;
             check_size_int32(&cx.heap, data.len(), KEY_DATA_TOO_BIG)?;
-            parse(data.as_slice(), format, passphrase.as_deref())
+            parse(data.copy_if_buffer()?, format, passphrase.as_deref())
         };
         parsed.map_err(|error| match error {
             ParseKeyError::NeedsPassphrase => {

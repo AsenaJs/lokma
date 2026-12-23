@@ -49,7 +49,6 @@ export const X509Certificate = b.class({
     issuer: { getter: text.optional, ...cached },
     issuerCertificate: { getter: b.any, ...heapMethod, throws: false },
     keyUsage: { getter: b.any, ...heapMethod },
-    /** `b.any`: typed getters are assumed to run no JavaScript, but building the error of this one can run a setter. */
     publicKey: { getter: b.any, cache: true, ...js, ...brandCheck },
     raw: { getter: b.bufferSource, ...cached },
     serialNumber: { getter: text, ...cached },
@@ -58,7 +57,7 @@ export const X509Certificate = b.class({
     subject: { getter: text.optional, ...cached },
     subjectAltName: { getter: text.optional, ...cached },
     toJSON: toPem,
-    toLegacyObject: { returns: b.any.returning("object"), ...js, ...brandCheck },
+    toLegacyObject: { returns: b.any.returning("object"), passThis: true, ...js, ...brandCheck },
     toString: toPem,
     validFrom: { getter: text, ...cached },
     validFromDate: { getter: b.f64.asDate, ...brandCheck },

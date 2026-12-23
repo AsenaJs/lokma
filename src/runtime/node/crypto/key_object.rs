@@ -137,12 +137,21 @@ impl KeyObject {
         Ok(Self::create(&cx.heap, key.handle().clone()))
     }
 
+    /// The receiver is checked first.
     pub(crate) fn do_equals<'a>(
         this: JsLocal<'a>,
-        heap: &JsHeap<'a>,
-        other_key_object: &Self,
+        cx: &mut JsScope<'a>,
+        other_key_object: JsLocal<'a>,
     ) -> Result<'a, bool> {
-        Ok(validate_this(heap, this)?.data == other_key_object.data)
+        let Some(this) = this.as_class_ref::<Self>() else {
+            let message = format_args!("Can only call KeyObject.equals on instances of KeyObject");
+            return Err(cx.heap.error_with_code(ErrorCode::INVALID_THIS, message));
+        };
+        let Some(other) = other_key_object.as_class_ref::<Self>() else {
+            let expected = "an instance of KeyObject";
+            return Err(cx.invalid_arg_type(&"otherKeyObject", expected, other_key_object));
+        };
+        Ok(this.data == other.data)
     }
 
     pub(crate) fn get_type(&self) -> KeyObjectType {
@@ -253,6 +262,9 @@ impl KeyObject {
             options.downcast::<JSObject>(),
         ) {
             (Some(KeyFormatName::Jwk), _) => KeyEncoding::Jwk,
+            (Some(KeyFormatName::RawPrivate | KeyFormatName::RawSeed), _) => {
+                return Err(cx.invalid_arg_value(&"options.format", format));
+            }
             (Some(KeyFormatName::RawPublic), Some(options))
                 if key_type == Some(AsymmetricKeyType::Ec) =>
             {
@@ -281,19 +293,30 @@ impl KeyObject {
         cx: &mut JsScope<'a>,
         options: JsLocal<'a>,
     ) -> Result<'a, JsLocal<'a>> {
-        let passphrase = get_named_or_undefined(cx, options.downcast(), "passphrase")?;
         let format = get_named_or_undefined(cx, options.downcast(), "format")?;
         let key_format = KeyFormatName::from_js(&cx.heap, format)?;
-        if !passphrase.is_undefined()
-            && !matches!(key_format, Some(KeyFormatName::Pem | KeyFormatName::Der))
-        {
-            let format = format.call_string_constructor(cx)?;
-            return Err(cx.heap.error_with_code_around(
-                ErrorCode::CRYPTO_INCOMPATIBLE_KEY_OPTIONS,
-                "The selected key encoding ",
-                format,
-                " does not support encryption.",
-            ));
+        if matches!(
+            key_format,
+            Some(
+                KeyFormatName::Jwk
+                    | KeyFormatName::RawPublic
+                    | KeyFormatName::RawPrivate
+                    | KeyFormatName::RawSeed
+            )
+        ) {
+            let passphrase = get_named_or_undefined(cx, options.downcast(), "passphrase")?;
+            if !passphrase.is_undefined() {
+                let format = format.call_string_constructor(cx)?;
+                return Err(cx.heap.error_with_code_around(
+                    ErrorCode::CRYPTO_INCOMPATIBLE_KEY_OPTIONS,
+                    "The selected key encoding ",
+                    format,
+                    " does not support encryption.",
+                ));
+            }
+        }
+        if matches!(key_format, Some(KeyFormatName::RawPublic)) {
+            return Err(cx.invalid_arg_value(&"options.format", format));
         }
         let config = match key_format {
             Some(KeyFormatName::Jwk) => KeyEncoding::Jwk.into(),

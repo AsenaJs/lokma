@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use core::cell::Cell;
-use core::fmt::Display;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,16 +13,16 @@ use bun_boringssl_sys::{
     RSA_PKCS1_OAEP_PADDING, RSA_PKCS1_PADDING, cipher_names,
 };
 use bun_core::vec::BorrowedBuf;
-use bun_core::{EncodedSlice, RacyBytes};
+use bun_core::{EncodedSlice, RacyBytes, SensitiveBytes};
 use bun_crypto::{CryptoErrorStore, cipher, digest};
 use bun_jsc::bindgen::{BufferSource, Error, JsHeap, JsLocal, JsScope, Result};
 use bun_jsc::{BuiltinName, ErrorCode, JSObject, JSValue, JsCell};
 
-use super::byte_source::{ByteSource, CalledFrom, StringOrBufferSource, get_array_buffer_or_view};
+use super::byte_source::{StringOrBufferSource, get_array_buffer_or_view};
 use super::key_input::{KeyInputContext, PreparedAsymmetricKey, PreparedSecretKey};
 use super::util::{
     Text, check_size_int32, cipher_by_name, get_named_if_truthy, get_named_or_undefined,
-    get_string_option, invalid_key_length, not_one_of, take_crypto_error, take_crypto_error_or,
+    get_string_option, invalid_key_length, take_crypto_error, take_crypto_error_or,
 };
 use crate::generated_bindgen::node_crypto_binding::CipherInfo;
 
@@ -97,23 +96,11 @@ fn get_uint_option_slow<'a>(
         return Ok(None);
     }
     match value.to_js().get_number() {
-        Some(number) if f64::from(number as u32) == number => Ok(Some(number as u32)),
+        Some(number) if number >= 0.0 && f64::from(number as i32) == number => {
+            Ok(Some(number as u32))
+        }
         _ => Err(cx.invalid_arg_value(&format_args!("options.{key}"), value)),
     }
-}
-
-fn validate_one_of<'a>(
-    cx: &mut JsScope<'a>,
-    value: Text<'a>,
-    name: &dyn Display,
-    one_of: &[&str],
-) -> Result<'a, ()> {
-    if value.with_first_characters(&cx.heap, |text| {
-        one_of.iter().any(|it| it.as_bytes() == text)
-    })? {
-        return Ok(());
-    }
-    Err(not_one_of(cx, value.as_value(), name, one_of))
 }
 
 impl Cipher {
@@ -125,8 +112,6 @@ impl Cipher {
         iv: JsLocal<'a>,
         options: JsLocal<'a>,
     ) -> Result<'a, Self> {
-        const CTS_MODES: [&str; 3] = ["CS1", "CS2", "CS3"];
-        const XTS_STANDARDS: [&str; 2] = ["GB", "IEEE"];
         /// `GCM_IV_MAX_SIZE` of OpenSSL. BoringSSL has no limit.
         const MAX_GCM_IV_LENGTH: usize = 128;
 
@@ -144,14 +129,6 @@ impl Cipher {
             Some(get_array_buffer_or_view(cx, iv, &"iv", None)?.throw_if_detached(&cx.heap)?)
         };
         let auth_tag_length = get_uint_option(cx, options, "authTagLength")?;
-        let cts_mode = get_string_option(cx, options, "ctsMode")?;
-        let xts_standard = get_string_option(cx, options, "xtsStandard")?;
-        if let Some(cts_mode) = cts_mode {
-            validate_one_of(cx, cts_mode, &"options.ctsMode", &CTS_MODES)?;
-        }
-        if let Some(xts_standard) = xts_standard {
-            validate_one_of(cx, xts_standard, &"options.xtsStandard", &XTS_STANDARDS)?;
-        }
 
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
@@ -174,20 +151,11 @@ impl Cipher {
         drop((key, iv_bytes));
         let is_gcm = cipher.mode() == EVP_CIPH_GCM_MODE;
         let auth_tag_length = auth_tag_length.unwrap_or(MAX_AUTH_TAG_LENGTH as u32);
-        let unsupported_option = |suffix| {
-            heap.error_with_code_around(ErrorCode::CRYPTO_UNSUPPORTED_OPERATION, "", name, suffix)
-        };
         match ctx {
             Err(CipherInitError::InvalidIvLength) => {
                 let message = format_args!("Invalid initialization vector");
                 Err(heap.error_with_code(ErrorCode::CRYPTO_INVALID_IV, message))
             }
-            _ if cts_mode.is_some() => {
-                Err(unsupported_option(" does not support the ctsMode option"))
-            }
-            _ if xts_standard.is_some() => Err(unsupported_option(
-                " does not support the xtsStandard option",
-            )),
             _ if is_gcm && !is_valid_gcm_tag_length(auth_tag_length) => {
                 Err(invalid_auth_tag_length(heap, auth_tag_length as usize))
             }
@@ -236,10 +204,8 @@ impl Cipher {
         cx: &mut JsScope<'a>,
         data: JsLocal<'a>,
         encoding: JsLocal<'a>,
-        is_from_stream: bool,
     ) -> Result<'a, JsLocal<'a, BufferSource>> {
-        let caller = CalledFrom::new(is_from_stream);
-        let data = StringOrBufferSource::from_update_args(cx, data, encoding, caller)?;
+        let data = StringOrBufferSource::from_update_args(cx, data, encoding)?;
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
         let data = data.throw_if_detached(heap)?;
@@ -377,17 +343,24 @@ pub(crate) fn get_cipher_info<'a>(
     name_or_nid: JsLocal<'a>,
     options: JsLocal<'a>,
 ) -> Result<'a, Option<CipherInfo<'a>>> {
+    let nid = if name_or_nid.to_js().is_number() {
+        Some(cx.validate_int32(name_or_nid, &"nameOrNid", i32::MIN..)?)
+    } else if name_or_nid.as_string().is_none() {
+        return Err(cx.invalid_arg_type(&"nameOrNid", "of type string or number", name_or_nid));
+    } else {
+        None
+    };
     let options = cx.validate_optional_object(options, &"options")?;
     let key_length = get_named_or_undefined(cx, options, "keyLength")?;
     let iv_length = get_named_or_undefined(cx, options, "ivLength")?;
     let key_length = cx.validate_optional_uint32(key_length, &"options.keyLength")?;
     let iv_length = cx.validate_optional_uint32(iv_length, &"options.ivLength")?;
-    let cipher: Option<&'static EVP_CIPHER> = if let Some(name) = name_or_nid.as_string() {
+    let cipher: Option<&'static EVP_CIPHER> = if let Some(nid) = nid {
+        EVP_get_cipherbynid(nid)
+    } else if let Some(name) = name_or_nid.as_string() {
         name.with_first_characters(&cx.heap, cipher::by_name)?
-    } else if let Some(nid) = name_or_nid.to_js().get_number() {
-        EVP_get_cipherbynid(nid as i32).filter(|_| f64::from(nid as i32) == nid)
     } else {
-        return Err(cx.invalid_arg_type(&"nameOrNid", "one of type string or number", name_or_nid));
+        None
     };
     let Some(cipher) = cipher else {
         return Ok(None);
@@ -420,58 +393,58 @@ pub(crate) fn get_cipher_info<'a>(
 #[derive(Default)]
 struct RsaCipherOptions<'a> {
     padding: Option<i32>,
-    oaep_hash: Option<Text<'a>>,
-    mgf1_hash: Option<Text<'a>>,
+    oaep_md: Option<&'static EVP_MD>,
+    mgf1_md: Option<&'static EVP_MD>,
     encoding: Option<Text<'a>>,
-    oaep_label: Option<StringOrBufferSource<'a>>,
+    oaep_label: SensitiveBytes,
 }
 
 impl<'a> RsaCipherOptions<'a> {
+    /// Each option is read, checked and converted before the next one is read, and the label is
+    /// copied: what runs afterwards can detach it.
+    ///
     /// `coerce_f64` throws for a BigInt, and `coerce_to_i32` would accept one.
     fn from_js(cx: &mut JsScope<'a>, key: JsLocal<'a, JSObject>) -> Result<'a, Self> {
         let padding = key.get_named(cx, "padding")?;
-        let oaep_hash = key.get_named(cx, "oaepHash")?;
-        let mgf1_hash = key.get_named(cx, "mgf1Hash")?;
-        let encoding = key.get(cx, BuiltinName::encoding)?.as_string();
-        let oaep_label = key.get_named(cx, "oaepLabel")?;
-        let oaep_hash = cx.validate_optional_string(oaep_hash, &"key.oaepHash")?;
-        let mgf1_hash = cx.validate_optional_string(mgf1_hash, &"key.mgf1Hash")?;
-        let oaep_label = if oaep_label.is_undefined() {
-            None
-        } else {
-            Some(get_array_buffer_or_view(
-                cx,
-                oaep_label,
-                &"key.oaepLabel",
-                encoding,
-            )?)
-        };
         let padding = if padding.to_boolean() {
             let number = JSValue::js_number(padding.to_js().coerce_f64(cx.global())?);
             Some(number.coerce_to_i32(cx.global())?)
         } else {
             None
         };
+        let oaep_md = oaep_digest_option(cx, key, "oaepHash", "key.oaepHash")?;
+        let mgf1_md = oaep_digest_option(cx, key, "mgf1Hash", "key.mgf1Hash")?;
+        let encoding = key.get(cx, BuiltinName::encoding)?.as_string();
+        let oaep_label = key.get_named(cx, "oaepLabel")?;
+        let oaep_label = if oaep_label.is_undefined() {
+            SensitiveBytes::default()
+        } else {
+            get_array_buffer_or_view(cx, oaep_label, &"key.oaepLabel", encoding)?
+                .check_size_int32_and_copy(&cx.heap, "oaepLabel is too big")?
+        };
         Ok(Self {
             padding,
-            oaep_hash,
-            mgf1_hash,
+            oaep_md,
+            mgf1_md,
             encoding,
             oaep_label,
         })
     }
 }
 
-fn oaep_digest_by_name<'a>(
-    heap: &JsHeap<'a>,
-    name: Option<Text<'a>>,
+fn oaep_digest_option<'a>(
+    cx: &mut JsScope<'a>,
+    options: JsLocal<'a, JSObject>,
+    key: &'static str,
+    name: &'static str,
 ) -> Result<'a, Option<&'static EVP_MD>> {
-    let Some(name) = name else {
+    let value = options.get_named(cx, key)?;
+    let Some(digest_name) = cx.validate_optional_string(value, &name)? else {
         return Ok(None);
     };
-    match name.with_first_characters(heap, digest::by_name)? {
+    match digest_name.with_first_characters(&cx.heap, digest::by_name)? {
         Some(md) => Ok(Some(md)),
-        None => Err(heap.error_with_code(
+        None => Err(cx.heap.error_with_code(
             ErrorCode::OSSL_EVP_INVALID_DIGEST,
             format_args!("Invalid digest used"),
         )),
@@ -494,17 +467,21 @@ fn run_rsa_cipher<'a>(
         }
     };
     let supports_oaep = matches!(operation, PkeyOperation::Encrypt | PkeyOperation::Decrypt);
-    let prepared = PreparedAsymmetricKey::from_js(cx, key, key_context, key_name)?;
     let options = match key.downcast::<JSObject>() {
         Some(key) => RsaCipherOptions::from_js(cx, key)?,
         None => RsaCipherOptions::default(),
     };
-    let buffer = get_array_buffer_or_view(cx, buffer, &"buffer", options.encoding)?;
-
-    let mut oaep_md = oaep_digest_by_name(&cx.heap, options.oaep_hash)?;
-    let mut mgf1_md = oaep_digest_by_name(&cx.heap, options.mgf1_hash)?;
+    let prepared = PreparedAsymmetricKey::from_js(cx, key, key_context, key_name)?;
     let key = prepared.into_asymmetric_key(cx)?;
-    let padding = options.padding.unwrap_or(if supports_oaep {
+    let buffer = get_array_buffer_or_view(cx, buffer, &"buffer", options.encoding)?;
+    let RsaCipherOptions {
+        padding,
+        mut oaep_md,
+        mut mgf1_md,
+        oaep_label: mut label,
+        ..
+    } = options;
+    let padding = padding.unwrap_or(if supports_oaep {
         RSA_PKCS1_OAEP_PADDING
     } else {
         RSA_PKCS1_PADDING
@@ -513,12 +490,11 @@ fn run_rsa_cipher<'a>(
     let _clear = ClearErrorOnReturn::new();
     let output = {
         let heap = &cx.heap;
-        let buffer = buffer.to_byte_source(heap)?;
+        let mut buffer = buffer.to_byte_source(heap)?;
         check_size_int32(heap, buffer.len(), "buffer is too long")?;
-        let mut label = StringOrBufferSource::to_byte_source_or_empty(options.oaep_label, heap)?;
-        check_size_int32(heap, label.len(), "oaepLabel is too big")?;
+        let buffer = buffer.copy_if_buffer()?;
         if supports_oaep && padding != RSA_PKCS1_OAEP_PADDING {
-            (oaep_md, mgf1_md, label) = (None, None, ByteSource::EMPTY);
+            (oaep_md, mgf1_md, label) = (None, None, SensitiveBytes::default());
         }
         let pkey_cipher = PublicKeyCipher::new(&key, operation);
         if pkey_cipher.is_some()
@@ -534,8 +510,8 @@ fn run_rsa_cipher<'a>(
             let ok = ctx.set_rsa_padding(padding)
                 && oaep_md.is_none_or(|md| ctx.set_rsa_oaep_md(md))
                 && mgf1_md.is_none_or(|md| ctx.set_rsa_mgf1_md(md))
-                && ctx.set_rsa_oaep_label(label.as_racy_bytes());
-            ok.then(|| pkey_cipher.cipher(buffer.as_slice()))?
+                && ctx.set_rsa_oaep_label((&label[..]).into());
+            ok.then(|| pkey_cipher.cipher(buffer))?
         })
     };
     let output = output.ok_or_else(|| take_crypto_error(cx))?;

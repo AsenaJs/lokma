@@ -199,6 +199,17 @@ impl<'a> EncryptionOptions<'a> {
     }
 }
 
+/// Any object, a function or an array included.
+fn require_object<'a>(
+    cx: &mut JsScope<'a>,
+    options: JsLocal<'a>,
+) -> Result<'a, JsLocal<'a, JSObject>> {
+    match options.downcast::<JSObject>() {
+        Some(options) => Ok(options),
+        None => cx.validate_object(options, &"options"),
+    }
+}
+
 /// Only reachable if a `format` getter changed its value since the caller read it.
 pub(super) fn parse_input_key_encoding<'a>(
     cx: &mut JsScope<'a>,
@@ -206,7 +217,7 @@ pub(super) fn parse_input_key_encoding<'a>(
     key_type: Option<KeyType>,
     prefix: &str,
 ) -> Result<'a, (KeyInputFormat, Option<SensitiveBytes>)> {
-    let options = cx.validate_object(options, &"options")?;
+    let options = require_object(cx, options)?;
     let encoding =
         parse_key_format_and_type(cx, options, KeyEncodingContext::Input, key_type, prefix)?;
     let encryption_options = EncryptionOptions::from_js(cx, options, encoding)?;
@@ -232,7 +243,7 @@ pub(super) fn parse_public_key_encoding<'a>(
     asymmetric_key_type: Option<AsymmetricKeyType>,
     prefix: &str,
 ) -> Result<'a, KeyEncoding> {
-    let options = cx.validate_object(options, &"options")?;
+    let options = require_object(cx, options)?;
     let context = KeyEncodingContext::Output(asymmetric_key_type);
     parse_key_format_and_type(cx, options, context, Some(KeyType::Public), prefix)
 }
@@ -244,7 +255,7 @@ pub(super) fn parse_private_key_encoding<'a>(
     asymmetric_key_type: Option<AsymmetricKeyType>,
     prefix: &str,
 ) -> Result<'a, PrivateKeyEncodingConfig> {
-    let options = cx.validate_object(options, &"options")?;
+    let options = require_object(cx, options)?;
     let context = KeyEncodingContext::Output(asymmetric_key_type);
     let encoding = parse_key_format_and_type(cx, options, context, Some(KeyType::Private), prefix)?;
     let encryption_options = EncryptionOptions::from_js(cx, options, encoding)?;
