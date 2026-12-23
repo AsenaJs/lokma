@@ -971,12 +971,8 @@ pub(crate) fn keys_refused_beside_compile(is_aot: bool) -> impl Iterator<Item = 
         .filter(move |key| *key != "target" && is_judged(key.as_bytes(), is_aot))
 }
 
-pub(crate) fn is_aot_requested(cmd: Tag, args: &clap::Args<clap::Help>) -> bool {
-    if cmd == Tag::CompileCommand {
-        args.flag(b"--aot")
-    } else {
-        args.flag(b"--aot")
-    }
+pub(crate) fn is_aot_requested(_cmd: Tag, args: &clap::Args<clap::Help>) -> bool {
+    args.flag(b"--aot")
 }
 
 fn exit_with_message(message: &[u8]) -> ! {

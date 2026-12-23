@@ -1107,7 +1107,7 @@ mod draft {
                                 let native_plugin_name =
                                     unsafe { bun_core::ffi::cstr(name) }.to_bytes();
                                 if write!(writer, bun_core::pretty_fmt!(
-                                "Bun has encountered a crash while running the <red><d>\"{s}\"<r> native plugin.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n",
+                                "Bun has encountered a crash while running the <red><d>\"{s}\"<r> native plugin.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text (take secrets out of Args first) and the line below:\n\n",
                                 true,
                             ), bstr::BStr::new(native_plugin_name)).is_err() { abort(); }
                             } else if bun_analytics::features::unsupported_uv_function
@@ -1128,11 +1128,11 @@ mod draft {
                                 }
                             } else if matches!(reason, CrashReason::OutOfMemory) {
                                 if writer.write_all(
-                                b"Bun has run out of memory.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n",
+                                b"Bun has run out of memory.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text (take secrets out of Args first) and the line below:\n\n",
                             ).is_err() { abort(); }
                             } else {
                                 if writer.write_all(
-                                b"Bun has crashed. This indicates a bug in Bun, not your code.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n",
+                                b"Bun has crashed. This indicates a bug in Bun, not your code.\n\nPlease report it at https://github.com/AsenaJs/lokma/issues with this text (take secrets out of Args first) and the line below:\n\n",
                             ).is_err() { abort(); }
                             }
                         }
@@ -1997,7 +1997,7 @@ mod draft {
                 }
                 let _ = writer.write_all(
                     b"Bun has crashed. This indicates a bug in Bun, not your code.\n\n\
-                  Please report it at https://github.com/AsenaJs/lokma/issues with this text and the line below:\n\n ",
+                  Please report it at https://github.com/AsenaJs/lokma/issues with this text (take secrets out of Args first) and the line below:\n\n ",
                 );
                 if enable_ansi_colors_stderr() {
                     let _ = writer.write_all(pretty_fmt!("<cyan>", true).as_bytes());
