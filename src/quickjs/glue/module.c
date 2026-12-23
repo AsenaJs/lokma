@@ -3438,8 +3438,6 @@ static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entr
 
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
-    if (module_is_fetched_for_others(ctx, entry))
-        return !module_is_original_of_a_mock(ctx, entry->key);
     if (!entry->definition || module_is_synthetic(entry->definition) || module_is_original_of_a_mock(ctx, entry->key)
         || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_unfinished_cycle(entry->definition))
         || !module_seen_add(ctx, seen, entry->definition))
@@ -3459,8 +3457,9 @@ static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *ent
 }
 
 /// The module that whoever runs now gets for `entry`. A factory that asks for one that waits for it gets a second one,
-/// which no other finds: it is linked to the original, the first one to what the factory returns.
-static ModuleEntry *module_entry_for_caller(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+/// which no other finds: it is linked to the original, the first one to what the factory returns. `is_asked`: the factory
+/// asks for this module itself, with `import()` or `vi.importActual()`, not one that it imports by a statement.
+static ModuleEntry *module_entry_for_caller(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_asked)
 {
     if (!state->factories)
         return entry;
@@ -3470,7 +3469,8 @@ static ModuleEntry *module_entry_for_caller(JSContext *ctx, ModuleState *state, 
     if (is_outside_of_factories)
         return entry;
     ModuleSeen seen = { 0 };
-    bool waits = module_entry_waits_for_caller(ctx, entry, &seen);
+    bool waits = (is_asked && module_is_fetched_for_others(ctx, entry) && !module_is_original_of_a_mock(ctx, entry->key))
+        || module_entry_waits_for_caller(ctx, entry, &seen);
     js_free(ctx, seen.definitions);
     if (!waits)
         return entry;
@@ -3499,7 +3499,7 @@ static ModuleEntry *module_entry_resolve(JSContext *ctx, ModuleState *state, JSV
         entry->path_length = path_length;
     JS_FreeAtom(ctx, type);
     JS_FreeAtom(ctx, key);
-    return entry ? module_entry_for_caller(ctx, state, entry) : NULL;
+    return entry ? module_entry_for_caller(ctx, state, entry, !is_statement) : NULL;
 }
 
 /// No module has a source object: WebAssembly, whose modules have one in Bun, does not exist here.
@@ -5736,7 +5736,7 @@ JSValue lk_module_import(JSContext *ctx, JSValueConst key)
     JSAtom atom = JS_ValueToAtom(ctx, key);
     ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, atom, JS_ATOM_empty_string);
     JS_FreeAtom(ctx, atom);
-    entry = entry ? module_entry_for_caller(ctx, state, entry) : NULL;
+    entry = entry ? module_entry_for_caller(ctx, state, entry, true) : NULL;
     return entry ? module_load_start(ctx, state, entry, true) : JS_EXCEPTION;
 }
 
