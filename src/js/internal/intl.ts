@@ -85,6 +85,7 @@ function defineIntl(intl, displayName) {
     #locale;
     #type;
     #numbers;
+    #rules;
 
     constructor(locales = undefined, options = undefined) {
       const locale = resolveLocale(locales);
@@ -99,22 +100,23 @@ function defineIntl(intl, displayName) {
       this.#locale = locale;
       this.#type = type;
       this.#numbers = new NumberFormat("en-US", passed);
-    }
-
-    #categories() {
-      return wordsOf(this.#locale)(`plural/${this.#type}`).split("|");
+      const word = wordsOf(locale);
+      this.#rules = word(`plural/${type}`)
+        .split("|")
+        .map(category => {
+          const rule = word(`plural/${type}/${category}`);
+          return { category, pattern: rule === undefined ? undefined : new RegExp(rule) };
+        });
     }
 
     #category(value) {
       if (!Number.isFinite(value)) return "other";
       let text = apply(formatOf, this.#numbers, [])(value);
       if (text[0] === "-") text = text.slice(1);
-      const word = wordsOf(this.#locale);
-      const matches = category => {
-        const rule = word(`plural/${this.#type}/${category}`);
-        return rule !== undefined && new RegExp(rule).test(text);
-      };
-      return this.#categories().find(matches) ?? "other";
+      if (this.#type === "ordinal" && text.includes("E")) text = `${Number(text)}`;
+      for (const { category, pattern } of this.#rules)
+        if (pattern !== undefined && apply(exec, pattern, [text]) !== null) return category;
+      return "other";
     }
 
     select(value) {
@@ -137,7 +139,7 @@ function defineIntl(intl, displayName) {
       const result = { locale: this.#locale, type, notation: digits.notation };
       if (digits.compactDisplay !== undefined) result.compactDisplay = digits.compactDisplay;
       for (const name of digitOptions) if (digits[name] !== undefined) result[name] = digits[name];
-      result.pluralCategories = this.#categories();
+      result.pluralCategories = this.#rules.map(rule => rule.category);
       for (const name of roundingOptions) result[name] = digits[name];
       return result;
     }

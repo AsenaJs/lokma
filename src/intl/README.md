@@ -31,12 +31,13 @@ One entry of `languages` in `generate.ts` (its tag, plural rules and the letters
 - Every language but English and Turkish is formatted as `en-US`. The standard lets the default language stand in for one that is not there.
 - Of the regions of Turkish only Turkey is there: `tr-CY` is formatted as `tr-TR` and resolved as `tr`.
 - A letter with a mark of a lower combining class between it and the mark that makes it a Turkish one (`o`, a dot below, a diaeresis) is not seen as that letter.
+- `U+FFFF` in a text counts as the mark of `collation.rs`: `c` and `U+FFFF` is equal to `ç` in Turkish.
 - `az` has its case mapping, not its order of letters.
 - `timeZoneName` uses the zone's names of today for all years from 1970 on. ICU has the names that a zone had then: Istanbul before 2016 was `Eastern European Standard Time`.
 - The zone files are those of the system. ICU has its own, of another release.
 - `toLocaleString()` and its sisters without arguments follow a later change of `process.env.TZ`. The stock `bun` keeps the zone that it first saw.
 - `resolvedOptions` says `en-US` for a language that is not there, and `supportedLocalesOf` keeps only tags of English and Turkish.
-- `Intl.Collator` takes the keywords `kn` and `kf` of every language that the stock `bun` collates, though it says `en-US`.
+- `Intl.Collator` takes the keywords `kn` and `kf` of every language that the stock `bun` collates, though it says `en-US`. The first of these in a list is the one that is taken: `["de", "tr"]` sorts in the root order, which is the German one, as in the stock `bun`.
 - A POSIX rule in `TZ` (`UTC-3`, `CET-1CEST`) is followed as the C library does. The stock `bun` takes most of them as the zone of the system.
 - `Date` has whole minutes of offset, so before the time zones `toString` is off by the seconds of local mean time. `toLocaleString` has them.
 
