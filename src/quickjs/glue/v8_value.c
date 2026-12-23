@@ -400,27 +400,39 @@ V8_EXPORT bool _ZNK2v86String19ContainsOnlyOneByteEv(V8Local this)
     return seen <= 0xff;
 }
 
-/// `v8::String::IsExternal() const`: every string of the engine has its own characters.
+/// The string if its characters are memory of somebody else, else null.
+static const JSString *v8_external_string(V8Local this)
+{
+    JSValue value = v8_get(this);
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_STRING)
+        return NULL;
+    const JSString *text = JS_VALUE_GET_STRING(value);
+    return text->kind == JS_STRING_KIND_EXTERNAL ? text : NULL;
+}
+
+/// `v8::String::IsExternal() const`.
 V8_EXPORT bool _ZNK2v86String10IsExternalEv(V8Local this)
 {
-    return false;
+    return v8_external_string(this) != NULL;
 }
 
 /// `v8::String::IsExternalOneByte() const`.
 V8_EXPORT bool _ZNK2v86String17IsExternalOneByteEv(V8Local this)
 {
-    return false;
+    const JSString *text = v8_external_string(this);
+    return text && !text->is_wide_char;
 }
 
 /// `v8::String::IsExternalTwoByte() const`.
 V8_EXPORT bool _ZNK2v86String17IsExternalTwoByteEv(V8Local this)
 {
-    return false;
+    const JSString *text = v8_external_string(this);
+    return text && text->is_wide_char;
 }
 
 static bool v8_is_surrogate(uint32_t unit)
 {
-    return (unit & 0xf800) == 0xd800;
+    return unit >= 0xd800 && unit <= 0xdfff;
 }
 
 /// The code point at `*at`, or the unit of half a pair, and moves behind it.
@@ -919,37 +931,56 @@ V8_EXPORT void *_ZNK2v812BackingStore4DataEv(const V8Store *store)
     return buffer ? buffer->data : NULL;
 }
 
+static JSObject *v8_array_view(V8Local this)
+{
+    JSValue value = v8_get(this);
+    JSObject *view = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value) : NULL;
+    if (!view || !(is_typed_array(view->class_id) || view->class_id == JS_CLASS_DATAVIEW))
+        v8_fatal("a v8::Local<v8::ArrayBufferView> does not name a view");
+    return view;
+}
+
+/// The bytes of the buffer that the view covers, as the engine has them: a property of the object may say anything.
+/// Both are 0 when the buffer is detached or has become too short for the view.
+static void v8_view_range(V8Local this, size_t *offset, size_t *length)
+{
+    JSObject *view = v8_array_view(this);
+    const JSTypedArray *array = view->u.typed_array;
+    bool is_data_view = view->class_id == JS_CLASS_DATAVIEW;
+    *offset = *length = 0;
+    if (is_data_view ? dataview_is_oob(view) : typed_array_is_oob(view))
+        return;
+    *offset = array->offset;
+    if (!array->track_rab)
+        *length = array->length;
+    else if (is_data_view)
+        *length = array->buffer->u.array_buffer->byte_length - array->offset;
+    else
+        *length = (size_t)view->u.array.count << typed_array_size_log2(view->class_id);
+}
+
 /// `v8::ArrayBufferView::Buffer()`.
 V8_EXPORT V8Local _ZN2v815ArrayBufferView6BufferEv(V8Local this)
 {
     V8Isolate *isolate = v8_current();
-    JSContext *ctx = v8_realm(isolate);
-    JSValue view = v8_get(this);
-    return v8_local(isolate, JS_GetPropertyStr(ctx, view, "buffer"));
-}
-
-static size_t v8_view_number(V8Local this, const char *name)
-{
-    JSContext *ctx = v8_realm(v8_current());
-    V8_UNGATED(ctx);
-    int64_t number = 0;
-    JSValue value = JS_GetPropertyStr(ctx, v8_get(this), name);
-    if (JS_IsException(value) || JS_ToInt64(ctx, &number, value) < 0)
-        JS_FreeValue(ctx, JS_GetException(ctx));
-    JS_FreeValue(ctx, value);
-    return number;
+    JSObject *buffer = v8_array_view(this)->u.typed_array->buffer;
+    return v8_local(isolate, JS_DupValue(v8_realm(isolate), JS_MKPTR(JS_TAG_OBJECT, buffer)));
 }
 
 /// `v8::ArrayBufferView::ByteOffset()`.
 V8_EXPORT size_t _ZN2v815ArrayBufferView10ByteOffsetEv(V8Local this)
 {
-    return v8_view_number(this, "byteOffset");
+    size_t offset, length;
+    v8_view_range(this, &offset, &length);
+    return offset;
 }
 
 /// `v8::ArrayBufferView::ByteLength()`.
 V8_EXPORT size_t _ZN2v815ArrayBufferView10ByteLengthEv(V8Local this)
 {
-    return v8_view_number(this, "byteLength");
+    size_t offset, length;
+    v8_view_range(this, &offset, &length);
+    return length;
 }
 
 static V8Local v8_typed_array_new(V8Local buffer, size_t offset, size_t length, JSTypedArrayEnum type)

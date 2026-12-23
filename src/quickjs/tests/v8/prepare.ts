@@ -56,12 +56,12 @@ const scripts = {
   V8_TEST_CHECKS: readFileSync(path.join(import.meta.dir, "checks.js"), "utf8"),
 };
 
-function hostWithAbi(): string {
-  for (const host of ["node", process.execPath]) {
-    const asked = Bun.spawnSync([host, "-p", "process.versions.modules"]);
-    if (asked.success && asked.stdout.toString().trim() === String(abi)) return host;
-  }
-  return process.execPath;
+function nodeWithAbi(): string {
+  const node = Bun.which("node");
+  const asked = node ? Bun.spawnSync([node, "-p", "process.versions.modules"]) : null;
+  if (asked?.success && asked.stdout.toString().trim() === String(abi)) return node!;
+  console.error(`The expected output comes from Node with NODE_MODULE_VERSION ${abi}, which is not in PATH as node`);
+  process.exit(1);
 }
 
 writeFileSync(
@@ -83,7 +83,7 @@ setTimeout(() => { globalThis.gc(); setTimeout(rest, 10); }, 10);
 `,
 );
 
-const host = hostWithAbi();
+const host = nodeWithAbi();
 
 async function printed(script: string): Promise<string> {
   const name = path.join(output, `${script}.out`);

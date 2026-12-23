@@ -1074,6 +1074,7 @@ V8_EXPORT void _ZN2v812api_internal8MakeWeakEPmPvPFvRKNS_16WeakCallbackInfoIvEEE
     global->parameter = parameter;
     global->callback = callback;
     global->callback_type = type;
+    global->holder = NULL;
     V8Cell *cell = global->cell;
     if (global->state == V8_GLOBAL_WEAK || !cell || !cell->is_listed || !JS_IsObject(lk_decode(cell->value)))
         return;

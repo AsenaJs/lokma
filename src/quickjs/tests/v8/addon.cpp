@@ -151,19 +151,71 @@ void Collected(const FunctionCallbackInfo<Value>& info) {
   info.GetReturnValue().Set(collected == 1 && second_passes == collected && saw_field);
 }
 
+Global<Object>* kept = nullptr;
+
+/// Makes the weak handle that `ReadWeak` reads, in a call of its own: when it ends, only `held` keeps the object.
+void KeepWeak(const FunctionCallbackInfo<Value>& info) {
+  Isolate* isolate = info.GetIsolate();
+  Local<Context> context = isolate->GetCurrentContext();
+  HandleScope scope(isolate);
+  Local<Value> held = info[0].As<Object>()->Get(context, text(isolate, "held")).ToLocalChecked();
+  kept = new Global<Object>(isolate, held.As<Object>());
+  kept->SetWeak();
+}
+
 /// A weak handle that somebody reads keeps its object for the rest of the call.
 void ReadWeak(const FunctionCallbackInfo<Value>& info) {
   Isolate* isolate = info.GetIsolate();
   Local<Context> context = isolate->GetCurrentContext();
   Local<Object> holder = info[0].As<Object>();
-  Local<String> key = text(isolate, "held");
-  Global<Object> global(isolate, holder->Get(context, key).ToLocalChecked().As<Object>());
-  global.SetWeak();
-  Local<Object> object = global.Get(isolate);
+  Local<Object> object = kept->Get(isolate);
   Local<Value> name = object->Get(context, text(isolate, "name")).ToLocalChecked();
-  holder->Set(context, key, Undefined(isolate)).FromJust();
+  holder->Set(context, text(isolate, "held"), Undefined(isolate)).FromJust();
+  isolate->LowMemoryNotification();
   info.GetReturnValue().Set(object->Get(context, text(isolate, "name")).ToLocalChecked()->StrictEquals(name));
-  global.Reset();
+  delete kept;
+  kept = nullptr;
+}
+
+int weakened_twice = 0;
+
+/// A plain `SetWeak()` and then one with a callback, which is the one that counts.
+void WeakTwice(const FunctionCallbackInfo<Value>& info) {
+  Isolate* isolate = info.GetIsolate();
+  auto* handle = new Global<Object>(isolate, Object::New(isolate));
+  handle->SetWeak();
+  handle->SetWeak(
+      handle,
+      [](const WeakCallbackInfo<Global<Object>>& weak) {
+        weakened_twice++;
+        weak.GetParameter()->Reset();
+        delete weak.GetParameter();
+      },
+      WeakCallbackType::kParameter);
+}
+
+void CollectedTwice(const FunctionCallbackInfo<Value>& info) { info.GetReturnValue().Set(weakened_twice); }
+
+/// The bytes of a string as UTF-8. With a second argument, half a surrogate pair is replaced.
+void Utf8(const FunctionCallbackInfo<Value>& info) {
+  Isolate* isolate = info.GetIsolate();
+  Local<Context> context = isolate->GetCurrentContext();
+  char buffer[32];
+  int flags = info.Length() > 1 ? String::WriteFlags::kReplaceInvalidUtf8 : String::WriteFlags::kNone;
+  size_t written = info[0].As<String>()->WriteUtf8V2(isolate, buffer, sizeof(buffer), flags);
+  Local<Array> bytes = Array::New(isolate, static_cast<int>(written));
+  for (uint32_t i = 0; i < written; i++)
+    bytes->Set(context, i, Integer::New(isolate, static_cast<uint8_t>(buffer[i]))).FromJust();
+  info.GetReturnValue().Set(bytes);
+}
+
+/// What the interface says about a view, which its properties may contradict.
+void ViewRange(const FunctionCallbackInfo<Value>& info) {
+  Isolate* isolate = info.GetIsolate();
+  Local<ArrayBufferView> view = info[0].As<ArrayBufferView>();
+  Local<Value> parts[] = {Integer::New(isolate, static_cast<int>(view->ByteOffset())),
+                          Integer::New(isolate, static_cast<int>(view->ByteLength())), view->Buffer()};
+  info.GetReturnValue().Set(Array::New(isolate, parts, 3));
 }
 
 /// The return value may come from a global that is gone when the callback ends.
@@ -219,6 +271,10 @@ void Arguments(const FunctionCallbackInfo<Value>& info) {
 
 int hooks = 0;
 
+void AddOne(void* data) { *static_cast<int*>(data) += 1; }
+void AddTen(void* data) { *static_cast<int*>(data) += 10; }
+void AddHundred(void* data) { *static_cast<int*>(data) += 100; }
+
 extern "C" __attribute__((visibility("default"))) int v8_test_hooks() { return hooks; }
 extern "C" __attribute__((visibility("default"))) int v8_test_alive() { return alive; }
 
@@ -230,7 +286,12 @@ void Initialize(Local<Object> exports, Local<Value> module, Local<Context> conte
   NODE_SET_METHOD(exports, "churn", Churn);
   NODE_SET_METHOD(exports, "weak", Weak);
   NODE_SET_METHOD(exports, "collected", Collected);
+  NODE_SET_METHOD(exports, "keepWeak", KeepWeak);
   NODE_SET_METHOD(exports, "readWeak", ReadWeak);
+  NODE_SET_METHOD(exports, "weakTwice", WeakTwice);
+  NODE_SET_METHOD(exports, "collectedTwice", CollectedTwice);
+  NODE_SET_METHOD(exports, "utf8", Utf8);
+  NODE_SET_METHOD(exports, "viewRange", ViewRange);
   NODE_SET_METHOD(exports, "returnGlobal", ReturnGlobal);
   NODE_SET_METHOD(exports, "caught", Caught);
   NODE_SET_METHOD(exports, "escaped", Escaped);
@@ -264,11 +325,12 @@ void Initialize(Local<Object> exports, Local<Value> module, Local<Context> conte
   Local<FunctionTemplate> empty = FunctionTemplate::New(isolate);
   exports->Set(context, text(isolate, "Empty"), empty->GetFunction(context).ToLocalChecked()).FromJust();
 
-  node::AddEnvironmentCleanupHook(isolate, [](void* data) { *static_cast<int*>(data) += 1; }, &hooks);
-  node::AddEnvironmentCleanupHook(isolate, [](void* data) { *static_cast<int*>(data) += 10; }, &hooks);
-  node::RemoveEnvironmentCleanupHook(isolate, [](void*) {}, &hooks);
+  node::AddEnvironmentCleanupHook(isolate, AddOne, &hooks);
+  node::AddEnvironmentCleanupHook(isolate, AddTen, &hooks);
+  node::AddEnvironmentCleanupHook(isolate, AddHundred, &hooks);
+  node::RemoveEnvironmentCleanupHook(isolate, AddHundred, &hooks);
 }
 
 NODE_MODULE_CONTEXT_AWARE(NODE_GYP_MODULE_NAME, Initialize)
 
-}  // namespace own
+}

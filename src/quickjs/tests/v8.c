@@ -305,6 +305,106 @@ static void tells_of_collections(void)
     v8_gc_callback_remove(isolate, count_collection, &collections[1], false);
     _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
     CHECK(collections[0] == 1 && collections[1] == 2);
+    v8_gc_callback_remove(isolate, count_collection, &collections[1], true);
+    v8_gc_callback_remove(isolate, count_collection, &collections[1], true);
+    CHECK(!lk_addon_collection_observer);
+}
+
+static void count_call(V8Isolate *isolate, int type, int flags, void *data)
+{
+    ++*(int *)data;
+}
+
+static void remove_itself_and_the_next(V8Isolate *isolate, int type, int flags, void *data)
+{
+    v8_gc_callback_remove(isolate, remove_itself_and_the_next, data, false);
+    v8_gc_callback_remove(isolate, count_call, data, false);
+}
+
+static void lets_a_callback_remove_callbacks(void)
+{
+    V8Isolate *isolate = v8_current();
+    int calls = 0;
+    v8_gc_callback_add(isolate, remove_itself_and_the_next, &calls, V8_GC_FULL, false);
+    v8_gc_callback_add(isolate, count_call, &calls, V8_GC_FULL, false);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(calls == 0 && list_empty(&isolate->gc_callbacks) && !lk_addon_collection_observer);
+}
+
+static void collect_again(V8Isolate *isolate, int type, int flags, void *data)
+{
+    if (++*(int *)data < 3)
+        _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+}
+
+static void does_not_tell_of_a_collection_that_a_callback_asks_for(void)
+{
+    V8Isolate *isolate = v8_current();
+    int calls = 0;
+    v8_gc_callback_add(isolate, collect_again, &calls, V8_GC_FULL, false);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(calls == 1);
+    v8_gc_callback_remove(isolate, collect_again, &calls, false);
+    CHECK(!lk_addon_collection_observer);
+}
+
+static void make_a_handle(V8Isolate *isolate, int type, int flags, void *data)
+{
+    v8_local(isolate, JS_NewObject(ctx));
+}
+
+static void releases_the_handles_of_a_callback(void)
+{
+    V8Isolate *isolate = v8_current();
+    CHECK(v8_open(isolate) == 0);
+    v8_gc_callback_add(isolate, make_a_handle, NULL, V8_GC_FULL, false);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(v8_open(isolate) == 0);
+    v8_gc_callback_remove(isolate, make_a_handle, NULL, false);
+}
+
+static int added_calls;
+
+static void add_a_callback(V8Isolate *isolate, int type, int flags, void *data)
+{
+    if (!(*(int *)data)++)
+        v8_gc_callback_add(isolate, count_call, &added_calls, V8_GC_FULL, false);
+}
+
+static void calls_an_added_callback_in_the_next_round(void)
+{
+    V8Isolate *isolate = v8_current();
+    int calls = 0;
+    int others = 0;
+    v8_gc_callback_add(isolate, add_a_callback, &calls, V8_GC_FULL, false);
+    v8_gc_callback_add(isolate, count_call, &others, V8_GC_FULL, false);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(calls == 1 && others == 1 && added_calls == 0);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(calls == 2 && others == 2 && added_calls == 1);
+    v8_gc_callback_remove(isolate, add_a_callback, &calls, false);
+    v8_gc_callback_remove(isolate, count_call, &others, false);
+    v8_gc_callback_remove(isolate, count_call, &added_calls, false);
+    CHECK(!lk_addon_collection_observer);
+}
+
+static void keep_characters(JSRuntime *rt, void *characters, void *opaque)
+{
+}
+
+static void tells_of_external_strings(void)
+{
+    V8Isolate *isolate = v8_current();
+    static char narrow[] = "memory of the addon, one byte for each character";
+    static char16_t wide[] = u"memory of the addon, two bytes for each character \u015f";
+    size_t mark = v8_open(isolate);
+    V8Local one = v8_local(isolate, lk_new_external_string(ctx, narrow, sizeof(narrow) - 1, false, keep_characters, NULL));
+    V8Local two = v8_local(isolate, lk_new_external_string(ctx, wide, sizeof(wide) / sizeof(*wide) - 1, true, keep_characters, NULL));
+    V8Local own = v8_local(isolate, JS_NewString(ctx, narrow));
+    CHECK(_ZNK2v86String10IsExternalEv(one) && _ZNK2v86String17IsExternalOneByteEv(one) && !_ZNK2v86String17IsExternalTwoByteEv(one));
+    CHECK(_ZNK2v86String10IsExternalEv(two) && !_ZNK2v86String17IsExternalOneByteEv(two) && _ZNK2v86String17IsExternalTwoByteEv(two));
+    CHECK(!_ZNK2v86String10IsExternalEv(own) && !_ZNK2v86String17IsExternalOneByteEv(own) && !_ZNK2v86String17IsExternalTwoByteEv(own));
+    v8_close(isolate, mark);
 }
 
 static void interrupt(V8Isolate *isolate, void *data)
@@ -320,6 +420,7 @@ static void runs_an_interrupt_from_the_event_loop(void)
     _ZN2v87Isolate16RequestInterruptEPFvPS0_PvES2_(isolate, interrupt, &ran);
     CHECK(!ran && waiting_task);
     waiting_task->run(ctx, waiting_task->data);
+    waiting_task->destroy(waiting_task->data);
     free(waiting_task);
     CHECK(ran && v8_open(isolate) == 0);
 }
@@ -357,6 +458,11 @@ RUN_TESTS(
     { "refuses a module that it cannot run", refuses_a_module_that_it_cannot_run },
     { "shares scopes with Node-API", shares_scopes_with_node_api },
     { "tells of collections", tells_of_collections },
+    { "lets a callback remove callbacks", lets_a_callback_remove_callbacks },
+    { "does not tell of a collection that a callback asks for", does_not_tell_of_a_collection_that_a_callback_asks_for },
+    { "releases the handles of a callback", releases_the_handles_of_a_callback },
+    { "calls an added callback in the next round", calls_an_added_callback_in_the_next_round },
+    { "tells of external strings", tells_of_external_strings },
     { "runs an interrupt from the event loop", runs_an_interrupt_from_the_event_loop },
     { "gives many slots back", gives_many_slots_back },
     { "runs the hooks at the end", runs_the_hooks_at_the_end })

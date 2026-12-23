@@ -189,6 +189,7 @@ typedef struct V8Isolate {
     bool is_ready;
     bool is_ending;
     bool samples_heap;
+    bool is_telling_of_collection;
 } V8Isolate;
 
 _Static_assert(offsetof(V8Isolate, handles) == 560, "Internals::kIsolateHandleScopeDataOffset");

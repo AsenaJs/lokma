@@ -22,16 +22,44 @@ struct V8GcCallback {
     bool is_after;
 };
 
+/// Frees what a callback removed while the callbacks ran, which until then was only marked by having none.
+static void v8_gc_callbacks_sweep(V8Isolate *isolate)
+{
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &isolate->gc_callbacks) {
+        V8GcCallback *entry = list_entry(el, V8GcCallback, link);
+        if (!entry->callback) {
+            list_del(&entry->link);
+            free(entry);
+        }
+    }
+    if (list_empty(&isolate->gc_callbacks))
+        lk_addon_collection_observer = NULL;
+}
+
 /// Before and after each collection that Bun starts. The engine tells nobody of the small ones that it does by itself.
+///
+/// A callback may add and remove callbacks, so no entry leaves the list before the round is over, and what is added is
+/// behind `last`. A collection that a callback asks for is not told of.
 static void v8_on_collection(JSRuntime *rt, bool is_done)
 {
     V8Isolate *isolate = lk_runtime_of(rt)->states[LK_UNIT_V8].state;
-    struct list_head *el, *next;
-    list_for_each_safe(el, next, &isolate->gc_callbacks) {
+    if (isolate->is_telling_of_collection)
+        return;
+    isolate->is_telling_of_collection = true;
+    size_t mark = v8_open(isolate);
+    const struct list_head *last = isolate->gc_callbacks.prev;
+    struct list_head *el;
+    list_for_each(el, &isolate->gc_callbacks) {
         const V8GcCallback *entry = list_entry(el, V8GcCallback, link);
-        if (entry->is_after == is_done && entry->types & V8_GC_FULL)
+        if (entry->callback && entry->is_after == is_done && entry->types & V8_GC_FULL)
             entry->callback(isolate, V8_GC_FULL, 0, entry->data);
+        if (el == last)
+            break;
     }
+    v8_close(isolate, mark);
+    isolate->is_telling_of_collection = false;
+    v8_gc_callbacks_sweep(isolate);
 }
 
 static void v8_gc_callback_add(V8Isolate *isolate, V8CollectionCallback *callback, void *data, int types, bool is_after)
@@ -46,17 +74,16 @@ static void v8_gc_callback_add(V8Isolate *isolate, V8CollectionCallback *callbac
 
 static void v8_gc_callback_remove(V8Isolate *isolate, V8CollectionCallback *callback, void *data, bool is_after)
 {
-    struct list_head *el, *next;
-    list_for_each_safe(el, next, &isolate->gc_callbacks) {
+    struct list_head *el;
+    list_for_each(el, &isolate->gc_callbacks) {
         V8GcCallback *entry = list_entry(el, V8GcCallback, link);
         if (entry->callback == callback && entry->data == data && entry->is_after == is_after) {
-            list_del(&entry->link);
-            free(entry);
+            entry->callback = NULL;
             break;
         }
     }
-    if (list_empty(&isolate->gc_callbacks))
-        lk_addon_collection_observer = NULL;
+    if (!isolate->is_telling_of_collection)
+        v8_gc_callbacks_sweep(isolate);
 }
 
 static void v8_gc_callbacks_free(V8Isolate *isolate)
@@ -197,7 +224,6 @@ typedef struct V8Interrupt {
 static void v8_interrupt_run(JSContext *ctx, void *opaque)
 {
     V8Interrupt request = *(V8Interrupt *)opaque;
-    free(opaque);
     size_t mark = v8_open(request.isolate);
     request.callback(request.isolate, request.data);
     v8_close(request.isolate, mark);
