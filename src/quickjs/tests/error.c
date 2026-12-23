@@ -1489,6 +1489,105 @@ static void gives_an_error_a_stack_without_frames(void)
     js("delete Error.prepareStackTrace; error = proto = seen = undefined");
 }
 
+static void check_name(const char *source, const char *header, const char *name)
+{
+    size_t mark = lk_scope_open(runtime);
+    int before = failures;
+    js("globalThis.ran = 0");
+    LkValue error = js(source);
+    give("e", error);
+    if (name) {
+        Holder *holder = zig(error);
+        CHECK(bun_equals(&holder->exception.name, name));
+        drop(holder);
+        error = js(source);
+        give("e", error);
+    }
+    if (header) {
+        IS("e.stack.split('\\n    at ')[0]", header);
+    } else {
+        CHECK(js("e.stack") == LK_EMPTY);
+        CHECK(threw("TypeError"));
+    }
+    CHECK(holds("ran === 0"));
+    if (failures != before)
+        printf("     in: %s\n", source);
+    js("e = undefined");
+    lk_scope_close(runtime, mark);
+}
+
+static void an_error_is_named_as_in_bun(void)
+{
+    const struct { const char *source, *header, *name; } errors[] = {
+        { "new Error('m')", "Error: m", "Error" },
+        { "new TypeError('m')", "TypeError: m", "TypeError" },
+        { "new AggregateError([], 'm')", "AggregateError: m", "AggregateError" },
+        { "Object.assign(new Error('m'), { name: 'Custom' })", "Custom: m", "Custom" },
+        { "Object.defineProperty(new Error('m'), 'name', { value: 'Hidden' })", "Hidden: m", "Hidden" },
+        { "Object.assign(new Error('m'), { name: '' })", "m", "" },
+        { "Object.assign(new TypeError('m'), { name: undefined })", "Error: m", "Error" },
+        { "Object.assign(new Error('m'), { name: null })", "null: m", "null" },
+        { "Object.assign(new Error('m'), { name: -0 })", "0: m", "0" },
+        { "Object.assign(new Error('m'), { name: 1e21 })", "1e+21: m", "1e+21" },
+        { "Object.assign(new Error('m'), { name: false })", "false: m", "false" },
+        { "Object.assign(new Error('m'), { name: 7n })", "7: m", "7" },
+        { "Object.assign(new Error('m'), { name: ['wide ', '\u2603'].join('') })", "wide \u2603: m", NULL },
+        { "Object.assign(new TypeError('m'), { name: { toString() { ran++; return 'x' } } })", "Error: m", "Error" },
+        { "Object.assign(new TypeError('m'), { name: new String('Boxed') })", "Error: m", "Error" },
+        { "Object.assign(new TypeError('m'), { name: function named() {} })", "Error: m", "Error" },
+        { "Object.defineProperty(new Error('m'), 'name', { get() { ran++; return 'x' } })", "Error: m", "Error" },
+        { "Object.defineProperty(new TypeError('m'), 'name', { get() { ran++; throw 1 } })", "TypeError: m", "TypeError" },
+        { "Object.defineProperty(Object.setPrototypeOf(new Error('m'), { name: 'Next' }), 'name', { set(v) {} })", "Next: m", "Next" },
+        { "new (class X extends Error {})('m')", "Error: m", "Error" },
+        { "new (class X extends TypeError {})('m')", "Error: m", "Error" },
+        { "(() => { class X extends Error {} X.prototype.name = 'Named'; return new X('m') })()", "Named: m", "Named" },
+        { "(() => { class X extends Error {} X.prototype.name = 'Named'; return new (class Y extends X {})('m') })()", "Error: m", "Error" },
+        { "new (class X extends Error { name = 'Field' })('m')", "Field: m", "Field" },
+        { "new (class X extends Error { get name() { ran++; return 'x' } })('m')", "Error: m", "Error" },
+        { "new (class X extends Error { static name = 'Static' })('m')", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), { name: 'Swapped' })", "Swapped: m", "Swapped" },
+        { "Object.setPrototypeOf(new Error('m'), {})", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new TypeError('m'), null)", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), RangeError.prototype)", "RangeError: m", "RangeError" },
+        { "Object.setPrototypeOf(new Error('m'), Object.create(Object.create({ name: 'Far' })))", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), Object.create({ name: 'Low' }, { name: { value: '' } }))", "m", "" },
+        { "Object.setPrototypeOf(new Error('m'), Object.create({ name: 'Low' }, { name: { value: undefined } }))", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), Object.create({ name: 'Low' }, { name: { value: 5 } }))", "5: m", "5" },
+        { "Object.setPrototypeOf(new Error('m'), Object.create(TypeError.prototype, { name: { get() { ran++; return 'x' } } }))", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), new Proxy({ name: 'Behind' }, new Proxy({}, { get() { ran++ } })))", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), new Proxy(TypeError.prototype, {}))", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), DOMException.prototype)", "Error: m", "Error" },
+        { "Object.setPrototypeOf(new Error('m'), new DOMException('x', 'AbortError'))", "Error: m", "Error" },
+        { "Object.assign(new TypeError('m'), { name: Symbol('s') })", NULL, "" },
+        { "Object.setPrototypeOf(new Error('m'), { name: Symbol() })", NULL, "" },
+    };
+    for (size_t i = 0; i < countof(errors); i++)
+        check_name(errors[i].source, errors[i].header, errors[i].name);
+    const struct { const char *change, *source, *header, *name, *undo; } changed[] = {
+        { "Error.prototype.name = 'Changed'", "new Error('m')", "Changed: m", "Changed", "Error.prototype.name = 'Error'" },
+        { "Error.prototype.name = 9", "new Error('m')", "9: m", "9", "Error.prototype.name = 'Error'" },
+        { "delete Error.prototype.name", "new Error('m')", "Error: m", "Error", "Object.defineProperty(Error.prototype, 'name', { value: 'Error', writable: true, configurable: true })" },
+        { "delete Error.prototype.name; Object.prototype.name = 'Root'", "new Error('m')", "Error: m", "Error", "delete Object.prototype.name; Object.defineProperty(Error.prototype, 'name', { value: 'Error', writable: true, configurable: true })" },
+        { "Object.defineProperty(Error.prototype, 'name', { get() { ran++; return 'x' }, configurable: true })", "new Error('m')", "Error: m", "Error", "Object.defineProperty(Error.prototype, 'name', { value: 'Error', writable: true, configurable: true })" },
+        { "delete TypeError.prototype.name", "new TypeError('m')", "Error: m", "Error", "Object.defineProperty(TypeError.prototype, 'name', { value: 'TypeError', writable: true, configurable: true })" },
+    };
+    for (size_t i = 0; i < countof(changed); i++) {
+        js(changed[i].change);
+        check_name(changed[i].source, changed[i].header, changed[i].name);
+        js(changed[i].undo);
+    }
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    lk_error_install(other);
+    const char *source = "globalThis";
+    give("realm", lk_own(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL)));
+    check_name("new realm.RangeError('m')", "RangeError: m", "RangeError");
+    check_name("new realm.Error('m')", "Error: m", "Error");
+    check_name("realm.eval(\"TypeError.prototype.name = 'Abroad'; new TypeError('m')\")", "Abroad: m", "Abroad");
+    check_name("realm.eval(\"new (class Y extends RangeError {})('m')\")", "Error: m", "Error");
+    js("realm = undefined");
+    lk_context_destroy(other);
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -1536,6 +1635,7 @@ RUN_TESTS(
     { "a throw that was swallowed is forgotten", a_throw_that_was_swallowed_is_forgotten },
     { "a throw in another realm is forgotten too", a_throw_in_another_realm_is_forgotten_too },
     { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
+    { "an error is named as in Bun", an_error_is_named_as_in_bun },
     { "collects the lines above", collects_the_lines_above },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
     { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },

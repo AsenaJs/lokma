@@ -1001,17 +1001,28 @@ static JSValue error_format(JSContext *ctx, JSValueConst header, const ErrorTrac
     return js_dup(header);
 }
 
-/// `name` as JavaScriptCore's ErrorInstance::sanitizedNameString has it: from the error or its prototype, without a getter.
+/// The name that `object`, an error, is shown with in its `stack` and when it is printed. It is read from the data
+/// property `name` of the error itself or of its prototype and no further, so that nothing of the program runs: an
+/// accessor is passed over, a proxy has no properties of its own. `undefined`, an object and no property at all are
+/// "Error". A symbol throws, as it does where any other text is made of it. A property that the engine creates at
+/// the first read, as `Error.prototype.name` is one, is created here.
 static JSValue error_plain_name(JSContext *ctx, JSObject *object)
 {
-    for (int depth = 0; object && depth < 2; depth++, object = object->shape->proto) {
+    JSObject *owners[] = { object, object->shape->proto };
+    for (int i = 0; i < 2 && owners[i]; i++) {
         JSProperty *property;
-        JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_name);
+        JSShapeProperty *shape = find_own_property(&property, owners[i], JS_ATOM_name);
+        if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+            if (JS_AutoInitProperty(ctx, owners[i], JS_ATOM_name, property, shape))
+                return JS_EXCEPTION;
+            shape = find_own_property(&property, owners[i], JS_ATOM_name);
+        }
         if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
             continue;
-        if (JS_IsObject(property->u.value))
+        JSValueConst name = property->u.value;
+        if (JS_IsUndefined(name) || JS_IsObject(name))
             break;
-        return JS_ToString(ctx, property->u.value);
+        return JS_ToString(ctx, name);
     }
     return JS_AtomToString(ctx, JS_ATOM_Error);
 }
