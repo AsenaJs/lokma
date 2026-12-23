@@ -36,8 +36,13 @@ LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
 
 static void lk_pool_drain(LkRuntime *runtime, size_t mark)
 {
-    while (runtime->length > mark)
-        JS_FreeValueRT(runtime->rt, lk_decode(runtime->pool[--runtime->length]));
+    JSRuntime *rt = runtime->rt;
+    while (runtime->length > mark) {
+        LkValue v = runtime->pool[--runtime->length];
+        void *p = (void *)(uintptr_t)(v & ~LK_KIND_MASK);
+        if (JS_REF_COUNT_DEC(p) <= 0)
+            js_free_value_rt(rt, lk_decode(v));
+    }
 }
 
 static void lk_instance_destroy(LkRuntime *runtime, LkInstance *instance)
@@ -73,7 +78,7 @@ size_t lk_scope_open(LkRuntime *runtime)
 void lk_scope_close(LkRuntime *runtime, size_t mark)
 {
     lk_pool_drain(runtime, mark);
-    if (runtime->depth == 1)
+    if (runtime->depth == 1 && unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
     runtime->depth--;
 }
@@ -209,7 +214,8 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     realm->rt->current_stack_frame = stack_frame.prev_frame;
     JSValue result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);
-    lk_settle(runtime, mark);
+    if (unlikely(runtime->dead != NULL))
+        lk_settle(runtime, mark);
     runtime->depth--;
     if (arguments != inline_arguments)
         js_free(realm, arguments);
@@ -222,7 +228,7 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
 
 static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
-    LkHostFunctionData *data = JS_GetOpaque(callee, lk_runtime(ctx)->host_function_class);
+    LkHostFunctionData *data = JS_VALUE_GET_OBJ(callee)->u.opaque;
     return lk_call_native(data->realm, data->function, callee, this_val, argc, argv, flags);
 }
 
