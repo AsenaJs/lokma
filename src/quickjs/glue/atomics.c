@@ -24,6 +24,7 @@ typedef struct AtomicsWait {
     JSValue array;
     JSValue resolve;
     JSValue timer;
+    double time_left;
 } AtomicsWait;
 
 void Bun__queueJSCDeferredWorkTaskConcurrently(const void *vm_handle, AtomicsWait *wait);
@@ -34,7 +35,7 @@ typedef struct AtomicsState {
     const void *vm_handle;
 } AtomicsState;
 
-/// The longest delay of a timer. What waits longer waits without one.
+/// The longest delay of a timer. What waits longer starts the next one when one ends.
 #define ATOMICS_LONGEST_TIMER 2147483647
 
 static void atomics_wait_free(JSRuntime *rt, AtomicsWait *wait)
@@ -127,6 +128,8 @@ bool Bun__hasDeferredWorkNotKeepingEventLoopAlive(JSContext *ctx)
     return !list_empty(&atomics_state(ctx->rt)->waits);
 }
 
+static bool atomics_start_timer(JSContext *ctx, AtomicsWait *wait);
+
 static JSValue atomics_on_timeout(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
     AtomicsState *state = atomics_state(ctx->rt);
@@ -135,6 +138,11 @@ static JSValue atomics_on_timeout(JSContext *ctx, JSValueConst this_value, int a
         AtomicsWait *wait = list_entry(element, AtomicsWait, link);
         if (wait->id != JS_VALUE_GET_FLOAT64(data[0]))
             continue;
+        if (wait->time_left > 0) {
+            JS_FreeValue(ctx, wait->timer);
+            wait->timer = JS_UNDEFINED;
+            return atomics_start_timer(ctx, wait) ? JS_UNDEFINED : JS_EXCEPTION;
+        }
         js_mutex_lock(&js_atomics_mutex);
         bool is_waiting = wait->waiter.linked;
         if (is_waiting) {
@@ -149,13 +157,15 @@ static JSValue atomics_on_timeout(JSContext *ctx, JSValueConst this_value, int a
     return JS_UNDEFINED;
 }
 
-static bool atomics_start_timer(JSContext *ctx, AtomicsWait *wait, double timeout)
+static bool atomics_start_timer(JSContext *ctx, AtomicsWait *wait)
 {
+    double delay = fmin(ceil(wait->time_left), ATOMICS_LONGEST_TIMER);
+    wait->time_left -= delay;
     JSValue id = __JS_NewFloat64(wait->id);
     LkValue callback = lk_own(ctx, JS_NewCFunctionData(ctx, atomics_on_timeout, 0, 0, 1, vc(&id)));
     if (callback == LK_EMPTY)
         return false;
-    LkValue timer = Bun__Timer__setTimeout(ctx, callback, LK_UNDEFINED, lk_own(ctx, JS_NewFloat64(ctx, ceil(timeout))));
+    LkValue timer = Bun__Timer__setTimeout(ctx, callback, LK_UNDEFINED, lk_own(ctx, JS_NewFloat64(ctx, delay)));
     if (timer == LK_EMPTY)
         return false;
     wait->timer = lk_dup(timer);
@@ -217,9 +227,10 @@ static JSValue atomics_wait_async(JSContext *ctx, JSValueConst this_value, int a
         .array = js_dup(argv[0]),
         .resolve = functions[0],
         .timer = JS_UNDEFINED,
+        .time_left = timeout > 0 && isfinite(timeout) ? timeout : 0,
     };
     list_add_tail(&wait->link, &state->waits);
-    if (timeout > 0 && timeout <= ATOMICS_LONGEST_TIMER && !atomics_start_timer(ctx, wait, timeout)) {
+    if (wait->time_left > 0 && !atomics_start_timer(ctx, wait)) {
         atomics_wait_free(ctx->rt, wait);
         JS_FreeValue(ctx, promise);
         return JS_EXCEPTION;

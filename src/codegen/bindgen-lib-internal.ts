@@ -3660,6 +3660,10 @@ export interface ClassOptions extends ClassTableColumns {
   errorCodeIfCalled?: string;
   /** With `webIDL`: the prototype of the prototype cannot be changed. */
   immutablePrototype?: boolean;
+  /** The `name` of the constructor, when it is not what the class is exported as. quickjs-ng only. */
+  constructorName?: string;
+  /** The prototype has no `constructor`, though its subclasses have one. quickjs-ng only. */
+  noConstructorProperty?: boolean;
   /** The feature of `src/trim/features` that every member belongs to, unless a member says another one. */
   removable?: string;
   /** Code that `--trim` leaves makes instances, so only the constructor goes, and the methods of the prototype that the table of built-ins gives a feature. With `"accessorsOnly"`, every function goes. */
@@ -4104,6 +4108,8 @@ export class ClassType extends NamedType {
   readonly errorCodeIfCalled: string | undefined;
   readonly inheritsToStringTag: boolean;
   readonly immutablePrototype: boolean;
+  readonly constructorName: string | undefined;
+  readonly noConstructorProperty: boolean;
   readonly outlivesFeature: boolean | "accessorsOnly";
   readonly removable: string | undefined;
   readonly refCounted: boolean;
@@ -4167,6 +4173,8 @@ export class ClassType extends NamedType {
       "inheritsToStringTag",
       "errorCodeIfCalled",
       "immutablePrototype",
+      "constructorName",
+      "noConstructorProperty",
       "outlivesFeature",
       "removable",
       "extends",
@@ -4273,6 +4281,8 @@ export class ClassType extends NamedType {
     assert(this.base || !this.inheritsToStringTag, "inheritsToStringTag takes extends");
     this.errorCodeIfCalled = options.errorCodeIfCalled;
     this.immutablePrototype = options.immutablePrototype ?? false;
+    this.constructorName = options.constructorName;
+    this.noConstructorProperty = options.noConstructorProperty ?? false;
     this.outlivesFeature = options.outlivesFeature ?? false;
     this.removable = options.removable;
     assert(this.webIDL || !Array.isArray(options.construct), "construct: overloads are for a webIDL class");

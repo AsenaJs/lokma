@@ -118,6 +118,7 @@ typedef struct HttpStrings {
     JSValue cache_modes[HTTP_COUNT(http_cache_modes)];
     JSValue redirects[HTTP_COUNT(http_redirects)];
     JSValue request_modes[HTTP_COUNT(http_request_modes)];
+    const LkClass *parser_binding;
 } HttpStrings;
 
 static void http_release_strings(JSRuntime *rt, JSValue *strings, size_t count)
@@ -344,7 +345,10 @@ LkValue ProcessBindingHTTPParser__create(JSContext *ctx)
         { "HTTPParser", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_constructor },
         { "ConnectionsList", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = getConnectionsListConstructor },
     };
-    LkValue binding = lk_own(ctx, JS_NewObjectProto(ctx, JS_NULL));
+    HttpStrings *state = http_strings(ctx);
+    if (!state->parser_binding)
+        state->parser_binding = lk_class_register(JS_GetRuntime(ctx), "ProcessBindingHTTPParser", 0, NULL);
+    LkValue binding = lk_own(ctx, lk_instance_create(ctx, state->parser_binding, JS_NULL, NULL));
     if (binding == LK_EMPTY || lk_lazy_define(ctx, lk_decode(binding), properties, HTTP_COUNT(properties)) < 0)
         return LK_EMPTY;
     return binding;

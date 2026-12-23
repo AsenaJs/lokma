@@ -678,7 +678,7 @@ crypto_exports.createECDH = function createECDH(curve: string) {
       return this;
     },
     _transform: function (this: $Node.Cipher, chunk: CryptoData, encoding: string, callback: DoneCallback) {
-      this.push(this[kHandle].update(chunk, encoding, kFromStream));
+      this.push((this[kHandle] as any).update(chunk, encoding, kFromStream));
       callback();
     },
     _flush: function (this: $Node.Cipher, callback: DoneCallback) {

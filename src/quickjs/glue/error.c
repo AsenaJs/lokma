@@ -462,6 +462,56 @@ static void error_walk_cut_cycle(ErrorWalk *walk)
     }
 }
 
+/// Whether the instruction at `pc` hands on the value on top, directly or behind jumps.
+static bool error_returns_at(const JSFunctionBytecode *code, int pc)
+{
+    const uint8_t *bytes = code->byte_code_buf;
+    for (int jumps = 0; jumps < 8 && pc < code->byte_code_len; jumps++) {
+        if (bytes[pc] == OP_goto)
+            pc += 1 + (int32_t)get_u32(bytes + pc + 1);
+        else if (bytes[pc] == OP_goto16)
+            pc += 1 + (int16_t)get_u16(bytes + pc + 1);
+        else if (bytes[pc] == OP_goto8)
+            pc += 1 + (int8_t)bytes[pc + 1];
+        else
+            return bytes[pc] == OP_return;
+    }
+    return false;
+}
+
+/// A frame of strict code that waits for a call whose value it returns. JavaScriptCore has removed it from the stack by
+/// then, so the stock Bun shows none. A constructor keeps its frame. Only a frame that has a callee can be asked: the
+/// frame on top runs the instruction that it is at. A call leaves `cur_pc` behind itself, `OP_apply` at its operand.
+static bool error_left_by_a_tail_call(JSStackFrame *frame)
+{
+    const JSFunctionBytecode *code = JS_IsObject(frame->cur_func) ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    if (!code || !code->is_strict_mode || frame->is_constructor || !frame->cur_pc)
+        return false;
+    const uint8_t *bytes = code->byte_code_buf;
+    int at = frame->cur_pc - bytes;
+    if (at < 1 || at > code->byte_code_len)
+        return false;
+    bool may_be_tail_call = at >= 3 && (bytes[at - 3] == OP_tail_call || bytes[at - 3] == OP_tail_call_method);
+    bool may_be_apply = bytes[at - 1] == OP_apply && error_returns_at(code, at + 2);
+    if (!may_be_tail_call && !may_be_apply && !error_returns_at(code, at))
+        return false;
+    int last = OP_invalid;
+    int start = 0;
+    int end = 0;
+    while (end < at) {
+        start = end;
+        last = bytes[start];
+        end = start + short_opcode_info(last).size;
+    }
+    if (last == OP_apply)
+        return start + 1 == at && error_returns_at(code, end);
+    if (end != at)
+        return false;
+    if (last == OP_tail_call || last == OP_tail_call_method)
+        return true;
+    return (last == OP_call || last == OP_call_method || (last >= OP_call0 && last <= OP_call3)) && error_returns_at(code, end);
+}
+
 static void error_walk_next(ErrorWalk *walk)
 {
     if (walk->is_async) {
@@ -472,6 +522,8 @@ static void error_walk_next(ErrorWalk *walk)
     if (error_is_async_frame(walk->frame))
         walk->outermost_async = walk->frame;
     walk->frame = walk->frame->prev_frame;
+    while (walk->frame && error_left_by_a_tail_call(walk->frame))
+        walk->frame = walk->frame->prev_frame;
     if (!walk->frame && walk->outermost_async) {
         walk->is_async = true;
         walk->frame = error_async_caller(walk->outermost_async);

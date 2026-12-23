@@ -223,6 +223,10 @@ static void offers_the_parser(void)
 {
     give("binding", ProcessBindingHTTPParser__create(ctx));
     CHECK(holds("Object.getPrototypeOf(binding) === null"));
+    JSAtom name = JS_GetClassName(rt, JS_GetClassID(lk_decode(js("binding"))));
+    give("name", lk_own(ctx, JS_AtomToString(ctx, name)));
+    JS_FreeAtom(ctx, name);
+    CHECK(holds("name === 'ProcessBindingHTTPParser'"));
     CHECK(holds("JSON.stringify(binding) === '{\"methods\":\"some\",\"allMethods\":\"all\",\"HTTPParser\":\"parser\",\"ConnectionsList\":\"list\"}'"));
     CHECK(holds("Object.values(Object.getOwnPropertyDescriptors(binding)).every(d => d.writable && d.configurable)"));
     fails_to_define = true;
