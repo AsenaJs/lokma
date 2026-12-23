@@ -61,6 +61,7 @@ typedef struct T2Builder {
     T2Value *stack;
     int depth;
     bool failed, uses_arguments, writes_arg;
+    int spread;
 } T2Builder;
 
 static FILE *t2_log;
@@ -584,6 +585,38 @@ static bool t2_is_put_of(const uint8_t *pc, int slot, T2Builder *t)
     }
 }
 
+/// Whether this instruction only reads a value and can neither suspend the function nor hand it over to the interpreter.
+static bool t2_only_reads(int opcode)
+{
+    switch (opcode) {
+    case OP_get_loc: case OP_get_loc_check: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
+    case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+    case OP_get_var_ref: case OP_get_var_ref_check: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3:
+    case OP_get_field: case OP_push_this:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Where the `append` of a call `object.push(...list)` stands whose array begins at `at`, or -1 if something else is made of the array, or if
+/// the code of the list does more than read a value: the interpreter must never go on where the array is missing.
+static int t2_spread_of(const T2Builder *t, int at)
+{
+    const uint8_t *code = t->code;
+    int next = at + t2_size_of(code + at);
+    if (get_u16(code + at + 1) != 0 || next >= t->length || code[next] != OP_push_0)
+        return -1;
+    do {
+        next += t2_size_of(code + next);
+        if (next + 6 > t->length || t->starts[next])
+            return -1;
+    } while (t2_only_reads(code[next]));
+    if (code[next] != OP_append || code[next + 1] != OP_drop || code[next + 2] != OP_perm3 || code[next + 3] != OP_apply || get_u16(code + next + 4) != 0)
+        return -1;
+    return t->starts[next + 1] || t->starts[next + 2] || t->starts[next + 3] ? -1 : next;
+}
+
 static int t2_instruction(T2Builder *t, int at)
 {
     const uint8_t *pc = t->code + at;
@@ -922,9 +955,22 @@ static int t2_instruction(T2Builder *t, int at)
 
     case OP_special_object: if (pc[1] == OP_SPECIAL_OBJECT_ARGUMENTS) t->uses_arguments = true; t2_helper(t, T2H_special_object, pc); break;
     case OP_rest: t->uses_arguments = true; t2_helper(t, T2H_rest, pc); break;
-    case OP_push_this: t2_helper(t, T2H_push_this, pc); break;
+    case OP_push_this:
+        if (!b->is_strict_mode) {
+            t2_helper(t, T2H_push_this, pc);
+            break;
+        }
+        t2_emit(t, OP_WORD(this), 0, 0, STACK_AT(t->depth), 0, NULL);
+        t2_push_placed(t);
+        break;
     case OP_fclosure: case OP_fclosure8: t2_helper(t, T2H_closure, pc); break;
-    case OP_array_from: t2_helper(t, T2H_array_from, pc); break;
+    case OP_array_from:
+        t->spread = t2_spread_of(t, at);
+        if (t->spread < 0)
+            t2_helper(t, T2H_array_from, pc);
+        else
+            t2_immediate(t, JS_TAG_UNDEFINED, 0);
+        break;
     case OP_apply: t2_helper(t, T2H_apply, pc); break;
     case OP_regexp: t2_helper(t, T2H_regexp, pc); break;
     case OP_get_super: t2_helper(t, T2H_get_super, pc); break;
@@ -936,7 +982,18 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_define_method: case OP_define_method_computed: t2_helper(t, T2H_define_method, pc); break;
     case OP_define_class: case OP_define_class_computed: t2_helper(t, T2H_define_class, pc); break;
     case OP_define_array_el: t2_helper(t, T2H_define_array_el, pc); break;
-    case OP_append: t2_helper(t, T2H_append, pc); break;
+    case OP_append:
+        if (at != t->spread) {
+            t2_helper(t, T2H_append, pc);
+            break;
+        }
+        for (int i = t->depth - 5; i < t->depth; i++)
+            t2_place(t, i);
+        t2_emit(t, OP_WORD(helper), STACK_AT(t->depth), T2H_push_spread, 0, t2_exit_at(t, t->depth), pc);
+        t->depth -= 5;
+        t2_push_placed(t);
+        next = at + 6;
+        break;
     case OP_copy_data_properties: t2_place_all(t); t2_helper(t, T2H_copy_data_properties, pc); break;
     case OP_for_in_start: t2_helper(t, T2H_for_in_start, pc); break;
     case OP_for_in_next: t2_helper(t, T2H_for_in_next, pc); break;
@@ -957,7 +1014,12 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_delete: t2_helper(t, T2H_delete, pc); break;
     case OP_private_in: t2_helper(t, T2H_private_in, pc); break;
     case OP_put_var: case OP_put_var_init: t2_helper(t, T2H_put_var, pc); break;
-    case OP_close_loc: t2_place_names_of(t, b->arg_count + get_u16(pc + 1)); t2_helper(t, T2H_close_loc, pc); break;
+    case OP_close_loc: {
+        int index = b->arg_count + get_u16(pc + 1);
+        t2_place_names_of(t, index);
+        t2_emit(t, OP_WORD(close_loc), STACK_AT(t->depth), T2H_close_loc, b->vardefs[index].var_ref_idx * sizeof(JSVarRef *), t2_exit_at(t, t->depth), pc);
+        break;
+    }
     case OP_check_ctor: t2_helper(t, T2H_check_ctor, pc); break;
     case OP_init_ctor: t->uses_arguments = true; t2_helper(t, T2H_init_ctor, pc); break;
     case OP_keep_thrown: t2_helper(t, T2H_keep_thrown, pc); break;
@@ -1005,7 +1067,7 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 {
     JSRuntime *rt = ctx->rt;
-    T2Builder builder = { .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count }, *t = &builder;
+    T2Builder builder = { .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1 }, *t = &builder;
     int n = t->length, entries = 0, at;
     T2Code *code = NULL;
     uint64_t began = unlikely(t2_log) ? js__hrtime_ns() : 0;
@@ -1066,7 +1128,10 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 #endif
     if (!code)
         goto done;
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= 16 };
+    uint32_t refs_at = (b->arg_count + b->var_count + b->stack_size + T2_ROOM) * sizeof(JSValue);
+    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
+        .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
+        .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);

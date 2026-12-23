@@ -165,7 +165,7 @@ static void *bindgen_calloc(size_t count, size_t size)
     return memory;
 }
 
-static BindgenRuntimeState *bindgen_runtime_state(JSRuntime *rt)
+static __attribute__((noinline)) BindgenRuntimeState *bindgen_runtime_state_first(JSRuntime *rt)
 {
     BindgenRuntimeState *state = lk_runtime_state(rt, LK_UNIT_BINDGEN, &bindgen_runtime_state_ops);
     if (unlikely(!state->classes)) {
@@ -178,6 +178,18 @@ static BindgenRuntimeState *bindgen_runtime_state(JSRuntime *rt)
         }
     }
     return state;
+}
+
+/// bindgen_runtime_state() in place, for what runs with each request.
+static __attribute__((always_inline)) inline BindgenRuntimeState *bindgen_runtime_state_here(JSRuntime *rt)
+{
+    BindgenRuntimeState *state = lk_runtime_of(rt)->states[LK_UNIT_BINDGEN].state;
+    return likely(state && state->classes) ? state : bindgen_runtime_state_first(rt);
+}
+
+static __attribute__((noinline)) BindgenRuntimeState *bindgen_runtime_state(JSRuntime *rt)
+{
+    return bindgen_runtime_state_here(rt);
 }
 
 static void bindgen_message_end(JSContext *ctx, uint16_t code, StringBuffer *message)
@@ -458,6 +470,11 @@ LkValue bindgen_throw_called_without_new(JSContext *ctx, const BindgenClass *typ
     string_buffer_puts8(&message, "(...)`");
     bindgen_message_end(ctx, type->error_code_if_called, &message);
     return LK_EMPTY;
+}
+
+LkValue bindgen_throw_called_as_class(JSContext *ctx, const BindgenClass *type)
+{
+    return bindgen_throw_code(ctx, type->error_code_if_called, "Class constructor ", type->name, " cannot be invoked without 'new'");
 }
 
 LkValue bindgen_throw_illegal_constructor(JSContext *ctx, const BindgenClass *type)
@@ -1565,12 +1582,12 @@ LkValue bindgen_reject_unless_stopped(JSContext *ctx, LkValue result)
     return JSC__JSPromise__create(ctx);
 }
 
-const BindgenClass *bindgen_class_of(LkValue v)
+__attribute__((noinline)) const BindgenClass *bindgen_class_of(LkValue v)
 {
     JSObject *object = bindgen_object(v);
     if (!object || !lk_thread_runtime)
         return NULL;
-    uint32_t index = object->class_id - bindgen_runtime_state(lk_thread_runtime->rt)->first_class;
+    uint32_t index = object->class_id - bindgen_runtime_state_here(lk_thread_runtime->rt)->first_class;
     return index < bindgen_tables.class_count ? bindgen_tables.classes[index] : NULL;
 }
 
@@ -1634,7 +1651,7 @@ static LkValue *bindgen_field_at(LkValue instance, uint32_t offset)
 
 LkValue bindgen_field(LkValue instance, uint32_t offset)
 {
-    return lk_own_runtime(lk_thread_runtime, lk_dup(*bindgen_field_at(instance, offset)));
+    return lk_own_again(lk_thread_runtime, *bindgen_field_at(instance, offset));
 }
 
 void bindgen_set_field(LkValue instance, uint32_t offset, LkValue v)
@@ -1725,7 +1742,7 @@ static JSValue bindgen_instance_call(JSContext *ctx, JSValueConst callee, JSValu
 
 static const BindgenClassInfo *bindgen_class_info(JSRuntime *rt, const BindgenClass *type)
 {
-    BindgenRuntimeState *state = bindgen_runtime_state(rt);
+    BindgenRuntimeState *state = bindgen_runtime_state_here(rt);
     BindgenClassInfo *info = state->classes[type->index];
     if (info)
         return info;
@@ -2106,7 +2123,7 @@ static bool bindgen_fill_prototype(JSContext *ctx, const BindgenClass *type, JSV
 }
 
 /// Made when it is first asked for. Running out of memory here ends the process, as it does under JavaScriptCore.
-static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenClass *type)
+static __attribute__((noinline)) BindgenRealmClass *bindgen_realm_class_first(JSContext *realm, const BindgenClass *type)
 {
     BindgenRealmState *state = lk_state(realm, LK_UNIT_BINDGEN, &bindgen_realm_state_ops);
     if (unlikely(!state->classes)) {
@@ -2144,6 +2161,15 @@ static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenCla
             abort();
     }
     return made;
+}
+
+static __attribute__((noinline)) BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenClass *type)
+{
+    LkContext *context = lk_context(realm);
+    const BindgenRealmState *state = (context->host ? context->host : context)->states[LK_UNIT_BINDGEN].state;
+    if (likely(state && state->classes && !JS_IsUndefined(state->classes[type->index].prototype)))
+        return &state->classes[type->index];
+    return bindgen_realm_class_first(realm, type);
 }
 
 LkValue bindgen_prototype(JSContext *ctx, const BindgenClass *type)

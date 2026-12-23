@@ -729,6 +729,10 @@ void Bun__Bindgen__DomContextNative__markTerminating(const void *context)
 {
 }
 
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx)
+{
+}
+
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context)
 {
 }

@@ -111,7 +111,7 @@ pub(super) extern "C" fn Bun__Chrome__kill() {
 
 /// Transport::retireGlobal (`bun test --isolate`): unpublish and kill this Chrome so the next file can spawn its own at once.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__Chrome__retire() {
+pub(super) extern "C" fn Bun__Chrome__retire() {
     unreaped().with_taken(|unreaped| {
         let Some(chrome) = unreaped.last_mut().filter(|chrome| !chrome.retired) else {
             return;
@@ -130,7 +130,7 @@ extern "C" fn Bun__Chrome__retire() {
 
 /// Returns the parent's socketpair fd (POSIX, owned by usockets from then on), 0 (Windows), or -1 on failure.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__Chrome__ensure(
+pub(super) extern "C" fn Bun__Chrome__ensure(
     global: &JSGlobalObject,
     user_data_dir: Option<CStrRef<'_>>,
     path: Option<CStrRef<'_>>,
@@ -851,7 +851,7 @@ unsafe extern "C" {
 /// Two lines: port, then path (/devtools/browser/<id>). Returns the
 /// full ws:// URL in out_buf, or null if the file doesn't exist /
 /// is malformed / the profile dir is non-standard.
-fn read_dev_tools_active_port(out_buf: &mut Vec<u8>) -> Option<()> {
+pub(super) fn read_dev_tools_active_port(out_buf: &mut Vec<u8>) -> Option<()> {
     // Default profile locations. Multiple Chrome channels (stable/beta/
     // canary) have distinct dirs; try each. Chromium and Edge also
     // respond to the same debugging protocol.

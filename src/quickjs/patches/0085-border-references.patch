@@ -1,0 +1,64 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -715,6 +715,7 @@
+     JS_WEAK_REF_KIND_MAP,
+     JS_WEAK_REF_KIND_WEAK_REF,
+     JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY,
++    JS_WEAK_REF_KIND_HOST,
+ } JSWeakRefKindEnum;
+ 
+ typedef struct JSWeakRefRecord {
+@@ -724,6 +725,9 @@
+         struct JSMapRecord *map_record;
+         struct JSWeakRefData *weak_ref_data;
+         struct JSFinRecEntry *fin_rec_entry;
++        /// JS_WEAK_REF_KIND_HOST: the record is memory of the host, in the list of its target exactly while this is true. The death
++        /// of the target makes it false, or the host does with js_unwatch_target().
++        bool *is_watching;
+     } u;
+ } JSWeakRefRecord;
+ 
+@@ -69042,9 +69046,26 @@
+     return 0;
+ }
+ 
++static inline void js_watch_target(JSValueConst target, JSWeakRefRecord *wr, bool *is_watching)
++{
++    wr->kind = JS_WEAK_REF_KIND_HOST;
++    wr->u.is_watching = is_watching;
++    *is_watching = true;
++    insert_weakref_record(target, wr);
++}
++
++static inline void js_unwatch_target(JSValueConst target, JSWeakRefRecord *wr)
++{
++    JSWeakRefRecord **pwr = get_first_weak_ref(target);
++    while (*pwr != wr)
++        pwr = &(*pwr)->next_weak_ref;
++    *pwr = wr->next_weak_ref;
++    *wr->u.is_watching = false;
++}
++
+ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+ {
+-    JSWeakRefRecord *wr, *wr_next;
++    JSWeakRefRecord *wr, *wr_next, **pwr;
+     JSWeakRefData *wrd;
+     JSMapRecord *mr;
+     JSMapState *s;
+@@ -69052,7 +69073,14 @@
+ 
+     /* first pass to remove the records from the WeakMap/WeakSet
+        lists */
+-    for(wr = *first_weak_ref; wr != NULL; wr = wr->next_weak_ref) {
++    pwr = first_weak_ref;
++    while ((wr = *pwr) != NULL) {
++        if (wr->kind == JS_WEAK_REF_KIND_HOST) {
++            *wr->u.is_watching = false;
++            *pwr = wr->next_weak_ref;
++            continue;
++        }
++        pwr = &wr->next_weak_ref;
+         switch(wr->kind) {
+         case JS_WEAK_REF_KIND_MAP:
+             mr = wr->u.map_record;
