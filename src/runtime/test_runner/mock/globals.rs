@@ -345,6 +345,17 @@ impl Imports<'_> {
         }
         keys.set(global, import, if key.is_string() { key } else { JSValue::NULL })
     }
+
+    fn name(&self, import: JSValue, key: JSValue) -> JsResult<()> {
+        let Some(by_promise) = realm::imports_by_promise(self.realm) else {
+            return Ok(());
+        };
+        let keys = JSMap::from_js(&by_promise).expect("a map");
+        if keys.get(self.global, import)?.is_undefined() {
+            return Ok(());
+        }
+        keys.set(self.global, import, key)
+    }
 }
 
 fn imports(global: &JSGlobalObject) -> JsResult<Imports<'_>> {
@@ -357,6 +368,16 @@ fn imports(global: &JSGlobalObject) -> JsResult<Imports<'_>> {
 extern "C" fn Bun__Mock__didStartDynamicImport(global: &JSGlobalObject, import: JSValue, key: JSValue) -> JSValue {
     bun_jsc::to_js_host_call(global, || {
         imports(global)?.add(import, key)?;
+        Ok(JSValue::UNDEFINED)
+    })
+}
+
+/// The module loader has resolved an `import()` that `Bun__Mock__didStartDynamicImport` told of. Nothing is done if
+/// the import has been forgotten since.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__Mock__didResolveDynamicImport(global: &JSGlobalObject, import: JSValue, key: JSValue) -> JSValue {
+    bun_jsc::to_js_host_call(global, || {
+        imports(global)?.name(import, key)?;
         Ok(JSValue::UNDEFINED)
     })
 }

@@ -484,6 +484,15 @@ static JSValue vm_make(JSContext *ctx, JSValueConst object, const LkLazyProperty
         return vm_builtin_module(ctx, property->text);
     case LK_LAZY_BUILTIN_FUNCTION:
         return vm_take_builtin(ctx, property->text);
+    case LK_LAZY_UNNAMED_BUILTIN_FUNCTION: {
+        JSValue function = vm_take_builtin(ctx, property->text);
+        if (!JS_IsException(function)
+            && JS_DefinePropertyValue(ctx, function, JS_ATOM_name, js_empty_string(JS_GetRuntime(ctx)), JS_PROP_CONFIGURABLE) < 0) {
+            JS_FreeValue(ctx, function);
+            return JS_EXCEPTION;
+        }
+        return function;
+    }
     case LK_LAZY_TEXT:
         return JS_NewString(ctx, property->text);
     default:
@@ -2619,7 +2628,9 @@ static void vm_destroy(JSContext *ctx)
     lk_context_destroy(ctx);
     if (rt->current_stack_frame)
         vm_finalize_below_frames(runtime);
-    lk_runtime_destroy(rt);
+    int64_t left = lk_runtime_destroy(rt);
+    if (getenv("LOKMA_REPORT_LEFT_OBJECTS"))
+        fprintf(stderr, "lokma: %" PRId64 " objects left at exit\n", left);
     if (lasting)
         Bun__Bindgen__DomContextNative__deref(lasting_dom_context);
     Bun__Bindgen__DomContextNative__deref(dom_context);

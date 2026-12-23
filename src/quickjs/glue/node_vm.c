@@ -490,6 +490,23 @@ static NodeVmGlobal *node_vm_global_of(JSRuntime *rt, JSValueConst object)
     return JS_GetOpaque(object, node_vm_runtime(rt)->global_class);
 }
 
+/// The object that `spyOn()` puts its spy on for the key `name` of `object`, a new reference. The global of a context reads
+/// a key that the object of the context inherits from there, so that is where the spy has to go. A key that the object does
+/// not have at all is one of the built-ins of the context, or new: the spy stays beside the object, among the built-ins.
+JSValue lk_node_vm_spy_target(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (!global || !node_vm_forwards(ctx, name))
+        return js_dup(object);
+    int own = JS_GetOwnProperty(ctx, NULL, global->sandbox, name);
+    if (own)
+        return own < 0 ? JS_EXCEPTION : js_dup(object);
+    int inherited = JS_HasProperty(ctx, global->sandbox, name);
+    if (inherited < 0)
+        return JS_EXCEPTION;
+    return js_dup(inherited ? global->sandbox : global->real);
+}
+
 /// Whether the engine reads a name of a program right now, and has to throw a ReferenceError if there is none. The hook
 /// for a property is not told, but the instruction that runs says so.
 static bool node_vm_is_reading_name(JSContext *ctx, JSValueConst global, JSAtom name, JSValueConst receiver)

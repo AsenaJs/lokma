@@ -1109,13 +1109,22 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
     /// auto-detects the host zone the first time a `Date` is constructed —
     /// matching upstream Bun. `.env` files are loaded by
     /// `configure_defines`, so `$TZ` set in one is honored.
+    /// A `TZ` that names no zone, such as `EST5`, means UTC, as in the stock Bun: the C library would
+    /// read it as an offset. A path to a zone file and a `<+03>-3` rule stay with the C library.
     fn set_time_zone_from_env(vm: &VirtualMachine) {
-        if let Some(tz) = vm.env_loader().get(b"TZ") {
-            if !tz.is_empty() {
-                let _ = vm
-                    .global()
-                    .set_time_zone(&bun_core::EncodedSlice::from_bytes(tz));
-            }
+        let Some(tz) = vm.env_loader().get(b"TZ") else {
+            return;
+        };
+        let name = tz.strip_prefix(b":").unwrap_or(tz);
+        if name.is_empty() || name.starts_with(b"/") || name.starts_with(b"<") {
+            return;
+        }
+        let set = |name: &[u8]| {
+            vm.global()
+                .set_time_zone(&bun_core::EncodedSlice::from_bytes(name))
+        };
+        if !set(name) {
+            let _ = set(b"Etc/UTC");
         }
     }
 

@@ -475,13 +475,12 @@ extern "C" int __wrap___libc_start_main(int (*main)(int, char**, char**), int ar
 #include <cstdint>
 #include <cstdarg>
 #include <cstdio>
-#include "headers.h"
+
+extern "C" void __attribute((__noreturn__)) Bun__panic(const char* message, size_t length);
 
 // Check if the stdlib declaration already has noexcept by looking at the header
-#ifdef _LIBCPP___VERBOSE_ABORT
 #if __has_include(<__verbose_abort>)
 #include <__verbose_abort>
-#endif
 #endif
 
 // Match the header's exception specification:

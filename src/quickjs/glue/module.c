@@ -14,6 +14,8 @@
 #endif
 
 JSValue json_parse(JSContext *ctx, JSValueConst text);
+LkValue Bun__Mock__didStartDynamicImport(JSContext *ctx, LkValue import, LkValue key);
+LkValue Bun__Mock__didResolveDynamicImport(JSContext *ctx, LkValue import, LkValue key);
 
 #define MODULE_PLACEHOLDER "\x01"
 /// `DiagnosticsHook::ModuleRequire` and `ModuleImport` of src/jsc/diagnostics_channel.rs.
@@ -3983,6 +3985,83 @@ static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, in
     return JS_UNDEFINED;
 }
 
+/// Fulfills the promise that the test runner watches once the one of the program settles. Whether anybody handles a
+/// rejection of that one is left as it is.
+static void module_watch_adopted(JSContext *ctx, JSValueConst promise, JSValueConst fulfill)
+{
+    JSPromiseData *program = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+    bool was_handled = program->is_handled;
+    JSValue handlers[] = { js_dup(fulfill), js_dup(fulfill) };
+    bool is_waiting = program->promise_state == JS_PROMISE_PENDING && module_react(ctx, promise, handlers);
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    if (is_waiting) {
+        program->is_handled = was_handled;
+        return;
+    }
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, JS_Call(ctx, fulfill, JS_UNDEFINED, 0, NULL));
+}
+
+/// `data`: what settles the promise of an `import()`, and what fulfills the one that the test runner watches. A module that
+/// exports `then` may keep the program's promise waiting, and the test runner waits with it.
+static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    int may_wait = !is_rejected && JS_IsObject(argv[0]) ? JS_HasProperty(ctx, argv[0], JS_ATOM_then) : 0;
+    if (may_wait < 0)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (may_wait <= 0) {
+        JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
+        return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    }
+    JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    if (!JS_IsException(result))
+        module_watch_adopted(ctx, JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise, data[1]);
+    return result;
+}
+
+/// For `vi.dynamicImportSettled()`: a promise beside the one of the program, which is fulfilled just before that one settles
+/// either way, so the program's promise behaves as without it. Undefined if there is none, and then `settlers` stay as they
+/// are. The caller owns it.
+static JSValue module_watch_import(JSContext *ctx, JSValue settlers[2])
+{
+    JSValue own[2];
+    JSValue watched = JS_NewPromiseCapability(ctx, own);
+    if (JS_IsException(watched)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    JSValue wrappers[2];
+    for (int i = 0; i < 2; i++) {
+        JSValueConst data[] = { settlers[i], own[0] };
+        wrappers[i] = JS_NewCFunctionData(ctx, module_import_watched, 1, i, 2, data);
+    }
+    JS_FreeValue(ctx, own[0]);
+    JS_FreeValue(ctx, own[1]);
+    if (JS_IsException(wrappers[0]) || JS_IsException(wrappers[1])) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, wrappers[0]);
+        JS_FreeValue(ctx, wrappers[1]);
+        JS_FreeValue(ctx, watched);
+        return JS_UNDEFINED;
+    }
+    for (int i = 0; i < 2; i++) {
+        JS_FreeValue(ctx, settlers[i]);
+        settlers[i] = wrappers[i];
+    }
+    return watched;
+}
+
+/// Says which module a watched `import()` asked for, once that is known.
+static void module_name_watched_import(JSContext *ctx, JSValueConst watched, JSAtom key)
+{
+    JSValue name = JS_AtomToString(ctx, key);
+    if (Bun__Mock__didResolveDynamicImport(ctx, lk_peek(watched), lk_peek(name)) == LK_EMPTY)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, name);
+}
+
 /// Settles the caller's promise once `observed` is settled.
 static bool module_forward_import(JSContext *ctx, JSValueConst observed, JSValueConst resolve)
 {
@@ -4026,6 +4105,8 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
         module_throw_no_source(ctx, argv[3], referrer, false);
     else if (referrer != JS_ATOM_NULL)
         entry = module_entry_resolve(ctx, state, argv[3], argv[4], referrer, false);
+    if (entry && JS_IsObject(argv[6]))
+        module_name_watched_import(ctx, argv[6], entry->key);
     if (!entry || !module_load_into(ctx, state, entry, phase, js_dup(argv[0]), js_dup(reject))) {
         JSValue error = JS_GetException(ctx);
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
@@ -4069,10 +4150,13 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
         }
     }
     bool is_started = !JS_IsException(finish) && !JS_IsException(observed);
+    JSValue watched = is_started && isBunTest ? module_watch_import(ctx, settlers) : JS_UNDEFINED;
     if (is_started) {
-        JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes, js_int32(phase) };
+        JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes, js_int32(phase), watched };
         is_started = JS_EnqueueJob(ctx, module_import_job, countof(arguments), arguments) >= 0;
     }
+    if (is_started && JS_IsObject(watched) && Bun__Mock__didStartDynamicImport(ctx, lk_peek(watched), LK_UNDEFINED) == LK_EMPTY)
+        JS_FreeValue(ctx, JS_GetException(ctx));
     if (is_started && JS_IsFunction(ctx, finish)) {
         JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
         is_started = !JS_IsException(done);
@@ -4082,6 +4166,7 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
         is_started = module_forward_import(ctx, observed, resolving_functions[0]);
     JS_FreeValue(ctx, settlers[0]);
     JS_FreeValue(ctx, settlers[1]);
+    JS_FreeValue(ctx, watched);
     JS_FreeValue(ctx, observed);
     JS_FreeValue(ctx, finish);
     JS_FreeValue(ctx, referrer);

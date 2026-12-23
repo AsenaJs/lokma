@@ -204,9 +204,23 @@ static double services_date(const uint8_t *text, size_t length, bool without_zon
     return time_clip(time - parsed[8] * 60000.0);
 }
 
+/// Whether the text has what `WTF::parseDate` needs: the name of a month or a slash. It reads no ISO form and no bare number.
+static bool services_is_legacy_date(const uint8_t *text, size_t length)
+{
+    static const char months[] = "janfebmaraprmayjunjulaugsepoctnovdec";
+    for (size_t i = 0; i < length; i++) {
+        if (text[i] == '/')
+            return true;
+        for (size_t month = 0; i + 3 <= length && month < 36; month += 3)
+            if (!strncasecmp((const char *)text + i, months + month, 3))
+                return true;
+    }
+    return false;
+}
+
 double WTF__parseDate(const uint8_t *text, size_t length)
 {
-    return services_date(text, length, false);
+    return services_is_legacy_date(text, length) ? services_date(text, length, false) : NAN;
 }
 
 double Bun__parseDateTimeString(const uint8_t *text, size_t length)

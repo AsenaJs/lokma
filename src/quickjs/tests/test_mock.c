@@ -1,6 +1,16 @@
 #include "harness.h"
 #include "../glue/test_mock.c"
 
+JSValue lk_node_vm_spy_target(JSContext *context, JSValueConst object, JSAtom name)
+{
+    return js_dup(object);
+}
+
+bool lk_process_env_force(JSContext *context, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+{
+    return false;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
