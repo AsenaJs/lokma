@@ -82,10 +82,12 @@ BUN_OBJECT_GLUE_FUNCTIONS(STAND_IN_FUNCTION)
 
 LkValue getWebViewConstructor(JSContext *context)
 {
-    static const char source[] = "const made = function WebView() {};"
-                                 "const prototype = { constructor: made, close() {}, [Symbol.dispose]() {},"
-                                 "  [Symbol.toStringTag]: 'WebView' };"
-                                 "made.prototype = prototype; made";
+    static const char source[] = "(() => {"
+                                 "  const made = function WebView() {};"
+                                 "  made.prototype = { constructor: made, close() {}, [Symbol.dispose]() {},"
+                                 "    [Symbol.toStringTag]: 'WebView' };"
+                                 "  return made;"
+                                 "})()";
     return lk_own(context, JS_Eval(context, source, sizeof(source) - 1, "web-view.js", JS_EVAL_TYPE_GLOBAL));
 }
 

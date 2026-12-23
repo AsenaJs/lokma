@@ -569,7 +569,7 @@ static LkValue bun_object_web_view(JSContext *ctx)
     LkValue constructor = getWebViewConstructor(ctx);
     if (constructor == LK_EMPTY)
         return LK_EMPTY;
-    JSValue prototype = JS_GetProperty(ctx, lk_peek(constructor), JS_ATOM_prototype);
+    JSValue prototype = JS_GetProperty(ctx, lk_decode(constructor), JS_ATOM_prototype);
     if (JS_IsException(prototype))
         return LK_EMPTY;
     bool moved = bun_object_move_to_end(ctx, prototype, JS_ATOM_constructor, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)

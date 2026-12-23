@@ -32,6 +32,7 @@ named	g:Node
 named	g:WeakSet
 named	g:atob
 named	g:btoa
+named	g:console
 named	g:process
 named	p:Bun.main
 named	p:Bun.redis
