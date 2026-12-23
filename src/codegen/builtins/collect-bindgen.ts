@@ -825,7 +825,7 @@ function collectAccessor(type: ClassType, accessor: Getter | InternalFieldAccess
   const cachedField = cachedFieldOf(type, accessor);
   const typeOfField = accessor instanceof InternalFieldAccessor ? typeReadFromField(type, accessor) : null;
   const isRead = typeOfField !== null || (getter !== null && saysResult(getter.type));
-  const throwsOwnError = getter?.invalidThis === "throwAsFunction" || getter?.invalidThis === "throwAsNode";
+  const throwsOwnError = ["throwAsFunction", "throwAsNode", "throwAsMember"].includes(getter?.invalidThis ?? "");
   const describesReceiver = getter?.invalidThis === "throwAsFunction" && !type.webIDL;
   const runsNoJavaScript =
     !describesReceiver && (isRead || cachedField !== null || (getter !== null && getter.capability !== "js"));

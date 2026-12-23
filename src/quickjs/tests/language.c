@@ -238,9 +238,14 @@ static void keyed_promises_collect_the_values(void)
     js("class Derived extends Promise {}; var made = Derived.allKeyed({ k: 1 }); note('derived', made)");
     jobs();
     CHECK(holds("made instanceof Derived && out.derived.k === 1"));
+    js("var both = settle => { var given = [], seen = []; function Made(run) { run(value => { seen.push(JSON.stringify(value)) }, () => {}) }"
+       "    Made.resolve = () => ({ then(...functions) { given.push(functions) } });"
+       "    Promise.allSettledKeyed.call(Made, { x: 1, y: 2 }); settle(given); return seen.join() }");
+    CHECK(holds("both(([x]) => { x[0](1); x[1](2); x[0](3) }) === ''"));
+    CHECK(holds("both(([x, y]) => { x[1](1); x[0](2); y[0](3); y[1](4) }) === '{\"x\":{\"status\":\"rejected\",\"reason\":1},\"y\":{\"status\":\"fulfilled\",\"value\":3}}'"));
     js("try { Promise.allKeyed.call(1, {}) } catch (e) { out.thrown = e.constructor.name }");
     CHECK(holds("out.thrown === 'TypeError'"));
-    js("made = late = s = out = note = undefined");
+    js("made = late = s = out = note = both = undefined");
 }
 
 RUN_TESTS(

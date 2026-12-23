@@ -470,7 +470,7 @@ LkValue lk_shadow_realm_constructor(JSContext *ctx)
 }
 
 /// `data`: the keys, and what resolves the promise of `Promise.allKeyed()` or `allSettledKeyed()`. The argument has the
-/// values in the order of the keys.
+/// values in the order of the keys. The walk of the async callers in `error.c` expects the resolving function at the end.
 static JSValue language_keyed_finish(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
     int64_t length;
@@ -494,16 +494,23 @@ static JSValue language_keyed_finish(JSContext *ctx, JSValueConst this_value, in
     return result;
 }
 
+/// What `Promise.allSettledKeyed()` gives to `then()` for a rejection. `data` is the function for the fulfillment, whose data
+/// it uses, so that only the first call of the two counts.
+static JSValue language_keyed_reject_element(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSCFunctionDataRecord *element = JS_GetOpaque(data[0], JS_CLASS_C_FUNCTION_DATA);
+    return js_promise_all_resolve_element(ctx, this_value, argc, argv, magic, vc(element->data));
+}
+
 /// Takes one property of the argument: `data` is that of the engine's element function of `Promise.all()`.
 static bool language_keyed_add(JSContext *ctx, JSValueConst constructor, JSValueConst promise_resolve, JSValueConst value, JSValueConst *data, JSValueConst reject, int magic)
 {
     JSValue promise = JS_Call(ctx, promise_resolve, constructor, 1, vc(&value));
     if (JS_IsException(promise))
         return false;
-    JSValue handlers[] = {
-        JS_NewCFunctionData(ctx, js_promise_all_resolve_element, 1, magic, 5, data),
-        magic == PROMISE_MAGIC_allSettled ? JS_NewCFunctionData(ctx, js_promise_all_resolve_element, 1, magic | 4, 5, data) : js_dup(reject),
-    };
+    JSValue handlers[2];
+    handlers[0] = JS_NewCFunctionData(ctx, js_promise_all_resolve_element, 1, magic, 5, data);
+    handlers[1] = magic == PROMISE_MAGIC_allSettled ? JS_NewCFunctionData(ctx, language_keyed_reject_element, 1, magic | 4, 1, vc(handlers)) : js_dup(reject);
     bool is_added = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && remainingElementsCount_add(ctx, data[4], 1) >= 0;
     if (is_added) {
         JSValue result = JS_Invoke(ctx, promise, JS_ATOM_then, 2, vc(handlers));

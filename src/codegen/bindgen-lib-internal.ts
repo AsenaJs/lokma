@@ -3952,7 +3952,7 @@ export class Getter {
     this.invalidThis = options.invalidThis;
     assert(
       [undefined, "throwAsFunction", "throwAsNode", "throwAsMember", "undefined", "accept"].includes(this.invalidThis),
-      `${name}: the invalidThis of an accessor is "throwAsFunction", "throwAsNode", "undefined" or "accept"`,
+      `${name}: the invalidThis of an accessor is "throwAsFunction", "throwAsNode", "throwAsMember", "undefined" or "accept"`,
     );
     for (const key of this.receiver === "value" ? (["passThis", "cache", "setter"] as const) : [])
       assert(!options[key], `${name}: ${key} needs an instance, and invalidThis is "accept"`);

@@ -1300,10 +1300,10 @@ function accessorReceiver(type: ClassType, getter: Getter, access: "getter" | "s
         : getter.invalidThis === "throwAsMember"
           ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
           : getter.invalidThis === undefined
-          ? `return bindgen_throw_invalid_${access}_this(ctx, ${self}, ${name});`
-          : type.webIDL
-            ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
-            : `return bindgen_throw_invalid_this(ctx, frame, ${self});`;
+            ? `return bindgen_throw_invalid_${access}_this(ctx, ${self}, ${name});`
+            : type.webIDL
+              ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
+              : `return bindgen_throw_invalid_this(ctx, frame, ${self});`;
   return `    LkValue self = bindgen_receiver(frame, ${self});
     if (self == LK_EMPTY)
         ${refuse}
