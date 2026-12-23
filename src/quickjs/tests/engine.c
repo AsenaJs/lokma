@@ -128,6 +128,43 @@ static void a_var_does_not_hide_a_binding_of_the_module(void)
     }
 }
 
+static void syntax_errors_speak_as_in_bun(void)
+{
+    static const char *const programs[][2] = {
+        { "const =", "Unexpected token '='. Expected a parameter pattern or a ')' in parameter list." },
+        { "var 1", "Unexpected number '1'. Expected a parameter pattern or a ')' in parameter list." },
+        { "var if = 1", "Cannot use the keyword 'if' as a variable name." },
+        { "const if = 1", "Cannot use the keyword 'if' as a lexical variable name." },
+        { "let a b", "Unexpected identifier 'b'. Expected ';' after variable declaration." },
+        { "class A { x y }", "Unexpected identifier 'y'. Expected a ';' following a class field." },
+        { "'a' 'b'", "Unexpected string literal 'b'" },
+        { "x = if", "Unexpected keyword 'if'" },
+        { "x = (", "Unexpected end of script" },
+        { "let a; let a", "Cannot declare a let variable twice: 'a'." },
+        { "class K {}; class K {}", "Cannot declare a class twice: 'K'." },
+        { "(function () { let a; { var a } })", "Cannot declare a var variable that shadows a let/const/class variable: 'a'." },
+        { "(function (a) { const a = 1 })", "Cannot declare a const variable twice: 'a'." },
+        { "let q; function q() {}", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(function () { let q; function q() {} })", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "import.defers('a')", "Unexpected identifier 'defers'. \"import.\" can only be followed with meta, defer or source." },
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        JSValue result = JS_Eval(ctx, programs[i][0], strlen(programs[i][0]), "syntax.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result));
+        JSValue error = JS_GetException(ctx);
+        JSValue message = JS_GetPropertyStr(ctx, error, "message");
+        const char *text = JS_ToCString(ctx, message);
+        CHECK(text && strcmp(text, programs[i][1]) == 0);
+        JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, message);
+        JS_FreeValue(ctx, error);
+    }
+    CHECK(holds("(0, eval)('var a; function a() {} function a() {} var a; 1') === 1"));
+    CHECK(holds("String(Math.max) === 'function max() { [native code] }'"));
+    CHECK(holds("String(function f() {}.bind()) === 'function f() { [native code] }'"));
+    CHECK(holds("String(new Proxy(function x() {}, {})) === 'function ProxyObject() { [native code] }'"));
+}
+
 static void precompiled_builtins_can_be_read(void)
 {
     CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
@@ -193,5 +230,6 @@ RUN_TESTS({ "prepare", prepare },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
+    { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context })

@@ -12537,7 +12537,7 @@ static int JS_DefineObjectNameComputed(JSContext *ctx, JSValue obj,
 
 static JSValue JS_ThrowSyntaxErrorVarRedeclaration(JSContext *ctx, JSAtom prop)
 {
-    return JS_ThrowSyntaxErrorAtom(ctx, "redeclaration of '%s'", prop);
+    return JS_ThrowSyntaxErrorAtom(ctx, "Can't create duplicate variable: '%s'", prop);
 }
 
 /* flags is 0, DEFINE_GLOBAL_LEX_VAR or DEFINE_GLOBAL_FUNC_VAR */
@@ -24562,47 +24562,71 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
 
 static __exception int next_token(JSParseState *s);
 
-static int js_parse_expect(JSParseState *s, int tok)
+static bool token_is_ident(int tok);
+
+/// Names the token that does not belong here, as Bun does. `more` follows it, unless the text is over.
+static int js_parse_error_unexpected(JSParseState *s, const char *more)
 {
-    char buf[ATOM_GET_STR_BUF_SIZE];
+    int len = s->buf_ptr - s->token.ptr;
+    const char *text = (const char *)s->token.ptr;
+    const char *kind;
 
-    if (s->token.val == tok)
-        return next_token(s);
-
-    switch(s->token.val) {
+    switch (s->token.val) {
     case TOK_EOF:
         return js_parse_error(s, "Unexpected end of script");
-    case TOK_NUMBER:
-        return js_parse_error(s, "Unexpected number");
-    case TOK_STRING:
-        return js_parse_error(s, "Unexpected string");
-    case TOK_TEMPLATE:
-        return js_parse_error(s, "Unexpected string template");
-    case TOK_REGEXP:
-        return js_parse_error(s, "Unexpected regexp");
-    case TOK_IDENT:
-        return js_parse_error(s, "Unexpected identifier '%s'",
-                              JS_AtomGetStr(s->ctx, buf, sizeof(buf),
-                                            s->token.u.ident.atom));
     case TOK_ERROR:
         return js_parse_error(s, "Invalid or unexpected token");
+    case TOK_TEMPLATE:
+        return js_parse_error(s, "Unexpected token '`'%s", more);
+    case TOK_STRING:
+        return js_parse_error(s, "Unexpected string literal %.*s%s", len, text, more);
+    case TOK_NUMBER:
+        kind = "number";
+        break;
+    case TOK_IDENT:
+        kind = "identifier";
+        break;
     default:
-        return js_parse_error(s, "Unexpected token '%.*s'",
-                              (int)(s->buf_ptr - s->token.ptr),
-                              (const char *)s->token.ptr);
+        kind = s->token.val >= TOK_FIRST_KEYWORD && token_is_ident(s->token.val) ? "keyword" : "token";
+        break;
     }
+    return js_parse_error(s, "Unexpected %s '%.*s'%s", kind, len, text, more);
 }
 
-static int js_parse_expect_semi(JSParseState *s)
+static int js_parse_expect(JSParseState *s, int tok)
+{
+    if (s->token.val == tok)
+        return next_token(s);
+    return js_parse_error_unexpected(s, "");
+}
+
+/// `more` says what was expected, for a token that cannot begin another statement.
+static int js_parse_expect_semi1(JSParseState *s, const char *more)
 {
     if (s->token.val != ';') {
         /* automatic insertion of ';' */
         if (s->token.val == TOK_EOF || s->token.val == '}' || s->got_lf) {
             return 0;
         }
-        return js_parse_error(s, "expecting '%c'", ';');
+        return js_parse_error_unexpected(s, more);
     }
     return next_token(s);
+}
+
+static int js_parse_expect_semi(JSParseState *s)
+{
+    return js_parse_expect_semi1(s, "");
+}
+
+static int js_parse_error_variable_name(JSParseState *s, int tok)
+{
+    if (s->token.val >= TOK_FIRST_KEYWORD && token_is_ident(s->token.val) && tok != TOK_LET)
+        return js_parse_error(s, "Cannot use the keyword '%.*s' as a %svariable name.",
+                              (int)(s->buf_ptr - s->token.ptr), s->token.ptr,
+                              tok == TOK_VAR ? "" : "lexical ");
+    if (tok == TOK_LET)
+        return js_parse_error_unexpected(s, "");
+    return js_parse_error_unexpected(s, ". Expected a parameter pattern or a ')' in parameter list.");
 }
 
 static int js_parse_error_reserved_identifier(JSParseState *s)
@@ -26584,13 +26608,45 @@ static JSGlobalVar *add_global_var(JSContext *ctx, JSFunctionDef *s,
 typedef enum {
     JS_VAR_DEF_WITH,
     JS_VAR_DEF_LET,
+    JS_VAR_DEF_CLASS,
     JS_VAR_DEF_CONST,
     JS_VAR_DEF_FUNCTION_DECL, /* function declaration */
     JS_VAR_DEF_NEW_FUNCTION_DECL, /* async/generator function declaration */
     JS_VAR_DEF_CATCH,
     JS_VAR_DEF_VAR,
+    JS_VAR_DEF_FUNCTION_VAR,
     JS_VAR_DEF_USING,
 } JSVarDefEnum;
+
+static int js_parse_error_redefinition(JSParseState *s, JSAtom name, JSVarDefEnum type)
+{
+    char buf[ATOM_GET_STR_BUF_SIZE];
+    const char *text;
+
+    switch (type) {
+    case JS_VAR_DEF_VAR:
+        text = "Cannot declare a var variable that shadows a let/const/class variable: '%s'.";
+        break;
+    case JS_VAR_DEF_FUNCTION_DECL:
+    case JS_VAR_DEF_NEW_FUNCTION_DECL:
+    case JS_VAR_DEF_FUNCTION_VAR:
+        text = "Cannot declare a function that shadows a let/const/class/function variable '%s'.";
+        break;
+    case JS_VAR_DEF_CLASS:
+        text = "Cannot declare a class twice: '%s'.";
+        break;
+    case JS_VAR_DEF_CONST:
+        text = "Cannot declare a const variable twice: '%s'.";
+        break;
+    case JS_VAR_DEF_USING:
+        text = "Cannot declare a using variable twice: '%s'.";
+        break;
+    default:
+        text = "Cannot declare a let variable twice: '%s'.";
+        break;
+    }
+    return js_parse_error(s, text, JS_AtomGetStr(s->ctx, buf, sizeof(buf), name));
+}
 
 static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                       JSVarDefEnum var_def_type)
@@ -26605,6 +26661,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
         break;
 
     case JS_VAR_DEF_LET:
+    case JS_VAR_DEF_CLASS:
     case JS_VAR_DEF_CONST:
     case JS_VAR_DEF_USING:
     case JS_VAR_DEF_FUNCTION_DECL:
@@ -26627,7 +26684,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                 if (fd->scope_level == fd->body_scope) {
                 redef_lex_error:
                     /* redefining a scoped var in the same scope: error */
-                    return js_parse_error(s, "invalid redefinition of lexical identifier");
+                    return js_parse_error_redefinition(s, name, var_def_type);
                 }
             }
         }
@@ -26636,11 +26693,11 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
             fd->scope_level == fd->body_scope &&
             find_arg(ctx, fd, name) >= 0) {
             /* lexical variable redefines a parameter name */
-            return js_parse_error(s, "invalid redefinition of parameter name");
+            return js_parse_error_redefinition(s, name, var_def_type);
         }
 
         if (find_var_in_child_scope(ctx, fd, name, fd->scope_level) >= 0) {
-            return js_parse_error(s, "invalid redefinition of a variable");
+            return js_parse_error_redefinition(s, name, var_def_type);
         }
 
         if (fd->is_global_var) {
@@ -26648,7 +26705,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
             hf = find_global_var(fd, name);
             if (hf && is_child_scope(ctx, fd, hf->scope_level,
                                      fd->scope_level)) {
-                return js_parse_error(s, "invalid redefinition of global identifier");
+                return js_parse_error_redefinition(s, name, var_def_type);
             }
         }
 
@@ -26689,11 +26746,12 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
         break;
 
     case JS_VAR_DEF_VAR:
+    case JS_VAR_DEF_FUNCTION_VAR:
         if (find_lexical_decl(ctx, fd, name, fd->scope_first,
                               false) >= 0) {
        invalid_lexical_redefinition:
             /* error to redefine a var that inside a lexical scope */
-            return js_parse_error(s, "invalid redefinition of lexical identifier");
+            return js_parse_error_redefinition(s, name, var_def_type);
         }
         if (fd->is_global_var) {
             JSGlobalVar *hf;
@@ -27934,7 +27992,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 emit_atom(s, name);
             }
             s->cur_func = s->cur_func->parent;
-            if (js_parse_expect_semi(s))
+            if (js_parse_expect_semi1(s, ". Expected a ';' following a class field."))
                 goto fail;
         } else {
             JSParseFunctionEnum func_type;
@@ -28093,7 +28151,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
 
     /* the class statements have a block level scope */
     if (class_var_name != JS_ATOM_NULL) {
-        if (define_var(s, fd, class_var_name, JS_VAR_DEF_LET) < 0)
+        if (define_var(s, fd, class_var_name, JS_VAR_DEF_CLASS) < 0)
             goto fail;
         emit_op(s, OP_scope_put_var_init);
         emit_atom(s, class_var_name);
@@ -29419,12 +29477,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return -1;
         }
         if (is_meta) {
-            if (!token_is_pseudo_keyword(s, JS_ATOM_meta)) {
-                const char *kind = token_is_ident(s->token.val) ? "identifier" : "token";
-                int len = s->buf_ptr - s->token.ptr;
-                return js_parse_error(s, "Unexpected %s '%.*s'. \"import.\" can only be followed with meta, defer or source.",
-                                      kind, len, s->token.ptr);
-            }
+            if (!token_is_pseudo_keyword(s, JS_ATOM_meta))
+                return js_parse_error_unexpected(s, ". \"import.\" can only be followed with meta, defer or source.");
             if (!s->is_module)
                 return js_parse_error(s, "import.meta is only valid inside modules.");
             if (next_token(s))
@@ -29464,10 +29518,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         }
         break;
     default:
-        if (s->token.val == TOK_EOF)
-            return js_parse_error(s, "Unexpected end of script");
-        return js_parse_error(s, "Unexpected token '%.*s'",
-                              (int)(s->buf_ptr - s->token.ptr), s->token.ptr);
+        return js_parse_error_unexpected(s, "");
     }
 
     optional_chaining_label = -1;
@@ -31123,7 +31174,7 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 if (js_parse_destructuring_element(s, tok, false, true, skip_bits & SKIP_HAS_ELLIPSIS, true, export_flag) < 0)
                     return -1;
             } else {
-                return js_parse_error(s, "variable name expected");
+                return js_parse_error_variable_name(s, tok);
             }
         }
         if (s->token.val != ',')
@@ -31301,7 +31352,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                     return -1;
                 has_destructuring = true;
             } else {
-                return js_parse_error(s, "variable name expected");
+                return js_parse_error_variable_name(s, tok);
             }
             var_name = JS_ATOM_NULL;
         } else {
@@ -31662,7 +31713,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
         if (js_parse_expr(s))
             goto fail;
         emit_op(s, OP_throw);
-        if (js_parse_expect_semi(s))
+        if (js_parse_expect_semi1(s, ". Expected a ';' after a throw statement."))
             goto fail;
         break;
     case TOK_AWAIT:
@@ -31708,7 +31759,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             goto fail;
         if (js_parse_var(s, PF_IN_ACCEPTED, tok, /*export_flag*/false))
             goto fail;
-        if (js_parse_expect_semi(s))
+        if (js_parse_expect_semi1(s, ". Expected ';' after variable declaration."))
             goto fail;
         break;
     case TOK_IF:
@@ -40500,13 +40551,15 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         func_name = JS_DupAtom(ctx, func_name);
     }
 
-    if (fd->is_eval && fd->eval_type == JS_EVAL_TYPE_MODULE &&
+    if (fd->is_eval &&
+        (fd->eval_type == JS_EVAL_TYPE_MODULE || fd->eval_type == JS_EVAL_TYPE_GLOBAL) &&
         (func_type == JS_PARSE_FUNC_STATEMENT || func_type == JS_PARSE_FUNC_VAR)) {
         JSGlobalVar *hf;
         hf = find_global_var(fd, func_name);
         /* XXX: should check scope chain */
-        if (hf && hf->scope_level == fd->scope_level) {
-            js_parse_error(s, "invalid redefinition of global identifier in module code");
+        if (hf && hf->scope_level == fd->scope_level &&
+            (fd->eval_type == JS_EVAL_TYPE_MODULE || hf->is_lexical)) {
+            js_parse_error_redefinition(s, func_name, JS_VAR_DEF_FUNCTION_DECL);
             JS_FreeAtom(ctx, func_name);
             return -1;
         }
@@ -40532,7 +40585,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             hf = find_global_var(fd, func_name);
             /* XXX: should check scope chain */
             if (hf && hf->scope_level == fd->scope_level) {
-                js_parse_error(s, "invalid redefinition of global identifier");
+                js_parse_error_redefinition(s, func_name, JS_VAR_DEF_FUNCTION_DECL);
                 JS_FreeAtom(ctx, func_name);
                 return -1;
             }
@@ -40987,7 +41040,7 @@ done:
             }
         } else {
             if (!s->cur_func->is_global_var) {
-                int var_idx = define_var(s, s->cur_func, func_name, JS_VAR_DEF_VAR);
+                int var_idx = define_var(s, s->cur_func, func_name, JS_VAR_DEF_FUNCTION_VAR);
 
                 if (var_idx < 0)
                     goto fail;
@@ -45966,12 +46019,33 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     return JS_EXCEPTION;
 }
 
+/// Bun prints a bound function with the name of the function that was bound.
+static JSValue js_name_without_bound(JSContext *ctx, JSValue name)
+{
+    static const char prefix[] = "bound ";
+    uint32_t i, len = sizeof(prefix) - 1;
+    JSString *text;
+    JSValue rest;
+
+    if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
+        return name;
+    text = JS_VALUE_GET_STRING(name);
+    if (text->len < len)
+        return name;
+    for (i = 0; i < len; i++)
+        if (string_get(text, i) != prefix[i])
+            return name;
+    rest = js_sub_string(ctx, text, len, text->len);
+    JS_FreeValue(ctx, name);
+    return rest;
+}
+
 static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
                                     int argc, JSValueConst *argv)
 {
     JSObject *p;
     JSFunctionKindEnum func_kind = JS_FUNC_NORMAL;
-    const char *suff = "() {\n    [native code]\n}";
+    const char *suff = "() { [native code] }";
     JSValue name = JS_UNDEFINED;
 
     if (!JS_IsFunction(ctx, this_val))
@@ -46026,7 +46100,9 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         if (JS_IsUndefined(name) && p->class_id != JS_CLASS_PROXY)
             name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
         if (JS_IsUndefined(name))
-            name = js_empty_string(ctx->rt);
+            name = p->class_id == JS_CLASS_PROXY ? JS_NewString(ctx, "ProxyObject") : js_empty_string(ctx->rt);
+        if (!js_class_has_bytecode(p->class_id))
+            name = js_name_without_bound(ctx, name);
         return JS_ConcatString3(ctx, pref, name, suff);
     }
 }
