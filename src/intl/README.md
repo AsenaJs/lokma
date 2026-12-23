@@ -18,6 +18,7 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString` and of
 - `timeZoneName` uses the zone's names of today for all years from 1970 on. ICU has the names that a zone had then: Istanbul before 2016 was `Eastern European Standard Time`.
 - The zone files are those of the system. ICU has its own, of another release.
 - `toLocaleString()` and its sisters without arguments follow a later change of `process.env.TZ`. The stock `bun` keeps the zone that it first saw.
+- A POSIX rule in `TZ` (`UTC-3`, `CET-1CEST`) is followed as the C library does. The stock `bun` takes most of them as the zone of the system.
 - `Date` has whole minutes of offset, so before the time zones `toString` is off by the seconds of local mean time. `toLocaleString` has them.
 
 ## Not built

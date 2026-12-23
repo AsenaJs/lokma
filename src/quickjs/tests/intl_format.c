@@ -112,6 +112,7 @@ static void refuses_number_options(void)
     CHECK(holds("failure(() => number({roundingIncrement: 5, maximumSignificantDigits: 2})) === 'TypeError: rounding type is not fraction-digits while roundingIncrement is specified'"));
     CHECK(holds("failure(() => number({roundingIncrement: 5, minimumFractionDigits: 1, maximumFractionDigits: 2})).startsWith('RangeError: maximumFractionDigits and minimumFractionDigits are different')"));
     CHECK(holds("failure(() => number({useGrouping: 'x'})).startsWith('RangeError: useGrouping')"));
+    CHECK(holds("failure(() => number({useGrouping: 'auto\\0x'})).startsWith('RangeError: useGrouping')"));
     CHECK(holds("failure(() => number({numberingSystem: 'arab'})) === 'RangeError: Lokma has no numbering system \"arab\"'"));
     CHECK(holds("failure(() => (1).toLocaleString('en-u-nu-thai')) === 'RangeError: Lokma has no numbering system \"thai\"'"));
     CHECK(holds("failure(() => (1).toLocaleString('en-u-nu-thai', {numberingSystem: 'latn'})) === 'nothing' && failure(() => number({numberingSystem: 'abcdef'})) === 'nothing'"));

@@ -244,8 +244,8 @@ fn round(value: &Decimal, options: &NumberOptions, negative: bool) -> Rounded {
     }
 }
 
-/// The digits of a rounded number as `en-US` writes them.
-fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) {
+/// The digits of a rounded number as `en-US` writes them. Returns whether it wrote a fraction.
+fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) -> bool {
     let value = &rounded.value;
     let digit = |index: i64| {
         usize::try_from(index)
@@ -276,6 +276,7 @@ fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) {
             out.push(digit(value.point + place));
         }
     }
+    fraction > 0
 }
 
 fn exponent_of(notation: u8, magnitude: i64) -> i64 {
@@ -287,8 +288,16 @@ fn exponent_of(notation: u8, magnitude: i64) -> i64 {
     }
 }
 
-/// The number without its sign, its symbol of a percentage or its currency. Returns whether it came out as zero.
-fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, negative: bool) -> bool {
+/// What the sign and the name of a currency go by.
+#[derive(Clone, Copy)]
+struct Written {
+    is_zero: bool,
+    /// Rounded to 1, without an exponent and without a fraction.
+    is_one: bool,
+}
+
+/// The number without its sign, its symbol of a percentage or its currency.
+fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, negative: bool) -> Written {
     let magnitude = value.magnitude();
     let mut exponent = exponent_of(options.notation, magnitude);
     if options.notation != NOTATION_STANDARD {
@@ -299,7 +308,11 @@ fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, nega
     }
     let rounded = round(&value.times_power_of_ten(-exponent), options, negative);
     let is_zero = rounded.value.is_zero();
-    write_digits(out, &rounded, options);
+    let has_fraction = write_digits(out, &rounded, options);
+    let is_one = exponent == 0
+        && !has_fraction
+        && rounded.value.digits == [1]
+        && rounded.value.point == 1;
     match options.notation {
         NOTATION_SCIENTIFIC | NOTATION_ENGINEERING => {
             out.push('E');
@@ -316,7 +329,7 @@ fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, nega
         }
         _ => {}
     }
-    is_zero
+    Written { is_zero, is_one }
 }
 
 /// The digits that ISO 4217 gives a currency.
@@ -392,14 +405,18 @@ fn parse(text: &[u8]) -> (bool, Value) {
 pub fn format_number(options: &NumberOptions, text: &[u8]) -> String {
     let (negative, value) = parse(text);
     let mut number = String::new();
-    let is_zero = match &value {
+    let neither = Written {
+        is_zero: false,
+        is_one: false,
+    };
+    let Written { is_zero, is_one } = match &value {
         Value::NotANumber => {
             number.push_str("NaN");
-            false
+            neither
         }
         Value::Infinite => {
             number.push('∞');
-            false
+            neither
         }
         Value::Finite(value) => {
             let value = if options.style == STYLE_PERCENT {
@@ -424,7 +441,7 @@ pub fn format_number(options: &NumberOptions, text: &[u8]) -> String {
         number.push('%');
     }
     if options.style == STYLE_CURRENCY {
-        let text = currency_text(options.currency, options.currency_display, number == "1");
+        let text = currency_text(options.currency, options.currency_display, is_one);
         if options.currency_display == CURRENCY_NAME {
             return format!("{sign}{number} {text}");
         }

@@ -99,6 +99,41 @@ fn currencies() {
 }
 
 #[test]
+fn one_of_a_currency_goes_by_the_value() {
+    let name = NumberOptions {
+        currency_display: CURRENCY_NAME,
+        minimum_fraction: 0,
+        maximum_fraction: 0,
+        ..dollars()
+    };
+    let padded = NumberOptions { minimum_integer: 2, ..name };
+    let scientific = NumberOptions { notation: NOTATION_SCIENTIFIC, ..name };
+    let engineering = NumberOptions { notation: NOTATION_ENGINEERING, ..name };
+    let short = NumberOptions {
+        style: STYLE_CURRENCY,
+        currency_display: CURRENCY_NAME,
+        currency: *b"USD",
+        ..compact()
+    };
+    let fraction = NumberOptions { minimum_fraction: 1, maximum_fraction: 1, ..name };
+    for (options, text, expected) in [
+        (name, "1", "1 US dollar"),
+        (name, "-1", "-1 US dollar"),
+        (name, "NaN", "NaN US dollars"),
+        (name, "Infinity", "∞ US dollars"),
+        (padded, "1", "01 US dollar"),
+        (scientific, "1", "1E0 US dollar"),
+        (scientific, "10", "1E1 US dollars"),
+        (engineering, "1", "1E0 US dollar"),
+        (short, "1", "1 US dollar"),
+        (short, "1000", "1K US dollars"),
+        (fraction, "1", "1.0 US dollars"),
+    ] {
+        assert_eq!(number(options, text), expected, "{text}");
+    }
+}
+
+#[test]
 fn compact_and_scientific_notation() {
     for (text, expected) in [
         ("999", "999"),
@@ -268,4 +303,22 @@ fn zone_names() {
         "8 AM Eastern Standard Time"
     );
     assert_eq!(format_date(&options, TIME, &istanbul), "4 PM GMT+3");
+}
+
+#[test]
+fn before_1970_only_utc_has_a_name() {
+    let text = |name, zone_name| {
+        let options = DateOptions {
+            hour: 1,
+            zone_name,
+            ..DateOptions::default()
+        };
+        format_date(&options, -312_249_600_000.0, &zone(name, 0, false))
+    };
+    assert_eq!(text("UTC", NAME_SHORT), "12 AM UTC");
+    assert_eq!(text("UTC", NAME_LONG), "12 AM Coordinated Universal Time");
+    for name in ["GMT", "Etc/GMT", "Africa/Abidjan", "+00:00"] {
+        assert_eq!(text(name, NAME_SHORT), "12 AM GMT+0", "{name}");
+        assert_eq!(text(name, NAME_LONG), "12 AM GMT+00:00", "{name}");
+    }
 }

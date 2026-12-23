@@ -14,6 +14,8 @@ const DAY: i64 = 24 * 60 * 60;
 pub struct Zone {
     /// The offset before the first change.
     first: i32,
+    /// If that offset is the one of summer time.
+    first_summer: bool,
     /// From when on which offset holds, in ascending order.
     changes: Vec<(i64, i32)>,
     /// For each change, if the offset after it is the one of summer time.
@@ -55,6 +57,7 @@ enum DayOfYear {
 impl Zone {
     pub const UTC: Self = Self {
         first: 0,
+        first_summer: false,
         changes: Vec::new(),
         summers: Vec::new(),
         rule: None,
@@ -78,6 +81,18 @@ impl Zone {
         block.zone(rule)
     }
 
+    /// A zone that is only a rule: a `TZ` string of POSIX. As for the C library, a name of summer time without dates has
+    /// those of the United States. `None` if `text` is no such rule.
+    pub fn of_rule(text: &[u8]) -> Option<Self> {
+        let rule = Rule::parse(text)
+            .or_else(|| Rule::parse(&[text, b",M3.2.0,M11.1.0"].concat()))?;
+        Some(Self {
+            first: rule.standard,
+            rule: Some(rule),
+            ..Self::UTC
+        })
+    }
+
     /// The seconds that clocks were ahead of UTC at `time`.
     pub fn offset_at(&self, time: i64) -> i32 {
         let past = self.changes.partition_point(|&(from, _)| from <= time);
@@ -96,7 +111,7 @@ impl Zone {
             Some(rule) if past == self.changes.len() => rule.is_summer_at(time),
             _ => past
                 .checked_sub(1)
-                .is_some_and(|last| self.summers[last]),
+                .map_or(self.first_summer, |last| self.summers[last]),
         }
     }
 
@@ -171,6 +186,7 @@ impl<'a> Block<'a> {
         changes.is_sorted_by_key(|&(from, _)| from).then_some(())?;
         Some(Zone {
             first: self.offset_of(0)?,
+            first_summer: self.records.get(4).is_some_and(|&flag| flag != 0),
             changes,
             summers,
             rule,

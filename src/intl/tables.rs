@@ -16,7 +16,7 @@ impl Table {
         }
     }
 
-    /// Empty if memory is refused: the frames are sound.
+    /// Empty only for a frame that is not sound, which the built-in ones are.
     pub(crate) fn lines(&self) -> &[&'static str] {
         if let Some(lines) = self.lines.get() {
             return lines;
@@ -33,9 +33,7 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
         return None;
     };
     let size = usize::try_from(size).ok()?;
-    let mut text = Vec::new();
-    text.try_reserve_exact(size).ok()?;
-    text.resize(size, 0);
+    let mut text = vec![0u8; size];
     decompress(frame, &mut Output::slice(&mut text), None).ok()?;
     let text: &'static str = std::str::from_utf8(text.leak()).ok()?;
     Some(text.lines().collect())

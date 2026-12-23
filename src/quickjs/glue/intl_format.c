@@ -196,15 +196,12 @@ static int intl_format_grouping(JSContext *ctx, JSValueConst options)
         size_t length;
         const char *text = intl_options_to_utf8(ctx, value, &length);
         if (text) {
-            if (!strcmp(text, "min2"))
-                grouping = INTL_FORMAT_GROUPING_MIN2;
-            else if (!strcmp(text, "auto"))
-                grouping = INTL_FORMAT_GROUPING_AUTO;
-            else if (!strcmp(text, "always"))
-                grouping = INTL_FORMAT_GROUPING_ALWAYS;
-            else if (!strcmp(text, "true") || !strcmp(text, "false"))
-                grouping = -1;
-            else
+            static const char *const texts[] = { "min2", "auto", "always", "true", "false" };
+            static const int groupings[] = { INTL_FORMAT_GROUPING_MIN2, INTL_FORMAT_GROUPING_AUTO, INTL_FORMAT_GROUPING_ALWAYS, -1, -1 };
+            for (int i = 0; i < (int)countof(texts); i++)
+                if (length == strlen(texts[i]) && !memcmp(text, texts[i], length))
+                    grouping = groupings[i];
+            if (grouping == -2)
                 JS_ThrowRangeError(ctx, "useGrouping must be either true, false, \"min2\", \"auto\", or \"always\"");
             JS_FreeCString(ctx, text);
         }
@@ -583,8 +580,6 @@ static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, const 
     INTL_FORMAT_FIELD(weekday, "weekday", texts, "weekday must be \"narrow\", \"short\", or \"long\"");
     INTL_FORMAT_FIELD(era, "era", texts, "era must be \"narrow\", \"short\", or \"long\"");
     INTL_FORMAT_FIELD(year, "year", numbers, "year must be \"2-digit\" or \"numeric\"");
-    if (out->year)
-        out->year = out->year == 1 ? 1 : 2;
     INTL_FORMAT_FIELD(month, "month", months, "month must be \"2-digit\", \"numeric\", \"narrow\", \"short\", or \"long\"");
     INTL_FORMAT_FIELD(day, "day", numbers, "day must be \"2-digit\" or \"numeric\"");
     INTL_FORMAT_FIELD(day_period, "dayPeriod", texts, "dayPeriod must be \"narrow\", \"short\", or \"long\"");

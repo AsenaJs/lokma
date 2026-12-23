@@ -73,13 +73,13 @@ fn offset_text(offset: i32, is_long: bool) -> String {
     text
 }
 
-/// The `timeZoneName` of a time, `ms` since 1970. The names are the ones of today: before 1970 there are none.
+/// The `timeZoneName` of a time, `ms` since 1970. The names are the ones of today: before 1970 only UTC has one.
 pub(crate) fn name_of(zone: &ZoneAt, kind: u8, ms: f64) -> String {
     let is_long = matches!(kind, NAME_LONG | NAME_LONG_OFFSET);
     if matches!(kind, NAME_SHORT | NAME_LONG)
         && let Some(row) = row(zone.name)
     {
-        let has_no_history = matches!(row.split(';').nth(SHORT), Some("UTC" | "GMT"));
+        let has_no_history = row.split(';').nth(SHORT) == Some("UTC");
         let column = if is_long { LONG } else { SHORT };
         let name = field(row, column, zone);
         if !name.is_empty() && (ms >= 0.0 || has_no_history) {
