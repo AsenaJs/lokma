@@ -43,6 +43,7 @@ never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::
 build:sourcemap w:SourceMap w:findSourceMap	^<?&?\[?bun_sourcemap(_jsc)?::(?!SavedSourceMap::MissingSourceMapNoteInfo)|::ParseMappingsImpl|^highway_parse_mappings
 p:Bun.serve p:Bun.listen p:Bun.connect p:Bun.udpSocket p:Bun.fetch p:Bun.FetchSession g:fetch n:WebSocket g:Request g:Response m:node:net m:node:http m:node:https m:node:http2 m:node:tls m:node:dgram m:node:dns q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici p:Bun.file p:Bun.write p:Bun.stdin p:Bun.stdout p:Bun.stderr p:process.stdin p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles m:node:fs m:node:zlib g:Blob g:File g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:stream m:node:stream/web p:Bun.readableStreamToText p:Bun.ArrayBufferSink g:HTMLRewriter q:Buffer g:TextDecoder g:TextEncoder m:node:string_decoder p:Bun.spawn p:Bun.spawnSync p:Bun.$ p:Bun.Shell p:Bun.Terminal m:node:child_process m:node:cluster p:process.send g:Worker m:node:worker_threads	^lokma_simdutf_use_fast$|simdutf::(haswell|icelake)::
 g:eval g:Function g:ShadowRealm q:eval q:_compile q:runMain build:serves m:node:vm m:node:repl p:process.dlopen i:* build:texts	^__JS_EvalInternal$|^lk_parser_use$
+p:process.dlopen m:bun:ffi i:*	^<?bun_runtime::napi::[a-z_:]*fix_dead_code_elimination$
 p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?bun_sql(_jsc|_types)?::|^sqlite3|obj:.*sqlite3\.c
 p:Bun.Image q:image	^<?&?\[?bun_(webp|image|png|jpeg|resize)[a-z_]*::|^<?bun_runtime::image::
 p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::
@@ -61,7 +62,7 @@ g:ReadableStream g:WritableStream g:TransformStream g:Response g:Request g:Blob 
 w:localeCompare g:Intl	^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))
 q:asyncIterator p:console.*	^mod:asyncIterator$
 g:Blob g:File g:Response g:Request p:Bun.file g:fetch m:node:fs p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:Bun.serve p:Bun.spawn p:Bun.write p:Bun.stdin p:Bun.stdout p:Bun.stderr p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles q:blob g:FormData g:HTMLRewriter n:WebSocket m:ws m:undici m:node:buffer	^<?bun_runtime::webcore::(blob|body|response|request)
-q:custom p:Bun.inspect m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel q:on q:once q:addListener q:prependListener	^JSC__JSValue__callCustomInspectFunction$|^Zig__GlobalObject__utilInspect|^mod:internal:util/inspect$
+q:custom p:Bun.inspect m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel q:on q:once q:addListener q:prependListener	^Zig__GlobalObject__utilInspect|^mod:internal:util/inspect$
 p:process.nextTick p:process.on p:process.once p:process.emitWarning	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$

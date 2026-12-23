@@ -127,6 +127,7 @@ const patterns = {
       "src/jsc/bindings/spawn.cpp",
       "src/jsc/bindings/workaround-missing-symbols.cpp",
       "src/jsc/bindings/xxhash3.cpp",
+      "src/lokma/*.cpp",
       "src/boringssl_sys/*.cpp",
       "src/simdutf_sys/*.cpp",
       "src/uws_sys/*.cpp",
