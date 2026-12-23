@@ -117,6 +117,9 @@ fn resolve_script(global: &JSGlobalObject, path: &[u8]) -> Option<Vec<u8>> {
     let caller = caller.str.to_utf8();
     let dir = bun_paths::dirname_or_root(caller.slice());
     let dir: &[u8] = if dir.is_empty() { b"." } else { dir };
+    if bun_removable_features::is_removed(bun_removable_features::Feature::FileResolution) {
+        return bun_jsc::embedded_modules::find_script(dir, path);
+    }
     let mut resolved = (global.bun_vm().transpiler)
         .with_mut(|t| (t.resolver).resolve(dir, path, bun_ast::ImportKind::EntryPointRun))
         .ok()?;

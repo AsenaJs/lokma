@@ -1157,7 +1157,7 @@ fn resolve_entry_point_specifier_quietly<'s>(
 }
 
 /// Why [`resolve_entry_point_specifier`] has no path.
-enum Unresolved {
+pub(crate) enum Unresolved {
     Because(&'static str),
     /// The transpiler's log has the resolver's error.
     Logged,
@@ -1189,6 +1189,7 @@ pub fn find_module_in_executable(vm: &VirtualMachine, specifier: &[u8]) -> Optio
         return Some(name);
     }
     // The file of the first entry point has the name of the executable, and its module the name of its source.
+    vm.standalone_module_graph?.compiled_program()?;
     let module = (vm.transpiler.get().resolver).resolve_embedded_entry_point(specifier)?;
     let entry = crate::compiled_program::find_entry_point_by_module_path(module)?;
     Some(crate::compiled_program::module_key(entry))
@@ -1217,6 +1218,9 @@ fn resolve_entry_point_specifier<'s>(
 
     if let Some(module) = find_module_in_executable(parent, str) {
         return Ok(module);
+    }
+    if bun_removable_features::is_removed(bun_removable_features::Feature::FileResolution) {
+        return crate::embedded_modules::find_entry_point_of_worker(parent, str, dot_slash);
     }
     let resolver = &parent.transpiler.get().resolver;
 

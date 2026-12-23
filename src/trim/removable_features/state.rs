@@ -17,6 +17,8 @@ pub struct RemovableFeatureState {
 
 impl RemovableFeatureState {
     pub const MAGIC: [u8; 8] = *b"BUNFEAT\0";
+    /// `is_trimmed` of an executable that `src/lokma/cut` made for its program.
+    pub const CUT_TO_PROGRAM: u32 = 2;
 }
 
 #[repr(C)]
