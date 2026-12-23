@@ -398,7 +398,7 @@ typedef enum FfiUse {
 static int ffi_slot_of_pointer(JSContext *ctx, FfiType type, JSValueConst value, uint64_t *slot, FfiArgument *argument, FfiUse use)
 {
     if (JS_IsNull(value) || JS_IsUndefined(value)) {
-        if (type != FFI_FUNCTION)
+        if (type != FFI_FUNCTION || use == FFI_USE_CC_ARGUMENT)
             return 0;
         JS_ThrowTypeError(ctx, "bun:ffi: expected a callback (a JSCallback or an FFI function) but got undefined/null");
         return -1;

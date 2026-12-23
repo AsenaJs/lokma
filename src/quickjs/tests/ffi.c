@@ -188,6 +188,15 @@ static void a_function_of_cc_reads_no_getter(void)
     CHECK(holds("[{ get ptr() { return 1; } }, Object.create({ ptr: 1 }), new Proxy({ ptr: 1 }, {}), {}].every(v => { try { strict(v); } catch (e) { return e.message === \"bun:ffi cannot convert argument to 'ptr'\"; } return false; })"));
 }
 
+static void a_function_of_cc_takes_no_callback(void)
+{
+    uint8_t types[] = { FFI_FUNCTION };
+    give("compiled_callback", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_PTR, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true, NULL));
+    give("loaded_callback", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_PTR, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, false, NULL));
+    CHECK(holds("compiled_callback(null) === null && compiled_callback(undefined) === null"));
+    CHECK(holds("[() => compiled_callback({}), () => compiled_callback('x'), () => loaded_callback(null), () => loaded_callback()].every(f => { try { f(); } catch (e) { return e instanceof TypeError; } return false; })"));
+}
+
 static void a_function_of_cc_takes_no_string(void)
 {
     uint8_t types[] = { FFI_CSTRING };
@@ -627,6 +636,7 @@ RUN_TESTS(
     { "floating point and bool", floating_point_and_bool },
     { "pointers take what has an address", pointers_take_what_has_an_address },
     { "a function of cc() reads no getter", a_function_of_cc_reads_no_getter },
+    { "a function of cc() takes no callback", a_function_of_cc_takes_no_callback },
     { "a function of cc() takes no string", a_function_of_cc_takes_no_string },
     { "a BigInt becomes a double without the global Number", a_bigint_becomes_a_double_without_the_global_number },
     { "buffers and their lengths", buffers_and_their_lengths },
