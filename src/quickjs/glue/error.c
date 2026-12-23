@@ -357,7 +357,14 @@ static JSValueConst error_promise_of(JSValueConst resolve)
     return data ? data->promise : JS_UNDEFINED;
 }
 
-/// The suspended async function that goes on when `promise` settles. Follows `then()`, `return promise` and the combinators.
+static bool error_is_module_body(JSValueConst function)
+{
+    const JSFunctionBytecode *code = JS_GetFunctionBytecode(function);
+    return code && code->func_name == JS_ATOM__eval_ && code->func_kind == JS_FUNC_ASYNC;
+}
+
+/// The frame of the suspended async function that goes on when `promise` settles. Follows `then()`, `return promise` and the
+/// combinators. The top level of a module is none: as in the stock Bun, its `await` does not show in a stack.
 static JSStackFrame *error_awaiting_frame(JSValueConst promise)
 {
     for (int hops = 0; hops < 32; hops++) {
@@ -370,7 +377,7 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
             JSObject *handler = JS_VALUE_GET_OBJ(reaction->handler);
             if (handler->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE) {
                 JSAsyncFunctionData *awaiting = handler->u.async_function_data;
-                return awaiting->is_active ? &awaiting->func_state.frame : NULL;
+                return awaiting->is_active && !error_is_module_body(awaiting->func_state.frame.cur_func) ? &awaiting->func_state.frame : NULL;
             }
             if (handler->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION)
                 next = reaction->handler;
@@ -786,12 +793,40 @@ static BunString error_text_for_rust(JSContext *ctx, JSValueConst v)
     return (BunString){ .tag = LK_BUN_STRING_EMPTY };
 }
 
+/// A module that was imported with a query is compiled under its key, which is the path and the query. A stack names the
+/// file, and the source map is kept under it.
+static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *code, JSValue text)
+{
+    LkStringView view;
+    if (!lk_view(ctx, text, &view) || !view.length || error_unit_at(&view, 0) != '/')
+        return text;
+    size_t query = 1;
+    while (query < view.length && error_unit_at(&view, query) != '?')
+        query++;
+    if (query == view.length)
+        return text;
+    struct list_head *el;
+    bool is_module = false;
+    list_for_each(el, &code->realm->loaded_modules)
+        is_module |= list_entry(el, JSModuleDef, link)->module_name == code->filename;
+    if (!is_module)
+        return text;
+    JSValue path = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, query);
+    JS_FreeValue(ctx, text);
+    return path;
+}
+
 static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
 {
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
     if (!code || code->filename == JS_ATOM_NULL)
         return js_empty_string(ctx->rt);
     JSValue text = error_shown_file(ctx, JS_AtomToString(ctx, code->filename));
+    if (JS_IsException(text)) {
+        error_drop_pending(ctx);
+        return js_empty_string(ctx->rt);
+    }
+    text = error_without_query(ctx, code, text);
     if (JS_IsException(text)) {
         error_drop_pending(ctx);
         return js_empty_string(ctx->rt);
