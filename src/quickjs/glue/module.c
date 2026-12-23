@@ -195,6 +195,7 @@ struct ModuleEntry {
     JSAtom key;
     JSAtom type;
     uint32_t path_length;
+    uint32_t walk;
     ModuleStatus status;
     bool has_arrived;
     bool is_evicted;
@@ -224,6 +225,7 @@ typedef struct ModuleStep {
     ModuleEntry *entry;
     ModuleEntry *importer;
     bool is_wakeup;
+    bool is_turn;
 } ModuleStep;
 
 /// `context` is the async context that the load was asked in, while a factory of a mock runs. What is imported is resolved
@@ -237,6 +239,7 @@ struct ModuleLoad {
     bool is_ready;
     bool is_abandoned;
     bool wants_namespace;
+    bool holds_mocks;
     JSImportPhase phase;
     uint32_t pending;
     ModuleEntry *root;
@@ -282,6 +285,7 @@ typedef struct ModuleState {
     bool has_mock_modules;
     bool has_evicted_all;
     uint32_t factories;
+    uint32_t walks;
     struct list_head entries;
     struct list_head evicted;
     struct list_head arrivals;
@@ -3331,9 +3335,93 @@ static void module_load_fail(JSContext *ctx, ModuleLoad *load)
     module_load_settle(ctx, load, false, JS_GetException(ctx));
 }
 
+static bool module_entry_is_linked(const ModuleEntry *entry)
+{
+    return entry->definition && !entry->definition->init_func && entry->definition->status >= JS_MODULE_STATUS_LINKED;
+}
+
+static bool module_load_has_visited(const ModuleLoad *load, const ModuleEntry *entry)
+{
+    if (!load->set_size)
+        return false;
+    for (uint32_t slot = ((uintptr_t)entry >> 4) & (load->set_size - 1); load->set[slot]; slot = (slot + 1) & (load->set_size - 1))
+        if (load->set[slot] == entry)
+            return true;
+    return false;
+}
+
+/// The first module, in the order of the imports, that the load has not got: it has not visited it, and it is not linked.
+/// NULL if there is none. A factory of a mock is called when its module is the first, so the factories of a load run one
+/// at a time in the order of the imports, as in Vitest.
+static ModuleEntry *module_load_first_missing(JSContext *ctx, const ModuleLoad *load)
+{
+    typedef struct ModuleLevel {
+        ModuleEntry *entry;
+        int next;
+    } ModuleLevel;
+    uint32_t walk = ++module_state(ctx)->walks;
+    ModuleLevel *levels = NULL;
+    int count = 0, size = 0;
+    ModuleEntry *missing = NULL;
+    ModuleEntry *entry = load->root;
+    while (!missing) {
+        if (entry && !module_entry_is_linked(entry)) {
+            if (!module_load_has_visited(load, entry))
+                missing = entry;
+            else if (entry->walk != walk && !js_resize_array(ctx, (void **)&levels, sizeof(*levels), &size, count + 1)) {
+                entry->walk = walk;
+                levels[count++] = (ModuleLevel){ entry, 0 };
+            }
+        }
+        if (missing || !count)
+            break;
+        ModuleLevel *level = &levels[count - 1];
+        if (level->next == level->entry->definition->req_module_entries_count) {
+            count--;
+            entry = NULL;
+        } else {
+            entry = level->entry->dependencies[level->next++];
+        }
+    }
+    js_free(ctx, levels);
+    return missing;
+}
+
+static bool module_entry_is_awaited_by(const ModuleEntry *entry, const ModuleLoad *load)
+{
+    for (int i = 0; i < entry->waiting_count; i++)
+        if (entry->waiting[i] == load)
+            return true;
+    return false;
+}
+
+/// Whether the load leaves a module for later, because fetching it calls a factory and others may come first.
+static bool module_load_holds(JSContext *ctx, const ModuleLoad *load, const ModuleStep *step)
+{
+    if (!isBunTest || load->is_synchronous || step->is_turn || step->entry->status != MODULE_NEW)
+        return false;
+    JSValue key = JS_AtomToString(ctx, step->entry->key);
+    bool is_held = !JS_IsException(key) && lk_module_mock_is_uncalled_factory(ctx, key);
+    JS_FreeValue(ctx, key);
+    return is_held;
+}
+
+static bool module_load_take_turn(JSContext *ctx, ModuleLoad *load)
+{
+    ModuleEntry *entry = load->holds_mocks ? module_load_first_missing(ctx, load) : NULL;
+    if (!entry || module_entry_is_awaited_by(entry, load))
+        return false;
+    if (!module_load_push(ctx, load, entry, NULL, false)) {
+        module_load_fail(ctx, load);
+        return false;
+    }
+    load->stack[load->stack_count - 1].is_turn = true;
+    return true;
+}
+
 static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *load, ModuleEntry *entry)
 {
-    bool is_linked = !entry->definition->init_func && entry->definition->status >= JS_MODULE_STATUS_LINKED;
+    bool is_linked = module_entry_is_linked(entry);
     if (is_linked || !module_load_visit(ctx, load, entry))
         return true;
     int count = entry->definition->req_module_entries_count;
@@ -3351,13 +3439,17 @@ static JSValue module_finish_job(JSContext *ctx, int argc, JSValueConst *argv);
 
 static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
-    while (!load->is_done && load->stack_count) {
+    while (!load->is_done && (load->stack_count || module_load_take_turn(ctx, load))) {
         ModuleStep step = load->stack[--load->stack_count];
         ModuleEntry *entry = step.entry;
         if (entry->status == MODULE_FAILED && entry->can_retry && !step.is_wakeup) {
             entry->can_retry = false;
             entry->status = MODULE_NEW;
             module_value_clear(JS_GetRuntime(ctx), &entry->error);
+        }
+        if (module_load_holds(ctx, load, &step)) {
+            load->holds_mocks = true;
+            continue;
         }
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);

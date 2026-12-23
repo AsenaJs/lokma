@@ -562,6 +562,67 @@ static void a_factory_gets_the_original_when_files_arrive_later(void)
     end();
 }
 
+static void the_factories_of_a_load_run_one_at_a_time(void)
+{
+    begin();
+    file("/app/a.js", ESM, "");
+    file("/app/b.js", ESM, "");
+    file("/app/c.js", ESM, "");
+    file("/app/slower.js", ESM, "");
+    file("/app/slow.js", ESM, "import './slower.js'");
+    file("/app/inner.js", ESM, "import './b.js'; import './a.js'");
+    file("/app/last.js", ESM, "import './page.js'");
+    file("/app/page.js", ESM, "import './c.js'; import './inner.js'; import './last.js'");
+    CHECK(run("for (const name of ['a', 'b', 'c']) vi.mock('./' + name + '.js', async () => (log.push(name + ' starts'), await import('./slow.js'), log.push(name + ' ends'), {}));"
+              "await import('./page.js')"));
+    CHECK(holds("log.join() === 'c starts,c ends,b starts,b ends,a starts,a ends'"));
+    end();
+    begin();
+    file("/app/deep.js", ESM, "");
+    file("/app/shallow.js", ESM, "");
+    file("/app/inner.js", ESM, "import './deep.js'");
+    file("/app/outer.js", ESM, "import './inner.js'");
+    file("/app/page.js", ESM, "import './outer.js'; import './shallow.js'");
+    CHECK(run("vi.mock('./shallow.js', async () => (log.push('shallow'), {})); vi.mock('./deep.js', async () => (log.push('deep'), {})); await import('./page.js')"));
+    CHECK(holds("log.join() === 'deep,shallow'"));
+    end();
+}
+
+static void factories_that_import_each_others_modules(void)
+{
+    begin();
+    file("/app/first.js", ESM, "export const name = 'real first'");
+    file("/app/second.js", ESM, "export const name = 'real second'");
+    file("/app/both.js", ESM, "import { name as first } from './first.js'; import { name as second } from './second.js'; export const names = [first, second]");
+    CHECK(run("vi.mock('./first.js', async () => (await 0, { name: 'first' }));"
+              "vi.mock('./second.js', async () => ({ name: 'second with ' + (await import('./first.js')).name }));"
+              "globalThis.inner = (await import('./both.js')).names.join()"));
+    CHECK(holds("inner === 'first,second with first'"));
+    end();
+    begin();
+    file("/app/first.js", ESM, "export const name = 'real first'");
+    file("/app/second.js", ESM, "export const name = 'real second'");
+    file("/app/both.js", ESM, "import { name as first } from './first.js'; import { name as second } from './second.js'; export const names = [first, second]");
+    CHECK(run("vi.mock('./first.js', async () => ({ name: 'first with ' + (await import('./second.js')).name }));"
+              "vi.mock('./second.js', async () => ({ name: 'second with ' + (await import('./first.js')).name }));"
+              "globalThis.inner = (await import('./both.js')).names.join()"));
+    CHECK(holds("inner === 'first with second with real first,second with real first'"));
+    end();
+}
+
+static void a_load_calls_a_factory_that_another_load_waits_for(void)
+{
+    begin();
+    file("/app/a.js", ESM, "");
+    file("/app/b.js", ESM, "");
+    file("/app/uses.js", ESM, "import { name as b } from './b.js'; import { name as a } from './a.js'; export const names = [a, b]");
+    CHECK(run("let open; const opened = new Promise(resolve => open = resolve);"
+              "vi.mock('./a.js', async () => (await opened, { name: 'a' })); vi.mock('./b.js', async () => (open(), { name: 'b' }));"
+              "const [a, uses] = await Promise.all([import('./a.js'), import('./uses.js')]); globalThis.inner = [a.name, uses.names].join()"));
+    CHECK(holds("inner === 'a,a,b'"));
+    end();
+}
+
 static void a_namespace_of_a_builtin_that_nobody_has_read(void)
 {
     begin();
@@ -1134,6 +1195,9 @@ RUN_TESTS(
     { "a factory gets the original when files arrive later", a_factory_gets_the_original_when_files_arrive_later },
     { "a namespace of a builtin that nobody has read", a_namespace_of_a_builtin_that_nobody_has_read },
     { "a circle is reported", a_circle_is_reported },
+    { "the factories of a load run one at a time", the_factories_of_a_load_run_one_at_a_time },
+    { "factories that import each other's modules", factories_that_import_each_others_modules },
+    { "a load calls a factory that another load waits for", a_load_calls_a_factory_that_another_load_waits_for },
     { "mocks end with the test file", mocks_end_with_the_test_file },
     { "waits for modules that are still loading", waits_for_modules_that_are_still_loading },
     { "what never ends is evicted once", what_never_ends_is_evicted_once },

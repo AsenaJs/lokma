@@ -739,6 +739,16 @@ bool JSMock__isModuleMockWaitingForFactory(JSContext *ctx, LkValue key)
     return is_waiting;
 }
 
+bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    bool is_uncalled = instance && module_mock_of(instance)->stage == MODULE_MOCK_NOT_CALLED && JS_IsFunction(ctx, instance->slots[MODULE_MOCK_FACTORY]);
+    lk_scope_close(runtime, mark);
+    return is_uncalled;
+}
+
 JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst importer)
 {
     if (JS_IsException(key))
