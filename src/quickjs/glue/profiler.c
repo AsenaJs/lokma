@@ -2441,8 +2441,7 @@ LkValue jsFunction_collectPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
         dbuf_putstr(&out, "]}");
     }
     dbuf_putc(&out, ']');
-    const char *text = profiler_text(&out);
-    JSValue result = JS_NewStringLen(ctx, text, out.size);
+    JSValue result = dbuf_error(&out) ? JS_ThrowOutOfMemory(ctx) : JS_NewStringLen(ctx, (const char *)out.buf, out.size);
     dbuf_free(&out);
     return lk_own(ctx, result);
 }

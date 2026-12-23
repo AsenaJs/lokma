@@ -460,7 +460,7 @@ struct JSRuntime {
     int deferred_evaluations;
     JSCollectionHook *collection_hook;
     JSFreeHook *free_hook;
-    bool counts_blocks;
+    int counts_blocks;
     JSCountedScript **counted;
     int counted_count, counted_size;
     JSImportCallFunc *import_call;
@@ -1890,7 +1890,10 @@ static void js_free_counted_script(JSRuntime *rt, JSCountedScript *script)
 
 void JS_SetBlockCounting(JSRuntime *rt, bool is_on)
 {
-    rt->counts_blocks = is_on;
+    if (is_on)
+        rt->counts_blocks++;
+    else if (rt->counts_blocks > 0)
+        rt->counts_blocks--;
 }
 
 const JSCountedScript *JS_GetCountedScript(JSRuntime *rt, int index)
@@ -24471,7 +24474,8 @@ typedef struct JSParseState {
     bool keeps_completion;
     bool allow_html_comments;
     JSCountedScript *counted;
-    int counted_index;
+    int counted_index, counted_function;
+    bool counting_failed;
     bool left;
     const uint8_t *chain_start;
 } JSParseState;
@@ -27268,15 +27272,15 @@ static int js_count_block(JSParseState *s, const uint8_t *start, JSCountedKind k
         return -1;
     if (js_resize_array(s->ctx, (void *)&script->ranges, sizeof(script->ranges[0]),
                         &script->range_size, script->range_count + 1))
-        return -1;
+        goto fail;
     if (!fd->counter_constant) {
         JSValue counter = JS_NewCFunctionMagic(s->ctx, js_run_counted_block, "", 1, JS_CFUNC_generic_magic, s->counted_index);
         if (JS_IsException(counter))
-            return -1;
+            goto fail;
         int constant = cpool_add(s, counter);
         if (constant < 0) {
             JS_FreeValue(s->ctx, counter);
-            return -1;
+            goto fail;
         }
         fd->counter_constant = constant + 1;
     }
@@ -27290,12 +27294,25 @@ static int js_count_block(JSParseState *s, const uint8_t *start, JSCountedKind k
     emit_u16(s, 1);
     emit_op(s, OP_drop);
     return range;
+fail:
+    s->counting_failed = true;
+    return -1;
 }
 
+/// A block that is nothing but a function is left out: it would stand at the place of the function, with another count.
 static void js_count_end(JSParseState *s, int range, const uint8_t *end)
 {
-    if (range >= 0)
-        s->counted->ranges[range].end = end - s->buf_start;
+    if (range < 0)
+        return;
+    JSCountedRange *ended = &s->counted->ranges[range];
+    ended->end = end - s->buf_start;
+    if (ended->kind == JS_COUNTED_FUNCTION) {
+        s->counted_function = range;
+    } else if (s->counted_function > range) {
+        const JSCountedRange *function = &s->counted->ranges[s->counted_function];
+        if (function->start == ended->start && function->end == ended->end)
+            ended->end = ended->start;
+    }
 }
 
 static int js_count_mark(JSParseState *s)
@@ -27340,41 +27357,42 @@ static void js_count_list_end(JSParseState *s, const JSCountedList *list, const 
     s->left = s->left || list->left || list->left_before;
 }
 
-static void js_count_script(JSParseState *s, int eval_type)
+static __exception int js_count_script(JSParseState *s, int eval_type)
 {
     JSRuntime *rt = s->ctx->rt;
     if (likely(!rt->counts_blocks) || eval_type == JS_EVAL_TYPE_DIRECT || !s->filename || *s->filename == '<'
         || !strncmp(s->filename, "builtin:", 8) || rt->counted_count >= INT16_MAX)
-        return;
+        return 0;
     if (js_resize_array(s->ctx, (void *)&rt->counted, sizeof(rt->counted[0]), &rt->counted_size, rt->counted_count + 1))
-        return;
-    JSCountedScript *script = js_mallocz_rt(rt, sizeof(*script));
-    size_t size = strlen(s->filename) + 1;
-    char *filename = js_malloc_rt(rt, size);
-    if (!script || !filename) {
+        return -1;
+    JSCountedScript *script = js_mallocz(s->ctx, sizeof(*script));
+    if (!script)
+        return -1;
+    script->filename = js_strdup(s->ctx, s->filename);
+    if (!script->filename) {
         js_free_rt(rt, script);
-        js_free_rt(rt, filename);
-        return;
+        return -1;
     }
-    script->filename = memcpy(filename, s->filename, size);
     s->counted = script;
     s->counted_index = rt->counted_count;
     rt->counted[rt->counted_count++] = script;
+    return 0;
 }
 
-static void js_count_finish(JSParseState *s, bool is_parsed)
+/// The slot of a script that does not parse is free again.
+static __exception int js_count_finish(JSParseState *s, bool is_parsed)
 {
     JSCountedScript *script = s->counted;
     JSRuntime *rt = s->ctx->rt;
     if (!script)
-        return;
+        return is_parsed ? 0 : -1;
     s->counted = NULL;
     size_t length = s->buf_end - s->buf_start;
-    uint32_t *units = is_parsed ? js_malloc_rt(rt, (length + 1) * sizeof(*units)) : NULL;
+    uint32_t *units = is_parsed ? js_malloc(s->ctx, (length + 1) * sizeof(*units)) : NULL;
     if (!units) {
-        script->range_count = 0;
-        script->length = 0;
-        return;
+        rt->counted_count--;
+        js_free_counted_script(rt, script);
+        return -1;
     }
     uint32_t count = 0;
     for (size_t i = 0; i < length; i++) {
@@ -27391,6 +27409,7 @@ static void js_count_finish(JSParseState *s, bool is_parsed)
         range->end = units[min_uint32(range->end, length)];
     }
     js_free_rt(rt, units);
+    return 0;
 }
 
 static __exception int emit_push_const(JSParseState *s, JSValue val,
@@ -30378,8 +30397,10 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
                     if (next_token(s))
                         goto var_error;
                     emit_op(s, OP_drop);
+                    int fallback = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
                     if (js_parse_assign_expr(s))
                         goto var_error;
+                    js_count_end(s, fallback, s->last_ptr);
                     if (opcode == OP_scope_get_var || opcode == OP_get_ref_value)
                         set_object_name(s, var_name);
                     emit_label(s, label_hasval);
@@ -30420,8 +30441,10 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
             emit_op(s, OP_drop);
         pattern_loc = s->cur_func->last_source_loc;
         s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
+        int fallback = hasval ? js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK) : -1;
         if (js_parse_assign_expr(s))
             return -1;
+        js_count_end(s, fallback, s->last_ptr);
         if (!s->cur_func->last_source_loc.line_num)
             s->cur_func->last_source_loc = pattern_loc;
         else if (value_loc_pos >= 0)
@@ -33315,6 +33338,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                     goto fail;
                 }
                 is_async = true;
+                s->left = true;
                 if (next_token(s))
                     goto fail;
                 s->cur_func->has_await = true;
@@ -42766,10 +42790,10 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
 
 static __exception int js_parse_program(JSParseState *s)
 {
-    js_count_script(s, s->cur_func->eval_type);
+    if (js_count_script(s, s->cur_func->eval_type))
+        return -1;
     int err = js_parse_statements_of_program(s);
-    js_count_finish(s, !err);
-    return err;
+    return js_count_finish(s, !err && !s->counting_failed);
 }
 
 #endif // QJS_DISABLE_PARSER

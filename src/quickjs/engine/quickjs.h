@@ -593,7 +593,8 @@ typedef struct JSCountedScript {
     JSCountedRange *ranges;
     int range_count, range_size;
 } JSCountedScript;
-/// Code that is parsed from now on counts how often each of its parts runs. Code that was parsed before does not.
+/// Code that is parsed from now on counts how often each of its parts runs. Code that was parsed before does not. It ends when it was
+/// turned off as often as on. At most 32,767 sources of a runtime are counted, later ones are not.
 JS_EXTERN void JS_SetBlockCounting(JSRuntime *rt, bool is_on);
 /// The sources parsed with counters since the runtime was made. NULL past the last one.
 JS_EXTERN const JSCountedScript *JS_GetCountedScript(JSRuntime *rt, int index);

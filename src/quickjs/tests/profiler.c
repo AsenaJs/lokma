@@ -285,7 +285,28 @@ static void precise_coverage(void)
     CHECK(holds("shaped.includes('0:\\n  return 2;\\n') && shaped.includes('0: else { x-- }') && shaped.includes('1: while (x < 3);')"));
     CHECK(holds("shaped.includes('1:function* notResumed() { yield 4; }') && shaped.includes('1:static { notResumed; }')"));
     CHECK(holds("!shaped.some(range => range.startsWith('0: function g()'))"));
-    js("delete globalThis.shaped; delete globalThis.shapes");
+    static const char *const adjacent =
+        "function fallback(v=()=>1){v();v()}fallback();\n"
+        "var arm=1?()=>2:0;arm();arm();arm();\n"
+        "var unused=1?()=>3:0;\n"
+        "var either;either||=(a=()=>4)=>a();either();either();\n"
+        "async function waits(p){for await(const x of p){x}after()}waits([new Promise(()=>{})]);\n"
+        "const [element = absent(1)] = [1];\n"
+        "(({ property } = absent(2)) => property)({});\n"
+        "const [[inner] = absent(3)] = [[1]];\n"
+        "const [taken = Object(4)] = [];";
+    run_file(adjacent, "file:///adjacent.js");
+    give("adjacent", lk_own(ctx, JS_NewString(ctx, adjacent)));
+    CHECK(holds("globalThis.beside = JSON.parse(collectPreciseCoverage()).find(s => s.url === 'file:///adjacent.js').blocks"
+                ".map(([start, end, count]) => count + ':' + adjacent.slice(start, end)),"
+                "globalThis.only = text => beside.filter(range => range.slice(range.indexOf(':') + 1) === text).join(), true"));
+    CHECK(holds("only('()=>1') === '2:()=>1' && only('()=>2') === '3:()=>2' && only('()=>3') === '0:()=>3'"));
+    CHECK(holds("only('()=>4') === '2:()=>4' && only('(a=()=>4)=>a()') === '2:(a=()=>4)=>a()' && only('after()') === '0:after()'"));
+    CHECK(holds("[1, 2, 3].every(n => only(` absent(${n})`) === `0: absent(${n})`) && !beside.includes('0: Object(4)')"));
+    js("startPreciseCoverage(); stopPreciseCoverage()");
+    run_file("function late() {}", "file:///late.js");
+    CHECK(holds("JSON.parse(collectPreciseCoverage()).some(s => s.url === 'file:///late.js')"));
+    js("delete globalThis.shaped; delete globalThis.shapes; delete globalThis.adjacent; delete globalThis.beside; delete globalThis.only");
     js("stopPreciseCoverage()");
     run_file("function uncounted() {}", "file:///uncounted.js");
     CHECK(holds("!JSON.parse(collectPreciseCoverage()).some(s => s.url === 'file:///uncounted.js')"));
