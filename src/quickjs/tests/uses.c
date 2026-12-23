@@ -454,6 +454,37 @@ static void says_where_text_is_run(void)
     HAS_NOT("$the constructor of a function");
 }
 
+static void finds_every_way_to_the_constructor_of_a_function(void)
+{
+    const Expected cases[] = {
+        { "$the constructor of a function", "const A = Object.getPrototypeOf(async function () {}).constructor; A('1')" },
+        { "$the constructor of a function", "Reflect.getPrototypeOf(async () => {}).constructor('1')" },
+        { "$the constructor of a function", "(async () => {}).__proto__.constructor('1')" },
+        { "$the constructor of a function", "(async () => {})['__proto__']['constructor']('1')" },
+        { "$the constructor of a function", "const f = () => {}; f[globalThis.key]('1')" },
+        { "$the constructor of a function", "export default k => { const f = () => {}; return f[k] }" },
+        { "$the constructor of a function", "const { constructor: F } = () => {}; F('1')" },
+        { "$the constructor of a function", "const f = () => {}; const { constructor } = f; constructor('1')" },
+        { "(Symbol.constructor", "Symbol.constructor('1')" },
+        { "$the constructor of a function", "export default x => { const g = x ? () => {} : 0; return g.constructor('1') }" },
+        { "$the constructor of a function", "export default () => { const { name, constructor: F } = async () => {}; return F(name) }" },
+    };
+    EXPECT_EACH(uses_of, cases);
+    const char *const harmless[] = {
+        "export const n = x => x.constructor.name",
+        "export default class A { copy() { return new this.constructor() } }",
+        "const f = () => {}; log(f[0], f[1], f['name'], f.__proto__.name, Object.getPrototypeOf(f))",
+        "const f = () => {}; const { name, length } = f; log(name, length)",
+        "export default k => ({})[k]",
+    };
+    for (size_t i = 0; i < countof(harmless); i++) {
+        uses_of(harmless[i]);
+        if (has("$the constructor of a function"))
+            printf("     in: %s\n", harmless[i]);
+        HAS_NOT("$the constructor of a function");
+    }
+}
+
 static void says_where_a_name_stands(void)
 {
     uses_of("const a = 1;\nconst b = 2;\nBun.plugin({})");
@@ -499,4 +530,5 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "follows every kind of jump", follows_every_kind_of_jump },
     { "says what is called", says_what_is_called },
     { "says where text is run", says_where_text_is_run },
+    { "finds every way to the constructor of a function", finds_every_way_to_the_constructor_of_a_function },
     { "says where a name stands", says_where_a_name_stands })

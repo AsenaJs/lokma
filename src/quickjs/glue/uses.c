@@ -280,7 +280,7 @@ static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name)
         uses_add_path(reader, parent, name, depth);
     }
     reader->paths[index].is_read = true;
-    if (name != JS_ATOM_for && uses_path_is(reader, uses_path(parent), USES_ROOT, "Symbol"))
+    if (name != JS_ATOM_for && name != JS_ATOM_constructor && uses_path_is(reader, uses_path(parent), USES_ROOT, "Symbol"))
         return uses_plain();
     return uses_path(index);
 }
@@ -294,7 +294,8 @@ static UsesValue uses_process(UsesReader *reader)
     return process;
 }
 
-/// What a place holds that got `a` first and `b` later. An object that may be there counts as being there.
+/// What a place holds that got `a` first and `b` later. An object that may be there counts as being there, and so does a
+/// function of the program beside a value that cannot be called: a destructuring reaches its source through `undefined`.
 static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
 {
     if (a.kind == b.kind && a.index == b.index)
@@ -303,6 +304,10 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
         return b;
     if (b.kind == USES_NOTHING)
         return a;
+    if (a.kind == USES_FUNCTION && b.kind == USES_PLAIN)
+        return a;
+    if (a.kind == USES_PLAIN && b.kind == USES_FUNCTION)
+        return b;
     if (a.kind == USES_MIXED || b.kind == USES_MIXED || (a.kind == USES_PATH && b.kind == USES_PATH)) {
         uses_let_go(reader, a);
         uses_let_go(reader, b);
@@ -469,11 +474,33 @@ static void uses_arrive(UsesWalk *walk, int position, int extra)
     walk->now.depth = depth;
 }
 
+static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue function)
+{
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
+        return false;
+    UsesValue holder = uses_path(reader->paths[function.index].parent);
+    return uses_atom_is(reader->ctx, reader->paths[function.index].name, "getPrototypeOf")
+        && (uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect"));
+}
+
+/// The value under a constant name. The prototype of a function stands for the function: both lead to the same
+/// `constructor`.
+static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
+{
+    if (object.kind == USES_PATH)
+        return uses_member(reader, object.index, name);
+    if (object.kind == USES_FUNCTION && name == JS_ATOM___proto__)
+        return object;
+    return uses_other();
+}
+
 static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue argument)
 {
     if (function.kind == USES_PATH && uses_is_require(reader, function.index) && argument.kind == USES_TEXT
         && uses_names_process(reader->ctx, reader->texts[argument.index]))
         return uses_process(reader);
+    if (argument.kind == USES_FUNCTION && uses_is_get_prototype_of(reader, function))
+        return argument;
     if (uses_path_is(reader, function, USES_ROOT, "Symbol"))
         return uses_plain();
     bool is_member = function.kind == USES_PATH && function.index >= USES_FIRST_NAMED;
@@ -486,9 +513,12 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
 {
     *value = uses_other();
     if (object.kind == USES_FUNCTION) {
-        if (key.kind == USES_TEXT && walk->reader->texts[key.index] == JS_ATOM_constructor)
+        bool is_text = key.kind == USES_TEXT;
+        if (is_text ? walk->reader->texts[key.index] == JS_ATOM_constructor : key.kind != USES_PLAIN && key.kind != USES_NOTHING)
             uses_runs_text(walk->reader, "the constructor of a function");
         uses_let_go(walk->reader, object);
+        if (is_text)
+            *value = uses_field(walk->reader, object, walk->reader->texts[key.index]);
     }
     if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
         uses_let_go(walk->reader, object);
@@ -725,12 +755,12 @@ static bool uses_step(UsesWalk *walk, int position)
         object = uses_pop(walk);
         if (object.kind == USES_FUNCTION)
             uses_let_go(reader, object);
-        uses_push(walk, object.kind == USES_PATH ? uses_member(reader, object.index, get_u32(at + 1)) : uses_other());
+        uses_push(walk, uses_field(reader, object, get_u32(at + 1)));
         return true;
     case OP_get_field2:
         uses_check_constructor(walk, position, *uses_top(walk, 0));
         object = *uses_top(walk, 0);
-        uses_push(walk, object.kind == USES_PATH ? uses_member(reader, object.index, get_u32(at + 1)) : uses_other());
+        uses_push(walk, uses_field(reader, object, get_u32(at + 1)));
         return true;
     case OP_put_field:
         value = uses_pop(walk);
