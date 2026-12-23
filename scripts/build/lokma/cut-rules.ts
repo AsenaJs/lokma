@@ -408,8 +408,11 @@ class RuleBuilder {
       this.#when(this.#always(), [word, "i:*"], taken);
       this.#learn(taken, `x:${name}:*`);
     }
-    for (const row of this.#rowsOf("lk_native_modules"))
-      if (row.name !== undefined) this.#when(this.#always(), ["i:" + row.name.replace(/^node:/, ""), "i:*"], row.node);
+    for (const row of this.#rowsOf("lk_native_modules")) {
+      if (row.name === undefined) continue;
+      this.#learn(row.node, "m:" + row.name);
+      this.#when(this.#always(), ["i:" + row.name.replace(/^node:/, ""), "i:*"], row.node);
+    }
   }
 
   #addPieces(rule: BuiltinRule): void {
