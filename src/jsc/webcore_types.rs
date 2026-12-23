@@ -352,6 +352,18 @@ impl Blob {
         blob
     }
 
+    /// The UTF-8 bytes of `string`, shared with it where they are the same bytes.
+    pub fn from_string(string: &bun_core::WTFString) -> Blob {
+        use bun_core::WTFStringImplExt as _;
+        match store::Bytes::borrow_string(string).filter(|bytes| bytes.len() != 0) {
+            Some(bytes) => Blob::init_with_store(RefPtr::new(store::Store::new(
+                store::Data::Bytes(bytes),
+                bun_http_types::MimeType::NONE,
+            ))),
+            None => Blob::init(string.to_utf8().into_vec()),
+        }
+    }
+
     /// Borrowed view of the in-memory
     /// bytes (`offset..offset+size` of the backing store). Empty for
     /// file-/S3-backed or zero-length blobs.
@@ -598,6 +610,9 @@ pub mod store {
     enum Storage {
         Heap(Vec<u8>),
         Static(&'static [u8]),
+        /// The characters of a string that is UTF-8 as it is, kept alive instead of a copy.
+        /// Only for a thread-isolated string, because any thread may drop a store.
+        String(bun_core::WTFString),
         #[cfg(unix)]
         Mapped(bun_sys::Mmap),
     }
@@ -618,6 +633,14 @@ pub mod store {
 
         pub fn init_static(bytes: &'static [u8]) -> Bytes {
             Self::new(Storage::Static(bytes))
+        }
+
+        /// The bytes of `string` without a copy, or `None` if they would have to be converted
+        /// or the string belongs to its thread.
+        pub fn borrow_string(string: &bun_core::WTFString) -> Option<Bytes> {
+            use bun_core::WTFStringImplExt as _;
+            (string.can_use_as_utf8() && string.is_thread_isolated())
+                .then(|| Self::new(Storage::String(string.clone())))
         }
 
         /// # Safety
@@ -651,17 +674,18 @@ pub mod store {
             match &self.storage {
                 Storage::Heap(bytes) => bytes,
                 Storage::Static(bytes) => bytes,
+                Storage::String(string) => string.latin1_slice(),
                 // SAFETY: the contract of `from_mapping`.
                 #[cfg(unix)]
                 Storage::Mapped(mapping) => unsafe { mapping.as_slice() },
             }
         }
 
-        /// `None` for the bytes of [`Self::init_static`], which are read-only.
+        /// `None` for the bytes of [`Self::init_static`] and [`Self::borrow_string`], which are read-only.
         pub fn as_mut_ptr(&mut self) -> Option<*mut u8> {
             match &mut self.storage {
                 Storage::Heap(bytes) => Some(bytes.as_mut_ptr()),
-                Storage::Static(_) => None,
+                Storage::Static(_) | Storage::String(_) => None,
                 #[cfg(unix)]
                 Storage::Mapped(mapping) => Some(mapping.as_ptr()),
             }

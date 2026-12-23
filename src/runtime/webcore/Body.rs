@@ -1098,7 +1098,7 @@ impl Value {
                 new_blob
             }
             Value::WTFStringImpl(wtf) => {
-                let new_blob = Blob::init(wtf.to_utf8().into_vec());
+                let new_blob = Blob::from_string(wtf);
                 new_blob.body_facts.set(BodyFacts::STRING);
                 *self = Value::Used;
                 new_blob
