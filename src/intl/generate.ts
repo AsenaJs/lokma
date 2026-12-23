@@ -161,7 +161,8 @@ function zoneLine(zone: string): string {
   let isSummer = (sample: Sample) => sample.flag === 1;
   let summerOffset = "";
   let fewest = mistakes(all, isSummer);
-  for (const offset of new Set(all.filter(sample => sample.time >= Date.UTC(1971, 0, 1)).map(sample => sample.offset))) {
+  const offsets = new Set(all.filter(sample => sample.time >= Date.UTC(1971, 0, 1)).map(sample => sample.offset));
+  for (const offset of [...offsets].sort((a, b) => b - a)) {
     const byOffset = (sample: Sample) => sample.offset === offset;
     const found = mistakes(all, byOffset);
     if (found < fewest) [isSummer, summerOffset, fewest] = [byOffset, String(offset), found];
@@ -175,7 +176,7 @@ function zoneLine(zone: string): string {
     const at = named.findLast(sample => sample.time >= Date.UTC(2020, 0, 1) && sample.time < Date.UTC(2026, 0, 1));
     const long = at ? part("long", at.time) : name;
     const short = part("short", (at ?? named.at(-1)!).time);
-    return [name, long, short].map(value => (offsetName.test(value) && value !== "GMT" ? "" : value));
+    return [name, ...[long, short].map(value => (offsetName.test(value) && value !== "GMT" ? "" : value))];
   });
   const standard = of[0] ?? of[1]!;
   const summer = of[1] ?? standard;
