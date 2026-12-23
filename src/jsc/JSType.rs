@@ -86,8 +86,6 @@
 //! • All function types are grouped together
 //! • All array types are adjacent
 //!
-//! Under quickjs-ng no value has such a byte: C derives these numbers from the class of the object, see `JSValue::js_type`.
-//!
 //! This allows optimizations like:
 //!   if (type >= Int8Array && type <= Float64Array) // single range check
 //!   if (type >= JSFunction && type <= InternalFunction) // function check

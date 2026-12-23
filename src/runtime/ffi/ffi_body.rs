@@ -123,6 +123,7 @@ fn create_jsc_ffi_function(
 /// Throws in a Bun built with `--ffi=off`. Loading a library runs its constructors.
 fn throw_if_disabled(global: &JSGlobalObject) -> JsResult<()> {
     unsafe extern "C" {
+        /// Defined in `JSCFFIBridge.cpp`.
         safe fn Bun__FFI__throwIfDisabled(global: &JSGlobalObject);
     }
     jsc::call_check_slow(global, || Bun__FFI__throwIfDisabled(global))
@@ -1106,7 +1107,7 @@ impl FFI {
 
     pub(crate) fn close_callback(callback: JsLocal<'_>) {
         unsafe extern "C" {
-            /// Any other value than a callback is left as it is.
+            /// Type-checks the cell (`dynamicDowncast`) before use.
             safe fn Bun__JSCFFICallbackClose(callback: JSValue);
         }
         Bun__JSCFFICallbackClose(callback.to_js());

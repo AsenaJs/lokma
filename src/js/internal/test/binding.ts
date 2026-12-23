@@ -73,7 +73,7 @@ function internalBinding(name: string) {
       };
     case "constants":
       // The real thing: os/fs/crypto/zlib/trace sections, same object node's
-      // internalBinding("constants") exposes (node_native_modules.rs).
+      // internalBinding("constants") exposes (ProcessBindingConstants.cpp).
       return $processBindingConstants;
     case "quic":
       return require("internal/quic/binding");

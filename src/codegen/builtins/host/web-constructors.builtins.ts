@@ -902,7 +902,7 @@ export default b.declarations(
     ...endsOfTransformStream("TextEncoderStream"),
   }),
 
-  // What the module abort-controller exports is this constructor (objectModules in collect-modules.ts), on which it puts three more members when it is loaded: src/jsc/node_native_modules.rs.
+  // What the module abort-controller exports is this constructor (objectModules in collect-modules.ts), on which it puts three more members when it is loaded: src/jsc/modules/AbortControllerModuleModule.h.
   Object.entries({
     AbortController: "AbortController",
     AbortSignal: "AbortSignal",

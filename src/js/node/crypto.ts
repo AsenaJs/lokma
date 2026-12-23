@@ -23,6 +23,7 @@ const {
   generatePrimeSync,
   hkdf,
   hkdfSync,
+
   publicEncrypt,
   publicDecrypt,
   privateEncrypt,
@@ -30,6 +31,7 @@ const {
   createSecretKey,
   createPublicKey,
   createPrivateKey,
+
   generateKey,
   generateKeySync,
   generateKeyPair,

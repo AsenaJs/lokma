@@ -56,7 +56,7 @@ static void print_error(const char *what)
 
 static void compile(const LkBuiltin *builtin)
 {
-    JSValue code = JS_Eval(ctx, builtin->text, builtin->length, builtin->name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue code = builtins_code(ctx, builtin, builtin->name);
     checks++;
     if (JS_IsException(code)) {
         print_error(builtin->name);
@@ -183,6 +183,6 @@ int main(int argc, char **argv)
         failures++;
     }
     if (argc == 1)
-        printf("%d texts compile\n", checks - failures);
+        printf("%d built-ins load\n", checks - failures);
     return failures ? 1 : 0;
 }

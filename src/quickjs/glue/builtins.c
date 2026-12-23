@@ -14,8 +14,7 @@ typedef struct BuiltinsRuntime {
 /// Of the process: the runtimes of its workers count here too.
 static _Atomic(uint32_t) builtins_modules_compiled;
 
-/// Of the process: built-in modules that were loaded from bytecode. The loader takes every one from text, so this stays
-/// 0 until something loads one from bytecode, which then adds to it.
+/// Of the process: built-in modules that were loaded from bytecode.
 static _Atomic(uint32_t) builtins_modules_from_bytecode;
 
 typedef struct BuiltinsContext {
@@ -965,10 +964,11 @@ static void builtins_drop_source(JSContext *ctx, JSValueConst function)
         code->text = NULL;
         code->source = NULL;
         code->source_len = 0;
+    }
 #ifdef JS_READ_OBJ_BUILTIN
+    if (!code->source)
         code->is_builtin = true;
 #endif
-    }
     for (int i = 0; i < code->cpool_count; i++)
         builtins_drop_source(ctx, code->cpool[i]);
 }
@@ -978,13 +978,20 @@ LkValue lk_async_context_is_always_tracked(JSContext *ctx, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
+static JSValue builtins_code(JSContext *ctx, const LkBuiltin *builtin, const char *file)
+{
+    return builtin->is_bytecode
+        ? JS_ReadObject(ctx, (const uint8_t *)builtin->text, builtin->length, JS_READ_OBJ_BYTECODE)
+        : JS_Eval(ctx, builtin->text, builtin->length, file, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+}
+
 static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file, bool is_module)
 {
-    JSValue code = JS_Eval(ctx, builtin->text, builtin->length, file, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue code = builtins_code(ctx, builtin, file);
     if (JS_IsException(code))
         return code;
     if (is_module)
-        atomic_fetch_add_explicit(&builtins_modules_compiled, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(builtin->is_bytecode ? &builtins_modules_from_bytecode : &builtins_modules_compiled, 1, memory_order_relaxed);
     builtins_drop_source(ctx, code);
     JSValue wrapper = JS_EvalFunction(ctx, code);
     if (JS_IsException(wrapper))

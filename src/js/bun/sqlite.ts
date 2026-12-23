@@ -270,7 +270,7 @@ class Statement<ReturnType = unknown, ParamsType extends SQLQueryBindings[] = an
     return this;
   }
 
-  // The native methods take the array of arguments: Binder::bind in src/sql_jsc/sqlite/bind.rs decides what they are.
+  // The native methods take the array of arguments: SQLiteBinder::bind decides what they are.
   #get(...args: ParamsType) {
     return this.#raw.get(args);
   }

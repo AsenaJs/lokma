@@ -4,8 +4,8 @@
 /// error overlay/page). Anything that runs inside Bun stays uncompressed.
 ///
 /// The exception is text that only `bun lint`, `bun fmt`, `bun check` and a build
-/// with `--aot` read, and the declared feature uses that only Bun's own tests
-/// read. It may be compressed because it isn't on the path of running a program.
+/// with `--aot` read. It may be compressed because it isn't on the path of running
+/// a program.
 ///
 /// Release (`bun_codegen_embed`) builds include the `.zst` twin that
 /// `scripts/build/codegen.ts` (`emitCompressedEmbeds`) writes to

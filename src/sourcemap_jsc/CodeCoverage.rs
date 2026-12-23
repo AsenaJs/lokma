@@ -17,7 +17,7 @@ type Bitset = DynamicBitSet;
 
 /// Line and function coverage of one source file.
 ///
-/// A line is executable if the source map has code of it in the text the engine compiled, so comments,
+/// A line is executable if the source map has code of it in the text JSC compiled, so comments,
 /// blank lines and types are not. What ran does not change which lines are executable.
 pub struct Report<'a> {
     pub source_url: Cow<'a, [u8]>,
@@ -579,7 +579,7 @@ fn units_at(before: &Option<Vec<u32>>, offset: u32) -> u32 {
 }
 
 pub struct ByteRangeMapping {
-    /// A bit for each code unit of the text the engine compiled, which is what the ranges and the
+    /// A bit for each code unit of the text JSC compiled, which is what JSC's offsets and the
     /// source map's generated columns count. Set if the unit can make its line executable:
     /// not white space, `{` or `}`, or marked as a brace of an object literal. The text itself is
     /// only borrowed while this is made.
@@ -1403,7 +1403,7 @@ extern "C" fn ByteRangeMapping__findExecutedLines(
 // writers and the test runner share one definition.
 pub use bun_options_types::code_coverage_options::Fraction;
 
-/// A basic block or function as `[start, end)` code unit offsets into the text the engine compiled, so
+/// A basic block or function as `[start, end)` code unit offsets into the text JSC compiled, so
 /// it identifies the same block across processes that loaded the same file.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ByteRange {
