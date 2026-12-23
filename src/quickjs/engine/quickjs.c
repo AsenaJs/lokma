@@ -23928,6 +23928,7 @@ typedef struct JSFunctionDef {
     int func_var_idx; /* variable containing the current function (-1
                          if none, only used if is_func_expr is true) */
     int eval_ret_idx; /* variable containing the return value of the eval, -1 if none */
+    bool has_completion_value;
     int this_var_idx; /* variable containg the 'this' value, -1 if none */
     int new_target_var_idx; /* variable containg the 'new.target' value, -1 if none */
     int this_active_func_var_idx; /* variable containg the 'this.active_func' value, -1 if none */
@@ -33341,6 +33342,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                by eval() */
             emit_op(s, OP_put_loc);
             emit_u16(s, s->cur_func->eval_ret_idx);
+            s->cur_func->has_completion_value = true;
         } else {
             emit_op(s, OP_drop); /* drop the result */
         }
@@ -36280,6 +36282,30 @@ static bool has_unmatched_surrogate(const uint16_t *s, size_t n)
     return false;
 }
 
+/// The value of `export default <expression>` is the completion value of the module, as in Bun. A constant
+/// written there keeps the value of an expression statement before it.
+static void js_keep_default_export_value(JSParseState *s)
+{
+    JSFunctionDef *fd = s->cur_func;
+    if (fd->eval_ret_idx < 0)
+        return;
+    switch (get_prev_opcode(fd)) {
+    case OP_push_i32:
+    case OP_push_bigint_i32:
+    case OP_push_const:
+    case OP_push_atom_value:
+    case OP_push_false:
+    case OP_push_true:
+    case OP_null:
+        if (fd->has_completion_value)
+            return;
+        break;
+    }
+    emit_op(s, OP_dup);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, fd->eval_ret_idx);
+}
+
 static __exception int js_parse_export(JSParseState *s)
 {
     JSContext *ctx = s->ctx;
@@ -36434,6 +36460,7 @@ static __exception int js_parse_export(JSParseState *s)
         }
         /* set the name of anonymous functions */
         set_object_name(s, JS_ATOM_default);
+        js_keep_default_export_value(s);
 
         /* store the value in the _default_ global variable and export
            it */
@@ -60983,6 +61010,17 @@ static JSValue js_promise_all_resolve_element(JSContext *ctx,
 
     if (resolve_type == PROMISE_MAGIC_allSettled) {
         JSValue str;
+        JSPropertyDescriptor element;
+        int found = JS_GetOwnProperty(ctx, &element, values, __JS_AtomFromUInt32(index));
+
+        if (found < 0)
+            return JS_EXCEPTION;
+        if (found) {
+            bool is_settled = JS_IsObject(element.value);
+            js_free_desc(ctx, &element);
+            if (is_settled)
+                return JS_UNDEFINED;
+        }
 
         obj = JS_NewObject(ctx);
         if (JS_IsException(obj))
@@ -61475,13 +61513,16 @@ static JSValue js_promise_finally(JSContext *ctx, JSValueConst this_val,
 static const JSCFunctionListEntry js_promise_funcs[] = {
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_resolve], 1, js_promise_resolve, 0 ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_reject], 1, js_promise_resolve, 1 ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_race], 1, js_promise_race ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_all], 1, js_promise_all, PROMISE_MAGIC_all ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_allSettled], 1, js_promise_all, PROMISE_MAGIC_allSettled ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_any], 1, js_promise_all, PROMISE_MAGIC_any ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_try], 1, js_promise_try ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_race], 1, js_promise_race ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_withResolvers], 0, js_promise_withResolvers ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_species], js_get_this, NULL),
+};
+
+static const JSCFunctionListEntry js_promise_late_funcs[] = {
+    JS_CFUNC_DEF(&builtin[JS_ATOM_try], 1, js_promise_try ),
 };
 
 static const JSCFunctionListEntry js_promise_proto_funcs[] = {
@@ -61773,6 +61814,8 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
     if (JS_IsException(obj1))
         return -1;
     ctx->promise_ctor = obj1;
+    if (JS_SetPropertyFunctionList(ctx, obj1, js_promise_late_funcs, countof(js_promise_late_funcs)))
+        return -1;
 
     /* AsyncFunction */
     ft.generic_magic = js_function_constructor;

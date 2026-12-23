@@ -1545,6 +1545,7 @@ function classSource(type: ClassType, elements: ElementFunctions, ofModule?: str
     ...(type.construct ? ["BINDGEN_HAS_CONSTRUCTOR"] : []),
     ...(type.forBind ? ["BINDGEN_FOR_BIND"] : []),
     ...(type.immutablePrototype ? ["BINDGEN_IMMUTABLE_PROTOTYPE"] : []),
+    ...(type.noConstructorProperty ? ["BINDGEN_NO_CONSTRUCTOR_PROPERTY"] : []),
     ...(type.inheritsToStringTag ? ["BINDGEN_INHERITS_TO_STRING_TAG"] : []),
   ];
   const prototypeBase =
@@ -1558,6 +1559,7 @@ function classSource(type: ClassType, elements: ElementFunctions, ofModule?: str
   const fields = [
     `.name = ${cString(name)}`,
     `.class_name = ${cString(type.className)}`,
+    ...(type.constructorName ? [`.constructor_name = ${cString(type.constructorName)}`] : []),
     ...(type.base ? [`.base = &${classVariable(type.base)}`] : []),
     `.index = ${type.classIndex}`,
     ...(flags.length > 0 ? [`.flags = ${flags.join(" | ")}`] : []),

@@ -1,0 +1,57 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -23751,6 +23751,7 @@
+     int func_var_idx; /* variable containing the current function (-1
+                          if none, only used if is_func_expr is true) */
+     int eval_ret_idx; /* variable containing the return value of the eval, -1 if none */
++    bool has_completion_value;
+     int this_var_idx; /* variable containg the 'this' value, -1 if none */
+     int new_target_var_idx; /* variable containg the 'new.target' value, -1 if none */
+     int this_active_func_var_idx; /* variable containg the 'this.active_func' value, -1 if none */
+@@ -33107,6 +33108,7 @@
+                by eval() */
+             emit_op(s, OP_put_loc);
+             emit_u16(s, s->cur_func->eval_ret_idx);
++            s->cur_func->has_completion_value = true;
+         } else {
+             emit_op(s, OP_drop); /* drop the result */
+         }
+@@ -36017,6 +36019,30 @@
+     return false;
+ }
+ 
++/// The value of `export default <expression>` is the completion value of the module, as in Bun. A constant
++/// written there keeps the value of an expression statement before it.
++static void js_keep_default_export_value(JSParseState *s)
++{
++    JSFunctionDef *fd = s->cur_func;
++    if (fd->eval_ret_idx < 0)
++        return;
++    switch (get_prev_opcode(fd)) {
++    case OP_push_i32:
++    case OP_push_bigint_i32:
++    case OP_push_const:
++    case OP_push_atom_value:
++    case OP_push_false:
++    case OP_push_true:
++    case OP_null:
++        if (fd->has_completion_value)
++            return;
++        break;
++    }
++    emit_op(s, OP_dup);
++    emit_op(s, OP_put_loc);
++    emit_u16(s, fd->eval_ret_idx);
++}
++
+ static __exception int js_parse_export(JSParseState *s)
+ {
+     JSContext *ctx = s->ctx;
+@@ -36171,6 +36197,7 @@
+         }
+         /* set the name of anonymous functions */
+         set_object_name(s, JS_ATOM_default);
++        js_keep_default_export_value(s);
+ 
+         /* store the value in the _default_ global variable and export
+            it */
