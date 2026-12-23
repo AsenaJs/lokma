@@ -1,0 +1,16 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -21577,6 +21577,13 @@
+                         sp[-3] = js_dup(ctx->global_obj);
+                     }
+                 } else {
++                    JSAtom atom = JS_ValueToAtom(ctx, sp[-2]);
++                    if (atom == JS_ATOM_NULL)
++                        goto exception;
++                    ret = JS_HasProperty(ctx, sp[-3], atom);
++                    JS_FreeAtom(ctx, atom);
++                    if (ret < 0)
++                        goto exception;
+                     if (is_strict_mode(ctx))
+                         flags |= JS_PROP_NO_ADD;
+                 }

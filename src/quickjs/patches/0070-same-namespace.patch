@@ -1,0 +1,47 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -34003,6 +34003,34 @@
+     JS_RESOLVE_RES_AMBIGUOUS,
+ } JSResolveResultEnum;
+ 
++/// The request behind an export that is the namespace of another module: `export * as a from 'b'`, or `import * as a from 'b'; export { a }`.
++static JSReqModuleEntry *js_exported_namespace(JSModuleDef *m, JSExportEntry *me)
++{
++    int i;
++
++    if (me->local_name == JS_ATOM__star_)
++        return &m->req_module_entries[me->u.req_module_idx];
++    for(i = 0; i < m->import_entries_count; i++) {
++        JSImportEntry *mi = &m->import_entries[i];
++        if (mi->import_name == JS_ATOM__star_ && mi->var_idx == me->u.local.var_idx)
++            return &m->req_module_entries[mi->req_module_idx];
++    }
++    return NULL;
++}
++
++/// Whether two modules export the same binding. A namespace is the same whoever exports it.
++static bool js_is_same_export(JSModuleDef *m1, JSExportEntry *me1,
++                              JSModuleDef *m2, JSExportEntry *me2)
++{
++    JSReqModuleEntry *rme1 = js_exported_namespace(m1, me1);
++    JSReqModuleEntry *rme2 = js_exported_namespace(m2, me2);
++
++    if (rme1 && rme2)
++        return rme1->module == rme2->module && rme1->phase == rme2->phase;
++    return me1 == me2 || (!rme1 && !rme2 && m1 == m2 && !m1->init_func &&
++                          me1->u.local.var_idx == me2->u.local.var_idx);
++}
++
+ static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
+                                               JSModuleDef **pmodule,
+                                               JSExportEntry **pme,
+@@ -34058,8 +34086,7 @@
+                     return ret;
+                 } else if (ret == JS_RESOLVE_RES_FOUND) {
+                     if (*pme != NULL) {
+-                        if (*pmodule != res_m ||
+-                            res_me->local_name != (*pme)->local_name) {
++                        if (!js_is_same_export(*pmodule, *pme, res_m, res_me)) {
+                             *pmodule = NULL;
+                             *pme = NULL;
+                             return JS_RESOLVE_RES_AMBIGUOUS;
