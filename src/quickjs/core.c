@@ -790,6 +790,8 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
     ctx->mapped_arguments_shape = host->mapped_arguments_shape ? js_dup_shape(host->mapped_arguments_shape) : NULL;
     ctx->regexp_shape = host->regexp_shape ? js_dup_shape(host->regexp_shape) : NULL;
     ctx->regexp_result_shape = host->regexp_result_shape ? js_dup_shape(host->regexp_result_shape) : NULL;
+    ctx->object_shape = host->object_shape ? js_dup_shape(host->object_shape) : NULL;
+    ctx->function_shape = host->function_shape ? js_dup_shape(host->function_shape) : NULL;
     ctx->function_proto = js_dup(host->function_proto);
     ctx->function_ctor = js_dup(host->function_ctor);
     ctx->array_ctor = js_dup(host->array_ctor);
