@@ -637,7 +637,7 @@ struct JSContext {
     int interrupt_counter;
 
     struct list_head loaded_modules; /* list of JSModuleDef.link */
-    struct list_head held_jobs; /* list of JSJobEntry.link */
+    struct list_head held_jobs;
 
     /* if NULL, RegExp compilation is not supported */
     JSValue (*compile_regexp)(JSContext *ctx, JSValueConst pattern,
@@ -59548,26 +59548,54 @@ void JS_SetDynamicCodeHooks(JSRuntime *rt, const JSDynamicCodeHooks *hooks,
 }
 
 /// The context whose queue a job that calls `func` belongs to. It is another than `ctx` only if
-/// one of the two holds its jobs back.
+/// one of the two holds its jobs back. Looks behind proxies, bound functions and what an `await`
+/// leaves as its handler, in a loop: a program can bind a function any number of times.
 static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
 {
-    JSContext *realm;
-    JSObject *p;
-
-    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
-        return ctx;
-    p = JS_VALUE_GET_OBJ(func);
-    if (p->class_id == JS_CLASS_PROXY)
-        return ctx;
-    if (p->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE ||
-        p->class_id == JS_CLASS_ASYNC_FUNCTION_REJECT)
-        func = p->u.async_function_data->func_state.frame.cur_func;
-    realm = JS_GetFunctionRealm(ctx, func);
-    if (!realm) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return ctx;
+    while (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT) {
+        JSObject *p = JS_VALUE_GET_OBJ(func);
+        switch(p->class_id) {
+        case JS_CLASS_PROXY:
+            {
+                JSProxyData *s = p->u.opaque;
+                if (!s || s->is_revoked)
+                    return ctx;
+                func = s->target;
+            }
+            break;
+        case JS_CLASS_BOUND_FUNCTION:
+            func = p->u.bound_function->func_obj;
+            break;
+        case JS_CLASS_ASYNC_FUNCTION_RESOLVE:
+        case JS_CLASS_ASYNC_FUNCTION_REJECT:
+            {
+                JSAsyncFunctionData *s = p->u.async_function_data;
+                if (!s->is_active)
+                    return ctx;
+                func = s->func_state.frame.cur_func;
+            }
+            break;
+        case JS_CLASS_C_FUNCTION_DATA:
+            {
+                JSCFunctionDataRecord *f = p->u.opaque;
+                JSAsyncGeneratorData *s;
+                if (f->func != js_async_generator_resolve_function)
+                    return ctx;
+                s = JS_GetOpaque(f->data[0], JS_CLASS_ASYNC_GENERATOR);
+                if (s->state == JS_ASYNC_GENERATOR_STATE_COMPLETED ||
+                    s->state == JS_ASYNC_GENERATOR_STATE_AWAITING_RETURN)
+                    return ctx;
+                func = s->func_state.frame.cur_func;
+            }
+            break;
+        default:
+            {
+                JSContext *realm = JS_GetFunctionRealm(ctx, func);
+                return realm->holds_jobs || ctx->holds_jobs ? realm : ctx;
+            }
+        }
     }
-    return realm->holds_jobs || ctx->holds_jobs ? realm : ctx;
+    return ctx;
 }
 
 static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,

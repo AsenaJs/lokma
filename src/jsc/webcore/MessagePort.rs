@@ -178,7 +178,10 @@ impl MessagePort {
         if self.has(Flags::DETACHED) {
             return self.has(Flags::CLOSE_EVENT_QUEUED);
         }
-        if self.has(Flags::HAS_CLOSE_LISTENER) && !self.has(Flags::CLOSE_EVENT_DISPATCHED) {
+        if self.has(Flags::HAS_CLOSE_LISTENER)
+            && !self.has(Flags::CLOSE_EVENT_DISPATCHED)
+            && !self.end.is_other_collected()
+        {
             return true;
         }
         // In this order: the other end sends its last message, then closes.

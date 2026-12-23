@@ -370,6 +370,11 @@ static JSValue error_waiting_name(JSContext *ctx, JSValueConst function)
             return name;
         error_drop_pending(ctx);
     }
+    if (JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT) {
+        JSValueConst name = error_own_data(JS_VALUE_GET_OBJ(function), JS_ATOM_name);
+        if (error_has_text(name))
+            return js_dup(name);
+    }
     return error_function_name(ctx, function);
 }
 

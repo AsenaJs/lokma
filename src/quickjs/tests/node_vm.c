@@ -459,6 +459,18 @@ static void own_queue(void)
     js("runInContext('', d)");
     IS("text(seen)", "[\"outer\",\"then\",\"await\"]");
 
+    js("seen.length = 0; d.wait = new Promise(resolve => { release = resolve });"
+       "runInContext('wait.then(new Proxy(() => seen.push(\"proxy\"), {})); wait.then(seen.push.bind(seen, \"bound host\"));"
+       "wait.then((() => seen.push(\"bound\")).bind().bind()); (async function* () { await wait; seen.push(\"generator\"); yield 1 })().next()', d); release()");
+    jobs();
+    IS("text(seen)", "[\"bound host\",null]");
+    js("runInContext('', d)");
+    IS("text(seen)", "[\"bound host\",null,\"proxy\",\"bound\",\"generator\"]");
+
+    js("var revocable = Proxy.revocable(() => 0, {}); revocable.revoke(); var refused; Promise.resolve().then(revocable.proxy).catch(e => { refused = e.name })");
+    jobs();
+    IS("refused", "TypeError");
+
     js("runInContext('Promise.resolve().then(() => seen.push(\"never\"))', createContext({ seen }, { microtaskMode: 'afterEvaluate' }));"
        "var e = createContext({ seen }, { microtaskMode: 'afterEvaluate' }); runInContext('var p = Promise.resolve()', e); e.p.then(() => 0); e = null");
     jobs();
