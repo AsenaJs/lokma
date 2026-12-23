@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
+import { armsIn, globalsIn, identifiers, pathsIn } from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -455,13 +456,19 @@ class RuleBuilder {
     }
   }
 
+  /**
+   * What the pieces and members of a built-in module let stay: the pieces that declare or set a name that they use, and
+   * what they take of other modules. A variable can hold the exports of a module as a whole: what is read from it is taken
+   * from that module.
+   */
   #addPieces(rule: BuiltinRule): void {
     const { builtin, pieces } = rule;
     const declaring = new Map<string, number[]>();
+    const setting = new Map<string, number[]>();
     builtin.pieces.forEach((piece, index) => {
       for (const name of piece.declares) declaring.set(name, [...(declaring.get(name) ?? []), index]);
+      for (const name of piece.sets ?? []) setting.set(name, [...(setting.get(name) ?? []), index]);
     });
-    /** The modules whose exports a variable holds as a whole: what is read from it is taken from them. */
     const heldBy = builtin.pieces.map(piece =>
       piece.declares.length === 0 || /^(?:var|let|const) ?\{[^=]*\}=\(?\$require\(\d+\)\)?;$/.test(piece.text)
         ? []
@@ -481,7 +488,7 @@ class RuleBuilder {
         if (of === "require") take(id);
       }
       for (const name of uses.own)
-        for (const index of declaring.get(name) ?? []) {
+        for (const index of [...(declaring.get(name) ?? []), ...(setting.get(name) ?? [])]) {
           this.#edge(node, pieces[index]!.node);
           heldBy[index]!.forEach(take);
         }
@@ -523,8 +530,11 @@ class RuleBuilder {
       this.#learn(node, "w:" + word);
       if (word.startsWith("$")) this.#learn(node, "b:" + word.slice(1));
     }
-    for (const word of globalsIn(text, uses.words)) this.#learn(node, "g:" + word);
-    for (const [, name] of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) this.#learn(node, "n:" + name);
+    const globals = globalsIn(text, uses.words);
+    for (const word of globals) this.#learn(node, "g:" + word);
+    if (globals.has("*")) this.#learn(node, "n:*");
+    for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
+      this.#learn(node, "n:" + name);
     for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
   }
 
@@ -702,37 +712,6 @@ class RuleBuilder {
   }
 }
 
-/** The words that stand where a global can stand: not behind a dot, not the name of a member. */
-function globalsIn(text: string, words: string[]): Set<string> {
-  const found = new Set<string>();
-  for (const match of text.matchAll(/\{([^{}=]*)\}\s*=\s*\$natives\b/g))
-    for (const word of match[1]!.match(identifiers) ?? []) found.add(word);
-  for (const match of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) found.add(match[1]!);
-  for (const word of words) {
-    if (found.has(word)) continue;
-    const pattern = new RegExp(`(?<![.\\w$])${word.replaceAll("$", "\\$")}(?!\\s*:)(?![\\w$])`, "g");
-    for (const match of text.matchAll(pattern))
-      if (!isNameOfMethod(text, match.index, match.index + word.length)) {
-        found.add(word);
-        break;
-      }
-  }
-  return found;
-}
-
-function isNameOfMethod(text: string, start: number, end: number): boolean {
-  if (text[end] !== "(") return false;
-  let depth = 0;
-  let at = end;
-  while (at < text.length) {
-    if (text[at] === "(") depth++;
-    else if (text[at] === ")") depth--;
-    at++;
-    if (depth === 0) break;
-  }
-  return text[at] === "{" && !text.slice(Math.max(0, start - 9), start).endsWith("function ");
-}
-
 /** What a value is released with that lies in one of these is released with it. */
 const containers =
   /^((core::option::Option|alloc::boxed::Box|alloc::rcs::(rc::Rc|arc::Arc)|bun_ptr::[a-z_:]+[A-Za-z]+|alloc::vec::Vec)<)+/;
@@ -741,28 +720,6 @@ const containers =
 function allOf(word: string): string[] {
   const path = /^(p:\w+\.|g:|i:|n:)/.exec(word)?.[1];
   return path === undefined ? [] : [path + "*"];
-}
-
-const holders = "process|Bun|console";
-
-/** `Bun.serve` for each way to read a member of `Bun`, `process` or `console`, and `Bun.*` where one is handed on. */
-function pathsIn(text: string): Set<string> {
-  const found = new Set<string>();
-  for (const [, holder, member] of text.matchAll(new RegExp(`\\b(${holders})(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g")))
-    found.add(`${holder}.${member}`);
-  for (const [, inner, holder] of text.matchAll(
-    new RegExp(`\\{([^{}=]*)\\}\\s*=\\s*(?:\\$natives\\.)?(${holders})\\b`, "g"),
-  ))
-    for (const word of inner!.match(identifiers) ?? []) found.add(`${holder}.${word}`);
-  for (const [, name, holder] of text.matchAll(/([A-Za-z_$][\w$]*)=globalThis\.(Bun|process)\b(?!\.)/g))
-    for (const [, member] of text.matchAll(
-      new RegExp(`(?<![\\w$.])${name!.replaceAll("$", "\\$")}(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g"),
-    ))
-      found.add(`${holder}.${member}`);
-  for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
-    found.add(`${holder}.*`);
-  if (/(?<!\})=console\b(?!\.)/.test(text)) found.add("console.*");
-  return found;
 }
 
 /** For the address of a reference, the tags of the arms that lead to it. Undefined: code outside of the arms does. */
@@ -779,55 +736,10 @@ function armsOf(
     { encoding: "utf8", maxBuffer: 1 << 28 },
   );
   if (listing.status !== 0) throw new BuildError(`${disassembler} failed`, { cause: listing.error ?? listing.stderr });
-  const instructions: { address: number; text: string }[] = [];
-  for (const line of listing.stdout.split("\n")) {
-    const match = /^\s*([0-9a-f]+):\s+(.*)$/.exec(line);
-    if (match !== null) instructions.push({ address: parseInt(match[1]!, 16), text: match[2]!.split("<")[0]!.trim() });
-  }
-  const indexAt = new Map(instructions.map(({ address }, index) => [address, index]));
-  const tables = instructions.flatMap(({ text }) => /^jmpq?\s+\*(0x[0-9a-f]+)\(,%\w+,8\)/.exec(text)?.[1] ?? []);
-  if (tables.length !== 1) return undefined;
-  const bounds = instructions.flatMap(({ text }) => /^cmp[lqb]?\s+\$(0x[0-9a-f]+),/.exec(text)?.[1] ?? []);
-  const limit = bounds.length > 0 ? Math.max(...bounds.map(Number)) : size;
-  const entries: number[] = [];
-  for (let at = Number(tables[0]); entries.length <= limit; at += 8) {
+  return armsIn(listing.stdout, start, end, at => {
     const section = linked.at(at);
-    const target = section?.bytes === undefined ? 0 : Number(section.bytes.readBigUInt64LE(at - section.address));
-    if (target < start || target >= end) break;
-    entries.push(target);
-  }
-  const reachedFrom = (first: number) => {
-    const reached = new Set<number>();
-    const open = [first];
-    while (open.length > 0) {
-      const address = open.pop()!;
-      const index = indexAt.get(address);
-      if (index === undefined || reached.has(address)) continue;
-      reached.add(address);
-      const { text } = instructions[index]!;
-      const jump = /^j\w+\s+(0x[0-9a-f]+)$/.exec(text)?.[1];
-      if (jump !== undefined) open.push(Number(jump));
-      const next = instructions[index + 1];
-      if (next !== undefined && !/^(jmpq?|retq?|ud2)\b/.test(text)) open.push(next.address);
-    }
-    return reached;
-  };
-  const common = reachedFrom(start);
-  const arms = entries.map(reachedFrom);
-  const addresses = instructions.map(({ address }) => address);
-  return address => {
-    let low = 0;
-    let high = addresses.length - 1;
-    while (low < high) {
-      const middle = (low + high + 1) >> 1;
-      if (addresses[middle]! <= address) low = middle;
-      else high = middle - 1;
-    }
-    const instruction = addresses[low]!;
-    if (common.has(instruction)) return undefined;
-    const tags = arms.flatMap((arm, tag) => (arm.has(instruction) ? [tag] : []));
-    return tags.length > 0 ? tags : undefined;
-  };
+    return section?.bytes === undefined ? 0 : Number(section.bytes.readBigUInt64LE(at - section.address));
+  });
 }
 
 export function buildRules(input: RuleInput): Rules {

@@ -16,11 +16,19 @@ CUT_KEPT _Noreturn void lokma_cut_call(void)
     _exit(134);
 }
 
+/// `LK_EMPTY` for a caller that expects an `LkValue`, and `JS_EXCEPTION` for one that expects a `JSValue` of two words.
+typedef struct CutThrown {
+    LkValue value;
+    int64_t tag;
+} CutThrown;
+
+_Static_assert(sizeof(CutThrown) == sizeof(JSValue) && offsetof(CutThrown, tag) == offsetof(JSValue, tag), "a thrown value fits both callers");
+
 /// The program used `name`, a function or a value in a table of names.
-CUT_KEPT LkValue lokma_cut_throw(JSContext *ctx, void *frame, const char *name)
+CUT_KEPT CutThrown lokma_cut_throw(JSContext *ctx, void *frame, const char *name)
 {
     JS_ThrowTypeError(ctx, "%s was left out of this executable", name);
-    return LK_EMPTY;
+    return (CutThrown) { LK_EMPTY, JS_TAG_EXCEPTION };
 }
 
 /// Releases a value that the program cannot have.
@@ -32,7 +40,8 @@ CUT_KEPT void lokma_cut_nothing(void)
 CUT_KEPT const char lokma_cut_data[16] = { 0 };
 
 /// Compiles what is left of the text of a built-in module, as the build of the runtime compiles the whole. The bytes are
-/// for `free`. NULL if the text does not compile: then `error` has the reason, cut off at `error_size`.
+/// for `free`. NULL if the text does not compile: then `error` has the reason, cut off at `error_size`. `text[length]` has
+/// to be zero, as `JS_Eval` requires.
 uint8_t *lokma_cut_compile(const char *text, size_t length, const char *file, size_t *size, char *error, size_t error_size)
 {
     JSRuntime *rt = JS_NewRuntime();
