@@ -234,16 +234,13 @@ impl Sealed {
         exec_argv: &[u8],
     ) -> Sealed {
         let kept = read_names_to_keep(trim);
-        let mut sealed = if trim.sealed {
-            Sealed::Promised(read_program(output_files, format, None))
+        let sealed = if trim.sealed {
+            Sealed::Promised(read_program(output_files, format, &kept, None))
         } else if trim.seals_if_proven {
-            prove(output_files, format, flags, exec_argv)
+            prove(output_files, format, &kept, flags, exec_argv)
         } else {
             Sealed::No
         };
-        if let Sealed::Promised(program) | Sealed::Proven(program) = &mut sealed {
-            kept.iter().for_each(|name| program.keep_name(name));
-        }
         maps.forget(output_files);
         sealed
     }
@@ -367,6 +364,7 @@ fn kept_for(
 fn prove(
     output_files: &[OutputFile],
     format: options::Format,
+    kept: &[KeptName<'_>],
     flags: StandaloneFlags,
     exec_argv: &[u8],
 ) -> Sealed {
@@ -387,7 +385,7 @@ fn prove(
     }) {
         proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
     }
-    let program = read_program(output_files, format, Some(&mut proof));
+    let program = read_program(output_files, format, kept, Some(&mut proof));
     let mut obstacles = proof.into_obstacles();
     obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
@@ -429,9 +427,11 @@ fn is_run(file: &OutputFile) -> bool {
 fn read_program(
     output_files: &[OutputFile],
     format: options::Format,
+    kept: &[KeptName<'_>],
     mut proof: Option<&mut Proof<'_>>,
 ) -> SealedProgram {
     let mut program = SealedProgram::default();
+    kept.iter().for_each(|name| program.keep_name(name));
     for (index, file) in output_files.iter().enumerate() {
         if file.loader == Loader::Html {
             program.keep_all("everything (the program bundles an HTML page)".into());

@@ -33,6 +33,9 @@ pub struct Needs {
 /// the program say whether one is read.
 const GLOBAL_OBJECTS: [&[u8]; 4] = [b"globalThis", b"global", b"self", b"window"];
 
+/// The globals that run text as code.
+const RUN_TEXT: [&[u8]; 3] = [b"eval", b"Function", b"Worker"];
+
 const LISTENS: [&[u8]; 5] = [
     b"p:process.on",
     b"p:process.once",
@@ -53,10 +56,13 @@ impl Words {
     /// which draws from a word what follows from it.
     pub fn keep(&mut self, words: Vec<Vec<u8>>) {
         for word in words {
-            match word.strip_prefix(b"i:") {
-                Some(module) => self.add_module(module),
-                None => self.words.push(word),
+            if let Some(module) = word.strip_prefix(b"i:") {
+                self.add_module(module);
+                continue;
             }
+            let global = word.strip_prefix(b"g:").or(word.strip_prefix(b"n:"));
+            self.runs_text |= global.is_some_and(|name| RUN_TEXT.contains(&name));
+            self.words.push(word);
         }
     }
 
@@ -213,8 +219,7 @@ impl Words {
     fn add_path(&mut self, path: &[u8], is_called: bool) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
         self.add_global(first, is_called || !is_constant(rest));
-        self.runs_text |=
-            matches!(first, b"eval" | b"Function") || (first == b"Worker" && is_called);
+        self.runs_text |= RUN_TEXT.contains(&first) && (first != b"Worker" || is_called);
         if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
             self.add_member(first, member);
@@ -395,6 +400,10 @@ mod tests {
         assert!(words.contains(&b"n:WebSocket".to_vec()));
         let words = kept_words(&[(TEXT, "new File([], 'x')")], &["i:vm"]);
         assert!(words.contains(&b"g:File".to_vec()));
+        for global in ["g:Worker", "g:Function"] {
+            let words = kept_words(&[(TEXT, "new File([], 'x')")], &[global]);
+            assert!(words.contains(&b"g:File".to_vec()), "{global}");
+        }
         let words = kept_words(&[(TEXT, "message")], &["p:process.on"]);
         assert!(words.contains(&b"p:process.channel".to_vec()));
     }

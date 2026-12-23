@@ -24,8 +24,12 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
         return knows(&word).then(|| vec![word]);
     }
     let module = without_node(name);
+    let has_node = module.len() < name.len();
+    if module == b"*" || has_node && *rules.module_named(module) != *name {
+        return None;
+    }
     let mut words = vec![[b"i:", module].concat()];
-    if module.len() == name.len() {
+    if !has_node {
         words.push([b"p:", name].concat());
         words.push([b"p:", name, b".*"].concat());
         if identifiers(name).next() == Some(name) {
@@ -130,6 +134,8 @@ mod tests {
             "p:process.channel",
             "p:console.*",
             "i:fs",
+            "i:*",
+            "g:*",
             "w:serve",
         ]);
         let keep = |name: &str| words_to_keep(&rules, name.as_bytes());
@@ -152,6 +158,8 @@ mod tests {
             "Bun.serve.x",
             "Bun.srve",
             "serve",
+            "*",
+            "node:*",
         ] {
             assert_eq!(keep(name), None, "{name}");
         }

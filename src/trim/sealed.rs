@@ -215,7 +215,7 @@ pub enum ProgramUse<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum KeptName<'a> {
     Module(&'a [u8]),
-    /// A global, or a property of `Bun`, `process` or `console`.
+    /// A global, or a property of `Bun`.
     Path(&'a [u8]),
     AllOfBun,
     /// No list above has the name, so keeping it changes nothing.
@@ -242,8 +242,7 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
     let as_module = after(&[b"i:", b"m:"]);
     let as_name = after(&[b"g:", b"n:", b"p:"]);
     let name = as_module.or(as_name).unwrap_or(value);
-    let is_module =
-        is_known_module(name.strip_prefix(b"node:").unwrap_or(name)) || is_builtin(name);
+    let is_module = is_builtin(name) || !name.starts_with(b"node:") && is_known_module(name);
     if as_module.is_some() || name.starts_with(b"node:") || name.starts_with(b"bun:") {
         return match is_module {
             true => KeptName::Module(name),
@@ -264,11 +263,7 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
     if as_name.is_none() && is_module {
         return KeptName::Module(name);
     }
-    let is_of_an_object = name.starts_with(b"process.") || name.starts_with(b"console.");
-    match is_of_an_object
-        || features_of(GLOBALS, name).is_some()
-        || lists(BUN_WITHOUT_FEATURES, name)
-    {
+    match features_of(GLOBALS, name).is_some() || lists(BUN_WITHOUT_FEATURES, name) {
         true => KeptName::Path(name),
         false => KeptName::Unheard,
     }
@@ -468,7 +463,10 @@ mod tests {
 
     fn read(value: &str) -> KeptName<'_> {
         read_kept(value.as_bytes(), |name| {
-            matches!(name, b"vm" | b"node:vm" | b"node:sea")
+            matches!(
+                name,
+                b"vm" | b"node:vm" | b"node:sea" | b"node:http" | b"node:http2"
+            )
         })
     }
 
@@ -493,8 +491,6 @@ mod tests {
             "fetch",
             "Bun.file",
             "p:Bun.SQL",
-            "process.channel",
-            "console.log",
         ] {
             assert!(matches!(read(value), KeptName::Path(_)), "{value}");
         }
@@ -503,6 +499,9 @@ mod tests {
         }
         for value in [
             "node:htp",
+            "node:ws",
+            "node:bun:sqlite",
+            "node:*",
             "bun:sqlit",
             "node:Bun.serve",
             "node:fetch",
@@ -523,7 +522,7 @@ mod tests {
         ] {
             assert_eq!(read(value), KeptName::WordOfACut, "{value}");
         }
-        for value in ["htp", "g:htp", "SQL", "fetch-typo"] {
+        for value in ["htp", "g:htp", "SQL", "fetch-typo", "*", "process.channel"] {
             assert_eq!(read(value), KeptName::Unheard, "{value}");
         }
     }

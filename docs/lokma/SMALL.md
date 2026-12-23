@@ -94,7 +94,7 @@ If a program computes the name of a module and has bare names in its texts, the 
 
 `--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). The whole value has to name a module, a global or a member, and behind `node:` only a module. A value that names nothing ends the build with an error. What is kept counts as used: what follows from a use follows from it too.
 
-`--trim` leaves out whole features, so it knows modules and names, with `i:`, `m:`, `g:`, `n:` or `p:` in front or without. It ends the build at a module that there is not, at a `Bun.x` that `Bun` does not have, and at a word that starts with `w:`, `q:`, `x:`, `b:`, `task:` or `timer:`. A name that it never leaves out, such as `fetch` or `Bun.file`, is accepted. A name that it has in no list gets one line on stderr that it changes nothing.
+`--trim` leaves out whole features, so it knows modules and names, with `i:`, `m:`, `g:`, `n:` or `p:` in front or without. It ends the build at a module that there is not, at a `Bun.x` that `Bun` does not have, and at a word that starts with `w:`, `q:`, `x:`, `b:`, `task:` or `timer:`. A name that it never leaves out, such as `fetch` or `Bun.file`, is accepted. A name that it has in no list, and everything of `process` and `console`, gets one line on stderr that it changes nothing.
 
 AsenaJS through the reader of the bytecode: 10,738,272 bytes in place of 18,315,872, with the output of the uncut program [M: runtime for size without a JIT, 79 of 79 programs the same].
 
