@@ -442,6 +442,7 @@ pub fn find_path<'a>(
         return Ok(JSValue::FALSE);
     }
 
+    // for each path
     let found = if let Some(paths) = paths {
         'found: {
             let mut iter = paths.array_iterator(global)?;

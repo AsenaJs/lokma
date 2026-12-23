@@ -271,8 +271,14 @@ string and number makers, handle scopes, async work, thread-safe functions), `pr
   `bun test --isolate` moves it to the next realm.
 - An external buffer is an `ArrayBuffer` whose reallocate function belongs to the unit: its free is the death of
   the contents, a transfer to another length copies them into memory of the engine.
-- The engine has no strings and no shared memory over bytes of somebody else: `node_api_create_external_string_*`
-  and `node_api_create_external_sharedarraybuffer` copy and give the addon its bytes back at once.
+- An external string is a string of the engine over the addon's characters (patch 0065, `lk_new_external_string`). The
+  engine frees it in the middle of whatever lets go of it, where no code of an addon may run, so its finalizer is always
+  a task of the event loop. One character or none is a copy, and the finalizer runs at once. A string that other code
+  wants to keep the characters of (a structured clone, a substring) gets a copy.
+- `node_api_create_external_sharedarraybuffer` is over the addon's bytes too: `lk_shared_adopt` puts them on a list
+  that the shared-memory functions of `core.c` look at before they read a count in front of the bytes.
+- A function of `cc()` with `napi_env` or `napi_value` in its signature gets an environment of its `cc()` call, and each
+  call of it has a handle scope (`glue/ffi.c`).
 - `tests/napi` has the addons of the unit test. `checks.js` also runs with the stock bun, which is where its
   expected values come from: `bun checks.js <addon.node>`.
 
@@ -421,5 +427,7 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0058-settled-promises.patch` | `await`, `then()` and async functions settle their promise directly. Each made two resolving functions that no script ever sees. `resolving_funcs[0]` of such a reaction, and of an async function, is the promise itself, and the handler of an `await` is the suspended function (`js_async_handler`), under the tag of bytecode. Who looks at reactions or jobs from outside has to know both. The number and the order of the jobs stay. Tests: `engine.c`, `promise.c`, `error.c` |
 | `0059-young-objects.patch` | Between two full collections a small one looks at the objects of the last megabytes only, whenever the heap has grown by one (`js_collect_young`). It finds the cycles among them. What old garbage holds waits for the full collection. A `gc_mark` that marks what its object does not hold crashes sooner than before. While the threshold is `SIZE_MAX` there is no collection of either kind. The hook of `0039` hears of the full ones only. Tests: `heap.c`, `vm.c`, `json.c` |
 | `0060-instance-of.patch` | `instanceof` with the `Symbol.hasInstance` of `Function.prototype` does its work without calling that function. An error thrown inside has no frame `[Symbol.hasInstance]` any more, as in Bun. A chain of bound functions that is too long for the stack throws a `RangeError`. Test: `engine.c` |
+| `0065-external-strings.patch` | A fourth kind of string, whose characters are somebody else's and go back through a function when the engine frees it. Such a string is not sliced and not appended to in place. `core.c` makes it. Test: `napi.c` |
 | `0061-jit.patch` | The places where the engine hands a function to the JIT and takes it back. Without `LOKMA_JIT` they compile to nothing. Objects that answer for names which they have no property for (a proxy, `process.env`, a typed array) have shapes of their own (`answers_names`), so a cache that knows a shape knows that too. An object that becomes one of them later (`lk_lazy_define`, `process`) gets its own shape at that moment. A generator is resumed with its function in `func_obj`. Test: `jit.c`, and every unit with the JIT |
+| `0062-deep-recursion.patch` | On a large stack the parser gets to where it failed in another way: an expression that needs more than 65,534 values at a time, and a stack that ends while the parser looks ahead. The first was an `InternalError`, which no `catch` stops, the second any `SyntaxError`. Both are the `RangeError` of a stack that is too deep |
 | `0080-unicode-18.patch` | `libunicode` has what Unicode 18 adds to its tables of 17, as ICU 79 has it: case mappings, `Cased` and `Case_Ignorable` for the final sigma, compatibility decompositions and combining classes. `\p{…}`, `/i` and identifiers stay at Unicode 17, as in the stock `bun`. The new marks of `Bun__isMark` are in `intl.c`. Test: `intl.c` |

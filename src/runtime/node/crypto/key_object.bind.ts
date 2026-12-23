@@ -83,6 +83,7 @@ export const AsymmetricKeyObject = b.class({
   final: false,
   ...subclass,
   construct: { args: { type: b.any, handle: b.any }, length: 0, rustName: "constructor", ...js },
+  noConstructorProperty: true,
   proto: {
     asymmetricKeyType: { getter: AsymmetricKeyTypeName.optional, ...accessor },
     asymmetricKeyDetails: { getter: b.any, ...accessor },
@@ -93,6 +94,7 @@ export const PublicKeyObject = b.class({
   extends: AsymmetricKeyObject,
   ...subclass,
   construct: typedConstruct,
+  constructorName: "KeyObject",
   proto: { export: exportMethod("export_public"), toCryptoKey: toCryptoKey("public_to_crypto_key") },
 });
 
@@ -100,5 +102,6 @@ export const PrivateKeyObject = b.class({
   extends: AsymmetricKeyObject,
   ...subclass,
   construct: typedConstruct,
+  constructorName: "KeyObject",
   proto: { export: exportMethod("export_private"), toCryptoKey: toCryptoKey("private_to_crypto_key") },
 });

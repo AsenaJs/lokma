@@ -162,6 +162,7 @@ pub(crate) mod format_command;
 pub(crate) mod left_out;
 #[path = "link_command.rs"]
 pub(crate) mod link_command;
+pub(crate) mod lokma_cut;
 #[cfg(not(bun_no_code_tools))]
 #[path = "lint_command.rs"]
 pub(crate) mod lint_command;

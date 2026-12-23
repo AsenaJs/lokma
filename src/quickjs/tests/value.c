@@ -1135,6 +1135,8 @@ static void names_classes(void)
     CHECK(class_name_is("(function* () {})", "GeneratorFunction"));
     CHECK(class_name_is("'s'", ""));
     CHECK(class_name_is("5", ""));
+    give("external", lk_own(ctx, lk_instance_create(ctx, lk_class_register(rt, "NapiExternal", 0, NULL), ctx->class_proto[JS_CLASS_OBJECT], NULL)));
+    CHECK(class_name_is("external", "NapiExternal"));
     CHECK(!JS_HasException(ctx));
 
     CHECK(info_name_is("({})", "Object"));
