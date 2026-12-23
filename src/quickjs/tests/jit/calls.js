@@ -78,6 +78,30 @@ const kept = Object.getPrototypeOf; Object.getPrototypeOf = () => "mine"; const 
 check("a replaced function is asked", mine + (proto({}) === Object.prototype), "minetrue");
 check("what is pushed is let go with the array", often(() => { const l = []; for (let i = 0; i < 20; i++) l.push({ i }, i); for (let i = 0; i < 20; i++) l.push({ i }); return l.length; }), 60);
 
+const all = (to, o) => { const size = to.push(...o.list); return size + ":" + to.join(); }, given = { list: [] };
+check("spread of nothing", often(() => all([1], given)), "1:1");
+check("spread of values", often(() => all([1], { list: [2, "a", 3.5] })), "4:1,2,a,3.5");
+check("spread of the target itself", often(() => { const l = [1, 2, 3]; l.push(...l); l.push(...l); return l.join(""); }), "123123123123");
+check("spread of a set", often(() => all([], { list: new Set([4, 5]) })), "2:4,5");
+check("spread of a text", often(() => all([], { list: "xy" })), "2:x,y");
+check("spread of an array with holes", often(() => all([], { list: [1, , 3] })), "3:1,,3");
+check("spread of a longer array", often(() => { const l = [1]; l.length = 3; return all([], { list: l }); }), "3:1,,");
+check("spread of null", often(() => outcome(() => all([], { list: null }))), "TypeError");
+check("spread of a proxy", often(() => { let asked = 0; const l = new Proxy([7, 8], { get(t, k, r) { asked++; return Reflect.get(t, k, r); } }); return all([], { list: l }) + (asked > 2); }), "2:7,8true");
+check("spread of a list with an iterator of its own", often(() => { const l = [1, 2]; l[Symbol.iterator] = function* () { yield 9; }; return all([], { list: l }); }), "1:9");
+check("spread to a frozen array", often(() => outcome(() => all(Object.freeze([]), given))), "TypeError");
+check("spread to a proxy", often(() => all(new Proxy([], {}), { list: [1, 2] })), "2:1,2");
+check("spread to an object with another push", often(() => all({ push: (...l) => l.length, join: () => "own" }, { list: [1, 2] })), "2:own");
+check("spread to a subclass", often(() => all(new List(), { list: [1, 2] })), "20:1,2");
+check("push is read before the list", often(() => { const to = [], o = { get list() { to.push = () => "late"; return [1]; } }; return all(to, o); }), "1:1");
+check("the list throws", often(() => outcome(() => all([{}], { get list() { throw new RangeError("no"); } }))), "RangeError");
+check("a list that is awaited for", often(() => { const g = (function* () { const to = [0]; to.push(...[yield 1, 2]); to.push(...(yield 2)); return to.join(); })(); g.next(); g.next(1); return g.next([3, 4]).value; }), "0,1,2,3,4");
+check("a list behind a question", often(() => { const f = (to, a, b) => to.push(...(a ?? b)); return f([], null, [1, 2]) + f([], [1], null); }), 3);
+check("several lists", often(() => { const to = []; to.push(1, ...[2], 3, ...[4, 5]); return to.join(""); }), "12345");
+const long = Array.from({ length: 700000 }, (_, i) => i);
+check("more than a call takes", outcome(() => { const to = []; to.push(...long); return to.length; }), "RangeError");
+check("the iterator of all arrays is replaced", (() => { const kept = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield "mine"; }; const seen = all([], { list: [1, 2] }); Array.prototype[Symbol.iterator] = kept; return seen + all([], { list: [1, 2] }); })(), "1:mine2:1,2");
+
 /** A frame of a thousand places that calls itself until the stack ends, from machine code and through a function of the engine. */
 const places = Array.from({ length: 1000 }, (_, i) => `p${i} = n + ${i}`).join(", "), end = ["RangeError", "InternalError"];
 const straight = new Function(`const f = n => { let ${places}; return f(n + 1) + p999; }; return f`)();
@@ -91,4 +115,8 @@ if (hasHost) {
   check("a function of another realm", often(() => vm.runInContext("(() => { class A { me() { return this; } } const a = new A(); let same = 0; for (let i = 0; i < 60; i++) same += a.me() === a; return same; })()", realm)), 60);
   check("a timeout while functions are called", outcome(() => vm.runInNewContext("const f = x => x; for (;;) f(1);", {}, { timeout: 30 })), "Error");
 }
-console.log(wrong.length ? wrong.join("\n") : "every call is right");
+const later = async (to, list) => { to.push(...await list); to.push(...await list); return to.join(); };
+(async () => {
+  for (let i = 0; i < 60; i++) check("a list that is awaited", await later([0], Promise.resolve([1, 2])), "0,1,2,1,2");
+  check("a list that never comes", await later([0], Promise.reject(new RangeError("no"))).catch(error => error.name), "RangeError");
+})().then(() => console.log(wrong.length ? wrong.join("\n") : "every call is right"));

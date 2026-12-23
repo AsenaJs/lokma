@@ -1376,6 +1376,64 @@ HELPER(append)
     JS_FreeValue(ctx, sp[-1]);
     return 0;
 }
+/// Whether a loop over `list` gives its elements and asks nobody, as js_append_enumerate asks it.
+static bool t2_is_plain_list(JSContext *ctx, JSValueConst list)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(list);
+    return T2_TAG(list) == JS_TAG_OBJECT && ctx->std_array_iterator && p->class_id == JS_CLASS_ARRAY && p->fast_array
+        && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY])
+        && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(p->prop[0].u.value) == p->u.array.count
+        && (p->shape == ctx->array_shape || !find_own_property1(p, JS_ATOM_Symbol_iterator));
+}
+
+/// Stands for `append drop perm3 apply` behind `object.push(...list)`. On the stack are the object, the function, the place of an array that
+/// was never made, its length 0 and the list. With the push of the engine, an array that takes values and a plain list the elements go
+/// straight to the array: no script can run in between that would miss the other one. The list may be the array itself, so its elements are
+/// looked up after the array has grown.
+HELPER(push_spread)
+{
+    JSValue object = sp[-5], func = sp[-4], list = sp[-1], ret;
+    JSObject *f = JS_VALUE_GET_OBJ(func);
+
+    AFTER(0);
+    if (likely(T2_TAG(func) == JS_TAG_OBJECT && f->class_id == JS_CLASS_C_FUNCTION && f->u.cfunc.c_function.generic == (JSCFunction *)js_array_push)
+        && likely(!f->u.cfunc.magic && t2_takes_values(f->u.cfunc.realm, object) && t2_is_plain_list(ctx, list))) {
+        JSObject *to = JS_VALUE_GET_OBJ(object), *from = JS_VALUE_GET_OBJ(list);
+        uint32_t count = from->u.array.count, length = to->u.array.count;
+        if (likely(count <= JS_MAX_CALL_ARGUMENTS && count <= INT32_MAX - length)) {
+            T2_TAKES(SPREAD);
+            if (length + count > to->u.array.u1.size && expand_fast_array(ctx, to, length + count))
+                return 1;
+            #pragma clang loop unroll(disable) vectorize(disable)
+            for (uint32_t i = 0; i < count; i++)
+                to->u.array.u.values[length + i] = js_dup(from->u.array.u.values[i]);
+            to->u.array.count = length + count;
+            ret = to->prop[0].u.value = js_int32(length + count);
+            JS_FreeValue(ctx, list);
+            JS_FreeValue(ctx, func);
+            JS_FreeValue(ctx, object);
+            sp[-5] = ret;
+            return 0;
+        }
+    }
+    ret = JS_NewArray(ctx);
+    if (FAILED(ret))
+        return 1;
+    sp[-3] = ret;
+    if (js_append_enumerate(ctx, sp))
+        return 1;
+    JS_FreeValue(ctx, list);
+    sp[-1] = JS_UNDEFINED;
+    AFTER(3);
+    ret = js_function_apply(ctx, func, 2, vc((JSValue[]){ object, sp[-3] }), 0);
+    if (FAILED(ret))
+        return 1;
+    JS_FreeValue(ctx, sp[-3]);
+    JS_FreeValue(ctx, func);
+    JS_FreeValue(ctx, object);
+    sp[-5] = ret;
+    return 0;
+}
 HELPER(copy_data_properties)
 {
     int mask = pc[1];
@@ -1876,7 +1934,7 @@ enum {
     T2H_copy_data_properties, T2H_for_in_start, T2H_for_in_next, T2H_for_of_start, T2H_iterator_get_value_done, T2H_iterator_close, T2H_iterator_next,
     T2H_iterator_call, T2H_check_object, T2H_to_object, T2H_to_propkey, T2H_get_super_value, T2H_get_private_field, T2H_put_private_field,
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
-    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_COUNT
+    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread, T2H_COUNT
 };
 
 static T2Helper *const t2_helpers[] = {
@@ -1885,5 +1943,5 @@ static T2Helper *const t2_helpers[] = {
     t2h_copy_data_properties, t2h_for_in_start, t2h_for_in_next, t2h_for_of_start, t2h_iterator_get_value_done, t2h_iterator_close, t2h_iterator_next,
     t2h_iterator_call, t2h_check_object, t2h_to_object, t2h_to_propkey, t2h_get_super_value, t2h_get_private_field, t2h_put_private_field,
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
-    t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return,
+    t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 };

@@ -1,5 +1,5 @@
 #ifdef LOKMA_JIT
-enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, WAYS };
+enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, SPREAD, WAYS };
 static unsigned taken[WAYS];
 #define T2_TAKES(way) (taken[way]++, note_stack())
 
@@ -54,6 +54,7 @@ static void every_call_is_right(void)
         static const char before[] = "globalThis.seen = ''; globalThis.console = { log: text => { seen += text; } }; undefined";
         JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
         JSValue ran = JS_Eval(realm, calls, strlen(calls), "calls.js", JS_EVAL_TYPE_GLOBAL);
+        jobs();
         JSValue global = JS_GetGlobalObject(realm), seen = JS_GetPropertyStr(realm, global, "seen");
         const char *text = JS_ToCString(realm, JS_IsException(ran) ? JS_GetException(realm) : seen);
         bool is_right = text && !strcmp(text, "every call is right");
@@ -118,6 +119,9 @@ static void each_call_takes_its_way(void)
     CHECK(takes(ANSWER, "const o = { a: 1 }, once = n => Object.prototype.hasOwnProperty.call(o, 'a')") >= 100);
     CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
     CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);
+    CHECK(takes(SPREAD, "const l = [1, 2], once = n => { const to = []; to.push(...l); to.push(...to); }") >= 200);
+    CHECK(takes(SPREAD, "const o = { l: [] }, to = [], once = n => to.push(...o.l)") >= 100);
+    CHECK(takes(SPREAD, "const l = new Set([1]), once = n => { const to = []; to.push(...l); }") == 0);
     js("delete globalThis.run");
 }
 
@@ -134,8 +138,8 @@ static JSValue says_seven_with_magic(JSContext *realm, JSValueConst this_val, in
 /// vm.c puts another function into an object that the engine made. The short answer must not come from the one before.
 static void a_function_that_is_replaced(void)
 {
-    static const char *const calls_of[] = { "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "(function () {}).call({}, 'a')" };
-    static const char *const objects[] = { "Object.getPrototypeOf", "Array.isArray", "Array.prototype.push", "Function.prototype.call" };
+    static const char *const calls_of[] = { "[1].push(...[1].slice())", "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "(function () {}).call({}, 'a')" };
+    static const char *const objects[] = { "Array.prototype.push", "Object.getPrototypeOf", "Array.isArray", "Array.prototype.push", "Function.prototype.call" };
     translate_after(1);
     for (size_t i = 0; i < countof(objects); i++) {
         char source[256];
