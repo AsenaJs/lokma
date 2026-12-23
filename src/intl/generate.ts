@@ -225,7 +225,7 @@ function displayNames(): string[] {
     ["region", regions],
     ["script", title(combinations(4))],
     ["currency", Intl.supportedValuesOf("currency")],
-    ["calendar", [...Intl.supportedValuesOf("calendar"), "gregorian", "islamicc"]],
+    ["calendar", [...Intl.supportedValuesOf("calendar"), "gregorian", "islamicc", "islamic"]],
     [
       "dateTimeField" as Type,
       "era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName".split(" "),

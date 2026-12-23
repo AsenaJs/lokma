@@ -390,6 +390,7 @@ fn english_names() {
     assert_eq!(display_name(b"region;US"), Some("United States"));
     assert_eq!(display_name(b"language;en-US"), Some("American English"));
     assert_eq!(display_name(b"short/region;US"), Some("US"));
+    assert_eq!(display_name(b"calendar;islamic"), Some("Hijri Calendar"));
     assert_eq!(display_name(b"region;QQ"), None);
     assert_eq!(display_name(b"region"), None);
 }

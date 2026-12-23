@@ -206,6 +206,7 @@ static void asks_the_module(void)
 {
     CHECK(holds("Intl.Named.of('region;US') === 'United States' && Intl.Named.of('region;XX') === undefined"));
     CHECK(holds("Intl.getCanonicalLocales({ isLocale: 'en-gb' }).join() === 'en-GB' && Intl.getCanonicalLocales({ length: 1, 0: 'de' }).join() === 'de'"));
+    CHECK(holds("Intl.getCanonicalLocales(['tr', { isLocale: 'en-gb', toString() { throw new Error('asked'); } }]).join() === 'tr,en-GB'"));
 }
 
 static void lists_supported_values(void)

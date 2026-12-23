@@ -39,7 +39,6 @@ void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out);
 size_t Bun__intlZoneName(int64_t zone, uint8_t *out, size_t capacity);
 size_t Bun__intlSupported(bool currencies, uint8_t *out, size_t capacity);
 size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
-bool lk_builtins_init(JSContext *ctx);
 
 static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
 

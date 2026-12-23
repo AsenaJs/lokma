@@ -320,6 +320,15 @@ static bool intl_options_add_tag(JSContext *ctx, JSValueConst value, IntlOptions
     return is_valid;
 }
 
+/// The tag of an `Intl.Locale` of this realm, `undefined` for another value, or an exception.
+static JSValue intl_options_locale_tag(JSContext *ctx, JSValueConst value)
+{
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
+    if (!realm->is_made || !JS_IsObject(value) || JS_IsUndefined(realm->locale_of))
+        return JS_UNDEFINED;
+    return JS_Call(ctx, realm->locale_of, JS_UNDEFINED, 1, &value);
+}
+
 /// `CanonicalizeLocaleList`. False with an exception.
 static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, IntlOptionsVisit *visit, void *opaque)
 {
@@ -327,16 +336,13 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
         return true;
     if (JS_IsString(locales))
         return intl_options_add_tag(ctx, locales, visit, opaque);
-    IntlOptionsRealm *realm = intl_options_realm(ctx);
-    if (realm->is_made && JS_IsObject(locales) && !JS_IsUndefined(realm->locale_of)) {
-        JSValue tag = JS_Call(ctx, realm->locale_of, JS_UNDEFINED, 1, &locales);
-        if (JS_IsException(tag))
-            return false;
-        if (!JS_IsUndefined(tag)) {
-            bool is_added = intl_options_add_tag(ctx, tag, visit, opaque);
-            JS_FreeValue(ctx, tag);
-            return is_added;
-        }
+    JSValue locale = intl_options_locale_tag(ctx, locales);
+    if (JS_IsException(locale))
+        return false;
+    if (!JS_IsUndefined(locale)) {
+        bool is_added = intl_options_add_tag(ctx, locale, visit, opaque);
+        JS_FreeValue(ctx, locale);
+        return is_added;
     }
     JSValue list = JS_ToObject(ctx, locales);
     if (JS_IsException(list))
@@ -353,8 +359,11 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
             else if (!JS_IsString(value) && !JS_IsObject(value)) {
                 JS_ThrowTypeError(ctx, "locale value must be a string or object");
                 is_done = false;
-            } else
-                is_done = intl_options_add_tag(ctx, value, visit, opaque);
+            } else {
+                JSValue tag = intl_options_locale_tag(ctx, value);
+                is_done = !JS_IsException(tag) && intl_options_add_tag(ctx, JS_IsUndefined(tag) ? value : tag, visit, opaque);
+                JS_FreeValue(ctx, tag);
+            }
             JS_FreeValue(ctx, value);
         } else if (has < 0 || js_poll_interrupts(ctx))
             is_done = false;
