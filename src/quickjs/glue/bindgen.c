@@ -2048,7 +2048,8 @@ static JSValue bindgen_new_constructor(JSContext *ctx, const BindgenClass *type,
     bool is_live = false;
     for (uint32_t i = 0; i < type->constructor_count; i++)
         is_live |= type->constructor_properties[i].kind == BINDGEN_LIVE_DATA;
-    JSValue constructor = is_live ? bindgen_new_live_constructor(ctx, type) : lk_new_host_function(ctx, type->name, type->construct_length, type->construct, true);
+    JSValue constructor = is_live ? bindgen_new_live_constructor(ctx, type)
+        : lk_new_host_function(ctx, type->constructor_name ? type->constructor_name : type->name, type->construct_length, type->construct, true);
     if (JS_IsException(constructor))
         return constructor;
     bool made = true;
@@ -2086,7 +2087,8 @@ static bool bindgen_fill_prototype(JSContext *ctx, const BindgenClass *type, JSV
     if (!(type->flags & BINDGEN_INHERITS_TO_STRING_TAG)
         && !bindgen_define_text(ctx, prototype, JS_ATOM_Symbol_toStringTag, type->class_name, JS_PROP_CONFIGURABLE))
         return false;
-    return is_web_idl || !has_constructor || bindgen_define_constructor_property(ctx, prototype, constructor);
+    return is_web_idl || !has_constructor || type->flags & BINDGEN_NO_CONSTRUCTOR_PROPERTY
+        || bindgen_define_constructor_property(ctx, prototype, constructor);
 }
 
 /// Made when it is first asked for. Running out of memory here ends the process, as it does under JavaScriptCore.

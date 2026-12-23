@@ -490,8 +490,8 @@ function originalDecoding(): Decoding {
 }
 
 /** OrdinaryCreateFromConstructor, for a constructor that converts its arguments first. */
-function createFrom(newTarget: Function, fallback: object): object {
-  const { prototype } = newTarget;
+function createFrom(newTarget: Function | undefined, fallback: object): object {
+  const { prototype } = newTarget!;
   return create($isObject(prototype) ? prototype : fallback);
 }
 

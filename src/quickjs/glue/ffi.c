@@ -3,6 +3,7 @@
 
 typedef void FfiCall(void *target, const uint64_t *slots, uint64_t *result);
 
+struct NapiEnv;
 FfiCall *Bun__FFI__compileCall(JSContext *ctx, const uint8_t *types, uint32_t count, uint8_t return_type);
 void *Bun__FFI__compileCallback(JSContext *ctx, const uint8_t *types, uint32_t count, uint8_t return_type, void *closure, void **code);
 void Bun__FFI__releaseCallbackCode(void *code);
@@ -12,7 +13,7 @@ uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context);
 bool Bun__Bindgen__DomContextNative__postTaskTo(uint32_t identifier, LkEventLoopTask *task);
 
 LkValue Bun__CreateJSCFFIFunction(JSContext *ctx, const EncodedSlice *name, const uint8_t *types, uint32_t count,
-    uint8_t return_type, void *target, LkValue owner, bool is_of_cc);
+    uint8_t return_type, void *target, LkValue owner, bool is_of_cc, struct NapiEnv *env);
 LkValue Bun__CreateJSCFFICallback(JSContext *ctx, LkValue callable, const uint8_t *types, uint32_t count,
     uint8_t return_type, bool threadsafe);
 void Bun__JSCFFICallbackClose(LkValue callback);
@@ -20,6 +21,8 @@ bool Bun__FFI__closeFunctions(JSContext *ctx, LkValue functions);
 bool Bun__FFI__hasThreadsafeCallbacks(void);
 void Bun__FFI__throwIfDisabled(JSContext *ctx);
 void Bun__FFI__enterCallback(void *closure, const uint64_t *slots, uint64_t *result);
+void *NapiHandleScope__open(struct NapiEnv *env, bool is_escapable);
+void NapiHandleScope__closeCall(struct NapiEnv *env, void *scope);
 
 /// Mirrors `ABIType` in `src/runtime/ffi/abi_type.rs`.
 typedef enum FfiType {
@@ -58,6 +61,7 @@ typedef struct FfiFunction {
     void *target;
     JSContext *realm;
     JSValue owner;
+    struct NapiEnv *env;
     uint32_t count;
     uint8_t return_type;
     bool is_closed;
@@ -394,7 +398,7 @@ typedef enum FfiUse {
 static int ffi_slot_of_pointer(JSContext *ctx, FfiType type, JSValueConst value, uint64_t *slot, FfiArgument *argument, FfiUse use)
 {
     if (JS_IsNull(value) || JS_IsUndefined(value)) {
-        if (type != FFI_FUNCTION)
+        if (type != FFI_FUNCTION || use == FFI_USE_CC_ARGUMENT)
             return 0;
         JS_ThrowTypeError(ctx, "bun:ffi: expected a callback (a JSCallback or an FFI function) but got undefined/null");
         return -1;
@@ -640,8 +644,18 @@ static LkValue ffi_function_invoke(JSContext *ctx, LkCallFrame *frame)
 
     calls->depth++;
     LkValue result = LK_EMPTY;
+    JSValue returned_value = JS_UNINITIALIZED;
+    void *scope = function->env ? NapiHandleScope__open(function->env, false) : NULL;
     for (uint32_t i = 0; i < count; i++) {
         JSValue value = i < frame->argc ? lk_decode(frame->argv[i]) : JS_UNDEFINED;
+        if (function->types[i] == FFI_NAPI_ENV) {
+            slots[i] = (uintptr_t)function->env;
+            continue;
+        }
+        if (function->types[i] == FFI_NAPI_VALUE) {
+            slots[i] = lk_own(ctx, JS_DupValue(ctx, value));
+            continue;
+        }
         if (ffi_slot_of_value(ctx, function->types[i], value, &slots[i], &arguments[i],
                 function->is_of_cc ? FFI_USE_CC_ARGUMENT : FFI_USE_ARGUMENT)
             < 0)
@@ -658,9 +672,15 @@ static LkValue ffi_function_invoke(JSContext *ctx, LkCallFrame *frame)
     uint64_t returned = 0;
     function->call(function->target, slots, &returned);
     if (!JS_HasException(ctx))
-        result = lk_own(ctx, ffi_value_of_slot(ctx, function->return_type, returned));
+        returned_value = function->return_type != FFI_NAPI_VALUE ? ffi_value_of_slot(ctx, function->return_type, returned)
+            : returned ? JS_DupValue(ctx, lk_decode((LkValue)returned))
+                       : JS_UNDEFINED;
 
 done:
+    if (scope)
+        NapiHandleScope__closeCall(function->env, scope);
+    if (!JS_IsUninitialized(returned_value))
+        result = lk_own(ctx, returned_value);
     calls->depth--;
     for (uint32_t i = 0; i < count; i++) {
         JS_FreeValue(ctx, arguments[i].object);
@@ -676,16 +696,24 @@ static JSValue ffi_function_entry(JSContext *ctx, JSValueConst callee, JSValueCo
     return lk_call_native(function->realm, ffi_function_invoke, callee, this_value, argc, argv, flags);
 }
 
-static bool ffi_takes_signature(const uint8_t *types, uint32_t count, uint8_t return_type, bool is_callback)
+static bool ffi_uses_napi(const uint8_t *types, uint32_t count, uint8_t return_type)
+{
+    for (uint32_t i = 0; i < count; i++)
+        if (types[i] == FFI_NAPI_ENV || types[i] == FFI_NAPI_VALUE)
+            return true;
+    return return_type == FFI_NAPI_VALUE;
+}
+
+static bool ffi_takes_signature(const uint8_t *types, uint32_t count, uint8_t return_type, bool is_callback, bool has_napi_env)
 {
     for (uint32_t i = 0; i < count; i++) {
         uint8_t type = types[i];
-        if (type >= FFI_TYPE_COUNT || type == FFI_VOID || type == FFI_NAPI_ENV || type == FFI_NAPI_VALUE)
+        if (type >= FFI_TYPE_COUNT || type == FFI_VOID || (!has_napi_env && (type == FFI_NAPI_ENV || type == FFI_NAPI_VALUE)))
             return false;
         if (is_callback && type == FFI_BUFFER_LENGTH)
             return false;
     }
-    return return_type < FFI_TYPE_COUNT && return_type != FFI_NAPI_ENV && return_type != FFI_NAPI_VALUE
+    return return_type < FFI_TYPE_COUNT && return_type != FFI_NAPI_ENV && (has_napi_env || return_type != FFI_NAPI_VALUE)
         && return_type != FFI_BUFFER_LENGTH;
 }
 
@@ -699,14 +727,16 @@ void Bun__FFI__throwIfDisabled(JSContext *ctx)
 }
 
 /// A function of JavaScript that calls the native code at `target`. It keeps `owner` alive, the library that it is from.
-/// One of `cc()` has an enumerable `ptr` and no `native`, which `bun:ffi` sets itself.
+/// One of `cc()` has an enumerable `ptr` and no `native`, which `bun:ffi` sets itself. `env` is the environment of Node-API
+/// that one of `cc()` whose signature has `napi_env` or `napi_value` hands to C, and
+/// null for any other.
 LkValue Bun__CreateJSCFFIFunction(JSContext *ctx, const EncodedSlice *name, const uint8_t *types, uint32_t count,
-    uint8_t return_type, void *target, LkValue owner, bool is_of_cc)
+    uint8_t return_type, void *target, LkValue owner, bool is_of_cc, struct NapiEnv *env)
 {
     Bun__FFI__throwIfDisabled(ctx);
     if (JS_HasException(ctx))
         return LK_EMPTY;
-    if (!ffi_takes_signature(types, count, return_type, false)) {
+    if (!ffi_takes_signature(types, count, return_type, false, is_of_cc && env)) {
         JS_ThrowTypeError(ctx, "bun:ffi: unsupported signature");
         return LK_EMPTY;
     }
@@ -724,6 +754,7 @@ LkValue Bun__CreateJSCFFIFunction(JSContext *ctx, const EncodedSlice *name, cons
     function->target = target;
     function->realm = JS_DupContext(ctx);
     function->owner = lk_dup(owner);
+    function->env = ffi_uses_napi(types, count, return_type) ? env : NULL;
     function->count = count;
     function->return_type = return_type;
     function->is_of_cc = is_of_cc;
@@ -906,7 +937,7 @@ LkValue Bun__CreateJSCFFICallback(JSContext *ctx, LkValue callable, const uint8_
         JS_ThrowTypeError(ctx, "bun:ffi: JSCallback requires a function");
         return LK_EMPTY;
     }
-    if (!ffi_takes_signature(types, count, return_type, true)) {
+    if (!ffi_takes_signature(types, count, return_type, true, false)) {
         JS_ThrowTypeError(ctx, "bun:ffi: unsupported callback signature");
         return LK_EMPTY;
     }
