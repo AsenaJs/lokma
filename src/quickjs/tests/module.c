@@ -1001,6 +1001,11 @@ static void has_no_module_sources(void)
     load("/app/main.js");
     CHECK(holds("error instanceof SyntaxError && error.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
     CHECK(holds("error.message === \"Source phase import object is not defined for module 'file:///app/dep.js'\""));
+    file("/app/dep.cjs", CJS, "log.push('cjs'); exports.a = 1");
+    file("/app/both.js", ESM, "import source mod from './dep.cjs'; import dep from './dep.cjs'; log.push('both')");
+    load("/app/both.js");
+    CHECK(holds("error.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.join() === 'cjs'"));
+    js("log.length = 0");
     file("/app/asks.js", ESM, "export const p = import.source('./dep.js').catch(e => e)");
     load("/app/asks.js");
     js("keep(ns.p)");

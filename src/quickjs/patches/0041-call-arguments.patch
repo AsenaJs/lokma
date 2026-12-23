@@ -17,7 +17,7 @@
      bool is_strict_mode;
      bool is_constructor; /* true if invoked as a constructor (new) */
      /* only used in generators. Current stack pointer value. NULL if
-@@ -45854,10 +45855,8 @@
+@@ -45866,10 +45867,8 @@
      }
      if (js_get_length32(ctx, &len, array_arg))
          return NULL;

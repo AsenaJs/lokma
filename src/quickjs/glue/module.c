@@ -3194,11 +3194,7 @@ static ModuleEntry *module_entry_dependency(JSContext *ctx, ModuleState *state, 
         return known;
     JSReqModuleEntry *request = &entry->definition->req_module_entries[index];
     JSValue specifier = JS_AtomToString(ctx, request->module_name);
-    ModuleEntry *dependency = NULL;
-    if (request->phase == JS_IMPORT_PHASE_SOURCE && !JS_IsException(specifier))
-        module_throw_no_source(ctx, specifier, entry->key, true);
-    else if (!JS_IsException(specifier))
-        dependency = module_entry_resolve(ctx, state, specifier, request->attributes, entry->key, true);
+    ModuleEntry *dependency = JS_IsException(specifier) ? NULL : module_entry_resolve(ctx, state, specifier, request->attributes, entry->key, true);
     JS_FreeValue(ctx, specifier);
     entry->dependencies[index] = dependency;
     return dependency;
@@ -3262,11 +3258,12 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
     if (is_linked || !module_load_visit(ctx, load, entry))
         return true;
     int count = entry->definition->req_module_entries_count;
+    const JSReqModuleEntry *requests = entry->definition->req_module_entries;
     for (int i = 0; i < count; i++)
-        if (!module_entry_dependency(ctx, state, entry, i))
+        if (requests[i].phase != JS_IMPORT_PHASE_SOURCE && !module_entry_dependency(ctx, state, entry, i))
             return false;
     for (int i = count; i-- > 0;)
-        if (!module_load_push(ctx, load, entry->dependencies[i], entry, false))
+        if (requests[i].phase != JS_IMPORT_PHASE_SOURCE && !module_load_push(ctx, load, entry->dependencies[i], entry, false))
             return false;
     return true;
 }
@@ -3746,8 +3743,29 @@ JSValue lk_module_run(JSContext *ctx, JSModuleDef *definition)
     return module_link_and_evaluate(ctx, definition, NULL);
 }
 
+/// Refuses the first `import source` of a graph. By now the rest is loaded, and its CommonJS modules have run, as in Bun.
+static bool module_load_wants_no_source(JSContext *ctx, const ModuleLoad *load)
+{
+    for (int i = 0; i < load->visited_count; i++) {
+        const ModuleEntry *entry = load->visited[i];
+        for (int j = 0; j < entry->definition->req_module_entries_count; j++) {
+            const JSReqModuleEntry *request = &entry->definition->req_module_entries[j];
+            if (request->phase != JS_IMPORT_PHASE_SOURCE)
+                continue;
+            JSValue specifier = JS_AtomToString(ctx, request->module_name);
+            if (!JS_IsException(specifier))
+                module_throw_no_source(ctx, specifier, entry->key, true);
+            JS_FreeValue(ctx, specifier);
+            return false;
+        }
+    }
+    return true;
+}
+
 static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
 {
+    if (!module_load_wants_no_source(ctx, load))
+        return JS_EXCEPTION;
     for (int i = 0; i < load->visited_count; i++) {
         ModuleEntry *entry = load->visited[i];
         for (int j = 0; j < entry->definition->req_module_entries_count; j++)
