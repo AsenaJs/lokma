@@ -88,6 +88,8 @@ TypeError: node:http was left out of this executable. To keep it, build with --k
 
 The exception: a child process that takes the names of its events from the keys of an object, as `for (const k in handlers) process.on(k, handlers[k])` with `{ message() {} }`. A key is no text of the program, so the channel to the parent is left out and the child hears nothing. `--keep=process.channel` keeps it.
 
+A module can also be there in part, because another built-in module uses a piece of it. The program does not get such a module: an object without some of its exports would say nothing about what is missing. It gets the same error.
+
 If a program computes the name of a module and has bare names in its texts, the build says so once, on stderr, with the option ready to copy: at most ten modules, the largest first.
 
 `--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). The whole value has to name a module, a global or a member, and behind `node:` only a module. A value that names nothing ends the build with an error. What is kept counts as used: what follows from a use follows from it too.

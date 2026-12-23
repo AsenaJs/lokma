@@ -47,6 +47,7 @@ const LkBuiltin lk_builtin_modules[] = {
     { "node:gone", 2, TEXT("(function($throwTypeError){\"use strict\";$throwTypeError(\"no such luck\")})"), gone_uses, 1 },
     { "node:broken", 3, TEXT("(function(){\"use strict\";return $lazy(})"), NULL, 0 },
     { "internal:natives", 4, TEXT("(function($natives,$makeErrorWithCode,$builtin){\"use strict\";return{natives:$natives,host:$makeErrorWithCode(1),builtin:$builtin(0)}})"), natives_uses, 3 },
+    { "node:partial", 5, TEXT("(function(){\"use strict\";return{parse:1}})"), NULL, 0, .is_partial = true },
 };
 const uint32_t lk_builtin_module_count = countof(lk_builtin_modules);
 
@@ -93,7 +94,7 @@ static void finds_modules(void)
 {
     CHECK(id_of("node:first") == 0);
     CHECK(id_of("internal:second") == 1);
-    CHECK(id_of("node:native") == 5);
+    CHECK(id_of("node:native") == 6);
     CHECK(id_of("node:fir") == -1);
     CHECK(id_of("node:firstly") == -1);
     CHECK(lk_builtin_module_id("node:first?", 10) == 0);
@@ -120,7 +121,7 @@ static void loads_a_native_module(void)
 {
     loads = 0;
     give("native", lk_builtin_module(ctx, id_of("node:native")));
-    CHECK(holds("native.answer === 42 && $require(5) === native"));
+    CHECK(holds("native.answer === 42 && $require(6) === native"));
     CHECK(loads == 1);
     CHECK(lk_builtin_module(ctx, id_of("node:failing")) == LK_EMPTY);
     CHECK(threw("TypeError"));
@@ -156,6 +157,12 @@ static void reports_rows_that_were_left_out(void)
     CHECK(lk_builtin_module(ctx, id_of("internal:left-out")) == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'internal:left-out was left out of this executable'"));
+    CHECK(lk_builtin_module_for_program(ctx, id_of("node:partial")) == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message === 'node:partial was left out of this executable. To keep it, build with --keep=node:partial'"));
+    give("partial", lk_builtin_module(ctx, id_of("node:partial")));
+    CHECK(holds("partial.parse === 1"));
+    CHECK(lk_builtin_module_for_program(ctx, id_of("node:first")) == lk_builtin_module(ctx, id_of("node:first")));
     js("$lazy(3)");
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'left out was left out of this executable'"));
