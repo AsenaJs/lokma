@@ -82,6 +82,7 @@ members = [
   "src/http_jsc",
   "src/http_types",
   "src/icu",
+  "src/intl",
   "src/icu_data",
   "src/icu_macros",
   "src/ini",
@@ -538,6 +539,7 @@ bun_uws_sys = { path = "src/uws_sys" }
 bun_lsquic_sys = { path = "src/lsquic_sys" }
 bun_global_allocator = { path = "src/global_allocator" }
 bun_icu = { path = "src/icu" }
+bun_intl = { path = "src/intl" }
 bun_icu_data = { path = "src/icu_data" }
 bun_icu_macros = { path = "src/icu_macros" }
 bun_zstd = { path = "src/zstd" }

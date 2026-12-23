@@ -23,7 +23,7 @@
 // ------------- the program -------------
 //
 // It is the body of a function of `require`, of `load`, which is `import()`, and of `native`: the functions of
-// src/jsc/bindings/Lint*.cpp. With `native.askText(kind, details, start, end)` and `native.askWords(kind, details, count)` it asks the
+// src/quickjs/glue/lint_plugins.c, to which host.js adds the rest. With `native.askText(kind, details, start, end)` and `native.askWords(kind, details, count)` it asks the
 // other side for something and reads the answer where it is.
 //
 // It returns `handle`, which the other side calls. See `wire.rs` for what is said. All of it is synchronous but for loading
@@ -518,7 +518,7 @@ function readTypes() {
 
 // The text of the file, without the byte order mark.
 let text = "";
-// ESLint's `SourceCode`: src/jsc/bindings/LintSourceCode.cpp. What a `sourceCode` says is about the file that is being linted.
+// ESLint's `SourceCode`: see host.js. What a `sourceCode` says is about the file that is being linted.
 const SourceCode = native.sourceCode(native.TokenStore, [
   program,
   scopeManager,
@@ -978,7 +978,7 @@ function configure(id, position) {
   // A function is a rule without `meta`, as for ESLint until version 8.
   const rule = typeof found === "function" ? { create: found } : found;
   // `once`: what oxlint's `createOnce` has returned, which is called the first time the rule runs.
-  // `reporter`: `{ position, meta, report }`, where `report` is `context.report`. See src/jsc/bindings/LintReport.cpp.
+  // `reporter`: `{ position, meta, report }`, where `report` is `context.report`. See host.js.
   const entry = { rule, ruleId, own: null, position: 0, once: null, reporter: native.reporter(rule.meta) };
   entry.own = {
     id: ruleId,
@@ -1321,6 +1321,7 @@ function lint() {
     physicalLength === pathLength ? filename : nativePath(messageText(pathStart, pathStart + physicalLength), nodePath);
   text = messageText(pathStart + pathLength);
   native.beginFile(text, flags);
+  sourceCode = new SourceCode();
   const fileContext = fileSettings.freezes ? oxlintFileContext : new FileContext();
   // Only a rule that gets types can read too much from them.
   const asked = (flags & 512) !== 0 ? (typed ??= readTypes()).asked : null;
@@ -1458,7 +1459,7 @@ function describeLoadError(error) {
   try {
     if (error instanceof AggregateError) for (const it of error.errors) lines.push(`  ${messageOf(it, String)}`);
   } catch {}
-  return lines.filter(it => !/^\s+at .*(?:\bbun-lint-plugins\.js|\(native):\d+/.test(it)).join("\n");
+  return lines.filter(it => !/^\s+at .*(?:\bbun-lint-plugins\.js:\d+|\(native(?::\d+|\)))/.test(it)).join("\n");
 }
 
 // What the engine says, as opposed to a plugin that throws on purpose.

@@ -58,10 +58,12 @@ pub struct Script<'s> {
     pub source: Source,
     /// The working directory.
     pub cwd: &'s [u8],
+    /// No `require` waits until its result is used.
+    pub loads_all: bool,
 }
 
 impl Script<'_> {
-    /// Printed right before and after the result, because the file itself can print too.
+    /// Printed right before and after the result, because the file itself can print too, and once a `require` waits.
     pub const MARKER: &'static [u8] = b"\x1e--bun-lint-configuration--\x1e";
 
     /// Environment variables that control a `bun` process and aren't meant for the one that runs the program. It

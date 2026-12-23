@@ -1,0 +1,324 @@
+//! The expected texts are what the stock `bun` 1.5.0 prints for the same input.
+
+use crate::date::{DateOptions, format_date};
+use crate::number::*;
+use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, date_string_zone_name};
+
+fn decimal() -> NumberOptions {
+    NumberOptions {
+        style: STYLE_DECIMAL,
+        currency_display: CURRENCY_SYMBOL,
+        accounting: 0,
+        notation: NOTATION_STANDARD,
+        compact_long: 0,
+        grouping: GROUPING_AUTO,
+        sign_display: SIGN_AUTO,
+        rounding_mode: ROUND_HALF_EXPAND,
+        digits: DIGITS_FRACTION,
+        strip_if_integer: 0,
+        minimum_integer: 1,
+        minimum_fraction: 0,
+        maximum_fraction: 3,
+        minimum_significant: 0,
+        maximum_significant: 0,
+        currency: *b"\0\0\0",
+        rounding_increment: 1,
+    }
+}
+
+fn dollars() -> NumberOptions {
+    NumberOptions {
+        style: STYLE_CURRENCY,
+        minimum_fraction: 2,
+        maximum_fraction: 2,
+        currency: *b"USD",
+        ..decimal()
+    }
+}
+
+fn compact() -> NumberOptions {
+    NumberOptions {
+        notation: NOTATION_COMPACT,
+        grouping: GROUPING_MIN2,
+        digits: DIGITS_MORE_PRECISION,
+        maximum_fraction: 0,
+        minimum_significant: 1,
+        maximum_significant: 2,
+        ..decimal()
+    }
+}
+
+fn number(options: NumberOptions, text: &str) -> String {
+    format_number(&options, text.as_bytes())
+}
+
+#[test]
+fn numbers_are_grouped_and_rounded_on_their_text() {
+    for (text, expected) in [
+        ("1234567.891", "1,234,567.891"),
+        ("1.0005", "1.001"),
+        ("0.0005", "0.001"),
+        ("0.00025", "0"),
+        ("-0.0001", "-0"),
+        ("-0", "-0"),
+        ("999999.9995", "1,000,000"),
+        ("1e+21", "1,000,000,000,000,000,000,000"),
+        ("1.5e-7", "0"),
+        ("NaN", "NaN"),
+        ("-Infinity", "-∞"),
+        ("12345678901234567890", "12,345,678,901,234,567,890"),
+    ] {
+        assert_eq!(number(decimal(), text), expected, "{text}");
+    }
+}
+
+#[test]
+fn currencies() {
+    assert_eq!(number(dollars(), "1234.5"), "$1,234.50");
+    assert_eq!(number(dollars(), "-0"), "-$0.00");
+    let accounting = NumberOptions { accounting: 1, ..dollars() };
+    assert_eq!(number(accounting, "-5"), "($5.00)");
+    let code = NumberOptions { currency_display: CURRENCY_CODE, ..dollars() };
+    assert_eq!(number(code, "-1.5"), "-USD\u{a0}1.50");
+    assert_eq!(number(code, "NaN"), "USDNaN");
+    let name = NumberOptions { currency_display: CURRENCY_NAME, ..dollars() };
+    assert_eq!(number(name, "1"), "1.00 US dollars");
+    let franc = NumberOptions { currency: *b"CHF", ..dollars() };
+    assert_eq!(number(franc, "2"), "CHF\u{a0}2.00");
+    let lira = NumberOptions {
+        currency: *b"TRY",
+        currency_display: CURRENCY_NARROW_SYMBOL,
+        ..dollars()
+    };
+    assert_eq!(number(lira, "2"), "₺2.00");
+    let unknown = NumberOptions { currency: *b"XYZ", ..dollars() };
+    assert_eq!(number(unknown, "1234.5"), "XYZ\u{a0}1,234.50");
+    assert_eq!(currency_digits(*b"JPY"), 0);
+    assert_eq!(currency_digits(*b"KWD"), 3);
+    assert_eq!(currency_digits(*b"XYZ"), 2);
+}
+
+#[test]
+fn one_of_a_currency_goes_by_the_value() {
+    let name = NumberOptions {
+        currency_display: CURRENCY_NAME,
+        minimum_fraction: 0,
+        maximum_fraction: 0,
+        ..dollars()
+    };
+    let padded = NumberOptions { minimum_integer: 2, ..name };
+    let scientific = NumberOptions { notation: NOTATION_SCIENTIFIC, ..name };
+    let engineering = NumberOptions { notation: NOTATION_ENGINEERING, ..name };
+    let short = NumberOptions {
+        style: STYLE_CURRENCY,
+        currency_display: CURRENCY_NAME,
+        currency: *b"USD",
+        ..compact()
+    };
+    let fraction = NumberOptions { minimum_fraction: 1, maximum_fraction: 1, ..name };
+    for (options, text, expected) in [
+        (name, "1", "1 US dollar"),
+        (name, "-1", "-1 US dollar"),
+        (name, "NaN", "NaN US dollars"),
+        (name, "Infinity", "∞ US dollars"),
+        (padded, "1", "01 US dollar"),
+        (scientific, "1", "1E0 US dollar"),
+        (scientific, "10", "1E1 US dollars"),
+        (engineering, "1", "1E0 US dollar"),
+        (short, "1", "1 US dollar"),
+        (short, "1000", "1K US dollars"),
+        (fraction, "1", "1.0 US dollars"),
+    ] {
+        assert_eq!(number(options, text), expected, "{text}");
+    }
+}
+
+#[test]
+fn compact_and_scientific_notation() {
+    for (text, expected) in [
+        ("999", "999"),
+        ("1000", "1K"),
+        ("1234", "1.2K"),
+        ("123456", "123K"),
+        ("999999", "1M"),
+        ("0.000123456", "0.00012"),
+        ("-1500", "-1.5K"),
+        ("1234000000000000000", "1,234,000T"),
+    ] {
+        assert_eq!(number(compact(), text), expected, "{text}");
+    }
+    let long = NumberOptions { compact_long: 1, ..compact() };
+    assert_eq!(number(long, "1234567"), "1.2 million");
+    let scientific = NumberOptions { notation: NOTATION_SCIENTIFIC, ..decimal() };
+    assert_eq!(number(scientific, "-1234567.891"), "-1.235E6");
+    assert_eq!(number(scientific, "999999.5"), "1E6");
+    assert_eq!(number(scientific, "0"), "0E0");
+    let engineering = NumberOptions { notation: NOTATION_ENGINEERING, ..decimal() };
+    assert_eq!(number(engineering, "0.000123456"), "123.456E-6");
+}
+
+#[test]
+fn rounding_modes() {
+    let whole = |mode| NumberOptions {
+        rounding_mode: mode,
+        maximum_fraction: 0,
+        ..decimal()
+    };
+    let texts = ["1.5", "2.5", "-1.5", "-2.5", "1.4", "-1.6", "0.0001", "-0.0001"];
+    for (mode, expected) in [
+        (ROUND_CEIL, "2 3 -1 -2 2 -1 1 -0"),
+        (ROUND_FLOOR, "1 2 -2 -3 1 -2 0 -1"),
+        (ROUND_EXPAND, "2 3 -2 -3 2 -2 1 -1"),
+        (ROUND_TRUNC, "1 2 -1 -2 1 -1 0 -0"),
+        (ROUND_HALF_CEIL, "2 3 -1 -2 1 -2 0 -0"),
+        (ROUND_HALF_FLOOR, "1 2 -2 -3 1 -2 0 -0"),
+        (ROUND_HALF_EXPAND, "2 3 -2 -3 1 -2 0 -0"),
+        (ROUND_HALF_TRUNC, "1 2 -1 -2 1 -2 0 -0"),
+        (ROUND_HALF_EVEN, "2 2 -2 -2 1 -2 0 -0"),
+    ] {
+        let got = texts.map(|text| number(whole(mode), text)).join(" ");
+        assert_eq!(got, expected, "mode {mode}");
+    }
+}
+
+#[test]
+fn rounding_to_increments() {
+    let nickels = NumberOptions {
+        rounding_increment: 5,
+        minimum_fraction: 1,
+        maximum_fraction: 1,
+        ..decimal()
+    };
+    assert_eq!(number(nickels, "1234.5678"), "1,234.5");
+    assert_eq!(number(nickels, "0.25"), "0.5");
+    assert_eq!(number(nickels, "9.75"), "10.0");
+}
+
+fn zone(name: &'static str, offset: i32, is_summer: bool) -> ZoneAt<'static> {
+    ZoneAt {
+        name: name.as_bytes(),
+        offset,
+        is_summer,
+    }
+}
+
+/// 2024-01-05T13:04:09.007Z
+const TIME: f64 = 1_704_459_849_007.0;
+
+fn date(options: DateOptions) -> String {
+    format_date(&options, TIME, &zone("UTC", 0, false))
+}
+
+#[test]
+fn date_and_time_fields() {
+    let numeric = DateOptions {
+        year: 1,
+        month: 1,
+        day: 1,
+        hour: 1,
+        minute: 1,
+        second: 1,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(numeric), "1/5/2024, 1:04:09 PM");
+    let long = DateOptions {
+        weekday: 3,
+        year: 1,
+        month: 5,
+        day: 1,
+        hour: 1,
+        minute: 2,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(long), "Friday, January 5, 2024 at 1:04 PM");
+    let weekday = DateOptions {
+        weekday: 2,
+        hour: 1,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(weekday), "Fri 1 PM");
+    let era = DateOptions {
+        era: 2,
+        year: 2,
+        month: 4,
+        day: 2,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(era), "Jan 05, 24 AD");
+    let day_period = DateOptions {
+        hour: 1,
+        day_period: 2,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(day_period), "1 in the afternoon");
+    let fraction = DateOptions {
+        minute: 2,
+        second: 2,
+        fraction_digits: 3,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(fraction), "04:09.007");
+}
+
+#[test]
+fn date_styles() {
+    let style = |date_style, time_style, hour_cycle| DateOptions {
+        date_style,
+        time_style,
+        hour_cycle,
+        ..DateOptions::default()
+    };
+    assert_eq!(
+        date(style(1, 1, 0)),
+        "Friday, January 5, 2024 at 1:04:09 PM Coordinated Universal Time"
+    );
+    assert_eq!(date(style(3, 2, 0)), "Jan 5, 2024, 1:04:09 PM UTC");
+    assert_eq!(date(style(4, 0, 0)), "1/5/24");
+    assert_eq!(date(style(0, 4, 3)), "13:04");
+}
+
+#[test]
+fn zone_names() {
+    let istanbul = zone("europe/istanbul", 3 * 3600, false);
+    assert_eq!(date_string_zone_name(&istanbul), "Türkiye Standard Time");
+    let london = zone("Europe/London", 0, false);
+    assert_eq!(date_string_zone_name(&london), "GMT+00:00");
+    let dublin_summer = zone("Europe/Dublin", 3600, false);
+    assert_eq!(date_string_zone_name(&dublin_summer), "Irish Standard Time");
+    let fixed = zone("Etc/GMT+5", -5 * 3600, false);
+    assert_eq!(date_string_zone_name(&fixed), "GMT-05:00");
+    let options = DateOptions {
+        hour: 1,
+        zone_name: NAME_SHORT,
+        ..DateOptions::default()
+    };
+    let new_york = zone("America/New_York", -5 * 3600, false);
+    assert_eq!(format_date(&options, TIME, &new_york), "8 AM EST");
+    let long = DateOptions {
+        zone_name: NAME_LONG,
+        ..options
+    };
+    assert_eq!(
+        format_date(&long, TIME, &new_york),
+        "8 AM Eastern Standard Time"
+    );
+    assert_eq!(format_date(&options, TIME, &istanbul), "4 PM GMT+3");
+}
+
+#[test]
+fn before_1970_only_utc_has_a_name() {
+    let text = |name, zone_name| {
+        let options = DateOptions {
+            hour: 1,
+            zone_name,
+            ..DateOptions::default()
+        };
+        format_date(&options, -312_249_600_000.0, &zone(name, 0, false))
+    };
+    assert_eq!(text("UTC", NAME_SHORT), "12 AM UTC");
+    assert_eq!(text("UTC", NAME_LONG), "12 AM Coordinated Universal Time");
+    for name in ["GMT", "Etc/GMT", "Africa/Abidjan", "+00:00"] {
+        assert_eq!(text(name, NAME_SHORT), "12 AM GMT+0", "{name}");
+        assert_eq!(text(name, NAME_LONG), "12 AM GMT+00:00", "{name}");
+    }
+}
