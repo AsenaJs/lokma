@@ -278,6 +278,11 @@ static void descriptors(void)
     IS("runInContext('var q = 2; typeof q', c)", "undefined");
     IS("text(runInContext('var gone = 1; function f() {} [delete gone, delete f, typeof gone, typeof f]', createContext({})))", "[false,false,\"number\",\"function\"]");
     IS("var k = createContext({}); runInContext('var gone = 1', k); text(Object.getOwnPropertyDescriptor(k, 'gone'))", "{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true}");
+    js("var h = createContext({}); var ofScript = runInContext('var kept = 1; function called() { return 1 } this', h)");
+    IS("Object.defineProperty(ofScript, 'kept', { value: 2, writable: true, enumerable: true, configurable: true }) === ofScript && runInContext('kept', h) * h.kept", "4");
+    IS("Object.defineProperty(ofScript, 'called', { value: () => 3, writable: true, enumerable: true, configurable: true }) === ofScript && runInContext('called()', h) * h.called()", "9");
+    IS("runInContext('function called() { return 5 } kept = 6; called() * kept', h) * h.kept", "180");
+    IS("text([delete ofScript.kept, h.kept, runInContext('kept', h)])", "[false,null,6]");
     js("var o = createContext({})");
     IS("runInContext('Object.defineProperty(globalThis, \"x\", { value: 1, configurable: true }); JSON.stringify(Object.getOwnPropertyDescriptor(globalThis, \"x\"))', o)",
         "{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":true}");

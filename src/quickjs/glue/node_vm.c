@@ -795,6 +795,7 @@ static int node_vm_global_set(JSContext *ctx, JSValueConst object, JSAtom name, 
     return node_vm_store_real(ctx, object, name, value, receiver, flags);
 }
 
+/// A declaration that the global keeps stays as it is there: the object of the context has the new property, which hides it.
 static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags, int real_flags)
 {
     NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
@@ -804,9 +805,11 @@ static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name,
     int is_built_in = JS_GetOwnProperty(ctx, &descriptor, global->real, name);
     if (is_built_in < 0)
         return is_built_in;
+    bool is_kept = false;
     if (is_built_in) {
         js_free_desc(ctx, &descriptor);
-        if (!(descriptor.flags & (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)))
+        is_kept = !(descriptor.flags & JS_PROP_CONFIGURABLE);
+        if (is_kept && !(descriptor.flags & JS_PROP_WRITABLE))
             return JS_DefineProperty(ctx, global->real, name, value, getter, setter, real_flags);
     }
     bool is_accessor;
@@ -814,7 +817,7 @@ static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name,
     if (declared < 0)
         return declared;
     int defined = JS_DefineProperty(ctx, global->sandbox, name, value, getter, setter, flags);
-    if (defined <= 0 || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) || (declared && !is_built_in))
+    if (defined <= 0 || is_kept || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) || (declared && !is_built_in))
         return defined;
     return JS_DefineProperty(ctx, global->real, name, value, getter, setter, real_flags);
 }
