@@ -11,8 +11,11 @@
   const WeakMapOf = WeakMap;
   const WeakSetOf = WeakSet;
   const StringOf = String;
-  const NumberOf = Number;
+  const NumberOf = value => +value;
+  const { MAX_SAFE_INTEGER, MIN_SAFE_INTEGER } = Number;
+  const numberOfBigInt = Number;
   const call = Function.prototype.call;
+  const stringValue = call.bind(String.prototype.valueOf);
   const mapGet = call.bind(Map.prototype.get);
   const mapSet = call.bind(Map.prototype.set);
   const mapHas = call.bind(Map.prototype.has);
@@ -108,6 +111,7 @@
       },
     }.offset,
     writable: true,
+    enumerable: true,
     configurable: true,
   });
   function SourceLocation(parser, start, end) {
@@ -1520,7 +1524,7 @@
     }
     getNodeByRangeIndex(index) {
       hooks.program();
-      if (typeof index === "bigint") index = NumberOf(index);
+      if (typeof index === "bigint") index = numberOfBigInt(index);
       index = +index;
       if (tree === null) return null;
       const { nodes, starts, ends } = tree;
@@ -1685,7 +1689,7 @@
     getComments(node) {
       const type = node.type;
       if (type === "Program") {
-        const leading = node.body.length == 0 ? node.comments : [];
+        const leading = +node.body.length === 0 ? node.comments : [];
         return { leading, trailing: [] };
       }
       const list =
@@ -1700,7 +1704,7 @@
                 : null;
       const trailing = [];
       let trailingCount = 0;
-      if (list !== null && node[list].length == 0) {
+      if (list !== null && +node[list].length === 0) {
         const inside = commentsInside(node);
         for (let i = 0; i < inside.length; ++i) trailing[trailingCount++] = inside[i];
       }
@@ -1779,7 +1783,7 @@
     }
 
     static splitLines(text) {
-      if (text instanceof StringOf) text = text.valueOf();
+      if (text instanceof StringOf) text = stringValue(text);
       if (typeof text !== "string") {
         text.split;
         throw new TypeError("text.split is not a function");
@@ -1882,7 +1886,7 @@
     if (!data) return message;
     let text;
     if (typeof message === "string") text = message;
-    else if (message instanceof StringOf) text = message.valueOf();
+    else if (message instanceof StringOf) text = stringValue(message);
     else {
       if (!message.includes("{{")) return message;
       throw new TypeError("message.replace is not a function");
@@ -1956,7 +1960,7 @@
     const original = fileText;
     const start = edits[0].start;
     const end = edits[editCount - 1].end;
-    let last = NumberOf.MIN_SAFE_INTEGER;
+    let last = MIN_SAFE_INTEGER;
     let merged = "";
     for (let i = 0; i < editCount; ++i) {
       const edit = edits[i];
@@ -2049,7 +2053,7 @@
   function mapSuggestions(suggest, messages, writer, beforeFixes) {
     const suggested = [];
     let count = 0;
-    const length = Math.min(Math.max(Math.trunc(+suggest.length) || 0, 0), NumberOf.MAX_SAFE_INTEGER);
+    const length = Math.min(Math.max(Math.trunc(+suggest.length) || 0, 0), MAX_SAFE_INTEGER);
     for (let i = 0; i < length; ++i) {
       if (i in suggest) suggested[count++] = validateSuggestion(suggest[i], messages);
     }
@@ -2205,7 +2209,7 @@
     } else locateAndFix();
 
     const messageString = toText(message);
-    if (start !== null && start !== undefined) {
+    if (hasEnd || (start !== null && start !== undefined)) {
       line = start.line + 0;
       column = start.column + 1;
       if (hasEnd) {
@@ -2642,8 +2646,9 @@
     const nameOfNode = id => {
       const node = nodes[id];
       if (node === null || typeof node !== "object") return undefined;
-      const value = hasOwn(node, "name") ? node.name : hasOwn(node, "value") ? node.value : undefined;
-      if (hasOwn(node, "name")) return value;
+      if (hasOwn(node, "name")) return node.name;
+      if (!hasOwn(node, "value")) return undefined;
+      const value = node.value;
       return value === null || (typeof value !== "object" && typeof value !== "symbol") ? `${value}` : undefined;
     };
     const nameOf = word => {

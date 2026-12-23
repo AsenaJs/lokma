@@ -451,16 +451,17 @@ static JSValue lint_plugins_make_property_lazy(JSContext *ctx, JSValueConst this
     JSAtom atom = JS_ValueToAtom(ctx, argv[1]);
     if (atom == JS_ATOM_NULL)
         return JS_EXCEPTION;
-    bool is_made = false;
+    bool is_made = false, has_failed = false;
     uint32_t index;
     if (lint_plugins_is_plain_object(argv[0]) && JS_VALUE_GET_OBJ(argv[0])->extensible && !JS_AtomIsArrayIndex(ctx, &index, atom)) {
         JSProperty *property;
         JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(argv[0]), atom);
-        is_made = shape && (shape->flags & (JS_PROP_C_W_E | JS_PROP_TMASK | JS_PROP_LENGTH)) == JS_PROP_C_W_E
-            && lint_plugins_make_lazy(ctx, argv[0], atom, lint_plugins_materialize_required);
+        bool can_wait = shape && (shape->flags & (JS_PROP_C_W_E | JS_PROP_TMASK | JS_PROP_LENGTH)) == JS_PROP_C_W_E;
+        is_made = can_wait && lint_plugins_make_lazy(ctx, argv[0], atom, lint_plugins_materialize_required);
+        has_failed = can_wait && !is_made;
     }
     JS_FreeAtom(ctx, atom);
-    return JS_NewBool(ctx, is_made);
+    return has_failed ? JS_EXCEPTION : JS_NewBool(ctx, is_made);
 }
 
 static bool lint_plugins_is_deferred(JSContext *ctx, JSValueConst object, JSAtom atom)
@@ -597,11 +598,13 @@ bool Bun__Lint__deferRequires(JSContext *ctx, const uint8_t *source, size_t leng
     js_free(ctx, text);
     JSValue functions[countof(lint_plugins_natives)];
     int count = countof(lint_plugins_natives);
+    bool has_natives = true;
     for (int i = 0; i < count; i++) {
         const JSCFunctionListEntry *entry = &lint_plugins_natives[i];
         functions[i] = JS_NewCFunction(ctx, entry->u.func.cfunc.generic, entry->name, entry->u.func.length);
+        has_natives = has_natives && !JS_IsException(functions[i]);
     }
-    JSValue hooks = JS_IsException(program) ? JS_EXCEPTION : JS_Call(ctx, program, JS_UNDEFINED, count, vc(functions));
+    JSValue hooks = JS_IsException(program) || !has_natives ? JS_EXCEPTION : JS_Call(ctx, program, JS_UNDEFINED, count, vc(functions));
     for (int i = 0; i < count; i++)
         JS_FreeValue(ctx, functions[i]);
     JS_FreeValue(ctx, program);
