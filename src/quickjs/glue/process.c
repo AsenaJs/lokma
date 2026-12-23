@@ -1797,6 +1797,11 @@ LkValue createProcessObject(JSContext *ctx)
         realm->settling_names[i] = JS_NewAtom(ctx, settling[i]);
     list_add_tail(&realm->link, &process_runtime(ctx->rt)->realms);
     JSObject *object = JS_VALUE_GET_OBJ(realm->process);
+    if (js_shape_prepare_update(ctx, object, NULL)) {
+        process_realm_release(ctx->rt, realm);
+        return LK_EMPTY;
+    }
+    object->shape->answers_names = 1;
     ctx->rt->class_array[object->class_id].exotic = &process_methods;
     object->is_exotic = true;
     Bun__Process__didCreate(ctx, lk_own(ctx, JS_GetPrototype(ctx, realm->process)));

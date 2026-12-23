@@ -28,7 +28,7 @@ async function output(setting: string | undefined, script: string, ...rest: stri
   if (running >= AT_ONCE) await new Promise<void>(go => waiting.push(go));
   running++;
   const { LOKMA_JIT: _, ...env } = process.env;
-  const command = [binary, join(import.meta.dirname, script), ...rest];
+  const command = [binary, ...(script === "-e" ? [script] : [join(import.meta.dirname, script)]), ...rest];
   const program = Bun.spawn(limited ? [limited, "run", ...command] : command, {
     env: { ...env, BUN_DEBUG_QUIET_LOGS: "1", ...(setting === undefined ? {} : { LOKMA_JIT: setting }) },
     stdout: "pipe",
@@ -43,6 +43,14 @@ async function output(setting: string | undefined, script: string, ...rest: stri
 function report(isRight: boolean, what: string, seen: string) {
   if (!isRight) failures++;
   console.log(isRight ? `ok    ${what}` : `FAIL  ${what}\n${seen.slice(0, 2000)}`);
+}
+
+/** Without a JIT in the binary, or with switches that do nothing, everything below would be the same and say nothing. */
+async function hasSwitches() {
+  for (const [setting, expected] of [[INTERPRETER, "off"], ...TRANSLATED.map(calls => [calls, "on"]), [DEFAULT, "on"]]) {
+    const seen = await output(setting, "-e", "console.log(process.versions.jit)");
+    report(seen.trim() === expected, `the JIT is ${expected}, LOKMA_JIT=${setting ?? ""}`, seen);
+  }
 }
 
 /** The first program that saw something else, from two outputs of random.js. */
@@ -71,7 +79,7 @@ async function randomPrograms(from: number, count: number) {
 const EXPECTED: Record<string, RegExp> = {
   "corners.js": /^nothing wrong in the corners\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
-  "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){4}worker stopped\n$/,
+  "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
   "workers.js": /: the same\n$/,
 };
 
@@ -83,6 +91,7 @@ async function says(script: string, setting: string | undefined) {
 const count = Number(programs);
 const fresh = first === undefined ? Math.floor(Date.now() / 1000) % 1_000_000_000 : Number(first);
 await Promise.all([
+  hasSwitches(),
   ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", DEFAULT].map(setting => says(script, setting))),
   randomPrograms(0, count),
   randomPrograms(fresh, count),

@@ -529,7 +529,7 @@ static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj
             JS_FreeValue(ctx, fp[i]);
         rt->current_stack_frame = sf->prev_frame;
     } else {
-        ret = JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, sf), this_obj, new_target, argc, vc(argv), JS_CALL_FLAG_T2_FRAME | (flags & JS_CALL_FLAG_CONSTRUCTOR));
+        ret = JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, sf), this_obj, new_target, argc, vc(argv), JS_CALL_FLAG_T2_FRAME | (flags & JS_CALL_FLAG_CONSTRUCTOR));
     }
 end:
     if (moves)
@@ -1241,22 +1241,23 @@ HELPER(check_ctor_return)
 }
 
 /// `value instanceof type` for an ordinary class or function. A way of the cache says that the shape of `type` leads to the
-/// built-in test, and where its `prototype` is.
+/// built-in test, and where its `prototype` is. Only the test of `Function.prototype` counts, which no script can replace. A bound
+/// function can have the shape of a class, but its `prototype` says nothing.
 static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, JSValue *sp, T2IC *ic)
 {
-    if (T2_TAG(sp[-1]) == JS_TAG_OBJECT) {
+    if (T2_TAG(sp[-1]) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(sp[-1])->class_id == JS_CLASS_BYTECODE_FUNCTION) {
         JSObject *type = JS_VALUE_GET_OBJ(sp[-1]), *holder;
         T2Way *way = NULL;
         for (int w = 0; w < T2_WAYS && !way; w++)
             if (type->shape == ic->way[w].shape)
                 way = &ic->way[w];
-        if (!way && type->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+        if (!way) {
             uint32_t offset;
             bool is_absent;
             JSValue *test = t2_find(type, JS_ATOM_Symbol_hasInstance, &holder, &offset, &is_absent);
             JSProperty *pr;
             JSShapeProperty *prs = find_own_property(&pr, type, JS_ATOM_prototype);
-            if (test && holder && T2_TAG(*test) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(*test)->class_id == JS_CLASS_C_FUNCTION
+            if (test && holder == JS_VALUE_GET_OBJ(ctx->function_proto) && T2_TAG(*test) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(*test)->class_id == JS_CLASS_C_FUNCTION
                 && JS_VALUE_GET_OBJ(*test)->u.cfunc.c_function.generic == js_function_hasInstance && prs && !(prs->flags & JS_PROP_TMASK)) {
                 t2_remember(ctx->rt, ic, type->shape, holder, NULL, (char *)pr - (char *)type->prop, JS_ATOM_prototype);
                 for (int w = 0; w < T2_WAYS && !way; w++)

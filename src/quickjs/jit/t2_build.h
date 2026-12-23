@@ -462,6 +462,18 @@ static void t2_name(T2Builder *t, int slot)
 
 static void t2_immediate(T2Builder *t, int tag, int32_t value) { t2_push(t, (T2Value){ .kind = T2_IMMEDIATE, .tag = tag, .value = value }); }
 
+/// Jumps to `target` if the answer is `when`. A jump back is the end of a loop, and each turn has to ask whether to stop, as the interpreter does
+/// at each jump: then the opposite answer goes on behind the loop, at `after`, where a block starts.
+static void t2_jump_if(T2Builder *t, uint64_t jumps, uint64_t jumps_not, bool when, int32_t a, int32_t b, uint32_t x, const void *p, int target, int after)
+{
+    if (target >= after) {
+        t2_emit_jump(t, when ? jumps : jumps_not, a, b, x, p, target);
+        return;
+    }
+    t2_emit_jump(t, when ? jumps_not : jumps, a, b, x, p, after);
+    t2_emit_jump(t, OP_WORD(loop), 0, 0, t2_exit_at(t, t->depth), t->code + after, target);
+}
+
 /// A question about one value: `jumps` and `jumps_not` if a jump follows, otherwise `is` puts the answer on the stack.
 static int t2_question(T2Builder *t, int current, int next, uint64_t jumps, uint64_t jumps_not, uint64_t is, int32_t b, const void *p)
 {
@@ -473,7 +485,7 @@ static int t2_question(T2Builder *t, int current, int next, uint64_t jumps, uint
     t->depth--;
     if (after >= 0) {
         t2_place_all(t);
-        t2_emit_jump(t, when ? jumps : jumps_not, a, b, x, p, target);
+        t2_jump_if(t, jumps, jumps_not, when, a, b, x, p, target, after);
         return after;
     }
     t2_emit(t, is, a, b, STACK_AT(at), x, p);
@@ -495,9 +507,8 @@ static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool neg
     t->depth = at;
     if (after >= 0) {
         t2_place_all(t);
-        if (negated)
-            when = !when;
-        t2_emit_jump(t, ops[(is_number ? 2 : 0) + (when ? 0 : 1)], a, b, flags | t2_exit_at(t, at), pc + 1, target);
+        const uint64_t *jumps = &ops[is_number ? 2 : 0];
+        t2_jump_if(t, jumps[0], jumps[1], when != negated, a, b, flags | t2_exit_at(t, at), pc + 1, target, after);
         return after;
     }
     t2_emit(t, ops[4], a, b, STACK_AT(at), flags | t2_exit_at(t, at), pc + 1);
@@ -1128,11 +1139,11 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 }
 
 /// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is
-/// there. LOKMA_JIT_LOG names a file that gets one line for each translated function.
-static void t2_read_switches(void)
+/// there. LOKMA_JIT_LOG names a file that gets one line for each translated function. Read once for all threads.
+static void t2_read_switches_once(void)
 {
     const char *calls = getenv("LOKMA_JIT"), *log = getenv("LOKMA_JIT_LOG");
-    if (log && !t2_log)
+    if (log)
         t2_log = fopen(log, "a");
     if (calls && !strcmp(calls, "all")) {
         t2_translates_all = true;
@@ -1141,6 +1152,12 @@ static void t2_read_switches(void)
         t2_enabled = atoi(calls) != 0;
         t2_calls_before = max_int(1, atoi(calls));
     }
+}
+
+static void t2_read_switches(void)
+{
+    static js_once_t once = JS_ONCE_INIT;
+    js_once(&once, t2_read_switches_once);
 }
 
 /// For `process.versions`.

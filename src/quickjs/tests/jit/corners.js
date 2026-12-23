@@ -68,7 +68,7 @@ check("arguments in strict code", twice(() => (function (a) { "use strict"; argu
 check("more arguments than names", twice(() => ((a, b) => a + b)(1, 2, 3, 4)), 3);
 check("fewer arguments than names", twice(() => ((a, b) => b)(1)), undefined);
 check("rest", twice(() => ((a, ...r) => r.join())(1, 2, 3)), "2,3");
-check("new.target", twice(() => { function F() { return new.target === F; } return new F() instanceof F && F() === undefined; }), false);
+check("new.target", twice(() => { function F() { return [new.target]; } return new F()[0] === F && F()[0] === undefined; }), true);
 check("a constructor that returns an object", twice(() => { function F() { return [1]; } return new F().length; }), 1);
 check("the order of evaluation", twice(() => { const seen = []; const o = k => (seen.push(k), {}); o("a")[(seen.push("b"), "x")] = seen.push("c"); return seen.join(); }), "a,b,c");
 const warm = (work, make, times = 60) => { for (let i = 0; i < times; i++) work(make()); };
@@ -107,6 +107,9 @@ F.prototype = {}; check("instanceof, another prototype", isOne(f, F), false);
 check("instanceof, a new one", isOne(new F(), F), true);
 Object.defineProperty(F, Symbol.hasInstance, { value: () => "yes" }); check("instanceof, asked by hand", isOne(f, F), true);
 check("instanceof, a bound function", (() => { class G {} const g = new G(), B = G.bind(null); warm(o => isOne(o, B), () => g); return isOne(g, B); })(), true);
+const builtIn = Function.prototype[Symbol.hasInstance], writableTest = make => { class Base {} Object.defineProperty(Base, Symbol.hasInstance, { value: builtIn, writable: true }); return class extends Base {}; };
+check("instanceof, a test that is replaced", (() => { const H = writableTest(), h = new H(), is = new Function("o", "F", "return o instanceof F"); warm(o => is(o, H), () => h); Object.getPrototypeOf(H)[Symbol.hasInstance] = () => false; return is(h, H); })(), false);
+check("instanceof, a bound function that looks like a class", (() => { class C {} class G {} const B = G.bind(null), is = new Function("o", "F", "return o instanceof F"); Object.defineProperty(B, "prototype", { value: {} }); warm(o => is(o, C), () => new C()); return is(new G(), B); })(), true);
 check("instanceof, no function", outcome(() => isOne({}, {})), "TypeError");
 globalThis.shared = 1;
 const readShared = new Function("return shared"), typeShared = new Function("return typeof shared");

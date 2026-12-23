@@ -47,6 +47,7 @@ function statement() {
     () => `if (${e()}) ${block()}${maybe(0.5) ? ` else ${block()}` : ""}`,
     () => { inLoop++; const s = `for (let ${one(["i", "j"])} = 0, k${depth} = 0; k${depth} < ${1 + below(6)}; k${depth}++, i = k${depth}) ${block()}`; inLoop--; return s.replace(/let j = 0/, "let i = 0, j = 0"); },
     () => { inLoop++; const s = `for (const j of ${one(["[1, 'a', null]", "G(3)", "'xy'", "new Set([1, 2])"])}) ${block()}`; inLoop--; return s; },
+    () => { inLoop++; const s = `{ let k${depth} = 0; do ${block()} while (${one(["++k", "++k", "k++, k"])}${depth} < ${1 + below(6)}${maybe(0.3) ? ` && ${e()}` : ""}); }`; inLoop--; return s; },
     () => { inLoop++; const s = `for (const j in ${variable()} ?? {}) ${block()}`; inLoop--; return s; },
     () => `try ${block()} catch (error) { see(error); ${maybe(0.5) ? statement() : ""} }${maybe(0.4) ? ` finally ${block()}` : ""}`,
     () => `try ${block()} finally ${block()}`,

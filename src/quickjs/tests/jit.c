@@ -190,7 +190,85 @@ static void without_new_code(void)
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) != 1);
 }
 
+static int stop(JSContext *realm, void *opaque)
+{
+    return 1;
+}
+
+/// The engine asks whether to stop at every place it can. Wherever the answer is yes, the frames that were there before are the ones that are left.
+static void a_stop_leaves_no_frame(void)
+{
+    js("globalThis.fails = (a, b) => { const held = { a, b }; if (a) throw held; return held }; globalThis.tries = () => { fails({}, []); }; undefined");
+    for (int i = 0; i < 4; i++)
+        js("try { tries() } catch {}");
+    JSValue tries = JS_GetPropertyStr(ctx, ctx->global_obj, "tries");
+    JSStackFrame *before = rt->current_stack_frame;
+    JS_SetInterruptHandler(rt, stop, NULL);
+    for (int polls = 1; polls < 12; polls++) {
+        ctx->interrupt_counter = polls;
+        JSValue ret = JS_Call(ctx, tries, JS_UNDEFINED, 0, NULL);
+        CHECK(JS_IsException(ret) && rt->current_stack_frame == before);
+        rt->current_stack_frame = before;
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    JS_FreeValue(ctx, tries);
+    js("delete globalThis.fails; delete globalThis.tries");
+}
+
+/// The interpreter asks at each jump, and a loop can end with a conditional one. Each loop is translated before anybody wants to stop it.
+static void every_loop_can_be_stopped(void)
+{
+    static const char *const loops[] = {
+        "n => { while (n > 0) n--; }",
+        "n => { for (; n; ) n--; }",
+        "n => { do { n--; } while (n); }",
+        "n => { do { n--; } while (n > 0); }",
+        "n => { do { n--; } while (!(n <= 0)); }",
+        "n => { let zero = 0; do { n--; } while (n !== zero); }",
+        "n => { do { n--; } while (n === 0 ? null : n); }",
+        "n => { do { n--; if (n & 1) continue; } while (typeof (n || undefined) !== 'undefined'); }",
+    };
+    for (size_t i = 0; i < countof(loops); i++) {
+        JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
+        JSValue few = js_int32(3), many = js_int32(200000);
+        CHECK(JS_IsUndefined(JS_Call(ctx, loop, JS_UNDEFINED, 1, vc(&few))));
+        CHECK(JS_IsUndefined(JS_Call(ctx, loop, JS_UNDEFINED, 1, vc(&few))));
+        CHECK(JS_VALUE_GET_OBJ(loop)->u.func.function_bytecode->t2 != NULL);
+        JS_SetInterruptHandler(rt, stop, NULL);
+        bool is_stopped = JS_IsException(JS_Call(ctx, loop, JS_UNDEFINED, 1, vc(&many)));
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(is_stopped);
+        if (!is_stopped)
+            printf("     %s\n", loops[i]);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, loop);
+    }
+}
+
+/// One call is not enough for a translation here, so only the turns of the loop can cause it.
+static void a_loop_is_translated_while_it_runs(void)
+{
+    static const char *const loops[] = {
+        "() => { let n = 0; while (n < 2000) n++; return n; }",
+        "() => { let n = 0; do { n++; } while (n < 2000); return n; }",
+    };
+    translate_after(1000);
+    for (size_t i = 0; i < countof(loops); i++) {
+        JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
+        JSFunctionBytecode *b = JS_VALUE_GET_OBJ(loop)->u.func.function_bytecode;
+        JSValue ret = JS_Call(ctx, loop, JS_UNDEFINED, 0, NULL);
+        CHECK(JS_VALUE_GET_TAG(ret) == JS_TAG_INT && JS_VALUE_GET_INT(ret) == 2000);
+        CHECK(b->t2 != NULL && b->t2_calls == 1 && b->t2_loops == T2_LOOPS_BEFORE);
+        JS_FreeValue(ctx, loop);
+    }
+    translate_after(1);
+}
+
 RUN_TESTS(
+    { "every loop can be stopped", every_loop_can_be_stopped },
+    { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
+    { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
     { "without new code", without_new_code },

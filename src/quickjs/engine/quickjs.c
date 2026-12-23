@@ -19496,7 +19496,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define BREAK           SWITCH(pc)
 #endif
 
-    if (js_poll_interrupts(caller_ctx))
+    if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
         return JS_EXCEPTION;
     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
         if (T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) {
@@ -19621,6 +19621,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
     goto restart;
 
+ turned:
+    if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
+        t2_translate(ctx, b);
  enter:
     if (T2_IS_BUILT && b->t2 && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
         const void *code = t2_entry(b->t2, pc - b->byte_code_buf);
@@ -20694,6 +20697,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_if_true):
             {
+                const uint8_t *from = pc;
                 int res;
                 JSValue op1;
 
@@ -20710,6 +20714,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
+                if (T2_IS_BUILT && res && pc < from)
+                    goto turned;
             }
             BREAK;
         CASE(OP_if_false):
@@ -20734,6 +20740,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_if_true8):
             {
+                const uint8_t *from = pc;
                 int res;
                 JSValue op1;
 
@@ -20750,6 +20757,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
+                if (T2_IS_BUILT && res && pc < from)
+                    goto turned;
             }
             BREAK;
         CASE(OP_if_false8):
