@@ -9,6 +9,8 @@ function define(object, name, value) {
 function defineIntl(intl, displayName) {
   const { getCanonicalLocales, NumberFormat } = intl;
   const supported = NumberFormat.supportedLocalesOf;
+  const { formatToParts, resolvedOptions } = NumberFormat.prototype;
+  const formatOf = Object.getOwnPropertyDescriptor(NumberFormat.prototype, "format").get;
   const englishTag = /^en(-|$)/;
 
   function resolveLocale(locales) {
@@ -105,7 +107,7 @@ function defineIntl(intl, displayName) {
 
     #category(value) {
       if (!Number.isFinite(value)) return "other";
-      let text = this.#numbers.format(value);
+      let text = apply(formatOf, this.#numbers, [])(value);
       if (text[0] === "-") text = text.slice(1);
       return this.#type === "ordinal" ? ordinalCategory(text) : cardinalCategory(text);
     }
@@ -126,7 +128,7 @@ function defineIntl(intl, displayName) {
 
     resolvedOptions() {
       const type = this.#type;
-      const digits = this.#numbers.resolvedOptions();
+      const digits = apply(resolvedOptions, this.#numbers, []);
       const result = { locale: this.#locale, type, notation: digits.notation };
       if (digits.compactDisplay !== undefined) result.compactDisplay = digits.compactDisplay;
       for (const name of digitOptions) if (digits[name] !== undefined) result[name] = digits[name];
@@ -276,7 +278,7 @@ function defineIntl(intl, displayName) {
       if (!timeUnits.includes(name)) throw new RangeError(`invalid time unit "${given}"`);
       if (!Number.isFinite(number)) throw new RangeError("the value of a relative time must be finite");
       const isPast = number < 0 || Object.is(number, -0);
-      const parts = this.#numbers.formatToParts(Math.abs(number));
+      const parts = apply(formatToParts, this.#numbers, [Math.abs(number)]);
       const isOne = parts.length === 1 && parts[0].value === "1";
       if (this.#numeric === "auto" && parts.length === 1) {
         const rounded = Number(parts[0].value);
@@ -438,7 +440,7 @@ function defineIntl(intl, displayName) {
     const consonant =
       "[\\u0915-\\u0939\\u0958-\\u095f\\u0978-\\u097f\\u0995-\\u09a8\\u09aa-\\u09b0\\u09b2\\u09b6-\\u09b9\\u09dc\\u09dd\\u09df\\u09f0\\u09f1\\u0a95-\\u0aa8\\u0aaa-\\u0ab0\\u0ab2\\u0ab3\\u0ab5-\\u0ab9\\u0b15-\\u0b28\\u0b2a-\\u0b30\\u0b32\\u0b33\\u0b35-\\u0b39\\u0c15-\\u0c28\\u0c2a-\\u0c39\\u0d15-\\u0d3a]";
     const virama = "[\\u094d\\u09cd\\u0acd\\u0b4d\\u0c4d\\u0d4d]";
-    const joiner = `(?:${extend}|\\u200d)`;
+    const joiner = `(?:(?!\\u200c)${extend}|\\u200d)`;
     const conjunct = `${consonant}(?:(?:(?!${virama})${joiner})*${virama}${joiner}*${consonant})+`;
     const pictographic = `\\p{Extended_Pictographic}(?:${extend}*\\u200d\\p{Extended_Pictographic})*`;
     const flag = "\\p{Regional_Indicator}{1,2}";
@@ -565,15 +567,20 @@ function defineIntl(intl, displayName) {
   function sentenceEnd(text, start) {
     let index = start;
     let previous = "";
+    const characterAt = position => String.fromCodePoint(text.codePointAt(position));
     const skip = pattern => {
-      while (index < text.length && (pattern.test(text[index]) || ignored.test(text[index]))) index++;
+      while (index < text.length) {
+        const character = characterAt(index);
+        if (!pattern.test(character) && !ignored.test(character)) break;
+        index += character.length;
+      }
     };
     const paragraph = () => {
       if (text[index] === "\r" && text[index + 1] === "\n") index++;
       return index + 1;
     };
     while (index < text.length) {
-      const character = String.fromCodePoint(text.codePointAt(index));
+      const character = characterAt(index);
       if (paragraphEnd.test(character)) return paragraph();
       const isATerm = aTerm.test(character);
       if (!isATerm && !sTerm.test(character)) {
@@ -592,12 +599,13 @@ function defineIntl(intl, displayName) {
       skip(closer);
       skip(space);
       if (index >= text.length) return index;
-      if (paragraphEnd.test(text[index])) return paragraph();
-      if (continuation.test(text[index]) || aTerm.test(text[index]) || sTerm.test(text[index])) continue;
+      const following = characterAt(index);
+      if (paragraphEnd.test(following)) return paragraph();
+      if (continuation.test(following) || aTerm.test(following) || sTerm.test(following)) continue;
       if (isATerm) {
         let ahead = index;
         while (ahead < text.length) {
-          const found = String.fromCodePoint(text.codePointAt(ahead));
+          const found = characterAt(ahead);
           if (/\p{L}/u.test(found) || paragraphEnd.test(found) || aTerm.test(found) || sTerm.test(found)) break;
           ahead += found.length;
         }
@@ -659,7 +667,7 @@ function defineIntl(intl, displayName) {
 
   let makeIterator;
 
-  class SegmentIterator extends Iterator {
+  class SegmentIterator {
     #text;
     #granularity;
     #position;
@@ -684,6 +692,8 @@ function defineIntl(intl, displayName) {
     }
   }
   delete SegmentIterator.prototype.constructor;
+  const arrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]());
+  Object.setPrototypeOf(SegmentIterator.prototype, Object.getPrototypeOf(arrayIteratorPrototype));
   ObjectDefineProperty(SegmentIterator.prototype, Symbol.toStringTag, {
     __proto__: null,
     value: "Segmenter String Iterator",
@@ -972,6 +982,9 @@ function defineIntl(intl, displayName) {
     }
 
     #region() {
+      const override = /^([a-z]{2})[a-z\d]{3,4}$/.exec(this.#keyword("rg") ?? "")?.[1].toUpperCase();
+      if (override !== undefined && override !== "ZZ" && displayName(`region;${override}`) !== undefined)
+        return override;
       return this.#fields.region ?? this.#maximized().region;
     }
 
@@ -1073,7 +1086,7 @@ function defineIntl(intl, displayName) {
   }
 
   function durationRecord(duration) {
-    if (typeof duration !== "object" || duration === null) {
+    if ((typeof duration !== "object" && typeof duration !== "function") || duration === null) {
       if (typeof duration === "string") throw new RangeError("Lokma does not read durations from text");
       throw new TypeError("a duration must be an object");
     }
@@ -1169,7 +1182,7 @@ function defineIntl(intl, displayName) {
             value = typeof value === "string" ? `-${value}` : -value;
           } else if (isSignWritten) format.signDisplay = "never";
           isSignWritten = true;
-          const parts = new NumberFormat("en-US", format).formatToParts(value);
+          const parts = apply(formatToParts, new NumberFormat("en-US", format), [value]);
           for (const part of parts) part.unit = singular;
           if (isNumeric) {
             if (clock === undefined) groups.push((clock = parts));

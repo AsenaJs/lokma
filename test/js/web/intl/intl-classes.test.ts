@@ -64,6 +64,27 @@ test("Segmenter", () => {
   expect(segments("\u0915" + "\u094d".repeat(20000), "grapheme")).toHaveLength(1);
 });
 
+test("Segmenter beyond the basic plane and across a non-joiner", () => {
+  expect(segments("A!\u{E0100} B", "sentence")).toEqual(["A!\u{E0100} ", "B"]);
+  expect(segments("\u0915\u094d\u0915", "grapheme")).toHaveLength(1);
+  expect(segments("\u0915\u094d\u200c\u0915", "grapheme")).toHaveLength(2);
+});
+
+test("a replaced method of NumberFormat is not called", () => {
+  const relative = new intl.RelativeTimeFormat("en");
+  const prototype = Intl.NumberFormat.prototype;
+  const { formatToParts } = prototype;
+  prototype.formatToParts = () => {
+    throw new Error("called");
+  };
+  try {
+    expect(relative.format(2, "day")).toBe("in 2 days");
+    expect(new intl.DurationFormat("en").format({ days: 2 })).toBe("2 days");
+  } finally {
+    prototype.formatToParts = formatToParts;
+  }
+});
+
 test("Locale", () => {
   const minimal = (tag: string) => new intl.Locale(tag).minimize().toString();
   expect(["zh-Hant-CN", "zh-Hans-TW", "sr-Latn-RS", "sr-Latn-ME", "en-Latn-US"].map(minimal)).toEqual([
@@ -88,6 +109,8 @@ test("Locale", () => {
     "h12",
     "h12",
   ]);
+  expect(new intl.Locale("en-US-u-rg-gbzzzz").getWeekInfo().firstDay).toBe(1);
+  expect(new intl.Locale("en-US-u-rg-gbzzzz").getHourCycles()).toEqual(["h23"]);
   for (const firstDayOfWeek of ["01", " 1", "1.0"])
     expect(() => new intl.Locale("en", { firstDayOfWeek })).toThrow(RangeError);
   expect(new intl.Locale("en", { firstDayOfWeek: 0 }).firstDayOfWeek).toBe("sun");
@@ -106,5 +129,6 @@ test("DurationFormat", () => {
   expect(new intl.DurationFormat("en", options).format({ seconds: 1, milliseconds: 500 })).toBe("1 second");
   const resolved = new intl.DurationFormat("en", { milliseconds: "numeric", microsecondsDisplay: "always" });
   expect(resolved.resolvedOptions()).toMatchObject({ millisecondsDisplay: "always", microsecondsDisplay: "always" });
+  expect(new intl.DurationFormat("en").format(Object.assign(() => {}, { days: 1 }))).toBe("1 day");
   expect(() => intl.DurationFormat.prototype.format.call({ formatToParts: () => [] }, {})).toThrow(TypeError);
 });
