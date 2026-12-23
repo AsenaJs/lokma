@@ -1,0 +1,557 @@
+/**
+ * What `src/lokma/cut` needs to make a smaller runtime out of the finished one: every section that the linker placed, and
+ * every reference from one to another. The trimmable link calls `writeCutTables` while the objects compiled from bitcode
+ * are still there. The strip step puts the tables behind the end of the stripped executable, where no header names them.
+ *
+ * The references are those of the object files, not the ones that `--emit-relocs` writes: only an object says to which
+ * section a reference belongs when its address lies outside of it. Each one is computed and compared with the bytes that
+ * the linker wrote, and one that differs fails the build.
+ */
+import { closeSync, writeFileSync } from "node:fs";
+import { zstdCompressSync, constants } from "node:zlib";
+import type { Config } from "../config.ts";
+import { BuildError } from "../error.ts";
+import { ArchiveCache, splitArchivePath, type ArchiveMember } from "../trim/archive.ts";
+import { readAt, stringAt } from "../trim/binary-reader.ts";
+import { openElf, type ElfFile, type SectionHeader } from "../trim/elf-file.ts";
+import { foldedSections } from "../trim/elf-objects.ts";
+import type { SectionGraph } from "../trim/graph.ts";
+
+const tablesVersion = 1;
+const magic = "LOKMACUT";
+const trailerBytes = 32;
+const compressionLevel = 19;
+const maxListedFailures = 20;
+
+/** How a place refers to its target. The numbers are those of `ReferenceKind` in `src/lokma/cut/tables.rs`. */
+const Kind = {
+  /** Eight bytes with the address of the target. */
+  Absolute64: 0,
+  /** Four bytes with the address of the target. */
+  Absolute32: 1,
+  /** Four bytes with the distance from the place to the target. */
+  Relative32: 2,
+  /** Four bytes with the distance to a place that keeps its address, as the entry of the global offset table for the target does. */
+  ToUnmoved32: 3,
+  /** A mark: the source needs the target, and no byte says so. */
+  Mark: 4,
+} as const;
+
+type Kind = (typeof Kind)[keyof typeof Kind];
+
+interface Reference {
+  offset: number;
+  kind: Kind;
+  target: number;
+}
+
+interface LoadedSection extends SectionHeader {
+  bytes: Buffer | undefined;
+}
+
+const X64 = {
+  None: 0,
+  Absolute64: 1,
+  Pc32: 2,
+  Plt32: 4,
+  GotPcRel: 9,
+  Absolute32: 10,
+  Absolute32Signed: 11,
+  TlsGd: 19,
+  TlsLd: 20,
+  DtpOff32: 21,
+  GotTpOff: 22,
+  TpOff32: 23,
+  GotPcRelX: 41,
+  RexGotPcRelX: 42,
+} as const;
+
+/** The linked executable: the bytes at an address, and the addresses of a name. */
+class Linked {
+  readonly sections: LoadedSection[];
+  readonly #addresses = new Map<string, number[]>();
+
+  constructor(elf: ElfFile, path: string) {
+    this.sections = elf.sections
+      .filter(section => (section.flags & 2) !== 0 && section.size > 0 && section.name !== ".tbss")
+      .map(section => ({
+        ...section,
+        bytes: section.type === 8 ? undefined : readAt(elf.fd, section.offset, section.size),
+      }));
+    const table = elf.sections.find(section => section.type === 2);
+    if (table === undefined) throw new BuildError(`${path} has no symbol table`);
+    const symbols = readAt(elf.fd, table.offset, table.size);
+    const strings = readAt(elf.fd, elf.sections[table.link]!.offset, elf.sections[table.link]!.size);
+    for (let at = 24; at < symbols.length; at += 24) {
+      const type = symbols[at + 4]! & 15;
+      if (symbols.readUInt16LE(at + 6) === 0 || type === 3 || type === 4 || type === 6) continue;
+      const name = stringAt(strings, symbols.readUInt32LE(at));
+      const address = Number(symbols.readBigUInt64LE(at + 8));
+      const list = this.#addresses.get(name);
+      if (list === undefined) this.#addresses.set(name, [address]);
+      else if (!list.includes(address)) list.push(address);
+    }
+  }
+
+  named(name: string): LoadedSection | undefined {
+    return this.sections.find(section => section.name === name);
+  }
+
+  at(address: number): LoadedSection | undefined {
+    return this.sections.find(section => address >= section.address && address < section.address + section.size);
+  }
+
+  /** The addresses that a reference to `name` can have: `--wrap` and versions of symbols give a name another definition. */
+  addressesOf(name: string): number[] {
+    const spellings = [name, "__wrap_" + name, name.replace(/^__real_/, ""), name.replace(/@.*$/, "")];
+    return spellings.flatMap(spelling => this.#addresses.get(spelling) ?? []);
+  }
+}
+
+interface ObjectSymbols {
+  section: (symbol: number) => number;
+  value: (symbol: number) => number;
+  isLocal: (symbol: number) => boolean;
+  name: (symbol: number) => string;
+}
+
+function readSymbols(elf: ElfFile): ObjectSymbols | undefined {
+  const table = elf.sections.find(section => section.type === 2);
+  if (table === undefined) return undefined;
+  const symbols = readAt(elf.fd, table.offset, table.size);
+  const strings = readAt(elf.fd, elf.sections[table.link]!.offset, elf.sections[table.link]!.size);
+  const extended = elf.sections.find(section => section.type === 18);
+  const wide = extended && readAt(elf.fd, extended.offset, extended.size);
+  return {
+    section(symbol) {
+      const section = symbols.readUInt16LE(symbol * 24 + 6);
+      if (section === 0xffff && wide !== undefined) return wide.readUInt32LE(symbol * 4);
+      return section >= 0xff00 ? 0 : section;
+    },
+    value: symbol => Number(symbols.readBigUInt64LE(symbol * 24 + 8)),
+    isLocal: symbol => symbols[symbol * 24 + 4]! >> 4 === 0,
+    name: symbol => stringAt(strings, symbols.readUInt32LE(symbol * 24)),
+  };
+}
+
+/** Collects what a build has to know before it may trust the tables. */
+class Failures {
+  readonly #lines: string[] = [];
+  #count = 0;
+
+  add(line: string): void {
+    this.#count++;
+    if (this.#lines.length < maxListedFailures) this.#lines.push(line);
+  }
+
+  throwIfAny(): void {
+    if (this.#count === 0) return;
+    throw new BuildError(
+      `${this.#count} references of the runtime or sections of the runtime are not understood:\n${this.#lines.join("\n")}`,
+    );
+  }
+}
+
+const hex = (address: number) => "0x" + address.toString(16);
+
+class TableBuilder {
+  readonly references: Reference[][];
+  readonly failures = new Failures();
+  readonly #graph: SectionGraph;
+  readonly #linked: Linked;
+  readonly #folded: Map<string, string>;
+  readonly #nodesBySection = new Map<string, number[]>();
+  readonly #table: LoadedSection | undefined;
+  /** For every entry of the global offset table that code reads, the section whose address it has. */
+  readonly #targetOfEntry = new Map<number, number>();
+  readonly #isRead: Uint8Array;
+
+  constructor(graph: SectionGraph, linked: Linked, folded: Map<string, string>) {
+    this.#graph = graph;
+    this.#linked = linked;
+    this.#folded = folded;
+    this.#table = linked.named(".got");
+    this.#isRead = new Uint8Array(graph.count);
+    this.references = Array.from({ length: graph.count }, () => []);
+    for (let node = 0; node < graph.count; node++) {
+      const key = graph.object[node]! + "\0" + graph.section[node]!;
+      const list = this.#nodesBySection.get(key);
+      if (list === undefined) this.#nodesBySection.set(key, [node]);
+      else list.push(node);
+    }
+  }
+
+  nodeAt(address: number): number {
+    const { address: starts, size, count } = this.#graph;
+    let low = 0;
+    let high = count - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (starts[middle]! <= address) low = middle;
+      else high = middle - 1;
+    }
+    return address >= starts[low]! && address < starts[low]! + size[low]! ? low : -1;
+  }
+
+  /** The node of each section of an object. Sections of one name are told apart by size and by where the linker keeps their order. */
+  #nodesOf(object: string, sections: SectionHeader[]): Int32Array {
+    const { size } = this.#graph;
+    const nodes = new Int32Array(sections.length).fill(-1);
+    const indexesOf = new Map<string, number[]>();
+    sections.forEach((section, index) => {
+      if ((section.flags & 2) === 0 || section.size === 0) return;
+      const list = indexesOf.get(section.name);
+      if (list === undefined) indexesOf.set(section.name, [index]);
+      else list.push(index);
+    });
+    for (const [name, indexes] of indexesOf) {
+      const placed = [...(this.#nodesBySection.get(object + "\0" + name) ?? [])];
+      const folded = this.#nodesBySection.get(this.#folded.get(object + "\0" + name) ?? "")?.[0];
+      for (const index of indexes) {
+        const at = placed.findIndex(node => size[node] === sections[index]!.size);
+        if (at >= 0) nodes[index] = placed.splice(at, 1)[0]!;
+        else if (folded !== undefined && size[folded] === sections[index]!.size) nodes[index] = folded;
+      }
+    }
+    return nodes;
+  }
+
+  readObject(object: string, elf: ElfFile): void {
+    const { sections, fd } = elf;
+    const nodes = this.#nodesOf(object, sections);
+    for (const node of nodes) if (node >= 0) this.#isRead[node] = 1;
+    const symbols = readSymbols(elf);
+    if (symbols === undefined) return;
+    for (const section of sections) {
+      if (section.type !== 4) continue;
+      const source = nodes[section.info]!;
+      if (
+        source < 0 ||
+        this.references[source]!.length > 0 ||
+        this.#isFoldedAway(object, sections[section.info]!, source)
+      )
+        continue;
+      this.#readRelocations(object, source, readAt(fd, section.offset, section.size), symbols, nodes, sections);
+    }
+  }
+
+  #isFoldedAway(object: string, section: SectionHeader, node: number): boolean {
+    return this.#graph.object[node] !== object || this.#graph.section[node] !== section.name;
+  }
+
+  #readRelocations(
+    object: string,
+    source: number,
+    relocations: Buffer,
+    symbols: ObjectSymbols,
+    nodes: Int32Array,
+    sections: SectionHeader[],
+  ): void {
+    const { address: starts } = this.#graph;
+    const start = starts[source]!;
+    const output = this.#linked.at(start);
+    const bytes = output?.bytes;
+    if (output === undefined || bytes === undefined) return this.failures.add(`${this.#describe(source)} has no bytes`);
+    const base = start - output.address;
+    const list = this.references[source]!;
+    let isAfterThreadLocal = false;
+    for (let at = 0; at < relocations.length; at += 24) {
+      const offset = Number(relocations.readBigUInt64LE(at));
+      const type = relocations.readUInt32LE(at + 8);
+      const symbol = relocations.readUInt32LE(at + 12);
+      const addend = Number(relocations.readBigInt64LE(at + 16));
+      const place = start + offset;
+      const fail = (reason: string) =>
+        this.failures.add(
+          `${this.#describe(source)} + ${hex(offset)}, type ${type}, ${symbols.name(symbol) || sections[symbols.section(symbol)]?.name} ${addend}: ${reason}`,
+        );
+      const isCallForThreadLocal = isAfterThreadLocal && symbols.name(symbol) === "__tls_get_addr";
+      isAfterThreadLocal = type === X64.TlsGd || type === X64.TlsLd;
+      if (isCallForThreadLocal) continue;
+      if (type === X64.DtpOff32 || type === X64.TpOff32) continue;
+      if (isAfterThreadLocal) {
+        if (this.#isInTable(place + 4 + bytes.readInt32LE(base + offset)))
+          fail("a call for a thread local that was kept");
+        continue;
+      }
+      if (type === X64.GotTpOff) {
+        if (this.#isInTable(place + 4 + bytes.readInt32LE(base + offset)))
+          list.push({ offset, kind: Kind.ToUnmoved32, target: source });
+        continue;
+      }
+      const candidates = this.#addressesOf(symbol, symbols, nodes);
+      const known = this.#targetOf(symbol, symbols, nodes);
+      const matches = (address: number) =>
+        candidates.length > 0
+          ? candidates.includes(address) || this.#linked.at(address)?.name === ".plt"
+          : this.#linked.at(address)?.name === ".plt" || this.#isUnmoved(address);
+      const targetAt = (address: number) =>
+        known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
+      const add = (kind: Kind, address: number, where = offset) => {
+        const target = targetAt(address);
+        if (target >= 0) list.push({ offset: where, kind, target });
+        else if (!this.#isUnmoved(address)) fail(`no section at ${hex(address)}`);
+        else if (kind === Kind.Relative32) list.push({ offset: where, kind: Kind.ToUnmoved32, target: source });
+      };
+      switch (type) {
+        case X64.None: {
+          if (known >= 0) list.push({ offset, kind: Kind.Mark, target: known });
+          break;
+        }
+        case X64.Absolute64:
+        case X64.Absolute32:
+        case X64.Absolute32Signed: {
+          const value =
+            type === X64.Absolute64
+              ? Number(bytes.readBigInt64LE(base + offset))
+              : type === X64.Absolute32
+                ? bytes.readUInt32LE(base + offset)
+                : bytes.readInt32LE(base + offset);
+          const address = value - addend;
+          const kind = type === X64.Absolute64 ? Kind.Absolute64 : Kind.Absolute32;
+          if (matches(address)) add(kind, address);
+          else if (this.#isMerged(value)) list.push({ offset, kind, target: this.nodeAt(value) });
+          else if (address !== 0 || candidates.length > 0)
+            fail(`stands for ${hex(address)}, expected ${candidates.map(hex)}`);
+          break;
+        }
+        case X64.Pc32:
+        case X64.Plt32: {
+          const value = place + bytes.readInt32LE(base + offset);
+          const address = value - addend;
+          if (matches(address)) add(Kind.Relative32, address);
+          else if (this.#isMerged(value + 4))
+            list.push({ offset, kind: Kind.Relative32, target: this.nodeAt(value + 4) });
+          else fail(`stands for ${hex(address)}, expected ${candidates.map(hex)}`);
+          break;
+        }
+        case X64.GotPcRel:
+        case X64.GotPcRelX:
+        case X64.RexGotPcRelX: {
+          const value = place + 4 + bytes.readInt32LE(base + offset);
+          if (this.#isInTable(value)) {
+            const target = candidates.length > 0 ? targetAt(candidates[0]!) : -1;
+            list.push({ offset, kind: Kind.ToUnmoved32, target: target >= 0 ? target : source });
+            if (target >= 0) this.#targetOfEntry.set(value, target);
+          } else if (matches(value)) add(Kind.Relative32, value);
+          else if (matches(bytes.readUInt32LE(base + offset))) add(Kind.Absolute32, bytes.readUInt32LE(base + offset));
+          else if (matches(value - 1 + bytes.readInt32LE(base + offset - 1) - bytes.readInt32LE(base + offset)))
+            add(Kind.Relative32, place + 3 + bytes.readInt32LE(base + offset - 1), offset - 1);
+          else fail(`neither the table nor ${candidates.map(hex)}`);
+          break;
+        }
+        default:
+          fail("this type is not known");
+      }
+    }
+  }
+
+  #isInTable(address: number): boolean {
+    const table = this.#table;
+    return table !== undefined && address >= table.address && address < table.address + table.size;
+  }
+
+  /** Whether the linker made the section at `address` out of equal pieces of several objects. */
+  #isMerged(address: number): boolean {
+    const node = this.nodeAt(address);
+    return node >= 0 && this.#graph.object[node] === "<internal>" && /^\.rodata/.test(this.#graph.section[node]!);
+  }
+
+  #mayMove(address: number): boolean {
+    const section = this.#linked.at(address);
+    return section !== undefined && (section.flags & 1) === 0;
+  }
+
+  /** Whether `address` lies between the first and the last section that can be written. Those keep their addresses. */
+  #isUnmoved(address: number): boolean {
+    const writable = this.#linked.sections.filter(section => (section.flags & 1) !== 0);
+    return (
+      writable.some(({ address: start }) => start <= address) &&
+      writable.some(({ address: start, size }) => address <= start + size)
+    );
+  }
+
+  #touches(node: number, address: number): boolean {
+    return address >= this.#graph.address[node]! && address <= this.#graph.address[node]! + this.#graph.size[node]!;
+  }
+
+  #targetOf(symbol: number, symbols: ObjectSymbols, nodes: Int32Array): number {
+    return nodes[symbols.section(symbol)] ?? -1;
+  }
+
+  #addressesOf(symbol: number, symbols: ObjectSymbols, nodes: Int32Array): number[] {
+    const node = this.#targetOf(symbol, symbols, nodes);
+    const own = node < 0 ? [] : [this.#graph.address[node]! + symbols.value(symbol)];
+    return symbols.isLocal(symbol) ? own : [...this.#linked.addressesOf(symbols.name(symbol)), ...own];
+  }
+
+  #describe(node: number): string {
+    return `${this.#graph.object[node]!.replace(/^.*\//, "")}:(${this.#graph.section[node]}) at ${hex(this.#graph.address[node]!)}`;
+  }
+
+  /** Every section has to be found in its object, and nothing but padding may stand between two that move. */
+  checkSections(): void {
+    const { address, size, alignment, output, object, count } = this.#graph;
+    for (let node = 0; node < count; node++) {
+      if (object[node] !== "<internal>" && this.#isRead[node] === 0)
+        this.failures.add(`${this.#describe(node)} is not in its object`);
+      if (node === 0 || output[node] !== output[node - 1] || !this.#mayMove(address[node]!)) continue;
+      const end = address[node - 1]! + size[node - 1]!;
+      if (address[node]! - end >= alignment[node]!)
+        this.failures.add(`${hex(address[node]! - end)} unknown bytes before ${this.#describe(node)}`);
+    }
+  }
+
+  /** The two tables that the linker writes by itself: calls into libraries, and addresses that code reads. */
+  readLinkerSections(): void {
+    const calls = this.#linked.named(".plt");
+    if (calls?.bytes !== undefined) {
+      const node = this.nodeAt(calls.address);
+      const list = this.references[node]!;
+      for (let entry = 0; entry < calls.size; entry += 16) {
+        for (const offset of entry === 0 ? [2, 8] : [entry + 2]) {
+          const address = calls.address + offset + 4 + calls.bytes.readInt32LE(offset);
+          if (calls.bytes[offset - 2] !== 0xff || this.#linked.at(address)?.name !== ".got.plt")
+            this.failures.add(`.plt + ${hex(offset)} is no jump through .got.plt`);
+          list.push({ offset, kind: Kind.ToUnmoved32, target: node });
+        }
+      }
+    }
+    for (const table of [this.#table, this.#linked.named(".got.plt")]) {
+      if (table?.bytes === undefined) continue;
+      const node = this.nodeAt(table.address);
+      for (let offset = 0; offset < table.size; offset += 8) {
+        const value = Number(table.bytes.readBigUInt64LE(offset));
+        if (!this.#mayMove(value)) continue;
+        const known = this.#targetOfEntry.get(table.address + offset);
+        const target = known !== undefined && this.#touches(known, value) ? known : this.nodeAt(value);
+        if (target < 0) this.failures.add(`${table.name} + ${hex(offset)}: no section at ${hex(value)}`);
+        else this.references[node]!.push({ offset, kind: Kind.Absolute64, target });
+      }
+    }
+  }
+}
+
+class ByteWriter {
+  #bytes = Buffer.alloc(1 << 20);
+  #length = 0;
+
+  byte(value: number): void {
+    if (this.#length === this.#bytes.length) this.#bytes = Buffer.concat([this.#bytes, Buffer.alloc(this.#length)]);
+    this.#bytes[this.#length++] = value;
+  }
+
+  number(value: number): void {
+    while (value > 127) {
+      this.byte((value % 128) | 128);
+      value = Math.floor(value / 128);
+    }
+    this.byte(value);
+  }
+
+  signed(value: number): void {
+    this.number(value < 0 ? -2 * value - 1 : 2 * value);
+  }
+
+  text(value: string): void {
+    this.number(value.length);
+    for (const character of Buffer.from(value, "latin1")) this.byte(character);
+  }
+
+  finish(): Buffer {
+    return this.#bytes.subarray(0, this.#length);
+  }
+}
+
+/** Read by `Tables::read` in `src/lokma/cut/tables.rs`. Each kind of number is a stream of its own, which compresses better. */
+function encode(graph: SectionGraph, references: Reference[][]): Buffer {
+  const outputs = [...new Set(graph.output)];
+  const numberOfOutput = new Map(outputs.map((output, number) => [output, number]));
+  const streams = Array.from({ length: 9 }, () => new ByteWriter());
+  const [names, output, gap, size, alignment, count, offset, kind, target] = streams as [
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+    ByteWriter,
+  ];
+  names.number(graph.count);
+  names.number(outputs.length);
+  for (const name of outputs) names.text(name);
+  let end = 0;
+  for (let node = 0; node < graph.count; node++) {
+    output.number(numberOfOutput.get(graph.output[node]!)!);
+    gap.signed(graph.address[node]! - end);
+    end = graph.address[node]! + graph.size[node]!;
+    size.number(graph.size[node]!);
+    alignment.number(Math.log2(graph.alignment[node]!));
+    const list = references[node]!.sort((a, b) => a.offset - b.offset);
+    count.number(list.length);
+    let before = 0;
+    for (const reference of list) {
+      offset.number(reference.offset - before);
+      before = reference.offset;
+      kind.byte(reference.kind);
+      target.signed(reference.target - node);
+    }
+  }
+  const parts = streams.map(stream => stream.finish());
+  const lengths = new ByteWriter();
+  lengths.number(parts.length);
+  for (const part of parts) lengths.number(part.length);
+  return Buffer.concat([lengths.finish(), ...parts]);
+}
+
+function openMembers(object: string, archives: ArchiveCache): ElfFile[] {
+  const inArchive = splitArchivePath(object);
+  const members: Pick<ArchiveMember, "archive" | "offset">[] =
+    inArchive === undefined
+      ? [{ archive: object, offset: 0 }]
+      : (archives.members(inArchive.archive).get(inArchive.member) ?? []);
+  return members.flatMap(member => openElf(member.archive, "r", member.offset) ?? []);
+}
+
+const tablesOf = (executable: string) => executable + ".cut";
+
+/** What the command of the strip rule ends with, where the link before it wrote tables. */
+export function addCutTables(cfg: Pick<Config, "trimmable" | "linux" | "x64">): string {
+  return cfg.trimmable && cfg.linux && cfg.x64 ? ` && cat ${tablesOf("$in")} >> $out` : "";
+}
+
+/** Writes the tables of the linked `executable` beside it. `log` is what the linker printed, with `--print-icf-sections`. */
+export function writeCutTables(graph: SectionGraph, executable: string, log: string): void {
+  if (graph.format !== "elf" || graph.isArm64) return;
+  const elf = openElf(executable, "r");
+  if (elf === undefined) throw new BuildError(`${executable} is not an ELF file`);
+  const linked = new Linked(elf, executable);
+  closeSync(elf.fd);
+  const builder = new TableBuilder(graph, linked, foldedSections(log));
+  const archives = new ArchiveCache();
+  for (const object of new Set(graph.object)) {
+    if (object === "<internal>") continue;
+    for (const member of openMembers(object, archives)) {
+      try {
+        builder.readObject(object, member);
+      } finally {
+        closeSync(member.fd);
+      }
+    }
+  }
+  builder.readLinkerSections();
+  builder.checkSections();
+  builder.failures.throwIfAny();
+  const tables = encode(graph, builder.references);
+  const packed = zstdCompressSync(tables, { params: { [constants.ZSTD_c_compressionLevel]: compressionLevel } });
+  const trailer = Buffer.alloc(trailerBytes);
+  trailer.writeBigUInt64LE(BigInt(tables.length), 0);
+  trailer.writeBigUInt64LE(BigInt(packed.length), 8);
+  trailer.writeUInt32LE(tablesVersion, 16);
+  trailer.write(magic, trailerBytes - magic.length, "latin1");
+  writeFileSync(tablesOf(executable), Buffer.concat([packed, trailer]));
+  const count = builder.references.reduce((sum, list) => sum + list.length, 0);
+  console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length + trailerBytes} bytes`);
+}

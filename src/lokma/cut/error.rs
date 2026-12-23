@@ -1,0 +1,27 @@
+//! Why a runtime could not be laid out anew.
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("the runtime is not an ELF executable for x86-64")]
+    NotAnExecutable,
+    #[error("the runtime carries no tables for a cut")]
+    NoTables,
+    #[error("the tables of the runtime have version {0}, this build reads another one")]
+    OtherVersion(u32),
+    #[error("the tables of the runtime end early or contradict themselves")]
+    MalformedTables,
+    #[error("the runtime has no {0}")]
+    Missing(&'static str),
+    #[error("nothing is known about address {0:#x} of the runtime")]
+    UnknownAddress(u64),
+    #[error("{0} bytes do not fit in front of the data of the runtime")]
+    NoRoom(u64),
+    #[error("the reference at {0:#x} does not reach its target any more")]
+    OutOfReach(u64),
+    #[error("the reference at {place:#x} leads to {actual:#x} and not to {expected:#x}")]
+    WrongReference {
+        place: u64,
+        actual: u64,
+        expected: u64,
+    },
+}
