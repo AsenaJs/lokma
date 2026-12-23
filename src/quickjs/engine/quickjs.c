@@ -7823,6 +7823,10 @@ static void js_free_value_rt(JSRuntime *rt, JSValue v)
     case JS_TAG_FUNCTION_BYTECODE:
         {
             JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
+            if (unlikely(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_ASYNC_FUNCTION)) {
+                js_async_function_free0(rt, (JSAsyncFunctionData *)p);
+                break;
+            }
             if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
                 list_del(&p->link);
                 list_add(&p->link, &rt->gc_zero_ref_count_list);
@@ -9001,37 +9005,36 @@ static bool js_is_async_function_frame(JSStackFrame *sf)
     return JS_GC_OBJ_TYPE_ASYNC_FUNCTION == JS_GC_TYPE(sf->cur_gc_obj);
 }
 
+/// The suspended async function that a promise reaction goes on with. Such a handler is no function: it is the state itself,
+/// under the tag of the other value that no script ever sees.
+static inline JSAsyncFunctionData *js_async_handler(JSValueConst handler)
+{
+    if (JS_VALUE_GET_TAG(handler) != JS_TAG_FUNCTION_BYTECODE || JS_GC_TYPE(JS_VALUE_GET_PTR(handler)) != JS_GC_OBJ_TYPE_ASYNC_FUNCTION)
+        return NULL;
+    return JS_VALUE_GET_PTR(handler);
+}
+
 // find the async function that's awaiting a promise from the
 // async funtion in |sf|, or NULL if there is more than one awaiter
 static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
 {
-    JSPromiseFunctionData *fd;
     JSPromiseReactionData *rd;
     JSAsyncFunctionData *s;
     struct list_head *head;
     JSPromiseData *pd;
-    JSObject *p;
 
     if (!js_is_async_function_frame(sf))
         return NULL;
     s = container_of(sf->cur_gc_obj, JSAsyncFunctionData, header);
-    fd = JS_GetOpaque(s->resolving_funcs[0], JS_CLASS_PROMISE_RESOLVE_FUNCTION);
-    if (!fd)
-        return NULL;
-    pd = JS_GetOpaque(fd->promise, JS_CLASS_PROMISE);
+    pd = JS_GetOpaque(s->resolving_funcs[0], JS_CLASS_PROMISE);
     if (!pd || pd->promise_state != JS_PROMISE_PENDING)
         return NULL;
     head = &pd->promise_reactions[0];
     if (list_empty(head) || head->next->next != head) // exactly one awaiter
         return NULL;
     rd = list_entry(head->next, JSPromiseReactionData, link);
-    if (JS_VALUE_GET_TAG(rd->handler) != JS_TAG_OBJECT)
-        return NULL;
-    p = JS_VALUE_GET_OBJ(rd->handler);
-    if (p->class_id != JS_CLASS_ASYNC_FUNCTION_RESOLVE)
-        return NULL;
-    s = p->u.async_function_data;
-    if (!s->is_active)
+    s = js_async_handler(rd->handler);
+    if (!s || !s->is_active)
         return NULL;
     return &s->func_state.frame;
 }
@@ -22753,6 +22756,10 @@ static int js_async_function_resolve_create(JSContext *ctx,
     return 0;
 }
 
+static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueConst resolution, bool is_reject);
+static JSValue js_promise_new_plain(JSContext *ctx);
+static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value);
+
 static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
 {
     bool is_success = true;
@@ -22765,8 +22772,7 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
             is_success = false;
         } else {
             JSValue error = JS_GetException(ctx);
-            ret2 = JS_Call(ctx, s->resolving_funcs[1], JS_UNDEFINED,
-                           1, vc(&error));
+            ret2 = js_promise_settle(ctx, s->resolving_funcs[0], error, true);
             JS_FreeValue(ctx, error);
         resolved:
             if (unlikely(JS_IsException(ret2))) {
@@ -22785,58 +22791,22 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
         s->func_state.frame.cur_sp[-1] = JS_UNDEFINED;
         if (JS_IsUndefined(func_ret)) {
             /* function returned */
-            ret2 = JS_Call(ctx, s->resolving_funcs[0], JS_UNDEFINED,
-                           1, vc(&value));
+            ret2 = js_promise_settle(ctx, s->resolving_funcs[0], value, false);
             JS_FreeValue(ctx, value);
             goto resolved;
         } else {
-            JSValue promise, resolving_funcs[2], resolving_funcs1[2];
-            int i, res;
-
             /* await */
             JS_FreeValue(ctx, func_ret); /* not used */
-            promise = js_promise_resolve(ctx, ctx->promise_ctor,
-                                         1, vc(&value), 0);
-            JS_FreeValue(ctx, value);
-            if (JS_IsException(promise))
-                goto fail;
-            if (js_async_function_resolve_create(ctx, s, resolving_funcs)) {
-                JS_FreeValue(ctx, promise);
-                goto fail;
-            }
-
-            /* Note: no need to create 'thrownawayCapability' as in
-               the spec */
-            for(i = 0; i < 2; i++)
-                resolving_funcs1[i] = JS_UNDEFINED;
-            res = perform_promise_then(ctx, promise,
-                                       vc(resolving_funcs),
-                                       vc(resolving_funcs1));
-            JS_FreeValue(ctx, promise);
-            for(i = 0; i < 2; i++)
-                JS_FreeValue(ctx, resolving_funcs[i]);
-            if (res)
+            if (js_promise_await(ctx, s, value))
                 goto fail;
         }
     }
     return is_success;
 }
 
-static JSValue js_async_function_resolve_call(JSContext *ctx,
-                                              JSValueConst func_obj,
-                                              JSValueConst this_obj,
-                                              int argc, JSValueConst *argv,
-                                              int flags)
+/// What an `await` waited for has settled: the function goes on with `arg`, or throws it.
+static JSValue js_async_function_go_on(JSContext *ctx, JSAsyncFunctionData *s, JSValueConst arg, bool is_reject)
 {
-    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
-    JSAsyncFunctionData *s = p->u.async_function_data;
-    bool is_reject = p->class_id - JS_CLASS_ASYNC_FUNCTION_RESOLVE;
-    JSValueConst arg;
-
-    if (argc > 0)
-        arg = argv[0];
-    else
-        arg = JS_UNDEFINED;
     s->func_state.throw_flag = is_reject;
     if (is_reject) {
         JS_Throw(ctx, js_dup(arg));
@@ -22847,6 +22817,18 @@ static JSValue js_async_function_resolve_call(JSContext *ctx,
     if (!js_async_function_resume(ctx, s))
         return JS_EXCEPTION;
     return JS_UNDEFINED;
+}
+
+static JSValue js_async_function_resolve_call(JSContext *ctx,
+                                              JSValueConst func_obj,
+                                              JSValueConst this_obj,
+                                              int argc, JSValueConst *argv,
+                                              int flags)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+
+    return js_async_function_go_on(ctx, p->u.async_function_data, argc > 0 ? argv[0] : JS_UNDEFINED,
+                                   p->class_id - JS_CLASS_ASYNC_FUNCTION_RESOLVE);
 }
 
 /// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
@@ -22867,9 +22849,10 @@ static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
     s->resolving_funcs[0] = JS_UNDEFINED;
     s->resolving_funcs[1] = JS_UNDEFINED;
 
-    promise = JS_NewPromiseCapability(ctx, s->resolving_funcs);
+    promise = js_promise_new_plain(ctx);
     if (JS_IsException(promise))
         goto fail;
+    s->resolving_funcs[0] = js_dup(promise);
 
     if (async_func_init(ctx, &s->func_state, func_obj, this_obj, argc, argv)) {
     fail:
@@ -59887,6 +59870,10 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
 
     promise_trace(ctx, "promise_reaction_job: is_reject=%d\n", is_reject);
 
+    JSAsyncFunctionData *waiting = js_async_handler(handler);
+    if (waiting)
+        return js_async_function_go_on(ctx, waiting, arg, is_reject);
+
     if (JS_IsUndefined(handler)) {
         if (is_reject) {
             res = JS_Throw(ctx, js_dup(arg));
@@ -59906,7 +59893,9 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
     /* as an extension, we support undefined as value to avoid
        creating a dummy promise in the 'await' implementation of async
        functions */
-    if (!JS_IsUndefined(func)) {
+    if (JS_GetOpaque(func, JS_CLASS_PROMISE)) {
+        res2 = js_promise_settle(ctx, func, res, is_reject);
+    } else if (!JS_IsUndefined(func)) {
         res2 = JS_Call(ctx, func, JS_UNDEFINED, 1, vc(&res));
     } else {
         res2 = JS_UNDEFINED;
@@ -59946,6 +59935,12 @@ void JS_SetDynamicCodeHooks(JSRuntime *rt, const JSDynamicCodeHooks *hooks,
 /// leaves as its handler, in a loop: a program can bind a function any number of times.
 static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
 {
+    JSAsyncFunctionData *waiting = js_async_handler(func);
+    if (waiting) {
+        if (!waiting->is_active)
+            return ctx;
+        func = waiting->func_state.frame.cur_func;
+    }
     while (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(func);
         switch(p->class_id) {
@@ -60143,6 +60138,40 @@ static void js_promise_resolve_function_mark(JSRuntime *rt, JSValueConst val,
     }
 }
 
+/// Resolves or rejects a promise, as the first call of one of its two resolving functions does.
+static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueConst resolution, bool is_reject)
+{
+    JSValueConst args[3];
+    JSValue then;
+
+    if (is_reject || !JS_IsObject(resolution)) {
+        goto done;
+    } else if (js_same_value(ctx, resolution, promise)) {
+        JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
+        goto fail_reject;
+    }
+    then = JS_GetProperty(ctx, resolution, JS_ATOM_then);
+    if (JS_IsException(then)) {
+        JSValue error;
+    fail_reject:
+        error = JS_GetException(ctx);
+        fulfill_or_reject_promise(ctx, promise, error, true);
+        JS_FreeValue(ctx, error);
+    } else if (!JS_IsFunction(ctx, then)) {
+        JS_FreeValue(ctx, then);
+    done:
+        fulfill_or_reject_promise(ctx, promise, resolution, is_reject);
+    } else {
+        args[0] = promise;
+        args[1] = resolution;
+        args[2] = then;
+        JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
+                      3, args);
+        JS_FreeValue(ctx, then);
+    }
+    return JS_UNDEFINED;
+}
+
 static JSValue js_promise_resolve_function_call(JSContext *ctx,
                                                 JSValueConst func_obj,
                                                 JSValueConst this_val,
@@ -60151,9 +60180,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
 {
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
     JSPromiseFunctionData *s;
-    JSValueConst args[3];
     JSValueConst resolution;
-    JSValue then;
     bool is_reject;
 
     s = p->u.promise_function_data;
@@ -60172,32 +60199,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
         printf("\n");
     }
 #endif
-    if (is_reject || !JS_IsObject(resolution)) {
-        goto done;
-    } else if (js_same_value(ctx, resolution, s->promise)) {
-        JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
-        goto fail_reject;
-    }
-    then = JS_GetProperty(ctx, resolution, JS_ATOM_then);
-    if (JS_IsException(then)) {
-        JSValue error;
-    fail_reject:
-        error = JS_GetException(ctx);
-        fulfill_or_reject_promise(ctx, s->promise, error, true);
-        JS_FreeValue(ctx, error);
-    } else if (!JS_IsFunction(ctx, then)) {
-        JS_FreeValue(ctx, then);
-    done:
-        fulfill_or_reject_promise(ctx, s->promise, resolution, is_reject);
-    } else {
-        args[0] = s->promise;
-        args[1] = resolution;
-        args[2] = then;
-        JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
-                      3, args);
-        JS_FreeValue(ctx, then);
-    }
-    return JS_UNDEFINED;
+    return js_promise_settle(ctx, s->promise, resolution, is_reject);
 }
 
 static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
@@ -60263,7 +60265,7 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
     init_list_head(&s->promise_reactions[1]);
     s->promise_result = JS_UNDEFINED;
     JS_SetOpaqueInternal(obj, s);
-    if (js_create_resolving_functions(ctx, resolving_funcs, obj)) {
+    if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -60276,6 +60278,12 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
                          rt->promise_hook_opaque);
     }
     return obj;
+}
+
+/// A promise that only the engine settles, with js_promise_settle(): it has no resolving functions.
+static JSValue js_promise_new_plain(JSContext *ctx)
+{
+    return js_promise_new(ctx, JS_UNDEFINED, NULL);
 }
 
 static JSValue js_promise_constructor(JSContext *ctx, JSValueConst new_target,
@@ -60433,6 +60441,17 @@ static JSValue js_promise_resolve(JSContext *ctx, JSValueConst this_val,
         JS_FreeValue(ctx, ctor);
         if (is_same)
             return js_dup(argv[0]);
+    }
+    if (js_same_value(ctx, this_val, ctx->promise_ctor)) {
+        result_promise = js_promise_new_plain(ctx);
+        if (JS_IsException(result_promise))
+            return result_promise;
+        ret = js_promise_settle(ctx, result_promise, argv[0], is_reject);
+        if (JS_IsException(ret)) {
+            JS_FreeValue(ctx, result_promise);
+            return ret;
+        }
+        return result_promise;
     }
     result_promise = js_new_promise_capability(ctx, resolving_funcs, this_val);
     if (JS_IsException(result_promise))
@@ -60823,6 +60842,24 @@ static __exception int perform_promise_then(JSContext *ctx,
     JSPromiseReactionData *rd_array[2], *rd;
     int i, j;
 
+    if (s->promise_state != JS_PROMISE_PENDING) {
+        JSValueConst args[5];
+        call_promise_rejection_tracker(ctx, promise, true);
+        i = s->promise_state - JS_PROMISE_FULFILLED;
+        args[0] = cap_resolving_funcs[0];
+        args[1] = cap_resolving_funcs[1];
+        args[2] = resolve_reject[i];
+        if (!JS_IsFunction(ctx, args[2]) && !js_async_handler(args[2]))
+            args[2] = JS_UNDEFINED;
+        args[3] = js_bool(i);
+        args[4] = s->promise_result;
+        if (js_enqueue_job(js_job_context(ctx, args[2]), promise_reaction_job,
+                           5, args, ctx->rt->async_context))
+            return -1;
+        s->is_handled = true;
+        return 0;
+    }
+
     rd_array[0] = NULL;
     rd_array[1] = NULL;
     for(i = 0; i < 2; i++) {
@@ -60836,33 +60873,40 @@ static __exception int perform_promise_then(JSContext *ctx,
         for(j = 0; j < 2; j++)
             rd->resolving_funcs[j] = js_dup(cap_resolving_funcs[j]);
         handler = resolve_reject[i];
-        if (!JS_IsFunction(ctx, handler))
+        if (!JS_IsFunction(ctx, handler) && !js_async_handler(handler))
             handler = JS_UNDEFINED;
         rd->handler = js_dup(handler);
         rd->async_context = js_dup(ctx->rt->async_context);
         rd_array[i] = rd;
     }
 
-    if (s->promise_state == JS_PROMISE_PENDING) {
-        for(i = 0; i < 2; i++)
-            list_add_tail(&rd_array[i]->link, &s->promise_reactions[i]);
-    } else {
-        JSValueConst args[5];
-        call_promise_rejection_tracker(ctx, promise, true);
-        i = s->promise_state - JS_PROMISE_FULFILLED;
-        rd = rd_array[i];
-        args[0] = rd->resolving_funcs[0];
-        args[1] = rd->resolving_funcs[1];
-        args[2] = rd->handler;
-        args[3] = js_bool(i);
-        args[4] = s->promise_result;
-        js_enqueue_job(js_job_context(ctx, rd->handler), promise_reaction_job,
-                       5, args, rd->async_context);
-        for(i = 0; i < 2; i++)
-            promise_reaction_data_free(ctx->rt, rd_array[i]);
-    }
+    for(i = 0; i < 2; i++)
+        list_add_tail(&rd_array[i]->link, &s->promise_reactions[i]);
     s->is_handled = true;
     return 0;
+}
+
+/// Lets the async function go on when `value`, which is freed, has settled.
+static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value)
+{
+    JSValueConst handler = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, s);
+    JSValueConst handlers[2] = { handler, handler }, nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
+    JSValue promise;
+    int ret;
+
+    if (!JS_IsObject(value) && !ctx->rt->promise_hook) {
+        JSValueConst args[5] = { JS_UNDEFINED, JS_UNDEFINED, handler, JS_FALSE, value };
+        ret = js_enqueue_job(js_job_context(ctx, handler), promise_reaction_job, 5, args, ctx->rt->async_context);
+        JS_FreeValue(ctx, value);
+        return ret;
+    }
+    promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&value), 0);
+    JS_FreeValue(ctx, value);
+    if (JS_IsException(promise))
+        return -1;
+    ret = perform_promise_then(ctx, promise, handlers, nowhere);
+    JS_FreeValue(ctx, promise);
+    return ret;
 }
 
 static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,
@@ -60889,7 +60933,15 @@ static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,
         link = (JSValueLink){rt->parent_promise, this_val};
         rt->parent_promise = &link;
     }
-    result_promise = js_new_promise_capability(ctx, resolving_funcs, ctor);
+    if (JS_IsUndefined(ctor) || js_same_value(ctx, ctor, ctx->promise_ctor)) {
+        result_promise = js_promise_new_plain(ctx);
+        if (!JS_IsException(result_promise)) {
+            resolving_funcs[0] = js_dup(result_promise);
+            resolving_funcs[1] = js_dup(result_promise);
+        }
+    } else {
+        result_promise = js_new_promise_capability(ctx, resolving_funcs, ctor);
+    }
     if (have_promise_hook)
         rt->parent_promise = link.next;
     JS_FreeValue(ctx, ctor);
