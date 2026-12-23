@@ -327,6 +327,11 @@ bool intl_format_install(JSContext *ctx)
 
 static bool json_fails;
 
+bool lk_language_define_keyed_promises(JSContext *ctx)
+{
+    return true;
+}
+
 bool json_install(JSContext *ctx)
 {
     note("json;");
