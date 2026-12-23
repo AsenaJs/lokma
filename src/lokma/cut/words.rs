@@ -29,6 +29,10 @@ pub struct Needs {
     pub names_without_prefix: Vec<Box<[u8]>>,
 }
 
+/// The names of the global object. The reader follows them to the object and does not report them, so the words in the text of
+/// the program say whether one is read.
+const GLOBAL_OBJECTS: [&[u8]; 4] = [b"globalThis", b"global", b"self", b"window"];
+
 const LISTENS: [&[u8]; 5] = [
     b"p:process.on",
     b"p:process.once",
@@ -102,6 +106,11 @@ impl Words {
             self.add(b"g:", &name);
             if is_made {
                 self.add(b"n:", &name);
+            }
+        }
+        for name in GLOBAL_OBJECTS {
+            if self.has_one_of(&[&[b"q:", name].concat()]) {
+                self.add(b"g:", name);
             }
         }
         if self.has_one_of(&LISTENS) && self.names_a_channel_event(&texts) {
@@ -480,6 +489,16 @@ mod tests {
         assert!(listens("message"));
         assert!(listens("disconnect"));
         assert!(!listens("exit"));
+    }
+
+    #[test]
+    fn the_global_object_counts_by_the_names_in_the_text_of_the_program() {
+        let mut words = Words::default();
+        words.add(b"q:", b"global");
+        assert_eq!(
+            words.finish().unwrap().words,
+            [&b"q:global"[..], b"g:global"]
+        );
     }
 
     #[test]
