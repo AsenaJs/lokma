@@ -18,6 +18,7 @@ static void note(void *opaque, LkUseKind kind, const char *name, size_t length)
 {
     static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!' };
     size_t used = strlen(report);
+    CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
 }
 
@@ -47,6 +48,14 @@ static void read_kind(const char *text, bool is_module)
 static void uses_of(const char *text)
 {
     read_kind(text, true);
+}
+
+/// `body` in the wrapper of a CommonJS file.
+static void uses_of_wrapped(const char *body)
+{
+    char text[1024];
+    snprintf(text, sizeof(text), "(function (exports, require, module, __filename, __dirname) { %s })", body);
+    read_kind(text, false);
 }
 
 static bool has(const char *entry)
@@ -254,6 +263,137 @@ static void texts_are_listed_for_eval(void)
     HAS("\"structuredClone ");
 }
 
+typedef struct Expected {
+    const char *entry;
+    const char *program;
+} Expected;
+
+static void expect_each(void (*read)(const char *), const Expected *cases, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        read(cases[i].program);
+        if (!has(cases[i].entry))
+            printf("     in: %s\n", cases[i].program);
+        HAS(cases[i].entry);
+    }
+}
+
+#define EXPECT_EACH(read, cases) expect_each(read, cases, countof(cases))
+
+static void a_rest_or_arguments_still_fills_the_parameters(void)
+{
+    const Expected cases[] = {
+        { "?", "function load(name, ...rest) { return import.meta.require(name) } export default x => load(x)" },
+        { "*Bun", "function pick(name, ...rest) { return Bun[name] } export default x => pick(x)" },
+        { "@node:net", "function load(name, ...rest) { return import.meta.require(name) } load('node:net')" },
+        { "?", "function load(name) { return arguments.length && import.meta.require(name) } export default x => load(x)" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
+static void a_symbol_joined_with_another_key_can_be_any_name(void)
+{
+    const Expected cases[] = {
+        { "*Bun", "function own(o, k) { return o[k] } own(Bun, Symbol.iterator); own(Bun, log())" },
+        { "*Bun", "export default k => { let key = Symbol.iterator; if (k) key = k; return Bun[key] }" },
+        { "*Bun", "export default x => { const k = x ? Symbol.iterator : 'escapeHTML'; return Bun[k] }" },
+        { "*Bun", "const { iterator } = Symbol; export default x => Bun[x ? iterator : 'escapeHTML']" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
+static void the_module_process_is_process(void)
+{
+    const Expected cases[] = {
+        { "?", "const p = import.meta.require('process'); export default x => p.getBuiltinModule(x)" },
+        { "@node:net", "const p = import.meta.require('node:process'); p.getBuiltinModule('node:net')" },
+        { "@node:net", "process.getBuiltinModule('node:process').getBuiltinModule('node:net')" },
+        { "@node:net", "import * as p from 'node:process'; p.default.getBuiltinModule('node:net')" },
+        { "*process", "import * as p from 'node:process'; log(p.default)" },
+        { "*process", "function own() { return import.meta.require('process') } export default x => own().getBuiltinModule(x)" },
+        { "*process", "function own() { return process.getBuiltinModule('node:process') } export default x => own().getBuiltinModule(x)" },
+        { "*process", "const p = await import('node:process'); export default x => p.getBuiltinModule(x)" },
+        { "*process", "export { default as p } from 'node:process'" },
+        { "*process", "export * as p from 'process'" },
+        { "*process", "export * from 'node:process'" },
+    };
+    EXPECT_EACH(uses_of, cases);
+    uses_of("export * from 'node:path'; export { join } from 'node:path'");
+    HAS_NOT("*process");
+}
+
+static void whatever_is_named_like_require_loads_modules(void)
+{
+    const Expected modules[] = {
+        { "?", "export default x => require(x)" },
+        { "?", "log(require)" },
+        { "?", "export default x => process.mainModule.require(x)" },
+        { "@node:net", "process.mainModule.require('node:net')" },
+        { "?", "export default x => new import.meta.require(x)" },
+        { "@node:net", "new import.meta.require('node:net')" },
+    };
+    EXPECT_EACH(uses_of, modules);
+    const Expected scripts[] = {
+        { "?", "require.main.require(__filename + 'x')" },
+        { "@net", "require.main.require('net')" },
+        { "?", "module.parent.require(exports.x)" },
+        { "?", "module.constructor._load(exports.x)" },
+    };
+    EXPECT_EACH(uses_of_wrapped, scripts);
+}
+
+static void a_module_object_that_gets_away_can_load_any(void)
+{
+    const Expected scripts[] = {
+        { "?", "exports.a = module.constructor" },
+        { "?", "exports.a = module.parent.parent" },
+        { "?", "exports.a = module.children" },
+        { "?", "exports.a = require.main" },
+        { "?", "require.cache[exports.x]" },
+        { "?", "exports.a = process.mainModule" },
+        { "?", "exports.a = process.mainModule.constructor" },
+    };
+    EXPECT_EACH(uses_of_wrapped, scripts);
+    uses_of_wrapped("if (require.main === module) exports.a = require.main.filename + module.parent.id");
+    HAS_NOT("?");
+    uses_of("log(import.meta.main)");
+    HAS_NOT("?");
+}
+
+static void a_wrapper_that_reads_its_arguments_hands_on_require(void)
+{
+    uses_of_wrapped("arguments[1](exports.x)");
+    HAS("?");
+    read_kind("(function (exports, require, module, ...rest) { exports.a = 1 })", false);
+    HAS("?");
+}
+
+static void value_of_returns_its_object(void)
+{
+    uses_of("export default x => globalThis.valueOf().Bun[x]");
+    HAS("*");
+    uses_of("log(Bun.valueOf())");
+    HAS("*Bun");
+}
+
+static void an_assignment_inside_with_is_not_followed(void)
+{
+    const Expected scripts[] = {
+        { "?", "var x; with (exports) { x = String(1) } require(x)" },
+        { "?", "(function (name) { with (exports) { name = String(1) } require(name) })('fs')" },
+        { "?", "var x; (function () { with (exports) { x = String(1) } })(); require(x)" },
+        { "*Bun", "var x = Bun; with (exports) { x = 1 }" },
+    };
+    EXPECT_EACH(uses_of_wrapped, scripts);
+}
+
+static void an_empty_name_is_still_a_text(void)
+{
+    uses_of("globalThis['']");
+    uses_of("const { '': held } = globalThis; log(held)");
+    HAS("=");
+}
+
 static void follows_every_kind_of_jump(void)
 {
     uses_of("export default async function (items) { let found; for (const item of items) { try { if (item) continue; found = await item; } catch { break } finally { log(found) } } for await (const x of items) { if (x) return Bun.nanoseconds() } switch (items) { case 1: return process.pid; default: return found ?? Bun.main } }");
@@ -282,4 +422,13 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "a computed import is told apart", a_computed_import_is_told_apart },
     { "an import of process is process", an_import_of_process_is_process },
     { "texts are listed for eval", texts_are_listed_for_eval },
+    { "a rest or arguments still fills the parameters", a_rest_or_arguments_still_fills_the_parameters },
+    { "a symbol joined with another key can be any name", a_symbol_joined_with_another_key_can_be_any_name },
+    { "the module process is process", the_module_process_is_process },
+    { "whatever is named like require loads modules", whatever_is_named_like_require_loads_modules },
+    { "a module object that gets away can load any", a_module_object_that_gets_away_can_load_any },
+    { "a wrapper that reads its arguments hands on require", a_wrapper_that_reads_its_arguments_hands_on_require },
+    { "value of returns its object", value_of_returns_its_object },
+    { "an assignment inside with is not followed", an_assignment_inside_with_is_not_followed },
+    { "an empty name is still a text", an_empty_name_is_still_a_text },
     { "follows every kind of jump", follows_every_kind_of_jump })
