@@ -40587,6 +40587,16 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         }
     }
 
+    if (fd->is_eval && func_type == JS_PARSE_FUNC_STATEMENT) {
+        int idx = find_var_in_scope(ctx, fd, func_name, fd->scope_level);
+        if (idx >= 0 && fd->vars[idx].is_lexical &&
+            (fd->vars[idx].var_kind == JS_VAR_NORMAL || fd->vars[idx].var_kind == JS_VAR_USING)) {
+            js_parse_error_redefinition(s, func_name, JS_VAR_DEF_FUNCTION_DECL);
+            JS_FreeAtom(ctx, func_name);
+            return -1;
+        }
+    }
+
     if (func_type == JS_PARSE_FUNC_VAR) {
         if (!fd->is_strict_mode
         && func_kind == JS_FUNC_NORMAL

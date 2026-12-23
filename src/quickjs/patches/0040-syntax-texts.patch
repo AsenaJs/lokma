@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -12537,7 +12537,7 @@
+@@ -12546,7 +12546,7 @@
  
  static JSValue JS_ThrowSyntaxErrorVarRedeclaration(JSContext *ctx, JSAtom prop)
  {
@@ -9,7 +9,7 @@
  }
  
  /* flags is 0, DEFINE_GLOBAL_LEX_VAR or DEFINE_GLOBAL_FUNC_VAR */
-@@ -24562,49 +24562,73 @@
+@@ -24571,49 +24571,73 @@
  
  static __exception int next_token(JSParseState *s);
  
@@ -106,7 +106,7 @@
  static int js_parse_error_reserved_identifier(JSParseState *s)
  {
      char buf1[ATOM_GET_STR_BUF_SIZE];
-@@ -26584,14 +26608,46 @@
+@@ -26593,14 +26617,46 @@
  typedef enum {
      JS_VAR_DEF_WITH,
      JS_VAR_DEF_LET,
@@ -153,7 +153,7 @@
  static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                        JSVarDefEnum var_def_type)
  {
-@@ -26605,6 +26661,7 @@
+@@ -26614,6 +26670,7 @@
          break;
  
      case JS_VAR_DEF_LET:
@@ -161,7 +161,7 @@
      case JS_VAR_DEF_CONST:
      case JS_VAR_DEF_USING:
      case JS_VAR_DEF_FUNCTION_DECL:
-@@ -26627,7 +26684,7 @@
+@@ -26636,7 +26693,7 @@
                  if (fd->scope_level == fd->body_scope) {
                  redef_lex_error:
                      /* redefining a scoped var in the same scope: error */
@@ -170,7 +170,7 @@
                  }
              }
          }
-@@ -26636,11 +26693,11 @@
+@@ -26645,11 +26702,11 @@
              fd->scope_level == fd->body_scope &&
              find_arg(ctx, fd, name) >= 0) {
              /* lexical variable redefines a parameter name */
@@ -184,7 +184,7 @@
          }
  
          if (fd->is_global_var) {
-@@ -26648,7 +26705,7 @@
+@@ -26657,7 +26714,7 @@
              hf = find_global_var(fd, name);
              if (hf && is_child_scope(ctx, fd, hf->scope_level,
                                       fd->scope_level)) {
@@ -193,7 +193,7 @@
              }
          }
  
-@@ -26689,11 +26746,12 @@
+@@ -26698,11 +26755,12 @@
          break;
  
      case JS_VAR_DEF_VAR:
@@ -207,7 +207,7 @@
          }
          if (fd->is_global_var) {
              JSGlobalVar *hf;
-@@ -27934,7 +27992,7 @@
+@@ -27943,7 +28001,7 @@
                  emit_atom(s, name);
              }
              s->cur_func = s->cur_func->parent;
@@ -216,7 +216,7 @@
                  goto fail;
          } else {
              JSParseFunctionEnum func_type;
-@@ -28093,7 +28151,7 @@
+@@ -28102,7 +28160,7 @@
  
      /* the class statements have a block level scope */
      if (class_var_name != JS_ATOM_NULL) {
@@ -225,7 +225,7 @@
              goto fail;
          emit_op(s, OP_scope_put_var_init);
          emit_atom(s, class_var_name);
-@@ -29419,12 +29477,8 @@
+@@ -29428,12 +29486,8 @@
                  return -1;
          }
          if (is_meta) {
@@ -240,7 +240,7 @@
              if (!s->is_module)
                  return js_parse_error(s, "import.meta is only valid inside modules.");
              if (next_token(s))
-@@ -29464,10 +29518,7 @@
+@@ -29473,10 +29527,7 @@
          }
          break;
      default:
@@ -252,7 +252,7 @@
      }
  
      optional_chaining_label = -1;
-@@ -31123,7 +31174,7 @@
+@@ -31138,7 +31189,7 @@
                  if (js_parse_destructuring_element(s, tok, false, true, skip_bits & SKIP_HAS_ELLIPSIS, true, export_flag) < 0)
                      return -1;
              } else {
@@ -261,7 +261,7 @@
              }
          }
          if (s->token.val != ',')
-@@ -31301,7 +31352,7 @@
+@@ -31316,7 +31367,7 @@
                      return -1;
                  has_destructuring = true;
              } else {
@@ -270,7 +270,7 @@
              }
              var_name = JS_ATOM_NULL;
          } else {
-@@ -31662,7 +31713,7 @@
+@@ -31680,7 +31731,7 @@
          if (js_parse_expr(s))
              goto fail;
          emit_op(s, OP_throw);
@@ -279,7 +279,7 @@
              goto fail;
          break;
      case TOK_AWAIT:
-@@ -31708,7 +31759,7 @@
+@@ -31726,7 +31777,7 @@
              goto fail;
          if (js_parse_var(s, PF_IN_ACCEPTED, tok, /*export_flag*/false))
              goto fail;
@@ -288,7 +288,7 @@
              goto fail;
          break;
      case TOK_IF:
-@@ -40500,13 +40551,15 @@
+@@ -40521,13 +40572,25 @@
          func_name = JS_DupAtom(ctx, func_name);
      }
  
@@ -304,10 +304,20 @@
 +        if (hf && hf->scope_level == fd->scope_level &&
 +            (fd->eval_type == JS_EVAL_TYPE_MODULE || hf->is_lexical)) {
 +            js_parse_error_redefinition(s, func_name, JS_VAR_DEF_FUNCTION_DECL);
++            JS_FreeAtom(ctx, func_name);
++            return -1;
++        }
++    }
++
++    if (fd->is_eval && func_type == JS_PARSE_FUNC_STATEMENT) {
++        int idx = find_var_in_scope(ctx, fd, func_name, fd->scope_level);
++        if (idx >= 0 && fd->vars[idx].is_lexical &&
++            (fd->vars[idx].var_kind == JS_VAR_NORMAL || fd->vars[idx].var_kind == JS_VAR_USING)) {
++            js_parse_error_redefinition(s, func_name, JS_VAR_DEF_FUNCTION_DECL);
              JS_FreeAtom(ctx, func_name);
              return -1;
          }
-@@ -40532,7 +40585,7 @@
+@@ -40553,7 +40616,7 @@
              hf = find_global_var(fd, func_name);
              /* XXX: should check scope chain */
              if (hf && hf->scope_level == fd->scope_level) {
@@ -316,7 +326,7 @@
                  JS_FreeAtom(ctx, func_name);
                  return -1;
              }
-@@ -40987,7 +41040,7 @@
+@@ -41009,7 +41072,7 @@
              }
          } else {
              if (!s->cur_func->is_global_var) {
@@ -325,7 +335,7 @@
  
                  if (var_idx < 0)
                      goto fail;
-@@ -45966,12 +46019,33 @@
+@@ -45989,12 +46052,33 @@
      return JS_EXCEPTION;
  }
  
@@ -360,7 +370,7 @@
      JSValue name = JS_UNDEFINED;
  
      if (!JS_IsFunction(ctx, this_val))
-@@ -46026,7 +46100,9 @@
+@@ -46049,7 +46133,9 @@
          if (JS_IsUndefined(name) && p->class_id != JS_CLASS_PROXY)
              name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
          if (JS_IsUndefined(name))

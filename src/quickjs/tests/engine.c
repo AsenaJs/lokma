@@ -145,6 +145,10 @@ static void syntax_errors_speak_as_in_bun(void)
         { "(function () { let a; { var a } })", "Cannot declare a var variable that shadows a let/const/class variable: 'a'." },
         { "(function (a) { const a = 1 })", "Cannot declare a const variable twice: 'a'." },
         { "let q; function q() {}", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(0, eval)('let q; function q() {}')", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "eval('const q = 1; function q() {}')", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(function () { 'use strict'; eval('class q {} function q() {}') })()", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
+        { "(0, eval)('function q() {} let q')", "Cannot declare a let variable twice: 'q'." },
         { "(function () { let q; function q() {} })", "Cannot declare a function that shadows a let/const/class/function variable 'q'." },
         { "import.defers('a')", "Unexpected identifier 'defers'. \"import.\" can only be followed with meta, defer or source." },
     };
@@ -160,6 +164,7 @@ static void syntax_errors_speak_as_in_bun(void)
         JS_FreeValue(ctx, error);
     }
     CHECK(holds("(0, eval)('var a; function a() {} function a() {} var a; 1') === 1"));
+    CHECK(holds("[0, eval].every(run => (run || (text => eval(text)))('let q; { function q() {} } if (1) { function q() {} } { let r } function r() {} function r() {} 1') === 1)"));
     CHECK(holds("String(Math.max) === 'function max() { [native code] }'"));
     CHECK(holds("String(function f() {}.bind()) === 'function f() { [native code] }'"));
     CHECK(holds("String(new Proxy(function x() {}, {})) === 'function ProxyObject() { [native code] }'"));
