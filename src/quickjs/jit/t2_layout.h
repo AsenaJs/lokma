@@ -1,7 +1,27 @@
 /// What the machine code of t2_stencils.h knows about the engine: where fields lie, and numbers that are part of it. stencils.ts writes the
 /// value of each line into t2_stencils.h, and an engine that says otherwise does not compile. An operation of t2_ops.h that uses more of the
 /// engine needs a line more.
+/// Flags are bit fields, and `offsetof` says nothing about those. So the operations read them with these masks, and t2_check_flags() asks
+/// the compiler whether the engine still has them there. Those of an object lie in the 16 bits before its class. The length of a text lies
+/// in the first 32 bits, what kind of name it is, if it is one, at the end of the next 32. An operation that reads one more flag needs a
+/// mask here and a line there.
+#ifndef T2_MASKS
+#define T2_MASKS
+#define T2_FLAGS_AT (offsetof(JSObject, class_id) - sizeof(uint16_t))
+#define T2_FLAGS_OF(object) (*(const uint16_t *)((const char *)(object) + T2_FLAGS_AT))
+#define T2_IS_PROTOTYPE 0x0001
+#define T2_IS_EXTENSIBLE 0x0002
+#define T2_IS_HTMLDDA 0x0100
+#define T2_LENGTH_OF(text) (*(const uint32_t *)(text) & T2_LENGTH)
+#define T2_LENGTH 0x7fffffff
+#define T2_NAME_AT sizeof(uint32_t)
+#define T2_NAME 0xc0000000u
+#define T2_TEXT_NAME 0x40000000u
+#define T2_IS_NAME(text) ((*(const uint32_t *)((const char *)(text) + T2_NAME_AT) & T2_NAME) == T2_TEXT_NAME)
+#endif
+
 #define T2_LAYOUT(X) \
+    X(T2_FLAGS_AT) X(T2_IS_PROTOTYPE) X(T2_IS_EXTENSIBLE) X(T2_IS_HTMLDDA) X(T2_LENGTH) X(T2_NAME_AT) X(T2_NAME) X(T2_TEXT_NAME) \
     X(sizeof(JSValue)) \
     X(offsetof(JSValue, u)) \
     X(offsetof(JSValue, tag)) \
@@ -30,9 +50,15 @@
     X(offsetof(T2Way, holder)) \
     X(offsetof(T2Way, next_shape)) \
     X(offsetof(T2Way, offset)) \
-    X(offsetof(T2Way, atom)) \
+    X(sizeof(T2Known)) \
+    X(offsetof(T2Known, shape)) \
+    X(offsetof(T2Known, holder)) \
+    X(offsetof(T2Known, key)) \
+    X(offsetof(T2Known, offset)) \
+    X(offsetof(T2Known, atom)) \
+    X(T2_LOOKUPS) \
     X(offsetof(JSContext, rt)) \
-    X(offsetof(JSRuntime, atom_array)) \
+    X(offsetof(JSRuntime, t2_lookups)) \
     X(offsetof(JSShape, proto)) \
     X(offsetof(JSShape, prop_size)) \
     X(offsetof(JSShape, prop_count)) \

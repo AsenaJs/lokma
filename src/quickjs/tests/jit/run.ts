@@ -89,6 +89,7 @@ const EXPECTED: Record<string, RegExp> = {
   "edges.js": /^all right\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
   "promises.js": /^the order of Bun\n$/,
+  "properties.js": /^nothing wrong with the properties\n$/,
   "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
   "workers.js": /: the same\n$/,
 };

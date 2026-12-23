@@ -1,9 +1,9 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -19130,15 +19130,7 @@
-         }
+@@ -19131,15 +19131,7 @@
      }
  
+ general:
 -    gpn_flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY;
 -    if (p->is_exotic) {
 -        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;

@@ -21,6 +21,11 @@ static const char corners[] = {
     , 0
 };
 
+static const char properties[] = {
+#embed "jit/properties.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
 enum { PROGRAMS = 150 };
@@ -106,18 +111,126 @@ static void same_programs(uint32_t first)
     translate_after(1);
 }
 
-static void nothing_is_wrong_in_the_corners(void)
+static void says_with_each_setting(const char *script, const char *name, const char *right)
 {
     static const uint32_t settings[] = { NEVER, 1, 2, 7 };
+    rt->keeps_shapes = true;
     for (size_t i = 0; i < countof(settings); i++) {
-        char *seen = seen_by(settings[i], corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
-        bool is_right = seen && !strcmp(seen, "nothing wrong in the corners");
+        char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_MODULE, 0, 0);
+        bool is_right = seen && !strcmp(seen, right);
         CHECK(is_right);
         if (seen && !is_right)
             printf("     translated after %u calls:\n%s\n", settings[i], seen);
         free(seen);
     }
     translate_after(1);
+}
+
+static void nothing_is_wrong_in_the_corners(void)
+{
+    says_with_each_setting(corners, "corners.js", "nothing wrong in the corners");
+}
+
+static void nothing_is_wrong_with_the_properties(void)
+{
+    says_with_each_setting(properties, "properties.js", "nothing wrong with the properties");
+}
+
+/// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
+/// is read by the machine code alone, and `patience` counts down there alone.
+static void the_machine_code_asks_the_table(void)
+{
+    js("globalThis.kinds = [{ a: 1, b: 2 }, { c: 0, a: 1, b: 2 }]; globalThis.read = o => o.a; globalThis.pick = (o, k) => o[k]; globalThis.knows = (o, k) => k in o; undefined");
+    CHECK(holds("for (let i = 0; i < 8; i++) for (const o of kinds) { read(o); pick(o, 'a'); knows(o, 'a'); } true"));
+    JSAtom a = JS_NewAtom(ctx, "a");
+    JSShape *shape = JS_VALUE_GET_OBJ(lk_decode(js("kinds[1]")))->shape;
+    T2Known *known = t2_known(rt, shape, rt->atom_array[a]);
+    for (int i = 0; i < 8 && !t2_is_known(known, shape, rt->atom_array[a]); i++)
+        t2_look(rt, shape, rt->atom_array[a]);
+    CHECK(t2_is_known(known, shape, rt->atom_array[a]));
+    T2Code *code = JS_VALUE_GET_OBJ(lk_decode(js("read")))->u.func.function_bytecode->t2;
+    CHECK(code != NULL && code->ic_count == 1);
+    if (!code || code->ic_count != 1) {
+        JS_FreeAtom(ctx, a);
+        return;
+    }
+    uint8_t before = code->ics[0].patience;
+    known->offset += sizeof(JSProperty);
+    CHECK(holds("read(kinds[1]) === 2 && read(kinds[0]) === 1 && pick(kinds[1], 'a') === 2"));
+    CHECK(code->ics[0].patience == before - 1);
+    known->offset -= sizeof(JSProperty);
+    known->atom |= T2_ABSENT;
+    CHECK(holds("!knows(kinds[1], 'a') && knows(kinds[0], 'a')"));
+    known->atom &= ~T2_ABSENT;
+    JS_FreeAtom(ctx, a);
+    js("delete globalThis.kinds; delete globalThis.read; delete globalThis.pick; delete globalThis.knows");
+}
+
+static const T2Code *code_of(const char *function)
+{
+    return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
+}
+
+/// The first object of a literal tells its place the shape, the second one is born with it: its definitions find the name and only store.
+static void a_literal_is_born_with_its_shape(void)
+{
+    js("globalThis.point = (x, y, z) => ({ x, y, z }); undefined");
+    CHECK(holds("point(1, 2, 3).z === 3"));
+    const T2Code *code = code_of("point");
+    CHECK(code != NULL && code->ic_count == 4);
+    if (!code || code->ic_count != 4)
+        return;
+    const JSShape *ends = code->ics[0].way.shape;
+    CHECK(ends != NULL && ends->prop_count == 3 && code->ics[1].way.next_shape != NULL);
+    CHECK(holds("point(4, 5, 6).y === 5"));
+    for (int i = 1; i < 4; i++)
+        CHECK(code->ics[i].way.shape == ends && !code->ics[i].way.next_shape && code->ics[i].way.offset == (i - 1) * sizeof(JSProperty));
+    CHECK(holds("JSON.stringify(point(7, 8, 9)) === '{\"x\":7,\"y\":8,\"z\":9}'"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("point(1, 2, 3)")))->shape == ends);
+    js("delete globalThis.point");
+}
+
+static const JSShape *next_shape_of(const JSObject *proto)
+{
+    return find_hashed_shape_proto(rt, (JSObject *)proto, false);
+}
+
+static JSObject *object_of(const char *source)
+{
+    return JS_VALUE_GET_OBJ(lk_decode(js(source)));
+}
+
+/// Three of four of the last 64 decide with how much room the next ones are born, and after 4,096 births it has to be earned anew.
+static void a_class_earns_its_room(void)
+{
+    rt->keeps_shapes = true;
+    js("globalThis.Five = class { constructor(n = 5) { for (let i = 0; i < n; i++) this['f' + i] = i; } }; globalThis.make = (count, size) => { for (let i = 0; i < count; i++) globalThis.last = new Five(size(i)); }; undefined");
+    const JSObject *proto = object_of("Five.prototype");
+    js("make(8, i => 16); make(120, i => 2)");
+    CHECK(next_shape_of(proto)->room == 0);
+    js("make(1000, i => i % 10 ? 2 : 16)");
+    CHECK(next_shape_of(proto)->room == 0);
+    js("make(130, i => i % 5 ? 5 : 2)");
+    CHECK(next_shape_of(proto)->room == 6 && next_shape_of(proto)->prop_size == 6);
+    js("globalThis.wide = new Five(2); undefined");
+    CHECK(object_of("wide")->shape->prop_size == 6);
+    CHECK(holds("JSON.stringify(new Five()) === JSON.stringify({ f0: 0, f1: 1, f2: 2, f3: 3, f4: 4 })"));
+    js("make(4096, i => 2)");
+    CHECK(next_shape_of(proto)->room == 0 && object_of("last")->shape->prop_size == JS_PROP_INITIAL_SIZE && object_of("wide")->shape->prop_size == 6);
+    js("make(130, i => 5); make(130, i => 11)");
+    CHECK(next_shape_of(proto)->room == 13 && object_of("last")->shape->prop_size == 13);
+    js("const from = []; for (let i = 0; i < 200; i++) from.push({ a: i, b: 1, c: 2, d: 3, e: 4 }); undefined");
+    CHECK(next_shape_of(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))->room == 0);
+    JSContext *other = JS_NewContext(rt);
+    static const char grown[] = "const list = []; for (let i = 0; i < 200; i++) { const o = {}; o.a = 1; o.b = 2; o.c = 3; o.d = 4; list.push(o); } list";
+    JSValue list = JS_Eval(other, grown, sizeof(grown) - 1, "other.js", JS_EVAL_TYPE_GLOBAL);
+    int64_t length = 0;
+    CHECK(!JS_IsException(list) && !JS_GetLength(other, list, &length) && length == 200);
+    JS_FreeValue(other, JS_GetException(other));
+    JS_FreeValue(other, list);
+    CHECK(find_hashed_shape_proto(rt, JS_VALUE_GET_OBJ(other->class_proto[JS_CLASS_OBJECT]), false)->room == 0);
+    JS_FreeContext(other);
+    js("delete globalThis.Five; delete globalThis.make; delete globalThis.last; delete globalThis.wide");
 }
 
 static void the_programs_of_every_run(void)
@@ -337,5 +450,9 @@ RUN_TESTS(
     { "without new code", without_new_code },
 #endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
+    { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
+    { "the machine code asks the table", the_machine_code_asks_the_table },
+    { "a literal is born with its shape", a_literal_is_born_with_its_shape },
+    { "a class earns its room", a_class_earns_its_room },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })
