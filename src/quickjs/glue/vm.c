@@ -938,9 +938,13 @@ static void vm_collect(JSRuntime *rt)
         return;
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
+    if (unlikely(lk_collection_observer))
+        lk_collection_observer(rt, false);
     JS_RunGC(rt);
     lk_scope_close(runtime, mark);
     vm_begin_cycle(rt, vm);
+    if (unlikely(lk_collection_observer))
+        lk_collection_observer(rt, true);
 }
 
 /// The engine sets the threshold anew when it collects by itself, so another threshold means another cycle.
