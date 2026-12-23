@@ -754,6 +754,9 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--trim-locales <STR>...          Keep only these locales, such as en,de-AT. Implies --trim"
         ),
         parse_param!(
+            "--pack                           Compress the executable. It unpacks itself each time it starts. Linux x64. Requires --compile"
+        ),
+        parse_param!(
             "--no-trim                        Keep the whole runtime in the executable, with bunfig.toml and BUN_BE_BUN. Without this flag, --compile trims"
         ),
         parse_param!(

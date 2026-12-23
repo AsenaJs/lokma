@@ -3,7 +3,7 @@
 
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
-use bun_core::{Global, Ordinal, Output, ZBox};
+use bun_core::{Fd, Global, Ordinal, Output, ZBox};
 use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::TrimRequest;
@@ -12,8 +12,93 @@ use bun_standalone_graph::with_executable_image;
 use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
 use lokma_compile_defaults::{Choice, Flags, NO_FILE, Obstacle, Proof, Seen};
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::api::js_bundler::js_bundler::CompileOptions;
 use crate::cli::command::Context;
+
+/// `--pack` of this process's build.
+static PACKS: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    static lokma_pack_starter: [u8; 0];
+    static lokma_pack_starter_end: [u8; 0];
+}
+
+/// The starter of packed programs, which `src/quickjs/pack_starter.c` holds. Empty where this `bun` cannot pack. Both
+/// symbols bound one object in the read-only data, and the first is not behind the second, so the slice between them is
+/// sound.
+fn starter() -> &'static [u8] {
+    let start = (&raw const lokma_pack_starter).cast::<u8>();
+    let end = (&raw const lokma_pack_starter_end).cast::<u8>();
+    unsafe { core::slice::from_raw_parts(start, end.addr() - start.addr()) }
+}
+
+fn note_packing(args: &bun_clap::Args<bun_clap::Help>, compiles: bool, target: &CompileTarget) {
+    if !args.flag(b"--pack") {
+        return;
+    }
+    if !compiles {
+        Output::err_generic("--pack requires --compile", ());
+        Global::exit(1);
+    }
+    if !target.is_default() || starter().is_empty() || args.option(b"--target") == Some(b"browser")
+    {
+        Output::err_generic("--pack is not there yet for this target, only for Linux x64", ());
+        Global::exit(1);
+    }
+    PACKS.store(true, Ordering::Relaxed);
+}
+
+/// What the program has to know about being packed.
+pub(crate) fn flags_of_packing() -> StandaloneFlags {
+    match PACKS.load(Ordering::Relaxed) {
+        true => StandaloneFlags::PACKED,
+        false => StandaloneFlags::default(),
+    }
+}
+
+/// Puts the packed form of the executable in its place, if the build asked for `--pack`.
+pub(crate) fn pack_if_asked(folder: Fd, outfile: &[u8]) {
+    if !PACKS.load(Ordering::Relaxed) {
+        return;
+    }
+    match pack_file(folder, outfile) {
+        Ok((plain, packed)) => bun_core::pretty!(
+            "    <green>pack<r>  <b><blue>{}<r>  {} to {}. It needs /proc and memory that may be made executable, and perf and gdb cannot read it\n",
+            bstr::BStr::new(outfile),
+            bun_core::fmt::size(plain, Default::default()),
+            bun_core::fmt::size(packed, Default::default()),
+        ),
+        Err(why) => {
+            Output::err_generic(
+                "--pack failed for {}: {}",
+                (bstr::BStr::new(outfile), bstr::BStr::new(&why)),
+            );
+            Global::exit(1);
+        }
+    }
+}
+
+/// The sizes of the file before and after.
+fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
+    let failed = |error: bun_sys::Error| error.name().to_vec();
+    let program = bun_sys::File::read_from(folder, outfile).map_err(failed)?;
+    let packed = lokma_pack::pack(&program, starter()).map_err(|error| error.message().as_bytes().to_vec())?;
+    let written = ZBox::from_vec_with_nul([outfile, b".packing"].concat());
+    let target = ZBox::from_bytes(outfile);
+    let file = bun_sys::File::openat(
+        folder,
+        written.as_bytes(),
+        bun_sys::O::WRONLY | bun_sys::O::CREAT | bun_sys::O::TRUNC,
+        0o755,
+    )
+    .map_err(failed)?;
+    file.write_all(&packed).map_err(failed)?;
+    drop(file);
+    bun_sys::renameat(folder, &written, folder, &target).map_err(failed)?;
+    Ok((program.len(), packed.len()))
+}
 
 /// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
 /// cuts what the program does not reach if it can prove that no code arrives.
@@ -38,6 +123,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     };
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
+    note_packing(args, options.compile, target);
     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
         Err(refusal) => {
             Output::err_generic("{}", format_args!("{}", refusal.message()));

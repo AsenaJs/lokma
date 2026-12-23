@@ -1226,6 +1226,8 @@ bitflags::bitflags! {
         const HAS_LINKED_BYTECODE_PAYLOAD   = 1 << 13;
         /// After the linked-payload record: the record of the program compiled ahead of time (`compiled_program.rs`).
         const HAS_COMPILED_PROGRAM          = 1 << 14;
+        /// The executable unpacks itself: its pages are no file's, so none of them may be dropped.
+        const PACKED                        = 1 << 15;
         // _padding: u17
     }
 }
@@ -3628,7 +3630,7 @@ impl StandaloneModuleGraph {
     /// `bun build` interleaves bytecode with the source text).
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
     fn source_text_pages(&self) -> Option<(usize, usize)> {
-        if !self.flags.contains(Flags::SOURCE_TEXT_CONTIGUOUS) {
+        if !self.flags.contains(Flags::SOURCE_TEXT_CONTIGUOUS) || self.flags.contains(Flags::PACKED) {
             return None;
         }
         let (lo, hi) = address_span(

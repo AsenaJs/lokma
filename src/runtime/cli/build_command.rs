@@ -992,7 +992,7 @@ impl BuildCommand {
                     if !ctx.bundler_options.compile_autoload_package_json {
                         flags |= Flags::DISABLE_AUTOLOAD_PACKAGE_JSON;
                     }
-                    flags
+                    flags | super::lokma_compile::flags_of_packing()
                 };
                 let mut trim_lines = Vec::new();
                 let trim_plan = match plan_bundle_trimming(
@@ -1065,6 +1065,7 @@ impl BuildCommand {
                     Output::print_errorln(format_args!("{}", bstr::BStr::new(err.slice())));
                     Global::exit(1);
                 }
+                super::lokma_compile::pack_if_asked(root_dir.fd, outfile);
 
                 // Write external sourcemap files next to the compiled executable.
                 // With --splitting, there can be multiple .map files (one per chunk).

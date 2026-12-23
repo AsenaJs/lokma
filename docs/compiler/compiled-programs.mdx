@@ -46,3 +46,19 @@ sealed: left out Sqlite, Sql, Valkey, ...; kept because of an access that could 
 | `import(name)`                                                  | Nothing: it names a file that is part of the program              |
 
 Code that reaches a removed part anyway, such as a string passed to `eval`, gets an `Error` with the code `ERR_FEATURE_REMOVED` that names the part.
+
+## A smaller file: `--pack`
+
+```bash terminal icon="terminal"
+bun build --compile --pack ./server.ts
+```
+
+The file holds the program compressed with zstd, behind a small starter. At each start the program is unpacked in memory to the addresses that it was linked for, so `process.execPath`, `fork()`, `cluster` and workers work as without `--pack`. Linux x64 only.
+
+It costs time at every start, and the unpacked program is memory of the process: the system doesn't share it between processes and can't drop it. It does not work where:
+
+- `perf` or `gdb` should read the program: they see only the starter.
+- `/proc` is not mounted.
+- memory must not be made executable, as with the SELinux boolean `deny_execmem`.
+
+A file on a file system that is mounted with `noexec` cannot be started, packed or not.

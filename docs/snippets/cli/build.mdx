@@ -366,6 +366,10 @@ Builds [a package to publish](/compiler/libraries#publish-a-package-with-its-typ
   Experimental
 </ParamField>
 
+<ParamField path="--pack" type="boolean">
+  Compress the executable. It unpacks itself in memory each time it starts. Linux x64
+</ParamField>
+
 <ParamField path="--no-trim" type="boolean">
   Keep the whole runtime in the executable, with <code>bunfig.toml</code> and <code>BUN_BE_BUN=1</code>. Without this
   flag, <code>--compile</code> trims
