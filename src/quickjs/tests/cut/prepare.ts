@@ -34,6 +34,8 @@ takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
 takes('typeof globalThis < "u"', []);
 takes("if (value === globalThis || globalThis !== other) run()", []);
 takes("options.globalThis.fetch", [], ["fetch"]);
+takes('var known = new Set(["Intl", "Map"]);', ["Set"]);
+takes('say("in " + Intl + " it is");', ["say", "Intl"]);
 for (const text of [
   "context = globalThis;",
   "ObjectGetOwnPropertyNames(globalThis)",
@@ -184,6 +186,8 @@ for (const name of [
   "lk_module_mock_original_builtin",
   "lk_module_mock_evict_loaded",
   "module_mock_evict_table",
+  "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
+  "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
 for (const name of [
@@ -202,7 +206,7 @@ for (const name of [
   "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
-  assert.equal(conditionOf(name), "p:Bun.serve", name);
+  assert.equal(conditionOf(name), "never", name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -210,6 +214,40 @@ for (const name of [
 ])
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
+for (const [condition, names] of [
+  [
+    "never",
+    [
+      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
+      "<bun_runtime::server::html_bundle::Route>::on_any_request",
+      "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
+    ],
+  ],
+  [
+    "build:options",
+    [
+      "lokma_options_use",
+      "bun_runtime::cli::command::create_context_data",
+      "bun_runtime::cli::arguments::parse",
+      "<bun_clap::streaming::StreamingClap>::next",
+      "bun_runtime::cli::compile_options::reject_unknown_flags",
+      "bun_runtime::cli::compile_options::suggest",
+      "bun_runtime::cli::compile_options::exit_with_message",
+      "bun_runtime::cli::compile_command::printing::print_error_and_notes",
+      "bun_runtime::cli::apply_watch_mode_flags",
+    ],
+  ],
+  [
+    "p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client",
+    [
+      "<bun_s3_signing::credentials::S3Credentials>::sign",
+      "<bun_runtime::webcore::__s3_multipart::NetworkSink>::take_step",
+      "bun_runtime::webcore::__s3_client::upload",
+    ],
+  ],
+  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+] as const)
+  for (const name of names) assert.equal(conditionOf(name), condition, name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

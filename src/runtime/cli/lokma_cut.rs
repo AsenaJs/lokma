@@ -76,6 +76,9 @@ fn make_runtime(
                     format!("--keep={name} names nothing that can be left out")
                 })?);
             }
+            if options.compile_exec_argv.is_some() {
+                words.add(b"build:", b"options");
+            }
             let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
@@ -90,7 +93,14 @@ fn make_runtime(
                 .collect::<Result<Vec<_>, _>>()?;
             let mut new = cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked);
             if let Ok(new) = &mut new {
-                mark_features(new).map_err(|error| error.to_string())?;
+                let knows = |wanted: &[u8]| {
+                    let brought = |(number, word): (usize, &[u8])| {
+                        *word == *wanted && kept.source_of(number).is_some()
+                    };
+                    needs.words.iter().any(|word| word[..] == *wanted)
+                        || rules.words().enumerate().any(brought)
+                };
+                mark_features(new, knows).map_err(|error| error.to_string())?;
             }
             new
         }

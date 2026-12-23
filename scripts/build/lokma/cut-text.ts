@@ -34,7 +34,7 @@ export function takenIn(declaration: string): { id: number; member: string | und
   return id === undefined ? undefined : { id: Number(id), member };
 }
 
-/** The words that stand where a global can stand: not behind a dot, not the name of a member. */
+/** The words that stand where a global can stand: not behind a dot, not the name of a member, not a text. */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();
   for (const match of text.matchAll(/\{([^{}=]*)\}\s*=\s*\$natives\b/g))
@@ -45,7 +45,10 @@ export function globalsIn(text: string, words: string[]): Set<string> {
     if (found.has(word)) continue;
     const pattern = new RegExp(`(?<![.\\w$])${word.replaceAll("$", "\\$")}(?!\\s*:)(?![\\w$])`, "g");
     for (const match of text.matchAll(pattern))
-      if (!isNameOfMethod(text, match.index, match.index + word.length)) {
+      if (
+        !isQuoted(text, match.index, match.index + word.length) &&
+        !isNameOfMethod(text, match.index, match.index + word.length)
+      ) {
         found.add(word);
         break;
       }
@@ -85,6 +88,11 @@ function takenFromGlobalThis(text: string): Set<string> {
     found.add("*");
   }
   return found;
+}
+
+/** A name between two quotes, as in a list of the names of classes. */
+function isQuoted(text: string, start: number, end: number): boolean {
+  return /["'`]/.test(text[start - 1] ?? "") && text[start - 1] === text[end];
 }
 
 function isNameOfMethod(text: string, start: number, end: number): boolean {

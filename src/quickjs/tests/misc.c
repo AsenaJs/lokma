@@ -466,6 +466,16 @@ static void throws_for_a_removed_feature(void)
     give("thrown", lk_own(ctx, JS_GetException(ctx)));
     CHECK(holds("thrown.message.endsWith('does not count. To keep it, add \"sql\" to compile.trim.allow in Bun.build().')"));
 
+    describe("s3: URLs", "s3", 1, false);
+    CHECK(Bun__throwForRemovedFeature(ctx, 211) == LK_EMPTY);
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown.code === 'ERR_FEATURE_REMOVED' && thrown.message === 'This executable was built without s3: URLs. To keep it, build with --keep=Bun.s3'"));
+
+    describe("the command line", "", 1, false);
+    CHECK(Bun__throwForRemovedFeature(ctx, 3) == LK_EMPTY);
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown.message === 'This executable was built without the command line.'"));
+
     describe("Bun.sql", "sql", MISC_REMOVAL_REQUESTED, true);
     CHECK(Bun__throwForRemovedFeature(ctx, 131) == LK_EMPTY);
     give("thrown", lk_own(ctx, JS_GetException(ctx)));

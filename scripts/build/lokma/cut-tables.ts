@@ -674,6 +674,8 @@ export function writeCutTables(
   if (elf === undefined) throw new BuildError(`${executable} is not an ELF file`);
   const linked = new Linked(elf, executable);
   closeSync(elf.fd);
+  const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
+  if (lists.every(list => linked.addressesOf(list).length === 0)) return undefined;
   const builder = new TableBuilder(graph, linked, foldedSections(log));
   const archives = new ArchiveCache();
   for (const object of new Set(graph.object)) {
