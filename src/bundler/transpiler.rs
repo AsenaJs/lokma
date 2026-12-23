@@ -2107,6 +2107,8 @@ impl<'a> Transpiler<'a> {
             minify_identifiers: self.options.minify_identifiers,
             keep_names: self.options.keep_names,
             code_coverage: self.options.code_coverage,
+            counts_executions: self.options.code_coverage
+                && !bun_core::strings::contains(source.path.text, b"/node_modules/"),
             module_type: if is_bun && self.options.transform_only {
                 // this is for when using `bun build --no-bundle`
                 // it should copy what was passed for the cli

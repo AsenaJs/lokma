@@ -14,6 +14,10 @@ typedef struct BuiltinsRuntime {
 /// Of the process: the runtimes of its workers count here too.
 static _Atomic(uint32_t) builtins_modules_compiled;
 
+/// Of the process: built-in modules that were loaded from bytecode. The loader takes every one from text, so this stays
+/// 0 until something loads one from bytecode, which then adds to it.
+static _Atomic(uint32_t) builtins_modules_from_bytecode;
+
 typedef struct BuiltinsContext {
     bool started;
     bool ready;
@@ -1036,6 +1040,11 @@ static JSValue builtins_module(JSContext *ctx, uint32_t id)
 uint32_t lk_builtin_modules_compiled(void)
 {
     return atomic_load_explicit(&builtins_modules_compiled, memory_order_relaxed);
+}
+
+uint32_t lk_builtin_modules_from_bytecode(void)
+{
+    return atomic_load_explicit(&builtins_modules_from_bytecode, memory_order_relaxed);
 }
 
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id)

@@ -1063,7 +1063,11 @@ impl<'a, 'log> Parser<'a, 'log> {
 
         // Detect a leading "// @bun" pragma
         if p.options.features.dont_bundle_twice {
-            if let Some(pragma) = Self::has_bun_pragma(&source.contents, !hashbang.is_empty()) {
+            if let Some(pragma) = Self::has_bun_pragma(&source.contents, !hashbang.is_empty())
+                && !(p.options.features.code_coverage
+                    && matches!(pragma, crate::AlreadyBundled::Bun)
+                    && !bun_core::strings::contains(&source.contents, b"\n//# sourceMappingURL="))
+            {
                 return Ok(crate::Result::AlreadyBundled(pragma));
             }
         }

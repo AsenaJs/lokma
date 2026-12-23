@@ -425,8 +425,6 @@ pub mod cpp_task;
 pub(crate) mod fmt_jsc;
 #[path = "HTTPServerAgent.rs"]
 pub mod http_server_agent;
-#[path = "JSSecrets.rs"]
-pub mod js_secrets;
 mod node_constants;
 #[path = "NodeModuleModule.rs"]
 pub mod node_module_module;
