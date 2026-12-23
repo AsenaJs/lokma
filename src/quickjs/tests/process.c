@@ -826,6 +826,11 @@ void lk_module_clear(JSContext *ctx)
 {
 }
 
+bool lk_language_define_keyed_promises(JSContext *ctx)
+{
+    return true;
+}
+
 bool lk_builtins_init(JSContext *ctx)
 {
     *realm_of(ctx) = (Realm){ JS_NewObjectProto(ctx, JS_NULL), JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
