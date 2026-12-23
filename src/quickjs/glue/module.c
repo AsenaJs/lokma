@@ -3014,6 +3014,24 @@ static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSVa
     return module_string_take(ctx, &path);
 }
 
+/// The file that an `import()` comes from: its module without the query.
+static BunString module_path_of_caller(JSContext *ctx, JSAtom referrer)
+{
+    JSValue key = JS_AtomToString(ctx, referrer);
+    LkStringView view;
+    if (!JS_IsException(key) && lk_view(ctx, key, &view) && module_is_absolute(&view)) {
+        int64_t query = module_index_of(&view, '?');
+        if (query >= 0) {
+            JSValue path = module_substring(ctx, key, 0, query);
+            JS_FreeValue(ctx, key);
+            key = path;
+        }
+    }
+    BunString string = lk_to_bun(ctx, key);
+    JS_FreeValue(ctx, key);
+    return string;
+}
+
 /// A file that the executable holds is one module, whatever query it is asked with.
 static bool module_is_held_by_executable(JSContext *ctx, JSValueConst path)
 {
@@ -3041,7 +3059,9 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
     }
     JSValue asked = JS_IsUndefined(query) ? js_dup(text) : JS_ConcatString(ctx, js_dup(text), js_dup(query));
     BunString request = lk_to_bun(ctx, asked);
-    BunString importer = referrer == JS_ATOM_NULL ? (BunString){ .tag = LK_BUN_STRING_EMPTY } : module_string_of_atom(ctx, referrer);
+    BunString importer = referrer == JS_ATOM_NULL ? (BunString){ .tag = LK_BUN_STRING_EMPTY }
+        : is_statement                             ? module_string_of_atom(ctx, referrer)
+                                                   : module_path_of_caller(ctx, referrer);
     JS_FreeValue(ctx, asked);
     JSValue resolved = JS_UNDEFINED;
     if (!JS_HasException(ctx)) {
