@@ -56,7 +56,6 @@ const noUnify: readonly string[] = [
   "src/jsc/bindings/BunProcess.cpp",
   "src/jsc/bindings/JSBuffer.cpp",
   "src/jsc/bindings/napi.cpp",
-  "src/jsc/bindings/sqlite/NodeSqlite.cpp",
   "packages/bun-usockets/src/crypto/openssl.cpp",
 
   // Defines malloc and operator new; nothing else belongs in that translation unit.

@@ -223,6 +223,7 @@ static const LkLazyProperty vm_globals[] = { VM_GLOBALS(F, F, V, V, O, C) };
 
 #define L(name, setter) { #name, LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { Bun__Bindgen__GlobalScopeMemberFunction__##name, Bun__Bindgen__GlobalScopeMemberFunction__##setter } }
 static const LkLazyProperty vm_more_globals[] = {
+    { "Temporal", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_temporal_object },
     { "ShadowRealm", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_shadow_realm_constructor },
     { "console", LK_LAZY_OBJECT, VM_HIDDEN, 0, .object = LK_REALM_CONSOLE },
     L(onmessage, setOnmessage),
@@ -936,9 +937,13 @@ static void vm_collect(JSRuntime *rt)
         return;
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
+    if (unlikely(lk_collection_observer))
+        lk_collection_observer(rt, false);
     JS_RunGC(rt);
     lk_scope_close(runtime, mark);
     vm_begin_cycle(rt, vm);
+    if (unlikely(lk_collection_observer))
+        lk_collection_observer(rt, true);
 }
 
 /// The engine sets the threshold anew when it collects by itself, so another threshold means another cycle.
@@ -2257,7 +2262,8 @@ static bool vm_define_globals(JSContext *ctx)
     JSValue setter = lk_new_host_function(ctx, "set", 0, vm_set_self, false);
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
-        && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0;
+        && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
+        && lk_temporal_define_date(ctx);
 }
 
 /// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the
@@ -2302,8 +2308,10 @@ typedef struct VmHooks {
     JSModuleLoaderFunc *loader;
     JSModuleCheckSupportedImportAttributes *check_attributes;
     void *loader_opaque;
-    JSDynamicImportFunc *dynamic_import;
-    void *dynamic_import_opaque;
+    JSImportCallFunc *import_call;
+    void *import_call_opaque;
+    JSImportMetaFunc *import_meta;
+    void *import_meta_opaque;
     JSDynamicCodeHooks dynamic_code;
     void *dynamic_code_opaque;
     JSInterruptHandler *interrupt;
@@ -2319,8 +2327,10 @@ static VmHooks vm_hooks_save(const JSRuntime *rt)
         .loader = rt->u.module_loader_func,
         .check_attributes = rt->module_check_attrs,
         .loader_opaque = rt->module_loader_opaque,
-        .dynamic_import = rt->dynamic_import,
-        .dynamic_import_opaque = rt->dynamic_import_opaque,
+        .import_call = rt->import_call,
+        .import_call_opaque = rt->import_call_opaque,
+        .import_meta = rt->import_meta,
+        .import_meta_opaque = rt->import_meta_opaque,
         .dynamic_code = rt->dynamic_code_hooks,
         .dynamic_code_opaque = rt->dynamic_code_hooks_opaque,
         .interrupt = rt->interrupt_handler,
@@ -2336,8 +2346,8 @@ static void vm_hooks_restore(JSRuntime *rt, const VmHooks *hooks)
     rt->u.module_loader_func = hooks->loader;
     rt->module_check_attrs = hooks->check_attributes;
     rt->module_loader_opaque = hooks->loader_opaque;
-    rt->dynamic_import = hooks->dynamic_import;
-    rt->dynamic_import_opaque = hooks->dynamic_import_opaque;
+    JS_SetImportCallFunc(rt, hooks->import_call, hooks->import_call_opaque);
+    JS_SetImportMetaFunc(rt, hooks->import_meta, hooks->import_meta_opaque);
     rt->dynamic_code_hooks = hooks->dynamic_code;
     rt->dynamic_code_hooks_opaque = hooks->dynamic_code_opaque;
     JS_SetInterruptHandler(rt, hooks->interrupt, hooks->interrupt_opaque);

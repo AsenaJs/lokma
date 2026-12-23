@@ -574,6 +574,35 @@ static void another_thread_stops_a_loop(void)
     TopExceptionScope__destruct(&scope_storage);
 }
 
+static void *notify_the_blocked(void *opaque)
+{
+    JSRuntime *blocked = opaque;
+    for (bool is_blocked = false; !is_blocked;) {
+        js_mutex_lock(&js_atomics_mutex);
+        is_blocked = blocked->atomics_waiter != NULL;
+        js_mutex_unlock(&js_atomics_mutex);
+    }
+    JSC__VM__notifyNeedTermination(blocked);
+    return NULL;
+}
+
+static void another_thread_ends_a_wait(void)
+{
+    pthread_t thread;
+    JS_SetCanBlock(rt, true);
+    js("globalThis.seen = ''; globalThis.cells = new Int32Array(new SharedArrayBuffer(4))");
+    CHECK(pthread_create(&thread, NULL, notify_the_blocked, rt) == 0);
+    CHECK(js("try { Atomics.wait(cells, 0, 0); seen += 'on' } catch { seen += 'catch' } finally { seen += 'finally' }") == LK_EMPTY);
+    pthread_join(thread, NULL);
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    IS("seen", "");
+    notify(rt);
+    CHECK(js("Atomics.wait(cells, 0, 0, 60000); seen += 'on'") == LK_EMPTY);
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    IS("seen", "");
+}
+
 static LkValue asks_for_the_end(JSContext *context, LkCallFrame *frame)
 {
     JSC__VM__notifyNeedTermination(JS_GetRuntime(context));
@@ -1484,6 +1513,7 @@ RUN_TESTS(
     { "a termination cannot be caught", a_termination_cannot_be_caught },
     { "a script ends where it asks to", a_script_ends_where_it_asks_to },
     { "another thread stops a loop", another_thread_stops_a_loop },
+    { "another thread ends a wait", another_thread_ends_a_wait },
     { "reports what a callback throws", reports_what_a_callback_throws },
     { "makes errors for Rust", makes_errors_for_rust },
     { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },

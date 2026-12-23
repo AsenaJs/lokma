@@ -233,6 +233,11 @@ static bool is_same_key(const BindgenClass *type, LkValue a, LkValue b)
     return is_key == bindgen_is_instance(b, type) && (!is_key || same_field(a, b));
 }
 
+int Bun__Temporal__deepEquals(LkValue one, LkValue two)
+{
+    return -1;
+}
+
 bool lk_crypto_keys_equal(LkValue a, LkValue b)
 {
     return is_same_key(&bindgen_class_KeyObject, a, b) && is_same_key(&bindgen_class_CryptoKey, a, b);

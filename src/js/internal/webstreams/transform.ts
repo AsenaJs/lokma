@@ -361,7 +361,10 @@ class TransformSource implements SourceAlgorithms {
   }
 }
 
+/** Of every TransformStream and every codec stream: what `$inheritsTransformStream` asks for. */
 const transformBrand: Brand<Transform> = createBrand();
+/** Of what the constructor TransformStream has made: the only streams that its getters accept. */
+const interfaceBrand: Brand<Transform> = createBrand();
 const controllerBrand: Brand<TransformController> = createBrand();
 
 interface Transformer {
@@ -407,7 +410,7 @@ function TransformStream(
   const readableHighWaterMark = highWaterMarkOf(forReadable, 0);
   const writableHighWaterMark = highWaterMarkOf(forWritable, 1);
   const started = $newPromise();
-  const { controller } = new Transform(
+  const stream = new Transform(
     this,
     converted === undefined ? identity : new ScriptTransformer(converted),
     started,
@@ -416,11 +419,12 @@ function TransformStream(
     readableHighWaterMark,
     forReadable.size,
   );
-  $resolvePromise(started, callStart(converted, controller));
+  interfaceBrand.attach(this, stream);
+  $resolvePromise(started, callStart(converted, stream.controller));
 }
 
 function toTransform(value: unknown): Transform {
-  const stream = transformBrand.of(value);
+  const stream = interfaceBrand.of(value);
   if (stream === undefined) throw $ERR_INVALID_THIS("TransformStream");
   return stream;
 }

@@ -333,6 +333,14 @@ static JSValue rust_functions(JSContext *ctx)
     return object;
 }
 
+JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
+{
+    JSValue error = JS_NewError(context);
+    JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
+    return error;
+}
+
 JSValue lk_error_inspected(JSContext *asked, LkValue value)
 {
     LkValue text = signal_call("inspectValue", 1, &value);
