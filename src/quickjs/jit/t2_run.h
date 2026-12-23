@@ -1555,7 +1555,7 @@ HELPER(to_propkey)
         js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
         return 1;
     }
-    if (tag == JS_TAG_INT || tag == JS_TAG_STRING || tag == JS_TAG_SYMBOL)
+    if (tag == JS_TAG_INT || tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE || tag == JS_TAG_SYMBOL)
         return 0;
     v = JS_ToPropertyKey(ctx, sp[-1]);
     if (FAILED(v))

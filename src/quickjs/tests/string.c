@@ -949,6 +949,175 @@ static void too_many_digits_for_a_bigint_can_be_caught(void)
                 " try { compare() } catch (error) { return error instanceof RangeError } return false }))"));
 }
 
+static uint32_t pieces_of(JSValueConst v, const void *wanted, bool *found)
+{
+    if (JS_VALUE_GET_PTR(v) == wanted)
+        *found = true;
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING)
+        return 1;
+    JSStringRope *r = JS_VALUE_GET_STRING_ROPE(v);
+    CHECK(r->depth <= JS_STRING_ROPE_MAX_DEPTH && r->len == string_rope_get_len(r->left) + string_rope_get_len(r->right));
+    return pieces_of(r->left, wanted, found) + pieces_of(r->right, wanted, found);
+}
+
+static JSValue letters(int length, char c)
+{
+    char text[1024];
+    memset(text, c, length);
+    return js_new_string8_len(ctx, text, length);
+}
+
+/// A text that grows at the front and at the end joins short pieces at both ends, also when others hold older states of it.
+static void a_text_grows_at_both_ends(void)
+{
+    static char expected[80001];
+    bool found = false;
+    JSValue s = js_empty_string(rt), older = JS_UNDEFINED;
+    for (int i = 0; i < 40000; i++) {
+        s = JS_ConcatString(ctx, letters(1, 'a' + i % 26), s);
+        s = JS_ConcatString(ctx, s, letters(1, 'A' + i % 26));
+        expected[39999 - i] = 'a' + i % 26;
+        expected[40000 + i] = 'A' + i % 26;
+        if (i == 20000)
+            older = js_dup(s);
+    }
+    CHECK(pieces_of(s, NULL, &found) < 2 * 80000 / 512 + 20);
+    JSValue flat = JS_ToStringFree(ctx, s);
+    CHECK(JS_VALUE_GET_STRING(flat)->len == 80000 && !memcmp(str8(JS_VALUE_GET_STRING(flat)), expected, 80000));
+    JS_FreeValue(ctx, flat);
+    flat = JS_ToStringFree(ctx, older);
+    CHECK(JS_VALUE_GET_STRING(flat)->len == 40002 && !memcmp(str8(JS_VALUE_GET_STRING(flat)), expected + 19999, 40002));
+    JS_FreeValue(ctx, flat);
+    CHECK(holds("(() => { let s = '', wide = '', parts = []; for (let i = 0; i < 3000; i++) { s = `<${i}>${s}</${i}>`; if (i % 700 === 0) wide += '\\u20ac'; wide = i + wide; wide += 'z'; parts.push(i) }"
+                " return s.startsWith('<2999><2998>') && s.endsWith('</2998></2999>') && s.length === 36780 && wide.split('\\u20ac').length === 6 && wide.split('z').length === 3001 })()"));
+    CHECK(holds("(() => { let s = 'm'.repeat(600); const kept = []; for (let i = 0; i < 50; i++) { s = 'a' + s + 'b'; kept.push(s) } return kept.every((t, i) => t === 'a'.repeat(i + 1) + 'm'.repeat(600) + 'b'.repeat(i + 1)) })()"));
+}
+
+/// A template joins its parts as `+` does when one of them is long, and does not copy the long one each time.
+static void a_template_grows_too(void)
+{
+    LkValue grown = js("(() => { let s = ''; for (let i = 0; i < 5000; i++) s = `<i>${s}</i>`; return s })()");
+    bool found = false;
+    CHECK(JS_VALUE_GET_TAG(lk_decode(grown)) == JS_TAG_STRING_ROPE && pieces_of(lk_decode(grown), NULL, &found) < 2 * 35000 / 512 + 20);
+    give("grown", grown);
+    CHECK(holds("grown.length === 35000 && grown === '<i>'.repeat(5000) + '</i>'.repeat(5000)"));
+    CHECK(holds("(() => { const long = 'm'.repeat(8193), wide = '\\u20ac'.repeat(9000); return `a${long}b${wide}c` === 'a' + long + 'b' + wide + 'c' && long.concat() === long && long.concat('x', 1, null) === long + 'x1null' && `${long}` === long && ''.concat(long, long).length === 16386 })()"));
+    js("globalThis.grown = 'a' + 'm'.repeat(9000) + 'b'; { const f = s => `<${s}>`; for (let i = 0; i < 9; i++) f(grown) }; undefined");
+    CHECK(JS_VALUE_GET_TAG(lk_decode(js("grown"))) == JS_TAG_STRING_ROPE && string_rope_get_len(JS_VALUE_GET_STRING_ROPE(lk_decode(js("grown")))->right) == 1);
+    js("delete globalThis.grown");
+    CHECK(holds("(() => { const rope = n => { let s = 'm'.repeat(9000 + n); return 'a' + s + 'b' }, flat = n => ['a', 'm'.repeat(9000 + n), 'b'].join('');"
+                " for (let i = 0; i < 60; i++) { const o = { [rope(0)]: 1, [rope(1)]() { return 2 }, get [rope(2)]() { return 3 } }; o[rope(0)] += 4; o[rope(0)]++; o[rope(3)] ??= 7; const { [rope(3)]: seven, ...others } = o;"
+                " class C { static [rope(4)] = 8; [rope(5)] = 9; static [rope(6)]() {} } o[rope(7)] = class {}; ({ [rope(8)]: o.x } = { [flat(8)]: 10 });"
+                " if (o[flat(0)] !== 6 || o[flat(1)]() !== 2 || o[flat(1)].name !== flat(1) || o[flat(2)] !== 3 || seven !== 7 || flat(3) in others || C[flat(4)] !== 8 || new C()[flat(5)] !== 9 || C[flat(6)].name !== flat(6) || o.x !== 10 || delete o[rope(0)] !== true || rope(0) in o) return false }"
+                " const seen = []; const tag = (s, ...v) => v.length, once = { toString() { seen.push(1); return 'k' } }; return `<${once}>${rope(0)}` === '<k>' + flat(0) && seen.length === 1 && tag`${rope(0)}x${1}` === 2 })()"));
+}
+
+/// Templates and `concat` give ropes where they gave flat texts before.
+static void a_rope_of_a_template_is_equal_to_its_text(void)
+{
+    CHECK(holds("(() => { const long = 'm'.repeat(9000), flat = ['a', long, 'b'].join('');"
+                " return [() => `a${long}b`, () => 'a'.concat(long, 'b'), () => ('a' + long).concat('b')].every(make => { for (let i = 0; i < 20; i++) if (!(make() == flat && flat == make() && make() === flat && !(make() != flat) && !(make() < flat))) return false; return true }) })()"));
+    LkValue grown = js("(() => { let s = 'x'.repeat(9000); for (let i = 0; i < 5000; i++) s = s.concat('a', 'b'); return s })()");
+    bool found = false;
+    CHECK(JS_VALUE_GET_TAG(lk_decode(grown)) == JS_TAG_STRING_ROPE && pieces_of(lk_decode(grown), NULL, &found) < 2 * 19000 / 512 + 20);
+}
+
+/// What was put in order once is moved as a whole the next time.
+static void a_rope_in_order_is_not_taken_apart(void)
+{
+    JSValue s = letters(600, 'x');
+    for (int i = 0; i < 100; i++)
+        s = JS_ConcatString(ctx, s, letters(600, 'x'));
+    CHECK(JS_VALUE_GET_STRING_ROPE(s)->depth < JS_STRING_ROPE_MAX_DEPTH);
+    JSValue ordered = js_dup(s);
+    while (!js_rope_is_balanced(JS_VALUE_GET_STRING_ROPE(ordered))) {
+        JSValue part = js_dup(JS_VALUE_GET_STRING_ROPE(ordered)->left);
+        JS_FreeValue(ctx, ordered);
+        ordered = part;
+        CHECK(JS_VALUE_GET_TAG(ordered) == JS_TAG_STRING_ROPE);
+    }
+    CHECK(JS_VALUE_GET_STRING_ROPE(ordered)->depth > 5);
+    for (int i = 0; i < 1000; i++)
+        s = JS_ConcatString(ctx, s, letters(600, 'y'));
+    bool found = false;
+    CHECK(pieces_of(s, JS_VALUE_GET_PTR(ordered), &found) == 1101 && found);
+    JS_FreeValue(ctx, ordered);
+    JS_FreeValue(ctx, s);
+}
+
+static int given_back;
+
+static void give_back(JSRuntime *runtime_of_text, void *characters, void *opaque)
+{
+    given_back++;
+}
+
+/// The characters of an external text belong to somebody else: they are copied, never written and never kept behind its death.
+static void an_external_text_grows_by_copies(void)
+{
+    static const int sizes[] = { 1, 100, 512, 513, 9000 };
+    for (size_t i = 0; i < countof(sizes); i++) {
+        for (int wide = 0; wide < 2; wide++) {
+            static uint16_t characters[9000];
+            size_t bytes = (size_t)sizes[i] << wide;
+            memset(characters, 'e', sizeof(characters));
+            if (wide)
+                for (int k = 0; k < sizes[i]; k++)
+                    characters[k] = 0x20ac;
+            given_back = 0;
+            JSValue external = lk_new_external_string(ctx, characters, sizes[i], wide, give_back, NULL);
+            JSValue s = js_dup(external);
+            for (int k = 0; k < 300; k++) {
+                s = JS_ConcatString(ctx, letters(1, 'a'), s);
+                s = JS_ConcatString(ctx, s, k == 100 ? js_dup(external) : letters(1, 'b'));
+            }
+            JS_FreeValue(ctx, external);
+            JSValue flat = JS_ToStringFree(ctx, s);
+            CHECK(given_back == 1);
+            JSString *p = JS_VALUE_GET_STRING(flat);
+            int e = wide ? 0x20ac : 'e', wrong = 0, n = sizes[i];
+            CHECK((int)p->len == 599 + 2 * n);
+            for (int k = 0; k < (int)p->len; k++)
+                wrong += string_get(p, k) != (k < 300 ? 'a' : k < 300 + n ? e : k < 400 + n ? 'b' : k < 400 + 2 * n ? e : 'b');
+            CHECK(wrong == 0);
+            for (size_t k = 0; k < bytes >> wide; k++)
+                wrong += (wide ? characters[k] : ((uint8_t *)characters)[k]) != e;
+            CHECK(wrong == 0);
+            JS_FreeValue(ctx, flat);
+
+            external = lk_new_external_string(ctx, characters, sizes[i], wide, give_back, NULL);
+            s = JS_ConcatString(ctx, letters(600, 'm'), js_sub_string(ctx, JS_VALUE_GET_STRING(external), sizes[i] / 3, sizes[i]));
+            JS_FreeValue(ctx, external);
+            CHECK(given_back == 2);
+            s = JS_ConcatString(ctx, letters(1, 'a'), JS_ConcatString(ctx, s, letters(1, 'b')));
+            CHECK(string_rope_get_len(s) == 602u + sizes[i] - sizes[i] / 3);
+            JS_FreeValue(ctx, s);
+        }
+    }
+}
+
+static void ropes_fail_cleanly(void)
+{
+    CHECK(holds("(() => { let s = 'x'.repeat(600); s = 'a' + s + 'b'; while (s.length < 2 ** 29) s = s + s; for (const f of [() => s + s, () => { let t = s; for (;;) t = t + s }]) try { f(); return false } catch (error) { if (!(error instanceof Error)) return false }"
+                " return ('a' + s + 'b').length === s.length + 2 })()"));
+    int failed = 0;
+    for (size_t extra = 0; extra < 4000; extra += 40) {
+        JSValue s = JS_ConcatString(ctx, JS_ConcatString(ctx, letters(1, 'a'), letters(600, 'm')), letters(1, 'b'));
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + extra);
+        for (int i = 0; i < 40 && !JS_IsException(s); i++) {
+            JSValue text = letters(100, 'c');
+            s = JS_IsException(text) ? (JS_FreeValue(ctx, s), JS_EXCEPTION) : i & 1 ? JS_ConcatString(ctx, s, text) : JS_ConcatString(ctx, text, s);
+        }
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(s)) {
+            failed++;
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        JS_FreeValue(ctx, s);
+    }
+    CHECK(failed > 3);
+}
+
 RUN_TESTS(
     { "strings are made from bytes", strings_are_made_from_bytes },
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
@@ -978,4 +1147,10 @@ RUN_TESTS(
     { "the realm of another context works", the_realm_of_another_context_works },
     { "a rope is equal to its text", a_rope_is_equal_to_its_text },
     { "a rope of digits meets a BigInt", a_rope_of_digits_meets_a_bigint },
-    { "too many digits for a BigInt can be caught", too_many_digits_for_a_bigint_can_be_caught })
+    { "too many digits for a BigInt can be caught", too_many_digits_for_a_bigint_can_be_caught },
+    { "a text grows at both ends", a_text_grows_at_both_ends },
+    { "a template grows too", a_template_grows_too },
+    { "a rope of a template is equal to its text", a_rope_of_a_template_is_equal_to_its_text },
+    { "a rope in order is not taken apart", a_rope_in_order_is_not_taken_apart },
+    { "an external text grows by copies", an_external_text_grows_by_copies },
+    { "ropes fail cleanly", ropes_fail_cleanly })
