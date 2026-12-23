@@ -7,7 +7,7 @@
 use core::ops::Range;
 
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
-use crate::rules::{Builtin, Kept, Rules, flag};
+use crate::rules::{Kept, Rules, flag};
 use crate::{Error, Reference, ReferenceKind, Tables};
 
 const PAGE: u64 = 4096;
@@ -27,8 +27,8 @@ const THREAD_LOCAL: u8 = 6;
 const STUB_BYTES: usize = 10;
 const ADDED_ALIGNMENT: u64 = 16;
 /// `LkBuiltin` in `src/quickjs/builtins.h`.
-const LENGTH_IN_ROW: usize = 12;
-const TEXT_IN_ROW: usize = 16;
+pub(crate) const LENGTH_IN_ROW: usize = 12;
+pub(crate) const TEXT_IN_ROW: usize = 16;
 const IS_PARTIAL_IN_ROW: usize = 37;
 
 /// The order in which the sections of `.rodata` and of `.text` follow each other.
@@ -91,15 +91,6 @@ struct Choice<'a> {
     rules: &'a Rules,
     kept: &'a Kept,
     texts: &'a [Vec<u8>],
-}
-
-impl Choice<'_> {
-    /// Where the row of a built-in module starts in the section of its table.
-    fn row_of(&self, tables: &Tables, builtin: &Builtin) -> usize {
-        let rows = self.rules.builtins.iter();
-        let count = rows.filter(|other| other.table == builtin.table).count();
-        builtin.row * (tables.sections[builtin.table].size as usize / count)
-    }
 }
 
 /// Where a reference leads in the new file.
@@ -370,7 +361,7 @@ impl<'c> Layout<'c> {
             let builtin = &choice.rules.builtins[index];
             self.texts.push(NewText {
                 table: builtin.table,
-                row: choice.row_of(tables, builtin),
+                row: choice.rules.row_of(tables, builtin),
                 address: self.data.len() as u64,
                 length: text.len() as u32,
                 is_partial: choice.kept.is_partial(choice.rules, builtin),
@@ -640,7 +631,7 @@ impl<'c> Layout<'c> {
         };
         for builtin in &choice.rules.builtins {
             let table = self.offset_of(self.addresses[builtin.table]);
-            let row = table + choice.row_of(tables, builtin);
+            let row = table + choice.rules.row_of(tables, builtin);
             put(file, row + LENGTH_IN_ROW, 0_u32.to_le_bytes());
         }
         for text in &self.texts {
@@ -932,14 +923,14 @@ fn shuffle(items: &mut [usize], seed: u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::length_of_tables;
     use crate::rules::Stubs;
 
     const BASE: u64 = 0x20_0000;
     const DATA: u64 = 0x20_1000;
-    const CODE: u64 = 0x20_4040;
+    pub(crate) const CODE: u64 = 0x20_4040;
     const WRITABLE: u64 = 0x20_8080;
 
     /// Two sections of data, two of code, and one that can be written:
@@ -948,7 +939,7 @@ mod tests {
     /// - the first function reads the first data and calls the second function, by distance,
     /// - the second function has the address of the first in four bytes, and reads the writable data by distance,
     /// - the writable data has a pointer to eight bytes in front of the second data.
-    fn runtime() -> (Vec<u8>, Tables) {
+    pub(crate) fn runtime() -> (Vec<u8>, Tables) {
         runtime_with(&[])
     }
 

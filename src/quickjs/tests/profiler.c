@@ -44,6 +44,14 @@ size_t lk_string_memory(const JSString *string)
     return sizeof(*string) + (string->len << string->is_wide_char);
 }
 
+static JSValue realm_process;
+
+void lk_process_each(JSRuntime *engine, void (*each)(void *opaque, JSValueConst process), void *opaque)
+{
+    if (JS_IsObject(realm_process))
+        each(opaque, realm_process);
+}
+
 void lk_error_remap_position(JSContext *context, BunString *source_url, int32_t *line, int32_t *column)
 {
     JSValue url = lk_from_bun(context, source_url);
@@ -79,6 +87,18 @@ JSValue lk_error_with_code(JSContext *context, const char *code, const char *mes
     JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
     JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
     return error;
+}
+
+static JSValue native_owner, native_held;
+
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+    if (JS_IsObject(native_owner) && JS_IsStrictEqual(ctx, value, native_owner))
+        edge(opaque, "heldByNativeCode", native_held);
+}
+
+void lk_module_each_field(JSRuntime *runtime, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
 }
 
 static int on_interrupt(JSContext *context, void *opaque)
@@ -180,6 +200,82 @@ static void v8_form_names_what_holds_what(void)
     CHECK(holds("heap.named('bound target').some(n => heap.follow(n, 'bound_this') && heap.follow(n, 'bound_argument').name === 'argument')"));
     CHECK(holds("heap.named('GlobalObject')[0].edges.some(e => e.name === 'get access' && e.to.name === 'fetch')"));
     CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'kept') === leak"));
+}
+
+static void fields_of_native_code_have_names(void)
+{
+    js("globalThis.owner = { plain: 1 }; globalThis.held = { heldMarker: {} }");
+    JSValue global = JS_GetGlobalObject(ctx);
+    native_owner = JS_GetPropertyStr(ctx, global, "owner");
+    native_held = JS_GetPropertyStr(ctx, global, "held");
+    JS_FreeValue(ctx, global);
+    CHECK(holds("globalThis.fields = read(snapshot('v8')), true"));
+    CHECK(holds("fields.nodes.some(n => n.edges.some(e => e.type === 'property' && e.name === 'heldByNativeCode' && e.to.edges.some(f => f.name === 'heldMarker')))"));
+    JS_FreeValue(ctx, native_owner);
+    JS_FreeValue(ctx, native_held);
+    native_owner = native_held = JS_UNDEFINED;
+    js("delete globalThis.owner; delete globalThis.held; delete globalThis.fields");
+}
+
+static void the_process_of_a_realm_has_its_own_class(void)
+{
+    js("globalThis.real = new (class EventEmitter {})(); globalThis.process = new (class Mine {})()");
+    JSValue global = JS_GetGlobalObject(ctx);
+    realm_process = JS_GetPropertyStr(ctx, global, "real");
+    JS_FreeValue(ctx, global);
+    js("globalThis.p = read(snapshot('v8')); 0");
+    CHECK(holds("p.follow(p.named('GlobalObject')[0], 'real').name === 'Process'"));
+    CHECK(holds("p.follow(p.named('GlobalObject')[0], 'process').name === 'Mine'"));
+    JS_FreeValue(ctx, realm_process);
+    realm_process = JS_UNDEFINED;
+    js("delete globalThis.real; delete globalThis.process; delete globalThis.p");
+}
+
+static void a_stack_trace_shows_whole_and_displayed_names(void)
+{
+    define("startSamplingProfiler", lk_profiler_start_sampling, 1);
+    define("samplingProfilerStackTraces", lk_profiler_stack_traces, 0);
+    define("work", spin, 0);
+    js("startSamplingProfiler(undefined, 200)");
+    js("function outer() { work() } outer.displayName = 'n'.repeat(5000); outer()");
+    CHECK(holds("samplingProfilerStackTraces().traces.some(t => t.frames.some(f => f.name === 'n'.repeat(5000)))"));
+    profiler_log_stop(rt, PROFILER_JSC_LOG);
+}
+
+static void closures_of_one_function_show_their_own_displayed_names(void)
+{
+    define("startSamplingProfiler", lk_profiler_start_sampling, 1);
+    define("samplingProfilerStackTraces", lk_profiler_stack_traces, 0);
+    define("work", spin, 0);
+    js("startSamplingProfiler(undefined, 200)");
+    js("function make() { return function closure() { work() } }"
+       "globalThis.closures = [make(), make(), make()]; closures[0].displayName = 'first'; closures[1].displayName = 'second';"
+       "for (const run of closures) run(); closures[0].displayName = 'renamed'; closures[0](); 0");
+    CHECK(holds("(names => ['first', 'second', 'closure', 'renamed'].every(name => names.has(name)))"
+                "(new Set(samplingProfilerStackTraces().traces.flatMap(t => t.frames.map(f => f.name))))"));
+    profiler_log_stop(rt, PROFILER_JSC_LOG);
+    js("delete globalThis.closures");
+}
+
+static void a_long_displayed_name_is_read_once(void)
+{
+    ProfilerState *state = profiler_state(rt);
+    js("globalThis.long = 'n'.repeat(5000); globalThis.other = 'm'.repeat(5000); 0");
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue first = JS_GetPropertyStr(ctx, global, "long"), second = JS_GetPropertyStr(ctx, global, "other");
+    JS_FreeValue(ctx, global);
+    JSString *text = JS_VALUE_GET_STRING(first);
+    uint32_t name = profiler_intern_displayed_name(rt, state, text);
+    CHECK(strlen(state->names.items[name]) == 5000);
+    state->names.items[name][0] = 'x';
+    CHECK(profiler_intern_displayed_name(rt, state, text) == name);
+    state->names.items[name][0] = 'n';
+    CHECK(profiler_intern_displayed_name(rt, state, JS_VALUE_GET_STRING(second)) != name);
+    CHECK(profiler_intern_displayed_name(rt, state, text) == name);
+    JS_FreeValue(ctx, first);
+    JS_FreeValue(ctx, second);
+    profiler_forget_functions(rt, state);
+    js("delete globalThis.long; delete globalThis.other");
 }
 
 static void numbers_stay_from_one_snapshot_to_the_next(void)
@@ -295,6 +391,20 @@ static void cpu_profile(void)
     js("json = md = p = undefined");
 }
 
+static void a_loop_without_calls_has_its_own_lines(void)
+{
+    Bun__setSamplingInterval(100);
+    Bun__startCPUProfiler(rt);
+    run_file("function busy() {\n  let x = 0;\n  for (let i = 0; i < 2e6; i++) {\n    x += i;\n  }\n  return x;\n}\nbusy();", "busy.js");
+    BunString json = { .tag = LK_BUN_STRING_EMPTY };
+    Bun__stopCPUProfiler(rt, &json, NULL);
+    give("json", lk_own(ctx, lk_from_bun(ctx, &json)));
+    lk_impl_deref(json.impl.wtf);
+    CHECK(holds("globalThis.ticks = JSON.parse(json).nodes.find(n => n.callFrame.functionName === 'busy').positionTicks, ticks.length > 0"));
+    CHECK(holds("ticks.filter(t => t.line === 3 || t.line === 4).reduce((a, t) => a + t.ticks, 0) > ticks.reduce((a, t) => a + t.ticks, 0) / 2"));
+    js("json = ticks = undefined");
+}
+
 static void cpu_profile_without_samples_and_idle_time(void)
 {
     Bun__setSamplingInterval(1000);
@@ -394,6 +504,15 @@ static void sampling_profiler_of_bun_jsc(void)
     lk_impl_deref(report.impl.wtf);
     CHECK(holds("report.includes('Top functions') && report.includes('Hottest lines') && report.includes('work')"));
     js("result = later = report = undefined");
+
+    lk_profiler_sample_from_start(ctx, "early/\xc3\xa9", 200);
+    CHECK(lk_sampler != NULL && profiler_state(rt)->logs[PROFILER_JSC_LOG].interval_ns == 200000);
+    CHECK(holds("work(5), samplingProfilerStackTraces().traces.length > 0"));
+    profiler_log_stop(rt, PROFILER_JSC_LOG);
+    lk_profiler_sample_from_start(ctx, NULL, 0);
+    CHECK(profiler_state(rt)->logs[PROFILER_JSC_LOG].interval_ns == PROFILER_DEFAULT_INTERVAL_US * 1000);
+    profiler_log_stop(rt, PROFILER_JSC_LOG);
+    CHECK(lk_sampler == NULL);
 }
 
 static void collections_of_node_v8(void)
@@ -434,13 +553,19 @@ static void ends_with_a_profiler_running(void)
 RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "the V8 form names what holds what", v8_form_names_what_holds_what },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
+    { "the process of a realm has its own class", the_process_of_a_realm_has_its_own_class },
+    { "fields of native code have names", fields_of_native_code_have_names },
     { "arguments and counting", arguments_and_counting },
     { "the Inspector form", inspector_form },
     { "gives strings to Bun", gives_strings_to_bun },
     { "CPU profile", cpu_profile },
     { "CPU profile without samples and idle time", cpu_profile_without_samples_and_idle_time },
+    { "a loop without calls has its own lines", a_loop_without_calls_has_its_own_lines },
     { "inspector bindings", inspector_bindings },
     { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
+    { "a stack trace shows whole and displayed names", a_stack_trace_shows_whole_and_displayed_names },
+    { "closures of one function show their own displayed names", closures_of_one_function_show_their_own_displayed_names },
+    { "a long displayed name is read once", a_long_displayed_name_is_read_once },
     { "collections of node:v8", collections_of_node_v8 },
     { "collections of the engine", collections_of_the_engine },
     { "ends with a profiler running", ends_with_a_profiler_running })
