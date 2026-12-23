@@ -112,9 +112,6 @@ pub trait Engine: Sync {
     /// if finding that out takes a realm.
     fn expect(&self, _files: usize, _size: u64, _most: usize) {}
 
-    /// Announces the files that realms are going to import. `has_room_for_bytecode`: there's memory to spare for that.
-    fn expect_modules(&self, _paths: Vec<Vec<u8>>, _has_room_for_bytecode: bool) {}
-
     /// Announces that what the rules report doesn't depend on which files share a realm, and that the modules that aren't
     /// loaded leave memory for another. Call it before [`Engine::expect`].
     fn allow_extra_realm(&self) {}

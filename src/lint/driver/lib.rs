@@ -21,7 +21,6 @@ mod doctor;
 mod embedded;
 mod eslintrc;
 mod evaluate;
-pub use evaluate::configuration_read_by;
 mod explain;
 pub mod fmt;
 pub mod for_tests;

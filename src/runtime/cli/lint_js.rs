@@ -32,7 +32,7 @@ use bun_removable_features::call_removable;
 use bun_threading::{Condition, Guarded};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::ThreadId;
 
 bun_core::declare_scope!(lint_js, hidden);
@@ -211,7 +211,6 @@ pub(crate) unsafe extern "C" fn Bun__Lint__ask(
 /// Runs the program in this thread's new VM.
 fn start_program(vm: &VirtualMachine) -> Result<LintVm, Vec<u8>> {
     let global = vm.global();
-    crate::read_ahead::enable(vm, false);
     // Strict, so that a plugin's function can't reach the program's functions through `caller`.
     let mut source = b"(function (native) {\n\
         \"use strict\";\n\
@@ -398,10 +397,6 @@ fn end_vm(frees: bool) {
 #[derive(Default)]
 struct Start {
     initialize: std::sync::Once,
-    /// Set if the run won't have more than a few VMs. Stays unset if a VM starts before the files are known.
-    is_for_few: AtomicBool,
-    /// The same if no VM has much to do
-    is_short: AtomicBool,
     memory: std::sync::OnceLock<usize>,
     cli_args: std::sync::OnceLock<Arc<TransformOptions>>,
 }
@@ -418,10 +413,6 @@ impl Start {
         self.initialize.call_once(|| {
             // A no-op if a regular expression in a config has already started JSC (`bun_yarr`).
             jsc::initialize(jsc::InitializeOptions::default());
-            match self.is_for_few.load(Ordering::Relaxed) {
-                true => jsc::expect_few_lint_vms(),
-                false => jsc::expect_vm_per_thread(self.is_short.load(Ordering::Relaxed)),
-            }
             // The first VM also initializes process-wide singletons like `FileSystem`, which isn't safe from
             // several threads at once. So the others wait here until it's up.
             let started =
@@ -440,15 +431,6 @@ impl Start {
     fn expect(&self, demand: &Demand, files: usize, size: u64, most: usize) {
         let most = most.min(files.max(1));
         demand.expect(size, most);
-        // How many VMs the files are worth.
-        let is_enough = |&vms: &usize| !demand.is_worth_another(vms, 0);
-        let vms = (1..most).find(is_enough).unwrap_or(most);
-        // With few VMs, cores are left for JSC's compiler threads.
-        // More than three keep waiting for each other: a VM that collects garbage stops these threads.
-        let is_for_few = vms <= (usize::from(bun_core::get_thread_count()) / 2).min(3);
-        self.is_for_few.store(is_for_few, Ordering::Relaxed);
-        let is_short = size / (vms.max(1) as u64) < 1 << 20;
-        self.is_short.store(is_short, Ordering::Relaxed);
     }
 }
 
@@ -1387,13 +1369,6 @@ impl Engine for Engines {
 
     fn allow_extra_realm(&self) {
         self.0.demand.allow_extra_realm();
-    }
-
-    fn expect_modules(&self, paths: Vec<Vec<u8>>, has_room_for_bytecode: bool) {
-        if has_room_for_bytecode {
-            crate::read_ahead::make_bytecode();
-        }
-        crate::read_ahead::expect(paths.iter().map(|it| &it[..]));
     }
 
     fn expect(&self, files: usize, size: u64, most: usize) {

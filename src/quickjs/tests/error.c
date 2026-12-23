@@ -1375,7 +1375,8 @@ static void reads_the_text_of_functions(void)
     CHECK(Bun__JSFunction__sourceFromParameters(js("(a => a)"), &flag).tag == LK_BUN_STRING_DEAD);
     LkValue stripped = js("(function stripped() {})");
     JSFunctionBytecode *code = JS_GetFunctionBytecode(lk_decode(stripped));
-    js_free(ctx, code->source);
+    js_free_source_text(rt, code->text);
+    code->text = NULL;
     code->source = NULL;
     CHECK(Bun__JSFunction__compiledSource(stripped, &flag).tag == LK_BUN_STRING_DEAD && flag);
 }

@@ -957,7 +957,8 @@ static void builtins_drop_source(JSContext *ctx, JSValueConst function)
         return;
     JSFunctionBytecode *code = JS_VALUE_GET_PTR(function);
     if (code->source && code->func_kind == JS_FUNC_NORMAL && strncmp(code->source, "class", 5) != 0) {
-        js_free(ctx, code->source);
+        js_free_source_text(ctx->rt, code->text);
+        code->text = NULL;
         code->source = NULL;
         code->source_len = 0;
 #ifdef JS_READ_OBJ_BUILTIN
