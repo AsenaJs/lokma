@@ -19458,6 +19458,9 @@ static bool needs_backtrace(JSValue exc)
     return can_store_error_stack(exc) || can_add_backtrace(exc);
 }
 
+#define js_poll_jump(ctx, sf, pc) \
+    (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, __js_poll_interrupts(ctx)))
+
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
@@ -20665,7 +20668,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             {
                 const uint8_t *from = pc;
                 pc += (int32_t)get_u32(pc);
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && pc < from) {
                     if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
@@ -20679,7 +20682,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             {
                 const uint8_t *from = pc;
                 pc += (int16_t)get_u16(pc);
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && pc < from) {
                     if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
@@ -20693,7 +20696,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             {
                 const uint8_t *from = pc;
                 pc += (int8_t)pc[0];
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && pc < from) {
                     if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
@@ -20720,7 +20723,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (res) {
                     pc += (int32_t)get_u32(pc - 4) - 4;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && res && pc < from)
                     goto turned;
@@ -20743,7 +20746,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (!res) {
                     pc += (int32_t)get_u32(pc - 4) - 4;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && !res && pc < from)
                     goto turned;
@@ -20766,7 +20769,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && res && pc < from)
                     goto turned;
@@ -20789,7 +20792,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (!res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (js_poll_jump(ctx, sf, pc))
                     goto exception;
                 if (T2_IS_BUILT && !res && pc < from)
                     goto turned;

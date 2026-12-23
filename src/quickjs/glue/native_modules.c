@@ -589,16 +589,35 @@ static size_t native_modules_object_size(const JSObject *object)
     }
 }
 
-/// The cell and the struct of a generated class, and what the class reports for them: `memory_cost`, else `estimated_size`.
-static size_t native_modules_instance_size(LkValue value, const BindgenClass *type)
+/// What a generated class reports for the native memory of an object: `memory_cost`, else `estimated_size`. 0 for a class
+/// that reports nothing.
+static size_t native_modules_reported_size(LkValue value, const BindgenClass *type)
 {
-    size_t size = offsetof(LkInstance, class_info) + type->cell_size + (type->struct_size ? *type->struct_size : 0);
     while (type && !type->memory_cost && !type->estimated_size)
         type = type->base;
     const void *payload = type ? bindgen_payload(value, type) : NULL;
     if (!payload)
-        return size;
-    return size + (type->memory_cost ? type->memory_cost : type->estimated_size)(payload);
+        return 0;
+    return (type->memory_cost ? type->memory_cost : type->estimated_size)(payload);
+}
+
+/// The cell and the struct of a generated class, and what the class reports for them.
+static size_t native_modules_instance_size(LkValue value, const BindgenClass *type)
+{
+    size_t size = offsetof(LkInstance, class_info) + type->cell_size + (type->struct_size ? *type->struct_size : 0);
+    return size + native_modules_reported_size(value, type);
+}
+
+/// The native memory behind an object of a generated class: its struct and what the class reports. 0 for every other
+/// object.
+size_t lk_instance_memory(const JSObject *object)
+{
+    LkValue value = lk_peek(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object));
+    const BindgenClass *type = bindgen_class_of(value);
+    if (!type || !object->u.opaque)
+        return 0;
+    size_t reported = native_modules_reported_size(value, type);
+    return reported ? reported + (type->struct_size ? *type->struct_size : 0) : 0;
 }
 
 /// What a heap snapshot gives as the size of an object, the struct of a generated class included.

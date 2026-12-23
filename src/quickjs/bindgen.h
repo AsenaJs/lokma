@@ -207,6 +207,8 @@ typedef struct BindgenClass {
     uint8_t type;
     uint32_t fields_offset;
     uint32_t field_count;
+    /// `field_count` names, for heap snapshots.
+    const char *const *field_names;
     /// Of the struct, or of the pointer to the struct of a BINDGEN_REF_COUNTED class.
     uint32_t payload_offset;
     /// Of a cell, without `struct_size`.

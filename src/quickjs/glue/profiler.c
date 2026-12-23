@@ -4,6 +4,8 @@
 #include <time.h>
 
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque);
+void lk_module_each_field(JSRuntime *rt, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque);
 size_t JSC__VM__heapSize(JSRuntime *rt);
 size_t JSC__VM__heapCapacity(JSRuntime *rt);
 size_t JSC__VM__extraMemorySize(JSRuntime *rt);
@@ -342,12 +344,13 @@ typedef struct ProfilerSample {
 } ProfilerSample;
 
 /// Innermost frame first. `line` and `column` count from 1 in the code that runs, and are 0 for native code. quickjs-ng
-/// keeps the place in a frame only when it calls: until then they are those of the function, and `is_at_a_call` is false.
+/// keeps the place in a frame when it calls and at a poll after a jump: until then they are those of the function, and
+/// `is_placed` is false.
 typedef struct ProfilerFrame {
     uint32_t function;
     int32_t line;
     int32_t column;
-    bool is_at_a_call;
+    bool is_placed;
 } ProfilerFrame;
 
 typedef struct ProfilerFunction {
@@ -678,6 +681,14 @@ static void profiler_name_variables(ProfilerGraph *graph, const JSObject *object
     }
 }
 
+/// A field that native code keeps: a property edge under its name, in place of the unnamed `internal` edge.
+static void profiler_on_field(void *opaque, const char *name, JSValueConst value)
+{
+    ProfilerGraph *graph = opaque;
+    if (profiler_node_of_value(graph, value))
+        profiler_value_edge(graph, PROFILER_EDGE_PROPERTY, profiler_intern(&graph->strings, name), value);
+}
+
 static void profiler_property_edges(ProfilerGraph *graph, const JSObject *object)
 {
     JSRuntime *rt = graph->rt;
@@ -721,6 +732,8 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
 {
     JSRuntime *rt = graph->rt;
     profiler_property_edges(graph, object);
+    lk_bindgen_each_field(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_field, graph);
+    lk_module_each_field(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_field, graph);
     if (object->fast_array && (object->class_id == JS_CLASS_ARRAY || object->class_id == JS_CLASS_ARGUMENTS)) {
         for (uint32_t i = 0; i < object->u.array.count; i++)
             profiler_value_edge(graph, PROFILER_EDGE_ELEMENT, i, object->u.array.u.values[i]);
@@ -1611,7 +1624,7 @@ static size_t profiler_capture(JSContext *ctx, ProfilerState *state, ProfilerFra
                 int column;
                 sampled.line = find_line_num(ctx, code, frame->cur_pc - code->byte_code_buf - 1, &column);
                 sampled.column = column;
-                sampled.is_at_a_call = true;
+                sampled.is_placed = true;
             }
         }
         frames[depth++] = sampled;
@@ -1901,7 +1914,7 @@ static void profiler_write_cpuprofile(ProfilerReport *report, const ProfilerLog 
             continue;
         const ProfilerFrame *top = &log->frames[sample->first];
         const ProfilerFunction *function = &state->functions[top->function];
-        if (function->is_native || !top->is_at_a_call || top->line <= 0)
+        if (function->is_native || !top->is_placed || top->line <= 0)
             continue;
         ProfilerPlace at = profiler_place(report, top->function, top->line, top->column);
         ProfilerPlace defined = profiler_place(report, top->function, function->line, function->column);
@@ -2517,6 +2530,20 @@ LkValue lk_profiler_start_sampling(JSContext *ctx, LkCallFrame *frame)
         return LK_EMPTY;
     profiler_log_start(ctx->rt, PROFILER_JSC_LOG, interval_us);
     return LK_UNDEFINED;
+}
+
+/// `BUN_JSC_useSamplingProfiler`: the thread samples from its start. With a directory the report is written into it when
+/// the thread's work ends.
+void lk_profiler_sample_from_start(JSContext *ctx, const char *directory, uint32_t interval_us)
+{
+    if (directory && *directory) {
+        DynBuf path = { .buf = (uint8_t *)directory, .size = strlen(directory) };
+        BunString text = profiler_bun_string_utf8(ctx, &path);
+        Bun__VirtualMachine__setSamplingProfilerDirectory(lk_context(ctx)->bun_vm, &text);
+        if (text.tag == LK_BUN_STRING_IMPL)
+            lk_impl_deref(text.impl.wtf);
+    }
+    profiler_log_start(ctx->rt, PROFILER_JSC_LOG, interval_us ? interval_us : PROFILER_DEFAULT_INTERVAL_US);
 }
 
 LkValue lk_profiler_stack_traces(JSContext *ctx, LkCallFrame *frame)

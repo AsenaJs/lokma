@@ -1673,6 +1673,20 @@ static void bindgen_instance_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *ma
     mark(rt, &((JSContext *)cell->realm)->header);
 }
 
+/// Calls `edge` for each value that a generated object keeps, under the name of its field.
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+    const BindgenClass *type = bindgen_class_of(lk_peek(value));
+    if (!type || !JS_VALUE_GET_OBJ(value)->u.opaque)
+        return;
+    BindgenCell *cell = bindgen_cell_of(JS_VALUE_GET_OBJ(value)->u.opaque);
+    for (; type; type = type->base) {
+        const LkValue *fields = (const LkValue *)(const void *)((char *)cell + type->fields_offset);
+        for (uint32_t i = 0; type->field_names && i < type->field_count; i++)
+            edge(opaque, type->field_names[i], lk_decode(fields[i]));
+    }
+}
+
 /// Drops the struct of the class, then that of its base.
 static void bindgen_finalize_cell(void *native)
 {

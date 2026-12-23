@@ -850,6 +850,15 @@ void lk_process_share_env(JSContext *to, JSContext *from)
 {
 }
 
+size_t lk_instance_memory(const JSObject *object)
+{
+    return 0;
+}
+
+void lk_profiler_sample_from_start(JSContext *ctx, const char *directory, uint32_t interval_us)
+{
+}
+
 void lk_napi_move_environments(JSContext *to, JSContext *from)
 {
 }
