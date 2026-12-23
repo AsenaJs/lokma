@@ -53,3 +53,11 @@ sealed: left out Sqlite, Sql, Valkey, ...; kept because of an access that could 
 | `import(name)`                                                  | Nothing: it names a file that is part of the program              |
 
 Code that reaches a removed part anyway, such as a string passed to `eval`, gets an `Error` with the code `ERR_FEATURE_REMOVED` that names the part.
+
+## Keep a part that the build doesn't see: `--keep`
+
+```bash terminal icon="terminal"
+bun build --compile --sealed --keep=node:http,Bun.SQL ./server.ts
+```
+
+`--keep` requires `--compile`. It takes a list with commas and can be repeated. A value is a name as the program writes it: a module (`node:http`), a global (`WebSocket`) or a property of `Bun` (`Bun.SQL`). The build treats it as if the program used it. A module that doesn't exist, or a property that `Bun` doesn't have, ends the build with an error. For a name that is never left out, the build prints a line that says that it changes nothing.
