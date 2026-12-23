@@ -1311,6 +1311,85 @@ static void nothing_does_not_ask_its_key(void)
     js("delete globalThis.asked");
 }
 
+static void accessors_come_through_a_proxy(void)
+{
+    js("globalThis.through = new Proxy({ get a() { return 1 }, set b(value) {}, c: 3 }, { getOwnPropertyDescriptor: Reflect.getOwnPropertyDescriptor });"
+       "globalThis.shape = (object, name) => { const d = Object.getOwnPropertyDescriptor(object, name); return Object.keys(d).join() + ' ' + typeof d.get + ' ' + typeof d.set };");
+    CHECK(holds("shape(through, 'a') === 'get,set,enumerable,configurable function undefined'"));
+    CHECK(holds("shape(through, 'b') === 'get,set,enumerable,configurable undefined function'"));
+    CHECK(holds("Object.getOwnPropertyDescriptor(through, 'c').value === 3 && Object.getOwnPropertyDescriptors(through).a.get.call() === 1"));
+    CHECK(holds("shape(new Proxy({}, { getOwnPropertyDescriptor: () => ({ get: undefined, configurable: true }) }), 'x') === 'get,set,enumerable,configurable undefined undefined'"));
+    js("delete globalThis.through; delete globalThis.shape");
+}
+
+static void an_iterator_that_fails_is_not_closed(void)
+{
+    js("globalThis.closed = 0;"
+       "globalThis.users = [i => new Map(i), i => new Set(i), i => new WeakMap(i), i => new WeakSet(i), i => Array.from(i), i => [...i], i => Math.max(...i), i => new Array(...i),"
+       "  i => Object.fromEntries(i), i => Uint8Array.from(i), i => new Uint8Array(i), i => Math.sumPrecise(i), i => Map.groupBy(i, x => x), i => Object.groupBy(i, x => x),"
+       "  i => { const [a] = i }, i => { const [...a] = i }, i => { for (const x of i); }, i => new AggregateError(i)];"
+       "globalThis.fails = (iterator, error) => users.every(use => { closed = 0; try { use({ [Symbol.iterator]: () => iterator }) } catch (caught) { return closed === 0 && (caught === error || caught instanceof error) } });");
+    CHECK(holds("fails({ next() { throw TypeError() }, return() { closed++; return {} } }, TypeError)"));
+    CHECK(holds("fails({ next() { return 1 }, return() { closed++; return {} } }, TypeError)"));
+    CHECK(holds("fails({ get next() { throw RangeError() }, return() { closed++; return {} } }, RangeError)"));
+    CHECK(holds("[i => new Map(i), i => Object.fromEntries(i), i => new WeakSet(i), i => Array.from(i, () => { throw 1 })].every(use => { closed = 0;"
+                "  try { use({ [Symbol.iterator]: () => ({ next: () => ({ value: 1, done: false }), return() { closed++; return {} } }) }) } catch { return closed === 1 } })"));
+    CHECK(holds("(() => { closed = 0; const inner = () => { let i = 0; return { [Symbol.iterator]() { return this }, next: () => ({ value: i, done: i++ > 1 }), return() { closed++; return {} } } };"
+                "  return [1, 2].values().flatMap(inner).toArray().join() === '0,1,0,1' && closed === 0 && [1].values().flatMap(inner).take(1).toArray().join() === '0' && closed === 1 })()"));
+    js("delete globalThis.closed; delete globalThis.users; delete globalThis.fails");
+}
+
+static void a_constant_is_not_there_before_its_line(void)
+{
+    js("globalThis.kinds = (...works) => works.map(work => { try { work(); return 'none' } catch (error) { return error.name } }).join();");
+    CHECK(holds("kinds(() => { a = 1; const a = 2 }, () => { const a = 2; a = 1 }, () => { a++; const a = 2 }, () => { const a = 2; a++ }) === 'ReferenceError,TypeError,ReferenceError,TypeError'"));
+    CHECK(holds("kinds(() => { const f = () => { a = 1 }; f(); const a = 2 }, () => { const f = () => { a = 1 }; const a = 2; f() }) === 'ReferenceError,TypeError'"));
+    CHECK(holds("kinds(() => { [a] = [1]; const a = 2 }, () => { for (a of [1]); const a = 2 }, () => { ({ a } = {}); const a = 2 }, () => { switch (1) { case 0: const a = 1; case 1: a = 2 } })"
+                " === 'ReferenceError,ReferenceError,ReferenceError,ReferenceError'"));
+    CHECK(holds("kinds(() => { const a = 2; [a] = [1] }, () => { const a = 2; a ??= 1 }, () => { const a = 2; a &&= 1 }, () => { eval('a = 1'); const a = 2 }) === 'TypeError,none,TypeError,ReferenceError'"));
+    CHECK(holds("(function named() { named = 1; return typeof named })() === 'function' && kinds(function named() { 'use strict'; named = 1 }) === 'TypeError'"));
+    js("delete globalThis.kinds");
+}
+
+static void patterns_and_fields_are_parsed_as_in_bun(void)
+{
+    js("globalThis.parses = text => { try { new Function(text); return true } catch (error) { if (error.name !== 'SyntaxError') throw error; return false } };");
+    CHECK(holds("['var { 0, y } = {}', 'function f({ 0, y }) {}', 'var { if } = {}', '({ if y } = {})', 'var { \\'a\\' } = {}', 'var { [1] } = {}'].every(text => !parses(text))"));
+    CHECK(holds("['var { 0: x, y } = {}', 'var { if: x } = {}', 'var { \\'a\\': x = 1 } = {}', 'var { [1]: x } = {}'].every(parses)"));
+    CHECK(holds("['function f({ a }) { let a }', 'function f([a]) { const a = 1 }', '(({ a }) => { class a {} })', 'function f(b, { a = 1 }) { let a }', 'function f(b = 1, ...[a]) { let a }',"
+                " '({ m({ b: { a } }) { let a } })', 'function f(a = 1) { let a }', 'function f(a) { let a }'].every(text => !parses(text))"));
+    CHECK(holds("['function f({ a }) { var a; { let a } }', 'function f({ a }) { function a() {} }', 'function f({ a }) { return () => { let a } }', 'function f({ a = () => { let b } }) { let b }',"
+                " 'function f({ a: b }) { let a }'].every(parses)"));
+    CHECK(holds("['try {} catch ({ a }) { let a }', 'try {} catch ([a]) { function a() {} }', 'try {} catch (a) { let a }'].every(text => !parses(text))"));
+    CHECK(holds("['try {} catch ({ a }) { { let a } }', 'try {} catch ({ a }) { for (let a of []) { let a } }', 'try {} catch { let a }'].every(parses)"));
+    CHECK(holds("Object.keys(new (class { static\n})).join() === 'static' && Object.keys(new (class { static; get\n})).join() === 'static,get' && Object.keys(class { static static }).join() === 'static'"));
+    js("delete globalThis.parses");
+}
+
+static void a_regexp_is_text_as_in_bun(void)
+{
+    CHECK(holds("RegExp.escape('\\u00e9 \\ud83d\\ude00\\u00a0') === '\\u00e9\\\\x20\\ud83d\\ude00\\\\xa0' && RegExp.escape('\\ud83d') === '\\\\ud83d' && RegExp.escape('\\ude00\\ud83d') === '\\\\ude00\\\\ud83d'"));
+    CHECK(holds("RegExp.escape('\\0\\x1f\\x7f_') === '\\0\\x1f\\x7f_' && RegExp.escape('a1/-$') === '\\\\x611\\\\/\\\\x2d\\\\$' && RegExp.escape('\\t\\n\\u2028\\ufeff') === '\\\\t\\\\n\\\\u2028\\\\ufeff'"));
+    CHECK(holds("new RegExp('\\u2028[\\u2029]\\n').source === '\\\\u2028[\\\\u2029]\\\\n' && new RegExp('\\\\\\n\\\\\\u2028\\\\/').source === '\\\\n\\\\u2028\\\\/'"));
+    CHECK(holds("[0x2028, 0x2029, 10, 13].every(code => { const c = String.fromCharCode(code); return new RegExp(new RegExp('^\\\\' + c + '$').source).test(c) })"));
+}
+
+static void numbers_are_those_of_bun(void)
+{
+    CHECK(holds("String(2 ** 172) === '5.986310706507379e+51' && String(2 ** -662) === '5.225680706521042e-200' && String(-(2 ** 305)) === '-6.518515124270356e+91' && String(2 ** -791) === '7.678447687145631e-239'"));
+    CHECK(holds("(() => { for (let i = -1074; i < 1024; i++) if (Number(String(2 ** i)) !== 2 ** i) return false; return true })()"));
+    CHECK(holds("Math.hypot(1, 2, 3) === 3.741657386773941 && Math.hypot(4, 14, 10) === 17.663521732655695 && Math.hypot(3, 4) === 5 && Math.hypot(1, 1, 1, 1) === 2"));
+    CHECK(holds("Math.hypot(1, 2, 3, 4, 5) === 7.416198487095663 && Math.hypot() === 0 && Object.is(Math.hypot(-0), 0) && Math.hypot(-3) === 3 && Math.hypot(1e200, 1e200, 1e200) > 1e200"));
+    CHECK(holds("Math.hypot(NaN, 1, -Infinity) === Infinity && Number.isNaN(Math.hypot(1, NaN, 2)) && (() => { const seen = []; try { Math.hypot({ valueOf() { seen.push(1); return NaN } }, { valueOf() { throw seen } }) } catch (error) { return error.length === 1 } })()"));
+}
+
+static void a_length_that_cannot_be_written_is_not_read(void)
+{
+    CHECK(holds("[Infinity, -1, 'x', 5].every(length => { const frozen = Object.freeze([1, 2]); frozen.length = length; return frozen.length === 2 && !Reflect.set(frozen, 'length', length) })"));
+    CHECK(holds("(() => { 'use strict'; try { Object.freeze([1]).length = -1 } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("(() => { try { [].length = -1 } catch (error) { return error instanceof RangeError } })()"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -1358,6 +1437,13 @@ RUN_TESTS({ "prepare", prepare },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
+    { "an accessor comes through a proxy", accessors_come_through_a_proxy },
+    { "an iterator that fails is not closed", an_iterator_that_fails_is_not_closed },
+    { "a constant is not there before its line", a_constant_is_not_there_before_its_line },
+    { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },
+    { "a regexp is text as in Bun", a_regexp_is_text_as_in_bun },
+    { "numbers are those of Bun", numbers_are_those_of_bun },
+    { "a length that cannot be written is not read", a_length_that_cannot_be_written_is_not_read },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
     { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
     { "lastIndex is zero after a stop", last_index_is_zero_after_a_stop },
