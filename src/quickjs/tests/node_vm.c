@@ -534,6 +534,11 @@ static void errors_without_frames(void)
     js("var out = []; runInContext('import(\"x\")', c).catch(e => out.push(e.stack)); runInContext('eval', c)('import(\"x\")').catch(e => out.push(e.stack))");
     jobs();
     IS("text(out)", "[\"TypeError: A dynamic import callback was not specified.\",\"Error: Could not import the module 'x'.\"]");
+    js("out = []; var missing = e => out.push(e.code); runInNewContext('Promise.resolve(\\'import(\"x\")\\').then(eval)').catch(missing); runInNewContext('Promise.resolve(\\'eval(\\\\\\'import(1)\\\\\\')\\').then(eval)').catch(missing)");
+    IS("top(failure(() => new Script('f()').runInContext(Object.assign(createContext({}), { f: runInContext('eval', createContext({}))('() => { throw new Error(1) }\\n//# sourceURL=out.js') }))), 1)", "out.js:1");
+    js("runInContext('eval', c)('() => import(\"y\")')().catch(e => out.push(e.message)); runInContext('Function', c)('return import(\"z\")')().catch(e => out.push(e.message))");
+    jobs();
+    IS("text(out.sort())", "[\"Could not import the module 'y'.\",\"Could not import the module 'z'.\",\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\"]");
     js("out = []; runInNewContext('delete Error.stackTraceLimit; import(\"x\")').catch(e => out.push(e.code, 'stack' in e))");
     js("runInNewContext('import(\"x\")', {}, { importModuleDynamically() {} }).catch(e => out.push(e.stack.split('\\n')[0]))");
     jobs();

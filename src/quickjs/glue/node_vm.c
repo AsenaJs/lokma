@@ -952,6 +952,7 @@ static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
     return JS_DefinePropertyValue(ctx, global->real, JS_ATOM_globalThis, js_dup(object), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0;
 }
 
+static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueConst text, JSValueConst filename, int line_offset, int padding);
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
 static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque);
 static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque);
@@ -1161,24 +1162,38 @@ static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length,
     return program;
 }
 
-/// The code that runs `eval` or `new Function`. What those compile can `import()` like the code itself.
-static LkInstance *node_vm_calling_code(JSRuntime *rt)
+/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called.
+static JSFunctionBytecode *node_vm_calling_function(JSRuntime *rt)
 {
     for (JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
         JSFunctionBytecode *function = JS_GetFunctionBytecode(frame->cur_func);
         if (function)
-            return node_vm_code_of(rt, function);
+            return function;
     }
     return NULL;
+}
+
+/// What `eval` and `new Function` compile can `import()` like the code that calls them. If that is neither of `node:vm` nor of
+/// this context, it cannot, and `null` in place of a callback says so.
+static JSValue node_vm_code_for_eval(JSContext *ctx)
+{
+    JSFunctionBytecode *caller = node_vm_calling_function(ctx->rt);
+    LkInstance *code = node_vm_code_of(ctx->rt, caller);
+    if (code)
+        return lk_instance_wrapper(code);
+    bool is_from_outside = caller && caller->realm != ctx && node_vm_realm(ctx)->is_context;
+    return is_from_outside ? node_vm_new_code(ctx, JS_NULL, JS_UNDEFINED, JS_UNDEFINED, 0, 0) : JS_UNDEFINED;
 }
 
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
 {
     int type = flags & JS_EVAL_TYPE_MASK;
-    LkInstance *code = type == JS_EVAL_TYPE_DIRECT || type == JS_EVAL_TYPE_INDIRECT ? node_vm_calling_code(ctx->rt) : NULL;
-    if (!code || (flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)))
+    bool is_eval = type == JS_EVAL_TYPE_DIRECT || type == JS_EVAL_TYPE_INDIRECT;
+    JSValue holder = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_code_for_eval(ctx) : JS_UNDEFINED;
+    if (JS_IsException(holder))
+        return holder;
+    if (JS_IsUndefined(holder))
         return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
-    JSValue holder = lk_instance_wrapper(code);
     JSValue program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
     JS_FreeValue(ctx, holder);
     if (JS_IsException(program))
@@ -1440,7 +1455,7 @@ static bool node_vm_is_default_loader(JSContext *ctx, JSValueConst value)
     return JS_IsSymbol(value) && lk_peek(value) == lk_peek(node_vm_realm(lk_realm_default(ctx))->use_default_loader);
 }
 
-/// For code that no `node:vm` compiled, such as what the `eval` of a context gets from outside.
+/// For what the `eval` of a context gets from outside.
 static JSValue node_vm_throw_not_imported(JSContext *ctx, JSValueConst specifier)
 {
     JSValue message = JS_ConcatString3(ctx, "Could not import the module '", js_dup(specifier), "'.");
@@ -1458,6 +1473,9 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
     LkRuntime *runtime = lk_runtime(ctx);
     LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
     NodeVmRealm *realm = node_vm_realm(ctx);
+    bool is_from_outside = code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]);
+    if (is_from_outside)
+        code = NULL;
     JSValueConst callback = code ? code->slots[NODE_VM_CODE_CALLBACK] : realm->importer;
     bool is_default = code ? node_vm_is_default_loader(ctx, callback) : !realm->is_context;
     if (is_default && state->default_import)
@@ -1465,8 +1483,9 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
     size_t mark = lk_scope_open(runtime);
     JSValue outcome;
     if (!JS_IsFunction(ctx, callback)) {
-        outcome = code ? node_vm_throw_import_error(ctx, lk_error_with_code(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING", NODE_VM_NO_IMPORT_CALLBACK))
-                       : node_vm_throw_not_imported(ctx, specifier);
+        outcome = is_from_outside
+            ? node_vm_throw_not_imported(ctx, specifier)
+            : node_vm_throw_import_error(ctx, lk_error_with_code(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING", NODE_VM_NO_IMPORT_CALLBACK));
     } else {
         JSValue arguments[] = {
             js_dup(specifier),
@@ -1760,6 +1779,8 @@ static void node_vm_decorate_pending(JSContext *ctx)
     if (JS_IsError(error) && lk_error_throw_site(ctx, error, &thrower, &line, &column)) {
         JSFunctionBytecode *function = JS_GetFunctionBytecode(thrower);
         LkInstance *code = node_vm_is_eval(ctx, function) ? NULL : node_vm_code_of(ctx->rt, function);
+        if (code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]))
+            code = NULL;
         JSValue url = code ? js_dup(code->slots[NODE_VM_CODE_FILENAME]) : function ? JS_AtomToString(ctx, function->filename) : JS_NewString(ctx, "[native code]");
         if (JS_IsEmptyString(url)) {
             JS_FreeValue(ctx, url);
