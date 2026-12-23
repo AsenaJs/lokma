@@ -1,4 +1,3 @@
-// What `bun build --compile --sealed` leaves out of a program, and that the program does what it did before.
 import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, tempDir } from "harness";
 import { canTrim } from "./compile-trim-features";
@@ -92,7 +91,7 @@ describe.skipIf(!canTrim)("build --compile --sealed", () => {
     `);
     expect(result.stdout).toBe("function\n");
     expect(result.leftOut).not.toContain("Dns");
-    expect(result.leftOut).toContain("Valkey");
+    expect(result.leftOut).toContain("HtmlRewriter");
     expect(result.keptBecause).toContain("require of a computed name");
     expect(result.exitCode).toBe(0);
   });

@@ -43,7 +43,14 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::Temporal,
 ];
 
-const BUNDLER: &[Feature] = &[Feature::Bundler, Feature::CssParser, Feature::ReactCompiler];
+const BUNDLER: &[Feature] = &[
+    Feature::Bundler,
+    Feature::CssParser,
+    Feature::ReactCompiler,
+    Feature::Temporal,
+];
+const DEFLATE: &[Feature] = &[Feature::BunDeflate, Feature::CompressionFunctions];
+const ZSTD: &[Feature] = &[Feature::BunZstdCompress, Feature::CompressionFunctions];
 const SQL: &[Feature] = &[Feature::Sql, Feature::Sqlite];
 const NET: &[Feature] = &[Feature::Sockets, Feature::Dns];
 const HTTP: &[Feature] = &[Feature::Sockets, Feature::Dns, Feature::WebSocket];
@@ -68,19 +75,20 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("RedisClient", &[Feature::Valkey]),
     ("SQL", SQL),
     ("Shell", &[Feature::Shell]),
-    ("TOML", &[Feature::Toml]),
+    ("TOML", &[Feature::Toml, Feature::Temporal]),
+    ("WebView", &[Feature::WebSocket]),
     ("XML", &[Feature::Xml]),
     ("YAML", &[Feature::Yaml]),
     ("build", BUNDLER),
     ("color", &[Feature::Color]),
     ("connect", &[Feature::Sockets]),
     ("cron", &[Feature::Cron]),
-    ("deflateSync", &[Feature::BunDeflate]),
+    ("deflateSync", DEFLATE),
     ("diff", &[Feature::Diff]),
     ("dns", &[Feature::Dns]),
     ("escapeHTML", &[Feature::EscapeHtml]),
     ("gunzipSync", &[Feature::CompressionFunctions]),
-    ("gzipSync", &[Feature::BunDeflate]),
+    ("gzipSync", DEFLATE),
     ("inflateSync", &[Feature::CompressionFunctions]),
     ("jest", &[Feature::Test]),
     ("listen", &[Feature::Sockets]),
@@ -93,15 +101,15 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("stripANSI", &[Feature::Ansi]),
     ("udpSocket", &[Feature::Sockets]),
     ("wrapAnsi", &[Feature::Ansi]),
-    ("zstdCompress", &[Feature::BunZstdCompress]),
-    ("zstdCompressSync", &[Feature::BunZstdCompress]),
+    ("zstdCompress", ZSTD),
+    ("zstdCompressSync", ZSTD),
     ("zstdDecompress", &[Feature::CompressionFunctions]),
     ("zstdDecompressSync", &[Feature::CompressionFunctions]),
 ];
 
 /// The other properties of `Bun`. A name in neither list keeps what any property of `Bun` can lead to.
 const BUN_WITHOUT_FEATURES: &str = "ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter \
-JSONL MD4 MD5 ModuleGraph S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 Terminal Transpiler WebView \
+JSONL MD4 MD5 ModuleGraph S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 Terminal Transpiler \
 allocUnsafe argv concatArrayBuffers cwd deepEquals deepMatch embeddedFiles enableANSIColors env fetch file \
 fileURLToPath gc generateHeapSnapshot hash indexOfLine inspect isMainThread isStandaloneExecutable main mmap \
 nanoseconds openInEditor origin password pathToFileURL peek randomUUIDv5 randomUUIDv7 readableStreamToArray \
@@ -117,6 +125,7 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("_tls_common", NET),
     ("_tls_wrap", NET),
     ("bun:ffi", &[Feature::Ffi]),
+    ("bun:jsc", &[Feature::Sockets]),
     ("bun:sql", SQL),
     ("bun:sqlite", &[Feature::Sqlite]),
     ("bun:test", &[Feature::Test]),
@@ -132,6 +141,8 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("http", HTTP),
     ("http2", HTTP2),
     ("https", HTTP),
+    ("inspector", &[Feature::Sockets]),
+    ("inspector/promises", &[Feature::Sockets]),
     ("net", NET),
     ("path", &[Feature::Glob]),
     ("path/posix", &[Feature::Glob]),
@@ -146,10 +157,11 @@ const MODULES: &[(&str, &[Feature])] = &[
 ];
 
 /// The built-in modules that lead to nothing of [`CUTTABLE`]. A module in neither list, such as `node:vm`,
-/// `node:module` or `node:repl`, which load by name or run text, keeps what any module can lead to.
+/// `node:module` or `node:repl`, which load by name or run text, keeps what any module and any property of `Bun` can
+/// lead to.
 const MODULES_WITHOUT_FEATURES: &str = "_http_common _http_incoming _http_outgoing _stream_duplex _stream_passthrough \
-_stream_readable _stream_transform _stream_wrap _stream_writable assert assert/strict async_hooks buffer bun:jsc \
-console constants crypto domain events inspector inspector/promises isomorphic-fetch node-fetch os perf_hooks process punycode \
+_stream_readable _stream_transform _stream_wrap _stream_writable assert assert/strict async_hooks buffer \
+console constants crypto domain events isomorphic-fetch node-fetch os perf_hooks process punycode \
 querystring readline readline/promises stream stream/consumers stream/promises stream/web string_decoder sys timers \
 timers/promises trace_events tty url util util/types v8 wasi worker_threads zlib";
 
@@ -175,6 +187,13 @@ fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
         .iter()
         .flat_map(|(_, features)| features.iter().copied())
         .collect()
+}
+
+/// What a module that is only known at run time can lead to. It may be `bun`, and `node:vm` runs text that names `Bun`.
+fn any_module() -> FeatureSet {
+    let mut features = union_of(MODULES);
+    features.union_with(&union_of(BUN_WITH_FEATURES));
+    features
 }
 
 fn features_of(table: &[(&str, &'static [Feature])], name: &[u8]) -> Option<&'static [Feature]> {
@@ -213,13 +232,12 @@ impl SealedProgram {
             ProgramUse::AllOf(path) => self.add_all_of(path),
             ProgramUse::Module(name) => self.add_module(name),
             ProgramUse::AnyModule => self.keep(
-                &union_of(MODULES),
+                &any_module(),
                 "every built-in module (require of a computed name)".into(),
             ),
-            ProgramUse::Everything(why) => self.keep_all(format!(
-                "everything ({})",
-                String::from_utf8_lossy(why)
-            )),
+            ProgramUse::Everything(why) => {
+                self.keep_all(format!("everything ({})", String::from_utf8_lossy(why)))
+            }
         }
     }
 
@@ -254,7 +272,7 @@ impl SealedProgram {
                 "all of Bun (used as a whole or with a computed name)".into(),
             ),
             b"process" => self.keep(
-                &union_of(MODULES),
+                &any_module(),
                 "every built-in module (process is used as a whole or with a computed name)".into(),
             ),
             _ => self.add_path(path),
@@ -282,7 +300,7 @@ impl SealedProgram {
             "every built-in module (the module \"{}\" is not known)",
             String::from_utf8_lossy(name)
         );
-        self.keep(&union_of(MODULES), reason);
+        self.keep(&any_module(), reason);
     }
 
     /// What kept features in because the reader could not tell what is used.
@@ -336,7 +354,10 @@ mod tests {
 
     #[test]
     fn a_program_that_uses_nothing_reaches_nothing() {
-        let program = program(&[ProgramUse::Path(b"console.log"), ProgramUse::Path(b"Bun.serve")]);
+        let program = program(&[
+            ProgramUse::Path(b"console.log"),
+            ProgramUse::Path(b"Bun.serve"),
+        ]);
         assert_eq!(program.unreached(), FeatureSet::from_features(CUTTABLE));
         assert!(program.unread().is_empty());
     }
@@ -363,6 +384,44 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_built_on_other_parts_reaches_them() {
+        for (used, reached) in [
+            (
+                ProgramUse::Path(b"Bun.TOML"),
+                &[Feature::Toml, Feature::Temporal][..],
+            ),
+            (ProgramUse::Path(b"Bun.WebView"), &[Feature::WebSocket]),
+            (ProgramUse::Path(b"Bun.build"), BUNDLER),
+            (ProgramUse::Path(b"Bun.gzipSync"), DEFLATE),
+            (ProgramUse::Path(b"Bun.zstdCompress"), ZSTD),
+            (ProgramUse::Module(b"bun:jsc"), &[Feature::Sockets]),
+            (ProgramUse::Module(b"node:inspector"), &[Feature::Sockets]),
+            (
+                ProgramUse::Module(b"inspector/promises"),
+                &[Feature::Sockets],
+            ),
+        ] {
+            let program = program(&[used]);
+            let mut expected = FeatureSet::from_features(CUTTABLE);
+            expected.subtract(&reached.iter().copied().collect());
+            assert_eq!(program.unreached(), expected, "{used:?}");
+            assert!(program.unread().is_empty(), "{used:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_in_one_list_only() {
+        for (table, without) in [
+            (BUN_WITH_FEATURES, BUN_WITHOUT_FEATURES),
+            (MODULES, MODULES_WITHOUT_FEATURES),
+        ] {
+            for (name, _) in table {
+                assert!(!lists(without, name.as_bytes()), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn what_cannot_be_read_keeps_the_group_and_says_why() {
         for used in [
             ProgramUse::AllOf(b"Bun"),
@@ -381,7 +440,12 @@ mod tests {
         ] {
             let program = program(&[used]);
             assert!(!program.unreached().contains(Feature::NodeQuic), "{used:?}");
-            assert!(program.unreached().contains(Feature::Valkey), "{used:?}");
+            assert!(!program.unreached().contains(Feature::Valkey), "{used:?}");
+            assert!(
+                program.unreached().contains(Feature::HtmlRewriter),
+                "{used:?}"
+            );
+            assert_eq!(program.unread().len(), 1, "{used:?}");
         }
         for used in [ProgramUse::AllOf(b""), ProgramUse::Everything(b"an opcode")] {
             assert!(program(&[used]).unreached().is_empty(), "{used:?}");
