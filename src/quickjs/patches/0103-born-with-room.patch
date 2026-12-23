@@ -78,7 +78,7 @@
              sh1->prop_count == ((n = sh->prop_count) + 1)) {
              for(i = 0; i < n; i++) {
                  if (unlikely(get_shape_prop(sh1)[i].atom != get_shape_prop(sh)[i].atom) ||
-@@ -7062,6 +7081,59 @@
+@@ -7062,6 +7081,61 @@
      return JS_EXCEPTION;
  }
  
@@ -102,15 +102,17 @@
 +        other->births = JS_BIRTHS_NONE;
 +        return js_dup_shape(other);
 +    }
++    js_dup_shape(sh);
 +    other = js_new_shape2(ctx, sh->proto, size <= 4 ? 4 : size <= 8 ? 8 : 16, size);
 +    if (!other) {
 +        JS_FreeValue(ctx, JS_GetException(ctx));
-+        return js_dup_shape(sh);
++        return sh;
 +    }
 +    other->answers_names = sh->answers_names;
 +    other->room = room;
 +    other->births = JS_BIRTHS_NONE;
 +    js_keep_shape(rt, other);
++    js_free_shape(rt, sh);
 +    return other;
 +}
 +
@@ -138,7 +140,7 @@
  /* WARNING: proto must be an object or JS_NULL */
  JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
                                 JSClassID class_id)
-@@ -7074,12 +7146,16 @@
+@@ -7074,12 +7148,16 @@
      proto = object_or_null(proto_val);
      sh = find_hashed_shape_proto(ctx->rt, proto, answers_names);
      if (likely(sh)) {
@@ -156,7 +158,7 @@
          if (js_shape_comes_again(ctx->rt, sh->hash))
              js_keep_shape(ctx->rt, sh);
      }
-@@ -11566,6 +11642,23 @@
+@@ -11566,6 +11644,23 @@
      return ret;
  }
  
@@ -180,7 +182,7 @@
  /* Note: the property value is not initialized. Return NULL if memory
     error. */
  static JSProperty *add_property(JSContext *ctx,
-@@ -11606,6 +11699,8 @@
+@@ -11606,6 +11701,8 @@
                  p->prop = new_prop;
              }
              p->shape = js_dup_shape(new_sh);

@@ -7101,15 +7101,17 @@ static JSShape *js_shape_with_room(JSContext *ctx, JSShape *sh, int room)
         other->births = JS_BIRTHS_NONE;
         return js_dup_shape(other);
     }
+    js_dup_shape(sh);
     other = js_new_shape2(ctx, sh->proto, size <= 4 ? 4 : size <= 8 ? 8 : 16, size);
     if (!other) {
         JS_FreeValue(ctx, JS_GetException(ctx));
-        return js_dup_shape(sh);
+        return sh;
     }
     other->answers_names = sh->answers_names;
     other->room = room;
     other->births = JS_BIRTHS_NONE;
     js_keep_shape(rt, other);
+    js_free_shape(rt, sh);
     return other;
 }
 
@@ -19359,7 +19361,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             }
             if (likely(plain_order)) {
                 for (i = 0; setprop && exact_cwe && i < count; i++)
-                    exact_cwe = !js_chain_knows(sh->proto, prs[i].atom);
+                    if (js_chain_knows(sh->proto, prs[i].atom))
+                        goto general;
                 if (exact_cwe) {
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);

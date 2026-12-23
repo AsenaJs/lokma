@@ -150,6 +150,10 @@ static void the_machine_code_asks_the_table(void)
     CHECK(t2_is_known(known, shape, rt->atom_array[a]));
     T2Code *code = JS_VALUE_GET_OBJ(lk_decode(js("read")))->u.func.function_bytecode->t2;
     CHECK(code != NULL && code->ic_count == 1);
+    if (!code || code->ic_count != 1) {
+        JS_FreeAtom(ctx, a);
+        return;
+    }
     uint8_t before = code->ics[0].patience;
     known->offset += sizeof(JSProperty);
     CHECK(holds("read(kinds[1]) === 2 && read(kinds[0]) === 1 && pick(kinds[1], 'a') === 2"));
@@ -174,6 +178,8 @@ static void a_literal_is_born_with_its_shape(void)
     CHECK(holds("point(1, 2, 3).z === 3"));
     const T2Code *code = code_of("point");
     CHECK(code != NULL && code->ic_count == 4);
+    if (!code || code->ic_count != 4)
+        return;
     const JSShape *ends = code->ics[0].way.shape;
     CHECK(ends != NULL && ends->prop_count == 3 && code->ics[1].way.next_shape != NULL);
     CHECK(holds("point(4, 5, 6).y === 5"));
@@ -217,7 +223,11 @@ static void a_class_earns_its_room(void)
     CHECK(next_shape_of(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))->room == 0);
     JSContext *other = JS_NewContext(rt);
     static const char grown[] = "const list = []; for (let i = 0; i < 200; i++) { const o = {}; o.a = 1; o.b = 2; o.c = 3; o.d = 4; list.push(o); } list";
-    JS_FreeValue(other, JS_Eval(other, grown, sizeof(grown) - 1, "other.js", JS_EVAL_TYPE_GLOBAL));
+    JSValue list = JS_Eval(other, grown, sizeof(grown) - 1, "other.js", JS_EVAL_TYPE_GLOBAL);
+    int64_t length = 0;
+    CHECK(!JS_IsException(list) && !JS_GetLength(other, list, &length) && length == 200);
+    JS_FreeValue(other, JS_GetException(other));
+    JS_FreeValue(other, list);
     CHECK(find_hashed_shape_proto(rt, JS_VALUE_GET_OBJ(other->class_proto[JS_CLASS_OBJECT]), false)->room == 0);
     JS_FreeContext(other);
     js("delete globalThis.Five; delete globalThis.make; delete globalThis.last; delete globalThis.wide");

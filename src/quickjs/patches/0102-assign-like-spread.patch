@@ -47,16 +47,17 @@
                 p->class_id == JS_CLASS_OBJECT &&
                 JS_VALUE_GET_TAG(target) == JS_TAG_OBJECT)) {
          JSObject *t = JS_VALUE_GET_OBJ(target);
-@@ -19232,6 +19263,8 @@
+@@ -19232,6 +19263,9 @@
                      exact_cwe = false;
              }
              if (likely(plain_order)) {
 +                for (i = 0; setprop && exact_cwe && i < count; i++)
-+                    exact_cwe = !js_chain_knows(sh->proto, prs[i].atom);
++                    if (js_chain_knows(sh->proto, prs[i].atom))
++                        goto general;
                  if (exact_cwe) {
                      if (t->shape->prop_size < sh->prop_size) {
                          JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
-@@ -19249,8 +19282,12 @@
+@@ -19249,8 +19283,12 @@
                  for (i = 0; i < count; i++) {
                      JSAtom atom = prs[i].atom;
                      if (atom != JS_ATOM_NULL && (prs[i].flags & JS_PROP_ENUMERABLE)) {
@@ -70,7 +71,7 @@
                      }
                  }
                  return 0;
-@@ -19258,6 +19295,7 @@
+@@ -19258,6 +19296,7 @@
          }
      }
  
