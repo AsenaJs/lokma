@@ -164,5 +164,31 @@ for (const [what, turn] of [["Symbol(text)", t => Symbol(t)], ["Symbol.for(text)
   for (let i = 0; i < 300; i++) for (const o of named) { read(o, name); has(o, name); }
   const later = turn(name); for (const o of named) check(`${what} of a name is another one`, `${read(o, later)} ${has(o, later)} ${read(o, later.description)} ${has(o, later.description)}`, "undefined false 1 true");
 }
+{
+  const loop = new Function("c,f", "const out = []; for (const x of c) { out.push(String(x)); if (f(x, out.length) === 'leave') break; } return out.join('|')");
+  const collect = typeof Bun !== "undefined" ? () => Bun.gc(true) : () => {};
+  const apart = new Function("c", "const out = []; for (const [k, v] of c) out.push(k + v); return out.join()"), nothing = () => {};
+  const byHand = (c, f) => { const it = c[Symbol.iterator](), out = []; for (let r; !(r = it.next()).done;) { out.push(String(r.value)); if (f(r.value, out.length) === "leave") { it.return?.(); break; } } return out.join("|"); };
+  const makes = { set: () => new Set([1, 2, 3, 4]), "entries of a set": () => new Set([1, 2]).entries(), map: () => new Map([[1, "a"], [2, "b"], [3, "c"]]), keys: () => new Map([[1, "a"], [2, "b"]]).keys(), values: () => new Map([[1, 5], [2, 6]]).values(), "an empty set": () => new Set(), "an empty map": () => new Map() };
+  const warmLoops = () => { for (const make of Object.values(makes)) warm(c => loop(c, nothing), make); warm(apart, makes.map); };
+  warmLoops();
+  for (const [name, make] of Object.entries(makes)) check(`a loop over ${name}`, loop(make(), nothing), byHand(make(), nothing));
+  check("pairs taken apart", apart(makes.map()), "1a,2b,3c");
+  const changes = { "deletes itself": (c, x) => c.delete(x), "deletes the next": (c, x) => c.delete(x + 1), "deletes the one before": (c, x) => c.delete(x - 1), "adds": (c, x, n) => { if (n < 6) c.add(x + 10); }, "clears": (c, x, n) => { if (n === 2) c.clear(); }, "clears and adds": (c, x, n) => { if (n === 2) { c.clear(); c.add(9); c.add(1); } }, "moves to the end": (c, x, n) => { if (n < 7) { c.delete(x); c.add(x); } }, "collects": () => collect(), "loops inside": c => loop(c, nothing), "leaves": (c, x, n) => n === 2 ? "leave" : 0 };
+  for (const [name, change] of Object.entries(changes)) { const run = how => { const c = makes.set(); return how(c, (x, n) => change(c, x, n)) + " left " + [...c]; }; check(`a set that ${name}`, run(loop), run(byHand)); }
+  const again = makes.set().values(); check("one iterator in two loops", [loop(again, (x, n) => n === 2 ? "leave" : 0), loop(again, nothing), loop(again, nothing)].join(";"), "1|2;3|4;");
+  const wrongKind = makes.set().values(); wrongKind.next = Object.getPrototypeOf(new Map().keys()).next; check("next of the other kind", outcome(() => loop({ [Symbol.iterator]: () => wrongKind }, nothing)), "TypeError");
+  const ownNext = makes.set().values(); ownNext.next = () => ({ done: ownNext.over, value: ownNext.over = true }); check("an iterator with a next of its own", loop(ownNext, nothing), "true");
+  class Other extends Set { *[Symbol.iterator]() { yield "own"; } } check("a set with an iterator of its own", loop(new Other([1]), nothing), "own");
+  for (const [name, make] of [["Set", makes.set], ["Map", makes.map]]) {
+    const proto = Object.getPrototypeOf(make()[Symbol.iterator]()), next = proto.next;
+    let closed = 0; proto.return = () => { closed++; return {}; };
+    loop(make(), () => "leave"); outcome(() => loop(make(), () => { throw new RangeError("out"); })); loop(make(), nothing); check(`return of a ${name} iterator`, closed, 2);
+    delete proto.return;
+    const late = loop(make(), (x, n) => { if (n === 1) proto.next = () => ({ done: true }); }); check(`next of ${name} replaced during the loop`, late.split("|").length, make().size);
+    let left = 3; proto.next = function () { return { done: left-- === 0, value: left }; }; check(`next of ${name} replaced before the loop`, loop(make(), nothing), "2|1|0");
+    proto.next = next; check(`next of ${name} put back`, loop(make(), nothing), byHand(make(), nothing));
+  }
+}
 const later = async () => { let sum = 0; for (let i = 0; i < 100; i++) sum += await i; try { await Promise.reject(new Error("no")); } catch (e) { sum += e.message.length; } return sum; };
 later().then(sum => { check("await in a loop", sum, 4952); console.log(wrong.length ? wrong.join("\n") : "nothing wrong in the corners"); });

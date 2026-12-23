@@ -923,6 +923,8 @@ static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
     return ret;
 }
 
+/// The next step of a loop over an array iterator or over one of `Map` and `Set`, without the layers in between. The loop has read `next`
+/// once, at its start, so the function that lies on the stack tells whether somebody has replaced it.
 static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *sp, int offset, const uint8_t *pc)
 {
     if (T2_TAG(sp[offset]) == JS_TAG_OBJECT && T2_TAG(sp[offset + 1]) == JS_TAG_OBJECT) {
@@ -967,6 +969,21 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                     }
                 }
             }
+        } else if (next->class_id == JS_CLASS_C_FUNCTION && next->u.cfunc.c_function.iterator_next == js_map_iterator_next
+                   && iterator->class_id == JS_CLASS_MAP_ITERATOR + next->u.cfunc.magic) {
+            int done;
+            sf->cur_pc = (uint8_t *)pc;
+            JSValue value = js_map_iterator_next(ctx, sp[offset], 0, NULL, &done, next->u.cfunc.magic);
+            bool failed = JS_IsException(value);
+            if (unlikely(done || failed)) {
+                JS_FreeValue(ctx, sp[offset]);
+                sp[offset] = JS_UNDEFINED;
+                if (failed)
+                    return -1;
+            }
+            sp[0] = value;
+            sp[1] = js_bool(done);
+            return 0;
         }
     }
     sf->cur_pc = (uint8_t *)pc;
