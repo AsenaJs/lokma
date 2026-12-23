@@ -44,7 +44,8 @@
     X(bindgen_SemverObject_createSemver)                              \
     X(getTerminalConstructor)                                         \
     X(bindgen_UnsafeObject_createUnsafe)                              \
-    X(getRedisClientConstructor)
+    X(getRedisClientConstructor)                                      \
+    X(bindgen_Secrets_createSecrets)
 
 /// The functions that the generated bindings define.
 #define BUN_OBJECT_GENERATED_FUNCTIONS(X)             \
@@ -659,6 +660,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("which", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsWhich),
     BUN_VALUE("RedisClient", BUN_OBJECT_DONT_DELETE, getRedisClientConstructor),
     BUN_RUST("redis", BUN_OBJECT_DONT_DELETE, valkey),
+    BUN_VALUE("secrets", BUN_OBJECT_DONT_DELETE, bindgen_Secrets_createSecrets),
     BUN_FUNCTION("write", BUN_OBJECT_DONT_DELETE, 1, bindgen_Blob_jsWrite),
     BUN_FUNCTION("zstdCompressSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsZstdCompressSync),
     BUN_FUNCTION("zstdDecompressSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsZstdDecompressSync),

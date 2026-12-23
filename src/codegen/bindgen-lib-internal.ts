@@ -4707,6 +4707,8 @@ export class InstanceType extends Type {
 export interface NamespaceOptions extends EntryColumns {
   /** The object is itself a function, named as the namespace is, that does what this one of its functions does. */
   call?: string;
+  /** The properties can be neither written nor deleted. */
+  readOnly?: boolean;
 }
 
 /** A plain object whose properties are native functions, as WebIDL's `namespace`. With `call`, a function that has them. */
@@ -4862,12 +4864,14 @@ export class NamespaceDefinition {
   readonly functions: readonly FunctionDefinition[];
   readonly call: FunctionDefinition | undefined;
   readonly columns: EntryColumns;
+  readonly readOnly: boolean;
   name = "";
   constructor(
     functions: Record<string, SignatureOptions | readonly SignatureOptions[]>,
     options: NamespaceOptions = {},
   ) {
-    this.columns = columnsOf(options, ["call"]);
+    this.readOnly = options.readOnly === true;
+    this.columns = columnsOf(options, ["call", "readOnly"]);
     this.functions = Object.entries(functions).map(([name, options]) => {
       assert(/^[A-Za-z_$][\w$]*$/.test(name), `${name}: a function is named by an identifier`);
       assert(!(options instanceof FunctionDefinition), `${name}: write what b.fn takes, without b.fn`);

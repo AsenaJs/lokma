@@ -454,16 +454,6 @@ impl ExceptionValidationScope {
         let _ = should_have_exception;
     }
 
-    /// If no exception, returns.
-    /// If the termination exception is pending, `Err` (see [`TopExceptionScope::err_for_pending`]).
-    /// If a non-termination exception, assertion failure.
-    pub(crate) fn assert_no_exception_except_termination(&mut self) -> Result<(), JsError> {
-        #[cfg(any(debug_assertions, bun_asan))]
-        return self.scope.assert_no_exception_except_termination();
-        #[cfg(not(any(debug_assertions, bun_asan)))]
-        Ok(())
-    }
-
     /// Inconveniently named on purpose; this is only needed for some weird edge cases
     pub(crate) fn has_exception_or_false_when_assertions_are_disabled(&mut self) -> bool {
         #[cfg(any(debug_assertions, bun_asan))]

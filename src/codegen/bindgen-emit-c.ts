@@ -1615,9 +1615,9 @@ function namespaceSource(namespace: NamespaceDefinition): string {
   const rows = namespace.functions.map((fn): Row => ({
     name: fn.name,
     kind: "FUNCTION",
-    writable: true,
+    writable: !namespace.readOnly,
     enumerable: true,
-    configurable: true,
+    configurable: !namespace.readOnly,
     length: fn.length,
     function: hostFunctionSymbol(fn),
   }));

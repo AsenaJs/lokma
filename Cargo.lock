@@ -1764,6 +1764,7 @@ dependencies = [
  "bun_router",
  "bun_s3_signing",
  "bun_safety",
+ "bun_secrets",
  "bun_sema",
  "bun_sema_baselines",
  "bun_sema_driver",
@@ -1833,6 +1834,14 @@ name = "bun_safety"
 version = "0.0.0"
 dependencies = [
  "bun_core",
+]
+
+[[package]]
+name = "bun_secrets"
+version = "0.0.0"
+dependencies = [
+ "bun_alloc",
+ "libc",
 ]
 
 [[package]]
