@@ -73,6 +73,7 @@ typedef enum LkUnit {
     LK_UNIT_NODE_SQLITE,
     LK_UNIT_LINT_PLUGINS,
     LK_UNIT_INTL,
+    LK_UNIT_V8,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -207,6 +208,8 @@ extern _Thread_local LkRuntime *lk_thread_runtime;
 extern _Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
 /// Set by the profiler while somebody watches the collections that Bun starts: called before and after each.
 extern _Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
+/// The same for addons that ask V8's interface to tell them.
+extern _Thread_local void (*lk_addon_collection_observer)(JSRuntime *rt, bool is_done);
 
 static inline LkRuntime *lk_runtime_of(JSRuntime *rt)
 {

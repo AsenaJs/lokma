@@ -1,0 +1,362 @@
+#include "harness.h"
+#include "../glue/napi.c"
+#include "../glue/v8.c"
+#include "../glue/v8_heap.c"
+#include "../glue/v8_template.c"
+#include "../glue/v8_value.c"
+
+#include "expected.h"
+#include "napi/host.h"
+
+static void *event_loop = &event_loop;
+
+void *Bun__VirtualMachine__uvLoop(void *bun_vm)
+{
+    return event_loop;
+}
+
+void lk_error_remap_position(JSContext *context, BunString *source_url, int32_t *line, int32_t *column)
+{
+}
+
+size_t JSC__VM__runGC(JSRuntime *unused, bool sync)
+{
+    if (lk_addon_collection_observer)
+        lk_addon_collection_observer(rt, false);
+    collect();
+    if (lk_addon_collection_observer)
+        lk_addon_collection_observer(rt, true);
+    return 0;
+}
+
+static LkEventLoopTask *waiting_task;
+
+LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *context, void *data), void (*destroy)(void *data), void *data)
+{
+    LkEventLoopTask *task = malloc(sizeof(*task));
+    *task = (LkEventLoopTask){ run, destroy, data };
+    return task;
+}
+
+bool Bun__Bindgen__DomContextNative__postTaskTo(uint32_t identifier, LkEventLoopTask *task)
+{
+    waiting_task = identifier == 7 ? task : NULL;
+    return true;
+}
+
+const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *context)
+{
+    return context;
+}
+
+uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context)
+{
+    return 7;
+}
+
+/// `print(line)`: to the same stream as the addon, in order.
+static LkValue print_line(JSContext *context, LkCallFrame *frame)
+{
+    size_t length;
+    const char *text = JS_ToCStringLen(context, &length, lk_decode(frame->argv[0]));
+    if (!text)
+        return LK_EMPTY;
+    fwrite(text, 1, length, stdout);
+    putchar('\n');
+    fflush(stdout);
+    JS_FreeCString(context, text);
+    return LK_UNDEFINED;
+}
+
+static LkValue collect_garbage(JSContext *context, LkCallFrame *frame)
+{
+    collect();
+    return LK_UNDEFINED;
+}
+
+static void give_function(const char *name, int length, LkHostFunction *function)
+{
+    give(name, lk_own(ctx, lk_new_host_function(ctx, name, length, function, false)));
+}
+
+static bool evaluate(const char *source, const char *file)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue result = lk_own(ctx, JS_Eval(ctx, source, strlen(source), file, JS_EVAL_TYPE_GLOBAL));
+    bool is_done = result != LK_EMPTY;
+    if (!is_done) {
+        JSValue error = JS_GetException(ctx);
+        const char *text = JS_ToCString(ctx, error);
+        printf("     threw: %s\n", text);
+        JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, error);
+    }
+    lk_scope_close(runtime, mark);
+    return is_done;
+}
+
+static const char prelude[] =
+    "globalThis.global = globalThis;"
+    "globalThis.process = { isBun: true };"
+    "globalThis.Bun = { gc: collectGarbage };"
+    "globalThis.shown = value => typeof value === 'string' || typeof value === 'symbol' ? String(value)"
+    " : Object.is(value, -0) ? '-0'"
+    " : typeof value === 'bigint' ? value + 'n'"
+    " : value instanceof Number ? `[Number: ${value}]`"
+    " : String(value);"
+    "globalThis.print = (...values) => printLine(values.map(shown).join(' '));"
+    "globalThis.console = { log: print };"
+    "globalThis.load = path => { const module = { exports: {} }; dlopen(module, path); return module.exports };"
+    "globalThis.nodePath = { basename: file => file.slice(file.lastIndexOf('/') + 1), isAbsolute: file => file[0] === '/' };";
+
+static void loads_the_addons(void)
+{
+    give_function("dlopen", 2, Process_functionDlopen);
+    give_function("printLine", 1, print_line);
+    give_function("collectGarbage", 0, collect_garbage);
+    CHECK(evaluate(prelude, "prelude.js"));
+    give("releasePath", lk_own(ctx, JS_NewString(ctx, V8_TEST_RELEASE)));
+    give("debugPath", lk_own(ctx, JS_NewString(ctx, V8_TEST_DEBUG)));
+    give("ownPath", lk_own(ctx, JS_NewString(ctx, V8_TEST_OWN)));
+    CHECK(program("(globalThis.own = load(ownPath)) && typeof own.Counter === 'function'"));
+    CHECK(evaluate(V8_TEST_CASES, "/tests/cases.js"));
+    CHECK(evaluate("globalThis.module = { exports: {} };"
+                   "globalThis.require = name => name === 'node:path' ? nodePath : load(name.includes('Debug') ? debugPath : releasePath);",
+        "prelude.js"));
+    CHECK(evaluate("(function (module, require) {" V8_TEST_MODULE "})(module, require)", "/tests/module.js"));
+    CHECK(evaluate("globalThis.make = module.exports; delete globalThis.module;", "prelude.js"));
+}
+
+/// What `body` writes to the standard output, on a heap block with a zero at its end.
+static char *captured(void (*body)(void))
+{
+    fflush(stdout);
+    int terminal = dup(1);
+    FILE *file = tmpfile();
+    dup2(fileno(file), 1);
+    body();
+    fflush(stdout);
+    dup2(terminal, 1);
+    close(terminal);
+    long size = lseek(fileno(file), 0, SEEK_END);
+    char *text = calloc(size + 1, 1);
+    pread(fileno(file), text, size, 0);
+    fclose(file);
+    return text;
+}
+
+static size_t line_length(const char *text)
+{
+    return strcspn(text, "\n");
+}
+
+/// Compares line by line and names the case, which a line with `###` begins.
+static bool is_same_output(const char *found, const char *expected)
+{
+    int title_length = 0;
+    const char *title = "";
+    int differences = 0;
+    while ((*found || *expected) && differences < 12) {
+        size_t a = line_length(found);
+        size_t b = line_length(expected);
+        if (b > 3 && !strncmp(expected, "### ", 4)) {
+            title = expected;
+            title_length = b;
+        }
+        if (a != b || memcmp(found, expected, a)) {
+            printf("     %.*s\n       expected: %.*s\n       found:    %.*s\n", title_length, title, (int)b, expected, (int)a, found);
+            differences++;
+        }
+        found += a + (found[a] == '\n');
+        expected += b + (expected[b] == '\n');
+    }
+    return !differences;
+}
+
+static void run_cases(void)
+{
+    evaluate("globalThis.tests = make(debugMode);"
+             "for (let i = 0; i < cases.length; i++) run(tests, i)",
+        "prelude.js");
+}
+
+static void run_checks(void)
+{
+    evaluate("globalThis.rest = check(own, collectGarbage, print)", "prelude.js");
+    evaluate("rest()", "prelude.js");
+}
+
+static void answers_as_node(const char *debug_mode)
+{
+    CHECK(evaluate(debug_mode, "prelude.js"));
+    char *found = captured(run_cases);
+    CHECK(is_same_output(found, V8_TEST_EXPECTED));
+    free(found);
+}
+
+static void answers_as_node_in_a_release_build(void)
+{
+    answers_as_node("globalThis.debugMode = false");
+}
+
+static void answers_as_node_in_a_debug_build(void)
+{
+    answers_as_node("globalThis.debugMode = true");
+}
+
+static void does_what_the_addon_of_its_own_asks(void)
+{
+    CHECK(evaluate(V8_TEST_CHECKS, "/tests/checks.js"));
+    char *found = captured(run_checks);
+    CHECK(is_same_output(found, V8_TEST_CHECKED));
+    free(found);
+    CHECK(evaluate("delete globalThis.rest", "prelude.js"));
+}
+
+static void run_weird_receivers(void)
+{
+    evaluate("tests.native_accessor_holder_for_weird_receivers()", "prelude.js");
+}
+
+static void gives_accessors_a_sloppy_receiver(void)
+{
+    char *found = captured(run_weird_receivers);
+    CHECK(is_same_output(found, "bare getter(): globalThis\ngetter.call(undefined): globalThis\ngetter.call(null): globalThis\n"
+                                "getter.call(5): a Number object\ngetter.call(obj): the object\nbare setter(): globalThis\n"
+                                "setter.call(undefined): globalThis\nsetter.call(null): globalThis\n"
+                                "setter.call(5): a Number object\nsetter.call(obj): the object\n"));
+    free(found);
+}
+
+static bool refuses_module(int version, const char *message)
+{
+    const V8Module module = { .version = version, .name = "tried" };
+    give("tried", js("({ exports: {} })"));
+    size_t mark = lk_scope_open(runtime);
+    bool ran = lk_v8_run_module(ctx, &module, lk_decode(js("tried")));
+    if (!ran) {
+        JSValue error = JS_GetException(ctx);
+        JSValue text = JS_GetPropertyStr(ctx, error, "message");
+        const char *found = JS_ToCString(ctx, text);
+        ran = strcmp(found, message) != 0;
+        if (ran)
+            printf("     found: %s\n", found);
+        JS_FreeCString(ctx, found);
+        JS_FreeValue(ctx, text);
+        JS_FreeValue(ctx, error);
+    }
+    lk_scope_close(runtime, mark);
+    return !ran;
+}
+
+static void refuses_a_module_that_it_cannot_run(void)
+{
+    CHECK(refuses_module(42,
+        "The module 'tried' was compiled against a different Node.js ABI version using NODE_MODULE_VERSION 42. This version of Bun "
+        "requires NODE_MODULE_VERSION 147. Please try re-compiling or re-installing the module."));
+    CHECK(refuses_module(V8_NODE_ABI, "The module 'tried' has no declared entry point."));
+    CHECK(evaluate("delete globalThis.tried", "prelude.js"));
+}
+
+static size_t v8_live_globals(const V8Isolate *isolate)
+{
+    size_t count = 0;
+    struct list_head *el;
+    list_for_each(el, &isolate->globals)
+        count += list_entry(el, V8Global, link)->cell && list_entry(el, V8Global, link)->cell->is_listed;
+    return count;
+}
+
+/// Handles of a program that only uses Node-API: the scopes of both interfaces are the same.
+static void shares_scopes_with_node_api(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t before = v8_open(isolate);
+    void *outer = napi_scope_open(runtime, false);
+    v8_local(isolate, JS_NewObject(ctx));
+    void *inner = napi_scope_open(runtime, false);
+    size_t in_outer = v8_open(isolate);
+    for (int i = 0; i < 10; i++)
+        v8_local(isolate, JS_NewObject(ctx));
+    CHECK(isolate->table_count >= 12);
+    napi_scope_close(runtime, inner);
+    CHECK(v8_open(isolate) == in_outer);
+    napi_scope_close(runtime, outer);
+    CHECK(v8_open(isolate) == before);
+    CHECK(isolate->table_count == (size_t)1 + v8_live_globals(isolate));
+}
+
+static int collections[2];
+
+static void count_collection(V8Isolate *isolate, int type, int flags, void *data)
+{
+    collections[data == &collections[1]] += type == V8_GC_FULL;
+}
+
+static void tells_of_collections(void)
+{
+    V8Isolate *isolate = v8_current();
+    v8_gc_callback_add(isolate, count_collection, &collections[0], V8_GC_FULL, false);
+    v8_gc_callback_add(isolate, count_collection, &collections[1], 1, true);
+    v8_gc_callback_add(isolate, count_collection, &collections[1], V8_GC_FULL, true);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(collections[0] == 1 && collections[1] == 1);
+    v8_gc_callback_remove(isolate, count_collection, &collections[0], false);
+    v8_gc_callback_remove(isolate, count_collection, &collections[1], false);
+    _ZN2v87Isolate21LowMemoryNotificationEv(isolate);
+    CHECK(collections[0] == 1 && collections[1] == 2);
+}
+
+static void interrupt(V8Isolate *isolate, void *data)
+{
+    v8_local(isolate, JS_NewObject(ctx));
+    *(bool *)data = true;
+}
+
+static void runs_an_interrupt_from_the_event_loop(void)
+{
+    V8Isolate *isolate = v8_current();
+    bool ran = false;
+    _ZN2v87Isolate16RequestInterruptEPFvPS0_PvES2_(isolate, interrupt, &ran);
+    CHECK(!ran && waiting_task);
+    waiting_task->run(ctx, waiting_task->data);
+    free(waiting_task);
+    CHECK(ran && v8_open(isolate) == 0);
+}
+
+/// A big callback does not keep its memory.
+static void gives_many_slots_back(void)
+{
+    V8Isolate *isolate = v8_current();
+    CHECK(v8_open(isolate) == 0);
+    for (int i = 0; i < 200000; i++)
+        v8_local(isolate, js_int32(i));
+    v8_close(isolate, 0);
+    CHECK(isolate->slots[150000] == 0);
+    CHECK(isolate->high_water == isolate->slots && isolate->top == isolate->slots);
+}
+
+static void runs_the_hooks_at_the_end(void)
+{
+    void *library = dlopen(V8_TEST_OWN, RTLD_LAZY | RTLD_NOLOAD);
+    int (*hooks)(void) = (int (*)(void))dlsym(library, "v8_test_hooks");
+    CHECK(hooks() == 0);
+    for (size_t i = 0; i < environment_count; i++)
+        Bun__napi_cleanup_env_cpp(environments[i]);
+    CHECK(hooks() == 11);
+    CHECK(reported_errors == 0);
+    dlclose(library);
+}
+
+RUN_TESTS(
+    { "loads the addons", loads_the_addons },
+    { "answers as Node in a release build", answers_as_node_in_a_release_build },
+    { "answers as Node in a debug build", answers_as_node_in_a_debug_build },
+    { "does what the addon of its own asks", does_what_the_addon_of_its_own_asks },
+    { "gives accessors a sloppy receiver", gives_accessors_a_sloppy_receiver },
+    { "refuses a module that it cannot run", refuses_a_module_that_it_cannot_run },
+    { "shares scopes with Node-API", shares_scopes_with_node_api },
+    { "tells of collections", tells_of_collections },
+    { "runs an interrupt from the event loop", runs_an_interrupt_from_the_event_loop },
+    { "gives many slots back", gives_many_slots_back },
+    { "runs the hooks at the end", runs_the_hooks_at_the_end })

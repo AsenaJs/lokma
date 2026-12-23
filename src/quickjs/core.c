@@ -6,6 +6,7 @@ _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 _Thread_local LkRuntime *lk_thread_runtime;
 _Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
 _Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
+_Thread_local void (*lk_addon_collection_observer)(JSRuntime *rt, bool is_done);
 
 static __attribute__((noinline)) void lk_pool_grow(LkRuntime *runtime)
 {
