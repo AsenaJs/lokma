@@ -36,8 +36,17 @@ static void prepare(void)
     collect();
 }
 
+/// The caches of the JIT hold shapes too, so what the kept shapes do is counted with the interpreter alone.
+static void translate(bool does)
+{
+#ifdef LOKMA_JIT
+    t2_enabled = does;
+#endif
+}
+
 static void a_shape_that_comes_again_stays(void)
 {
+    translate(false);
     static const char make[] = "kept = make()";
     js("globalThis.make = () => ({ sku: 1, count: 2, price: 3, name: 4, tags: 5, done: 6 }); undefined");
     size_t mark = lk_scope_open(runtime);
@@ -63,6 +72,7 @@ static void a_shape_that_comes_again_stays(void)
     collect();
     CHECK(shapes_that_begin_with("sku") == 0);
     js("delete globalThis.make");
+    translate(true);
 }
 
 static void a_kept_shape_is_not_changed(void)

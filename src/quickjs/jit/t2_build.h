@@ -1,0 +1,1154 @@
+/// Bytecode to the second form. The stack is followed at build time: an entry is a value in its place, or only the name of
+/// one (a variable, a small number, a text). A name becomes a value when a block ends, or when the variable changes.
+
+/// stencils.ts compiles the operations with a list that is not checked in yet.
+#ifdef T2_LIST_FILE
+#include T2_LIST_FILE
+#else
+#include "t2_list.h"
+#endif
+
+enum {
+    T2O_none,
+#define X_(name) T2O_##name,
+    T2_LIST(X_)
+#undef X_
+    T2O_COUNT
+};
+
+static const char *const t2_names[T2O_COUNT] = {
+#define X_(name) [T2O_##name] = #name,
+    T2_LIST(X_)
+#undef X_
+};
+
+#ifndef T2_NATIVE
+static const T2Op t2_handlers[T2O_COUNT] = {
+#define X_(name) [T2O_##name] = t2_op_##name,
+    T2_LIST(X_)
+#undef X_
+};
+#endif
+
+enum { T2_IN_PLACE, T2_NAMED, T2_IMMEDIATE, T2_TEXT };
+
+typedef struct T2Value {
+    uint8_t kind;
+    int8_t tag;
+    int32_t value;
+    JSString *text;
+} T2Value;
+
+typedef struct T2Builder {
+    JSContext *ctx;
+    JSFunctionBytecode *b;
+    const uint8_t *code;
+    int length;
+    int first_stack;
+    uint16_t *level;
+    int32_t *catch_at;
+    uint8_t *starts;
+    uint32_t *places;
+    uint64_t *known;
+    uint8_t *checked;
+    uint64_t now_known;
+    uint64_t *words;
+    uint32_t word_count, word_size;
+    uint32_t (*jumps)[2];
+    uint32_t jump_count, jump_size;
+    T2IC *ics;
+    uint32_t ic_count, ic_size;
+    T2Value *stack;
+    int depth;
+    bool failed, uses_arguments;
+} T2Builder;
+
+static FILE *t2_log;
+static bool t2_translates_all;
+
+static bool t2_grow(T2Builder *t, void **array, uint32_t *size, uint32_t wanted, size_t item)
+{
+    if (wanted <= *size)
+        return true;
+    uint32_t bigger = max_int(wanted, *size * 2 + 64);
+    void *grown = js_realloc_rt(t->ctx->rt, *array, bigger * item);
+    if (!grown) {
+        t->failed = true;
+        return false;
+    }
+    *array = grown;
+    *size = bigger;
+    return true;
+}
+
+static int t2_size_of(const uint8_t *pc) { return short_opcode_info(*pc).size; }
+
+static void t2_stack_change(const uint8_t *pc, int *pops, int *pushes)
+{
+    const JSOpCode *info = &short_opcode_info(*pc);
+    *pops = info->n_pop;
+    *pushes = info->n_push;
+    if (info->fmt == OP_FMT_npop || info->fmt == OP_FMT_npop_u16)
+        *pops += get_u16(pc + 1);
+    else if (info->fmt == OP_FMT_npopx)
+        *pops += *pc - OP_call0;
+}
+
+/// The target of a jump, or -1.
+static int t2_target_of(const uint8_t *code, int at)
+{
+    switch (code[at]) {
+    case OP_if_true: case OP_if_false: case OP_goto: case OP_catch: case OP_gosub: return at + 1 + (int32_t)get_u32(code + at + 1);
+    case OP_goto16: return at + 1 + (int16_t)get_u16(code + at + 1);
+    case OP_if_true8: case OP_if_false8: case OP_goto8: return at + 1 + (int8_t)code[at + 1];
+    default: return -1;
+    }
+}
+
+static bool t2_ends_block(int opcode)
+{
+    switch (opcode) {
+    case OP_tail_call: case OP_tail_call_method: case OP_return: case OP_return_undef: case OP_return_async: case OP_throw: case OP_throw_error:
+    case OP_ret: case OP_goto: case OP_goto8: case OP_goto16:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool t2_is_refused(const uint8_t *pc)
+{
+    switch (*pc) {
+    case OP_with_get_var: case OP_with_put_var: case OP_with_delete_var: case OP_with_make_ref: case OP_with_get_ref: case OP_with_get_ref_undef:
+    case OP_eval: case OP_apply_eval: case OP_using_dispose_init: case OP_using_dispose: case OP_using_dispose_async: case OP_using_dispose_merge:
+    case OP_using_dispose_end: case OP_using_check:
+        return true;
+    case OP_special_object:
+        return pc[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS;
+    default:
+        return false;
+    }
+}
+
+/// The depth of the stack in front of each instruction, by the rules of compute_stack_size(). False if there is something in
+/// the function that only the interpreter can do.
+static bool t2_measure(T2Builder *t)
+{
+    const uint8_t *code = t->code;
+    int *work = js_malloc_rt(t->ctx->rt, sizeof(int) * (t->length + 1)), count = 0;
+
+    if (!work)
+        return false;
+    memset(t->level, 0xff, sizeof(uint16_t) * t->length);
+#define VISIT(to, depth_, catch_) do { int to_ = (to); if (t->level[to_] == 0xffff) { t->level[to_] = (depth_); t->catch_at[to_] = (catch_); work[count++] = to_; } } while (0)
+    VISIT(0, 0, -1);
+    while (count) {
+        int at = work[--count], depth = t->level[at], catch_at = t->catch_at[at], op = code[at], pops, pushes, target = t2_target_of(code, at);
+        if (t2_is_refused(code + at)) {
+            js_free_rt(t->ctx->rt, work);
+            return false;
+        }
+        t2_stack_change(code + at, &pops, &pushes);
+        depth += pushes - pops;
+        int closes = -1;
+        switch (op) {
+        case OP_drop: closes = depth; break;
+        case OP_nip: case OP_nip1: closes = depth - 1; break;
+        case OP_iterator_close: closes = depth + 2; break;
+        }
+        if (target >= 0) {
+            VISIT(target, op == OP_gosub ? depth + 1 : depth, catch_at);
+            t->starts[target] = 1;
+        }
+        if (op == OP_catch || op == OP_for_of_start || op == OP_for_await_of_start)
+            catch_at = at;
+        if (closes >= 0 && catch_at >= 0 && closes == t->level[catch_at] + (code[catch_at] != OP_catch))
+            catch_at = t->catch_at[catch_at];
+        if (op == OP_nip_catch) {
+            depth = t->level[catch_at] + (code[catch_at] != OP_catch) + 1;
+            catch_at = t->catch_at[catch_at];
+        }
+        if (t2_ends_block(op))
+            continue;
+        int next = at + t2_size_of(code + at);
+        if (op == OP_gosub || op == OP_await || op == OP_yield || op == OP_yield_star || op == OP_async_yield_star || op == OP_initial_yield
+            || op == OP_if_true || op == OP_if_false || op == OP_if_true8 || op == OP_if_false8 || op == OP_import || op == OP_nip_catch)
+            t->starts[next] = 1;
+        VISIT(next, depth, catch_at);
+    }
+#undef VISIT
+    js_free_rt(t->ctx->rt, work);
+    return true;
+}
+
+static bool t2_is_captured(T2Builder *t, int slot)
+{
+    return t->b->var_ref_count && (!t->b->vardefs || t->b->vardefs[slot].is_captured);
+}
+
+/// The place of the variable that an instruction reads or writes, or -1.
+static int t2_variable_of(T2Builder *t, const uint8_t *pc)
+{
+    int op = *pc, args = t->b->arg_count;
+    switch (op) {
+    case OP_get_loc: case OP_put_loc: case OP_set_loc: case OP_set_loc_uninitialized: case OP_get_loc_check: case OP_put_loc_check: case OP_put_loc_check_init:
+        return args + get_u16(pc + 1);
+    case OP_get_arg: case OP_put_arg: case OP_set_arg: return get_u16(pc + 1);
+    case OP_get_loc8: case OP_put_loc8: case OP_set_loc8: case OP_inc_loc: case OP_dec_loc: case OP_add_loc: return args + pc[1];
+    case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: return args + op - OP_get_loc0;
+    case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3: return args + op - OP_put_loc0;
+    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: return args + op - OP_set_loc0;
+    case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3: return op - OP_get_arg0;
+    case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3: return op - OP_put_arg0;
+    case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3: return op - OP_set_arg0;
+    default: return -1;
+    }
+}
+
+static uint64_t t2_flow(T2Builder *t, const uint8_t *pc, uint64_t known)
+{
+    int slot;
+    switch (*pc) {
+    case OP_set_loc_uninitialized: slot = t2_variable_of(t, pc); return slot < 64 ? known & ~(1ull << slot) : known;
+    case OP_put_loc: case OP_set_loc: case OP_put_loc8: case OP_set_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
+    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: case OP_get_loc_check: case OP_put_loc_check: case OP_put_loc_check_init:
+        slot = t2_variable_of(t, pc);
+        return slot < 64 ? known | 1ull << slot : known;
+    default: return known;
+    }
+}
+
+static void t2_find_known(T2Builder *t)
+{
+    bool changed = true;
+    const uint8_t *code = t->code;
+
+    for (int i = 0; i < t->length; i++)
+        t->known[i] = ~0ull;
+    for (int round = 0; changed; round++) {
+        uint64_t known = ~0ull;
+        bool falls = true;
+        changed = false;
+        for (int at = 0; at < t->length; at += t2_size_of(code + at)) {
+            if (t->level[at] == 0xffff) {
+                falls = false;
+                continue;
+            }
+            if (t->starts[at]) {
+                uint64_t merged = falls ? t->known[at] & known : t->known[at];
+                if (merged != t->known[at]) {
+                    t->known[at] = merged;
+                    changed = true;
+                }
+                known = merged;
+            } else if (!falls) {
+                known = 0;
+            }
+            falls = true;
+            int target = t2_target_of(code, at);
+            known = t2_flow(t, code + at, known);
+            if (target >= 0) {
+                uint64_t there = t->known[target] & (code[at] == OP_catch ? 0 : known);
+                if (there != t->known[target]) {
+                    t->known[target] = there;
+                    changed = true;
+                }
+            }
+            if (t2_ends_block(code[at]))
+                falls = false;
+            if (code[at] == OP_gosub)
+                known = 0;
+        }
+        if (round > 20) {
+            memset(t->known, 0, sizeof(uint64_t) * t->length);
+            break;
+        }
+    }
+    uint64_t known = ~0ull;
+    for (int at = 0; at < t->length; at += t2_size_of(code + at)) {
+        if (t->level[at] == 0xffff)
+            continue;
+        if (t->starts[at])
+            known = t->known[at];
+        if (code[at] == OP_get_loc_check || code[at] == OP_put_loc_check || code[at] == OP_put_loc_check_init) {
+            int slot = t2_variable_of(t, code + at);
+            if (slot >= 64 || !(known >> slot & 1) || code[at] == OP_put_loc_check_init)
+                t->checked[slot] = 1;
+        }
+        known = t2_flow(t, code + at, known);
+        if (code[at] == OP_gosub)
+            known = 0;
+    }
+}
+
+#define OP_WORD(name) ((uint64_t)T2O_##name)
+#define STACK_AT(index) ((t->first_stack + (index)) * (int)sizeof(JSValue))
+#define VARIABLE_AT(slot) ((slot) * (int)sizeof(JSValue))
+
+static uint32_t t2_emit(T2Builder *t, uint64_t op, int32_t a, int32_t b, int32_t d, uint32_t x, const void *p)
+{
+    uint32_t at = t->word_count;
+    if (!t2_grow(t, (void **)&t->words, &t->word_size, at + T2_WORDS, sizeof(uint64_t)))
+        return 0;
+    t->words[at] = op;
+    t->words[at + 1] = (uint32_t)a | (uint64_t)(uint32_t)b << 32;
+    t->words[at + 2] = (uint32_t)d | (uint64_t)x << 32;
+    t->words[at + 3] = (uint64_t)(uintptr_t)p;
+    t->word_count += T2_WORDS;
+    return at;
+}
+
+static void t2_emit_jump(T2Builder *t, uint64_t op, int32_t a, int32_t b, uint32_t x, const void *p, int target)
+{
+    uint32_t at = t2_emit(t, op, a, b, 0, x, p);
+    if (!t2_grow(t, (void **)&t->jumps, &t->jump_size, t->jump_count + 1, sizeof(t->jumps[0])))
+        return;
+    t->jumps[t->jump_count][0] = at;
+    t->jumps[t->jump_count++][1] = target;
+}
+
+/// The number of a cache plus one: the address is filled in at the end, when the list no longer moves.
+static const void *t2_new_ic(T2Builder *t, JSAtom atom, const uint8_t *pc)
+{
+    if (!t2_grow(t, (void **)&t->ics, &t->ic_size, t->ic_count + 1, sizeof(T2IC)))
+        return NULL;
+    memset(&t->ics[t->ic_count], 0, sizeof(T2IC));
+    t->ics[t->ic_count].atom = atom;
+    t->ics[t->ic_count].pc = pc;
+    return (const void *)(uintptr_t)++t->ic_count;
+}
+
+static void t2_place(T2Builder *t, int index)
+{
+    T2Value *v = &t->stack[index];
+    switch (v->kind) {
+    case T2_IN_PLACE: return;
+    case T2_NAMED: t2_emit(t, OP_WORD(dup), VARIABLE_AT(v->value), 0, STACK_AT(index), 0, NULL); break;
+    case T2_IMMEDIATE:
+        if (v->tag == JS_TAG_INT)
+            t2_emit(t, OP_WORD(int), v->value, 0, STACK_AT(index), 0, NULL);
+        else
+            t2_emit(t, OP_WORD(imm), v->value, v->tag, STACK_AT(index), 0, NULL);
+        break;
+    case T2_TEXT: t2_emit(t, OP_WORD(string), 0, 0, STACK_AT(index), 0, v->text); break;
+    }
+    v->kind = T2_IN_PLACE;
+}
+
+static void t2_place_all(T2Builder *t)
+{
+    for (int i = 0; i < t->depth; i++)
+        t2_place(t, i);
+}
+
+static void t2_place_names_of(T2Builder *t, int slot)
+{
+    for (int i = 0; i < t->depth; i++)
+        if (t->stack[i].kind == T2_NAMED && t->stack[i].value == slot)
+            t2_place(t, i);
+}
+
+static void t2_push(T2Builder *t, T2Value v)
+{
+    if (t->depth >= T2_X_LAZY_BITS)
+        t2_place(t, t->depth - T2_X_LAZY_BITS);
+    t->stack[t->depth++] = v;
+}
+
+static void t2_push_placed(T2Builder *t) { t2_push(t, (T2Value){ .kind = T2_IN_PLACE }); }
+
+/// What an exception needs to know when the first `depth` entries of the stack are left.
+static uint32_t t2_exit_at(T2Builder *t, int depth)
+{
+    uint32_t x = depth;
+    for (int i = 0; i < T2_X_LAZY_BITS && i < depth; i++)
+        if (t->stack[depth - 1 - i].kind != T2_IN_PLACE)
+            x |= 1u << (T2_X_LAZY_SHIFT + i);
+    return x;
+}
+
+/// Where the operand at `index` of the stack is, and whether the operation has to free it.
+static int32_t t2_operand(T2Builder *t, int index, bool *is_owned)
+{
+    T2Value *v = &t->stack[index];
+    if (v->kind == T2_NAMED) {
+        *is_owned = false;
+        return VARIABLE_AT(v->value);
+    }
+    t2_place(t, index);
+    *is_owned = true;
+    return STACK_AT(index);
+}
+
+static void t2_binary(T2Builder *t, uint64_t with_slot, uint64_t with_number, const uint8_t *pc)
+{
+    int at = t->depth - 2;
+    bool owns_a, owns_b = false;
+    int32_t a = t2_operand(t, at, &owns_a), b;
+    T2Value *right = &t->stack[at + 1];
+    bool is_number = with_number && right->kind == T2_IMMEDIATE && right->tag == JS_TAG_INT;
+    b = is_number ? right->value : t2_operand(t, at + 1, &owns_b);
+    uint32_t x = t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0) | (is_number ? T2_X_NUMBER_B : 0);
+    t2_emit(t, is_number ? with_number : with_slot, a, b, STACK_AT(at), x, pc + 1);
+    t->depth = at;
+    t2_push_placed(t);
+}
+
+/// If the next instructions turn a truth value around and jump on it, says where to and when. Returns where to go on.
+static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when)
+{
+    bool turned = false;
+    for (;; next++) {
+        if (next >= t->length || (t->starts[next] && next != at))
+            return -1;
+        if (t->code[next] != OP_lnot)
+            break;
+        turned = !turned;
+    }
+    switch (t->code[next]) {
+    case OP_if_true: case OP_if_true8: *when = !turned; break;
+    case OP_if_false: case OP_if_false8: *when = turned; break;
+    default: return -1;
+    }
+    *target = t2_target_of(t->code, next);
+    return next + t2_size_of(t->code + next);
+}
+
+static void t2_put(T2Builder *t, int slot)
+{
+    T2Value *v = &t->stack[t->depth - 1];
+    int32_t from = STACK_AT(t->depth - 1), to = VARIABLE_AT(slot);
+    if (v->kind == T2_NAMED && v->value == slot) {
+        t->depth--;
+        return;
+    }
+    T2Value kept = *v;
+    t->depth--;
+    t2_place_names_of(t, slot);
+    t->depth++;
+    if (kept.kind == T2_NAMED) {
+        t2_emit(t, OP_WORD(put_dup), VARIABLE_AT(kept.value), 0, to, 0, NULL);
+    } else if (kept.kind == T2_IMMEDIATE) {
+        t2_emit(t, OP_WORD(put_imm), kept.value, kept.tag, to, 0, NULL);
+    } else {
+        t2_place(t, t->depth - 1);
+        t2_emit(t, OP_WORD(put), from, 0, to, 0, NULL);
+    }
+    t->depth--;
+}
+
+/// An operation that takes all of its operands from their places on the stack, by a function that knows the instruction.
+static void t2_helper(T2Builder *t, int helper, const uint8_t *pc)
+{
+    int pops, pushes;
+    t2_stack_change(pc, &pops, &pushes);
+    for (int i = max_int(0, t->depth - pops); i < t->depth; i++)
+        t2_place(t, i);
+    t2_emit(t, OP_WORD(helper), STACK_AT(t->depth), helper, 0, t2_exit_at(t, t->depth), pc);
+    t->depth -= pops;
+    for (int i = 0; i < pushes; i++)
+        t2_push_placed(t);
+}
+
+static void t2_name(T2Builder *t, int slot)
+{
+    if (t2_is_captured(t, slot)) {
+        t2_emit(t, OP_WORD(dup), VARIABLE_AT(slot), 0, STACK_AT(t->depth), 0, NULL);
+        t2_push_placed(t);
+    } else {
+        t2_push(t, (T2Value){ .kind = T2_NAMED, .value = slot });
+    }
+}
+
+static void t2_immediate(T2Builder *t, int tag, int32_t value) { t2_push(t, (T2Value){ .kind = T2_IMMEDIATE, .tag = tag, .value = value }); }
+
+/// A question about one value: `jumps` and `jumps_not` if a jump follows, otherwise `is` puts the answer on the stack.
+static int t2_question(T2Builder *t, int current, int next, uint64_t jumps, uint64_t jumps_not, uint64_t is, int32_t b, const void *p)
+{
+    int at = t->depth - 1, target;
+    bool owns, when;
+    int32_t a = t2_operand(t, at, &owns);
+    uint32_t x = owns ? T2_X_OWNS_A : 0;
+    int after = t2_jump_after(t, next, current, &target, &when);
+    t->depth--;
+    if (after >= 0) {
+        t2_place_all(t);
+        t2_emit_jump(t, when ? jumps : jumps_not, a, b, x, p, target);
+        return after;
+    }
+    t2_emit(t, is, a, b, STACK_AT(at), x, p);
+    t2_push_placed(t);
+    return next;
+}
+#define QUESTION(name, b, p) t2_question(t, at, next, OP_WORD(j##name), OP_WORD(jn##name), OP_WORD(is_##name), b, p)
+
+static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool negated, const uint8_t *pc)
+{
+    int at = t->depth - 2, target;
+    bool owns_a, owns_b = false, when;
+    int32_t a = t2_operand(t, at, &owns_a), b;
+    T2Value *right = &t->stack[at + 1];
+    int after = t2_jump_after(t, next, -1, &target, &when);
+    bool is_number = after >= 0 && right->kind == T2_IMMEDIATE && right->tag == JS_TAG_INT;
+    b = is_number ? right->value : t2_operand(t, at + 1, &owns_b);
+    uint32_t flags = (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0) | (is_number ? T2_X_NUMBER_B : 0);
+    t->depth = at;
+    if (after >= 0) {
+        t2_place_all(t);
+        if (negated)
+            when = !when;
+        t2_emit_jump(t, ops[(is_number ? 2 : 0) + (when ? 0 : 1)], a, b, flags | t2_exit_at(t, at), pc + 1, target);
+        return after;
+    }
+    t2_emit(t, ops[4], a, b, STACK_AT(at), flags | t2_exit_at(t, at), pc + 1);
+    t2_push_placed(t);
+    if (negated) {
+        t2_emit(t, OP_WORD(not_bool), STACK_AT(at), 0, STACK_AT(at), 0, NULL);
+    }
+    return next;
+}
+#define COMPARISON(name, negated) t2_comparison(t, next, (const uint64_t[5]){ OP_WORD(j##name##_ss), OP_WORD(jn##name##_ss), OP_WORD(j##name##_si), OP_WORD(jn##name##_si), OP_WORD(name##_ss) }, negated, pc)
+
+static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uint8_t *cur_pc)
+{
+    for (int i = t->depth - argc - below; i < t->depth; i++)
+        t2_place(t, i);
+    int at = t->depth - argc - below;
+    t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
+    t->depth = at;
+    t2_push_placed(t);
+}
+
+/// The stack need not be empty when a function returns.
+static void t2_free_below(T2Builder *t, int depth)
+{
+    for (int i = 0; i < depth; i++)
+        if (t->stack[i].kind == T2_IN_PLACE)
+            t2_emit(t, OP_WORD(free), STACK_AT(i), 0, 0, 0, NULL);
+}
+
+static void t2_return(T2Builder *t)
+{
+    T2Value *v = &t->stack[t->depth - 1];
+    t2_free_below(t, t->depth - 1);
+    if (v->kind == T2_NAMED)
+        t2_emit(t, OP_WORD(return_dup), VARIABLE_AT(v->value), 0, 0, 0, NULL);
+    else if (v->kind == T2_IMMEDIATE)
+        t2_emit(t, OP_WORD(return_imm), v->value, v->tag, 0, 0, NULL);
+    else {
+        t2_place(t, t->depth - 1);
+        t2_emit(t, OP_WORD(return), STACK_AT(t->depth - 1), 0, 0, 0, NULL);
+    }
+}
+
+static void t2_field(T2Builder *t, JSAtom atom, bool keeps, const uint8_t *cur_pc)
+{
+    int at = t->depth - 1;
+    bool owns;
+    const void *ic = t2_new_ic(t, atom, cur_pc);
+    int32_t a = t2_operand(t, at, &owns);
+    if (keeps) {
+        t2_emit(t, OP_WORD(get), a, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
+    } else {
+        t->depth--;
+        t2_emit(t, atom == JS_ATOM_length ? OP_WORD(length) : owns ? OP_WORD(get_free) : OP_WORD(get), a, 0, STACK_AT(at), t2_exit_at(t, at) | (owns ? T2_X_OWNS_A : 0), ic);
+    }
+    t2_push_placed(t);
+}
+
+static bool t2_is_put_of(const uint8_t *pc, int slot, T2Builder *t)
+{
+    switch (*pc) {
+    case OP_put_loc: case OP_put_loc_check: case OP_put_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
+    case OP_put_arg: case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
+        return t2_variable_of(t, pc) == slot;
+    default: return false;
+    }
+}
+
+static int t2_instruction(T2Builder *t, int at)
+{
+    const uint8_t *pc = t->code + at;
+    int op = *pc, next = at + t2_size_of(pc), slot = t2_variable_of(t, pc);
+    JSFunctionBytecode *b = t->b;
+
+    switch (op) {
+    case OP_push_i32: t2_immediate(t, JS_TAG_INT, get_u32(pc + 1)); break;
+    case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3: case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
+        t2_immediate(t, JS_TAG_INT, op - OP_push_0);
+        break;
+    case OP_push_i8: t2_immediate(t, JS_TAG_INT, get_i8(pc + 1)); break;
+    case OP_push_i16: t2_immediate(t, JS_TAG_INT, get_i16(pc + 1)); break;
+    case OP_undefined: t2_immediate(t, JS_TAG_UNDEFINED, 0); break;
+    case OP_null: t2_immediate(t, JS_TAG_NULL, 0); break;
+    case OP_push_false: t2_immediate(t, JS_TAG_BOOL, 0); break;
+    case OP_push_true: t2_immediate(t, JS_TAG_BOOL, 1); break;
+    case OP_push_bigint_i32: t2_immediate(t, JS_TAG_SHORT_BIG_INT, get_u32(pc + 1)); break;
+    case OP_push_const: case OP_push_const8: {
+        JSValue *constant = &b->cpool[op == OP_push_const8 ? pc[1] : get_u32(pc + 1)];
+        if (T2_TAG(*constant) == JS_TAG_STRING) {
+            t2_push(t, (T2Value){ .kind = T2_TEXT, .text = JS_VALUE_GET_PTR(*constant) });
+        } else {
+            t2_emit(t, OP_WORD(constant), 0, 0, STACK_AT(t->depth), 0, constant);
+            t2_push_placed(t);
+        }
+        break;
+    }
+    case OP_push_atom_value: case OP_push_empty_string: {
+        JSAtom atom = op == OP_push_empty_string ? JS_ATOM_empty_string : get_u32(pc + 1);
+        if (!__JS_AtomIsTaggedInt(atom) && t->ctx->rt->atom_array[atom]->atom_type == JS_ATOM_TYPE_STRING) {
+            t2_push(t, (T2Value){ .kind = T2_TEXT, .text = t->ctx->rt->atom_array[atom] });
+            break;
+        }
+        t2_helper(t, T2H_atom_value, pc);
+        break;
+    }
+    case OP_get_loc: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
+    case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+        t2_name(t, slot);
+        break;
+    case OP_get_loc0_loc1:
+        t2_name(t, b->arg_count);
+        t2_name(t, b->arg_count + 1);
+        break;
+    case OP_get_loc_check:
+        if (slot >= 64 || !(t->now_known >> slot & 1))
+            t2_emit(t, OP_WORD(check), VARIABLE_AT(slot), slot - b->arg_count, 0, t2_exit_at(t, t->depth), pc + 3);
+        t2_name(t, slot);
+        break;
+    case OP_put_loc_check:
+        if (slot >= 64 || !(t->now_known >> slot & 1)) {
+            t2_place(t, t->depth - 1);
+            t2_emit(t, OP_WORD(check), VARIABLE_AT(slot), slot - b->arg_count, 0, t2_exit_at(t, t->depth), pc + 3);
+        }
+        t2_put(t, slot);
+        break;
+    case OP_put_loc: case OP_put_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
+    case OP_put_arg: case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
+        t2_put(t, slot);
+        break;
+    case OP_set_loc: case OP_set_loc8: case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3:
+    case OP_set_arg: case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3: {
+        T2Value v = t->stack[t->depth - 1];
+        if (v.kind == T2_IN_PLACE && t2_is_captured(t, slot)) {
+            t->depth--;
+            t2_place_names_of(t, slot);
+            t->depth++;
+            t2_emit(t, OP_WORD(put_dup), STACK_AT(t->depth - 1), 0, VARIABLE_AT(slot), 0, NULL);
+        } else {
+            t2_put(t, slot);
+            if (v.kind == T2_IN_PLACE)
+                v = (T2Value){ .kind = T2_NAMED, .value = slot };
+            t2_push(t, v);
+        }
+        break;
+    }
+    case OP_set_loc_uninitialized:
+        t2_place_names_of(t, slot);
+        if (slot >= 64 || t->checked[slot] || t2_is_captured(t, slot))
+            t2_emit(t, OP_WORD(put_imm), 0, JS_TAG_UNINITIALIZED, VARIABLE_AT(slot), 0, NULL);
+        break;
+    case OP_put_loc_check_init:
+        t2_place_names_of(t, slot);
+        t2_helper(t, T2H_loc_init, pc);
+        break;
+    case OP_inc_loc: case OP_dec_loc:
+        t2_place_names_of(t, slot);
+        t2_emit(t, OP_WORD(increment), VARIABLE_AT(slot), op == OP_inc_loc ? 1 : -1, 0, t2_exit_at(t, t->depth), pc + 2);
+        break;
+    case OP_add_loc: {
+        T2Value v = t->stack[t->depth - 1];
+        int top = t->depth - 1;
+        if (v.kind == T2_IN_PLACE)
+            t2_emit(t, OP_WORD(move), STACK_AT(top), 0, STACK_AT(top + 1), 0, NULL);
+        t->depth = top;
+        t2_name(t, slot);
+        t2_push(t, v);
+        t2_binary(t, OP_WORD(add_ss), OP_WORD(add_si), pc + 1);
+        t2_put(t, slot);
+        break;
+    }
+    case OP_get_var_ref: case OP_get_var_ref_check: {
+        int index = get_u16(pc + 1);
+        t2_emit(t, op == OP_get_var_ref ? OP_WORD(ref) : OP_WORD(ref_check), 0, index, STACK_AT(t->depth), t2_exit_at(t, t->depth), pc + 3);
+        t2_push_placed(t);
+        break;
+    }
+    case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3:
+        t2_emit(t, OP_WORD(ref), 0, op - OP_get_var_ref0, STACK_AT(t->depth), 0, NULL);
+        t2_push_placed(t);
+        break;
+    case OP_put_var_ref: case OP_put_var_ref_check: case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3: {
+        int index = op == OP_put_var_ref || op == OP_put_var_ref_check ? get_u16(pc + 1) : op - OP_put_var_ref0;
+        t2_place(t, t->depth - 1);
+        t2_emit(t, op == OP_put_var_ref_check ? OP_WORD(ref_put_check) : OP_WORD(ref_put), STACK_AT(t->depth - 1), index, 0, t2_exit_at(t, t->depth), pc + 3);
+        t->depth--;
+        break;
+    }
+    case OP_set_var_ref: case OP_set_var_ref0: case OP_set_var_ref1: case OP_set_var_ref2: case OP_set_var_ref3: {
+        int index = op == OP_set_var_ref ? get_u16(pc + 1) : op - OP_set_var_ref0, top = t->depth - 1;
+        t2_place(t, top);
+        t2_emit(t, OP_WORD(dup), STACK_AT(top), 0, STACK_AT(top + 1), 0, NULL);
+        t2_emit(t, OP_WORD(ref_put), STACK_AT(top + 1), index, 0, 0, NULL);
+        break;
+    }
+    case OP_put_var_ref_check_init: t2_helper(t, T2H_ref_init, pc); break;
+    case OP_drop: {
+        T2Value *v = &t->stack[t->depth - 1];
+        if (v->kind == T2_IN_PLACE)
+            t2_emit(t, OP_WORD(free), STACK_AT(t->depth - 1), 0, 0, 0, NULL);
+        t->depth--;
+        break;
+    }
+    case OP_dup: {
+        T2Value v = t->stack[t->depth - 1];
+        if (v.kind == T2_IN_PLACE) {
+            t2_emit(t, OP_WORD(dup), STACK_AT(t->depth - 1), 0, STACK_AT(t->depth), 0, NULL);
+        }
+        t2_push(t, v);
+        break;
+    }
+    case OP_nip: case OP_nip1: case OP_dup1: case OP_dup2: case OP_dup3: case OP_insert2: case OP_insert3: case OP_insert4: case OP_perm3: case OP_perm4:
+    case OP_perm5: case OP_swap: case OP_swap2: case OP_rot3l: case OP_rot3r: case OP_rot4l: case OP_rot5l:
+        t2_helper(t, T2H_shuffle, pc);
+        break;
+
+    case OP_add: t2_binary(t, OP_WORD(add_ss), OP_WORD(add_si), pc); break;
+    case OP_sub: t2_binary(t, OP_WORD(sub_ss), OP_WORD(sub_si), pc); break;
+    case OP_mul: t2_binary(t, OP_WORD(mul_ss), OP_WORD(mul_si), pc); break;
+    case OP_div: t2_binary(t, OP_WORD(div_ss), OP_WORD(div_si), pc); break;
+    case OP_mod: t2_binary(t, OP_WORD(mod_ss), OP_WORD(mod_si), pc); break;
+    case OP_and: t2_binary(t, OP_WORD(and_ss), OP_WORD(and_si), pc); break;
+    case OP_or: t2_binary(t, OP_WORD(or_ss), OP_WORD(or_si), pc); break;
+    case OP_xor: t2_binary(t, OP_WORD(xor_ss), OP_WORD(xor_si), pc); break;
+    case OP_shl: t2_binary(t, OP_WORD(shl_ss), OP_WORD(shl_si), pc); break;
+    case OP_sar: t2_binary(t, OP_WORD(sar_ss), OP_WORD(sar_si), pc); break;
+    case OP_shr: t2_binary(t, OP_WORD(shr_ss), OP_WORD(shr_si), pc); break;
+    case OP_pow: t2_binary(t, OP_WORD(pow), 0, pc); break;
+    case OP_lt: return COMPARISON(lt, false);
+    case OP_lte: return COMPARISON(lte, false);
+    case OP_gt: return COMPARISON(gt, false);
+    case OP_gte: return COMPARISON(gte, false);
+    case OP_eq: return COMPARISON(eq, false);
+    case OP_neq: return COMPARISON(eq, true);
+    case OP_strict_eq: case OP_strict_neq: {
+        T2Value *right = &t->stack[t->depth - 1];
+        bool negated = op == OP_strict_neq;
+        if (right->kind == T2_TEXT && right->text->atom_type) {
+            JSString *text = right->text;
+            t->depth--;
+            if (negated)
+                return t2_question(t, at, next, OP_WORD(jntext), OP_WORD(jtext), OP_WORD(isnt_text), 0, text);
+            return QUESTION(text, 0, text);
+        }
+        if (right->kind == T2_IMMEDIATE && (right->tag == JS_TAG_UNDEFINED || right->tag == JS_TAG_NULL)) {
+            int tag = right->tag;
+            t->depth--;
+            if (negated)
+                return t2_question(t, at, next, OP_WORD(jntag), OP_WORD(jtag), OP_WORD(isnt_tag), tag, NULL);
+            return QUESTION(tag, tag, NULL);
+        }
+        return COMPARISON(seq, negated);
+    }
+    case OP_is_undefined_or_null: return QUESTION(nullish, 0, NULL);
+    case OP_is_undefined: return QUESTION(tag, JS_TAG_UNDEFINED, NULL);
+    case OP_is_null: return QUESTION(tag, JS_TAG_NULL, NULL);
+    case OP_typeof_is_undefined: return QUESTION(type, JS_ATOM_undefined, NULL);
+    case OP_typeof_is_function: return QUESTION(type, JS_ATOM_function, NULL);
+    case OP_typeof:
+        if (!t->starts[next] && t->code[next] == OP_push_atom_value && !t->starts[next + 5] && (t->code[next + 5] == OP_strict_eq || t->code[next + 5] == OP_strict_neq
+                || t->code[next + 5] == OP_eq || t->code[next + 5] == OP_neq) && get_u32(t->code + next + 1) < JS_ATOM_END) {
+            JSAtom atom = get_u32(t->code + next + 1);
+            bool negated = t->code[next + 5] == OP_strict_neq || t->code[next + 5] == OP_neq;
+            next += 6;
+            if (negated)
+                return t2_question(t, at, next, OP_WORD(jntype), OP_WORD(jtype), OP_WORD(isnt_type), atom, NULL);
+            return QUESTION(type, atom, NULL);
+        }
+        t2_helper(t, T2H_typeof, pc);
+        break;
+    case OP_lnot: {
+        int target;
+        bool when;
+        if (t2_jump_after(t, at, at, &target, &when) >= 0)
+            return t2_question(t, at, at, OP_WORD(jtrue), OP_WORD(jntrue), 0, 0, NULL);
+        return t2_question(t, at, next, 0, 0, OP_WORD(isnt_true), 0, NULL);
+    }
+    case OP_if_true: case OP_if_true8: case OP_if_false: case OP_if_false8:
+        return t2_question(t, at, at, OP_WORD(jtrue), OP_WORD(jntrue), 0, 0, NULL);
+    case OP_goto: case OP_goto8: case OP_goto16: {
+        int target = t2_target_of(t->code, at);
+        t2_place_all(t);
+        t2_emit_jump(t, target <= at ? OP_WORD(loop) : OP_WORD(goto), 0, 0, t2_exit_at(t, t->depth), pc + 1, target);
+        break;
+    }
+    case OP_inc: case OP_dec: case OP_neg: case OP_plus: case OP_not: t2_helper(t, T2H_unary, pc); break;
+    case OP_post_inc: case OP_post_dec: {
+        T2Value v = t->stack[t->depth - 1];
+        if (v.kind == T2_NAMED && !t->starts[next] && t2_is_put_of(t->code + next, v.value, t)) {
+            int after = next + t2_size_of(t->code + next);
+            if (after < t->length && !t->starts[after] && t->code[after] == OP_drop && (t->code[next] != OP_put_loc_check || (v.value < 64 && t->now_known >> v.value & 1))) {
+                t->depth--;
+                t2_place_names_of(t, v.value);
+                t2_emit(t, OP_WORD(increment), VARIABLE_AT(v.value), op == OP_post_inc ? 1 : -1, 0, t2_exit_at(t, t->depth), pc + 1);
+                return after + 1;
+            }
+        }
+        t2_helper(t, T2H_post, pc);
+        break;
+    }
+
+    case OP_get_field: t2_field(t, get_u32(pc + 1), false, pc + 5); break;
+    case OP_get_field2: t2_field(t, get_u32(pc + 1), true, pc + 5); break;
+    case OP_get_length: t2_field(t, JS_ATOM_length, false, pc + 1); break;
+    case OP_put_field: {
+        int object = t->depth - 2;
+        bool owns;
+        const void *ic = t2_new_ic(t, get_u32(pc + 1), pc + 5);
+        t2_place(t, object + 1);
+        int32_t a = t2_operand(t, object, &owns);
+        t->depth -= 2;
+        t2_emit(t, OP_WORD(set), a, STACK_AT(object + 1), 0, t2_exit_at(t, object) | (owns ? T2_X_OWNS_A : 0), ic);
+        break;
+    }
+    case OP_define_field: {
+        int object = t->depth - 2;
+        const void *ic = t2_new_ic(t, get_u32(pc + 1), pc + 5);
+        t2_place(t, object + 1);
+        t2_place(t, object);
+        t->depth--;
+        t2_emit(t, OP_WORD(define), STACK_AT(object), STACK_AT(object + 1), 0, t2_exit_at(t, t->depth), ic);
+        break;
+    }
+    case OP_get_array_el: case OP_get_array_el2: {
+        int object = t->depth - 2;
+        bool owns_a, owns_b, keeps = op == OP_get_array_el2;
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        int32_t a = t2_operand(t, object, &owns_a), key = t2_operand(t, object + 1, &owns_b);
+        t->depth = object + keeps;
+        t2_emit(t, OP_WORD(element), a, key, STACK_AT(t->depth), t2_exit_at(t, t->depth) | (owns_a && !keeps ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+        t2_push_placed(t);
+        break;
+    }
+    case OP_put_array_el: {
+        int object = t->depth - 3;
+        bool owns_a, owns_b;
+        t2_place(t, object + 2);
+        int32_t a = t2_operand(t, object, &owns_a), key = t2_operand(t, object + 1, &owns_b);
+        t->depth = object;
+        t2_emit(t, OP_WORD(set_element), a, key, STACK_AT(object + 2), t2_exit_at(t, object) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), pc + 1);
+        break;
+    }
+    case OP_get_var: case OP_get_var_undef: {
+        const void *ic = t2_new_ic(t, get_u32(pc + 1), pc + 5);
+        t2_emit(t, OP_WORD(get_var), 0, op == OP_get_var, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
+        t2_push_placed(t);
+        break;
+    }
+    case OP_in: case OP_instanceof: {
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
+        t2_place(t, t->depth - 1);
+        t2_place(t, t->depth - 2);
+        t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), STACK_AT(t->depth), 0, 0, t2_exit_at(t, t->depth), ic);
+        t->depth -= 2;
+        t2_push_placed(t);
+        break;
+    }
+
+    case OP_call0: case OP_call1: case OP_call2: case OP_call3: t2_call_op(t, OP_WORD(call), op - OP_call0, 1, pc + 1); break;
+    case OP_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); break;
+    case OP_call_method: t2_call_op(t, OP_WORD(call_method), get_u16(pc + 1), 2, pc + 3); break;
+    case OP_call_constructor: t2_call_op(t, OP_WORD(construct), get_u16(pc + 1), 2, pc + 1); break;
+    case OP_tail_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); t2_return(t); break;
+    case OP_tail_call_method: t2_call_op(t, OP_WORD(call_method), get_u16(pc + 1), 2, pc + 3); t2_return(t); break;
+    case OP_return: t2_return(t); break;
+    case OP_return_undef: t2_free_below(t, t->depth); t2_emit(t, OP_WORD(return_imm), 0, JS_TAG_UNDEFINED, 0, 0, NULL); break;
+    case OP_object:
+        t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), NULL);
+        t2_push_placed(t);
+        break;
+    case OP_for_of_next:
+        t2_emit(t, OP_WORD(for_of_next), STACK_AT(t->depth), -3 - pc[1], 0, t2_exit_at(t, t->depth), pc + 2);
+        t2_push_placed(t);
+        t2_push_placed(t);
+        break;
+    case OP_throw:
+        t2_place(t, t->depth - 1);
+        t2_emit(t, OP_WORD(raise), STACK_AT(t->depth - 1), 0, 0, t2_exit_at(t, t->depth - 1), pc + 1);
+        break;
+    case OP_catch:
+        t2_emit(t, OP_WORD(catch), t2_target_of(t->code, at), 0, STACK_AT(t->depth), 0, NULL);
+        t2_push_placed(t);
+        break;
+    case OP_gosub:
+        t2_place_all(t);
+        t2_emit(t, OP_WORD(int), at + 5, 0, STACK_AT(t->depth), 0, NULL);
+        t2_emit_jump(t, OP_WORD(goto), 0, 0, 0, NULL, t2_target_of(t->code, at));
+        break;
+    case OP_nop: break;
+    case OP_ret:
+        t2_place_all(t);
+        t2_emit(t, OP_WORD(ret), STACK_AT(t->depth - 1), 0, 0, 0, pc);
+        break;
+    case OP_check_ctor_return: t2_helper(t, T2H_check_ctor_return, pc); break;
+    case OP_await: case OP_yield: case OP_yield_star: case OP_async_yield_star:
+        t2_place_all(t);
+        t2_emit(t, OP_WORD(suspend), STACK_AT(t->depth), op == OP_await ? FUNC_RET_AWAIT : op == OP_yield ? FUNC_RET_YIELD : FUNC_RET_YIELD_STAR, JS_TAG_INT, 0, pc + 1);
+        break;
+    case OP_return_async: case OP_initial_yield:
+        t2_place_all(t);
+        t2_emit(t, OP_WORD(suspend), STACK_AT(t->depth), 0, JS_TAG_UNDEFINED, 0, pc + 1);
+        break;
+
+    case OP_special_object: if (pc[1] == OP_SPECIAL_OBJECT_ARGUMENTS) t->uses_arguments = true; t2_helper(t, T2H_special_object, pc); break;
+    case OP_rest: t->uses_arguments = true; t2_helper(t, T2H_rest, pc); break;
+    case OP_push_this: t2_helper(t, T2H_push_this, pc); break;
+    case OP_fclosure: case OP_fclosure8: t2_helper(t, T2H_closure, pc); break;
+    case OP_array_from: t2_helper(t, T2H_array_from, pc); break;
+    case OP_apply: t2_helper(t, T2H_apply, pc); break;
+    case OP_regexp: t2_helper(t, T2H_regexp, pc); break;
+    case OP_get_super: t2_helper(t, T2H_get_super, pc); break;
+    case OP_private_symbol: t2_helper(t, T2H_private_symbol, pc); break;
+    case OP_set_name: t2_helper(t, T2H_set_name, pc); break;
+    case OP_set_name_computed: t2_helper(t, T2H_set_name_computed, pc); break;
+    case OP_set_proto: t2_helper(t, T2H_set_proto, pc); break;
+    case OP_set_home_object: t2_helper(t, T2H_set_home_object, pc); break;
+    case OP_define_method: case OP_define_method_computed: t2_helper(t, T2H_define_method, pc); break;
+    case OP_define_class: case OP_define_class_computed: t2_helper(t, T2H_define_class, pc); break;
+    case OP_define_array_el: t2_helper(t, T2H_define_array_el, pc); break;
+    case OP_append: t2_helper(t, T2H_append, pc); break;
+    case OP_copy_data_properties: t2_place_all(t); t2_helper(t, T2H_copy_data_properties, pc); break;
+    case OP_for_in_start: t2_helper(t, T2H_for_in_start, pc); break;
+    case OP_for_in_next: t2_helper(t, T2H_for_in_next, pc); break;
+    case OP_for_of_start: case OP_for_await_of_start: t2_helper(t, T2H_for_of_start, pc); break;
+    case OP_iterator_get_value_done: t2_helper(t, T2H_iterator_get_value_done, pc); break;
+    case OP_iterator_close: t2_helper(t, T2H_iterator_close, pc); break;
+    case OP_iterator_next: t2_helper(t, T2H_iterator_next, pc); break;
+    case OP_iterator_call: t2_helper(t, T2H_iterator_call, pc); break;
+    case OP_check_object: t2_helper(t, T2H_check_object, pc); break;
+    case OP_to_object: t2_helper(t, T2H_to_object, pc); break;
+    case OP_to_propkey: case OP_to_propkey2: t2_helper(t, T2H_to_propkey, pc); break;
+    case OP_get_super_value: t2_helper(t, T2H_get_super_value, pc); break;
+    case OP_get_private_field: t2_helper(t, T2H_get_private_field, pc); break;
+    case OP_put_private_field: t2_helper(t, T2H_put_private_field, pc); break;
+    case OP_define_private_field: t2_helper(t, T2H_define_private_field, pc); break;
+    case OP_check_brand: t2_helper(t, T2H_check_brand, pc); break;
+    case OP_add_brand: t2_helper(t, T2H_add_brand, pc); break;
+    case OP_delete: t2_helper(t, T2H_delete, pc); break;
+    case OP_private_in: t2_helper(t, T2H_private_in, pc); break;
+    case OP_put_var: case OP_put_var_init: t2_helper(t, T2H_put_var, pc); break;
+    case OP_close_loc: t2_place_names_of(t, b->arg_count + get_u16(pc + 1)); t2_helper(t, T2H_close_loc, pc); break;
+    case OP_check_ctor: t2_helper(t, T2H_check_ctor, pc); break;
+    case OP_init_ctor: t->uses_arguments = true; t2_helper(t, T2H_init_ctor, pc); break;
+    case OP_keep_thrown: t2_helper(t, T2H_keep_thrown, pc); break;
+    default: {
+        int pops, pushes;
+        t2_place_all(t);
+        t2_emit(t, OP_WORD(leave), STACK_AT(t->depth), 0, 0, 0, pc);
+        t2_stack_change(pc, &pops, &pushes);
+        t->depth += pushes - pops;
+        if (next < t->length && t->level[next] != 0xffff)
+            t->starts[next] = 1, t->known[next] = t->now_known, t->depth = t->level[next];
+        for (int i = 0; i < t->depth; i++)
+            t->stack[i].kind = T2_IN_PLACE;
+        break;
+    }
+    }
+    return next;
+}
+
+static bool t2_takes_cache(uint64_t op)
+{
+    return op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
+        || op == OP_WORD(element) || op == OP_WORD(in) || op == OP_WORD(instanceof);
+}
+
+#ifdef T2_NATIVE
+#include "t2_native.h"
+#endif
+
+static void t2_free_code(JSRuntime *rt, T2Code *code)
+{
+    for (uint32_t i = 0; i < code->ic_count; i++)
+        for (int w = 0; w < T2_WAYS; w++)
+            t2_empty_way(rt, &code->ics[i].way[w]);
+    list_del(&code->link);
+#ifdef T2_NATIVE
+    t2_native_freed();
+#else
+    js_free_rt(rt, code->ics);
+#endif
+    js_free_rt(rt, code->entries);
+    js_free_rt(rt, code);
+}
+
+static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Builder builder = { .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count }, *t = &builder;
+    int n = t->length, entries = 0, at;
+    T2Code *code = NULL;
+    uint64_t began = unlikely(t2_log) ? js__hrtime_ns() : 0;
+
+    if (!t2_enabled || n > 60000 || b->stack_size > 1000 || b->backtrace_barrier)
+        return;
+#ifdef T2_NATIVE
+    if (!t2_native_enabled)
+        return;
+#endif
+    t->level = js_malloc_rt(rt, sizeof(uint16_t) * n);
+    t->catch_at = js_malloc_rt(rt, sizeof(int32_t) * n);
+    t->starts = js_calloc_rt(rt, 1, n + 8);
+    t->places = js_malloc_rt(rt, sizeof(uint32_t) * n);
+    t->known = js_malloc_rt(rt, sizeof(uint64_t) * n);
+    t->checked = js_calloc_rt(rt, 1, t->first_stack + 1);
+    t->stack = js_malloc_rt(rt, sizeof(T2Value) * (b->stack_size + 8));
+    if (!t->level || !t->catch_at || !t->starts || !t->places || !t->known || !t->checked || !t->stack || !t2_measure(t))
+        goto done;
+    t->starts[0] = 1;
+    t2_find_known(t);
+    t->now_known = ~0ull;
+    bool falls = false;
+    for (at = 0; at < n && !t->failed;) {
+        if (t->level[at] == 0xffff) {
+            at += t2_size_of(t->code + at);
+            falls = false;
+            continue;
+        }
+        if (t->starts[at] || !falls) {
+            if (falls)
+                t2_place_all(t);
+            t->depth = t->level[at];
+            for (int i = 0; i < t->depth; i++)
+                t->stack[i].kind = T2_IN_PLACE;
+            t->now_known = t->starts[at] ? t->known[at] : 0;
+            t->starts[at] = 1;
+            entries++;
+        }
+        t->places[at] = t->word_count;
+        int next = t2_instruction(t, at), last = at;
+        for (int i = at; i < next; i += t2_size_of(t->code + i)) {
+            t->now_known = t2_flow(t, t->code + i, t->now_known);
+            last = i;
+        }
+        if (t->code[last] == OP_gosub)
+            t->now_known = 0;
+        falls = !t2_ends_block(t->code[last]);
+        at = next;
+    }
+    if (t->failed || !t->word_count)
+        goto done;
+    t2_emit(t, OP_WORD(leave), STACK_AT(0), 0, 0, 0, t->code);
+#ifdef T2_NATIVE
+    code = js_malloc_rt(rt, sizeof(T2Code));
+#else
+    code = js_malloc_rt(rt, sizeof(T2Code) + sizeof(uint64_t) * t->word_count);
+#endif
+    if (!code)
+        goto done;
+    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments };
+    code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
+    if (!code->entries) {
+        js_free_rt(rt, code);
+        goto done;
+    }
+    for (uint32_t i = 0; i < t->jump_count; i++) {
+        uint32_t from = t->jumps[i][0], to = t->places[t->jumps[i][1]];
+        t->words[from + 2] = (t->words[from + 2] & ~0xffffffffull) | (uint32_t)(int32_t)(((int64_t)to - from) * 8);
+    }
+    T2IC *ics = t->ics;
+#ifdef T2_NATIVE
+    if (t->ic_count) {
+        ics = t2_take_data(sizeof(T2IC) * t->ic_count);
+        if (!ics)
+            goto no_room;
+        memcpy(ics, t->ics, sizeof(T2IC) * t->ic_count);
+    }
+#endif
+    for (uint32_t i = 0; i < t->word_count; i += T2_WORDS)
+        if (t2_takes_cache(t->words[i]))
+            t->words[i + 3] = (uint64_t)(uintptr_t)&ics[t->words[i + 3] - 1];
+    for (at = 0; at < n; at += t2_size_of(t->code + at))
+        if (t->starts[at] && t->level[at] != 0xffff && code->entry_count < (uint32_t)entries)
+            code->entries[code->entry_count++] = (T2Entry){ at, t->places[at] * 8 };
+    code->ics = ics;
+#ifdef T2_NATIVE
+    if (!t2_assemble(t, code, t->words)) {
+    no_room:
+        t2_native_enabled = false;
+        js_free_rt(rt, code->entries);
+        js_free_rt(rt, code);
+        goto done;
+    }
+#else
+    for (uint32_t i = 0; i < t->word_count; i += T2_WORDS)
+        t->words[i] = (uint64_t)(uintptr_t)t2_handlers[t->words[i]];
+    memcpy(code->words, t->words, sizeof(uint64_t) * t->word_count);
+    code->start = (const char *)code->words;
+    t->ics = NULL;
+#endif
+    list_add_tail(&code->link, &rt->t2_codes);
+    b->t2 = code;
+    if (unlikely(t2_log)) {
+        char name[128];
+        fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began));
+        fflush(t2_log);
+    }
+done:
+    js_free_rt(rt, t->level);
+    js_free_rt(rt, t->catch_at);
+    js_free_rt(rt, t->starts);
+    js_free_rt(rt, t->places);
+    js_free_rt(rt, t->known);
+    js_free_rt(rt, t->checked);
+    js_free_rt(rt, t->stack);
+    js_free_rt(rt, t->words);
+    js_free_rt(rt, t->jumps);
+    js_free_rt(rt, t->ics);
+}
+
+/// Where the second form goes on for a position in the bytecode, or NULL if no block starts there.
+static const uint64_t *t2_entry(T2Code *code, uint32_t pc)
+{
+    uint32_t low = 0, high = code->entry_count;
+    while (low < high) {
+        uint32_t middle = (low + high) / 2;
+        if (code->entries[middle].pc < pc)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low < code->entry_count && code->entries[low].pc == pc ? (const uint64_t *)(code->start + code->entries[low].at) : NULL;
+}
+
+static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
+{
+    if (unlikely(t2_translates_all))
+        t2_translate(ctx, b);
+}
+
+/// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is
+/// there. LOKMA_JIT_LOG names a file that gets one line for each translated function.
+static void t2_read_switches(void)
+{
+    const char *calls = getenv("LOKMA_JIT"), *log = getenv("LOKMA_JIT_LOG");
+    if (log && !t2_log)
+        t2_log = fopen(log, "a");
+    if (calls && !strcmp(calls, "all")) {
+        t2_translates_all = true;
+        t2_calls_before = 1;
+    } else if (calls) {
+        t2_enabled = atoi(calls) != 0;
+        t2_calls_before = max_int(1, atoi(calls));
+    }
+}
+
+/// For `process.versions`.
+static bool t2_is_on(void)
+{
+#ifdef T2_NATIVE
+    return t2_enabled && t2_native_works();
+#else
+    return t2_enabled;
+#endif
+}

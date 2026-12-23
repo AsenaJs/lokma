@@ -580,7 +580,7 @@ enum { PROCESS_NODE_API_VERSION = 10 };
 #define PROCESS_STRINGIFY(value) PROCESS_STRINGIFY_VALUE(value)
 
 /// Without `webkit`, `icu` and `unicode`: neither WebKit nor ICU is in the executable. `zig` is the commit that the
-/// runtime was ported from.
+/// runtime was ported from. `jit` is there where the JIT is built, and `off` if LOKMA_JIT=0 or the system does not let it work.
 static LkValue process_versions(JSContext *ctx)
 {
     char node_api[8];
@@ -612,6 +612,9 @@ static LkValue process_versions(JSContext *ctx)
         PROCESS_TEXT("sqlite", Bun__sqlite3_version()),
         PROCESS_TEXT("typescript", Bun__typescript_version()),
         PROCESS_TEXT("modules", Bun__reported_node_abi_version),
+#ifdef LOKMA_JIT
+        PROCESS_TEXT("jit", t2_is_on() ? "on" : "off"),
+#endif
     };
     return lk_own(ctx, process_object_of(ctx, fields, countof(fields)));
 }

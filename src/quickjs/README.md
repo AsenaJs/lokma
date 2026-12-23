@@ -10,6 +10,7 @@
 | `realm.h` | What the realm offers to other units (`glue/vm.c`): the objects it makes once, and properties that are made at the first read |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
 | `bindgen.h` | What the generated bindings call, on top of `lokma.h`. `glue/bindgen.c` implements it |
+| `jit/` | The JIT: what it does with bytecode, and the machine code that it copies |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
 
@@ -275,11 +276,49 @@ string and number makers, handle scopes, async work, thread-safe functions), `pr
 - `tests/napi` has the addons of the unit test. `checks.js` also runs with the stock bun, which is where its
   expected values come from: `bun checks.js <addon.node>`.
 
+## The JIT
+
+On Linux x64 (`LOKMA_JIT` in `scripts/build/deps/quickjs.ts`) a function that was called 40 times, or whose loops went around 400 times, is translated once from bytecode into machine code. Everywhere else nothing of it is in the executable, and the interpreter runs everything.
+
+The code is made of ready pieces, the stencils. Each operation is written once in C (`jit/t2_ops.h`). clang compiled it with an unknown address for every operand, and `jit/t2_stencils.h` has the result as a table. The translator copies the pieces one after the other and fills the operands in. It optimizes nothing and assumes nothing that can turn out wrong: a value of another type goes the slow way inside of the same operation. The frame is the interpreter's, so the interpreter can take over at every instruction. Exceptions, `finally`, generators and everything rare end up there.
+
+| File in `jit/` | Content |
+|---|---|
+| `t2.h` | The data: code, caches, entries |
+| `t2_ops.h` | The operations, written once |
+| `t2_run.h` | The caches of properties, calls, the slow half of the operations, the instructions that have no operation |
+| `t2_build.h` | The translator from bytecode, and the switches |
+| `t2_native.h` | Copies stencils and fills them in |
+| `t2_layout.h` | What the machine code knows about the engine |
+| `t2_far.h` | The functions that stencils call, under other names |
+| `t2_end.h` | What `quickjs.c` includes at its end |
+| `t2_list.h`, `t2_stencils.h` | Written by `stencils.ts`: the list of operations and their machine code |
+
+**Switches.** `LOKMA_JIT=0` turns it off. `LOKMA_JIT=1` translates each function at its first call, another number after so many calls. `LOKMA_JIT_LOG=<file>` adds a line for each translated function: name, bytes of bytecode, operations, bytes of code, caches, entries, line, nanoseconds. It turns itself off where the system allows no new code (`PR_SET_MDWE`) and in an executable that was loaded above 2 GB. `process.versions.jit` is `"on"` or `"off"`, and is not there in a build without it.
+
+**Memory.** The code of a thread lies in a region of 32 MB below 2 GB and is never writable while it can be executed. A single function does not give its place back, only the last one of a thread does. A program that makes functions with `new Function` for hours fills the region, and then new functions stay with the interpreter. So do functions of more than 60,000 bytes of bytecode.
+
+**When the engine changes.** The machine code has offsets of structures and numbers of instructions in it. `t2_layout.h` lists them, and a build stops with "the engine has changed" when one is another. Then, and after every change of `t2_ops.h`:
+
+```sh
+bun src/quickjs/jit/stencils.ts           # writes t2_list.h and t2_stencils.h, needs clang 23
+bun src/quickjs/jit/stencils.ts --check   # only says whether they are up to date, run.sh does this too
+```
+
+An instruction that the translator does not know is left to the interpreter. One that changes its meaning needs a change of `t2_build.h` and of the operation. A crash and `perf` show no names inside of the code.
+
+**Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs random programs (`tests/jit/random.js`) with the interpreter and with three settings of the JIT, some always the same and some new each time. After a change of the JIT, with a whole Lokma:
+
+```sh
+bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, corners, leaks, timeouts, 120 workers
+bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
+```
+
 ## Tests
 
 ```sh
 src/quickjs/tests/run.sh --quick <unit>   # address sanitizer, 2 seconds
-src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, then a collection at every allocation
+src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, a collection at every allocation, the JIT
 ```
 
 A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
@@ -354,3 +393,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0058-settled-promises.patch` | `await`, `then()` and async functions settle their promise directly. Each made two resolving functions that no script ever sees. `resolving_funcs[0]` of such a reaction, and of an async function, is the promise itself, and the handler of an `await` is the suspended function (`js_async_handler`), under the tag of bytecode. Who looks at reactions or jobs from outside has to know both. The number and the order of the jobs stay. Tests: `engine.c`, `promise.c`, `error.c` |
 | `0059-young-objects.patch` | Between two full collections a small one looks at the objects of the last megabytes only, whenever the heap has grown by one (`js_collect_young`). It finds the cycles among them. What old garbage holds waits for the full collection. A `gc_mark` that marks what its object does not hold crashes sooner than before. While the threshold is `SIZE_MAX` there is no collection of either kind. The hook of `0039` hears of the full ones only. Tests: `heap.c`, `vm.c`, `json.c` |
 | `0060-instance-of.patch` | `instanceof` with the `Symbol.hasInstance` of `Function.prototype` does its work without calling that function. An error thrown inside has no frame `[Symbol.hasInstance]` any more, as in Bun. Test: `engine.c` |
+| `0061-jit.patch` | The places where the engine hands a function to the JIT and takes it back. Without `LOKMA_JIT` they compile to nothing. Objects that answer for names which they have no property for (a proxy, `process.env`, a typed array) have shapes of their own (`answers_names`), so a cache that knows a shape knows that too. A generator is resumed with its function in `func_obj`. Test: `jit.c`, and every unit with the JIT |

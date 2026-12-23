@@ -37,12 +37,18 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
   return versions;
 }
 
+/** `src/quickjs/jit/t2_stencils.h` is machine code for this system only. Elsewhere the interpreter runs everything. */
+function hasJit(cfg: Config): boolean {
+  return cfg.linux && cfg.x64 && cfg.abi !== "android";
+}
+
 function definesOf(cfg: Config): Record<string, string | number | true> {
   return {
     _GNU_SOURCE: true,
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
+    ...(hasJit(cfg) ? { LOKMA_JIT: true } : {}),
     ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
   };
 }
