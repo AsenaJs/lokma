@@ -1,6 +1,7 @@
 //! The tables of `data/`: lines of text in zstd frames, opened at first use and never freed.
 
 use bun_zstd_decoder::{ContentSize, Output, decompress, frame_content_size};
+use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 pub(crate) struct Table {
@@ -28,16 +29,19 @@ impl Table {
     }
 
     /// What follows the tab of the line that starts with `key`, in a table of `key`, a tab and a value, ordered by key.
+    /// No key has a character below the tab, so the order of the lines is that of their keys.
     pub(crate) fn value(&self, key: &[u8]) -> Option<&'static str> {
         let lines = self.lines();
-        let split = |line: &'static str| {
-            let end = line.bytes().position(|byte| byte == b'\t').unwrap_or(line.len());
-            (&line.as_bytes()[..end], line.get(end + 1..).unwrap_or(""))
+        let order = |line: &&str| {
+            let line = line.as_bytes();
+            let rest = match line.get(key.len()) {
+                None | Some(b'\t') => Ordering::Equal,
+                Some(_) => Ordering::Greater,
+            };
+            line[..key.len().min(line.len())].cmp(key).then(rest)
         };
-        lines
-            .binary_search_by(|line| split(line).0.cmp(key))
-            .ok()
-            .map(|index| split(lines[index]).1)
+        let index = lines.binary_search_by(order).ok()?;
+        Some(lines[index].get(key.len() + 1..).unwrap_or(""))
     }
 }
 
