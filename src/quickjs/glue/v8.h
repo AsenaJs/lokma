@@ -137,6 +137,15 @@ typedef struct V8Scope {
     V8Address *escape_slot;
 } V8Scope;
 
+typedef struct V8TryCatch V8TryCatch;
+
+/// A context between `Context::Enter()` and `Exit()`, for the callback that entered it.
+typedef struct V8Entered {
+    struct V8Entered *previous;
+    const struct V8Frame *frame;
+    JSContext *ctx;
+} V8Entered;
+
 /// A callback of an addon that runs. `returned` is the slot of its return value.
 typedef struct V8Frame {
     struct V8Frame *previous;
@@ -170,6 +179,10 @@ typedef struct V8Isolate {
     V8Address *top;
     V8Address *high_water;
     V8Frame *frame;
+    V8Entered *entered;
+    V8TryCatch *try_catch;
+    JSValue api_symbols;
+    JSValue api_privates;
     V8Cell *free_cells;
     void *cell_blocks;
     V8Cell **table;
@@ -200,6 +213,21 @@ _Static_assert(offsetof(V8Global, state) == 11, "Internals::kNodeFlagsOffset");
 _Static_assert(offsetof(V8Map, type) == 12, "Internals::kMapInstanceTypeOffset");
 _Static_assert(offsetof(V8Realm, fields) == 48, "Internals::kNativeContextEmbedderDataOffset");
 _Static_assert(offsetof(V8Oddball, kind) == 40, "Internals::kOddballKindOffset");
+
+/// `v8::TryCatch`. `frame` is the callback that made it: what is thrown in another one is not caught here.
+struct V8TryCatch {
+    V8Isolate *isolate;
+    V8TryCatch *next;
+    V8Address exception;
+    int line;
+    int column;
+    const V8Frame *frame;
+    bool has_caught;
+    bool is_rethrown;
+    bool is_verbose;
+};
+
+_Static_assert(sizeof(V8TryCatch) == 48, "the size of v8::TryCatch");
 
 /// `v8::Maybe<bool>`, `Maybe<int32_t>`, `Maybe<uint32_t>`, `Maybe<int64_t>`, `Maybe<double>` and `Maybe<void>`.
 typedef struct V8MaybeBool { bool has_value; bool value; } V8MaybeBool;
@@ -249,6 +277,19 @@ static inline V8Address v8_tag(const void *pointer)
 {
     return (V8Address)pointer + 1;
 }
+
+/// Gives the pending exception to the `v8::TryCatch` of the callback that runs. Without one it stays pending.
+static void v8_failed(V8Isolate *isolate);
+/// The answer of an engine function that says -1 for an exception.
+static V8MaybeBool v8_maybe(JSContext *ctx, int result);
+
+static inline napi_value v8_to_napi(V8Local local)
+{
+    return (napi_value)(uintptr_t)v8_value(*local);
+}
+
+/// Null, which a function of Node-API leaves when it fails, gives an empty handle.
+static V8Local v8_from_napi(V8Isolate *isolate, napi_value value);
 
 static size_t v8_open(V8Isolate *isolate);
 static void v8_close(V8Isolate *isolate, size_t mark);

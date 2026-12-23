@@ -4,6 +4,10 @@
 #include "../glue/v8_heap.c"
 #include "../glue/v8_template.c"
 #include "../glue/v8_value.c"
+#include "../glue/v8_value_bytes.c"
+#include "../glue/v8_value_kind.c"
+#include "../glue/v8_value_object.c"
+#include "../glue/v8_value_script.c"
 
 #include "expected.h"
 #include "napi/host.h"
@@ -27,6 +31,60 @@ size_t JSC__VM__runGC(JSRuntime *unused, bool sync)
     if (lk_addon_collection_observer)
         lk_addon_collection_observer(rt, true);
     return 0;
+}
+
+size_t JSC__VM__heapSize(JSRuntime *unused)
+{
+    return 1000;
+}
+
+size_t JSC__VM__heapCapacity(JSRuntime *unused)
+{
+    return 2000;
+}
+
+const char *Bun__reported_node_v8_version = "14.6.202.34-node.40";
+
+static JSPromiseData *promise_of(LkValue promise)
+{
+    return JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE);
+}
+
+LkValue JSC__JSPromise__create(JSContext *context)
+{
+    JSValue functions[2];
+    JSValue promise = JS_NewPromiseCapability(context, functions);
+    JS_DefinePropertyValueStr(context, promise, "resolve", functions[0], 0);
+    JS_DefinePropertyValueStr(context, promise, "reject", functions[1], 0);
+    return lk_own(context, promise);
+}
+
+static void settle_promise(LkValue promise, JSContext *context, LkValue value, const char *name)
+{
+    LkValue function = lk_own(context, JS_GetPropertyStr(context, lk_decode(promise), name));
+    lk_call(context, function, LK_UNDEFINED, 1, &value);
+}
+
+void JSC__JSPromise__resolve(LkValue promise, JSContext *context, LkValue value)
+{
+    settle_promise(promise, context, value, "resolve");
+}
+
+void JSC__JSPromise__reject(LkValue promise, JSContext *context, LkValue reason)
+{
+    settle_promise(promise, context, reason, "reject");
+}
+
+void JSC__JSPromise__setHandled(LkValue promise)
+{
+    promise_of(promise)->is_handled = true;
+}
+
+bool lk_error_throw_site(JSContext *context, JSValueConst error, JSValueConst *function, int *line, int *column)
+{
+    *line = 37;
+    *column = 5;
+    return true;
 }
 
 static LkEventLoopTask *waiting_task;
@@ -97,6 +155,9 @@ static bool evaluate(const char *source, const char *file)
 
 static const char prelude[] =
     "globalThis.global = globalThis;"
+    "globalThis.Buffer = class Buffer extends Uint8Array {"
+    " static from(text, encoding) { return new Buffer(encoding === 'hex' ? text.match(/../g).map(it => parseInt(it, 16)) : []); }"
+    " toString() { return String.fromCharCode(...this); } };"
     "globalThis.process = { isBun: true };"
     "globalThis.Bun = { gc: collectGarbage };"
     "globalThis.shown = value => typeof value === 'string' || typeof value === 'symbol' ? String(value)"
@@ -211,6 +272,20 @@ static void does_what_the_addon_of_its_own_asks(void)
     CHECK(is_same_output(found, V8_TEST_CHECKED));
     free(found);
     CHECK(evaluate("delete globalThis.rest", "prelude.js"));
+}
+
+static void run_wide(void)
+{
+    evaluate("wide(load(widePath), printLine)", "prelude.js");
+}
+
+static void has_the_rest_of_the_interface(void)
+{
+    give("widePath", lk_own(ctx, JS_NewString(ctx, V8_TEST_WIDE_ADDON)));
+    CHECK(evaluate(V8_TEST_WIDE, "/tests/wide.js"));
+    char *found = captured(run_wide);
+    CHECK(is_same_output(found, V8_TEST_WIDE_EXPECTED));
+    free(found);
 }
 
 static void run_weird_receivers(void)
@@ -454,6 +529,7 @@ RUN_TESTS(
     { "answers as Node in a release build", answers_as_node_in_a_release_build },
     { "answers as Node in a debug build", answers_as_node_in_a_debug_build },
     { "does what the addon of its own asks", does_what_the_addon_of_its_own_asks },
+    { "has the rest of the interface", has_the_rest_of_the_interface },
     { "gives accessors a sloppy receiver", gives_accessors_a_sloppy_receiver },
     { "refuses a module that it cannot run", refuses_a_module_that_it_cannot_run },
     { "shares scopes with Node-API", shares_scopes_with_node_api },

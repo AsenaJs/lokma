@@ -13,6 +13,7 @@
 void *Bun__VirtualMachine__uvLoop(void *bun_vm);
 const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *ctx);
 uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context);
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column);
 void Bun__napi_suppress_crash_on_abort_if_desired(void);
 
 enum {
@@ -367,27 +368,29 @@ static V8Cell *v8_cell_for(V8Isolate *isolate, JSValue value)
     return cell;
 }
 
-static void v8_word_set(V8Isolate *isolate, V8Address *word, JSValue value)
+/// Makes `word` name `value`, whose reference it takes. The cell has a reference more; there is none for what needs no
+/// cell of its own.
+static V8Cell *v8_cell_of_value(V8Isolate *isolate, JSValue value, V8Address *word)
 {
-    V8Cell *cell;
+    V8Cell *cell = NULL;
     switch (JS_VALUE_GET_NORM_TAG(value)) {
     case JS_TAG_INT:
         *word = v8_small(JS_VALUE_GET_INT(value));
-        return;
+        return NULL;
     case JS_TAG_BOOL:
         *word = v8_tag(JS_VALUE_GET_BOOL(value) ? &v8_true : &v8_false);
-        return;
+        return NULL;
     case JS_TAG_NULL:
         *word = v8_tag(&v8_null);
-        return;
+        return NULL;
     case JS_TAG_UNDEFINED:
         *word = v8_tag(&v8_undefined);
-        return;
+        return NULL;
     case JS_TAG_FLOAT64: {
         JSValue number = JS_NewNumber(isolate->env->ctx, JS_VALUE_GET_FLOAT64(value));
         if (JS_VALUE_GET_TAG(number) == JS_TAG_INT) {
             *word = v8_small(JS_VALUE_GET_INT(number));
-            return;
+            return NULL;
         }
         cell = v8_cell_new(isolate, &v8_number_map);
         cell->number = JS_VALUE_GET_FLOAT64(value);
@@ -397,13 +400,22 @@ static void v8_word_set(V8Isolate *isolate, V8Address *word, JSValue value)
         cell = v8_cell_for(isolate, value);
     }
     *word = v8_tag(cell);
-    v8_slot_own(isolate, word, cell);
+    return cell;
+}
+
+static void v8_word_set(V8Isolate *isolate, V8Address *word, JSValue value)
+{
+    V8Cell *cell = v8_cell_of_value(isolate, value, word);
+    if (cell)
+        v8_slot_own(isolate, word, cell);
 }
 
 static V8Local v8_local(V8Isolate *isolate, JSValue value)
 {
-    if (JS_IsException(value))
+    if (JS_IsException(value)) {
+        v8_failed(isolate);
         return NULL;
+    }
     V8Address *slot = v8_words(isolate, 1);
     v8_word_set(isolate, slot, value);
     return slot;
@@ -447,7 +459,40 @@ static JSContext *v8_context_of(V8Local context)
 
 static JSContext *v8_realm(const V8Isolate *isolate)
 {
+    if (unlikely(isolate->entered) && isolate->entered->frame == isolate->frame)
+        return isolate->entered->ctx;
     return isolate->frame ? isolate->frame->ctx : isolate->env->ctx;
+}
+
+static void v8_failed(V8Isolate *isolate)
+{
+    V8TryCatch *tried = isolate->try_catch;
+    JSRuntime *rt = isolate->runtime->rt;
+    if (!tried || tried->frame != isolate->frame || !JS_HasException(isolate->env->ctx) || JS_IsUncatchableError(rt->current_exception))
+        return;
+    JSContext *ctx = v8_realm(isolate);
+    JSValue error = JS_GetException(ctx);
+    JSValueConst function;
+    tried->line = tried->column = 0;
+    lk_error_throw_site(ctx, error, &function, &tried->line, &tried->column);
+    V8Cell *previous = tried->has_caught ? v8_cell_of(tried->exception) : NULL;
+    v8_cell_of_value(isolate, error, &tried->exception);
+    tried->has_caught = true;
+    if (previous)
+        v8_cell_release(isolate, previous);
+}
+
+static V8MaybeBool v8_maybe(JSContext *ctx, int result)
+{
+    if (result >= 0)
+        return (V8MaybeBool){ true, result > 0 };
+    v8_failed(v8_isolate_of(ctx));
+    return (V8MaybeBool){ 0 };
+}
+
+static V8Local v8_from_napi(V8Isolate *isolate, napi_value value)
+{
+    return v8_local(isolate, value ? lk_dup((LkValue)(uintptr_t)value) : JS_EXCEPTION);
 }
 
 static size_t v8_open(V8Isolate *isolate)
@@ -514,6 +559,9 @@ static void v8_isolate_release(JSRuntime *rt, void *opaque)
             v8_cell_destroy(isolate, cell);
     }
     v8_close(isolate, 0);
+    JS_FreeValueRT(rt, isolate->api_symbols);
+    JS_FreeValueRT(rt, isolate->api_privates);
+    isolate->api_symbols = isolate->api_privates = JS_UNDEFINED;
     v8_cell_release(isolate, v8_cell_of(isolate->roots[V8_ROOT_EMPTY_STRING]));
     NapiEnv__deref(isolate->env);
 }
@@ -555,6 +603,7 @@ static V8Isolate *v8_isolate_ready(JSRuntime *rt, JSContext *ctx)
     isolate->event_loop = Bun__Bindgen__DomContextNative__identifier(Bun__Bindgen__DomContextNative__ofRealm(env->ctx));
     init_list_head(&isolate->globals);
     init_list_head(&isolate->gc_callbacks);
+    isolate->api_symbols = isolate->api_privates = JS_UNDEFINED;
     v8_reserve(isolate);
     isolate->top = isolate->high_water = isolate->handles.next = isolate->slots;
     isolate->handles.limit = isolate->slots + isolate->capacity;
