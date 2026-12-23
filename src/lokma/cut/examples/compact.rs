@@ -15,11 +15,14 @@ use std::time::Instant;
 
 use lokma_cut::{Order, Tables, compact, cut};
 
-fn say(device: &str, line: std::fmt::Arguments<'_>) {
+/// Writes to the standard stream with this number, 1 or 2, which is open as long as the program runs. `/dev/stdout`
+/// cannot be opened when it is a socket.
+fn say(stream: i32, line: std::fmt::Arguments<'_>) {
     use std::io::Write as _;
-    let stream = std::fs::OpenOptions::new().append(true).open(device);
+    let stream = unsafe { std::os::fd::BorrowedFd::borrow_raw(stream) };
     stream
-        .and_then(|mut stream| writeln!(stream, "{line}"))
+        .try_clone_to_owned()
+        .and_then(|stream| writeln!(std::fs::File::from(stream), "{line}"))
         .expect("cannot write");
 }
 
@@ -49,7 +52,7 @@ fn main() {
             let kept = rules.keep(&tables, words.lines().map(str::as_bytes));
             let texts: Vec<Vec<u8>> = rules.texts(&kept).map(|(_, text)| text.to_vec()).collect();
             say(
-                "/dev/stdout",
+                1,
                 format_args!(
                     "{} built-in modules and functions with {} bytes, marked after {:?}",
                     texts.len(),
@@ -73,7 +76,7 @@ fn main() {
     }
     .unwrap_or_else(|error| panic!("{error}"));
     say(
-        "/dev/stdout",
+        1,
         format_args!(
             "{} sections, tables read in {read:?}, all in {:?}, {} bytes",
             tables.sections.len(),

@@ -30,11 +30,14 @@ use std::path::{Path, PathBuf};
 
 use lokma_cut::{Missing, Rules, Tables, shadow};
 
-fn say(device: &str, line: std::fmt::Arguments<'_>) {
+/// Writes to the standard stream with this number, 1 or 2, which is open as long as the program runs. `/dev/stdout`
+/// cannot be opened when it is a socket.
+fn say(stream: i32, line: std::fmt::Arguments<'_>) {
     use std::io::Write as _;
-    let stream = std::fs::OpenOptions::new().append(true).open(device);
+    let stream = unsafe { std::os::fd::BorrowedFd::borrow_raw(stream) };
     stream
-        .and_then(|mut stream| writeln!(stream, "{line}"))
+        .try_clone_to_owned()
+        .and_then(|stream| writeln!(std::fs::File::from(stream), "{line}"))
         .expect("cannot write");
 }
 
@@ -315,17 +318,17 @@ fn print_table(
         }
     }
     say(
-        "/dev/stdout",
+        1,
         format_args!("missing\tpart\tcalled by\tasked by\tprograms\tfirst"),
     );
     for (row, programs) in &rows {
         say(
-            "/dev/stdout",
+            1,
             format_args!("{}\t{}\t{}", row.join("\t"), programs.len(), programs[0]),
         );
     }
     say(
-        "/dev/stderr",
+        2,
         format_args!(
             "{} programs, {} watched, {} keep everything, {} started {} runtimes that nobody watched",
             counts.programs,
@@ -336,7 +339,7 @@ fn print_table(
         ),
     );
     say(
-        "/dev/stderr",
+        2,
         format_args!(
             "{} lines in the table. Only counted: {} calls of the test runner, {} of a built-in module that loads. {} calls are perhaps a jump out of a part that would be gone",
             rows.len(),
@@ -348,17 +351,14 @@ fn print_table(
     let mut unwatched: Vec<_> = counts.unwatched.into_iter().collect();
     unwatched.shared_sort_by_key(|&(address, count)| (usize::MAX - count, address));
     say(
-        "/dev/stderr",
+        2,
         format_args!(
             "{} functions were not watched to the end of every program",
             unwatched.len()
         ),
     );
     for (address, count) in unwatched.iter().take(20) {
-        say(
-            "/dev/stderr",
-            format_args!("  {count}\t{}", symbols.at(*address)),
-        );
+        say(2, format_args!("  {count}\t{}", symbols.at(*address)));
     }
 }
 

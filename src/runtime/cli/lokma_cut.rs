@@ -9,11 +9,11 @@
 //! | `mark` | what the program can reach |
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
-use bun_sort::SharedSort as _;
 use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
+use bun_sort::SharedSort as _;
 use lokma_cut::{
     Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features, modules_in_doubt,
     words_to_keep,

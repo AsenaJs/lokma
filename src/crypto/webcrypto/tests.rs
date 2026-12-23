@@ -75,24 +75,8 @@ impl Table {
     }
 }
 
-fn say(device: &str, line: std::fmt::Arguments<'_>) {
-    use std::io::Write as _;
-    let stream = std::fs::OpenOptions::new().append(true).open(device);
-    stream
-        .and_then(|mut stream| writeln!(stream, "{line}"))
-        .expect("cannot write");
-}
-
 impl Drop for Table {
     fn drop(&mut self) {
-        say(
-            "/dev/stdout",
-            format_args!(
-                "table of {} cases, {} failed",
-                self.total,
-                self.failures.len()
-            ),
-        );
         if !std::thread::panicking() {
             assert!(
                 self.failures.is_empty(),
