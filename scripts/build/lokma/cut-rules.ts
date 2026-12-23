@@ -194,9 +194,10 @@ class RuleBuilder {
     this.#references = references;
     this.#nodeCount = graph.count;
     this.#flags = new Uint8Array(graph.count);
-    this.#label = graph.names.map((names, node) => names[0] ?? graph.section[node]!);
+    const named = graph.names.map(list => list.filter(name => name !== ""));
+    this.#label = named.map((names, node) => names[0] ?? graph.section[node]!);
     this.#demangled = demangle(this.#label);
-    const names = graph.names.map((own, node) => [
+    const names = named.map((own, node) => [
       ...new Set([this.#label[node]!, ...own, ...(graph.aliases.get(node) ?? []).map(([, name]) => name)]),
     ]);
     demangle(names.flat());
