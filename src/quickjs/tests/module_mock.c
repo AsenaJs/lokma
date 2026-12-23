@@ -387,6 +387,13 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
               "const app = await import('./app.js'); globalThis.inner = [app.look(), (await import('./dep.js')).seen].join()"));
     CHECK(holds("inner === 'mock,mock,real'"));
     end();
+    begin();
+    file("/app/index.js", ESM, "export * from './component.js'; export * from './util.js'");
+    file("/app/component.js", ESM, "import { util } from './index.js'; export const component = () => util()");
+    file("/app/util.js", ESM, "export const util = () => 'real'");
+    CHECK(run("vi.mock('./index.js', async importOriginal => ({ ...(await importOriginal()), util: () => 'mock' })); globalThis.inner = (await import('./component.js')).component()"));
+    CHECK(holds("inner === 'mock'"));
+    end();
 }
 
 static void require_keeps_the_default_of_the_original(void)

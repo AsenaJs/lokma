@@ -653,6 +653,60 @@ static LkValue module_mock_known_original(JSContext *ctx, LkInstance *instance, 
     return exports;
 }
 
+static bool module_mock_is_of_unready_variable(JSContext *ctx, JSValueConst error);
+
+/// What `importOriginal()` gives for the namespace object of the original: the object itself, or, as in the stock Bun, a copy
+/// with `undefined` for each variable that has no value yet, as in an import cycle.
+static LkValue module_mock_ready_exports(JSContext *ctx, LkValue namespace)
+{
+    JSPropertyEnum *names;
+    uint32_t count;
+    if (JS_GetClassID(lk_decode(namespace)) != JS_CLASS_MODULE_NS)
+        return namespace;
+    if (JS_GetOwnPropertyNames(ctx, &names, &count, lk_decode(namespace), JS_GPN_STRING_MASK) < 0)
+        return LK_EMPTY;
+    LkValue copy = lk_own(ctx, JS_NewObject(ctx));
+    bool is_ready = true;
+    bool is_copied = copy != LK_EMPTY;
+    for (uint32_t i = 0; i < count && is_copied; i++) {
+        JSValue value = JS_GetProperty(ctx, lk_decode(namespace), names[i].atom);
+        if (JS_IsException(value)) {
+            JSValue error = JS_GetException(ctx);
+            if (!module_mock_is_of_unready_variable(ctx, error)) {
+                JS_Throw(ctx, error);
+                is_copied = false;
+                break;
+            }
+            JS_FreeValue(ctx, error);
+            value = JS_UNDEFINED;
+            is_ready = false;
+        }
+        is_copied = JS_DefinePropertyValue(ctx, lk_decode(copy), names[i].atom, value, JS_PROP_C_W_E) >= 0;
+    }
+    JS_FreePropertyEnum(ctx, names, count);
+    if (!is_copied)
+        return LK_EMPTY;
+    return is_ready ? namespace : copy;
+}
+
+static JSValue module_mock_original_loaded(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    if (is_rejected) {
+        fulfill_or_reject_promise(ctx, data[0], argv[0], true);
+        return JS_UNDEFINED;
+    }
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkValue exports = module_mock_ready_exports(ctx, lk_own(ctx, js_dup(argv[0])));
+    JSValue result = JS_UNDEFINED;
+    if (exports != LK_EMPTY)
+        fulfill_or_reject_promise(ctx, data[0], lk_decode(exports), false);
+    else if (!module_mock_reject_with_pending(ctx, data[0]))
+        result = JS_EXCEPTION;
+    lk_scope_close(runtime, mark);
+    return result;
+}
+
 /// `importOriginal()` and `vi.importActual()`: a promise for the exports of the original.
 static LkValue module_mock_import_original(JSContext *ctx, LkInstance *instance)
 {
@@ -665,7 +719,11 @@ static LkValue module_mock_import_original(JSContext *ctx, LkInstance *instance)
         return view == LK_EMPTY ? LK_EMPTY : lk_own(ctx, JS_NewSettledPromise(ctx, false, lk_decode(view)));
     }
     LkValue key = module_mock_key_of_original(ctx, instance->slots[MODULE_MOCK_SPECIFIER]);
-    return key == LK_EMPTY ? LK_EMPTY : lk_own(ctx, lk_module_import(ctx, lk_decode(key)));
+    LkValue loading = key == LK_EMPTY ? LK_EMPTY : lk_own(ctx, lk_module_import(ctx, lk_decode(key)));
+    LkValue ready = loading == LK_EMPTY ? LK_EMPTY : lk_own(ctx, module_mock_new_promise(ctx));
+    if (ready == LK_EMPTY || !module_mock_then(ctx, lk_decode(loading), module_mock_original_loaded, lk_decode(ready), JS_UNDEFINED))
+        return LK_EMPTY;
+    return ready;
 }
 
 /// `jest.requireActual()`.
