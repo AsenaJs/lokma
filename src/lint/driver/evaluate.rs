@@ -137,7 +137,6 @@ fn run(
         source,
         // As with the original tools, `process.cwd()` is where the command runs, not where the file is.
         cwd: &environment.cwd,
-        loads_all: false,
     };
     let printed = (environment.run_script)(&script).map_err(|why| match why.trim_ascii_end() {
         // It exited without printing anything, as with `process.exit(1)`.
