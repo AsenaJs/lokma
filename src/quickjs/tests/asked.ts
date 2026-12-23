@@ -22,6 +22,8 @@ import { join, relative } from "node:path";
 
 const quickjs = join(import.meta.dir, "..");
 const src = join(quickjs, "..");
+/** The table has slashes, a path on Windows has not. */
+const withSlashes = (path: string) => path.replaceAll("\\", "/");
 const kinds = ["always", "named", "loads", "mentions", "given"];
 
 const table = new Map<string, string>();
@@ -57,7 +59,7 @@ const cFiles = [
     .map(name => join(quickjs, "glue", name)),
   join(quickjs, "core.c"),
   join(quickjs, "lokma.c"),
-].map(path => ({ path: relative(src, path), text: code(readFileSync(path, "utf8")) }));
+].map(path => ({ path: withSlashes(relative(src, path)), text: code(readFileSync(path, "utf8")) }));
 const engine = ["quickjs.c"].map(name => ({
   path: `quickjs/engine/${name}`,
   text: code(readFileSync(join(quickjs, "engine", name), "utf8")),
@@ -216,7 +218,7 @@ for (const file of cFiles) {
   }
 }
 
-for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" }).map(withSlashes)) {
   if (!entry.endsWith(".rs") || entry.startsWith("aot/") || entry.startsWith("sema/")) continue;
   const file = { path: entry, text: readFileSync(join(src, entry), "utf8").replace(/'[a-z_]+\b(?!')/g, "") };
   for (const read of file.text.matchAll(
@@ -258,7 +260,7 @@ function rustNames(argument: string, text: string, index: number) {
 
 const modules = new Set<string>();
 const functions = new Set<string>();
-for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "utf8" })) {
+for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "utf8" }).map(withSlashes)) {
   const module = /^(node|bun|internal|thirdparty)\/(.+)\.[mc]?[tj]s$/.exec(entry);
   if (module) {
     const rest = module[2].replaceAll(".", "/");
