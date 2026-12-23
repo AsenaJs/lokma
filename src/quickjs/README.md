@@ -313,6 +313,20 @@ An instruction that the translator does not know is left to the interpreter. One
 bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, corners, leaks, timeouts, 120 workers
 bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
+## What no linker sees
+
+`lokma build --compile --sealed` is to cut a program by the references of the link. These are not relocations of their own accord, so they are said:
+
+| Reference | How it is said |
+|---|---|
+| A task or timer tag is made, so its arm in `dispatch.rs` is needed | an empty relocation where the value is made (`src/lokma/marks`): `Task::new`, `EventLoopTimer::init_paused` |
+| Rust asks for a class by its number | an empty relocation against the record of the class, in what `bindgen-emit.ts` writes |
+| Native code asks for a row, a module or a function by name | a row of [glue/asked.tsv](glue/asked.tsv) |
+| A row of a table, a built-in module or a class was left out | it throws a `TypeError` that says so |
+
+`tests/asked.ts` checks the table against the source: the names of `process`, `Bun` and the global object that C and Rust read, the atoms that the engine and the C units look up or call, and every name that reaches a loader of built-in modules. `tests/run.sh` runs it first. `bun src/quickjs/tests/asked.ts --found` shows where each name is asked.
+
+The timer's mark is one for each tag that the compiler cannot rule out: a constructor that passes a tag on has to be inlined, or every tag counts as made.
 
 ## Tests
 
@@ -395,3 +409,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0060-instance-of.patch` | `instanceof` with the `Symbol.hasInstance` of `Function.prototype` does its work without calling that function. An error thrown inside has no frame `[Symbol.hasInstance]` any more, as in Bun. A chain of bound functions that is too long for the stack throws a `RangeError`. Test: `engine.c` |
 | `0061-jit.patch` | The places where the engine hands a function to the JIT and takes it back. Without `LOKMA_JIT` they compile to nothing. Objects that answer for names which they have no property for (a proxy, `process.env`, a typed array) have shapes of their own (`answers_names`), so a cache that knows a shape knows that too. An object that becomes one of them later (`lk_lazy_define`, `process`) gets its own shape at that moment. A generator is resumed with its function in `func_obj`. Test: `jit.c`, and every unit with the JIT |
 | `0062-deep-recursion.patch` | On a large stack the parser gets to where it failed in another way: an expression that needs more than 65,534 values at a time, and a stack that ends while the parser looks ahead. The first was an `InternalError`, which no `catch` stops, the second any `SyntaxError`. Both are the `RangeError` of a stack that is too deep |
+| `0080-unicode-18.patch` | `libunicode` has what Unicode 18 adds to its tables of 17, as ICU 79 has it: case mappings, `Cased` and `Case_Ignorable` for the final sigma, compatibility decompositions and combining classes. `\p{…}`, `/i` and identifiers stay at Unicode 17, as in the stock `bun`. The new marks of `Bun__isMark` are in `intl.c`. Test: `intl.c` |

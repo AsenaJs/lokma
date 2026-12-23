@@ -71,7 +71,7 @@ pub struct ScriptTimer {
 }
 
 impl ScriptTimer {
-    #[inline]
+    #[inline(always)]
     pub fn new(
         tag: Tag,
         clock: Clock,
