@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 bun_dispatch.workspace = true
+lokma_marks = { path = "../lokma/marks" }
 strum.workspace = true
 bun_core.workspace = true
 bun_collections.workspace = true

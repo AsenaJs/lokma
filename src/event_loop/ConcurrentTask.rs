@@ -245,6 +245,7 @@ impl Task {
             assert!(size_of::<T::Payload>() <= size_of::<*mut ()>());
             assert!(align_of::<T::Payload>() <= align_of::<*mut ()>());
         }
+        lokma_marks::task_is_made!(T::TAG.0);
         let mut task = Task {
             tag: T::TAG,
             payload: MaybeUninit::uninit(),
