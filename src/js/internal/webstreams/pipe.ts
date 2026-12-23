@@ -276,6 +276,10 @@ class PipeRequest implements ReadRequest {
     this.#pipe = pipe;
   }
 
+  get awaited(): Promise<void> {
+    return this.#pipe.promise;
+  }
+
   chunk(chunk: unknown): void {
     this.#pipe.didRead(chunk);
   }

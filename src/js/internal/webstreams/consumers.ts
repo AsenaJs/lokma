@@ -21,6 +21,7 @@ const {
   rejectedWith,
   markAsHandled,
   chain,
+  defineMember,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const {
   isLocked,
@@ -110,6 +111,10 @@ class ArrayPump implements ReadRequest {
   readonly #reader: DefaultReader;
   readonly #chunks: unknown[] = [];
   readonly result = $newPromise<unknown[]>();
+  declare readonly awaited: undefined;
+  static {
+    defineMember(this.prototype, "awaited", undefined);
+  }
 
   constructor(reader: DefaultReader) {
     this.#reader = reader;

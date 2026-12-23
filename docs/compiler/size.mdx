@@ -19,6 +19,30 @@ On Windows, the file shrinks less. Tools built on [Microsoft Detours](https://gi
 
 A trimmed executable doesn't read `bunfig.toml` at startup unless you pass `--compile-autoload-bunfig`.
 
+## A program that loads no code: `--sealed`
+
+```bash terminal icon="terminal"
+bun build --compile --sealed ./server.ts
+```
+
+With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`.
+
+The build prints one line: what it left out, and what it kept because of an access that it could not read.
+
+```txt
+sealed: left out Sqlite, Sql, Valkey, ...; kept because of an access that could not be read: all of Bun (used as a whole or with a computed name)
+```
+
+| In the program                                                  | What stays                                                        |
+| --------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `Bun[name]`, `Bun` passed on                                    | Every part that a property of `Bun` leads to                      |
+| `require(name)`, `process.getBuiltinModule(name)`               | Every part that a built-in module or a property of `Bun` leads to |
+| `globalThis[name]`, `globalThis` passed on                      | All of them                                                       |
+| `node:vm`, `node:module`, `node:repl`, or a module it can't see | Every part that a built-in module or a property of `Bun` leads to |
+| `import(name)`                                                  | Nothing: it names a file that is part of the program              |
+
+Code that reaches a removed part anyway, such as a string passed to `eval`, gets an `Error` with the code `ERR_FEATURE_REMOVED` that names the part.
+
 ## See what the compiler found
 
 `--trim` only removes what the compiler can prove you don't use. `--explain=trim` lists what it keeps and why. Pass it to `bun check --aot` to get the report without building.

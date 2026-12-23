@@ -2294,6 +2294,12 @@ static bool vm_define_temporal_date(JSContext *ctx)
     return removed;
 }
 
+bool lk_vm_define_temporal(JSContext *ctx)
+{
+    static const LkLazyProperty temporal[] = { { "Temporal", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_temporal_object } };
+    return lk_lazy_define(ctx, ctx->global_obj, temporal, countof(temporal)) >= 0 && vm_define_temporal_date(ctx);
+}
+
 static bool vm_define_globals(JSContext *ctx)
 {
     JSValueConst global = ctx->global_obj;

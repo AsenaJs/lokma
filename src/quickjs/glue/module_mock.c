@@ -17,6 +17,7 @@ BunString URL__getFileURLString(const BunString *path);
 BunString URL__getHrefJoin(const BunString *base, const BunString *relative, bool exclude_fragment);
 
 void Bun__Mock__forgetDynamicImports(JSContext *ctx);
+bool Bun__isESModuleByExtensionOrPackageType(JSContext *ctx, const BunString *path);
 
 #ifdef _WIN32
 #define MODULE_MOCK_SEPARATOR '\\'
@@ -756,6 +757,56 @@ JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst import
     return key;
 }
 
+/// For a file in `node_modules`. Vitest leaves packages to Node: it inlines only an ES module that Node would read as
+/// CommonJS. So what a CommonJS module there asks for, and what an ES module does that Node reads as it is written, are
+/// no business of `vi.mock()`.
+static bool module_mock_is_outside_of_vitest(JSContext *ctx, JSValueConst importer, bool is_esm)
+{
+    if (!is_esm)
+        return true;
+    LkStringView view;
+    if (!lk_view(ctx, importer, &view))
+        return false;
+    ptrdiff_t query = module_mock_index_of(&view, '?');
+    LkValue path = query < 0 ? lk_own(ctx, js_dup(importer)) : lk_own(ctx, js_sub_string(ctx, JS_VALUE_GET_STRING(importer), 0, query));
+    if (path == LK_EMPTY)
+        return false;
+    BunString name = lk_to_bun(ctx, lk_decode(path));
+    bool is_esm_to_node = Bun__isESModuleByExtensionOrPackageType(ctx, &name);
+    module_mock_string_free(&name);
+    return is_esm_to_node;
+}
+
+/// Whether what was loaded has become the mock, so that there is no other instance. A package, and what `vi.doMock()`
+/// mocks, stay the original for those who had it.
+static bool module_mock_is_only_instance(JSContext *ctx, LkInstance *instance)
+{
+    const ModuleMock *mock = module_mock_of(instance);
+    if (mock->function != MODULE_MOCK_VI || (!mock->patched && JS_IsUninitialized(instance->slots[MODULE_MOCK_COMMONJS])))
+        return false;
+    LkStringView specifier;
+    return lk_view(ctx, instance->slots[MODULE_MOCK_SPECIFIER], &specifier) && !module_mock_contains(&specifier, "/node_modules/");
+}
+
+JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
+{
+    LkStringView view;
+    if (JS_IsException(key) || !JS_IsString(importer) || !lk_view(ctx, importer, &view) || !module_mock_contains(&view, "/node_modules/"))
+        return key;
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    ModuleMock *mock = instance ? module_mock_of(instance) : NULL;
+    if (mock && (mock->function == MODULE_MOCK_VI || mock->function == MODULE_MOCK_VI_DO) && !module_mock_is_only_instance(ctx, instance)
+        && module_mock_builtin_id(ctx, key) < 0 && module_mock_is_outside_of_vitest(ctx, importer, is_esm)) {
+        LkValue original = module_mock_key_of_original(ctx, key);
+        JS_FreeValue(ctx, key);
+        key = original == LK_EMPTY ? JS_EXCEPTION : lk_dup(original);
+    }
+    lk_scope_close(runtime, mark);
+    return key;
+}
+
 /// The id of the builtin whose original `key` names, as `module_mock_key_of_original` makes it. -1 if it is none.
 static int32_t module_mock_original_builtin_id(JSContext *ctx, JSValueConst key)
 {
@@ -1099,10 +1150,22 @@ static JSValue module_mock_answer_settled(JSContext *ctx, JSValueConst this_valu
     return result;
 }
 
-/// An asynchronous factory that nobody has called: `require()` cannot wait for it, and gets the original.
+/// Whether an asynchronous function has an `await` of its own. One without has its answer when the call returns.
+static bool module_mock_awaits(JSValueConst function)
+{
+    if (JS_GetClassID(function) != JS_CLASS_ASYNC_FUNCTION)
+        return false;
+    const JSFunctionBytecode *bytecode = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
+    for (int at = 0; at < bytecode->byte_code_len; at += short_opcode_info(bytecode->byte_code_buf[at]).size)
+        if (bytecode->byte_code_buf[at] == OP_await)
+            return true;
+    return false;
+}
+
+/// A factory that awaits and that nobody has called: `require()` cannot wait for it, and gets the original.
 static bool module_mock_waits_for_import(LkInstance *instance)
 {
-    return module_mock_of(instance)->stage == MODULE_MOCK_NOT_CALLED && JS_GetClassID(instance->slots[MODULE_MOCK_FACTORY]) == JS_CLASS_ASYNC_FUNCTION;
+    return module_mock_of(instance)->stage == MODULE_MOCK_NOT_CALLED && module_mock_awaits(instance->slots[MODULE_MOCK_FACTORY]);
 }
 
 JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst value, bool is_import)

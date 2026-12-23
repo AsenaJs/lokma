@@ -30,6 +30,12 @@ export interface WebStreamsBinding {
   abortReason(signal: AbortSignal): unknown;
   /** The value as it stands in the message of an error: a function by its name, an object in one line. */
   inspectValue(value: unknown): string;
+  /** Gives an error without a stack position the frames of the functions that await `promise`. */
+  attachAsyncStack(error: unknown, promise: Promise<unknown>): void;
+  /** `Function.prototype.bind`, whatever the program has made of it. */
+  bind: Function["bind"];
+  /** A constructor that calls `body` with `new.target` as `this`, and gives what it returns. */
+  constructorOf<Body extends Function>(body: Body): any;
   /** The algorithm runs before the listeners of the program. Returns what `removeAbortAlgorithm` takes. */
   addAbortAlgorithm(signal: AbortSignal, algorithm: (reason: unknown) => void): number;
   removeAbortAlgorithm(signal: AbortSignal, id: number): void;
@@ -38,7 +44,8 @@ export interface WebStreamsBinding {
 const native = $cpp("glue/streams.c", "createWebStreamsBinding") as WebStreamsBinding;
 const { react, defer, isPlainPromise } = native;
 
-const { getOwnPropertyDescriptor, getPrototypeOf, defineProperty } = Object;
+const { constructorOf } = native;
+const { create, getOwnPropertyDescriptor, getPrototypeOf, defineProperty } = Object;
 const noop = () => {};
 
 function resolvedWith(value: unknown): Promise<any> {
@@ -462,6 +469,32 @@ function wrongType(name: string, type: string, value: unknown): Error {
   return error;
 }
 
+interface Decoding {
+  readonly Decoder: typeof TextDecoder;
+  readonly decode: TextDecoder["decode"];
+  readonly getEncoding: (this: TextDecoder) => string;
+}
+
+let decoding: Decoding | undefined;
+
+/** TextDecoder as its class is made, whatever the program has made of the global or of the prototype. */
+function originalDecoding(): Decoding {
+  if (decoding !== undefined) return decoding;
+  const Decoder = $cpp("glue/bindgen.c", "getTextDecoderConstructor") as typeof TextDecoder;
+  const member = $newCppFunction("glue/bindgen.c", "jsBindgenClassMember", 2) as (
+    instance: object,
+    name: string,
+  ) => any;
+  const instance = new Decoder();
+  return (decoding = { Decoder, decode: member(instance, "decode"), getEncoding: member(instance, "encoding") });
+}
+
+/** OrdinaryCreateFromConstructor, for a constructor that converts its arguments first. */
+function createFrom(newTarget: Function, fallback: object): object {
+  const { prototype } = newTarget;
+  return create($isObject(prototype) ? prototype : fallback);
+}
+
 /** For an interface that a program can construct, called without `new`. */
 function throwCalledWithoutNew(name: string): never {
   const error = $ERR_ILLEGAL_CONSTRUCTOR();
@@ -510,6 +543,9 @@ export default {
   createBrand,
   defineMember,
   defineInterface,
+  constructorOf,
+  createFrom,
+  originalDecoding,
   wrongType,
   throwCalledWithoutNew,
   throwIllegalConstructor,

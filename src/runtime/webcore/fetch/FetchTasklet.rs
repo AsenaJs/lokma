@@ -1148,10 +1148,10 @@ impl FetchTasklet {
         let x509 = OwnedX509::from_der(&*certificate_info.cert).ok_or(None)?;
         let global_object = self.global_this;
         let js_cert = X509::to_js(&x509, &global_object)
-            .map_err(|e| Some(global_object.take_exception(e)))?;
+            .map_err(|e| Some(global_object.take_error(e)))?;
         let js_hostname: JSValue =
             bun_string_jsc::create_utf8_for_js(&global_object, &certificate_info.hostname)
-                .map_err(|e| Some(global_object.take_exception(e)))?;
+                .map_err(|e| Some(global_object.take_error(e)))?;
         js_hostname.ensure_still_alive();
         js_cert.ensure_still_alive();
         let check_result = match check_server_identity.call(
@@ -1160,7 +1160,7 @@ impl FetchTasklet {
             &[js_hostname, js_cert],
         ) {
             Ok(v) => v,
-            Err(e) => return Err(Some(global_object.take_exception(e))),
+            Err(e) => return Err(Some(global_object.take_error(e))),
         };
         if check_server_identity.call_may_have_been_dropped(&global_object) {
             return Err(None);
@@ -1174,7 +1174,7 @@ impl FetchTasklet {
         // Like Node, fail on any other truthy value, a Promise included: https://github.com/nodejs/node/blob/v26.3.0/lib/internal/tls/wrap.js#L1671-L1688
         if check_result.to_boolean() {
             let received = JSGlobalObject::determine_specific_type(&global_object, check_result)
-                .map_err(|e| Some(global_object.take_exception(e)))?;
+                .map_err(|e| Some(global_object.take_error(e)))?;
             return Err(Some(
                 global_object
                     .err(

@@ -84,6 +84,11 @@ bool lk_coverage_define_counters(JSContext *context)
     return true;
 }
 
+bool lk_vm_define_temporal(JSContext *context)
+{
+    return true;
+}
+
 bool lk_intl_define(JSContext *context)
 {
     return true;
@@ -414,6 +419,13 @@ static void time_limits(void)
     IS("failure(() => runInContext('try { runInNewContext(\"sleep(30)\", { sleep }, { timeout: 5 }) } catch {} for (;;) {}', c, { timeout: 20 })).message", "Script execution timed out after 20ms");
     IS("failure(() => runInContext('interrupt(); for (;;) {}', c, { breakOnSigint: true })).code", "ERR_SCRIPT_EXECUTION_INTERRUPTED");
     IS("runInContext('2', c, { breakOnSigint: true })", "2");
+    JS_SetCanBlock(rt, true);
+    js("globalThis.wait = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0';");
+    IS("failure(() => runInContext(wait + ')', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("runInContext(wait + ', 5)', c, { timeout: 5000 })", "timed-out");
+    IS("failure(() => runInContext('runInNewContext(\"' + wait + ')\")', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    JS_SetCanBlock(rt, false);
+    CHECK(rt->atomics_wake_at == 0);
     struct sigaction after;
     sigaction(SIGINT, NULL, &after);
     CHECK(after.sa_handler == before.sa_handler);

@@ -17,6 +17,13 @@ int32_t Bun__onLoadNamespaceLength(const BunString *key)
 
 static bool is_in_preload;
 
+bool Bun__isESModuleByExtensionOrPackageType(JSContext *realm, const BunString *path)
+{
+    char name[512];
+    read_text(path, name, sizeof(name));
+    return !strstr(name, "/inlined/");
+}
+
 void Bun__Mock__forgetDynamicImports(JSContext *realm)
 {
 }
@@ -150,6 +157,8 @@ static void mocks_what_is_not_loaded(void)
     CHECK(holds("inner === 'url'"));
     CHECK(run("mockModule('async-package', async () => { await 0; return { a: 'late' } }); globalThis.inner = (await import('async-package')).a"));
     CHECK(holds("inner === 'late' && require('async-package').a === 'late'"));
+    CHECK(run("mockModule('at-once', async () => ({ a: 'now', later: async () => await 1 }))"));
+    CHECK(holds("require('at-once').a === 'now'"));
     end();
 }
 
@@ -243,6 +252,44 @@ static void a_factory_that_fails_is_called_again(void)
     CHECK(holds("inner === 2"));
     CHECK(run("mockModule('not-an-object', async () => { await 0 }); await import('not-an-object').catch(error => { globalThis.inner = error.message })"));
     CHECK(holds("inner === 'mock(module, fn) requires a function that returns an object'"));
+    end();
+}
+
+static void packages_get_the_original(void)
+{
+    begin();
+    file("/app/node_modules/lib.js", ESM, "import { name } from '/app/leaf.js'; export const seen = name");
+    CHECK(run("vi.mock('./leaf.js', () => ({ name: 'mock' })); const { seen } = await import('./node_modules/lib.js'); globalThis.inner = [seen, (await import('./leaf.js')).name].join()"));
+    CHECK(holds("inner === 'leaf,mock'"));
+    require_from("/app/x.js");
+    file("/app/node_modules/inlined/lib.js", ESM, "export const read = async () => (await import('/app/leaf.js')).name");
+    file("/app/node_modules/inlined/lib.cjs", CJS, "exports.read = async () => (await import('/app/leaf.js')).name");
+    CHECK(run("const inlined = await import('./node_modules/inlined/lib.js'); globalThis.inner = [await inlined.read(), await require('./node_modules/inlined/lib.cjs').read()].join()"));
+    CHECK(holds("inner === 'mock,leaf'"));
+    end();
+}
+
+static void packages_get_what_was_patched_in_place(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/node_modules/lib.cjs", CJS, "exports.read = () => require('/app/plain.cjs').a");
+    CHECK(run("globalThis.inner = require('./plain.cjs'); vi.mock('./plain.cjs', () => ({ a: 'mock' }))"));
+    CHECK(holds("inner.a === 1 && require('./node_modules/lib.cjs').read() === 'mock' && log.join() === 'plain'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/node_modules/lib.cjs", CJS, "exports.read = () => require('/app/plain.cjs').a");
+    CHECK(run("globalThis.inner = require('./plain.cjs'); vi.doMock('./plain.cjs', () => ({ a: 'mock' }))"));
+    CHECK(holds("require('./plain.cjs').a === 'mock' && require('./node_modules/lib.cjs').read() === 1"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/node_modules/leaf.js", ESM, "export const name = 'leaf'");
+    file("/app/node_modules/leaf.cjs", CJS, "exports.name = 'leaf'");
+    file("/app/node_modules/lib.cjs", CJS, "exports.read = async () => [require('./leaf.cjs').name, (await import('./leaf.js')).name].join()");
+    CHECK(run("await import('./node_modules/leaf.js'); require('./node_modules/leaf.cjs'); vi.mock('./node_modules/leaf.js', () => ({ name: 'mock' })); vi.mock('./node_modules/leaf.cjs', () => ({ name: 'mock' })); globalThis.inner = [await require('./node_modules/lib.cjs').read(), require('./node_modules/leaf.cjs').name, (await import('./node_modules/leaf.js')).name].join()"));
+    CHECK(holds("inner === 'leaf,leaf,mock,mock'"));
     end();
 }
 
@@ -967,6 +1014,8 @@ RUN_TESTS(
     { "a getter that throws changes nothing", a_getter_that_throws_changes_nothing },
     { "a pending factory patches later", a_pending_factory_patches_later },
     { "a factory that fails is called again", a_factory_that_fails_is_called_again },
+    { "packages get the original", packages_get_the_original },
+    { "packages get what was patched in place", packages_get_what_was_patched_in_place },
     { "gives the original", gives_the_original },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },

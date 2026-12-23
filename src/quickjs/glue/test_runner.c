@@ -28,6 +28,7 @@ bool Expect_readFlagsAndProcessPromise(LkValue instance, JSContext *ctx, uint8_t
 bool ExpectCustomAsymmetricMatcher__execute(void *matcher, LkValue this_value, JSContext *ctx, LkValue received);
 int8_t Expect__runEqualityTesters(JSContext *ctx, LkValue a, LkValue b);
 LkValue ExpectMatcherUtils_createSigleton(JSContext *ctx);
+LkValue lk_node_buffer_constructor(JSContext *ctx);
 LkValue Bun__Jest__createTestModuleObject(JSContext *ctx);
 LkValue Bun__Jest__createVitestModuleObject(JSContext *ctx);
 bool Bun__VM__isRunningVitestEntry(void *bun_vm);
@@ -1728,6 +1729,14 @@ static int test_runner_same_origin(JSContext *ctx, JSValueConst a, JSValueConst 
     if (JS_IsException(constructor))
         return TEST_RUNNER_THREW;
     int is_shared = test_runner_is_well_known_constructor(constructor);
+    if (!is_shared && (has_own || is_proxy) && JS_IsFunction(ctx, constructor)) {
+        LkValue buffer = lk_node_buffer_constructor(ctx);
+        if (buffer == LK_EMPTY) {
+            JS_FreeValue(ctx, constructor);
+            return TEST_RUNNER_THREW;
+        }
+        is_shared = lk_peek(constructor) == buffer;
+    }
     if (!is_shared && !JS_IsUndefined(constructor)) {
         if (is_proxy)
             has_own = test_runner_has_own(ctx, a, JS_ATOM_constructor);

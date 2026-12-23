@@ -10,6 +10,8 @@ pub struct TrimRequest {
     pub logs: bool,
     /// The result is what other executables are built on: it keeps all that a program can ask for, and can be trimmed again.
     pub is_template: bool,
+    /// The program loads no code from disk and builds none from text, so what it does not use may leave with it.
+    pub sealed: bool,
 }
 
 impl TrimRequest {
@@ -19,6 +21,7 @@ impl TrimRequest {
             || !self.remove_internal.is_empty()
             || self.locales.is_some()
             || self.is_template
+            || self.sealed
     }
 }
 
