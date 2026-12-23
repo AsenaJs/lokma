@@ -27,7 +27,17 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn, takenIn } from "./cut-text.ts";
+import {
+  armsIn,
+  classOfConstructor,
+  globalsIn,
+  identifiers,
+  nameInError,
+  otherNamesIn,
+  pathsIn,
+  takenIn,
+  takersIn,
+} from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -202,6 +212,8 @@ class RuleBuilder {
   readonly #guards = new Map<number, number[]>();
   readonly #names = new Map<number, { name: string; prefix: string }>();
   readonly #builtins = new Map<string, BuiltinRule>();
+  /** Functions of the built-in modules that take `process` or `Bun` as a parameter of that name. */
+  readonly #takers = new Set<string>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
   #nodeCount: number;
 
@@ -437,6 +449,7 @@ class RuleBuilder {
         })),
       };
       this.#builtins.set(`${builtin.kind} ${builtin.id}`, rule);
+      for (const name of takersIn(builtin.text)) this.#takers.add(name);
       if (!this.#builtinByName.has(builtin.name)) this.#builtinByName.set(builtin.name, rule);
     }
     for (const rule of this.#builtins.values()) this.#addPieces(rule);
@@ -476,8 +489,9 @@ class RuleBuilder {
         ? []
         : [...piece.text.matchAll(/\$require\((\d+)\)\)*(?!\)*\??\.)/g)].map(match => Number(match[1])),
     );
+    const otherNames = otherNamesIn(builtin.text);
     const use = (node: number, text: string, uses: Uses) => {
-      this.#learnText(node, text, uses);
+      this.#learnText(node, text, uses, otherNames);
       const isHandedOn = text.includes("$={...") || /\$=\(?\$require\(\d+\)\)?;/.test(text);
       const take = (id: number) => {
         const module = this.#builtins.get(`module ${id}`)?.builtin.name;
@@ -558,7 +572,7 @@ class RuleBuilder {
   }
 
   /** The words that a text of a built-in module brings. */
-  #learnText(node: number, text: string, uses: Uses): void {
+  #learnText(node: number, text: string, uses: Uses, otherNames: Map<string, string>): void {
     for (const word of uses.words) {
       this.#learn(node, "w:" + word);
       if (word.startsWith("$")) this.#learn(node, "b:" + word.slice(1));
@@ -568,7 +582,7 @@ class RuleBuilder {
     if (globals.has("*")) this.#learn(node, "n:*");
     for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
       this.#learn(node, "n:" + name);
-    for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
+    for (const path of pathsIn(text, otherNames, this.#takers)) this.#learn(node, "p:" + path);
   }
 
   /**
