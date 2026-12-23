@@ -24,7 +24,7 @@ Bun can already make such a file, but it carries WebKit's JavaScript engine: in 
 | `console.log("hello")`                | 161 MB                     | 19.4 MB                   | 23.8 MB                                     | **3 MB or less** |
 | A server with `Bun.serve` and `fetch` | 161 MB                     | 30.9 MB                   | 23.8 MB                                     | **8 MB or less** |
 
-All sizes but the goals are measured, on Linux x64, those of Bun with Bun 1.5.0. The engine was measured on its own at `-O2`. `--sealed` promises that the program loads no code from disk, and leaves out every part that the program does not reach.
+All sizes but the goals are measured, on Linux x64, those of Bun with Bun 1.5.0. The engine was measured on its own at `-O2`. `--sealed` is a promise: the program neither loads code from disk nor builds code from text. In return the parts that it does not reach stay out.
 
 ## What it will have
 
@@ -38,7 +38,7 @@ Everything that the engine does not prevent.
 | **Bun's APIs**        | `Bun.serve`, `fetch`, WebSocket, `Bun.file`, `bun:sqlite`, the SQL and Redis clients, plugins                                                 | Run. `Bun.WebView` is open                                                                |
 | **Node's APIs**       | `fs`, `http`, `crypto`, `stream`, `worker_threads`, `AsyncLocalStorage`, `node:vm`, `node:sqlite` and the rest that Bun has                   | Run                                                                                       |
 | **Web APIs**          | `Request`, `Response`, `URL`, streams, WebCrypto, `structuredClone`                                                                           | Run                                                                                       |
-| **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | Run                                                                                       |
+| **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | Run. Linter, formatter and type checker need a build with `--code-tools=on`               |
 | **Small executables** | The program as bytecode, together with only those parts of the runtime that it uses                                                           | The program is bytecode, and `--sealed` cuts what it does not use. Smaller parts are next |
 | **Native addons**     | N-API, `bun:ffi`                                                                                                                              | N-API and `bun:ffi` run, V8's C++ API is open                                             |
 | **`Intl`**            | Dates, numbers and sorting for every language                                                                                                 | English is in, the tables of other languages are open                                     |
