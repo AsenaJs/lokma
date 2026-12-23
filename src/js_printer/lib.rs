@@ -2333,7 +2333,7 @@ pub(crate) mod __gated_printer {
             self.add_source_mapping(loc);
             self.print(b"{");
             let directives = match counter {
-                Some(_) => stmts.iter().take_while(|stmt| matches!(stmt.data, StmtData::SDirective(_))).count(),
+                Some(_) => coverage::directive_count(stmts),
                 None => 0,
             };
             if let Some(counter) = counter
@@ -2744,9 +2744,8 @@ pub(crate) mod __gated_printer {
             let was_in_function = self.is_in_function;
             self.is_in_function |= !func.body.loc.is_empty() || func.name.is_some();
             let counted = self.enter_function();
-            if func.flags.contains(G::FnFlags::IsGenerator) {
-                self.count_generator_call(&counted, func);
-            }
+            let is_generator = func.flags.contains(G::FnFlags::IsGenerator);
+            let is_call_counted = is_generator && self.count_generator_call(&counted, func);
             self.print_fn_args(
                 Some(func.open_parens_loc),
                 slice_of(func.args),
@@ -2756,10 +2755,10 @@ pub(crate) mod __gated_printer {
             let is_method = func.flags.contains(G::FnFlags::IsUniqueFormalParameters);
             let start = is_method.then(|| self.writer.slice().len());
             let outer_start = core::mem::replace(&mut self.method_body_start, start);
-            if !func.flags.contains(G::FnFlags::IsGenerator) {
+            if !is_call_counted {
                 self.count_in_body(&counted);
             }
-            if self.counts() && func.flags.contains(G::FnFlags::IsGenerator) {
+            if self.counts() && is_generator {
                 self.print_counted_generator_body(func.body.loc, slice_of(func.body.stmts));
             } else {
                 self.print_block(func.body.loc, slice_of(func.body.stmts), None);
@@ -2776,6 +2775,7 @@ pub(crate) mod __gated_printer {
                 None
             };
             let was_in_class = core::mem::replace(&mut self.is_in_class, true);
+            let counter = self.take_class_counter();
             if let Some(extends) = &class.extends {
                 self.print(b" extends");
                 self.print_space();
@@ -2786,6 +2786,9 @@ pub(crate) mod __gated_printer {
 
             self.add_source_mapping(class.body_loc);
             self.print(b"{");
+            if let Some(counter) = counter {
+                self.print_class_counter(counter);
+            }
             self.print_newline();
             self.indent();
 

@@ -1,13 +1,14 @@
 use bun_sort::SortByNumber;
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
-use std::sync::OnceLock;
 use std::borrow::Cow;
 
 use bun_collections::VecExt;
 use bun_collections::bit_set::DynamicBitSet;
 use bun_core::{self, Utf8Bytes};
-use bun_js_printer::coverage::{COUNTERS, CountedBytes, InstrumentedFile, take_instrumented_files};
+use bun_js_printer::coverage::{
+    COUNTERS, CountedBytes, InstrumentedFile, hash_without_counters, take_instrumented_files,
+};
 use bun_jsc::{JSGlobalObject, JSValue, bun_string_jsc};
 use bun_sourcemap::{InternalSourceMap, Ordinal, ParsedSourceMap};
 
@@ -99,11 +100,7 @@ impl<'a> Report<'a> {
         let (blocks, functions) = byte_range_mapping.counted();
 
         Some(bun_core::handle_oom(
-            byte_range_mapping.generate_report_from_blocks(
-                &blocks,
-                &functions,
-                ignore_sourcemap_,
-            ),
+            byte_range_mapping.generate_report_from_blocks(&blocks, &functions, ignore_sourcemap_),
         ))
     }
 }
@@ -512,15 +509,12 @@ pub mod lcov {
 
 static IS_COUNTING: AtomicBool = AtomicBool::new(false);
 
-/// The counters of the code that the printer has added them to, made at the first use. All zero bytes is an
-/// `AtomicU32`, and pages that nothing counts in are never touched.
-fn counters() -> &'static [AtomicU32] {
-    static ARRAY: OnceLock<Box<[AtomicU32]>> = OnceLock::new();
-    ARRAY.get_or_init(|| unsafe { Box::<[AtomicU32]>::new_zeroed_slice(COUNTERS).assume_init() })
-}
+/// The counters of the code that the printer has added them to. They are zero in the program, so they take no space in
+/// the file, and pages that nothing counts in are never touched.
+static COUNTS: [AtomicU32; COUNTERS] = [const { AtomicU32::new(0) }; COUNTERS];
 
 fn count_of(counter: u32) -> u32 {
-    counters()
+    COUNTS
         .get(counter as usize)
         .map_or(0, |count| count.load(AtomicOrdering::Relaxed))
 }
@@ -536,9 +530,8 @@ extern "C" fn Bun__coverageCounters(length: &mut usize) -> *mut u32 {
     if !IS_COUNTING.load(AtomicOrdering::Relaxed) {
         return core::ptr::null_mut();
     }
-    let counters = counters();
-    *length = counters.len();
-    counters.as_ptr().cast::<u32>().cast_mut()
+    *length = COUNTS.len();
+    COUNTS.as_ptr().cast::<u32>().cast_mut()
 }
 
 /// The ranges of one printing of a file, in code units of its output.
@@ -546,24 +539,13 @@ struct Load {
     blocks: Vec<CountedBytes>,
     /// Each with the counter of what is around it.
     functions: Vec<(CountedBytes, u32)>,
-    /// Of the output.
-    length: usize,
+    /// Printings of one text differ only in which counters they use, and each counter is printed as wide as any.
+    text_hash: u64,
 }
 
 impl Load {
     fn has_run(&self) -> bool {
         self.blocks.iter().any(|block| count_of(block.counter) > 0)
-    }
-
-    /// Printings of one text differ only in which counters they use, and each counter is printed as wide as any.
-    fn is_of_the_same_text(&self, other: &Load) -> bool {
-        fn extent(it: &CountedBytes) -> (u32, u32) {
-            (it.start, it.end)
-        }
-        self.length == other.length
-            && self.blocks.iter().map(extent).eq(other.blocks.iter().map(extent))
-            && (self.functions.iter().map(|it| extent(&it.0)))
-                .eq(other.functions.iter().map(|it| extent(&it.0)))
     }
 }
 
@@ -1132,14 +1114,14 @@ impl ByteRangeMapping {
             functions: (file.functions.into_iter())
                 .map(|function| (in_units(function.range), function.maker))
                 .collect(),
-            length: file.code.len(),
+            text_hash: hash_without_counters(&file.code),
         };
         let source_url = bun_core::String::clone_utf8(&file.path).into_utf8();
         let text = bun_core::String::clone_utf8(&file.code);
         MAP.with_borrow_mut(|map| {
             let hash = bun_wyhash::hash(source_url.slice());
             if let Some(existing) = map.get_mut(&hash) {
-                if (existing.loads.last()).is_some_and(|last| last.is_of_the_same_text(&load)) {
+                if (existing.loads.last()).is_some_and(|last| last.text_hash == load.text_hash) {
                     existing.loads.push(load);
                     return;
                 }
@@ -1147,7 +1129,9 @@ impl ByteRangeMapping {
                     return;
                 }
             }
-            let compiled = map.get_mut(&hash).and_then(|existing| existing.compiled.take());
+            let compiled = map
+                .get_mut(&hash)
+                .and_then(|existing| existing.compiled.take());
             let mut new_value = ByteRangeMapping::compute(&text, 0, source_url);
             new_value.set_object_braces_executable(&file.code, false);
             new_value.compiled = compiled;

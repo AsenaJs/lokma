@@ -74,6 +74,8 @@ pub(crate) struct Counting {
     body: Option<u32>,
     /// The counter that the next parameter list counts a call in.
     call: Option<u32>,
+    /// The counter that the next class counts in once it is made.
+    class: Option<u32>,
     /// Indexes into `blocks` whose end is where the statement list around them ends.
     open_exits: Vec<usize>,
     /// Indexes into `blocks` whose end is where the optional chain around them ends.
@@ -133,6 +135,26 @@ fn is_function_or_class(expr: &Expr) -> bool {
         expr.data,
         ExprData::EFunction(_) | ExprData::EArrow(_) | ExprData::EClass(_)
     )
+}
+
+/// The length of the directive prologue at the head of a body: its directives and the comments between them.
+pub(crate) fn directive_count(stmts: &[Stmt]) -> usize {
+    let is_in_prologue =
+        |stmt: &&Stmt| matches!(stmt.data, StmtData::SDirective(_) | StmtData::SComment(_));
+    let end = stmts.iter().take_while(is_in_prologue).count();
+    (stmts[..end].iter())
+        .rposition(|stmt| matches!(stmt.data, StmtData::SDirective(_)))
+        .map_or(0, |last| last + 1)
+}
+
+/// A hash of a printed text that leaves out which counters it uses.
+pub fn hash_without_counters(code: &[u8]) -> u64 {
+    const INCREMENT: &[u8] = b"__lokmaCoverage[";
+    let mut parts = bun_core::strings::split(code, INCREMENT);
+    let first = bun_wyhash::hash(parts.next().unwrap_or_default());
+    parts.fold(first, |hash, part| {
+        bun_wyhash::hash_with_seed(hash, &part[part.len().min(COUNTER_WIDTH)..])
+    })
 }
 
 pub(crate) fn is_in_optional_chain(expr: &Expr) -> bool {
@@ -216,7 +238,12 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
     /// A function or class that gets its name from the key keeps it as `{["key"]: value}["key"]`.
     pub(crate) fn print_counted_field_value(&mut self, value: Expr, start: usize, key: Expr) {
         let keeps_name = is_function_or_class(&value);
-        if keeps_name && !matches!(key.data, ExprData::EString(_) | ExprData::EPrivateIdentifier(_)) {
+        if keeps_name
+            && !matches!(
+                key.data,
+                ExprData::EString(_) | ExprData::EPrivateIdentifier(_)
+            )
+        {
             return self.print_expr(value, Level::Comma, ExprFlag::none());
         }
         let counter = self.new_counter();
@@ -252,7 +279,8 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         }
     }
 
-    /// `(counter++, expr)`, counted from `start`, or from the parenthesis.
+    /// `(counter++, expr)`, counted from `start`, or from the parenthesis. A class may get its name from where it stands,
+    /// so it counts in a static block of its own. A function has the count of its calls.
     pub(crate) fn print_counted_expr(
         &mut self,
         expr: Expr,
@@ -260,11 +288,17 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         flags: ExprFlagSet,
         start: Option<usize>,
     ) {
-        if !self.counts() || is_function_or_class(&expr) {
+        if !self.counts() || matches!(expr.data, ExprData::EFunction(_) | ExprData::EArrow(_)) {
             return self.print_expr(expr, level, flags);
         }
         let counter = self.new_counter();
         let start = start.unwrap_or_else(|| self.position());
+        if matches!(expr.data, ExprData::EClass(_)) {
+            self.counting().class = Some(counter);
+            self.print_expr(expr, level, flags);
+            self.add_counted(start, counter);
+            return;
+        }
         self.print(b"(");
         self.print_increment(counter);
         self.print(b",");
@@ -321,27 +355,35 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
     }
 
     /// A generator runs nothing of its body when it is called. A computed key of a rest pattern is evaluated then, however
-    /// many arguments the call has, and leaves `length` as it is. Returns the counter of the body, which is the call's own
-    /// where no such parameter can be added.
+    /// many arguments the call has, and leaves `length` as it is. False where no such parameter can be added: the body
+    /// counts the call then.
     pub(crate) fn count_generator_call(
         &mut self,
         function: &Option<OuterFunction>,
         func: &G::Fn,
-    ) {
+    ) -> bool {
         let Some(function) = function else {
-            return;
+            return false;
         };
-        let has_directive = func
-            .body
-            .stmts
-            .slice()
-            .first()
-            .is_some_and(|stmt| matches!(stmt.data, StmtData::SDirective(_)));
-        if has_directive || func.flags.contains(G::FnFlags::HasRestArg) {
-            self.counting().body = Some(function.counter);
-            return;
+        if directive_count(func.body.stmts.slice()) > 0
+            || func.flags.contains(G::FnFlags::HasRestArg)
+        {
+            return false;
         }
         self.counting().call = Some(function.counter);
+        true
+    }
+
+    /// At the start of a class, so that a class in its heritage does not take it.
+    pub(crate) fn take_class_counter(&mut self) -> Option<u32> {
+        self.counting.as_mut()?.class.take()
+    }
+
+    /// Behind the `{` of a class.
+    pub(crate) fn print_class_counter(&mut self, counter: u32) {
+        self.print(b"static{");
+        self.print_increment(counter);
+        self.print(b"}");
     }
 
     /// At the `(` of a parameter list, so that a function in a default value does not take it.
@@ -386,7 +428,12 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
     }
 
     /// The statements of a block whose counter is not printed yet: the directives of a body stay ahead of it.
-    pub(crate) fn print_counted_block_body(&mut self, stmts: &[Stmt], directives: usize, counter: u32) {
+    pub(crate) fn print_counted_block_body(
+        &mut self,
+        stmts: &[Stmt],
+        directives: usize,
+        counter: u32,
+    ) {
         for stmt in &stmts[..directives] {
             self.print_semicolon_if_needed();
             self.print_stmt(*stmt);
