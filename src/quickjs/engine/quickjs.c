@@ -912,6 +912,8 @@ typedef struct JSVarScope {
     int first;   /* index into fd->vars of the last variable in this scope */
     uint8_t has_using : 1; /* scope has using declarations */
     uint8_t is_await_using : 1; /* scope has await using declarations */
+    /// Whether a loop of the same function is around it, so that it can be entered again.
+    uint8_t in_loop : 1;
     int using_label_catch; /* label for catch handler (-1 if none) */
     int using_label_end;   /* label for end of disposal block (-1 if none) */
 } JSVarScope;
@@ -24763,6 +24765,8 @@ typedef struct BlockEnv {
     int drop_count; /* number of stack elements to drop */
     int label_finally; /* -1 if none */
     int scope_level;
+    /// The scope to which a `continue` closes. Outside of `scope_level` for a loop whose own variables are new in each turn.
+    int cont_scope_level;
     uint8_t has_iterator : 1;
     uint8_t is_async_iterator : 1;
     uint8_t is_regular_stmt : 1; // i.e. not a loop statement
@@ -24874,6 +24878,8 @@ typedef struct JSFunctionDef {
     // Most callers in the variable resolver cannot report a failure, so
     // js_create_function() checks this instead.
     bool has_compile_error : 1;
+    /// Whether it has a `try`: only then it goes on after an error or a `return` has left a scope without closing it.
+    bool has_try : 1;
 
     JSFunctionKindEnum func_kind : 8;
     JSParseFunctionEnum func_type : 7;
@@ -28165,6 +28171,14 @@ static int find_lexical_decl(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
     return -1;
 }
 
+static bool is_in_loop(JSFunctionDef *fd)
+{
+    for (BlockEnv *top = fd->top_break; top; top = top->prev)
+        if (top->label_cont != -1)
+            return true;
+    return false;
+}
+
 static int push_scope(JSParseState *s) {
     if (s->cur_func) {
         JSFunctionDef *fd = s->cur_func;
@@ -28193,6 +28207,7 @@ static int push_scope(JSParseState *s) {
         fd->scopes[scope].first = fd->scope_first;
         fd->scopes[scope].has_using = 0;
         fd->scopes[scope].is_await_using = 0;
+        fd->scopes[scope].in_loop = is_in_loop(fd);
         fd->scopes[scope].using_label_catch = -1;
         fd->scopes[scope].using_label_end = -1;
         emit_op(s, OP_enter_scope);
@@ -32686,6 +32701,7 @@ static void push_break_entry(JSFunctionDef *fd, BlockEnv *be,
     be->drop_count = drop_count;
     be->label_finally = -1;
     be->scope_level = fd->scope_level;
+    be->cont_scope_level = fd->scope_level;
     be->has_iterator = false;
     be->is_async_iterator = false;
     be->is_regular_stmt = false;
@@ -32795,7 +32811,7 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
         if (is_cont &&
             top->label_cont != -1 &&
             (name == JS_ATOM_NULL || top->label_name == name)) {
-            /* continue stays inside the same block */
+            close_scopes(s, scope_level, top->cont_scope_level);
             emit_goto(s, OP_goto, top->label_cont);
             return 0;
         }
@@ -33988,6 +34004,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
             push_break_entry(s->cur_func, &break_entry,
                              label_name, label_break, label_cont, 0);
+            break_entry.cont_scope_level = block_scope_level;
             if (s->cur_func->scopes[for_scope_level].has_using) {
                 break_entry.has_using = true;
                 break_entry.using_scope_level = for_scope_level;
@@ -34034,7 +34051,6 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             js_count_end(s, body, s->last_ptr);
 
             /* close the closures before the next iteration */
-            /* XXX: check continue case */
             close_scopes(s, s->cur_func->scope_level, block_scope_level);
 
             if (label_test != label_body && label_cont != label_test) {
@@ -34257,6 +34273,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             JSAtom name;
             BlockEnv block_env;
 
+            s->cur_func->has_try = true;
             set_eval_ret_undefined(s);
             if (next_token(s))
                 goto fail;
@@ -34292,8 +34309,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 if (next_token(s))
                     goto fail;
 
-                push_scope(s);  /* catch variable */
                 emit_label(s, label_catch);
+                push_scope(s);  /* catch variable */
 
                 if (s->token.val == '{') {
                     /* support optional-catch-binding feature */
@@ -37973,6 +37990,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
     fd->scopes[0].parent = -1;
     fd->scopes[0].has_using = 0;
     fd->scopes[0].is_await_using = 0;
+    fd->scopes[0].in_loop = 0;
     fd->scopes[0].using_label_catch = -1;
     fd->scopes[0].using_label_end = -1;
     fd->scope_level = 0;  /* 0: var/arg scope */
@@ -40145,6 +40163,19 @@ static int get_label_pos(JSFunctionDef *s, int label)
 // Return -1 if the index cannot be encoded.
 #define EVAL_SCOPE_ARG_END 0xFFFF
 
+/// Closes the variables of a scope that closures have taken. When a scope is entered again after an error, a `return` or
+/// the `throw()` of a generator has left it, they are still open, and the new turn would write into the old ones. All of
+/// them are closed before the first is initialized: a function that is hoisted there takes the new ones.
+static void close_captured_variables(JSFunctionDef *s, int scope, DynBuf *bc)
+{
+    for (int i = s->scopes[scope].first; i >= 0 && s->vars[i].scope_level == scope; i = s->vars[i].scope_next) {
+        if (s->vars[i].is_captured) {
+            dbuf_putc(bc, OP_close_loc);
+            dbuf_put_u16(bc, i);
+        }
+    }
+}
+
 static int eval_scope_operand(JSContext *ctx, int first)
 {
     if (first == ARG_SCOPE_END)
@@ -40393,6 +40424,8 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
                     instantiate_hoisted_definitions(ctx, s, &bc_out);
                 }
 
+                if (s->has_try && s->scopes[scope].in_loop)
+                    close_captured_variables(s, scope, &bc_out);
                 for(scope_idx = s->scopes[scope].first; scope_idx >= 0;) {
                     JSVarDef *vd = &s->vars[scope_idx];
                     if (vd->scope_level == scope) {
