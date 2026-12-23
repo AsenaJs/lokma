@@ -1,0 +1,32 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -52415,6 +52415,20 @@ static int js_get_radix(JSContext *ctx,
+     return radix;
+ }
+ 
++static JSValue JS_ToBigIntCtorFree(JSContext *ctx, JSValue val);
++
++/// All digits of a number so large that it has no fraction. The shortest digits that mean it end in zeros.
++static JSValue js_whole_number_to_string(JSContext *ctx, double d, int base)
++{
++    JSValue number = JS_ToBigIntCtorFree(ctx, js_float64(d)), text;
++
++    if (JS_IsException(number))
++        return number;
++    text = js_bigint_to_string1(ctx, number, base);
++    JS_FreeValue(ctx, number);
++    return text;
++}
++
+ static JSValue js_number_toString(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv, int magic)
+ {
+@@ -52440,6 +52454,8 @@ static JSValue js_number_toString(JSCont
+     }
+     if (JS_ToFloat64Free(ctx, &d, val))
+         return JS_EXCEPTION;
++    if (base != 10 && isfinite(d) && fabs(d) > (double)MAX_SAFE_INTEGER)
++        return js_whole_number_to_string(ctx, d, base);
+     flags = JS_DTOA_FORMAT_FREE;
+     if (base != 10)
+         flags |= JS_DTOA_EXP_DISABLED;

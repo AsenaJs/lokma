@@ -1756,6 +1756,9 @@ static void numbers_are_those_of_bun(void)
 {
     CHECK(holds("String(2 ** 172) === '5.986310706507379e+51' && String(2 ** -662) === '5.225680706521042e-200' && String(-(2 ** 305)) === '-6.518515124270356e+91' && String(2 ** -791) === '7.678447687145631e-239'"));
     CHECK(holds("(() => { for (let i = -1074; i < 1024; i++) if (Number(String(2 ** i)) !== 2 ** i) return false; return true })()"));
+    CHECK(holds("(1e21).toString(7) === '5135235413265003022550266' && (3491685e14).toString(36) === '21otgv54lkbw8w' && (-48622190e12).toString(36) === '-a9epjvfyod2ww'"));
+    CHECK(holds("(2 ** 1000).toString(16) === '1' + '0'.repeat(250) && (1.5e300).toString(3) === BigInt(1.5e300).toString(3) && Infinity.toString(5) === 'Infinity' && (1e21).toString(10) === '1e+21'"));
+    CHECK(holds("(() => { let asked = 0; (1e21).toString({ valueOf() { asked++; return 7 } }); return asked === 1 })()"));
     CHECK(holds("Math.hypot(1, 2, 3) === 3.741657386773941 && Math.hypot(4, 14, 10) === 17.663521732655695 && Math.hypot(3, 4) === 5 && Math.hypot(1, 1, 1, 1) === 2"));
     CHECK(holds("Math.hypot(1, 2, 3, 4, 5) === 7.416198487095663 && Math.hypot() === 0 && Object.is(Math.hypot(-0), 0) && Math.hypot(-3) === 3 && Math.hypot(1e200, 1e200, 1e200) > 1e200"));
     CHECK(holds("Math.hypot(NaN, 1, -Infinity) === Infinity && Number.isNaN(Math.hypot(1, NaN, 2)) && (() => { const seen = []; try { Math.hypot({ valueOf() { seen.push(1); return NaN } }, { valueOf() { throw seen } }) } catch (error) { return error.length === 1 } })()"));
