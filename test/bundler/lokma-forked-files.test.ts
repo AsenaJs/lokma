@@ -224,6 +224,7 @@ const CANDIDATES = [
   "lib/kid.js",
   "sub/lib/kid.js",
   "server.js",
+  "my kid.js",
   "ä.js",
   "config.js",
   "secret.js",
@@ -273,9 +274,10 @@ describe.concurrent.each([
     async () => {
       const all = await cases();
       const chosen = all.filter(
-        it => !it.flags.includes("harness") && it.flags.includes("min") === (flag === "min") && it.flags.includes("cjs") === (flag === "cjs"),
+        it => !it.flags.includes("fails") && it.flags.includes("min") === (flag === "min") && it.flags.includes("cjs") === (flag === "cjs"),
       );
       const files: Record<string, string> = {
+        "node_modules/pkg/index.js": `console.log("pkg");\n`,
         "node_modules/react/jsx-runtime.js": `export const jsx = () => {}; export const jsxs = jsx; export const Fragment = 0;\n`,
         "node_modules/react/jsx-dev-runtime.js": `export const jsxDEV = () => {}; export const Fragment = 0;\n`,
         "app.ts": chosen.map(it => `import "./${it.entry}";\n`).join(""),
@@ -312,3 +314,21 @@ describe.concurrent.each([
     TIMEOUT * 3,
   );
 });
+
+test(
+  "a module that does not parse fails the build of a program with fork()",
+  async () => {
+    const broken = (await cases()).filter(it => it.flags.includes("fails"));
+    expect(broken.length).toBeGreaterThan(0);
+    for (const it of broken) {
+      using dir = tempDir("lokma-forked-broken-case", { [it.entry]: it.text, [`${it.folder}/a.js`]: "" });
+      const executable = join(String(dir), "out");
+      const built = await run(
+        [bunExe(), "build", "--compile", "--aot", `./${it.entry}`, "--outfile", executable],
+        String(dir),
+      );
+      expect({ name: it.name, exitCode: built.exitCode }).toEqual({ name: it.name, exitCode: 1 });
+    }
+  },
+  TIMEOUT,
+);

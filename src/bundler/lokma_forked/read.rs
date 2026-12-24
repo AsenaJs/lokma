@@ -1,8 +1,8 @@
 //! Which files the tree of one module hands to `fork()`: a call whose target is the `fork` of `child_process`, or
 //! `setupPrimary` of `cluster`, found by the symbol and the import record, however the program got hold of it. The path is
-//! read as far as the tree shows it: strings, `join` and `resolve` of `path`, the URL of the module, `require.resolve` and
-//! `import.meta.resolve`, `fileURLToPath`, a variable that is assigned once, and a parameter through the calls of its
-//! function. A path that cannot be read is reported, not guessed.
+//! read as far as the tree shows it: strings, `join` and `resolve` of `path`, URLs beside the module, `require.resolve` and
+//! `import.meta.resolve` of a relative path, `fileURLToPath`, a variable that is assigned once, and a parameter through the
+//! calls of its function. A path that cannot be read is reported, not guessed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,7 +93,11 @@ impl Library {
 }
 
 /// The properties of a module or an object that the reader asks for.
-const NAMES: [&[u8]; 14] = [
+const NAMES: [&[u8]; 16] = [
+    b"_load",
+    b"require",
+    b"getBuiltinModule",
+    b"mainModule",
     b"fork",
     b"setupPrimary",
     b"setupMaster",
@@ -106,17 +110,23 @@ const NAMES: [&[u8]; 14] = [
     b"URL",
     b"createRequire",
     b"argv",
-    b"pathname",
-    b"href",
 ];
 
 /// What an expression is, as far as calls need it.
 enum Thing {
     Library(Library),
     Member(Library, &'static [u8]),
-    /// `require`, and whatever is named like a function that loads modules, as the reader of the cut counts them.
+    /// A function that loads modules: the `require` of the runtime, `process.getBuiltinModule`, `require` and `_load` of
+    /// `node:module`, what `createRequire` gives, and `import.meta.require`.
     Loader,
     Other,
+}
+
+/// What an object holds under a name.
+enum Property {
+    Absent,
+    Value(Expr),
+    Unknown,
 }
 
 /// What a name is bound to where it is declared.
@@ -186,6 +196,21 @@ impl Paths {
         }
     }
 
+    /// Whether nothing that stands left of this in `resolve` counts.
+    fn is_all_anchored(&self) -> bool {
+        !self.is_unknown && !self.list.is_empty() && self.list.iter().all(|path| path.is_anchored)
+    }
+
+    /// A join of nothing but empty parts is the folder that one is in.
+    fn named(mut self) -> Paths {
+        for path in &mut self.list {
+            if path.text.is_empty() {
+                path.text = b".".to_vec();
+            }
+        }
+        self
+    }
+
     fn add(&mut self, more: Paths) {
         self.is_unknown |= more.is_unknown;
         self.is_program |= more.is_program;
@@ -212,8 +237,10 @@ impl Paths {
         };
         for head in &self.list {
             for part in &part.list {
-                let next = if restarts && part.is_anchored {
+                let next = if restarts && part.is_anchored || head.text.is_empty() {
                     part.clone()
+                } else if part.text.is_empty() {
+                    head.clone()
                 } else {
                     let below = part.text.strip_prefix(b"/").unwrap_or(&part.text);
                     Path {
@@ -412,6 +439,10 @@ fn argument_at(arguments: &[Expr], index: usize) -> Option<Expr> {
     (!up_to.iter().any(is_spread)).then(|| up_to[index])
 }
 
+fn property_of_import_meta_is_require(dot: StoreRef<E::Dot>) -> bool {
+    matches!(dot.target.data, expr::Data::EImportMeta(_)) && dot.name.slice() == b"require"
+}
+
 /// `import.meta.name`.
 fn property_of_import_meta(expression: Expr) -> Option<&'static [u8]> {
     let expr::Data::EDot(dot) = expression.data else {
@@ -424,10 +455,28 @@ fn property_of_import_meta(expression: Expr) -> Option<&'static [u8]> {
     known.into_iter().find(|name| **name == *dot.name.slice())
 }
 
-/// The URL of the module: `import.meta.url`, or the string that the parser has put in its place.
-fn is_module_url(expression: Expr) -> bool {
-    property_of_import_meta(expression) == Some(b"url")
-        || string(expression).is_some_and(|text| text.starts_with(b"file:"))
+/// Whether the text given to a `resolve` of a module names a file. A bare name is a package.
+fn is_file_specifier(text: &[u8]) -> bool {
+    let starts: [&[u8]; 4] = [b"./", b"../", b"/", b"file:"];
+    starts.iter().any(|start| text.starts_with(start)) || text == b"." || text == b".."
+}
+
+/// The paths that are left after `read` has turned each one into another, which can fail.
+fn each(mut paths: Paths, read: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Paths {
+    let count = paths.list.len();
+    paths.list = paths
+        .list
+        .into_iter()
+        .filter_map(|path| {
+            let text = read(&path.text)?;
+            Some(Path {
+                text,
+                is_anchored: true,
+            })
+        })
+        .collect();
+    paths.is_unknown |= paths.list.len() < count;
+    paths
 }
 
 impl<'a> Tree<'a> {
@@ -457,13 +506,15 @@ struct Reading<'t, 'a> {
 
 /// The property `name` of `thing`.
 fn member(thing: Thing, name: &[u8]) -> Thing {
-    if matches!(name, b"require" | b"getBuiltinModule" | b"_load") {
-        return Thing::Loader;
-    }
     let Some(name) = NAMES.into_iter().find(|known| *known == name) else {
         return Thing::Other;
     };
     match thing {
+        Thing::Library(Library::Process) if name == b"getBuiltinModule" => Thing::Loader,
+        Thing::Library(Library::Process) if name == b"mainModule" => {
+            Thing::Library(Library::Module)
+        }
+        Thing::Library(Library::Module) if matches!(name, b"require" | b"_load") => Thing::Loader,
         Thing::Library(library) if name == b"default" => Thing::Library(library),
         Thing::Library(Library::Path) if name == b"posix" => Thing::Library(Library::Path),
         Thing::Library(library) => Thing::Member(library, name),
@@ -503,6 +554,7 @@ impl<'t, 'a> Reading<'t, 'a> {
         }
         match expression.data {
             expr::Data::ERequireString(require) => self.tree.library(require.import_record_index),
+            expr::Data::EDot(dot) if property_of_import_meta_is_require(dot) => Thing::Loader,
             expr::Data::EDot(dot) => member(self.thing(dot.target, depth), dot.name.slice()),
             expr::Data::EIndex(index) => match string(index.index) {
                 Some(name) => member(self.thing(index.target, depth), &name),
@@ -546,6 +598,7 @@ impl<'t, 'a> Reading<'t, 'a> {
         match unbound.map(|symbol| symbol.original_name) {
             Some(b"require") => return Thing::Loader,
             Some(b"process") => return Thing::Library(Library::Process),
+            Some(b"module") => return Thing::Library(Library::Module),
             _ => {}
         }
         match self.value_of(key) {
@@ -599,15 +652,48 @@ impl<'t, 'a> Reading<'t, 'a> {
                 self.paths(dot.target, depth, follow)
             }
             expr::Data::ERequireResolveString(resolve) => {
-                match self.tree.records.get(resolve.import_record_index as usize) {
-                    Some(record) => Paths::of(record.path.text.to_vec(), true),
-                    None => Paths::unknown(),
+                let record = self.tree.records.get(resolve.import_record_index as usize);
+                let Some(record) = record else {
+                    return Paths::unknown();
+                };
+                let written = match record.original_path.is_empty() {
+                    true => record.path.text,
+                    false => record.original_path,
+                };
+                match is_file_specifier(written) {
+                    true => Paths::of(record.path.text.to_vec(), true),
+                    false => Paths::unknown(),
                 }
             }
             expr::Data::ENew(call) => self.paths_of_url(call, depth, follow),
             expr::Data::ECall(call) => self.paths_of_call(call, depth, follow),
             _ => Paths::unknown(),
         }
+    }
+
+    /// The URL of the module: `import.meta.url`, the string that the parser has put in its place, or a variable that holds
+    /// one of them.
+    fn is_module_url(&self, mut expression: Expr) -> bool {
+        for _ in 0..DEPTH {
+            if property_of_import_meta(expression) == Some(b"url") {
+                return true;
+            }
+            if let Some(text) = string(expression) {
+                return text == bun_url::file_url_from_utf8(self.tree.path);
+            }
+            let value = self.name_of(expression).and_then(|key| self.value_of(key));
+            let Some(Source::Value(value)) = value else {
+                break;
+            };
+            expression = value;
+        }
+        false
+    }
+
+    /// What a URL reference beside the module names on the disk.
+    fn beside_module(&self, reference: &[u8]) -> Option<Vec<u8>> {
+        let base = bun_url::file_url_from_utf8(self.tree.path);
+        bun_url::path_from_file_url_utf8(&bun_url::join_utf8(&base, reference)?)
     }
 
     fn paths_of_url(&self, call: StoreRef<E::New>, depth: u8, follow: &mut Follow<'_>) -> Paths {
@@ -623,9 +709,19 @@ impl<'t, 'a> Reading<'t, 'a> {
             }),
             None => false,
         };
+        if !is_url {
+            return Paths::unknown();
+        }
         match call.args.as_slice() {
-            &[path, base] if is_url && is_module_url(base) => {
-                self.paths(path, depth, follow).anchored()
+            &[whole] if self.is_module_url(whole) => Paths::of(self.tree.path.to_vec(), true),
+            &[whole] => {
+                let text = string(whole);
+                let path = text.and_then(|text| bun_url::path_from_file_url_utf8(&text));
+                path.map_or_else(Paths::unknown, |path| Paths::of(path, true))
+            }
+            &[reference, base] if self.is_module_url(base) => {
+                let references = self.paths(reference, depth, follow);
+                each(references, |reference| self.beside_module(reference))
             }
             _ => Paths::unknown(),
         }
@@ -648,23 +744,48 @@ impl<'t, 'a> Reading<'t, 'a> {
             return Paths::unknown();
         };
         if self.is_resolve(call.target) {
-            return self.paths(first, depth, follow).anchored();
+            let is_of_import_meta = property_of_import_meta(call.target).is_some();
+            let written = self.paths(first, depth, follow);
+            return each(written, |text| match is_file_specifier(text) {
+                true if is_of_import_meta => self.beside_module(text),
+                true => Some(text.to_vec()),
+                false => None,
+            });
         }
         match self.thing(call.target, DEPTH) {
-            Thing::Member(Library::Url, b"fileURLToPath" | b"pathToFileURL") => {
-                self.paths(first, depth, follow).anchored()
+            Thing::Member(Library::Url, b"fileURLToPath") if self.is_module_url(first) => {
+                Paths::of(self.tree.path.to_vec(), true)
             }
-            Thing::Member(Library::Path, name @ (b"join" | b"resolve")) => {
-                let restarts = name == b"resolve";
+            Thing::Member(Library::Url, b"fileURLToPath" | b"pathToFileURL") => {
+                let given = self.paths(first, depth, follow);
+                each(given, |text| match text.starts_with(b"file:") {
+                    true => bun_url::path_from_file_url_utf8(text),
+                    false => Some(text.to_vec()),
+                })
+            }
+            Thing::Member(Library::Path, b"join") => {
                 let mut joined = self.paths(first, depth, follow);
                 for &argument in &arguments[1..] {
                     let part = self.paths(argument, depth, follow);
-                    joined = joined.join(&part, restarts);
+                    joined = joined.join(&part, false);
                 }
-                match restarts {
-                    true => joined.anchored(),
-                    false => joined,
+                joined.named()
+            }
+            Thing::Member(Library::Path, b"resolve") => {
+                let mut joined: Option<Paths> = None;
+                for &argument in arguments.iter().rev() {
+                    let part = self.paths(argument, depth, follow);
+                    let next = match joined {
+                        Some(rest) => part.join(&rest, true),
+                        None => part,
+                    };
+                    let is_whole = next.is_all_anchored();
+                    joined = Some(next);
+                    if is_whole {
+                        break;
+                    }
                 }
+                joined.map_or_else(Paths::unknown, |joined| joined.named().anchored())
             }
             _ => Paths::unknown(),
         }
@@ -725,18 +846,29 @@ impl<'t, 'a> Reading<'t, 'a> {
         None
     }
 
-    fn property(object: StoreRef<E::Object>, key: &[u8]) -> Option<Expr> {
-        let found = object.properties.as_slice().iter().find(|property| {
-            property.kind != G::PropertyKind::Spread
-                && !property
-                    .flags
-                    .contains(bun_ast::flags::Property::IsComputed)
-                && property
-                    .key
-                    .and_then(string)
-                    .is_some_and(|name| name == key)
-        });
-        found.and_then(|property| property.value)
+    /// The property that the object ends up with: the last one of that name, unless something behind it can replace it.
+    fn property(object: StoreRef<E::Object>, key: &[u8]) -> Property {
+        for property in object.properties.as_slice().iter().rev() {
+            let is_computed = property
+                .flags
+                .contains(bun_ast::flags::Property::IsComputed);
+            if property.kind == G::PropertyKind::Spread || is_computed {
+                return Property::Unknown;
+            }
+            if property
+                .key
+                .and_then(string)
+                .is_some_and(|name| name == key)
+            {
+                return match property.value {
+                    Some(value) if property.kind == G::PropertyKind::Normal => {
+                        Property::Value(value)
+                    }
+                    _ => Property::Unknown,
+                };
+            }
+        }
+        Property::Absent
     }
 
     /// The paths of one call, and its folders. Where they hang on parameters of a function, each call of that function is
@@ -787,6 +919,14 @@ impl<'t, 'a> Reading<'t, 'a> {
         }
     }
 
+    /// The folders that the `cwd` of the object stands for. None if it has none that can be told.
+    fn folders(&self, object: StoreRef<E::Object>, follow: &mut Follow<'_>) -> Option<Paths> {
+        match Self::property(object, b"cwd") {
+            Property::Value(cwd) => Some(self.paths(cwd, DEPTH, follow)),
+            Property::Absent | Property::Unknown => None,
+        }
+    }
+
     fn fork(&self, call: &Call, at: i32, found: &mut Found, seen: &mut BTreeSet<Named>) {
         let arguments = call.arguments();
         let Some(&first) = arguments.first() else {
@@ -794,26 +934,47 @@ impl<'t, 'a> Reading<'t, 'a> {
         };
         self.gather(at, found, seen, |follow| {
             let options = arguments[1..].iter().find_map(|&it| self.object(it));
-            let cwd = options.and_then(|options| Self::property(options, b"cwd"));
-            let folders = cwd.map(|cwd| self.paths(cwd, DEPTH, follow));
+            let folders = options.and_then(|options| self.folders(options, follow));
             (self.paths(first, DEPTH, follow), folders)
         });
     }
 
     fn setup(&self, call: &Call, at: i32, found: &mut Found, seen: &mut BTreeSet<Named>) {
-        let first = call.arguments().first();
-        let Some(settings) = first.and_then(|&it| self.object(it)) else {
+        let Some(&first) = call.arguments().first() else {
             return;
         };
-        let Some(exec) = Self::property(settings, b"exec") else {
-            return;
+        let exec = match self
+            .object(first)
+            .map(|it| (it, Self::property(it, b"exec")))
+        {
+            Some((settings, Property::Value(exec))) => (settings, exec),
+            Some((_, Property::Absent)) => return,
+            Some((_, Property::Unknown)) | None => {
+                found.unread.push(at);
+                return;
+            }
         };
+        let (settings, exec) = exec;
         self.gather(at, found, seen, |follow| {
-            let cwd = Self::property(settings, b"cwd");
-            let folders = cwd.map(|cwd| self.paths(cwd, DEPTH, follow));
+            let folders = self.folders(settings, follow);
             (self.paths(exec, DEPTH, follow), folders)
         });
     }
+}
+
+/// Whether the module can start a file at all, as its text or its imports show: a name of an import can be written with
+/// escapes that the text does not show.
+pub(super) fn may_start(text: &[u8], records: &[ImportRecord<'_>]) -> bool {
+    let names: [&[u8]; 2] = [b"child_process", b"cluster"];
+    names
+        .iter()
+        .any(|name| text.windows(name.len()).any(|window| window == *name))
+        || records.iter().any(|record| {
+            matches!(
+                Library::named(record.path.text),
+                Some(Library::ChildProcess | Library::Cluster)
+            )
+        })
 }
 
 /// What the calls in the tree name.

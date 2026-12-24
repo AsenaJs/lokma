@@ -9,8 +9,6 @@ mod walk;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::BTreeSet;
 
-use bun_core::strings;
-
 use crate::bundle_v2::BundleV2;
 use crate::bundle_v2::bv2_impl::EntryPointModule;
 use crate::mal_prelude::*;
@@ -143,15 +141,14 @@ fn named_files(bundle: &BundleV2<'_>) -> Named {
     for (index, source) in sources.iter().enumerate().take(parts.len()) {
         let path: &[u8] = source.path.text;
         let text: &[u8] = source.contents();
-        let may_start =
-            strings::contains(text, b"child_process") || strings::contains(text, b"cluster");
-        if may_start && source.path.is_file() && !is_in_packages(path) {
+        let imported = records[index].as_slice();
+        if source.path.is_file() && !is_in_packages(path) && read::may_start(text, imported) {
             let tree = read::Tree {
                 path,
                 parts: parts[index].as_slice(),
                 symbols: symbols[index].as_slice(),
                 imports: &imports[index],
-                records: records[index].as_slice(),
+                records: imported,
             };
             named_by(&tree, text, &mut named);
         }

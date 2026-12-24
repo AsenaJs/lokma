@@ -41,7 +41,7 @@ cluster.fork()
 === __dirname below cjs bundle | ./kid.js | cjs
 const cp = require("child_process");
 cp.fork(require("path").join(__dirname, "kid.js"))
-=== import.meta in cjs output | /m/src/kid.js | cjs
+=== import.meta in cjs output | ./kid.js | cjs
 @import
 fork(path.join(import.meta.dirname, "kid.js"))
 === new URL in cjs output | ./kid.js | cjs
@@ -311,16 +311,16 @@ const v = <p>fork("x.js")</p>
 === nothing: dead branch | nothing | 
 @import
 if (false) fork("dead.js")
-=== program: __filename | /m/src/app.mjs | 
+=== program: __filename | ./app.mjs | 
 @import
 fork(__filename)
 === program: argv[1] | nothing | 
 @import
 fork(process.argv[1])
-=== program: import.meta.path | /m/src/app.mjs | 
+=== program: import.meta.path | ./app.mjs | 
 @import
 fork(import.meta.path)
-=== program: import.meta.filename | /m/src/app.mjs | 
+=== program: import.meta.filename | ./app.mjs | 
 @import
 fork(import.meta.filename)
 === every call | ./a.js, ./b.js | 
@@ -423,7 +423,7 @@ fork("./kid.js")
 @import
 const s = `a ${ { b: "}" }.b } (`;
 fork("./kid.js")
-=== nothing: does not parse | DOES NOT PARSE | harness
+=== nothing: does not parse | DOES NOT PARSE | fails
 @import
 fork("a.js"
 === utf8 | ./ä.js | 
@@ -447,7 +447,7 @@ const s = (f, ...rest) => fork(f); s("./kid.js", ...list)
 var f = "a.js";
 var f = "b.js";
 fork(f)
-=== require.resolve of a package | pkg | harness
+=== require.resolve of a package | [unread at 1 call(s), first line 7] | 
 @import
 fork(require.resolve("pkg"))
 === assigned in a block | [unread at 1 call(s), first line 9] | 
@@ -508,3 +508,79 @@ fork(["x.js"])
 @import
 class URL {}
 fork(new URL("./kid.js", import.meta.url))
+=== nothing: a loader of its own | nothing | 
+@import
+const registry = { getBuiltinModule: () => cp }; registry.getBuiltinModule("child_process").fork("config.js")
+=== nothing: require of another object | nothing | 
+@import
+loader.require("child_process").fork("config.js"); loader._load("child_process").fork("secret.js")
+=== nothing: a require that is bound | nothing | 
+@import
+export function go(require) { require("child_process").fork("config.js") }
+=== _load of node:module | ./kid.js | 
+import Module from "node:module";
+Module._load("child_process").fork("./kid.js")
+=== require of the main module | ./kid.js | 
+process.mainModule.require("child_process").fork("./kid.js")
+=== require of the module object | ./kid.js | 
+module.require("child_process").fork("./kid.js")
+=== resolve reads from the right | ./kid.js | 
+@import
+fork(path.resolve(process.cwd(), import.meta.dirname, "kid.js"))
+=== unread: resolve below what is unknown | [unread at 1 call(s), first line 7] | 
+@import
+fork(path.resolve(dir, "kid.js"))
+=== unread: a URL beside another base | [unread at 1 call(s), first line 7] | 
+@import
+fork(new URL("kid.js", "file:///app/workers/"))
+=== unread: a URL beside an unknown base | [unread at 1 call(s), first line 7] | 
+@import
+fork(new URL("./kid.js", other))
+=== URL beside a held base | ./kid.js | 
+@import
+const here = import.meta.url; fork(new URL("./kid.js", here))
+=== URL with escapes and a query | ./my kid.js | 
+@import
+fork(fileURLToPath(new URL("./my%20kid.js?x=1#y", import.meta.url)))
+=== import.meta.resolve with escapes | ./my kid.js | 
+@import
+fork(fileURLToPath(import.meta.resolve("./my%20kid.js")))
+=== fileURLToPath of the module | ./app.mjs | 
+@import
+fork(fileURLToPath(import.meta.url))
+=== unread: import.meta.resolve of a package | [unread at 1 call(s), first line 7] | 
+@import
+fork(fileURLToPath(import.meta.resolve("kid")))
+=== plain fork of a bare name | kid.js | 
+@import
+fork("kid.js")
+=== unread: settings that cannot be seen | [unread at 1 call(s), first line 7] | 
+@import
+cluster.setupPrimary(getSettings())
+=== unread: settings with a spread | [unread at 1 call(s), first line 7] | 
+@import
+cluster.setupPrimary({ ...base })
+=== unread: a spread behind exec | [unread at 1 call(s), first line 7] | 
+@import
+cluster.setupPrimary({ exec: "a.js", ...o })
+=== unread: a computed key behind exec | [unread at 1 call(s), first line 7] | 
+@import
+cluster.setupPrimary({ exec: "a.js", [key]: 1 })
+=== nothing: settings without exec | nothing | 
+@import
+cluster.setupPrimary({ args: [] }); cluster.setupPrimary()
+=== the last exec counts | b.js | 
+@import
+cluster.setupPrimary({ exec: "a.js", exec: "b.js" })
+=== a spread behind cwd | ./kid.js | 
+@import
+fork("./kid.js", { cwd: "sub", ...o })
+=== join with an empty part | kid.js in sub | 
+@import
+fork(path.join("", "kid.js"), { cwd: "sub" })
+=== join of empty parts | . | 
+@import
+fork(path.join("", ""))
+=== escaped module name | ./kid.js | 
+import { fork } from "node:child\x5fprocess";
+fork("./kid.js")
