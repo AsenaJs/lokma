@@ -370,8 +370,11 @@ static int kind_of(const char *source, const char *name)
 /// `bind` has read. Without memory for the function the property goes on waiting. Collections find the method through it.
 static void a_bound_function_is_made_when_somebody_asks(void)
 {
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
     js("globalThis.Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this); this.n = 1; } m(a) { return this.n } k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.one = new Bound(); globalThis.two = new Bound(); undefined");
     CHECK(kind_of("one", "m") == JS_PROP_AUTOINIT && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("one", "n") == JS_PROP_NORMAL);
+    CHECK(holds("(() => { const one = { it() { return this }, last(o) { return this.it.bind(o) } }; for (let i = 0; i < 60; i++) if (one.last(one)() !== one) return false; return true })()"));
     CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
     JS_RunGC(rt);
     CHECK(holds("one.m() === 1 && one.m.name === 'bound m' && one.m.length === 1"));

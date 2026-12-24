@@ -1510,6 +1510,13 @@ no_memory:
     return false;
 }
 
+/// Whether the method call that goes on at `pc` is followed by a store of its answer in a named property. A tail call can be the last of its function:
+/// behind it nothing is read.
+static bool t2_stores_next(const uint8_t *pc)
+{
+    return pc[-3] == OP_call_method && *pc == OP_put_field;
+}
+
 /// The answer without a frame, or the usual way.
 static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
 {
@@ -1546,7 +1553,7 @@ static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSVal
         goto done;
     }
     case T2_BIND:
-        if (argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || *caller->cur_pc != OP_put_field || T2_TAG(argv[-3]) != JS_TAG_OBJECT
+        if (argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || !t2_stores_next(caller->cur_pc) || T2_TAG(argv[-3]) != JS_TAG_OBJECT
             || JS_VALUE_GET_PTR(argv[-3]) != JS_VALUE_GET_PTR(value) || !t2_bind_late(f->u.cfunc.realm, this_obj, value, get_u32(caller->cur_pc + 1)))
             break;
         T2_TAKES(ANSWER);
