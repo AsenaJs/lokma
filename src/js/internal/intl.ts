@@ -1002,6 +1002,8 @@ function defineIntl(intl, displayName, brand, ask) {
     return tag + privateUse;
   }
 
+  const variantSubtag = /^([a-z\d]{5,8}|\d[a-z\d]{3})$/i;
+
   class Locale {
     #tag;
     #fields;
@@ -1023,6 +1025,13 @@ function defineIntl(intl, displayName, brand, ask) {
       subtag("script", /^[a-z]{4}$/i);
       subtag("region", /^([a-z]{2}|\d{3})$/i);
       subtag("variants", /^([a-z\d]{5,8}|\d[a-z\d]{3})(-([a-z\d]{5,8}|\d[a-z\d]{3}))*$/i);
+      if (given.variants !== undefined) {
+        if (fields.keywords.get("va")?.join("-") === "posix") fields.keywords.delete("va");
+        if (fields.privateUse.startsWith("-x-lvariant-")) {
+          fields.privateUse += `-${fields.variants}`;
+          fields.variants = undefined;
+        }
+      }
       for (const [name, key] of keywordNames) {
         let value;
         if (name === "hourCycle") value = choice(given, name, ["h11", "h12", "h23", "h24"], undefined, "hourCycle must be");
@@ -1102,6 +1111,8 @@ function defineIntl(intl, displayName, brand, ask) {
         extensions: [],
         privateUse: "",
       });
+      const posix = keywords.get("va")?.join("-") === "posix" ? "-u-va-posix" : "";
+      return tag + posix + (privateUse.startsWith("-x-lvariant-") ? privateUse : "");
     }
 
     get calendar() {
@@ -1146,7 +1157,10 @@ function defineIntl(intl, displayName, brand, ask) {
     }
 
     get variants() {
-      return this.#fields.variants;
+      let found: string | undefined;
+      for (const subtag of this.baseName.split("-").slice(1))
+        if (apply(exec, variantSubtag, [subtag]) !== null) found = found === undefined ? subtag : `${found}-${subtag}`;
+      return found;
     }
 
     getCalendars() {

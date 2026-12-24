@@ -871,6 +871,8 @@ static bool intl_object_is_rare(const char *tag, size_t length)
 
 static JSValue intl_object_canonical_text(JSContext *ctx, const IntlOptionsTag *tag)
 {
+    if (tag->length > 9 && !strcmp(tag->text + tag->length - 9, "-lvariant") && strstr(tag->text, "-x-"))
+        return JS_ThrowRangeError(ctx, "invalid language tag: %s", tag->text);
     if (intl_object_is_rare(tag->text, tag->length)) {
         size_t capacity = 2 * tag->length + 64;
         char *out = js_malloc(ctx, capacity);
