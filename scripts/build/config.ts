@@ -164,6 +164,7 @@ export interface Config {
   assertions: boolean;
   /** x64-only: target nehalem (no AVX). Default true on x64 — the only x64 build we ship. */
   baseline: boolean;
+  /** Default false with quickjs-ng, true otherwise. A canary has what a release of Bun leaves out: `app` of `Bun.serve()`, `bun:bake`, the conformance runners, and `-canary` in the version. */
   canary: boolean;
   /** MinSizeRel → optimize for size. */
   smol: boolean;
@@ -974,7 +975,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   assert(packageManager === "bun" || js.npm !== undefined, "packageManager=npm needs toolchain.npm");
 
   // ─── What build_options.rs is generated from (buildOptionsRs.ts) ───
-  const canary = partial.canary ?? true;
+  const canary = partial.canary ?? engine === "jsc";
   const canaryRevision = canary ? "1" : "0";
   const fuzzilli = partial.fuzzilli ?? false;
   const pkgJsonPath = resolve(cwd, "package.json");
