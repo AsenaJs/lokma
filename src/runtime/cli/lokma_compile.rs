@@ -248,6 +248,31 @@ pub(crate) fn exit_if_source_is_replaced(
     }
 }
 
+/// Why `Bun.build` must not write its executable to `outfile`, if it would replace a file of the program.
+pub(crate) fn refusal_to_replace<'a>(
+    outfile: &[u8],
+    written: impl Iterator<Item = &'a [u8]>,
+    output_files: &'a [OutputFile],
+    target: &CompileTarget,
+) -> Option<Vec<u8>> {
+    let entry_points = output_files
+        .iter()
+        .filter(|file| file.output_kind == options::OutputKind::EntryPoint);
+    let sources = entry_points.map(|file| &*file.src_path);
+    let checked = crate::cli::compile_command::check_entry_points_are_kept(outfile, written, sources);
+    let failure = match checked {
+        Err(failure) => failure,
+        Ok(()) if bun_bundler::lokma_keeps::is_source_replaced(outfile) => {
+            let outfile = outfile.to_vec();
+            CompileFailure::OverwritesSource { outfile }
+        }
+        Ok(()) => return None,
+    };
+    let mut message = Vec::new();
+    failure.write_message(RequestOrigin::BuildApi, target, &mut message);
+    Some(message)
+}
+
 /// The values of `--keep`, each one name.
 fn names_to_keep(args: &bun_clap::Args<bun_clap::Help>, compiles: bool) -> Vec<Box<[u8]>> {
     let lists = args.options(b"--keep");
@@ -308,6 +333,8 @@ pub(crate) fn apply_api_defaults(
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
         compile.aot_flags = flags_of_aot(&aot);
         compile.trim = aot.trim;
+        compile.keeps_sources = true;
+        bun_bundler::lokma_keeps::keep_sources();
     }
     let flags = Flags {
         compiles: true,

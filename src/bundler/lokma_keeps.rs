@@ -4,13 +4,14 @@
 //! final. The entry points are compared by `check_entry_points_are_kept`.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
 use crate::LinkerContext;
 use crate::mal_prelude::*;
 
 static KEEPS_SOURCES: AtomicBool = AtomicBool::new(false);
-static SOURCES: OnceLock<Vec<Box<[u8]>>> = OnceLock::new();
+static SOURCES: Mutex<BTreeSet<Box<[u8]>>> = Mutex::new(BTreeSet::new());
 
 /// The build of this process must not write its executable over a file of the program.
 pub fn keep_sources() {
@@ -22,7 +23,7 @@ pub(crate) fn keeps_sources() -> bool {
     KEEPS_SOURCES.load(Ordering::Relaxed)
 }
 
-/// Notes every file that the program was read from, if the build keeps them.
+/// Notes every file that the program was read from, if a build of this process keeps them. Those of earlier builds stay.
 pub(crate) fn note_sources(c: &LinkerContext) {
     if !KEEPS_SOURCES.load(Ordering::Relaxed) || !c.options.compile_mode.is_executable() {
         return;
@@ -31,16 +32,15 @@ pub(crate) fn note_sources(c: &LinkerContext) {
     let reachable = c.graph.reachable_files.iter();
     let paths = reachable.map(|index| &sources[index.get() as usize].path);
     let files = paths.filter(|path| path.is_file());
-    let _ = SOURCES.set(files.map(|path| Box::from(path.text)).collect());
+    let mut noted = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
+    noted.extend(files.map(|path| Box::from(path.text)));
 }
 
 /// Whether an executable at `outfile` would replace a file that `note_sources` noted. A symlink at `outfile` is replaced
 /// itself, and of a file with several hard links the others stay, so the real paths are compared. With
 /// `--preserve-symlinks` a noted path can lead through a link.
 pub fn is_source_replaced(outfile: &[u8]) -> bool {
-    let Some(sources) = SOURCES.get() else {
-        return false;
-    };
+    let sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
     let is_regular_file = bun_sys::lstat(&bun_paths::Path::from(outfile))
         .is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
     if !is_regular_file {
