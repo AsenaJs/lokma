@@ -39,6 +39,8 @@
     X(shr_ss) \
     X(shr_si) \
     X(pow) \
+    X(jand_si) \
+    X(jnand_si) \
     X(jlt_ss) \
     X(jnlt_ss) \
     X(jlt_si) \

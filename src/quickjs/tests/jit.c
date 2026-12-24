@@ -728,6 +728,7 @@ static void every_loop_can_be_stopped(void)
         "n => { let zero = 0; do { n--; } while (n !== zero); }",
         "n => { do { n--; } while (n === 0 ? null : n); }",
         "n => { do { n--; if (n & 1) continue; } while (typeof (n || undefined) !== 'undefined'); }",
+        "n => { do { n--; } while (n & 0x7fffffff); }",
     };
     for (size_t i = 0; i < countof(loops); i++) {
         JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
@@ -799,6 +800,13 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "(k, o) => k in o", "in return" },
     { "() => !0", "return_imm" },
     { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+    { "x => { if (x & 4) return 1; return 2; }", "jnand_si return_imm return_imm" },
+    { "(x, y) => { if (x & 4 || !(y & 2)) return 1; return 2; }", "jand_si jand_si return_imm return_imm" },
+    /// Where the value of the condition is wanted, a question that decides jumps to an end that knows it. A value of any kind stays where it is.
+    { "x => x === 1 || x === 2 || x === 5", "jseq_si jseq_si int seq_ss return imm goto" },
+    { "(x, y) => x > 1 && y < 5", "jngt_si int lt_ss return imm goto" },
+    { "(x, y) => !(x & 4) || y", "jnand_si dup return imm goto" },
+    { "(x, y) => x || y", "dup jtrue free dup return" },
     /// A captured variable that is only looked at is lent, any other gets a count.
     { "captured => k => k in captured", "ref_lend in return" },
     { "captured => k => captured === k", "ref_lend seq_ss return" },
