@@ -1,17 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -347,25 +347,28 @@
-     JSClassFinalizer *finalizer;
-     JSClassGCMark *gc_mark;
-     JSClassCall *call;
-     /* pointers for exotic behavior, can be NULL if none are present */
-     const JSClassExoticMethods *exotic;
- } JSClass;
- 
- #define JS_KEPT_SHAPES 1024
-+#define JS_MOST_BOUND_WALKS 3
-+#define JS_MOST_BOUND_ASKED 4
- /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
+@@ -356,16 +356,19 @@
  #define JS_KEPT_SHAPE_PROPERTIES 48
  /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
  #ifndef JS_KEEPS_SHAPES
@@ -21,6 +10,8 @@
  static void t2_read_switches(void);
  static void t2_forget(JSRuntime *rt, bool only_prototypes);
 +static int js_make_all_bound(JSContext *ctx, JSObject *f);
++#define JS_MOST_BOUND_WALKS 3
++#define JS_MOST_BOUND_ASKED 4
  
  struct JSRuntime {
      JSMallocFunctions mf;
@@ -29,7 +20,7 @@
      const char *rt_info;
  
      int atom_hash_size; /* power of two */
-@@ -495,16 +498,19 @@
+@@ -499,16 +502,19 @@
      int shape_hash_count; /* number of hashed shapes */
      JSShape **shape_hash;
      struct list_head t2_codes;
@@ -49,7 +40,7 @@
      void (*forget_json)(JSRuntime *rt);
      void *user_opaque;
      void *libc_opaque;
-@@ -629,16 +635,18 @@
+@@ -641,16 +647,18 @@
  } JSBigIntBuf;
  
  typedef enum {
@@ -68,7 +59,7 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -1009,16 +1017,20 @@
+@@ -1038,16 +1046,20 @@
      uint8_t new_target_allowed : 1;
      uint8_t super_call_allowed : 1;
      uint8_t super_allowed : 1;
@@ -89,15 +80,15 @@
      JSClosureVar *closure_var; /* list of variables in the closure (self pointer) */
      uint16_t arg_count;
      uint16_t var_count;
-@@ -1356,16 +1368,18 @@
-     uint8_t free_mark : 1; /* only used when freeing objects with cycles */
-     uint8_t is_exotic : 1; /* true if object has exotic property handlers */
+@@ -1387,16 +1399,18 @@
      uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
      uint8_t is_constructor : 1; /* true if object is a constructor function */
      uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
      uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
      uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
      uint8_t has_immutable_prototype : 1;
+     /// The `u.func.var_refs` of a function stand behind its properties and are no block of their own.
+     uint8_t var_refs_inside : 1;
 +    /// Some property may wait for this function to be bound (JS_AUTOINIT_ID_BOUND).
 +    uint8_t is_bound_late : 1;
      uint16_t class_id; /* see JS_CLASS_x */
@@ -108,7 +99,7 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -7911,25 +7925,38 @@
+@@ -7963,25 +7977,38 @@
      return (JSContext *)(pr->u.init.realm_and_id & ~7);
  }
  
@@ -149,7 +140,7 @@
      uint16_t magic;
      void *opaque;
      void (*opaque_finalize)(void *opaque);
-@@ -10569,16 +10596,18 @@
+@@ -10640,16 +10667,18 @@
          proto = JS_VALUE_GET_OBJ(proto_val);
      }
  
@@ -168,7 +159,7 @@
              JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
              return -1;
          }
-@@ -10974,25 +11003,181 @@
+@@ -11045,25 +11074,181 @@
  
  static JSAutoInitFunc *const js_autoinit_func_table[] = {
      js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
@@ -350,7 +341,7 @@
      if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
          JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
          JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
-@@ -12238,16 +12423,18 @@
+@@ -12309,16 +12494,18 @@
  static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
  {
      JSShape *sh;
@@ -369,7 +360,7 @@
      lpr = NULL;
      lpr_idx = 0;   /* prevent warning */
      while (h != 0) {
-@@ -13347,16 +13534,18 @@
+@@ -13418,16 +13605,18 @@
      JSProperty *pr;
      int mask, res;
  

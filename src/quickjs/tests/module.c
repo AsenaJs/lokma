@@ -3450,6 +3450,28 @@ static void an_import_call_comes_from_the_file_without_its_query(void)
     CHECK(holds("ns.n === 1"));
 }
 
+/// The code of `eval` and `new Function` has no file. It imports from the file that made it, whoever calls it and however long after.
+static void an_import_call_of_an_eval_comes_from_its_file(void)
+{
+    reset();
+    for (int i = 0; i < 2; i++) {
+        file(i ? "/lib/beside.js" : "/app/beside.js", ESM, i ? "export const at = 'lib'" : "export const at = 'app'");
+        file(i ? "/lib/common.cjs" : "/app/common.cjs", CJS, "exports.ways = [() => eval(\"import('./beside.js')\"), () => new Function(\"return import('./beside.js')\")()]");
+    }
+    file("/lib/caller.js", ESM, "export const call = f => { const r = f(); return r }; export const make = code => { const f = new Function(code); return f }; export const direct = code => { const r = eval(code); return r }");
+    file("/app/main.js", ESM, "import { call, make, direct } from '/lib/caller.js'; import common from './common.cjs'; import lib from '/lib/common.cjs';"
+        "const code = \"import('./beside.js')\", Async = (async () => {}).constructor;"
+        "const ways = [() => eval(code), () => (0, eval)(code), () => new Function('return ' + code)(), () => new Async('await 1; return ' + code)(), () => [code].map(eval)[0], () => Reflect.construct(Function, ['return ' + code])(),"
+        " () => eval('eval(' + JSON.stringify(code) + ')'), () => call(new Function('return ' + code)), () => call(eval('() => ' + code)), async () => { await 1; return (0, eval)(code) }, () => new (eval('(class { at = ' + code + ' })'))().at, ...common.ways,"
+        " () => make('return ' + code)(), () => direct(code), ...lib.ways];"
+        "export const seen = []; for (const way of ways) seen.push((await way()).at);"
+        "export const stack = (() => { try { eval('null.x') } catch (e) { return e.stack } })()");
+    load("/app/main.js");
+    jobs();
+    CHECK(holds("ns.seen.join() === 'app,app,app,app,app,app,app,app,app,app,app,app,app,lib,lib,lib,lib'"));
+    CHECK(holds("ns.stack.includes('<input>')"));
+}
+
 static void a_file_of_the_executable_is_one_module(void)
 {
     reset();
@@ -3816,7 +3838,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
-    { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query },
+    { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query }, { "an import call of an eval comes from its file", an_import_call_of_an_eval_comes_from_its_file },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },

@@ -5376,9 +5376,11 @@ static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, in
         JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
         return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     }
+    JSValue promise = js_dup(JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise);
     JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
     if (!JS_IsException(result))
-        module_watch_adopted(ctx, JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise, data[1]);
+        module_watch_adopted(ctx, promise, data[1]);
+    JS_FreeValue(ctx, promise);
     return result;
 }
 
