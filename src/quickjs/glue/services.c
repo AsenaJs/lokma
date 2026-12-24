@@ -315,7 +315,8 @@ static bool services_is_gmt_offset(EncodedSlice slice)
         if (!fits)
             return false;
     }
-    return slice.len > 4 || (wide ? wide[3] : text[3]) == '0';
+    unsigned last = wide ? wide[slice.len - 1] : text[slice.len - 1];
+    return last >= '0' && last <= '9';
 }
 
 #if !defined(_WIN32)
