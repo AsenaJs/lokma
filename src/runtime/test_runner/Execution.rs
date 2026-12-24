@@ -51,6 +51,7 @@ use super::bun_test::{
     StepResult,
 };
 use super::expect::expect_deferred::ExpectDeferred;
+use super::step_scope::StepScope;
 use super::test_context::{self, Deferred, TestContext};
 use super::test_context_around::{self, AroundHook};
 use super::test_context_fixtures::{Next as NextFixture, TestFixtures};
@@ -1060,31 +1061,6 @@ fn step_sequence(
         {
             return Ok(r);
         }
-    }
-}
-
-/// The handles of one step. Tests that don't wait run one after the other in one call, and what a handle holds is not
-/// collected.
-struct StepScope<'a> {
-    global: &'a JSGlobalObject,
-    mark: usize,
-}
-
-impl<'a> StepScope<'a> {
-    fn open(global: &'a JSGlobalObject) -> Self {
-        unsafe extern "C" {
-            safe fn BunTest__openScope(global: &JSGlobalObject) -> usize;
-        }
-        Self { global, mark: BunTest__openScope(global) }
-    }
-}
-
-impl Drop for StepScope<'_> {
-    fn drop(&mut self) {
-        unsafe extern "C" {
-            safe fn BunTest__closeScope(global: &JSGlobalObject, mark: usize);
-        }
-        BunTest__closeScope(self.global, self.mark);
     }
 }
 
