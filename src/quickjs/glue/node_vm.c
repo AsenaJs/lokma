@@ -2715,7 +2715,7 @@ static LkValue node_vm_compile_wrapped(JSContext *ctx, const NodeVmOptions *opti
     size_t function_end = node_vm_bytes_of_units(bytes, length, wrapped->end);
     JSValue holder = node_vm_new_code(ctx, options->importer, body, options->filename, first_line, 0);
     NodeVmFailure failure = { 0 };
-    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, name, first_line, JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
+    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, *name ? name : "file:///", max_int(first_line, 1), JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
     if (!JS_IsException(program)) {
         JSFunctionBytecode *function = node_vm_inner_function(JS_VALUE_GET_PTR(program), extension_count);
         if (!function || function->source_len != function_end - function_start) {
