@@ -1,0 +1,56 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8121,6 +8121,8 @@
+     JSBoundFunction *bf = p->u.bound_function;
+     int i;
+ 
++    if (!bf)
++        return;
+     JS_FreeValueRT(rt, bf->func_obj);
+     JS_FreeValueRT(rt, bf->this_val);
+     for(i = 0; i < bf->argc; i++) {
+@@ -8136,6 +8138,8 @@
+     JSBoundFunction *bf = p->u.bound_function;
+     int i;
+ 
++    if (!bf)
++        return;
+     JS_MarkValue(rt, bf->func_obj, mark_func);
+     JS_MarkValue(rt, bf->this_val, mark_func);
+     for(i = 0; i < bf->argc; i++)
+@@ -10418,11 +10422,12 @@
+             /* Note: for Proxy objects, proto is NULL */
+             p1 = p1->shape->proto;
+         } while (p1 != NULL);
+-        js_dup(proto_val);
+     }
+ 
+     if (js_shape_prepare_update(ctx, p, NULL))
+         return -1;
++    if (proto)
++        js_dup(proto_val);
+     sh = p->shape;
+     if (sh->proto)
+         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+@@ -48545,8 +48550,8 @@
+     }
+     if (is_plain)
+         p->prop[0].u.value = len_val;
+-    else
+-        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, len_val, JS_PROP_CONFIGURABLE);
++    else if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, len_val, JS_PROP_CONFIGURABLE) < 0)
++        goto exception;
+ 
+     name1 = JS_GetProperty(ctx, this_val, JS_ATOM_name);
+     if (JS_IsException(name1))
+@@ -48560,8 +48565,8 @@
+         goto exception;
+     if (is_plain)
+         p->prop[1].u.value = name1;
+-    else
+-        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1, JS_PROP_CONFIGURABLE);
++    else if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1, JS_PROP_CONFIGURABLE) < 0)
++        goto exception;
+     return func_obj;
+  exception:
+     JS_FreeValue(ctx, func_obj);

@@ -101,7 +101,7 @@ esac
 if [ -n "$translating" ] && [ -z "$quick" ]; then
   if command -v opt > /dev/null && command -v zig > /dev/null; then
     : > "$out/stencils"
-    (bun "$here/../jit/stencils.ts" --check && rm "$out/stencils") &
+    (bun "$here/../jit/stencils.ts" --check && bun "$here/stencils.ts" && rm "$out/stencils") &
   else
     echo "skip  the machine code of the JIT is not compared with its operations: opt or zig is not here"
   fi

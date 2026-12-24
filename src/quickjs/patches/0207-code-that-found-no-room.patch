@@ -1,0 +1,294 @@
+--- a/cutils.h
++++ b/cutils.h
+@@ -784,9 +784,11 @@
+ static inline bool dbuf_error(DynBuf *s) {
+     return s->error;
+ }
++/// From here on nothing more goes in, so what is in it stays the beginning of what should have been there.
+ static inline void dbuf_set_error(DynBuf *s)
+ {
+     s->error = true;
++    s->allocated_size = s->size;
+ }
+ 
+ /*---- UTF-8 and UTF-16 handling ----*/
+@@ -1067,7 +1069,7 @@
+             new_allocated_size = size;
+         new_buf = s->realloc_func(s->opaque, s->buf, new_allocated_size);
+         if (!new_buf) {
+-            s->error = true;
++            dbuf_set_error(s);
+             return -1;
+         }
+         s->buf = new_buf;
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -26266,13 +26266,24 @@
+     return surplus;
+ }
+ 
++/// Whether there was no room for the code of the function that is being read. The rest of it would lie where nobody looks for it, so the
++/// parser stops: at the next token, or with this in place of a syntax error that is none.
++static bool js_parse_has_no_room(JSParseState *s)
++{
++    if (likely(!s->cur_func || !dbuf_error(&s->cur_func->byte_code)))
++        return false;
++    if (!JS_HasException(s->ctx))
++        JS_ThrowOutOfMemory(s->ctx);
++    return true;
++}
++
+ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT const char *fmt, ...)
+ {
+     JSContext *ctx = s->ctx;
+     va_list ap;
+     int backtrace_flags;
+ 
+-    if (JS_HasException(ctx))
++    if (JS_HasException(ctx) || js_parse_has_no_room(s))
+         return -1;
+     va_start(ap, fmt);
+     JS_ThrowError2(ctx, JS_SYNTAX_ERROR, false, fmt, ap);
+@@ -26840,6 +26851,8 @@
+         JS_ThrowStackOverflow(s->ctx);
+         return -1;
+     }
++    if (js_parse_has_no_room(s))
++        return -1;
+ 
+     free_token(s, &s->token);
+ 
+@@ -28135,7 +28148,9 @@
+         /* warning: JS_NewAtomStr frees the string value */
+         js_dup(val);
+         atom = JS_NewAtomStr(s->ctx, JS_VALUE_GET_STRING(val));
+-        if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
++        if (atom == JS_ATOM_NULL)
++            return -1;
++        if (!__JS_AtomIsTaggedInt(atom)) {
+             emit_op(s, OP_push_atom_value);
+             emit_u32(s, atom);
+             return 0;
+@@ -28143,8 +28158,10 @@
+     }
+ 
+     idx = cpool_add(s, js_dup(val));
+-    if (idx < 0)
++    if (idx < 0) {
++        JS_FreeValue(s->ctx, val);
+         return -1;
++    }
+     emit_op(s, OP_push_const);
+     emit_u32(s, idx);
+     return 0;
+@@ -28378,12 +28395,12 @@
+             if (fd->scopes == fd->def_scope_array) {
+                 new_buf = js_realloc(s->ctx, NULL, new_size * sizeof(*fd->scopes));
+                 if (!new_buf)
+-                    return -1;
++                    goto fail;
+                 memcpy(new_buf, fd->scopes, fd->scope_count * sizeof(*fd->scopes));
+             } else {
+                 new_buf = js_realloc(s->ctx, fd->scopes, new_size * sizeof(*fd->scopes));
+                 if (!new_buf)
+-                    return -1;
++                    goto fail;
+             }
+             fd->scopes = new_buf;
+             fd->scope_size = new_size;
+@@ -28402,6 +28419,9 @@
+         return fd->scope_level = scope;
+     }
+     return 0;
++fail:
++    dbuf_set_error(&s->cur_func->byte_code);
++    return -1;
+ }
+ 
+ static int get_first_lexical_var(JSFunctionDef *fd, int scope)
+@@ -28416,7 +28436,7 @@
+ }
+ 
+ static void pop_scope(JSParseState *s) {
+-    if (s->cur_func) {
++    if (s->cur_func && !dbuf_error(&s->cur_func->byte_code)) {
+         /* disable scoped variables */
+         JSFunctionDef *fd = s->cur_func;
+         int scope = fd->scope_level;
+@@ -28850,6 +28870,8 @@
+                syntax error if it contains invalid sequences
+              */
+             if (js_parse_string(s, '`', false, p, &cooked, &p)) {
++                if (JS_HasException(ctx))
++                    return -1;
+                 cooked.u.str.str = JS_UNDEFINED;
+             }
+             if (JS_DefinePropertyValueUint32(ctx, template_object, depth,
+@@ -30049,7 +30071,8 @@
+             goto fail;
+     }
+     /* patch the constant pool index for the constructor */
+-    put_u32(fd->byte_code.buf + ctor_cpool_offset, ctor_fd->parent_cpool_idx);
++    if (!dbuf_error(&fd->byte_code))
++        put_u32(fd->byte_code.buf + ctor_cpool_offset, ctor_fd->parent_cpool_idx);
+ 
+     /* store the class source code in the constructor. */
+     js_set_function_source(s, ctor_fd, class_start_ptr, s->buf_ptr);
+@@ -30076,7 +30099,8 @@
+             }
+             /* patch the start of the function to enable the
+                OP_add_brand_instance code */
+-            cf->fields_init_fd->byte_code.buf[cf->brand_push_pos] = OP_push_true;
++            if (!dbuf_error(&cf->fields_init_fd->byte_code))
++                cf->fields_init_fd->byte_code.buf[cf->brand_push_pos] = OP_push_true;
+         }
+ 
+         /* store the function to initialize the fields to that it can be
+@@ -31212,7 +31236,8 @@
+         /* remove test and decrement label ref count */
+         memset(s->cur_func->byte_code.buf + start_addr, OP_nop,
+                assign_addr - start_addr);
+-        s->cur_func->label_slots[label_parse].ref_count--;
++        if (label_parse >= 0)
++            s->cur_func->label_slots[label_parse].ref_count--;
+         has_initializer = false;
+     }
+     return has_initializer;
+@@ -33694,7 +33719,8 @@
+         int chunk_size = pos_expr - pos_next;
+         int offset = bc->size - pos_next;
+         int i;
+-        if (dbuf_claim(bc, chunk_size))
++        dbuf_claim(bc, chunk_size);
++        if (js_parse_has_no_room(s))
+             return -1;
+         dbuf_put(bc, bc->buf + pos_next, chunk_size);
+         memset(bc->buf + pos_next, OP_nop, chunk_size);
+@@ -34247,8 +34273,9 @@
+                 int chunk_size = pos_body - pos_cont;
+                 int offset = bc->size - pos_cont;
+                 int i;
+-                if (dbuf_claim(bc, chunk_size))
+-                    return -1;
++                dbuf_claim(bc, chunk_size);
++                if (js_parse_has_no_room(s))
++                    goto fail;
+                 dbuf_put(bc, bc->buf + pos_cont, chunk_size);
+                 memset(bc->buf + pos_cont, OP_nop, chunk_size);
+                 /* increment part ends with a goto */
+@@ -34440,6 +34467,8 @@
+             js_count_list_end(s, &list, s->token.ptr);
+             if (js_parse_expect(s, '}'))
+                 goto fail;
++            if (js_parse_has_no_room(s))
++                goto fail;
+             if (default_label_pos >= 0) {
+                 /* Ugly patch for the `default` label, shameful and risky */
+                 put_u32(s->cur_func->byte_code.buf + default_label_pos,
+@@ -38126,6 +38155,8 @@
+     return 0;
+ }
+ 
++static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd);
++
+ /* `filename` may be pure ASCII or UTF-8 encoded */
+ static JSFunctionDef *js_new_function_def(JSContext *ctx,
+                                           JSFunctionDef *parent,
+@@ -38195,6 +38226,10 @@
+     //fd->pc2line_last_line_num = line_num;
+     //fd->pc2line_last_pc = 0;
+ 
++    if (fd->filename == JS_ATOM_NULL) {
++        js_free_function_def(ctx, fd);
++        return NULL;
++    }
+     return fd;
+ }
+ 
+@@ -41322,6 +41357,10 @@
+     }
+ 
+     for (pos = 0; pos < bc_len; pos = pos_next) {
++        if (dbuf_error(&bc_out)) {
++            pos_next = pos;
++            goto fail;
++        }
+         int val;
+         op = bc_buf[pos];
+         len = opcode_info[op].size;
+@@ -42065,6 +42104,9 @@
+         }
+     }
+ 
++    if (dbuf_error(&bc_out))
++        goto fail;
++
+     /* check that there were no missing labels */
+     for(i = 0; i < s->label_count; i++) {
+         assert(label_slots[i].first_reloc == NULL);
+@@ -42165,14 +42207,25 @@
+     dbuf_free(&s->byte_code);
+     s->byte_code = bc_out;
+     s->use_short_opcodes = true;
+-    if (dbuf_error(&s->byte_code)) {
++    if (dbuf_error(&s->byte_code) || dbuf_error(&s->pc2line)) {
+         JS_ThrowOutOfMemory(ctx);
+         return -1;
+     }
+     return 0;
+  fail:
+-    /* XXX: not safe */
+-    dbuf_free(&bc_out);
++    for (i = 0; i < s->label_count; i++) {
++        for (re = label_slots[i].first_reloc; re != NULL; re = re_next) {
++            re_next = re->next;
++            js_free(ctx, re);
++        }
++        label_slots[i].first_reloc = NULL;
++    }
++    free_bytecode_atoms(ctx->rt, bc_buf + pos_next, bc_len - pos_next, false);
++    dbuf_free(&s->byte_code);
++    s->byte_code = bc_out;
++    s->use_short_opcodes = true;
++    if (!JS_HasException(ctx))
++        JS_ThrowOutOfMemory(ctx);
+     return -1;
+ }
+ 
+@@ -42481,6 +42534,11 @@
+     int function_size, byte_code_offset, cpool_offset;
+     int closure_var_offset, vardefs_offset;
+ 
++    if (dbuf_error(&fd->byte_code)) {
++        JS_ThrowOutOfMemory(ctx);
++        goto fail;
++    }
++
+     /* recompute scope linkage */
+     for (scope = 0; scope < fd->scope_count; scope++) {
+         fd->scopes[scope].first = -1;
+@@ -42529,11 +42587,14 @@
+ 
+         fd1 = list_entry(el, JSFunctionDef, link);
+         cpool_idx = fd1->parent_cpool_idx;
++        if (cpool_idx < 0) {
++            JS_ThrowOutOfMemory(ctx);
++            goto fail;
++        }
+         func_obj = js_create_function(ctx, fd1);
+         if (JS_IsException(func_obj))
+             goto fail;
+         /* save it in the constant pool */
+-        assert(cpool_idx >= 0);
+         fd->cpool[cpool_idx] = func_obj;
+     }
+ 
+@@ -42627,7 +42688,7 @@
+     b->line_num = fd->line_num;
+     b->col_num = fd->col_num;
+ 
+-    b->pc2line_buf = js_realloc(ctx, fd->pc2line.buf, fd->pc2line.size);
++    b->pc2line_buf = js_realloc_rt(ctx->rt, fd->pc2line.buf, fd->pc2line.size);
+     if (!b->pc2line_buf)
+         b->pc2line_buf = fd->pc2line.buf;
+     b->pc2line_len = fd->pc2line_len;

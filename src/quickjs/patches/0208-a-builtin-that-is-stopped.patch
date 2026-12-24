@@ -1,0 +1,38 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10687,22 +10687,26 @@
+ static JSValue js_bytecode_eval(JSContext *ctx, const uint8_t *bytecode,
+                                 size_t len, int argc, JSValue *argv)
+ {
+-    JSValue obj, fun, result;
++    JSValue obj, fun = JS_EXCEPTION, result = JS_EXCEPTION;
+     int i;
+ 
++    for (i = 0; i < argc; i++)
++        if (JS_IsException(argv[i]))
++            goto done;
+     obj = JS_ReadObject(ctx, bytecode, len,
+                         JS_READ_OBJ_BYTECODE | JS_READ_OBJ_BUILTIN);
+-    if (JS_IsException(obj))
+-        return JS_EXCEPTION;
+-    fun = JS_EvalFunction(ctx, obj);
+-    if (JS_IsException(fun))
+-        return JS_EXCEPTION;
+-    assert(JS_IsFunction(ctx, fun));
+-    result = JS_Call(ctx, fun, JS_UNDEFINED, argc, vc(argv));
++    if (!JS_IsException(obj))
++        fun = JS_EvalFunction(ctx, obj);
++    if (!JS_IsException(fun)) {
++        assert(JS_IsFunction(ctx, fun));
++        result = JS_Call(ctx, fun, JS_UNDEFINED, argc, vc(argv));
++    }
++done:
+     for (i = 0; i < argc; i++)
+         JS_FreeValue(ctx, argv[i]);
+     JS_FreeValue(ctx, fun);
+-    if (JS_SetPrototypeInternal(ctx, result, ctx->function_proto,
++    if (!JS_IsException(result) &&
++        JS_SetPrototypeInternal(ctx, result, ctx->function_proto,
+                                 /*throw_flag*/true) < 0) {
+         JS_FreeValue(ctx, result);
+         return JS_EXCEPTION;

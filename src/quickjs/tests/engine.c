@@ -1961,6 +1961,144 @@ static void a_class_can_refuse_to_end_extensions(void)
     js("refusing = undefined");
 }
 
+/// Every room from nothing to enough: a text is refused for want of memory and for nothing else, or its function gives the right answer. An error may have no words left. The sanitizers see whether the
+/// code is read or written behind the place where it ended.
+static void a_text_is_read_with_too_little_memory(void)
+{
+    static const char *const texts[] = {
+        "let a = 1; { let a = 2; (() => a)() } return a",
+        "let [a = 1, { b: [c] = [2], ...d } = {}, ...e] = [undefined, undefined, 3]; return a + c + e[0]",
+        "class A { #p = 1; #m() { return this.#p } ['x' + 1] = 2; static s = 3; m() { return #p in this ? this.#m() + this.x1 + A.s : 0 } } return new A().m()",
+        "let r = 0; switch (r) { case 1: r += 1; break; default: r += 5; case 2: r += 1; break; case 3: r = 9 } return r",
+        "let r = 0; a: for (let i = 0; i < 3; i++) { const f = () => i; for (const k in { x: 1, y: 2 }) { if (i == 1) continue a; if (k == 'y') break; r += f() + 2 } } return r + 0",
+        "try { try { null.x } finally { 1 } } catch ({ name }) { return name.length - 3 } finally { 2 }",
+        "return ((s, ...v) => s.raw.length + s.length + v.length + 1)`q${1}w` ",
+        "return /(?<n>a+?)|[^b-d]{2,3}(?<=x)/u.exec('zaa').index + 5 + /(((x))*\\3)+/.test('a')",
+        "const o = { a: { b: [() => 6] }, get g() { return super.x }, async *h() { yield* [1]; for await (const x of []) x } }; return o?.a?.['b']?.[0]?.() + (o.z?.y.x ?? 0)",
+        "let r = 0; for (let i = 0; i < 2; i++) { if (i) { r += 1; continue } r += 2; switch (r) { case 0: r = 5; break; default: r += 3 } } do { if (r > 100) break; r++; r-- } while (0); return r",
+    };
+    static const int answers[] = { 1, 6, 6, 6, 6, 6, 6, 7, 6, 6 };
+    JSValue make = JS_Eval(ctx, "Function", 8, "make.js", JS_EVAL_TYPE_GLOBAL);
+    for (size_t i = 0; i < countof(texts); i++) {
+        JSValue text = JS_NewString(ctx, texts[i]);
+        int made = 0, refused = 0;
+        for (int room = 0; room < 60000 && made < 4; room += 16) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue function = JS_Call(ctx, make, JS_UNDEFINED, 1, vc(&text));
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(function)) {
+                JSValue error = JS_GetException(ctx);
+                const char *said = JS_ToCString(ctx, error);
+                CHECK(JS_IsNull(error) || (said && (strstr(said, "memory") || !strcmp(said, "RangeError"))));
+                JS_FreeCString(ctx, said);
+                JS_FreeValue(ctx, error);
+                refused++;
+                made = 0;
+                continue;
+            }
+            CHECK(!JS_HasException(ctx));
+            JSValue answer = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+            CHECK(JS_VALUE_GET_TAG(answer) == JS_TAG_INT && JS_VALUE_GET_INT(answer) == answers[i]);
+            JS_FreeValue(ctx, answer);
+            JS_FreeValue(ctx, function);
+            made++;
+        }
+        CHECK(made == 4 && refused > 20);
+        JS_FreeValue(ctx, text);
+    }
+    JS_FreeValue(ctx, make);
+}
+
+static int stop_at_once(JSContext *context, void *opaque)
+{
+    ++*(int *)opaque;
+    return 1;
+}
+
+static int objects_there(void)
+{
+    struct list_head *el;
+    int count = 0;
+    JS_RunGC(rt);
+    list_for_each(el, &rt->gc_obj_list)
+        count++;
+    return count;
+}
+
+/// Three built-in functions are written in JavaScript and made when they are read for the first time. Whether that is stopped at one of its questions or finds
+/// no room, it ends in an error, a stop stays one that nobody can catch, and the realm can go.
+static void a_builtin_that_is_not_finished_leaves_nothing(void)
+{
+    static const char *const reads[] = { "Array.fromAsync", "Iterator.zip", "Iterator.zipKeyed" };
+    for (size_t i = 0; i < countof(reads); i++) {
+        int stops = 0, refused = 0, finished = 0, before = objects_there();
+        for (int step = 1; step < 300 && finished < 3; step++) {
+            bool is_stopped = step < 12;
+            int stops_before = stops;
+            JSContext *realm = JS_NewContext(rt);
+            JSValue read = JS_Eval(realm, reads[i], strlen(reads[i]), "read.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+            if (is_stopped) {
+                JS_SetInterruptHandler(rt, stop_at_once, &stops);
+                realm->interrupt_counter = step;
+            } else {
+                JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (step - 12) * 64);
+            }
+            JSValue result = JS_EvalFunction(realm, read);
+            JS_SetInterruptHandler(rt, NULL, NULL);
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(result)) {
+                JSValue error = JS_GetException(realm);
+                CHECK(!is_stopped || (stops == stops_before + 1 && JS_IsUncatchableError(error)));
+                JS_FreeValue(realm, error);
+                refused += !is_stopped;
+            } else {
+                CHECK(stops == stops_before);
+                finished += !is_stopped && !JS_HasException(realm) && JS_IsFunction(realm, result);
+                JS_FreeValue(realm, JS_GetException(realm));
+            }
+            JS_FreeValue(realm, result);
+            JS_FreeContext(realm);
+        }
+        CHECK(stops > 1 && refused > 5 && finished == 3);
+        CHECK(objects_there() == before);
+    }
+}
+
+/// A list of a class of its own begins with the empty shape of its prototype. When another object has that shape too, `length` needs a new one. Without room for it
+/// there is no list.
+static void a_list_without_room_for_its_length_is_none(void)
+{
+    static const char *const works[] = {
+        "(() => { class Mine extends Array { } const other = Object.create(Mine.prototype); return new Mine(1, 2, 3).length })",
+        "(() => { class Mine extends Array { } const other = Object.create(Mine.prototype); return Mine.from([1, 2, 3]).length })",
+        "(() => { class Mine extends Array { } const list = new Mine(1, 2, 3), other = Object.create(Mine.prototype); return list.map(x => x).length })",
+        "(() => { const F = function () { }, other = Object.create(F.prototype = { a: 1 }); return [].push.call(Reflect.construct(Array, [], F), 1, 2, 3) })",
+    };
+    for (size_t i = 0; i < countof(works); i++) {
+        JSValue work = JS_Eval(ctx, works[i], strlen(works[i]), "work.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsFunction(ctx, work));
+        JS_FreeValue(ctx, JS_Call(ctx, work, JS_UNDEFINED, 0, NULL));
+        int before = objects_there(), refused = 0, given = 0;
+        for (int room = 0; room < 40000 && given < 3; room += 8) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue result = JS_Call(ctx, work, JS_UNDEFINED, 0, NULL);
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(result)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                refused++;
+                given = 0;
+            } else {
+                given += JS_VALUE_GET_TAG(result) == JS_TAG_INT && JS_VALUE_GET_INT(result) == 3;
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                JS_FreeValue(ctx, result);
+            }
+        }
+        CHECK(given == 3 && refused > 5);
+        CHECK(objects_there() == before);
+        JS_FreeValue(ctx, work);
+    }
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -2051,4 +2189,7 @@ RUN_TESTS({ "prepare", prepare },
     { "then is asked as before", then_is_asked_as_before },
     { "a class can refuse to end extensions", a_class_can_refuse_to_end_extensions },
     { "an array iterator keeps its step when length runs it", an_array_iterator_keeps_its_step_when_length_runs_it },
-    { "lists are made of own elements", lists_are_made_of_own_elements })
+    { "lists are made of own elements", lists_are_made_of_own_elements },
+    { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
+    { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
+    { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })

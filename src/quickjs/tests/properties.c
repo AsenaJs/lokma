@@ -142,10 +142,58 @@ static void every_way_to_change_an_object(void)
                 "held.every((a, n) => a.f().a.i === n * 100 && a.b.y === 2)"));
 }
 
+/// The next birth collects again.
+static void collect_at_the_next_birth(JSRuntime *runtime, bool is_done)
+{
+    if (is_done)
+        runtime->malloc_gc_threshold = 0;
+}
+
+/// Every room from nothing to enough, with a collection at each birth: the call throws or answers, and the prototype keeps the references that it had. The long list of arguments leaves room for the error, but not for the list.
+static void nothing_is_left_when_memory_runs_out(void)
+{
+    static const char *const works[] = {
+        "(p => ({ x: 1, __proto__: p }))",
+        "(p => (() => p).bind(p, 1))",
+        "((list, p) => (() => p).bind(p, ...list)).bind(null, new Array(100).fill(1))",
+        "(p => { const f = () => p; Object.setPrototypeOf(f, p); return Function.prototype.bind.call(f, p, 1); })",
+    };
+    for (size_t i = 0; i < countof(works); i++) {
+        JSValue work = JS_Eval(ctx, works[i], strlen(works[i]), "work.js", JS_EVAL_TYPE_GLOBAL), prototype = JS_NewObject(ctx);
+        int refused = 0, given = 0, references = 0;
+        size_t threshold = rt->malloc_gc_threshold;
+        JS_SetCollectionHook(rt, collect_at_the_next_birth);
+        rt->malloc_gc_threshold = 0;
+        for (int room = -7; room < 14000; room += room < 3000 ? 7 : 97) {
+            if (room >= 0)
+                JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue result = JS_Call(ctx, work, JS_UNDEFINED, 1, &prototype);
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(result)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                refused++;
+            } else {
+                JS_FreeValue(ctx, result);
+                given++;
+            }
+            JS_RunGC(rt);
+            if (room < 0)
+                references = JS_REF_COUNT(JS_VALUE_GET_OBJ(prototype));
+        }
+        JS_SetCollectionHook(rt, NULL);
+        rt->malloc_gc_threshold = threshold;
+        CHECK(refused > 0 && given > 1);
+        CHECK(JS_REF_COUNT(JS_VALUE_GET_OBJ(prototype)) == references);
+        JS_FreeValue(ctx, prototype);
+        JS_FreeValue(ctx, work);
+    }
+}
+
 RUN_TESTS(
     { "new objects hold their properties", new_objects_hold_their_properties },
     { "one block for an object", one_block_for_an_object },
     { "an object that outgrows its block", an_object_that_outgrows_its_block },
     { "many properties have a block of their own", many_properties_have_a_block_of_their_own },
     { "an object that is emptied and filled", an_object_that_is_emptied_and_filled },
-    { "every way to change an object", every_way_to_change_an_object })
+    { "every way to change an object", every_way_to_change_an_object },
+    { "nothing is left when memory runs out", nothing_is_left_when_memory_runs_out })
