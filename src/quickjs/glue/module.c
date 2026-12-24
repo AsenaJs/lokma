@@ -4973,6 +4973,60 @@ static bool module_entry_is_evaluated(ModuleEntry *entry)
     return entry->definition->status == JS_MODULE_STATUS_EVALUATED && !entry->definition->eval_has_exception;
 }
 
+/// Whether `m` has begun to wait during the evaluation that began at `since`, and none of its body has run.
+static bool module_waits_since(const JSModuleDef *m, int64_t since)
+{
+    return m->status == JS_MODULE_STATUS_EVALUATING_ASYNC && m->async_evaluation && m->async_evaluation_timestamp >= since
+        && !(m->has_tla && !m->pending_async_dependencies);
+}
+
+/// What a refused `require()` has left waiting for a module that is running now is linked again, as if it had not been
+/// asked: it runs when something imports it, and not by itself.
+static void module_give_up_waiting(JSContext *ctx, int64_t since)
+{
+    struct list_head *el;
+    bool has_changed = true;
+    while (has_changed) {
+        has_changed = false;
+        list_for_each(el, &ctx->loaded_modules) {
+            JSModuleDef *m = list_entry(el, JSModuleDef, link);
+            if (!module_waits_since(m, since))
+                continue;
+            bool is_given_up = false;
+            for (int i = 0; i < m->req_module_entries_count && !is_given_up; i++) {
+                const JSModuleDef *dependency = m->req_module_entries[i].module;
+                is_given_up = dependency && ((dependency->status == JS_MODULE_STATUS_LINKED)
+                    || (dependency->status == JS_MODULE_STATUS_EVALUATING_ASYNC && !dependency->has_tla && !dependency->pending_async_dependencies
+                        && dependency->async_evaluation && dependency->async_evaluation_timestamp < since));
+            }
+            if (!is_given_up)
+                continue;
+            m->status = JS_MODULE_STATUS_LINKED;
+            m->async_evaluation = false;
+            m->pending_async_dependencies = 0;
+            m->cycle_root = NULL;
+            JS_FreeValue(ctx, m->promise);
+            JS_FreeValue(ctx, m->resolving_funcs[0]);
+            JS_FreeValue(ctx, m->resolving_funcs[1]);
+            m->promise = m->resolving_funcs[0] = m->resolving_funcs[1] = JS_UNDEFINED;
+            has_changed = true;
+        }
+    }
+    list_for_each(el, &ctx->loaded_modules) {
+        JSModuleDef *m = list_entry(el, JSModuleDef, link);
+        int count = 0;
+        for (int i = 0; i < m->async_parent_modules_count; i++)
+            if (m->async_parent_modules[i]->status != JS_MODULE_STATUS_LINKED)
+                m->async_parent_modules[count++] = m->async_parent_modules[i];
+        m->async_parent_modules_count = count;
+        if (m->status != JS_MODULE_STATUS_LINKED && m->cycle_root && m->cycle_root->status == JS_MODULE_STATUS_LINKED) {
+            if (!m->async_evaluation)
+                m->status = JS_MODULE_STATUS_EVALUATED;
+            m->cycle_root = m;
+        }
+    }
+}
+
 static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key)
 {
     ModuleEntry *entry = module_entry_of_key(state, key);
@@ -4993,8 +5047,11 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
     if (load->is_done) {
         JS_Throw(ctx, js_dup(load->error));
     } else {
+        int64_t since = JS_GetRuntime(ctx)->module_async_evaluation_next_timestamp;
         JSValue promise = module_load_evaluate(ctx, load);
         JSPromiseStateEnum outcome = JS_IsException(promise) ? JS_PROMISE_REJECTED : JS_PromiseState(ctx, promise);
+        if (!JS_IsException(promise) && outcome == JS_PROMISE_PENDING)
+            module_give_up_waiting(ctx, since);
         if (!JS_IsException(promise))
             js_promise_set_handled(ctx, promise);
         if (load->is_done) {

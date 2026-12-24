@@ -1120,6 +1120,20 @@ static void require_from(const char *path)
     JS_FreeValue(ctx, name);
 }
 
+static void a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './caller.js'; await 0; log.push('main')");
+    file("/app/awaits.js", ESM, "await 0");
+    file("/app/caller.js", ESM, "import './awaits.js'; try { import.meta.require('/app/x.js') } catch (e) { log.push(e.code) }");
+    file("/app/x.js", ESM, "import './y.js'; log.push('x')");
+    file("/app/y.js", ESM, "import './caller.js'; import './x.js'; log.push('y')");
+    load("/app/main.js");
+    CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main'"));
+    load("/app/x.js");
+    CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main,y,x'"));
+}
+
 static void loads_a_graph(void)
 {
     reset();
@@ -3513,6 +3527,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a prototype chain of process without an end", a_prototype_chain_of_process_without_an_end },
     { "a prototype of process that throws", a_prototype_of_process_that_throws },
     { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
+    { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
