@@ -64,6 +64,7 @@ void highway_byte_bits(const uint8_t *text, size_t length, uint8_t byte, uint64_
     out[0] = byte;
 }
 
+#if defined(__x86_64__)
 bool highway_zstd_is_quicker(void)
 {
     kernel = "zstd_is_quicker";
@@ -83,6 +84,7 @@ bool highway_zstd_write_codes(const uint8_t *symbols, size_t count, const uint16
     written[0] = room;
     return false;
 }
+#endif
 
 uint64_t highway_xxhash3_64(const uint8_t *input, size_t length, uint64_t seed)
 {
@@ -283,6 +285,7 @@ static void lets_the_kernels_write(void)
     CHECK(holds("highway('byteSetPrefixLength', new Uint8Array(20), new Uint8Array(32)) === 20") && ran("byte_set_prefix_length"));
     js("highway('byteSetPrefixLength', text, new Uint8Array(32))");
     CHECK(threw("RangeError"));
+#if defined(__x86_64__)
     CHECK(holds("highway('zstdIsQuicker', text, 0) === 1") && ran("zstd_is_quicker"));
     js("globalThis.table = new BigUint64Array(128)");
     CHECK(holds("highway('zstdCountBytes', text, table) === 1 && table[0] === 9n") && ran("zstd_count_bytes"));
@@ -291,6 +294,15 @@ static void lets_the_kernels_write(void)
     CHECK(threw("RangeError"));
     js("highway('zstdCountBytes', text, 0)");
     CHECK(threw("RangeError"));
+#else
+    static const char *const kernels_of_x64[] = {"zstdIsQuicker", "zstdCountBytes", "zstdWriteCodes"};
+    for (size_t i = 0; i < sizeof(kernels_of_x64) / sizeof(*kernels_of_x64); i++) {
+        char call[64];
+        snprintf(call, sizeof(call), "highway('%s', text, 0)", kernels_of_x64[i]);
+        js(call);
+        CHECK(threw("TypeError") && holds("thrown.message === 'unknown op'"));
+    }
+#endif
 }
 
 static void refuses_what_is_no_kernel_call(void)
