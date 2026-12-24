@@ -1063,6 +1063,7 @@ function defineIntl(intl, displayName, brand, ask) {
     #isEnglish() {
       const { language, script, region, keywords } = this.#fields;
       return (
+        hasEnglish &&
         language === "en" &&
         (script === undefined || script === "Latn") &&
         (region === undefined || region === "US") &&
@@ -1100,8 +1101,8 @@ function defineIntl(intl, displayName, brand, ask) {
     }
 
     get baseName() {
-      const { language, script, region, variants } = this.#fields;
-      return writeTag({
+      const { language, script, region, variants, keywords, privateUse } = this.#fields;
+      const tag = writeTag({
         language,
         script,
         region,
