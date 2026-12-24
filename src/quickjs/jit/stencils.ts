@@ -8,7 +8,7 @@
  * `--check` changes nothing and fails if the files are not what this would write. It needs clang 23 and `opt` of the same LLVM, as another
  * compiler makes other code. The C headers of the other systems come from Zig, of which nothing else is used.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { arm64, type Hole, type Processor, x64 } from "./stencils/processors.ts";
@@ -121,16 +121,30 @@ function layoutExpressions(): string[] {
   return found;
 }
 
+/** Ends before anything is written. The last line says it, so that nobody takes the old machine code for the new one. */
+function stop(reason: string): never {
+  console.error(`stencils.ts: ${reason}.\nstencils.ts: nothing was written, the machine code is still the old one`);
+  process.exit(1);
+}
+
 function majorOf(tool: string): number {
+  if (!Bun.which(tool)) return NaN;
   return Number(/version (\d+)\./.exec(Bun.spawnSync([tool, "--version"]).stdout.toString())?.[1]);
 }
 
 function foldersOfHeaders({ headers }: Target): string[] {
   if (!headers) return [];
   const zig = Bun.which("zig");
-  const library = zig && /lib_dir"?\s*[=:]\s*"([^"]+)"/.exec(Bun.spawnSync([zig, "env"]).stdout.toString())?.[1];
-  if (!library) throw new Error("the C headers of other systems come from Zig, which is not here");
-  return ["-nostdlibinc", ...headers.flatMap(name => ["-isystem", join(library, "libc/include", name)])];
+  if (!zig) stop("the C headers of other systems come from Zig, and there is no zig in PATH");
+  const { exitCode, stdout, stderr } = Bun.spawnSync([zig, "env"]);
+  const library = /lib_dir"?\s*[=:]\s*"([^"]+)"/.exec(stdout.toString())?.[1];
+  if (exitCode || !library) {
+    const said = stderr.toString().trim().split("\n")[0] || `exit code ${exitCode}, and no lib_dir`;
+    stop(`"zig env" has to say where the C headers of other systems are, and it says: ${said}. If it cannot write its cache, set ZIG_GLOBAL_CACHE_DIR to a folder that it can write`);
+  }
+  const folders = headers.map(name => join(library, "libc/include", name));
+  for (const folder of folders) if (!existsSync(folder)) stop(`this Zig has no C headers in ${folder}`);
+  return ["-nostdlibinc", ...folders.flatMap(folder => ["-isystem", folder])];
 }
 
 async function run(command: string[]) {
@@ -348,8 +362,9 @@ const words = process.argv.slice(2);
 const checks = words.includes("--check");
 const chosen = words.filter(word => word !== "--check");
 for (const name of chosen) if (!TARGETS[name]) throw new Error(`no target ${name}, there are ${Object.keys(TARGETS).join(", ")}`);
-for (const tool of ["clang", "opt"]) if (majorOf(tool) !== COMPILER) throw new Error(`${tool} ${COMPILER} is needed`);
+for (const tool of ["clang", "opt"]) if (majorOf(tool) !== COMPILER) stop(`${tool} ${COMPILER} is needed`);
 const targets = chosen.length ? chosen : Object.keys(TARGETS);
+for (const name of targets) foldersOfHeaders(TARGETS[name]);
 const names = operations();
 const list = listOf(names);
 const files = [
@@ -372,5 +387,5 @@ for (const [name, text] of files) {
     console.log(`${name} written`);
   }
 }
-if (!stale) console.log(`${names.length} operations for ${targets.join(", ")} are up to date`);
+if (!stale || !checks) console.log(`${names.length} operations for ${targets.join(", ")} are up to date`);
 process.exitCode = checks && stale ? 1 : 0;
