@@ -41,7 +41,8 @@ pub(crate) fn bytes_to_value(
     match chosen {
         Encoding::Buffer => copy_of(global, bytes),
         Encoding::Latin1 => bun_jsc::bindgen::text_of_latin1(global, bytes),
-        Encoding::Ascii | Encoding::Ucs2 | Encoding::Utf16le => {
+        Encoding::Ucs2 | Encoding::Utf16le => bun_jsc::bindgen::text_of_utf16(global, bytes),
+        Encoding::Ascii => {
             let string = encoding::to_bun_string(bytes, chosen);
             if string.is_dead() {
                 return Err(global.throw_memory_allocation_failed());

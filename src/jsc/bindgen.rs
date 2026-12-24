@@ -22,9 +22,9 @@ use crate::{
 mod argument_validators;
 #[path = "bindgen/cells.rs"]
 mod cells;
-#[path = "bindgen/latin1_text.rs"]
-mod latin1_text;
-pub use latin1_text::text_of_latin1;
+#[path = "bindgen/wide_string.rs"]
+mod wide_string;
+pub use wide_string::{text_of_latin1, text_of_utf16};
 pub(crate) use cells::OwnedWeakImpl;
 pub use cells::{
     Collection, DirectValue, Fillable, Fresh, FreshIfFillable, HiddenSlots, Inherits, JsCellClass,

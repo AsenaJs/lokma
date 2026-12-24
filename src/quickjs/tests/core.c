@@ -153,16 +153,23 @@ static void strings_cross_in_both_encodings(void)
     js("delete globalThis.text");
 }
 
-static void latin1_goes_straight_into_a_string(void)
+static void a_text_keeps_the_width_of_its_bytes(void)
 {
+    static const char bytes[] = "xa\0b\0\xe9";
     LkStringView view;
-    LkValue text = lk_text_of_latin1(ctx, (const uint8_t *)"a\0\xe9", 3);
-    CHECK(lk_view(ctx, lk_decode(text), &view) && !view.is_16_bit && view.length == 3);
-    give("text", text);
-    CHECK(holds("text === 'a\\0\\u00e9'"));
-    give("text", lk_text_of_latin1(ctx, (const uint8_t *)"", 0));
-    CHECK(holds("text === ''"));
-    CHECK(lk_text_of_latin1(ctx, (const uint8_t *)"x", (size_t)JS_STRING_LEN_MAX + 1) == LK_EMPTY && threw("RangeError"));
+    LkValue wide = lk_text_of_bytes(ctx, bytes + 1, 3, true);
+    CHECK(lk_view(ctx, lk_decode(wide), &view) && view.is_16_bit && view.length == 3);
+    give("text", wide);
+    CHECK(holds("text === 'ab\\u00e9' && ({ 'ab\\u00e9': 1 })[text] === 1 && new Set([text, 'ab\\u00e9']).size === 1"));
+    LkValue narrow = lk_text_of_bytes(ctx, bytes, 7, false);
+    CHECK(lk_view(ctx, lk_decode(narrow), &view) && !view.is_16_bit && view.length == 7);
+    give("text", narrow);
+    CHECK(holds("text === 'xa\\0b\\0\\u00e9\\0'"));
+    for (int is_wide = 0; is_wide < 2; is_wide++) {
+        give("text", lk_text_of_bytes(ctx, NULL, 0, is_wide));
+        CHECK(holds("text === ''"));
+        CHECK(lk_text_of_bytes(ctx, bytes, (size_t)JS_STRING_LEN_MAX + 1, is_wide) == LK_EMPTY && threw("RangeError"));
+    }
     js("delete globalThis.text");
 }
 
@@ -580,7 +587,7 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a native finalizer waits for the end of the call", a_native_finalizer_waits_for_the_end_of_the_call },
     { "the waiting finalizer has run", the_waiting_finalizer_has_run },
     { "strings cross in both encodings", strings_cross_in_both_encodings },
-    { "Latin-1 goes straight into a string", latin1_goes_straight_into_a_string },
+    { "a text keeps the width of its bytes", a_text_keeps_the_width_of_its_bytes },
     { "a secret is wiped", a_secret_is_wiped },
     { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
