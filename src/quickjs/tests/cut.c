@@ -70,7 +70,7 @@ static void what_was_left_out_throws_with_its_name(void)
     CutThrown thrown = lokma_cut_throw(ctx, NULL, "Bun.serve");
     CHECK(thrown.value == LK_EMPTY && thrown.tag == JS_TAG_EXCEPTION);
     CHECK(threw("TypeError"));
-    CHECK(holds("thrown.message === 'Bun.serve was left out of this executable'"));
+    CHECK(holds("thrown.message === 'Bun.serve was left out of this executable. To keep it, build with --no-cut'"));
     CHECK(lokma_cut_throw(ctx, NULL, "Bun.serve\tp:Bun.serve").value == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'Bun.serve was left out of this executable. To keep it, build with --keep=p:Bun.serve'"));

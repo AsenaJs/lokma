@@ -71,3 +71,6 @@ test-runner-out-of-a-list	b78.ts	-	47	error	P2
 page-from-disk-beside-a-plugin	b79.ts	-	32	error	P2
 app-and-style-beside-a-plugin	b80.ts	-	47	error	P2
 builds-by-a-name-out-of-data	b81.ts	-	47	same	P2
+react-compiler-without-a-component	b83.ts	-	46	red:same	P3
+react-compiler-with-a-component	b84.ts	-	46	error	-
+worker-that-ends-while-it-builds	b85.ts	-	46	red:same	P3

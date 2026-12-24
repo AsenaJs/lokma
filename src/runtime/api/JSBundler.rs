@@ -1145,9 +1145,6 @@ pub(crate) mod js_bundler {
             }
 
             if let Some(react_compiler) = config.get_boolean_loose(global_this, "reactCompiler")? {
-                if react_compiler {
-                    crate::removed_feature::throw_if_cut(global_this, "the React Compiler")?;
-                }
                 this.react_compiler = if react_compiler {
                     bun_ast::runtime::ReactCompilerMode::Client
                 } else {
