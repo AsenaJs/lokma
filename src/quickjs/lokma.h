@@ -451,6 +451,8 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
 /// The same text stored in 16-bit units. `text` is consumed. Bun keeps a text that it decoded from UTF-16 or from
 /// bytes beyond ASCII in that width, and what `JSON.parse` takes out of it shows in how `Bun.inspect` breaks lines.
 JSValue lk_widen(JSContext *ctx, JSValue text);
+/// The string of `length` Latin-1 characters, for Rust. LK_EMPTY: it threw.
+LkValue lk_text_of_latin1(JSContext *ctx, const uint8_t *bytes, size_t length);
 /// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
 ///
 /// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it
@@ -489,6 +491,8 @@ void lk_impl_deref(LkStringImpl *impl);
 JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
 JSValue lk_from_bun(JSContext *ctx, const BunString *string);
 BunString lk_to_bun(JSContext *ctx, JSValueConst v);
+/// Overwrites the characters with zeros if nobody else holds the string. For a secret, right before the string is dropped.
+void BunString__wipe(const BunString *string);
 
 void lk_error_install(JSContext *ctx);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
