@@ -529,10 +529,12 @@ pub(crate) fn of_module(name: &[u8]) -> &'static [Feature] {
     }
 }
 
-/// What `--keep` of a module brings beside [`of_module`]: what a program that uses the module by its words has from them.
+/// What `--keep` of a module brings beside [`of_module`]: what a program that uses the module by its words or paths has from
+/// them.
 pub(crate) fn of_kept_module(name: &[u8]) -> &'static [Feature] {
     match name.strip_prefix(b"node:").unwrap_or(name) {
         b"zlib" => ZIP,
+        b"process" => of_whole(b"process"),
         _ => NONE,
     }
 }

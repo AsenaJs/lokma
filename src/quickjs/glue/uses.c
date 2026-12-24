@@ -721,6 +721,8 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
         if (uses_is_unknown_member(object)) {
             reader->calls_unknown_member = true;
             uses_note_first(&reader->unknown_member_at, reader->here);
+            reader->calls_computed_name = true;
+            uses_note_first(&reader->computed_call_at, reader->here);
         }
     }
     if (object.kind == USES_PATH)

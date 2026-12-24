@@ -879,6 +879,7 @@ mod tests {
             ("g:Headers", Feature::Headers),
             ("structuredClone", Feature::StructuredClone),
             ("zlib", Feature::NodeZlibZip),
+            ("process", Feature::ProcessUsage),
         ] {
             let mut program = SealedProgram::default();
             program.keep_name(&read(value));

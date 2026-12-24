@@ -703,7 +703,7 @@ static void sees_options_that_are_written_out(void)
 
 static void sees_a_method_that_is_called_by_a_computed_name(void)
 {
-    static const char *const texts[] = { "x[y]()", "x[y](1)", "export default async (r, type) => await r[type]()" };
+    static const char *const texts[] = { "x[y]()", "x[y](1)", "x[y].call(x)", "x[y]?.apply(x, [])", "export default async (r, type) => await r[type]()" };
     for (size_t i = 0; i < countof(texts); i++) {
         uses_of(texts[i]);
         HAS("#");
