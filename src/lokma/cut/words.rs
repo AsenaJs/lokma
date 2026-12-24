@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bun_core::strings;
+use bun_hash::FxHashSet;
 
 use crate::{code_text, languages};
 
@@ -94,6 +95,34 @@ impl Words {
     /// The word of `name` as what `prefix` says, `i:` and `fs` for the module `fs`.
     pub fn add(&mut self, prefix: &[u8], name: &[u8]) {
         self.words.push([prefix, name].concat());
+    }
+
+    /// Every name in the code of a file. One as short as `h2` or `s3` is also what a minifier calls a variable, so it counts
+    /// as what the program asks for only behind a dot, or in a text or a key ([`Words::add_short_names`]).
+    pub fn add_names(&mut self, code: &[u8]) {
+        let (mut names, mut members) = (FxHashSet::default(), FxHashSet::default());
+        for name in identifiers(code) {
+            if names.insert(name) {
+                self.add(b"w:", name);
+                if !is_short(name) {
+                    self.add(b"q:", name);
+                }
+            }
+            let start = name.as_ptr() as usize - code.as_ptr() as usize;
+            if is_short(name) && code[..start].ends_with(b".") && members.insert(name) {
+                self.add(b"q:", name);
+            }
+        }
+    }
+
+    /// The names in a text or a key that [`Words::add_names`] leaves out. `kind` is as in [`Words::note`].
+    pub fn add_short_names(&mut self, kind: u32, text: &[u8]) {
+        if !matches!(kind, 5 | 12) {
+            return;
+        }
+        for name in identifiers(text).filter(|name| is_short(name)) {
+            self.add(b"q:", name);
+        }
     }
 
     /// The words for a value of `--keep` (`keep.rs`), as if the program used them. To be called before [`Words::finish`],
@@ -471,6 +500,10 @@ fn is_constant(member: &[u8]) -> bool {
         .all(|byte| byte.is_ascii_uppercase() || *byte == b'_')
 }
 
+fn is_short(name: &[u8]) -> bool {
+    name.len() <= 3
+}
+
 fn has_prefix(name: &[u8]) -> bool {
     name.starts_with(b"node:") || name.starts_with(b"bun:")
 }
@@ -734,6 +767,30 @@ mod tests {
         assert!(!says(&uses("process.on"), send));
         let listens = words(&[(PATH, "process.on"), (TEXT, "message")]);
         assert!(says(&listens, channel) && says(&listens, send));
+    }
+
+    #[test]
+    fn a_short_name_counts_only_where_no_minifier_puts_it() {
+        let of = |code: &str, uses: &[(u32, &str)]| {
+            let mut words = Words::default();
+            words.add_names(code.as_bytes());
+            for &(kind, name) in uses {
+                words.note(kind, name.as_bytes());
+                words.add_short_names(kind, name.as_bytes());
+            }
+            let words = words.finish().unwrap().words;
+            let text = |word: Vec<u8>| String::from_utf8(word).unwrap();
+            words.into_iter().map(text).collect::<Vec<_>>()
+        };
+        assert!(!says(&of("function h2(s3){return s3}", &[]), "q:h2"));
+        assert!(!says(&of("function h2(s3){return s3}", &[]), "q:s3"));
+        assert!(says(&of("function h2(s3){return s3}", &[]), "w:h2"));
+        assert!(says(&of("var s3=1;a.s3", &[]), "q:s3"));
+        assert!(says(&of("var a=b?.tls", &[]), "q:tls"));
+        assert!(says(&of("a", &[(TEXT, "h2")]), "q:h2"));
+        assert!(says(&of("a", &[(TEXT, "s3://bucket/x")]), "q:s3"));
+        assert!(says(&of("a", &[(KEY, "tls")]), "q:tls"));
+        assert!(says(&of("function http2(){}", &[]), "q:http2"));
     }
 
     #[test]

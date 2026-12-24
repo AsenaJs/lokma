@@ -15,7 +15,6 @@ use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
 use bun_exe_format::builtins::Image;
 use bun_exe_format::identity::{find_file_identity, find_process_identity};
-use bun_hash::FxHashSet;
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
@@ -427,11 +426,7 @@ fn add_file(
         ];
         words.keep(served.map(<[u8]>::to_vec).into());
     }
-    let mut names = FxHashSet::default();
-    for word in identifiers(file.value.as_slice()).filter(|word| names.insert(*word)) {
-        words.add(b"w:", word);
-        words.add(b"q:", word);
-    }
+    words.add_names(file.value.as_slice());
     let mut uses = Uses {
         words,
         file: &file.dest_path,
@@ -533,6 +528,7 @@ unsafe extern "C" fn note_use(
             .min_by_key(|&(line, column)| (line == 0, line, column));
     }
     uses.words.note(kind, name);
+    uses.words.add_short_names(kind, name);
     if line > 0 {
         uses.words.note_place(kind, name, uses.file, line);
     }
