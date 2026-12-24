@@ -341,7 +341,6 @@ impl Request {
     /// A request keeps the object of its signal, so that `reason` is still there after the last other reference is gone.
     fn keep_signal_object(&self, this_value: JSValue, global: &JSGlobalObject) {
         if let Some(signal) = self.signal.get()
-            && !signal.is_waiting_for_timeout()
             && let Some(object) = signal.existing_object(global)
         {
             js::signal_set_cached(this_value, global, object);
