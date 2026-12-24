@@ -942,7 +942,7 @@ static JSValue builtins_host_function(JSContext *ctx, LkBinding binding)
     const BuiltinsHostFunction *host = &builtins_host_functions[binding - LK_ENGINE_BINDING_COUNT];
     if (!host->function)
         return JS_ThrowTypeError(ctx, "a host function was left out of this executable");
-    return lk_new_host_function(ctx, binding == LK_BINDING_makeErrorWithCode ? "" : host->name, host->length, host->function, false);
+    return lk_new_host_function(ctx, host->name, host->length, host->function, false);
 }
 
 static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)
