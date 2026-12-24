@@ -115,5 +115,5 @@ g:File m:node:buffer	^createJSDOMFileConstructor$
 m:node:net m:node:tls q:trace_events q:createTracing m:node:http m:node:https m:node:trace_events m:node:worker_threads m:node:inspector	^mod:(internal:|node:)trace_events
 g:Worker n:Worker i:worker_threads m:node:worker_threads	^<bun_jsc::web_worker::(WorkerThread|WebWorker)>::|^<bun_jsc::webcore::worker::Worker>::|^<*bun_jsc::webcore::worker_mailbox::|^bun_jsc::web_worker::(resolve_entry_point_specifier|on_unhandled_rejection)$|^<bun_jsc::webcore::dom_context::WeakDomContext>::with_scope::<.*bun_jsc::webcore::worker::|::__rust_begin_short_backtrace::<<bun_jsc::web_worker::
 g:Worker w:MessageChannel i:worker_threads m:node:v8 m:node:inspector	^mod:node:worker_threads
-g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)
+g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:readLines q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)
 q:watch p:Bun.serve m:node:fs/watch q:watchFile	^mod:internal:fs/watch$
