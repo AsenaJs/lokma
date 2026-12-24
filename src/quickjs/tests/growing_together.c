@@ -65,6 +65,30 @@ static void rows_share(void)
     js("delete globalThis.rows; undefined");
 }
 
+/// The caches of the JIT keep a few of the layouts that the objects have left behind, and not each of them.
+static void little_is_kept(void)
+{
+#ifdef LOKMA_JIT
+    t2_enabled = true;
+    t2_calls_before = 1;
+    js("globalThis.words = Object.keys(Object.fromEntries(Array.from({ length: 6000 }, (_, i) => ['w' + i, i]))); globalThis.grow = all => { for (const w of words) for (const o of all) o[w] = (o[w] || 0) + 1; }; undefined");
+    for (int together = 1; together <= 20; together += 3) {
+        char code[200];
+        snprintf(code, sizeof code, "globalThis.all = Array.from({ length: %d }, () => ({})); undefined", together);
+        js(code);
+        JS_RunGC(rt);
+        size_t before = rt->malloc_state.malloc_size;
+        js("grow(all); undefined");
+        size_t grown = rt->malloc_state.malloc_size - before;
+        js("delete globalThis.all; undefined");
+        CHECK(grown < (4 << 20) + (size_t)together * (600 << 10));
+        if (grown >= (4 << 20) + (size_t)together * (600 << 10))
+            printf("     %d objects: %zu bytes\n", together, grown);
+    }
+    js("delete globalThis.words; delete globalThis.grow; undefined");
+#endif
+}
+
 /// What a large object goes through behind the bound: deleted, frozen, copied, asked for its names, a prototype.
 static void a_large_one_is_an_object_like_others(void)
 {
@@ -77,5 +101,6 @@ static void a_large_one_is_an_object_like_others(void)
 RUN_TESTS(
     { "a new name copies no others", a_new_name_copies_no_others },
     { "rows share", rows_share },
+    { "little is kept", little_is_kept },
     { "a large one is an object like others", a_large_one_is_an_object_like_others }
 )
