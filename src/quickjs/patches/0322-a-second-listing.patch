@@ -371,7 +371,7 @@
  #endif
  
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
-@@ -21399,16 +21537,24 @@
+@@ -21399,16 +21537,27 @@
              if (unlikely(JS_IsException(ret_val)))
                  goto exception;
              pc += 5 * call_argc;
@@ -381,9 +381,12 @@
              pc += 4;
              BREAK;
 +        CASE(OP_inlined): {
-+            bool jumps = false;
++            JSValue *top = sp;
++            bool jumps = false, runs;
 +            sf->cur_pc = pc;
-+            if (unlikely(!t2_run_kind(ctx, sf, &sp, pc, &jumps)))
++            runs = t2_run_kind(ctx, sf, &top, pc, &jumps);
++            sp = top;
++            if (unlikely(!runs))
 +                goto exception;
 +            pc += jumps ? 1 + get_i32(pc + 1) : 7;
 +            BREAK;
@@ -396,7 +399,7 @@
                  sf->cur_pc = pc;
  
                  ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
-@@ -21895,32 +22041,30 @@
+@@ -21895,32 +22044,30 @@
              }
              BREAK;
          CASE(OP_get_loc_check):
@@ -431,7 +434,7 @@
              BREAK;
          CASE(OP_put_loc_check_init):
              {
-@@ -42871,17 +43015,17 @@
+@@ -42871,17 +43018,17 @@
      if (ss_check(ctx, s, 0, OP_invalid, 0, -1))
          goto fail;
  
@@ -450,7 +453,7 @@
          if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STACK))
              printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_pos);
  #endif
-@@ -43302,16 +43446,25 @@
+@@ -43302,16 +43449,25 @@
  #endif // QJS_DISABLE_PARSER
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
@@ -476,7 +479,7 @@
              JS_FreeAtomRT(rt, b->vardefs[i].var_name);
          }
      }
-@@ -43328,16 +43481,17 @@
+@@ -43328,16 +43484,17 @@
      JS_FreeAtomRT(rt, b->func_name);
      JS_FreeAtomRT(rt, b->filename);
      js_free_rt(rt, b->pc2line_buf);

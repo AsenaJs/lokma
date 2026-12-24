@@ -21543,9 +21543,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             pc += 4;
             BREAK;
         CASE(OP_inlined): {
-            bool jumps = false;
+            JSValue *top = sp;
+            bool jumps = false, runs;
             sf->cur_pc = pc;
-            if (unlikely(!t2_run_kind(ctx, sf, &sp, pc, &jumps)))
+            runs = t2_run_kind(ctx, sf, &top, pc, &jumps);
+            sp = top;
+            if (unlikely(!runs))
                 goto exception;
             pc += jumps ? 1 + get_i32(pc + 1) : 7;
             BREAK;
