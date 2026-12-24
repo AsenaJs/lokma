@@ -1025,6 +1025,7 @@ static void functions_reach_native_code(void)
 static void plain_values(void)
 {
     CHECK(holds("process.version === 'v26.12.1' && process.versions.node === '26.12.1' && process.versions.bun === '1.5.0' && process.versions.modules === '147'"));
+    CHECK(holds("/^\\d+\\.\\d+\\.\\d+$/.test(process.versions.lokma) && Object.keys(process.versions)[1] === 'bun'"));
     CHECK(holds("process.versions === process.versions && process.versions.sqlite === '3.54.1' && process.versions.tinycc === '05f0fafa' && process.versions.usockets === '0123abcd' && !('webkit' in process.versions)"));
 #ifdef LOKMA_JIT
     CHECK(holds("process.versions.jit === 'on'"));

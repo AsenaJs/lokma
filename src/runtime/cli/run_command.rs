@@ -92,6 +92,7 @@ enum BootMain {
 impl RunCommand {
     /// `bun run --help` body.
     pub(crate) fn print_help(package_json: Option<&PackageJSON>) {
+        let help = bun_core::lokma_name::help_text();
         // templates are passed as *string literals* so the
         // `pretty_fmt!` proc-macro rewrites the `<tag>` color markup at compile
         // time. Routing them through a `const &str` + `{}` prints the raw
@@ -113,6 +114,7 @@ impl RunCommand {
 Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
 "
         );
+        drop(help);
 
         if let Some(pkg) = package_json {
             if let Some(scripts) = pkg.scripts.as_deref() {
@@ -1978,6 +1980,7 @@ impl RunCommand {
 
             new_path.extend_from_slice(&path);
         }
+        bun_install::lokma_links::add_to(&mut new_path);
 
         Ok(new_path)
     }
