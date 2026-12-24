@@ -2028,8 +2028,7 @@ impl CompilerRT {
         }
     }
 
-    #[cfg_attr(not(target_arch = "x86_64"), expect(unused_variables))]
-    pub(crate) fn define(state: &TCC::State) {
+    pub(crate) fn define(#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))] state: &TCC::State) {
         #[cfg(target_arch = "x86_64")]
         {
             state.define_symbol(zstr!("NEEDS_COMPILER_RT_FUNCTIONS"), zstr!("1"));
