@@ -1835,11 +1835,16 @@ LkValue createProcessObject(JSContext *ctx)
     return LK_EMPTY;
 }
 
+/// Making it runs no script, so what is pending, as in a thread that is being taken down, waits until it is there.
 LkValue Bun__Process__object(JSContext *ctx)
 {
+    bool is_pending = JS_HasException(ctx);
+    JSValue pending = is_pending ? JS_GetException(ctx) : JS_UNDEFINED;
     LkValue process = process_self(ctx);
     if (process == LK_EMPTY)
         abort();
+    if (is_pending)
+        JS_Throw(ctx, pending);
     return process;
 }
 
@@ -1883,14 +1888,12 @@ bool Bun__Process__isLooselyEqual(JSContext *ctx, LkValue left, LkValue right)
     return JS_IsEqual(ctx, lk_decode(left), lk_decode(right)) > 0;
 }
 
-/// The numbers are those of `InternalFunction` in src/jsc/process.rs.
+/// The numbers are those of `InternalFunction` in src/jsc/process.rs. LK_EMPTY with an exception if it cannot be made: its
+/// first use runs script, and a thread that is being taken down runs none.
 LkValue Bun__Process__internalFunction(JSContext *ctx, uint8_t which)
 {
     static const char *const names[] = { "createOnWarning", "initializeNextTickQueue" };
-    LkValue function = lk_builtin_function(ctx, names[which]);
-    if (function == LK_EMPTY)
-        abort();
-    return function;
+    return lk_builtin_function(ctx, names[which]);
 }
 
 /// Only the realm that a thread runs its program in drains a queue of ticks.
