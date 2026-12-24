@@ -4980,17 +4980,55 @@ static bool module_waits_since(const JSModuleDef *m, int64_t since)
         && !(m->has_tla && !m->pending_async_dependencies);
 }
 
-/// What a refused `require()` has left waiting for a module that is running now is linked again, as if it had not been
-/// asked: it runs when something imports it, and not by itself.
-static void module_give_up_waiting(JSContext *ctx, int64_t since)
+/// In `dfs_index`, which nothing reads any more once a module waits.
+enum { MODULE_STAYS_WAITING = -2 };
+
+/// A cycle of which one module has run cannot be linked again, and neither can what it waits for.
+static void module_keep_waiting(JSContext *ctx, int64_t since)
 {
     struct list_head *el;
+    list_for_each(el, &ctx->loaded_modules) {
+        const JSModuleDef *m = list_entry(el, JSModuleDef, link);
+        if (m->status >= JS_MODULE_STATUS_EVALUATING_ASYNC && !m->async_evaluation && m->cycle_root && m->cycle_root != m
+            && module_waits_since(m->cycle_root, since))
+            m->cycle_root->dfs_index = MODULE_STAYS_WAITING;
+    }
     bool has_changed = true;
     while (has_changed) {
         has_changed = false;
         list_for_each(el, &ctx->loaded_modules) {
             JSModuleDef *m = list_entry(el, JSModuleDef, link);
             if (!module_waits_since(m, since))
+                continue;
+            if (m->dfs_index != MODULE_STAYS_WAITING) {
+                if (!m->cycle_root || m->cycle_root->dfs_index != MODULE_STAYS_WAITING)
+                    continue;
+                m->dfs_index = MODULE_STAYS_WAITING;
+                has_changed = true;
+            }
+            for (int i = 0; i < m->req_module_entries_count; i++) {
+                JSModuleDef *dependency = m->req_module_entries[i].module;
+                if (dependency && module_waits_since(dependency, since) && dependency->dfs_index != MODULE_STAYS_WAITING) {
+                    dependency->dfs_index = MODULE_STAYS_WAITING;
+                    has_changed = true;
+                }
+            }
+        }
+    }
+}
+
+/// What a refused `require()` has left waiting for a module that is running now is linked again, as if it had not been
+/// asked: it runs when something imports it, and not by itself.
+static void module_give_up_waiting(JSContext *ctx, int64_t since)
+{
+    struct list_head *el;
+    module_keep_waiting(ctx, since);
+    bool has_changed = true;
+    while (has_changed) {
+        has_changed = false;
+        list_for_each(el, &ctx->loaded_modules) {
+            JSModuleDef *m = list_entry(el, JSModuleDef, link);
+            if (!module_waits_since(m, since) || m->dfs_index == MODULE_STAYS_WAITING)
                 continue;
             bool is_given_up = false;
             for (int i = 0; i < m->req_module_entries_count && !is_given_up; i++) {
@@ -5019,11 +5057,6 @@ static void module_give_up_waiting(JSContext *ctx, int64_t since)
             if (m->async_parent_modules[i]->status != JS_MODULE_STATUS_LINKED)
                 m->async_parent_modules[count++] = m->async_parent_modules[i];
         m->async_parent_modules_count = count;
-        if (m->status != JS_MODULE_STATUS_LINKED && m->cycle_root && m->cycle_root->status == JS_MODULE_STATUS_LINKED) {
-            if (!m->async_evaluation)
-                m->status = JS_MODULE_STATUS_EVALUATED;
-            m->cycle_root = m;
-        }
     }
 }
 
