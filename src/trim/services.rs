@@ -203,8 +203,10 @@ const V8: &[Feature] = &[
     Feature::BunUtilities,
     Feature::ProcessUsage,
 ];
-/// The guards of these end the program, so a text for `eval` must not meet them.
+/// The guards of these end the program, or the part is missed without a word, as the messages of another process are. So a
+/// text for `eval` must not meet them.
 const FOR_EVALUATED_TEXT: &[Feature] = &[
+    Feature::Ipc,
     Feature::StructuredClone,
     Feature::MessageChannel,
     Feature::LegacyEncodings,

@@ -14,13 +14,16 @@ typedef enum UsesKind {
     USES_OTHER,
     USES_PATH,
     USES_MIXED,
+    USES_MAKER,
     USES_CATCH,
 } UsesKind;
 
 /// What is known about a value: its kind, and the number of its text, list, method, function, object or path. `USES_PLAIN` is a
 /// symbol, a number or `undefined`, which as a key names nothing that can be cut, and as a language asks for none.
 /// `USES_LIST` is an array of constant texts, `USES_METHOD` a method that takes a language, of an object without a path.
-/// The number 1 of `USES_OTHER` is a member under a name that is not known. The kinds are in the order in which knowledge
+/// The number 1 of `USES_OTHER` is a member under a name that is not known. `USES_MAKER` is the global `Function` among
+/// other values, or an array that has it: a type that a decorator describes. To call it, or to hand it to somebody who may,
+/// is to use `Function`. The kinds are in the order in which knowledge
 /// gets lost, so a variable changes a few times at most.
 typedef struct UsesValue {
     uint8_t kind;
@@ -170,6 +173,8 @@ typedef struct UsesReader {
     UsesPlace unknown_member_at;
     bool calls_computed_name;
     UsesPlace computed_call_at;
+    bool stores_maker;
+    UsesPlace maker_stored_at;
 } UsesReader;
 
 typedef struct UsesState {
@@ -389,10 +394,28 @@ static void uses_open_object(UsesReader *reader, UsesValue value)
     reader->is_changed = true;
 }
 
+static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name);
+static bool uses_path_is(const UsesReader *reader, UsesValue value, uint32_t parent, const char *name);
+
+static UsesValue uses_path_of_maker(UsesReader *reader)
+{
+    JSAtom name = JS_NewAtom(reader->ctx, "Function");
+    UsesValue maker = uses_member(reader, USES_ROOT, name);
+    JS_FreeAtom(reader->ctx, name);
+    return maker;
+}
+
+static bool uses_may_make_code(const UsesReader *reader, UsesValue value)
+{
+    return value.kind == USES_MAKER || uses_path_is(reader, value, USES_ROOT, "Function");
+}
+
 /// The value goes to where the reader does not follow it.
 static void uses_let_go(UsesReader *reader, UsesValue value)
 {
     uses_open_object(reader, value);
+    if (value.kind == USES_MAKER)
+        value = uses_path_of_maker(reader);
     if (value.kind == USES_PATH) {
         reader->paths[value.index].is_whole = true;
         uses_note_first(&reader->paths[value.index].whole_at, reader->here);
@@ -476,13 +499,21 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
         uses_let_go(reader, is_first ? b : a);
         return is_first ? a : b;
     }
+    if (a.kind == USES_CATCH || b.kind == USES_CATCH)
+        reader->lost = "a handler and a value meet";
+    bool is_among_others = a.kind == USES_MAKER || b.kind == USES_MAKER || a.kind == USES_MIXED || b.kind == USES_MIXED || a.kind == b.kind;
+    if (is_among_others && (uses_may_make_code(reader, a) || uses_may_make_code(reader, b))) {
+        if (!uses_may_make_code(reader, a))
+            uses_let_go(reader, a);
+        if (!uses_may_make_code(reader, b))
+            uses_let_go(reader, b);
+        return (UsesValue){ USES_MAKER, 0 };
+    }
     if (a.kind == USES_MIXED || b.kind == USES_MIXED || (a.kind == USES_PATH && b.kind == USES_PATH)) {
         uses_let_go(reader, a);
         uses_let_go(reader, b);
         return (UsesValue){ USES_MIXED, 0 };
     }
-    if (a.kind == USES_CATCH || b.kind == USES_CATCH)
-        reader->lost = "a handler and a value meet";
     if (a.kind != USES_PATH)
         uses_let_go(reader, a);
     if (b.kind != USES_PATH)
@@ -618,6 +649,8 @@ static bool uses_hands_out_modules(const UsesReader *reader, uint32_t path)
 /// A function that loads modules is called with `argument`, or handed on.
 static void uses_call(UsesReader *reader, UsesValue function, UsesValue argument)
 {
+    if (function.kind == USES_MAKER)
+        function = uses_path_of_maker(reader);
     if (function.kind != USES_PATH)
         return;
     reader->paths[function.index].is_called = true;
@@ -725,6 +758,8 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
             uses_note_first(&reader->computed_call_at, reader->here);
         }
     }
+    if (object.kind == USES_MAKER)
+        uses_let_go(reader, object);
     if (object.kind == USES_PATH)
         return uses_member(reader, object.index, name);
     if (name == reader->atoms[USES_INTL] && object.kind != USES_NOTHING)
@@ -763,6 +798,8 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
         if (is_text)
             *value = uses_field(walk->reader, object, walk->reader->texts[key.index]);
     }
+    if (object.kind == USES_MAKER)
+        uses_let_go(walk->reader, object);
     if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
         uses_let_go(walk->reader, object);
     if (key.kind == USES_NOTHING || key.kind == USES_PLAIN)
@@ -808,6 +845,25 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
     return arguments;
 }
 
+/// Whether `function` is one that stores the type of a decorated member under `key`: `Reflect.metadata`,
+/// `Reflect.defineMetadata`, or a helper of a compiler, which gets the name of the type first. The helpers of TypeScript look
+/// for one of the program before their own, so nobody knows them by name.
+static bool uses_stores_types(const UsesReader *reader, UsesValue function, int count, UsesValue key)
+{
+    static const char *const names[] = { "design:type", "design:paramtypes", "design:returntype" };
+    if (function.kind == USES_FUNCTION)
+        return false;
+    if (function.kind == USES_PATH && function.index >= USES_FIRST_NAMED) {
+        const UsesPath *path = &reader->paths[function.index];
+        if (uses_path_is(reader, uses_path(path->parent), USES_ROOT, "Reflect"))
+            return uses_atom_is(reader->ctx, path->name, "metadata") || uses_atom_is(reader->ctx, path->name, "defineMetadata");
+    }
+    for (size_t i = 0; count == 2 && key.kind == USES_TEXT && i < countof(names); i++)
+        if (uses_atom_is(reader->ctx, reader->texts[key.index], names[i]))
+            return true;
+    return false;
+}
+
 /// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
 /// them. A list that is asked for as a language is read and not kept. A function about which nothing is known yet may
 /// become one that takes a language, and a list that has got away cannot come back.
@@ -824,8 +880,14 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     else if (function.kind == USES_PATH && (uses_takes_locales(reader, function.index) || uses_is_supported_locales_of(reader, function.index)))
         language = 0;
     int place_of_options = uses_place_of_options(reader, function);
+    bool stores_types = count > 1 && uses_stores_types(reader, function, count, *uses_top(walk, count - 1));
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
+        if (stores_types && i == 1 && uses_may_make_code(reader, value)) {
+            reader->stores_maker = true;
+            uses_note_first(&reader->maker_stored_at, reader->here);
+            continue;
+        }
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
         if (takes_options && i == place_of_options)
@@ -863,15 +925,20 @@ static UsesValue uses_array(UsesWalk *walk, int count)
     UsesReader *reader = walk->reader;
     uint32_t *texts = uses_allocate(count, sizeof(*texts));
     bool is_list = true;
+    bool has_maker = false;
     for (int i = 0; i < count; i++) {
-        UsesValue value = *uses_top(walk, count - 1 - i);
-        is_list &= value.kind == USES_TEXT;
-        texts[i] = value.index;
+        UsesValue *value = uses_top(walk, count - 1 - i);
+        is_list &= value->kind == USES_TEXT;
+        texts[i] = value->index;
+        if (uses_may_make_code(reader, *value)) {
+            has_maker = true;
+            *value = uses_plain();
+        }
     }
     uses_take_arguments(walk, count, uses_other());
     if (!is_list) {
         free(texts);
-        return uses_other();
+        return has_maker ? (UsesValue){ USES_MAKER, 1 } : uses_other();
     }
     uint32_t index = 0;
     while (index < reader->list_count && (reader->lists[index].made_at.code != reader->here.code || reader->lists[index].made_at.position != reader->here.position))
@@ -1603,6 +1670,17 @@ static void uses_report_locales(UsesReader *reader, LkUseFunction *use, void *op
         uses_report_at(reader, unknown_at, LK_USE_LOCALE, "", 0, use, opaque);
 }
 
+/// A program that puts a function of its own in the place of `Reflect.metadata` may call what it gets.
+static void uses_note_replaced_store(UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; reader->stores_maker && i < reader->path_count; i++)
+        if (reader->paths[i].is_written && uses_path_is(reader, uses_path(reader->paths[i].parent), USES_ROOT, "Reflect")) {
+            reader->here = reader->maker_stored_at;
+            uses_let_go(reader, uses_path_of_maker(reader));
+            return;
+        }
+}
+
 static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
 {
     if (reader->lost)
@@ -1613,6 +1691,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             holder->is_whole = true;
             uses_note_first(&holder->whole_at, reader->paths[i].called_at);
         }
+    uses_note_replaced_store(reader);
     uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
         if (reader->paths[i].is_whole) {

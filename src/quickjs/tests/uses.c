@@ -471,6 +471,56 @@ static void follows_what_may_be_require(void)
     HAS("?");
 }
 
+#define METADATA_HELPER "var meta = (k, v) => { if (typeof Reflect === 'object' && typeof Reflect.metadata === 'function') return Reflect.metadata(k, v); }; "
+
+static void lets_a_decorator_store_function_as_a_type(void)
+{
+    static const char *const programs[] = {
+        METADATA_HELPER "log([meta('design:type', Function)])",
+        METADATA_HELPER "log([meta('design:type', Function), meta('design:type', String), meta('design:returntype', Promise)])",
+        METADATA_HELPER "log([meta('design:paramtypes', [String, typeof Function === 'undefined' ? Object : Function])])",
+        METADATA_HELPER "log([meta('design:type', String), meta('design:paramtypes', [Function]), meta('design:returntype', undefined)])",
+        "Reflect.metadata('design:type', Function)(x)",
+        "Reflect.defineMetadata('kind', Function, x)",
+        "var meta = (x && x.__metadata) || function (k, v) { return Reflect.metadata(k, v) }; log(meta('design:type', Function), meta('design:paramtypes', [Object, Function]))",
+        "import { meta } from './chunk.js'; log(meta('design:type', Function))",
+        "const types = [String, Function]; log(types.length)",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        uses_of(programs[i]);
+        HAS("=Function");
+        HAS_NOT("(Function");
+        HAS_NOT("*Function");
+    }
+    uses_of_wrapped("var __metadata = (this && this.__metadata) || function (k, v) { return Reflect.metadata(k, v) }; log(__metadata('design:type', Function), __metadata('design:paramtypes', [Function]))");
+    HAS_NOT("*Function");
+}
+
+static void sees_a_stored_function_that_may_be_called(void)
+{
+    static const Expected cases[] = {
+        { "(Function", "function meta(k, v) { return v('return 1') } meta('design:type', Function)" },
+        { "(Function", "function meta(k, v) { return new v(k) } meta('design:type', Function); meta('design:type', String)" },
+        { "*Function", "function meta(k, v) { log(v) } meta('design:type', Function); meta('design:type', String)" },
+        { "*Function", "function meta(k, v) { return v[0]('return 1') } meta('design:paramtypes', [Function])" },
+        { "*Function", "function meta(k, v) { for (const t of v) t('return 1') } meta('design:paramtypes', [String, Function])" },
+        { "*Function", "function meta(k, v) { v.map(t => t('return 1')) } meta('design:paramtypes', [String, Function])" },
+        { "*Function", "function meta() { log(arguments) } meta('design:type', Function)" },
+        { "*Function", "store('type', Function)" },
+        { "*Function", "store('design:type', Function, 1)" },
+        { "*Function", "store(x, [Function])" },
+        { "*Function", "new Map().set('type', Function).get(x)('return 1')" },
+        { "*Function", "export const types = [String, Function]" },
+        { "*Function", "export const type = x ? Function : String" },
+        { "*Function", "const type = x ? Function : String; type.prototype.constructor('return 1')" },
+        { "*Function", "Reflect.metadata = (k, v) => v(k); Reflect.metadata('design:type', Function)" },
+        { "*Function", "Reflect.apply(Function, null, ['return 1'])" },
+        { "*Function", "const o = { type: [Function] }; log(o)" },
+        { "(Function", "const type = x ? Function : String; type('return 1')" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
 static void finds_every_way_to_the_constructor_of_a_function(void)
 {
     const Expected cases[] = {
@@ -774,6 +824,8 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "says what is called", says_what_is_called },
     { "says where text is run", says_where_text_is_run },
     { "follows what may be require", follows_what_may_be_require },
+    { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
+    { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
     { "finds every way to the constructor of a function", finds_every_way_to_the_constructor_of_a_function },
     { "says where a name stands", says_where_a_name_stands },
     { "a regular expression uses its class", a_regular_expression_uses_its_class },

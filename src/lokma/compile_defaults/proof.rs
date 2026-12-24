@@ -1,6 +1,13 @@
 //! Whether code can arrive at run time that the build has not seen: text that is run as code, a module or a file whose
 //! name is only known then, or native code. The reader of the bytecode (`src/quickjs/glue/uses.c`) says what each file
 //! of the program does. **In doubt, it can.**
+//!
+//! One thing counts as proved that a program could still turn into code: `Function` as the type of a decorated member. The
+//! transpiler writes `__legacyMetadataTS("design:type", Function)` for every decorated method, and `Reflect.metadata` only
+//! stores it. A program that fetches it with `Reflect.getMetadata` and calls it with a text gets the function that the text
+//! says: the parser is in every executable that names `Function`. If the text names a part that was left out, the call
+//! throws an error with the code `ERR_FEATURE_REMOVED` that names the part. The parts whose absence has no error stay in
+//! such an executable (`FOR_EVALUATED_TEXT` in `src/trim/services.rs`).
 
 use bun_paths::Path;
 use bun_trim::{is_data_file, is_known_module};
