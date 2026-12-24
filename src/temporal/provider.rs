@@ -1,5 +1,6 @@
 //! The time zones of the library on the zone files of the system. Names and which of them mean the same are compiled
-//! into the library, the history of a zone is read from `/usr/share/zoneinfo` when it is first asked for.
+//! into the library, the history of a zone is read from `/usr/share/zoneinfo` when it is first asked for. A zone that has no
+//! file there comes from `bun_jsc::own_zones`.
 
 use std::borrow::Cow;
 
@@ -45,7 +46,7 @@ fn load(name: NormalizedId) -> Result<ResolvedId> {
     let zone = match read(text) {
         Some(zone) => zone,
         None if matches!(text, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") => Zone::UTC,
-        None => return Err(UNKNOWN),
+        None => bun_jsc::own_zones::zone_without_file(text.as_bytes()).ok_or(UNKNOWN)?,
     };
     let mut loaded = LOADED.write();
     if let Some(index) = find(&loaded) {

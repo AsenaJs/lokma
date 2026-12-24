@@ -1,5 +1,6 @@
 #include "harness.h"
 #include "../glue/services.c"
+#include <sys/stat.h>
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -268,6 +269,38 @@ static void makes_a_regexp_object_from_strings(void)
     js("made = undefined");
 }
 
+static const char own_zone[] = "one hour and 40 seconds";
+static int own_zone_asked;
+
+/// A whole file ends with its rule and a line feed.
+bool Bun__isTimeZoneFile(const char *path, size_t length)
+{
+    char magic[4];
+    FILE *file = strlen(path) == length ? fopen(path, "rb") : NULL;
+    if (!file)
+        return false;
+    bool is_whole = fread(magic, 1, sizeof(magic), file) == sizeof(magic) && !memcmp(magic, "TZif", sizeof(magic))
+        && !fseek(file, -1, SEEK_END) && fgetc(file) == '\n';
+    fclose(file);
+    return is_whole;
+}
+
+bool Bun__isTimeZoneName(const char *name, size_t length)
+{
+    return length == 8 && !strncasecmp(name, "Own/Zone", length);
+}
+
+const void *Bun__ownTimeZoneOfProcess(void)
+{
+    own_zone_asked++;
+    return own_zone;
+}
+
+int Bun__offsetInOwnTimeZone(const void *zone, int64_t time)
+{
+    return zone == own_zone ? time < 0 ? 3640 : 7200 : 0;
+}
+
 static bool uses_zone(const char *name)
 {
     EncodedSlice slice = latin1(name);
@@ -296,6 +329,50 @@ static void changes_the_time_zone(void)
     CHECK(uses_zone("") && !strcmp(getenv("TZ"), at_start));
 }
 
+static void *hours_in_thread(void *hours)
+{
+    time_t time = 86400;
+    struct tm fields;
+    *(long *)hours = localtime_r(&time, &fields)->tm_gmtoff / 3600;
+    return NULL;
+}
+
+static void uses_a_zone_that_the_system_has_no_file_for(void)
+{
+    own_zone_asked = 0;
+    CHECK(uses_zone("Own/Zone") && !strcmp(getenv("TZ"), "Own/Zone") && own_zone_asked == 0);
+    CHECK(holds("new Date(0).getHours() === 2 && new Date(0).getTimezoneOffset() === -120") && own_zone_asked == 1);
+    CHECK(holds("new Date(-7200000).getHours() === 23 && new Date(-7200000).getTimezoneOffset() === -60"));
+    CHECK(holds("new Date(2024, 0, 1, 12).getTime() === Date.UTC(2024, 0, 1, 10)") && own_zone_asked == 1);
+    CHECK(services_utc_of_local(86400000) == 86400000 - 7200000);
+    long hours = 0;
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, hours_in_thread, &hours) && !pthread_join(thread, NULL) && hours == 2);
+    CHECK(!uses_zone("Nowhere/City") && holds("new Date(0).getHours() === 2"));
+    CHECK(uses_zone("Asia/Tokyo") && holds("new Date(0).getHours() === 9") && own_zone_asked == 1);
+    CHECK(uses_zone("own/zone") && holds("new Date(0).getHours() === 2") && own_zone_asked == 2);
+    CHECK(uses_zone(""));
+    CHECK(!atomic_load(&lk_offset_without_library));
+}
+
+static void does_not_trust_a_zone_file_that_is_cut_off(void)
+{
+    char folder[] = "/tmp/lokma-zones-XXXXXX", part[64], path[64], bytes[300];
+    CHECK(mkdtemp(folder));
+    snprintf(part, sizeof(part), "%s/Own", folder);
+    snprintf(path, sizeof(path), "%s/Own/Zone", folder);
+    FILE *whole = fopen("/usr/share/zoneinfo/Europe/Berlin", "rb");
+    CHECK(whole && fread(bytes, 1, sizeof(bytes), whole) == sizeof(bytes) && !fclose(whole));
+    FILE *cut = mkdir(part, 0700) ? NULL : fopen(path, "wb");
+    CHECK(cut && fwrite(bytes, 1, sizeof(bytes), cut) == sizeof(bytes) && !fclose(cut));
+    setenv("TZDIR", folder, 1);
+    own_zone_asked = 0;
+    CHECK(uses_zone("Own/Zone") && holds("new Date(0).getHours() === 2") && own_zone_asked == 1);
+    unsetenv("TZDIR");
+    CHECK(uses_zone(""));
+    CHECK(!unlink(path) && !rmdir(part) && !rmdir(folder));
+}
+
 RUN_TESTS(
     { "creates and tests", creates_and_tests },
     { "refuses a pattern that is not valid", refuses_a_pattern_that_is_not_valid },
@@ -307,4 +384,6 @@ RUN_TESTS(
     { "reads a date as Date.parse does", reads_a_date_as_date_parse_does },
     { "turns fields into time", turns_fields_into_time },
     { "turns time into fields", turns_time_into_fields },
-    { "changes the time zone", changes_the_time_zone })
+    { "changes the time zone", changes_the_time_zone },
+    { "uses a zone that the system has no file for", uses_a_zone_that_the_system_has_no_file_for },
+    { "does not trust a zone file that is cut off", does_not_trust_a_zone_file_that_is_cut_off })

@@ -635,6 +635,27 @@ static void lets_go_of_a_request_that_was_passed_on(void)
     end();
 }
 
+static void a_require_goes_on_with_what_an_import_waits_for(void)
+{
+    begin();
+    js("globalThis.asked = []; globalThis.gate = new Promise(resolve => { globalThis.open = resolve })");
+    CHECK(plugin("build.onLoad({ filter: /hurried/ }, () => { asked.push('first'); return gate })"
+                 ".onLoad({ filter: /hurried/ }, () => { asked.push('second'); return { contents: 'it', loader: 'js' } })"));
+    BunString name = text("/hurried.ts");
+    JSValue answer = load_key(&name, true);
+    lk_plugin_hurry(ctx, answer);
+    CHECK(JS_PromiseState(ctx, answer) == JS_PROMISE_PENDING && holds("asked.join() === 'first'"));
+    js("open(undefined)");
+    lk_plugin_hurry(ctx, answer);
+    CHECK(JS_PromiseState(ctx, answer) == JS_PROMISE_FULFILLED && holds("asked.join() === 'first,second'"));
+    jobs();
+    CHECK(holds("asked.join() === 'first,second'"));
+    give("answer", lk_own(ctx, JS_PromiseResult(ctx, answer)));
+    CHECK(holds("answer.contents === 'it'"));
+    JS_FreeValue(ctx, answer);
+    js("Bun.plugin.clearAll(); delete globalThis.answer; delete globalThis.asked; delete globalThis.gate; delete globalThis.open");
+}
+
 static void plugins_that_are_left_do_not_keep_the_engine(void)
 {
     begin();
@@ -668,4 +689,5 @@ RUN_TESTS(
     { "a failing onResolve throws", a_failing_on_resolve_throws },
     { "asks nobody with half a request", asks_nobody_with_half_a_request },
     { "lets go of a request that was passed on", lets_go_of_a_request_that_was_passed_on },
+    { "a require goes on with what an import waits for", a_require_goes_on_with_what_an_import_waits_for },
     { "plugins that are left do not keep the engine", plugins_that_are_left_do_not_keep_the_engine })

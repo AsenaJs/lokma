@@ -1051,6 +1051,8 @@ bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *funct
     return true;
 }
 
+LkHostFunction jsFunctionMakeErrorWithCode;
+
 static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
 {
     if (frame->code_type == ERROR_CODE_EVAL || frame->code_type == ERROR_CODE_MODULE || frame->code_type == ERROR_CODE_GLOBAL)
@@ -1058,6 +1060,8 @@ static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
     const LkHostFunctionData *host = JS_GetOpaque(frame->function, lk_runtime(ctx)->host_function_class);
     if (host && host->is_anonymous_in_stacks)
         return JS_NewString(ctx, "anonymous");
+    if (host && host->function == jsFunctionMakeErrorWithCode)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
     return frame->is_async ? error_waiting_name(ctx, frame->function) : error_function_name(ctx, frame->function);
 }
 
@@ -2653,11 +2657,13 @@ done:
     return result;
 }
 
+/// Made in the context of the realm: a function made in that of a `Bun.ModuleGraph` would keep the graph for good.
 static JSValueConst error_code_prototype(JSContext *ctx, LkErrorCode code)
 {
     ErrorRealm *realm = error_realm(ctx);
     if (!JS_IsUndefined(realm->prototypes[code]))
         return realm->prototypes[code];
+    ctx = lk_context_host(ctx);
     const LkErrorCodeData *data = &lk_error_codes[code];
     JSValue prototype = JS_NewObjectProto(ctx, error_native_prototype(ctx, data->type));
     if (JS_IsException(prototype))
