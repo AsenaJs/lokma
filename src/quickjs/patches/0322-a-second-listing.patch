@@ -1,6 +1,23 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -370,16 +370,18 @@
+@@ -355,31 +355,38 @@
+ /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
+ #define JS_KEPT_SHAPE_PROPERTIES 48
+ /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
+ #ifndef JS_KEEPS_SHAPES
+ #define JS_KEEPS_SHAPES false
+ #endif
+ 
+ static void t2_read_switches(void);
++struct JSStackFrame;
++static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ 
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+     const char *rt_info;
  
      int atom_hash_size; /* power of two */
      int atom_count;
@@ -11,6 +28,9 @@
      struct T2Known *t2_lookups;
 +    /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
 +    struct T2Watch *t2_watch;
++    /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
++    /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
++    bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
      int atom_free_index; /* 0 = none */
  
      JSClassID js_class_id_alloc; /* counter for user defined classes */
@@ -19,7 +39,7 @@
      // of strings, Map and Set; used from any context
      uint64_t hash_key[WYHASH_KEY_WORDS];
      uint64_t shape_hash_mul[2]; // odd numbers, as secret as hash_key
-@@ -642,16 +644,18 @@
+@@ -642,16 +649,18 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
@@ -38,7 +58,7 @@
  
      uint16_t binary_object_count;
      uint32_t binary_object_size : 31;
-@@ -1042,18 +1046,68 @@
+@@ -1042,18 +1051,68 @@
          JSString *program; /// The text of the file, from the host. Only with `has_place`.
      };
      /// What a call runs.
@@ -107,7 +127,25 @@
  } JSBoundFunction;
  
  typedef enum JSIteratorKindEnum {
-@@ -7650,46 +7704,85 @@
+@@ -2761,16 +2820,17 @@
+     rt->keeps_shapes = JS_KEEPS_SHAPES;
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+     init_list_head(&rt->string_list);
+ #endif
+     init_list_head(&rt->job_list);
+     init_list_head(&rt->t2_codes);
+     t2_read_switches();
++    rt->run_kind = t2_run_kind;
+     rt->async_context = JS_UNDEFINED;
+     rt->async_context_of_jobs = JS_UNDEFINED;
+ 
+     rt->random_bytes = random_bytes;
+     rt->random_opaque = random_opaque;
+     if (options) {
+         rt->realtime_clock = options->realtime_clock;
+         rt->monotonic_clock = options->monotonic_clock;
+@@ -7650,46 +7710,85 @@
  /// lies in it, behind the instruction that runs, or is NULL if nobody has said where the function is. `frame` is the frame that it runs in: more than
  /// one function can have the same. Whoever wants to know who has called, or from where, asks here and not a frame.
  typedef struct JSWalk {
@@ -194,7 +232,7 @@
                                        JSValue home_obj)
  {
      JSObject *p, *p1;
-@@ -8695,16 +8788,23 @@
+@@ -8695,16 +8794,23 @@
              }
          }
          break;
@@ -218,7 +256,7 @@
          }
          break;
      case JS_GC_OBJ_TYPE_VAR_REF:
-@@ -9030,16 +9130,22 @@
+@@ -9030,16 +9136,22 @@
  }
  
  static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *hp)
@@ -241,7 +279,46 @@
          for (i = 0; i < b->cpool_count; i++) {
              JSValue val = b->cpool[i];
              compute_value_size(val, hp);
-@@ -10481,33 +10587,47 @@
+@@ -10393,21 +10505,38 @@
+     if (name == JS_ATOM_this)
+         return JS_ThrowReferenceError(ctx, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
+     if (name == JS_ATOM_NULL)
+         return JS_ThrowReferenceError(ctx, "Cannot access uninitialized variable.");
+     return JS_ThrowReferenceError(ctx, "Cannot access '%s' before initialization.",
+                                   JS_AtomGetStr(ctx, buf, sizeof(buf), name));
+ }
+ 
++/// In a second listing the variable without a value can belong to a function that stands in place of its call. Names that function and its variable, and
++/// gives the realm that has called it: for such a one it is the realm of the listing. The instruction ends at `cur_pc` of the frame that runs.
++static no_inline JSContext *js_unborn_in_part(JSContext *ctx, JSFunctionBytecode **b, int *variable)
++{
++    const JSFunctionBytecode *listing = *b;
++    uint32_t position;
++    int number = js_part_of(listing->parts, ctx->rt->current_stack_frame->cur_pc - listing->byte_code_buf - 1, &position);
++
++    *b = listing->parts->list[number].code;
++    if (!number)
++        return ctx;
++    *variable -= listing->var_count + listing->parts->list[number].variables_at;
++    return listing->realm;
++}
++
+ static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
+                                                     JSFunctionBytecode *b,
+                                                     int idx, bool is_ref)
+ {
+     JSAtom atom = JS_ATOM_NULL;
++    if (b->parts && !is_ref)
++        ctx = js_unborn_in_part(ctx, &b, &idx);
+     if (is_ref) {
+         atom = b->closure_var[idx].var_name;
+     } else {
+         /* not present if the function is stripped and contains no eval() */
+         if (b->vardefs)
+             atom = b->vardefs[b->arg_count + idx].var_name;
+     }
+     return JS_ThrowReferenceErrorUninitialized(ctx, atom);
+@@ -10481,33 +10610,47 @@
  static void JS_ThrowInterrupted(JSContext *ctx)
  {
      if (JS_HasException(ctx))
@@ -290,7 +367,7 @@
  /// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
  /// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
  /// back, as in Bun.
-@@ -20553,24 +20673,43 @@
+@@ -20553,16 +20696,19 @@
  static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
  static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
  static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
@@ -310,31 +387,7 @@
      return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
  }
  
-+/// The instruction that ends at `pc` wants a variable of the frame that has no value yet. The function that it belongs to was called from `ctx` if it
-+/// stands in place of a call, and from `caller_ctx` if the frame is its own.
-+static no_inline void js_throw_unborn_variable(JSContext *ctx, JSContext *caller_ctx, JSFunctionBytecode *b, const uint8_t *pc, int variable)
-+{
-+    if (b->parts) {
-+        uint32_t position;
-+        int number = js_part_of(b->parts, pc - b->byte_code_buf - 1, &position);
-+        if (number) {
-+            variable -= b->var_count + b->parts->list[number].variables_at;
-+            caller_ctx = ctx;
-+        }
-+        b = b->parts->list[number].code;
-+    }
-+    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, variable, false);
-+}
-+
- static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
-                                   JSValueConst this_obj,
-                                   int argc, JSValueConst *argv, int flags)
- {
-     JSRuntime *rt = ctx->rt;
-     JSCFunctionType func;
-     JSObject *p;
-     JSStackFrame sf_s, *sf = &sf_s, *prev_sf;
-@@ -20755,17 +20894,17 @@
+@@ -20755,17 +20901,17 @@
  #endif
  
  static bool needs_backtrace(JSValue exc)
@@ -353,7 +406,7 @@
  {
      JSRuntime *rt = caller_ctx->rt;
      JSContext *ctx;
-@@ -20790,17 +20929,16 @@
+@@ -20790,17 +20936,16 @@
  #define CASE(op)        case op
  #define DEFAULT         default
  #define BREAK           break
@@ -371,7 +424,7 @@
  #endif
  
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
-@@ -21399,16 +21537,27 @@
+@@ -21399,16 +21544,27 @@
              if (unlikely(JS_IsException(ret_val)))
                  goto exception;
              pc += 5 * call_argc;
@@ -384,7 +437,7 @@
 +            JSValue *top = sp;
 +            bool jumps = false, runs;
 +            sf->cur_pc = pc;
-+            runs = t2_run_kind(ctx, sf, &top, pc, &jumps);
++            runs = rt->run_kind(ctx, sf, &top, pc, &jumps);
 +            sp = top;
 +            if (unlikely(!runs))
 +                goto exception;
@@ -399,7 +452,7 @@
                  sf->cur_pc = pc;
  
                  ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
-@@ -21895,32 +22044,30 @@
+@@ -21895,30 +22051,32 @@
              }
              BREAK;
          CASE(OP_get_loc_check):
@@ -408,9 +461,9 @@
                  idx = get_u16(pc);
                  pc += 2;
                  if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
--                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
--                                                         false);
-+                    js_throw_unborn_variable(ctx, caller_ctx, b, pc, idx);
++                    sf->cur_pc = pc;
+                     JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+                                                          false);
                      goto exception;
                  }
                  sp[0] = js_dup(var_buf[idx]);
@@ -423,18 +476,16 @@
                  idx = get_u16(pc);
                  pc += 2;
                  if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
--                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
--                                                         false);
-+                    js_throw_unborn_variable(ctx, caller_ctx, b, pc, idx);
++                    sf->cur_pc = pc;
+                     JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+                                                          false);
                      goto exception;
                  }
                  set_value(ctx, &var_buf[idx], sp[-1]);
                  sp--;
              }
              BREAK;
-         CASE(OP_put_loc_check_init):
-             {
-@@ -42871,17 +43018,17 @@
+@@ -42871,17 +43029,17 @@
      if (ss_check(ctx, s, 0, OP_invalid, 0, -1))
          goto fail;
  
@@ -453,7 +504,7 @@
          if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STACK))
              printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_pos);
  #endif
-@@ -43302,16 +43449,25 @@
+@@ -43302,16 +43460,25 @@
  #endif // QJS_DISABLE_PARSER
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
@@ -479,7 +530,7 @@
              JS_FreeAtomRT(rt, b->vardefs[i].var_name);
          }
      }
-@@ -43328,16 +43484,17 @@
+@@ -43328,16 +43495,17 @@
      JS_FreeAtomRT(rt, b->func_name);
      JS_FreeAtomRT(rt, b->filename);
      js_free_rt(rt, b->pc2line_buf);

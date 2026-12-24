@@ -360,6 +360,8 @@ typedef struct JSClass {
 #endif
 
 static void t2_read_switches(void);
+struct JSStackFrame;
+static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
 
 struct JSRuntime {
@@ -377,6 +379,9 @@ struct JSRuntime {
     struct T2Known *t2_lookups;
     /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
     struct T2Watch *t2_watch;
+    /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
+    /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
+    bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
     int atom_free_index; /* 0 = none */
 
     JSClassID js_class_id_alloc; /* counter for user defined classes */
@@ -2820,6 +2825,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     init_list_head(&rt->job_list);
     init_list_head(&rt->t2_codes);
     t2_read_switches();
+    rt->run_kind = t2_run_kind;
     rt->async_context = JS_UNDEFINED;
     rt->async_context_of_jobs = JS_UNDEFINED;
 
@@ -10504,11 +10510,28 @@ static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)
                                   JS_AtomGetStr(ctx, buf, sizeof(buf), name));
 }
 
+/// In a second listing the variable without a value can belong to a function that stands in place of its call. Names that function and its variable, and
+/// gives the realm that has called it: for such a one it is the realm of the listing. The instruction ends at `cur_pc` of the frame that runs.
+static no_inline JSContext *js_unborn_in_part(JSContext *ctx, JSFunctionBytecode **b, int *variable)
+{
+    const JSFunctionBytecode *listing = *b;
+    uint32_t position;
+    int number = js_part_of(listing->parts, ctx->rt->current_stack_frame->cur_pc - listing->byte_code_buf - 1, &position);
+
+    *b = listing->parts->list[number].code;
+    if (!number)
+        return ctx;
+    *variable -= listing->var_count + listing->parts->list[number].variables_at;
+    return listing->realm;
+}
+
 static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
                                                     JSFunctionBytecode *b,
                                                     int idx, bool is_ref)
 {
     JSAtom atom = JS_ATOM_NULL;
+    if (b->parts && !is_ref)
+        ctx = js_unborn_in_part(ctx, &b, &idx);
     if (is_ref) {
         atom = b->closure_var[idx].var_name;
     } else {
@@ -20689,22 +20712,6 @@ static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf)
     return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
 }
 
-/// The instruction that ends at `pc` wants a variable of the frame that has no value yet. The function that it belongs to was called from `ctx` if it
-/// stands in place of a call, and from `caller_ctx` if the frame is its own.
-static no_inline void js_throw_unborn_variable(JSContext *ctx, JSContext *caller_ctx, JSFunctionBytecode *b, const uint8_t *pc, int variable)
-{
-    if (b->parts) {
-        uint32_t position;
-        int number = js_part_of(b->parts, pc - b->byte_code_buf - 1, &position);
-        if (number) {
-            variable -= b->var_count + b->parts->list[number].variables_at;
-            caller_ctx = ctx;
-        }
-        b = b->parts->list[number].code;
-    }
-    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, variable, false);
-}
-
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
                                   int argc, JSValueConst *argv, int flags)
@@ -21546,7 +21553,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             JSValue *top = sp;
             bool jumps = false, runs;
             sf->cur_pc = pc;
-            runs = t2_run_kind(ctx, sf, &top, pc, &jumps);
+            runs = rt->run_kind(ctx, sf, &top, pc, &jumps);
             sp = top;
             if (unlikely(!runs))
                 goto exception;
@@ -22049,7 +22056,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 idx = get_u16(pc);
                 pc += 2;
                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
-                    js_throw_unborn_variable(ctx, caller_ctx, b, pc, idx);
+                    sf->cur_pc = pc;
+                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+                                                         false);
                     goto exception;
                 }
                 sp[0] = js_dup(var_buf[idx]);
@@ -22062,7 +22071,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 idx = get_u16(pc);
                 pc += 2;
                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
-                    js_throw_unborn_variable(ctx, caller_ctx, b, pc, idx);
+                    sf->cur_pc = pc;
+                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+                                                         false);
                     goto exception;
                 }
                 set_value(ctx, &var_buf[idx], sp[-1]);

@@ -199,10 +199,7 @@ static no_inline __attribute__((cold)) JSValue t2_leave(JSStackFrame *sf, JSValu
 static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
-    if (is_ref)
-        JS_ThrowReferenceErrorUninitialized2(ctx, js_code_of(sf), index / (int)sizeof(JSVarRef *), true);
-    else
-        js_throw_unborn_variable(ctx, sf->t2_caller, js_code_of(sf), pc, index);
+    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, js_code_of(sf), is_ref ? index / (int)sizeof(JSVarRef *) : index, is_ref);
 }
 
 static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int distance, JSValue *to, const uint8_t *pc)
