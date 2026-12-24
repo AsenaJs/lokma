@@ -794,26 +794,6 @@ export function loadEnvFile(path) {
 export function createProcessFinalization(process) {
   let entries: Array<{ ref: WeakRef<object>; fn: Function; evt: string }> = [];
   let installed = false;
-  let young: object[] = [];
-  let old: object[] = [];
-  let collections: FinalizationRegistry<undefined> | undefined;
-
-  function watchCollection() {
-    const cycle: { self?: object } = {};
-    cycle.self = cycle;
-    collections!.register(cycle, undefined);
-  }
-
-  function holdOverOneCollection(obj) {
-    collections ??= new FinalizationRegistry(() => {
-      old = young;
-      young = [];
-      if (old.length) watchCollection();
-    });
-    if (young.length === 0 && old.length === 0) watchCollection();
-    young.push(obj);
-  }
-
   // Node uses validateObject(obj, "obj", kValidateObjectAllowFunction): the
   // ref may be a function (any WeakRef-compatible target), and the argument
   // is named "obj" in error messages.
@@ -855,7 +835,7 @@ export function createProcessFinalization(process) {
     // exit/beforeExit time when it's invoked.
     ensureInstalled();
     entries.push({ ref: new WeakRef(ref), fn, evt });
-    holdOverOneCollection(ref);
+    require("internal/finalization_hold")(ref);
   }
 
   return {
