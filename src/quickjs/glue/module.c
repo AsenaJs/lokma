@@ -4276,11 +4276,14 @@ static JSValue module_describe_link_error(JSContext *ctx, JSModuleDef *definitio
         if (!is_passed_on)
             asked = name;
         const char *file = JS_AtomToCString(ctx, is_passed_on ? definition->req_module_entries[request].module_name : from->module_name);
-        const char *missing = JS_AtomToCString(ctx, outcome == JS_RESOLVE_RES_AMBIGUOUS ? name : asked);
+        const char *missing = JS_AtomToCString(ctx, asked);
         JSValue error = JS_UNDEFINED;
-        if (file && missing && is_passed_on && outcome != JS_RESOLVE_RES_AMBIGUOUS)
-            error = asked == JS_ATOM_default ? module_new_error(ctx, JS_SYNTAX_ERROR, "export default cannot be used with export *", "", "", "", "")
-                                             : module_new_error(ctx, JS_SYNTAX_ERROR, "export '", missing, "' not found in '", file, "'");
+        if (file && missing && is_passed_on && outcome == JS_RESOLVE_RES_AMBIGUOUS)
+            error = module_new_error(ctx, JS_SYNTAX_ERROR, "Cannot export '", missing, "' multiple times in '", file, "'");
+        else if (file && missing && is_passed_on && (asked == JS_ATOM_default || name == JS_ATOM_default))
+            error = module_new_error(ctx, JS_SYNTAX_ERROR, "export default cannot be used with export *", "", "", "", "");
+        else if (file && missing && is_passed_on)
+            error = module_new_error(ctx, JS_SYNTAX_ERROR, "export '", missing, "' not found in '", file, "'");
         else if (file && missing && outcome == JS_RESOLVE_RES_AMBIGUOUS)
             error = module_new_error(ctx, JS_SYNTAX_ERROR, "Export named '", missing, "' cannot be resolved due to ambiguous multiple bindings in module '", file, "'.");
         else if (file && missing && name == JS_ATOM_default)

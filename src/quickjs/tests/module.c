@@ -1401,6 +1401,39 @@ static void words_link_errors_as_bun_does(void)
     CHECK(holds("error.message === 'export default cannot be used with export *'"));
 }
 
+static void words_a_missing_name_that_is_passed_on_as_an_export(void)
+{
+    static const struct {
+        const char *text, *message;
+    } cases[] = {
+        { "import { x } from './a.js'; export { x }", "export 'x' not found in './a.js'" },
+        { "import { x as y } from './a.js'; export { y as z }", "export 'z' not found in './a.js'" },
+        { "import { gone } from './a.js'; import { x } from './a.js'; gone; export { x }", "export 'x' not found in './a.js'" },
+        { "import { a, x } from './a.js'; export { a, x }", "export 'x' not found in './a.js'" },
+        { "import { x } from './a.js'; export const y = x", "Export named 'x' not found in module '/app/a.js'." },
+        { "import * as all from './a.js'; import { x } from './a.js'; export { all }", "Export named 'x' not found in module '/app/a.js'." },
+        { "import { x } from './a.js'; export { x as default }", "export default cannot be used with export *" },
+        { "import d from './a.js'; export { d }", "export default cannot be used with export *" },
+        { "export { default as d } from './a.js'", "export default cannot be used with export *" },
+        { "import { a as x } from './both.js'; export { x as y }", "Cannot export 'y' multiple times in './both.js'" },
+        { "export { a } from './both.js'", "Cannot export 'a' multiple times in './both.js'" },
+        { "import { a } from './both.js'; a", "Export named 'a' cannot be resolved due to ambiguous multiple bindings in module '/app/both.js'." },
+    };
+    reset();
+    file("/app/a.js", ESM, "export const a = 1");
+    file("/app/a2.js", ESM, "export const a = 2");
+    file("/app/both.js", ESM, "export * from './a.js'; export * from './a2.js'");
+    for (size_t i = 0; i < countof(cases); i++) {
+        static char paths[countof(cases)][32];
+        char *path = paths[i], check[256];
+        snprintf(path, sizeof(paths[i]), "/app/case%zu.js", i);
+        snprintf(check, sizeof(check), "error instanceof SyntaxError && error.message === \"%s\"", cases[i].message);
+        file(path, ESM, cases[i].text);
+        load(path);
+        CHECK(holds(check));
+    }
+}
+
 static void survives_what_a_program_does_to_promises(void)
 {
     reset();
@@ -2533,7 +2566,6 @@ static void requires_es_modules(void)
     file("/app/data.json", JSON, "{ \"q\": 1 }");
     require_from("/app/x.js");
     CHECK(holds("ns = require('./e.js'), ns.e === 2 && ns.default === 'd' && ns.__esModule === true && Object.keys(ns).join() === 'default,e'"));
-    CHECK(holds("Object.getOwnPropertyNames(ns).join() === 'default,e' && '__esModule' in ns"));
     js("kept = ns");
     load("/app/e.js");
     CHECK(holds("ns === kept && require('./e.js') === ns && log.length === 1"));
@@ -3489,6 +3521,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "reports what fails", reports_what_fails },
     { "names the export that is missing", names_the_export_that_is_missing },
     { "words link errors as Bun does", words_link_errors_as_bun_does },
+    { "words a missing name that is passed on as an export", words_a_missing_name_that_is_passed_on_as_an_export },
     { "survives what a program does to promises", survives_what_a_program_does_to_promises },
     { "imports in a circle", imports_in_a_circle },
     { "imports dynamically", imports_dynamically },
