@@ -189,6 +189,55 @@ static void rows_of_a_state_share(void)
     js("delete globalThis.state; delete globalThis.rows; undefined");
 }
 
+static int layouts_of_rows(void)
+{
+    static JSShape *layouts[ROWS];
+    int count = 0;
+    for (int i = 0; i < ROWS; i++) {
+        char code[40];
+        snprintf(code, sizeof code, "rows[%d]", i);
+        JSShape *shape = shape_of(code);
+        int k = 0;
+        while (k < count && layouts[k] != shape)
+            k++;
+        if (k == count)
+            layouts[count++] = shape;
+    }
+    return count;
+}
+
+/// Two states that have grown beside each other by copies, by two names in each turn, are objects in turn. The rows that are made from one of them
+/// behind that are none: only as many copies go on alone as have shared the layout.
+static void rows_of_two_states_share(void)
+{
+    static const struct { const char *before, *row; } cases[] = {
+        { "globalThis.a = make(COLUMNS); globalThis.b = { ...a }; for (let i = 0; i < TURNS; i++) { a = { ...a, ['x' + i]: 1, ['y' + i]: 1 }; b = { ...b, ['x' + i]: 1, ['y' + i]: 1 }; }", "({ ...a, id: i })" },
+        { "globalThis.a = make(COLUMNS); globalThis.b = { ...a }; for (let i = 0; i < TURNS; i++) { a = { ...a, ['x' + i]: 1, ['y' + i]: 1 }; b = { ...b, ['x' + i]: 1, ['y' + i]: 1 }; }", "({ ...a, id: i, more: i })" },
+        { "globalThis.a = make(COLUMNS); globalThis.b = make(COLUMNS); for (let i = 0; i < TURNS; i++) for (const o of [a, b]) { o['x' + i] = 1; o['y' + i] = 1; }", "({ ...a, id: i })" },
+        { "globalThis.a = make(COLUMNS); globalThis.b = 0;", "(() => { let r = { ...a }; for (let t = 0; t < TURNS; t++) r = { ...r, ['x' + t]: i, ['y' + t]: i }; return r; })()" },
+    };
+    static const int turns[] = { 7, 8, 9, 10, 17, 18 };
+    for (int jit = 0; jit < 2; jit++)
+        for (size_t c = 0; c < countof(cases); c++)
+            for (size_t t = 0; t < countof(turns); t++) {
+                char code[700];
+#ifdef LOKMA_JIT
+                t2_enabled = jit;
+#endif
+                snprintf(code, sizeof code, "globalThis.TURNS = %d; %s globalThis.rows = Array.from({ length: ROWS }, (_, i) => %s); undefined", turns[t], cases[c].before, cases[c].row);
+                js(code);
+                int layouts = layouts_of_rows();
+                CHECK(layouts <= 6);
+                if (layouts > 6)
+                    printf("     case %zu, %d turns: %d layouts\n", c, turns[t], layouts);
+                CHECK(holds("rows.every((row, i) => (row.id ?? i) === i && row.s0 === 0 && row['y' + (TURNS - 1)] !== undefined && Object.keys(row).join() === Object.keys(rows[0]).join())"));
+            }
+#ifdef LOKMA_JIT
+    t2_enabled = false;
+#endif
+    js("delete globalThis.a; delete globalThis.b; delete globalThis.rows; undefined");
+}
+
 /// The caches of the JIT keep a few of the layouts that the objects have left behind, and not each of them.
 static void little_is_kept(void)
 {
@@ -213,6 +262,41 @@ static void little_is_kept(void)
 #endif
 }
 
+static bool is_alive(const JSShape *shape)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->gc_obj_list)
+        if (list_entry(el, JSGCObjectHeader, link) == &shape->header)
+            return true;
+    return false;
+}
+
+/// What is known of a copy goes when its layout is freed, made larger or made smaller, or a layout that comes to the same address would be taken for it.
+static void what_is_known_belongs_to_the_living(void)
+{
+    static const char *const ends[] = {
+        "undefined",
+        "for (const o of all) for (let i = 0; i < 600; i++) o['later' + i] = i; undefined",
+        "for (const o of all) for (const k of Object.keys(o).slice(0, -20)) delete o[k]; undefined",
+        "for (const o of all) Object.freeze(o); undefined",
+        "for (const o of all) Object.setPrototypeOf(o, null); undefined",
+        "all.length = 1; undefined",
+        "all = []; undefined",
+    };
+    int known = 0;
+    for (size_t i = 0; i < countof(ends); i++) {
+        js("globalThis.all = Array.from({ length: 5 }, () => ({})); for (let i = 0; i < 230; i += 3) for (const o of all) for (let j = i; j < i + 3; j++) o['n' + j] = j; for (const o of [...all]) all.push({ ...o, more: 1 }, { ...o, other: 1 }); undefined");
+        js(ends[i]);
+        for (size_t k = 0; k < countof(rt->copied_shapes); k++)
+            if (rt->copied_shapes[k].shape) {
+                CHECK(is_alive(rt->copied_shapes[k].shape));
+                known++;
+            }
+    }
+    CHECK(known > 0);
+    js("delete globalThis.all; undefined");
+}
+
 /// What a large object goes through behind the bound: deleted, frozen, copied, asked for its names, a prototype.
 static void a_large_one_is_an_object_like_others(void)
 {
@@ -229,6 +313,8 @@ RUN_TESTS(
     { "a wide row leaves the known steps seldom", a_wide_row_leaves_the_known_steps_seldom },
     { "copies share", copies_share },
     { "rows of a state share", rows_of_a_state_share },
+    { "rows of two states share", rows_of_two_states_share },
     { "little is kept", little_is_kept },
+    { "what is known belongs to the living", what_is_known_belongs_to_the_living },
     { "a large one is an object like others", a_large_one_is_an_object_like_others }
 )
