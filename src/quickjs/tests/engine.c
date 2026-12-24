@@ -2253,7 +2253,89 @@ static void names_what_a_literal_lacks(void)
     CHECK(holds("toldOf('\"use strict\"; eval++') === \"Cannot modify 'eval' in strict mode.\""));
 }
 
+/// Whether the sums of the runtime are what the buffers of the heap say, asked one by one.
+static bool sums_of_the_buffers_are_right(void)
+{
+    size_t bytes = 0, foreign = 0;
+    struct list_head *el;
+    list_for_each(el, &rt->gc_obj_list) {
+        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
+        JSObject *object = (JSObject *)header;
+        if (JS_GC_TYPE(header) == JS_GC_OBJ_TYPE_JS_OBJECT && (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) && object->u.array_buffer) {
+            const JSArrayBuffer *buffer = object->u.array_buffer;
+            bytes += buffer->byte_length;
+            if (buffer->realloc_func != js_array_buffer_realloc || (buffer->shared && rt->sab_funcs.sab_alloc))
+                foreign += buffer->byte_length;
+        }
+    }
+    return bytes - foreign == rt->buffer_bytes[0] && foreign == rt->buffer_bytes[1];
+}
+
+static void *resize_foreign(JSRuntime *of, void *opaque, void *data, size_t size)
+{
+    ++*(int *)opaque;
+    if (size)
+        return realloc(data, size);
+    free(data);
+    return NULL;
+}
+
+/// The sums that the runtime keeps are what a walk through the heap finds, whatever happens to a buffer, and also if there is no memory in the middle of it.
+static void the_sum_of_the_buffers_is_right(void)
+{
+    static const char source[] =
+        "(() => { const kept = Array.from({ length: 24 }), last = (b, n) => b.byteLength ? n % b.byteLength : 0; return ["
+        "(i, n) => { kept[i] = new ArrayBuffer(n); }, (i, n) => { kept[i] = new ArrayBuffer(n, { maxByteLength: 2 * n }); }, (i, n) => { kept[i] = new SharedArrayBuffer(n); },"
+        "(i, n) => { kept[i] = new SharedArrayBuffer(n, { maxByteLength: 3 * n }); }, (i, n) => { kept[i] = new Uint8Array(n).buffer; }, (i, n) => { kept[i] = new Float64Array(n % 64).buffer; },"
+        "(i, n) => { kept[i]?.resize(n); }, (i, n) => { kept[i]?.grow(n); }, (i, n) => { kept[i] = kept[i]?.transfer(); }, (i, n) => { kept[i]?.transfer(n); }, (i, n) => { kept[i] = kept[i]?.transferToFixedLength(n); },"
+        "(i, n) => { kept[i] = kept[i]?.transferToImmutable?.(n); }, (i, n) => { kept[(i + 1) % 24] = kept[i]?.slice(last(kept[i], n)); }, (i, n) => { kept[i] = undefined; },"
+        "(i, n) => { const ring = { buffer: kept[i], view: kept[i] && new Uint8Array(kept[i]) }; ring.ring = ring; kept[i] = undefined; }, (i, n) => { kept[i]?.transfer({ valueOf() { kept[i]?.resize?.(1); return n; } }); },"
+        "(i, n) => { new ArrayBuffer(2 ** 40); }, (i, n) => { new Uint8Array({ length: n % 100, 0: 1 }); }, (i, n) => { Uint8Array.from([1, 2, 3]).subarray(1); }, (i, n) => kept[i], (i, n) => kept[i]"
+        "]; })()";
+    JSValue steps = JS_Eval(ctx, source, strlen(source), "buffers.js", JS_EVAL_TYPE_GLOBAL), foreign = JS_NewObject(ctx);
+    uint32_t seed = 7, count = 0;
+    int wrong = 0, refused = 0, freed = 0;
+    JS_FreeValue(ctx, js_dup(steps));
+    JSValue length = JS_GetPropertyStr(ctx, steps, "length");
+    count = JS_VALUE_GET_INT(length);
+    CHECK(count == 21 && sums_of_the_buffers_are_right());
+    for (int turn = 0; turn < 20000; turn++) {
+        uint32_t kind, room;
+        seed = seed * 1103515245 + 12345;
+        kind = (seed >> 16) % count;
+        JSValue step = JS_GetPropertyUint32(ctx, steps, kind);
+        JSValue arguments[] = { JS_NewInt32(ctx, (seed >> 8) % 24), JS_NewInt32(ctx, (seed >> 13) % 5000) };
+        room = (seed >> 5) % 4 ? 0 : (seed >> 9) % 700;
+        if (room)
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue r = JS_Call(ctx, step, JS_UNDEFINED, 2, vc(arguments));
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(r)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            refused++;
+        } else if (kind == count - 1 && JS_IsObject(r)) {
+            JS_DetachArrayBuffer(ctx, r);
+        } else if (kind == count - 2) {
+            uint8_t *data = calloc(1, 300);
+            uint64_t most = 600;
+            JSValue made = turn & 1 ? JS_NewArrayBuffer(ctx, data, 300, 0, resize_foreign, &freed, false) : js_array_buffer_constructor3(ctx, JS_UNDEFINED, 300, &most, JS_CLASS_ARRAY_BUFFER, data, resize_foreign, &freed, false);
+            JS_SetPropertyUint32(ctx, foreign, turn % 9, made);
+        }
+        JS_FreeValue(ctx, r);
+        JS_FreeValue(ctx, step);
+        if (turn % 1000 == 999)
+            JS_RunGC(rt);
+        wrong += !sums_of_the_buffers_are_right();
+    }
+    CHECK(!wrong && refused > 1000 && freed > 100);
+    JS_FreeValue(ctx, foreign);
+    JS_FreeValue(ctx, steps);
+    JS_RunGC(rt);
+    CHECK(sums_of_the_buffers_are_right());
+}
+
 RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
+    { "the sum of the buffers is right", the_sum_of_the_buffers_is_right },
     { "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },

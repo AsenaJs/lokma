@@ -473,6 +473,9 @@ struct JSRuntime {
     JSModuleDef *importing_module;
     JSCollectionHook *collection_hook;
     JSFreeHook *free_hook;
+    /// The lengths of all buffers that live: first of those whose memory the allocator of the engine holds, then of all others, shared ones too. js_count_buffer()
+    /// keeps them right.
+    size_t buffer_bytes[2];
     int counts_blocks;
     JSCountedScript **counted;
     int counted_count, counted_size;
@@ -1095,6 +1098,8 @@ typedef struct JSArrayBuffer {
     uint8_t detached;
     uint8_t immutable;
     uint8_t shared; /* if shared, the array buffer cannot be detached */
+    /// Whether the memory comes from somewhere else than the allocator of the engine.
+    bool is_foreign;
     uint8_t *data; /* NULL if detached */
     uint32_t pin_count;
     struct list_head array_list;
@@ -67199,6 +67204,12 @@ static uint8_t const typed_array_size_log2[JS_TYPED_ARRAY_COUNT] = {
     1, 2, 3                 // Float16Array, Float32Array, Float64Array
 };
 
+/// The length of a buffer changes by `change`. Whoever writes a `byte_length` calls this.
+static inline void js_count_buffer(JSRuntime *rt, const JSArrayBuffer *abuf, int64_t change)
+{
+    rt->buffer_bytes[abuf->is_foreign] += change;
+}
+
 static JSValue js_array_buffer_constructor3(JSContext *ctx,
                                             JSValueConst new_target,
                                             uint64_t len, uint64_t *max_len,
@@ -67247,6 +67258,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     abuf->pin_count = 0;
     abuf->byte_length = len;
     abuf->max_byte_length = max_len ? *max_len : -1;
+    abuf->is_foreign = false;
     if (alloc_flag) {
         if (class_id == JS_CLASS_SHARED_ARRAY_BUFFER &&
             rt->sab_funcs.sab_alloc) {
@@ -67258,6 +67270,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
             if (!abuf->data)
                 goto fail;
             memset(abuf->data, 0, sab_alloc_len);
+            abuf->is_foreign = true;
         } else {
             /* the allocation must be done after the object creation */
             abuf->data = js_mallocz(ctx, max_int(len, 1));
@@ -67277,6 +67290,8 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
                 goto fail;
             realloc_func = js_array_buffer_realloc;
         }
+        if (unlikely(realloc_func != js_array_buffer_realloc || class_id != JS_CLASS_ARRAY_BUFFER))
+            abuf->is_foreign = realloc_func != js_array_buffer_realloc || rt->sab_funcs.sab_alloc;
     }
     init_list_head(&abuf->array_list);
     abuf->detached = false;
@@ -67287,6 +67302,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     if (alloc_flag && buf)
         memcpy(abuf->data, buf, len);
     JS_SetOpaqueInternal(obj, abuf);
+    js_count_buffer(rt, abuf, len);
     return obj;
  fail:
     JS_FreeValue(ctx, obj);
@@ -67413,6 +67429,7 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
     struct list_head *el, *el1;
 
     if (abuf) {
+        js_count_buffer(rt, abuf, -(int64_t)abuf->byte_length);
         /* The ArrayBuffer finalizer may be called before the typed
            array finalizers using it, so abuf->array_list is not
            necessarily empty. */
@@ -67553,6 +67570,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
         abuf->opaque = NULL;
     }
     abuf->data = NULL;
+    js_count_buffer(ctx->rt, abuf, -(int64_t)abuf->byte_length);
     abuf->byte_length = 0;
     abuf->detached = true;
 
@@ -67742,6 +67760,7 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
     }
     /* neuter the source */
     abuf->data = NULL;
+    js_count_buffer(ctx->rt, abuf, -(int64_t)old_len);
     abuf->byte_length = 0;
     abuf->detached = true;
     abuf->realloc_func = NULL;
@@ -67751,6 +67770,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
                                        JS_CLASS_ARRAY_BUFFER, bs,
                                        realloc_func, opaque,
                                        /*alloc_flag*/false);
+    if (JS_IsException(ret) && realloc_func)
+        realloc_func(ctx->rt, opaque, bs, 0);
 fini:
     if (magic == JS_ARRAY_BUFFER_TRANSFER_TO_IMMUTABLE) {
         if (JS_IsException(ret))
@@ -67799,6 +67820,7 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
         // throw a TypeError in thread B as the spec says we should,
         // instead both threads get their own view of the backing memory,
         // 2 bytes big in A, and 1 byte big in B
+        js_count_buffer(ctx->rt, abuf, len - abuf->byte_length);
         abuf->byte_length = len;
     } else {
         // the ArrayBuffer cannot be resizable without a way to resize it,
@@ -67810,6 +67832,7 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
             return JS_ThrowOutOfMemory(ctx);
         if (len > abuf->byte_length)
             memset(&data[abuf->byte_length], 0, len - abuf->byte_length);
+        js_count_buffer(ctx->rt, abuf, len - abuf->byte_length);
         abuf->byte_length = len;
         abuf->data = data;
     }

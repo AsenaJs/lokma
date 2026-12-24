@@ -124,6 +124,8 @@ typedef struct LkRuntime {
     JSClassID module_env_class;
     LkInstance *dead;
     LkInstance *ending;
+    /// The living objects of the generated classes that say how much memory they hold, by `LkInstance.reporting`.
+    struct list_head reporting;
     LkClass *classes;
     LkAfterCall *after_call;
     /// The last long string that native code asked for and what it got, until the outermost scope closes: a text that a
@@ -157,6 +159,8 @@ struct LkClass {
 };
 
 struct LkInstance {
+    /// Its place in `LkRuntime.reporting`, for an object of a generated class that says how much memory it holds.
+    struct list_head reporting;
     LkValue died_as;
     void *native;
     LkValue wrapper;
