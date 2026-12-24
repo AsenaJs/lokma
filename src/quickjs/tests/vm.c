@@ -837,6 +837,21 @@ static void a_lazy_property_is_found_after_an_ordinary_object(void)
     js("delete globalThis.reads; delete globalThis.plain; delete globalThis.parent; delete globalThis.child; delete globalThis.kept");
 }
 
+static void a_lazy_object_lists_in_the_order_of_reading(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "a", LK_LAZY_TEXT, JS_PROP_C_W_E, .text = "1" },
+        { "b", LK_LAZY_TEXT, JS_PROP_C_W_E, .text = "2" },
+        { "c", LK_LAZY_TEXT, JS_PROP_C_W_E, .text = "3" },
+    };
+    LkValue read = js("globalThis.read = {}");
+    CHECK(lk_lazy_define(ctx, lk_decode(read), properties, countof(properties)) == 0);
+    CHECK(lk_lazy_list_as_read(ctx, lk_decode(read), "Read") == 0);
+    CHECK(holds("read.c === '3' && Reflect.ownKeys(read).map(String).join() === 'c,a,b,Symbol(Symbol.toStringTag)'"));
+    CHECK(holds("read.b === '2' && Object.keys(read).join() === 'c,a,b' && String(read) === '[object Read]'"));
+    js("delete globalThis.read");
+}
+
 static LkValue define_one_more(JSContext *ctx)
 {
     return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
@@ -1835,6 +1850,7 @@ static const LkTest tests[] = {
     { "self is an accessor", self_is_an_accessor },
     { "a live property stays live", a_live_property_stays_live },
     { "a lazy property is found after an ordinary object", a_lazy_property_is_found_after_an_ordinary_object },
+    { "a lazy object lists in the order of reading", a_lazy_object_lists_in_the_order_of_reading },
     { "making a property may change the object", making_a_property_may_change_the_object },
     { "tells whether a value is made", tells_whether_a_value_is_made },
     { "accessors show their functions", accessors_show_their_functions },

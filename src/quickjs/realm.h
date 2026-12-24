@@ -121,6 +121,11 @@ typedef struct LkLazyProperty {
 /// the same name. They are listed after its other properties. `properties` is constant data. Returns -1 on exception.
 int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *properties, uint32_t count);
 
+/// From now on `object`, which has lazy properties, lists those that were read in the order of the first read, then
+/// the others in their order, which a listing counts as their read. It gets `tag` as `Symbol.toStringTag`, listed after
+/// the names. Returns -1 on exception.
+int lk_lazy_list_as_read(JSContext *ctx, JSValueConst object, const char *tag);
+
 /// Whether `object`, which has lazy properties, has a LK_LAZY_ACCESSOR of that name. Makes nothing.
 bool lk_lazy_is_accessor(JSContext *ctx, JSValueConst object, JSAtom name);
 
