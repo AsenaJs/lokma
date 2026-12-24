@@ -2,20 +2,42 @@
 "use strict";
 
 const { spawn } = require("child_process");
+const { accessSync, existsSync, constants: fsConstants } = require("fs");
 const { constants } = require("os");
 const { isatty } = require("tty");
 const { find, cannotStart } = require("../lib/find");
+
+const loaders = { x64: "/lib64/ld-linux-x86-64.so.2", arm64: "/lib/ld-linux-aarch64.so.1" };
 
 function fail(message) {
   console.error(message);
   process.exitCode = 1;
 }
 
+function replaceNode(path, args) {
+  if (typeof process.execve !== "function" || process.channel) return;
+  if (process.platform === "linux" && !existsSync(loaders[process.arch])) return;
+  const { emitWarning } = process;
+  try {
+    accessSync(path, fsConstants.X_OK);
+    process.emitWarning = () => {};
+    process.execve(path, [path, ...args], process.env);
+  } catch {
+    process.emitWarning = emitWarning;
+  }
+}
+
 function start() {
   const { path, problem } = find();
   if (problem) return fail(problem);
+  const args = process.argv.slice(2);
+  replaceNode(path, args);
 
-  const fromTerminal = isatty(0);
+  const channel = process.channel;
+  const options = channel
+    ? { stdio: ["inherit", "inherit", "inherit", channel.fd], env: { ...process.env, NODE_CHANNEL_FD: "3" } }
+    : { stdio: "inherit" };
+  const fromTerminal = isatty(0) || isatty(1) || isatty(2);
   let child;
   const listeners = ["SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2"].map(signal => {
     const listener = () => {
@@ -30,11 +52,12 @@ function start() {
   };
 
   try {
-    child = spawn(path, process.argv.slice(2), { stdio: "inherit" });
+    child = spawn(path, args, options);
   } catch (error) {
     stopListening();
     return fail(cannotStart(path, error));
   }
+  if (channel) process.disconnect();
   child.on("error", error => {
     if (child.pid !== undefined) return;
     stopListening();
