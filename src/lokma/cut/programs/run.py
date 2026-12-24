@@ -1,7 +1,7 @@
 """Runs the cases of the cut set against a Lokma binary, see README.md beside this file.
 
     . $LOKMA/tools/env.sh
-    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark] [--minify]
+    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark] [--minify] [--also=<options>]
         [--tsv <file>]
 
 The tables and the programs of a part are read once, at the start, and each case runs on a copy of that in
@@ -120,11 +120,12 @@ def read_cases(parts):
 
 
 class Runner:
-    def __init__(self, lokma, bun, mark, minify, root):
+    def __init__(self, lokma, bun, mark, minify, also, root):
         self.lokma = lokma
         self.bun = bun
         self.mark = mark
         self.minify = minify
+        self.also = also
         self.root = root
         self.stock_answers = {}
         self.folders_lock = threading.Lock()
@@ -167,6 +168,7 @@ class Runner:
                 "--compile",
                 "--sealed",
                 *(["--minify"] if self.minify else []),
+                *self.also,
                 *[word for word in shlex.split(case.flags) if not word.startswith("./")],
                 "./" + case.program,
                 *[word for word in shlex.split(case.flags) if word.startswith("./")],
@@ -362,6 +364,7 @@ def main():
     parser.add_argument("--only", help="only the cases with this name")
     parser.add_argument("--mark", action="store_true", help="build with LOKMA_CUT=mark")
     parser.add_argument("--minify", action="store_true", help="build with --minify")
+    parser.add_argument("--also", default="", help="more options for every build, such as --also=--no-compile-autoload-dotenv")
     parser.add_argument("--tsv", help="write all results to this file")
     args = parser.parse_args()
 
@@ -390,7 +393,7 @@ def main():
             cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]
         if not cases:
             sys.exit("no case")
-        runner = Runner(lokma, bun, args.mark, args.minify, root)
+        runner = Runner(lokma, bun, args.mark, args.minify, shlex.split(args.also), root)
         outcomes = []
         pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
         try:

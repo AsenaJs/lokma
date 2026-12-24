@@ -35,6 +35,13 @@ pub(crate) fn has_transpiler() -> bool {
     HAS_TRANSPILER.load(Ordering::Relaxed)
 }
 
+/// To be called before the transpiler of the program is configured, which the resolver needs too.
+pub(crate) fn tell_whether_defines_are_read() {
+    if !has_transpiler() {
+        bun_bundler::lokma_defines::say_that_nobody_reads_them();
+    }
+}
+
 /// Ends a program that finds options in `BUN_OPTIONS`, `count` words of them, and has no parser for them. The build keeps
 /// the parser for `--compile-exec-argv`, whose options are in the executable.
 ///
