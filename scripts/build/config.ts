@@ -1279,6 +1279,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     assert(!darwin || (partial.macosSdk ?? process.env.MACOS_SDK_PATH), "os=darwin needs --macos-sdk or MACOS_SDK_PATH", {
       hint: "The path of an SDK that is installed, as `xcrun --show-sdk-path` prints it. This build downloads none",
     });
+    assert(partial.staticSqlite ?? true, "engine=quickjs links SQLite in: it can't be combined with staticSqlite=false");
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
     for (const option of ["jit", "webAssembly", "shadowRealm", "hardened", "fuzzilli"] as const) {
       assert(!(partial[option] ?? false), `engine=quickjs can't be combined with ${option}=true`);
@@ -1565,6 +1566,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
       !asan &&
       !valgrind &&
       linksWithLld({ darwin, crossTarget }) &&
+      !(darwin && engine === "quickjs") &&
       host.os !== "windows",
     relr: partial.relr ?? false,
     pgoGenerate,
