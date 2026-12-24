@@ -117,6 +117,8 @@ typedef struct T2Evaluation {
     int modes;
     int work;
     int shape_count, value_count, ref_count;
+    /// It met a large layout that may not be counted now (t2_may_count).
+    bool is_refused;
     T2ShapeSeen shapes[T2_MOST_LOOKED];
     T2ValueSeen values[T2_MOST_LOOKED];
     T2ValueSeen refs[T2_MOST_LOOKED];
@@ -189,6 +191,10 @@ static T2_SMALL bool t2_note_shape(T2Evaluation *e, JSObject *p)
             return true;
     if (e->shape_count == T2_MOST_LOOKED || (p->shape->prop_count > T2_LARGEST_SHAPE && p != JS_VALUE_GET_OBJ(e->ctx->global_obj) && p != JS_VALUE_GET_OBJ(e->ctx->global_var_obj)))
         return false;
+    if (!t2_may_count(e->ctx->rt, p->shape, 1)) {
+        e->is_refused = true;
+        return false;
+    }
     e->shapes[e->shape_count++] = (T2ShapeSeen){ p, p->shape };
     return true;
 }
@@ -511,8 +517,30 @@ answered:
 typedef struct T2LookState {
     T2Looks *looks;
     bool is_closed;
+    /// The names of large layouts that places were allowed to count since the last full collection, less what questions have paid off.
+    uint32_t owed;
 } T2LookState;
 static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
+
+/// So many names of large layouts may be copied between two full collections without anybody having paid for them. That is enough for a program
+/// whose large objects stay as they are, and takes a fraction of a millisecond.
+#ifndef T2_NAMES_OWED
+#define T2_NAMES_OWED 64000
+#endif
+/// So many names are paid off by a question that goes the long way because of a refusal. Copying them takes about as long as the question.
+enum { T2_NAMES_PAID = 16 };
+
+/// Whether the copy of so many names can be afforded, and then it is written down. Otherwise the question that asks for it pays a part off.
+static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names)
+{
+    T2LookState *state = t2_look_state(rt);
+    if (!state->owed || (uint64_t)state->owed + names <= T2_NAMES_OWED) {
+        state->owed += names;
+        return true;
+    }
+    state->owed -= min_uint32(state->owed, T2_NAMES_PAID);
+    return false;
+}
 
 /// Takes the answer at `place` out of the table. It has left the table before anything of it is let go, because that can run a script.
 static T2_SMALL void t2_drop_answer(JSRuntime *rt, T2Looks *looks, T2Answer **place)
@@ -556,6 +584,8 @@ static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
     if (!state || state->is_closed)
         return false;
     state->is_closed = true;
+    if (gives_back)
+        state->owed = 0;
     if (state->looks) {
         for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
             while (state->looks->slots[slot])
@@ -727,6 +757,8 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
             code->look_modes = (code->look_modes & ~(3 << 2 * i)) | mode << 2 * i;
     }
     is_known &= code->is_worth_looking;
+    if (unlikely(e.is_refused))
+        return false;
     if (!t2_miss(rt, code, is_known ? 1 : T2_FOR_NOTHING) || !is_known)
         return false;
     values = e.ref_count + e.value_count;
