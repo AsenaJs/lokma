@@ -2,13 +2,14 @@
 //! code, so it is no part of the promise that `--sealed` makes. The engine parses the text.
 
 use bun_ast::Loader;
+use bun_bundler::options::ImportSuffix;
 use bun_core::strings;
 use bun_jsc::resolved_source::Tag;
 use bun_jsc::{ErrorableResolvedSource, ResolvedSource};
 
 /// The module for the JSON file at the absolute path `specifier`, with or without a query behind it. None for any other file,
 /// for one that cannot be read, and if the program asks for something else than its data: `type` is what an import has in
-/// `with`, `loader` what it is forced to.
+/// `with`, `loader` what it is forced to, and `?raw` or `?url` counts where there is no `type`.
 pub(crate) fn load(
     specifier: &bun_core::String,
     r#type: Option<&bun_core::String>,
@@ -16,7 +17,8 @@ pub(crate) fn load(
 ) -> Option<ErrorableResolvedSource> {
     let specifier_utf8 = specifier.to_utf8();
     let path = specifier_utf8.slice();
-    let path = strings::split_once_char(path, b'?').map_or(path, |(path, _)| path);
+    let query = strings::index_of_char_usize(path, b'?').unwrap_or(path.len());
+    let (path, query) = path.split_at(query);
     if !path.starts_with(b"/") {
         return None;
     }
@@ -29,7 +31,8 @@ pub(crate) fn load(
         (None, Some(loader)) => loader,
         (None, None) => loader_of_name(bun_paths::basename(path))?,
     };
-    if !matches!(loader, Loader::Json | Loader::Jsonc) {
+    let asks_for_more = r#type.is_none() && ImportSuffix::find(query, Some(loader)).is_some();
+    if asks_for_more || !matches!(loader, Loader::Json | Loader::Jsonc) {
         return None;
     }
     let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
@@ -62,6 +65,7 @@ fn loader_of_name(name: &[u8]) -> Option<Loader> {
 fn blank_comments(text: &mut [u8]) -> bool {
     let mut comma = None;
     let mut has_value = false;
+    let mut is_behind_value = false;
     let mut at = 0;
     while let Some(&byte) = text.get(at) {
         let rest = &text[at..];
@@ -101,7 +105,8 @@ fn blank_comments(text: &mut [u8]) -> bool {
             _ => {}
         }
         if !byte.is_ascii_whitespace() {
-            comma = (byte == b',').then_some(at);
+            comma = (byte == b',' && is_behind_value).then_some(at);
+            is_behind_value = !matches!(byte, b',' | b'[' | b'{' | b':');
             has_value = true;
         }
         at += 1;
@@ -121,6 +126,10 @@ mod tests {
             (r#"{/*x*/"a":[1,2,],}"#, Some(r#"{     "a":[1,2 ] }"#)),
             (r#"{"a":"//\",}/*"}"#, Some(r#"{"a":"//\",}/*"}"#)),
             ("[1]//", Some("[1]  ")),
+            ("[,]", Some("[,]")),
+            ("{,}", Some("{,}")),
+            ("[1,,]", Some("[1,,]")),
+            ("[[],]", Some("[[] ]")),
             ("{'a':1}", None),
             ("[1]/*", None),
             (" // one", None),

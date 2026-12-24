@@ -104,18 +104,15 @@ fn name_of_export(member: &[u8]) -> Option<&[u8]> {
     (!name.is_empty() && name != b"__esModule" && name.iter().all(is_name)).then_some(name)
 }
 
-/// The beginning of a method, a getter or a setter of a class as in its text, without what only its body needs, and its
-/// name.
+/// The beginning of a method, a getter or a setter of a class as in its text, without its parameters, and its name. An
+/// `async` one stays that: it rejects, and prints itself, as the whole one does.
 fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let (mut head, mut rest) = (Vec::new(), member);
-    for word in [&b"static "[..], b"get ", b"set "] {
+    for word in [&b"static "[..], b"async ", b"async*", b"*", b"get ", b"set "] {
         if let Some(behind) = rest.strip_prefix(word) {
             head.extend_from_slice(word);
             rest = behind;
         }
-    }
-    if rest.starts_with(b"async*") {
-        rest = &rest[5..];
     }
     let name = name_of_export(rest)?;
     head.extend_from_slice(name);
@@ -1051,9 +1048,11 @@ pub(crate) mod tests {
     fn a_method_that_is_left_out_says_its_name() {
         for (member, stub) in [
             ("run(store){return 1}", "run()"),
-            ("async*glob(){}", "glob()"),
-            ("async *glob(){}", "glob()"),
-            ("async close(){}", "close()"),
+            ("async*glob(){}", "async*glob()"),
+            ("async *glob(){}", "async *glob()"),
+            ("async close(){}", "async close()"),
+            ("*all(){}", "*all()"),
+            ("static async close(a){}", "static async close()"),
             ("static bind(fn){}", "static bind()"),
             ("get size(){return 1}", "get size()"),
             ("static get size(){return 1}", "static get size()"),
@@ -1088,7 +1087,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             String::from_utf8(builtin.text(&[true, false])).unwrap(),
-            "(function(){class A{\nstays(){}\nstatic goes(){return $leftOutMethod(\"goes\")}}\n\
+            "(function(){class A{\nstays(){}\nstatic async goes(){return $leftOutMethod(\"goes\")}}\n\
              function $leftOutMethod(name){throw new TypeError(name+\" of node:some was left out of this executable. To \
              keep it, build with --keep=w:\"+name)}\n})"
         );

@@ -10,6 +10,7 @@
 #
 # The start sets up what a transpiler would need, and makes none.
 always	^<?bun_bundler::(options_impl|analyze_transpiled_module)::|^<bun_bundler::entry_points::ServerEntryPoint>::generate$
+always	^<bun_bundler::options::ImportSuffix>::find$
 always	^<bun_bundler::transpiler::Transpiler>::prepare\b
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<bun_bundler::transpiler::Transpiler>::|^bun_bundler::transpiler::resolver_bundle_options_subset$
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<?bun_js_parser::defines::|^<bun_js_parser::parser::Runtime::Features>::init_bundler_feature_flags$
@@ -42,7 +43,7 @@ build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^<?&?\[?bun_(js_print
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^mod:(loadAndResolvePluginsForServe|runSetupFunction)$
 never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
-never	^<?bun_runtime::(bake::|test_runner::(?!timers))
+never	^<?bun_runtime::(bake::(?!dev_server::http::(is_allowed_host_header|has_domain_suffix|host_without_port)\b)|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
 never	^lokma_command_line_use$
 never	^<bun_resolver::compiled_program::CompiledProgram>::|^<?bun_standalone_graph::compiled_program::(read|try_read|add_source_directories)\b|bun_jsc::compiled_program::use_image::\{closure

@@ -12,7 +12,10 @@ standard output and exit code:
                 its output is not that of the stock `bun`; a limit is named by "was left out of this executable",
                 "--trim removed the feature it needs", "it isn't in this executable", `ERR_FEATURE_REMOVED` or
                 `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in what it prints of one that it caught
-    differs     anything else, "no end" (ten seconds) and a failed build among it
+    refused     the build ends because the program needs the command line of Bun
+    differs     anything else
+
+A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects.
 
 No program can reach a database of this computer: each runs in a network of its own (`LIMIT_NET=0`), has
 `DATABASE_URL` and `REDIS_URL` set to a port where nothing listens, and no other variable with an address of a
@@ -49,6 +52,8 @@ LIMITS = (
 NO_DATABASE = {"DATABASE_URL": "postgres://u:p@127.0.0.1:1/d", "REDIS_URL": "redis://127.0.0.1:1"}
 ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY)\w*URL")
 FOLDER_PREFIX = "lokma-cut-"
+REFUSAL = "which needs the command line of Bun"
+EXPECTED = ("same", "error", "refused", "red:same", "red:error")
 AT_ONCE = 4
 RUN_SECONDS = 10
 BUILD_SECONDS = 60
@@ -99,6 +104,8 @@ def read_cases(parts):
                     continue
                 if len(row) < 6:
                     sys.exit(f"{part}/{table}: a line with {len(row)} columns: {row}")
+                if row[4] not in EXPECTED:
+                    sys.exit(f"{part}/{table}: {row[0]} expects {row[4]}, not one of {', '.join(EXPECTED)}")
                 cases.append(Case(part, *row[:6], row[6] if len(row) > 6 else ""))
     return cases
 
@@ -149,8 +156,9 @@ class Runner:
                 "build",
                 "--compile",
                 "--sealed",
-                *shlex.split(case.flags),
+                *[word for word in shlex.split(case.flags) if not word.startswith("./")],
                 "./" + case.program,
+                *[word for word in shlex.split(case.flags) if word.startswith("./")],
                 "--outfile",
                 str(program),
             ],
@@ -248,7 +256,8 @@ def first_error(err, out):
 
 def judge(case, build, cut, stock):
     if cut is None:
-        came, code, stock_code = "build failed", str(build.code), "-"
+        came = "refused" if REFUSAL in build.err else "build failed"
+        code, stock_code = str(build.code), "-"
         error = first_error(build.err, build.out)
     else:
         code, stock_code = str(cut.code), str(stock.code)
@@ -270,8 +279,10 @@ def judge(case, build, cut, stock):
                 error = first_error(line, b"")
         else:
             came = "differs"
-    if case.expected == "red":
-        result = "repaired" if came == "same" else "still red"
+    if came not in ("same", "error", "differs", "refused"):
+        result = "wrong"
+    elif case.expected.startswith("red:"):
+        result = "repaired" if came == case.expected.removeprefix("red:") else "still red"
     else:
         result = "as expected" if came == case.expected else "wrong"
     return Outcome(case, result, came, code, stock_code, error)
