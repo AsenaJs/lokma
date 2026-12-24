@@ -3111,6 +3111,20 @@ pub mod bv2_impl {
             Ok(())
         }
 
+        fn enqueue_forked_files(&mut self) -> Result<(), Error> {
+            loop {
+                let mut has_new = false;
+                for file in crate::lokma_forked::named_files(self) {
+                    let added = self.enqueue_unmatched_entry_point(&file)?;
+                    has_new |= matches!(added, EntryPointModule::New);
+                }
+                if !has_new {
+                    return Ok(());
+                }
+                self.wait_for_parse();
+            }
+        }
+
         #[optimize(size)]
         fn enqueue_declined_entry_point(&mut self, entry_point: &[u8], slot: u32) {
             if let Some(glob) = self.globs_at_plugins.iter().position(|it| it.0 == slot) {
@@ -4006,6 +4020,7 @@ pub mod bv2_impl {
 
             // Like `run_from_js_in_new_thread`: drain the pool, then report entry point errors.
             this.wait_for_parse();
+            this.enqueue_forked_files()?;
             this.dump_pool_stats("parse");
 
             *minify_duration = (((bun_core::time::nano_timestamp() as i64)
