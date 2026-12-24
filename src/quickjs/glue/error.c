@@ -2550,7 +2550,7 @@ void JSC__JSObject__addErrorInfo(LkValue object, JSContext *ctx)
         error_position_of(ctx, frame, &line, &column);
         if (i)
             string_buffer_putc8(&text, '\n');
-        if (frame->is_async)
+        if (frame->is_async && error_has_text(name))
             string_buffer_puts8(&text, "async ");
         if (!JS_IsUndefined(name))
             string_buffer_concat_value(&text, name);

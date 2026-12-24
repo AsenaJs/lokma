@@ -313,12 +313,21 @@ static void native_modules_note_strings(NativeModulesStrings *strings, const JSO
     const JSShape *shape = object->shape;
     const JSShapeProperty *property = get_shape_prop((JSShape *)shape);
     for (int i = 0; i < shape->prop_count; i++) {
-        if (property[i].atom != JS_ATOM_NULL && (property[i].flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
+        if (property[i].atom == JS_ATOM_NULL)
+            continue;
+        int kind = property[i].flags & JS_PROP_TMASK;
+        if (kind == JS_PROP_NORMAL)
             native_modules_note_string(strings, object->prop[i].u.value);
+        else if (kind == JS_PROP_VARREF)
+            native_modules_note_string(strings, *object->prop[i].u.var_ref->pvalue);
     }
     if (object->fast_array && (object->class_id == JS_CLASS_ARRAY || object->class_id == JS_CLASS_ARGUMENTS)) {
         for (uint32_t i = 0; i < object->u.array.count; i++)
             native_modules_note_string(strings, object->u.array.u.values[i]);
+    }
+    if (object->fast_array && object->class_id == JS_CLASS_MAPPED_ARGUMENTS) {
+        for (uint32_t i = 0; i < object->u.array.count; i++)
+            native_modules_note_string(strings, *object->u.array.u.var_refs[i]->pvalue);
     }
 }
 

@@ -497,6 +497,8 @@ static void counts_the_heap(void)
     CHECK(holds("stats.objectTypeCounts.Structure > 0"));
     CHECK(holds("globalThis.held = Array.from({ length: 1000 }, (_, i) => 'held ' + i); jsc.heapStats().objectTypeCounts.string - stats.objectTypeCounts.string >= 1000"));
     CHECK(holds("const before = jsc.heapStats().objectTypeCounts.string; globalThis.again = Array(1000).fill('held ' + 7); jsc.heapStats().objectTypeCounts.string - before < 10"));
+    CHECK(holds("const unpassed = jsc.heapStats().objectTypeCounts.string; globalThis.passed = (function (a) { return arguments })(...Array.from({ length: 1000 }, (_, i) => 'passed ' + i)); jsc.heapStats().objectTypeCounts.string - unpassed >= 1000"));
+    CHECK(holds("const fast = jsc.heapStats().objectTypeCounts.string; Object.defineProperty(passed, 'more', { get() {} }); delete passed[0]; const slow = jsc.heapStats().objectTypeCounts.string; Math.abs(slow - fast) < 10"));
     CHECK(holds("Object.values(stats.objectTypeCounts).every((count, i, all) => !i || count <= all[i - 1])"));
     CHECK(holds("const { Map, Set, string, symbol, BigInt } = stats.protectedObjectTypeCounts; Map === 2 && Set === 1 && string === 1 && symbol === 1 && BigInt === 1"));
     CHECK(holds("Object.keys(stats.protectedObjectTypeCounts)[0] === 'Map' && stats.protectedObjectCount === 7"));

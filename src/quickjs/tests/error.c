@@ -878,6 +878,16 @@ static void a_failed_allocation_can_be_caught(void)
     JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
     IS("(() => { try { new ArrayBuffer(1 << 24) } catch (e) { return e.name + ' ' + e.message } })()", "RangeError Out of memory");
     JS_SetMemoryLimit(rt, 0);
+    js("globalThis.long = 'ab'.repeat(1 << 20)");
+    const char *const searches[] = { "/(?:a|b)*c/.exec(long)", "/(?:a|b)*c/.test(long)", "long.match(/(?:a|b)*c/g)", "long.replace(/(?:a|b)*c/g, '')", "/(?:a|b)*c/g[Symbol.replace](long, '')" };
+    for (size_t i = 0; i < countof(searches); i++) {
+        char source[160];
+        snprintf(source, sizeof(source), "(() => { try { %s } catch (e) { return e.name + ' ' + e.message } })()", searches[i]);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
+        IS(source, "RangeError Out of memory");
+        JS_SetMemoryLimit(rt, 0);
+    }
+    js("delete globalThis.long");
 }
 
 static void makes_an_error_from_its_parts(void)
@@ -917,6 +927,9 @@ static void an_object_gets_the_text_of_javascriptcore(void)
     js("(async function outer() { await (async function inner() { await 1; const o = {}; addInfo(o); globalThis.made = o.stack })() })()");
     jobs();
     IS("made.replace(/:\\d+/g, '').split('\\n').filter(line => line.startsWith('async ')).join('|')", "async outer@test.js");
+    js("(async function outer() { await (async () => { await (async function inner() { await 1; const o = {}; addInfo(o); globalThis.made = o.stack })() })() })()");
+    jobs();
+    IS("made.replace(/:\\d+/g, '').split('\\n').slice(-3).join('|')", "inner@test.js|@test.js|async outer@test.js");
     js("addInfo = undefined");
 }
 
