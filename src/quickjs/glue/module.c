@@ -272,6 +272,7 @@ struct ModuleLoad {
     bool wants_namespace;
     bool holds_mocks;
     JSImportPhase phase;
+    JSAtom importer;
     uint32_t pending;
     ModuleEntry *root;
     ModuleStep *stack;
@@ -690,6 +691,7 @@ static void module_load_release(JSRuntime *rt, ModuleLoad *load)
     JS_FreeValueRT(rt, load->resolve[1]);
     JS_FreeValueRT(rt, load->error);
     JS_FreeValueRT(rt, load->context);
+    JS_FreeAtomRT(rt, load->importer);
     js_free_rt(rt, load->stack);
     js_free_rt(rt, load->visited);
     js_free_rt(rt, load->set);
@@ -4725,7 +4727,11 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
         if (load)
             module_note_entry_evaluation(ctx, load->root);
         state->running++;
+        ModuleEntry *importer = is_import && load->importer != JS_ATOM_NULL ? module_entry_of_key(state, load->importer) : NULL;
+        JSModuleDef *outer = ctx->rt->importing_module;
+        ctx->rt->importing_module = importer ? importer->definition : NULL;
         promise = JS_EvaluateModuleOfPhase(ctx, definition, load ? load->phase : JS_IMPORT_PHASE_EVALUATION);
+        ctx->rt->importing_module = outer;
         if (load && JS_IsObject(promise) && !module_report_completion(ctx, load, promise)) {
             JS_FreeValue(ctx, promise);
             promise = JS_EXCEPTION;
@@ -4903,7 +4909,7 @@ static ModuleLoad *module_load_create(JSContext *ctx, ModuleState *state, Module
     return NULL;
 }
 
-static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *root, JSImportPhase phase, JSValue resolve, JSValue reject)
+static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *root, JSAtom importer, JSImportPhase phase, JSValue resolve, JSValue reject)
 {
     ModuleLoad *load = module_load_create(ctx, state, root, false);
     if (!load) {
@@ -4913,6 +4919,7 @@ static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *ro
     }
     load->wants_namespace = true;
     load->phase = phase;
+    load->importer = JS_DupAtom(ctx, importer);
     load->resolve[0] = resolve;
     load->resolve[1] = reject;
     module_load_advance(ctx, state, load);
@@ -5158,7 +5165,7 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
         entry = module_entry_resolve(ctx, state, argv[3], argv[4], referrer, false);
     if (entry && JS_IsObject(argv[6]))
         module_name_watched_import(ctx, argv[6], entry->key);
-    if (!entry || !module_load_into(ctx, state, entry, phase, js_dup(argv[0]), js_dup(reject))) {
+    if (!entry || !module_load_into(ctx, state, entry, referrer, phase, js_dup(argv[0]), js_dup(reject))) {
         JSValue error = JS_GetException(ctx);
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
         JS_FreeValue(ctx, error);
