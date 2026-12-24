@@ -264,6 +264,13 @@ static void what_defines_a_variable_can_need_everything(void)
         "Object.defineProperties(globalThis, { mine: { value: 1 } })",
         "function own(o) { o[x] } own(Object.defineProperty(globalThis, 'mine', { value: 1 }))",
         "var late; function run() { late(globalThis) } late = x; run()",
+        "import * as a from 'node:util'; a.f(globalThis)",
+        "import * as a from 'node:util'; a.default.f(globalThis)",
+        "import * as a from 'node:util'; const f = a.f; f(globalThis)",
+        "import * as a from 'node:util'; new a.F(globalThis)",
+        "import * as a from 'node:util'; a.f({ all: globalThis })",
+        "import * as a from 'node:util'; a.f(...[globalThis])",
+        "import a from 'node:util'; a.f(globalThis)",
     };
     for (size_t i = 0; i < countof(programs); i++) {
         uses_of(programs[i]);
@@ -1234,6 +1241,24 @@ static void a_listener_for_an_unknown_event_is_told(void)
     CHECK(hears_any_event("const h = { message() {} }; for (const k in h) process.on(k, h[k])"));
     CHECK(hears_any_event("for (const [k, f] of Object.entries({ message() {} })) process.once(k, f)"));
     CHECK(hears_any_event("x(process.on)"));
+    CHECK(hears_any_event("const on = (...a) => process.on(...a); on(y, m => m)"));
+    CHECK(hears_any_event("process.on(...y)"));
+    CHECK(hears_any_event("function on() { process.once(...arguments) } on(y, x)"));
+    CHECK(hears_any_event("import p from 'node:process'; p.addListener(...y)"));
+    CHECK(hears_any_event("import { on } from 'node:process'; on(...y)"));
+    CHECK(hears_any_event("Reflect.apply(process.on, process, y)"));
+    CHECK(hears_any_event("process?.on?.(...y)"));
+    CHECK(!hears_any_event("x.on(...y); process.off(...y); process.emit(...y)"));
+    static const char *const whole[] = {
+        "process.on.apply(process, y)",
+        "process.on.call(process, ...y)",
+        "const on = process.on.bind(process); on(...y)",
+        "process[z](...y)",
+    };
+    for (size_t i = 0; i < countof(whole); i++) {
+        uses_of(whole[i]);
+        HAS("*process");
+    }
     CHECK(!hears_any_event("process.on('exit', x); process.on('message', x)"));
     CHECK(!hears_any_event("x.on(y, z)"));
     CHECK(!hears_any_event("process.emit(x)"));
@@ -1330,6 +1355,16 @@ static void a_loop_over_names_that_can_change_hears_any(void)
         "import { listen } from './a.js'; ['SIGINT'].forEach(listen); const all = ['SIGINT']; all.forEach(listen); all.forEach(s => process.on(s, x))",
         "for (const s of y) process.on(s, x)",
         "for (const s in y) process.on(s, x)",
+        "import * as a from 'node:events'; for (const s in a) process.on(s, x)",
+        "import * as a from 'node:events'; for (const s of a.names) process.on(s, x)",
+        "import * as a from 'node:events'; a.names.forEach(s => process.on(s, x))",
+        "import * as a from 'node:events'; process.on(a.name, x)",
+        "import * as a from 'node:events'; const all = ['SIGINT']; a.f(all); for (const s of all) process.on(s, x)",
+        "import a from 'node:events'; for (const s in a) process.on(s, x)",
+        "const all = { SIGINT: 2 }; all.__proto__ = y; for (const s in all) process.on(s, x)",
+        "const all = { SIGINT: 2, get a() { this[y] = 1 } }; x(all.a); for (const s in all) process.on(s, x)",
+        "const all = { SIGINT: 2, set a(v) { this[v] = 1 } }; all.a = y; for (const s in all) process.on(s, x)",
+        "const all = { SIGINT: 2, get [z]() { this[y] = 1 } }; for (const s in all) process.on(s, x)",
         "export default s => process.on(s, x)",
         "for (const s of JSON.parse(y)) process.on(s, x)",
     };

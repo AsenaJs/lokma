@@ -534,6 +534,13 @@ static void uses_open_object(UsesReader *reader, UsesValue value)
     reader->is_changed = true;
 }
 
+/// A getter or a setter gets the object as its `this` from whoever reads or writes the member, and can add others to it.
+static void uses_note_accessor(UsesReader *reader, UsesValue object, uint8_t flags)
+{
+    if (flags & (OP_DEFINE_METHOD_GETTER | OP_DEFINE_METHOD_SETTER))
+        uses_open_object(reader, object);
+}
+
 /// The object gets a member of this name.
 static void uses_note_field(UsesReader *reader, UsesValue object, JSAtom name)
 {
@@ -1055,6 +1062,8 @@ static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue 
     uses_let_go(walk->reader, value);
     if (object.kind == USES_OBJECT) {
         uses_note_field(walk->reader, object, name);
+        if (uses_atom_is(walk->reader->ctx, name, "__proto__"))
+            uses_open_object(walk->reader, object);
         return;
     }
     walk->reader->replaces_iteration |= uses_atom_is(walk->reader->ctx, name, "forEach");
@@ -1844,6 +1853,7 @@ static bool uses_step(UsesWalk *walk, int position)
         if (uses_takes_options(reader, value))
             uses_note_options(reader, value, uses_other());
         uses_note_borrowed_options(reader, value);
+        uses_note_event(reader, value, uses_other(), uses_other());
         uses_call_method(walk, object, value);
         uses_call(reader, value, uses_other());
         uses_ask_for_locales(reader, value, (UsesArguments){ 0 }, true);
@@ -1864,6 +1874,8 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_define_method:
         uses_note_key(reader, get_u32(at + 1));
         uses_note_field(reader, *uses_top(walk, 1), get_u32(at + 1));
+        if (operation == OP_define_method)
+            uses_note_accessor(reader, *uses_top(walk, 1), at[5]);
         if (!uses_define(walk, 1))
             uses_step_by_table(walk, shape, false);
         return true;
@@ -1874,6 +1886,7 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_define_method_computed:
         if (uses_top(walk, 1)->kind == USES_PLAIN)
             *uses_top(walk, 1) = uses_plain();
+        uses_note_accessor(reader, *uses_top(walk, 2), at[1]);
         if (!uses_define(walk, 2))
             uses_step_by_table(walk, shape, false);
         else
@@ -2788,7 +2801,8 @@ static void uses_let_go_of_exports(UsesReader *reader, const JSModuleDef *defini
 }
 
 /// What a module imports from "process" is the object that the global of that name holds, or one of its properties. `createRequire`
-/// of "module" is known too, as a member of the `module` of CommonJS.
+/// of "module" is known too, as a member of the `module` of CommonJS. No code puts the object of `import * as` into its
+/// variable, so it is entered here as a value that is not known.
 static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *definition)
 {
     for (int i = 0; i < definition->import_entries_count; i++) {
@@ -2797,7 +2811,7 @@ static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *
         bool is_of_module = uses_atom_is(reader->ctx, module, "node:module") || uses_atom_is(reader->ctx, module, "module");
         if (is_of_module && uses_atom_is(reader->ctx, entry->import_name, "createRequire"))
             *reader->first->captured[entry->var_idx] = uses_member(reader, USES_MODULE, entry->import_name);
-        if (is_of_module && entry->import_name == JS_ATOM__star_)
+        if (entry->import_name == JS_ATOM__star_)
             *reader->first->captured[entry->var_idx] = uses_other();
         if (!uses_names_process(reader->ctx, module))
             continue;
