@@ -231,23 +231,11 @@ mod tests {
 
     #[test]
     fn a_language_is_kept_by_its_tag() {
-        let rules = Rules::of_words(&[
-            "locale:*",
-            "locale:de",
-            "locale:nb",
-            "locale:no",
-            "locale:en",
-        ]);
+        let rules = Rules::of_words(&["locale:*", "locale:de", "locale:nb", "locale:no", "locale:en"]);
         let keep = |name: &str| {
             let words = words_to_keep(&rules, name.as_bytes())?;
-            let words = words
-                .into_iter()
-                .map(|word| String::from_utf8(word).unwrap());
-            Some(
-                words
-                    .filter(|word| word.starts_with("locale:"))
-                    .collect::<Vec<_>>(),
-            )
+            let words = words.into_iter().map(|word| String::from_utf8(word).unwrap());
+            Some(words.filter(|word| word.starts_with("locale:")).collect::<Vec<_>>())
         };
         for name in ["locale:de", "locale:de-AT", "locale:deu", "locale:DE"] {
             assert_eq!(keep(name).unwrap(), ["locale:de"], "{name}");
