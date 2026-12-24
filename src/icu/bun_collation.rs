@@ -65,6 +65,7 @@ fn collator(settings: u32) -> Option<&'static RuleBasedCollator> {
     }
     #[cfg(bun_engine_quickjs)]
     if settings & SEARCH == 0
+        && crate::has_icu()
         && crate::lokma::reads_files()
         && let Some(collator) = of_data(settings)
     {
