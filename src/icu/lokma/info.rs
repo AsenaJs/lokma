@@ -84,13 +84,26 @@ pub fn zones() -> Result<Vec<String>, Failed> {
             let id: Vec<u16> = try_collect(item_text(item)?.encode_utf16())?;
             let name = utf16_string(&TimeZone::get_iana_id(&id)?)?;
             let has_offset = name.starts_with("Etc/GMT+") || name.starts_with("Etc/GMT-");
-            if has_offset || (name.contains('/') && !name.starts_with("Etc/")) {
+            if has_offset || (name.contains('/') && !name.starts_with("Etc/") && !name.starts_with("SystemV/")) {
                 try_push(&mut result, name)?;
             }
         }
         sort_in_place(&mut result);
         result.dedup();
         Ok(result)
+    })
+}
+
+/// Whether the data have a zone or another name of one that is `name` without regard to case.
+pub fn has_zone(name: &[u8]) -> Result<bool, Failed> {
+    run(|| {
+        let mut names = TZEnumeration::all()?;
+        while let Some(item) = names.next()? {
+            if item_text(item)?.as_bytes().eq_ignore_ascii_case(name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     })
 }
 
@@ -154,7 +167,7 @@ pub fn preferences(tag: &str, what: u8) -> Result<Vec<String>, Failed> {
                 let number = |day: i32| owned(std::str::from_utf8(&decimal(from_sunday(day).into())).unwrap_or_default());
                 let mut result = Vec::new();
                 try_push(&mut result, number(calendar.first_day_of_week())?)?;
-                for day in (2..=7).chain([1]).filter(|&day| calendar.day_of_week_type(day) != 0) {
+                for day in (2..=7).chain([1]).filter(|&day| !matches!(calendar.day_of_week_type(day), 0 | 2)) {
                     try_push(&mut result, number(day)?)?;
                 }
                 result

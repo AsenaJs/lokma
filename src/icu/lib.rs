@@ -21,6 +21,6 @@ pub mod lokma;
 mod sys;
 
 #[cfg(bun_engine_quickjs)]
-pub use sys::engine::language_of_process;
+pub use sys::engine::{has_icu, language_of_process};
 #[cfg(bun_engine_quickjs)]
 pub use sys::lokma_package::{is_language_removed, language_of_item, take_removed};

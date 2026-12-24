@@ -439,7 +439,7 @@ unsafe extern "C" fn Bun__intlCanonicalTag(tag: *const u8, length: usize, out: *
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlIsSupported(tag: *const u8, length: usize, is_collator: bool) -> bool {
     let tag = unsafe { slice::from_raw_parts(tag, length) };
-    if languages::is_english(tag) {
+    if languages::is_english(tag) && !languages::reads_files() {
         return true;
     }
     let is_supported = || {
@@ -528,6 +528,9 @@ unsafe extern "C" fn Bun__intlZone(name: *const u8, length: usize) -> i64 {
         return OFFSET_ZONES + DAY_MINUTES + minutes;
     }
     if name.eq_ignore_ascii_case(b"z") {
+        return NO_ZONE;
+    }
+    if languages::reads_files() && !matches!(languages::ask_icu(b"en", || lokma::info::has_zone(name)), Some(Ok(true))) {
         return NO_ZONE;
     }
     time_zone::resolve(name).map_or(NO_ZONE, i64::from)
