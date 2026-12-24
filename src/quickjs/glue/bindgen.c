@@ -2427,6 +2427,21 @@ static bool bindgen_is_over_heap_limit(JSRuntime *rt)
     return rt->malloc_state.malloc_limit && rt->malloc_state.malloc_size > rt->malloc_state.malloc_limit;
 }
 
+size_t Bun__Bindgen__openScope(JSContext *ctx)
+{
+    return lk_scope_open(lk_runtime(ctx));
+}
+
+/// Leaves the exception of a finalizer pending.
+void Bun__Bindgen__closeScope(JSContext *ctx, size_t mark)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    lk_settle(runtime, mark);
+    lk_scope_close(runtime, mark);
+    if (runtime->after_call)
+        lk_after_call_run(ctx);
+}
+
 bool Bun__Bindgen__mayHaveToStop(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
