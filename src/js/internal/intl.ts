@@ -1432,10 +1432,15 @@ function defineIntl(intl, displayName, brand, ask) {
       const result: any[] = [];
       if (id !== undefined) {
         const joined = icuListParts(id, listTypes.indexOf("unit"), styles.indexOf(style), groups.map(joinParts));
-        let next = 0;
+        const texts: (string | undefined)[] = groups.map(joinParts);
         for (const part of joined) {
-          if (part.type === "element") result.push(...groups[next++]);
-          else result.push(part);
+          if (part.type !== "element") {
+            result.push(part);
+            continue;
+          }
+          const at = texts.indexOf(part.value);
+          texts[at] = undefined;
+          result.push(...groups[at]);
         }
         return result;
       }
