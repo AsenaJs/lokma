@@ -732,6 +732,8 @@ struct JSContext {
     JSShape *regexp_proto_shape;
     uint8_t regexp_places[11];
     uint8_t regexp_looks;
+    /// What promises that no script has a class of its own for are born with. Made with the first one.
+    JSShape *promise_shape;
 };
 
 typedef union JSFloat64Union {
@@ -3743,6 +3745,8 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->regexp_proto_shape)
         mark_func(rt, &ctx->regexp_proto_shape->header);
+    if (ctx->promise_shape)
+        mark_func(rt, &ctx->promise_shape->header);
 }
 
 void JS_FreeContext(JSContext *ctx)
@@ -3829,6 +3833,7 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->promise_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
 
     list_del(&ctx->link);
@@ -23852,11 +23857,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     return ret_val;
 }
 
-/// The interpreter holds nothing that it runs: whoever calls it from C comes here.
+/// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
+/// host, needs no interpreter: it would only ask for an interrupt and go to the class.
 static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
 {
-    JSValue held = js_dup(func_obj);
-    JSValue ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    JSValue held = js_dup(func_obj), ret;
+    JSClassCall *call = NULL;
+    if (JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func_obj)->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        call = ctx->rt->class_array[JS_VALUE_GET_OBJ(func_obj)->class_id].call;
+    if (likely(call != NULL) && likely(--ctx->interrupt_counter > 0))
+        ret = call(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    else
+        ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
     JS_FreeValue(ctx, held);
     return ret;
 }
@@ -63371,13 +63383,31 @@ static inline void js_async_queue(JSContext *ctx, JSAsyncFunctionData *s, JSValu
 
 /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
 /// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
-static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
+static no_inline void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
 {
     JSRuntime *rt = ctx->rt;
     JSValue few[4], *dying = few;
     int count = 0, room = countof(few);
     JSJobEntry *rd = first, *next;
 
+    if (likely(first->link.next == &first->link) && !js_async_handler_of(first)) {
+        JSValue unused = first->argv[is_reject ? 2 : 4];
+        JSContext *owner;
+        if (is_reject)
+            first->argv[2] = first->argv[4];
+        first->argv[3] = js_bool(is_reject);
+        first->argv[4] = js_dup(value);
+        owner = js_job_context(ctx, first->argv[2]);
+        first->ctx = owner;
+        if (likely(!owner->holds_jobs)) {
+            JS_DupContext(owner);
+            list_add_tail(&first->link, &rt->job_list);
+        } else {
+            list_add_tail(&first->link, &owner->held_jobs);
+        }
+        JS_FreeValueRT(rt, unused);
+        return;
+    }
     do {
         JSAsyncFunctionData *waiting = js_async_handler_of(rd);
         JSValue unused;
@@ -63426,32 +63456,37 @@ static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst val
         js_free_rt(rt, dying);
 }
 
+/// What is asked only now and then: the hook of a host, and who is told of a rejection.
+static no_inline void js_promise_tell_of_end(JSContext *ctx, JSValueConst promise, bool is_reject)
+{
+    JSRuntime *rt = ctx->rt;
+    if (!is_reject && rt->promise_hook)
+        rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise, JS_UNDEFINED, rt->promise_hook_opaque);
+    call_promise_rejection_tracker(ctx, promise, false);
+}
+
 static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
                                       JSValueConst value, bool is_reject)
 {
     JSPromiseData *s = js_promise_of(promise);
+    JSAsyncFunctionData *waiting;
+    JSJobEntry *first;
+
     if (!s || s->promise_state != JS_PROMISE_PENDING)
         return; /* should never happen */
-    set_value(ctx, &s->promise_result, js_dup(value));
+    assert(!JS_VALUE_HAS_REF_COUNT(s->promise_result));
+    s->promise_result = js_dup(value);
     s->promise_state = JS_PROMISE_FULFILLED + is_reject;
-
-    promise_trace(ctx, "fulfill_or_reject_promise: is_reject=%d\n", is_reject);
-
-    if (s->promise_state == JS_PROMISE_FULFILLED) {
-        JSRuntime *rt = ctx->rt;
-        if (rt->promise_hook) {
-            rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise,
-                             JS_UNDEFINED, rt->promise_hook_opaque);
-        }
-    }
-
-    call_promise_rejection_tracker(ctx, promise, false);
-
-    JSJobEntry *first = js_promise_first(s);
-    if (first) {
-        s->reactions = 0;
+    if (unlikely(is_reject || ctx->rt->promise_hook))
+        js_promise_tell_of_end(ctx, promise, is_reject);
+    first = js_promise_first(s);
+    if (!first)
+        return;
+    s->reactions = 0;
+    if (likely(first->link.next == &first->link) && (waiting = js_async_handler_of(first)))
+        js_async_queue(ctx, waiting, js_dup(value), is_reject);
+    else
         js_promise_react(ctx, first, value, is_reject);
-    }
 }
 
 static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
@@ -63661,6 +63696,36 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
     JS_MarkValue(rt, s->promise_result, mark_func);
 }
 
+/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it.
+static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
+{
+    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
+    if (!JS_IsException(obj)) {
+        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
+        if (sh != ctx->promise_shape && sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX) {
+            js_free_shape_null(ctx->rt, ctx->promise_shape);
+            ctx->promise_shape = js_dup_shape(sh);
+        }
+    }
+    return obj;
+}
+
+/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
+static inline JSValue js_promise_birth(JSContext *ctx)
+{
+    JSShape *sh = ctx->promise_shape;
+    JSObject *p;
+
+    if (unlikely(!sh || sh->births.left <= 1))
+        return js_promise_born_slowly(ctx);
+    sh->births.left--;
+    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE });
+    if (unlikely(!p))
+        return JS_EXCEPTION;
+    p->u.promise = (JSPromiseData){ .promise_result = JS_UNDEFINED };
+    return JS_MKPTR(JS_TAG_OBJECT, p);
+}
+
 // resolving_funcs[0] is resolve, resolving_funcs[1] is reject
 static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
                                JSValue *resolving_funcs)
@@ -63668,7 +63733,10 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
     JSValue obj;
     JSRuntime *rt;
 
-    obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
+    if (JS_IsUndefined(new_target) || (JS_IsObject(new_target) && JS_VALUE_GET_PTR(new_target) == JS_VALUE_GET_PTR(ctx->promise_ctor)))
+        obj = js_promise_birth(ctx);
+    else
+        obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
