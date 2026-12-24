@@ -30,18 +30,28 @@ pub(crate) fn note_sources(c: &LinkerContext) {
 }
 
 /// Whether an executable at `outfile` would replace a file that `note_sources` noted. A symlink at `outfile` is replaced
-/// itself, and of a file with several hard links the others stay, so the real paths are compared.
+/// itself, and of a file with several hard links the others stay, so the real paths are compared. With
+/// `--preserve-symlinks` a noted path can lead through a link.
 pub fn is_source_replaced(outfile: &[u8]) -> bool {
     let Some(sources) = SOURCES.get() else {
         return false;
     };
-    let path = bun_paths::Path::from(outfile);
-    let is_regular_file =
-        bun_sys::lstat(&path).is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
+    let is_regular_file = bun_sys::lstat(&bun_paths::Path::from(outfile))
+        .is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
     if !is_regular_file {
         return false;
     }
+    let Some(replaced) = real_path(outfile) else {
+        return false;
+    };
+    sources.iter().any(|source| {
+        crate::overwrite::is_same_file(source, &replaced)
+            && real_path(source).as_deref() == Some(&*replaced)
+    })
+}
+
+fn real_path(path: &[u8]) -> Option<Vec<u8>> {
     let mut buffer = bun_paths::path_buffer_pool::get();
-    bun_sys::realpath(&path, &mut buffer)
-        .is_ok_and(|replaced| sources.iter().any(|source| **source == *replaced))
+    let found = bun_sys::realpath(&bun_paths::Path::from(path), &mut buffer).ok()?;
+    Some(found.to_vec())
 }
