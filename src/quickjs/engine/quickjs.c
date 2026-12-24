@@ -10010,7 +10010,7 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     if (!rt->in_out_of_memory) {
         rt->in_out_of_memory = true;
-        JS_ThrowInternalError(ctx, "out of memory");
+        JS_ThrowRangeError(ctx, "Out of memory");
         rt->in_out_of_memory = false;
     }
     return JS_EXCEPTION;

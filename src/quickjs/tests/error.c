@@ -873,6 +873,13 @@ static void makes_system_errors(void)
         error_drop_bun_string(texts[i]);
 }
 
+static void a_failed_allocation_can_be_caught(void)
+{
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
+    IS("(() => { try { new ArrayBuffer(1 << 24) } catch (e) { return e.name + ' ' + e.message } })()", "RangeError Out of memory");
+    JS_SetMemoryLimit(rt, 0);
+}
+
 static void makes_an_error_from_its_parts(void)
 {
     LkValue message = js("'parts'"), file = js("'/a.js'"), stack = js("'the stack'");
@@ -1773,6 +1780,7 @@ RUN_TESTS(
     { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },
     { "the call stack is that of the callers", the_call_stack_is_that_of_the_callers },
     { "makes system errors", makes_system_errors },
+    { "a failed allocation can be caught", a_failed_allocation_can_be_caught },
     { "makes an error from its parts", makes_an_error_from_its_parts },
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
     { "every code has its class", every_code_has_its_class },

@@ -735,7 +735,7 @@ static uint8_t error_type_when_made(JSContext *ctx, JSObject *error, bool by_con
     JSErrorEnum class = error_class_of(ctx->rt, error);
     if (class == JS_RANGE_ERROR && error_message_is(error, ERROR_STACK_OVERFLOW_TEXT))
         return ERROR_TYPE_STACK_OVERFLOW;
-    if (class == JS_INTERNAL_ERROR && error_message_is(error, "out of memory"))
+    if (class == JS_RANGE_ERROR && error_message_is(error, "Out of memory"))
         return ERROR_TYPE_OUT_OF_MEMORY;
     return class == JS_PLAIN_ERROR ? ERROR_TYPE_ERROR : error_type_numbers[class];
 }
