@@ -481,6 +481,20 @@ static int value_to_string_tag(JSContext *ctx, JSValueConst object, JSValue *tag
     return 0;
 }
 
+/// A function of the source that the source gives no name of its own has none here, although its `name` is
+/// that of the variable or the key it was put into. A class keeps it: its `prototype` cannot be written.
+static bool value_is_nameless_function(JSObject *p)
+{
+    if (!value_is_bytecode_function(p))
+        return false;
+    JSFunctionBytecode *code = p->u.func.function_bytecode;
+    if (code->is_builtin || (code->func_name != JS_ATOM_NULL && code->func_name != JS_ATOM_empty_string))
+        return false;
+    JSProperty *property;
+    JSShapeProperty *found = find_own_property(&property, p, JS_ATOM_prototype);
+    return !found || (found->flags & JS_PROP_WRITABLE);
+}
+
 static BunString value_name_property(JSContext *ctx, JSValueConst object)
 {
     JSValue tag;
@@ -489,7 +503,7 @@ static BunString value_name_property(JSContext *ctx, JSValueConst object)
         return value_empty_bun_string();
     if (tagged)
         return value_to_bun(ctx, tag);
-    if (!value_is_function_object(ctx, object))
+    if (!value_is_function_object(ctx, object) || value_is_nameless_function(JS_VALUE_GET_OBJ(object)))
         return value_empty_bun_string();
     return value_to_bun(ctx, value_function_name(ctx, JS_VALUE_GET_OBJ(object)));
 }
