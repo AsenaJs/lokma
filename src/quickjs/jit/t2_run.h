@@ -293,6 +293,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 }
 
 static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
+static bool t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays);
+static void t2_has_stepped(JSRuntime *rt, const JSShape *shape);
 static bool t2_is_counted(JSRuntime *rt, const JSShape *shape);
 static void t2_counts(JSRuntime *rt, const JSShape *shape);
 
@@ -341,11 +343,13 @@ static inline bool t2_wants_way(const T2IC *ic)
 }
 
 /// Puts what is new into the table. Where both places are taken the second one gives way, but only at each fourth time: a program that
-/// walks through ever new shapes or names shall not empty the table for all others.
+/// walks through ever new shapes or names shall not empty the table for all others. A step between large layouts has been asked for (t2_may_step), and
+/// without its place the object would go on alone.
 static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uint32_t offset, uint32_t atom)
 {
     T2Known *known = t2_known(rt, shape, key);
     uint32_t is_absent = atom & T2_ABSENT;
+    bool is_step = holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE);
 
     assert(key);
     atom &= ~T2_ABSENT;
@@ -353,13 +357,13 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
         return;
     if (known->shape) {
         known = t2_beside(rt, known);
-        if (known->shape && ++rt->t2_misses % 4)
+        if (known->shape && !(is_step && ((JSShape *)holder)->prop_count > T2_NAMES_FREE) && ++rt->t2_misses % 4)
             return;
     }
-    if (!(holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE)) && !t2_may_count(rt, shape))
+    if (!is_step && !t2_may_count(rt, shape))
         return;
     JS_REF_COUNT_INC(shape);
-    if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
+    if (is_step)
         JS_REF_COUNT_INC(holder);
     if (!__JS_AtomIsConst(atom))
         JS_REF_COUNT_INC(rt->atom_array[atom]);
@@ -571,8 +575,7 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
 }
 
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
-/// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes. It asks once: for both if nobody counts the
-/// one before it, else the copy is made anyway or the next shape is there, and that one is asked for by itself.
+/// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes, and t2_may_step is asked once for both.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
 {
     int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, ret;
@@ -600,7 +603,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
             pays = t2_has_price(rt, p->shape);
-            if (!pays || t2_can_pay(rt, 2 * p->shape->prop_count)) {
+            if (t2_may_step(rt, p->shape, key, pays)) {
                 old = js_dup_shape(p->shape);
                 js_dup(object);
             }
@@ -611,13 +614,14 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next))) {
-            if (pays) {
+        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E)) {
+            if (pays)
                 t2_counts(rt, old);
+            if (t2_has_price(rt, next))
                 t2_counts(rt, next);
-            }
             t2_keep_write(rt, ic, old, key, next, 0, atom);
         }
+        t2_has_stepped(rt, next);
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
     }

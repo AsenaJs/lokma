@@ -53,6 +53,36 @@ static void a_new_name_copies_no_others(void)
     js("delete globalThis.all; undefined");
 }
 
+/// Objects that get several names each before it is the turn of the next one. Few names are copied here too, with the JIT and without.
+static void several_names_in_each_turn_copy_no_others(void)
+{
+    static const int turns[][2] = { { 2, 2 }, { 10, 2 }, { 30, 2 }, { 2, 8 }, { 10, 8 }, { 3, 5 } };
+    for (int jit = 0; jit < 2; jit++)
+        for (size_t i = 0; i < countof(turns); i++) {
+            static char code[1024];
+#ifdef LOKMA_JIT
+            t2_enabled = jit;
+            t2_calls_before = 1;
+#endif
+            snprintf(code, sizeof code,
+                     "globalThis.put = (o, from, to) => { for (let j = from; j < to; j++) { o['n' + j] = j; if (o === all[0]) look(o); } }; globalThis.all = Array.from({ length: %d }, () => ({}));"
+                     "for (let i = 0; i < NAMES; i += %d) for (const o of all) put(o, i, Math.min(i + %d, NAMES)); undefined",
+                     turns[i][0], turns[i][1], turns[i][1]);
+            copied = 0;
+            last = NULL;
+            js(code);
+            CHECK(!JS_HasException(ctx));
+            CHECK(copied < 200000);
+            if (copied >= 200000)
+                printf("     %d objects, %d names each in turn: %llu names copied\n", turns[i][0], turns[i][1], (unsigned long long)copied);
+            CHECK(holds("all.every(o => { const names = Object.keys(o); return names.length === NAMES && names.every((k, i) => k === 'n' + i && o[k] === i); })"));
+        }
+#ifdef LOKMA_JIT
+    t2_enabled = false;
+#endif
+    js("delete globalThis.all; delete globalThis.put; undefined");
+}
+
 static JSShape *shape_of(const char *name)
 {
     JSValue value = JS_Eval(ctx, name, strlen(name), "test", JS_EVAL_TYPE_GLOBAL);
@@ -70,7 +100,48 @@ static void rows_share(void)
     js("for (const row of rows) row.more = 1; undefined");
     CHECK(shape_of("rows[0]") == shape_of("rows[ROWS / 2]"));
     CHECK(holds("rows.every(row => row.more === 1 && row.s0 === 0 && row['s' + (COLUMNS - 1)] === COLUMNS - 1 && Object.keys(row).length === COLUMNS + 1)"));
+    js("globalThis.rows = Array.from({ length: ROWS }, () => make(300)); for (let round = 0; round < 20; round++) for (const row of rows) { row['a' + round] = round; row['b' + round] = round; } undefined");
+    CHECK(shape_of("rows[0]") == shape_of("rows[ROWS - 1]") || ROWS <= 300 / 4);
+    CHECK(holds("rows.every(row => row.a19 === 19 && row.b0 === 0 && row.s1 === 1 && Object.keys(row).length === 340)"));
     js("delete globalThis.rows; undefined");
+}
+
+#if defined(LOKMA_JIT) && !defined(FORCE_GC_AT_MALLOC)
+/// How often an object that nobody shared the layout with has come back to one that others have.
+static int came_back;
+static bool was_alone;
+
+static JSValue look_whether_alone(JSContext *of, JSValueConst self, int argc, JSValueConst *argv)
+{
+    bool alone = JS_REF_COUNT(JS_VALUE_GET_OBJ(argv[0])->shape) == 1;
+    came_back += was_alone && !alone;
+    was_alone = alone;
+    return JS_UNDEFINED;
+}
+#endif
+
+/// Wide rows that are made name by name: what the caches know of them is one chain from the first name on, not single steps in the middle, each of
+/// which costs a comparison and a copy of the layout.
+static void a_wide_row_leaves_the_known_steps_seldom(void)
+{
+#if defined(LOKMA_JIT) && !defined(FORCE_GC_AT_MALLOC)
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "lookWhetherAlone", JS_NewCFunction(ctx, look_whether_alone, "lookWhetherAlone", 1));
+    JS_FreeValue(ctx, global);
+    t2_enabled = true;
+    t2_calls_before = 1;
+    js("globalThis.columns = Object.keys(Object.fromEntries(Array.from({ length: 1000 }, (_, i) => ['c' + i, i]))); globalThis.fill = (o, v) => { for (const c of columns) o[c] = v; return o; };"
+       "globalThis.watch = (o, v) => { for (const c of columns) { o[c] = v; lookWhetherAlone(o); } return o; }; globalThis.rows = Array.from({ length: 200 }, (_, i) => fill({}, i)); undefined");
+    came_back = 0;
+    js("for (let i = 0; i < 200; i++) rows.push(watch({}, i)); undefined");
+    CHECK(came_back < 200 * 40);
+    if (came_back >= 200 * 40)
+        printf("     200 rows have come back %d times\n", came_back);
+    CHECK(holds("rows.every((row, i) => Object.keys(row).length === 1000 && row.c0 === i % 200 && row.c999 === i % 200)"));
+    CHECK(shape_of("rows[1]") == shape_of("rows[399]"));
+    js("for (const k of ['rows', 'columns', 'fill', 'watch']) delete globalThis[k]; undefined");
+    t2_enabled = false;
+#endif
 }
 
 /// A copy that gets one more name shares its layout with the next such copy, whether the object that is copied shares its own layout, has it alone, or
@@ -153,7 +224,9 @@ static void a_large_one_is_an_object_like_others(void)
 
 RUN_TESTS(
     { "a new name copies no others", a_new_name_copies_no_others },
+    { "several names in each turn copy no others", several_names_in_each_turn_copy_no_others },
     { "rows share", rows_share },
+    { "a wide row leaves the known steps seldom", a_wide_row_leaves_the_known_steps_seldom },
     { "copies share", copies_share },
     { "rows of a state share", rows_of_a_state_share },
     { "little is kept", little_is_kept },

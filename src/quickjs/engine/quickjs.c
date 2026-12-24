@@ -356,10 +356,13 @@ typedef struct JSClass {
 #define JS_KEPT_SHAPE_PROPERTIES 48
 /// A shape that several objects share is copied when one of them gets one more name, and the next one that gets the same name finds the copy. That is
 /// good for copies and rows. When few objects grow in turn each new name costs a copy. So with more properties than this for each that shares, an object
-/// that would copy for the ninth name in a row takes a shape that nobody finds, and goes on alone. A copy of that object lets the shape be found
+/// that would copy for the ninth time in a row takes a shape that nobody finds, and goes on alone. A copy of that object lets the shape be found
 /// again (JS_CopyDataProperties).
 #define JS_SHAPE_PROPERTIES_FOR_EACH 128
 #define JS_COPIES_IN_A_ROW 8
+/// When objects get several names each in turn, all of them copy the same shape, and meet again at the next one with their last name. After as many
+/// such rounds as above they all go on alone, with more properties than this for each that shares.
+#define JS_SHAPE_PROPERTIES_IN_ROUNDS 4
 /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
 #ifndef JS_KEEPS_SHAPES
 #define JS_KEEPS_SHAPES false
@@ -522,12 +525,14 @@ struct JSRuntime {
 #endif
     /// What a frame says about the script that runs, a JSFrameRole.
     int (*role_of_frame)(struct JSStackFrame *frame);
-    /// The shapes that were copied last because others share them, as they were behind the name that they were copied for, and the names in a row.
-    struct {
+    /// What was copied last because others share it, as it was behind the name that it was copied for: how many copies in a row, how many rounds in which
+    /// other copies have become the same again, and by how many it was shared when the first of them was copied again.
+    struct JSCopiedShape {
         const JSShape *shape;
         int prop_count;
-        int row;
-    } copied_shapes[16];
+        uint8_t row, rounds;
+        uint16_t sharers;
+    } copied_shapes[64];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
 };
@@ -6853,12 +6858,30 @@ static JSShape *js_dup_shape(JSShape *sh)
     return sh;
 }
 
+static struct JSCopiedShape *js_copied_shape(JSRuntime *rt, const JSShape *sh)
+{
+    return &rt->copied_shapes[(uint32_t)((uintptr_t)sh >> 4) * 0x9e3779b1u >> 26];
+}
+
+/// Takes out what is known of a shape that was a copy, before it goes or moves.
+static struct JSCopiedShape js_take_copied_shape(JSRuntime *rt, const JSShape *sh)
+{
+    struct JSCopiedShape *c = js_copied_shape(rt, sh), known = *c;
+
+    if (likely(known.shape != sh))
+        return (struct JSCopiedShape){ 0 };
+    c->shape = NULL;
+    return known;
+}
+
 static void js_free_shape0(JSRuntime *rt, JSShape *sh)
 {
     uint32_t i;
     JSShapeProperty *pr;
 
     assert(JS_REF_COUNT(sh) == 0);
+    if (sh->prop_count >= JS_SHAPE_PROPERTIES_FOR_EACH)
+        js_take_copied_shape(rt, sh);
     js_shape_leave_links(sh);
     if (sh->is_hashed)
         js_shape_hash_unlink(rt, sh);
@@ -6911,9 +6934,11 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     JSShapeProperty *pr;
     void *sh_alloc;
     intptr_t h;
+    struct JSCopiedShape copied;
 
     sh = *psh;
     js_shape_leave_links(sh);
+    copied = js_take_copied_shape(ctx->rt, sh);
     new_size = max_int(count, sh->prop_size * 3 / 2);
     /* Reallocate prop array first to avoid crash or size inconsistency
        in case of memory allocation failure */
@@ -6974,6 +6999,10 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
         JS_GC_AGE(sh) = 0;
         JS_GC_IN_SET(sh) = 0;
         list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
+    }
+    if (unlikely(copied.shape)) {
+        copied.shape = sh;
+        *js_copied_shape(ctx->rt, sh) = copied;
     }
     *psh = sh;
     sh->prop_size = new_size;
@@ -12192,16 +12221,44 @@ static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_
             first->births.outgrown[i]++;
 }
 
-static int js_copied_shape_place(const JSShape *sh) { return (uint32_t)((uintptr_t)sh >> 4) * 0x9e3779b1u >> 28; }
-
-/// How many names in a row, with the one that is being added, have copied a shape because others share it.
-static int js_copies_in_a_row(JSRuntime *rt, const JSShape *sh)
+/// What is known of a shape that was a copy, as long as it has got only few names since.
+static struct JSCopiedShape js_known_copy(JSRuntime *rt, const JSShape *sh)
 {
-    int i = js_copied_shape_place(sh);
-    if (rt->copied_shapes[i].shape != sh || rt->copied_shapes[i].prop_count != sh->prop_count)
-        return 1;
-    rt->copied_shapes[i].shape = NULL;
-    return rt->copied_shapes[i].row + 1;
+    struct JSCopiedShape c = *js_copied_shape(rt, sh);
+    return c.shape == sh && (uint32_t)(sh->prop_count - c.prop_count) <= (uint32_t)sh->prop_count / 16 ? c : (struct JSCopiedShape){ 0 };
+}
+
+/// Whether an object that would copy this shape for one more name goes on alone. Otherwise `next` gets what is known of the copy.
+static bool js_goes_alone(JSRuntime *rt, const JSShape *sh, struct JSCopiedShape *next)
+{
+    struct JSCopiedShape *c = js_copied_shape(rt, sh);
+
+    *next = js_known_copy(rt, sh);
+    if (next->shape)
+        c->sharers = next->sharers = max_int(next->sharers, min_int(JS_REF_COUNT(sh), UINT16_MAX));
+    if ((next->row >= JS_COPIES_IN_A_ROW && sh->prop_count / JS_SHAPE_PROPERTIES_FOR_EACH >= next->sharers)
+        || (next->rounds >= JS_COPIES_IN_A_ROW && sh->prop_count / JS_SHAPE_PROPERTIES_IN_ROUNDS >= next->sharers)) {
+        c->row = 0;
+        *next = (struct JSCopiedShape){ 0 };
+        return true;
+    }
+    next->row = min_int(next->row + 1, JS_COPIES_IN_A_ROW);
+    next->sharers = 0;
+    return false;
+}
+
+/// The only object of `sh` gets a name that leads to the shape of others. If `sh` was a copy, a round is over.
+static void js_copies_meet(JSRuntime *rt, const JSShape *sh, const JSShape *others)
+{
+    struct JSCopiedShape mine = js_known_copy(rt, sh), theirs = js_known_copy(rt, others);
+
+    if (!mine.shape)
+        return;
+    theirs.shape = others;
+    theirs.prop_count = others->prop_count;
+    theirs.rounds = min_int(mine.rounds + 1, JS_COPIES_IN_A_ROW);
+    theirs.sharers = 0;
+    *js_copied_shape(rt, others) = theirs;
 }
 
 /* Note: the property value is not initialized. Return NULL if memory
@@ -12211,7 +12268,7 @@ static JSProperty *add_property(JSContext *ctx,
 {
     JSRuntime *rt = ctx->rt;
     JSShape *sh, *new_sh;
-    int row = 0;
+    struct JSCopiedShape copy = { 0 };
 
     if (unlikely(p->is_prototype)) {
         js_check_std_array_iterator(ctx, p, prop);
@@ -12231,8 +12288,11 @@ static JSProperty *add_property(JSContext *ctx,
                                        last->atom == prop && last->flags == prop_flags)) {
         } else {
             new_sh = find_hashed_shape_prop(rt, sh, prop, prop_flags);
-            if (new_sh)
+            if (new_sh) {
+                if (sh->prop_count >= JS_SHAPE_PROPERTIES_FOR_EACH && JS_REF_COUNT(sh) == 1)
+                    js_copies_meet(rt, sh, new_sh);
                 js_shape_link(sh, new_sh);
+            }
         }
         if (new_sh) {
             /* matching shape found: use it */
@@ -12252,10 +12312,7 @@ static JSProperty *add_property(JSContext *ctx,
         } else {
             bool keeps = sh->prop_count < JS_KEPT_SHAPE_PROPERTIES && !p->is_prototype &&
                 js_shape_comes_again(rt, shape_hash(rt, sh->hash, prop, prop_flags));
-            if (!keeps && JS_REF_COUNT(sh) != 1 && !rt->learns_step && sh->prop_count / JS_SHAPE_PROPERTIES_FOR_EACH >= JS_REF_COUNT(sh))
-                row = js_copies_in_a_row(rt, sh);
-            if (row > JS_COPIES_IN_A_ROW) {
-                row = 0;
+            if (sh->prop_count >= JS_SHAPE_PROPERTIES_FOR_EACH && JS_REF_COUNT(sh) != 1 && !rt->learns_step && js_goes_alone(rt, sh, &copy)) {
                 if (js_shape_prepare_update(ctx, p, NULL))
                     return NULL;
             } else if (keeps || JS_REF_COUNT(sh) != 1) {
@@ -12284,11 +12341,10 @@ static JSProperty *add_property(JSContext *ctx,
         return NULL;
     if (add_shape_property(ctx, &p->shape, p, prop, prop_flags))
         return NULL;
-    if (unlikely(row)) {
-        int i = js_copied_shape_place(p->shape);
-        rt->copied_shapes[i].shape = p->shape;
-        rt->copied_shapes[i].prop_count = p->shape->prop_count;
-        rt->copied_shapes[i].row = row;
+    if (unlikely(copy.row)) {
+        copy.shape = p->shape;
+        copy.prop_count = p->shape->prop_count;
+        *js_copied_shape(rt, p->shape) = copy;
     }
     return &p->prop[p->shape->prop_count - 1];
 }
