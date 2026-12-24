@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -374,16 +374,20 @@
+@@ -382,16 +382,20 @@
      int atom_count;
      int atom_size;
      int atom_count_resize; /* resize hash table at this count */

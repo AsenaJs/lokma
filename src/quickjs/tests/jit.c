@@ -666,6 +666,7 @@ static void every_loop_can_be_stopped(void)
         "n => { let zero = 0; do { n--; } while (n !== zero); }",
         "n => { do { n--; } while (n === 0 ? null : n); }",
         "n => { do { n--; if (n & 1) continue; } while (typeof (n || undefined) !== 'undefined'); }",
+        "n => { do { n--; } while (n & 0x7fffffff); }",
     };
     for (size_t i = 0; i < countof(loops); i++) {
         JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
@@ -874,6 +875,31 @@ static void a_function_of_the_runtime_stands_in_no_script(void)
     CHECK(holds("asks(1) === 8 && asksBoth(1) === 2 && asksToo(1) === 2"));
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['reads', 'readsBoth', 'asks', 'asksBoth', 'asksToo']) delete globalThis[name]; 0");
+}
+
+static JSValue names_the_script(JSContext *caller, JSValueConst receiver, int argc, JSValueConst *argv)
+{
+    JSAtom script = js_running_script(caller);
+    JSValue name = JS_AtomToString(caller, script);
+    JS_FreeAtom(caller, script);
+    return name;
+}
+
+/// The script that runs is that of the function that has gone in, and not that of its caller. `import()` in a text for `eval` starts from there.
+static void the_script_that_runs_is_that_of_the_function(void)
+{
+    static const char inner[] = "'use strict'; globalThis.asksInner = () => nameOfScript() + ''; 0";
+    static const char outer[] = "'use strict'; globalThis.asksBothScripts = () => asksInner() + '|' + nameOfScript(); for (let i = 0; i < 9; i++) asksBothScripts(); 0";
+    second_after(3);
+    translate_after(1);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "nameOfScript", JS_NewCFunction(ctx, names_the_script, "nameOfScript", 0));
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, JS_Eval(ctx, inner, sizeof(inner) - 1, "inner.js", JS_EVAL_TYPE_GLOBAL));
+    JS_FreeValue(ctx, JS_Eval(ctx, outer, sizeof(outer) - 1, "outer.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(bytecode_of("asksBothScripts")->second && holds("asksBothScripts() === 'inner.js|outer.js'"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['nameOfScript', 'asksInner', 'asksBothScripts']) delete globalThis[name]; 0");
 }
 
 /// Watching a function takes the counter of interrupts away from its calls. It comes back, nothing is lost of it, and a stop that somebody wants comes at
@@ -1087,6 +1113,13 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "(k, o) => k in o", "in return" },
     { "() => !0", "return_imm" },
     { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+    { "x => { if (x & 4) return 1; return 2; }", "jnand_si return_imm return_imm" },
+    { "(x, y) => { if (x & 4 || !(y & 2)) return 1; return 2; }", "jand_si jand_si return_imm return_imm" },
+    /// Where the value of the condition is wanted, a question that decides jumps to an end that knows it. A value of any kind stays where it is.
+    { "x => x === 1 || x === 2 || x === 5", "jseq_si jseq_si int seq_ss return imm goto" },
+    { "(x, y) => x > 1 && y < 5", "jngt_si int lt_ss return imm goto" },
+    { "(x, y) => !(x & 4) || y", "jnand_si dup return imm goto" },
+    { "(x, y) => x || y", "dup jtrue free dup return" },
     /// A captured variable that is only looked at is lent, any other gets a count.
     { "captured => k => k in captured", "ref_lend in return" },
     { "captured => k => captured === k", "ref_lend seq_ss return" },
@@ -1135,6 +1168,7 @@ RUN_TESTS(
     { "a function is judged once", a_function_is_judged_once },
     { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
     { "a function of the runtime stands in no script", a_function_of_the_runtime_stands_in_no_script },
+    { "the script that runs is that of the function", the_script_that_runs_is_that_of_the_function },
     { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
     { "second listings have one purse", second_listings_have_one_purse },
     { "functions stand inside of each other", functions_stand_inside_of_each_other },

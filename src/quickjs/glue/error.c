@@ -620,6 +620,14 @@ static int error_implicit_column(const JSFunctionBytecode *code)
     return 0;
 }
 
+/// What a function that runs says about the script that runs, for the engine. Only for functions that have bytecode.
+static int error_role_of_frame(const JSWalk *walk)
+{
+    if (error_left_by_a_tail_call(walk))
+        return JS_FRAME_HAS_LEFT;
+    return walk->code->is_builtin || error_implicit_column(walk->code) ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+}
+
 /// What a trace keeps of a function that runs. The function is not counted yet.
 static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
 {
@@ -1933,6 +1941,7 @@ void lk_error_install(JSContext *ctx)
     ErrorRuntime *state = error_runtime(ctx->rt);
     JSValueConst constructor = ctx->error_ctor;
     JS_SetHostBacktrace(ctx->rt, error_on_backtrace);
+    ctx->rt->role_of_frame = error_role_of_frame;
     JS_SetInterruptHandler(ctx->rt, error_on_interrupt, state);
     JSValue prepare = JS_NewCFunction(ctx, error_default_prepare, "ErrorPrepareStackTrace", 2);
     if (JS_IsException(prepare))

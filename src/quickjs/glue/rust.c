@@ -49,6 +49,8 @@ void Lokma__JSValue__retain(LkValue value)
 
 void Lokma__JSValue__release(LkValue value)
 {
+    if (!lk_is_heap(value))
+        return;
     LkRuntime *runtime = lk_thread_runtime;
     if (runtime)
         lk_release(runtime, value);

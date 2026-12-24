@@ -117,6 +117,8 @@ typedef struct T2Evaluation {
     int modes;
     int work;
     int shape_count, value_count, ref_count;
+    /// It met a large layout that may not be counted now (t2_may_count).
+    bool is_refused;
     T2ShapeSeen shapes[T2_MOST_LOOKED];
     T2ValueSeen values[T2_MOST_LOOKED];
     T2ValueSeen refs[T2_MOST_LOOKED];
@@ -189,6 +191,10 @@ static T2_SMALL bool t2_note_shape(T2Evaluation *e, JSObject *p)
             return true;
     if (e->shape_count == T2_MOST_LOOKED || (p->shape->prop_count > T2_LARGEST_SHAPE && p != JS_VALUE_GET_OBJ(e->ctx->global_obj) && p != JS_VALUE_GET_OBJ(e->ctx->global_var_obj)))
         return false;
+    if (!t2_may_count(e->ctx->rt, p->shape)) {
+        e->is_refused = true;
+        return false;
+    }
     e->shapes[e->shape_count++] = (T2ShapeSeen){ p, p->shape };
     return true;
 }
@@ -511,8 +517,39 @@ answered:
 typedef struct T2LookState {
     T2Looks *looks;
     bool is_closed;
+    /// The names of large layouts that were counted since the last full collection, up to T2_NAMES_AT_ONCE.
+    uint32_t counted_names;
+    uint32_t dice;
+    /// The large layouts that caches have counted last, by their address. One that is gone may stand here still.
+    const JSShape *counted[64];
 } T2LookState;
 static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
+
+static const JSShape **t2_counted_at(JSRuntime *rt, const JSShape *shape)
+{
+    return &t2_look_state(rt)->counted[(uint32_t)((uintptr_t)shape >> 4) * 0x9e3779b1u >> 26];
+}
+static bool t2_is_counted(JSRuntime *rt, const JSShape *shape) { return JS_REF_COUNT(shape) != 1 && *t2_counted_at(rt, shape) == shape; }
+static void t2_counts(JSRuntime *rt, const JSShape *shape) { *t2_counted_at(rt, shape) = shape; }
+
+/// Large layouts of so many names together are counted at once between two full collections. That is enough for a program whose large objects stay as
+/// they are, and to copy them takes a fraction of a millisecond.
+#ifndef T2_NAMES_AT_ONCE
+#define T2_NAMES_AT_ONCE 64000
+#endif
+/// Whether a question may cost the copy of so many names. When those that go at once are used up, it may with a chance of one in their number. So a
+/// question copies one name on average, whatever the sizes are, and the old layouts that the caches hold until the next collection take no more
+/// memory than the questions had names. An object that stays as it is is learned after some time, whatever else is asked.
+static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names)
+{
+    T2LookState *state = t2_look_state(rt);
+    if ((uint64_t)state->counted_names + names <= T2_NAMES_AT_ONCE) {
+        state->counted_names += names;
+        return true;
+    }
+    state->dice = state->dice * 1664525 + 1013904223;
+    return (uint64_t)state->dice * names >> 32 == 0;
+}
 
 /// Takes the answer at `place` out of the table. It has left the table before anything of it is let go, because that can run a script.
 static T2_SMALL void t2_drop_answer(JSRuntime *rt, T2Looks *looks, T2Answer **place)
@@ -556,6 +593,10 @@ static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
     if (!state || state->is_closed)
         return false;
     state->is_closed = true;
+    if (gives_back) {
+        state->counted_names = 0;
+        memset(state->counted, 0, sizeof(state->counted));
+    }
     if (state->looks) {
         for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
             while (state->looks->slots[slot])
@@ -727,6 +768,8 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
             code->look_modes = (code->look_modes & ~(3 << 2 * i)) | mode << 2 * i;
     }
     is_known &= code->is_worth_looking;
+    if (unlikely(e.is_refused))
+        return false;
     if (!t2_miss(rt, code, is_known ? 1 : T2_FOR_NOTHING) || !is_known)
         return false;
     values = e.ref_count + e.value_count;

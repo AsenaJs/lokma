@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -20712,16 +20712,17 @@
+@@ -20874,16 +20874,17 @@
  static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
  static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
  static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
@@ -18,7 +18,7 @@
  {
      return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
  }
-@@ -24266,55 +24267,57 @@
+@@ -24442,55 +24443,57 @@
                               int argc, JSValueConst *argv)
  {
      JSValue res = JS_Invoke(ctx, this_val, atom, argc, argv);
@@ -81,7 +81,7 @@
      n = arg_buf_len + b->var_count;
      for(i = argc; i < n; i++)
          sf->arg_buf[i] = JS_UNDEFINED;
-@@ -24398,33 +24401,34 @@
+@@ -24578,33 +24581,34 @@
      if (T2_IS_BUILT && !s->throw_flag) {
          JSStackFrame *sf = &s->frame;
          JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
