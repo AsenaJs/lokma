@@ -1,0 +1,15 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11706,8 +11706,10 @@ retry:
+                     JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
+                     return -1;
+                 }
+-            } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+-                /* nothing to do: delay instantiation until actual value and/or attributes are read */
++            } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && pflags && p->class_id == JS_CLASS_MODULE_NS) {
++                if (JS_AutoInitProperty(ctx, p, prop, pr, prs))
++                    return -1;
++                goto retry;
+             }
+         }
+         return true;

@@ -567,12 +567,23 @@ static bool error_is_emit_of_native_code(JSStackFrame *frame)
     return !text->is_wide_char && text->len == 4 && !memcmp(str8(text), "emit", 4);
 }
 
+LkHostFunction jsFunctionMakeErrorWithCode;
+
+/// `$makeErrorWithCode` has no name, and its frame is shown all the same: `at unknown`, as in Bun.
+static bool error_is_maker_of_errors(JSValueConst function)
+{
+    JSObject *object = JS_VALUE_GET_OBJ(function);
+    return object->class_id == lk_thread_runtime->host_function_class
+        && ((const LkHostFunctionData *)object->u.opaque)->function == jsFunctionMakeErrorWithCode;
+}
+
 /// The engine's own closures have no name and are nothing that a program called.
 static bool error_is_shown(JSStackFrame *frame)
 {
     if (!JS_IsObject(frame->cur_func) || error_only_forwards(frame->cur_func) || error_is_emit_of_native_code(frame))
         return false;
-    return JS_GetFunctionBytecode(frame->cur_func) || error_has_text(error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name));
+    return JS_GetFunctionBytecode(frame->cur_func) || error_is_maker_of_errors(frame->cur_func)
+        || error_has_text(error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name));
 }
 
 static bool error_atom_is(JSContext *ctx, JSAtom atom, const char *text)
@@ -1051,6 +1062,8 @@ bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *funct
     return true;
 }
 
+LkHostFunction jsFunctionMakeErrorWithCode;
+
 static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
 {
     if (frame->code_type == ERROR_CODE_EVAL || frame->code_type == ERROR_CODE_MODULE || frame->code_type == ERROR_CODE_GLOBAL)
@@ -1058,6 +1071,8 @@ static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
     const LkHostFunctionData *host = JS_GetOpaque(frame->function, lk_runtime(ctx)->host_function_class);
     if (host && host->is_anonymous_in_stacks)
         return JS_NewString(ctx, "anonymous");
+    if (host && host->function == jsFunctionMakeErrorWithCode)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
     return frame->is_async ? error_waiting_name(ctx, frame->function) : error_function_name(ctx, frame->function);
 }
 
@@ -1509,6 +1524,8 @@ static int error_install_call_site_methods(JSContext *ctx)
     return defined < 0 ? -1 : 0;
 }
 
+static bool error_starts_with(const LkStringView *view, size_t from, size_t to, const char *text);
+
 /// The functions of strict code, and those that called it, are not handed out.
 static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const ErrorSites *sites)
 {
@@ -1521,21 +1538,24 @@ static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const E
         const ErrorSite *site = &sites->frames[i];
         JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
         is_strict = is_strict || (code && code->is_strict_mode);
+        LkStringView url;
+        bool is_native = !code
+            || (code->is_builtin && lk_view(ctx, site->url, &url) && url.length == 6 && error_starts_with(&url, 0, 6, "native"));
         bool is_users = code && error_is_function_or_eval(frame) && frame->code_type != ERROR_CODE_EVAL;
         JSCallSiteData data = {
-            .filename = JS_IsEmptyString(site->url) ? JS_NewString(ctx, "[unknown]") : js_dup(site->url),
+            .filename = is_native || JS_IsEmptyString(site->url) ? JS_NewString(ctx, "[unknown]") : js_dup(site->url),
             .func = is_users && !is_strict ? js_dup(frame->function) : JS_UNDEFINED,
             .func_name = error_has_text(site->name) ? js_dup(site->name) : js_empty_string(ctx->rt),
-            .native = !code,
+            .native = is_native,
             .constructor = frame->is_constructor,
             .line_num = max_int(site->line, 1),
             .col_num = max_int(site->column, 1),
         };
         bool is_function = frame->code_type == ERROR_CODE_FUNCTION || frame->code_type == ERROR_CODE_CONSTRUCTOR;
         int64_t extra = (int64_t)(code ? code->filename : JS_ATOM_NULL) << ERROR_SITE_SCRIPT_SHIFT
-            | frame->code_type
+            | (is_native ? ERROR_CODE_NONE : frame->code_type)
             | (frame->is_async ? ERROR_SITE_ASYNC : 0)
-            | (frame->has_position ? ERROR_SITE_POSITION : 0)
+            | (frame->has_position && !is_native ? ERROR_SITE_POSITION : 0)
             | (frame->is_host ? ERROR_SITE_HOST : 0)
             | (is_function && !is_strict ? ERROR_SITE_SLOPPY_CALL : 0);
         JSValue call_site = JS_IsException(data.filename) ? JS_EXCEPTION : js_new_callsite(ctx, &data);
@@ -2653,11 +2673,13 @@ done:
     return result;
 }
 
+/// Made in the context of the realm: a function made in that of a `Bun.ModuleGraph` would keep the graph for good.
 static JSValueConst error_code_prototype(JSContext *ctx, LkErrorCode code)
 {
     ErrorRealm *realm = error_realm(ctx);
     if (!JS_IsUndefined(realm->prototypes[code]))
         return realm->prototypes[code];
+    ctx = lk_context_host(ctx);
     const LkErrorCodeData *data = &lk_error_codes[code];
     JSValue prototype = JS_NewObjectProto(ctx, error_native_prototype(ctx, data->type));
     if (JS_IsException(prototype))

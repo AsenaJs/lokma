@@ -12,10 +12,7 @@ Lokma is an independent project. It is not made or supported by the makers of Bu
 
 ## Install
 
-```sh
-npm install -g lokma
-lokma --version
-```
+Lokma is not published at npm yet. The command to install it will stand here.
 
 | System | |
 |---|---|
@@ -25,15 +22,9 @@ lokma --version
 | Macs with an Intel processor | not yet |
 | Linux with musl (Alpine) | not yet |
 
-The program itself comes as an optional dependency for your system (`@lokma/linux-x64`, `@lokma/linux-arm64`, `@lokma/darwin-arm64`). Do not leave optional dependencies out. Installing downloads nothing else.
+The program itself comes as an optional dependency for your system. Do not leave optional dependencies out. Installing downloads nothing else.
 
-**A start without Node.** `lokma` is at first a small script that Node runs, and it starts the program. An install script puts the program in its place, but newer versions of npm do not run install scripts unless you allow them:
-
-```sh
-npm install -g --allow-scripts=lokma lokma
-```
-
-Without it the program runs as well, but each start takes 20 to 30 ms longer. With Node older than 22.15 (or 23.0 to 23.10), a Node process of about 55 MB also waits beside your program and passes signals on, not perfectly: a signal to the whole process group (`timeout`, systemd) reaches the program twice, and from a terminal `kill -INT` to that Node process alone does not reach it. For a server, allow the script. In a project installed with Bun, add `lokma` to `trustedDependencies`.
+**A start without Node.** `lokma` is at first a small script that Node runs, and it starts the program. An install script puts the program in its place, but newer versions of npm do not run install scripts unless you allow them. Without it the program runs as well, but each start takes 20 to 30 ms longer. With Node older than 22.15 (or 23.0 to 23.10), a Node process of about 55 MB also waits beside your program and passes signals on, not perfectly: a signal to the whole process group (`timeout`, systemd) reaches the program twice, and from a terminal `kill -INT` to that Node process alone does not reach it. For a server, allow the script. In a project installed with Bun, add the package of Lokma to `trustedDependencies`.
 
 ## Five examples
 
@@ -218,7 +209,7 @@ If you need one of these, use Bun.
 
 ## Not there yet in 0.1
 
-- `lokma upgrade`. Update with npm: `npm install -g lokma@latest`.
+- `lokma upgrade`: Lokma does not update itself.
 - `--target`: `lokma build --compile` makes a file for the system it runs on.
 - Windows, Intel Macs and musl.
 - On macOS Lokma brings its own SQLite and does not use the system's. `Database.setCustomSQLite()` changes nothing there and returns `false`.

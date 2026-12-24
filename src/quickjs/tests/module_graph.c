@@ -31,6 +31,31 @@ const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *of_runtime)
     return set_hooks;
 }
 
+LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *context, void *data), void (*destroy)(void *data), void *data)
+{
+    LkEventLoopTask *task = malloc(sizeof(*task));
+    *task = (LkEventLoopTask){ .run = run, .destroy = destroy, .data = data };
+    return task;
+}
+
+static int turns_taken;
+
+void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *posted)
+{
+    LkEventLoopTask *task = posted;
+    turns_taken++;
+    task->run(ctx, task->data);
+    task->destroy(task->data);
+    free(task);
+}
+
+static JSValue (*enter_realm)(JSContext *);
+
+void lk_builtins_set_realm_entry(JSRuntime *of_runtime, JSValue (*enter)(JSContext *))
+{
+    enter_realm = enter;
+}
+
 bool lk_script_is_running(JSRuntime *of_runtime)
 {
     return script_is_running;
@@ -443,6 +468,79 @@ static void an_import_is_the_callers(void)
     CHECK(holds("failed.code === 'ERR_INVALID_STATE'"));
 }
 
+static void an_import_of_a_graph_takes_a_turn(void)
+{
+    graphs();
+    file("/app/loop.mjs", ESM, "export const once = n => import('./dep' + n + '.mjs')");
+    file("/app/dep1.mjs", ESM, "export default 1");
+    file("/app/dep2.mjs", ESM, "export default 2");
+    js("globalThis.a = make(); load(a, '/app/loop.mjs')");
+    jobs();
+    int before = turns_taken, resolved = names_resolved;
+    js("globalThis.got = []; globalThis.once = loaded.once; once(1).then(ns => { got.push(ns.default) }); 0");
+    jobs();
+    CHECK(turns_taken == before + 1 && names_resolved == resolved + 1 && holds("got.join() === '1'"));
+    js("once(1).then(ns => { got.push(ns.default) }); 0");
+    jobs();
+    CHECK(turns_taken == before + 1 && holds("got.join() === '1,1'"));
+    js("a.dispose(); once(2).catch(reason => { got.push(reason.code) }); 0");
+    jobs();
+    CHECK(holds("got.join() === '1,1,ERR_INVALID_STATE'"));
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, js("a"));
+    js("once(2).then(() => { got.push('loaded') }, () => { got.push('told') }); 0");
+    jobs();
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(holds("got.join() === '1,1,ERR_INVALID_STATE'"));
+    js("delete globalThis.got; delete globalThis.once");
+}
+
+static void an_answer_of_a_plugin_is_for_the_graph_that_asked(void)
+{
+    graphs();
+    has_plugins = true;
+    file("/app/held.mjs", ESM, "export default ModuleGraph.current");
+    js("globalThis.plugin = key => key === '/app/held.mjs' ? new Promise(resolve => { globalThis.answer = resolve }) : undefined");
+    js("globalThis.a = make(); load(a, '/app/held.mjs')");
+    jobs();
+    CHECK(holds("loaded === undefined && typeof answer === 'function'"));
+    js("answer(undefined)");
+    jobs();
+    CHECK(holds("failed === undefined && loaded.default === a"));
+    js("load(make(), '/app/held.mjs')");
+    jobs();
+    js("a = undefined");
+    JS_RunGC(rt);
+    js("answer(undefined)");
+    jobs();
+    CHECK(holds("failed === undefined && loaded.default instanceof ModuleGraph"));
+    has_plugins = false;
+    js("delete globalThis.plugin; delete globalThis.answer");
+}
+
+static void a_disposed_graph_runs_no_deferred_module(void)
+{
+    graphs();
+    file("/app/side.mjs", ESM, "globalThis.side = 1; export const x = 1");
+    file("/app/defers.mjs", ESM, "import defer * as d from './side.mjs'; export const get = () => d.x");
+    js("globalThis.a = make(); load(a, '/app/defers.mjs')");
+    jobs();
+    js("a.dispose(); globalThis.said = (() => { try { return loaded.get() } catch (error) { return error.code } })()");
+    CHECK(holds("said === 'ERR_INVALID_STATE' && typeof side === 'undefined'"));
+}
+
+static void a_builtin_module_is_the_realms(void)
+{
+    graphs();
+    js("globalThis.a = make()");
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, js("a"));
+    JSValue left = enter_realm(ctx);
+    CHECK(!JS_IsUninitialized(left) && holds("ModuleGraph.current === undefined"));
+    JS_SetAsyncContext(rt, left);
+    CHECK(holds("ModuleGraph.current === a"));
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(JS_IsUninitialized(enter_realm(ctx)));
+}
+
 static void a_graph_that_disposes_itself_while_it_loads(void)
 {
     graphs();
@@ -631,6 +729,10 @@ RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
     { "errors go to the handler", errors_go_to_the_handler },
     { "a disposed graph loads nothing", a_disposed_graph_loads_nothing },
     { "an import is the caller's", an_import_is_the_callers },
+    { "an import of a graph takes a turn", an_import_of_a_graph_takes_a_turn },
+    { "an answer of a plugin is for the graph that asked", an_answer_of_a_plugin_is_for_the_graph_that_asked },
+    { "a disposed graph runs no deferred module", a_disposed_graph_runs_no_deferred_module },
+    { "a builtin module is the realm's", a_builtin_module_is_the_realms },
     { "a graph that disposes itself while it loads", a_graph_that_disposes_itself_while_it_loads },
     { "the default require is the module's", the_default_require_is_the_modules },
     { "each test file has its require cache", each_test_file_has_its_require_cache },

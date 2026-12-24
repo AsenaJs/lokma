@@ -24,6 +24,10 @@ _Atomic(size_t) Bun__process_dlopen_count;
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
+    if (lk_impl_is_shared(impl)) {
+        StringImplOwner *owner = (StringImplOwner *)impl;
+        owner->owner.external.release(owner->owner.external.context, (void *)impl->characters, impl->length);
+    }
     free(impl);
 }
 
@@ -192,6 +196,19 @@ size_t Bun__encoding__byteLengthUTF16AsUTF8(const uint16_t *input, size_t length
 uint8_t Bun__codeGenerationFromStrings(void)
 {
     return code_generation;
+}
+
+static bool is_main_thread = true;
+
+bool Bun__isMainThreadVM(void)
+{
+    return is_main_thread;
+}
+
+int32_t Bun__addonNeedsGlibcOnMusl(const char *path, size_t path_length, uint8_t *soname, size_t soname_capacity)
+{
+    (void)path, (void)path_length, (void)soname, (void)soname_capacity;
+    return 0;
 }
 
 bool Bun__VM__allowAddons(void *bun_vm)

@@ -103,6 +103,14 @@ typedef struct NapiRef {
     NapiBound bound;
 } NapiRef;
 
+/// How far the end of an environment is. From `NAPI_ENDING` on the event loop runs no finalizer any more: what waits runs with the last ones, before
+/// that of the instance data. What goes after them runs no code of an ordinary addon, as in the stock Bun: it may use that data.
+typedef enum NapiEnd {
+    NAPI_NOT_ENDING,
+    NAPI_ENDING,
+    NAPI_ENDED,
+} NapiEnd;
+
 struct NapiEnv {
     struct list_head link;
     JSContext *ctx;
@@ -118,8 +126,11 @@ struct NapiEnv {
     const void *vm_handle;
     struct list_head refs;
     struct list_head pending_finalizers;
+    struct list_head late;
     struct list_head bound;
     struct list_head hooks;
+    struct list_head externals;
+    struct list_head queued;
     uint64_t hook_counter;
     pthread_mutex_t functions_lock;
     void **functions;
@@ -130,6 +141,7 @@ struct NapiEnv {
     bool is_completing_for_stopped_context;
     bool is_in_collection;
     bool is_dead;
+    NapiEnd end;
 };
 
 typedef struct NapiScope {
@@ -175,6 +187,8 @@ typedef struct NapiExternal {
     void *data;
     napi_finalize callback;
     void *hint;
+    /// In `externals` of its environment, so that the end of a worker finds the finalizers that no collection ran.
+    struct list_head link;
 } NapiExternal;
 
 /// Memory of an addon behind an `ArrayBuffer`. `is_moved`: a transfer has copied it into memory of the engine, which
@@ -551,15 +565,102 @@ static void napi_env_finalize_in_collection(napi_env env, napi_finalize callback
     napi_env_deref(env);
 }
 
-/// A finalizer whose object is gone: at once for a module of the experimental version, on the event loop for the others.
+/// A finalizer that waits for the event loop, in `queued` of its environment.
+typedef struct NapiQueued {
+    struct list_head link;
+    napi_finalize callback;
+    void *data;
+    void *hint;
+} NapiQueued;
+
+/// Runs the finalizer that has waited longest. The end of the environment may have run it already.
+static void napi_env_run_one_queued(napi_env env, void *data, void *hint)
+{
+    if (list_empty(&env->queued))
+        return;
+    NapiQueued *queued = list_entry(env->queued.next, NapiQueued, link);
+    NapiQueued it = *queued;
+    list_del(&queued->link);
+    free(queued);
+    napi_env_call_finalizer(env, it.callback, it.data, it.hint);
+}
+
+/// Lets a finalizer of the addon wait for the event loop. The environment keeps it and the loop only gets its turn: the loop of a worker runs what is
+/// left in it after the instance data is gone.
+static void napi_env_queue(napi_env env, napi_finalize callback, void *data, void *hint)
+{
+    if (!callback || env->is_dead || env->end == NAPI_ENDED)
+        return;
+    if (env->runtime != lk_thread_runtime) {
+        Bun__napi_enqueue_finalizer(env, callback, data, hint);
+        return;
+    }
+    NapiQueued *queued = malloc(sizeof(*queued));
+    if (!queued)
+        abort();
+    *queued = (NapiQueued){ .callback = callback, .data = data, .hint = hint };
+    list_add_tail(&queued->link, &env->queued);
+    if (env->end == NAPI_NOT_ENDING)
+        Bun__napi_enqueue_finalizer(env, napi_env_run_one_queued, NULL, NULL);
+}
+
+static void napi_env_drop_queued(napi_env env)
+{
+    while (!list_empty(&env->queued)) {
+        NapiQueued *queued = list_entry(env->queued.next, NapiQueued, link);
+        list_del(&queued->link);
+        free(queued);
+    }
+}
+
+typedef struct NapiLate {
+    struct list_head link;
+    napi_finalize callback;
+    void *data;
+    void *hint;
+} NapiLate;
+
+static void napi_env_finalize_late(napi_env env, void *data, void *hint)
+{
+    while (!list_empty(&env->late)) {
+        NapiLate *late = list_entry(env->late.next, NapiLate, link);
+        NapiLate it = *late;
+        list_del(&late->link);
+        free(late);
+        napi_env_finalize_in_collection(env, it.callback, it.data, it.hint);
+    }
+}
+
+static void napi_after_collection(JSRuntime *rt)
+{
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &napi_state_of(rt)->envs)
+        napi_env_finalize_late(list_entry(el, struct NapiEnv, link), NULL, NULL);
+}
+
+/// A finalizer whose object is gone runs on the event loop. One of a module of the experimental version can run before
+/// that, at the end of a collection: a program that has just let go of the object does not see it run at once. When the
+/// environment ends, nothing comes after that, and it runs at once.
 static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
 {
     if (!callback || env->is_dead)
         return;
-    if (env->module.nm_version == NAPI_VERSION_EXPERIMENTAL)
+    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL) {
+        napi_env_queue(env, callback, data, hint);
+        return;
+    }
+    if (env->end != NAPI_NOT_ENDING) {
         napi_env_finalize_in_collection(env, callback, data, hint);
-    else
-        Bun__napi_enqueue_finalizer(env, callback, data, hint);
+        return;
+    }
+    NapiLate *late = malloc(sizeof(*late));
+    if (!late)
+        abort();
+    *late = (NapiLate){ .callback = callback, .data = data, .hint = hint };
+    if (list_empty(&env->late))
+        Bun__napi_enqueue_finalizer(env, napi_env_finalize_late, env, NULL);
+    list_add_tail(&late->link, &env->late);
+    env->runtime->after_collection = napi_after_collection;
 }
 
 static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
@@ -756,6 +857,8 @@ static void napi_ref_collected(NapiWatch *watch)
         napi_env_finalize_in_collection(env, callback, ref->data, ref->hint);
         return;
     }
+    if (env->end == NAPI_ENDED)
+        return;
     bool was_empty = list_empty(&env->pending_finalizers);
     if (ref->pending.next == &ref->pending)
         list_add_tail(&ref->pending, &env->pending_finalizers);
@@ -774,6 +877,7 @@ static void napi_external_finalize(void *native)
     if (!external)
         return;
     if (external->env) {
+        list_del(&external->link);
         napi_env_finalize_dead(external->env, external->callback, external->data, external->hint);
         napi_env_deref(external->env);
     }
@@ -792,8 +896,10 @@ static JSValue napi_external_new(JSContext *ctx, napi_env env, void *data, napi_
         free(external);
         return object;
     }
-    if (env)
+    if (env) {
         env->ref_count++;
+        list_add_tail(&external->link, &env->externals);
+    }
     return object;
 }
 
@@ -852,8 +958,11 @@ static napi_env napi_env_new(JSContext *ctx, const napi_module *module, const ch
     env->vm_handle = Bun__VmHandle__retain(env->runtime->bun_vm);
     init_list_head(&env->refs);
     init_list_head(&env->pending_finalizers);
+    init_list_head(&env->late);
     init_list_head(&env->bound);
     init_list_head(&env->hooks);
+    init_list_head(&env->externals);
+    init_list_head(&env->queued);
     pthread_mutex_init(&env->functions_lock, NULL);
     list_add_tail(&env->link, &state->envs);
     Bun__napi_register_cleanup_zig(env);
@@ -871,6 +980,11 @@ napi_env lk_napi_env_for_v8(JSContext *ctx)
 
 static void napi_env_release_hooks(napi_env env)
 {
+    while (!list_empty(&env->late)) {
+        NapiLate *late = list_entry(env->late.next, NapiLate, link);
+        list_del(&late->link);
+        free(late);
+    }
     while (!list_empty(&env->hooks)) {
         NapiHook *hook = list_entry(env->hooks.next, NapiHook, link);
         list_del(&hook->link);
@@ -887,10 +1001,31 @@ static void napi_env_release(napi_env env)
     while (!list_empty(&env->bound))
         napi_bound_remove(list_entry(env->bound.next, NapiBound, link));
     napi_env_release_hooks(env);
+    napi_env_drop_queued(env);
     list_del(&env->link);
     JS_FreeContext(env->ctx);
     env->ctx = NULL;
     napi_env_deref(env);
+}
+
+bool Bun__isMainThreadVM(void);
+
+/// A worker's engine ends: the externals of a module of the experimental version that no collection reached get their finalizer now, as when Bun
+/// destroys a worker's heap. The worker takes no more work, so what a finalizer queues is refused. Those of any other module are queued there and
+/// never run: its finalizers may use the data of the environment, which is gone already.
+static void napi_env_finalize_externals(napi_env env)
+{
+    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL)
+        return;
+    while (!list_empty(&env->externals) && !Bun__isMainThreadVM()) {
+        NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
+        list_del(&external->link);
+        init_list_head(&external->link);
+        napi_finalize callback = external->callback;
+        external->callback = NULL;
+        napi_env_call_finalizer(env, callback, external->data, external->hint);
+        napi_discard_exception(env->ctx);
+    }
 }
 
 static void napi_state_release(JSRuntime *rt, void *opaque)
@@ -898,6 +1033,9 @@ static void napi_state_release(JSRuntime *rt, void *opaque)
     NapiState *state = opaque;
     if (!state->is_ready)
         return;
+    struct list_head *el;
+    list_for_each(el, &state->envs)
+        napi_env_finalize_externals(list_entry(el, struct NapiEnv, link));
     while (state->scope_count) {
         NapiScope scope = state->scopes[--state->scope_count];
         if (scope.has_escaped)
@@ -1075,12 +1213,120 @@ static void napi_env_drain_hooks(napi_env env)
     }
 }
 
+typedef struct NapiString {
+    LkAfterCall after_call;
+    napi_env env;
+    napi_finalize callback;
+    void *characters;
+    void *hint;
+    struct NapiString *next_waiting;
+} NapiString;
+
+/// The strings that another thread has let go of last, and those of an environment that ends. They wait for the next one
+/// that their own thread lets go of, or for the last finalizers of their environment.
+static _Atomic(NapiString *) napi_waiting_strings;
+
+static void napi_string_free(NapiString *string)
+{
+    napi_env_deref(string->env);
+    free(string);
+}
+
+static void napi_string_finalize(JSContext *ctx, LkAfterCall *self)
+{
+    NapiString *string = (NapiString *)self;
+    if (!string->env->is_dead && string->env->end != NAPI_ENDED)
+        napi_env_call_finalizer(string->env, string->callback, string->characters, string->hint);
+    napi_string_free(string);
+}
+
+static void napi_string_wait(NapiString *string)
+{
+    string->next_waiting = atomic_load_explicit(&napi_waiting_strings, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&napi_waiting_strings, &string->next_waiting, string,
+        memory_order_release, memory_order_relaxed))
+        ;
+}
+
+static void napi_string_enqueue(NapiString *string)
+{
+    if (!string->env->is_dead && string->env->end == NAPI_ENDING) {
+        napi_string_wait(string);
+        return;
+    }
+    if (!string->env->is_dead && string->env->end == NAPI_NOT_ENDING)
+        napi_env_queue(string->env, string->callback, string->characters, string->hint);
+    napi_string_free(string);
+}
+
+static void napi_strings_take_waiting(void)
+{
+    if (likely(!atomic_load_explicit(&napi_waiting_strings, memory_order_relaxed)))
+        return;
+    NapiString *string = atomic_exchange_explicit(&napi_waiting_strings, NULL, memory_order_acquire);
+    while (string) {
+        NapiString *next = string->next_waiting;
+        if (string->env->runtime == lk_thread_runtime)
+            napi_string_enqueue(string);
+        else
+            napi_string_wait(string);
+        string = next;
+    }
+}
+
+/// Runs the finalizers of the strings of `env` that wait, also of those that such a finalizer lets go of. Says whether there was one.
+static bool napi_env_finalize_waiting_strings(napi_env env)
+{
+    bool found, has_found = false;
+    do {
+        found = false;
+        NapiString *string = atomic_exchange_explicit(&napi_waiting_strings, NULL, memory_order_acquire);
+        while (string) {
+            NapiString *next = string->next_waiting;
+            if (string->env == env) {
+                found = has_found = true;
+                napi_string_finalize(env->ctx, &string->after_call);
+                napi_discard_exception(env->ctx);
+            } else {
+                napi_string_wait(string);
+            }
+            string = next;
+        }
+    } while (found);
+    return has_found;
+}
+
+/// Runs all finalizers of `env` that wait, also those that such a finalizer adds.
+static void napi_env_finalize_waiting(napi_env env)
+{
+    bool found;
+    do {
+        found = napi_env_finalize_waiting_strings(env);
+        while (!list_empty(&env->pending_finalizers)) {
+            NapiRef *ref = list_entry(env->pending_finalizers.next, NapiRef, pending);
+            list_del(&ref->pending);
+            init_list_head(&ref->pending);
+            napi_ref_finalize(ref);
+            napi_discard_exception(env->ctx);
+            found = true;
+        }
+        while (!list_empty(&env->queued)) {
+            napi_env_run_one_queued(env, NULL, NULL);
+            napi_discard_exception(env->ctx);
+            found = true;
+        }
+    } while (found);
+}
+
 void NapiEnv__runFinalizers(void *opaque)
 {
     napi_env env = opaque;
     if (!env->ctx)
         return;
+    env->end = NAPI_ENDING;
     napi_discard_exception(env->ctx);
+    napi_env_finalize_waiting(env);
+    napi_env_finalize_late(env, NULL, NULL);
     while (!list_empty(&env->bound)) {
         NapiBound *bound = list_entry(env->bound.prev, NapiBound, link);
         napi_finalize function = bound->function;
@@ -1090,9 +1336,13 @@ void NapiEnv__runFinalizers(void *opaque)
         napi_env_call_finalizer(env, function, data, hint);
         napi_discard_exception(env->ctx);
     }
+    napi_env_finalize_waiting(env);
     napi_env_call_finalizer(env, env->instance_finalizer, env->instance_data, env->instance_hint);
     env->instance_finalizer = NULL;
     env->instance_data = NULL;
+    env->end = NAPI_ENDED;
+    napi_env_drop_queued(env);
+    napi_env_finalize_waiting_strings(env);
     napi_discard_exception(env->ctx);
 }
 
@@ -1101,6 +1351,7 @@ void Bun__napi_cleanup_env_cpp(void *opaque)
     napi_env env = opaque;
     if (!env->ctx)
         return;
+    env->end = NAPI_ENDING;
     napi_discard_exception(env->ctx);
     napi_env_drain_hooks(env);
     napi_env_abort_thread_safe_functions(env);
@@ -2387,21 +2638,22 @@ napi_status napi_get_value_string_utf16(napi_env env, napi_value value, char16_t
     return napi_get_string(env, value, buffer, size, written, NAPI_ENCODING_UTF16LE);
 }
 
-typedef struct NapiString {
-    napi_env env;
-    napi_finalize callback;
-    void *hint;
-} NapiString;
-
-/// The engine frees an external string in the middle of whatever lets go of it, so the finalizer waits for the event
-/// loop.
-static void napi_string_release(JSRuntime *rt, void *characters, void *opaque)
+/// A string is freed in the middle of whatever lets go of it. If that is a native function, the finalizer runs when the
+/// function has returned, and its caller gets what the finalizer throws, as in Bun. Otherwise it waits for the event loop.
+static void napi_string_release(void *characters, void *opaque)
 {
     NapiString *string = opaque;
-    if (string->callback && !string->env->is_dead)
-        Bun__napi_enqueue_finalizer(string->env, string->callback, characters, string->hint);
-    napi_env_deref(string->env);
-    free(string);
+    LkRuntime *runtime = lk_thread_runtime;
+    if (runtime != string->env->runtime) {
+        napi_string_wait(string);
+        return;
+    }
+    napi_strings_take_waiting();
+    const JSStackFrame *frame = runtime->rt->current_stack_frame;
+    bool is_in_addon = frame && JS_IsObject(frame->cur_func)
+        && JS_VALUE_GET_OBJ(frame->cur_func)->class_id == napi_state_of(runtime->rt)->function_class;
+    if (!string->callback || string->env->is_dead || is_in_addon || !lk_after_call_add(runtime, &string->after_call))
+        napi_string_enqueue(string);
 }
 
 /// The addon keeps its memory if this fails. A string of at most one character is a copy, and the addon gets its memory
@@ -2430,8 +2682,10 @@ static napi_status napi_create_external_string(napi_env env, void *characters, s
         NapiString *string = malloc(sizeof(*string));
         if (!string)
             return napi_set_last_error(env, napi_generic_failure);
-        *string = (NapiString){ .env = env, .callback = callback, .hint = hint };
-        text = lk_new_external_string(env->ctx, characters, length, is_16_bit, napi_string_release, string);
+        *string = (NapiString){
+            .after_call.run = napi_string_finalize, .env = env, .callback = callback, .characters = characters, .hint = hint,
+        };
+        text = lk_new_shared_string(env->ctx, characters, length, is_16_bit, napi_string_release, string);
         if (JS_IsException(text))
             free(string);
         else
@@ -2850,7 +3104,7 @@ napi_status napi_add_finalizer(napi_env env, napi_value js_object, void *native_
 napi_status node_api_post_finalizer(napi_env env, napi_finalize callback, void *data, void *hint)
 {
     NAPI_CHECK_ENV(env);
-    Bun__napi_enqueue_finalizer(env, callback, data, hint);
+    napi_env_queue(env, callback, data, hint);
     NAPI_OK(env);
 }
 
@@ -2915,7 +3169,7 @@ static void napi_bytes_finalize(NapiBytes *bytes)
     bytes->is_finalized = true;
     napi_bound_remove(&bytes->bound);
     if (bytes->callback && !bytes->env->is_dead)
-        Bun__napi_enqueue_finalizer(bytes->env, bytes->callback, bytes->data, bytes->hint);
+        napi_env_queue(bytes->env, bytes->callback, bytes->data, bytes->hint);
 }
 
 static void napi_bytes_at_cleanup(napi_env env, void *data, void *hint)
@@ -3786,6 +4040,30 @@ static int napi_has_exports(JSContext *ctx, JSValueConst object)
     return has;
 }
 
+int32_t Bun__addonNeedsGlibcOnMusl(const char *path, size_t path_length, uint8_t *soname, size_t soname_capacity);
+
+/// A glibc addon in a musl program crashes inside of the loader: it is refused before, as the C++ of Bun did.
+static bool napi_refuse_glibc_addon(JSContext *ctx, const char *path)
+{
+    char soname[64] = { 0 };
+    if (!Bun__addonNeedsGlibcOnMusl(path, strlen(path), (uint8_t *)soname, sizeof(soname)))
+        return false;
+    DynBuf message;
+    js_dbuf_init(ctx, &message);
+    dbuf_putstr(&message, path);
+    dbuf_putstr(&message, " is linked against glibc (DT_NEEDED ");
+    dbuf_putstr(&message, soname);
+    dbuf_putstr(&message, "), but this Bun build uses musl. glibc-targeted native addons cannot be loaded on Alpine/musl even with gcompat. "
+        "Use a glibc-based image (e.g. oven/bun:debian) or install a musl build of this addon.");
+    dbuf_putc(&message, '\0');
+    if (dbuf_error(&message))
+        JS_ThrowOutOfMemory(ctx);
+    else
+        napi_fail(ctx, "ERR_DLOPEN_FAILED", (const char *)message.buf);
+    dbuf_free(&message);
+    return true;
+}
+
 /// `process.dlopen(module, filename)`.
 LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
 {
@@ -3851,7 +4129,7 @@ LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
                 "'better-sqlite3' is not yet supported in Bun.\nIn the meantime, you could try bun:sqlite which has a similar API.");
         else if (length >= PATH_MAX)
             napi_fail(ctx, "ERR_DLOPEN_FAILED", "dlopen failed: File name too long");
-        else
+        else if (from_embedded || !napi_refuse_glibc_addon(ctx, text))
             result = napi_load(ctx, text, &embedded, from_embedded, object, lk_decode(exports));
     }
     if (text)

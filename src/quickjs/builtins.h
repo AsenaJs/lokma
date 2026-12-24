@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "engine/quickjs.h"
+
 /// The names that src/js writes as `object.$name` and the names that native code reads from the same objects.
 /// `X(name, reaches_target)`: whether a Proxy passes the name on to its target. A Proxy hides every other one.
 /// src/codegen/quickjs-dialect.ts reads this list, LK_ENGINE_BINDINGS and LK_HOST_BINDINGS.
@@ -234,6 +236,8 @@ LkValue lk_builtins_natives(JSContext *ctx);
 int32_t lk_builtin_module_id(const char *name, size_t length);
 /// The exports of a built-in module, loaded at the first call. LK_EMPTY: it threw.
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
+/// `enter` leaves the graph whose script runs. It gives the async context to put back, uninitialized if none was left.
+void lk_builtins_set_realm_entry(JSRuntime *rt, JSValue (*enter)(JSContext *ctx));
 
 /// The same for code of the program that loads the module. It throws if a cut left only a part of the module: an object without
 /// some of its exports would say nothing about what is missing.

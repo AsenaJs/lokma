@@ -1,3 +1,4 @@
+#include "../module_live.h"
 #include "../lokma.h"
 #include "../bindgen.h"
 #include "../builtins.h"
@@ -226,7 +227,7 @@ static int native_modules_compare_counts(const void *left, const void *right)
 }
 
 /// `counts` has one number per class, then those of strings, symbols, BigInts, shapes, which JavaScriptCore calls Structure,
-/// and module records.
+/// module records, readable and writable streams.
 static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *counts, uint32_t class_count)
 {
     LkValue result = lk_own(ctx, JS_NewObject(ctx));
@@ -240,7 +241,16 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
         JS_FreeAtom(ctx, shape);
         return LK_EMPTY;
     }
-    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape, record };
+    JSAtom readable = JS_NewAtom(ctx, "ReadableStream");
+    JSAtom writable = JS_NewAtom(ctx, "WritableStream");
+    if (readable == JS_ATOM_NULL || writable == JS_ATOM_NULL) {
+        JS_FreeAtom(ctx, shape);
+        JS_FreeAtom(ctx, record);
+        JS_FreeAtom(ctx, readable);
+        JS_FreeAtom(ctx, writable);
+        return LK_EMPTY;
+    }
+    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape, record, readable, writable };
     NativeModulesTypeCount *types = calloc(class_count + countof(primitives), sizeof(*types));
     if (!types)
         abort();
@@ -270,6 +280,8 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     free(types);
     JS_FreeAtom(ctx, shape);
     JS_FreeAtom(ctx, record);
+    JS_FreeAtom(ctx, readable);
+    JS_FreeAtom(ctx, writable);
     return succeeded ? result : LK_EMPTY;
 }
 
@@ -356,13 +368,40 @@ static uint32_t native_modules_distinct_strings(NativeModulesStrings *strings)
     return distinct;
 }
 
+/// Whether `object` has a `[Symbol.toStringTag]` of its own that is the string `tag`.
+static bool native_modules_has_tag(JSObject *object, const char *tag)
+{
+    if (!object)
+        return false;
+    JSProperty *property;
+    const JSShapeProperty *found = find_own_property(&property, object, JS_ATOM_Symbol_toStringTag);
+    if (!found || (found->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_STRING)
+        return false;
+    JSString *text = JS_VALUE_GET_STRING(property->u.value);
+    return !text->is_wide_char && text->len == strlen(tag) && !memcmp(str8(text), tag, text->len);
+}
+
+/// The web streams are classes of JavaScript here: their objects are of the class `Object`. They and their prototypes
+/// are counted by the names that JavaScriptCore has them under.
+static uint32_t native_modules_type_of(JSRuntime *rt, JSObject *object)
+{
+    if (object->class_id != JS_CLASS_OBJECT)
+        return object->class_id;
+    static const char *const streams[] = { "ReadableStream", "WritableStream" };
+    for (size_t i = 0; i < countof(streams); i++) {
+        if (native_modules_has_tag(object, streams[i]) || native_modules_has_tag(object->shape->proto, streams[i]))
+            return rt->class_count + 5 + i;
+    }
+    return object->class_id;
+}
+
 static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
 {
     *heap = (NativeModulesHeap){ .class_count = rt->class_count };
-    heap->counts = calloc(2 * ((size_t)rt->class_count + 5), sizeof(uint32_t));
+    heap->counts = calloc(2 * ((size_t)rt->class_count + 7), sizeof(uint32_t));
     if (!heap->counts)
         abort();
-    heap->protected_counts = heap->counts + rt->class_count + 5;
+    heap->protected_counts = heap->counts + rt->class_count + 7;
     NativeModulesStrings strings = { 0 };
     struct list_head *el;
     list_for_each(el, &rt->gc_obj_list) {
@@ -372,7 +411,7 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
         if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
             continue;
         heap->objects++;
-        heap->counts[((JSObject *)header)->class_id]++;
+        heap->counts[native_modules_type_of(rt, (JSObject *)header)]++;
         native_modules_note_strings(&strings, (JSObject *)header);
     }
     heap->counts[rt->class_count] = native_modules_distinct_strings(&strings);
@@ -393,7 +432,7 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
     for (size_t i = 0; i < heap->protected_values; i++) {
         JSValueConst value = lk_decode(values[i]);
         int tag = JS_VALUE_GET_TAG(value);
-        uint32_t type = tag == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value)->class_id
+        uint32_t type = tag == JS_TAG_OBJECT ? native_modules_type_of(rt, JS_VALUE_GET_OBJ(value))
             : rt->class_count + (tag == JS_TAG_SYMBOL ? 1 : tag == JS_TAG_BIG_INT ? 2 : 0);
         heap->protected_counts[type]++;
         heap->protected_globals += tag == JS_TAG_OBJECT && native_modules_is_global(rt, value);
@@ -551,7 +590,7 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
         (uintptr_t)shape, (uintptr_t)shape, (unsigned)object->class_id);
     if (object->class_id == JS_CLASS_PROXY)
         native_modules_write(text, "ProxyObject");
-    else if (object->class_id == JS_CLASS_MODULE_NS)
+    else if (object->class_id == JS_CLASS_MODULE_NS || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
         native_modules_write(text, "ModuleNamespaceObject");
     else
         native_modules_write_atom(ctx, text, ctx->rt->class_array[object->class_id].class_name);

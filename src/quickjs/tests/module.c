@@ -188,10 +188,12 @@ static char imported_by[4096];
 
 static bool resolves_statement;
 static char statements[256];
+static int names_resolved;
 
 void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *referrer, BunString *query)
 {
     char name[512], from[512], path[1100], search[512];
+    names_resolved++;
     bool is_whole = read_text(specifier, name, sizeof(name));
     read_text(referrer, from, sizeof(from));
     if (resolves_statement)
@@ -786,8 +788,11 @@ static void deliver(int index)
     jobs();
 }
 
+static int virtual_modules_transpiled;
+
 bool Bun__transpileVirtualModule(JSContext *realm, const BunString *specifier, const BunString *referrer, const EncodedSlice *source, uint8_t loader, ModuleSourceResult *result)
 {
+    virtual_modules_transpiled++;
     JSValue text = lk_from_slice(ctx, *source);
     *result = (ModuleSourceResult){ .success = true };
     const char *written = JS_ToCString(ctx, text);
@@ -888,6 +893,10 @@ bool lk_plugins_resolve_statement(JSContext *realm, bool is_statement)
     return previous;
 }
 
+void lk_plugin_hurry(JSContext *realm, JSValueConst answer)
+{
+}
+
 JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *type, bool is_import, bool *is_mock)
 {
     give("pluginKey", lk_own(ctx, lk_from_bun(ctx, key)));
@@ -934,6 +943,11 @@ bool Bun__isESModuleByExtensionOrPackageType(JSContext *realm, const BunString *
 JSValue lk_module_mock_pending_require(JSContext *realm, JSValue key)
 {
     return key;
+}
+
+bool lk_module_mock_holds(JSContext *realm, JSValueConst key, JSModuleDef *definition, JSAtom name)
+{
+    return false;
 }
 
 bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueConst object, JSValueConst value)
@@ -1113,6 +1127,79 @@ static void require_from(const char *path)
     JSValue name = JS_NewString(ctx, path);
     give("require", lk_own(ctx, lk_module_create_require(ctx, name)));
     JS_FreeValue(ctx, name);
+}
+
+static void a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './caller.js'; await 0; log.push('main')");
+    file("/app/awaits.js", ESM, "await 0");
+    file("/app/caller.js", ESM, "import './awaits.js'; try { import.meta.require('/app/x.js') } catch (e) { log.push(e.code) }");
+    file("/app/x.js", ESM, "import './y.js'; log.push('x')");
+    file("/app/y.js", ESM, "import './caller.js'; import './x.js'; log.push('y')");
+    load("/app/main.js");
+    CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main'"));
+    load("/app/x.js");
+    CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main,y,x'"));
+}
+
+static void an_import_of_an_await_does_not_wait_for_the_module_that_asked(void)
+{
+    reset();
+    file("/app/main.js", ESM, "export const x = 42; export const got = (await import('./chunk.js')).answer()");
+    file("/app/chunk.js", ESM, "import { x } from './main.js'; export const answer = () => x + 1");
+    load("/app/main.js");
+    CHECK(holds("ns.got === 43"));
+}
+
+static void the_marker_of_a_namespace_can_be_set(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from './main.js'; export const v = 1;"
+         " const read = () => [all.__esModule, '__esModule' in all, Object.getOwnPropertyNames(all).join()];"
+         " export const before = read(); all.__esModule = 1; export const set = read(); all.__esModule = false; export const unset = read();");
+    load("/app/main.js");
+    CHECK(holds("String(ns.before) === ',true,before,set,unset,v' && String(ns.set) === 'true,true,before,set,unset,v' && String(ns.unset) === String(ns.before)"));
+}
+
+static void a_cycle_of_which_one_has_run_stays_waiting_after_a_refused_require(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './caller.js'; log.push('main'); await import('./other.js')");
+    file("/app/awaits.js", ESM, "await 0");
+    file("/app/caller.js", ESM, "import './awaits.js'; try { import.meta.require('/app/x.js') } catch {}");
+    file("/app/x.js", ESM, "import { read } from './reader.js'; import './caller.js'; export let value = 'value'; log.push('x')");
+    file("/app/reader.js", ESM, "import { value } from './x.js'; export const read = () => value");
+    file("/app/other.js", ESM, "import { read } from './reader.js'; log.push(read())");
+    load("/app/main.js");
+    CHECK(holds("log.join() === 'main,x,value'"));
+}
+
+static void a_cycle_of_which_one_has_begun_stays_waiting_after_a_refused_require(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './caller.js'; log.push('main'); await import('./other.js')");
+    file("/app/awaits.js", ESM, "await 0");
+    file("/app/caller.js", ESM, "import './awaits.js'; try { import.meta.require('/app/x.js') } catch (e) { log.push(e.code) }");
+    file("/app/x.js", ESM, "import './caller.js'; import './reader.js'; export let value = 'value'; log.push('x')");
+    file("/app/reader.js", ESM, "import { value } from './x.js'; export const read = () => value; log.push('begun'); await 0; log.push('reader')");
+    file("/app/other.js", ESM, "import { read } from './reader.js'; log.push(read())");
+    load("/app/main.js");
+    CHECK(holds("log.filter(name => name === 'x').length === 1 && log[0] === 'begun' && log.at(-1) === 'value'"));
+}
+
+static void a_module_below_two_refused_requires_runs_with_an_import(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './m.js'; log.push('main'); await globalThis.imported");
+    file("/app/t.js", ESM, "await 0");
+    file("/app/m.js", ESM, "import './t.js'; try { import.meta.require('/app/x.js') } catch { log.push('m') }");
+    file("/app/x.js", ESM, "import './y.js'; import './v.js'; log.push('x')");
+    file("/app/y.js", ESM, "import './x.js'; try { import.meta.require('/app/v.js') } catch { log.push('c') } log.push('y')");
+    file("/app/v.js", ESM, "import './m.js'; import './w.js'; log.push('v')");
+    file("/app/w.js", ESM, "globalThis.imported = import('./y.js').then(() => log.push('got'))");
+    load("/app/main.js");
+    CHECK(holds("log.slice(0, 4).join() === 'c,y,m,main' && log.slice(4).sort().join() === 'got,v,x'"));
 }
 
 static void loads_a_graph(void)
@@ -1936,10 +2023,11 @@ static void a_prototype_of_process_that_throws(void)
 static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
 {
     reset();
-    file("/app/main.js", ESM, "import * as all from 'lazy'; import { eager } from 'lazy'; export { all, eager }; export const has = 'later' in all, names = Object.keys(all).join(), start = log.join(); export const read = () => all.later");
+    file("/app/main.js", ESM, "import * as all from 'lazy'; import { eager } from 'lazy'; export { all, eager }; export const has = 'later' in all, names = Reflect.ownKeys(all).filter(key => typeof key === 'string').join(), start = log.join(); export const read = () => all.later");
     file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
     load("/app/main.js");
     CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
+    CHECK(holds("Object.keys(ns.all).join() === ns.names && log.join() === 'eager,later'"));
     CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
     CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
     CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
@@ -2589,6 +2677,19 @@ static void refuses_a_module_that_waits(void)
     CHECK(holds("require('./waits.js').w === 1 && log.length === 1"));
 }
 
+static void requires_a_module_whose_await_is_never_reached(void)
+{
+    reset();
+    file("/app/dead.js", ESM, "log.push('dead'); if (globalThis.never) await 1; export const d = 1");
+    file("/app/above.js", ESM, "import { d } from './dead.js'; export const above = d + 1");
+    file("/app/rejects.js", ESM, "if (!globalThis.never) throw new Error('at once'); await 1");
+    require_from("/app/x.js");
+    CHECK(holds("require('./above.js').above === 2 && require('./dead.js').d === 1 && log.length === 1"));
+    js("require('./rejects.js')");
+    CHECK(threw("Error"));
+    jobs();
+}
+
 static void requires_inside_of_a_running_graph(void)
 {
     reset();
@@ -3134,7 +3235,7 @@ static void runs_text_from_the_command_line(void)
 #ifdef TEST_MODULE_FROM_BYTECODE
     give_bytecode(&result);
 #endif
-    module_entry_accept(ctx, state, entry, &result, false, false);
+    module_entry_accept(ctx, state, entry, &result, false, false, false);
     give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
     js("keep(loading); loading = undefined");
     jobs();
@@ -3411,6 +3512,103 @@ static void keeps_the_text_of_a_file_for_the_next_test_file(void)
     CHECK(is_kept_as("/app/kept.json", NULL));
 }
 
+static void a_require_does_not_ask_again_for_what_was_passed_on(void)
+{
+    reset();
+    has_plugins = true;
+    delivery_count = 0;
+    file_async("/app/passed.mjs", ESM, "log.push('runs'); export const x = 1");
+    js("globalThis.plugin = key => { if (key === '/app/passed.mjs') log.push('asked') }");
+    start("/app/passed.mjs");
+    jobs();
+    CHECK(delivery_count == 1 && holds("log.join() === 'asked'"));
+    require_from("/app/x.js");
+    CHECK(holds("require('./passed.mjs').x === 1 && log.join() === 'asked,runs'"));
+    deliver(0);
+    CHECK(holds("ns.x === 1 && log.join() === 'asked,runs'"));
+    has_plugins = false;
+    js("globalThis.plugin = undefined; delete globalThis.require");
+}
+
+static void a_require_asks_a_plugin_that_came_after_the_import(void)
+{
+    reset();
+    delivery_count = 0;
+    file_async("/app/early.mjs", ESM, "export const x = 'file'");
+    start("/app/early.mjs");
+    jobs();
+    CHECK(delivery_count == 1);
+    has_plugins = true;
+    js("globalThis.plugin = key => key === '/app/early.mjs' ? { contents: \"export const x = 'plugin'\", loader: 'js' } : undefined");
+    require_from("/app/x.js");
+    CHECK(holds("require('./early.mjs').x === 'plugin'"));
+    deliver(0);
+    CHECK(holds("ns.x === 'plugin'"));
+    has_plugins = false;
+    js("globalThis.plugin = undefined; delete globalThis.require");
+}
+
+static void an_importer_remembers_that_a_plugin_threw(void)
+{
+    static const char *const reasons[] = { "reason = new Error('the plugin threw')", "reason = undefined" };
+    for (size_t i = 0; i < countof(reasons); i++) {
+        reset();
+        has_plugins = true;
+        file("/app/top.mjs", ESM, "import { m } from './middle.mjs'; export const top = m");
+        file("/app/middle.mjs", ESM, "import { a } from './leaf.mjs'; export const m = a");
+        file("/app/leaf.mjs", ESM, "export const a = 'file'");
+        require_from("/app/x.js");
+        js(reasons[i]);
+        js("calls = 0; plugin = key => { if (key !== '/app/leaf.mjs') return; if (++calls === 1) throw reason; return { contents: 'export const a = ' + calls, loader: 'js' } }");
+        load("/app/top.mjs");
+        CHECK(holds("ns === undefined && error === reason && calls === 1"));
+        load("/app/leaf.mjs");
+        CHECK(holds("ns.a === 2"));
+        js("ns = undefined");
+        load("/app/top.mjs");
+        CHECK(holds("ns === undefined && error === reason && calls === 2"));
+        js("delete require.cache['/app/middle.mjs']; delete require.cache['/app/top.mjs']");
+        load("/app/top.mjs");
+        CHECK(holds("ns.top === 2 && calls === 2"));
+        js("plugin = calls = reason = require = undefined");
+    }
+    reset();
+    has_plugins = true;
+    file("/app/top.mjs", ESM, "import { a } from './leaf.mjs'; export const top = a");
+    file("/app/leaf.mjs", ESM, "export const a = 'file'");
+    require_from("/app/x.js");
+    js("calls = 0; plugin = key => { if (key !== '/app/leaf.mjs') return; if (++calls > 1) throw new Error('nested'); try { require('/app/top.mjs') } catch {} throw new Error('outer') }");
+    load("/app/top.mjs");
+    CHECK(holds("error.message === 'outer' && calls === 2"));
+    load("/app/top.mjs");
+    CHECK(holds("error.message === 'outer' && calls === 2"));
+    js("plugin = calls = require = undefined");
+    has_plugins = false;
+}
+
+static void keeps_the_text_of_an_answer_for_the_next_test_file(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file("/app/given.js", ESM, "log.push('of the file')");
+    js("globalThis.contents = \"log.push('one')\"; globalThis.plugin = key => key === '/app/given.js' ? { contents, loader: 'js' } : undefined");
+    int before = virtual_modules_transpiled;
+    load("/app/given.js");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    CHECK(virtual_modules_transpiled == before + 1 && holds("log.join() === 'one,one'"));
+    js("contents = \"log.push('two')\"");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    CHECK(virtual_modules_transpiled == before + 2 && holds("log.join() === 'one,one,two,two'"));
+    js("globalThis.plugin = undefined; delete globalThis.contents");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    CHECK(holds("log.at(-1) === 'of the file'"));
+}
+
 static void keeps_no_commonjs_file_while_the_wrapper_is_replaced(void)
 {
     reset();
@@ -3452,7 +3650,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
 {
     reset();
     isBunTest = isolates = true;
-    lk_module_set_graph(ctx, 5, NULL);
+    lk_module_set_graph(ctx, 5, NULL, NULL);
     file("/app/graph.js", ESM, "log.push('one')");
     load("/app/graph.js");
     file("/app/graph.js", ESM, "log.push('two')");
@@ -3462,7 +3660,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     lk_module_clear(ctx);
     is_unchanged = false;
     load("/app/graph.js");
-    lk_module_set_graph(ctx, 0, NULL);
+    lk_module_set_graph(ctx, 0, NULL, NULL);
     CHECK(holds("log.join() === 'one,one,two'"));
 }
 
@@ -3541,6 +3739,12 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a prototype chain of process without an end", a_prototype_chain_of_process_without_an_end },
     { "a prototype of process that throws", a_prototype_of_process_that_throws },
     { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
+    { "an import of an await does not wait for the module that asked", an_import_of_an_await_does_not_wait_for_the_module_that_asked },
+    { "a cycle of which one has run stays waiting after a refused require", a_cycle_of_which_one_has_run_stays_waiting_after_a_refused_require },
+    { "a cycle of which one has begun stays waiting after a refused require", a_cycle_of_which_one_has_begun_stays_waiting_after_a_refused_require },
+    { "a module below two refused requires runs with an import", a_module_below_two_refused_requires_runs_with_an_import },
+    { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
+    { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
@@ -3569,6 +3773,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
     { "refuses a module that waits", refuses_a_module_that_waits },
+    { "requires a module whose await is never reached", requires_a_module_whose_await_is_never_reached },
     { "requires inside of a running graph", requires_inside_of_a_running_graph },
     { "a file that runs shows what it has so far", a_file_that_runs_shows_what_it_has_so_far },
     { "carries the async context", carries_the_async_context },
@@ -3603,6 +3808,10 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },
+    { "a require does not ask again for what was passed on", a_require_does_not_ask_again_for_what_was_passed_on },
+    { "a require asks a plugin that came after the import", a_require_asks_a_plugin_that_came_after_the_import },
+    { "an importer remembers that a plugin threw", an_importer_remembers_that_a_plugin_threw },
+    { "keeps the text of an answer for the next test file", keeps_the_text_of_an_answer_for_the_next_test_file },
     { "keeps no CommonJS file while the wrapper is replaced", keeps_no_commonjs_file_while_the_wrapper_is_replaced },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
     { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
