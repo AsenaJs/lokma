@@ -92,6 +92,32 @@ static void copies_share(void)
     js("for (const k of ['source', 'rows', 'state', 'first', 'second']) delete globalThis[k]; undefined");
 }
 
+/// Rows that are copies of an object with one more name share their layout also when the object itself has just been copied and has grown some times,
+/// each number of times: a layout that has been copied in a row lets one object go on alone, and not every one that comes behind it.
+static void rows_of_a_state_share(void)
+{
+    static const int turns[] = { 7, 8, 9, 16, 17, 18 };
+    for (size_t i = 0; i < countof(turns); i++) {
+        char code[400];
+        snprintf(code, sizeof code, "globalThis.state = make(COLUMNS); for (let i = 0; i < %d; i++) state = { ...state, ['t' + i]: i }; globalThis.rows = Array.from({ length: ROWS }, (_, i) => ({ ...state, id: i })); undefined", turns[i]);
+        js(code);
+        int layouts = 1;
+        JSShape *before = shape_of("rows[0]");
+        for (int j = 1; j < ROWS; j++) {
+            snprintf(code, sizeof code, "rows[%d]", j);
+            JSShape *now = shape_of(code);
+            layouts += now != before;
+            before = now;
+        }
+        CHECK(layouts <= 2);
+        if (layouts > 2)
+            printf("     %d turns: %d layouts\n", turns[i], layouts);
+        snprintf(code, sizeof code, "rows.every((row, i) => row.id === i && row.s0 === 0 && row.t0 === 0 && Object.keys(row).length === COLUMNS + %d)", turns[i] + 1);
+        CHECK(holds(code));
+    }
+    js("delete globalThis.state; delete globalThis.rows; undefined");
+}
+
 /// The caches of the JIT keep a few of the layouts that the objects have left behind, and not each of them.
 static void little_is_kept(void)
 {
@@ -129,6 +155,7 @@ RUN_TESTS(
     { "a new name copies no others", a_new_name_copies_no_others },
     { "rows share", rows_share },
     { "copies share", copies_share },
+    { "rows of a state share", rows_of_a_state_share },
     { "little is kept", little_is_kept },
     { "a large one is an object like others", a_large_one_is_an_object_like_others }
 )

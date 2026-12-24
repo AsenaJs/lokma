@@ -23,15 +23,15 @@
  static void t2_read_switches(void);
  static void t2_forget(JSRuntime *rt, bool only_prototypes);
  
-@@ -501,16 +507,24 @@ struct JSRuntime {
-     uint32_t kept_shape_index;
-     uint32_t seen_shapes[JS_KEPT_SHAPES];
-     bool keeps_shapes;
-     struct JsonMemory *json_memory;
-     void (*forget_json)(JSRuntime *rt);
-     void *user_opaque;
+@@ -511,16 +517,24 @@ struct JSRuntime {
      void *libc_opaque;
      JSRuntimeFinalizerState *finalizers;
+ #ifndef NDEBUG
+     /// How many counts of captured variables the frames hold.
+     int64_t var_refs_held;
+ #endif
+     /// What a frame says about the script that runs, a JSFrameRole.
+     int (*role_of_frame)(struct JSStackFrame *frame);
 +    /// The shapes that were copied last because others share them, as they were behind the name that they were copied for, and the names in a row.
 +    struct {
 +        const JSShape *shape;
@@ -47,8 +47,8 @@
      JSValue cur_func; /* current function, JS_UNDEFINED if the frame is detached */
      JSValue *arg_buf; /* arguments */
      JSValue *var_buf; /* variables */
-     struct JSVarRef **var_refs; /* references to arguments or local variables */
-@@ -12102,23 +12116,33 @@ static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_
+     /// Its captured arguments and variables, NULL until a closure takes one. The frame holds one count of each until it ends or
+@@ -12173,23 +12187,36 @@ static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_
      first = find_hashed_shape_proto(rt, sh->proto, sh->answers_names);
      if (!first || first->room != sh->room)
          return;
@@ -60,10 +60,13 @@
 +static int js_copied_shape_place(const JSShape *sh) { return (uint32_t)((uintptr_t)sh >> 4) * 0x9e3779b1u >> 28; }
 +
 +/// How many names in a row, with the one that is being added, have copied a shape because others share it.
-+static int js_copies_in_a_row(const JSRuntime *rt, const JSShape *sh)
++static int js_copies_in_a_row(JSRuntime *rt, const JSShape *sh)
 +{
 +    int i = js_copied_shape_place(sh);
-+    return rt->copied_shapes[i].shape == sh && rt->copied_shapes[i].prop_count == sh->prop_count ? rt->copied_shapes[i].row + 1 : 1;
++    if (rt->copied_shapes[i].shape != sh || rt->copied_shapes[i].prop_count != sh->prop_count)
++        return 1;
++    rt->copied_shapes[i].shape = NULL;
++    return rt->copied_shapes[i].row + 1;
 +}
 +
  /* Note: the property value is not initialized. Return NULL if memory
@@ -82,7 +85,7 @@
          if (unlikely(__JS_AtomIsTaggedInt(prop)))
              js_lose_std_array_prototype(rt, p);
      }
-@@ -12149,17 +12173,23 @@ static JSProperty *add_property(JSContext *ctx,
+@@ -12220,17 +12247,23 @@ static JSProperty *add_property(JSContext *ctx,
              p->shape = js_dup_shape(new_sh);
              if (new_sh->prop_size > sh->prop_size)
                  js_count_growth(rt, p, sh->prop_size);
@@ -107,7 +110,7 @@
                  new_sh->is_hashed = true;
                  js_shape_hash_link(rt, new_sh);
                  p->shape = new_sh;
-@@ -12175,16 +12205,22 @@ static JSProperty *add_property(JSContext *ctx,
+@@ -12246,16 +12279,22 @@ static JSProperty *add_property(JSContext *ctx,
                  js_free_shape(rt, sh);
              }
          }
@@ -130,7 +133,7 @@
     error. */
  static no_inline __exception int convert_fast_array_to_array(JSContext *ctx,
                                                               JSObject *p)
-@@ -20001,16 +20037,20 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
+@@ -20072,16 +20111,20 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
          JSObject *t = JS_VALUE_GET_OBJ(target);
          if (likely(t != p && t->class_id == JS_CLASS_OBJECT &&
                     !t->is_exotic && t->extensible && !t->is_prototype)) {
