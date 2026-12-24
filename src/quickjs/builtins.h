@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "engine/quickjs.h"
+
 /// The names that src/js writes as `object.$name` and the names that native code reads from the same objects.
 /// `X(name, reaches_target)`: whether a Proxy passes the name on to its target. A Proxy hides every other one.
 /// src/codegen/quickjs-dialect.ts reads this list, LK_ENGINE_BINDINGS and LK_HOST_BINDINGS.
