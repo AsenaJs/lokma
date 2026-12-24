@@ -511,6 +511,8 @@ static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
 {
     JSValue name = JS_UNINITIALIZED;
     JSValueConst constructor = value_peek_data(ctx, p, JS_ATOM_constructor);
+    if (!value_is_function_object(ctx, constructor) && p->shape->proto)
+        constructor = value_peek_data(ctx, p->shape->proto, JS_ATOM_constructor);
     if (value_is_function_object(ctx, constructor)) {
         name = value_display_name(ctx, constructor);
         if (JS_IsException(name))
