@@ -902,10 +902,13 @@ static void napi_env_release(napi_env env)
 
 bool Bun__isMainThreadVM(void);
 
-/// A worker's engine ends: the externals that no collection reached get their finalizer now, as when Bun destroys a worker's heap. The worker
-/// takes no more work, so what a finalizer queues is refused.
+/// A worker's engine ends: the externals of a module of the experimental version that no collection reached get their finalizer now, as when Bun
+/// destroys a worker's heap. The worker takes no more work, so what a finalizer queues is refused. Those of any other module are queued there and
+/// never run: its finalizers may use the data of the environment, which is gone already.
 static void napi_env_finalize_externals(napi_env env)
 {
+    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL)
+        return;
     while (!list_empty(&env->externals) && !Bun__isMainThreadVM()) {
         NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
         list_del(&external->link);

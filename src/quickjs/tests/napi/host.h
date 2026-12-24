@@ -194,9 +194,11 @@ uint8_t Bun__codeGenerationFromStrings(void)
     return code_generation;
 }
 
+static bool is_main_thread = true;
+
 bool Bun__isMainThreadVM(void)
 {
-    return true;
+    return is_main_thread;
 }
 
 int32_t Bun__addonNeedsGlibcOnMusl(const char *path, size_t path_length, uint8_t *soname, size_t soname_capacity)
