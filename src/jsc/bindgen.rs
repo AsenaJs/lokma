@@ -337,6 +337,18 @@ impl<'a> JsHeap<'a> {
             .ok_or_else(|| self.string_too_long())
     }
 
+    /// [`Self::create_utf16_string_from_vec`], for a string that stays in 16 bits.
+    #[inline]
+    pub fn create_wide_string_from_vec(
+        &self,
+        utf16: Vec<u16>,
+    ) -> Result<'a, JsLocal<'a, JSString>> {
+        let global = self.global_object();
+        crate::bun_string_jsc::try_owned_utf16_into_js(global, utf16)
+            .map(|text| JsLocal::from_raw(crate::bun_string_jsc::widened(global, text)))
+            .ok_or_else(|| self.string_too_long())
+    }
+
     #[inline]
     pub fn empty_string(&self) -> JsLocal<'a, JSString> {
         JsLocal::from_raw(JSValue::js_empty_string(self.global_object()))

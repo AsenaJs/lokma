@@ -424,6 +424,7 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
 /// The same text stored in 16-bit units. `text` is consumed. Bun keeps a text that it decoded from UTF-16 or from
 /// bytes beyond ASCII in that width, and what `JSON.parse` takes out of it shows in how `Bun.inspect` breaks lines.
 JSValue lk_widen(JSContext *ctx, JSValue text);
+LkValue lk_widened(JSContext *ctx, LkValue text);
 /// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
 ///
 /// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it

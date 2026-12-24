@@ -469,6 +469,11 @@ JSValue lk_widen(JSContext *ctx, JSValue text)
     return string ? JS_MKPTR(JS_TAG_STRING, string) : JS_EXCEPTION;
 }
 
+LkValue lk_widened(JSContext *ctx, LkValue text)
+{
+    return lk_own(ctx, lk_widen(ctx, JS_DupValue(ctx, lk_peek(text))));
+}
+
 size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)
 {
     size_t count = 0;

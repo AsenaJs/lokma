@@ -45,7 +45,11 @@ pub(crate) fn bytes_to_value(
             if string.is_dead() {
                 return Err(global.throw_memory_allocation_failed());
             }
-            string.into_js(global)
+            let value = string.into_js(global)?;
+            Ok(match chosen {
+                Encoding::Ucs2 | Encoding::Utf16le => bun_jsc::bun_string_jsc::widened(global, value),
+                _ => value,
+            })
         }
         Encoding::Utf8 | Encoding::Base64 | Encoding::Base64url | Encoding::Hex => {
             encoding::to_string(bytes, global, chosen)
