@@ -8,7 +8,7 @@ The tables and the programs of a part are read once, at the start, and each case
 /tmp/lokma-read/cut-set/. Every program goes through `tools/limited run`. A case is compared with the stock `bun` by
 standard output and exit code:
 
-    same        both alike
+    same        both alike, and the built program names no limit as it fails
     error       the built program names a limit and the stock `bun` does not, and it ends with another code than 0 or
                 its output is not that of the stock `bun`; a limit is named by "was left out of this executable",
                 "--trim removed the feature it needs", "it isn't in this executable", `ERR_FEATURE_REMOVED` or
@@ -182,10 +182,12 @@ class Runner:
             program.unlink(missing_ok=True)
 
     def stock(self, case, folder):
-        key = (case.part, case.program, case.driver)
+        key = (case.part, case.program, case.driver, case.flags)
         if key not in self.stock_answers:
             source = self.fresh_copy(case, folder)
-            command = [self.bun, "--no-install", "./" + case.program]
+            prefix = "--compile-exec-argv="
+            given = [word.removeprefix(prefix) for word in shlex.split(case.flags) if word.startswith(prefix)]
+            command = [self.bun, "--no-install", *given, "./" + case.program]
             if case.driver != "-":
                 command = [self.bun, "--no-install", "./" + case.driver, *self.started_by(source, case)]
             self.stock_answers[key] = self.limited(command, source, RUN_SECONDS, {"TMPDIR": str(folder / "tmp")})
@@ -277,13 +279,13 @@ def judge(case, build, cut, stock):
             came, error = "no end on the stock bun", first_error(stock.err, stock.out)
         elif cut.no_end:
             came = "no end"
-        elif alike:
-            came = "same"
         elif said and (cut.code != 0 or cut.out != stock.out):
             came = "error"
             if not any(limit in error for limit in said):
                 line = next(line for line in text.splitlines() if any(limit in line for limit in said))
                 error = first_error(line, b"")
+        elif alike:
+            came = "same"
         else:
             came = "differs"
     if came not in ("same", "error", "differs") and came != case.expected:

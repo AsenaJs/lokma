@@ -1,0 +1,1 @@
+import { bytes, from, pull } from "node:stream/iter"; import { compressGzip, decompressGzip } from "node:zlib/iter"; console.log(Buffer.from(await bytes(pull(pull(from("a".repeat(5000)), compressGzip()), decompressGzip()))).length);
