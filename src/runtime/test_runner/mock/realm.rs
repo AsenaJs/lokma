@@ -41,7 +41,7 @@ macro_rules! fields {
             }
 
             pub(super) fn $set(realm: JSValue, global: &JSGlobalObject, value: Option<JSValue>) {
-                js::$write(realm, global, value.unwrap_or(JSValue::ZERO));
+                js::$write(realm, global, value.unwrap_or_default());
             }
         )*
     };

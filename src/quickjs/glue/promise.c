@@ -962,7 +962,9 @@ static JSContext *promise_realm_of_function(LkRuntime *runtime, JSContext *ctx, 
 static bool promise_job_is_retired(LkRuntime *runtime, const JSJobEntry *job)
 {
     JSValueConst function = JS_UNDEFINED;
-    if (job->job_func == promise_reaction_job || job->job_func == js_promise_resolve_thenable_job)
+    if (js_async_handler_of(job))
+        function = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, js_async_handler_of(job));
+    else if (job->job_func == promise_reaction_job || job->job_func == js_promise_resolve_thenable_job)
         function = job->argv[2];
     else if (job->job_func == promise_microtask_job)
         function = job->argv[1];
@@ -993,13 +995,23 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state, JSJobEntry 
     list_del(&job->link);
     state->running_jobs++;
     rt->async_context = job->async_context;
-    JSValue result = job->job_func(ctx, job->argc, vc(job->argv));
-    bool has_thrown = JS_IsException(result);
-    JS_SetAsyncContext(rt, previous);
-    for (int i = 0; i < job->argc; i++)
-        JS_FreeValueRT(rt, job->argv[i]);
-    JS_FreeValueRT(rt, result);
-    js_free_rt(rt, job);
+    JSAsyncFunctionData *waiting = js_async_handler_of(job);
+    bool has_thrown;
+    if (waiting) {
+        JSValue value = js_async_take_value(waiting);
+        has_thrown = !js_async_step(ctx, waiting, js_dup(value));
+        JS_SetAsyncContext(rt, previous);
+        js_async_function_free(rt, waiting);
+        JS_FreeValueRT(rt, value);
+    } else {
+        JSValue result = job->job_func(ctx, job->argc, vc(job->argv));
+        has_thrown = JS_IsException(result);
+        JS_SetAsyncContext(rt, previous);
+        for (int i = 0; i < job->argc; i++)
+            JS_FreeValueRT(rt, job->argv[i]);
+        JS_FreeValueRT(rt, result);
+        js_free_rt(rt, job);
+    }
     if (unlikely(has_thrown) && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         promise_report_of_job(ctx, state, js_dup(lk_decode(JSGlobalObject__tryTakeException(ctx))), of_job);
     if (unlikely(!JS_IsUninitialized(state->escaped))) {

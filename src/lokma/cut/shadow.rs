@@ -26,6 +26,7 @@
 use crate::compact::TEXT_IN_ROW;
 use crate::elf::{Image, SectionHeader, u32_at, u64_at};
 use crate::{Error, Kept, Reference, ReferenceKind, Rules, Tables};
+use bun_sort::SortByNumber as _;
 
 const MAGIC: &[u8] = b"LOKMASHD";
 const VERSION: u32 = 1;
@@ -54,7 +55,7 @@ pub fn shadow(
         .map(|section| number(tables.sections[section].address))
         .collect::<Result<_, _>>()?;
     entries.extend(inner_entries(&image, tables, kept, text)?);
-    entries.sort_unstable();
+    entries.sort_numbers();
     entries.dedup();
     let mut builtins = Vec::new();
     for builtin in &rules.builtins {

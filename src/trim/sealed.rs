@@ -351,7 +351,7 @@ impl SealedProgram {
     }
 
     fn add_path(&mut self, path: &[u8]) {
-        let mut names = path.split(|&byte| byte == b'.');
+        let mut names = bun_core::strings::split(path, b".");
         let first = names.next().unwrap_or_default();
         if first != b"Bun" {
             if let Some(features) = features_of(GLOBALS, first) {

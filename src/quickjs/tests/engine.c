@@ -479,11 +479,32 @@ static JSJobEntry *reaction_of(const char *promise)
     return data ? js_promise_first(data) : NULL;
 }
 
+/// Whether an object has a `then` is remembered for its layout. Whoever adds one later is seen by the next promise, and a getter or a
+/// proxy is asked once for each promise, at the moment when it is settled. Comes last: a written `then` closes short ways for good.
+static void then_is_asked_as_before(void)
+{
+    js("globalThis.told = []; globalThis.say = x => told.push(x); globalThis.settle = value => Promise.resolve(value).then(x => say(typeof x === 'object' ? 'object' : x));"
+       "class Late { x = 1 } class Below extends Late {} globalThis.next = async () => { for (let i = 0; i < 9; i++) await null };"
+       "globalThis.result = (async () => {"
+       "for (let i = 0; i < 4; i++) { settle({ a: i }); settle(new Late); settle(new Below); settle([i]); settle(Object.create(null)) } await next(); const first = told.splice(0); say(first.length); say(first.every(x => x === 'object')); say('|');"
+       "Late.prototype.then = go => go('late'); settle(new Late); settle(new Below); settle({ a: 1 }); await next(); delete Late.prototype.then; settle(new Below); await next(); say('|');"
+       "Object.prototype.then = go => go('all'); settle({ a: 1 }); settle([1]); settle(new Below); settle(Object.create(null)); await next(); delete Object.prototype.then; settle({ a: 1 }); await next(); say('|');"
+       "for (let i = 0; i < 3; i++) settle({ get then() { say('get'); return i ? go => go('got' + i) : 5 } }); say('sync'); await next(); say('|');"
+       "for (const then of [undefined, null, 5, {}, 'text']) settle({ then }); await next(); say('|');"
+       "for (let i = 0; i < 2; i++) settle(new Proxy({}, { get(target, name) { say(String(name)); return name === 'then' ? go => go('proxy') : undefined } })); await next(); say('|');"
+       "const own = {}; settle(own); own.then = go => go('own'); settle(own); await next(); settle(Object.setPrototypeOf({ a: 1 }, { then: go => go('given') })); await next(); say('|');"
+       "for (let i = 0; i < 2; i++) await (async () => ({ get then() { throw 'thrown' } }))().catch(say);"
+       "})(); undefined");
+    jobs();
+    CHECK(holds("told.join(' ') === '20 true | object late late object | object all all all object | get get get sync object got1 got2 | object object object object object | then then proxy proxy | object own given | thrown thrown'"));
+    js("delete globalThis.told; delete globalThis.say; delete globalThis.settle; delete globalThis.next; delete globalThis.result");
+}
+
 static void a_waiting_function_needs_no_resolving_functions(void)
 {
     js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
     JSJobEntry *reaction = reaction_of("waited");
-    CHECK(reaction && js_async_handler(reaction->argv[2]) && JS_IsUndefined(reaction->argv[0]));
+    CHECK(reaction && js_async_handler_of(reaction) && JS_IsUndefined(reaction->argv[0]));
     js("globalThis.other = new Promise(() => {}); globalThis.derived = other.then(x => x); undefined");
     reaction = reaction_of("other");
     CHECK(reaction && JS_IsStrictEqual(ctx, reaction->argv[0], lk_decode(js("derived"))));
@@ -494,6 +515,107 @@ static void a_waiting_function_needs_no_resolving_functions(void)
     jobs();
     CHECK(holds("result === 2"));
     js("delete globalThis.waited; delete globalThis.go; delete globalThis.result; delete globalThis.other; delete globalThis.derived");
+}
+
+static size_t blocks_freed;
+
+static void count_freed_block(JSRuntime *runtime, void *block)
+{
+    blocks_freed++;
+}
+
+/// How many blocks were ever asked for, but for a number that stays the same while count_freed_block() is the hook.
+static size_t blocks_asked_for(void)
+{
+    return rt->malloc_state.malloc_count + blocks_freed;
+}
+
+static JSValue note_blocks(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_NewInt64(realm, blocks_asked_for());
+}
+
+/// A function that has waited once waits again without asking for memory: for a value, a settled promise and one that settles later.
+static void an_await_asks_for_no_block(void)
+{
+    JSValue function = JS_NewCFunction(ctx, note_blocks, "noteBlocks", 0);
+    give("noteBlocks", lk_peek(function));
+    JS_FreeValue(ctx, function);
+    JSFreeHook *hook = rt->free_hook;
+    rt->free_hook = count_freed_block;
+    static const char *const waits[] = { "1", "settled" };
+    for (size_t i = 0; i < countof(waits); i++) {
+        char source[400];
+        snprintf(source, sizeof(source), "globalThis.settled = Promise.resolve(1); globalThis.found = [0, 0];"
+            "(async () => { for (let i = 0; i < 40; i++) { await %s; if (i > 9) found[i === 10 ? 0 : 1] = noteBlocks() } })(); undefined", waits[i]);
+        js(source);
+        jobs();
+        CHECK(holds("found[0] > 0 && found[0] === found[1]"));
+    }
+    JSValue gates[16], list = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < countof(gates); i++) {
+        gates[i] = js_promise_new_plain(ctx);
+        JS_SetPropertyUint32(ctx, list, i, js_dup(gates[i]));
+    }
+    give("gates", lk_peek(list));
+    JS_FreeValue(ctx, list);
+    js("globalThis.passed = 0; (async () => { for (let i = 0; i < 16; i++) { await gates[i]; passed++ } })(); undefined");
+    size_t asked_for = 0;
+    for (size_t i = 0; i < countof(gates); i++) {
+        if (i == 8)
+            asked_for = blocks_asked_for();
+        fulfill_or_reject_promise(ctx, gates[i], JS_TRUE, false);
+        jobs();
+        JS_FreeValue(ctx, gates[i]);
+    }
+    CHECK(blocks_asked_for() == asked_for);
+    CHECK(holds("passed === 16"));
+    rt->free_hook = hook;
+    size_t before = rt->malloc_state.malloc_count;
+    JSValue promise = js_promise_new_plain(ctx);
+    size_t of_promise = rt->malloc_state.malloc_count - before;
+    give("promise", lk_peek(promise));
+    js("globalThis.wait = async () => { await promise }; wait(); undefined");
+    JSJobEntry *job = js_promise_first(js_promise_of(promise));
+    CHECK(of_promise > 0 && job && js_async_handler_of(job) && (JSAsyncJob *)job == &js_async_handler_of(job)->job);
+    fulfill_or_reject_promise(ctx, promise, JS_TRUE, false);
+    CHECK(list_entry(rt->job_list.prev, JSJobEntry, link) == job && !js_promise_first(js_promise_of(promise)));
+    JS_FreeValue(ctx, promise);
+    jobs();
+    js("delete globalThis.noteBlocks; delete globalThis.settled; delete globalThis.gates; delete globalThis.passed; delete globalThis.found; delete globalThis.promise; delete globalThis.wait");
+}
+
+/// A value that only its `await` holds dies after the step that got it, so its registry is told after what the step has queued.
+static void an_awaited_value_dies_after_its_step(void)
+{
+    js("globalThis.told = []; globalThis.registry = new FinalizationRegistry(name => told.push(name));"
+       "const made = name => { const value = { name }; registry.register(value, 'gone ' + name); return value };"
+       "(async () => { for (const name of ['a', 'b']) { await new Promise(go => go(made(name))); Promise.resolve().then(() => told.push('queued ' + name)); told.push('step ' + name) } })();"
+       "(async () => { try { await Promise.reject(made('c')) } catch { Promise.resolve().then(() => told.push('queued c')) } })(); undefined");
+    jobs();
+    LkValue seen = js("told.join()");
+    const char *text = JS_ToCString(ctx, lk_decode(seen));
+    CHECK(!strcmp(text, "step a,queued a,step b,gone a,queued c,gone c,queued b,gone b"));
+    JS_FreeCString(ctx, text);
+    js("delete globalThis.told; delete globalThis.registry");
+}
+
+/// One place for all that a function waits for: values, promises, rejections, one after the other and mixed with `then()` of others. The order is that of the stock Bun.
+static void a_function_waits_again_and_again(void)
+{
+    js("globalThis.told = []; globalThis.say = x => told.push(x);"
+       "globalThis.gate = Promise.withResolvers();"
+       "globalThis.run = async name => { say(name + await 1); try { await Promise.reject('no') } catch (e) { say(name + e) } say(name + await gate.promise);"
+       "  try { await gate.promise.then(() => { throw 'late' }) } catch (e) { say(name + e) } for await (const x of [2, Promise.resolve(3)]) say(name + x);"
+       "  for await (const x of (async function* () { yield* [4]; try { yield await 5 } finally { await 6; say(name + 'f') } })()) { say(name + x); if (x === 5) break }"
+       "  { await using d = { async [Symbol.asyncDispose]() { await 0; say(name + 'd') } }; await d } return (await Array.fromAsync([7, Promise.resolve(8)])).join() };"
+       "globalThis.all = Promise.all([run('a'), run('b')]).then(x => say(x.join('/'))); gate.promise.then(() => say('then')); undefined");
+    jobs();
+    CHECK(holds("told.join() === 'a1,b1,ano,bno'"));
+    js("gate.resolve('G')");
+    jobs();
+    CHECK(holds("told.join() === 'a1,b1,ano,bno,then,aG,bG,alate,blate,a2,b2,a3,b3,a4,b4,a5,b5,af,bf,ad,bd,7,8/7,8'"));
+    js("delete globalThis.told; delete globalThis.say; delete globalThis.run; delete globalThis.gate; delete globalThis.all");
 }
 
 static void a_reaction_is_the_job_that_it_becomes(void)
@@ -1671,6 +1793,9 @@ RUN_TESTS({ "prepare", prepare },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
+    { "an await asks for no block", an_await_asks_for_no_block },
+    { "an awaited value dies after its step", an_awaited_value_dies_after_its_step },
+    { "a function waits again and again", a_function_waits_again_and_again },
     { "a reaction is the job that it becomes", a_reaction_is_the_job_that_it_becomes },
     { "a handler that dies is told last", a_handler_that_dies_is_told_last },
     { "a promise is complete from the start", a_promise_is_complete_from_the_start },
@@ -1725,4 +1850,5 @@ RUN_TESTS({ "prepare", prepare },
     { "eval keeps a var that is there", eval_keeps_a_var_that_is_there },
     { "a number is ordered beside a BigInt", a_number_is_ordered_beside_a_bigint },
     { "a next of another realm makes its pairs there", a_next_of_another_realm_makes_its_pairs_there },
-    { "nothing does not ask its key", nothing_does_not_ask_its_key })
+    { "nothing does not ask its key", nothing_does_not_ask_its_key },
+    { "then is asked as before", then_is_asked_as_before })

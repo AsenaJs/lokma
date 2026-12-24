@@ -24,10 +24,22 @@
     clippy::disallowed_macros
 )]
 
+use bun_sort::SharedSort as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use lokma_cut::{Missing, Rules, Tables, shadow};
+
+/// Writes to the standard stream with this number, 1 or 2, which is open as long as the program runs. `/dev/stdout`
+/// cannot be opened when it is a socket.
+fn say(stream: i32, line: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+    let stream = unsafe { std::os::fd::BorrowedFd::borrow_raw(stream) };
+    stream
+        .try_clone_to_owned()
+        .and_then(|stream| writeln!(std::fs::File::from(stream), "{line}"))
+        .expect("cannot write");
+}
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -59,7 +71,7 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = entries
         .map(|entry| entry.expect("cannot read a folder").path())
         .collect();
-    files.sort();
+    files.shared_sort();
     files
 }
 
@@ -106,7 +118,7 @@ impl Symbols {
             ))
         };
         let mut symbols: Vec<_> = text.lines().filter_map(parse).collect();
-        symbols.sort();
+        symbols.shared_sort();
         Self(symbols)
     }
 
@@ -305,33 +317,48 @@ fn print_table(
             }
         }
     }
-    println!("missing\tpart\tcalled by\tasked by\tprograms\tfirst");
-    for (row, programs) in &rows {
-        println!("{}\t{}\t{}", row.join("\t"), programs.len(), programs[0]);
-    }
-    eprintln!(
-        "{} programs, {} watched, {} keep everything, {} started {} runtimes that nobody watched",
-        counts.programs,
-        counts.watched,
-        counts.whole,
-        counts.with_own_children,
-        counts.own_children
+    say(
+        1,
+        format_args!("missing\tpart\tcalled by\tasked by\tprograms\tfirst"),
     );
-    eprintln!(
-        "{} lines in the table. Only counted: {} calls of the test runner, {} of a built-in module that loads. {} calls are perhaps a jump out of a part that would be gone",
-        rows.len(),
-        counts.of_baseline,
-        counts.loads,
-        counts.jumps
+    for (row, programs) in &rows {
+        say(
+            1,
+            format_args!("{}\t{}\t{}", row.join("\t"), programs.len(), programs[0]),
+        );
+    }
+    say(
+        2,
+        format_args!(
+            "{} programs, {} watched, {} keep everything, {} started {} runtimes that nobody watched",
+            counts.programs,
+            counts.watched,
+            counts.whole,
+            counts.with_own_children,
+            counts.own_children
+        ),
+    );
+    say(
+        2,
+        format_args!(
+            "{} lines in the table. Only counted: {} calls of the test runner, {} of a built-in module that loads. {} calls are perhaps a jump out of a part that would be gone",
+            rows.len(),
+            counts.of_baseline,
+            counts.loads,
+            counts.jumps
+        ),
     );
     let mut unwatched: Vec<_> = counts.unwatched.into_iter().collect();
-    unwatched.sort_by_key(|&(address, count)| (usize::MAX - count, address));
-    eprintln!(
-        "{} functions were not watched to the end of every program",
-        unwatched.len()
+    unwatched.shared_sort_by_key(|&(address, count)| (usize::MAX - count, address));
+    say(
+        2,
+        format_args!(
+            "{} functions were not watched to the end of every program",
+            unwatched.len()
+        ),
     );
     for (address, count) in unwatched.iter().take(20) {
-        eprintln!("  {count}\t{}", symbols.at(*address));
+        say(2, format_args!("  {count}\t{}", symbols.at(*address)));
     }
 }
 
@@ -348,7 +375,7 @@ fn describe(missing: &Missing<'_>) -> String {
         .map(|word| String::from_utf8_lossy(word))
         .filter(|word| !word.ends_with('*'))
         .collect();
-    words.sort();
+    words.shared_sort();
     words.dedup();
     let more = words.len().saturating_sub(12);
     words.truncate(12);

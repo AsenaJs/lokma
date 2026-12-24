@@ -15,6 +15,17 @@ use std::time::Instant;
 
 use lokma_cut::{Order, Tables, compact, cut};
 
+/// Writes to the standard stream with this number, 1 or 2, which is open as long as the program runs. `/dev/stdout`
+/// cannot be opened when it is a socket.
+fn say(stream: i32, line: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+    let stream = unsafe { std::os::fd::BorrowedFd::borrow_raw(stream) };
+    stream
+        .try_clone_to_owned()
+        .and_then(|stream| writeln!(std::fs::File::from(stream), "{line}"))
+        .expect("cannot write");
+}
+
 fn main() {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     let words = arguments
@@ -40,11 +51,14 @@ fn main() {
             assert!(!rules.has_bytecode(), "nothing here compiles bytecode");
             let kept = rules.keep(&tables, words.lines().map(str::as_bytes));
             let texts: Vec<Vec<u8>> = rules.texts(&kept).map(|(_, text)| text.to_vec()).collect();
-            println!(
-                "{} built-in modules and functions with {} bytes, marked after {:?}",
-                texts.len(),
-                texts.iter().map(Vec::len).sum::<usize>(),
-                started.elapsed()
+            say(
+                1,
+                format_args!(
+                    "{} built-in modules and functions with {} bytes, marked after {:?}",
+                    texts.len(),
+                    texts.iter().map(Vec::len).sum::<usize>(),
+                    started.elapsed()
+                ),
             );
             let nodes = (0..rules.node_count()).filter(|&node| kept.has_node(node));
             let mut lines: String = nodes
@@ -61,11 +75,14 @@ fn main() {
         None => compact(&bytes, &tables, order),
     }
     .unwrap_or_else(|error| panic!("{error}"));
-    println!(
-        "{} sections, tables read in {read:?}, all in {:?}, {} bytes",
-        tables.sections.len(),
-        started.elapsed(),
-        result.len()
+    say(
+        1,
+        format_args!(
+            "{} sections, tables read in {read:?}, all in {:?}, {} bytes",
+            tables.sections.len(),
+            started.elapsed(),
+            result.len()
+        ),
     );
     std::fs::write(output, result).expect("cannot write the output");
     std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o755)).expect("chmod");
