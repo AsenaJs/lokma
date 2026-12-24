@@ -80,6 +80,8 @@
 
 T2_OP(dup) { SD = js_dup(SA); NEXT; }
 T2_OP(move) { SD = SA; NEXT; }
+/// The first operation of a function, until it is judged. `PTR` is the number of runs that are left.
+T2_OP(count) { uint32_t *left = PTR; if (unlikely(--*left == 0)) FAR(t2_judge)(sf); NEXT; }
 T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
 T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
 T2_OP(constant) { SD = js_dup(*VALUE); NEXT; }
@@ -92,7 +94,7 @@ T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_
 T2_OP(ref) { SD = js_dup(*REF->pvalue); NEXT; }
 /// The value of a captured variable without a count of its own, for an operation that only looks at it and comes before anything that could
 /// change the variable. A variable that may be unborn is never lent: reading it can run a script (js_read_uninitialized).
-T2_OP(ref_lend) { T2_COPY(&SD, REF->pvalue); NEXT; }
+T2_OP(ref_lend) { SD = *REF->pvalue; NEXT; }
 T2_OP(ref_check) {
     JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
@@ -183,8 +185,15 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         WAY; \
     }
 
+/// `===` with a whole number, which is the same as nothing but a number. A value that has to be let go of is left to C. The empty instruction
+/// keeps the compiler from holding the tag in a register, which would cost the way of two whole numbers one instruction more.
+#undef T2_NO_NUMBER
+#define T2_NO_NUMBER(WAY) \
+    __asm__("" : : : "memory"); \
+    if (OWNED_A ? (unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED : T2_TAG(SA) != JS_TAG_FLOAT64) WAY;
+
 /// `name` jumps if the comparison holds, `n##name` if it does not hold: with NaN these are not each other's opposite.
-#define T2_COMPARE(name, opcode, SIGN, DECIDED) \
+#define T2_COMPARE(name, opcode, SIGN, DECIDED, NO_NUMBER) \
     T2_OP(j##name##_ss) { \
         if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { if (T2_INT(SA) SIGN T2_INT(SB)) JUMP; NEXT; } \
         DECIDED(if (same) JUMP; NEXT) \
@@ -199,11 +208,13 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
     } \
     T2_OP(j##name##_si) { \
         if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) SIGN B) JUMP; NEXT; } \
+        NO_NUMBER(NEXT) \
         int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
         if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT; \
     } \
     T2_OP(jn##name##_si) { \
         if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) SIGN B)) JUMP; NEXT; } \
+        NO_NUMBER(JUMP) \
         int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
         if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT; \
     } \
@@ -214,12 +225,24 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         if (unlikely(r < 0)) THROW; SD = js_bool(r); NEXT; \
     }
 
-T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED)
-T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED)
-T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED)
-T2_COMPARE(gte, OP_gte, >=, T2_NOT_DECIDED)
-T2_COMPARE(eq, OP_eq, ==, T2_NOT_DECIDED)
-T2_COMPARE(seq, OP_strict_eq, ==, T2_DECIDED)
+/// `x & 4` in front of a jump, which only asks whether the result is 0.
+T2_OP(jand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) & B) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT;
+}
+T2_OP(jnand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) & B)) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT;
+}
+
+T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(gte, OP_gte, >=, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(eq, OP_eq, ==, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(seq, OP_strict_eq, ==, T2_DECIDED, T2_NO_NUMBER)
 
 #define T2_TEST(name, CONDITION) \
     T2_OP(j##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); if (r) JUMP; NEXT; } \
@@ -235,6 +258,14 @@ T2_TEST(type, (FAR(js_operator_typeof)(ctx, SA) == B))
 
 T2_OP(not_bool) { SD = js_bool(!T2_INT(SA)); NEXT; }
 T2_OP(goto) { JUMP; }
+/// Goes on if the value is a function of a script with the bytecode `PTR`, and jumps if not.
+T2_OP(jncode) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->class_id == JS_CLASS_BYTECODE_FUNCTION) && likely(p->u.func.function_bytecode == PTR)) NEXT;
+    }
+    JUMP;
+}
 T2_OP(loop) {
     if (unlikely(--ctx->interrupt_counter <= 0) && FAR(t2_poll)(ctx, sf, PTR)) THROW;
     JUMP;

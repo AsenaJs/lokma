@@ -31,6 +31,8 @@ size_t Bun__encoding__byteLengthUTF16AsUTF8(const uint16_t *input, size_t length
 
 uint8_t Bun__codeGenerationFromStrings(void);
 bool Bun__VM__allowAddons(void *bun_vm);
+/// `src/runtime/removed_feature.rs`
+bool Lokma__throwsWithoutNativeAddons(JSContext *ctx);
 BunString Bun__resolveEmbeddedNodeFile(const BunString *path);
 bool Bun__loadLibrariesBesideAddon(const BunString *name, const BunString *written_path);
 BunString Bun__describeUnusableTmpdir(const BunString *path, bool is_written);
@@ -4065,6 +4067,8 @@ static bool napi_refuse_glibc_addon(JSContext *ctx, const char *path)
 /// `process.dlopen(module, filename)`.
 LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
 {
+    if (Lokma__throwsWithoutNativeAddons(ctx))
+        return LK_EMPTY;
     if (!Bun__VM__allowAddons(lk_runtime(ctx)->bun_vm))
         return napi_fail(ctx, "ERR_DLOPEN_DISABLED", "Cannot load native addon because loading addons is disabled.");
     if (frame->argc < 2)

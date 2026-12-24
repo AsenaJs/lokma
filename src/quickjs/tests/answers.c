@@ -202,7 +202,7 @@ static void what_changes_all_the_time_is_let_go(void)
 static void an_answer_of_one_kind_is_let_go(void)
 {
     static const char *const cases[][4] = {
-        { "globalThis.changing = { mark: 1, count: 0 }; globalThis.one = Object.create(changing); globalThis.is = { f(v) { return Object.getPrototypeOf(v) === null ? 'none' : v.mark; } }.f; globalThis.ask = () => { const f = is; return f(one); };", "changing.mark = 2;", "1", "2" },
+        { "globalThis.changing = { constructor: 0, mark: 1, count: 0 }; globalThis.one = Object.create(changing); globalThis.is = { f(v) { return Object.getPrototypeOf(v) === null ? 'none' : v.mark; } }.f; globalThis.ask = () => { const f = is; return f(one); };", "changing.mark = 2;", "1", "2" },
         { "globalThis.changing = class { static count = 0; }; globalThis.one = {}; globalThis.is = (held => ({ f(v) { return Object.getPrototypeOf(v) === null ? 'none' : 'late' in held; } }).f)(changing); globalThis.ask = () => { const f = is; return f(one); };", "changing.late = 1;", "false", "true" },
     };
     for (size_t i = 0; i < countof(cases); i++) {
@@ -268,7 +268,7 @@ static void a_layout_that_rust_holds_is_not_watched(void)
         "for (let i = 0; i < 9; i++) delete above['k' + i]; for (let i = 0; i < 9; i++) above['n' + i] = i;", "for (let i = 15; i >= 0; i--) delete above['k' + i]; for (let i = 15; i >= 0; i--) above['k' + i] = i;" };
     for (size_t i = 0; i < countof(changes); i++) {
         translate_after(1);
-        js("globalThis.above = { mark: 1, other: 2 }; for (let i = 0; i < 16; i++) above['k' + i] = i; globalThis.one = Object.create(above); globalThis.looksAt = { f(v) { return Object.getPrototypeOf(v) === null ? 'none' : v.mark; } }; globalThis.ask = () => looksAt.f(one); undefined");
+        js("globalThis.above = { constructor: 0, mark: 1, other: 2 }; for (let i = 0; i < 16; i++) above['k' + i] = i; globalThis.one = Object.create(above); globalThis.looksAt = { f(v) { return Object.getPrototypeOf(v) === null ? 'none' : v.mark; } }; globalThis.ask = () => looksAt.f(one); undefined");
         CHECK(says("1") && says("1"));
         JSValue above = global("above");
         CHECK(is_watched(above));
@@ -400,6 +400,104 @@ static void what_is_let_go_is_not_given(void)
 }
 #endif
 
+#ifdef LOKMA_JIT
+/// An object without a `constructor` of its own is not watched, so a copy of it still shares its layout. Its answers are right all the same.
+static void a_plain_object_keeps_its_layout(void)
+{
+    translate_after(1);
+    js("globalThis.plain = { mark: 1, other: 2 }; globalThis.one = Object.create(plain); globalThis.looksAt = { f(v) { return Object.getPrototypeOf(v) === null ? 'none' : v.mark; } }; globalThis.ask = () => looksAt.f(one); undefined");
+    CHECK(holds("ask() === 1 && ask() === 1 && ask() === 1"));
+    js("globalThis.copy = { ...plain }; undefined");
+    JSValue plain = global("plain"), copy = global("copy");
+    CHECK(!is_watched(plain) && JS_VALUE_GET_OBJ(plain)->shape == JS_VALUE_GET_OBJ(copy)->shape);
+    CHECK(holds("(plain.mark = 3, ask() === 3) && (delete plain.mark, ask() === undefined) && (plain.mark = 4, ask() === 4) && ask() === 4"));
+    JS_FreeValue(ctx, plain);
+    JS_FreeValue(ctx, copy);
+}
+
+/// Machine code that has learned to write to an object must not write to it unseen once it is watched: not the first time, and not the second time after
+/// it was let go of because it changed all the time. What was learned counts the layout, so the watched one is another.
+static void warm_writes_meet_a_second_watch(void)
+{
+    translate_after(1);
+    js("globalThis.Kind = class { static mark = 0; static count = 0; }; globalThis.one = new Kind(); globalThis.looksAt = { f(v, t) { return Object.getPrototypeOf(v) === null ? 'none' : v instanceof t ? t.mark : 'other'; } };"
+       "globalThis.ask = () => looksAt.f(one, Kind); globalThis.set = v => { Kind.mark = v; }; globalThis.counts = n => { for (let i = 0; i < n; i++) Kind.count++; }; undefined");
+    JSValue type = global("Kind");
+    for (int turn = 0; turn < 4; turn++) {
+        js("for (let i = 0; i < 300; i++) set(i); undefined");
+        CHECK(holds("ask() === 299 && ask() === 299 && ask() === 299") && is_watched(type));
+        for (int i = 0; i < 5; i++)
+            CHECK(holds("(set(7), ask() === 7) && ask() === 7 && (set(8), ask() === 8) && ask() === 8"));
+        js("counts(5000); undefined");
+        CHECK(!is_watched(type));
+        CHECK(holds("(set(9), ask() === 9) && ask() === 9 && (set(299), ask() === 299)"));
+        t2_forget(rt, false);
+    }
+    JS_FreeValue(ctx, type);
+}
+
+/// A name more for a large prototype between two questions copies no layout. The next full collection is as far away as in a program. There are fewer
+/// questions than runs before `ask` is judged: then the small function would stand in place of its call, and nobody would ask any more.
+static void a_large_one_is_watched_where_it_stands(void)
+{
+    enum { TURNS = T2_RUNS_BEFORE / 5 };
+    translate_after(1);
+    js("globalThis.Large = class { static mark = 1; }; Large.prototype.mark = 1; for (let i = 0; i < 3000; i++) Large.prototype['k' + i] = i; globalThis.one = new Large();"
+       "globalThis.looksAt = { f(v, t) { return Object.getPrototypeOf(v) === null ? 'none' : v.mark === t.mark; } }; globalThis.ask = () => looksAt.f(one, Large); globalThis.next = 0; undefined");
+    JSValue type = global("Large"), large = JS_GetPropertyStr(ctx, type, "prototype");
+    size_t threshold = JS_GetGCThreshold(rt);
+    JS_SetGCThreshold(rt, rt->malloc_state.malloc_size + (8 << 20));
+    const JSShape *last = JS_VALUE_GET_OBJ(large)->shape;
+    int watched = 0;
+    uint64_t copied = 0;
+    for (int i = 0; i < TURNS; i++) {
+        js("Large.prototype['n' + next++] = 1; undefined");
+        CHECK(says("true"));
+        const JSShape *now = JS_VALUE_GET_OBJ(large)->shape;
+        copied += now != last ? now->prop_count : 0;
+        last = now;
+        watched += now->is_watched;
+    }
+    CHECK(copied < 20000);
+    CHECK(watched == TURNS);
+    CHECK(holds("(Large.prototype.mark = 2, ask() === false) && (Large.mark = 2, ask() === true) && (delete Large.prototype.mark, ask() === false)"));
+    JS_SetGCThreshold(rt, threshold);
+    JS_FreeValue(ctx, large);
+    JS_FreeValue(ctx, type);
+}
+
+/// `{ ...object }` takes the layout of a large object as a whole, and puts it into the table of layouts before, where others find it. A watched one
+/// belongs to its object alone, so it stays out of the table and the copy gets its names one by one. First an object whose names can all be copied,
+/// then the `prototype` of a class, whose methods a copy leaves out.
+static void a_copy_takes_no_watched_layout(void)
+{
+    static const char *const kinds[] = {
+        "globalThis.Kind = function () {}; Kind.prototype = { constructor: Kind }; for (let i = 0; i < 200; i++) Kind.prototype['m' + i] = i; undefined",
+        "globalThis.Kind = Function('return class { static a = 1; get m7() { return 7; } ' + Array.from({ length: 200 }, (_, i) => 'x' + i + '() {} ').join('') + '}')(); Object.defineProperty(Kind.prototype, 'm7', { value: 7, writable: true, configurable: true }); undefined",
+    };
+    for (size_t i = 0; i < countof(kinds); i++) {
+        translate_after(1);
+        js(kinds[i]);
+        js("globalThis.one = new Kind(); globalThis.looksAt = { f(v) { return Object.getPrototypeOf(v) === null ? 'none' : v.m7; } }; globalThis.ask = () => looksAt.f(one); undefined");
+        JSValue type = global("Kind"), above = JS_GetPropertyStr(ctx, type, "prototype");
+        CHECK(holds("ask() === 7 && ask() === 7 && ask() === 7"));
+        for (int turn = 0; turn < 3; turn++) {
+            CHECK(is_watched(above));
+            js("globalThis.copy = { ...Kind.prototype }; undefined");
+            JSValue copy = global("copy");
+            CHECK(is_watched(above) && !JS_VALUE_GET_OBJ(above)->shape->is_hashed && !is_watched(copy) && JS_VALUE_GET_OBJ(copy)->shape != JS_VALUE_GET_OBJ(above)->shape);
+            JS_FreeValue(ctx, copy);
+            CHECK(holds(i ? "Object.keys(copy).length === 0" : "Object.keys(copy).length === 201 && copy.m7 === 7"));
+            CHECK(holds("copy.more = 1, delete copy.more, copy.m7 = 'copied', Kind.prototype.m7 = 8, ask() === 8 && ask() === 8 && copy.m7 === 'copied'"));
+            CHECK(holds("Kind.prototype.m7 = 7, ask() === 7 && ask() === 7 && ask() === 7"));
+        }
+        JS_FreeValue(ctx, above);
+        JS_FreeValue(ctx, type);
+        js("for (const name of ['copy', 'one', 'looksAt', 'ask', 'Kind']) delete globalThis[name]; undefined");
+    }
+}
+#endif
+
 RUN_TESTS(
 #ifdef LOKMA_JIT
     { "every change is told", every_change_is_told },
@@ -411,5 +509,9 @@ RUN_TESTS(
     { "no memory for a layout", no_memory_for_a_layout },
     { "a layout that Rust holds is not watched", a_layout_that_rust_holds_is_not_watched },
     { "what is let go is not given", what_is_let_go_is_not_given },
+    { "a plain object keeps its layout", a_plain_object_keeps_its_layout },
+    { "warm writes meet a second watch", warm_writes_meet_a_second_watch },
+    { "a large one is watched where it stands", a_large_one_is_watched_where_it_stands },
+    { "a copy takes no watched layout", a_copy_takes_no_watched_layout },
 #endif
     )

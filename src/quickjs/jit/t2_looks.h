@@ -156,6 +156,8 @@ typedef struct T2Evaluation {
     int modes;
     int work;
     int shape_count, value_count, ref_count;
+    /// It met a large layout that may not be counted now (t2_may_count).
+    bool is_refused;
     T2ShapeSeen shapes[T2_MOST_LOOKED];
     T2ValueSeen values[T2_MOST_LOOKED];
     T2ValueSeen refs[T2_MOST_LOOKED];
@@ -228,6 +230,10 @@ static T2_SMALL bool t2_note_shape(T2Evaluation *e, JSObject *p)
             return true;
     if (e->shape_count == T2_MOST_LOOKED || (p->shape->prop_count > T2_LARGEST_SHAPE && p != JS_VALUE_GET_OBJ(e->ctx->global_obj) && p != JS_VALUE_GET_OBJ(e->ctx->global_var_obj)))
         return false;
+    if (!t2_may_count(e->ctx->rt, p->shape)) {
+        e->is_refused = true;
+        return false;
+    }
     e->shapes[e->shape_count++] = (T2ShapeSeen){ p, p->shape };
     return true;
 }
@@ -550,8 +556,39 @@ answered:
 typedef struct T2LookState {
     T2Looks *looks;
     bool is_closed;
+    /// The names of large layouts that were counted since the last full collection, up to T2_NAMES_AT_ONCE.
+    uint32_t counted_names;
+    uint32_t dice;
+    /// The large layouts that caches have counted last, by their address. One that is gone may stand here still.
+    const JSShape *counted[64];
 } T2LookState;
 static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
+
+static const JSShape **t2_counted_at(JSRuntime *rt, const JSShape *shape)
+{
+    return &t2_look_state(rt)->counted[(uint32_t)((uintptr_t)shape >> 4) * 0x9e3779b1u >> 26];
+}
+static bool t2_is_counted(JSRuntime *rt, const JSShape *shape) { return JS_REF_COUNT(shape) != 1 && *t2_counted_at(rt, shape) == shape; }
+static void t2_counts(JSRuntime *rt, const JSShape *shape) { *t2_counted_at(rt, shape) = shape; }
+
+/// Large layouts of so many names together are counted at once between two full collections. That is enough for a program whose large objects stay as
+/// they are, and to copy them takes a fraction of a millisecond.
+#ifndef T2_NAMES_AT_ONCE
+#define T2_NAMES_AT_ONCE 64000
+#endif
+/// Whether a question may cost the copy of so many names. When those that go at once are used up, it may with a chance of one in their number. So a
+/// question copies one name on average, whatever the sizes are, and the old layouts that the caches hold until the next collection take no more
+/// memory than the questions had names. An object that stays as it is is learned after some time, whatever else is asked.
+static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names)
+{
+    T2LookState *state = t2_look_state(rt);
+    if ((uint64_t)state->counted_names + names <= T2_NAMES_AT_ONCE) {
+        state->counted_names += names;
+        return true;
+    }
+    state->dice = state->dice * 1664525 + 1013904223;
+    return (uint64_t)state->dice * names >> 32 == 0;
+}
 
 static inline __attribute__((always_inline)) uint32_t t2_fast_slot(const JSObject *func, uint64_t first, uint64_t second)
 {
@@ -614,6 +651,10 @@ static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
         return false;
     state->is_closed = true;
     rt->t2_changed += 8;
+    if (gives_back) {
+        state->counted_names = 0;
+        memset(state->counted, 0, sizeof(state->counted));
+    }
     if (state->looks) {
         for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
             while (state->looks->slots[slot])
@@ -705,7 +746,7 @@ static T2_SMALL void t2_stop_looking(JSRuntime *rt, T2Code *code)
 
     code->only_looks = false;
     code->small_frame = code->fits_small_frame;
-    for (uint32_t slot = 0; state->looks && slot < T2_LOOK_SLOTS;) {
+    for (uint32_t slot = 0; code->has_answers && state->looks && slot < T2_LOOK_SLOTS;) {
         T2Answer **place = &state->looks->slots[slot];
         while (*place && (*place)->func->u.func.function_bytecode->t2 != code)
             place = &(*place)->next;
@@ -751,7 +792,20 @@ static void t2_check_answer(JSContext *ctx, JSObject *f, int argc, const JSValue
 #define t2_check_answer(ctx, f, argc, argv, answer)
 #endif
 
-/// Gives an object a shape of its own that tells of every change. Only for classes whose values are all written by those who tell. `-1` without
+/// Whether an object may get a shape of its own: a function, the `prototype` of a class, which has a `constructor`, or the global object. A copy or a
+/// text of any other object is made by its shape, which others share.
+static T2_SMALL bool t2_is_watchable(const JSContext *realm, JSObject *p)
+{
+    JSProperty *pr;
+    if (p->class_id == JS_CLASS_BYTECODE_FUNCTION || p->class_id == JS_CLASS_C_FUNCTION || p == JS_VALUE_GET_OBJ(realm->global_obj)
+        || p == JS_VALUE_GET_OBJ(realm->global_var_obj))
+        return true;
+    return p->class_id == JS_CLASS_OBJECT && find_own_property(&pr, p, JS_ATOM_constructor) != NULL;
+}
+
+/// Gives an object a shape of its own that tells of every change. Only for classes whose values are all written by those who tell. A shape that is
+/// in no table and that only its object counts is its own already: whoever remembers a shape to write to it, a place, the shared table or a
+/// literal, counts it. This is asked anew each time, because machine code may have learned the shape after the object was let go of. `-1` without
 /// memory: the error that was made then may have started a collection, which empties the table and what is known about prototypes.
 static T2_SMALL int t2_watch(JSContext *ctx, const JSContext *realm, JSObject *p)
 {
@@ -759,8 +813,14 @@ static T2_SMALL int t2_watch(JSContext *ctx, const JSContext *realm, JSObject *p
 
     if (old->is_watched)
         return true;
-    if ((p->class_id != JS_CLASS_OBJECT && p->class_id != JS_CLASS_BYTECODE_FUNCTION && p->class_id != JS_CLASS_C_FUNCTION
-         && p != JS_VALUE_GET_OBJ(realm->global_obj) && p != JS_VALUE_GET_OBJ(realm->global_var_obj)) || *t2_changes_of(t2_look_state(ctx->rt)->looks, p) >= T2_MOST_CHANGES)
+    if (!t2_is_watchable(realm, p) || *t2_changes_of(t2_look_state(ctx->rt)->looks, p) >= T2_MOST_CHANGES)
+        return false;
+    if (!old->is_hashed && JS_REF_COUNT(old) == 1) {
+        assert(!old->next_shape && (!old->prop_count || !old->prev_shape));
+        old->is_watched = 1;
+        return true;
+    }
+    if (old->prop_count > T2_NAMES_FREE && !t2_can_pay(ctx->rt, old->prop_count))
         return false;
     own = js_clone_shape(ctx, old);
     if (!own) {
@@ -900,6 +960,8 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
             code->look_modes = (code->look_modes & ~(3 << 2 * i)) | mode << 2 * i;
     }
     is_known &= code->is_worth_looking;
+    if (unlikely(e.is_refused))
+        return false;
     if (!t2_miss(rt, code, is_known ? 1 : T2_FOR_NOTHING) || !is_known)
         return false;
     values = e.ref_count + e.value_count;
@@ -947,6 +1009,7 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
     slot = (slot ^ (uint32_t)(uintptr_t)f >> 5) % T2_LOOK_SLOTS;
     a->next = looks->slots[slot];
     looks->slots[slot] = a;
+    code->has_answers = true;
     looks->bytes += t2_answer_size(argc, e.shape_count, values);
     t2_keep_fast(rt, looks, a);
     *ret = js_dup(answer);

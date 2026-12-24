@@ -41,16 +41,140 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
 
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
 
-static JSFunctionBytecode *t2_code_of(const JSStackFrame *sf)
+/// From now on a call of `b` runs `code`, beginning at `start`. After a code is born this is the only place where either of the two changes, and only
+/// t2_free_code() ends it. Whoever remembers them for a call has to hear of both.
+static void t2_run_from(JSFunctionBytecode *b, T2Code *code, const char *start)
 {
-    return JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+    code->start = start;
+    b->t2 = code;
+}
+
+/// The counter of interrupts gets back what is left of it, but nobody takes back a stop that somebody wants. The realm of the run may have gone since.
+static void t2_end_watched_run(JSRuntime *rt)
+{
+    T2Watch *w = rt->t2_watch;
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        if (ctx == w->ctx && !js_is_stop_wanted(ctx))
+            ctx->interrupt_counter = w->counter;
+    }
+    w->ctx = NULL;
+}
+
+/// The host is asked now, and the counter begins anew.
+static void t2_leave_watched_run(JSContext *ctx)
+{
+    if (ctx->rt->t2_watch->ctx == ctx)
+        ctx->rt->t2_watch->ctx = NULL;
+}
+
+/// Whether a watched run is under way. Counts for it what a call or a turn takes from the counter of interrupts, and ends it when it is over, when it
+/// takes too long, or when somebody wants a stop.
+static no_inline bool t2_is_watched(JSContext *ctx)
+{
+    T2Watch *w = ctx->rt->t2_watch;
+    if (!w || w->ctx != ctx)
+        return false;
+    if (!js_is_stop_wanted(ctx) && (uintptr_t)__builtin_frame_address(0) <= w->begin && --w->counter > 1 && --w->left > 0)
+        return true;
+    t2_end_watched_run(ctx->rt);
+    return false;
+}
+
+/// Whether the counter stands at its end only because of a watched run, so that nobody has to be asked yet.
+static bool t2_is_only_watched(JSContext *ctx)
+{
+    if (ctx->rt->t2_watch->ctx != ctx)
+        return false;
+    if (t2_is_watched(ctx))
+        ctx->interrupt_counter = 1;
+    return ctx->interrupt_counter > 0;
+}
+
+/// The place of a call among the notes, or a free one if `makes`, or NULL.
+static T2Note *t2_note_of(T2Watch *w, const uint8_t *pc, bool makes)
+{
+    T2Note *first = &w->notes[(uintptr_t)pc * 0x9e3779b97f4a7c15u >> 32 & (T2_NOTES - 1)], *is_free = NULL;
+    for (T2Note *note = first; note < first + T2_NOTE_TRIES; note++) {
+        if (note->pc == pc)
+            return note;
+        if (!note->pc && !is_free)
+            is_free = note;
+    }
+    return makes ? is_free : NULL;
+}
+
+static void t2_drop_note(JSRuntime *rt, T2Note *note)
+{
+    JSFunctionBytecode *met = note->met;
+    *note = (T2Note){ 0 };
+    if (met)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, met));
+}
+
+/// The call that ends at `pc` meets `function` in a watched run.
+static void t2_take_note(JSRuntime *rt, const uint8_t *pc, JSValueConst function)
+{
+    if (T2_TAG(function) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(function)->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        return;
+    JSFunctionBytecode *b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
+    T2Note *note = t2_note_of(rt->t2_watch, pc, true);
+    if (!note)
+        return;
+    if (note->met == b) {
+        note->times++;
+    } else if (++note->others > note->times) {
+        t2_drop_note(rt, note);
+        JS_REF_COUNT_INC(b);
+        *note = (T2Note){ .pc = pc, .met = b, .times = 1 };
+    }
+}
+
+/// A function that could get a second listing has run often. The run that begins now is watched, `begin` says where its stack does. If one around it is
+/// watched, that one goes on, and its calls leave notes for both.
+static void t2_watch_run(T2Code *code, uintptr_t begin)
+{
+    JSContext *ctx = code->b->realm;
+    JSRuntime *rt = ctx->rt;
+    T2Watch *w = rt->t2_watch;
+
+    code->runs_left = t2_runs_apart;
+    if (!w && !(w = rt->t2_watch = js_mallocz_rt(rt, sizeof(T2Watch))))
+        return;
+    if (w->ctx && begin > w->begin)
+        t2_end_watched_run(rt);
+    if (!w->ctx && ctx->interrupt_counter > 1) {
+        w->ctx = ctx;
+        w->counter = ctx->interrupt_counter;
+        w->left = T2_MOST_WATCHED;
+        w->begin = begin;
+        ctx->interrupt_counter = 1;
+    }
+    code->watched += w->ctx == ctx;
+}
+
+/// A function has run often enough to be worth a thought: whether it gets a second listing (t2_inline.h). Before that some of its runs are watched.
+/// Then its runs are not counted any more: a call begins behind the operation that counts, or in the code of the second listing. Whoever is in the
+/// code already goes on in it.
+static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
+{
+    T2Code *code = sf->t2_code;
+    const uint64_t *first = t2_entry(code, 0);
+    assert(first != NULL && code->start == code->base);
+    if (t2_can_have_second(code) && code->watched < t2_runs_watched) {
+        t2_watch_run(code, (uintptr_t)__builtin_frame_address(0));
+        return;
+    }
+    t2_run_from(code->b, code, (const char *)first);
+    t2_make_second(code);
 }
 
 /// An exception: the stack is as deep as `x` says. Places that hold no value yet, because the value is still only named, get
 /// one, so that the interpreter can let go of all of them while it looks for the handler.
 static no_inline __attribute__((cold)) JSValue t2_throw(JSStackFrame *sf, JSValue *fp, uint32_t x)
 {
-    JSFunctionBytecode *b = t2_code_of(sf);
+    JSFunctionBytecode *b = js_code_of(sf);
     JSValue *sp = fp + b->arg_count + b->var_count + (x & ((1u << T2_X_LAZY_SHIFT) - 1));
     uint32_t lazy = (x >> T2_X_LAZY_SHIFT) & ((1u << T2_X_LAZY_BITS) - 1);
 
@@ -75,14 +199,14 @@ static no_inline __attribute__((cold)) JSValue t2_leave(JSStackFrame *sf, JSValu
 static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
-    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), is_ref ? index / (int)sizeof(JSVarRef *) : index, is_ref);
+    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, js_code_of(sf), is_ref ? index / (int)sizeof(JSVarRef *) : index, is_ref);
 }
 
 static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int distance, JSValue *to, const uint8_t *pc)
 {
     int index = distance / (int)sizeof(JSVarRef *);
     sf->cur_pc = (uint8_t *)pc;
-    JSValue v = js_read_uninitialized(ctx, sf->closure_refs[index], t2_code_of(sf)->closure_var[index].var_name);
+    JSValue v = js_read_uninitialized(ctx, sf->closure_refs[index], js_code_of(sf)->closure_var[index].var_name);
     if (JS_IsException(v))
         return 1;
     *to = v;
@@ -92,7 +216,7 @@ static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx,
 static no_inline int t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
-    return __js_poll_interrupts(ctx);
+    return js_counter_is_out(ctx);
 }
 
 /// Each text is there only once among the names of the engine. The description of a symbol is none of them.
@@ -128,6 +252,19 @@ static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *f
         return -1;
     AT(d) = pair[0];
     return 0;
+}
+
+/// Whether `x & b` is not 0 when `x` is no whole number, or -1 if there is an exception.
+static no_inline int t2_and_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc)
+{
+    JSValue pair[2];
+
+    sf->cur_pc = (uint8_t *)pc;
+    pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
+    pair[1] = js_int32(b);
+    if (t2_operator(ctx, pair + 2, OP_and))
+        return -1;
+    return JS_VALUE_GET_INT(pair[0]) != 0;
 }
 
 /// A test counts here which way a call took, and how often `===` was left to C.
@@ -267,6 +404,16 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 {
     struct list_head done;
     bool opens = t2_close_looks(rt, !only_prototypes);
+    T2Watch *watch = only_prototypes ? NULL : rt->t2_watch;
+    bool ends_watch = watch != NULL;
+
+    if (ends_watch) {
+        t2_end_watched_run(rt);
+        rt->t2_watch = NULL;
+        for (int i = 0; i < countof(watch->notes); i++)
+            t2_drop_note(rt, &watch->notes[i]);
+        js_free_rt(rt, watch);
+    }
 
     rt->t2_uses_prototypes = false;
     for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
@@ -279,6 +426,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
         list_del(&code->link);
         list_add_tail(&code->link, &done);
         JS_REF_COUNT_INC(b);
+        if (ends_watch)
+            code->watched = 0;
         for (uint32_t i = 0; i < code->ic_count; i++) {
             T2IC *ic = &code->ics[i];
             if ((ic->way.shape || ic->way.next_shape) && (!only_prototypes || ic->way.holder)) {
@@ -293,10 +442,37 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
         t2_open_looks(rt);
 }
 
+static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
+static bool t2_is_counted(JSRuntime *rt, const JSShape *shape);
+static void t2_counts(JSRuntime *rt, const JSShape *shape);
+
+/// The largest layout that is copied for nothing.
+#ifndef T2_NAMES_FREE
+#define T2_NAMES_FREE 64
+#endif
+
+/// A counted layout is copied when its object gets one more name, and then it is counted anew: an object that is used as a dictionary would be
+/// copied for each name. So a large layout that no cache counts yet is only counted now and then. That other objects share it does not make it free:
+/// a cache keeps it when they have all gone on.
+static inline bool t2_has_price(JSRuntime *rt, const JSShape *shape) { return shape->prop_count > T2_NAMES_FREE && !t2_is_counted(rt, shape); }
+
+/// Whether a place, the table or an answer may count a layout, asked right before it does.
+static inline bool t2_may_count(JSRuntime *rt, const JSShape *shape)
+{
+    if (likely(!t2_has_price(rt, shape)))
+        return true;
+    if (!t2_can_pay(rt, shape->prop_count))
+        return false;
+    t2_counts(rt, shape);
+    return true;
+}
+
 /// Makes a way the one that its place knows without the table. `holder` is set for whatever depends on a prototype, also for a
-/// property that is added because no prototype has it.
+/// property that is added because no prototype has it. With `shape` and `next` it is the step to a new name, and t2_write_named has asked for both.
 static void t2_place_way(JSRuntime *rt, T2IC *ic, JSShape *shape, JSObject *holder, JSShape *next, uint32_t offset)
 {
+    if (!(shape && next) && !t2_may_count(rt, shape ? shape : next))
+        return;
     if (shape)
         JS_REF_COUNT_INC(shape);
     if (next)
@@ -330,6 +506,8 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
         if (known->shape && ++rt->t2_misses % 4)
             return;
     }
+    if (!(holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE)) && !t2_may_count(rt, shape))
+        return;
     JS_REF_COUNT_INC(shape);
     if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
         JS_REF_COUNT_INC(holder);
@@ -544,13 +722,15 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
 }
 
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
-/// Keeps where it leads if the shape says so. Takes over `value`.
+/// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes. It asks once: for both if nobody counts the
+/// one before it, else the copy is made anyway or the next shape is there, and that one is asked for by itself.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
 {
     int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, ret;
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
+    bool pays = false;
 
     if (T2_TAG(object) == JS_TAG_OBJECT && name) {
         JSObject *p = JS_VALUE_GET_OBJ(object), *holder;
@@ -571,15 +751,25 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
-            old = js_dup_shape(p->shape);
-            js_dup(object);
+            pays = t2_has_price(rt, p->shape);
+            if (!pays || t2_can_pay(rt, 2 * p->shape->prop_count)) {
+                old = js_dup_shape(p->shape);
+                js_dup(object);
+            }
         }
     }
+    rt->learns_step = old != NULL;
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
+    rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E))
+        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next))) {
+            if (pays) {
+                t2_counts(rt, old);
+                t2_counts(rt, next);
+            }
             t2_keep_write(rt, ic, old, key, next, 0, atom);
+        }
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
     }
@@ -634,6 +824,8 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, global, ic->atom);
         if (prs && !(prs->flags & JS_PROP_TMASK)) {
+            if (!t2_may_count(ctx->rt, global->shape) || !t2_may_count(ctx->rt, vars->shape))
+                return js_dup(pr->u.value);
             t2_empty_way(ctx->rt, &ic->way);
             ic->way = (T2Way){ .shape = js_dup_shape(global->shape), .next_shape = js_dup_shape(vars->shape), .offset = (char *)pr - (char *)global->prop };
             return js_dup(pr->u.value);
@@ -643,6 +835,8 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
             if (em && em->get_own_value_slot) {
                 JSValue *slot = em->get_own_value_slot(ctx, ctx->global_obj, ic->atom);
                 if (slot) {
+                    if (!t2_may_count(ctx->rt, global->shape) || !t2_may_count(ctx->rt, vars->shape))
+                        return js_dup(*slot);
                     t2_empty_way(ctx->rt, &ic->way);
                     ctx->rt->t2_uses_prototypes = true;
                     ic->way = (T2Way){ .shape = js_dup_shape(global->shape), .holder = (JSObject *)slot, .next_shape = js_dup_shape(vars->shape) };
@@ -741,15 +935,30 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
 }
 
-static no_inline __attribute__((cold)) void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+static no_inline void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
 {
     close_var_refs(rt, sf);
+    js_assert_var_refs_closed(sf);
 }
+
+typedef uint64_t T2Half __attribute__((may_alias));
+
+/// A value goes in two halves, as the machine code writes and reads it. One read of 16 bytes behind two writes of 8 has to wait until both
+/// have reached the cache, about 20 cycles, and so does the read of a tag behind one write of 16, about 8. The empty assembly keeps the
+/// compiler from making one move of the two.
+static inline __attribute__((always_inline)) void t2_move_value(JSValue *to, const JSValue *from)
+{
+    T2Half halves[2] = { ((const T2Half *)from)[0], ((const T2Half *)from)[1] };
+    __asm__("" : "+r"(halves[0]));
+    ((T2Half *)to)[0] = halves[0];
+    ((T2Half *)to)[1] = halves[1];
+}
+_Static_assert(sizeof(JSValue) == 2 * sizeof(T2Half), "a value has two halves");
 
 static no_inline __attribute__((cold)) void t2_copy_values(JSValue *dst, const JSValue *src, int n)
 {
     for (int i = 0; i < n; i++)
-        dst[i] = src[i];
+        t2_move_value(&dst[i], &src[i]);
 }
 
 static no_inline __attribute__((cold)) void t2_dup_values(JSValue *dst, const JSValue *src, int n)
@@ -787,8 +996,8 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     JSContext *ctx = b->realm;
     T2Code *code = b->t2;
     JSStackFrame frame, *sf = &frame;
-    int arg_count = b->arg_count, held = arg_count + b->var_count, room = b->stack_size + T2_ROOM, i, given;
-    size_t size = sizeof(JSValue) * (held + room) + sizeof(JSVarRef *) * b->var_ref_count;
+    int arg_count = b->arg_count, held = arg_count + b->var_count, i, given;
+    size_t size = code->frame_bytes;
     bool borrowed = !moves && code->pure_args;
     JSValue *fp, ret;
 
@@ -798,11 +1007,11 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     given = min_int(argc, arg_count);
     if (likely(moves || borrowed)) {
         if (given > 0) {
-            fp[0] = argv[0];
+            t2_move_value(&fp[0], &argv[0]);
             if (given > 1) {
-                fp[1] = argv[1];
+                t2_move_value(&fp[1], &argv[1]);
                 if (given > 2) {
-                    fp[2] = argv[2];
+                    t2_move_value(&fp[2], &argv[2]);
                     if (unlikely(given > 3))
                         t2_copy_values(fp + 3, argv + 3, given - 3);
                 }
@@ -820,7 +1029,7 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     sf->arg_count = max_int(argc, arg_count);
     sf->arg_buf = fp;
     sf->var_buf = fp + arg_count;
-    sf->var_refs = (JSVarRef **)(fp + held + room);
+    sf->var_refs = (JSVarRef **)((char *)fp + code->refs_at);
     sf->var_ref_count = b->var_ref_count;
     if (unlikely(b->var_ref_count != 0)) {
         #pragma clang loop unroll(disable) vectorize(disable)
@@ -833,6 +1042,7 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     sf->t2_this = this_obj;
     sf->t2_new_target = new_target;
     sf->t2_caller = caller_ctx;
+    sf->t2_code = code;
     sf->t2_argc = argc;
     sf->t2_argv = vc(argv);
     sf->prev_frame = rt->current_stack_frame;
@@ -872,11 +1082,11 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
     bool borrowed = code->pure_args;
     if (likely(borrowed)) {
         if (given > 0) {
-            fp[0] = argv[0];
+            t2_move_value(&fp[0], &argv[0]);
             if (given > 1) {
-                fp[1] = argv[1];
+                t2_move_value(&fp[1], &argv[1]);
                 if (given > 2) {
-                    fp[2] = argv[2];
+                    t2_move_value(&fp[2], &argv[2]);
                     if (unlikely(given > 3))
                         t2_copy_values(fp + 3, argv + 3, given - 3);
                 }
@@ -902,6 +1112,7 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
     sf.t2_this = this_obj;
     sf.t2_new_target = JS_UNDEFINED;
     sf.t2_caller = caller_ctx;
+    sf.t2_code = code;
     sf.t2_argc = argc;
     sf.t2_argv = vc(argv);
     sf.prev_frame = rt->current_stack_frame;
@@ -1108,7 +1319,6 @@ static no_inline int t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const 
     return r < 0;
 }
 typedef long long T2Pair __attribute__((vector_size(16), aligned(8), may_alias));
-#define T2_COPY(to, from) (*(T2Pair *)(to) = *(const T2Pair *)(from))
 #define T2_NOTHING ((T2Pair){ 0, JS_TAG_UNDEFINED })
 _Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 && sizeof(T2FrameHead) == sizeof(T2Pair)
         && offsetof(JSStackFrame, arg_count) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, arg_count)
@@ -1170,9 +1380,9 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
 
     assert(caller_ctx->rt->current_stack_frame == caller);
     if (argc > 0) {
-        T2_COPY(fp, argv);
+        t2_move_value(fp, argv);
         if (argc > 1) {
-            T2_COPY(fp + 1, argv + 1);
+            t2_move_value(fp + 1, argv + 1);
             if (unlikely(argc > 2))
                 t2_copy_values(fp + 2, argv + 2, argc - 2);
         }
@@ -1181,12 +1391,12 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     for (; at < end; at++)
         *(T2Pair *)at = T2_NOTHING;
     sf->prev_frame = caller;
-    T2_COPY(&sf->cur_func, &argv[-1]);
+    sf->cur_func = JS_MKPTR(JS_TAG_OBJECT, p);
     sf->arg_buf = fp;
     sf->var_buf = (JSValue *)((char *)fp + code->var_at);
     sf->var_refs = NULL;
     sf->cur_pc = NULL;
-    T2_COPY(&sf->var_ref_count, &code->head);
+    *(T2Pair *)&sf->var_ref_count = *(const T2Pair *)&code->head;
     if (!is_small) {
         sf->var_refs = (JSVarRef **)((char *)fp + code->refs_at);
         #pragma clang loop unroll(disable) vectorize(disable)
@@ -1195,11 +1405,13 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     }
     sf->cur_gc_obj = NULL;
     sf->closure_refs = p->u.func.var_refs;
-    *(T2Pair *)&sf->t2_this = T2_NOTHING;
     if (is_method)
-        T2_COPY(&sf->t2_this, &argv[-2]);
+        t2_move_value((JSValue *)&sf->t2_this, &argv[-2]);
+    else
+        *(T2Pair *)&sf->t2_this = T2_NOTHING;
     *(T2Pair *)&sf->t2_new_target = T2_NOTHING;
     sf->t2_caller = caller_ctx;
+    sf->t2_code = code;
     sf->t2_argc = argc;
     sf->t2_argv = vc(argv);
     caller_ctx->rt->current_stack_frame = sf;
@@ -1217,7 +1429,7 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
         }
     }
     at = sf->arg_buf;
-    end = at + t2_code_of(sf)->t2->held;
+    end = at + sf->t2_code->held;
     #pragma clang loop unroll(disable) vectorize(disable)
     for (; at < end; at++)
         JS_FreeValueRT(rt, *at);
@@ -1254,7 +1466,7 @@ static inline __attribute__((always_inline)) int t2_enter_c(JSContext *ctx, JSSt
     assert(rt->current_stack_frame == caller);
     T2_TAKES(ENGINE);
     sf.prev_frame = caller;
-    T2_COPY(&sf.cur_func, &argv[-1]);
+    sf.cur_func = JS_MKPTR(JS_TAG_OBJECT, p);
     sf.arg_buf = argv;
     sf.arg_count = argc;
     sf.is_strict_mode = false;
@@ -1489,10 +1701,24 @@ static no_inline int t2_enter_looking_any(JSContext *ctx, JSStackFrame *caller, 
 #define T2_ENTRY_STACK 1024
 #define T2_C_STACK 4352
 
+/// The counter of interrupts is at its end. If that is so only because the run is watched, the call leaves a note and goes in as always: a recursion needs
+/// no more of the stack while it is watched. A function that is judged already needs no notes.
+static no_inline __attribute__((cold)) bool t2_call_is_watched(JSContext *ctx, JSStackFrame *sf, JSValueConst function)
+{
+    if (!t2_is_watched(ctx))
+        return false;
+    if (sf->t2_code->runs_left)
+        t2_take_note(ctx->rt, sf->cur_pc, function);
+    ctx->interrupt_counter = 2;
+    return true;
+}
+
 static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc, bool is_method)
 {
     sf->cur_pc = (uint8_t *)pc;
-    if (likely(T2_TAG(argv[-1]) == JS_TAG_OBJECT) && likely(ctx->interrupt_counter > 1)) {
+    if (unlikely(ctx->interrupt_counter <= 1) && !t2_call_is_watched(ctx, sf, argv[-1]))
+        return t2_call_other(ctx, argv, argc, is_method);
+    if (likely(T2_TAG(argv[-1]) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
         if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
             T2Code *code = p->u.func.function_bytecode->t2;
@@ -1575,7 +1801,7 @@ static no_inline void t2_raise(JSContext *ctx, JSStackFrame *sf, JSValue v, cons
 }
 static no_inline const uint64_t *t2_return_from_finally(JSStackFrame *sf, JSValueConst position)
 {
-    return T2_TAG(position) == JS_TAG_INT ? t2_entry(t2_code_of(sf)->t2, T2_INT(position)) : NULL;
+    return T2_TAG(position) == JS_TAG_INT ? t2_entry(sf->t2_code, T2_INT(position)) : NULL;
 }
 
 /// An instruction that has no operation of its own.
@@ -1599,6 +1825,7 @@ HELPER(special_object)
     }
     case OP_SPECIAL_OBJECT_VAR_OBJECT: v = JS_NewObjectProto(ctx, JS_NULL); break;
     case OP_SPECIAL_OBJECT_IMPORT_META: v = js_import_meta(ctx); break;
+    case OP_SPECIAL_OBJECT_HOLDS_SELF: js_watch_self_held(ctx, sf->t2_this); v = JS_UNDEFINED; break;
     default: v = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_OBJECT); break;
     }
     AFTER(1);
@@ -1630,7 +1857,7 @@ HELPER(push_this)
 }
 HELPER(closure)
 {
-    JSFunctionBytecode *b = t2_code_of(sf);
+    JSFunctionBytecode *b = js_code_of(sf);
     JSValue v = js_closure(ctx, js_dup(b->cpool[pc[0] == OP_fclosure8 ? pc[1] : get_u32(pc + 1)]), sf->closure_refs, sf);
     AFTER(pc[0] == OP_fclosure8 ? 1 : 4);
     sp[0] = FAILED(v) ? JS_UNDEFINED : v;
@@ -2099,7 +2326,7 @@ HELPER(shuffle)
     }
     return 0;
 }
-HELPER(close_loc) { close_lexical_var(ctx, t2_code_of(sf), sf, get_u16(pc + 1)); return 0; }
+HELPER(close_loc) { close_lexical_var(ctx, js_code_of(sf), sf, get_u16(pc + 1)); return 0; }
 HELPER(check_ctor)
 {
     AFTER(0);
@@ -2135,7 +2362,7 @@ HELPER(ref_init)
     JSValue *at = sf->closure_refs[get_u16(pc + 1)]->pvalue;
     AFTER(2);
     if (!JS_IsUninitialized(*at)) {
-        JS_ThrowReferenceErrorUninitialized2(ctx, t2_code_of(sf), get_u16(pc + 1), true);
+        JS_ThrowReferenceErrorUninitialized2(ctx, js_code_of(sf), get_u16(pc + 1), true);
         return 1;
     }
     set_value(ctx, at, sp[-1]);
