@@ -4211,8 +4211,11 @@ static bool error_is_class(JSValueConst function)
     return code && code->super_allowed && JS_VALUE_GET_OBJ(function)->is_constructor;
 }
 
+__attribute__((weak)) bool lk_is_compiled_text(JSContext *ctx, const JSFunctionBytecode *function);
+
 /// Lines of the function that `frame` is in, from the text that the engine keeps of it. Code outside of a function has no such text,
-/// and that of a class starts before the constructor.
+/// and that of a class starts before the constructor. Of a text that was compiled at run time the stock Bun leaves out the line
+/// directly above, and so does this.
 static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int line, ErrorZigTrace *to)
 {
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
@@ -4231,6 +4234,7 @@ static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int lin
     size_t end = error_find(&source, "\n", start, source.length);
     if (end == SIZE_MAX)
         end = source.length;
+    bool skips_one = lk_is_compiled_text && lk_is_compiled_text(ctx, code);
     for (uint8_t i = 0; i < to->source_lines_to_collect; i++) {
         if (!start && code->col_num > 1)
             return;
@@ -4242,6 +4246,14 @@ static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int lin
         start = end;
         while (start && code->source[start - 1] != '\n')
             start--;
+        if (skips_one && !i) {
+            if (!start)
+                return;
+            end = start - 1;
+            start = end;
+            while (start && code->source[start - 1] != '\n')
+                start--;
+        }
     }
 }
 

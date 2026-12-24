@@ -1793,6 +1793,14 @@ static bool node_vm_is_eval(JSContext *ctx, const JSFunctionBytecode *function)
     return function && !strcmp(JS_AtomGetStr(ctx, buffer, sizeof(buffer), function->filename), "<input>");
 }
 
+/// Whether `function` is of a script of `node:vm` or of an `eval`, not of a file.
+bool lk_is_compiled_text(JSContext *ctx, const JSFunctionBytecode *function)
+{
+    if (node_vm_is_eval(ctx, function) || node_vm_code_of(ctx->rt, function))
+        return true;
+    return function->cpool_count && JS_VALUE_GET_TAG(function->cpool[function->cpool_count - 1]) == JS_TAG_SYMBOL;
+}
+
 /// Decorates the error that a script threw, with the place of the throw. It stays pending.
 static void node_vm_decorate_pending(JSContext *ctx)
 {
