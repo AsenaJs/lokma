@@ -794,6 +794,7 @@ export function loadEnvFile(path) {
 export function createProcessFinalization(process) {
   let entries: Array<{ ref: WeakRef<object>; fn: Function; evt: string }> = [];
   let installed = false;
+
   // Node uses validateObject(obj, "obj", kValidateObjectAllowFunction): the
   // ref may be a function (any WeakRef-compatible target), and the argument
   // is named "obj" in error messages.
