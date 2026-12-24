@@ -2,7 +2,7 @@
 //! runs beneath them. `sealed.rs` asks here for each thing that a program uses, beside its own tables. **In doubt, keep.**
 //!
 //! A name of run time or a text for `eval` may still meet a part that was cut. The guards of `fetch`, `Bun.serve`,
-//! `Bun.spawn`, `Bun.S3Client`, `structuredClone` and `Worker` throw an error that can be caught.
+//! `Bun.spawn`, `Bun.S3Client`, `structuredClone`, `Worker` and `process.dlopen` throw an error that can be caught.
 
 use bun_removable_features::Feature;
 
@@ -22,6 +22,7 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::WorkerConstructor,
     Feature::StructuredClone,
     Feature::ConsoleTable,
+    Feature::NativeAddons,
 ];
 
 const NONE: &[Feature] = &[];
@@ -55,6 +56,7 @@ const PROCESSES: &[Feature] = &[
     Feature::TlsSockets,
     Feature::StructuredClone,
 ];
+const ADDONS: &[Feature] = &[Feature::NativeAddons];
 const WORKERS: &[Feature] = &[
     Feature::Worker,
     Feature::WorkerConstructor,
@@ -69,6 +71,7 @@ const GLOBALS: &[(&str, &[Feature])] = &[
 ];
 
 const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
+    ("FFI", ADDONS),
     ("$", PROCESSES),
     ("Image", CLIENT),
     ("RedisClient", CLIENT),
@@ -104,9 +107,10 @@ const MODULES_WITHOUT_SERVICES: &str = "_stream_duplex _stream_passthrough _stre
 _stream_wrap _stream_writable assert assert/strict async_hooks buffer constants crypto domain events fs fs/promises os \
 path path/posix path/win32 punycode querystring readline readline/promises sqlite bun:sqlite stream stream/consumers \
 stream/promises stream/web string_decoder sys timers timers/promises tty url util util/types zlib dns dns/promises \
-dgram bun:ffi";
+dgram";
 
 const MODULES: &[(&str, &[Feature])] = &[
+    ("bun:ffi", ADDONS),
     ("child_process", PROCESSES),
     ("net", CLIENT),
     ("tls", CLIENT),
@@ -148,7 +152,7 @@ const WORDS: &[(&str, &[Feature])] = &[
 
 /// The properties of `process` through which a message of another process comes or goes.
 const PROPERTIES_OF_PROCESS: &str = "addListener channel connected disconnect emit eventNames listenerCount listeners \
-on once prependListener prependOnceListener rawListeners send dlopen binding getBuiltinModule mainModule report";
+on once prependListener prependOnceListener rawListeners send report";
 
 fn features_of(table: &[(&str, &'static [Feature])], name: &[u8]) -> Option<&'static [Feature]> {
     table
@@ -172,6 +176,7 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
     let member = names.next();
     match (first, member) {
         (b"Bun", Some(member)) => features_of(PROPERTIES_OF_BUN, member).unwrap_or(NONE),
+        (b"process", Some(b"dlopen" | b"binding" | b"getBuiltinModule" | b"mainModule")) => SERVICES,
         (b"process", Some(member)) if lists(PROPERTIES_OF_PROCESS, member) => MESSAGES,
         _ => features_of(GLOBALS, first).unwrap_or(NONE),
     }

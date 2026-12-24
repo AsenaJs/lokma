@@ -57,6 +57,7 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::WorkerConstructor,
     Feature::StructuredClone,
     Feature::ConsoleTable,
+    Feature::NativeAddons,
 ];
 
 const BUNDLER: &[Feature] = &[
