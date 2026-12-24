@@ -52,10 +52,18 @@ function mismatch(name, found) {
   );
 }
 
+function damaged(name) {
+  return (
+    `lokma: this copy of lokma is damaged, its package.json does not name ${name}@${version}.\n` +
+    `Install lokma again.`
+  );
+}
+
 function find() {
   const system = systems[`${process.platform} ${process.arch}`];
   if (!system) return { problem: unsupported() };
-  const name = Object.keys(optionalDependencies).find(key => key.endsWith(system));
+  const name = `@asenajs/lokma-${system}`;
+  if (optionalDependencies?.[name] !== version) return { problem: damaged(name) };
   let manifest, found;
   try {
     manifest = require.resolve(`${name}/package.json`);

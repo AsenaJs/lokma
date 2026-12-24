@@ -9,7 +9,7 @@ const main = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
 const versionFile: string = join(source, "..", "..", "src", "lokma", "version.json");
 if (existsSync(versionFile)) {
   main.version = JSON.parse(readFileSync(versionFile, "utf8"));
-  for (const name of Object.keys(main.optionalDependencies)) main.optionalDependencies[name] = main.version;
+  for (const name of Object.keys(main.optionalDependencies ?? {})) main.optionalDependencies[name] = main.version;
 }
 
 const systems: Record<string, { os: string; cpu: string; libc?: string; title: string }> = {
@@ -17,6 +17,14 @@ const systems: Record<string, { os: string; cpu: string; libc?: string; title: s
   "linux-arm64": { os: "linux", cpu: "arm64", libc: "glibc", title: "Linux arm64 (glibc)" },
   "darwin-arm64": { os: "darwin", cpu: "arm64", title: "macOS on Apple chips" },
 };
+
+const packageName = (system: string): string => `@asenajs/lokma-${system}`;
+const named: string = Object.keys(main.optionalDependencies ?? {}).sort().join(", ");
+const ours: string = Object.keys(systems).map(packageName).sort().join(", ");
+if (named !== ours) {
+  console.error(`package.json has to name exactly ${ours} in optionalDependencies, it names: ${named}`);
+  process.exit(1);
+}
 
 const { values } = parseArgs({
   options: {
@@ -59,7 +67,7 @@ try {
   write("LICENSES.md", licenses.replaceAll("__LOKMA_COMMIT__", values.commit));
   if (values.system) {
     const { os, cpu, libc, title } = systems[values.system];
-    const name: string = Object.keys(main.optionalDependencies).find(key => key.endsWith(values.system))!;
+    const name = packageName(values.system);
     add(values.binary, "bin/lokma", 0o755);
     write(
       "README.md",
