@@ -102,7 +102,7 @@ const OPENS_CHANNEL: [&[u8]; 3] = [
 ];
 /// The reader of handles. The parent can send a socket or a server with each message, and the runtime makes it before it
 /// asks any listener, so every program that opens the channel has this word, whatever its listeners take. So has one that
-/// holds `process` as a whole. A built-in module that does receives no messages, so `cut-rules.ts` does not take
+/// holds `process` as a whole, and one that gives `Bun.spawn` an `ipc`: a child can send them too. A built-in module that does receives no messages, so `cut-rules.ts` does not take
 /// `p:process.*` for this word.
 pub(crate) const TAKES_HANDLES: &[u8] = b"process.channel.handle";
 /// What the reader reports for `process.on(name, ...)` with a name that it does not know: it can be `message`.
@@ -293,7 +293,8 @@ impl Words {
         if self.has_one_of(&OPENS_CHANNEL) {
             self.add(b"p:", b"process.send");
         }
-        if self.has_one_of(&[b"p:process.send"]) {
+        let hears_children = self.has_one_of(&[b"p:Bun.spawn", b"p:Bun.*"]) && self.has_one_of(&[b"q:ipc"]);
+        if self.has_one_of(&[b"p:process.send"]) || hears_children {
             self.add(b"p:", TAKES_HANDLES);
         }
         if !self.unread_options.is_empty() && !self.has_one_of(&[b"q:tls"]) {
@@ -812,6 +813,20 @@ mod tests {
         assert!(words(b"--experimental-http2-fetch").contains(&b"q:http2".to_vec()));
         let smol = words(b"--smol");
         assert!(smol.contains(&b"build:options".to_vec()) && !smol.contains(&fetch));
+    }
+
+    #[test]
+    fn a_parent_that_hears_its_children_reads_handles() {
+        let reads = |kind: u32, path: &[u8], key: &[u8]| {
+            let mut words = Words::default();
+            words.add_short_names(KEY, key);
+            words.note(kind, path);
+            words.finish().unwrap().words.contains(&[b"p:", TAKES_HANDLES].concat())
+        };
+        assert!(reads(PATH, b"Bun.spawn", b"ipc"));
+        assert!(reads(ALL_OF, b"Bun", b"ipc"));
+        assert!(!reads(PATH, b"Bun.spawn", b"cmd"));
+        assert!(!reads(PATH, b"Bun.spawnSync", b"ipc"));
     }
 
     #[test]
