@@ -1451,6 +1451,10 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
     }
 
     opts.drop = slice_to_owned(args.options(b"--drop"));
+    if !super::lokma_start::has_transpiler() {
+        opts.define = None;
+        opts.drop = Default::default();
+    }
     opts.feature_flags = slice_to_owned(args.options(b"--feature"));
 
     // Node added a `--loader` flag (that's kinda like `--register`). It's

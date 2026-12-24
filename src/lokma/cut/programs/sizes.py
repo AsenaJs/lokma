@@ -1,11 +1,12 @@
-"""Builds ten small programs with a Lokma binary and prints how large they are, beside the sizes of the build before.
+"""Builds some small programs with a Lokma binary and prints how large they are, beside the sizes of the build before.
 
     . $LOKMA/tools/env.sh
     python3 src/lokma/cut/programs/sizes.py <lokma binary> [--before <lokma binary or table>] [--tsv <file>]
 
-The programs are in `sizes/`. Each is built with `--compile --sealed` and `LOKMA_CUT=mark`, so that a binary that does not
-cut by itself can be compared and one that cannot cut fails, one after the other, and is deleted at once. `--tsv`
-writes a table that the next build takes as `--before`. A binary of the build before does as well, then both are measured.
+The programs are in `sizes/`, with an option of the build in the last column of a line that has one. Each is built with
+`--compile --sealed` and `LOKMA_CUT=mark`, so that a binary that does not cut by itself can be compared and one that cannot
+cut fails, one after the other, and is deleted at once. `--tsv` writes a table that the next build takes as `--before`. A
+binary of the build before does as well, then both are measured.
 
 Exit code 1 when a program does not build, or has grown by more than `JUMP` bytes. The rules of the cut are shared, so one
 that brings too much shows here in the programs that it is about, and not in `hello`.
@@ -32,10 +33,10 @@ def is_binary(path):
         return file.read(4) == b"\x7fELF"
 
 
-def size_of(lokma, program, folder):
+def size_of(lokma, program, flags, folder):
     built = folder / "program"
     env = dict(os.environ, TMPDIR=str(folder), LIMIT_SECONDS="60", LOKMA_CUT="mark")
-    command = [str(lokma), "build", "--compile", "--sealed", "./" + program, "--outfile", str(built)]
+    command = [str(lokma), "build", "--compile", "--sealed", *flags, "./" + program, "--outfile", str(built)]
     limited = str(Path(os.environ["LOKMA"]) / "tools/limited")
     done = subprocess.run([limited, "run", *command], cwd=PROGRAMS, env=env, stdin=subprocess.DEVNULL, capture_output=True)
     if done.returncode != 0 or not built.exists():
@@ -50,13 +51,14 @@ def measure(lokma):
     folder = OUT / f"run-{os.getpid()}"
     folder.mkdir(parents=True)
     try:
-        return {name: size_of(lokma, program, folder) for name, program in rows_of(PROGRAMS / "programs.tsv")}
+        rows = rows_of(PROGRAMS / "programs.tsv")
+        return {name: size_of(lokma, program, flags, folder) for name, program, *flags in rows}
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Prints the sizes of ten small programs.")
+    parser = argparse.ArgumentParser(description="Prints the sizes of some small programs.")
     parser.add_argument("lokma", type=Path)
     parser.add_argument("--before", type=Path, help="the binary of the build before, or its table")
     parser.add_argument("--tsv", type=Path, help="write the sizes to this file")

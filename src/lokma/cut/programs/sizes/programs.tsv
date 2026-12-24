@@ -8,3 +8,4 @@ Bun.serve	s07.js
 Worker	s08.js
 node:fs	s09.js
 console.table	s10.js
+hello with --define	s01.js	--compile-exec-argv=--define A=1

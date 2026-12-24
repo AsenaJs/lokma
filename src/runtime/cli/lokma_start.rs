@@ -19,6 +19,22 @@ extern "C" fn lokma_options_use() {
     READS_OPTIONS.store(true, Ordering::Relaxed);
 }
 
+static HAS_TRANSPILER: AtomicBool = AtomicBool::new(false);
+
+/// Says that the transpiler is there, as `lokma_options_use` does for the parser of options.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_transpiler_use() {
+    HAS_TRANSPILER.store(true, Ordering::Relaxed);
+}
+
+/// Whether this executable can transpile. `--define` and `--drop` change nothing in one that cannot, and only the
+/// transpiler could read their values.
+pub(crate) fn has_transpiler() -> bool {
+    lokma_transpiler_use();
+    HAS_TRANSPILER.load(Ordering::Relaxed)
+}
+
 /// Ends a program that finds options in `BUN_OPTIONS`, `count` words of them, and has no parser for them. The build keeps
 /// the parser for `--compile-exec-argv`, whose options are in the executable.
 ///

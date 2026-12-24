@@ -32,7 +32,7 @@ Rules for a case: it ends by itself within ten seconds, needs no network but its
 
 ## Sizes
 
-Every report of a linked build has the table of `sizes.py`: ten small programs, one for each thing that nearly every program uses, beside the build before.
+Every report of a linked build has the table of `sizes.py`: ten small programs, one for each thing that nearly every program uses, and one with an option that changes nothing, beside the build before.
 
 ```sh
 python3 src/lokma/cut/programs/sizes.py <lokma binary> --before <the binary before, or its table> --tsv <table for the next>
