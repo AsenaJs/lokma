@@ -343,6 +343,31 @@ static void a_literal_is_born_with_its_shape(void)
     js("delete globalThis.point");
 }
 
+/// Every place of the table is taken. A copy still gets in after a few times, wherever the count of the misses stands.
+static void a_full_table_learns_a_copy(void)
+{
+    js("globalThis.config = a => ({ casing: a, escape: a }); globalThis.kept = [config(1), config(2), {}]; undefined");
+    CHECK(holds("for (let i = 0; i < 16; i++) config(i); true"));
+    JSShape *from = JS_VALUE_GET_OBJ(lk_decode(js("kept[0]")))->shape, *empty = JS_VALUE_GET_OBJ(lk_decode(js("kept[2]")))->shape;
+    CHECK(rt->t2_lookups != NULL);
+    for (int turn = 0; rt->t2_lookups && turn < 8; turn++) {
+        bool assigns = turn >= 4;
+        t2_forget(rt, false);
+        for (int i = 0; i < T2_LOOKUPS; i++) {
+            if (!rt->t2_lookups[i].shape) {
+                JS_REF_COUNT_INC(from);
+                rt->t2_lookups[i] = (T2Known){ .shape = from, .key = from };
+            }
+        }
+        rt->t2_misses = turn % 4;
+        CHECK(!t2_copies_whole(rt, from, empty, assigns));
+        CHECK(holds(assigns ? "for (let i = 0; i < 16; i++) Object.assign({}, kept[i & 1]); true" : "for (let i = 0; i < 16; i++) ({ ...kept[i & 1] }); true"));
+        CHECK(t2_copies_whole(rt, from, empty, assigns));
+    }
+    t2_forget(rt, false);
+    js("delete globalThis.config; delete globalThis.kept");
+}
+
 static const JSShape *next_shape_of(const JSObject *proto)
 {
     return find_hashed_shape_proto(rt, (JSObject *)proto, false);
@@ -798,6 +823,7 @@ RUN_TESTS(
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
+    { "a full table learns a copy", a_full_table_learns_a_copy },
     { "a class earns its room", a_class_earns_its_room },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })

@@ -349,10 +349,18 @@ static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool a
 }
 
 /// Only at each fourth time: a program that copies ever new layouts shall not pay for remembering all of them.
+/// Puts a copy into the table. Copies come here at each fourth time, by a count of their own, `t2_copies`: with the count of the others a loop could always
+/// come at the wrong time. So whoever is here has waited enough, and a full table takes it.
+static void t2_learn_waited(JSRuntime *rt, JSShape *from, JSShape *to, uint32_t kind, uint32_t places)
+{
+    rt->t2_misses |= 3;
+    t2_learn(rt, from, t2_key(to, kind), to, places, JS_ATOM_NULL);
+}
+
 static no_inline __attribute__((minsize)) void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
 {
-    if (rt->t2_lookups && from->is_hashed && empty->is_hashed && ++rt->t2_misses % 4 == 0)
-        t2_learn(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE), empty, 0, JS_ATOM_NULL);
+    if (rt->t2_lookups && from->is_hashed && empty->is_hashed && ++rt->t2_copies % 4 == 0)
+        t2_learn_waited(rt, from, empty, assigns ? T2_WRITE : T2_DEFINE, 0);
 }
 
 /// The value that a way or an entry of the table leads to, for an object of the right shape.
