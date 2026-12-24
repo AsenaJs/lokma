@@ -1410,6 +1410,39 @@ static void words_link_errors_as_bun_does(void)
     CHECK(holds("error.message === 'export default cannot be used with export *'"));
 }
 
+static void words_a_missing_name_that_is_passed_on_as_an_export(void)
+{
+    static const struct {
+        const char *text, *message;
+    } cases[] = {
+        { "import { x } from './a.js'; export { x }", "export 'x' not found in './a.js'" },
+        { "import { x as y } from './a.js'; export { y as z }", "export 'z' not found in './a.js'" },
+        { "import { gone } from './a.js'; import { x } from './a.js'; gone; export { x }", "export 'x' not found in './a.js'" },
+        { "import { a, x } from './a.js'; export { a, x }", "export 'x' not found in './a.js'" },
+        { "import { x } from './a.js'; export const y = x", "Export named 'x' not found in module '/app/a.js'." },
+        { "import * as all from './a.js'; import { x } from './a.js'; export { all }", "Export named 'x' not found in module '/app/a.js'." },
+        { "import { x } from './a.js'; export { x as default }", "export default cannot be used with export *" },
+        { "import d from './a.js'; export { d }", "export default cannot be used with export *" },
+        { "export { default as d } from './a.js'", "export default cannot be used with export *" },
+        { "import { a as x } from './both.js'; export { x as y }", "Cannot export 'y' multiple times in './both.js'" },
+        { "export { a } from './both.js'", "Cannot export 'a' multiple times in './both.js'" },
+        { "import { a } from './both.js'; a", "Export named 'a' cannot be resolved due to ambiguous multiple bindings in module '/app/both.js'." },
+    };
+    reset();
+    file("/app/a.js", ESM, "export const a = 1");
+    file("/app/a2.js", ESM, "export const a = 2");
+    file("/app/both.js", ESM, "export * from './a.js'; export * from './a2.js'");
+    for (size_t i = 0; i < countof(cases); i++) {
+        static char paths[countof(cases)][32];
+        char *path = paths[i], check[256];
+        snprintf(path, sizeof(paths[i]), "/app/case%zu.js", i);
+        snprintf(check, sizeof(check), "error instanceof SyntaxError && error.message === \"%s\"", cases[i].message);
+        file(path, ESM, cases[i].text);
+        load(path);
+        CHECK(holds(check));
+    }
+}
+
 static void survives_what_a_program_does_to_promises(void)
 {
     reset();
@@ -2565,6 +2598,19 @@ static void refuses_a_module_that_waits(void)
     CHECK(holds("require('./waits.js').w === 1 && log.length === 1"));
 }
 
+static void requires_a_module_whose_await_is_never_reached(void)
+{
+    reset();
+    file("/app/dead.js", ESM, "log.push('dead'); if (globalThis.never) await 1; export const d = 1");
+    file("/app/above.js", ESM, "import { d } from './dead.js'; export const above = d + 1");
+    file("/app/rejects.js", ESM, "if (!globalThis.never) throw new Error('at once'); await 1");
+    require_from("/app/x.js");
+    CHECK(holds("require('./above.js').above === 2 && require('./dead.js').d === 1 && log.length === 1"));
+    js("require('./rejects.js')");
+    CHECK(threw("Error"));
+    jobs();
+}
+
 static void requires_inside_of_a_running_graph(void)
 {
     reset();
@@ -3594,6 +3640,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "reports what fails", reports_what_fails },
     { "names the export that is missing", names_the_export_that_is_missing },
     { "words link errors as Bun does", words_link_errors_as_bun_does },
+    { "words a missing name that is passed on as an export", words_a_missing_name_that_is_passed_on_as_an_export },
     { "survives what a program does to promises", survives_what_a_program_does_to_promises },
     { "imports in a circle", imports_in_a_circle },
     { "imports dynamically", imports_dynamically },
@@ -3641,6 +3688,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
     { "refuses a module that waits", refuses_a_module_that_waits },
+    { "requires a module whose await is never reached", requires_a_module_whose_await_is_never_reached },
     { "requires inside of a running graph", requires_inside_of_a_running_graph },
     { "a file that runs shows what it has so far", a_file_that_runs_shows_what_it_has_so_far },
     { "carries the async context", carries_the_async_context },

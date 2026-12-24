@@ -554,13 +554,16 @@ export function engineStubs(n: Graph, cfg: Config, objects: string[], opts: Link
   const report = resolve(cfg.buildDir, missingFunctionsFile);
   const declarations = n.file(resolve(cfg.buildDir, "stub-inputs.json"), JSON.stringify(inputs, null, 1) + "\n");
   const q = (path: string) => quote(path, cfg.host.os === "windows");
+  const options = cfg.darwin
+    ? "-Wl,-flat_namespace -Wl,-undefined,warning -Wl,--no-demangle -Wl,-S"
+    : "-Wl,--warn-unresolved-symbols -Wl,--no-demangle -Wl,--strip-debug -Wl,--no-gdb-index";
   n.rule("engine_stubs", {
-    command: `${cfg.jsRuntime} ${q(script)} generate $out ${q(report)} ${q(declarations)} -- ${q(cfg.cxx)} @$out.rsp $lazy $ldflags -Wl,--warn-unresolved-symbols -Wl,--no-demangle -Wl,--strip-debug -Wl,--no-gdb-index`,
+    command: `${cfg.jsRuntime} ${q(script)} generate $out ${q(report)} ${q(declarations)} -- ${q(cfg.cxx)} @$out.rsp $lazy $ldflags ${options}`,
     description: "look for functions without a counterpart",
     responseFile: true,
   });
   const { trimmable: _, validations: _validations, linkerMapOutputs: _maps, ...probed } = opts;
-  const flags = opts.flags.filter(flag => !flag.startsWith("-Wl,-Map="));
+  const flags = opts.flags.filter(flag => !/^-Wl,-(?:Map=|map,|object_path_lto,)/.test(flag));
   const edge = linkEdge(n, cfg, source, objects, { ...probed, flags });
   n.build<"engine_stubs">({
     ...edge,

@@ -237,6 +237,31 @@ static void scripts_are_counted_while_blocks_are(void)
     CHECK(script && script->range_count == 2 && script->ranges[1].count == 1);
 }
 
+static bool is_compiled(const char *source, bool without_state)
+{
+    JSValue function = JS_Eval(ctx, source, strlen(source), "file.js", JS_EVAL_TYPE_GLOBAL);
+    LkStateSlot *slot = &lk_runtime_of(rt)->states[LK_UNIT_NODEVM];
+    LkStateSlot kept = *slot;
+    if (without_state)
+        *slot = (LkStateSlot){ 0 };
+    bool is = JS_IsFunction(ctx, function) && lk_is_compiled_text(ctx, JS_GetFunctionBytecode(function));
+    CHECK(!without_state || !slot->state);
+    *slot = kept;
+    JS_FreeValue(ctx, function);
+    return is;
+}
+
+static void compiled_text_is_told_from_files(void)
+{
+    CHECK(is_compiled("(0, eval)('(function () {})')", true));
+    CHECK(is_compiled("new Function('return 1')", true));
+    CHECK(!is_compiled("(function () {})", true));
+    CHECK(is_compiled("(0, eval)('(function () {})')", false));
+    CHECK(is_compiled("new Function('return 1')", false));
+    CHECK(is_compiled("new Script('(function () {})').runInThisContext()", false));
+    CHECK(!is_compiled("(function () {})", false));
+}
+
 static void names(void)
 {
     js("var sandbox = { a: 1, Math: 'mine' }; sandbox.peek = name => sandbox[name]; var c = createContext(sandbox)");
@@ -302,6 +327,14 @@ static void descriptors(void)
     IS("text([runInContext('a = 2; a', c), runInContext('b = 2; typeof b', c)])", "[1,\"undefined\"]");
     IS("failure(() => runInContext('\"use strict\"; a = 2', c)).name", "TypeError");
     IS("runInContext('var q = 2; typeof q', c)", "undefined");
+    js("var asked = createContext(DONT_CONTEXTIFY); var seen = [];"
+       "Object.setPrototypeOf(runInContext('this', asked), Object.create(new Proxy({}, { has(t, k) { seen.push('has ' + String(k)); return k in t }, get(t, k) { seen.push('get ' + String(k)); return t[k] } })));"
+       "seen.length = 0");
+    IS("failure(() => runInContext('missingName', asked)).name", "ReferenceError");
+    IS("text([runInContext('typeof missingName', asked), seen.includes('has missingName'), seen.includes('get missingName')])", "[\"undefined\",true,false]");
+    js("var refusing = createContext(new Proxy({}, { getOwnPropertyDescriptor(t, k) { if (k !== 'trapped') return Reflect.getOwnPropertyDescriptor(t, k); Object.setPrototypeOf(outside, null); throw new Error('trap') } }));"
+       "var outside = runInContext('this', refusing); Object.setPrototypeOf(outside, new Proxy({}, { has: () => false, get: () => 5 }))");
+    IS("failure(() => runInContext('trapped', refusing)).message", "trap");
     IS("text(runInContext('var gone = 1; function f() {} [delete gone, delete f, typeof gone, typeof f]', createContext({})))", "[false,false,\"number\",\"function\"]");
     IS("var k = createContext({}); runInContext('var gone = 1', k); text(Object.getOwnPropertyDescriptor(k, 'gone'))", "{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true}");
     js("var h = createContext({}); var ofScript = runInContext('var kept = 1; function called() { return 1 } this', h)");
@@ -376,6 +409,7 @@ static void errors_of_scripts(void)
     IS("top(failure(() => runInThisContext('function foo(){\\n  null.x }\\nfoo()', { filename: 'z.js' })), 1)", "z.js:2");
     CHECK(holds("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 9).includes('hey.js:1')"));
     IS("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 2)", "y.js:1|throw new Error(1)");
+    CHECK(holds("['q.js', '123', '0', '4294967295', 'a'].every(url => failure(() => (0, eval)('throw new Error(1)\\n//# sourceURL=' + url)).stack.includes(url + ':1:16'))"));
     CHECK(holds("!/\\beval\\b/.test(top(failure(() => runInContext('eval(\"\\\\nnull.x\")', c, { filename: 'y.js' })), 2))"));
     IS("failure(() => runInContext('throw 1', c))", "1");
     CHECK(holds("var e = failure(() => runInContext('null.x', c, 'a.js')); var before = e.stack; c.e = e; failure(() => runInContext('throw e', c, 'b.js')) === e && e.stack === before"));
@@ -595,7 +629,11 @@ static void functions(void)
     IS("failure(() => compileFunction('', ['a){}, function(b'])).name", "SyntaxError");
     IS("failure(() => compileFunction('if (1) {')).name", "SyntaxError");
     IS("top(failure(() => compileFunction('return 1', ['a', '%'])), 3)", ":1|(function (a, %) {|              ^");
-    IS("top(failure(() => compileFunction('\\nthrow new Error(1)', [], { filename: 'f.js' })()), 2)", "Error: 1|    at <anonymous> (f.js:2:11)");
+    IS("top(failure(() => compileFunction('\\nthrow new Error(1)', [], { filename: 'f.js' })()), 2)", "Error: 1|    at <anonymous> (f.js:3:16)");
+    js("var shownBy = (text, options) => top(failure(() => runInContext('f()', Object.assign(createContext({}), { f: compileFunction(text, [], options) }))), 2)");
+    IS("shownBy('throw new Error(1)\\n// second')", "evalmachine.<anonymous>:2|throw new Error(1)");
+    IS("shownBy('let a;\\na.b.c\\n// third', { filename: 'n.js' })", "n.js:3|a.b.c");
+    IS("shownBy('throw new Error(1)\\n// second', { filename: 'n.js', lineOffset: 4 })", "n.js:5|throw new Error(1)");
     CHECK(holds("failure(() => compileFunction('%', [], { parsingContext: c })) instanceof SyntaxError === false"));
     IS("failure(() => compileFunction(1)).message", "The \"code\" argument must be of type string. Received type number (1)");
     IS("failure(() => compileFunction('1', 5)).message", "The \"params\" argument must be an instance of Array. Received type number (5)");
@@ -909,7 +947,7 @@ static void garbage(void)
     JS_FreeValue(ctx, buffer_prototype);
 }
 
-RUN_TESTS({ "setup", setup }, { "names", names },
+RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },

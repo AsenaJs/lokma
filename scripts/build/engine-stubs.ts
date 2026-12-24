@@ -37,7 +37,11 @@ export function parseUndefinedSymbols(output: string): Missing[] {
   return missing.sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
 }
 
-export function stubSource(symbols: readonly string[]): string {
+function nameInSource(symbol: string, machO: boolean): string {
+  return machO ? symbol.replace(/^_/, "") : symbol;
+}
+
+export function stubSource(symbols: readonly string[], machO = false): string {
   return [
     "#include <stdlib.h>",
     "#include <string.h>",
@@ -53,9 +57,9 @@ export function stubSource(symbols: readonly string[]): string {
     "}",
     "",
     ...symbols.flatMap((symbol, index) => {
-      const name = JSON.stringify(symbol);
+      const name = JSON.stringify(nameInSource(symbol, machO));
       return [
-        `void lokma_stub_${index}(void) __asm__(${name});`,
+        `void lokma_stub_${index}(void) __asm__(${JSON.stringify(symbol)});`,
         `__attribute__((weak, noreturn)) void lokma_stub_${index}(void) { lokma_missing(${name}); }`,
       ];
     }),
@@ -74,6 +78,8 @@ export interface Compilation {
 }
 
 export interface StubInputs {
+  /** The symbols of the link begin with an underscore that the names in the sources do not have. */
+  machO: boolean;
   rust: string[];
   compilations: Compilation[];
 }
@@ -161,7 +167,7 @@ async function generate(args: string[]): Promise<void> {
   const [source, report, inputs] = args.slice(0, separator);
   const [linker, ...linkArgs] = args.slice(separator + 1);
   assert(separator === 3 && linker !== undefined, usage);
-  const { rust, compilations }: StubInputs = JSON.parse(readFileSync(inputs!, "utf8"));
+  const { machO, rust, compilations }: StubInputs = JSON.parse(readFileSync(inputs!, "utf8"));
   const link = run(linker, [...linkArgs, "-o", "/dev/null"], false).catch(cause => {
     throw new BuildError(`could not run ${linker}`, { cause });
   });
@@ -176,13 +182,13 @@ async function generate(args: string[]): Promise<void> {
   const missing = parseUndefinedSymbols(linked.err);
   const symbols = missing.map(({ symbol }) => symbol);
   const variables = new Set([...declaredByUnits, ...rust.flatMap(path => staticsOfRust(readFileSync(path, "utf8")))]);
-  const refused = symbols.filter(symbol => variables.has(symbol));
+  const refused = symbols.filter(symbol => variables.has(nameInSource(symbol, machO)));
   if (refused.length > 0) {
     throw new BuildError(
       `variables have no definition, and a stub can only stand in for a function: ${refused.join(", ")}`,
     );
   }
-  writeIfChanged(source!, stubSource(symbols));
+  writeIfChanged(source!, stubSource(symbols, machO));
   writeIfChanged(report!, missing.map(({ symbol, referencedBy }) => `${symbol}\t${referencedBy}\n`).join(""));
   console.log(`${missing.length} functions have no counterpart on quickjs-ng yet`);
   if (missingFunctionIsAnError && missing.length > 0) {

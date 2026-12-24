@@ -172,7 +172,7 @@ impl<'i, T: Unit> Parser<'i, T> {
 
     /// `None` if the result is longer than a string can be. Up to there every offset is exact.
     fn check_length(&self) -> Option<()> {
-        (self.out.len() <= bun_core::String::max_length()).then_some(())
+        (self.out.len() <= bun_core::string::WTF_STRING_MAX_LENGTH).then_some(())
     }
 
     pub(super) fn position(&self) -> u32 {

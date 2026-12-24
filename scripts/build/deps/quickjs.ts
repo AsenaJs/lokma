@@ -43,7 +43,12 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
  * without it (`src/quickjs/tests/jit/engine.sh`). Elsewhere the interpreter runs everything.
  */
 function hasJit(cfg: Config): boolean {
-  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64);
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64) || (cfg.darwin && cfg.arm64);
+}
+
+/** Where only `LOKMA_JIT=1` turns the JIT on: where it has run in virtual machines, but on no real one yet. */
+export function jitIsOnBySwitch(cfg: Pick<Config, "darwin">): boolean {
+  return cfg.darwin;
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {
@@ -52,7 +57,7 @@ function definesOf(cfg: Config): Record<string, string | number | true> {
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
-    ...(hasJit(cfg) ? { LOKMA_JIT: true } : {}),
+    ...(hasJit(cfg) ? { LOKMA_JIT: true, T2_IS_ON: jitIsOnBySwitch(cfg) ? 0 : 1 } : {}),
     ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
   };
 }

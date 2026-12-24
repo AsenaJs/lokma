@@ -966,6 +966,20 @@ static void require_actual_gives_module_exports_behind_the_original(void)
     end();
 }
 
+static void unmock_gives_require_the_original_of_a_module_that_was_first_required_while_mocked(void)
+{
+    begin();
+    JSMock__didBeginTestFile(ctx);
+    require_from("/app/x.js");
+    file("/app/dep.js", ESM, "export const dep = 'real'");
+    CHECK(run("await import('./dep.js'); jest.doMock('./dep.js', () => ({ dep: 'mock' }))"));
+    js("inner = require('./dep.js').dep");
+    CHECK(holds("inner === 'mock'"));
+    CHECK(run("jest.dontMock('./dep.js')"));
+    CHECK(holds("require('./dep.js').dep === 'real'"));
+    end();
+}
+
 static void a_reset_lets_go_of_what_do_mock_had_set_aside(void)
 {
     begin();
@@ -2321,6 +2335,7 @@ RUN_TESTS(
     { "a required automock of a module in a cycle", a_required_automock_of_a_module_in_a_cycle },
     { "a reset forgets that importActual() was first", a_reset_forgets_that_import_actual_was_first },
     { "requireActual() gives module.exports behind the original", require_actual_gives_module_exports_behind_the_original },
+    { "unmock() gives require() the original of a module that was first required while mocked", unmock_gives_require_the_original_of_a_module_that_was_first_required_while_mocked },
     { "a reset lets go of what doMock() had set aside", a_reset_lets_go_of_what_do_mock_had_set_aside },
     { "resets modules", resets_modules },
     { "a reset keeps what the preloads loaded for the next file", a_reset_keeps_what_the_preloads_loaded_for_the_next_file },
