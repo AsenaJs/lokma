@@ -19,6 +19,8 @@
 #undef CALL_HELPER
 #undef FAR
 #undef OWNED_A
+#undef OWNED_B
+#undef REF
 #undef T2_OP
 
 #define S(offset) (*(JSValue *)((char *)fp + (intptr_t)(offset)))
@@ -42,13 +44,14 @@
 #define CALL_HELPER T2_HOLE_CALL(ctx, sf, &SA, PTR)
 /// A function of the runtime as the stencils see it: nothing is known about it but its arguments.
 #define FAR(name) T2_FAR_##name
-#ifdef T2_STENCILS_OWNED
-#define OWNED_A 1
-#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
-#else
-#define OWNED_A 0
-#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
-#endif
+/// T2_STENCILS is one of four numbers: which of the two operands are taken over.
+#define OWNED_A (T2_STENCILS & 1)
+#define OWNED_B (T2_STENCILS & 2)
+#define T2_NAMED_FORM(form, name) t2_form##form##_##name
+#define T2_FORM(form, name) T2_NAMED_FORM(form, name)
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue T2_FORM(T2_STENCILS, name)(T2_PARAMS)
+/// Reads a captured variable's place. `B` counts in bytes.
+#define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + (uintptr_t)T2_HOLE_B))
 #else
 #define A (((const int32_t *)ip)[2])
 #define B (((const int32_t *)ip)[3])
@@ -61,6 +64,8 @@
 #define SB S(B)
 #define SD S(D)
 #define OWNED_A (X & T2_X_OWNS_A)
+#define OWNED_B (X & T2_X_OWNS_B)
+#define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + B))
 #define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
 #define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
@@ -84,16 +89,19 @@ T2_OP(put) { JSValue old = SD; SD = SA; FREE(old); NEXT; }
 T2_OP(put_dup) { JSValue old = SD; SD = js_dup(SA); FREE(old); NEXT; }
 T2_OP(put_imm) { JSValue old = SD; SD = JS_MKVAL(B, A); FREE(old); NEXT; }
 T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, false, PTR); THROW; } NEXT; }
-T2_OP(ref) { SD = js_dup(*sf->closure_refs[B]->pvalue); NEXT; }
+T2_OP(ref) { SD = js_dup(*REF->pvalue); NEXT; }
+/// The value of a captured variable without a count of its own, for an operation that only looks at it and comes before anything that could
+/// change the variable. A variable that may be unborn is never lent: reading it can run a script (js_read_uninitialized).
+T2_OP(ref_lend) { T2_COPY(&SD, REF->pvalue); NEXT; }
 T2_OP(ref_check) {
-    JSValue v = *sf->closure_refs[B]->pvalue;
+    JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
     NEXT;
 }
-T2_OP(ref_put) { JSValue *at = sf->closure_refs[B]->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
+T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
 T2_OP(ref_put_check) {
-    JSValue *at = sf->closure_refs[B]->pvalue, old = *at;
+    JSValue *at = REF->pvalue, old = *at;
     if (unlikely(T2_TAG(old) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
     *at = SA;
     FREE(old);
@@ -164,14 +172,14 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         bool same = JS_VALUE_GET_PTR(SA) == JS_VALUE_GET_PTR(SB); \
         if ((T2_TAG(SA) == JS_TAG_OBJECT || T2_TAG(SA) == JS_TAG_SYMBOL \
                 || (T2_TAG(SA) == JS_TAG_STRING && (same || (T2_IS_NAME(JS_VALUE_GET_PTR(SA)) && T2_IS_NAME(JS_VALUE_GET_PTR(SB)))))) \
-            && likely((!OWNED_A || JS_REF_COUNT(JS_VALUE_GET_PTR(SA)) > 1 + same) && (!(X & T2_X_OWNS_B) || JS_REF_COUNT(JS_VALUE_GET_PTR(SB)) > 1 + same))) { \
+            && likely((!OWNED_A || JS_REF_COUNT(JS_VALUE_GET_PTR(SA)) > 1 + same) && (!OWNED_B || JS_REF_COUNT(JS_VALUE_GET_PTR(SB)) > 1 + same))) { \
             if (OWNED_A) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SA)); \
-            if (X & T2_X_OWNS_B) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SB)); \
+            if (OWNED_B) JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(SB)); \
             WAY; \
         } \
-    } else if ((T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL) && likely(!(X & T2_X_OWNS_B) || T2_LIVES(SB))) { \
+    } else if ((T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL) && likely(!OWNED_B || T2_LIVES(SB))) { \
         bool same = false; \
-        if (X & T2_X_OWNS_B) T2_LET_GO(SB); \
+        if (OWNED_B) T2_LET_GO(SB); \
         WAY; \
     }
 
@@ -378,7 +386,7 @@ T2_OP(element) {
             const T2Known *known = t2_known(ctx->rt, p->shape, JS_VALUE_GET_PTR(SB));
             if (likely(t2_is_known(known, p->shape, JS_VALUE_GET_PTR(SB)))) {
                 const JSValue *at = t2_found_at(known->holder, known->offset, p);
-                if (X & T2_X_OWNS_B) FREE(SB);
+                if (OWNED_B) FREE(SB);
                 JSValue v = js_dup(*at);
                 if (OWNED_A) FREE(SA);
                 SD = v;
@@ -470,77 +478,92 @@ T2_OP(close_loc) { if (unlikely(*(JSVarRef **)((char *)sf->var_refs + (uint32_t)
 T2_OP(helper) { if (unlikely(CALL_HELPER)) THROW; NEXT; }
 T2_OP(literal) { if (unlikely(FAR(t2_far_literal)(ctx, &SD, IC))) THROW; NEXT; }
 T2_OP(new_object) { if (unlikely(FAR(t2_far_object)(ctx, &SD))) THROW; NEXT; }
-T2_OP(for_of_next) {
-    JSValue *sp = &SA;
-    JSValue *rec = sp + B;
-    if (likely(T2_TAG(rec[1]) == JS_TAG_UNINITIALIZED)) {
-        JSObject *list = JS_VALUE_GET_OBJ(rec[0]);
-        uint32_t idx = (uint32_t)T2_INT(rec[1]);
-        if (likely(idx < list->u.array.count && T2_TAG(list->prop[0].u.value) == JS_TAG_INT)) {
-            uint32_t len = (uint32_t)T2_INT(list->prop[0].u.value);
-            if (likely(idx < len)) {
-                rec[1] = JS_MKVAL(JS_TAG_UNINITIALIZED, idx + 1);
-                sp[0] = js_dup(list->u.array.u.values[idx]);
-                sp[1] = JS_FALSE;
-                NEXT;
-            }
-        }
-    }
-    int r = FAR(t2_for_of_next)(ctx, sf, sp, B, PTR);
-    if (unlikely(r < 0)) THROW;
-    NEXT;
-}
+#undef T2_NEXT_OF_LIST
+#define T2_NEXT_OF_LIST(FOUND, ASKED) \
+    JSValue *sp = &SA; \
+    JSValue *rec = sp + B; \
+    if (likely(T2_TAG(rec[1]) == JS_TAG_UNINITIALIZED)) { \
+        JSObject *list = JS_VALUE_GET_OBJ(rec[0]); \
+        uint32_t idx = (uint32_t)T2_INT(rec[1]); \
+        if (likely(idx < list->u.array.count && T2_TAG(list->prop[0].u.value) == JS_TAG_INT)) { \
+            uint32_t len = (uint32_t)T2_INT(list->prop[0].u.value); \
+            if (likely(idx < len)) { \
+                rec[1] = JS_MKVAL(JS_TAG_UNINITIALIZED, idx + 1); \
+                sp[0] = js_dup(list->u.array.u.values[idx]); \
+                FOUND; \
+            } \
+        } \
+    } \
+    int r = FAR(t2_for_of_next)(ctx, sf, sp, B, PTR); \
+    if (unlikely(r < 0)) THROW; \
+    ASKED
+
+T2_OP(for_of_next) { T2_NEXT_OF_LIST(sp[1] = JS_FALSE; NEXT, NEXT); }
+/// The same with the jump behind it, which asks whether the list is at its end. The answer is not kept.
+T2_OP(jdone) { T2_NEXT_OF_LIST(NEXT, if (T2_INT(sp[1])) JUMP; NEXT); }
+T2_OP(jndone) { T2_NEXT_OF_LIST(JUMP, if (!T2_INT(sp[1])) JUMP; NEXT); }
 T2_OP(increment) {
     if (likely(T2_TAG(SA) == JS_TAG_INT)) { int32_t r; if (likely(!__builtin_add_overflow(T2_INT(SA), B, &r))) { SA = js_int32(r); NEXT; } }
     if (unlikely(FAR(t2_increment_slow)(ctx, sf, &SA, B, PTR))) THROW;
     NEXT;
 }
-T2_OP(in) {
-    JSValue left = SA, right = SB;
-    if (likely(T2_TAG(right) == JS_TAG_OBJECT && t2_can_be_name(left))) {
-        JSShape *shape = JS_VALUE_GET_OBJ(right)->shape;
-        const T2Known *known = t2_known(ctx->rt, shape, JS_VALUE_GET_PTR(left));
-        if (likely(t2_is_known(known, shape, JS_VALUE_GET_PTR(left)))) {
-            SD = js_bool(!(known->atom & T2_ABSENT));
-            if (OWNED_A) FREE(left);
-            if (X & T2_X_OWNS_B) FREE(right);
-            NEXT;
-        }
-    }
-    if (unlikely(FAR(t2_in)(ctx, sf, &SA, &SB, &SD, X, PTR))) THROW;
-    NEXT;
-}
-T2_OP(instanceof) {
-    T2IC *ic = IC;
-    JSValue left = SA, right = SB;
-    if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
-        JSObject *type = JS_VALUE_GET_OBJ(right);
-        uint32_t offset = ic->way.offset;
-        if (unlikely(type->shape != ic->way.shape)) {
-            const T2Known *known = t2_known(ctx->rt, type->shape, T2_CLASS_KEY);
-            if (unlikely(!t2_is_known(known, type->shape, T2_CLASS_KEY)) || unlikely(!--ic->patience)) goto general;
-            offset = known->offset;
-        }
-        if (likely(offset >> 16 == type->class_id)) {
-            JSValue wanted = *(JSValue *)((char *)type->prop + (offset & 0xffff));
-            if (likely(T2_TAG(wanted) == JS_TAG_OBJECT)) {
-                bool r = false;
-                if (T2_TAG(left) == JS_TAG_OBJECT) {
-                    JSObject *p = JS_VALUE_GET_OBJ(left), *next;
-                    while (!r && (next = p->shape->proto)) {
-                        p = next;
-                        r = p == JS_VALUE_GET_OBJ(wanted);
-                    }
-                    if (unlikely(!r && p->class_id == JS_CLASS_PROXY)) goto general;
-                }
-                if (OWNED_A) FREE(left);
-                if (X & T2_X_OWNS_B) FREE(right);
-                SD = js_bool(r);
-                NEXT;
-            }
-        }
-    }
-general:
-    if (unlikely(FAR(t2_instanceof)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
-    NEXT;
-}
+/// Questions about two values: the answer goes on the stack, or a jump follows that needs nothing else.
+#undef T2_QUESTION
+#define T2_QUESTION(name, ASK) \
+    T2_OP(name) { ASK(SD = js_bool(r); NEXT); } \
+    T2_OP(j##name) { ASK(if (r) JUMP; NEXT); } \
+    T2_OP(jn##name) { ASK(if (!r) JUMP; NEXT); }
+
+#undef T2_ASK_IN
+#define T2_ASK_IN(ANSWER) \
+    JSValue left = SA, right = SB; \
+    if (likely(T2_TAG(right) == JS_TAG_OBJECT && t2_can_be_name(left))) { \
+        JSShape *shape = JS_VALUE_GET_OBJ(right)->shape; \
+        const T2Known *known = t2_known(ctx->rt, shape, JS_VALUE_GET_PTR(left)); \
+        if (likely(t2_is_known(known, shape, JS_VALUE_GET_PTR(left)))) { \
+            bool r = !(known->atom & T2_ABSENT); \
+            if (OWNED_A) FREE(left); \
+            if (OWNED_B) FREE(SB); \
+            ANSWER; \
+        } \
+    } \
+    int r = FAR(t2_in)(ctx, sf, &SA, &SB, X, PTR); \
+    if (unlikely(r < 0)) THROW; \
+    ANSWER
+T2_QUESTION(in, T2_ASK_IN)
+
+#undef T2_ASK_INSTANCEOF
+#define T2_ASK_INSTANCEOF(ANSWER) \
+    T2IC *ic = IC; \
+    JSValue left = SA, right = SB; \
+    if (likely(T2_TAG(right) == JS_TAG_OBJECT)) { \
+        JSObject *type = JS_VALUE_GET_OBJ(right); \
+        uint32_t offset = ic->way.offset; \
+        if (unlikely(type->shape != ic->way.shape)) { \
+            const T2Known *known = t2_known(ctx->rt, type->shape, T2_CLASS_KEY); \
+            if (unlikely(!t2_is_known(known, type->shape, T2_CLASS_KEY)) || unlikely(!--ic->patience)) goto general; \
+            offset = known->offset; \
+        } \
+        if (likely(offset >> 16 == type->class_id)) { \
+            JSValue wanted = *(JSValue *)((char *)type->prop + (offset & 0xffff)); \
+            if (likely(T2_TAG(wanted) == JS_TAG_OBJECT)) { \
+                bool r = false; \
+                if (T2_TAG(left) == JS_TAG_OBJECT) { \
+                    JSObject *p = JS_VALUE_GET_OBJ(left), *next; \
+                    while (!r && (next = p->shape->proto)) { \
+                        p = next; \
+                        r = p == JS_VALUE_GET_OBJ(wanted); \
+                    } \
+                    if (unlikely(!r && p->class_id == JS_CLASS_PROXY)) goto general; \
+                } \
+                if (OWNED_A) FREE(left); \
+                if (OWNED_B) FREE(SB); \
+                ANSWER; \
+            } \
+        } \
+    } \
+general:; \
+    int r = FAR(t2_instanceof)(ctx, sf, &SA, &SB, X, ic); \
+    if (unlikely(r < 0)) THROW; \
+    ANSWER
+T2_QUESTION(instanceof, T2_ASK_INSTANCEOF)

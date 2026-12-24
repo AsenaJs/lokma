@@ -1760,8 +1760,8 @@ static int re_parse_captures(REParseState *s, int *phas_named_captures,
                     *phas_named_captures = 1;
                     /* potential named capture */
                     if (capture_name) {
-                        p += 3;
-                        if (re_parse_group_name(name, sizeof(name), &p) == 0) {
+                        const uint8_t *q = p + 3;
+                        if (re_parse_group_name(name, sizeof(name), &q) == 0) {
                             if (!strcmp(name, capture_name)) {
                                 if (emit_group_index)
                                     dbuf_putc(&s->byte_code, capture_index);

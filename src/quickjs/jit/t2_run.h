@@ -68,14 +68,16 @@ static no_inline __attribute__((cold)) JSValue t2_leave(JSStackFrame *sf, JSValu
     return JS_EXCEPTION;
 }
 
+/// `index` is the number of a variable of the function, or for a captured one the distance of its place in bytes.
 static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
-    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), index, is_ref);
+    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), is_ref ? index / (int)sizeof(JSVarRef *) : index, is_ref);
 }
 
-static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, JSValue *to, const uint8_t *pc)
+static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int distance, JSValue *to, const uint8_t *pc)
 {
+    int index = distance / (int)sizeof(JSVarRef *);
     sf->cur_pc = (uint8_t *)pc;
     JSValue v = js_read_uninitialized(ctx, sf->closure_refs[index], t2_code_of(sf)->closure_var[index].var_name);
     if (JS_IsException(v))
@@ -397,6 +399,19 @@ static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *k
     return found;
 }
 
+/// JS_GetProperty() for a name that C asks of ever the same kinds of objects: what the chain has or has not comes from the table, a
+/// getter or an object that answers by itself is asked as always, once.
+static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    if (likely(ctx->rt->t2_lookups != NULL)) {
+        T2Way way;
+        JSValue *found = t2_find_shared(ctx, JS_VALUE_GET_OBJ(object), name, ctx->rt->atom_array[name], &way, true);
+        if (found)
+            return js_dup(*found);
+    }
+    return JS_GetPropertyInternal(ctx, object, name, object, false);
+}
+
 /// The getter that a read finds, NULL if there is something else. It is read from its place each time: a script can replace it, and
 /// the shape stays the same.
 static JSProperty *t2_find_getter(JSContext *ctx, JSObject *p, JSAtom atom, void *key, bool learns)
@@ -643,8 +658,20 @@ static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
     return JS_ATOM_NULL;
 }
 
+/// Whether nobody has an element at `index`: an array without holes has none behind its last one. `std_array_prototype` says that no element
+/// of a prototype has a say in a write. For a read `Array.prototype`, which is an array itself, must have none at all.
+static inline bool t2_is_behind_end(JSContext *ctx, JSValueConst object, JSValueConst index)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object), *above = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]);
+    return T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(index) == JS_TAG_INT && p->class_id == JS_CLASS_ARRAY && p->fast_array
+        && T2_INT(index) >= 0 && (uint32_t)T2_INT(index) >= p->u.array.count
+        && p->shape->proto == above && ctx->std_array_prototype && above->u.array.count == 0;
+}
+
 static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, const uint8_t *pc)
 {
+    if (t2_is_behind_end(ctx, object, key))
+        return JS_UNDEFINED;
     JSAtom atom = t2_name_of_key(ctx, key);
     if (T2_TAG(object) == JS_TAG_OBJECT && atom != JS_ATOM_NULL) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
@@ -923,6 +950,8 @@ static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
     return ret;
 }
 
+/// The next step of a loop over an array iterator or over one of `Map` and `Set`, without the layers in between. The loop has read `next`
+/// once, at its start, so the function that lies on the stack tells whether somebody has replaced it.
 static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *sp, int offset, const uint8_t *pc)
 {
     if (T2_TAG(sp[offset]) == JS_TAG_OBJECT && T2_TAG(sp[offset + 1]) == JS_TAG_OBJECT) {
@@ -967,6 +996,21 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                     }
                 }
             }
+        } else if (next->class_id == JS_CLASS_C_FUNCTION && next->u.cfunc.c_function.iterator_next == js_map_iterator_next
+                   && iterator->class_id == JS_CLASS_MAP_ITERATOR + next->u.cfunc.magic) {
+            int done;
+            sf->cur_pc = (uint8_t *)pc;
+            JSValue value = js_map_iterator_next(next->u.cfunc.realm, sp[offset], 0, NULL, &done, next->u.cfunc.magic);
+            bool failed = JS_IsException(value);
+            if (unlikely(done || failed)) {
+                JS_FreeValue(ctx, sp[offset]);
+                sp[offset] = JS_UNDEFINED;
+                if (failed)
+                    return -1;
+            }
+            sp[0] = value;
+            sp[1] = js_bool(done);
+            return 0;
         }
     }
     sf->cur_pc = (uint8_t *)pc;
@@ -974,12 +1018,13 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
 }
 
 /// The first of the long ways of the operations, `t2_far_…`. Each stores its result itself and returns whether there was an
-/// exception.
+/// exception. An operand that is not taken over is held all the same: a getter could change the variable that it was read from.
 static no_inline void t2_free(JSContext *ctx, JSValue v) { js_free_value_rt(ctx->rt, v); }
 
 static no_inline int t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *object, JSValue *to, T2IC *ic)
 {
-    JSValue v = t2_get_slow(ctx, sf, *object, ic);
+    JSValue held = js_dup(*object), v = t2_get_slow(ctx, sf, held, ic);
+    JS_FreeValue(ctx, held);
     if (unlikely(JS_IsException(v)))
         return 1;
     *to = v;
@@ -996,9 +1041,8 @@ static no_inline int t2_far_get_free(JSContext *ctx, JSStackFrame *sf, const JSV
 }
 static no_inline int t2_far_length(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic, bool frees)
 {
-    JSValue object = *at, v = T2_TAG(object) == JS_TAG_STRING ? js_int32(JS_VALUE_GET_STRING(object)->len) : t2_get_slow(ctx, sf, object, ic);
-    if (frees)
-        JS_FreeValue(ctx, object);
+    JSValue object = frees ? *at : js_dup(*at), v = T2_TAG(object) == JS_TAG_STRING ? js_int32(JS_VALUE_GET_STRING(object)->len) : t2_get_slow(ctx, sf, object, ic);
+    JS_FreeValue(ctx, object);
     if (unlikely(JS_IsException(v)))
         return 1;
     *to = v;
@@ -1026,11 +1070,10 @@ static no_inline int t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *t
 }
 static no_inline int t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc)
 {
-    JSValue object = *at, v;
+    JSValue object = x & T2_X_OWNS_A ? *at : js_dup(*at), v;
     if (T2_TAG(object) != JS_TAG_OBJECT || T2_TAG(*key) != JS_TAG_INT || !js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(object), T2_INT(*key), &v))
         v = t2_element_slow(ctx, sf, object, *key, x, pc);
-    if (x & T2_X_OWNS_A)
-        JS_FreeValue(ctx, object);
+    JS_FreeValue(ctx, object);
     if (unlikely(JS_IsException(v)))
         return 1;
     *to = v;
@@ -1956,7 +1999,7 @@ HELPER(loc_init)
 }
 
 /// `key in object`. Returns -1 after an exception.
-static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, JSValue *to, uint32_t x, const uint8_t *pc)
+static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, uint32_t x, const uint8_t *pc)
 {
     JSValue left = *key, right = *object;
     JSAtom atom = t2_name_of_key(ctx, left);
@@ -1967,8 +2010,7 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
             JS_FreeValue(ctx, left);
         if (x & T2_X_OWNS_B)
             JS_FreeValue(ctx, right);
-        *to = js_bool(way.holder != &t2_nothing);
-        return 0;
+        return way.holder != &t2_nothing;
     }
     JSValue pair[2];
     sf->cur_pc = (uint8_t *)pc;
@@ -1979,8 +2021,7 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
         JS_FreeValue(ctx, pair[1]);
         return -1;
     }
-    *to = pair[0];
-    return 0;
+    return T2_INT(pair[0]);
 }
 
 HELPER(atom_value)
@@ -2042,7 +2083,7 @@ static JSValue *t2_prototype_of(JSContext *ctx, JSObject *type, T2IC *ic)
 }
 
 /// `value instanceof type`.
-static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const JSValue *type_val, JSValue *to, uint32_t x, T2IC *ic)
+static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const JSValue *type_val, uint32_t x, T2IC *ic)
 {
     JSValue left = *value, right = *type_val;
     if (T2_TAG(right) == JS_TAG_OBJECT) {
@@ -2070,8 +2111,7 @@ static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSVal
                 JS_FreeValue(ctx, left);
             if (x & T2_X_OWNS_B)
                 JS_FreeValue(ctx, right);
-            *to = js_bool(result);
-            return 0;
+            return result;
         }
     }
 general:;
@@ -2084,9 +2124,29 @@ general:;
         JS_FreeValue(ctx, pair[1]);
         return -1;
     }
-    *to = pair[0];
+    return T2_INT(pair[0]);
+}
+
+#ifndef NDEBUG
+/// Before a debug build stores a value over an empty variable without freeing what is there, it comes here.
+HELPER(is_empty)
+{
+    if (JS_VALUE_HAS_REF_COUNT(*sp)) {
+        fprintf(stderr, "JIT: a variable that should be empty holds something\n");
+        abort();
+    }
     return 0;
 }
+/// Every use of a lent value comes here first in a debug build: the variable must still hold it.
+HELPER(is_still_lent)
+{
+    if (memcmp(sf->closure_refs[(uintptr_t)pc - 1]->pvalue, sp, sizeof(JSValue))) {
+        fprintf(stderr, "JIT: the value of a captured variable is used after the variable has changed\n");
+        abort();
+    }
+    return 0;
+}
+#endif
 
 enum {
     T2H_special_object, T2H_rest, T2H_push_this, T2H_closure, T2H_array_from, T2H_apply, T2H_regexp, T2H_get_super, T2H_private_symbol, T2H_set_name,
@@ -2094,7 +2154,11 @@ enum {
     T2H_copy_data_properties, T2H_for_in_start, T2H_for_in_next, T2H_for_of_start, T2H_iterator_get_value_done, T2H_iterator_close, T2H_iterator_next,
     T2H_iterator_call, T2H_check_object, T2H_to_object, T2H_to_propkey, T2H_get_super_value, T2H_get_private_field, T2H_put_private_field,
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
-    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread, T2H_COUNT
+    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread,
+#ifndef NDEBUG
+    T2H_is_still_lent, T2H_is_empty,
+#endif
+    T2H_COUNT
 };
 
 static T2Helper *const t2_helpers[] = {
@@ -2104,4 +2168,7 @@ static T2Helper *const t2_helpers[] = {
     t2h_iterator_call, t2h_check_object, t2h_to_object, t2h_to_propkey, t2h_get_super_value, t2h_get_private_field, t2h_put_private_field,
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
     t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
+#ifndef NDEBUG
+    t2h_is_still_lent, t2h_is_empty,
+#endif
 };

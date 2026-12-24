@@ -1012,6 +1012,8 @@ pub(crate) mod command {
             if bun_removable_features::is_removed(bun_removable_features::Feature::Tools) {
                 bun_standalone_graph::Graph::exit_without_program();
             }
+        } else {
+            super::lokma_start::refuse_to_be_bun_without_command_line();
         }
 
         // Whatever argv[0] is: fork() passes the flag along with the `argv0` of its caller.

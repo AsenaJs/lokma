@@ -1,6 +1,7 @@
 //! What `lokma build --compile` leaves out by itself, from the side of the build: the flags of the command line, and the
 //! files that the bundler wrote. The decisions are those of `lokma_compile_defaults`.
 
+use bun_sort::SharedSort as _;
 use std::borrow::Cow;
 
 use bun_ast::Loader;
@@ -548,7 +549,7 @@ fn prove(
     }
     let program = read_program(output_files, format, kept, Some(&mut proof));
     let mut obstacles = proof.into_obstacles();
-    obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
+    obstacles.shared_sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
     if let Some(why) = kept_for(output_files, &obstacles, &mut map) {
         let unreached = program.unreached();
