@@ -689,15 +689,17 @@ static void entries_are_found_by_a_living_token(void)
 /// The memory of a dead token is used again for the next objects. None of them is taken for it.
 static void a_dead_token_is_never_found_again(void)
 {
-    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = [];"
-       "for (let i = 0; i < 300; i++) { targets.push({}); registry.register(targets[i], i, i % 2 ? {} : Symbol(i)) }");
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = []; globalThis.tokens = [];"
+       "for (let i = 0; i < 300; i++) { const token = i % 2 ? {} : Symbol(i); targets.push({}); tokens.push(new WeakRef(token)); registry.register(targets[i], i, token) }");
     collect();
+    jobs();
+    CHECK(holds("told === 0 && tokens.every(token => !token.deref())"));
     CHECK(holds("Array.from({ length: 2000 }, (_, i) => i % 2 ? {} : Symbol(i)).every(next => !registry.unregister(next))"));
     js("targets.length = 100");
     collect();
     jobs();
     CHECK(holds("told === 200"));
-    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets");
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets; delete globalThis.tokens");
 }
 
 static void a_registry_that_dies_before_its_tokens(void)
@@ -838,6 +840,25 @@ static void plain_promises_share_the_shape_that_is_kept(void)
     CHECK(holds("new Mine(() => {}) instanceof Mine && Mine.resolve(1) instanceof Mine && Object.getPrototypeOf(Reflect.construct(Promise, [() => {}], Mine)) === Mine.prototype"));
     CHECK(holds("(() => { for (let i = 0; i < 1000; i++) { const p = new Promise(() => {}); for (let k = 0; k < i % 12; k++) p['k' + k] = k; if (Object.keys(p).length !== i % 12 || p.k3 !== (i % 12 > 3 ? 3 : undefined)) return false } return true })()"));
     CHECK(!ctx->promise_shape || ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+#ifndef FORCE_GC_AT_MALLOC
+    bool keeps_shapes = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    for (int i = 0; i < 400; i++) {
+        JSValue promise = js_promise_new_plain(ctx);
+        for (int k = 0; k < 10; k++) {
+            char name[8];
+            snprintf(name, sizeof(name), "k%d", k);
+            JS_DefinePropertyValueStr(ctx, promise, name, js_int32(k), JS_PROP_C_W_E);
+        }
+        JS_FreeValue(ctx, promise);
+    }
+    JSValue roomy = js_promise_new_plain(ctx);
+    CHECK(!ctx->promise_shape && JS_VALUE_GET_OBJ(roomy)->shape->prop_size > JS_PROPS_INSIDE_MAX);
+    JS_FreeValue(ctx, roomy);
+    js("(() => { for (let i = 0; i < 10000; i++) Promise.resolve(i) })()");
+    CHECK(ctx->promise_shape && ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+    rt->keeps_shapes = keeps_shapes;
+#endif
 
     JSContext *other = JS_NewContext(rt);
     JSValue global = JS_GetGlobalObject(other), theirs = JS_Eval(other, "Promise.resolve(3)", 18, "other", 0);
