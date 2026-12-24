@@ -29,6 +29,8 @@ LkValue Bun__Mock__didResolveDynamicImport(JSContext *ctx, LkValue import, LkVal
 
 enum {
     MODULE_TAG_IGNORES_MARKER = 1,
+    MODULE_TAG_COMMONJS_PACKAGE = 2,
+    MODULE_TAG_ESM = 6,
     MODULE_TAG_JSON = 7,
     MODULE_TAG_EXPORTS_OBJECT = 8,
     MODULE_TAG_EXPORT_DEFAULT_OBJECT = 9,
@@ -188,6 +190,8 @@ typedef struct ModuleSource {
 typedef struct ModuleEntry ModuleEntry;
 typedef struct ModuleLoad ModuleLoad;
 
+enum { MODULE_CACHE_SILENT, MODULE_CACHE_MISS, MODULE_CACHE_HIT };
+
 enum { MODULE_LOAD_REJECTED = JS_IMPORT_PHASE_SOURCE + 1 };
 
 struct ModuleEntry {
@@ -211,6 +215,8 @@ struct ModuleEntry {
     bool is_of_preload;
     /// `bun -p` prints the value of its last statement.
     bool keeps_completion;
+    /// What `BUN_JSC_verboseDiskCache` has still to say of this module: a `MODULE_CACHE_*`.
+    uint8_t cache_line;
     JSModuleDef *definition;
     /// What a mock has left out, for those who export it again, and the exports of a mock for those who import it itself.
     JSModuleDef *left_out;
@@ -311,6 +317,24 @@ typedef struct ModuleState {
     JSValue values[MODULE_VALUE_COUNT];
 } ModuleState;
 
+/// The text of a file as `bun test --isolate` has transpiled it, for the realms after the one that loaded it first.
+typedef struct ModuleCached ModuleCached;
+
+struct ModuleCached {
+    ModuleCached *next;
+    JSAtom key;
+    BunString code;
+    BunString url;
+    /// Whether it was transpiled as a test file, and with the globals of which test library.
+    uint8_t made_for;
+    bool is_commonjs;
+    bool ignores_marker;
+    /// No registry holds the module any more: the next one to ask looks whether the file has changed.
+    bool is_unloaded;
+};
+
+enum { MODULE_CACHE_BUCKETS = 256 };
+
 typedef struct ModuleClasses {
     const LkClass *object;
     const LkClass *meta;
@@ -320,6 +344,7 @@ typedef struct ModuleClasses {
     JSClassID env;
     JSContext *file_realm;
     JSContext *(*current_realm)(JSContext *ctx);
+    ModuleCached *cached[MODULE_CACHE_BUCKETS];
 } ModuleClasses;
 
 static void module_string_free(BunString *string)
@@ -718,8 +743,11 @@ static const LkStateOps module_state_ops = {
     .destroy = module_state_destroy,
 };
 
+static void module_classes_release(JSRuntime *rt, void *opaque);
+
 static const LkStateOps module_classes_ops = {
     .size = sizeof(ModuleClasses),
+    .release = module_classes_release,
 };
 
 static ModuleState *module_state(JSContext *ctx)
@@ -1597,6 +1625,142 @@ static ModuleClasses *module_classes(JSRuntime *rt)
     return classes;
 }
 
+extern bool Bun__VM__useIsolationSourceProviderCache(const void *bun_vm);
+extern bool Bun__VM__isSourceFileUnchanged(const void *bun_vm, const BunString *key);
+extern bool Bun__VM__isTestEntryPoint(const void *bun_vm, const BunString *key);
+extern bool Bun__VM__hasGlobalsOfVitest(const void *bun_vm);
+extern bool Bun__VM__isMainModule(const void *bun_vm, const BunString *key);
+
+static void module_cached_free(JSRuntime *rt, ModuleCached **slot)
+{
+    ModuleCached *cached = *slot;
+    *slot = cached->next;
+    JS_FreeAtomRT(rt, cached->key);
+    module_string_free(&cached->code);
+    module_string_free(&cached->url);
+    js_free_rt(rt, cached);
+}
+
+static void module_cache_clear(JSRuntime *rt, ModuleClasses *classes)
+{
+    for (int i = 0; i < MODULE_CACHE_BUCKETS; i++)
+        while (classes->cached[i])
+            module_cached_free(rt, &classes->cached[i]);
+}
+
+static void module_classes_release(JSRuntime *rt, void *opaque)
+{
+    module_cache_clear(rt, opaque);
+}
+
+/// The link to what is kept of `key`, or the empty link at the end of its bucket.
+static ModuleCached **module_cache_slot(JSRuntime *rt, JSAtom key)
+{
+    ModuleCached **slot = &module_classes(rt)->cached[key % MODULE_CACHE_BUCKETS];
+    while (*slot && (*slot)->key != key)
+        slot = &(*slot)->next;
+    return slot;
+}
+
+static void module_cache_did_unload(JSRuntime *rt, JSAtom key)
+{
+    ModuleCached *cached = *module_cache_slot(rt, key);
+    if (cached)
+        cached->is_unloaded = true;
+}
+
+static void module_cache_did_unload_all(JSRuntime *rt)
+{
+    ModuleClasses *classes = module_classes(rt);
+    for (int i = 0; i < MODULE_CACHE_BUCKETS; i++)
+        for (ModuleCached *cached = classes->cached[i]; cached; cached = cached->next)
+            cached->is_unloaded = true;
+}
+
+static void module_cache_evict(JSRuntime *rt, JSAtom key)
+{
+    ModuleCached **slot = module_cache_slot(rt, key);
+    if (*slot)
+        module_cached_free(rt, slot);
+}
+
+static uint8_t module_cache_made_for(const void *bun_vm, const BunString *name)
+{
+    return (Bun__VM__isTestEntryPoint(bun_vm, name) ? 1 : 0) | (Bun__VM__hasGlobalsOfVitest(bun_vm) ? 2 : 0);
+}
+
+/// What is kept of `key`, if a transpilation now would give the same: NULL else.
+static const ModuleCached *module_cache_find(JSContext *ctx, JSAtom key, const BunString *name)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    ModuleCached **slot = module_cache_slot(rt, key);
+    ModuleCached *cached = *slot;
+    const void *bun_vm = lk_context(ctx)->bun_vm;
+    if (!cached || cached->made_for != module_cache_made_for(bun_vm, name))
+        return NULL;
+    if (cached->is_unloaded) {
+        if (!Bun__VM__isSourceFileUnchanged(bun_vm, name)) {
+            module_cached_free(rt, slot);
+            return NULL;
+        }
+        cached->is_unloaded = false;
+    }
+    return cached;
+}
+
+static BunString module_string_share(const BunString *string)
+{
+    if (string->tag == LK_BUN_STRING_IMPL)
+        lk_impl_ref(string->impl.wtf);
+    return *string;
+}
+
+/// Answers for the transpiler if `bun test --isolate` has the file.
+static bool module_cache_answer(JSContext *ctx, JSAtom key, const BunString *name, ModuleSourceResult *result)
+{
+    const void *bun_vm = lk_context(ctx)->bun_vm;
+    if (!isBunTest || !Bun__VM__useIsolationSourceProviderCache(bun_vm) || Bun__VM__isMainModule(bun_vm, name))
+        return false;
+    const ModuleCached *cached = module_cache_find(ctx, key, name);
+    if (!cached)
+        return false;
+    *result = (ModuleSourceResult){ .success = true };
+    result->result.value.source_code = module_string_share(&cached->code);
+    result->result.value.source_url = module_string_share(&cached->url);
+    result->result.value.is_commonjs_module = cached->is_commonjs;
+    result->result.value.tag = cached->ignores_marker ? MODULE_TAG_IGNORES_MARKER : 0;
+    return true;
+}
+
+/// Keeps what the transpiler has answered. Not kept: what is no JavaScript, what comes with bytecode, and what was made
+/// from more than the file, as by a macro or `import.meta.glob`.
+static void module_cache_keep(JSContext *ctx, JSAtom key, const BunString *name, const ModuleSourceResult *result)
+{
+    const void *bun_vm = lk_context(ctx)->bun_vm;
+    if (!isBunTest || !result->success || !Bun__VM__useIsolationSourceProviderCache(bun_vm))
+        return;
+    const ModuleResolvedSource *value = &result->result.value;
+    bool is_script = value->tag == 0 || value->tag == MODULE_TAG_IGNORES_MARKER || value->tag == MODULE_TAG_COMMONJS_PACKAGE || value->tag == MODULE_TAG_ESM;
+    if (!is_script || value->depends_on_more_than_source || value->bytecode.bytes || value->source_code.tag == LK_BUN_STRING_SLICE
+        || value->source_url.tag == LK_BUN_STRING_SLICE || module_string_is_empty(&value->source_code))
+        return;
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    module_cache_evict(rt, key);
+    ModuleCached *cached = js_mallocz(ctx, sizeof(*cached));
+    if (!cached)
+        return;
+    ModuleCached **slot = module_cache_slot(rt, key);
+    *cached = (ModuleCached){
+        .key = JS_DupAtom(ctx, key),
+        .code = module_string_share(&value->source_code),
+        .url = module_string_share(&value->source_url),
+        .made_for = module_cache_made_for(bun_vm, name),
+        .is_commonjs = value->is_commonjs_module,
+        .ignores_marker = value->tag == MODULE_TAG_IGNORES_MARKER,
+    };
+    *slot = cached;
+}
+
 static JSValue module_new_realm_object(JSContext *ctx, JSClassID id, JSValueConst prototype)
 {
     JSValue object = JS_NewObjectProtoClass(ctx, prototype, id);
@@ -1917,6 +2081,26 @@ static JSValue module_wrapped(JSContext *ctx, ModuleState *state, JSValue code)
     return JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(module_settings(ctx)[MODULE_WRAPPER_BEFORE]), body), js_dup(module_settings(ctx)[MODULE_WRAPPER_AFTER]));
 }
 
+/// The lines of JavaScriptCore under `BUN_JSC_verboseDiskCache`: by them one sees whether the bytecode of a compiled
+/// program or of a `.jsc` file ran, or its text.
+static uint8_t module_cache_line(bool from_bytecode)
+{
+    static int reports = -1;
+    if (reports < 0) {
+        const char *value = getenv("BUN_JSC_verboseDiskCache");
+        reports = value && (!strcmp(value, "1") || !strcmp(value, "true"));
+    }
+    if (!reports)
+        return MODULE_CACHE_SILENT;
+    return from_bytecode ? MODULE_CACHE_HIT : MODULE_CACHE_MISS;
+}
+
+static void module_cache_report(uint8_t line)
+{
+    if (line != MODULE_CACHE_SILENT)
+        fprintf(stderr, "[Disk Cache] Cache %s for sourceCode\n", line == MODULE_CACHE_HIT ? "hit" : "miss");
+}
+
 static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueConst name)
 {
     size_t length;
@@ -2009,6 +2193,8 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
         function = module_evaluate_text(ctx, code, name);
     if (JS_IsException(function))
         return false;
+    if (!is_eval_entry)
+        module_cache_report(module_cache_line(bytecode && bytecode->bytes));
     if (!is_eval_entry && !JS_IsFunction(ctx, function)) {
         JS_FreeValue(ctx, function);
         JS_ThrowTypeError(ctx, "Expected CommonJS module to have a function wrapper. If you weren't messing around with Bun's internals, this is a bug in Bun");
@@ -2260,7 +2446,8 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
 {
     JSModuleDef *definition;
     entry->keeps_completion = lk_realm_is_for_eval(ctx) && Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_AtomToString(ctx, entry->key)));
-    if (source->bytecode.bytes && !entry->keeps_completion) {
+    bool from_bytecode = source->bytecode.bytes && !entry->keeps_completion;
+    if (from_bytecode) {
         definition = module_read_bytecode(ctx, &source->bytecode, entry->key);
         module_source_free(source);
     } else {
@@ -2268,6 +2455,7 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     }
     if (!definition)
         return false;
+    entry->cache_line = module_cache_line(from_bytecode);
     if (!definition->export_entries_count && !definition->star_export_entries_count && !definition->req_module_entries_count && !definition->has_tla) {
         int has_run = module_entry_has_run_as_commonjs(ctx, module_state(ctx), entry);
         if (has_run) {
@@ -2736,6 +2924,8 @@ void Bun__onFulfillAsyncModule(JSContext *ctx, LkValue promise, LkValue module_l
     module_value_clear(JS_GetRuntime(ctx), &entry->promise);
     if (entry->status != MODULE_FETCHING)
         return;
+    if (entry->type == JS_ATOM_empty_string)
+        module_cache_keep(ctx, entry->key, specifier, result);
     module_source_free(&entry->source);
     if (result->success)
         entry->source = module_source_take(ctx, &result->result.value);
@@ -2980,7 +3170,13 @@ static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEnt
     BunString type = module_string_of_atom(ctx, entry->type);
     BunString referrer = module_string_static("undefined");
     ModuleSourceResult result = { 0 };
-    void *promise = Bun__transpileFile(lk_context(ctx)->bun_vm, ctx, &key, &referrer, module_string_is_empty(&type) ? NULL : &type, &result, !is_synchronous && !state->graph, false, MODULE_LOADER_NONE, LK_EMPTY);
+    bool is_plain = module_string_is_empty(&type);
+    void *promise = NULL;
+    if (!is_plain || !module_cache_answer(ctx, entry->key, &key, &result)) {
+        promise = Bun__transpileFile(lk_context(ctx)->bun_vm, ctx, &key, &referrer, is_plain ? NULL : &type, &result, !is_synchronous && !state->graph, false, MODULE_LOADER_NONE, LK_EMPTY);
+        if (!promise && is_plain)
+            module_cache_keep(ctx, entry->key, &key, &result);
+    }
     module_string_free(&type);
     module_string_free(&key);
     if (promise) {
@@ -4135,6 +4331,10 @@ static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
         for (int j = 0; j < entry->definition->req_module_entries_count; j++)
             entry->definition->req_module_entries[j].module = entry->dependencies[j]->definition;
     }
+    for (int i = load->visited_count - 1; i >= 0; i--) {
+        module_cache_report(load->visited[i]->cache_line);
+        load->visited[i]->cache_line = MODULE_CACHE_SILENT;
+    }
     return module_link_and_evaluate(ctx, load->root->definition, load);
 }
 
@@ -4687,6 +4887,7 @@ static bool module_evict_atom(JSContext *ctx, ModuleState *state, JSAtom key)
         module_entry_evict(ctx, state, entry);
         found = true;
     }
+    module_cache_did_unload(JS_GetRuntime(ctx), key);
     return found;
 }
 
@@ -4773,6 +4974,7 @@ static bool module_evict_or_wait(JSContext *ctx, ModuleState *state, ModuleEntry
         module_map_delete(ctx, module_require_map(ctx, state), name);
         JS_FreeValue(ctx, name);
     }
+    module_cache_did_unload(JS_GetRuntime(ctx), entry->key);
     module_entry_evict(ctx, state, entry);
     return true;
 }
@@ -4880,6 +5082,7 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
     state->must_restore_loaded = true;
+    module_cache_did_unload_all(JS_GetRuntime(ctx));
     struct list_head *el, *next;
     list_for_each_safe(el, next, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
@@ -6244,7 +6447,13 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
         if (loaded && (loaded->status == MODULE_READY || (loaded->status == MODULE_FAILED && !loaded->can_retry))) {
             required = MODULE_REQUIRED_ESM;
         } else {
-            Bun__transpileFile(bun_vm, ctx, &name, &importer, typed, &result, false, true, MODULE_LOADER_NONE, LK_EMPTY);
+            JSAtom cached_as = typed ? JS_ATOM_NULL : JS_ValueToAtom(ctx, key);
+            if (cached_as == JS_ATOM_NULL || !module_cache_answer(ctx, cached_as, &name, &result)) {
+                Bun__transpileFile(bun_vm, ctx, &name, &importer, typed, &result, false, true, MODULE_LOADER_NONE, LK_EMPTY);
+                if (cached_as != JS_ATOM_NULL)
+                    module_cache_keep(ctx, cached_as, &name, &result);
+            }
+            JS_FreeAtom(ctx, cached_as);
             required = module_use_result(ctx, state, target, key, &result, false, typed != NULL);
         }
     }
@@ -6669,11 +6878,35 @@ LkValue functionEsmRegistryEvaluatedKeys(JSContext *ctx, LkCallFrame *frame)
     return module_returned(ctx, module_evaluated_keys(ctx));
 }
 
+LkValue lk_module_cached_type(JSContext *ctx, JSValueConst specifier)
+{
+    JSAtom key = JS_ValueToAtom(ctx, specifier);
+    if (key == JS_ATOM_NULL)
+        return LK_EMPTY;
+    BunString name = module_string_of_atom(ctx, key);
+    const ModuleCached *cached = module_cache_find(ctx, key, &name);
+    module_string_free(&name);
+    JS_FreeAtom(ctx, key);
+    if (!cached)
+        return LK_NULL;
+    return lk_own(ctx, JS_NewString(ctx, cached->is_commonjs ? "Program" : "BunTranspiledModule"));
+}
+
 LkValue jsFunctionEvictIsolationSourceProviderCache(JSContext *ctx, LkCallFrame *frame)
 {
-    JSValue key = JS_ToString(ctx, module_argument(frame, 0));
-    JS_FreeValue(ctx, key);
-    return JS_IsException(key) ? LK_EMPTY : LK_UNDEFINED;
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    if (JS_IsUndefined(module_argument(frame, 0))) {
+        module_cache_clear(rt, module_classes(rt));
+        return LK_UNDEFINED;
+    }
+    JSValue specifier = JS_ToString(ctx, module_argument(frame, 0));
+    JSAtom key = JS_IsException(specifier) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, specifier);
+    JS_FreeValue(ctx, specifier);
+    if (key == JS_ATOM_NULL)
+        return LK_EMPTY;
+    module_cache_evict(rt, key);
+    JS_FreeAtom(ctx, key);
+    return LK_UNDEFINED;
 }
 
 LkValue functionIsHiddenFromRequireCache(JSContext *ctx, LkCallFrame *frame)

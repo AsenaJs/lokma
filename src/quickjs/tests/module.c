@@ -328,6 +328,31 @@ void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result)
     give("evalResult", result);
 }
 
+bool Bun__VM__useIsolationSourceProviderCache(const void *bun_vm)
+{
+    return false;
+}
+
+bool Bun__VM__isSourceFileUnchanged(const void *bun_vm, const BunString *key)
+{
+    return false;
+}
+
+bool Bun__VM__isTestEntryPoint(const void *bun_vm, const BunString *key)
+{
+    return false;
+}
+
+bool Bun__VM__hasGlobalsOfVitest(const void *bun_vm)
+{
+    return false;
+}
+
+bool Bun__VM__isMainModule(const void *bun_vm, const BunString *key)
+{
+    return false;
+}
+
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename)
 {
     noted_commonjs++;

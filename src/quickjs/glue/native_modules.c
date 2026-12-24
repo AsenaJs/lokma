@@ -300,6 +300,11 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
         heap->objects++;
         heap->counts[((JSObject *)header)->class_id]++;
     }
+    list_for_each(el, &rt->context_list) {
+        JSContext *realm = list_entry(el, JSContext, link);
+        if (JS_IsObject(realm->global_obj))
+            heap->counts[JS_VALUE_GET_OBJ(realm->global_obj)->class_id]--;
+    }
     LkValue *values = lk_strong_values(rt, &heap->protected_values);
     for (size_t i = 0; i < heap->protected_values; i++) {
         JSValueConst value = lk_decode(values[i]);
@@ -356,7 +361,7 @@ static LkValue native_modules_heap_stats(JSContext *ctx, LkCallFrame *frame)
     LkValue types = native_modules_count_object(ctx, heap.counts, heap.class_count);
     LkValue protected_types = types == LK_EMPTY ? LK_EMPTY : native_modules_count_object(ctx, heap.protected_counts, heap.class_count);
     free(heap.counts);
-    if (protected_types == LK_EMPTY)
+    if (protected_types == LK_EMPTY || !native_modules_put_size(ctx, lk_decode(types), "GlobalObject", heap.globals))
         return LK_EMPTY;
     LkValue stats = lk_own(ctx, JS_NewObject(ctx));
     if (stats == LK_EMPTY)
