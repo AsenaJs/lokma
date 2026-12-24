@@ -300,6 +300,11 @@ static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGE
 }
 
 #if !defined(_WIN32)
+bool Bun__isTimeZoneFile(const char *path, size_t length);
+bool Bun__isTimeZoneName(const char *name, size_t length);
+const void *Bun__ownTimeZoneOfProcess(void);
+int Bun__offsetInOwnTimeZone(const void *zone, int64_t time);
+
 /// Whether the C library knows the zone. It takes a name that it does not know for UTC and says nothing. With `TZDIR` it looks
 /// nowhere else.
 static bool services_zone_exists(const char *name)
@@ -312,23 +317,13 @@ static bool services_zone_exists(const char *name)
     const char *given = getenv("TZDIR");
     bool is_given = given && *given;
     for (size_t i = 0; i < (is_given ? 1 : countof(folders)); i++) {
-        char path[512], magic[4];
-        if (snprintf(path, sizeof(path), "%s/%s", is_given ? given : folders[i], name) >= (int)sizeof(path))
-            continue;
-        FILE *file = fopen(path, "rb");
-        if (!file)
-            continue;
-        bool is_zone = fread(magic, 1, sizeof(magic), file) == sizeof(magic) && !memcmp(magic, "TZif", sizeof(magic));
-        fclose(file);
-        if (is_zone)
+        char path[512];
+        int length = snprintf(path, sizeof(path), "%s/%s", is_given ? given : folders[i], name);
+        if (length < (int)sizeof(path) && Bun__isTimeZoneFile(path, length))
             return true;
     }
     return false;
 }
-
-bool Bun__isTimeZoneName(const char *name, size_t length);
-const void *Bun__ownTimeZoneOfProcess(void);
-int Bun__offsetInOwnTimeZone(const void *zone, int64_t time);
 
 static pthread_mutex_t services_zone_lock = PTHREAD_MUTEX_INITIALIZER;
 /// The zone of `TZ` if the system has no file for it (`src/jsc/own_zones.rs`). NULL until a local time is asked for.

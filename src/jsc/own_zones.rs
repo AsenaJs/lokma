@@ -70,6 +70,16 @@ pub fn name_of_missing_file(path: &[u8]) -> Option<&[u8]> {
     bun_intl::zone::canonical_name(name).map(|_| name)
 }
 
+/// Whether the file at the path can be read as a zone. One that is cut off cannot, and the C library counts in UTC with it.
+///
+/// # Safety
+/// `path` has `length` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__isTimeZoneFile(path: *const u8, length: usize) -> bool {
+    let path = unsafe { core::slice::from_raw_parts(path, length) };
+    time_zone::read(path).is_some()
+}
+
 /// Whether there is a zone with this name, whatever files the system has.
 ///
 /// # Safety
