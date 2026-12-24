@@ -88,6 +88,9 @@ fn of_data(settings: u32) -> Option<&'static RuleBasedCollator> {
             if settings >> LOCALE != 0 {
                 collator.set_attribute(UCOL_CASE_FIRST, UCOL_OFF)?;
                 collator.set_attribute(UCOL_ALTERNATE_HANDLING, UCOL_NON_IGNORABLE)?;
+                collator.set_attribute(UCOL_STRENGTH, UCOL_TERTIARY)?;
+                collator.set_attribute(UCOL_CASE_LEVEL, UCOL_OFF)?;
+                collator.set_attribute(UCOL_NUMERIC_COLLATION, UCOL_OFF)?;
             }
             set_attributes(collator, settings)
         })
