@@ -88,10 +88,13 @@ const OPENS_CHANNEL: [&[u8]; 3] = [
     b"p:process.connected",
     b"p:process.disconnect",
 ];
-/// What the reader reports for a listener that takes a socket or a server from the parent (`uses.c`). A program that holds
-/// `process` as a whole can have such a listener. A built-in module that does has none, so `cut-rules.ts` does not take
+/// The reader of handles. The parent can send a socket or a server with each message, and the runtime makes it before it
+/// asks any listener, so every program that opens the channel has this word, whatever its listeners take. So has one that
+/// holds `process` as a whole. A built-in module that does receives no messages, so `cut-rules.ts` does not take
 /// `p:process.*` for this word.
 pub(crate) const TAKES_HANDLES: &[u8] = b"process.channel.handle";
+/// What the reader reports for `process.on(name, ...)` with a name that it does not know: it can be `message`.
+const LISTENS_TO_ANY: &[u8] = b"p:process.anyEvent";
 /// The events that make a child process open the channel to its parent.
 const CHANNEL_EVENTS: [&[u8]; 3] = [b"message", b"disconnect", b"internalMessage"];
 
@@ -271,15 +274,15 @@ impl Words {
                 self.add(b"g:", name);
             }
         }
-        let is_event = |name: &Box<[u8]>| CHANNEL_EVENTS.contains(&&name[..]);
-        if self.has_one_of(&LISTENS)
-            && (self.names_a_channel_event(&texts)
-                || self.has_one_of(&[b"p:process.anyEvent"]) && names_in_objects.iter().any(is_event))
-        {
+        let can_be_message = self.names_a_channel_event(&texts) || self.has_one_of(&[LISTENS_TO_ANY]);
+        if self.has_one_of(&LISTENS) && can_be_message {
             self.add(b"p:", b"process.channel");
         }
         if self.has_one_of(&OPENS_CHANNEL) {
             self.add(b"p:", b"process.send");
+        }
+        if self.has_one_of(&[b"p:process.send"]) {
+            self.add(b"p:", TAKES_HANDLES);
         }
         if !self.unread_options.is_empty() && !self.has_one_of(&[b"q:tls"]) {
             self.add(b"q:", b"tls");
@@ -827,6 +830,13 @@ mod tests {
         assert!(!says(&uses("process.on"), send));
         let listens = words(&[(PATH, "process.on"), (TEXT, "message")]);
         assert!(says(&listens, channel) && says(&listens, send));
+        let handles = "p:process.channel.handle";
+        for path in ["process.channel", "process.connected", "process.disconnect", "process.send"] {
+            assert!(says(&uses(path), handles), "{path}");
+        }
+        assert!(says(&listens, handles) && !says(&uses("process.on"), handles));
+        let any_event = words(&[(PATH, "process.on"), (PATH, "process.anyEvent")]);
+        assert!(says(&any_event, send) && says(&any_event, handles));
     }
 
     #[test]
@@ -859,7 +869,6 @@ mod tests {
     fn a_listener_with_a_handle_brings_its_word() {
         let word = "p:process.channel.handle";
         assert!(says(&words(&[(PATH, "process.channel.handle")]), word));
-        assert!(!says(&words(&[(PATH, "process.channel")]), word));
         assert!(says(&words(&[(ALL_OF, "process")]), word));
         assert!(says(&words(&[(ALL_OF, "")]), word));
         assert!(!says(&words(&[(ALL_OF, "Bun")]), word));
@@ -904,10 +913,8 @@ mod tests {
         let channel = "p:process.channel";
         let (on, any_event) = ((PATH, "process.on"), (PATH, "process.anyEvent"));
         assert!(says(&words(&[on, any_event, (KEY, "message")]), channel));
-        assert!(says(&words(&[on, any_event, (TEXT, r#" {"message": 1}"#)]), channel));
+        assert!(says(&words(&[on, any_event]), channel));
         assert!(!says(&words(&[on, (KEY, "message")]), channel));
-        assert!(!says(&words(&[on, any_event, (KEY, "messages")]), channel));
-        assert!(!says(&words(&[on, any_event, (TEXT, r#"no "message""#)]), channel));
         assert!(!says(&words(&[(KEY, "message")]), channel));
         let any = (ANY_IMPORT, "");
         assert!(says(&words(&[any, (KEY, "node:os")]), "i:os"));

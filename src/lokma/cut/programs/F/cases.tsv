@@ -69,3 +69,7 @@ warning-for-a-timer	t73.ts	told.ts	102	same	P2
 warning-that-the-program-hears	t74.ts	told.ts	102	same	P2
 listeners-of-an-abort-signal	t75.ts	told.ts	102	same	P2
 members-of-the-root-by-name	t76.ts	-	115	red:error	P3
+server-for-a-listener-out-of-a-key	t78.js	hands-over.js	97	red:same	P2
+server-for-a-listener-of-a-class	t79.js	hands-over.js	97	red:same	P2
+server-for-a-listener-of-the-message-alone	t80.js	hands-over.js	97	red:same	P2
+server-for-an-event-by-a-joined-name	t81.js	hands-over.js	97	red:same	P2
