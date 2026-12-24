@@ -29,6 +29,7 @@ const members = (prefix: "" | "static_") =>
   }) as const;
 
 export const S3Client = b.class({
+  removable: "S3Client",
   rustPath: "crate::webcore::s3_client::S3Client",
   construct: { args: { options: b.any }, capability: "js", throws: true, length: 0 },
   proto: members(""),

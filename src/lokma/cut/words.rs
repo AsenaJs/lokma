@@ -224,11 +224,11 @@ impl Words {
         })
     }
 
-    /// Whether the program can ask for something that needs the data of ICU, in a runtime that has the command line of Bun
-    /// where the program needs it. What needs it asks for no language by itself.
-    pub fn asks_for_languages(mut self) -> bool {
+    /// The same for a runtime that has the command line of Bun where the program needs it. What needs it asks for no language
+    /// by itself.
+    pub fn finish_beside_command_line(mut self) -> Result<Needs, String> {
         self.needs_command_line = None;
-        self.finish().map_or(true, |needs| needs.asks_for_languages())
+        self.finish()
     }
 
     fn add_language(&mut self, tag: &[u8]) {
@@ -1086,11 +1086,15 @@ mod tests {
             }
             words
         };
+        let asks = |uses: &[(u32, &str)]| {
+            let needs = words(uses).finish_beside_command_line();
+            needs.map_or(true, |needs| needs.asks_for_languages())
+        };
         for used in [(CALL, "Bun.build"), (PATH, "Bun.jest"), (MODULE, "bun:test")] {
             assert!(words(&[used]).finish().is_err(), "{used:?}");
-            assert!(!words(&[used]).asks_for_languages(), "{used:?}");
-            assert!(words(&[used, (LOCALE, "de")]).asks_for_languages(), "{used:?}");
-            assert!(words(&[used, (EVERYTHING, "a reason")]).asks_for_languages(), "{used:?}");
+            assert!(!asks(&[used]), "{used:?}");
+            assert!(asks(&[used, (LOCALE, "de")]), "{used:?}");
+            assert!(asks(&[used, (EVERYTHING, "a reason")]), "{used:?}");
         }
     }
 

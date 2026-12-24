@@ -29,6 +29,7 @@ void Bun__Bindgen__DomContextNative__moduleGraphDestroyed(const void *context);
 void Bun__Bindgen__DomContextNative__deref(const void *context);
 uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context);
 bool Bun__Bindgen__DomContextNative__isStopped(const void *context);
+bool Lokma__throwIfModuleGraphIsRemoved(JSContext *ctx);
 __attribute__((weak)) void Bun__closeSQLiteDatabasesOfGraphContext(uint32_t graph_context);
 __attribute__((weak)) void Bun__closeNodeSqliteDatabasesOfGraphContext(uint32_t graph_context);
 void Bun__Process__clearCachedCwd(JSContext *ctx);
@@ -686,6 +687,8 @@ static JSValue module_graph_construct(JSContext *ctx, JSValueConst new_target, i
 {
     if (JS_IsUndefined(new_target))
         return JS_ThrowTypeError(ctx, "Class constructor ModuleGraph cannot be invoked without 'new'");
+    if (Lokma__throwIfModuleGraphIsRemoved(ctx))
+        return JS_EXCEPTION;
     JSValueConst options = argc > 0 ? argv[0] : JS_UNDEFINED;
     JSValue globals = JS_UNDEFINED, on_error = JS_UNDEFINED, prototype = JS_UNDEFINED, result = JS_EXCEPTION;
     if (!JS_IsUndefined(options)) {

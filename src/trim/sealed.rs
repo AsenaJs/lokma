@@ -42,6 +42,8 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::EscapeHtml,
     Feature::Temporal,
     Feature::IntlLanguages,
+    Feature::Fetch,
+    Feature::Http3,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -62,17 +64,23 @@ const GLOBALS: &[(&str, &[Feature])] = &[
     ("WebSocket", &[Feature::WebSocket]),
     ("HTMLRewriter", &[Feature::HtmlRewriter]),
     ("Temporal", &[Feature::Temporal]),
+    ("fetch", &[Feature::Fetch]),
 ];
 
 /// The methods of objects that lead to a feature of [`CUTTABLE`], as `Blob.prototype.image` does. The reader of the bytecode
-/// follows names from globals only, so the word counts wherever a file of the program says it.
-const METHOD_WORDS: &[(&str, &[Feature])] = &[("image", &[Feature::Image])];
+/// follows names from globals only, so the word counts wherever a file of the program says it. The same holds for the option
+/// `http3` of `Bun.serve`.
+const METHOD_WORDS: &[(&str, &[Feature])] = &[
+    ("image", &[Feature::Image]),
+    ("http3", &[Feature::Http3]),
+];
 
 /// The properties of `Bun` that lead to a feature of [`CUTTABLE`].
 const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("$", &[Feature::Shell]),
     ("Archive", &[Feature::Archive]),
     ("FFI", &[Feature::Ffi]),
+    ("FetchSession", &[Feature::Fetch]),
     ("Glob", &[Feature::Glob]),
     ("Image", &[Feature::Image]),
     ("JSON5", &[Feature::Json5]),
@@ -92,6 +100,7 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("diff", &[Feature::Diff]),
     ("dns", &[Feature::Dns]),
     ("escapeHTML", &[Feature::EscapeHtml]),
+    ("fetch", &[Feature::Fetch]),
     ("gunzipSync", &[Feature::CompressionFunctions]),
     ("gzipSync", DEFLATE),
     ("inflateSync", &[Feature::CompressionFunctions]),
@@ -113,9 +122,9 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
 ];
 
 /// The other properties of `Bun`. A name in neither list keeps what any property of `Bun` can lead to.
-const BUN_WITHOUT_FEATURES: &str = "ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter \
+const BUN_WITHOUT_FEATURES: &str = "ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FileSystemRouter \
 JSONL MD4 MD5 ModuleGraph S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 Terminal Transpiler \
-allocUnsafe argv concatArrayBuffers cwd deepEquals deepMatch embeddedFiles enableANSIColors env fetch file \
+allocUnsafe argv concatArrayBuffers cwd deepEquals deepMatch embeddedFiles enableANSIColors env file \
 fileURLToPath gc generateHeapSnapshot hash indexOfLine inspect isMainThread isStandaloneExecutable main mmap \
 nanoseconds openInEditor origin password pathToFileURL peek randomUUIDv5 randomUUIDv7 readableStreamToArray \
 readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON \
@@ -147,6 +156,8 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("http2", HTTP2),
     ("https", HTTP),
     ("inspector", &[Feature::Sockets]),
+    ("isomorphic-fetch", &[Feature::Fetch]),
+    ("node-fetch", &[Feature::Fetch]),
     ("inspector/promises", &[Feature::Sockets]),
     ("net", NET),
     ("path", &[Feature::Glob]),
@@ -156,7 +167,7 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("sqlite", &[Feature::Sqlite]),
     ("test", &[Feature::Test]),
     ("tls", NET),
-    ("undici", &[Feature::WebSocket]),
+    ("undici", &[Feature::WebSocket, Feature::Fetch]),
     ("vitest", &[Feature::Test]),
     ("ws", HTTP),
 ];
@@ -166,7 +177,7 @@ const MODULES: &[(&str, &[Feature])] = &[
 /// lead to.
 const MODULES_WITHOUT_FEATURES: &str = "_http_common _http_incoming _http_outgoing _stream_duplex _stream_passthrough \
 _stream_readable _stream_transform _stream_wrap _stream_writable assert assert/strict async_hooks buffer \
-console constants crypto domain events isomorphic-fetch node-fetch os perf_hooks process punycode \
+console constants crypto domain events os perf_hooks process punycode \
 querystring readline readline/promises stream stream/consumers stream/promises stream/web string_decoder sys timers \
 timers/promises trace_events tty url util util/types v8 wasi worker_threads zlib";
 
@@ -212,6 +223,8 @@ pub enum ProgramUse<'a> {
     Word(&'a [u8]),
     /// A language other than English, or something of English that needs the data of ICU.
     Languages,
+    /// A server gets options that the program does not write out.
+    OptionsOfServer,
 }
 
 /// What a value of `--keep` is to a build that trims.
@@ -346,6 +359,7 @@ impl SealedProgram {
                 }
             }
             ProgramUse::Languages => self.need(&[Feature::IntlLanguages]),
+            ProgramUse::OptionsOfServer => self.need(&[Feature::Http3]),
         }
     }
 

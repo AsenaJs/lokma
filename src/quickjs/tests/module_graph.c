@@ -21,6 +21,15 @@ static bool script_is_running;
 static int plugins_cleared, mocks_cleared, cwd_forgotten;
 static uint32_t sqlite_closed, node_sqlite_closed;
 
+static bool graph_is_removed;
+
+bool Lokma__throwIfModuleGraphIsRemoved(JSContext *context)
+{
+    if (graph_is_removed)
+        JS_ThrowTypeError(context, "removed");
+    return graph_is_removed;
+}
+
 void lk_promise_set_module_graph_hooks(JSRuntime *of_runtime, const LkModuleGraphHooks *hooks)
 {
     set_hooks = hooks;
@@ -147,6 +156,9 @@ static void graphs(void)
     script_is_running = true;
     give("Bun", lk_own(ctx, JS_NewObject(ctx)));
     give("ModuleGraph", lk_module_graph_constructor(ctx));
+    graph_is_removed = true;
+    CHECK(holds("(() => { try { new ModuleGraph(); } catch (error) { return error.message === 'removed' } })()"));
+    graph_is_removed = false;
     js("Bun.ModuleGraph = ModuleGraph; globalThis.reported = []; globalThis.make = options => new ModuleGraph(options);"
        "globalThis.load = (graph, specifier) => { loaded = failed = undefined; graph.import(specifier).then(value => { loaded = value }, reason => { failed = reason }) };"
        "globalThis.loaded = globalThis.failed = undefined");

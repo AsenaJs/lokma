@@ -20,3 +20,13 @@ pub(crate) fn throw_for_removed_feature(global: &JSGlobalObject, feature: Featur
     Bun__throwForRemovedFeature(global, feature.index());
     JsError::Thrown
 }
+
+/// Whether `new Bun.ModuleGraph()` has to throw, and then the error is pending.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__throwIfModuleGraphIsRemoved(global: &JSGlobalObject) -> bool {
+    let is_gone = bun_removable_features::is_removed(Feature::ModuleGraph);
+    if is_gone {
+        let _ = throw_for_removed_feature(global, Feature::ModuleGraph);
+    }
+    is_gone
+}

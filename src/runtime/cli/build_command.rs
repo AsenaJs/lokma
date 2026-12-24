@@ -1168,6 +1168,10 @@ impl BuildCommand {
                 } else {
                     bun_core::pretty!("\n");
                 }
+                if let Some(id) = &additions.details.build_id {
+                    let id = bun_crash_handler::build_id::write_hexadecimal(id);
+                    bun_core::pretty!(" <green>build id<r>  <d>{}<r>\n", bstr::BStr::new(&id));
+                }
 
                 Output::flush();
                 for line in collect_trim_log_lines(&additions.details, &ctx.bundler_options.trim) {
