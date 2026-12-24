@@ -315,8 +315,9 @@ static void the_module_process_is_process(void)
         { "@node:net", "process.getBuiltinModule('node:process').getBuiltinModule('node:net')" },
         { "@node:net", "import * as p from 'node:process'; p.default.getBuiltinModule('node:net')" },
         { "*process", "import * as p from 'node:process'; log(p.default)" },
-        { "*process", "function own() { return import.meta.require('process') } export default x => own().getBuiltinModule(x)" },
-        { "*process", "function own() { return process.getBuiltinModule('node:process') } export default x => own().getBuiltinModule(x)" },
+        { "*process", "function own() { return import.meta.require('process') } export default x => log(own())" },
+        { "?", "function own() { return import.meta.require('process') } export default x => own().getBuiltinModule(x)" },
+        { "?", "function own() { return process.getBuiltinModule('node:process') } export default x => own().getBuiltinModule(x)" },
         { "*process", "const p = await import('node:process'); export default x => p.getBuiltinModule(x)" },
         { "*process", "export { default as p } from 'node:process'" },
         { "*process", "export * as p from 'process'" },
@@ -469,6 +470,75 @@ static void follows_what_may_be_require(void)
     }
     uses_of("(x ? __non_webpack_require__ : require)(name)");
     HAS("?");
+}
+
+static void knows_the_global_object_that_a_text_returns(void)
+{
+    static const char *const ways[] = {
+        "const root = Function('return this')(); root.crypto.randomUUID()",
+        "const root = Function('return this;')(); root.crypto.randomUUID()",
+        "const root = new Function('return this')(); root.crypto.randomUUID()",
+        "new Function('return globalThis')().crypto.randomUUID()",
+        "(0, eval)('this').crypto.randomUUID()",
+        "(void 0, eval)('(function() { return this; })()').crypto.randomUUID()",
+        "const make = Function('return this'); const root = make(); root.crypto.randomUUID()",
+        "function f() { try { return Function('return this;')() } catch (_) {} } function g() { return f() || (0, eval)('this') } const root = typeof globalThis === 'object' ? globalThis : g(); root.crypto.randomUUID()",
+        "const root = (() => globalThis)(); root.crypto.randomUUID()",
+    };
+    for (size_t i = 0; i < countof(ways); i++) {
+        uses_of(ways[i]);
+        HAS("=crypto.randomUUID");
+        HAS_NOT("*");
+        HAS_NOT("(Function");
+        HAS_NOT("(eval");
+        KEEPS_NOTHING_WHOLE();
+    }
+}
+
+static void sees_other_texts_as_code(void)
+{
+    static const Expected cases[] = {
+        { "(Function", "const root = Function('return 1')(); root.crypto.randomUUID()" },
+        { "(Function", "Function('return this', x)" },
+        { "(Function", "Function(x, 'return this')" },
+        { "(Function", "const F = Function; new F(x)" },
+        { "(Function", "const F = Function; new F('')(); new F('', 'return 1')" },
+        { "(eval", "(0, eval)('1')" },
+        { "(eval", "(0, eval)(x)" },
+        { "$eval", "eval('this')" },
+        { "*", "log(Function('return this')())" },
+        { "*", "log(Function('return this'))" },
+        { "*", "Function('return this').call(null)" },
+        { "*", "Function('return this').apply()" },
+        { "*", "function root() { return globalThis } log(root)" },
+        { "*", "function root() { return globalThis } log(root())" },
+        { "*", "function root() { return globalThis } log(new root())" },
+        { "*", "function root() { return globalThis } root.call().x" },
+        { "*", "export function root() { return globalThis }" },
+        { "*", "const o = { root() { return globalThis } }; o.root().x" },
+        { "*", "async function root() { return globalThis } (await root()).x" },
+        { "*", "function* root() { return globalThis } root().next().value.x" },
+        { "*Function", "function kind() { return Function } log(kind())" },
+        { "(Function", "function kind() { return Function } kind()('return 1')" },
+        { "(Function", "const id = x => x; id(Function)('return 1')" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
+static void knows_functions_that_do_nothing(void)
+{
+    static const char *const harmless[] = { "const F = Function; new F('')", "Function()", "new Function('')", "const P = Object.getPrototypeOf(Function); log(x === P)",
+        "Reflect.getPrototypeOf(Function) === x" };
+    for (size_t i = 0; i < countof(harmless); i++) {
+        uses_of(harmless[i]);
+        HAS("=Function");
+        HAS_NOT("(Function");
+        HAS_NOT("*Function");
+    }
+    uses_of("Object.getPrototypeOf(Function).constructor('return 1')");
+    HAS("(Function.prototype.constructor");
+    uses_of("const P = Object.getPrototypeOf(Function); log(P.constructor)");
+    HAS("*Function.prototype.constructor");
 }
 
 #define METADATA_HELPER "var meta = (k, v) => { if (typeof Reflect === 'object' && typeof Reflect.metadata === 'function') return Reflect.metadata(k, v); }; "
@@ -824,6 +894,9 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "says what is called", says_what_is_called },
     { "says where text is run", says_where_text_is_run },
     { "follows what may be require", follows_what_may_be_require },
+    { "knows the global object that a text returns", knows_the_global_object_that_a_text_returns },
+    { "sees other texts as code", sees_other_texts_as_code },
+    { "knows functions that do nothing", knows_functions_that_do_nothing },
     { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
     { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
     { "finds every way to the constructor of a function", finds_every_way_to_the_constructor_of_a_function },

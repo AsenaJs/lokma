@@ -124,6 +124,7 @@ struct UsesFrame {
     uint32_t index;
     bool is_open;
     bool reads_all_arguments;
+    UsesValue returned;
 };
 
 typedef struct UsesReader {
@@ -374,13 +375,16 @@ static void uses_assign(UsesReader *reader, UsesValue *place, UsesValue value)
     reader->is_changed = true;
 }
 
-/// From here on anybody may call the function, with anything.
+static void uses_let_go(UsesReader *reader, UsesValue value);
+
+/// From here on anybody may call the function, with anything, and gets what it returns.
 static void uses_open(UsesReader *reader, UsesFrame *frame)
 {
     if (frame->is_open)
         return;
     frame->is_open = true;
     reader->is_changed = true;
+    uses_let_go(reader, frame->returned);
     for (int i = 0; i < frame->code->arg_count; i++)
         uses_assign(reader, &frame->locals[i], uses_other());
 }
@@ -845,6 +849,81 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
     return arguments;
 }
 
+/// What is known about code that is made from a constant text, or run from one.
+typedef enum UsesCode {
+    USES_CODE_FROM_ANYWHERE,
+    USES_CODE_WITHOUT_EFFECT,
+    USES_CODE_FOR_GLOBAL_OBJECT,
+} UsesCode;
+
+/// Libraries ask for the global object in this way where they do not know its name.
+static bool uses_returns_global_object(const UsesReader *reader, JSAtom body)
+{
+    static const char *const bodies[] = { "return this", "return this;", "return globalThis", "return globalThis;" };
+    for (size_t i = 0; i < countof(bodies); i++)
+        if (uses_atom_is(reader->ctx, body, bodies[i]))
+            return true;
+    return false;
+}
+
+/// `Function("return this")` is a path below `Function`, and this says whether `path` is one.
+static bool uses_gives_global_object(const UsesReader *reader, uint32_t path)
+{
+    return path >= USES_FIRST_NAMED && uses_path_is(reader, uses_path(reader->paths[path].parent), USES_ROOT, "Function")
+        && uses_returns_global_object(reader, reader->paths[path].name);
+}
+
+static UsesCode uses_code_of(const UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    static const char *const values[] = { "this", "globalThis", "(function() { return this; })()", "(function () { return this; })()",
+        "(function(){return this})()", "(function(){return this;})()", "(function() { return this })()", "(function () { return this })()" };
+    bool is_text = arguments.count == 1 && arguments.first.kind == USES_TEXT;
+    JSAtom text = is_text ? reader->texts[arguments.first.index] : JS_ATOM_NULL;
+    if (uses_path_is(reader, function, USES_ROOT, "Function")) {
+        if (arguments.count == 0 || (is_text && text == JS_ATOM_empty_string))
+            return USES_CODE_WITHOUT_EFFECT;
+        return is_text && uses_returns_global_object(reader, text) ? USES_CODE_FOR_GLOBAL_OBJECT : USES_CODE_FROM_ANYWHERE;
+    }
+    if (is_text && uses_path_is(reader, function, USES_ROOT, "eval"))
+        for (size_t i = 0; i < countof(values); i++)
+            if (uses_atom_is(reader->ctx, text, values[i]))
+                return USES_CODE_FOR_GLOBAL_OBJECT;
+    return USES_CODE_FROM_ANYWHERE;
+}
+
+/// Notes a call, except for one that runs a text which the reader knows.
+static void uses_call_with(UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    if (uses_code_of(reader, function, arguments) == USES_CODE_FROM_ANYWHERE)
+        uses_call(reader, function, arguments.first);
+}
+
+/// What a call without `new` gives.
+static UsesValue uses_answer(UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    if (uses_code_of(reader, function, arguments) == USES_CODE_FOR_GLOBAL_OBJECT) {
+        bool makes_function = uses_path_is(reader, function, USES_ROOT, "Function");
+        return makes_function ? uses_member(reader, function.index, reader->texts[arguments.first.index]) : uses_path(USES_ROOT);
+    }
+    if (function.kind == USES_PATH && uses_gives_global_object(reader, function.index))
+        return uses_path(USES_ROOT);
+    if (arguments.count > 0 && uses_is_get_prototype_of(reader, function) && uses_path_is(reader, arguments.first, USES_ROOT, "Function"))
+        return uses_member(reader, arguments.first.index, reader->atoms[USES_PROTOTYPE]);
+    if (function.kind == USES_FUNCTION && reader->frames[function.index]->code->func_kind == JS_FUNC_NORMAL)
+        return reader->frames[function.index]->returned;
+    return uses_result(reader, function, arguments.first);
+}
+
+/// A function that is known by itself gives its value to whoever calls it.
+static void uses_return(UsesWalk *walk, UsesValue value)
+{
+    UsesFrame *frame = walk->frame;
+    if (frame->is_open || frame->code->func_kind != JS_FUNC_NORMAL)
+        uses_let_go(walk->reader, value);
+    else
+        uses_assign(walk->reader, &frame->returned, value);
+}
+
 /// Whether `function` is one that stores the type of a decorated member under `key`: `Reflect.metadata`,
 /// `Reflect.defineMetadata`, or a helper of a compiler, which gets the name of the type first. The helpers of TypeScript look
 /// for one of the program before their own, so nobody knows them by name.
@@ -883,6 +962,8 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     bool stores_types = count > 1 && uses_stores_types(reader, function, count, *uses_top(walk, count - 1));
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
+        if (i == 0 && uses_path_is(reader, value, USES_ROOT, "Function") && uses_is_get_prototype_of(reader, function))
+            continue;
         if (stores_types && i == 1 && uses_may_make_code(reader, value)) {
             reader->stores_maker = true;
             uses_note_first(&reader->maker_stored_at, reader->here);
@@ -1121,6 +1202,9 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_push_atom_value:
         uses_push(walk, uses_text(reader, get_u32(at + 1)));
         return true;
+    case OP_push_empty_string:
+        uses_push(walk, uses_text(reader, JS_ATOM_empty_string));
+        return true;
     case OP_push_const:
         uses_push(walk, uses_constant(reader, code->cpool[get_u32(at + 1)]));
         return true;
@@ -1301,13 +1385,14 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_pop(walk);
         if (is_method)
             uses_call_method(walk, uses_pop(walk), key);
-        uses_call(reader, key, arguments.first);
+        uses_call_with(reader, key, arguments);
         uses_ask_for_locales(reader, key, arguments, false);
+        value = uses_answer(reader, key, arguments);
         if (operation == OP_tail_call || operation == OP_tail_call_method) {
-            uses_let_go(reader, uses_result(reader, key, arguments.first));
+            uses_return(walk, value);
             return false;
         }
-        uses_push(walk, uses_result(reader, key, arguments.first));
+        uses_push(walk, value);
         return true;
     }
     case OP_call_constructor: {
@@ -1318,9 +1403,9 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_let_go_of_function(reader, uses_pop(walk));
         key = uses_pop(walk);
         uses_let_go_of_function(reader, key);
-        uses_call(reader, key, arguments.first);
+        uses_call_with(reader, key, arguments);
         uses_ask_for_locales(reader, key, arguments, false);
-        uses_push(walk, uses_result(reader, key, arguments.first));
+        uses_push(walk, key.kind == USES_FUNCTION ? uses_other() : uses_answer(reader, key, arguments));
         return true;
     }
     case OP_array_from:
@@ -1451,11 +1536,15 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
 
     case OP_return:
+        uses_return(walk, uses_pop(walk));
+        return false;
     case OP_return_async:
     case OP_throw:
         uses_let_go(reader, uses_pop(walk));
         return false;
     case OP_return_undef:
+        uses_return(walk, uses_plain());
+        return false;
     case OP_throw_error:
     case OP_ret:
         return false;
@@ -1681,6 +1770,19 @@ static void uses_note_replaced_store(UsesReader *reader)
         }
 }
 
+/// `Function("return this")` that is handed on, or called by `call`: the global object comes to where nobody sees it.
+static void uses_note_hidden_global_object(UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        const UsesPath *path = &reader->paths[i];
+        bool is_handed_on = path->is_whole && uses_gives_global_object(reader, i);
+        if (!is_handed_on && !uses_gives_global_object(reader, path->parent))
+            continue;
+        reader->here = is_handed_on ? path->whole_at : path->read_at;
+        uses_let_go(reader, uses_path(USES_ROOT));
+    }
+}
+
 static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
 {
     if (reader->lost)
@@ -1692,6 +1794,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             uses_note_first(&holder->whole_at, reader->paths[i].called_at);
         }
     uses_note_replaced_store(reader);
+    uses_note_hidden_global_object(reader);
     uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
         if (reader->paths[i].is_whole) {
