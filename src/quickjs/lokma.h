@@ -1,6 +1,7 @@
 #ifndef LOKMA_H
 #define LOKMA_H
 
+#include "engine/list.h"
 #include "engine/quickjs.h"
 
 #include <stdatomic.h>
