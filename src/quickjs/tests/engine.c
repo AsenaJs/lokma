@@ -689,15 +689,17 @@ static void entries_are_found_by_a_living_token(void)
 /// The memory of a dead token is used again for the next objects. None of them is taken for it.
 static void a_dead_token_is_never_found_again(void)
 {
-    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = [];"
-       "for (let i = 0; i < 300; i++) { targets.push({}); registry.register(targets[i], i, i % 2 ? {} : Symbol(i)) }");
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = []; globalThis.tokens = [];"
+       "for (let i = 0; i < 300; i++) { const token = i % 2 ? {} : Symbol(i); targets.push({}); tokens.push(new WeakRef(token)); registry.register(targets[i], i, token) }");
     collect();
+    jobs();
+    CHECK(holds("told === 0 && tokens.every(token => !token.deref())"));
     CHECK(holds("Array.from({ length: 2000 }, (_, i) => i % 2 ? {} : Symbol(i)).every(next => !registry.unregister(next))"));
     js("targets.length = 100");
     collect();
     jobs();
     CHECK(holds("told === 200"));
-    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets");
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets; delete globalThis.tokens");
 }
 
 static void a_registry_that_dies_before_its_tokens(void)
@@ -838,6 +840,25 @@ static void plain_promises_share_the_shape_that_is_kept(void)
     CHECK(holds("new Mine(() => {}) instanceof Mine && Mine.resolve(1) instanceof Mine && Object.getPrototypeOf(Reflect.construct(Promise, [() => {}], Mine)) === Mine.prototype"));
     CHECK(holds("(() => { for (let i = 0; i < 1000; i++) { const p = new Promise(() => {}); for (let k = 0; k < i % 12; k++) p['k' + k] = k; if (Object.keys(p).length !== i % 12 || p.k3 !== (i % 12 > 3 ? 3 : undefined)) return false } return true })()"));
     CHECK(!ctx->promise_shape || ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+#ifndef FORCE_GC_AT_MALLOC
+    bool keeps_shapes = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    for (int i = 0; i < 400; i++) {
+        JSValue promise = js_promise_new_plain(ctx);
+        for (int k = 0; k < 10; k++) {
+            char name[8];
+            snprintf(name, sizeof(name), "k%d", k);
+            JS_DefinePropertyValueStr(ctx, promise, name, js_int32(k), JS_PROP_C_W_E);
+        }
+        JS_FreeValue(ctx, promise);
+    }
+    JSValue roomy = js_promise_new_plain(ctx);
+    CHECK(!ctx->promise_shape && JS_VALUE_GET_OBJ(roomy)->shape->prop_size > JS_PROPS_INSIDE_MAX);
+    JS_FreeValue(ctx, roomy);
+    js("(() => { for (let i = 0; i < 10000; i++) Promise.resolve(i) })()");
+    CHECK(ctx->promise_shape && ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+    rt->keeps_shapes = keeps_shapes;
+#endif
 
     JSContext *other = JS_NewContext(rt);
     JSValue global = JS_GetGlobalObject(other), theirs = JS_Eval(other, "Promise.resolve(3)", 18, "other", 0);
@@ -1666,7 +1687,7 @@ static void match_and_split_find_what_the_usual_way_finds(void)
        "  const list = own => { const rx = new RegExp(source, flags); if (own) rx.own = 1; const got = text.split(rx, ...limit); return JSON.stringify([got, got.map(x => x === undefined), rx.lastIndex]); };"
        "  if (both(rx => text.match(rx)) && (at_end() ? list(false) === list(true) : both(rx => text.split(rx, ...limit)))) return true;"
        "  throw new Error([source, flags, JSON.stringify(text), limit].join(' ')); };"
-       "var sources = [',', ',\\s*', '(,)|(;)', '(?:)', 'x*', '$', '^', '\\b', '(?=b)', '(?<=a)', '.', '[^]', '(a)|b', '(?<n>a)?', '(,)(x)?', 'a|', '\\ud83d', '(?<!,)$', '(?=(b))'];"
+       "var sources = [',', ',\\\\s*', '(,)|(;)', '(?:)', 'x*', '$', '^', '\\\\b', '(?=b)', '(?<=a)', '.', '[^]', '(a)|b', '(?<n>a)?', '(,)(x)?', 'a|', '\\ud83d', '(?<!,)$', '(?=(b))'];"
        "var texts = ['', 'a', ',', 'ab', 'a,b;c , d', ',a,', 'aabbab', 'x\\nab\\n', '\\u20ac,b,\\u20ac', '\\ud83d\\ude00a\\ud83d\\ude00', '\\ud83d\\ud83d\\ude00,\\ude00', 'one,two,'.repeat(300), ('..' + 'a,b\\u20ac'.repeat(400)).slice(3)]; undefined");
 #ifdef FORCE_GC_AT_MALLOC
     js("sources = sources.filter((_, i) => i % 5 === 2); texts = texts.slice(3, 10); undefined");
@@ -1737,7 +1758,7 @@ static void match_and_split_ask_when_somebody_listens(void)
 /// Stopped or without memory at each place in turn: the error, nothing left over, and `lastIndex` as the usual way leaves it.
 static void match_and_split_can_be_ended_anywhere(void)
 {
-    LkValue text = js("'a,'.repeat(200000)"), rx = js("/,/g"), few = js("'aa,bb,cc,dd,ee'"), none = js("undefined");
+    LkValue text = js("'a,'.repeat(200000)"), rx = js("/,/g"), none = js("undefined");
     JSObject *p = JS_VALUE_GET_OBJ(lk_decode(rx));
     JS_SetInterruptHandler(rt, count_polls, NULL);
     for (int split = 0; split < 2; split++) {
@@ -1752,22 +1773,32 @@ static void match_and_split_can_be_ended_anywhere(void)
         }
     }
     JS_SetInterruptHandler(rt, NULL, NULL);
-    for (int split = 0; split < 2; split++) {
-        int failed = 0;
-        for (size_t memory = 0; memory < 1200; memory += 8) {
+    static const struct { const char *rx, *text; bool splits; uint32_t count, step; } cases[] = {
+        { "/,/g", "'aa,bb,cc,dd,ee'", false, 4, 8 },
+        { "/,/g", "'aa,bb,cc,dd,ee'", true, 5, 8 },
+        { "/(,)(x)?/", "'aa,bb,xcc,dd,xee'", true, 13, 8 },
+        { "/\\w+/g", "'ab,cd;'.repeat(20)", false, 40, 48 },
+        { "/([,;])/u", "'\\u4e2db,\\ud83d\\ude00d;'.repeat(20)", true, 81, 48 },
+    };
+    for (int i = 0; i < countof(cases); i++) {
+        LkValue one = js(cases[i].rx), of = js(cases[i].text);
+        int failed = 0, made = 0;
+        for (size_t memory = 0; memory < 128 * cases[i].step; memory += cases[i].step) {
+            js_flush_block_caches(rt);
             JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + memory);
-            JSValue list = split ? js_regexp_split_plain(ctx, lk_decode(rx), lk_decode(few), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(rx), lk_decode(few));
+            JSValue list = cases[i].splits ? js_regexp_split_plain(ctx, lk_decode(one), lk_decode(of), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(one), lk_decode(of));
             JS_SetMemoryLimit(rt, 0);
             CHECK(JS_IsException(list) || JS_IsObject(list));
             if (JS_IsException(list)) {
                 failed++;
                 JS_FreeValue(ctx, JS_GetException(ctx));
             } else {
-                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == (split ? 5 : 4));
+                made++;
+                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == cases[i].count);
             }
             JS_FreeValue(ctx, list);
         }
-        CHECK(failed > 3 && failed < 150);
+        CHECK(failed > 3 && made > 3);
     }
 }
 
