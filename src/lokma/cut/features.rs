@@ -5,8 +5,9 @@
 //! of a process or of a Worker does not load `internal:process/pre_execution`. So `conditions.txt` leaves these features
 //! and `Bun__preExecutionBootstrap` out of every program.
 //!
-//! The runtime does not count as trimmed. A trimmed one reads the `execArgv` of each Worker with the parser of options,
-//! which no cut program has.
+//! The runtime does not count as trimmed. A trimmed one, and one with `--aot`, reads the `execArgv` of each Worker with the
+//! parser of options, which a cut program may not have. A cut one says by itself what it ignores
+//! (`warn_of_options_of_worker` in `src/runtime/cli/lokma_start.rs`).
 
 use bun_removable_features::{Feature, RemovableFeatureState};
 

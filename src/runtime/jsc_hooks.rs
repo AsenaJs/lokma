@@ -1296,7 +1296,7 @@ fn parse_worker_exec_argv_flags(
         allow_ffi_cc: true,
         invalid: None,
     };
-    if crate::cli::startup_options::may_refuse_options() {
+    if crate::cli::startup_options::may_refuse_options() && !crate::cli::lokma_start::is_cut() {
         let words = exec_argv.iter().map(|arg| arg.to_owned_slice_z());
         let words: Vec<_> = words.collect();
         let words: Vec<&[u8]> = words.iter().map(|word| word.as_bytes()).collect();
