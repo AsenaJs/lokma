@@ -20,6 +20,7 @@ export const WrapAnsiOptions = b.dictionary(
 
 /** The global `atob`. */
 export const atob = b.fn({
+  removable: "Base64Globals",
   args: { input: b.string.loose.local.ifPassed },
   returns: b.string.local,
   capability: "heap",

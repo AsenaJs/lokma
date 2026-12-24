@@ -50,6 +50,13 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::NodeCluster,
     Feature::NodeUrl,
     Feature::NodeZlibZip,
+    Feature::ProcessUsage,
+    Feature::ProcessControl,
+    Feature::ProcessInformation,
+    Feature::StringDecoder,
+    Feature::TextDecoder,
+    Feature::TextEncoder,
+    Feature::Base64Globals,
 ];
 
 const NONE: &[Feature] = &[];
@@ -117,10 +124,52 @@ const ARCHIVE: &[Feature] = &[
     Feature::CompressionStreams,
     Feature::LegacyEncodings,
 ];
+/// `for await (const line of console)` finds lines and decodes them.
+const CONSOLE: &[Feature] = &[
+    Feature::ConsoleTable,
+    Feature::BunUtilities,
+    Feature::TextDecoder,
+    Feature::TextEncoder,
+];
 const UTILITIES: &[Feature] = &[Feature::BunUtilities];
 const DIALOGS: &[Feature] = &[Feature::Dialogs];
 const ZIP: &[Feature] = &[Feature::NodeZlibZip];
-const ENCODINGS: &[Feature] = &[Feature::LegacyEncodings];
+const CODECS: &[Feature] = &[Feature::TextDecoder, Feature::TextEncoder];
+const ENCODINGS: &[Feature] = &[
+    Feature::LegacyEncodings,
+    Feature::TextDecoder,
+    Feature::TextEncoder,
+];
+/// What the built-in modules use among themselves.
+pub(crate) const OF_ANY_MODULE: &[Feature] = &[
+    Feature::StringDecoder,
+    Feature::TextDecoder,
+    Feature::TextEncoder,
+    Feature::Base64Globals,
+];
+/// `node:v8` clones values, writes heap snapshots and takes the coverage.
+const V8: &[Feature] = &[
+    Feature::Spawn,
+    Feature::ChildProcess,
+    Feature::Ipc,
+    Feature::StructuredClone,
+    Feature::MessageChannel,
+    Feature::Worker,
+    Feature::WorkerConstructor,
+    Feature::PostMessage,
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::S3Responses,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::BrotliDecoder,
+    Feature::Inspector,
+    Feature::CodeCoverage,
+    Feature::BunUtilities,
+    Feature::ProcessUsage,
+];
 /// The guards of these end the program, so a text for `eval` must not meet them.
 const FOR_EVALUATED_TEXT: &[Feature] = &[
     Feature::StructuredClone,
@@ -201,6 +250,7 @@ dgram";
 const MODULES: &[(&str, &[Feature])] = &[
     ("bun:ffi", ADDONS),
     ("child_process", PROCESSES),
+    ("v8", V8),
     ("url", &[Feature::NodeUrl]),
     ("zlib", COMPRESSION),
     ("stream/web", COMPRESSION),
@@ -209,7 +259,7 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("_tls_common", CLIENT),
     ("_tls_wrap", CLIENT),
     ("perf_hooks", TIMELINE),
-    ("console", &[Feature::ConsoleTable, Feature::BunUtilities]),
+    ("console", CONSOLE),
     ("isomorphic-fetch", CLIENT),
     ("node-fetch", CLIENT),
 ];
@@ -242,6 +292,23 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("CompressionStream", COMPRESSION),
     ("DecompressionStream", COMPRESSION),
     ("TextDecoder", ENCODINGS),
+    ("TextEncoder", CODECS),
+    ("atob", &[Feature::Base64Globals]),
+    ("btoa", &[Feature::Base64Globals]),
+    ("StringDecoder", &[Feature::StringDecoder]),
+    ("setEncoding", OF_ANY_MODULE),
+    ("stdin", OF_ANY_MODULE),
+    ("stdout", OF_ANY_MODULE),
+    ("stderr", OF_ANY_MODULE),
+    ("ReadableStream", CODECS),
+    ("WritableStream", CODECS),
+    ("TransformStream", CODECS),
+    ("TextEncoderStream", CODECS),
+    ("body", CODECS),
+    ("stream", CODECS),
+    ("getReader", CODECS),
+    ("pipeThrough", CODECS),
+    ("pipeTo", CODECS),
     ("TextDecoderStream", ENCODINGS),
     ("textStream", ENCODINGS),
     ("transcode", ENCODINGS),
@@ -273,9 +340,18 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("Function", FOR_EVALUATED_TEXT),
 ];
 
+const USAGE_OF_PROCESS: &str = "availableMemory constrainedMemory cpuUsage memoryUsage resourceUsage threadCpuUsage uptime";
+
+const CONTROL_OF_PROCESS: &str = "chdir getegid geteuid getgid getgroups getuid initgroups setegid seteuid setgid \
+setgroups setuid umask";
+
+const INFORMATION_OF_PROCESS: &str = "_rawDebug allowedNodeEnvironmentFlags assert config features finalization \
+hasUncaughtExceptionCaptureCallback loadEnvFile ref release revision setSourceMapsEnabled \
+setUncaughtExceptionCaptureCallback unref versions";
+
 /// The properties of `process` through which a message of another process comes or goes.
 const PROPERTIES_OF_PROCESS: &str = "addListener channel connected disconnect emit eventNames listenerCount listeners \
-on once prependListener prependOnceListener rawListeners send report";
+on once prependListener prependOnceListener rawListeners send";
 
 fn features_of(table: &[(&str, &'static [Feature])], name: &[u8]) -> Option<&'static [Feature]> {
     table
@@ -300,7 +376,15 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
     match (first, member) {
         (b"Bun", Some(member)) => features_of(PROPERTIES_OF_BUN, member).unwrap_or(NONE),
         (b"process", Some(b"dlopen" | b"binding" | b"getBuiltinModule" | b"mainModule")) => SERVICES,
+        (b"process", Some(b"report")) => &[Feature::ProcessUsage, Feature::ProcessInformation],
         (b"process", Some(member)) if lists(PROPERTIES_OF_PROCESS, member) => PROCESSES,
+        (b"process", Some(member)) if lists(USAGE_OF_PROCESS, member) => &[Feature::ProcessUsage],
+        (b"process", Some(member)) if lists(CONTROL_OF_PROCESS, member) => {
+            &[Feature::ProcessControl]
+        }
+        (b"process", Some(member)) if lists(INFORMATION_OF_PROCESS, member) => {
+            &[Feature::ProcessInformation]
+        }
         _ => features_of(GLOBALS, first).unwrap_or(NONE),
     }
 }
@@ -309,7 +393,7 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
 pub(crate) fn of_whole(path: &[u8]) -> &'static [Feature] {
     match path {
         b"" | b"Bun" | b"process" => SERVICES,
-        b"console" => &[Feature::ConsoleTable, Feature::BunUtilities],
+        b"console" => CONSOLE,
         b"performance" => TIMELINE,
         _ => of_path(path),
     }

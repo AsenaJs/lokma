@@ -85,6 +85,13 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::NodeCluster,
     Feature::NodeUrl,
     Feature::NodeZlibZip,
+    Feature::ProcessUsage,
+    Feature::ProcessControl,
+    Feature::ProcessInformation,
+    Feature::StringDecoder,
+    Feature::TextDecoder,
+    Feature::TextEncoder,
+    Feature::Base64Globals,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -478,6 +485,7 @@ impl SealedProgram {
             return;
         }
         self.need(services::of_module(name));
+        self.need(services::OF_ANY_MODULE);
         if let Some(features) = features_of(MODULES, name) {
             self.need(features);
             return;
