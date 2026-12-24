@@ -167,6 +167,30 @@ fn error_if_removed(global: &JSGlobalObject, module: &[u8], code: jsc::ErrCode) 
     has_thrown.then(|| global.take_error(jsc::JsError::Thrown))
 }
 
+/// A name of run time finds a module that is nothing without its feature only if the program names it too, as in an
+/// executable that Bun compiled. With `compile.trim.remove` the module stays, and its functions throw.
+fn error_if_unnamed(global: &JSGlobalObject, module: &[u8], code: jsc::ErrCode) -> Option<JSValue> {
+    use bun_removable_features::{Feature, Removal, removal_of};
+
+    let feature = match module {
+        b"bun:test" | b"node:test" => Feature::Test,
+        b"bun:sqlite" | b"node:sqlite" => Feature::Sqlite,
+        b"bun:ffi" => Feature::Ffi,
+        _ => return None,
+    };
+    (removal_of(feature) == Removal::Unused).then(|| {
+        let name = bstr::BStr::new(module);
+        global
+            .err(
+                code,
+                format_args!(
+                    "Cannot load '{name}': it isn't in this executable. Import it by name somewhere in your program to keep it. (bun compile differs from bun run here: https://bun.com/docs/compiler/compatibility)"
+                ),
+            )
+            .to_js()
+    })
+}
+
 pub fn is_module_removed(module: &[u8]) -> bool {
     module_removal(module) != bun_removable_features::Removal::Present
 }
@@ -209,7 +233,9 @@ extern "C" fn Bun__fetchBuiltinModule(
         }
     }
     if bun_removable_features::is_trimmed()
-        && let Some(error) = error_if_removed(global_object, specifier.to_utf8().slice(), code)
+        && let name = specifier.to_utf8()
+        && let Some(error) = error_if_unnamed(global_object, name.slice(), code)
+            .or_else(|| error_if_removed(global_object, name.slice(), code))
     {
         *ret = ErrorableResolvedSource::err(error);
         return true;
