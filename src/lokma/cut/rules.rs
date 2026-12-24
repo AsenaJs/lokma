@@ -151,6 +151,8 @@ pub struct Rules {
     /// Whether a node stays only when one of some words is known.
     is_guarded: Vec<bool>,
     guarded_by_word: Lists,
+    /// For a guarded node, the word among those of its guard that an error names. By node, without those that no word keeps.
+    words_to_keep: Vec<(u32, u32)>,
     /// By section, the name of a function that a program can name.
     names: Vec<(u32, Box<[u8]>)>,
     pub(crate) stubs: Stubs,
@@ -381,9 +383,13 @@ impl Rules {
         }
         let mut is_guarded = vec![false; node_count];
         let mut guarded = Vec::new();
+        let mut words_to_keep = Vec::new();
         for _ in 0..reader.stream.length()? {
             let node = reader.node()?;
             is_guarded[node] = true;
+            if let Some(word) = reader.stream.length()?.checked_sub(1) {
+                words_to_keep.push((node as u32, reader.check(word, words.len())? as u32));
+            }
             for word in reader.list(0, words.len())? {
                 guarded.push((word, node as u32));
             }
@@ -395,6 +401,7 @@ impl Rules {
             })
             .collect::<Result<Vec<_>, Error>>()?;
         names.sort_by_number(|&(node, _)| node);
+        words_to_keep.sort_by_number(|&(node, _)| node);
         let mut stub = || {
             let node = reader.node()?;
             reader.check(node, section_count)
@@ -432,6 +439,7 @@ impl Rules {
             conditions_of_word: Lists::from_pairs(words.len(), &of_word),
             is_guarded,
             guarded_by_word: Lists::from_pairs(words.len(), &guarded),
+            words_to_keep,
             words,
             flags,
             node_count,
@@ -461,6 +469,7 @@ impl Rules {
             conditions_of_word: lists(0),
             is_guarded: vec![false; flags.len()],
             guarded_by_word: lists(0),
+            words_to_keep: Vec::new(),
             names: names
                 .iter()
                 .map(|&(node, name)| (node, name.as_bytes().into()))
@@ -503,6 +512,42 @@ impl Rules {
             .binary_search_by_key(&(section as u32), |&(node, _)| node)
             .ok()?;
         Some(&self.names[index].1)
+    }
+
+    /// The word among those of the guard of a node that an error names.
+    pub(crate) fn word_to_keep(&self, node: usize) -> Option<&[u8]> {
+        let index = self
+            .words_to_keep
+            .binary_search_by_key(&(node as u32), |&(node, _)| node)
+            .ok()?;
+        Some(&self.words[self.words_to_keep[index].1 as usize])
+    }
+
+    /// What the error says for a section that is left out and is needed after all (`lokma_cut_call` in
+    /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it. Empty if no word keeps
+    /// the section.
+    pub(crate) fn part_of(&self, kept: &Kept, section: usize) -> Vec<u8> {
+        let word = self.word_to_keep(section).or_else(|| {
+            if self.is_guarded[section] {
+                return None;
+            }
+            let mut conditions = self.conditions.iter().enumerate();
+            let (index, _) = conditions.find(|(_, condition)| {
+                condition.target as usize == section && kept.lives[condition.holder as usize]
+            })?;
+            let words = self.conditions_of_word.having(index as u32);
+            let mut words = self.texts_of(words).into_iter();
+            words.find(|word| !word.ends_with(b"*"))
+        });
+        let Some(word) = word else {
+            return Vec::new();
+        };
+        const NAMES: [&[u8]; 9] = [
+            b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:",
+        ];
+        let name = NAMES.iter().find_map(|kind| word.strip_prefix(*kind));
+        let name = name.unwrap_or(word);
+        [name, b"\t", word].concat()
     }
 
     /// Whether a section releases a value. A cut leaves something in its place that does nothing.
@@ -795,8 +840,8 @@ pub(crate) mod tests {
                 .list(0, words);
         }
         out.number(2);
-        out.number(2).list(0, &[2]);
-        out.number(9).list(0, &[]);
+        out.number(2).number(3).list(0, &[2]);
+        out.number(9).number(0).list(0, &[]);
         out.number(1).number(1).text("fetch");
         out.number(4).number(5).number(6).number(7);
         out.number(1).text("FileResolution").list(0, &[2]);
@@ -926,6 +971,18 @@ pub(crate) mod tests {
         let fetch = rules.keep(&tables, [&b"g:fetch"[..]]);
         assert_eq!(missing(&fetch, 2), Missing::Guard(vec![b"x:read"]));
         assert_eq!(missing(&fetch, 9), Missing::Guard(vec![]));
+    }
+
+    #[test]
+    fn what_is_left_out_has_the_name_of_its_part_and_a_word_that_keeps_it() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let nothing = rules.keep(&tables, []);
+        let part = |section| String::from_utf8(rules.part_of(&nothing, section)).unwrap();
+        assert_eq!(part(2), "read\tx:read");
+        assert_eq!(part(1), "fetch\tg:fetch");
+        assert_eq!(part(3), "");
+        assert_eq!(part(9), "");
     }
 
     #[test]

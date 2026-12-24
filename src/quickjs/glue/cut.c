@@ -8,11 +8,22 @@
 /// these functions, and no other code does: the linker has to be told to keep them.
 #define CUT_KEPT __attribute__((used, retain, noinline))
 
-/// Native code called something that no program of this kind should need. The address leads to the caller.
-CUT_KEPT _Noreturn void lokma_cut_call(void)
+/// The line for a part that was left out and is needed after all. `part` is its name and, behind a tab, what `--keep` takes
+/// for it. It is empty for what no sealed program has. The address leads to the caller.
+static int cut_describe(char *text, size_t size, const char *part, const void *caller)
 {
-    char text[128];
-    int length = snprintf(text, sizeof(text), "lokma: a part that was left out of this executable was called from %p\n", __builtin_return_address(0));
+    const char *tab = strchr(part, '\t');
+    int length = tab
+        ? snprintf(text, size, "lokma: %.*s was left out of this executable, because nothing in the program names it, and it is needed now (called from %p). To keep it, build with --keep=%s\n", (int)(tab - part), part, caller, tab + 1)
+        : snprintf(text, size, "lokma: a part that no sealed executable has was left out of this one, and it is needed now (called from %p). Build the program without --sealed\n", caller);
+    return length < (int)size ? length : (int)size - 1;
+}
+
+/// Native code called something that was left out. It expects no error, so the process ends.
+CUT_KEPT _Noreturn void lokma_cut_call(const char *part)
+{
+    char text[512];
+    int length = cut_describe(text, sizeof(text), part, __builtin_return_address(0));
     (void)!write(STDERR_FILENO, text, length);
     _exit(134);
 }

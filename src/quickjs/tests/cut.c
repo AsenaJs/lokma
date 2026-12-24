@@ -49,6 +49,21 @@ static void the_reason_is_cut_off_at_the_size_given(void)
     CHECK(!memcmp(error + 4, "xxxx", 4));
 }
 
+static bool describes(const char *part, const char *expected)
+{
+    char text[512];
+    int length = cut_describe(text, sizeof(text), part, (void *)0x1234);
+    return length == (int)strlen(expected) && !strcmp(text, expected);
+}
+
+static void a_native_call_of_what_was_left_out_says_how_to_keep_it(void)
+{
+    CHECK(describes("tls\tq:tls", "lokma: tls was left out of this executable, because nothing in the program names it, and it is needed now (called from 0x1234). To keep it, build with --keep=q:tls\n"));
+    CHECK(describes("", "lokma: a part that no sealed executable has was left out of this one, and it is needed now (called from 0x1234). Build the program without --sealed\n"));
+    char text[16];
+    CHECK(cut_describe(text, sizeof(text), "tls\tq:tls", NULL) == 15 && !strcmp(text, "lokma: tls was "));
+}
+
 static void what_was_left_out_throws_with_its_name(void)
 {
     CutThrown thrown = lokma_cut_throw(ctx, NULL, "Bun.serve");
@@ -63,4 +78,5 @@ static void what_was_left_out_throws_with_its_name(void)
 RUN_TESTS({ "a text becomes bytes that the engine runs", a_text_becomes_bytes_that_the_engine_runs },
           { "a text that does not compile gives the reason", a_text_that_does_not_compile_gives_the_reason },
           { "the reason is cut off at the size given", the_reason_is_cut_off_at_the_size_given },
+          { "a native call of what was left out says how to keep it", a_native_call_of_what_was_left_out_says_how_to_keep_it },
           { "what was left out throws with its name", what_was_left_out_throws_with_its_name })

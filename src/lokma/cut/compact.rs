@@ -6,6 +6,7 @@
 
 use bun_sort::SortByNumber as _;
 use core::ops::Range;
+use std::collections::BTreeMap;
 
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
 use crate::rules::{Kept, Rules, flag};
@@ -104,7 +105,35 @@ enum Aim {
     Nothing,
 }
 
-/// The row of a built-in module that stays, and where its new text stands.
+/// The functions that are left out and that something still needs.
+#[derive(Default)]
+struct Wanted {
+    /// Those whose addresses are stored or compared.
+    addresses: Vec<usize>,
+    calls: Vec<usize>,
+}
+
+/// A piece of code in the place of functions that are left out.
+struct Stub {
+    /// It throws an error, because a program can name the function. The others end the process.
+    throws: bool,
+    /// Where in the new data the name stands that it says.
+    name: usize,
+    /// The function whose address it is.
+    address_of: Option<usize>,
+    /// The functions whose calls lead to it.
+    called: Vec<usize>,
+}
+
+/// Adds a text with a zero behind it, and gives where it starts.
+fn add_text(data: &mut Vec<u8>, text: &[u8]) -> usize {
+    let start = data.len();
+    data.extend_from_slice(text);
+    data.push(0);
+    start
+}
+
+/// The row of a built-in module, and where its new text stands. Without a length it is the word that would keep the module.
 struct NewText {
     table: usize,
     /// Where the row starts in the section of the table.
@@ -204,6 +233,8 @@ struct Layout<'c> {
     blocks: Vec<Block>,
     /// The address of the stub that a section has for itself.
     stubs: Vec<Option<u64>>,
+    /// The address of the stub for a call of a section. The sections of one part share it.
+    calls: Vec<Option<u64>>,
     /// What is new in `.rodata`: the texts of built-in modules, and the names that errors say.
     data: Vec<u8>,
     data_start: u64,
@@ -235,6 +266,7 @@ impl<'c> Layout<'c> {
         let mut layout = Self {
             choice,
             stubs: vec![None; tables.sections.len()],
+            calls: vec![None; tables.sections.len()],
             data: Vec::new(),
             data_start: 0,
             stub_code: Vec::new(),
@@ -261,7 +293,7 @@ impl<'c> Layout<'c> {
             section.address > data.address && *section.name != *b".eh_frame"
         };
         let wanted = layout.wanted_stubs(image, tables);
-        let names = layout.collect_data(tables, &wanted);
+        let stubs = layout.collect_data(tables, &wanted);
         (layout.data_start, layout.read_only_end) = layout.place(
             image,
             tables,
@@ -276,7 +308,7 @@ impl<'c> Layout<'c> {
         layout.code_offset = align_up(layout.read_only_end - base, LINE);
         let start = base + layout.code_offset + PAGE;
         let is_not_text = |section: &&SectionHeader| section.address != text.address;
-        let stub_bytes = (wanted.len() * STUB_BYTES) as u64;
+        let stub_bytes = (stubs.len() * STUB_BYTES) as u64;
         let end;
         (layout.stub_start, end) = layout.place(
             image,
@@ -289,7 +321,7 @@ impl<'c> Layout<'c> {
             is_not_text,
         );
         layout.code = start..end;
-        layout.write_stubs(&wanted, &names)?;
+        layout.write_stubs(&stubs)?;
         let is_cut_off = tables.sections.iter().any(|section| {
             let part = section.address..section.address + section.size;
             layout.blocks.iter().any(|Block { old, .. }| {
@@ -331,30 +363,37 @@ impl<'c> Layout<'c> {
         } else if rules.has_flag(target, flag::RELEASE) {
             at(rules.stubs.nothing)
         } else if is_call {
-            at(rules.stubs.call)
+            Aim::Stub(self.calls[target].unwrap_or(0))
         } else {
             Aim::Stub(self.stubs[target].unwrap_or(0))
         }
     }
 
-    /// The functions that are left out and whose addresses are still stored or compared: each needs one of its own.
-    fn wanted_stubs(&self, image: &Image<'_>, tables: &Tables) -> Vec<usize> {
-        let mut wanted = Vec::new();
+    /// The functions that are left out and that something still needs: an address that is stored or compared has a stub of its
+    /// own, and the calls of one part share one.
+    fn wanted_stubs(&self, image: &Image<'_>, tables: &Tables) -> Wanted {
+        let mut wanted = Wanted::default();
         for (source, start) in self.sources(image, tables) {
             for reference in tables.references_of(source) {
                 let is_call = is_call(image.data, start, reference);
                 if self.aim(tables, source, reference, is_call) == Aim::Stub(0) {
-                    wanted.push(reference.target as usize);
+                    let list = match is_call {
+                        true => &mut wanted.calls,
+                        false => &mut wanted.addresses,
+                    };
+                    list.push(reference.target as usize);
                 }
             }
         }
-        wanted.sort_numbers();
-        wanted.dedup();
+        for list in [&mut wanted.addresses, &mut wanted.calls] {
+            list.sort_numbers();
+            list.dedup();
+        }
         wanted
     }
 
-    /// Fills `data`. Gives for each stub where in it the name stands that its error says.
-    fn collect_data(&mut self, tables: &Tables, wanted: &[usize]) -> Vec<Option<usize>> {
+    /// Fills `data`. Gives for each stub what it is for, and where in `data` the name stands that its error says.
+    fn collect_data(&mut self, tables: &Tables, wanted: &Wanted) -> Vec<Stub> {
         let Some(choice) = self.choice else {
             return Vec::new();
         };
@@ -370,47 +409,78 @@ impl<'c> Layout<'c> {
             self.data.extend_from_slice(text);
             self.data.push(0);
         }
-        wanted
-            .iter()
-            .map(|&target| {
-                let name = choice.rules.name_of(target)?;
-                let at = self.data.len();
-                self.data.extend_from_slice(name);
-                self.data.push(0);
-                Some(at)
-            })
-            .collect()
+        for builtin in &choice.rules.builtins {
+            let word = choice.rules.word_to_keep(builtin.node);
+            let Some(word) = word.filter(|_| !choice.kept.has_node(builtin.node)) else {
+                continue;
+            };
+            self.texts.push(NewText {
+                table: builtin.table,
+                row: choice.rules.row_of(tables, builtin),
+                address: add_text(&mut self.data, word) as u64,
+                length: 0,
+                is_partial: false,
+            });
+        }
+        let mut stubs = Vec::new();
+        let mut parts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        let mut part_of = |data: &mut Vec<u8>, target| {
+            let part = choice.rules.part_of(choice.kept, target);
+            *parts.entry(part).or_insert_with_key(|part| add_text(data, part))
+        };
+        for &target in &wanted.addresses {
+            let (throws, name) = match choice.rules.name_of(target) {
+                Some(name) => (true, add_text(&mut self.data, name)),
+                None => (false, part_of(&mut self.data, target)),
+            };
+            stubs.push(Stub {
+                throws,
+                name,
+                address_of: Some(target),
+                called: Vec::new(),
+            });
+        }
+        let mut calls: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &target in &wanted.calls {
+            let name = part_of(&mut self.data, target);
+            calls.entry(name).or_default().push(target);
+        }
+        stubs.extend(calls.into_iter().map(|(name, called)| Stub {
+            throws: false,
+            name,
+            address_of: None,
+            called,
+        }));
+        stubs
     }
 
-    /// `mov edx, <name>` in front of a jump to the function that throws, or only a jump to the one that ends the process.
-    fn write_stubs(&mut self, wanted: &[usize], names: &[Option<usize>]) -> Result<(), Error> {
+    /// `mov edx, <name>` in front of a jump to the function that throws, or `mov edi, <name>` in front of one to the function
+    /// that ends the process.
+    fn write_stubs(&mut self, stubs: &[Stub]) -> Result<(), Error> {
         let Some(choice) = self.choice else {
             return Ok(());
         };
-        for (&target, name) in wanted.iter().zip(names) {
+        for stub in stubs {
             let start = self.stub_start + self.stub_code.len() as u64;
-            self.stubs[target] = Some(start);
-            let mut stub = Vec::with_capacity(STUB_BYTES);
-            let aim = match name {
-                Some(at) => {
-                    let name = self.data_start + *at as u64;
-                    let name = i32::try_from(name).map_err(|_| Error::OutOfReach(start))?;
-                    stub.push(0xBA);
-                    stub.extend_from_slice(&name.to_le_bytes());
-                    choice.rules.stubs.throw
-                }
-                None => choice.rules.stubs.call,
+            if let Some(target) = stub.address_of {
+                self.stubs[target] = Some(start);
+            }
+            for &target in &stub.called {
+                self.calls[target] = Some(start);
+            }
+            let name = self.data_start + stub.name as u64;
+            let name = i32::try_from(name).map_err(|_| Error::OutOfReach(start))?;
+            let (load, aim) = match stub.throws {
+                true => (0xBA, choice.rules.stubs.throw),
+                false => (0xBF, choice.rules.stubs.call),
             };
-            stub.push(0xE9);
-            let end = start + stub.len() as u64 + 4;
+            let end = start + STUB_BYTES as u64;
             let distance = i32::try_from(self.addresses[aim] as i64 - end as i64);
-            stub.extend_from_slice(
-                &distance
-                    .map_err(|_| Error::OutOfReach(start))?
-                    .to_le_bytes(),
-            );
-            stub.resize(STUB_BYTES, 0xCC);
-            self.stub_code.extend_from_slice(&stub);
+            let distance = distance.map_err(|_| Error::OutOfReach(start))?;
+            self.stub_code.push(load);
+            self.stub_code.extend_from_slice(&name.to_le_bytes());
+            self.stub_code.push(0xE9);
+            self.stub_code.extend_from_slice(&distance.to_le_bytes());
         }
         for text in &mut self.texts {
             text.address += self.data_start;
@@ -1126,12 +1196,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_function_without_a_name_only_jumps() {
+    fn a_function_that_no_program_can_name_ends_the_process_with_its_part() {
         let result = without_second_function(0, &[], Order::AsLinked);
         let image = Image::read(&result).unwrap();
         let stub = word(&image, follow(&image, image.entry));
-        assert_eq!(result[image.offset_of(stub).unwrap()], 0xE9);
-        assert_eq!(follow(&image, stub + 1) + 4, image.entry);
+        let code = image.offset_of(stub).unwrap();
+        assert_eq!((result[code], result[code + 5]), (0xBF, 0xE9));
+        let part = u64::from(word(&image, stub + 1) as u32);
+        assert_eq!(result[image.offset_of(part).unwrap()], 0);
+        assert_eq!(follow(&image, stub + 6) + 4, image.entry);
     }
 
     #[test]

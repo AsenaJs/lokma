@@ -393,6 +393,24 @@ mod tests {
         haystack.iter().position(|&it| it == needle).unwrap_or(len)
     }
 
+    /// The same for the kernel that looks for one of several.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn highway_index_of_any_char(
+        text: *const u8,
+        text_len: usize,
+        chars: *const u8,
+        chars_len: usize,
+    ) -> usize {
+        let (text, chars) = unsafe {
+            (
+                core::slice::from_raw_parts(text, text_len),
+                core::slice::from_raw_parts(chars, chars_len),
+            )
+        };
+        let mut places = text.iter();
+        places.position(|it| chars.contains(it)).unwrap_or(text_len)
+    }
+
     fn needs(uses: &[(u32, &str)]) -> Needs {
         let mut words = Words::default();
         for &(kind, name) in uses {
