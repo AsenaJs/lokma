@@ -3379,41 +3379,30 @@ fn write_printed_by_plugin(global: &JSGlobalObject, out: &mut Vec<u8>, printed: 
     write_string(global, out, printed)
 }
 
-/// Backed by a JS array so the GC keeps the objects alive. The on-stack `Formatter` roots the array itself.
-#[derive(Copy, Clone, Default)]
+/// The objects that are being printed. Each is held by whoever prints it for as long as it is in the list. An array made here
+/// would end with the handle scope of the property it was first needed for.
+#[derive(Default)]
 struct ObjectList {
-    array: Option<JSValue>,
-    len: u32,
+    values: Vec<JSValue>,
 }
 
 impl ObjectList {
-    fn includes(self, value: JSValue) -> bool {
-        unsafe extern "C" {
-            safe fn SnapshotFormat__includes(list: JSValue, length: u32, value: JSValue) -> bool;
-        }
-        self.array.is_some_and(|array| SnapshotFormat__includes(array, self.len, value))
+    fn includes(&self, value: JSValue) -> bool {
+        self.values.contains(&value)
     }
 
-    fn push(&mut self, global: &JSGlobalObject, value: JSValue) -> JsResult<()> {
-        let array = match self.array {
-            Some(array) => array,
-            None => *self.array.insert(JSValue::create_empty_array(global, 0)?),
-        };
-        array.put_index(global, self.len, value)?;
-        self.len += 1;
-        Ok(())
+    fn push(&mut self, value: JSValue) {
+        self.values.push(value);
     }
 
     fn pop(&mut self) {
-        self.len -= 1;
+        self.values.pop();
     }
 
-    fn to_js_array(self, global: &JSGlobalObject) -> JsResult<JSValue> {
+    fn to_js_array(&self, global: &JSGlobalObject) -> JsResult<JSValue> {
         let copy = JSValue::create_empty_array(global, 0)?;
-        if let Some(array) = self.array {
-            for i in 0..self.len {
-                copy.put_index(global, i, array.get_index(global, i)?)?;
-            }
+        for (i, value) in (0..).zip(&self.values) {
+            copy.put_index(global, i, *value)?;
         }
         Ok(copy)
     }
@@ -3858,7 +3847,7 @@ impl Formatter<'_> {
                     out.extend_from_slice(b"[Circular]");
                     return Ok(());
                 }
-                self.ancestors.push(global, value)?;
+                self.ancestors.push(value);
                 let result = self.deeper(|this| this.print_complex_value(out, value, kind, has_called_to_json));
                 self.ancestors.pop();
                 return result;
@@ -4657,7 +4646,7 @@ impl JestPrettyFormat {
         if refs.is_array() {
             let mut iter = refs.array_iterator(global)?;
             while let Some(ancestor) = iter.next()? {
-                formatter.ancestors.push(global, ancestor)?;
+                formatter.ancestors.push(ancestor);
             }
         }
         let indentation = if indentation.is_string() { indentation.to_bun_string(global)?.to_owned_slice() } else { Vec::new() };
@@ -4750,7 +4739,7 @@ impl Formatter<'_> {
         let refs = self.ancestors.to_js_array(global)?;
 
         if let Some(serialize) = plugin.get(global, "serialize")?.filter(|serialize| serialize.is_callable()) {
-            let depth = JSValue::js_number(f64::from(self.ancestors.len));
+            let depth = JSValue::js_number(self.ancestors.values.len() as f64);
             let printer = jsc::JSFunction::create(global, "printer", generated::Bun__JestPrettyFormat__printer, 6, Default::default());
             return serialize.call(global, plugin, &[value, config, indentation, depth, refs, printer]);
         }
