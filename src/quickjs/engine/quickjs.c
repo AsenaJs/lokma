@@ -12568,7 +12568,7 @@ static bool js_is_es_module_atom(JSRuntime *rt, JSAtom atom)
 
     if (__JS_AtomIsTaggedInt(atom))
         return false;
-    const JSString *p = rt->atom_array[atom];
+    JSString *p = rt->atom_array[atom];
     return p->atom_type == JS_ATOM_TYPE_STRING && !p->is_wide_char && p->len == sizeof(marker) - 1
         && !memcmp(str8(p), marker, sizeof(marker) - 1);
 }
