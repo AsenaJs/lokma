@@ -291,7 +291,6 @@ typedef struct JSMallocState {
 typedef struct JSMallocBlockHeader {
     union {
         uint16_t block_idx;   /* JS_ARENA_FREE_NIL => large or zero-size block */
-        uint16_t free_next;   /* next free block index while on a free list */
     } u;
     uint8_t  block_size_idx;
     uint8_t  gc_obj_type : 4; /* JSGCObjectTypeEnum for GC objects */
@@ -302,14 +301,15 @@ typedef struct JSMallocBlockHeader {
     _Alignas(JS_ARENA_ALIGN) uint8_t user_data[];
 } JSMallocBlockHeader;
 
+/// The blocks come behind the bitmap (arena_blocks_at). The bit of a block is set while it is neither in use nor in a JSBlockCache,
+/// so `n_used_blocks` is the number of those that are not set. A block keeps its number for as long as the arena lives.
 typedef struct JSArena {
     struct list_head free_link;   /* in free_arena_list[idx] while not full */
     struct list_head link;        /* in arena_list[idx] for the whole lifetime */
     uint8_t  block_size_idx;
     uint16_t n_used_blocks;
     uint16_t n_blocks;
-    uint16_t first_free_block;    /* JS_ARENA_FREE_NIL if none */
-    _Alignas(JS_ARENA_ALIGN) uint8_t blocks[];
+    uint64_t free_bits[];
 } JSArena;
 
 /// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
@@ -1980,25 +1980,29 @@ static size_t js_malloc_usable_size_unknown(const void *ptr)
 }
 
 /* max overhead for size >= 64: 12.5% */
-static const uint16_t arena_block_sizes[JS_ARENA_BLOCK_SIZE_COUNT] = {
-    16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128,
-    144, 160, 176, 192, 208, 224, 240, 256,
-    288, 320, 352, 384, 416, 448, 480, 512,
-};
+#define ARENA_BLOCK_SIZES(X) \
+    X(16) X(24) X(32) X(40) X(48) X(56) X(64) X(72) X(80) X(88) X(96) X(104) X(112) X(120) X(128) \
+    X(144) X(160) X(176) X(192) X(208) X(224) X(240) X(256) \
+    X(288) X(320) X(352) X(384) X(416) X(448) X(480) X(512)
 
-static int arena_get_size_index(size_t size)
-{
-    if (size <= 16)
-        return 0;
-    else if (size <= 128)
-        return (size + 7) / 8 - 2;
-    else if (size <= 256)
-        return (size + 15) / 16 + 6;
-    else if (size <= 512)
-        return (size + 31) / 32 + 14;
-    else
-        return JS_ARENA_BLOCK_SIZE_COUNT;
-}
+#define ARENA_ROOM(words, size) ((JS_ARENA_SIZE - sizeof(JSArena) - (words) * sizeof(uint64_t)) / (size))
+#define ARENA_WORDS(size) (ARENA_ROOM(1, size) <= 64 ? 1 : ARENA_ROOM(2, size) <= 128 ? 2 : ARENA_ROOM(3, size) <= 192 ? 3 : 4)
+#define ARENA_BLOCKS(size) ARENA_ROOM(ARENA_WORDS(size), size)
+
+#define X(size) size,
+static const uint16_t arena_block_sizes[JS_ARENA_BLOCK_SIZE_COUNT] = { ARENA_BLOCK_SIZES(X) };
+#undef X
+
+/// Where the first block of an arena stands, and how many there are, for each size.
+#define X(size) sizeof(JSArena) + ARENA_WORDS(size) * sizeof(uint64_t),
+static const uint8_t arena_blocks_at[JS_ARENA_BLOCK_SIZE_COUNT] = { ARENA_BLOCK_SIZES(X) };
+#undef X
+#define X(size) ARENA_BLOCKS(size),
+static const uint8_t arena_block_counts[JS_ARENA_BLOCK_SIZE_COUNT] = { ARENA_BLOCK_SIZES(X) };
+#undef X
+#define X(size) _Static_assert(ARENA_BLOCKS(size) <= 64 * ARENA_WORDS(size) && ARENA_BLOCKS(size) <= UINT8_MAX, "every block has a bit");
+ARENA_BLOCK_SIZES(X)
+#undef X
 
 static inline JSMallocBlockHeader *arena_zero_block(JSRuntime *rt)
 {
@@ -2017,39 +2021,43 @@ static void js_arena_init(JSRuntime *rt)
     }
 }
 
-static inline void *arena_get_block(JSArena *ar, unsigned int idx,
-                                    unsigned int block_size)
+static inline JSMallocBlockHeader *arena_get_block(JSArena *ar, unsigned int idx)
 {
-    return ar->blocks + (size_t)idx * block_size;
+    return (JSMallocBlockHeader *)((uint8_t *)ar + arena_blocks_at[ar->block_size_idx] + (size_t)idx * arena_block_sizes[ar->block_size_idx]);
 }
 
 static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
 {
     JSMallocBlockHeader *b;
     JSArena *ar;
-    int n_blocks, block_size, i;
+    int n_blocks = arena_block_counts[block_size_idx], i;
 
-    block_size = arena_block_sizes[block_size_idx];
-    n_blocks = (JS_ARENA_SIZE - sizeof(JSArena)) / block_size;
     ar = rt->mf.js_malloc(rt->malloc_state.opaque,
-                          sizeof(JSArena) + (size_t)n_blocks * block_size);
+                          arena_blocks_at[block_size_idx] + (size_t)n_blocks * arena_block_sizes[block_size_idx]);
     if (!ar)
         return NULL;
     ar->block_size_idx = block_size_idx;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
-    ar->first_free_block = 0;
-    for (i = 0; i < n_blocks - 1; i++) {
-        b = arena_get_block(ar, i, block_size);
-        b->u.free_next = i + 1;
+    for (i = 0; i < n_blocks; i += 64)
+        ar->free_bits[i / 64] = n_blocks - i >= 64 ? UINT64_MAX : ((uint64_t)1 << (n_blocks - i)) - 1;
+    for (i = 0; i < n_blocks; i++) {
+        b = arena_get_block(ar, i);
+        b->u.block_idx = i;
         b->block_size_idx = block_size_idx;
     }
-    b = arena_get_block(ar, n_blocks - 1, block_size);
-    b->u.free_next = JS_ARENA_FREE_NIL;
-    b->block_size_idx = block_size_idx;
     list_add(&ar->link, &rt->arena_state.arena_list[block_size_idx]);
     list_add(&ar->free_link, &rt->arena_state.free_arena_list[block_size_idx]);
     return ar;
+}
+
+/// An arena with at least one free block. NULL without memory.
+static inline JSArena *arena_with_room(JSRuntime *rt, int block_size_idx)
+{
+    struct list_head *head = &rt->arena_state.free_arena_list[block_size_idx];
+    if (unlikely(list_empty(head)))
+        return arena_new(rt, block_size_idx);
+    return list_entry(head->next, JSArena, free_link);
 }
 
 static no_inline void *arena_malloc_large(JSRuntime *rt, size_t size)
@@ -2076,42 +2084,28 @@ static no_inline void *arena_calloc_large(JSRuntime *rt, size_t size)
     return b->user_data;
 }
 
+/// A block of its own. The small sizes come from js_malloc_batch().
 static void *js_arena_malloc(JSRuntime *rt, size_t size)
 {
-    size_t total_size;
-
     if (unlikely(size == 0))
         return arena_zero_block(rt)->user_data;
-    total_size = ((size + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
-        sizeof(JSMallocBlockHeader);
-    if (!JS_ARENA_LARGE_BLOCKS_ONLY && total_size <= JS_ARENA_MAX_SMALL_SIZE) {
-        int block_size_idx;
-        unsigned int block_idx, block_size;
-        JSMallocBlockHeader *b;
-        JSArena *ar;
-        struct list_head *el, *head;
+    return arena_malloc_large(rt, size);
+}
 
-        block_size_idx = arena_get_size_index(total_size);
-        block_size = arena_block_sizes[block_size_idx];
-        head = &rt->arena_state.free_arena_list[block_size_idx];
-        el = head->next;
-        if (unlikely(el == head)) {
-            ar = arena_new(rt, block_size_idx);
-            if (!ar)
-                return NULL;
-        } else {
-            ar = list_entry(el, JSArena, free_link);
-        }
-        block_idx = ar->first_free_block;
-        b = arena_get_block(ar, block_idx, block_size);
-        ar->first_free_block = b->u.free_next;
-        b->u.block_idx = block_idx;
-        ar->n_used_blocks++;
-        if (unlikely(ar->n_used_blocks == ar->n_blocks))
-            list_del(&ar->free_link);
-        return b->user_data;
-    } else {
-        return arena_malloc_large(rt, size);
+static inline void arena_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
+{
+    unsigned int block_idx = b->u.block_idx, block_size_idx = b->block_size_idx, used;
+    JSArena *ar = (JSArena *)((uint8_t *)b - (size_t)arena_block_sizes[block_size_idx] * block_idx - arena_blocks_at[block_size_idx]);
+
+    assert(!(ar->free_bits[block_idx / 64] >> block_idx % 64 & 1));
+    ar->free_bits[block_idx / 64] |= (uint64_t)1 << block_idx % 64;
+    used = ar->n_used_blocks--;
+    if (unlikely(used == ar->n_blocks))
+        list_add(&ar->free_link, &rt->arena_state.free_arena_list[block_size_idx]);
+    if (unlikely(used == 1)) {
+        list_del(&ar->link);
+        list_del(&ar->free_link);
+        rt->mf.js_free(rt->malloc_state.opaque, ar);
     }
 }
 
@@ -2130,23 +2124,7 @@ static void js_arena_free(JSRuntime *rt, void *ptr)
             rt->mf.js_free(rt->malloc_state.opaque, b);
         }
     } else {
-        unsigned int block_idx = b->u.block_idx;
-        unsigned int block_size_idx = b->block_size_idx;
-        unsigned int block_size = arena_block_sizes[block_size_idx];
-        JSArena *ar = (JSArena *)((uint8_t *)b -
-                                  (size_t)block_size * block_idx -
-                                  sizeof(JSArena));
-        b->u.free_next = ar->first_free_block;
-        ar->first_free_block = block_idx;
-        if (unlikely(ar->n_used_blocks == ar->n_blocks))
-            list_add(&ar->free_link,
-                     &rt->arena_state.free_arena_list[block_size_idx]);
-        ar->n_used_blocks--;
-        if (unlikely(ar->n_used_blocks == 0)) {
-            list_del(&ar->link);
-            list_del(&ar->free_link);
-            rt->mf.js_free(rt->malloc_state.opaque, ar);
-        }
+        arena_give_back(rt, b);
     }
 }
 
@@ -2190,17 +2168,7 @@ static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
 
 static void *js_arena_calloc(JSRuntime *rt, size_t count, size_t size)
 {
-    size_t n = count * size; /* overflow already checked by js_calloc_rt */
-    size_t total_size = ((n + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
-        sizeof(JSMallocBlockHeader);
-    if (!JS_ARENA_LARGE_BLOCKS_ONLY && total_size <= JS_ARENA_MAX_SMALL_SIZE) {
-        // arena memory is reused, zero it
-        void *ptr = js_arena_malloc(rt, n);
-        if (unlikely(!ptr))
-            return NULL;
-        return memset(ptr, 0, n);
-    }
-    return arena_calloc_large(rt, n);
+    return arena_calloc_large(rt, count * size); /* overflow already checked by js_calloc_rt */
 }
 
 // normally a no-op, empty arenas are freed eagerly
@@ -2284,6 +2252,46 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
     return ptr;
 }
 
+#define JS_ARENA_BATCH 16
+
+/// A block for a size whose list is empty, and up to 15 more into the list. Nothing is read from a block that nobody has used for long.
+static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
+{
+    JSMallocState *s = &rt->malloc_state;
+    JSBlockCache *cache = &rt->arena_state.cache[block_size_idx];
+    size_t block_size = arena_block_sizes[block_size_idx], size = block_size - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+    void *ptr, *head = NULL;
+    uint8_t *blocks;
+    uint64_t bits;
+    JSArena *ar;
+    int left, word;
+
+    assert(!cache->head && cache->count == 0);
+    if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
+        return NULL;
+    ar = arena_with_room(rt, block_size_idx);
+    if (unlikely(!ar))
+        return NULL;
+    left = min_int(JS_ARENA_BATCH, ar->n_blocks - ar->n_used_blocks);
+    ar->n_used_blocks += left;
+    if (unlikely(ar->n_used_blocks == ar->n_blocks))
+        list_del(&ar->free_link);
+    cache->count = left - 1;
+    blocks = arena_get_block(ar, 0)->user_data;
+    for (word = 0; left > 0; word++) {
+        for (bits = ar->free_bits[word]; bits && left > 0; bits &= bits - 1, left--) {
+            ptr = blocks + (64 * word + ctz64(bits)) * block_size;
+            *(void **)ptr = head;
+            head = ptr;
+        }
+        ar->free_bits[word] = bits;
+    }
+    cache->head = *(void **)head;
+    s->malloc_count++;
+    s->malloc_size += size;
+    return head;
+}
+
 void *js_malloc_rt(JSRuntime *rt, size_t size)
 {
     size_t steps = (size + sizeof(JSMallocBlockHeader) + 7) / 8;
@@ -2299,6 +2307,8 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
             rt->malloc_state.malloc_size += arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
             return ptr;
         }
+        if (likely(size != 0))
+            return js_malloc_batch(rt, index);
     }
     return js_malloc_slow(rt, size);
 }
@@ -2316,6 +2326,15 @@ static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
     s->malloc_count--;
     s->malloc_size -= free_size;
     js_arena_free(rt, ptr);
+}
+
+static no_inline void js_free_to_arena(JSRuntime *rt, void *ptr)
+{
+    JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
+
+    rt->malloc_state.malloc_count--;
+    rt->malloc_state.malloc_size -= arena_block_sizes[b->block_size_idx] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+    arena_give_back(rt, b);
 }
 
 void js_free_rt(JSRuntime *rt, void *ptr)
@@ -2339,6 +2358,8 @@ void js_free_rt(JSRuntime *rt, void *ptr)
             rt->malloc_state.malloc_size -= arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
             return;
         }
+        js_free_to_arena(rt, ptr);
+        return;
     }
     js_free_slow(rt, ptr);
 }
@@ -13435,11 +13456,38 @@ int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj,
     return ret;
 }
 
+/// Whether the definition of an ordinary element at `idx` only puts it behind the last one, as when the engine fills a list that it has
+/// just made. A definition asks no prototype and no setter, so add_fast_array_element() is all that is left of it. An array that is a
+/// prototype goes the general way, and so does whatever ends in an error.
+static bool js_can_append(JSValueConst obj, int64_t idx, int flags)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    return JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && p->extensible
+        && !p->is_prototype && idx == p->u.array.count && (flags & JS_PROP_C_W_E) == JS_PROP_C_W_E
+        && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT
+        && (idx < JS_VALUE_GET_INT(p->prop[0].u.value) || (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE));
+}
+
+/// Room for all the elements that a new list is about to get, so that it does not grow step by step. Larger ones grow as they are filled.
+static int js_reserve_elements(JSContext *ctx, JSValueConst obj, int64_t count)
+{
+    enum { MOST = 1 << 20 };
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT || p->class_id != JS_CLASS_ARRAY || !p->fast_array || !p->extensible
+        || count > MOST || count <= p->u.array.u1.size)
+        return 0;
+    return expand_fast_array(ctx, p, count);
+}
+
 int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
                                 JSValue prop, JSValue val, int flags)
 {
     JSAtom atom;
     int ret;
+    if (JS_VALUE_GET_TAG(prop) == JS_TAG_INT && js_can_append(this_obj, JS_VALUE_GET_INT(prop), flags))
+        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), val, flags);
     atom = JS_ValueToAtom(ctx, prop);
     JS_FreeValue(ctx, prop);
     if (unlikely(atom == JS_ATOM_NULL)) {
@@ -13509,6 +13557,8 @@ static int JS_DefinePropertyValueInt64Const(JSContext *ctx, JSValueConst this_ob
 {
     JSAtom atom;
     int ret;
+    if (js_can_append(this_obj, idx, flags))
+        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), js_dup(val), flags);
     atom = JS_ValueToAtom(ctx, js_int64(idx));
     if (unlikely(atom == JS_ATOM_NULL))
         return -1;
@@ -47309,7 +47359,7 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
     if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
         goto exception;
     r = JS_NewArray(ctx);
-    if (JS_IsException(r))
+    if (JS_IsException(r) || js_reserve_elements(ctx, r, len))
         goto exception;
     for(j = i = 0; i < len; i++) {
         JSAtom atom = atoms[i].atom;
@@ -47341,6 +47391,8 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
             val = JS_NewArray(ctx);
             if (JS_IsException(val))
                 goto exception;
+            if (js_reserve_elements(ctx, val, 2))
+                goto exception1;
             key = JS_AtomToValue(ctx, atom);
             if (JS_IsException(key))
                 goto exception1;
@@ -48285,10 +48337,16 @@ static __exception int js_get_length32(JSContext *ctx, uint32_t *pres,
     return JS_ToUint32Free(ctx, pres, len_val);
 }
 
+/// The length of an array is always its first property, and always a value.
 static __exception int js_get_length64(JSContext *ctx, int64_t *pres,
                                        JSValueConst obj)
 {
     JSValue len_val;
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY
+        && JS_VALUE_GET_TAG(JS_VALUE_GET_OBJ(obj)->prop[0].u.value) == JS_TAG_INT) {
+        *pres = JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(obj)->prop[0].u.value);
+        return 0;
+    }
     len_val = JS_GetProperty(ctx, obj, JS_ATOM_length);
     if (JS_IsException(len_val)) {
         *pres = 0;
@@ -48297,9 +48355,17 @@ static __exception int js_get_length64(JSContext *ctx, int64_t *pres,
     return JS_ToLengthFree(ctx, pres, len_val);
 }
 
+/// Where no element of an array has to go, its new length only has to be written down.
 static __exception int js_set_length64(JSContext *ctx, JSValueConst obj,
                                        int64_t len)
 {
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && len >= p->u.array.count
+        && len <= INT32_MAX && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)) {
+        set_value(ctx, &p->prop[0].u.value, js_int32(len));
+        return true;
+    }
     return JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(len));
 }
 
@@ -48412,9 +48478,16 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(prototype))
         return JS_EXCEPTION;
     
-    func_obj = JS_NewObjectProtoClass(ctx, prototype,
-                                 JS_CLASS_BOUND_FUNCTION);
-    
+    bool is_plain = JS_IsObject(prototype) && JS_VALUE_GET_OBJ(prototype) == JS_VALUE_GET_OBJ(ctx->function_proto);
+    if (is_plain) {
+        JSProperty props[2];
+        props[0].u.value = js_int32(0);
+        props[1].u.value = JS_UNDEFINED;
+        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_BOUND_FUNCTION, props);
+    } else {
+        func_obj = JS_NewObjectProtoClass(ctx, prototype, JS_CLASS_BOUND_FUNCTION);
+    }
+
     JS_FreeValue(ctx, prototype);
 
     if (JS_IsException(func_obj))
@@ -48468,8 +48541,10 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
             len_val = js_int32(0);
         }
     }
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length,
-                           len_val, JS_PROP_CONFIGURABLE);
+    if (is_plain)
+        p->prop[0].u.value = len_val;
+    else
+        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, len_val, JS_PROP_CONFIGURABLE);
 
     name1 = JS_GetProperty(ctx, this_val, JS_ATOM_name);
     if (JS_IsException(name1))
@@ -48481,8 +48556,10 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     name1 = JS_ConcatString3(ctx, "bound ", name1, "");
     if (JS_IsException(name1))
         goto exception;
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1,
-                           JS_PROP_CONFIGURABLE);
+    if (is_plain)
+        p->prop[1].u.value = name1;
+    else
+        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1, JS_PROP_CONFIGURABLE);
     return func_obj;
  exception:
     JS_FreeValue(ctx, func_obj);
@@ -48965,12 +49042,21 @@ static int JS_CopySubArray(JSContext *ctx,
     return -1;
 }
 
+/// `new Array(n)` of the built-in class, whose `prototype` nobody can replace, is an empty list that has its length already.
 static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
                                     int argc, JSValueConst *argv)
 {
     JSValue obj;
     int i;
 
+    if (argc == 1 && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT && JS_VALUE_GET_INT(argv[0]) >= 0
+        && (JS_IsUndefined(new_target) || (JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(ctx->array_ctor) == JS_TAG_OBJECT
+                                           && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor)))) {
+        obj = JS_NewArray(ctx);
+        if (!JS_IsException(obj))
+            JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
+        return obj;
+    }
     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_ARRAY);
     if (JS_IsException(obj))
         return obj;
@@ -50430,6 +50516,8 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
     if (js_get_fast_array(ctx, obj, &arrp, &count32) &&
         js_is_fast_array(ctx, arr)) {
         /* XXX: should share code with fast array constructor */
+        if (js_reserve_elements(ctx, arr, min_int64(final, count32) - k))
+            goto exception;
         for (; k < final && k < count32; k++, n++) {
             if (JS_CreateDataPropertyUint32Const(ctx, arr, n, arrp[k], JS_PROP_THROW) < 0)
                 goto exception;
@@ -50445,7 +50533,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
                 goto exception;
         }
     }
-    if (JS_SetProperty(ctx, arr, JS_ATOM_length, js_int64(n)) < 0)
+    if (js_set_length64(ctx, arr, n) < 0)
         goto exception;
 
     if (splice) {
@@ -50465,7 +50553,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
             if (JS_SetPropertyInt64(ctx, obj, start + i, js_dup(argv[i + 2])) < 0)
                 goto exception;
         }
-        if (JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(new_len)) < 0)
+        if (js_set_length64(ctx, obj, new_len) < 0)
             goto exception;
     }
     JS_FreeValue(ctx, obj);
@@ -62534,8 +62622,10 @@ static int js_create_resolving_functions(JSContext *ctx,
     s->ref_count = 0;
     s->already_resolved = false; /* must be shared between the two functions */
     for(i = 0; i < 2; i++) {
-        obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
-                                     JS_CLASS_PROMISE_RESOLVE_FUNCTION + i);
+        JSProperty props[2];
+        props[0].u.value = js_int32(1);
+        props[1].u.value = JS_AtomToString(ctx, JS_ATOM_empty_string);
+        obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_PROMISE_RESOLVE_FUNCTION + i, props);
         if (JS_IsException(obj)) {
             if (i == 0)
                 js_free(ctx, s);
@@ -62546,7 +62636,6 @@ static int js_create_resolving_functions(JSContext *ctx,
         s->ref_count++;
         js_dup(promise);
         JS_SetOpaqueInternal(obj, s);
-        js_function_set_properties(ctx, obj, JS_ATOM_empty_string, 1);
         resolving_funcs[i] = obj;
     }
     return 0;

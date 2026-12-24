@@ -658,8 +658,20 @@ static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
     return JS_ATOM_NULL;
 }
 
+/// Whether nobody has an element at `index`: an array without holes has none behind its last one. `std_array_prototype` says that no element
+/// of a prototype has a say in a write. For a read `Array.prototype`, which is an array itself, must have none at all.
+static inline bool t2_is_behind_end(JSContext *ctx, JSValueConst object, JSValueConst index)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object), *above = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]);
+    return T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(index) == JS_TAG_INT && p->class_id == JS_CLASS_ARRAY && p->fast_array
+        && T2_INT(index) >= 0 && (uint32_t)T2_INT(index) >= p->u.array.count
+        && p->shape->proto == above && ctx->std_array_prototype && above->u.array.count == 0;
+}
+
 static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, const uint8_t *pc)
 {
+    if (t2_is_behind_end(ctx, object, key))
+        return JS_UNDEFINED;
     JSAtom atom = t2_name_of_key(ctx, key);
     if (T2_TAG(object) == JS_TAG_OBJECT && atom != JS_ATOM_NULL) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
@@ -938,6 +950,8 @@ static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
     return ret;
 }
 
+/// The next step of a loop over an array iterator or over one of `Map` and `Set`, without the layers in between. The loop has read `next`
+/// once, at its start, so the function that lies on the stack tells whether somebody has replaced it.
 static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *sp, int offset, const uint8_t *pc)
 {
     if (T2_TAG(sp[offset]) == JS_TAG_OBJECT && T2_TAG(sp[offset + 1]) == JS_TAG_OBJECT) {
@@ -982,6 +996,21 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                     }
                 }
             }
+        } else if (next->class_id == JS_CLASS_C_FUNCTION && next->u.cfunc.c_function.iterator_next == js_map_iterator_next
+                   && iterator->class_id == JS_CLASS_MAP_ITERATOR + next->u.cfunc.magic) {
+            int done;
+            sf->cur_pc = (uint8_t *)pc;
+            JSValue value = js_map_iterator_next(next->u.cfunc.realm, sp[offset], 0, NULL, &done, next->u.cfunc.magic);
+            bool failed = JS_IsException(value);
+            if (unlikely(done || failed)) {
+                JS_FreeValue(ctx, sp[offset]);
+                sp[offset] = JS_UNDEFINED;
+                if (failed)
+                    return -1;
+            }
+            sp[0] = value;
+            sp[1] = js_bool(done);
+            return 0;
         }
     }
     sf->cur_pc = (uint8_t *)pc;
