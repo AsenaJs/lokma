@@ -9501,17 +9501,13 @@ static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_fu
     }
 }
 
-/// What a `finally` block keeps on the stack while it runs: the error, with its async context if that is another one. No script sees the pair.
+/// What a `finally` block keeps on the stack while it runs: the error with its async context, for the block may make another one current. No script sees the pair.
 static JSValue js_keep_thrown(JSContext *ctx, JSValue value)
 {
     JSRuntime *rt = ctx->rt;
     JSThrown *thrown;
     JSValue pair;
 
-    if (JS_VALUE_GET_TAG(rt->exception_async_context) == JS_VALUE_GET_TAG(rt->async_context) &&
-        (!JS_IsObject(rt->async_context) ||
-         JS_VALUE_GET_PTR(rt->exception_async_context) == JS_VALUE_GET_PTR(rt->async_context)))
-        return value;
     pair = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_THROWN);
     if (JS_IsException(pair))
         goto fail;

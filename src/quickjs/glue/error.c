@@ -2652,11 +2652,13 @@ done:
     return result;
 }
 
+/// Made in the context of the realm: a function made in that of a `Bun.ModuleGraph` would keep the graph for good.
 static JSValueConst error_code_prototype(JSContext *ctx, LkErrorCode code)
 {
     ErrorRealm *realm = error_realm(ctx);
     if (!JS_IsUndefined(realm->prototypes[code]))
         return realm->prototypes[code];
+    ctx = lk_context_host(ctx);
     const LkErrorCodeData *data = &lk_error_codes[code];
     JSValue prototype = JS_NewObjectProto(ctx, error_native_prototype(ctx, data->type));
     if (JS_IsException(prototype))

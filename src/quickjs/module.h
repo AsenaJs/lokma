@@ -256,7 +256,9 @@ JSValue lk_test_module(JSContext *ctx, JSValueConst filename);
 /// Says that `ctx` is the context of a `Bun.ModuleGraph`, the one of the context `identifier`. `enter` makes the graph's
 /// async context current and gives what `JS_SetAsyncContext` puts back, or `JS_UNINITIALIZED` if there is nothing to do.
 /// `import()` of the graph's code loads under it.
-void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx));
+/// `take_turn` queues `job` with these arguments and one more in a later turn of the event loop, NULL if every import loads at once.
+typedef void LkModuleTurn(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv);
+void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx), LkModuleTurn *take_turn);
 
 /// `graph.dispose()`: forgets the modules of the graph's context. It loads none from here on.
 void lk_module_dispose_graph(JSContext *ctx);
