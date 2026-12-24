@@ -34,6 +34,9 @@ bool lk_module_mock_has_no_exports_yet(JSContext *ctx, JSValueConst mock);
 /// among them throws.
 bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst object, JSValueConst value);
 
+/// Whether `mock` is the one that stands for this key.
+bool lk_module_mock_is_current(JSContext *ctx, JSValueConst key, JSValueConst mock);
+
 /// Whether a mock stands for this key.
 bool lk_module_mock_is_registered(JSContext *ctx, JSValueConst key);
 
