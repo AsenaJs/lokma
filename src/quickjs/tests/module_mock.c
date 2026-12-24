@@ -425,6 +425,24 @@ static void a_factory_imports_what_another_load_is_fetching(void)
     if (delivery_count)
         deliver(0);
     CHECK(holds("globalThis.inner === 'mock,real' && globalThis.user === 'mock'"));
+    CHECK(run("const chain = import('./chain.js'); chain.then(chain => { globalThis.user = chain.shared() })"));
+    while (delivery_count)
+        deliver(0);
+    CHECK(holds("globalThis.user === 'mock'"));
+    end();
+    begin();
+    file("/app/rate.js", ESM, "export const rate = 'real'");
+    file("/app/shared.js", ESM, "import { rate } from './rate.js'; export const shared = () => rate");
+    file("/app/left.js", ESM, "import { shared } from './shared.js'; export const left = () => shared()");
+    file("/app/right.js", ESM, "import { shared } from './shared.js'; export const right = () => shared()");
+    file("/app/chain.js", ESM, "export * from './left.js'; export * from './right.js'");
+    file("/app/uses.js", ESM, "import { shared } from './shared.js'; export const look = () => shared()");
+    find_file("/app/shared.js")->is_async = true;
+    CHECK(run("vi.mock('./rate.js', async () => { const { left, right } = await import('./chain.js'); return { rate: 'mock', seen: left() + right() } });"
+              "import('./uses.js').then(uses => { globalThis.user = uses.look() }); import('./rate.js').then(mock => { globalThis.inner = [mock.rate, mock.seen].join() })"));
+    for (int i = 0; i < 2 && delivery_count; i++)
+        deliver(0);
+    CHECK(holds("globalThis.inner === 'mock,realreal' && globalThis.user === 'mock'"));
     end();
     begin();
     file("/app/shared.js", ESM, "log.push('shared')");
@@ -478,7 +496,7 @@ static void require_keeps_the_default_of_the_original(void)
     begin();
     require_from("/app/x.js");
     file("/app/above.cjs", CJS, "exports.name = 'real'");
-    CHECK(run("mockModule('./above.cjs', () => ({ __esModule: true, name: 'mocked', default: new Proxy({}, { getPrototypeOf() { throw new RangeError('above') } }) }))"));
+    CHECK(run("mockModule('./above.cjs', () => ({ __esModule: true, name: 'mocked', default: new Proxy({ own: 1 }, { getPrototypeOf() { throw new RangeError('above') } }) }))"));
     CHECK(holds("(() => { try { require('./above.cjs') } catch (error) { return error.message } })() === 'above'"));
     end();
     begin();

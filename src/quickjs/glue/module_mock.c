@@ -1397,6 +1397,7 @@ static bool module_mock_has_all_of(JSContext *ctx, JSValueConst object, JSValueC
             break;
         }
         JSValue prototype = JS_GetPrototype(ctx, holder);
+        has_all = !JS_IsException(prototype);
         for (uint32_t i = 0; i < count && has_all; i++) {
             const char *name = JS_AtomToCString(ctx, names[i].atom);
             has_all = name && (!strcmp(name, "__esModule") || JS_HasProperty(ctx, object, names[i].atom) > 0);

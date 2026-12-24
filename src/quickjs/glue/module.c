@@ -3706,17 +3706,16 @@ static ModuleEntry *module_load_arrived(JSContext *ctx, ModuleState *state, Modu
     ModuleEntry *own = entry == load->root || !JS_IsObject(load->context) ? entry : module_entry_for_caller(ctx, state, entry, false);
     if (!own || own == entry)
         return own;
-    bool is_replaced = false;
+    bool is_used = false;
     for (int i = 0; i < load->visited_count; i++) {
         ModuleEntry *importer = load->visited[i];
         for (int j = 0; importer->is_of_factory && j < importer->definition->req_module_entries_count; j++) {
-            if (importer->dependencies[j] == entry) {
+            if (importer->dependencies[j] == entry)
                 importer->dependencies[j] = own;
-                is_replaced = true;
-            }
+            is_used |= importer->dependencies[j] == own;
         }
     }
-    return is_replaced ? own : entry;
+    return is_used ? own : entry;
 }
 
 static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
@@ -5009,12 +5008,25 @@ static bool module_evict_or_wait(JSContext *ctx, ModuleState *state, ModuleEntry
     return true;
 }
 
+/// Adds the second module that a factory got in place of `entry` to a list of modules whose importers go: the loader finds it
+/// under no key. Gives the new length.
+static int module_list_twin(ModuleEntry **list, int count, const ModuleEntry *entry)
+{
+    if (!entry->twin)
+        return count;
+    for (int i = 0; i < count; i++)
+        if (list[i] == entry->twin)
+            return count;
+    list[count] = entry->twin;
+    return count + 1;
+}
+
 void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
     JSAtom atom = JS_ValueToAtom(ctx, key);
-    ModuleEntry **gone = js_malloc(ctx, sizeof(*gone) * (state->entry_count + 1));
+    ModuleEntry **gone = js_malloc(ctx, sizeof(*gone) * (state->entry_count + 1) * 2);
     int count = 0;
     struct list_head *el, *next;
     if (atom != JS_ATOM_NULL && gone) {
@@ -5024,6 +5036,7 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
             if (entry->key != atom)
                 continue;
             has_entry = true;
+            count = module_list_twin(gone, count, entry);
             if (keeps_module || module_evict_or_wait(ctx, state, entry, waiting, keeps_required))
                 gone[count++] = entry;
         }
@@ -5033,6 +5046,8 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
     for (int i = 0; i < count; i++) {
         list_for_each_safe(el, next, &state->entries) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (entry->twin && module_entry_imports(entry->twin, gone[i]))
+                count = module_list_twin(gone, count, entry);
             if (entry->is_of_preload || entry->key == atom || !module_entry_imports(entry, gone[i]))
                 continue;
             if (!JS_IsObject(waiting) && entry->definition->status != JS_MODULE_STATUS_EVALUATED)
