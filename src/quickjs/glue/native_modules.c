@@ -376,7 +376,7 @@ static bool native_modules_has_tag(JSObject *object, const char *tag)
     const JSShapeProperty *found = find_own_property(&property, object, JS_ATOM_Symbol_toStringTag);
     if (!found || (found->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_STRING)
         return false;
-    const JSString *text = JS_VALUE_GET_STRING(property->u.value);
+    JSString *text = JS_VALUE_GET_STRING(property->u.value);
     return !text->is_wide_char && text->len == strlen(tag) && !memcmp(str8(text), tag, text->len);
 }
 
