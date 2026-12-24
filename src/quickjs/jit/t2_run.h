@@ -1522,7 +1522,9 @@ ask:
 
 /// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function
 /// whose name or length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one: false, and nothing has
-/// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there.
+/// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there. For the latter the
+/// layout is copied until the table knows it. Of a wide object these copies are so large that they bring the next collection, which empties the table, and
+/// the next object makes them again. So there a function is bound at once, and that counts as if somebody had asked for it.
 static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
 {
     enum { T2_WAITS = JS_PROP_C_W_E | JS_PROP_AUTOINIT };
@@ -1550,6 +1552,10 @@ static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueC
         if (prs) {
             if ((prs->flags & (JS_PROP_TMASK | JS_PROP_LENGTH | JS_PROP_C_W_E)) != JS_PROP_C_W_E)
                 return false;
+            if (old->prop_count > JS_KEPT_SHAPE_PROPERTIES) {
+                js_count_asked(f->u.func.function_bytecode, old->prop_count);
+                return false;
+            }
             offset = (char *)slot - (char *)p->prop;
             next = js_shape_with_flags(realm, old, prs - get_shape_prop(old), T2_WAITS);
             if (!next)

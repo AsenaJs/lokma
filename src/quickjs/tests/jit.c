@@ -458,7 +458,7 @@ static void a_bound_function_is_made_when_somebody_asks(void)
 }
 
 /// A method whose bound functions are wanted does not wait any more, beside one that nobody asks for. One that is asked for now and then goes on waiting. With more properties than
-/// a layout that is kept may have, a third is too often already.
+/// a layout that is kept may have, a third is too often already, and a function for a property that is there does not wait.
 static void a_method_that_is_asked_for_is_bound_at_once(void)
 {
     rt->bound_walks = 0;
@@ -475,10 +475,14 @@ static void a_method_that_is_asked_for_is_bound_at_once(void)
     js("globalThis.Wide = wide(60); globalThis.Narrow = wide(40); for (const Of of [Wide, Narrow]) for (let i = 0; i < 600; i++) { const o = new Of(); if (i % 3 === 0 && o.m0() !== o) throw i } undefined");
     CHECK(kind_of("new Wide()", "m0") == JS_PROP_NORMAL && kind_of("new Wide()", "m1") == JS_PROP_AUTOINIT);
     CHECK(kind_of("new Narrow()", "m0") == JS_PROP_AUTOINIT && kind_of("new Narrow()", "m1") == JS_PROP_AUTOINIT);
+    js("globalThis.over = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
+    js("globalThis.WideOver = over(60); globalThis.NarrowOver = over(40); for (const Of of [WideOver, NarrowOver]) for (let i = 0; i < 200; i++) new Of(); undefined");
+    CHECK(kind_of("new WideOver()", "m0") == JS_PROP_NORMAL && holds("(o => o.m59() === o && o.m0 !== new WideOver().m0)(new WideOver())"));
+    CHECK(kind_of("new NarrowOver()", "m0") == JS_PROP_AUTOINIT && holds("(o => o.m39() === o)(new NarrowOver())"));
     rt->t2_hides = false;
     js("globalThis.long = 'n'.repeat(200); globalThis.puts = (o, k) => { o[k] = 1 }; globalThis.above = { [long]: 0 }; for (let i = 0; i < 60; i++) puts(Object.create(above), long); undefined");
     CHECK(!rt->t2_hides);
-    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow']) delete globalThis[name]; 0");
+    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow', 'over', 'WideOver', 'NarrowOver']) delete globalThis[name]; 0");
 }
 
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
