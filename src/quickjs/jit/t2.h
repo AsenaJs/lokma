@@ -131,7 +131,12 @@ enum { T2_THROWN = 1, T2_LEFT = 2 };
 #endif
 #define T2_LOOPS_BEFORE 400
 
-static bool t2_enabled = true;
+/// Whether the JIT is on without LOKMA_JIT. A build says 0 where nobody has seen it run on a real machine (`jitIsOnBySwitch`).
+#ifndef T2_IS_ON
+#define T2_IS_ON 1
+#endif
+
+static bool t2_enabled = T2_IS_ON;
 static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
