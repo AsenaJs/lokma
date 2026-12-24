@@ -188,10 +188,12 @@ static char imported_by[4096];
 
 static bool resolves_statement;
 static char statements[256];
+static int names_resolved;
 
 void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *referrer, BunString *query)
 {
     char name[512], from[512], path[1100], search[512];
+    names_resolved++;
     bool is_whole = read_text(specifier, name, sizeof(name));
     read_text(referrer, from, sizeof(from));
     if (resolves_statement)
@@ -786,8 +788,11 @@ static void deliver(int index)
     jobs();
 }
 
+static int virtual_modules_transpiled;
+
 bool Bun__transpileVirtualModule(JSContext *realm, const BunString *specifier, const BunString *referrer, const EncodedSlice *source, uint8_t loader, ModuleSourceResult *result)
 {
+    virtual_modules_transpiled++;
     JSValue text = lk_from_slice(ctx, *source);
     *result = (ModuleSourceResult){ .success = true };
     const char *written = JS_ToCString(ctx, text);
@@ -886,6 +891,10 @@ bool lk_plugins_resolve_statement(JSContext *realm, bool is_statement)
     bool previous = resolves_statement;
     resolves_statement = is_statement;
     return previous;
+}
+
+void lk_plugin_hurry(JSContext *realm, JSValueConst answer)
+{
 }
 
 JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *type, bool is_import, bool *is_mock)
@@ -3147,7 +3156,7 @@ static void runs_text_from_the_command_line(void)
 #ifdef TEST_MODULE_FROM_BYTECODE
     give_bytecode(&result);
 #endif
-    module_entry_accept(ctx, state, entry, &result, false, false);
+    module_entry_accept(ctx, state, entry, &result, false, false, false);
     give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
     js("keep(loading); loading = undefined");
     jobs();
@@ -3424,6 +3433,103 @@ static void keeps_the_text_of_a_file_for_the_next_test_file(void)
     CHECK(is_kept_as("/app/kept.json", NULL));
 }
 
+static void a_require_does_not_ask_again_for_what_was_passed_on(void)
+{
+    reset();
+    has_plugins = true;
+    delivery_count = 0;
+    file_async("/app/passed.mjs", ESM, "log.push('runs'); export const x = 1");
+    js("globalThis.plugin = key => { if (key === '/app/passed.mjs') log.push('asked') }");
+    start("/app/passed.mjs");
+    jobs();
+    CHECK(delivery_count == 1 && holds("log.join() === 'asked'"));
+    require_from("/app/x.js");
+    CHECK(holds("require('./passed.mjs').x === 1 && log.join() === 'asked,runs'"));
+    deliver(0);
+    CHECK(holds("ns.x === 1 && log.join() === 'asked,runs'"));
+    has_plugins = false;
+    js("globalThis.plugin = undefined; delete globalThis.require");
+}
+
+static void a_require_asks_a_plugin_that_came_after_the_import(void)
+{
+    reset();
+    delivery_count = 0;
+    file_async("/app/early.mjs", ESM, "export const x = 'file'");
+    start("/app/early.mjs");
+    jobs();
+    CHECK(delivery_count == 1);
+    has_plugins = true;
+    js("globalThis.plugin = key => key === '/app/early.mjs' ? { contents: \"export const x = 'plugin'\", loader: 'js' } : undefined");
+    require_from("/app/x.js");
+    CHECK(holds("require('./early.mjs').x === 'plugin'"));
+    deliver(0);
+    CHECK(holds("ns.x === 'plugin'"));
+    has_plugins = false;
+    js("globalThis.plugin = undefined; delete globalThis.require");
+}
+
+static void an_importer_remembers_that_a_plugin_threw(void)
+{
+    static const char *const reasons[] = { "reason = new Error('the plugin threw')", "reason = undefined" };
+    for (size_t i = 0; i < countof(reasons); i++) {
+        reset();
+        has_plugins = true;
+        file("/app/top.mjs", ESM, "import { m } from './middle.mjs'; export const top = m");
+        file("/app/middle.mjs", ESM, "import { a } from './leaf.mjs'; export const m = a");
+        file("/app/leaf.mjs", ESM, "export const a = 'file'");
+        require_from("/app/x.js");
+        js(reasons[i]);
+        js("calls = 0; plugin = key => { if (key !== '/app/leaf.mjs') return; if (++calls === 1) throw reason; return { contents: 'export const a = ' + calls, loader: 'js' } }");
+        load("/app/top.mjs");
+        CHECK(holds("ns === undefined && error === reason && calls === 1"));
+        load("/app/leaf.mjs");
+        CHECK(holds("ns.a === 2"));
+        js("ns = undefined");
+        load("/app/top.mjs");
+        CHECK(holds("ns === undefined && error === reason && calls === 2"));
+        js("delete require.cache['/app/middle.mjs']; delete require.cache['/app/top.mjs']");
+        load("/app/top.mjs");
+        CHECK(holds("ns.top === 2 && calls === 2"));
+        js("plugin = calls = reason = require = undefined");
+    }
+    reset();
+    has_plugins = true;
+    file("/app/top.mjs", ESM, "import { a } from './leaf.mjs'; export const top = a");
+    file("/app/leaf.mjs", ESM, "export const a = 'file'");
+    require_from("/app/x.js");
+    js("calls = 0; plugin = key => { if (key !== '/app/leaf.mjs') return; if (++calls > 1) throw new Error('nested'); try { require('/app/top.mjs') } catch {} throw new Error('outer') }");
+    load("/app/top.mjs");
+    CHECK(holds("error.message === 'outer' && calls === 2"));
+    load("/app/top.mjs");
+    CHECK(holds("error.message === 'outer' && calls === 2"));
+    js("plugin = calls = require = undefined");
+    has_plugins = false;
+}
+
+static void keeps_the_text_of_an_answer_for_the_next_test_file(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file("/app/given.js", ESM, "log.push('of the file')");
+    js("globalThis.contents = \"log.push('one')\"; globalThis.plugin = key => key === '/app/given.js' ? { contents, loader: 'js' } : undefined");
+    int before = virtual_modules_transpiled;
+    load("/app/given.js");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    CHECK(virtual_modules_transpiled == before + 1 && holds("log.join() === 'one,one'"));
+    js("contents = \"log.push('two')\"");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    CHECK(virtual_modules_transpiled == before + 2 && holds("log.join() === 'one,one,two,two'"));
+    js("globalThis.plugin = undefined; delete globalThis.contents");
+    lk_module_clear(ctx);
+    load("/app/given.js");
+    CHECK(holds("log.at(-1) === 'of the file'"));
+}
+
 static void keeps_no_commonjs_file_while_the_wrapper_is_replaced(void)
 {
     reset();
@@ -3465,7 +3571,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
 {
     reset();
     isBunTest = isolates = true;
-    lk_module_set_graph(ctx, 5, NULL);
+    lk_module_set_graph(ctx, 5, NULL, NULL);
     file("/app/graph.js", ESM, "log.push('one')");
     load("/app/graph.js");
     file("/app/graph.js", ESM, "log.push('two')");
@@ -3475,7 +3581,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     lk_module_clear(ctx);
     is_unchanged = false;
     load("/app/graph.js");
-    lk_module_set_graph(ctx, 0, NULL);
+    lk_module_set_graph(ctx, 0, NULL, NULL);
     CHECK(holds("log.join() === 'one,one,two'"));
 }
 
@@ -3617,6 +3723,10 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },
+    { "a require does not ask again for what was passed on", a_require_does_not_ask_again_for_what_was_passed_on },
+    { "a require asks a plugin that came after the import", a_require_asks_a_plugin_that_came_after_the_import },
+    { "an importer remembers that a plugin threw", an_importer_remembers_that_a_plugin_threw },
+    { "keeps the text of an answer for the next test file", keeps_the_text_of_an_answer_for_the_next_test_file },
     { "keeps no CommonJS file while the wrapper is replaced", keeps_no_commonjs_file_while_the_wrapper_is_replaced },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
     { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
