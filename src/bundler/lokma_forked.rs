@@ -5,6 +5,8 @@
 
 use bun_core::strings;
 
+use crate::bundle_v2::BundleV2;
+use crate::bundle_v2::bv2_impl::EntryPointModule;
 use crate::mal_prelude::*;
 
 const EXTENSIONS: [&[u8]; 8] = [
@@ -67,7 +69,7 @@ fn named_by(path: &[u8], text: &[u8], files: &mut Vec<Vec<u8>>) {
 }
 
 /// The files of code that the modules of `bundle` may `fork()`, whether the build has them already or not.
-pub(crate) fn named_files(bundle: &crate::BundleV2<'_>) -> Vec<Vec<u8>> {
+fn named_files(bundle: &BundleV2<'_>) -> Vec<Vec<u8>> {
     let mut files = Vec::new();
     if !crate::lokma_keeps::keeps_sources() || !bundle.transpiler.options.compile_mode.is_executable() {
         return files;
@@ -92,4 +94,40 @@ pub(crate) fn named_files(bundle: &crate::BundleV2<'_>) -> Vec<Vec<u8>> {
         }
     }
     files
+}
+
+impl BundleV2<'_> {
+    /// Makes entry points of the files that the modules of this build may `fork()`, until a round finds no new one.
+    pub(crate) fn enqueue_forked_files(&mut self) -> Result<(), crate::Error> {
+        loop {
+            let mut has_new = false;
+            for file in named_files(self) {
+                match self.enqueue_unmatched_entry_point(&file)? {
+                    EntryPointModule::New => has_new = true,
+                    EntryPointModule::Existing(index) if self.is_only_resolved(index) => {
+                        let slot = self.graph.entry_points.len() as u32;
+                        self.set_existing_entry_point(slot, index);
+                    }
+                    EntryPointModule::Existing(_) | EntryPointModule::None => {}
+                }
+            }
+            if !has_new {
+                return Ok(());
+            }
+            self.wait_for_parse();
+        }
+    }
+
+    /// Whether the module is no entry point and `require.resolve()` names it. Its path leads to nothing in an executable
+    /// unless it is one.
+    fn is_only_resolved(&self, index: u32) -> bool {
+        let entry_points = &self.graph.entry_points;
+        !entry_points.iter().any(|it| it.get() == index)
+            && self.graph.ast.items_import_records().iter().any(|records| {
+                records.as_slice().iter().any(|record| {
+                    record.kind == bun_ast::ImportKind::RequireResolve
+                        && record.source_index.get() == index
+                })
+            })
+    }
 }
