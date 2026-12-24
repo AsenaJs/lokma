@@ -454,8 +454,8 @@ impl Sealed {
         if trim.locales.is_some() {
             kept.push(KeptName::Languages);
         }
-        let (proof, program) = read_proof(output_files, format, &kept, flags, exec_argv);
-        match proof.into_obstacles().is_empty() {
+        let (obstacles, program) = read_proof(output_files, format, &kept, flags, exec_argv);
+        match obstacles.is_empty() {
             true => Sealed::AskedAndProven(program),
             false => Sealed::No { leaves_languages: leaves_languages(&program) },
         }
@@ -611,13 +611,13 @@ fn kept_for(
 }
 
 /// The program, and what stands in the way of the proof that no code arrives which the build has not seen.
-fn read_proof<'f>(
-    output_files: &'f [OutputFile],
+fn read_proof(
+    output_files: &[OutputFile],
     format: options::Format,
     kept: &[KeptName<'_>],
     flags: StandaloneFlags,
     exec_argv: &[u8],
-) -> (Proof<'f>, SealedProgram) {
+) -> (Vec<Obstacle>, SealedProgram) {
     let paths: Vec<Option<&[u8]>> = output_files
         .iter()
         .map(|file| is_run(file).then(|| bun_paths::without_leading_dot_slash(&file.dest_path)))
@@ -636,7 +636,7 @@ fn read_proof<'f>(
         proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
     }
     let program = read_program(output_files, format, kept, Some(&mut proof));
-    (proof, program)
+    (proof.into_obstacles(), program)
 }
 
 fn prove(
@@ -647,8 +647,7 @@ fn prove(
     exec_argv: &[u8],
 ) -> Sealed {
     let reads_bunfig = crate::cli::compile_command::trim_settings_of(flags, exec_argv, false).autoloads_bunfig;
-    let (proof, program) = read_proof(output_files, format, kept, flags, exec_argv);
-    let mut obstacles = proof.into_obstacles();
+    let (mut obstacles, program) = read_proof(output_files, format, kept, flags, exec_argv);
     obstacles.shared_sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
     if let Some(why) = kept_for(output_files, &obstacles, &mut map) {
