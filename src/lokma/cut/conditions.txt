@@ -21,7 +21,7 @@ always	^bun_http::async_http::load_env$|^uws_(loop_flush_pending_writes|get_loop
 #
 # These lie in crates that a line below leaves out.
 always	^bun_js_printer::can_print|bun_js_printer::error::|PendingConnect>::drain_resolved|^<?bun_jsc::posix_signal_handle|as bun_jsc::JsClass>::from_js|^<?bun_http::header|^createProcessObject$|^sqlite3_libversion$
-always	^<bun_uws_sys::h3::Endpoint>::stop$
+always	^<bun_uws_sys::h3::Endpoint>::(stop|app|listener)$
 always	^(bssl::)?(RAND_|OPENSSL_|CRYPTO_|ERR_|BCM_|SHA[0-9]|HMAC|SSL_(library_init|load_error_strings)|EVP_cleanup|EVP_(sha|md[45]|Digest|blake))
 always	^(bun_resolver::(fs|fs_full|dir_info|options|data_url|esm_failure)::|<bun_resolver::(fs|fs_full|dir_info|options|data_url)::)
 always	^bun_js_printer::(write_json_string|write_pre_quoted_string_inner)::|^bun_js_parser::lexer::range_of_identifier$|^<?bun_bundler::HTMLScanner::Output(Buffer|Sink)\b
@@ -58,7 +58,7 @@ p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?
 p:Bun.Image q:image	^<?&?\[?bun_(webp|image|png|jpeg|resize)[a-z_]*::|^<?bun_runtime::image::
 p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::
 build:options build:bunfig build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.XML p:Bun.YAML p:Bun.TOML p:Bun.JSON5 p:Bun.JSONC q:s3 q:S3Client	^<?&?\[?bun_parsers::(xml|yaml|toml|json5)
-p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_ms)$
+p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_ms|ms_to_dos_time)$
 p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:h3 q:http3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3

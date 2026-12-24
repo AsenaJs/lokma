@@ -289,11 +289,22 @@ for (const [condition, names] of [
   ],
   ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
-  ["always", ["<bun_uws_sys::h3::Endpoint>::stop"]],
+  [
+    "always",
+    [
+      "<bun_uws_sys::h3::Endpoint>::stop",
+      "<bun_uws_sys::h3::Endpoint>::app",
+      "<bun_uws_sys::h3::Endpoint>::listener",
+    ],
+  ],
   ["q:h3 q:http3 m:node:quic", ["<bun_uws_sys::h3::Endpoint>::listen", "uws_h3_app_close"]],
   [
     "p:Bun.Archive m:node:zlib",
-    ["bun_runtime::api::archive::error_to_js", "bun_runtime::api::archive::dos_time_to_ms"],
+    [
+      "bun_runtime::api::archive::error_to_js",
+      "bun_runtime::api::archive::dos_time_to_ms",
+      "bun_runtime::api::archive::ms_to_dos_time",
+    ],
   ],
   ["p:Bun.Archive", ["<bun_runtime::api::archive::Archive>::write_to_blob"]],
   [
