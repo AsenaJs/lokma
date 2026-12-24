@@ -37,6 +37,8 @@ extern intptr_t Bun__placeInRemovedCode[2];
 /// `src/jsc/embedded_modules.rs`. For a feature that a cut left out, the value of `--keep` that brings it back, or an empty
 /// text. NULL for any other feature. `UINT16_MAX` stands for code from disk.
 const char *Lokma__valueThatKeeps(uint16_t feature);
+/// `src/runtime/cli/lokma_start.rs`
+bool Lokma__wasTrimmedByItself(void);
 
 LkValue Bun__JSBoundFunction__boundThis(LkValue value)
 {
@@ -451,6 +453,9 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
     } else if (!described.is_trimmed) {
         const char *name = misc_name_to_keep(&described);
         length = asprintf(&message, "This executable was built without %.*s.%s%s", text_length, described.text, name ? " To keep it, build with --keep=" : "", name ? name : "");
+    } else if (Lokma__wasTrimmedByItself()) {
+        length = asprintf(&message, "%.*s was left out of this executable, because nothing in the program asks for it by name. A name known only at run time, as in object[key]() or eval(text), does not count. Build with --no-trim (trim: false in Bun.build()) to keep everything, or with --keep and its name to keep this.",
+            text_length, described.text);
     } else {
         length = asprintf(&message, "%.*s was removed by --trim because your code never uses it by name. A name known only at run time, as in object[key]() or eval(text), does not count. To keep it, %s%.*s%s",
             text_length, described.text,
@@ -544,6 +549,8 @@ __attribute__((noreturn)) void Bun__abortForRemovedFeature(uint16_t feature)
         _exit(70);
     }
     misc_write_error_text(described.is_trimmed ? " from this executable, but the program needs it." : ", but the program needs it.");
+    if (described.is_trimmed && Lokma__wasTrimmedByItself())
+        misc_write_error_text(" Build with --no-trim to keep everything.");
     if (described.removal == MISC_REMOVAL_REQUESTED) {
         misc_write_error_text(" It is listed in compile.trim.remove.\n");
         _exit(70);

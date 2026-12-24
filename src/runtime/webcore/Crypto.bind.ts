@@ -57,6 +57,7 @@ export const timingSafeEqual = b.fn(equal);
 
 export const Crypto = b.class({
   rustPath: "crate::webcore::crypto::Crypto",
+  removable: "CryptoObject",
   outlivesFeature: "accessorsOnly",
   construct: "illegal",
   proto: {

@@ -1,7 +1,7 @@
 import * as b from "../codegen/bindgen-lib.ts";
 import * as table from "../codegen/builtins/lib.ts";
 
-export default b.module({ rustPath: "crate::node_validators" });
+export default b.module({ rustPath: "crate::node_validators", removable: "NodeValidators" });
 
 type Operands = Record<string, b.Type>;
 type Uses = Record<string, readonly table.UseSpec[]>;

@@ -10,6 +10,7 @@ mod locales;
 mod model;
 mod plan;
 mod sealed;
+mod services;
 mod settings;
 mod summary;
 pub mod table;

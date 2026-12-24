@@ -1234,7 +1234,9 @@ bitflags::bitflags! {
         const RUNS_ONLY_COMPILED_CODE       = 1 << 17;
         /// The record of `lokma_entry_sources.rs` is there.
         const HAS_ENTRY_SOURCES             = 1 << 18;
-        // _padding: u13
+        /// The build was not told what to cut, so an error about a part that is missing names `--no-trim`.
+        const TRIMMED_BY_ITSELF             = 1 << 19;
+        // _padding: u12
     }
 }
 

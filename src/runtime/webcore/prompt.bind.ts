@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::webcore::prompt" });
+export default b.module({ rustPath: "crate::webcore::prompt", removable: "Dialogs" });
 
 /** `alert()` shows a message of its own. `alert(undefined)` shows "undefined". */
 const message = b.string.loose.utf8.ifPassed;

@@ -37,6 +37,7 @@ export const MessagePort = b.class({
 
 export const MessageChannel = b.class({
   rustPath: "crate::webcore::MessageChannel",
+  removable: "MessageChannel",
   webIDL: true,
   errorCodeIfCalled: "ERR_CONSTRUCT_CALL_REQUIRED",
   construct: { capability: "heap", passStructure: true, fresh: true },
@@ -108,6 +109,7 @@ export const MessageEvent = b.class({
 export const BroadcastChannelForInspect = b.dictionary({ name: b.any, active: b.bool }, { toJS: true });
 export const BroadcastChannel = b.class({
   rustPath: "crate::webcore::BroadcastChannelRef",
+  removable: "MessageChannel",
   rustTarget: "crate::webcore::BroadcastChannel",
   extends: EventTarget,
   webIDL: true,

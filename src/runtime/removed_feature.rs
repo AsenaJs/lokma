@@ -16,6 +16,16 @@ pub(crate) fn stand_in_for_removed_instance(
     Bun__createStandInForRemovedInstance(global, constructor)
 }
 
+/// What `process.dlopen` asks first. True with the error pending, if native addons are not in the executable.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__throwsWithoutNativeAddons(global: &JSGlobalObject) -> bool {
+    let is_removed = bun_removable_features::is_removed(Feature::NativeAddons);
+    if is_removed {
+        let _ = throw_for_removed_feature(global, Feature::NativeAddons);
+    }
+    is_removed
+}
+
 pub(crate) fn throw_for_removed_feature(global: &JSGlobalObject, feature: Feature) -> JsError {
     Bun__throwForRemovedFeature(global, feature.index());
     JsError::Thrown

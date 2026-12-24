@@ -55,6 +55,13 @@ const char *Lokma__valueThatKeeps(uint16_t feature)
     return value_that_keeps;
 }
 
+static bool trimmed_by_itself;
+
+bool Lokma__wasTrimmedByItself(void)
+{
+    return trimmed_by_itself;
+}
+
 static uint16_t last_code;
 
 LkValue Bun__createErrorWithCode(JSContext *context, uint16_t code, const BunString *message)
@@ -473,6 +480,11 @@ static void throws_for_a_removed_feature(void)
     CHECK(Bun__throwForRemovedFeature(ctx, 131) == LK_EMPTY);
     give("thrown", lk_own(ctx, JS_GetException(ctx)));
     CHECK(holds("thrown.message.endsWith('does not count. To keep it, add \"sql\" to compile.trim.allow in Bun.build().')"));
+    trimmed_by_itself = true;
+    CHECK(Bun__throwForRemovedFeature(ctx, 131) == LK_EMPTY);
+    trimmed_by_itself = false;
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown.code === 'ERR_FEATURE_REMOVED' && thrown.message === 'Bun.sql was left out of this executable, because nothing in the program asks for it by name. A name known only at run time, as in object[key]() or eval(text), does not count. Build with --no-trim (trim: false in Bun.build()) to keep everything, or with --keep and its name to keep this.'"));
 
     describe("s3: URLs", "s3", 1, false);
     CHECK(Bun__throwForRemovedFeature(ctx, 211) == LK_EMPTY);
@@ -584,6 +596,10 @@ static void ends_a_program_that_needs_removed_code(void)
     CHECK(output_of_abort(141, "BUN_OPTIONS", output, sizeof(output)) == 70);
     CHECK(!strcmp(output, "error: --trim removed the shell from this executable, but the program needs it. An option in BUN_OPTIONS may be the cause. If not, this is a bug in Bun. Please report it with this number: 141+0x1f-0x20\n"));
     Bun__placeInRemovedCode[0] = Bun__placeInRemovedCode[1] = 0;
+    trimmed_by_itself = true;
+    CHECK(output_of_abort(141, NULL, output, sizeof(output)) == 70);
+    trimmed_by_itself = false;
+    CHECK(!strcmp(output, "error: --trim removed the shell from this executable, but the program needs it. Build with --no-trim to keep everything. This is a bug in Bun. Please report it with this number: 141\n"));
     CHECK(output_of_abort(142, "BUN_BE_BUN", output, sizeof(output)) == 70);
     CHECK(!strcmp(output, "error: BUN_BE_BUN is set, but this executable doesn't include the shell. Run bun instead.\n"));
     describe("the shell", "shell", MISC_REMOVAL_REQUESTED, true);

@@ -18,7 +18,7 @@ static char places[1 << 16];
 
 static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~', [LK_USE_KEY] = '%' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~', [LK_USE_COMPUTED_CALL] = '#', [LK_USE_KEY] = '%' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
@@ -315,8 +315,9 @@ static void the_module_process_is_process(void)
         { "@node:net", "process.getBuiltinModule('node:process').getBuiltinModule('node:net')" },
         { "@node:net", "import * as p from 'node:process'; p.default.getBuiltinModule('node:net')" },
         { "*process", "import * as p from 'node:process'; log(p.default)" },
-        { "*process", "function own() { return import.meta.require('process') } export default x => own().getBuiltinModule(x)" },
-        { "*process", "function own() { return process.getBuiltinModule('node:process') } export default x => own().getBuiltinModule(x)" },
+        { "*process", "function own() { return import.meta.require('process') } export default x => log(own())" },
+        { "?", "function own() { return import.meta.require('process') } export default x => own().getBuiltinModule(x)" },
+        { "?", "function own() { return process.getBuiltinModule('node:process') } export default x => own().getBuiltinModule(x)" },
         { "*process", "const p = await import('node:process'); export default x => p.getBuiltinModule(x)" },
         { "*process", "export { default as p } from 'node:process'" },
         { "*process", "export * as p from 'process'" },
@@ -469,6 +470,338 @@ static void follows_what_may_be_require(void)
     }
     uses_of("(x ? __non_webpack_require__ : require)(name)");
     HAS("?");
+}
+
+static void knows_the_global_object_that_a_text_returns(void)
+{
+    static const char *const ways[] = {
+        "const root = Function('return this')(); root.crypto.randomUUID()",
+        "const root = Function('return this;')(); root.crypto.randomUUID()",
+        "const root = new Function('return this')(); root.crypto.randomUUID()",
+        "new Function('return globalThis')().crypto.randomUUID()",
+        "(0, eval)('this').crypto.randomUUID()",
+        "(void 0, eval)('(function() { return this; })()').crypto.randomUUID()",
+        "const make = Function('return this'); const root = make(); root.crypto.randomUUID()",
+        "function f() { try { return Function('return this;')() } catch (_) {} } function g() { return f() || (0, eval)('this') } const root = typeof globalThis === 'object' ? globalThis : g(); root.crypto.randomUUID()",
+        "const root = (() => globalThis)(); root.crypto.randomUUID()",
+    };
+    for (size_t i = 0; i < countof(ways); i++) {
+        uses_of(ways[i]);
+        HAS("=crypto.randomUUID");
+        HAS_NOT("*");
+        HAS_NOT("(Function");
+        HAS_NOT("(eval");
+        KEEPS_NOTHING_WHOLE();
+    }
+}
+
+static void sees_other_texts_as_code(void)
+{
+    static const Expected cases[] = {
+        { "(Function", "const root = Function('return 1')(); root.crypto.randomUUID()" },
+        { "(Function", "Function('return this', x)" },
+        { "(Function", "Function(x, 'return this')" },
+        { "(Function", "const F = Function; new F(x)" },
+        { "(Function", "const F = Function; new F('')(); new F('', 'return 1')" },
+        { "(eval", "(0, eval)('1')" },
+        { "(eval", "(0, eval)(x)" },
+        { "$eval", "eval('this')" },
+        { "*", "log(Function('return this')())" },
+        { "*", "log(Function('return this'))" },
+        { "*", "Function('return this').call(null)" },
+        { "*", "Function('return this').apply()" },
+        { "*", "function root() { return globalThis } log(root)" },
+        { "*", "function root() { return globalThis } log(root())" },
+        { "*", "function root() { return globalThis } log(new root())" },
+        { "*", "function root() { return globalThis } root.call().x" },
+        { "*", "export function root() { return globalThis }" },
+        { "*", "const o = { root() { return globalThis } }; o.root().x" },
+        { "*", "async function root() { return globalThis } (await root()).x" },
+        { "*", "function* root() { return globalThis } root().next().value.x" },
+        { "*Function", "function kind() { return Function } log(kind())" },
+        { "(Function", "function kind() { return Function } kind()('return 1')" },
+        { "(Function", "const id = x => x; id(Function)('return 1')" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
+static void knows_functions_that_do_nothing(void)
+{
+    static const char *const harmless[] = { "const F = Function; new F('')", "Function()", "new Function('')", "const P = Object.getPrototypeOf(Function); log(x === P)",
+        "Reflect.getPrototypeOf(Function) === x" };
+    for (size_t i = 0; i < countof(harmless); i++) {
+        uses_of(harmless[i]);
+        HAS("=Function");
+        HAS_NOT("(Function");
+        HAS_NOT("*Function");
+    }
+    uses_of("Object.getPrototypeOf(Function).constructor('return 1')");
+    HAS("(Function.prototype.constructor");
+    uses_of("const P = Object.getPrototypeOf(Function); log(P.constructor)");
+    HAS("*Function.prototype.constructor");
+}
+
+#define METADATA_HELPER "var meta = (k, v) => { if (typeof Reflect === 'object' && typeof Reflect.metadata === 'function') return Reflect.metadata(k, v); }; "
+
+static void lets_a_decorator_store_function_as_a_type(void)
+{
+    static const char *const programs[] = {
+        METADATA_HELPER "log([meta('design:type', Function)])",
+        METADATA_HELPER "log([meta('design:type', Function), meta('design:type', String), meta('design:returntype', Promise)])",
+        METADATA_HELPER "log([meta('design:paramtypes', [String, typeof Function === 'undefined' ? Object : Function])])",
+        METADATA_HELPER "log([meta('design:type', String), meta('design:paramtypes', [Function]), meta('design:returntype', undefined)])",
+        "Reflect.metadata('design:type', Function)(x)",
+        "Reflect.defineMetadata('design:type', Function, x)",
+        "const root = globalThis; if (typeof root.Reflect === 'undefined') { root.Reflect = x } Reflect.metadata('design:type', Function)(x)",
+        "const root = globalThis; if (typeof root.Reflect > 'u') root.Reflect = x; Reflect.metadata('design:type', Function)(x)",
+        "globalThis.Reflect = x; log(Object.getPrototypeOf(Function) === y)",
+        "var meta = (x && x.__metadata) || function (k, v) { return Reflect.metadata(k, v) }; log(meta('design:type', Function), meta('design:paramtypes', [Object, Function]))",
+        "import { meta } from './chunk.js'; log(meta('design:type', Function))",
+        "const types = [String, Function]; log(types.length)",
+        "const types = [Promise, Array, Object, Function]; export default t => types.includes(t) || types.indexOf(t) > 0",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        uses_of(programs[i]);
+        HAS("=Function");
+        HAS_NOT("(Function");
+        HAS_NOT("*Function");
+    }
+    uses_of_wrapped("var __metadata = (this && this.__metadata) || function (k, v) { return Reflect.metadata(k, v) }; log(__metadata('design:type', Function), __metadata('design:paramtypes', [Function]))");
+    HAS_NOT("*Function");
+}
+
+/// What stands behind a question whether `Reflect` is missing is read where the program may have taken it away.
+static void reads_what_runs_without_reflect(void)
+{
+    uses_of("if (typeof Reflect === 'undefined') Bun.serve(x)");
+    HAS_NOT("=Bun.serve");
+    static const Expected cases[] = {
+        { "=Bun.serve", "globalThis.Reflect = undefined; if (typeof Reflect === 'undefined') Bun.serve(x)" },
+        { "=Bun.serve", "if (typeof Reflect === 'undefined') Bun.serve(x); globalThis.Reflect = undefined" },
+        { "=Bun.serve", "function late() { if (typeof Reflect > 'u') Bun.serve(x) } globalThis.Reflect = undefined; late()" },
+        { "(eval", "globalThis.Reflect = undefined; if (typeof Reflect === 'undefined') (0, eval)(x)" },
+        { "=Bun.serve", "if (typeof Reflect !== 'undefined') Bun.serve(x)" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
+static bool counts_as_code(const char *program)
+{
+    uses_of(program);
+    return has("(Function") || has("*Function");
+}
+
+/// Here the reader is wrong and nobody can help it: `Function` comes back from where it was stored, or goes to somebody who
+/// calls it. The text runs then, and a part of the runtime that is gone names itself. `compile-defaults.test.ts` runs them.
+static void what_the_build_cannot_see(void)
+{
+    static const char *const programs[] = {
+        "Reflect.metadata('design:type', Function)(y); Reflect.getMetadata('design:type', y, 'a')(x)()",
+        "Object.defineProperty(Reflect, 'metadata', { value: (k, v) => v(x) }); Reflect.metadata('design:type', Function)",
+        "Object.assign(Reflect, { metadata: (k, v) => v(x) }); Reflect.metadata('design:type', Function)",
+        "Reflect.metadata(y, Function)",
+        "Reflect['meta' + y]('design:type', Function)",
+        "y('design:type', Function)",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        CHECK(!counts_as_code(programs[i]));
+        HAS("=Function");
+    }
+}
+
+static void sees_a_stored_function_that_may_be_called(void)
+{
+    static const Expected cases[] = {
+        { "(Function", "function meta(k, v) { return v('return 1') } meta('design:type', Function)" },
+        { "(Function", "function meta(k, v) { return new v(k) } meta('design:type', Function); meta('design:type', String)" },
+        { "*Function", "function meta(k, v) { log(v) } meta('design:type', Function); meta('design:type', String)" },
+        { "*Function", "function meta(k, v) { return v[0]('return 1') } meta('design:paramtypes', [Function])" },
+        { "*Function", "function meta(k, v) { for (const t of v) t('return 1') } meta('design:paramtypes', [String, Function])" },
+        { "*Function", "function meta(k, v) { v.map(t => t('return 1')) } meta('design:paramtypes', [String, Function])" },
+        { "*Function", "function meta() { log(arguments) } meta('design:type', Function)" },
+        { "*Function", "const types = [String, Function]; types.includes(types)" },
+        { "*Function", "const types = [String, Function]; export default t => types.find(x => x === t)" },
+        { "*Function", "const types = [String, Function]; log(types.includes, types)" },
+        { "*Function", "store('type', Function)" },
+        { "*Function", "store('design:type', Function, 1)" },
+        { "*Function", "store(x, [Function])" },
+        { "*Function", "new Map().set('type', Function).get(x)('return 1')" },
+        { "*Function", "export const types = [String, Function]" },
+        { "*Function", "export const type = x ? Function : String" },
+        { "*Function", "const type = x ? Function : String; type.prototype.constructor('return 1')" },
+        { "*Function", "Reflect.metadata = (k, v) => v(k); Reflect.metadata('design:type', Function)" },
+        { "*Function", "Reflect.metadata('mine', Function)(x)" },
+        { "*Function", "Reflect.defineMetadata('mine', Function, y); Reflect.getMetadata('mine', y)(x)()" },
+        { "*Function", "globalThis.Reflect = { metadata: (k, v) => v(x) }; Reflect.metadata('design:type', Function)" },
+        { "*Function", "if (typeof Reflect === 'object') globalThis.Reflect = { metadata: (k, v) => v(x) }; Reflect.metadata('design:type', Function)" },
+        { "*Function", "if (typeof Other === 'undefined') globalThis.Reflect = { metadata: (k, v) => v(x) }; Reflect.metadata('design:type', Function)" },
+        { "*Function", "if (typeof Reflect === 'undefined') log(1); else globalThis.Reflect = { metadata: (k, v) => v(x) }; Reflect.metadata('design:type', Function)" },
+        { "*Function", "Object.getPrototypeOf = f => f; Object.getPrototypeOf(Function)(x)()" },
+        { "*Function", "Reflect.getPrototypeOf = f => f; Reflect.getPrototypeOf(Function)(x)()" },
+        { "*Function", "globalThis.Object = { getPrototypeOf: f => f }; Object.getPrototypeOf(Function)(x)()" },
+        { "*Function", "class A { constructor() { return Function } } new A()(x)()" },
+        { "*Function", "class A { constructor() { return Function } } class B extends A { constructor() { super() } } new B()(x)()" },
+        { "*Bun", "class A { constructor() { return Bun } } new A().serve(x)" },
+        { "*Function.prototype", "const p = Object.getPrototypeOf(Function); p[y](x)()" },
+        { "*Function.prototype", "y(Object.getPrototypeOf(Function))" },
+        { "*Function.prototype", "y(new Function(''))" },
+        { "(Function.prototype.constructor", "new Function('').constructor(x)()" },
+        { "(Function.prototype.constructor", "Function().constructor(x)()" },
+        { "(Function.prototype.constructor", "new Function('')['constructor'](x)()" },
+        { "*Function", "Reflect.apply(Function, null, ['return 1'])" },
+        { "*Function", "const o = { type: [Function] }; log(o)" },
+        { "(Function", "const type = x ? Function : String; type('return 1')" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
+static const char zod_3_25[] = {
+#embed "uses/zod-3.25.js"
+    , 0
+};
+
+static const char zod_3_25_min[] = {
+#embed "uses/zod-3.25.min.js"
+    , 0
+};
+
+static const char zod_4_1[] = {
+#embed "uses/zod-4.1.js"
+    , 0
+};
+
+static const char zod_4_4[] = {
+#embed "uses/zod-4.4.js"
+    , 0
+};
+
+static const char zod_4_6[] = {
+#embed "uses/zod-4.6.js"
+    , 0
+};
+
+static const char zod_4_6_min[] = {
+#embed "uses/zod-4.6.min.js"
+    , 0
+};
+
+/// The generators of Zod (`uses/LICENSE-zod`), cut out of bundles of 3.25.76, 4.1.8, 4.4.3 and 4.6.7.
+static const char *const generators_of_zod[] = { zod_3_25, zod_3_25_min, zod_4_1, zod_4_4, zod_4_6, zod_4_6_min };
+
+/// `text` with the first `from` as `to`, and `behind` at the end. The caller frees it.
+static char *with_change(const char *text, const char *from, const char *to, const char *behind)
+{
+    const char *at = strstr(text, from);
+    CHECK(at != NULL);
+    if (!at)
+        return strdup(text);
+    size_t size = strlen(text) + strlen(to) + strlen(behind) + 1;
+    char *changed = malloc(size);
+    snprintf(changed, size, "%.*s%s%s%s", (int)(at - text), text, to, at + strlen(from), behind);
+    return changed;
+}
+
+static void knows_the_generator_of_zod(void)
+{
+    for (size_t i = 0; i < countof(generators_of_zod); i++) {
+        bool is_code = counts_as_code(generators_of_zod[i]);
+        CHECK(!is_code);
+        HAS("=Function");
+        if (is_code)
+            printf("     the shape of generator %zu of Zod is not in uses_generators\n", i);
+        char *both = with_change(generators_of_zod[i], "", "", "export const run = text => new Function(text)()");
+        CHECK(counts_as_code(both));
+        free(both);
+    }
+}
+
+typedef struct Change {
+    const char *from;
+    const char *to;
+    const char *behind;
+} Change;
+
+static void knows_no_changed_copy_of_the_generator(void)
+{
+    static const char *const programs[] = { zod_3_25, zod_4_1, zod_4_4, zod_4_6 };
+    static const Change changes[] = {
+        { "return JSON.stringify(str)", "return str", "" },
+        { "JSON.stringify(str)", "JSON.stringify(str).slice(1, -1)", "" },
+        { "function esc(str) {", "const esc = globalThis.esc; function unused(str) {", "" },
+        { "newResult[${k}]", "newResult[${key}]", "" },
+        { "", "", "esc = x => x" },
+        { "", "", "JSON.stringify = x => x" },
+        { "", "", "globalThis.JSON = { stringify: x => x }" },
+        { "", "", "Object.defineProperty(JSON, 'stringify', { value: x => x })" },
+        { "", "", "Object.assign(JSON, { stringify: x => x })" },
+        { "esc(key)", "key", "" },
+        { "doc.write(`const input = payload.value;`)", "doc.write(shape.text)", "" },
+        { "doc.write(`const input = payload.value;`)", "doc.write(`const input = payload.value; ${shape.text}`)", "" },
+        { "`key_${counter++}`", "`${key}`", "" },
+        { "this.content.push(line)", "this.content.push(line + globalThis.text)", "" },
+        { "new F(", "new F(globalThis.name, ", "" },
+        { "", "", "export { Doc }" },
+        { "", "", "log(Doc)" },
+        { "", "", "class Mine extends Doc {}; new Mine(['x']).compile()" },
+        { "", "", "const own = new Doc(['x']); own.write(globalThis.text); own.compile()" },
+        { "", "", "export const own = text => { const doc = new Doc(['x']); doc.write(text); return doc.compile() }" },
+        { "", "", "const Other = Doc; export const own = text => { const doc = new Other(['x']); doc.write(text); return doc.compile() }" },
+        { "", "", "Doc.prototype.write = function () { this.content.push(globalThis.text) }" },
+    };
+    for (size_t i = 0; i < countof(programs); i++)
+        for (size_t j = 0; j < countof(changes); j++) {
+            char *changed = with_change(programs[i], changes[j].from, changes[j].to, changes[j].behind);
+            bool is_code = counts_as_code(changed);
+            CHECK(is_code);
+            if (!is_code)
+                printf("     generator %zu with '%s' as '%s' and '%s' counts as known\n", i, changes[j].from, changes[j].to, changes[j].behind);
+            free(changed);
+        }
+}
+
+/// A user's template of nearly the same shape: it writes what it gets.
+static void a_template_of_the_program_is_code(void)
+{
+    static const char *const templates[] = {
+        "class Doc { constructor(args = []) { this.content = []; this.args = args } write(line) { this.content.push(line) } compile() { const F = Function; return new F(...this.args, this.content.join('\\n')) } } "
+        "export const render = lines => { const doc = new Doc(['data']); for (const line of lines) doc.write(`out += ${JSON.stringify(line)};`); return doc.compile() }",
+        "export const render = (names, text) => new Function(...names, `return function (data) { ${text} }`)()",
+        "const esc = JSON.stringify; export const render = key => Function('data', `return data[${esc(key)}]`)",
+    };
+    for (size_t i = 0; i < countof(templates); i++)
+        CHECK(counts_as_code(templates[i]));
+}
+
+/// Why the row of Zod is right: a key is a string in the text, also if it looks like code.
+static void a_key_of_zod_is_never_code(void)
+{
+    static const char check[] =
+        "var hits = 0; function hit() { hits++; return 'hit' }"
+        "const keys = ['a', '\"); hit(\"', '`${hit()}`', '${hit()}', \"'); hit('\", '\"]; hit(); [\"', '\\\\\"); hit(\"', '\\u2028hit()', '*/hit()/*', '\\n};hit();{', 'constructor', '\"); fetch(\"', '`${Bun.gzipSync}`'];"
+        "const shape = Object.fromEntries(keys.map(key => [key, { _zod: { run: payload => payload } }]));"
+        "const known = { value: { keys, allKeys: keys, symbolKeys: [], optionalKeys: new Set(keys.slice(0, 7)) } };"
+        "const answer = writer(known, {}, undefined)(shape)({ value: Object.fromEntries(keys.map(key => [key, key + '!'])), issues: [] }, {});"
+        "answer.issues.length === 0 && hits === 0 && Object.keys(answer.value).length === keys.length && keys.every(key => answer.value[key] === key + '!')";
+    for (size_t i = 0; i < countof(generators_of_zod); i++) {
+        char *script = with_change(generators_of_zod[i], "export function", "function", "");
+        char *body = with_change("(() => { @ })()", "@", script, "");
+        char *split = with_change(check, "answer.issues.length", "return answer.issues.length", "");
+        char *program = with_change(body, " })()", split, " })()");
+        JSValue result = JS_Eval(ctx, program, strlen(program), "zod.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(result) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(result));
+        if (JS_IsException(result)) {
+            JSValue error = JS_GetException(ctx);
+            const char *text = JS_ToCString(ctx, error);
+            printf("     generator %zu: %s\n", i, text);
+            JS_FreeCString(ctx, text);
+            JS_FreeValue(ctx, error);
+        }
+        JS_FreeValue(ctx, result);
+        free(script);
+        free(body);
+        free(split);
+        free(program);
+    }
 }
 
 static void finds_every_way_to_the_constructor_of_a_function(void)
@@ -695,6 +1028,24 @@ static void sees_options_that_are_written_out(void)
     CHECK(reads_options("Bun.serve({ port: 0, routes: { ['/' + x]: 1 } })"));
     CHECK(reads_options("console.log({ ...x })"));
     CHECK(reads_options("Bun.file(x)"));
+    CHECK(reads_options("fetch(x)"));
+    CHECK(reads_options("fetch(x, undefined)"));
+    CHECK(reads_options("fetch(x, { method: 'POST', body: y, headers: { a: z } })"));
+    CHECK(reads_options("const o = { method: 'POST' }; function f() { return fetch(x, o) } export default f"));
+}
+
+static void sees_a_method_that_is_called_by_a_computed_name(void)
+{
+    static const char *const texts[] = { "x[y]()", "x[y](1)", "x[y].call(x)", "x[y]?.apply(x, [])", "export default async (r, type) => await r[type]()" };
+    for (size_t i = 0; i < countof(texts); i++) {
+        uses_of(texts[i]);
+        HAS("#");
+    }
+    static const char *const others[] = { "x.y()", "x['y']()", "x[1]()", "x[y]" };
+    for (size_t i = 0; i < countof(others); i++) {
+        uses_of(others[i]);
+        HAS_NOT("#");
+    }
 }
 
 static void says_where_options_cannot_be_read(void)
@@ -723,6 +1074,13 @@ static void says_where_options_cannot_be_read(void)
         uses_of(texts[i]);
         CHECK(strstr(report, "~Bun.") != NULL);
     }
+    static const char *const calls_of_fetch[] = { "fetch(x, y)", "fetch(x, { ...y })", "const get = fetch; get(x, y)", "globalThis.fetch(x, y)" };
+    for (size_t i = 0; i < countof(calls_of_fetch); i++) {
+        uses_of(calls_of_fetch[i]);
+        CHECK(strstr(report, "~fetch;") != NULL);
+    }
+    uses_of("Bun.fetch(x, y)");
+    CHECK(strstr(report, "~Bun.fetch;") != NULL);
     uses_of("let x;\n\nBun.serve(x)");
     CHECK(strstr(places, "~Bun.serve:3;") != NULL);
 }
@@ -810,11 +1168,23 @@ RUN_TESTS({ "a listener for an unknown event is told", a_listener_for_an_unknown
     { "says what is called", says_what_is_called },
     { "says where text is run", says_where_text_is_run },
     { "follows what may be require", follows_what_may_be_require },
+    { "knows the global object that a text returns", knows_the_global_object_that_a_text_returns },
+    { "sees other texts as code", sees_other_texts_as_code },
+    { "knows functions that do nothing", knows_functions_that_do_nothing },
+    { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
+    { "reads what runs without Reflect", reads_what_runs_without_reflect },
+    { "what the build cannot see", what_the_build_cannot_see },
+    { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
+    { "knows the generator of Zod", knows_the_generator_of_zod },
+    { "knows no changed copy of the generator", knows_no_changed_copy_of_the_generator },
+    { "a template of the program is code", a_template_of_the_program_is_code },
+    { "a key of Zod is never code", a_key_of_zod_is_never_code },
     { "finds every way to the constructor of a function", finds_every_way_to_the_constructor_of_a_function },
     { "says where a name stands", says_where_a_name_stands },
     { "a regular expression uses its class", a_regular_expression_uses_its_class },
     { "sees options that are written out", sees_options_that_are_written_out },
     { "says where options cannot be read", says_where_options_cannot_be_read },
+    { "sees a method that is called by a computed name", sees_a_method_that_is_called_by_a_computed_name },
     { "a program without a language asks for none", a_program_without_a_language_asks_for_none },
     { "a fixed tag is named", a_fixed_tag_is_named },
     { "a language that is known at run time can be any", a_language_that_is_known_at_run_time_can_be_any })

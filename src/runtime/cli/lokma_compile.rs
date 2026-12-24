@@ -32,7 +32,7 @@ use crate::cli::compile_options::{self, OptionError};
 /// `--pack` of this process's build.
 static PACKS: AtomicBool = AtomicBool::new(false);
 
-/// The `flags_of_aot` of this process's build.
+/// The `flags_of_aot` of this process's build, and whether it trims without being told to.
 static AOT_FLAGS: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
@@ -294,6 +294,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         }
         Ok(Choice::Trims) => {
             trim_by_default(&mut options.trim);
+            AOT_FLAGS.fetch_or(StandaloneFlags::TRIMMED_BY_ITSELF.bits(), Ordering::Relaxed);
             if !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
                 LEAVES_BUNFIG_OUT.store(is_bunfig_left_to_us, Ordering::Relaxed);
@@ -404,6 +405,7 @@ pub(crate) fn apply_api_defaults(
         lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims);
     if trims {
         trim_by_default(&mut compile.trim);
+        compile.aot_flags |= StandaloneFlags::TRIMMED_BY_ITSELF;
     }
     if !says_bunfig && (trims || compile.trim.sealed) {
         compile.autoload_bunfig = false;
@@ -564,9 +566,10 @@ impl Sealed {
             Sealed::KeepsCommandLine { .. } => false,
         };
         let mut used = UsedFeatures::with_cause(UnseenCodeCause::ProgramNotCompiled);
-        if !leaves_languages {
+        let languages = (!leaves_languages).then_some(Feature::IntlLanguages);
+        for feature in languages.into_iter().chain([Feature::PackageFiles]) {
             used.features.push(UsedFeature {
-                feature: Feature::IntlLanguages,
+                feature,
                 witness: None,
                 is_named: true,
             });
@@ -909,9 +912,11 @@ unsafe extern "C" fn note_use(
         2 => (Some(ProgramUse::Module(name)), Some(Seen::Module(name))),
         3 => (Some(ProgramUse::AnyModule), Some(Seen::AnyModule)),
         4 => (None, Some(Seen::AnyImport)),
-        5 | 9 | 10 | 12 => (None, None),
-        7 => (None, Some(Seen::Call(name))),
+        5 | 10 | 12 => (None, None),
+        7 => (Some(ProgramUse::Call(name)), Some(Seen::Call(name))),
         8 => (None, Some(Seen::RunsText(name))),
+        9 => (Some(ProgramUse::UnreadOptions(name)), None),
+        11 => (Some(ProgramUse::ComputedCall), None),
         _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),
     };
     reading.words.note(kind, name);

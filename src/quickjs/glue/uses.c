@@ -1,5 +1,6 @@
 #include "../compiled.h"
 #include "../uses.h"
+#include "uses_generators.h"
 
 #define USES_DEEPEST_PATH 4
 
@@ -14,13 +15,16 @@ typedef enum UsesKind {
     USES_OTHER,
     USES_PATH,
     USES_MIXED,
+    USES_MAKER,
     USES_CATCH,
 } UsesKind;
 
 /// What is known about a value: its kind, and the number of its text, list, method, function, object or path. `USES_PLAIN` is a
 /// symbol, a number or `undefined`, which as a key names nothing that can be cut, and as a language asks for none.
 /// `USES_LIST` is an array of constant texts, `USES_METHOD` a method that takes a language, of an object without a path.
-/// The number 1 of `USES_OTHER` is a member under a name that is not known. The kinds are in the order in which knowledge
+/// The number 1 of `USES_OTHER` is a member under a name that is not known. `USES_MAKER` is the global `Function` among
+/// other values, an array that has it (the number 1), or a class that may be one of `uses_generators` (from 2 on, see
+/// `UsesCandidate`). To call it, or to hand it to somebody who may, is to use `Function`. The kinds are in the order in which knowledge
 /// gets lost, so a variable changes a few times at most.
 typedef struct UsesValue {
     uint8_t kind;
@@ -121,6 +125,7 @@ struct UsesFrame {
     uint32_t index;
     bool is_open;
     bool reads_all_arguments;
+    UsesValue returned;
 };
 
 /// Finds an entry of a list by two numbers that say which it is. A slot holds the place in the list and one more, or 0.
@@ -129,6 +134,17 @@ typedef struct UsesIndex {
     uint32_t size;
     uint32_t count;
 } UsesIndex;
+
+/// A class whose method makes code from text, which may be one of `uses_generators`.
+typedef struct UsesCandidate {
+    /// The instruction that makes the class, and where its last method is behind it.
+    UsesPlace made_at;
+    uint32_t end;
+    /// The method that calls `Function`.
+    JSFunctionBytecode *method;
+    bool gets_away;
+    bool is_known;
+} UsesCandidate;
 
 typedef struct UsesReader {
     JSContext *ctx;
@@ -184,6 +200,16 @@ typedef struct UsesReader {
     bool lets_method_name_go;
     bool calls_unknown_member;
     UsesPlace unknown_member_at;
+    bool calls_computed_name;
+    UsesPlace computed_call_at;
+    /// `Function` went to a function of `Reflect`, or of `Object`, that does not call it.
+    bool trusts_reflect;
+    bool trusts_object;
+    UsesPlace trusted_at;
+    UsesCandidate *candidates;
+    uint32_t candidate_count;
+    /// The first reading looks whether the candidates are known, the second goes by what it found.
+    bool looks_for_known;
 } UsesReader;
 
 typedef struct UsesState {
@@ -468,13 +494,16 @@ static void uses_assign(UsesReader *reader, UsesValue *place, UsesValue value)
     reader->is_changed = true;
 }
 
-/// From here on anybody may call the function, with anything.
+static void uses_let_go(UsesReader *reader, UsesValue value);
+
+/// From here on anybody may call the function, with anything, and gets what it returns.
 static void uses_open(UsesReader *reader, UsesFrame *frame)
 {
     if (frame->is_open)
         return;
     frame->is_open = true;
     reader->is_changed = true;
+    uses_let_go(reader, frame->returned);
     for (int i = 0; i < frame->code->arg_count; i++)
         uses_assign(reader, &frame->locals[i], uses_other());
 }
@@ -488,10 +517,49 @@ static void uses_open_object(UsesReader *reader, UsesValue value)
     reader->is_changed = true;
 }
 
+static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name);
+static bool uses_path_is(const UsesReader *reader, UsesValue value, uint32_t parent, const char *name);
+
+static UsesCandidate *uses_candidate_of(const UsesReader *reader, UsesValue value)
+{
+    return value.kind == USES_MAKER && value.index >= 2 ? &reader->candidates[value.index - 2] : NULL;
+}
+
+/// Whether the instruction at hand is in the method of a candidate that may be, or is, known.
+static bool uses_is_in_known_generator(const UsesReader *reader)
+{
+    for (uint32_t i = 0; i < reader->candidate_count; i++)
+        if (reader->candidates[i].method == reader->here.code)
+            return reader->looks_for_known || reader->candidates[i].is_known;
+    return false;
+}
+
+static UsesValue uses_path_of_maker(UsesReader *reader)
+{
+    JSAtom name = JS_NewAtom(reader->ctx, "Function");
+    UsesValue maker = uses_member(reader, USES_ROOT, name);
+    JS_FreeAtom(reader->ctx, name);
+    return maker;
+}
+
+static bool uses_may_make_code(const UsesReader *reader, UsesValue value)
+{
+    return value.kind == USES_MAKER || uses_path_is(reader, value, USES_ROOT, "Function");
+}
+
 /// The value goes to where the reader does not follow it.
 static void uses_let_go(UsesReader *reader, UsesValue value)
 {
     uses_open_object(reader, value);
+    UsesCandidate *candidate = uses_candidate_of(reader, value);
+    if (candidate) {
+        candidate->gets_away = true;
+        return;
+    }
+    if (uses_may_make_code(reader, value) && uses_is_in_known_generator(reader))
+        return;
+    if (value.kind == USES_MAKER)
+        value = uses_path_of_maker(reader);
     if (value.kind == USES_PATH) {
         reader->paths[value.index].is_whole = true;
         uses_note_first(&reader->paths[value.index].whole_at, reader->here);
@@ -574,13 +642,21 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
         uses_let_go(reader, is_first ? b : a);
         return is_first ? a : b;
     }
+    if (a.kind == USES_CATCH || b.kind == USES_CATCH)
+        reader->lost = "a handler and a value meet";
+    bool is_among_others = a.kind == USES_MAKER || b.kind == USES_MAKER || a.kind == USES_MIXED || b.kind == USES_MIXED || a.kind == b.kind;
+    if (is_among_others && (uses_may_make_code(reader, a) || uses_may_make_code(reader, b))) {
+        if (!uses_may_make_code(reader, a) || uses_candidate_of(reader, a))
+            uses_let_go(reader, a);
+        if (!uses_may_make_code(reader, b) || uses_candidate_of(reader, b))
+            uses_let_go(reader, b);
+        return (UsesValue){ USES_MAKER, 0 };
+    }
     if (a.kind == USES_MIXED || b.kind == USES_MIXED || (a.kind == USES_PATH && b.kind == USES_PATH)) {
         uses_let_go(reader, a);
         uses_let_go(reader, b);
         return (UsesValue){ USES_MIXED, 0 };
     }
-    if (a.kind == USES_CATCH || b.kind == USES_CATCH)
-        reader->lost = "a handler and a value meet";
     if (a.kind != USES_PATH)
         uses_let_go(reader, a);
     if (b.kind != USES_PATH)
@@ -607,17 +683,26 @@ static UsesValue uses_object(UsesReader *reader)
     return (UsesValue){ USES_OBJECT, reader->object_count++ };
 }
 
-/// The functions whose options say which parts of the runtime they need.
-static bool uses_takes_options(const UsesReader *reader, UsesValue function)
+/// Which argument has the options, for a function whose options say which parts of the runtime it needs. -1 for any other.
+static int uses_place_of_options(const UsesReader *reader, UsesValue function)
 {
     static const char *const names[] = { "serve", "listen", "connect" };
     if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
-        return false;
-    UsesValue holder = uses_path(reader->paths[function.index].parent);
-    for (size_t i = 0; uses_path_is(reader, holder, USES_ROOT, "Bun") && i < countof(names); i++)
-        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, names[i]))
-            return true;
-    return false;
+        return -1;
+    uint32_t parent = reader->paths[function.index].parent;
+    JSAtom name = reader->paths[function.index].name;
+    bool is_of_bun = uses_path_is(reader, uses_path(parent), USES_ROOT, "Bun");
+    if ((is_of_bun || parent == USES_ROOT) && uses_atom_is(reader->ctx, name, "fetch"))
+        return 1;
+    for (size_t i = 0; is_of_bun && i < countof(names); i++)
+        if (uses_atom_is(reader->ctx, name, names[i]))
+            return 0;
+    return -1;
+}
+
+static bool uses_takes_options(const UsesReader *reader, UsesValue function)
+{
+    return uses_place_of_options(reader, function) >= 0;
 }
 
 static void uses_note_options(UsesReader *reader, UsesValue function, UsesValue value)
@@ -625,7 +710,9 @@ static void uses_note_options(UsesReader *reader, UsesValue function, UsesValue 
     for (uint32_t i = 0; i < reader->option_count; i++) {
         UsesOptions *known = &reader->options[i];
         if (known->at.code == reader->here.code && known->at.position == reader->here.position && known->path == function.index) {
-            if (known->value.kind != value.kind || known->value.index != value.index)
+            if (known->value.kind == USES_NOTHING)
+                known->value = value;
+            else if (known->value.kind != value.kind || known->value.index != value.index)
                 known->value = uses_other();
             return;
         }
@@ -730,6 +817,10 @@ static bool uses_hands_out_modules(const UsesReader *reader, uint32_t path)
 /// A function that loads modules is called with `argument`, or handed on.
 static void uses_call(UsesReader *reader, UsesValue function, UsesValue argument)
 {
+    if (uses_candidate_of(reader, function) || (uses_may_make_code(reader, function) && uses_is_in_known_generator(reader)))
+        return;
+    if (function.kind == USES_MAKER)
+        function = uses_path_of_maker(reader);
     if (function.kind != USES_PATH)
         return;
     reader->paths[function.index].is_called = true;
@@ -824,7 +915,8 @@ static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue functio
 
 /// The value under a constant name. The prototype of a function stands for the function: both lead to the same
 /// `constructor`. A method that takes a language and is called by `call`, `apply` or `bind` can get any, and so can
-/// whatever is read as `Intl` from an object that the reader does not know.
+/// whatever is read as `Intl` from an object that the reader does not know. An array of types that is asked whether it has one
+/// hands none out.
 static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
 {
     if (name == reader->atoms[USES_CALL] || name == reader->atoms[USES_APPLY] || name == reader->atoms[USES_BIND]) {
@@ -833,8 +925,15 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
         if (uses_is_unknown_member(object)) {
             reader->calls_unknown_member = true;
             uses_note_first(&reader->unknown_member_at, reader->here);
+            reader->calls_computed_name = true;
+            uses_note_first(&reader->computed_call_at, reader->here);
         }
     }
+    bool only_compares = object.kind == USES_MAKER && object.index == 1 && (uses_atom_is(reader->ctx, name, "includes") || uses_atom_is(reader->ctx, name, "indexOf"));
+    if (only_compares)
+        return uses_plain();
+    if (object.kind == USES_MAKER)
+        uses_let_go(reader, object);
     if (object.kind == USES_PATH)
         return uses_member(reader, object.index, name);
     if (name == reader->atoms[USES_INTL] && object.kind != USES_NOTHING)
@@ -873,6 +972,8 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
         if (is_text)
             *value = uses_field(walk->reader, object, walk->reader->texts[key.index]);
     }
+    if (object.kind == USES_MAKER)
+        uses_let_go(walk->reader, object);
     if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
         uses_let_go(walk->reader, object);
     if (key.kind == USES_NOTHING || key.kind == USES_PLAIN)
@@ -897,8 +998,11 @@ static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue 
         return;
     }
     UsesValue member = uses_member(walk->reader, object.index, name);
-    if (member.kind == USES_PATH)
-        walk->reader->paths[member.index].is_written = true;
+    if (member.kind != USES_PATH)
+        return;
+    UsesPath *path = &walk->reader->paths[member.index];
+    walk->reader->is_changed |= !path->is_written && uses_path_is(walk->reader, member, USES_ROOT, "Reflect");
+    path->is_written = true;
 }
 
 typedef struct UsesArguments {
@@ -916,6 +1020,109 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
     if (count > 1)
         arguments.second = *uses_top(walk, count - 2);
     return arguments;
+}
+
+/// What is known about code that is made from a constant text, or run from one.
+typedef enum UsesCode {
+    USES_CODE_FROM_ANYWHERE,
+    USES_CODE_WITHOUT_EFFECT,
+    USES_CODE_FOR_GLOBAL_OBJECT,
+} UsesCode;
+
+/// Libraries ask for the global object in this way where they do not know its name.
+static bool uses_returns_global_object(const UsesReader *reader, JSAtom body)
+{
+    static const char *const bodies[] = { "return this", "return this;", "return globalThis", "return globalThis;" };
+    for (size_t i = 0; i < countof(bodies); i++)
+        if (uses_atom_is(reader->ctx, body, bodies[i]))
+            return true;
+    return false;
+}
+
+/// `Function("return this")` is a path below `Function`, and this says whether `path` is one.
+static bool uses_gives_global_object(const UsesReader *reader, uint32_t path)
+{
+    return path >= USES_FIRST_NAMED && uses_path_is(reader, uses_path(reader->paths[path].parent), USES_ROOT, "Function")
+        && uses_returns_global_object(reader, reader->paths[path].name);
+}
+
+static UsesCode uses_code_of(const UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    static const char *const values[] = { "this", "globalThis", "(function() { return this; })()", "(function () { return this; })()",
+        "(function(){return this})()", "(function(){return this;})()", "(function() { return this })()", "(function () { return this })()" };
+    bool is_text = arguments.count == 1 && arguments.first.kind == USES_TEXT;
+    JSAtom text = is_text ? reader->texts[arguments.first.index] : JS_ATOM_NULL;
+    if (uses_path_is(reader, function, USES_ROOT, "Function")) {
+        if (arguments.count == 0 || (is_text && text == JS_ATOM_empty_string))
+            return USES_CODE_WITHOUT_EFFECT;
+        return is_text && uses_returns_global_object(reader, text) ? USES_CODE_FOR_GLOBAL_OBJECT : USES_CODE_FROM_ANYWHERE;
+    }
+    if (is_text && uses_path_is(reader, function, USES_ROOT, "eval"))
+        for (size_t i = 0; i < countof(values); i++)
+            if (uses_atom_is(reader->ctx, text, values[i]))
+                return USES_CODE_FOR_GLOBAL_OBJECT;
+    return USES_CODE_FROM_ANYWHERE;
+}
+
+/// Notes a call, except for one that runs a text which the reader knows.
+static void uses_call_with(UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    if (uses_code_of(reader, function, arguments) == USES_CODE_FROM_ANYWHERE)
+        uses_call(reader, function, arguments.first);
+}
+
+/// The prototype of `Function`. A function without any code of its own is as good: both have the same `constructor`.
+static UsesValue uses_prototype_of_function(UsesReader *reader)
+{
+    return uses_member(reader, uses_path_of_maker(reader).index, reader->atoms[USES_PROTOTYPE]);
+}
+
+/// What a call without `new` gives.
+static UsesValue uses_answer(UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    if (uses_code_of(reader, function, arguments) == USES_CODE_WITHOUT_EFFECT)
+        return uses_prototype_of_function(reader);
+    if (uses_code_of(reader, function, arguments) == USES_CODE_FOR_GLOBAL_OBJECT) {
+        bool makes_function = uses_path_is(reader, function, USES_ROOT, "Function");
+        return makes_function ? uses_member(reader, function.index, reader->texts[arguments.first.index]) : uses_path(USES_ROOT);
+    }
+    if (function.kind == USES_PATH && uses_gives_global_object(reader, function.index))
+        return uses_path(USES_ROOT);
+    if (arguments.count > 0 && uses_is_get_prototype_of(reader, function) && uses_path_is(reader, arguments.first, USES_ROOT, "Function"))
+        return uses_prototype_of_function(reader);
+    if (function.kind == USES_FUNCTION && reader->frames[function.index]->code->func_kind == JS_FUNC_NORMAL)
+        return reader->frames[function.index]->returned;
+    return uses_result(reader, function, arguments.first);
+}
+
+/// A function that is known by itself gives its value to whoever calls it.
+static void uses_return(UsesWalk *walk, UsesValue value)
+{
+    UsesFrame *frame = walk->frame;
+    if (frame->is_open || frame->code->func_kind != JS_FUNC_NORMAL)
+        uses_let_go(walk->reader, value);
+    else
+        uses_assign(walk->reader, &frame->returned, value);
+}
+
+/// Whether `function` is one that stores the type of a decorated member under `key`: `Reflect.metadata`,
+/// `Reflect.defineMetadata`, or a helper of a compiler, which gets the name of the type first. A key that is not known counts
+/// as one for the two of `Reflect`, since the helper hands on what it gets. The helpers of TypeScript look
+/// for one of the program before their own, so nobody knows them by name.
+static bool uses_stores_types(const UsesReader *reader, UsesValue function, int count, UsesValue key)
+{
+    static const char *const names[] = { "design:type", "design:paramtypes", "design:returntype" };
+    if (function.kind == USES_FUNCTION)
+        return false;
+    bool is_type = false;
+    for (size_t i = 0; key.kind == USES_TEXT && i < countof(names); i++)
+        is_type |= uses_atom_is(reader->ctx, reader->texts[key.index], names[i]);
+    if (function.kind == USES_PATH && function.index >= USES_FIRST_NAMED) {
+        const UsesPath *path = &reader->paths[function.index];
+        if (uses_path_is(reader, uses_path(path->parent), USES_ROOT, "Reflect"))
+            return (is_type || key.kind != USES_TEXT) && (uses_atom_is(reader->ctx, path->name, "metadata") || uses_atom_is(reader->ctx, path->name, "defineMetadata"));
+    }
+    return count == 2 && is_type;
 }
 
 /// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
@@ -970,17 +1177,31 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
         language = method == USES_LOCALE_COMPARE;
     else if (function.kind == USES_PATH && (uses_takes_locales(reader, function.index) || uses_is_supported_locales_of(reader, function.index)))
         language = 0;
+    int place_of_options = uses_place_of_options(reader, function);
+    bool stores_types = count > 1 && uses_stores_types(reader, function, count, *uses_top(walk, count - 1));
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
         if (i == 1)
             second = value;
         else if (i == 0 && count > 1)
             uses_note_event(reader, function, value, second);
+        if (i == 0 && uses_path_is(reader, value, USES_ROOT, "Function") && uses_is_get_prototype_of(reader, function)) {
+            bool is_of_object = uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "Object");
+            reader->trusts_object |= is_of_object;
+            reader->trusts_reflect |= !is_of_object;
+            uses_note_first(&reader->trusted_at, reader->here);
+            continue;
+        }
+        if (stores_types && i == 1 && uses_may_make_code(reader, value)) {
+            reader->trusts_reflect = true;
+            uses_note_first(&reader->trusted_at, reader->here);
+            continue;
+        }
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
-        if (takes_options && i == 0)
+        if (takes_options && i == place_of_options)
             uses_note_options(reader, function, value);
-        if (takes_options && i == 0 && value.kind == USES_OBJECT)
+        if (takes_options && i == place_of_options && value.kind == USES_OBJECT)
             continue;
         bool is_read_only = value.kind == USES_LIST && (i == language || (function.kind == USES_NOTHING && i < 2));
         if ((!called || called->reads_all_arguments) && !is_read_only)
@@ -993,6 +1214,10 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
 /// `function` is called, with a spread argument list if `is_spread`.
 static void uses_ask_for_locales(UsesReader *reader, UsesValue function, UsesArguments arguments, bool is_spread)
 {
+    if (uses_is_unknown_member(function)) {
+        reader->calls_computed_name = true;
+        uses_note_first(&reader->computed_call_at, reader->here);
+    }
     if (uses_is_unknown_member(function) && (arguments.count || is_spread)) {
         reader->calls_unknown_member = true;
         uses_note_first(&reader->unknown_member_at, reader->here);
@@ -1009,15 +1234,20 @@ static UsesValue uses_array(UsesWalk *walk, int count)
     UsesReader *reader = walk->reader;
     uint32_t *texts = uses_allocate(count, sizeof(*texts));
     bool is_list = true;
+    bool has_maker = false;
     for (int i = 0; i < count; i++) {
-        UsesValue value = *uses_top(walk, count - 1 - i);
-        is_list &= value.kind == USES_TEXT;
-        texts[i] = value.index;
+        UsesValue *value = uses_top(walk, count - 1 - i);
+        is_list &= value->kind == USES_TEXT;
+        texts[i] = value->index;
+        if (uses_may_make_code(reader, *value)) {
+            has_maker = true;
+            *value = uses_plain();
+        }
     }
     uses_take_arguments(walk, count, uses_other());
     if (!is_list) {
         free(texts);
-        return uses_other();
+        return has_maker ? (UsesValue){ USES_MAKER, 1 } : uses_other();
     }
     uint32_t index = 0;
     while (index < reader->list_count && (reader->lists[index].made_at.code != reader->here.code || reader->lists[index].made_at.position != reader->here.position))
@@ -1042,6 +1272,8 @@ static UsesValue uses_array(UsesWalk *walk, int count)
 static void uses_call_method(UsesWalk *walk, UsesValue receiver, UsesValue function)
 {
     UsesReader *reader = walk->reader;
+    if (receiver.kind == USES_MAKER && function.kind == USES_PLAIN)
+        return;
     if (receiver.kind != USES_PATH) {
         uses_let_go(reader, receiver);
         return;
@@ -1061,8 +1293,11 @@ static void uses_let_go_of_function(UsesReader *reader, UsesValue function)
         uses_let_go(reader, function);
 }
 
+/// The function that the code makes. The constructor of a class comes as a constant, and everybody can call it.
 static UsesValue uses_function(UsesWalk *walk, JSValueConst code)
 {
+    if (JS_VALUE_GET_TAG(code) != JS_TAG_FUNCTION_BYTECODE)
+        return uses_other();
     int64_t found = uses_find_in_index(walk->reader, &walk->reader->frame_index, (uintptr_t)JS_VALUE_GET_PTR(code), (uintptr_t)walk->frame, uses_numbers_of_frame);
     return found < 0 ? uses_other() : (UsesValue){ USES_FUNCTION, (uint32_t)found };
 }
@@ -1139,6 +1374,24 @@ static void uses_check_constructor(UsesWalk *walk, int position, UsesValue objec
         uses_runs_text(walk->reader, "the constructor of a function");
 }
 
+/// `if (typeof Reflect === "undefined")`, also as `typeof Reflect > "u"`, asks for something that is always there. A polyfill
+/// writes its own `Reflect` behind it. Where the program writes it elsewhere too, the answer is open. Gives the place of the jump, whose way is the only one, or -1 for anything else.
+static int uses_jump_over_missing_reflect(const UsesReader *reader, const JSFunctionBytecode *code, int position, UsesValue asked)
+{
+    const uint8_t *at = code->byte_code_buf + position;
+    int next = position + short_opcode_info(at[0]).size;
+    if (!uses_path_is(reader, asked, USES_ROOT, "Reflect") || reader->paths[asked.index].is_written)
+        return -1;
+    if (at[0] == OP_typeof) {
+        const uint8_t *text = code->byte_code_buf + next;
+        if (next + 6 >= code->byte_code_len || text[0] != OP_push_atom_value || !uses_atom_is(reader->ctx, get_u32(text + 1), "u") || text[5] != OP_gt)
+            return -1;
+        next += 6;
+    }
+    bool is_jump = next < code->byte_code_len && (code->byte_code_buf[next] == OP_if_false || code->byte_code_buf[next] == OP_if_false8);
+    return is_jump ? next : -1;
+}
+
 /// Runs the instruction at `position` on the model. False if the next one in the text is not reached from it.
 /// Whoever writes to the `arguments` of a sloppy function writes to its parameters.
 static bool uses_step(UsesWalk *walk, int position)
@@ -1198,11 +1451,14 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_push_atom_value:
         uses_push(walk, uses_text(reader, get_u32(at + 1)));
         return true;
-    case OP_push_const:
-        uses_push(walk, uses_constant(reader, code->cpool[get_u32(at + 1)]));
+    case OP_push_empty_string:
+        uses_push(walk, uses_text(reader, JS_ATOM_empty_string));
         return true;
+    case OP_push_const:
     case OP_push_const8:
-        uses_push(walk, uses_constant(reader, code->cpool[at[1]]));
+        object = uses_function(walk, code->cpool[operation == OP_push_const ? get_u32(at + 1) : at[1]]);
+        uses_let_go(reader, object);
+        uses_push(walk, uses_constant(reader, code->cpool[operation == OP_push_const ? get_u32(at + 1) : at[1]]));
         return true;
     case OP_push_this:
         uses_push(walk, code->is_strict_mode ? uses_other() : uses_path(USES_ROOT));
@@ -1305,7 +1561,17 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
 
     case OP_typeof:
-    case OP_typeof_is_undefined:
+    case OP_typeof_is_undefined: {
+        int jump = uses_jump_over_missing_reflect(reader, code, position, *uses_top(walk, 0));
+        if (jump >= 0) {
+            const uint8_t *jump_at = code->byte_code_buf + jump;
+            uses_pop(walk);
+            uses_arrive(walk, jump + uses_offset(jump_at, short_opcode_info(jump_at[0]).fmt), 0);
+            return false;
+        }
+        uses_step_by_table(walk, shape, true);
+        return true;
+    }
     case OP_typeof_is_function:
     case OP_is_undefined:
     case OP_is_null:
@@ -1379,13 +1645,14 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_pop(walk);
         if (is_method)
             uses_call_method(walk, uses_pop(walk), key);
-        uses_call(reader, key, arguments.first);
+        uses_call_with(reader, key, arguments);
         uses_ask_for_locales(reader, key, arguments, false);
+        value = uses_answer(reader, key, arguments);
         if (operation == OP_tail_call || operation == OP_tail_call_method) {
-            uses_let_go(reader, uses_result(reader, key, arguments.first));
+            uses_return(walk, value);
             return false;
         }
-        uses_push(walk, uses_result(reader, key, arguments.first));
+        uses_push(walk, value);
         return true;
     }
     case OP_call_constructor: {
@@ -1396,11 +1663,17 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_let_go_of_function(reader, uses_pop(walk));
         key = uses_pop(walk);
         uses_let_go_of_function(reader, key);
-        uses_call(reader, key, arguments.first);
+        uses_call_with(reader, key, arguments);
         uses_ask_for_locales(reader, key, arguments, false);
-        uses_push(walk, uses_result(reader, key, arguments.first));
+        uses_push(walk, key.kind == USES_FUNCTION ? uses_other() : uses_answer(reader, key, arguments));
         return true;
     }
+    case OP_define_class:
+        uses_step_by_table(walk, shape, false);
+        for (uint32_t i = 0; reader->looks_for_known && i < reader->candidate_count; i++)
+            if (reader->candidates[i].made_at.code == code && reader->candidates[i].made_at.position == (uint32_t)position)
+                *uses_top(walk, 1) = (UsesValue){ USES_MAKER, i + 2 };
+        return true;
     case OP_array_from:
         uses_push(walk, uses_array(walk, get_u16(at + 1)));
         return true;
@@ -1536,11 +1809,15 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
 
     case OP_return:
+        uses_return(walk, uses_pop(walk));
+        return false;
     case OP_return_async:
     case OP_throw:
         uses_let_go(reader, uses_pop(walk));
         return false;
     case OP_return_undef:
+        uses_return(walk, uses_plain());
+        return false;
     case OP_throw_error:
     case OP_ret:
         return false;
@@ -1756,6 +2033,37 @@ static void uses_report_locales(UsesReader *reader, LkUseFunction *use, void *op
         uses_report_at(reader, unknown_at, LK_USE_LOCALE, "", 0, use, opaque);
 }
 
+/// A program that puts something of its own in the place of `Reflect.metadata` or `Object.getPrototypeOf`, or of their
+/// holder, may call what it gets.
+static void uses_note_replaced_function(UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; (reader->trusts_reflect || reader->trusts_object) && i < reader->path_count; i++) {
+        if (!reader->paths[i].is_written)
+            continue;
+        UsesValue holder = reader->paths[i].parent == USES_ROOT ? uses_path(i) : uses_path(reader->paths[i].parent);
+        bool is_of_reflect = reader->trusts_reflect && uses_path_is(reader, holder, USES_ROOT, "Reflect");
+        bool is_of_object = reader->trusts_object && uses_path_is(reader, holder, USES_ROOT, "Object");
+        if (is_of_reflect || is_of_object) {
+            reader->here = reader->trusted_at;
+            uses_let_go(reader, uses_path_of_maker(reader));
+            return;
+        }
+    }
+}
+
+/// `Function("return this")` that is handed on, or called by `call`: the global object comes to where nobody sees it.
+static void uses_note_hidden_global_object(UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        const UsesPath *path = &reader->paths[i];
+        bool is_handed_on = path->is_whole && uses_gives_global_object(reader, i);
+        if (!is_handed_on && !uses_gives_global_object(reader, path->parent))
+            continue;
+        reader->here = is_handed_on ? path->whole_at : path->read_at;
+        uses_let_go(reader, uses_path(USES_ROOT));
+    }
+}
+
 static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
 {
     if (reader->lost)
@@ -1766,6 +2074,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             holder->is_whole = true;
             uses_note_first(&holder->whole_at, reader->paths[i].called_at);
         }
+    uses_note_replaced_function(reader);
+    uses_note_hidden_global_object(reader);
     uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
         if (reader->paths[i].is_whole) {
@@ -1806,6 +2116,9 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, reader->texts_run[i].at, LK_USE_RUNS_TEXT, reader->texts_run[i].how, strlen(reader->texts_run[i].how), use, opaque);
     for (uint32_t i = 0; i < reader->option_count; i++) {
         UsesOptions *options = &reader->options[i];
+        bool can_be_missing = uses_place_of_options(reader, uses_path(options->path)) > 0;
+        if (can_be_missing && (options->value.kind == USES_PLAIN || options->value.kind == USES_NOTHING))
+            continue;
         if (options->value.kind == USES_OBJECT && !reader->objects[options->value.index].is_open)
             continue;
         DynBuf text;
@@ -1814,6 +2127,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, options->at, LK_USE_UNREAD_OPTIONS, (const char *)text.buf, text.size, use, opaque);
         dbuf_free(&text);
     }
+    if (reader->calls_computed_name)
+        uses_report_at(reader, reader->computed_call_at, LK_USE_COMPUTED_CALL, "", 0, use, opaque);
     uses_report_locales(reader, use, opaque);
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
@@ -1826,6 +2141,374 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         for (int i = 0; i < frame->code->cpool_count; i++)
             if (JS_IsArray(frame->code->cpool[i]))
                 uses_report_texts(reader, frame->code->cpool[i], 0, use, opaque);
+}
+
+/// A hash of the instructions of a function, for `uses_generators`. A variable is a number in the order in which they come
+/// up, the short forms of an instruction are the long one, and a jump goes over a number of instructions. The names of functions, classes and
+/// variables do not count.
+typedef struct UsesTrace {
+    const UsesReader *reader;
+    uint64_t hash;
+    const UsesValue *variables[256];
+    int variable_count;
+    int depth;
+    /// In a function that the traced one calls and that stands outside of it. What that calls in turn does not count.
+    bool is_outside;
+    /// It has more variables or deeper functions than there is room for.
+    bool is_cut_off;
+} UsesTrace;
+
+static void uses_trace_bytes(UsesTrace *trace, const void *bytes, size_t length)
+{
+    for (size_t i = 0; i < length; i++)
+        trace->hash = (trace->hash ^ ((const uint8_t *)bytes)[i]) * 0x100000001b3;
+}
+
+static void uses_trace_number(UsesTrace *trace, int64_t number)
+{
+    uses_trace_bytes(trace, &number, sizeof(number));
+}
+
+static void uses_trace_text(UsesTrace *trace, JSAtom atom)
+{
+    size_t length = 0;
+    JSValue text = JS_AtomToString(trace->reader->ctx, atom);
+    const char *name = JS_ToCStringLen(trace->reader->ctx, &length, text);
+    JS_FreeValue(trace->reader->ctx, text);
+    uses_trace_number(trace, length);
+    if (name)
+        uses_trace_bytes(trace, name, length);
+    JS_FreeCString(trace->reader->ctx, name);
+}
+
+static void uses_trace_code(UsesTrace *trace, const UsesFrame *frame, int position, int end);
+
+static void uses_trace_function(UsesTrace *trace, const UsesFrame *frame)
+{
+    trace->is_cut_off |= !frame || trace->depth == 8;
+    if (!trace->is_cut_off) {
+        trace->depth++;
+        uses_trace_number(trace, frame->code->arg_count);
+        uses_trace_number(trace, frame->code->func_kind);
+        uses_trace_code(trace, frame, 0, frame->code->byte_code_len);
+        trace->depth--;
+    }
+    uses_trace_number(trace, -1);
+}
+
+/// A captured variable that holds a function is that function as well, wherever it comes up first, since its number does not
+/// say what it does.
+static void uses_trace_variable(UsesTrace *trace, const UsesValue *place, bool is_captured)
+{
+    int number = 0;
+    while (number < trace->variable_count && trace->variables[number] != place)
+        number++;
+    uses_trace_number(trace, number);
+    if (number < trace->variable_count)
+        return;
+    trace->is_cut_off |= number == countof(trace->variables);
+    if (trace->is_cut_off)
+        return;
+    trace->variables[trace->variable_count++] = place;
+    if (!is_captured || trace->is_outside || place->kind != USES_FUNCTION)
+        return;
+    trace->is_outside = true;
+    uses_trace_function(trace, trace->reader->frames[place->index]);
+    trace->is_outside = false;
+}
+
+static const UsesFrame *uses_child(const UsesReader *reader, const UsesFrame *parent, JSValueConst code)
+{
+    for (uint32_t i = parent->index + 1; i < reader->frame_count; i++)
+        if (reader->frames[i]->parent == parent && reader->frames[i]->code == JS_VALUE_GET_PTR(code))
+            return reader->frames[i];
+    return NULL;
+}
+
+static void uses_trace_constant(UsesTrace *trace, const UsesFrame *frame, uint32_t index)
+{
+    JSContext *ctx = trace->reader->ctx;
+    JSValueConst value = frame->code->cpool[index];
+    if (JS_VALUE_GET_TAG(value) == JS_TAG_FUNCTION_BYTECODE) {
+        uses_trace_number(trace, OP_fclosure);
+        uses_trace_function(trace, uses_child(trace->reader, frame, value));
+        return;
+    }
+    uses_trace_number(trace, OP_push_const);
+    JSAtom atom = JS_ValueToAtom(ctx, value);
+    uses_trace_text(trace, atom);
+    JS_FreeAtom(ctx, atom);
+}
+
+/// How many instructions lie between a jump and where it goes, negative for one that goes back.
+static int uses_count_jump(const JSFunctionBytecode *code, int position, int target)
+{
+    int from = position < target ? position : target;
+    int to = position < target ? target : position;
+    int count = 0;
+    for (; from < to; from += short_opcode_info(code->byte_code_buf[from]).size)
+        count++;
+    return position < target ? count : -count;
+}
+
+static void uses_trace_code(UsesTrace *trace, const UsesFrame *frame, int position, int end)
+{
+    const JSFunctionBytecode *code = frame->code;
+    const UsesValue *arguments = frame->locals;
+    const UsesValue *locals = frame->locals + code->arg_count;
+    for (const uint8_t *at; position < end; position += short_opcode_info(at[0]).size) {
+        at = code->byte_code_buf + position;
+        int operation = at[0];
+        const JSOpCode *shape = &short_opcode_info(operation);
+        const UsesValue *place = NULL;
+        switch (operation) {
+        case OP_get_loc:
+        case OP_get_loc_check: operation = OP_get_loc; place = &locals[get_u16(at + 1)]; break;
+        case OP_get_loc8: operation = OP_get_loc; place = &locals[at[1]]; break;
+        case OP_get_loc0 ... OP_get_loc3: place = &locals[operation - OP_get_loc0]; operation = OP_get_loc; break;
+        case OP_get_loc0_loc1:
+            uses_trace_number(trace, OP_get_loc);
+            uses_trace_variable(trace, &locals[0], false);
+            operation = OP_get_loc;
+            place = &locals[1];
+            break;
+        case OP_put_loc:
+        case OP_put_loc_check:
+        case OP_put_loc_check_init: operation = OP_put_loc; place = &locals[get_u16(at + 1)]; break;
+        case OP_put_loc8: operation = OP_put_loc; place = &locals[at[1]]; break;
+        case OP_put_loc0 ... OP_put_loc3: place = &locals[operation - OP_put_loc0]; operation = OP_put_loc; break;
+        case OP_set_loc: place = &locals[get_u16(at + 1)]; break;
+        case OP_set_loc8: operation = OP_set_loc; place = &locals[at[1]]; break;
+        case OP_set_loc0 ... OP_set_loc3: place = &locals[operation - OP_set_loc0]; operation = OP_set_loc; break;
+        case OP_inc_loc:
+        case OP_dec_loc:
+        case OP_add_loc: place = &locals[at[1]]; break;
+        case OP_get_arg: place = &arguments[get_u16(at + 1)]; break;
+        case OP_get_arg0 ... OP_get_arg3: place = &arguments[operation - OP_get_arg0]; operation = OP_get_arg; break;
+        case OP_put_arg: place = &arguments[get_u16(at + 1)]; break;
+        case OP_put_arg0 ... OP_put_arg3: place = &arguments[operation - OP_put_arg0]; operation = OP_put_arg; break;
+        case OP_set_arg: place = &arguments[get_u16(at + 1)]; break;
+        case OP_set_arg0 ... OP_set_arg3: place = &arguments[operation - OP_set_arg0]; operation = OP_set_arg; break;
+        case OP_get_var_ref:
+        case OP_get_var_ref_check: operation = OP_get_var_ref; place = frame->captured[get_u16(at + 1)]; break;
+        case OP_get_var_ref0 ... OP_get_var_ref3: place = frame->captured[operation - OP_get_var_ref0]; operation = OP_get_var_ref; break;
+        case OP_put_var_ref:
+        case OP_put_var_ref_check:
+        case OP_put_var_ref_check_init: operation = OP_put_var_ref; place = frame->captured[get_u16(at + 1)]; break;
+        case OP_put_var_ref0 ... OP_put_var_ref3: place = frame->captured[operation - OP_put_var_ref0]; operation = OP_put_var_ref; break;
+        case OP_set_var_ref: place = frame->captured[get_u16(at + 1)]; break;
+        case OP_set_var_ref0 ... OP_set_var_ref3: place = frame->captured[operation - OP_set_var_ref0]; operation = OP_set_var_ref; break;
+        case OP_fclosure:
+        case OP_push_const: uses_trace_constant(trace, frame, get_u32(at + 1)); continue;
+        case OP_fclosure8:
+        case OP_push_const8: uses_trace_constant(trace, frame, at[1]); continue;
+        case OP_push_atom_value:
+            uses_trace_number(trace, OP_push_const);
+            uses_trace_text(trace, get_u32(at + 1));
+            continue;
+        case OP_push_empty_string:
+            uses_trace_number(trace, OP_push_const);
+            uses_trace_text(trace, JS_ATOM_empty_string);
+            continue;
+        case OP_push_minus1 ... OP_push_7:
+            uses_trace_number(trace, OP_push_i32);
+            uses_trace_number(trace, operation - OP_push_0);
+            continue;
+        case OP_push_i8:
+        case OP_push_i16:
+        case OP_push_i32:
+            uses_trace_number(trace, OP_push_i32);
+            uses_trace_number(trace, operation == OP_push_i8 ? (int8_t)at[1] : operation == OP_push_i16 ? (int16_t)get_u16(at + 1) : (int32_t)get_u32(at + 1));
+            continue;
+        case OP_call0 ... OP_call3:
+            uses_trace_number(trace, OP_call);
+            uses_trace_number(trace, operation - OP_call0);
+            continue;
+        case OP_goto8:
+        case OP_goto16: operation = OP_goto; break;
+        case OP_if_true8: operation = OP_if_true; break;
+        case OP_if_false8: operation = OP_if_false; break;
+        case OP_set_name: continue;
+        case OP_define_class:
+            uses_trace_number(trace, operation);
+            uses_trace_number(trace, at[5]);
+            continue;
+        default: break;
+        }
+        uses_trace_number(trace, operation);
+        if (place) {
+            uses_trace_variable(trace, place, operation == OP_get_var_ref);
+            continue;
+        }
+        bool is_jump = shape->fmt == OP_FMT_label || shape->fmt == OP_FMT_label8 || shape->fmt == OP_FMT_label16 || shape->fmt == OP_FMT_atom_label_u8;
+        if (is_jump)
+            uses_trace_number(trace, uses_count_jump(code, position, position + uses_offset(at, shape->fmt)));
+        switch (shape->fmt) {
+        case OP_FMT_atom:
+        case OP_FMT_atom_u8:
+        case OP_FMT_atom_u16:
+        case OP_FMT_atom_label_u8:
+        case OP_FMT_atom_label_u16:
+            uses_trace_text(trace, get_u32(at + 1));
+            break;
+        case OP_FMT_u8:
+            uses_trace_number(trace, at[1]);
+            break;
+        case OP_FMT_u16:
+        case OP_FMT_npop:
+        case OP_FMT_npop_u16:
+            uses_trace_number(trace, get_u16(at + 1));
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/// 0 if there is no telling.
+static uint64_t uses_shape_of(const UsesReader *reader, const UsesFrame *frame, int start, int end)
+{
+    UsesTrace trace = { .reader = reader, .hash = 0xcbf29ce484222325, .depth = 1 };
+    uses_trace_code(&trace, frame, start, end);
+    return trace.is_cut_off ? 0 : trace.hash;
+}
+
+static const UsesFrame *uses_frame_of(const UsesReader *reader, const JSFunctionBytecode *code)
+{
+    for (uint32_t i = 0; i < reader->frame_count; i++)
+        if (reader->frames[i]->code == code)
+            return reader->frames[i];
+    return NULL;
+}
+
+/// The variable that the instruction reads, or that it writes to if `writes`.
+static const UsesValue *uses_place_at(const UsesFrame *frame, const uint8_t *at, bool *writes)
+{
+    const JSOpCode *shape = &short_opcode_info(at[0]);
+    *writes = shape->n_pop > 0 || at[0] == OP_set_loc_uninitialized;
+    switch (at[0]) {
+    case OP_get_loc0 ... OP_get_loc3: return &frame->locals[frame->code->arg_count + at[0] - OP_get_loc0];
+    case OP_put_loc0 ... OP_put_loc3: return &frame->locals[frame->code->arg_count + at[0] - OP_put_loc0];
+    case OP_set_loc0 ... OP_set_loc3: return &frame->locals[frame->code->arg_count + at[0] - OP_set_loc0];
+    case OP_get_var_ref0 ... OP_get_var_ref3: return frame->captured[at[0] - OP_get_var_ref0];
+    case OP_put_var_ref0 ... OP_put_var_ref3: return frame->captured[at[0] - OP_put_var_ref0];
+    case OP_set_var_ref0 ... OP_set_var_ref3: return frame->captured[at[0] - OP_set_var_ref0];
+    case OP_get_loc0_loc1: {
+        const UsesValue *first = &frame->locals[frame->code->arg_count];
+        return first[0].kind == USES_MAKER ? first : first + 1;
+    }
+    default: break;
+    }
+    switch (shape->fmt) {
+    case OP_FMT_loc: return &frame->locals[frame->code->arg_count + get_u16(at + 1)];
+    case OP_FMT_loc8: return &frame->locals[frame->code->arg_count + at[1]];
+    case OP_FMT_var_ref: return frame->captured[get_u16(at + 1)];
+    default: return NULL;
+    }
+}
+
+static bool uses_has_shape(const uint64_t *shapes, size_t count, uint64_t shape)
+{
+    for (size_t i = 0; i < count; i++)
+        if (shapes[i] && shapes[i] == shape)
+            return true;
+    return false;
+}
+
+/// Whether every function that reads a variable with the class is a writer of that row. The code that makes the class may
+/// move it from one variable to another.
+static bool uses_has_known_writers(const UsesReader *reader, uint32_t index, const UsesGenerator *row)
+{
+    for (uint32_t i = 0; i < reader->frame_count; i++) {
+        const UsesFrame *frame = reader->frames[i];
+        const JSFunctionBytecode *code = frame->code;
+        bool reads = false;
+        for (int position = 0, next; position < code->byte_code_len; position = next) {
+            next = position + short_opcode_info(code->byte_code_buf[position]).size;
+            bool writes = false;
+            const UsesValue *place = uses_place_at(frame, code->byte_code_buf + position, &writes);
+            if (!place || writes || place->kind != USES_MAKER || place->index != index + 2)
+                continue;
+            bool is_moved = code->byte_code_buf[position] != OP_get_loc0_loc1 && code == reader->candidates[index].made_at.code && next < code->byte_code_len
+                && uses_place_at(frame, code->byte_code_buf + next, &writes) && writes;
+            reads |= !is_moved;
+        }
+        if (reads && !uses_has_shape(row->writers, countof(row->writers), uses_shape_of(reader, frame, 0, code->byte_code_len)))
+            return false;
+    }
+    return true;
+}
+
+/// Whether the program writes `JSON` or a member of it, or hands it to somebody who may. It quotes what a generator puts into
+/// its text.
+static bool uses_replaces_json(const UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        const UsesPath *path = &reader->paths[i];
+        bool is_json = uses_path_is(reader, uses_path(i), USES_ROOT, "JSON");
+        if ((is_json && (path->is_written || path->is_whole)) || (path->is_written && uses_path_is(reader, uses_path(path->parent), USES_ROOT, "JSON")))
+            return true;
+    }
+    return false;
+}
+
+static void uses_decide_candidates(UsesReader *reader)
+{
+    if (uses_replaces_json(reader))
+        return;
+    for (uint32_t i = 0; i < reader->candidate_count; i++) {
+        UsesCandidate *candidate = &reader->candidates[i];
+        const UsesFrame *maker = uses_frame_of(reader, candidate->made_at.code);
+        uint64_t class_shape = uses_shape_of(reader, maker, candidate->made_at.position, candidate->end);
+        for (size_t j = 0; j < countof(uses_generators) && !candidate->gets_away && !reader->lost; j++) {
+            const UsesGenerator *row = &uses_generators[j];
+            candidate->is_known |= uses_has_shape(row->classes, countof(row->classes), class_shape) && uses_has_known_writers(reader, i, row);
+        }
+    }
+}
+
+static bool uses_names_function(const UsesReader *reader, const JSFunctionBytecode *code)
+{
+    for (int position = 0; position < code->byte_code_len; position += short_opcode_info(code->byte_code_buf[position]).size) {
+        const uint8_t *at = code->byte_code_buf + position;
+        if (at[0] == OP_get_var && uses_atom_is(reader->ctx, get_u32(at + 1), "Function"))
+            return true;
+    }
+    return false;
+}
+
+/// Finds each class with a method that reads `Function`. The methods of a class stand one behind the other.
+static void uses_find_candidates(UsesReader *reader)
+{
+    for (uint32_t i = 0; i < reader->frame_count; i++) {
+        const UsesFrame *method = reader->frames[i];
+        if (!method->parent || !uses_names_function(reader, method->code))
+            continue;
+        JSFunctionBytecode *code = method->parent->code;
+        UsesCandidate found = { .method = method->code };
+        bool is_found = false;
+        for (int position = 0; position < code->byte_code_len; position += short_opcode_info(code->byte_code_buf[position]).size) {
+            const uint8_t *at = code->byte_code_buf + position;
+            const uint8_t *next = at + short_opcode_info(at[0]).size;
+            bool is_method = (at[0] == OP_fclosure || at[0] == OP_fclosure8) && next < code->byte_code_buf + code->byte_code_len && next[0] == OP_define_method;
+            if (at[0] == OP_define_class) {
+                if (is_found)
+                    break;
+                found.made_at = (UsesPlace){ code, position };
+                found.end = 0;
+            } else if (is_method && found.made_at.code && (!found.end || found.end == (uint32_t)position)) {
+                is_found |= JS_VALUE_GET_PTR(code->cpool[at[0] == OP_fclosure8 ? at[1] : get_u32(at + 1)]) == method->code;
+                found.end = next + short_opcode_info(next[0]).size - code->byte_code_buf;
+            }
+        }
+        if (!is_found)
+            continue;
+        UsesCandidate *candidates = realloc(reader->candidates, (reader->candidate_count + 1) * sizeof(*candidates));
+        if (!candidates)
+            abort();
+        reader->candidates = candidates;
+        reader->candidates[reader->candidate_count++] = found;
+    }
 }
 
 static void uses_free(UsesReader *reader)
@@ -1866,6 +2549,7 @@ static void uses_free(UsesReader *reader)
     free(reader->texts_run);
     free(reader->objects);
     free(reader->options);
+    free(reader->candidates);
 }
 
 static void uses_add_named_root(UsesReader *reader, const char *name)
@@ -1936,6 +2620,8 @@ static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModu
     uses_add_named_root(reader, "require");
     uses_add_named_root(reader, "module");
     uses_add_frame(reader, NULL, code);
+    if (reader->looks_for_known)
+        uses_find_candidates(reader);
     if (!definition)
         uses_mark_wrapper(reader);
     else
@@ -1963,10 +2649,19 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
         return false;
     bool is_module = JS_VALUE_GET_TAG(read) == JS_TAG_MODULE;
     JSModuleDef *definition = is_module ? JS_VALUE_GET_PTR(read) : NULL;
-    UsesReader reader = { .ctx = ctx };
+    JSFunctionBytecode *program = JS_VALUE_GET_PTR(is_module ? definition->func_obj : read);
+    UsesReader reader = { .ctx = ctx, .looks_for_known = true };
+    uses_read(&reader, program, definition);
+    if (reader.candidate_count) {
+        uses_decide_candidates(&reader);
+        UsesReader found = { .ctx = ctx, .candidates = reader.candidates, .candidate_count = reader.candidate_count };
+        reader.candidates = NULL;
+        uses_free(&reader);
+        reader = found;
+        uses_read(&reader, program, definition);
+    }
     for (int i = 0; is_module && i < definition->req_module_entries_count; i++)
         uses_add_module(&reader, definition->req_module_entries[i].module_name, (UsesPlace){ 0 });
-    uses_read(&reader, JS_VALUE_GET_PTR(is_module ? definition->func_obj : read), definition);
     uses_report(&reader, use, opaque);
     uses_free(&reader);
     if (is_module)

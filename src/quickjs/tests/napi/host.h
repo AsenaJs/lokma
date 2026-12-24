@@ -216,6 +216,12 @@ bool Bun__VM__allowAddons(void *bun_vm)
     return addons_are_allowed;
 }
 
+bool Lokma__throwsWithoutNativeAddons(JSContext *ctx)
+{
+    (void)ctx;
+    return false;
+}
+
 BunString Bun__resolveEmbeddedNodeFile(const BunString *path)
 {
     return (BunString){ .tag = LK_BUN_STRING_DEAD };
