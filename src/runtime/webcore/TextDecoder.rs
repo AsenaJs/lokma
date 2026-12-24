@@ -398,7 +398,7 @@ impl TextDecoder {
                     }
                 }
 
-                heap.create_wide_string_from_vec(decoded).inspect_err(|_| {
+                heap.create_utf16_string_from_vec(decoded).inspect_err(|_| {
                     (self.lead_byte, self.lead_surrogate, self.bom_seen) = before;
                 })
             }

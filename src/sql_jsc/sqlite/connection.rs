@@ -364,6 +364,7 @@ mod memory {
             data: core::ptr::null_mut(),
         };
         unsafe {
+            ffi::config_integers(ffi::CONFIG_LOOKASIDE, 0, 0);
             ffi::config_memory(ffi::CONFIG_MALLOC, &raw const methods);
         }
     }
