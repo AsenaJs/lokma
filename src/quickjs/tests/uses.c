@@ -570,6 +570,21 @@ static void lets_a_decorator_store_function_as_a_type(void)
     HAS_NOT("*Function");
 }
 
+/// What stands behind a question whether `Reflect` is missing is read where the program may have taken it away.
+static void reads_what_runs_without_reflect(void)
+{
+    uses_of("if (typeof Reflect === 'undefined') Bun.serve(x)");
+    HAS_NOT("=Bun.serve");
+    static const Expected cases[] = {
+        { "=Bun.serve", "globalThis.Reflect = undefined; if (typeof Reflect === 'undefined') Bun.serve(x)" },
+        { "=Bun.serve", "if (typeof Reflect === 'undefined') Bun.serve(x); globalThis.Reflect = undefined" },
+        { "=Bun.serve", "function late() { if (typeof Reflect > 'u') Bun.serve(x) } globalThis.Reflect = undefined; late()" },
+        { "(eval", "globalThis.Reflect = undefined; if (typeof Reflect === 'undefined') (0, eval)(x)" },
+        { "=Bun.serve", "if (typeof Reflect !== 'undefined') Bun.serve(x)" },
+    };
+    EXPECT_EACH(uses_of, cases);
+}
+
 static bool counts_as_code(const char *program)
 {
     uses_of(program);
@@ -717,6 +732,8 @@ static void knows_no_changed_copy_of_the_generator(void)
         { "", "", "esc = x => x" },
         { "", "", "JSON.stringify = x => x" },
         { "", "", "globalThis.JSON = { stringify: x => x }" },
+        { "", "", "Object.defineProperty(JSON, 'stringify', { value: x => x })" },
+        { "", "", "Object.assign(JSON, { stringify: x => x })" },
         { "esc(key)", "key", "" },
         { "doc.write(`const input = payload.value;`)", "doc.write(shape.text)", "" },
         { "doc.write(`const input = payload.value;`)", "doc.write(`const input = payload.value; ${shape.text}`)", "" },
@@ -1094,6 +1111,7 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "sees other texts as code", sees_other_texts_as_code },
     { "knows functions that do nothing", knows_functions_that_do_nothing },
     { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
+    { "reads what runs without Reflect", reads_what_runs_without_reflect },
     { "what the build cannot see", what_the_build_cannot_see },
     { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
     { "knows the generator of Zod", knows_the_generator_of_zod },

@@ -873,8 +873,11 @@ static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue 
         return;
     }
     UsesValue member = uses_member(walk->reader, object.index, name);
-    if (member.kind == USES_PATH)
-        walk->reader->paths[member.index].is_written = true;
+    if (member.kind != USES_PATH)
+        return;
+    UsesPath *path = &walk->reader->paths[member.index];
+    walk->reader->is_changed |= !path->is_written && uses_path_is(walk->reader, member, USES_ROOT, "Reflect");
+    path->is_written = true;
 }
 
 typedef struct UsesArguments {
@@ -1206,12 +1209,12 @@ static void uses_check_constructor(UsesWalk *walk, int position, UsesValue objec
 }
 
 /// `if (typeof Reflect === "undefined")`, also as `typeof Reflect > "u"`, asks for something that is always there. A polyfill
-/// writes its own `Reflect` behind it. Gives the place of the jump, whose way is the only one, or -1 for anything else.
+/// writes its own `Reflect` behind it. Where the program writes it elsewhere too, the answer is open. Gives the place of the jump, whose way is the only one, or -1 for anything else.
 static int uses_jump_over_missing_reflect(const UsesReader *reader, const JSFunctionBytecode *code, int position, UsesValue asked)
 {
     const uint8_t *at = code->byte_code_buf + position;
     int next = position + short_opcode_info(at[0]).size;
-    if (!uses_path_is(reader, asked, USES_ROOT, "Reflect"))
+    if (!uses_path_is(reader, asked, USES_ROOT, "Reflect") || reader->paths[asked.index].is_written)
         return -1;
     if (at[0] == OP_typeof) {
         const uint8_t *text = code->byte_code_buf + next;
@@ -1956,7 +1959,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
 }
 
 /// A hash of the instructions of a function, for `uses_generators`. A variable is a number in the order in which they come
-/// up, the short forms of an instruction are the long one, and a jump has no distance. The names of functions, classes and
+/// up, the short forms of an instruction are the long one, and a jump goes over a number of instructions. The names of functions, classes and
 /// variables do not count.
 typedef struct UsesTrace {
     const UsesReader *reader;
@@ -2052,6 +2055,17 @@ static void uses_trace_constant(UsesTrace *trace, const UsesFrame *frame, uint32
     JS_FreeAtom(ctx, atom);
 }
 
+/// How many instructions lie between a jump and where it goes, negative for one that goes back.
+static int uses_count_jump(const JSFunctionBytecode *code, int position, int target)
+{
+    int from = position < target ? position : target;
+    int to = position < target ? target : position;
+    int count = 0;
+    for (; from < to; from += short_opcode_info(code->byte_code_buf[from]).size)
+        count++;
+    return position < target ? count : -count;
+}
+
 static void uses_trace_code(UsesTrace *trace, const UsesFrame *frame, int position, int end)
 {
     const JSFunctionBytecode *code = frame->code;
@@ -2141,6 +2155,9 @@ static void uses_trace_code(UsesTrace *trace, const UsesFrame *frame, int positi
             uses_trace_variable(trace, place, operation == OP_get_var_ref);
             continue;
         }
+        bool is_jump = shape->fmt == OP_FMT_label || shape->fmt == OP_FMT_label8 || shape->fmt == OP_FMT_label16 || shape->fmt == OP_FMT_atom_label_u8;
+        if (is_jump)
+            uses_trace_number(trace, uses_count_jump(code, position, position + uses_offset(at, shape->fmt)));
         switch (shape->fmt) {
         case OP_FMT_atom:
         case OP_FMT_atom_u8:
@@ -2237,12 +2254,16 @@ static bool uses_has_known_writers(const UsesReader *reader, uint32_t index, con
     return true;
 }
 
-/// Whether the program writes `JSON` or a member of it, which quotes what a generator puts into its text.
+/// Whether the program writes `JSON` or a member of it, or hands it to somebody who may. It quotes what a generator puts into
+/// its text.
 static bool uses_replaces_json(const UsesReader *reader)
 {
-    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++)
-        if (reader->paths[i].is_written && (uses_path_is(reader, uses_path(i), USES_ROOT, "JSON") || uses_path_is(reader, uses_path(reader->paths[i].parent), USES_ROOT, "JSON")))
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        const UsesPath *path = &reader->paths[i];
+        bool is_json = uses_path_is(reader, uses_path(i), USES_ROOT, "JSON");
+        if ((is_json && (path->is_written || path->is_whole)) || (path->is_written && uses_path_is(reader, uses_path(path->parent), USES_ROOT, "JSON")))
             return true;
+    }
     return false;
 }
 
