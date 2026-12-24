@@ -1,0 +1,46 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -349,16 +349,21 @@ typedef struct JSClass {
+     JSClassCall *call;
+     /* pointers for exotic behavior, can be NULL if none are present */
+     const JSClassExoticMethods *exotic;
+ } JSClass;
+ 
+ #define JS_KEPT_SHAPES 1024
+ /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
+ #define JS_KEPT_SHAPE_PROPERTIES 48
++/// A shape that several objects share is copied when one of them gets one more name, and the next one that gets the same name finds the copy. That is
++/// good for many objects. When few of them grow in turn each new name costs a copy: with more properties than this for each that shares, the
++/// object takes a shape that nobody finds, and the others stay together. A cache that remembers a shape counts like an object, so a class with up
++/// to twice as many fields is learned as before.
++#define JS_SHAPE_PROPERTIES_FOR_EACH 512
+ /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
+ #ifndef JS_KEEPS_SHAPES
+ #define JS_KEEPS_SHAPES false
+ #endif
+ 
+ static void t2_read_switches(void);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ 
+@@ -12149,17 +12154,20 @@ static JSProperty *add_property(JSContext *ctx,
+             p->shape = js_dup_shape(new_sh);
+             if (new_sh->prop_size > sh->prop_size)
+                 js_count_growth(rt, p, sh->prop_size);
+             js_free_shape(rt, sh);
+             return &p->prop[new_sh->prop_count - 1];
+         } else {
+             bool keeps = sh->prop_count < JS_KEPT_SHAPE_PROPERTIES && !p->is_prototype &&
+                 js_shape_comes_again(rt, shape_hash(rt, sh->hash, prop, prop_flags));
+-            if (keeps || JS_REF_COUNT(sh) != 1) {
++            if (!keeps && JS_REF_COUNT(sh) != 1 && sh->prop_count / JS_SHAPE_PROPERTIES_FOR_EACH >= JS_REF_COUNT(sh)) {
++                if (js_shape_prepare_update(ctx, p, NULL))
++                    return NULL;
++            } else if (keeps || JS_REF_COUNT(sh) != 1) {
+                 /* if the shape is shared, clone it */
+                 new_sh = js_clone_shape(ctx, sh);
+                 if (!new_sh)
+                     return NULL;
+                 /* hash the cloned shape */
+                 new_sh->is_hashed = true;
+                 js_shape_hash_link(rt, new_sh);
+                 p->shape = new_sh;
