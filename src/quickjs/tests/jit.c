@@ -772,7 +772,14 @@ static void a_function_is_judged_once(void)
 
 static int listings_made;
 
-static const JSFunctionBytecode *bytecode_of(const char *function) { return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode; }
+/// The code of a global function. Nobody holds the function because of that.
+static const JSFunctionBytecode *bytecode_of(const char *function)
+{
+    JSValue f = JS_Eval(ctx, function, strlen(function), "name.js", JS_EVAL_TYPE_GLOBAL);
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+    JS_FreeValue(ctx, f);
+    return b;
+}
 
 /// Second listings soon: the third run is watched, and the next one judged.
 static void second_after(uint32_t runs)
@@ -929,6 +936,7 @@ static void an_unborn_variable_belongs_to_its_realm(void)
 /// All programs once more, each function with a second listing after a few calls. Two of the settings and fewer random programs: they had all of them above.
 static void nothing_is_wrong_in_place_of_a_call(void)
 {
+    JS_SetMaxStackSize(rt, 6 << 20);
     second_after(3);
     listings_made = 0;
     same_with_each_setting(inside, "inline.js", 0, 0);
