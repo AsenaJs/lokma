@@ -1150,6 +1150,7 @@ impl ServerConfig {
                             "app: the bundler and the dev server were removed by --trim because your code never calls Bun.build or imports an HTML file"
                         )));
                     }
+                    crate::removed_feature::throw_if_cut(global, "app of Bun.serve")?;
                     // The compiler counts on this option only where the object that is passed was written with it.
                     if bun_jsc::compiled_program::compiled_program().is_some_and(|program| {
                         !bun_jsc::compiled_program::admits_unknown_javascript(program)

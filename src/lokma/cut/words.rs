@@ -226,7 +226,7 @@ impl Words {
         let names_in_objects = self.names_in_objects(&texts);
         if self.loads_by_computed_name {
             let is_bun = |name: &[u8]| name == b"bun";
-            for name in names_in_objects.iter().filter(|name| has_prefix(name) || is_bun(name)) {
+            for name in names_in_objects.iter().filter(|name| has_prefix(name) && !needs_command_line(name) || is_bun(name)) {
                 self.add_module(name);
             }
             if texts.iter().any(|text| is_bun(text)) {
@@ -332,7 +332,7 @@ impl Words {
     /// One of those modules can be `node:vm`, which runs text: then what a text quotes counts as well.
     fn add_loadable(&mut self, texts: &[Box<[u8]>]) -> Vec<Box<[u8]>> {
         let mut names_without_prefix = Vec::new();
-        for text in texts.iter().filter(|text| can_be_module(text)) {
+        for text in texts.iter().filter(|text| can_be_module(text) && !needs_command_line(text)) {
             match has_prefix(text) {
                 true => self.add_module(text),
                 false => names_without_prefix.push(text.clone()),
@@ -340,7 +340,7 @@ impl Words {
         }
         if self.runs_text {
             let quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
-            for name in quoted.filter(|name| has_prefix(name)) {
+            for name in quoted.filter(|name| has_prefix(name) && !needs_command_line(name)) {
                 self.add_module(name);
             }
         }
@@ -529,6 +529,12 @@ fn is_constant(member: &[u8]) -> bool {
 
 fn is_short(name: &[u8]) -> bool {
     name.len() <= 3
+}
+
+/// A module that no cut executable has. One that only stands in a text does not count: the program gets an error that it can
+/// catch, as in one that was only trimmed.
+fn needs_command_line(name: &[u8]) -> bool {
+    NEEDS_COMMAND_LINE.contains(&name)
 }
 
 fn has_prefix(name: &[u8]) -> bool {
@@ -819,6 +825,13 @@ mod tests {
         assert!(says(&of("a", &[(TEXT, "s3://bucket/x")]), "q:s3"));
         assert!(says(&of("a", &[(KEY, "tls")]), "q:tls"));
         assert!(says(&of("function http2(){}", &[]), "q:http2"));
+    }
+
+    #[test]
+    fn a_text_does_not_bring_the_test_runner() {
+        const ANY_IMPORT: (u32, &str) = (4, "");
+        let found = words(&[ANY_IMPORT, (TEXT, "bun:test"), (TEXT, "bun:ffi"), (KEY, "bun:test")]);
+        assert!(!says(&found, "i:bun:test") && says(&found, "i:bun:ffi"));
     }
 
     #[test]

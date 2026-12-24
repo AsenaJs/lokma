@@ -33,3 +33,4 @@ pub(crate) fn throw_for_removed_feature(global: &JSGlobalObject, feature: Featur
 
 #[path = "lokma_removed_parts.rs"]
 mod parts;
+pub(crate) use parts::throw_if_cut;
