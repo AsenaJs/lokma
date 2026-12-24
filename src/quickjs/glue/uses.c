@@ -801,7 +801,7 @@ static bool uses_is_require(const UsesReader *reader, uint32_t path)
     return uses_atom_is(reader->ctx, name, "require") || uses_atom_is(reader->ctx, name, "getBuiltinModule") || uses_atom_is(reader->ctx, name, "_load");
 }
 
-/// `createRequire` of `node:module`, whose result is a `require`.
+/// `createRequire` of `node:module`, whose result is a `require`. Whatever has that name counts, wherever it was found.
 static bool uses_makes_require(const UsesReader *reader, uint32_t path)
 {
     return path >= USES_FIRST_NAMED && uses_atom_is(reader->ctx, reader->paths[path].name, "createRequire");
@@ -957,6 +957,8 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
         uses_let_go(reader, object);
     if (object.kind == USES_PATH)
         return uses_member(reader, object.index, name);
+    if (object.kind != USES_NOTHING && uses_atom_is(reader->ctx, name, "createRequire"))
+        return uses_member(reader, USES_MODULE, name);
     if (name == reader->atoms[USES_INTL] && object.kind != USES_NOTHING)
         uses_note_locale(reader, uses_other());
     int method = uses_method_named(reader, name);
@@ -2628,6 +2630,8 @@ static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *
         bool is_of_module = uses_atom_is(reader->ctx, module, "node:module") || uses_atom_is(reader->ctx, module, "module");
         if (is_of_module && uses_atom_is(reader->ctx, entry->import_name, "createRequire"))
             *reader->first->captured[entry->var_idx] = uses_member(reader, USES_MODULE, entry->import_name);
+        if (is_of_module && entry->import_name == JS_ATOM__star_)
+            *reader->first->captured[entry->var_idx] = uses_other();
         if (!uses_names_process(reader->ctx, module))
             continue;
         UsesValue value = uses_process(reader);
