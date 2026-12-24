@@ -88,6 +88,8 @@ pub(super) fn collations(base: &str) -> Result<Vec<String>, UErrorCode> {
 pub fn supported_collations() -> Result<Vec<String>, Failed> {
     run(|| {
         let mut result = names(ucol_res::keyword_values()?)?;
+        try_push(&mut result, owned("emoji")?)?;
+        try_push(&mut result, owned("eor")?)?;
         sort_in_place(&mut result);
         result.dedup();
         Ok(result)
@@ -208,9 +210,12 @@ pub(crate) fn collator(
     if let Some(known) = find(&OPEN.read().ok()?) {
         return Some(known);
     }
-    let entry = locale::entry(settings >> shift)?;
+    let icu = match settings >> shift {
+        0 => b"en_US".as_slice(),
+        id => locale::entry(id)?.icu,
+    };
     let made = run(|| {
-        let mut collator = coll::open(entry.icu)?;
+        let mut collator = coll::open(icu)?;
         set(&mut collator)?;
         try_box(collator)
     });

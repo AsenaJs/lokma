@@ -484,7 +484,7 @@ unsafe extern "C" fn Bun__intlCanonicalTag(tag: *const u8, length: usize, out: *
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlIsSupported(tag: *const u8, length: usize, is_collator: bool) -> bool {
     let tag = unsafe { slice::from_raw_parts(tag, length) };
-    if languages::is_english(tag) {
+    if languages::is_english(tag) && !languages::reads_files() {
         return true;
     }
     let is_supported = || {

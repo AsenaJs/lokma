@@ -84,7 +84,7 @@ pub fn zones() -> Result<Vec<String>, Failed> {
             let id: Vec<u16> = try_collect(item_text(item)?.encode_utf16())?;
             let name = utf16_string(&TimeZone::get_iana_id(&id)?)?;
             let has_offset = name.starts_with("Etc/GMT+") || name.starts_with("Etc/GMT-");
-            if has_offset || (name.contains('/') && !name.starts_with("Etc/")) {
+            if has_offset || (name.contains('/') && !name.starts_with("Etc/") && !name.starts_with("SystemV/")) {
                 try_push(&mut result, name)?;
             }
         }
@@ -154,7 +154,7 @@ pub fn preferences(tag: &str, what: u8) -> Result<Vec<String>, Failed> {
                 let number = |day: i32| owned(std::str::from_utf8(&decimal(from_sunday(day).into())).unwrap_or_default());
                 let mut result = Vec::new();
                 try_push(&mut result, number(calendar.first_day_of_week())?)?;
-                for day in (2..=7).chain([1]).filter(|&day| calendar.day_of_week_type(day) != 0) {
+                for day in (2..=7).chain([1]).filter(|&day| calendar.day_of_week_type(day) == 1) {
                     try_push(&mut result, number(day)?)?;
                 }
                 result

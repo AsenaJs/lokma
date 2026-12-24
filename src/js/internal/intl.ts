@@ -60,16 +60,14 @@ function defineIntl(intl, displayName, brand, ask) {
     for (let i = 0; i < list.length; i++) request.push(list[i]);
     const answer = answered(apply(ask, undefined, request));
     const count = twoUnits(answer, 0);
-    const text = answer.slice(2 + count * 2);
+    const text = answer.slice(2 + count * 4);
     let end = 0;
-    let next = 0;
-    for (let i = 0; i < list.length; i++) {
-      const element = list[i];
-      if (element === "") continue;
-      const start = twoUnits(answer, 2 + 2 * next++);
+    for (let i = 0; i < count; i++) {
+      const start = twoUnits(answer, 2 + 4 * i);
+      const limit = twoUnits(answer, 4 + 4 * i);
       if (start > end) parts.push({ type: "literal", value: text.slice(end, start) });
-      parts.push({ type: "element", value: element });
-      end = start + element.length;
+      parts.push({ type: "element", value: text.slice(start, limit) });
+      end = limit;
     }
     if (end < text.length) parts.push({ type: "literal", value: text.slice(end) });
     return parts;
@@ -1005,6 +1003,8 @@ function defineIntl(intl, displayName, brand, ask) {
     return tag + privateUse;
   }
 
+  const variantSubtag = /^([a-z\d]{5,8}|\d[a-z\d]{3})$/i;
+
   class Locale {
     #tag;
     #fields;
@@ -1026,6 +1026,15 @@ function defineIntl(intl, displayName, brand, ask) {
       subtag("script", /^[a-z]{4}$/i);
       subtag("region", /^([a-z]{2}|\d{3})$/i);
       subtag("variants", /^([a-z\d]{5,8}|\d[a-z\d]{3})(-([a-z\d]{5,8}|\d[a-z\d]{3}))*$/i);
+      let isAfterPrivateUse = false;
+      if (given.variants !== undefined) {
+        if (fields.keywords.get("va")?.join("-") === "posix") fields.keywords.delete("va");
+        if (fields.privateUse.startsWith("-x-lvariant-")) {
+          fields.privateUse += `-${fields.variants}`;
+          fields.variants = undefined;
+          isAfterPrivateUse = true;
+        }
+      }
       for (const [name, key] of keywordNames) {
         let value;
         if (name === "hourCycle") value = choice(given, name, ["h11", "h12", "h23", "h24"], undefined, "hourCycle must be");
@@ -1040,7 +1049,7 @@ function defineIntl(intl, displayName, brand, ask) {
         }
         fields.keywords.set(key, value === "true" ? [] : value.toLowerCase().split("-"));
       }
-      this.#tag = getCanonicalLocales(writeTag(fields))[0];
+      this.#tag = isAfterPrivateUse ? writeTag(fields) : getCanonicalLocales(writeTag(fields))[0];
       this.#fields = parseTag(this.#tag);
       brand(this, this.#tag);
     }
@@ -1057,6 +1066,7 @@ function defineIntl(intl, displayName, brand, ask) {
     #isEnglish() {
       const { language, script, region, keywords } = this.#fields;
       return (
+        hasEnglish &&
         language === "en" &&
         (script === undefined || script === "Latn") &&
         (region === undefined || region === "US") &&
@@ -1094,8 +1104,8 @@ function defineIntl(intl, displayName, brand, ask) {
     }
 
     get baseName() {
-      const { language, script, region, variants } = this.#fields;
-      return writeTag({
+      const { language, script, region, variants, keywords, privateUse } = this.#fields;
+      const tag = writeTag({
         language,
         script,
         region,
@@ -1105,6 +1115,8 @@ function defineIntl(intl, displayName, brand, ask) {
         extensions: [],
         privateUse: "",
       });
+      const posix = keywords.get("va")?.join("-") === "posix" ? "-u-va-posix" : "";
+      return tag + posix + (privateUse.startsWith("-x-lvariant-") ? privateUse : "");
     }
 
     get calendar() {
@@ -1149,7 +1161,10 @@ function defineIntl(intl, displayName, brand, ask) {
     }
 
     get variants() {
-      return this.#fields.variants;
+      let found: string | undefined;
+      for (const subtag of this.baseName.split("-").slice(1))
+        if (apply(exec, variantSubtag, [subtag]) !== null) found = found === undefined ? subtag : `${found}-${subtag}`;
+      return found;
     }
 
     getCalendars() {
@@ -1419,12 +1434,16 @@ function defineIntl(intl, displayName, brand, ask) {
       const style = this.#style === "digital" ? "short" : this.#style;
       const result: any[] = [];
       if (id !== undefined) {
-        const texts = groups.map(joinParts);
+        const texts: (string | undefined)[] = groups.map(joinParts);
         const joined = icuListParts(id, listTypes.indexOf("unit"), styles.indexOf(style), texts, questions.listOfDuration);
-        let next = 0;
         for (const part of joined) {
-          if (part.type === "element") result.push(...groups[next++]);
-          else result.push(part);
+          if (part.type !== "element") {
+            result.push(part);
+            continue;
+          }
+          const at = texts.indexOf(part.value);
+          texts[at] = undefined;
+          result.push(...groups[at]);
         }
         return result;
       }
