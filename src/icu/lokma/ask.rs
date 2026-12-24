@@ -5,7 +5,6 @@ use super::locale::{self, Keywords, Request};
 use super::text::utf16_string;
 use super::{info, names, run, segments, words};
 use crate::common::charstr::decimal;
-use crate::common::utypes::UErrorCode;
 use crate::common::memory::{try_collect, try_extend, try_extend_from_slice, try_push, try_to_vec};
 use std::str::FromStr;
 
@@ -40,8 +39,6 @@ pub const TIME_SEPARATOR: u8 = 9;
 /// `REPLACED`: whether the English words of `bun_intl` do not count, because files can replace the data of ICU, or native
 /// code of the program has set another default locale. The answer is empty, and there is none if they count.
 pub const REPLACED: u8 = 10;
-/// `RELATIVE_FIELDS`: where the fields of the number are in a relative time. Texts: those of `RELATIVE`.
-pub const RELATIVE_FIELDS: u8 = 11;
 
 fn to_string(text: &[u16]) -> Option<String> {
     run(|| utf16_string(text)).ok()
@@ -121,11 +118,6 @@ pub fn ask(question: u8, texts: &[&[u16]]) -> Option<Vec<u16>> {
         (RELATIVE, [id, style, numeric, unit, value]) => {
             let is_auto = !numeric.is_empty();
             words::relative(number(id)?, number(style)?, is_auto, number(unit)?, &to_bytes(value)?).ok()
-        }
-        (RELATIVE_FIELDS, [id, style, numeric, unit, value]) => {
-            let is_auto = !numeric.is_empty();
-            let found = words::relative_fields(number(id)?, number(style)?, is_auto, number(unit)?, &to_bytes(value)?);
-            run(|| try_collect(found.map_err(|failed| UErrorCode(failed.0))?.into_iter().flat_map(two_units))).ok()
         }
         (NAME, [id, kind, width, dialect, code]) => {
             let is_dialect = !dialect.is_empty();
