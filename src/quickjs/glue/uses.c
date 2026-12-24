@@ -172,6 +172,9 @@ typedef struct UsesReader {
     /// The program may put something in the place of what goes through a list: `forEach`, or the iterator of a list. So may
     /// one that asks a list or an object for its prototype, where it can add keys to all objects as well.
     bool replaces_iteration;
+    /// The program puts a key that is not known on an object that is not known either. That can be the prototype of all
+    /// objects, and then a loop over any of them gives the key as well.
+    bool adds_keys_anywhere;
     UsesPath *paths;
     uint32_t path_count;
     uint32_t path_size;
@@ -1116,6 +1119,31 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
     return arguments;
 }
 
+/// The functions of `Object` and `Reflect` that put keys on the object they get first, and what calls them by `call`, `apply`
+/// or `bind`.
+static bool uses_adds_keys(const UsesReader *reader, UsesValue function)
+{
+    static const char *const names[] = { "assign", "defineProperty", "defineProperties", "set", "setPrototypeOf" };
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
+        return false;
+    const UsesPath *path = &reader->paths[function.index];
+    UsesValue holder = uses_path(path->parent);
+    bool is_named = false;
+    for (size_t i = 0; i < countof(names); i++)
+        is_named |= uses_atom_is(reader->ctx, path->name, names[i]);
+    if (is_named && (uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect")))
+        return true;
+    bool is_borrowed = path->name == reader->atoms[USES_CALL] || path->name == reader->atoms[USES_APPLY] || path->name == reader->atoms[USES_BIND];
+    return is_borrowed && uses_adds_keys(reader, holder);
+}
+
+/// `object[key] = value`, or the same by a function.
+static void uses_note_added_key(UsesReader *reader, UsesValue object, UsesValue key)
+{
+    bool is_known = object.kind == USES_OBJECT || object.kind == USES_LIST || object.kind == USES_FUNCTION || object.kind == USES_NOTHING;
+    reader->adds_keys_anywhere |= !is_known && key.kind != USES_TEXT && key.kind != USES_PLAIN && key.kind != USES_NOTHING;
+}
+
 /// `Object.defineProperty`, or the one of `Reflect`.
 static bool uses_is_define_property(const UsesReader *reader, UsesValue function)
 {
@@ -1307,6 +1335,8 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     int place_of_options = uses_place_of_options(reader, function);
     UsesArguments arguments = uses_arguments(walk, count);
     bool defines_variable = uses_defines_variable(reader, function, arguments);
+    if (uses_adds_keys(reader, function))
+        uses_note_added_key(reader, arguments.first, count == 3 ? arguments.second : uses_other());
     bool stores_types = count > 1 && uses_stores_types(reader, function, count, *uses_top(walk, count - 1));
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
@@ -1685,6 +1715,7 @@ static bool uses_step(UsesWalk *walk, int position)
         key = uses_pop(walk);
         object = uses_pop(walk);
         uses_let_go(reader, value);
+        uses_note_added_key(reader, object, key);
         if (key.kind == USES_PLAIN)
             uses_let_go(reader, key);
         if (key.kind == USES_TEXT)
@@ -1859,6 +1890,7 @@ static bool uses_step(UsesWalk *walk, int position)
             uses_note_options(reader, value, uses_other());
         uses_note_borrowed_options(reader, value);
         uses_note_event(reader, value, uses_other(), uses_other());
+        reader->adds_keys_anywhere |= uses_adds_keys(reader, value);
         uses_call_method(walk, object, value);
         uses_call(reader, value, uses_other());
         uses_ask_for_locales(reader, value, (UsesArguments){ 0 }, true);
@@ -2180,7 +2212,8 @@ static void uses_note_escapes(UsesReader *reader)
 /// The program listens under each name of a list or an object. Its texts are reported with all others, so a list that nobody
 /// else can change says nothing new. One that something else can reach, or that code made from text can change, stands for
 /// any event, and so does an object in a program that has the name of a message as a key. Nothing is known about any of them
-/// in a program that hands on the prototype of all lists or all objects, or replaces what goes through a list.
+/// in a program that hands on the prototype of all lists or all objects, or replaces what goes through a list. An object is not
+/// known either in one that puts a key on whatever it has.
 static bool uses_listens_under_unknown_names(const UsesReader *reader)
 {
     static const char *const names[] = { "message", "disconnect", "internalMessage" };
@@ -2194,11 +2227,13 @@ static bool uses_listens_under_unknown_names(const UsesReader *reader)
         is_changed |= reader->paths[i].is_whole && reader->paths[i].name == reader->atoms[USES_PROTOTYPE]
             && (uses_path_is(reader, holder, USES_ROOT, "Array") || uses_path_is(reader, holder, USES_ROOT, "Object"));
     }
-    bool is_unknown = false;
+    bool is_unknown = false, adds_keys = reader->adds_keys_anywhere;
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++)
+        adds_keys |= reader->paths[i].is_whole && uses_adds_keys(reader, uses_path(i));
     for (uint32_t i = 0; i < reader->list_count; i++)
         is_unknown |= reader->lists[i].names_events && (reader->lists[i].is_gone || is_changed);
     for (uint32_t i = 0; i < reader->object_count; i++)
-        is_unknown |= reader->objects[i].names_events && (reader->objects[i].is_open || is_changed || has_name);
+        is_unknown |= reader->objects[i].names_events && (reader->objects[i].is_open || is_changed || adds_keys || has_name);
     return is_unknown;
 }
 
