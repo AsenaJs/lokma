@@ -535,6 +535,7 @@ static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom,
         if (!kind || kind == JS_PROP_GETSET) {
             if (js_update_property_flags(ctx, p, &prs, flags))
                 return -1;
+            js_tell_change(ctx->rt, p);
             JSProperty old = *pr;
             pr->u.value = js_dup(value);
             free_property(ctx->rt, &old, kind);
@@ -1496,7 +1497,7 @@ double JSC__JSValue__getLengthIfPropertyExistsInternal(LkValue value, JSContext 
 /// its shape with them, so the engine copies the shape before it changes an object that has it.
 LkValue JSC__JSFinalObject__structure(LkValue object)
 {
-    return property_template(property_context(), property_object(object)->shape);
+    return property_template(property_context(), js_shape_to_share(lk_thread_runtime->rt, property_object(object)));
 }
 
 static uint32_t property_structure_place(const PropertyStructure *structures, uint32_t capacity, const JSShape *sh)
@@ -1614,7 +1615,7 @@ void JSC__JSFinalObject__setSlot(LkValue object, JSContext *ctx, int32_t slot, L
     JSProperty *pr = property_slot(object, slot);
     if (!pr)
         abort();
-    set_value(ctx, &pr->u.value, lk_dup(value));
+    js_write_value(ctx, JS_VALUE_GET_OBJ(lk_decode(object)), pr, lk_dup(value));
 }
 
 void JSC__JSFinalObject__setInlineSlot(LkValue object, JSContext *ctx, uint32_t index, LkValue value)
@@ -1677,7 +1678,7 @@ LkValue JSC__JSFinalObject__shape(LkValue object)
 {
     JSContext *ctx = property_context();
     JSObject *p = property_object(object);
-    return property_is_clonable(ctx, p) ? property_template(ctx, p->shape) : LK_EMPTY;
+    return property_is_clonable(ctx, p) ? property_template(ctx, js_shape_to_share(ctx->rt, p)) : LK_EMPTY;
 }
 
 /// quickjs has no dictionary mode: every number of properties can share a shape.
@@ -1885,7 +1886,7 @@ LkValue JSC__JSFinalObject__shapeForCopy(LkValue source, JSContext *ctx)
     JSObject *p = property_object(source);
     if (!property_is_clonable(ctx, p) || p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))
         return LK_EMPTY;
-    return property_template(ctx, p->shape);
+    return property_template(ctx, js_shape_to_share(ctx->rt, p));
 }
 
 LkValue JSC__JSFinalObject__tryCopy(LkValue source, JSContext *ctx, LkValue shape)

@@ -361,6 +361,8 @@ typedef struct JSClass {
 
 static void t2_read_switches(void);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
+static void t2_tell(JSRuntime *rt, JSObject *p);
+static void t2_let_go(JSRuntime *rt, JSObject *p);
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -496,6 +498,8 @@ struct JSRuntime {
     JSShape **shape_hash;
     struct list_head t2_codes;
     uint32_t t2_misses;
+    /// Grows by 8 whenever something changes that a remembered answer rests on.
+    uint64_t t2_changed;
     bool t2_uses_prototypes;
     JSShape *kept_shapes[JS_KEPT_SHAPES];
     uint32_t kept_shape_index;
@@ -1261,9 +1265,14 @@ struct JSModuleDef {
     JSValue private_value; /* private value for C modules */
 };
 
+/// Stands before a field that a remembered answer may rest on (jit/t2_looks.h). `tests/writers.ts` makes it `const` and so finds everybody who writes one.
+#ifndef JS_TOLD
+#define JS_TOLD
+#endif
+
 typedef struct JSProperty {
     union {
-        JSValue value;      /* JS_PROP_NORMAL */
+        JS_TOLD JSValue value;      /* JS_PROP_NORMAL */
         struct {            /* JS_PROP_GETSET */
             JSObject *getter; /* NULL if undefined */
             JSObject *setter; /* NULL if undefined */
@@ -1284,8 +1293,8 @@ typedef struct JSProperty {
 
 typedef struct JSShapeProperty {
     uint32_t hash_next : 26; /* 0 if last in list */
-    uint32_t flags : 6;   /* JS_PROP_XXX */
-    JSAtom atom; /* JS_ATOM_NULL = free property entry */
+    JS_TOLD uint32_t flags : 6;   /* JS_PROP_XXX */
+    JS_TOLD JSAtom atom; /* JS_ATOM_NULL = free property entry */
 } JSShapeProperty;
 
 // JSShapeProperty.hash_next is the index of a property plus one
@@ -1315,7 +1324,9 @@ struct JSShape {
     uint32_t prop_hash_mask;
     int prop_size; /* allocated properties */
     int prop_count; /* include deleted properties */
-    uint32_t deleted_prop_count : 26;
+    uint32_t deleted_prop_count : 25;
+    /// A remembered answer rests on the only object that has this shape, so whoever changes that object tells it (js_tell_change).
+    uint32_t is_watched : 1;
     /// The number of properties that the objects of this shape were born with room for, 0 if nobody asked for more than usual.
     uint32_t room : 4;
     /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
@@ -1323,7 +1334,7 @@ struct JSShape {
     /// Some property is or was something else than a value: a getter, a captured variable, a value that is made when it is first read. Never taken back.
     uint32_t has_other_kinds : 1;
     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
-    JSObject *proto;
+    JSObject *JS_TOLD proto;
     JSShape *next_shape;
     /// An empty shape has no way back, its births are counted there.
     union {
@@ -1360,7 +1371,7 @@ struct JSObject {
     uint8_t has_immutable_prototype : 1;
     uint16_t class_id; /* see JS_CLASS_x */
     /* byte offsets: 16/24 */
-    JSShape *shape; /* prototype and property names + flag */
+    JSShape *JS_TOLD shape; /* prototype and property names + flag */
     JSProperty *prop; /* array of properties */
     /* byte offsets: 24/40 */
     JSWeakRefRecord *first_weak_ref;
@@ -3611,6 +3622,29 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
     old_val = *pval;
     *pval = new_val;
     JS_FreeValue(ctx, old_val);
+}
+
+/// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
+static inline void js_tell_change(JSRuntime *rt, JSObject *p)
+{
+    if (unlikely(p->shape->is_watched))
+        t2_tell(rt, p);
+}
+
+/// The way for everybody who writes a value that an object has already. Who goes another way is in `tests/writers.tsv`, with the reason.
+static inline void js_write_value(JSContext *ctx, JSObject *p, JSProperty *pr, JSValue value)
+{
+    js_tell_change(ctx->rt, p);
+    set_value(ctx, (JSValue *)&pr->u.value, value);
+}
+
+/// The layout of an object for somebody who holds it, to see whether it changes, or makes other objects with it. A watched one belongs to its
+/// object alone, so the object is not watched any more.
+static inline JSShape *js_shape_to_share(JSRuntime *rt, JSObject *p)
+{
+    if (unlikely(p->shape->is_watched))
+        t2_let_go(rt, p);
+    return p->shape;
 }
 
 void JS_SetClassProto(JSContext *ctx, JSClassID class_id, JSValue obj)
@@ -6548,6 +6582,7 @@ static int resize_shape_hash(JSRuntime *rt, int new_shape_hash_bits)
 static void js_shape_hash_link(JSRuntime *rt, JSShape *sh)
 {
     uint32_t h;
+    assert(!sh->is_watched);
     h = get_shape_hash(sh->hash, rt->shape_hash_bits);
     sh->shape_hash_next = rt->shape_hash[h];
     rt->shape_hash[h] = sh;
@@ -6653,6 +6688,7 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     sh->deleted_prop_count = 0;
     sh->room = 0;
     sh->answers_names = 0;
+    sh->is_watched = 0;
     sh->has_other_kinds = 0;
     sh->is_hashed = false;
     sh->prop_hash_seed = rt->prop_hash_seed;
@@ -7168,7 +7204,7 @@ static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, 
     uint32_t word;
     JSObject *p;
 
-    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX);
+    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX && !sh->is_watched);
     JS_REF_COUNT_INC(sh);
     js_trigger_gc(ctx->rt, size);
     p = js_malloc(ctx, size);
@@ -7195,6 +7231,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     uint32_t prop_size = sh->prop_size;
     int i;
 
+    assert(!sh->is_watched);
     js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
     if (likely(prop_size <= JS_PROPS_INSIDE_MAX)) {
         p = js_malloc(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
@@ -11009,6 +11046,7 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     val = func(realm, p, prop, pr->u.init.opaque);
     if (JS_IsException(val))
         return -1;
+    prs = &get_shape_prop(p->shape)[idx];
     js_autoinit_free(ctx->rt, pr);
     prs->flags &= ~JS_PROP_TMASK;
     pr->u.value = val;
@@ -11297,7 +11335,7 @@ static int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
         JS_FreeValue(ctx, val);
         return -1;
     }
-    set_value(ctx, &pr->u.value, val);
+    js_write_value(ctx, p, pr, val);
     return 0;
 }
 
@@ -12124,6 +12162,7 @@ static JSProperty *add_property(JSContext *ctx,
     }
     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
         t2_forget(rt, true);
+    js_tell_change(rt, p);
     sh = p->shape;
     if (sh->is_hashed) {
         JSShapeProperty *last;
@@ -12630,7 +12669,7 @@ retry:
             /* fast case */
             if (unlikely(p1->is_prototype))
                 js_check_std_array_iterator(ctx, p1, prop);
-            set_value(ctx, &pr->u.value, val);
+            js_write_value(ctx, p1, pr, val);
             return true;
         } else if (prs->flags & JS_PROP_LENGTH) {
             assert(p->class_id == JS_CLASS_ARRAY);
@@ -13277,6 +13316,7 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
 
     if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
         t2_forget(ctx->rt, true);
+    js_tell_change(ctx->rt, p);
     sh = p->shape;
     if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
         if (JS_REF_COUNT(sh) != 1) {
@@ -13525,8 +13565,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     if (flags & JS_PROP_HAS_VALUE) {
                         if (unlikely(p->is_prototype) && !js_same_value(ctx, pr->u.value, val))
                             js_check_std_array_iterator(ctx, p, prop);
-                        JS_FreeValue(ctx, pr->u.value);
-                        pr->u.value = js_dup(val);
+                        js_write_value(ctx, p, pr, js_dup(val));
                     }
                     if (flags & JS_PROP_HAS_WRITABLE) {
                         if (js_update_property_flags(ctx, p, &prs,
@@ -14078,7 +14117,7 @@ static inline int JS_SetGlobalVar(JSContext *ctx, JSAtom prop, JSValue val,
                 return JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, prop);
             }
         }
-        set_value(ctx, &pr->u.value, val);
+        js_write_value(ctx, p, pr, val);
         return 0;
     }
 
@@ -14088,7 +14127,7 @@ static inline int JS_SetGlobalVar(JSContext *ctx, JSAtom prop, JSValue val,
         if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                   JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
             /* fast path */
-            set_value(ctx, &pr->u.value, val);
+            js_write_value(ctx, p, pr, val);
             return 0;
         }
     }
@@ -19952,7 +19991,7 @@ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueCons
     if (prs) {
         if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
             return 1;
-        set_value(ctx, &pr->u.value, js_dup(value));
+        js_write_value(ctx, t, pr, js_dup(value));
         return 0;
     }
     if (js_chain_knows(t->shape->proto, atom))
@@ -20006,7 +20045,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             JSShapeProperty *prs = get_shape_prop(sh);
             JSRuntime *rt = ctx->rt;
             bool plain_order = true;
-            bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
+            bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 && !t->shape->is_watched &&
                               t->shape->proto == sh->proto && sh->is_hashed && count > 0);
             for (i = 0; i < count; i++) {
                 JSAtom atom = prs[i].atom;
@@ -20504,6 +20543,8 @@ typedef struct T2Code { const char *start; bool uses_arguments; bool small_frame
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+static void t2_tell(JSRuntime *rt, JSObject *p) {}
+static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
@@ -22501,7 +22542,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         /* fast path */
                         if (unlikely(p->is_prototype))
                             js_check_std_array_iterator(ctx, p, atom);
-                        set_value(ctx, &pr->u.value, sp[-1]);
+                        js_write_value(ctx, p, pr, sp[-1]);
                     } else {
                         goto put_field_slow_path;
                     }

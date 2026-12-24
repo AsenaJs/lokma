@@ -257,7 +257,8 @@ static void t2_empty_known(JSRuntime *rt, T2Known *known)
 
 static bool t2_close_looks(JSRuntime *rt, bool gives_back);
 static void t2_open_looks(JSRuntime *rt);
-static no_inline bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret);
+static bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret);
+static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method, T2Code *code);
 
 /// Empties the caches before a full collection, or those that depend on a prototype when one changes. Emptying can free a prototype,
 /// and with it any function. So each one is held for as long as its caches are looked at, and the list is taken apart and put
@@ -341,11 +342,11 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
 }
 
 /// The value that a way or an entry of the table leads to, for an object of the right shape.
-static inline JSValue *t2_found_at(JSObject *holder, uint32_t offset, JSObject *p)
+static inline const JSValue *t2_found_at(JSObject *holder, uint32_t offset, JSObject *p)
 {
     return (JSValue *)((char *)(holder ? holder : p)->prop + offset);
 }
-static inline JSValue *t2_found(const T2Way *way, JSObject *p) { return t2_found_at(way->holder, way->offset, p); }
+static inline const JSValue *t2_found(const T2Way *way, JSObject *p) { return t2_found_at(way->holder, way->offset, p); }
 
 static inline bool t2_passes_names(JSObject *p)
 {
@@ -353,7 +354,7 @@ static inline bool t2_passes_names(JSObject *p)
 }
 
 /// Looks for an ordinary property with a value. Returns NULL if there is none or if only the general way can tell.
-static JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint32_t *offset, bool *is_absent)
+static const JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint32_t *offset, bool *is_absent)
 {
     JSObject *start = p;
 
@@ -384,7 +385,7 @@ static JSObject t2_nothing = { .prop = (JSProperty *)&t2_no_value };
 
 /// The value of an ordinary property, by the table or by looking for it. `way` gets the holder and the offset. NULL if only the
 /// general way can tell.
-static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *key, T2Way *way, bool learns)
+static const JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *key, T2Way *way, bool learns)
 {
     JSRuntime *rt = ctx->rt;
     const T2Known *known = t2_look(rt, p->shape, key);
@@ -395,7 +396,7 @@ static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *k
         way->offset = known->offset;
         return t2_found(way, p);
     }
-    JSValue *found = t2_find(p, atom, &way->holder, &way->offset, &is_absent);
+    const JSValue *found = t2_find(p, atom, &way->holder, &way->offset, &is_absent);
     if (!found) {
         if (!is_absent)
             return NULL;
@@ -415,7 +416,7 @@ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name)
 {
     if (likely(ctx->rt->t2_lookups != NULL)) {
         T2Way way;
-        JSValue *found = t2_find_shared(ctx, JS_VALUE_GET_OBJ(object), name, ctx->rt->atom_array[name], &way, true);
+        const JSValue *found = t2_find_shared(ctx, JS_VALUE_GET_OBJ(object), name, ctx->rt->atom_array[name], &way, true);
         if (found)
             return js_dup(*found);
     }
@@ -460,7 +461,7 @@ static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueCo
         bool wants = t2_wants_way(ic);
         JSProperty *getter = t2_find_getter(ctx, p, ic->atom, key, false);
         if (!getter) {
-            JSValue *found = t2_find_shared(ctx, p, ic->atom, ic->key, &way, !wants);
+            const JSValue *found = t2_find_shared(ctx, p, ic->atom, ic->key, &way, !wants);
             if (found) {
                 if (wants)
                     t2_place_way(ctx->rt, ic, p->shape, way.holder, NULL, way.offset);
@@ -475,7 +476,7 @@ static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueCo
     } else if ((tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE) && ic->key && ic->atom != JS_ATOM_length) {
         JSObject *texts = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
         bool wants = t2_wants_way(ic);
-        JSValue *found = t2_find_shared(ctx, texts, ic->atom, ic->key, &way, !wants);
+        const JSValue *found = t2_find_shared(ctx, texts, ic->atom, ic->key, &way, !wants);
         if (found) {
             if (wants)
                 t2_place_way(ctx->rt, ic, NULL, way.holder ? way.holder : texts, texts->shape, way.offset);
@@ -516,6 +517,7 @@ static bool t2_leads_to(JSShape *old, JSShape *next, JSAtom atom, int flags)
 /// Keeps where a write leads: at its place if that knows nothing yet, else in the table. `ic` is NULL for a name in brackets.
 static void t2_keep_write(JSRuntime *rt, T2IC *ic, JSShape *shape, void *key, JSShape *next, uint32_t offset, JSAtom atom)
 {
+    assert(!shape->is_watched && (!next || !next->is_watched));
     if (ic && t2_wants_way(ic))
         t2_place_way(rt, ic, shape, next ? shape->proto : NULL, next, offset);
     else
@@ -558,9 +560,10 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
         bool is_absent;
         if (prs) {
             if (kind == T2_WRITE && (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE) {
+                js_tell_change(rt, p);
                 if (unlikely(p->is_prototype) && js_is_iteration_name(atom))
                     js_check_std_array_iterator(ctx, p, atom);
-                else
+                else if (likely(!p->shape->is_watched))
                     t2_keep_write(rt, ic, p->shape, key, NULL, (char *)pr - (char *)p->prop, atom);
                 set_value(ctx, &pr->u.value, value);
                 return 0;
@@ -686,7 +689,7 @@ static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     if (T2_TAG(object) == JS_TAG_OBJECT && atom != JS_ATOM_NULL) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         T2Way way;
-        JSValue *found = t2_find_shared(ctx, p, atom, JS_VALUE_GET_PTR(key), &way, true);
+        const JSValue *found = t2_find_shared(ctx, p, atom, JS_VALUE_GET_PTR(key), &way, true);
         if (found) {
             JSValue v = js_dup(*found);
             if (x & T2_X_OWNS_B)
@@ -1465,7 +1468,7 @@ done:
 }
 
 /// A call of a function that may only look: the answer that is known, or the usual way.
-static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
+static no_inline int t2_enter_looking_any(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
 {
     JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
     JSValue ret;
@@ -1496,7 +1499,7 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
             if (likely(code != NULL) && likely(argc <= (int)code->head.arg_count) && likely(!js_check_stack_overflow(ctx->rt, (size_t)code->frame_bytes + T2_ENTRY_STACK))) {
                 ctx->interrupt_counter--;
                 if (unlikely(!code->small_frame))
-                    return code->only_looks ? t2_enter_looking(ctx, sf, argv, argc, is_method) : t2_enter_large(ctx, sf, argv, argc, is_method);
+                    return code->only_looks ? t2_enter_looking(ctx, sf, argv, argc, is_method, code) : t2_enter_large(ctx, sf, argv, argc, is_method);
                 return is_method ? t2_enter_method(ctx, sf, argv, argc) : t2_enter_function(ctx, sf, argv, argc);
             }
         } else if (p->class_id == JS_CLASS_C_FUNCTION && likely(p->u.cfunc.cproto <= JS_CFUNC_generic_magic) && likely(argc >= p->u.cfunc.length) && likely(!js_check_stack_overflow(ctx->rt, T2_C_STACK))) {
@@ -2156,7 +2159,7 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
     JSValue left = *key, right = *object;
     JSAtom atom = t2_name_of_key(ctx, left);
     T2Way way;
-    JSValue *found = T2_TAG(right) != JS_TAG_OBJECT || atom == JS_ATOM_NULL ? NULL : t2_find_shared(ctx, JS_VALUE_GET_OBJ(right), atom, JS_VALUE_GET_PTR(left), &way, true);
+    const JSValue *found = T2_TAG(right) != JS_TAG_OBJECT || atom == JS_ATOM_NULL ? NULL : t2_find_shared(ctx, JS_VALUE_GET_OBJ(right), atom, JS_VALUE_GET_PTR(left), &way, true);
     if (found) {
         if (x & T2_X_OWNS_A)
             JS_FreeValue(ctx, left);
@@ -2203,7 +2206,7 @@ HELPER(check_ctor_return)
 /// Where the `prototype` of a class lies, if its shape leads to the built-in test of `Function.prototype`, which no script can replace.
 /// The table keeps it under a key of its own, with the class in the upper half of `offset`: a bound function can have the shape of a class, but
 /// its `prototype` says nothing. NULL if only the general way can tell.
-static JSValue *t2_prototype_of(JSContext *ctx, JSObject *type, T2IC *ic)
+static const JSValue *t2_prototype_of(JSContext *ctx, JSObject *type, T2IC *ic)
 {
     const T2Known *known = t2_look(ctx->rt, type->shape, T2_CLASS_KEY);
     JSObject *holder;
@@ -2218,7 +2221,7 @@ static JSValue *t2_prototype_of(JSContext *ctx, JSObject *type, T2IC *ic)
     }
     if (type->is_exotic || type->class_id == JS_CLASS_BOUND_FUNCTION || !JS_IsFunction(ctx, JS_MKPTR(JS_TAG_OBJECT, type)))
         return NULL;
-    JSValue *test = t2_find(type, JS_ATOM_Symbol_hasInstance, &holder, &offset, &is_absent);
+    const JSValue *test = t2_find(type, JS_ATOM_Symbol_hasInstance, &holder, &offset, &is_absent);
     JSShapeProperty *prs = find_own_property(&pr, type, JS_ATOM_prototype);
     if (!test || holder != JS_VALUE_GET_OBJ(ctx->function_proto) || T2_TAG(*test) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(*test)->class_id != JS_CLASS_C_FUNCTION
         || JS_VALUE_GET_OBJ(*test)->u.cfunc.c_function.generic != js_function_hasInstance || !prs || prs->flags & JS_PROP_TMASK)

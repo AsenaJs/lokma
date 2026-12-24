@@ -13,8 +13,15 @@
 /// An answer keeps alive what it compares until the next full collection. So it only rests on what lives long anyway (t2_lives_long), and only
 /// on shapes that are small: a shape that is counted here is copied when its object gets one more property.
 ///
-/// Shapes and values are compared at each hit, so nobody who writes a value has to tell. An answer counts all that it compares: a shape that
-/// somebody else counts is never changed in place, and no address can come back with another meaning.
+/// An answer counts all that it compares: a shape that somebody else counts is never changed in place, and no address can come back with
+/// another meaning.
+///
+/// Most questions compare nothing of that. An object that an answer rests on gets a shape of its own that `is_watched`. Whoever writes a value of
+/// such an object or changes its layout raises JSRuntime.t2_changed (js_write_value, js_tell_change), and no place in machine code learns how to
+/// write to it. As long as that number is the same, all that was true is still true, and the small table in front (T2Fast) answers. It only has
+/// answers that rest on nothing else but one captured variable. After a change each of them is compared as a whole once. An object that is
+/// written all the time is not watched any more (t2_tell). Who writes such a value in C without telling makes answers wrong:
+/// `tests/writers.ts` finds that, and a debug build compares all at every hit.
 
 enum { T2_BY_PROTO, T2_BY_SHAPE, T2_BY_SELF };
 enum { T2_MOST_ARGS = 4, T2_MOST_LOOKED = 24, T2_MOST_STEPS = 600, T2_MOST_VARS = 12, T2_MOST_DEPTH = 24 };
@@ -64,13 +71,45 @@ typedef struct T2Answer {
     JSValue answer;
     uint8_t argc, shape_count, value_count, ref_count;
     uint8_t modes;
+    /// Whatever it rests on tells of every change, but for one captured variable at most.
+    bool is_told;
     T2Key keys[];
 } T2Answer;
+
+/// The table in front: answers that are told of changes. `stamp` is JSRuntime.t2_changed when all was last compared, plus the number of arguments.
+#ifndef T2_FAST_SLOTS
+#define T2_FAST_SLOTS 256
+#endif
+enum { T2_FAST_ARGS = 2, T2_FRONT_TRIES = 16 };
+/// An object that is changed so often within a second is not watched any more.
+#ifndef T2_MOST_CHANGES
+#define T2_MOST_CHANGES 1000
+#endif
+enum { T2_CHANGE_COUNTS = 16 };
+typedef struct T2Fast {
+    uint64_t stamp;
+    JSObject *func;
+    /// Class and flags of the first argument as they lie in an object, if that is known by its prototype (T2_LOOK_WORD).
+    uint32_t word;
+    T2Key keys[T2_FAST_ARGS];
+    /// The captured variable, or NULL, and what was in it.
+    JSVarRef *ref;
+    uint64_t ref_bits;
+    int64_t ref_tag;
+    JSValue answer;
+#ifndef NDEBUG
+    const T2Answer *whole;
+#endif
+} T2Fast;
 
 typedef struct T2Looks {
     uint32_t bytes;
     uint32_t next_out;
     T2Answer *slots[T2_LOOK_SLOTS];
+    T2Fast fast[T2_FAST_SLOTS];
+    /// How often watched objects have been changed since then, by their address.
+    uint64_t counted_since;
+    uint16_t changes[T2_CHANGE_COUNTS];
 } T2Looks;
 
 static T2ShapeSeen *t2_shapes_of(T2Answer *a) { return (T2ShapeSeen *)&a->keys[a->argc]; }
@@ -514,13 +553,31 @@ typedef struct T2LookState {
 } T2LookState;
 static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
 
-/// Takes the answer at `place` out of the table. It has left the table before anything of it is let go, because that can run a script.
+static inline __attribute__((always_inline)) uint32_t t2_fast_slot(const JSObject *func, uint64_t first, uint64_t second)
+{
+    return ((first + second * 3) ^ (uintptr_t)func) * 0x9e3779b97f4a7c15u >> 32 & (T2_FAST_SLOTS - 1);
+}
+static uint16_t *t2_changes_of(T2Looks *looks, const JSObject *p) { return &looks->changes[((uintptr_t)p >> 5 ^ (uintptr_t)p >> 9) % T2_CHANGE_COUNTS]; }
+static uint32_t t2_fast_slot_of(const T2Answer *a) { return t2_fast_slot(a->func, a->keys[0].bits, a->argc > 1 ? a->keys[1].bits : 0); }
+
+static bool t2_is_same_key(const T2Key *a, const T2Key *b, int count);
+
+/// Takes the answer at `place` out of the table, and out of the one in front, which holds nothing: this is the only way for an answer to go, so
+/// whatever has a function there has its answer behind it. It has left both before anything of it is let go, because that can run a script.
 static T2_SMALL void t2_drop_answer(JSRuntime *rt, T2Looks *looks, T2Answer **place)
 {
     T2Answer *a = *place;
     T2ShapeSeen *shapes = t2_shapes_of(a);
     T2ValueSeen *values = t2_values_of(a);
 
+    if (a->argc && a->argc <= T2_FAST_ARGS)
+        for (uint32_t slot = t2_fast_slot_of(a), i = 0; i < 2; i++)
+            if (looks->fast[slot ^ i].func == a->func && t2_is_same_key(looks->fast[slot ^ i].keys, a->keys, a->argc))
+                looks->fast[slot ^ i].func = NULL;
+#ifndef NDEBUG
+    for (int i = 0; i < T2_FAST_SLOTS; i++)
+        assert(!looks->fast[i].func || looks->fast[i].whole != a);
+#endif
     *place = a->next;
     looks->bytes -= t2_answer_size(a->argc, a->shape_count, a->value_count);
     for (int i = 0; i < a->argc; i++) {
@@ -556,6 +613,7 @@ static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
     if (!state || state->is_closed)
         return false;
     state->is_closed = true;
+    rt->t2_changed += 8;
     if (state->looks) {
         for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
             while (state->looks->slots[slot])
@@ -693,6 +751,121 @@ static void t2_check_answer(JSContext *ctx, JSObject *f, int argc, const JSValue
 #define t2_check_answer(ctx, f, argc, argv, answer)
 #endif
 
+/// Gives an object a shape of its own that tells of every change. Only for classes whose values are all written by those who tell. `-1` without
+/// memory: the error that was made then may have started a collection, which empties the table and what is known about prototypes.
+static T2_SMALL int t2_watch(JSContext *ctx, const JSContext *realm, JSObject *p)
+{
+    JSShape *old = p->shape, *own;
+
+    if (old->is_watched)
+        return true;
+    if ((p->class_id != JS_CLASS_OBJECT && p->class_id != JS_CLASS_BYTECODE_FUNCTION && p->class_id != JS_CLASS_C_FUNCTION
+         && p != JS_VALUE_GET_OBJ(realm->global_obj) && p != JS_VALUE_GET_OBJ(realm->global_var_obj)) || *t2_changes_of(t2_look_state(ctx->rt)->looks, p) >= T2_MOST_CHANGES)
+        return false;
+    own = js_clone_shape(ctx, old);
+    if (!own) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    own->is_watched = 1;
+    p->shape = own;
+    js_free_shape(ctx->rt, old);
+    return true;
+}
+
+/// An object is not watched any more. The answers that rest on it leave the table in front and are compared as a whole each time.
+static no_inline T2_SMALL void t2_let_go(JSRuntime *rt, JSObject *p)
+{
+    T2Looks *looks = rt->t2_lookups ? t2_look_state(rt)->looks : NULL;
+
+    rt->t2_changed += 8;
+    for (uint32_t slot = 0; looks && slot < T2_LOOK_SLOTS; slot++)
+        for (T2Answer *a = looks->slots[slot]; a; a = a->next) {
+            for (int i = 0; i < a->shape_count; i++)
+                a->is_told &= t2_shapes_of(a)[i].object != p;
+            for (int i = a->ref_count; i < a->value_count; i++)
+                a->is_told &= t2_values_of(a)[i].base != (char *const *)&p->prop;
+        }
+    p->shape->is_watched = 0;
+}
+
+/// A watched object is about to change. If no answer is left it is let go of, and also if it changes so often that telling costs more than its
+/// answers save: then machine code may learn to write to it.
+static no_inline T2_SMALL void t2_tell(JSRuntime *rt, JSObject *p)
+{
+    T2Looks *looks = rt->t2_lookups ? t2_look_state(rt)->looks : NULL;
+
+    rt->t2_changed += 8;
+    if (looks && looks->bytes) {
+        uint16_t *changes = t2_changes_of(looks, p);
+        uint64_t now;
+        if (*changes < T2_MOST_CHANGES && ++*changes < T2_MOST_CHANGES)
+            return;
+        now = js__hrtime_ns();
+        if (now - looks->counted_since > 1000000000) {
+            looks->counted_since = now;
+            memset(looks->changes, 0, sizeof(looks->changes));
+            return;
+        }
+    }
+    t2_let_go(rt, p);
+}
+
+/// Class and flags of an object, which lie side by side, as far as an answer that knows it by its prototype depends on them.
+#define T2_LOOK_WORD (0xffff0000u | T2_IS_HTMLDDA)
+_Static_assert(offsetof(JSObject, class_id) == T2_FLAGS_AT + 2 && !(T2_FLAGS_AT & 3), "the class lies behind the flags");
+static inline uint32_t t2_look_word(const JSObject *p) { return *(const uint32_t *)((const char *)p + T2_FLAGS_AT) & T2_LOOK_WORD; }
+
+/// Puts an answer that was just compared as a whole in front.
+static inline void t2_keep_fast(JSRuntime *rt, T2Looks *looks, T2Answer *a)
+{
+    T2Code *code = a->func->u.func.function_bytecode->t2;
+    uint32_t slot;
+    T2Fast *e;
+
+    if (!a->is_told) {
+        code->look_behind += code->look_behind < T2_FRONT_TRIES;
+        return;
+    }
+    code->look_behind = 0;
+    slot = t2_fast_slot_of(a);
+    e = &looks->fast[slot];
+    if (e->func && e->stamp >> 3 == rt->t2_changed >> 3 && looks->fast[slot ^ 1].stamp >> 3 != rt->t2_changed >> 3)
+        e = &looks->fast[slot ^ 1];
+    *e = (T2Fast){ .stamp = rt->t2_changed + a->argc, .func = a->func, .answer = a->answer, .word = (uint32_t)(a->keys[0].kind & 0xffff) << 16 | (uint32_t)(a->keys[0].kind >> 16 & T2_IS_HTMLDDA) };
+    memcpy(e->keys, a->keys, a->argc * sizeof(T2Key));
+#ifndef NDEBUG
+    e->whole = a;
+#endif
+    if (a->ref_count) {
+        const T2ValueSeen *seen = t2_values_of(a);
+        e->ref = container_of(seen->base, JSVarRef, pvalue);
+        e->ref_bits = seen->bits;
+        e->ref_tag = seen->tag;
+    }
+}
+
+static inline bool t2_is_ref_same(const T2Fast *e)
+{
+    return !e->ref || (*(const uint64_t *)&e->ref->pvalue->u == e->ref_bits && (int32_t)T2_TAG(*e->ref->pvalue) == (int32_t)e->ref_tag);
+}
+
+#ifndef NDEBUG
+/// How many questions the table in front has answered, for the tests.
+static uint64_t t2_fast_hits;
+/// A debug build stops where something has changed that an answer rests on and nobody has told it, whether the answer is another one or not.
+static void t2_check_notes(const T2Fast *e)
+{
+    t2_fast_hits++;
+    if (!t2_is_still_true(e->whole)) {
+        fprintf(stderr, "JIT: something has changed that an answer rests on, and nobody has told it\n");
+        abort();
+    }
+}
+#else
+#define t2_check_notes(e)
+#endif
+
 /// Evaluates a call that no answer is known for, and keeps the answer. Room is made first: letting an answer go can run a script, and after the
 /// evaluation nothing may happen any more until the answer is in the table.
 static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
@@ -730,12 +903,21 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
     if (!t2_miss(rt, code, is_known ? 1 : T2_FOR_NOTHING) || !is_known)
         return false;
     values = e.ref_count + e.value_count;
+    int is_told = argc && argc <= T2_FAST_ARGS && e.ref_count <= 1;
+    for (int i = 0; is_told > 0 && i < e.shape_count; i++)
+        is_told = t2_watch(ctx, f->u.func.function_bytecode->realm, e.shapes[i].object);
+    for (int i = 0; is_told > 0 && i < e.value_count; i++)
+        is_told = t2_watch(ctx, f->u.func.function_bytecode->realm, container_of(e.values[i].base, JSObject, prop));
+    if (is_told < 0)
+        return false;
+    for (int i = 0; i < e.shape_count; i++)
+        e.shapes[i].shape = e.shapes[i].object->shape;
     if (values > T2_MOST_LOOKED || e.shape_count > T2_MOST_LOOKED / 2 || !t2_keys_of(code->look_modes, argc, argv, keys, &slot))
         return false;
     a = js_malloc_rt(rt, t2_answer_size(argc, e.shape_count, values));
     if (!a)
         return false;
-    *a = (T2Answer){ .func = f, .answer = js_dup(answer), .argc = argc, .shape_count = e.shape_count, .value_count = values, .ref_count = e.ref_count, .modes = code->look_modes };
+    *a = (T2Answer){ .func = f, .answer = js_dup(answer), .argc = argc, .shape_count = e.shape_count, .value_count = values, .ref_count = e.ref_count, .modes = code->look_modes, .is_told = is_told };
     js_dup(JS_MKPTR(JS_TAG_OBJECT, f));
     memcpy(a->keys, keys, argc * sizeof(T2Key));
     memcpy(t2_shapes_of(a), e.shapes, e.shape_count * sizeof(T2ShapeSeen));
@@ -766,13 +948,14 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
     a->next = looks->slots[slot];
     looks->slots[slot] = a;
     looks->bytes += t2_answer_size(argc, e.shape_count, values);
+    t2_keep_fast(rt, looks, a);
     *ret = js_dup(answer);
     t2_check_answer(ctx, f, argc, argv, answer);
     return true;
 }
 
 /// Whether the answer of a function that only looks is known for these arguments, or can be found by looking. Lets go of nothing.
-static no_inline bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
+static no_inline bool t2_ask_whole(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
 {
     JSRuntime *rt = ctx->rt;
     T2Code *code = f->u.func.function_bytecode->t2;
@@ -797,10 +980,69 @@ static no_inline bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValu
                 break;
             }
             code->look_hits++;
+            t2_keep_fast(rt, looks, a);
             *ret = js_dup(a->answer);
             t2_check_answer(ctx, f, argc, argv, *ret);
             return true;
         }
     }
     return t2_find_answer(ctx, f, argc, argv, ret);
+}
+
+/// The same, asked in front first, where nothing that the answer rests on is compared.
+static bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Code *code = f->u.func.function_bytecode->t2;
+    const T2Looks *looks = t2_look_state(rt)->looks;
+    T2Key keys[T2_FAST_ARGS];
+    uint32_t slot;
+
+    if (likely(code->look_behind < T2_FRONT_TRIES && argc && argc <= T2_FAST_ARGS && looks && t2_keys_of(code->look_modes, argc, argv, keys, &slot))) {
+        slot = t2_fast_slot(f, keys[0].bits, argc > 1 ? keys[1].bits : 0);
+        for (int i = 0; i < 2; i++) {
+            const T2Fast *e = &looks->fast[slot ^ i];
+            if (e->func != f || e->stamp != rt->t2_changed + argc || !t2_is_same_key(e->keys, keys, argc) || !t2_is_ref_same(e))
+                continue;
+            t2_check_notes(e);
+            code->look_hits++;
+            *ret = js_dup(e->answer);
+            t2_check_answer(ctx, f, argc, argv, *ret);
+            return true;
+        }
+    }
+    return t2_ask_whole(ctx, f, argc, argv, ret);
+}
+
+/// A call of a function that only looks, with the most frequent form of a question: two objects, the first known by its prototype and the
+/// second by itself. Three counts go down here, perhaps of the same object. Only the one of the first can come to nothing, and is asked: the
+/// answer is in the table and holds the function and the second argument, each with a count of its own. What is known of an argument grows
+/// (T2Code.look_modes), and an answer from before is still found here. It is right: it was found by looking at no more than its key says.
+static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method, T2Code *code)
+{
+    const T2Looks *looks = t2_look_state(ctx->rt)->looks;
+
+    if (likely(argc == 2 && !is_method && looks && code->look_behind < T2_FRONT_TRIES && T2_TAG(argv[0]) == JS_TAG_OBJECT && T2_TAG(argv[1]) == JS_TAG_OBJECT)) {
+        JSObject *f = JS_VALUE_GET_OBJ(argv[-1]), *first = JS_VALUE_GET_OBJ(argv[0]), *second = JS_VALUE_GET_OBJ(argv[1]);
+        uint64_t proto = (uintptr_t)first->shape->proto;
+        uint32_t slot = t2_fast_slot(f, proto, (uintptr_t)second);
+        const T2Fast *e = &looks->fast[slot];
+        if (unlikely(e->keys[0].bits != proto || e->keys[1].bits != (uintptr_t)second))
+            e = &looks->fast[slot ^ 1];
+        if (likely(e->keys[0].bits == proto && e->keys[1].bits == (uintptr_t)second && e->func == f && e->stamp == ctx->rt->t2_changed + 2 && e->word == t2_look_word(first)
+                   && e->keys[0].kind >= T2_KIND_OF_OBJECT && e->keys[1].kind == JS_TAG_OBJECT && t2_is_ref_same(e) && JS_REF_COUNT(first) > 1)) {
+            JSValue answer = js_dup(e->answer);
+            t2_check_notes(e);
+            T2_TAKES(LOOKED);
+            t2_check_answer(ctx, f, argc, argv, answer);
+            code->look_hits++;
+            (void)JS_REF_COUNT_DEC(first);
+            (void)JS_REF_COUNT_DEC(second);
+            (void)JS_REF_COUNT_DEC(f);
+            assert(JS_REF_COUNT(first) > 0 && JS_REF_COUNT(second) > 0 && JS_REF_COUNT(f) > 0);
+            argv[-1] = answer;
+            return 0;
+        }
+    }
+    return t2_enter_looking_any(ctx, caller, argv, argc, is_method);
 }
