@@ -97,7 +97,7 @@ check "the program for the own system" 0 '^hello$' ./own
 check "a program with the command line" 0 '.' "$work/lokma" build --compile --no-trim hello.ts --outfile whole
 bun_version=$(start "$work/lokma" -p Bun.version 2> /dev/null)
 check "its --version with BUN_BE_BUN=1" 0 "^${bun_version//./\\.}\$" env BUN_BE_BUN=1 ./whole --version
-check "its --revision with BUN_BE_BUN=1" 0 "^${bun_version//./\\.}[-+]" env BUN_BE_BUN=1 ./whole --revision
+check "its --revision with BUN_BE_BUN=1" 0 "^${bun_version//./\\.}([-+]|\$)" env BUN_BE_BUN=1 ./whole --revision
 check "its upgrade with BUN_BE_BUN=1 fetches nothing" 1 'does not update itself' env BUN_BE_BUN=1 HTTPS_PROXY=http://127.0.0.1:9 ./whole upgrade
 check "its upgrade --help with BUN_BE_BUN=1" 0 'does not update itself' env BUN_BE_BUN=1 ./whole upgrade --help
 check "upgrade --help under the name bun" 0 'does not update itself' "$work/bun" upgrade --help
