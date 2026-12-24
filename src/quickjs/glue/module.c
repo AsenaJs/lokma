@@ -374,6 +374,11 @@ struct ModuleCached {
     bool ignores_marker;
     /// No registry holds the module any more: the next one to ask looks whether the file has changed.
     bool is_unloaded;
+    /// Of what a plugin has answered: its `contents` and the loader. The same answer has the same text.
+    uint8_t loader;
+    bool is_wide;
+    size_t contents_size;
+    uint8_t *contents;
 };
 
 enum { MODULE_CACHE_BUCKETS = 256 };
@@ -388,6 +393,7 @@ typedef struct ModuleClasses {
     JSContext *file_realm;
     JSContext *(*current_realm)(JSContext *ctx);
     ModuleCached *cached[MODULE_CACHE_BUCKETS];
+    ModuleCached *answered[MODULE_CACHE_BUCKETS];
 } ModuleClasses;
 
 static void module_string_free(BunString *string)
@@ -1709,14 +1715,18 @@ static void module_cached_free(JSRuntime *rt, ModuleCached **slot)
     JS_FreeAtomRT(rt, cached->key);
     module_string_free(&cached->code);
     module_string_free(&cached->url);
+    js_free_rt(rt, cached->contents);
     js_free_rt(rt, cached);
 }
 
 static void module_cache_clear(JSRuntime *rt, ModuleClasses *classes)
 {
-    for (int i = 0; i < MODULE_CACHE_BUCKETS; i++)
+    for (int i = 0; i < MODULE_CACHE_BUCKETS; i++) {
         while (classes->cached[i])
             module_cached_free(rt, &classes->cached[i]);
+        while (classes->answered[i])
+            module_cached_free(rt, &classes->answered[i]);
+    }
 }
 
 static void module_classes_release(JSRuntime *rt, void *opaque)
@@ -1801,6 +1811,15 @@ static bool module_wrapper_is_replaced(JSContext *ctx)
     return !JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]);
 }
 
+static void module_cached_give(const ModuleCached *cached, ModuleSourceResult *result)
+{
+    *result = (ModuleSourceResult){ .success = true };
+    result->result.value.source_code = module_string_share(&cached->code);
+    result->result.value.source_url = module_string_share(&cached->url);
+    result->result.value.is_commonjs_module = cached->is_commonjs;
+    result->result.value.tag = cached->ignores_marker ? MODULE_TAG_IGNORES_MARKER : 0;
+}
+
 /// Answers for the transpiler if `bun test --isolate` has the file.
 static bool module_cache_answer(JSContext *ctx, JSAtom key, const BunString *name, ModuleSourceResult *result)
 {
@@ -1810,28 +1829,93 @@ static bool module_cache_answer(JSContext *ctx, JSAtom key, const BunString *nam
     const ModuleCached *cached = module_cache_find(ctx, key, name);
     if (!cached || (cached->is_commonjs && module_wrapper_is_replaced(ctx)))
         return false;
-    *result = (ModuleSourceResult){ .success = true };
-    result->result.value.source_code = module_string_share(&cached->code);
-    result->result.value.source_url = module_string_share(&cached->url);
-    result->result.value.is_commonjs_module = cached->is_commonjs;
-    result->result.value.tag = cached->ignores_marker ? MODULE_TAG_IGNORES_MARKER : 0;
+    module_cached_give(cached, result);
     module_cache_did_load(ctx, key);
     return true;
 }
 
-/// Keeps what the transpiler has answered. Not kept: what is no JavaScript, what comes with bytecode, and what was made
-/// from more than the file, as by a macro or `import.meta.glob`. What another load of the file has left here in the
-/// meantime stays, unless the file has changed since.
+/// Not kept: what is no JavaScript, what comes with bytecode, and what was made from more than the file, as by a macro or
+/// `import.meta.glob`.
+static bool module_source_can_be_kept(JSContext *ctx, const ModuleResolvedSource *value)
+{
+    bool is_script = value->tag == 0 || value->tag == MODULE_TAG_IGNORES_MARKER || value->tag == MODULE_TAG_COMMONJS_PACKAGE || value->tag == MODULE_TAG_ESM;
+    return is_script && !value->depends_on_more_than_source && !value->bytecode.bytes && value->source_code.tag != LK_BUN_STRING_SLICE
+        && value->source_url.tag != LK_BUN_STRING_SLICE && !module_string_is_empty(&value->source_code)
+        && !(value->is_commonjs_module && module_wrapper_is_replaced(ctx));
+}
+
+static ModuleCached **module_answered_slot(JSRuntime *rt, JSAtom key)
+{
+    ModuleCached **slot = &module_classes(rt)->answered[key % MODULE_CACHE_BUCKETS];
+    while (*slot && (*slot)->key != key)
+        slot = &(*slot)->next;
+    return slot;
+}
+
+/// Transpiles what a plugin has answered for `key`, or takes what `bun test --isolate` has of the same answer.
+static void module_transpile_answer(JSContext *ctx, const BunString *key, const EncodedSlice *contents, uint8_t loader, ModuleSourceResult *result)
+{
+    BunString referrer = module_string_static("undefined");
+    const void *bun_vm = lk_context(ctx)->bun_vm;
+    JSAtom atom = JS_ATOM_NULL;
+    if (isBunTest && Bun__VM__useIsolationSourceProviderCache(bun_vm) && !Bun__VM__isMainModule(bun_vm, key)) {
+        JSValue name = lk_from_bun(ctx, key);
+        atom = JS_IsException(name) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, name);
+        JS_FreeValue(ctx, name);
+    }
+    if (atom == JS_ATOM_NULL) {
+        Bun__transpileVirtualModule(ctx, key, &referrer, contents, loader, result);
+        return;
+    }
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    const void *bytes = (const void *)((uintptr_t)contents->ptr & LK_SLICE_POINTER);
+    bool is_wide = (uintptr_t)contents->ptr & LK_SLICE_UTF16;
+    size_t size = contents->len * (is_wide ? 2 : 1);
+    uint8_t made_for = module_cache_made_for(bun_vm, key);
+    ModuleCached *cached = *module_answered_slot(rt, atom);
+    if (cached && cached->loader == loader && cached->made_for == made_for && cached->is_wide == is_wide && cached->contents_size == size
+        && !(cached->is_commonjs && module_wrapper_is_replaced(ctx)) && !memcmp(cached->contents, bytes, size)) {
+        module_cached_give(cached, result);
+        JS_FreeAtom(ctx, atom);
+        return;
+    }
+    Bun__transpileVirtualModule(ctx, key, &referrer, contents, loader, result);
+    const ModuleResolvedSource *value = &result->result.value;
+    ModuleCached **slot = module_answered_slot(rt, atom);
+    if (*slot)
+        module_cached_free(rt, slot);
+    if (size && result->success && module_source_can_be_kept(ctx, value) && (cached = js_mallocz_rt(rt, sizeof(*cached)))) {
+        *cached = (ModuleCached){
+            .next = *slot,
+            .key = JS_DupAtom(ctx, atom),
+            .code = module_string_share(&value->source_code),
+            .url = module_string_share(&value->source_url),
+            .made_for = made_for,
+            .is_commonjs = value->is_commonjs_module,
+            .ignores_marker = value->tag == MODULE_TAG_IGNORES_MARKER,
+            .loader = loader,
+            .is_wide = is_wide,
+            .contents_size = size,
+            .contents = js_malloc_rt(rt, size),
+        };
+        *slot = cached;
+        if (cached->contents)
+            memcpy(cached->contents, bytes, size);
+        else
+            module_cached_free(rt, slot);
+    }
+    JS_FreeAtom(ctx, atom);
+}
+
+/// Keeps what the transpiler has answered. What another load of the file has left here in the meantime stays, unless the file
+/// has changed since.
 static void module_cache_keep(JSContext *ctx, JSAtom key, const BunString *name, const ModuleSourceResult *result)
 {
     const void *bun_vm = lk_context(ctx)->bun_vm;
     if (!isBunTest || !result->success || !Bun__VM__useIsolationSourceProviderCache(bun_vm))
         return;
     const ModuleResolvedSource *value = &result->result.value;
-    bool is_script = value->tag == 0 || value->tag == MODULE_TAG_IGNORES_MARKER || value->tag == MODULE_TAG_COMMONJS_PACKAGE || value->tag == MODULE_TAG_ESM;
-    if (!is_script || value->depends_on_more_than_source || value->bytecode.bytes || value->source_code.tag == LK_BUN_STRING_SLICE
-        || value->source_url.tag == LK_BUN_STRING_SLICE || module_string_is_empty(&value->source_code)
-        || (value->is_commonjs_module && module_wrapper_is_replaced(ctx)))
+    if (!module_source_can_be_kept(ctx, value))
         return;
     if (module_cache_find(ctx, key, name)) {
         module_cache_did_load(ctx, key);
@@ -3198,8 +3282,7 @@ static bool module_transpile_contents(JSContext *ctx, const BunString *key, JSVa
         js_free(ctx, copy);
         return false;
     }
-    BunString referrer = module_string_static("undefined");
-    Bun__transpileVirtualModule(ctx, key, &referrer, &slice, loader, result);
+    module_transpile_answer(ctx, key, &slice, loader, result);
     js_free(ctx, copy);
     return true;
 }
