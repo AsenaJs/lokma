@@ -19,6 +19,7 @@
  * | `m:node:fs` | the built-in module stays |
  * | `task:12`, `timer:3`, `poll:5` | code that stays makes a task, a timer or a file poll with the tag (`src/lokma/marks`) |
  * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
+ * | `build:computed` | the program loads a module by a name that it computes |
  * | `build:texts` | the built-in modules of the runtime are texts |
  * | `build:serves` | an entry point exports something that `bun:main` may serve |
  */
@@ -31,7 +32,9 @@ import {
   armsIn,
   classOfConstructor,
   globalsIn,
+  hasRegularExpression,
   identifiers,
+  methodsCalledIn,
   nameInError,
   otherNamesIn,
   pathsIn,
@@ -159,9 +162,15 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
 const releases =
-  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use|compression_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
+  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_\w+_use(_fast)?$|^lk_\w+_use$|::fix_dead_code_elimination$|^bun_jsc::node_compile_cache::persist_(pass|now|at_exit)$|^bun_jsc::bytecode_order_recorder::write_at_exit$|::(start_profilers|write_profiles)$|^JS_AddIntrinsicRegExp$/;
 /** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
 const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
+/** One object for each kind of processor, which has all methods whether the program calls them or not. */
+const simdutf = {
+  table: /^vtable for simdutf::\w+::\w*implementation\w*$/,
+  callers: /\bsimdutf(::|__)|^lokma_simdutf_/,
+  givers: /\bsimdutf::(\w+::)*(get_\w*implementations?|builtin_implementation|get_\w+_singleton)\b/,
+};
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -283,6 +292,7 @@ class RuleBuilder {
     if (!this.#hasBytecode()) this.#learn(this.#always(), "build:texts");
     this.#addStart();
     for (const [name, prefix, onlyMarked] of dispatchers) this.#addDispatcher(name, prefix, onlyMarked);
+    this.#addMethodTables(simdutf);
     this.#addGuards();
     return this.#finish();
   }
@@ -617,6 +627,7 @@ class RuleBuilder {
     const globals = globalsIn(text, uses.words);
     for (const word of globals) this.#learn(node, "g:" + word);
     if (globals.has("*")) this.#learn(node, "n:*");
+    if (hasRegularExpression(text)) this.#learn(node, "g:RegExp");
     for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
       this.#learn(node, "n:" + name);
     for (const path of pathsIn(text, otherNames, this.#takers))
@@ -667,7 +678,10 @@ class RuleBuilder {
       if (loaded.length === 0) continue;
       const members = [...texts].flatMap(text => text.match(identifiers) ?? []);
       for (const name of loaded) {
-        if (this.#label[node] !== "jsFunctionInherits") this.#load(node, name, texts.size === 1 ? ["*"] : members);
+        const pieces = this.#builtinByName.get(name)?.builtin.pieces ?? [];
+        const exported = new Set(pieces.flatMap(piece => piece.members?.flatMap(member => member.exported ?? []) ?? []));
+        const taken = members.filter(member => exported.has(member));
+        if (this.#label[node] !== "jsFunctionInherits") this.#load(node, name, taken.length === 0 ? ["*"] : taken);
         else if (this.#builtinByName.get(name)?.builtin.kind === "module")
           for (const member of members) this.#learn(node, `x:${name}:${member}`);
       }
@@ -731,6 +745,32 @@ class RuleBuilder {
           [...tags].map(tag => prefix + tag),
           target,
         );
+  }
+
+  /**
+   * A method of the classes with these tables counts when code that stays calls its place in the table. The functions that
+   * can have an object of these classes are the `callers`, and all that refer to one of the `givers`.
+   */
+  #addMethodTables({ table, callers, givers }: Record<"table" | "callers" | "givers", RegExp>): void {
+    const { graph } = this;
+    const nodes = [...this.#demangled.keys()];
+    const tables = nodes.filter(node => table.test(this.#demangled[node]!));
+    if (tables.length === 0) this.#fail(`no table of methods has a name like ${table.source}`);
+    const first = 16;
+    for (const node of tables) this.#makeExplicit(node, ({ target }) => !this.#isCode(target));
+    const hasName = (node: number, pattern: RegExp) => this.#allNames[node]!.some(name => pattern.test(name));
+    for (const node of nodes) {
+      if (!this.#isCode(node)) continue;
+      const isGiven = this.#references[node]!.some(({ target }) => hasName(target, givers));
+      if (!isGiven && !hasName(node, callers)) continue;
+      const section = this.#linked.at(graph.address[node]!);
+      const start = graph.address[node]! - (section?.address ?? 0);
+      if (section?.bytes === undefined) this.#fail(`${this.#demangled[node]} has no code`);
+      const places = methodsCalledIn(section.bytes.subarray(start, start + graph.size[node]!));
+      for (const of of tables)
+        for (const { offset, target } of this.#references[of]!)
+          if (this.#isCode(target) && places.has(offset - first)) this.#edge(node, target);
+    }
   }
 
   /** `is_bytecode` of the first `LkBuiltin`. */
@@ -851,6 +891,8 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
   ["DataFileLoaders", /^bun_runtime::jsc_hooks::transpile_file::<true>/],
   ["BunInfo", /^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b/],
   ["Bundler", /^Bun__Bindgen__JSBundler__build$/],
+  ["FetchHttp3", /^<bun_http::h3_client::client_context::ClientContext>::connect$/],
+  ["Http3", /^<bun_uws_sys::h3::Endpoint>::listen$/],
   ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
 ];
 

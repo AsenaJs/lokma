@@ -19,7 +19,7 @@ const HIGHWAY_SHA256 = "20f5268e25103e24271b2eb023a4f7025ab4d9a7648ddce3cb0124f5
 // off: bun's movemask-style kernels (highway_json/xml/sourcemap.cpp) use BitsFromMask, which only
 // fixed-width targets have. SVE2_128 (Neoverse V2/N2) is fixed-width and stays on, as before.
 // highway_{png,jpeg,checksums,brotli,zlib,zstd}.cpp and highway_webp_*.cpp put a longer list in the place of this one.
-const disabledTargets = "HWY_DISABLED_TARGETS=HWY_ALL_SVE-HWY_SVE2_128";
+const disabledTargets = "HWY_DISABLED_TARGETS=HWY_ALL_SVE-HWY_SVE2_128+HWY_AVX3_SPR+HWY_AVX10_2";
 
 export const highway: Dependency = {
   name: "highway",

@@ -8,13 +8,14 @@ typedef enum UsesKind {
     USES_TEXT,
     USES_PLAIN,
     USES_FUNCTION,
+    USES_OBJECT,
     USES_OTHER,
     USES_PATH,
     USES_MIXED,
     USES_CATCH,
 } UsesKind;
 
-/// What is known about a value: its kind, and the number of its text, function or path. `USES_PLAIN` is a symbol, a number
+/// What is known about a value: its kind, and the number of its text, function, path or object. `USES_PLAIN` is a symbol, a number
 /// or `undefined`, which as a key names nothing that can be cut. The kinds are in the order in which knowledge gets lost,
 /// so a variable changes a few times at most.
 typedef struct UsesValue {
@@ -40,6 +41,19 @@ typedef struct UsesPath {
     UsesPlace whole_at;
     UsesPlace called_at;
 } UsesPath;
+
+/// An object that the program writes out where it makes it. `is_open`: it can have members whose names stand nowhere.
+typedef struct UsesObject {
+    UsesPlace made_at;
+    bool is_open;
+} UsesObject;
+
+/// The options of a call of `path`, which may be left to one place several times.
+typedef struct UsesOptions {
+    UsesPlace at;
+    uint32_t path;
+    UsesValue value;
+} UsesOptions;
 
 typedef struct UsesText {
     const char *how;
@@ -94,6 +108,12 @@ typedef struct UsesReader {
     UsesPlace lost_at;
     UsesPlace *module_places;
     uint32_t module_place_size;
+    UsesObject *objects;
+    uint32_t object_count;
+    uint32_t object_size;
+    UsesOptions *options;
+    uint32_t option_count;
+    uint32_t option_size;
     UsesText *texts_run;
     uint32_t text_run_count;
     uint32_t text_run_size;
@@ -214,6 +234,7 @@ static UsesValue uses_plain(void)
 }
 
 static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b);
+static bool uses_is_require(const UsesReader *reader, uint32_t path);
 
 static void uses_assign(UsesReader *reader, UsesValue *place, UsesValue value)
 {
@@ -235,9 +256,19 @@ static void uses_open(UsesReader *reader, UsesFrame *frame)
         uses_assign(reader, &frame->locals[i], uses_other());
 }
 
+/// Somebody may add members to the object that the reader does not see.
+static void uses_open_object(UsesReader *reader, UsesValue value)
+{
+    if (value.kind != USES_OBJECT || reader->objects[value.index].is_open)
+        return;
+    reader->objects[value.index].is_open = true;
+    reader->is_changed = true;
+}
+
 /// The value goes to where the reader does not follow it.
 static void uses_let_go(UsesReader *reader, UsesValue value)
 {
+    uses_open_object(reader, value);
     if (value.kind == USES_PATH) {
         reader->paths[value.index].is_whole = true;
         uses_note_first(&reader->paths[value.index].whole_at, reader->here);
@@ -296,6 +327,8 @@ static UsesValue uses_process(UsesReader *reader)
 
 /// What a place holds that got `a` first and `b` later. An object that may be there counts as being there, and so does a
 /// function of the program beside a value that cannot be called: a destructuring reaches its source through `undefined`.
+/// A value that is one of two, by the way that the program takes. One that may be `require` counts as `require`, since
+/// bundled packages choose between it and a loader of their own.
 static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
 {
     if (a.kind == b.kind && a.index == b.index)
@@ -308,6 +341,11 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
         return a;
     if (a.kind == USES_PLAIN && b.kind == USES_FUNCTION)
         return b;
+    if (a.kind == USES_PATH && b.kind == USES_PATH && (uses_is_require(reader, a.index) || uses_is_require(reader, b.index))) {
+        bool is_first = uses_is_require(reader, a.index);
+        uses_let_go(reader, is_first ? b : a);
+        return is_first ? a : b;
+    }
     if (a.kind == USES_MIXED || b.kind == USES_MIXED || (a.kind == USES_PATH && b.kind == USES_PATH)) {
         uses_let_go(reader, a);
         uses_let_go(reader, b);
@@ -322,6 +360,54 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
     if (a.kind == USES_PATH)
         return a;
     return b.kind == USES_PATH ? b : uses_other();
+}
+
+/// The object that the instruction at hand makes.
+static UsesValue uses_object(UsesReader *reader)
+{
+    for (uint32_t i = 0; i < reader->object_count; i++)
+        if (reader->objects[i].made_at.code == reader->here.code && reader->objects[i].made_at.position == reader->here.position)
+            return (UsesValue){ USES_OBJECT, i };
+    if (reader->object_count == reader->object_size) {
+        reader->object_size = reader->object_size ? reader->object_size * 2 : 64;
+        reader->objects = realloc(reader->objects, reader->object_size * sizeof(*reader->objects));
+        if (!reader->objects)
+            abort();
+    }
+    reader->objects[reader->object_count] = (UsesObject){ reader->here, false };
+    return (UsesValue){ USES_OBJECT, reader->object_count++ };
+}
+
+/// The functions whose options say which parts of the runtime they need.
+static bool uses_takes_options(const UsesReader *reader, UsesValue function)
+{
+    static const char *const names[] = { "serve", "listen", "connect" };
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
+        return false;
+    UsesValue holder = uses_path(reader->paths[function.index].parent);
+    for (size_t i = 0; uses_path_is(reader, holder, USES_ROOT, "Bun") && i < countof(names); i++)
+        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, names[i]))
+            return true;
+    return false;
+}
+
+static void uses_note_options(UsesReader *reader, UsesValue function, UsesValue value)
+{
+    for (uint32_t i = 0; i < reader->option_count; i++) {
+        UsesOptions *known = &reader->options[i];
+        if (known->at.code == reader->here.code && known->at.position == reader->here.position && known->path == function.index) {
+            if (known->value.kind != value.kind || known->value.index != value.index)
+                known->value = uses_other();
+            return;
+        }
+    }
+    if (reader->option_count == reader->option_size) {
+        reader->option_size = reader->option_size ? reader->option_size * 2 : 8;
+        reader->options = realloc(reader->options, reader->option_size * sizeof(*reader->options));
+        if (!reader->options)
+            abort();
+    }
+    reader->options[reader->option_count++] = (UsesOptions){ reader->here, function.index, value };
 }
 
 static UsesValue uses_text(UsesReader *reader, JSAtom atom)
@@ -533,6 +619,8 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
 static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue value)
 {
     uses_let_go(walk->reader, value);
+    if (object.kind == USES_OBJECT)
+        return;
     if (object.kind != USES_PATH) {
         uses_let_go(walk->reader, object);
         return;
@@ -548,11 +636,16 @@ static UsesValue uses_take_arguments(UsesWalk *walk, int count, UsesValue functi
 {
     UsesReader *reader = walk->reader;
     UsesFrame *called = function.kind == USES_FUNCTION ? reader->frames[function.index] : NULL;
+    bool takes_options = uses_takes_options(reader, function);
     UsesValue first = uses_plain();
     for (int i = count - 1; i >= 0; i--) {
         first = uses_pop(walk);
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], first);
+        if (takes_options && i == 0)
+            uses_note_options(reader, function, first);
+        if (takes_options && i == 0 && first.kind == USES_OBJECT)
+            continue;
         if (!called || called->reads_all_arguments)
             uses_let_go(reader, first);
     }
@@ -618,6 +711,22 @@ static void uses_step_by_table(UsesWalk *walk, const JSOpCode *shape, bool is_ha
     }
     for (int i = 0; i < shape->n_push; i++)
         uses_push(walk, uses_other());
+}
+
+/// Takes what a member of an object that the program writes out gets, and gives false for any other object. `depth` is how
+/// deep the object lies below the value, with the name between them if that is computed.
+static bool uses_define(UsesWalk *walk, int depth)
+{
+    UsesValue object = *uses_top(walk, depth);
+    if (object.kind != USES_OBJECT)
+        return false;
+    uses_let_go(walk->reader, uses_pop(walk));
+    if (depth < 2)
+        return true;
+    UsesValue key = *uses_top(walk, 0);
+    if (key.kind != USES_TEXT && key.kind != USES_PLAIN && key.kind != USES_NOTHING)
+        uses_open_object(walk->reader, object);
+    return true;
 }
 
 static int32_t uses_offset(const uint8_t *at, int format)
@@ -731,6 +840,12 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_put_var:
     case OP_put_var_init:
         uses_write(walk, uses_path(USES_ROOT), get_u32(at + 1), uses_pop(walk));
+        return true;
+    case OP_regexp:
+        uses_member(reader, USES_ROOT, JS_ATOM_RegExp);
+        uses_pop(walk);
+        uses_pop(walk);
+        uses_push(walk, uses_other());
         return true;
     case OP_make_var_ref:
         uses_member(reader, USES_ROOT, get_u32(at + 1));
@@ -928,8 +1043,30 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_push(walk, uses_other());
         return true;
 
+    case OP_object:
+        uses_push(walk, uses_object(reader));
+        return true;
+    case OP_define_field:
+    case OP_define_method:
+        if (!uses_define(walk, 1))
+            uses_step_by_table(walk, shape, false);
+        return true;
+    case OP_define_array_el:
+        if (!uses_define(walk, 2))
+            uses_step_by_table(walk, shape, false);
+        return true;
+    case OP_define_method_computed:
+        if (!uses_define(walk, 2))
+            uses_step_by_table(walk, shape, false);
+        else
+            uses_pop(walk);
+        return true;
     case OP_copy_data_properties:
-        uses_let_go(reader, *uses_top(walk, (at[1] >> 2) & 7));
+        value = *uses_top(walk, (at[1] >> 2) & 7);
+        if (value.kind != USES_OBJECT || reader->objects[value.index].is_open)
+            uses_open_object(reader, *uses_top(walk, at[1] & 3));
+        if (value.kind != USES_OBJECT)
+            uses_let_go(reader, value);
         return true;
     case OP_for_in_next:
     case OP_for_of_next:
@@ -1201,6 +1338,16 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, reader->any_import_at, LK_USE_ANY_IMPORT, "", 0, use, opaque);
     for (uint32_t i = 0; i < reader->text_run_count; i++)
         uses_report_at(reader, reader->texts_run[i].at, LK_USE_RUNS_TEXT, reader->texts_run[i].how, strlen(reader->texts_run[i].how), use, opaque);
+    for (uint32_t i = 0; i < reader->option_count; i++) {
+        UsesOptions *options = &reader->options[i];
+        if (options->value.kind == USES_OBJECT && !reader->objects[options->value.index].is_open)
+            continue;
+        DynBuf text;
+        js_dbuf_init(reader->ctx, &text);
+        uses_write_path(reader, options->path, &text);
+        uses_report_at(reader, options->at, LK_USE_UNREAD_OPTIONS, (const char *)text.buf, text.size, use, opaque);
+        dbuf_free(&text);
+    }
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
     for (UsesFrame *frame = reader->first; frame; frame = frame->next)
@@ -1231,6 +1378,8 @@ static void uses_free(UsesReader *reader)
     free(reader->modules);
     free(reader->module_places);
     free(reader->texts_run);
+    free(reader->objects);
+    free(reader->options);
 }
 
 static void uses_add_named_root(UsesReader *reader, const char *name)

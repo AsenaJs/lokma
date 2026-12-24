@@ -17,21 +17,24 @@ pub const NAME_LONG: u8 = 2;
 pub const NAME_SHORT_OFFSET: u8 = 3;
 pub const NAME_LONG_OFFSET: u8 = 4;
 
-/// The columns of the table after the identifier, each with its summer time after it.
-const DATE_STRING: usize = 1;
-const LONG: usize = 3;
-const SHORT: usize = 5;
-const SUMMER_OFFSET: usize = 7;
+/// The columns of the names, each with its summer time after it.
+const DATE_STRING: usize = 0;
+const LONG: usize = 2;
+const SHORT: usize = 4;
+const SUMMER_OFFSET: usize = 6;
 
-fn row(name: &[u8]) -> Option<(usize, &'static str)> {
-    let lines = tables::ZONES.lines();
-    let lower = |text: &[u8]| {
-        text.iter()
-            .map(u8::to_ascii_lowercase)
-            .collect::<Vec<u8>>()
-    };
+/// A zone of the table: its place, its identifier and its names.
+struct Row {
+    index: usize,
+    zone: &'static str,
+    names: &'static str,
+}
+
+fn row(name: &[u8]) -> Option<Row> {
+    let (names, zones) = tables::zones();
+    let lower = |text: &[u8]| text.iter().map(u8::to_ascii_lowercase).collect::<Vec<u8>>();
     let wanted = lower(name);
-    lines
+    let index = zones
         .binary_search_by(|line| {
             let end = line.find(';').unwrap_or(line.len());
             line.as_bytes()[..end]
@@ -39,8 +42,10 @@ fn row(name: &[u8]) -> Option<(usize, &'static str)> {
                 .map(u8::to_ascii_lowercase)
                 .cmp(wanted.iter().copied())
         })
-        .ok()
-        .map(|index| (index, lines[index]))
+        .ok()?;
+    let (zone, line) = zones[index].split_once(';')?;
+    let names = names.get(line.parse::<usize>().ok()?)?;
+    Some(Row { index, zone, names })
 }
 
 /// The identifiers of `Intl.supportedValuesOf("timeZone")`.
@@ -50,23 +55,26 @@ pub fn supported_names() -> &'static [&'static str] {
 
 /// The identifier with its letters in the case that the list of zones has them in.
 pub fn canonical_name(name: &[u8]) -> Option<&'static str> {
-    row(name).and_then(|(_, row)| row.split(';').next())
+    row(name).map(|row| row.zone)
 }
 
 /// Whether the zone has its summer time. A line with an offset at its end says it by the offset, not by the flag of the
 /// zone file.
-fn is_summer(row: &str, zone: &ZoneAt) -> bool {
-    match row.split(';').nth(SUMMER_OFFSET).map(str::parse::<i32>) {
+fn is_summer(names: &str, zone: &ZoneAt) -> bool {
+    match names.split(';').nth(SUMMER_OFFSET).map(str::parse::<i32>) {
         Some(Ok(offset)) => zone.offset == offset,
         _ => zone.is_summer,
     }
 }
 
 /// The column of the zone for summer time or not.
-fn field(row: &'static str, column: usize, zone: &ZoneAt) -> &'static str {
-    row.split(';')
-        .nth(column + usize::from(is_summer(row, zone)))
-        .unwrap_or("")
+fn field(names: &'static str, column: usize, zone: &ZoneAt) -> &'static str {
+    let column = column + usize::from(is_summer(names, zone));
+    let name = |column| names.split(';').nth(column).unwrap_or("");
+    match name(column) {
+        "=" => name(column - 2),
+        name => name,
+    }
 }
 
 /// `GMT+3` or, with `is_long`, `GMT+03:00`. Seconds only if there are any.
@@ -91,16 +99,19 @@ fn offset_text(offset: i32, is_long: bool) -> String {
 pub(crate) fn name_of(language: u8, zone: &ZoneAt, kind: u8, ms: f64) -> String {
     let is_long = matches!(kind, NAME_LONG | NAME_LONG_OFFSET);
     if matches!(kind, NAME_SHORT | NAME_LONG)
-        && let Some((index, row)) = row(zone.name)
+        && let Some(row) = row(zone.name)
     {
-        let has_no_history = row.split(';').nth(SHORT) == Some("UTC");
+        let has_no_history = row.names.split(';').nth(SHORT) == Some("UTC");
         let column = if is_long { LONG } else { SHORT };
         let name = match &tables::language(language).zone_names {
-            None => field(row, column, zone),
+            None => field(row.names, column, zone),
             Some(names) => names
                 .lines()
-                .get(index)
-                .and_then(|line| line.split(';').nth(column - LONG + usize::from(is_summer(row, zone))))
+                .get(row.index)
+                .and_then(|line| {
+                    line.split(';')
+                        .nth(column - LONG + usize::from(is_summer(row.names, zone)))
+                })
                 .unwrap_or(""),
         };
         if !name.is_empty() && (ms >= 0.0 || has_no_history) {
@@ -112,7 +123,7 @@ pub(crate) fn name_of(language: u8, zone: &ZoneAt, kind: u8, ms: f64) -> String 
 
 /// What `Date.prototype.toString` puts between the parentheses.
 pub fn date_string_zone_name(zone: &ZoneAt) -> std::borrow::Cow<'static, str> {
-    let name = row(zone.name).map_or("", |(_, row)| field(row, DATE_STRING, zone));
+    let name = row(zone.name).map_or("", |row| field(row.names, DATE_STRING, zone));
     if name.is_empty() {
         offset_text(zone.offset - zone.offset % 60, true).into()
     } else {

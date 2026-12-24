@@ -10,7 +10,9 @@ import {
   armsIn,
   classOfConstructor,
   globalsIn,
+  hasRegularExpression,
   identifiers,
+  methodsCalledIn,
   nameInError,
   otherNamesIn,
   pathsIn,
@@ -98,6 +100,22 @@ for (const [text, module] of [
   assert.ok(paths(text, module).includes("process.*"), `process.* in ${text}`);
 assert.ok(!globals("Function.prototype.toString;value instanceof Function").has("Function"));
 for (const text of ["new Function(code)", "Function(code)"]) assert.ok(globals(text).has("Function"), text);
+for (const text of ["x=/a/.test(y)", "return/^a$/i", "f(/[/]/)", "if(x)/a/.test(y)", "x=>/a/g", "/a/", "[/a/,/b/]"])
+  assert.ok(hasRegularExpression(text), text);
+for (const text of ["(a+b)/2", "a/b/c", "x[0]/2", "/* text */f()", "f()// text"])
+  assert.ok(!hasRegularExpression(text), text);
+for (const [code, places] of [
+  ["ff 90 18 01 00 00 c3", [0x118]],
+  ["48 8b 07 ff 60 58", [0x58]],
+  ["41 ff 92 08 02 00 00", [0x208]],
+  ["ff 10 c3", [0]],
+  ["48 8b 45 10 c3", []],
+  ["48 8b 80 88 00 00 00 ff e0", [0x88]],
+  ["48 8b 40 20 5d ff d0", [0x20]],
+  ["e8 00 00 00 00 c3", []],
+  ["ff", []],
+] as const)
+  assert.deepEqual([...methodsCalledIn(Buffer.from(code.replaceAll(" ", ""), "hex"))], [...places], code);
 assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
 assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
@@ -230,7 +248,7 @@ for (const name of [
 const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";
 assert.equal(
   conditionOf("<bun_bundler::transpiler::Transpiler>::print"),
-  `build:resolver ${transpiles} p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter`,
+  `build:resolver ${transpiles} p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload`,
 );
 for (const name of [
   "<bun_js_parser::parser::Parser>::parse",
@@ -256,6 +274,11 @@ for (const name of [
 ])
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
+const holdsLargeData = conditionOf("lokma_highway_use_fast");
+assert.ok(["p:Bun.serve", "m:node:fs", "g:fetch"].every(word => holdsLargeData.split(" ").includes(word)));
+for (const name of ["bun::N_AVX3::IndexOfCharImpl(", "bun::N_AVX3_DL::Crc32(", "bun::N_AVX3_ZEN4::MemMemImpl("])
+  assert.equal(conditionOf(name), holdsLargeData, name);
+assert.equal(conditionOf("bun::N_AVX2::MemMemImpl("), "always");
 for (const [condition, names] of [
   [
     "never",
@@ -297,7 +320,7 @@ for (const [condition, names] of [
       "<bun_uws_sys::h3::Endpoint>::listener",
     ],
   ],
-  ["q:h3 q:http3 m:node:quic", ["<bun_uws_sys::h3::Endpoint>::listen", "uws_h3_app_close"]],
+  ["q:http3 q:h3 m:node:quic", ["<bun_uws_sys::h3::Endpoint>::listen", "uws_h3_app_close"]],
   [
     "p:Bun.Archive m:node:zlib",
     [
@@ -309,7 +332,7 @@ for (const [condition, names] of [
   ["p:Bun.Archive", ["<bun_runtime::api::archive::Archive>::write_to_blob"]],
   ["always", ["<bun_deflate::lanes::Lanes>::decode", "bun_deflate::format::offset_slot"]],
   [
-    "q:h2 q:http2 m:node:http2 q:h3 q:http3 m:node:quic",
+    "q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic",
     ["bun_http::h2_client::dispatch::is_malformed_response_field"],
   ],
   ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames"]],

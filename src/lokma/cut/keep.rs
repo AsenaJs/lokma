@@ -90,6 +90,20 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
     (modules, others)
 }
 
+impl Needs {
+    /// The bytes that TLS takes in a program that has it only for options which the build cannot read. `None` for any other.
+    pub fn bytes_of_unread_tls(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
+        let is_for_options = |word: &Vec<u8>| word == crate::words::TLS_OF_OPTIONS;
+        let bytes = self.words.iter().any(is_for_options).then(|| {
+            let words = self.words.iter().map(|word| &word[..]);
+            let without = words.clone().filter(|word| *word != b"q:tls");
+            let weight = weight_of(tables, &rules.keep(tables, words));
+            weight.saturating_sub(weight_of(tables, &rules.keep(tables, without)))
+        });
+        bytes.filter(|&bytes| bytes > 0)
+    }
+}
+
 fn weight_of(tables: &Tables, kept: &Kept) -> u64 {
     let sections = tables.sections.iter().enumerate();
     let sections = sections.filter(|&(index, _)| kept.has_node(index));
@@ -189,6 +203,7 @@ mod tests {
         let mut needs = Needs {
             words: Vec::new(),
             names_without_prefix: [&b"fs"[..], b"path", b"fs"].map(Box::from).to_vec(),
+            unread_options: Vec::new(),
         };
         assert_eq!(
             modules_in_doubt(&rules, &tables, &needs),
@@ -207,6 +222,7 @@ mod tests {
                 .map(<[u8]>::to_vec)
                 .into(),
             names_without_prefix: [Box::from(&b"fs"[..])].into(),
+            unread_options: Vec::new(),
         };
         assert_eq!(
             modules_in_doubt(&rules, &tables, &needs),

@@ -15,8 +15,8 @@ use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
 use lokma_cut::{
-    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features, modules_in_doubt,
-    words_to_keep,
+    Kept, Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features,
+    modules_in_doubt, words_to_keep,
 };
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
@@ -78,13 +78,15 @@ fn make_runtime(
                 })?);
             }
             if options.compile_exec_argv.is_some() {
-                words.add(b"build:", b"options");
+                words.add_run_options(options.compile_exec_argv.as_deref().unwrap_or_default());
             }
             let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
             tell_modules_in_doubt(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
+            tell_unread_options(&rules, &kept, &needs.unread_options);
+            tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
             let texts = rules
                 .texts(&kept)
                 .map(|(name, text)| match rules.has_bytecode() {
@@ -117,6 +119,32 @@ fn make_runtime(
     };
     let new = new.map_err(|error| error.to_string())?;
     keep_in_memory(&new).map_err(|error| error.to_string())
+}
+
+/// One line on stderr, if a function gets options that the program does not write out, and parts of the runtime are left out
+/// that such options can ask for.
+fn tell_unread_options(rules: &Rules, kept: &Kept, functions: &[Box<[u8]>]) {
+    let is_server = functions.iter().any(|name| **name == *b"Bun.serve");
+    let of_servers: &[&[u8]] = &[b"q:http3", b"q:perMessageDeflate"];
+    let words: Vec<&[u8]> = [&b"q:tls"[..]]
+        .into_iter()
+        .chain(of_servers.iter().copied().filter(|_| is_server))
+        .filter(|word| rules.leaves_out(kept, word))
+        .collect();
+    if functions.is_empty() || words.is_empty() {
+        return;
+    }
+    let mut functions: Vec<&[u8]> = functions.iter().map(|name| &name[..]).collect();
+    functions.shared_sort_unstable();
+    functions.dedup();
+    let names: Vec<&[u8]> = words.iter().map(|word| &word[2..]).collect();
+    bun_core::note!(
+        "the program does not write out the options of {} where it calls it. If they ask for one of these parts, it is missing: {}. To keep them, build with --keep={}",
+        bstr::BStr::new(&bstr::join(" and ", functions)),
+        bstr::BStr::new(&bstr::join(", ", names)),
+        bstr::BStr::new(&bstr::join(",", words))
+    );
+    Output::flush();
 }
 
 /// One line on stderr, if the program computes the name of a module and has texts that could be one.
@@ -171,6 +199,10 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         match loader {
             bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
                 words.add(b"i:", b"bun:sqlite");
+                if loader == bun_ast::Loader::SqliteEmbedded {
+                    words.add(b"i:", b"fs");
+                    words.add(b"build:", b"texts");
+                }
             }
             bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
             _ => {}
@@ -216,6 +248,20 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
             bstr::BStr::new(&file.dest_path)
         ));
     }
+}
+
+/// One line on stderr, if TLS stays only because options that the program does not write out can ask for it.
+fn tell_tls_of_options(functions: &[Box<[u8]>], bytes: Option<u64>) {
+    let (Some(function), Some(bytes)) = (functions.first(), bytes) else {
+        return;
+    };
+    bun_core::note!(
+        "TLS stays in the program ({}), because {} gets options that are not written out where it is called, and they can ask for it. Write them out there, as in {}, to leave it out",
+        bun_core::fmt::size(bytes as usize, Default::default()),
+        bstr::BStr::new(function),
+        format_args!("{}({{ port, … }})", bstr::BStr::new(function))
+    );
+    Output::flush();
 }
 
 /// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a

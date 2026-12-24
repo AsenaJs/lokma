@@ -3800,6 +3800,10 @@ pub(crate) extern "C" fn Bun__transpileFile(
                 DataFileLoaders,
                 Throw,
                 {
+                    if let Some(loaded) = crate::lokma_data_files::load(specifier) {
+                        *ret = loaded;
+                        return ptr::null_mut();
+                    }
                     let code = if is_commonjs_require {
                         bun_jsc::ErrCode::MODULE_NOT_FOUND
                     } else {

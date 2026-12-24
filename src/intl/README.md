@@ -4,7 +4,7 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, of th
 
 ## Tables
 
-`data/` has zstd frames of text, opened at first use. `generate.ts` writes them from what the stock `bun` of a machine says (`bun src/intl/generate.ts`, with `zdump` and the zone files of the system). The words and patterns in them are those of CLDR, as ICU 79 gives them ([Unicode License v3](https://www.unicode.org/license.txt)).
+`data/` has zstd frames of text, opened at first use, and `zones.txt`, which is not packed: every program that prints a date needs it, and few of these need the reader of zstd. `generate.ts` writes them from what the stock `bun` of a machine says (`bun src/intl/generate.ts`, with `zdump` and the zone files of the system). The words and patterns in them are those of CLDR, as ICU 79 gives them ([Unicode License v3](https://www.unicode.org/license.txt)).
 
 A language has these, `xx` being `en` or `tr`:
 
@@ -15,9 +15,9 @@ A language has these, `xx` being `en` or `tr`:
 | `xx-currencies.zst` | `code;digits;symbol;narrow symbol;name of one;name of others[;plain]` |
 | `xx-words.zst` | A key, a tab and a text: symbols and patterns of numbers, the patterns of units, words and patterns of dates, relative times, lists, durations, plural rules as regular expressions, and the letters that are ordered on their own |
 | `xx-ranges.zst` | How `formatRange` writes two dates or times, for each set of fields and each greatest field that differs. The first line numbers the lines after it, since most repeat. `date.rs` has the order |
-| `xx-zones.zst` | `long;long in summer;short;short in summer` for the zone in the same line of `zones.zst`. English has none |
+| `xx-zones.zst` | `long;long in summer;short;short in summer` for the zone in the same line of the second half of `zones.txt`. English has none |
 
-For all languages: `zone-list.zst`, a zone of `Intl.supportedValuesOf("timeZone")`, and `zones.zst`, `zone;name;summer;long name;summer;short name;summer[;offset]`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset.
+For all languages: `zone-list.zst`, a zone of `Intl.supportedValuesOf("timeZone")`, and `zones.txt`: first the names, `name;summer;long name;summer;short name;summer[;offset]`, each set once, with `=` for a long name that is the same as the first one, then an empty line, then `zone;line of its names`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset.
 
 ### Another language
 

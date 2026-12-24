@@ -45,9 +45,11 @@ CUT_KEPT CutThrown lokma_cut_throw(JSContext *ctx, void *frame, const char *name
     return (CutThrown) { LK_EMPTY, JS_TAG_EXCEPTION };
 }
 
-/// Releases a value that the program cannot have.
-CUT_KEPT void lokma_cut_nothing(void)
+/// Releases a value that the program cannot have, or sets up a class that it does not use. The callers of these read 0 as
+/// "no error".
+CUT_KEPT int lokma_cut_nothing(void)
 {
+    return 0;
 }
 
 /// Zeros, for data that was left out.

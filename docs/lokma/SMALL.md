@@ -67,6 +67,7 @@ The graph has 117,648 sections and 371,406 references, all resolved. An edge cou
 | Built-in modules are cut function by function: a piece stays if a live piece, or native code that asks by name, refers to it. AsenaJS keeps 1.0 of 2.5 MB of text | no |
 | A class stays if something can **make** an instance. A type check (`fromJS`, `isInstance`) does not keep it: nothing can ever match | no |
 | An arm of a central dispatch (`run_task`, `fire_timer`, socket tables) counts if its type is made. **The spike reads that from function names, which is a guess**; a real version needs a mark where the task is made | a mark per type |
+| A method in a table of virtual methods (simdutf has one table for each kind of processor) counts if the machine code of a function that stays calls its place in the table | 3 patterns |
 | A sealed program loads no code: parser, bundler, package manager, debugger, command line out | 5 lines |
 | A namespace of native code counts under a condition, such as `p:Bun.SQL m:bun:sqlite` for `bun_sql*` and SQLite | 35 lines |
 
