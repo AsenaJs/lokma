@@ -52,13 +52,13 @@ static const Case dying[] = {
     { "an argument is captured", "n => (function (m, k) { function a() { return b() === k && !!m; } function b() { return a.length + k; } return a(); })(mark(), n)" },
     { "more arguments than parameters", "n => (function (m) { function a() { return b; } function b() { return a && m; } return !!a()(); })(mark(), n, n)" },
     { "fewer arguments than parameters", "n => (function (m, x, y) { function a() { return b; } function b() { return a && m && x === undefined; } return a()(); })(mark())" },
-    { "two variables for one function", "n => { const m = mark(); let a = () => b, b = a; const c = b; return c() === a && !!m; }" },
-    { "a function with properties", "n => { const m = mark(); function a() { return b; } function b() { return m; } a.x = [m, { m }]; return !!a()(); }" },
+    { "two variables for one function", "n => { const m = mark(); let a = () => m && b, b = a; const c = b; return c() === a; }" },
+    { "a function with properties", "n => { const m = mark(); function a() { return b; } function b() { return a && m; } a.x = [m, { m }]; return !!a()(); }" },
     { "an error that is caught", "n => { const m = mark(); function a() { if (m) throw new Error(b.name); } function b() { return a; } try { a(); } catch (error) { return error.message === 'b'; } }" },
     { "functions in functions", "n => { const m = mark(); function a() { const k = mark(); function c() { return b() && k && d.name; } function d() { return c; } return c() === 'd'; } function b() { return a && m; } return a(); }" },
     { "a constructor", "n => { class A { constructor() { const m = mark(); const a = () => b, b = () => a && m; this.v = !!a()(); } } return new A().v; }" },
-    { "one that another call of the same function has made", "n => { const m = mark(); const make = (k, given) => { function a() { return b() + k; } function b() { return given ? 1 : 0; } return k ? make(0, a) : a() + given(); }; return make(n) === n + 1 && !!m; }" },
-    { "a loop", "n => { const m = mark(); let s = 0; const a = i => i ? b(i) : 1, b = i => a(i - 1); for (let i = 0; i < 5; i++) s += a(i); return s === 5 && !!m; }" },
+    { "one that another call of the same function has made", "n => { const make = (k, given) => { const m = mark(); function a() { return b() + k; } function b() { return m && a && given ? 1 : 0; } return k ? make(0, a) : a() + given(); }; return make(n) === n + 1; }" },
+    { "a loop", "n => { const m = mark(); let s = 0; const a = i => i ? b(i) : m && 1, b = i => a(i - 1); for (let i = 0; i < 5; i++) s += a(i); return s === 5; }" },
 };
 
 /// The same, but something of the call is let out in one way. All of it lives, and works as long as it is held. Then a collection finds it.
@@ -97,8 +97,11 @@ static void what_nobody_holds_dies_at_the_return(void)
 static void too_many_wait(void)
 {
     prepare();
-    js("globalThis.many = Function('mark', 'n', 'const m = mark(); ' + Array.from({ length: 120 }, (_, i) => `function f${i}() { return n > 0 ? f${(i + 1) % 120} : m; }`).join(' ') + ' return typeof f0();'); undefined");
-    CHECK(holds("(() => { for (let n = 1; n < 60; n++) if (many(mark, n) !== 'function') return false; return alive() <= 59; })()"));
+    js("globalThis.many = Function('mark', 'n', 'const m = mark(); ' + Array.from({ length: 120 }, (_, i) => `function f${i}() { return n > 0 ? f${(i + 1) % 120} : m; }`).join(' ') + Array.from({ length: 120 }, (_, i) => ` f${i}();`).join('') + ' return typeof f0();'); undefined");
+    CHECK(holds("(() => { for (let n = 1; n < 60; n++) if (many(mark, n) !== 'function') return false; return true; })()"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(alive == 59);
+#endif
     js("delete globalThis.many; undefined");
     JS_RunGC(rt);
     CHECK(alive == 0);
@@ -129,6 +132,9 @@ static void a_ring_beside_one_that_lives_waits(void)
     prepare();
     js("globalThis.kept = []; for (let n = 0; n < 60; n++) kept.push((() => { const m = mark(), k = mark(); function a() { return b && k; } function b() { return a; } function c() { return m && n; } a(); return c; })()); undefined");
     CHECK(holds("kept.every((f, n) => f() === n)"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(alive == 120);
+#endif
     JS_RunGC(rt);
     CHECK(alive == 60 && holds("kept.every((f, n) => f() === n)"));
     js("delete globalThis.kept; undefined");
