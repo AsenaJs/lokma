@@ -972,6 +972,22 @@ static void calls_in_an_async_function_go_in(void)
     js("for (const name of ['got', 'next', 'fails', 'waits', 'wide', 'goesOn', 'mayWait']) delete globalThis[name]; 0");
 }
 
+/// `new` of a class without a parent goes in, with the function that gives the fields. Everything that asks sees a constructor.
+static void new_goes_into_its_caller(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; Object.assign(globalThis, { Point: class { z = 3; constructor(x, y) { this.x = x; this.y = y; if (x < 0) throw new Error('below'); } }, Child: class extends Array { constructor() { super(); this.c = 1; } }, Gives: class { constructor() { return [1]; } } });"
+       "Object.assign(globalThis, { makes: x => new Point(x, 2), child: () => new Child(), gives: () => new Gives() }); for (let i = 0; i < 6; i++) { makes(i); child(); gives(); } 0");
+    const JSParts *parts = bytecode_of("makes")->second->parts;
+    CHECK(parts->count == 3 && parts->list[1].is_new && parts->list[1].code == bytecode_of("Point") && parts->list[2].parent == 1 && !parts->list[2].is_new);
+    CHECK(!bytecode_of("child")->second && !bytecode_of("gives")->second);
+    CHECK(holds("JSON.stringify(makes(1)) === '{\"z\":3,\"x\":1,\"y\":2}' && makes(1) instanceof Point && makes(1) !== makes(1) && child().c === 1 && gives()[0] === 1"));
+    CHECK(holds("(() => { const old = Error.prepareStackTrace; Error.prepareStackTrace = (e, sites) => sites.slice(0, 2).map(site => site.getFunctionName() + site.isConstructor()).join(); try { makes(-1); } catch (e) { return e.stack; } finally { Error.prepareStackTrace = old; } })() === 'Pointtrue,makesfalse'"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['Point', 'Child', 'Gives', 'makes', 'child', 'gives']) delete globalThis[name]; 0");
+}
+
 /// A variable without a value is an error of the realm that called the function. For one that stands in place of a call that is the realm around it.
 static void an_unborn_variable_belongs_to_its_realm(void)
 {
@@ -1107,6 +1123,7 @@ RUN_TESTS(
     { "second listings have one purse", second_listings_have_one_purse },
     { "functions stand inside of each other", functions_stand_inside_of_each_other },
     { "calls in an async function go in", calls_in_an_async_function_go_in },
+    { "new goes into its caller", new_goes_into_its_caller },
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },

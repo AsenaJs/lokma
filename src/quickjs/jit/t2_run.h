@@ -22,6 +22,7 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
     } while (0)
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_PROTOTYPE, is_prototype = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_EXTENSIBLE, extensible = 1);
+    T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_CONSTRUCTOR, is_constructor = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_HTMLDDA, is_HTMLDDA = 1);
     T2_CHECK_FLAG(JSString, uint32_t, 0, T2_LENGTH, len = T2_LENGTH);
     T2_CHECK_FLAG(JSString, uint32_t, T2_NAME_AT, T2_NAME, atom_type = 3);
@@ -1105,6 +1106,7 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
 static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
 {
     JSValueConst func = argv[-2], new_target = argv[-1];
+again:
     if (likely(T2_TAG(func) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(func);
         if (likely(p->is_constructor) && likely(--ctx->interrupt_counter > 0)) {
@@ -1144,6 +1146,13 @@ static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
                 }
             }
         }
+    }
+    if (ctx->interrupt_counter <= 0 && t2_is_watched(ctx)) {
+        const JSStackFrame *sf = ctx->rt->current_stack_frame;
+        if (sf->t2_code->runs_left)
+            t2_take_note(ctx->rt, sf->cur_pc, func);
+        ctx->interrupt_counter = 2;
+        goto again;
     }
     JSValue ret = JS_CallConstructorInternal(ctx, func, new_target, argc, vc(argv), 0);
 
@@ -1719,6 +1728,11 @@ static no_inline int t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue 
     v = t2_construct(ctx, argc, argv);
     argv[-2] = v;
     return JS_IsException(v);
+}
+static no_inline int t2_far_born(JSContext *ctx, JSStackFrame *sf, JSValue *function, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    return !t2_bear(ctx, function);
 }
 static no_inline int t2_far_object(JSContext *ctx, JSValue *to)
 {

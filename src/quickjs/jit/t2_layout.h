@@ -11,6 +11,7 @@
 #define T2_FLAGS_OF(object) (*(const uint16_t *)((const char *)(object) + T2_FLAGS_AT))
 #define T2_IS_PROTOTYPE 0x0001
 #define T2_IS_EXTENSIBLE 0x0002
+#define T2_IS_CONSTRUCTOR 0x0020
 #define T2_IS_HTMLDDA 0x0100
 #define T2_LENGTH_OF(text) (*(const uint32_t *)(text) & T2_LENGTH)
 #define T2_LENGTH 0x7fffffff
@@ -21,7 +22,7 @@
 #endif
 
 #define T2_LAYOUT(X) \
-    X(T2_FLAGS_AT) X(T2_IS_PROTOTYPE) X(T2_IS_EXTENSIBLE) X(T2_IS_HTMLDDA) X(T2_LENGTH) X(T2_NAME_AT) X(T2_NAME) X(T2_TEXT_NAME) \
+    X(T2_FLAGS_AT) X(T2_IS_CONSTRUCTOR) X(T2_IS_PROTOTYPE) X(T2_IS_EXTENSIBLE) X(T2_IS_HTMLDDA) X(T2_LENGTH) X(T2_NAME_AT) X(T2_NAME) X(T2_TEXT_NAME) \
     X(sizeof(JSValue)) \
     X(offsetof(JSValue, u)) \
     X(offsetof(JSValue, tag)) \

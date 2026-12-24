@@ -263,6 +263,16 @@ T2_OP(jncode) {
     }
     JUMP;
 }
+/// The same for `new`: the function lies under itself once more, and it is a constructor.
+T2_OP(jnnew) {
+    const JSValue *f = &SA;
+    if (likely(T2_TAG(f[0]) == JS_TAG_OBJECT && T2_TAG(f[-1]) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(f[0]) == JS_VALUE_GET_PTR(f[-1]))) {
+        JSObject *p = JS_VALUE_GET_OBJ(f[0]);
+        if (likely(p->class_id == JS_CLASS_BYTECODE_FUNCTION) && likely(p->u.func.function_bytecode == PTR && T2_FLAGS_OF(p) & T2_IS_CONSTRUCTOR)) NEXT;
+    }
+    JUMP;
+}
+T2_OP(born) { if (unlikely(FAR(t2_far_born)(ctx, sf, &SA, PTR))) THROW; NEXT; }
 T2_OP(loop) {
     if (unlikely(--ctx->interrupt_counter <= 0) && FAR(t2_poll)(ctx, sf, PTR)) THROW;
     JUMP;

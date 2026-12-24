@@ -15,6 +15,8 @@
 /// leave: the value on top takes the place of all that the part has on the stack.
 /// captured, captured_check: the value of a variable that the function of the part has captured. It is read through the function, which lies on the
 ///     stack as long as the part runs, so nobody has to know in between whose captured variables count. The second one asks whether it has a value yet.
+/// is_constructor: is_code for `new`. The function lies there twice, the upper one is `new.target`: it has to be the same one, and a constructor.
+/// born: the new object takes the place of the lower one of the two. From here on the part runs like that of a method.
 /// home_object: the object that the function of the part was defined on, or `undefined`. The initializer of a class's fields asks for it.
 #define T2_KINDS(K) \
     K(0, is_code, level, true) \
@@ -22,7 +24,9 @@
     K(2, leave, part->result_at + 1, false) \
     K(3, captured, level + 1, false) \
     K(4, captured_check, level + 1, false) \
-    K(5, home_object, level + 1, false)
+    K(5, home_object, level + 1, false) \
+    K(6, is_constructor, level, true) \
+    K(7, born, level, false)
 
 #define T2K_NUMBER(number, name, depth, jumps) T2K_##name = number,
 enum { T2_KINDS(T2K_NUMBER) T2K_COUNT };
@@ -103,6 +107,30 @@ static bool t2k_home_object(JSContext *ctx, JSValue *stack, JSValue **sp, const 
     JSObject *home = JS_VALUE_GET_OBJ(stack[part->function_at])->u.func.home_object;
     *(*sp)++ = home ? js_dup(JS_MKPTR(JS_TAG_OBJECT, home)) : JS_UNDEFINED;
     return true;
+}
+
+static bool t2k_is_constructor(JSContext *ctx, JSValue *stack, JSValue **sp, const JSPart *part, const uint8_t *kind, bool *jumps)
+{
+    JSValueConst function = stack[part->function_at], under = stack[part->result_at];
+    t2k_is_code(ctx, stack, sp, part, kind, jumps);
+    *jumps = *jumps || T2_TAG(under) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(under) != JS_VALUE_GET_OBJ(function) || !JS_VALUE_GET_OBJ(function)->is_constructor;
+    return true;
+}
+
+/// `function` is a constructor and lies in the place under it as well, where the new object goes.
+static bool t2_bear(JSContext *ctx, JSValue *function)
+{
+    JSValue object = js_create_from_ctor(ctx, *function, JS_CLASS_OBJECT), under = function[-1];
+    if (unlikely(JS_IsException(object)))
+        return false;
+    function[-1] = object;
+    JS_FreeValue(ctx, under);
+    return true;
+}
+
+static bool t2k_born(JSContext *ctx, JSValue *stack, JSValue **sp, const JSPart *part, const uint8_t *kind, bool *jumps)
+{
+    return t2_bear(ctx, &stack[part->function_at]);
 }
 
 static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps)

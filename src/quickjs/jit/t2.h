@@ -124,8 +124,8 @@ typedef struct T2Code {
     uint32_t ic_count;
     uint32_t entry_count;
     uint32_t word_count;
-    /// Whether the function may stand in place of a call: 0 if nobody has asked yet, 1 yes, 2 no.
-    uint8_t goes_in;
+    /// Whether the function may stand in place of a call, and of a `new`: 0 if nobody has asked yet, 1 yes, 2 no.
+    uint8_t goes_in[2];
     /// How many of its runs have been watched since the last collection.
     uint8_t watched;
     bool has_calls;

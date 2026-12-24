@@ -97,6 +97,8 @@
     X(not_bool) \
     X(goto) \
     X(jncode) \
+    X(jnnew) \
+    X(born) \
     X(loop) \
     X(get) \
     X(get_free) \

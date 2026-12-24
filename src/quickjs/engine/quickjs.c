@@ -1078,7 +1078,8 @@ typedef struct JSPart {
     uint16_t often;
     uint16_t argc;
     uint8_t parent;
-    bool is_method;
+    /// Whether `this` lies under the function. For `new` that is the object that is being made, and it is the result as well.
+    bool is_method, is_new;
 } JSPart;
 
 /// The bytes of a second listing from `start` on, up to the next range, come from those from `from` on in the first listing of `part`, but from none
@@ -7731,7 +7732,7 @@ static void js_walk_to_part(JSWalk *walk, const JSFunctionBytecode *listing, int
     walk->code = part->code;
     walk->pc = part->code->byte_code_buf + position + 1;
     walk->function = number ? walk->frame->var_buf[listing->var_count + part->function_at] : walk->frame->cur_func;
-    walk->is_constructor = !number && walk->frame->is_constructor;
+    walk->is_constructor = number ? part->is_new : walk->frame->is_constructor;
 }
 
 /// The function of a frame that need not be on the stack, as that of an async function that waits. Without a frame the walk is at its end.

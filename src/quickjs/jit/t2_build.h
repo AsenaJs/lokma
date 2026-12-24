@@ -792,7 +792,7 @@ static void t2_ask_for_code(T2Builder *t, int at)
 {
     const JSPart *part = t2k_part(t->b, t->code + at + 1);
     t2_place_all(t);
-    t2_emit_jump(t, OP_WORD(jncode), STACK_AT(part->function_at), 0, 0, part->code, t2_target_of(t->code, at));
+    t2_emit_jump(t, part->is_new ? OP_WORD(jnnew) : OP_WORD(jncode), STACK_AT(part->function_at), 0, 0, part->code, t2_target_of(t->code, at));
 }
 
 static void t2_enter_part(T2Builder *t, const JSPart *part)
@@ -1324,7 +1324,8 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_field_name: break;
     case OP_inlined:
         switch (pc[1]) {
-        case T2K_is_code: t2_ask_for_code(t, at); break;
+        case T2K_is_code: case T2K_is_constructor: t2_ask_for_code(t, at); break;
+        case T2K_born: t2_emit(t, OP_WORD(born), STACK_AT(t2k_part(b, pc + 1)->function_at), 0, 0, t2_exit_at(t, t->depth), pc + 1); break;
         case T2K_enter: t2_enter_part(t, t2k_part(b, pc + 1)); break;
         case T2K_leave: t2_leave_part(t, t2k_part(b, pc + 1)); break;
         case T2K_captured: case T2K_captured_check: t2_captured_of(t, pc); break;

@@ -192,22 +192,27 @@ static void t2s_part_end(T2Second *s, int part, const uint32_t *places, uint32_t
 }
 
 /// Whether an operation may stand in a function that goes into another one. Such a function writes no captured variable and gives none, makes no
-/// closure, catches nothing, never waits, and asks for nothing that belongs to a frame of its own. What is not named here stays out.
-static bool t2s_may_go(const JSFunctionBytecode *b, const uint8_t *pc)
+/// closure, catches nothing, never waits, and asks for nothing that belongs to a frame of its own. A constructor returns nothing but the object, or `new`
+/// would have to ask what came back. What is not named here stays out.
+static bool t2s_may_go(const JSFunctionBytecode *b, const uint8_t *pc, bool is_new)
 {
     switch (*pc) {
+    case OP_check_ctor:
+        return is_new;
+    case OP_return: case OP_tail_call: case OP_tail_call_method:
+        return !is_new;
     case OP_special_object:
         return pc[1] == OP_SPECIAL_OBJECT_HOME_OBJECT || pc[1] == OP_SPECIAL_OBJECT_THIS_FUNC || pc[1] == OP_SPECIAL_OBJECT_NEW_TARGET;
     case OP_push_this:
-        return b->is_strict_mode;
+        return is_new || b->is_strict_mode;
     case OP_get_var_ref: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: case OP_get_var_ref_check: case OP_rest:
     case OP_push_i32: case OP_push_const: case OP_push_const8: case OP_push_atom_value: case OP_push_empty_string: case OP_private_symbol: case OP_push_bigint_i32:
     case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3: case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7: case OP_push_i8: case OP_push_i16:
     case OP_undefined: case OP_null: case OP_push_false: case OP_push_true: case OP_object: case OP_object_from: case OP_field_name: case OP_array_from: case OP_regexp:
     case OP_drop: case OP_nip: case OP_nip1: case OP_dup: case OP_dup1: case OP_dup2: case OP_dup3: case OP_insert2: case OP_insert3: case OP_insert4: case OP_perm3: case OP_perm4: case OP_perm5:
     case OP_swap: case OP_swap2: case OP_rot3l: case OP_rot3r: case OP_rot4l: case OP_rot5l: case OP_nop:
-    case OP_call: case OP_call0: case OP_call1: case OP_call2: case OP_call3: case OP_call_method: case OP_tail_call: case OP_tail_call_method: case OP_call_constructor: case OP_apply:
-    case OP_return: case OP_return_undef: case OP_throw: case OP_if_true: case OP_if_false: case OP_if_true8: case OP_if_false8: case OP_goto: case OP_goto8: case OP_goto16:
+    case OP_call: case OP_call0: case OP_call1: case OP_call2: case OP_call3: case OP_call_method: case OP_call_constructor: case OP_apply:
+    case OP_return_undef: case OP_throw: case OP_if_true: case OP_if_false: case OP_if_true8: case OP_if_false8: case OP_goto: case OP_goto8: case OP_goto16:
     case OP_get_var: case OP_get_var_undef: case OP_put_var:
     case OP_get_field: case OP_get_field2: case OP_get_length: case OP_put_field: case OP_get_private_field: case OP_put_private_field: case OP_private_in:
     case OP_get_array_el: case OP_get_array_el2: case OP_put_array_el: case OP_define_field: case OP_define_array_el: case OP_append: case OP_copy_data_properties:
@@ -230,20 +235,20 @@ static bool t2s_may_go(const JSFunctionBytecode *b, const uint8_t *pc)
 }
 
 /// What does not depend on the place is asked once for each function.
-static bool t2s_goes_in(T2Code *met)
+static bool t2s_goes_in(T2Code *met, bool is_new)
 {
     enum { UNKNOWN, YES, NO };
     const JSFunctionBytecode *b = met->b;
 
-    if (met->goes_in == UNKNOWN) {
-        bool goes = b->func_kind == JS_FUNC_NORMAL && !b->var_ref_count && !b->backtrace_barrier && b->byte_code_len <= (met->only_looks ? T2S_MOST_LOOKING : T2S_MOST_INNER);
+    if (met->goes_in[is_new] == UNKNOWN) {
+        bool goes = b->func_kind == JS_FUNC_NORMAL && !b->is_derived_class_constructor && !b->var_ref_count && !b->backtrace_barrier && b->byte_code_len <= (met->only_looks ? T2S_MOST_LOOKING : T2S_MOST_INNER);
         for (int at = 0; goes && at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at)) {
-            goes = t2s_may_go(b, b->byte_code_buf + at);
+            goes = t2s_may_go(b, b->byte_code_buf + at, is_new);
             met->takes_rest |= b->byte_code_buf[at] == OP_rest;
         }
-        met->goes_in = goes ? YES : NO;
+        met->goes_in[is_new] = goes ? YES : NO;
     }
-    return met->goes_in == YES;
+    return met->goes_in[is_new] == YES;
 }
 
 /// The function that a call has met in the watched runs, or NULL if there was none, or another one too often. `after` is the end of the call in the
@@ -258,11 +263,10 @@ static T2Code *t2s_noted(JSRuntime *rt, const JSFunctionBytecode *b, const uint8
 }
 
 /// The function that the call has met that has its turn. The notes of a function that has a second listing are gone, but that one knows it.
-/// `often` counts for sixteen runs of the function that the listing is made for.
-static T2Code *t2s_met(const T2Second *s, uint32_t *often)
+/// `last` is the byte that the frame says while the call runs, and `often` counts for sixteen runs of the function that the listing is made for.
+static T2Code *t2s_met(const T2Second *s, uint32_t last, uint32_t *often)
 {
     const JSFunctionBytecode *b = s->parts[s->part].code;
-    const uint32_t last = s->at + s->covers - 1;
     T2Code *met = NULL;
 
     if (!b->second || !s->part) {
@@ -293,12 +297,12 @@ static bool t2s_is_short_enough(const T2Second *s, const T2Code *met, uint32_t o
 }
 
 /// Whether a call of `met` with `argc` arguments may become a part. Fills in where that has its things.
-static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, bool is_method, JSPart *part)
+static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, bool is_method, bool is_new, JSPart *part)
 {
     JSFunctionBytecode *b = met->b;
     int depth = 0, function_at = s->level - argc - 1, variables_at = function_at + 1 + max_int(argc, b->arg_count), stack_at = variables_at + b->var_count;
 
-    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || !t2s_goes_in(met) || !t2s_is_short_enough(s, met, often))
+    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || !t2s_goes_in(met, is_new) || !t2s_is_short_enough(s, met, often))
         return false;
     int most = stack_at + b->stack_size + (met->takes_rest ? argc : 0);
     if (s->b->func_kind == JS_FUNC_ASYNC && most > s->b->stack_size + T2S_MORE_WHEN_WAITING)
@@ -308,7 +312,7 @@ static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, b
     for (int i = s->part; i >= 0; i = i ? s->parts[i].parent : -1)
         if (s->parts[i].code == b || depth++ == T2S_MOST_DEPTH)
             return false;
-    *part = (JSPart){ .code = b, .is_method = is_method, .argc = argc, .result_at = function_at - is_method, .function_at = function_at, .variables_at = variables_at, .stack_at = stack_at, .most = most, .often = min_int(often, UINT16_MAX) };
+    *part = (JSPart){ .code = b, .is_method = is_method, .is_new = is_new, .argc = argc, .result_at = function_at - is_method, .function_at = function_at, .variables_at = variables_at, .stack_at = stack_at, .most = most, .often = min_int(often, UINT16_MAX) };
     return true;
 }
 
@@ -326,10 +330,10 @@ static void t2s_return(T2Second *s, bool is_last)
         t2s_jump(s, OP_goto, s->part, T2S_END);
 }
 
-/// Layer 1: the operations of the function that a call has met.
+/// Layer 1: the operations of the function that a call or a `new` has met. While it runs, a call says its last byte in the frame, and `new` its first.
 static int t2s_calls(T2Second *s, const uint8_t *pc)
 {
-    bool is_method = false;
+    bool is_method = false, is_new = false;
     int argc;
     uint32_t often;
     JSPart part;
@@ -338,13 +342,19 @@ static int t2s_calls(T2Second *s, const uint8_t *pc)
     case OP_call0: case OP_call1: case OP_call2: case OP_call3: argc = *pc - OP_call0; break;
     case OP_call: case OP_tail_call: argc = get_u16(pc + 1); break;
     case OP_call_method: case OP_tail_call_method: argc = get_u16(pc + 1); is_method = true; break;
+    case OP_call_constructor: argc = get_u16(pc + 1); is_method = is_new = true; break;
     default: return 0;
     }
-    T2Code *met = t2s_met(s, &often);
-    if (!met || !t2s_fits(s, met, often, argc, is_method, &part))
+    const uint32_t last = is_new ? s->at : s->at + s->covers - 1;
+    T2Code *met = t2s_met(s, last, &often);
+    if (!met || !t2s_fits(s, met, often, argc, is_method, is_new, &part))
         return 0;
     const T2Second now = *s;
-    int number = t2s_part_begin(s, part), slow = t2s_ask(s, T2K_is_code, number);
+    int number = t2s_part_begin(s, part), slow = t2s_ask(s, is_new ? T2K_is_constructor : T2K_is_code, number);
+    if (is_new && !s->failed) {
+        s->parts[number].call_at = last;
+        t2s_kind(s, T2K_born, number);
+    }
     t2s_all_of(s, number);
     s->part = now.part;
     s->at = now.at;
@@ -394,9 +404,12 @@ static void t2s_copy_inner(T2Second *s, const uint8_t *pc)
             t2s_kind(s, T2K_home_object, s->part);
         else if (pc[1] == OP_SPECIAL_OBJECT_THIS_FUNC)
             t2s_op16(s, OP_get_loc, s->b->var_count + part->function_at);
+        else if (part->is_new)
+            t2s_op16(s, OP_get_loc, s->b->var_count + part->function_at);
         else
             t2s_op(s, OP_undefined);
         return;
+    case OP_check_ctor: return;
     case OP_rest: {
         int first = min_int(get_u16(pc + 1), part->argc), count = part->argc - first;
         for (int argument = first; argument < first + count; argument++)
@@ -448,7 +461,10 @@ static void t2s_copy(T2Second *s, const uint8_t *pc, bool is_last)
     switch (*pc) {
     case OP_return: t2s_return(s, is_last); break;
     case OP_return_undef:
-        t2s_op(s, OP_undefined);
+        if (s->parts[s->part].is_new)
+            t2s_op16(s, OP_get_loc, s->b->var_count + s->parts[s->part].result_at);
+        else
+            t2s_op(s, OP_undefined);
         t2s_return(s, is_last);
         break;
     case OP_tail_call: case OP_tail_call_method:
@@ -609,7 +625,7 @@ static bool t2s_look_through(JSRuntime *rt, const JSFunctionBytecode *b, bool dr
         if (note->pc <= b->byte_code_buf || note->pc > b->byte_code_buf + b->byte_code_len)
             continue;
         T2Code *met = drops ? NULL : t2s_noted(rt, b, note->pc, &often);
-        is_worth_it |= met && t2s_goes_in(met);
+        is_worth_it |= met && (t2s_goes_in(met, false) || t2s_goes_in(met, true));
         if (drops)
             t2_drop_note(rt, note);
     }

@@ -553,3 +553,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0269-one-purse-for-second-listings.patch` | A runtime knows how much machine code belongs to second listings, and that there is room again. Test: `jit.c` |
 | `0274-how-often-a-part-runs.patch` | A part of a second listing says how often it runs, so that a listing that takes it along knows it. Test: `jit.c` |
 | `0275-an-async-frame-has-room-for-its-listing.patch` | The frame of an async function has room for the listing that it is made for, which can be the second one. Test: `jit.c` |
+| `0276-a-part-can-be-a-new.patch` | A part of a second listing says whether it stands in place of a `new`, and `JSWalk` calls it a constructor then. Test: `jit.c` |

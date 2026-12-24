@@ -144,6 +144,21 @@ class Asks { base = super.toString === Object.prototype.toString; who = new.targ
 const fields = x => { const a = new Fields(x), b = new More(x), c = new Asks(); let said; try { new Fails(); } catch (e) { said = shows(e); } return JSON.stringify([a, b, c]) + said; };
 const selfNamed = function self(n) { return typeof self + (self === selfNamed) + n; }, asksTarget = function (n) { return new.target === undefined ? n : "new"; }, names = x => selfNamed(x) + asksTarget(x) + typeof new asksTarget(x);
 const tag = (strings, ...values) => strings.raw.join("_") + values.join(), tags = x => tag`a${x}b${x + 1}c` + tag`` + tag`${x}`;
+/** `new` of classes and functions at warm places: what they return, who asks for `new.target`, prototypes that change, and who stands in the stack. */
+class Plain { constructor(a, b) { this.a = a; this.b = b; } sum() { return this.a + this.b; } } class Nothing {} class GivesBack { constructor(k) { this.k = k; if (k === 1) return; if (k === 2) return { other: 1 }; } }
+class AsksItself { constructor() { this.same = new.target === AsksItself; } } class ThrowsLate { constructor(v) { this.before = 1; if (v === 3) throw new RangeError("in new"); this.v = v; } } class WithRest { constructor(a, ...more) { this.more = more; this.a = a; } }
+class Tree { constructor(d) { this.d = d; if (d > 0) this.l = new Tree(d - 1); this.p = new Plain(d, 1); } deep() { return 1 + (this.l ? this.l.deep() : 0); } } class OwnClosure { constructor(v) { this.get = () => this.v + v; this.v = v; } }
+function Old(a) { this.a = a; } Old.prototype.twice = function () { return this.a * 2; }; const notOne = x => x, sealed = Object.freeze(class { constructor(v) { this.v = v; Object.seal(this); } });
+const show = o => o === null || typeof o !== "object" ? typeof o : Object.getPrototypeOf(o)?.constructor?.name + JSON.stringify(o) + Object.keys(o);
+const plainOf = (a, b) => new Plain(a, b), kinds = x => { const list = [new Nothing(), new GivesBack(x), new AsksItself(), new WithRest(x, 1, 2), new WithRest(), new Tree(x % 3), new OwnClosure(x), new Old(x), new sealed(x), plainOf(x, x).sum()]; return list.map(show).join() + list[5].deep() + list[6].get() + list[7].twice(); };
+const late = x => { try { return show(new ThrowsLate(x)); } catch (e) { return e.message + shows(e); } }, notConstructor = x => { try { return typeof new notOne(x); } catch (e) { return e.name + e.message; } };
+const makes = K => { const place = (K, v) => new K(v, 1); return v => place(K, v); }, changing = [Plain, Old, Nothing, Plain, GivesBack, Date, Plain], byTurns = (K, v) => new K(v), twoOfOne = [1, 2].map(n => class { constructor(v) { this.v = v + n; } });
+const targets = x => { const o = Reflect.construct(Plain, [x, 2], Old); return (o instanceof Old) + show(o); }, replaced = x => { const old = Old.prototype; Old.prototype = x === 3 ? 5 : { hello: x }; const o = new Old(x); Old.prototype = old; return String(o.hello) + (Object.getPrototypeOf(o) === Object.prototype); };
+const setter = x => { Object.defineProperty(Plain.prototype, "b", { set(v) { this.seen = v; }, configurable: true }); const o = plainOf(x, 7); delete Plain.prototype.b; return o.seen + "" + Object.keys(o); };
+for (let round = 0; round < 60; round++) {
+  const r = round % 5, K = changing[Math.floor(round / 9) % 7];
+  say(kinds(r), late(r), notConstructor(r), show(byTurns(K, K === Date ? 5 : r)), show(byTurns(twoOfOne[round % 2], r)), targets(r), replaced(r), round % 20 === 19 ? setter(r) : "");
+}
 for (let round = 0; round < 40; round++) {
   const r = round % 5;
   say(reads(r), ofMakers(r, round), viaObject(round === 30 ? 4 : r % 4), asksLate(r), rests(r), tags(r), fields(r), names(r));
