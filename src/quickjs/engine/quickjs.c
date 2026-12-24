@@ -66045,8 +66045,6 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
                 if (!level)
                     break;
             }
-            if (level > 0)
-                return false;
         } else
         if (c == ')') {
             return false;
