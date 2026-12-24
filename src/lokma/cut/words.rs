@@ -82,6 +82,8 @@ const STARTS_WITH_OPTION: [(&[u8], &[u8], &[u8]); 5] = [
     (b"--sql-preconnect", b"p:", b"Bun.sql"),
     (b"--redis-preconnect", b"p:", b"Bun.redis"),
 ];
+/// What reads a `file:` URL, whose host can need the tables for names that are not ASCII.
+const RESOLVES_ADDRESSES: [&[u8]; 2] = [b"import.meta.resolve", b"import.meta.resolveSync"];
 /// The paths and modules that need the command line of Bun, which no runtime of a program has.
 const NEEDS_COMMAND_LINE: [&[u8]; 6] = [
     b"Bun.build",
@@ -509,6 +511,9 @@ impl Words {
         if path == TAKES_HANDLES {
             self.add(b"p:", path);
         }
+        if RESOLVES_ADDRESSES.contains(&path) {
+            self.add(b"p:", RESOLVES_ADDRESSES[0]);
+        }
     }
 
     /// Which parts of a language stay is decided by these names.
@@ -528,6 +533,7 @@ impl Words {
                 }
                 self.add_parts_of_intl();
             }
+            b"import.meta" => self.add_path(RESOLVES_ADDRESSES[0], true),
             b"Intl" => {
                 self.add_path(path, true);
                 self.add_parts_of_intl();
@@ -806,6 +812,15 @@ mod tests {
         assert!(words(b"--experimental-http2-fetch").contains(&b"q:http2".to_vec()));
         let smol = words(b"--smol");
         assert!(smol.contains(&b"build:options".to_vec()) && !smol.contains(&fetch));
+    }
+
+    #[test]
+    fn a_program_that_resolves_addresses_has_a_word_for_it() {
+        let word = "p:import.meta.resolve";
+        for used in [(PATH, "import.meta.resolve"), (CALL, "import.meta.resolveSync"), (ALL_OF, "import.meta")] {
+            assert!(says(&words(&[used]), word), "{used:?}");
+        }
+        assert!(!says(&words(&[(PATH, "import.meta"), (PATH, "import.meta.dir")]), word));
     }
 
     #[test]

@@ -90,3 +90,4 @@ language-in-a-wrapper	t95.js	-	-	red:same	P3
 server-for-a-listener-by-spread-arguments	t96.js	hands-over.js	97	same	-
 server-and-an-answer-by-spread-arguments	t97.js	hands-over.js	97	same	-
 message-by-another-step-of-the-iterator	t98.ts	tells.ts	82	error	P3
+address-with-a-host-that-is-not-ascii	t99.ts	-	89	red:same	P2
