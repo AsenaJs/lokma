@@ -481,6 +481,17 @@ static int value_to_string_tag(JSContext *ctx, JSValueConst object, JSValue *tag
     return 0;
 }
 
+/// A function of the source without a name of its own has none here, although its `name` is that of the variable or
+/// the key it was put into. What may use `super` keeps that name: methods, accessors and classes. The engine does not
+/// tell apart whether they were declared with it, and an arrow function in one of them counts as one of them.
+static bool value_is_nameless_function(const JSObject *p)
+{
+    if (!value_is_bytecode_function(p))
+        return false;
+    const JSFunctionBytecode *code = p->u.func.function_bytecode;
+    return !code->is_builtin && !code->super_allowed && (code->func_name == JS_ATOM_NULL || code->func_name == JS_ATOM_empty_string);
+}
+
 static BunString value_name_property(JSContext *ctx, JSValueConst object)
 {
     JSValue tag;
@@ -489,7 +500,7 @@ static BunString value_name_property(JSContext *ctx, JSValueConst object)
         return value_empty_bun_string();
     if (tagged)
         return value_to_bun(ctx, tag);
-    if (!value_is_function_object(ctx, object))
+    if (!value_is_function_object(ctx, object) || value_is_nameless_function(JS_VALUE_GET_OBJ(object)))
         return value_empty_bun_string();
     return value_to_bun(ctx, value_function_name(ctx, JS_VALUE_GET_OBJ(object)));
 }
