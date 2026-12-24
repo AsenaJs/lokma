@@ -1,5 +1,5 @@
 {
-  "name": "lokma",
+  "name": "@asenajs/lokma",
   "version": "0.1.0",
   "description": "Very small executables from JavaScript and TypeScript projects. Bun's source tree with quickjs-ng in place of JavaScriptCore.",
   "keywords": [
