@@ -18,6 +18,10 @@ LkValue lk_plugin_function(JSContext *ctx);
 /// `require()` passes `is_import` false. It cannot wait, so no further callback is asked once one is pending.
 JSValue lk_plugin_load(JSContext *ctx, const BunString *key, const BunString *type, bool is_import, bool *is_mock);
 
+/// Goes on with an answer that comes later, for a `require()` that cannot wait: while the promise of the callback that was asked last
+/// is settled, its value counts now, or the next callback is asked. `answer` is the promise that `lk_plugin_load` has given.
+void lk_plugin_hurry(JSContext *ctx, JSValueConst answer);
+
 /// Whether the loader resolves the specifier of an `import` statement now, which an `onResolve` callback is told as
 /// `kind`. Returns what it was before: the loader puts that back when the specifier is resolved.
 bool lk_plugins_resolve_statement(JSContext *ctx, bool is_statement);

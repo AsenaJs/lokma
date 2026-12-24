@@ -151,7 +151,7 @@ static void refuses_script_in_a_stopping_vm(void)
     CHECK(program("addon.dateValue(new Date(1)) === 1"));
 }
 
-static void finalizes_a_module_of_the_experimental_version_at_once(void)
+static void finalizes_a_module_of_the_experimental_version_in_a_collection(void)
 {
     give("experimentalPath", lk_own(ctx, JS_NewString(ctx, NAPI_TEST_EXPERIMENTAL)));
     CHECK(program("(globalThis.experimental = load(experimentalPath)) && typeof experimental.made === 'function'"));
@@ -162,6 +162,8 @@ static void finalizes_a_module_of_the_experimental_version_at_once(void)
         lk_settle(runtime, mark);
         lk_scope_close(runtime, mark);
     }
+    CHECK(program("experimental.counts().finalized === 0"));
+    runtime->after_collection(rt);
     CHECK(program("experimental.counts().finalized === 1 && experimental.counts().posted === 0"));
     run_queued();
     CHECK(program("experimental.counts().posted === 1"));
@@ -284,6 +286,54 @@ static void makes_strings_over_memory_of_the_addon(void)
     CHECK(holds("part.length === 1499 && delete globalThis.part"));
 }
 
+static BunString held_text;
+
+static LkValue hold_text(JSContext *ctx, LkCallFrame *frame)
+{
+    held_text = lk_to_bun(ctx, lk_decode(frame->argv[0]));
+    return LK_UNDEFINED;
+}
+
+static LkValue drop_text(JSContext *ctx, LkCallFrame *frame)
+{
+    lk_impl_deref(held_text.impl.wtf);
+    return lk_peek(js_int32(released_memory));
+}
+
+static void throw_from_finalizer(napi_env env, void *data, void *hint)
+{
+    released_memory++;
+    napi_throw_error(env, NULL, "from the finalizer");
+}
+
+static void a_native_function_that_lets_go_of_a_string_gets_its_finalizer(void)
+{
+    napi_env env = ZigGlobalObject__makeNapiEnvForFFI(ctx);
+    static char text[] = "lent to native code";
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "holdText", lk_new_host_function(ctx, "holdText", 1, hold_text, false));
+    JS_SetPropertyStr(ctx, global, "dropText", lk_new_host_function(ctx, "dropText", 0, drop_text, false));
+    JS_FreeValue(ctx, global);
+    for (int throws = 0; throws < 2; throws++) {
+        released_memory = 0;
+        size_t mark = lk_scope_open(runtime);
+        napi_value string = NULL;
+        CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, throws ? throw_from_finalizer : count_string, NULL,
+                  &string, NULL) == napi_ok);
+        give("lent", (LkValue)(uintptr_t)string);
+        lk_scope_close(runtime, mark);
+        CHECK(holds("holdText(lent), delete globalThis.lent"));
+        collect();
+        run_queued();
+        CHECK(held_text.impl.wtf->characters == text && lk_impl_is_shared(held_text.impl.wtf) && released_memory == 0);
+        if (throws)
+            CHECK(holds("(() => { try { dropText() } catch (error) { return error.message === 'from the finalizer' } })()"));
+        else
+            CHECK(holds("dropText() === 0"));
+        CHECK(released_memory == 1);
+    }
+}
+
 static void runs_hooks_and_finalizers_at_the_end(void)
 {
     void *library = dlopen(NAPI_TEST_ADDON, RTLD_LAZY | RTLD_NOLOAD);
@@ -311,10 +361,11 @@ RUN_TESTS(
     { "finalizes what is gone", finalizes_what_is_gone },
     { "holds and releases references", holds_and_releases_references },
     { "knows its externals", knows_its_externals },
+    { "a native function that lets go of a string gets its finalizer", a_native_function_that_lets_go_of_a_string_gets_its_finalizer },
     { "runs a module that registers itself", runs_a_module_that_registers_itself },
     { "refuses what is no addon", refuses_what_is_no_addon },
     { "refuses script in a stopping VM", refuses_script_in_a_stopping_vm },
-    { "finalizes a module of the experimental version at once", finalizes_a_module_of_the_experimental_version_at_once },
+    { "finalizes a module of the experimental version in a collection", finalizes_a_module_of_the_experimental_version_in_a_collection },
     { "runs no string at the strict level", runs_no_string_at_the_strict_level },
     { "takes environments to the next realm", takes_environments_to_the_next_realm },
     { "shares memory of the addon without a copy", shares_memory_of_the_addon_without_a_copy },
