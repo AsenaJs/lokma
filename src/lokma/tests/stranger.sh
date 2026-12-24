@@ -41,11 +41,15 @@ check() {
 }
 
 never() {
-  local name=$1 pattern=$2
-  shift 2
+  local name=$1 pattern=$2 needed=$3
+  shift 3
   local text
   text=$(start "$@" 2>&1 < /dev/null)
-  if printf '%s\n' "$text" | grep -Eq -- "$pattern"; then
+  if ! printf '%s\n' "$text" | grep -Eq -- "$needed"; then
+    failed=1
+    echo "FAIL  $name: /$needed/ is missing in the answer"
+    printf '%s\n' "$text" | head -8 | sed 's/^/      /'
+  elif printf '%s\n' "$text" | grep -Eq -- "$pattern"; then
     failed=1
     echo "FAIL  $name: /$pattern/ is in the answer"
   else
@@ -75,8 +79,8 @@ check "the version of Bun under the name bun" 0 '^1\.[0-9]+\.[0-9]+' "$work/bun"
 check "process.versions" 0 "^$number 1\\." "$work/lokma" -p 'process.versions.lokma + " " + process.versions.bun'
 
 check "upgrade says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade
-never "upgrade names no install command" 'npm (install|i) ' "$work/lokma" upgrade
-never "upgrade --help names no install command" 'npm (install|i) ' "$work/lokma" upgrade --help
+never "upgrade names no install command" 'npm (install|i) ' 'does not update itself' "$work/lokma" upgrade
+never "upgrade --help names no install command" 'npm (install|i) ' 'does not update itself' "$work/lokma" upgrade --help
 check "upgrade with a package names update" 1 'lokma update' "$work/lokma" upgrade react
 check "upgrade --stable says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade --stable
 check "discord" 1 'AsenaJs/lokma/issues' "$work/lokma" discord
