@@ -1,0 +1,57 @@
+//! Bun refuses to write an executable over a file of its program only where it compiles ahead of time. Lokma builds `--aot`
+//! without that compiler. The bundler of the command line notes the files of the program here, from
+//! `linker_context/generateChunksInParallel.rs`, and `build_command.rs` compares them once the path of the executable is
+//! final. The entry points are compared by `check_entry_points_are_kept`.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use crate::LinkerContext;
+use crate::mal_prelude::*;
+
+static KEEPS_SOURCES: AtomicBool = AtomicBool::new(false);
+static SOURCES: OnceLock<Vec<Box<[u8]>>> = OnceLock::new();
+
+/// The build of this process must not write its executable over a file of the program.
+pub fn keep_sources() {
+    KEEPS_SOURCES.store(true, Ordering::Relaxed);
+}
+
+/// Notes every file that the program was read from, if the build keeps them.
+pub(crate) fn note_sources(c: &LinkerContext) {
+    if !KEEPS_SOURCES.load(Ordering::Relaxed) || !c.options.compile_mode.is_executable() {
+        return;
+    }
+    let sources = c.parse_graph().input_files.items_source();
+    let reachable = c.graph.reachable_files.iter();
+    let paths = reachable.map(|index| &sources[index.get() as usize].path);
+    let files = paths.filter(|path| path.is_file());
+    let _ = SOURCES.set(files.map(|path| Box::from(path.text)).collect());
+}
+
+/// Whether an executable at `outfile` would replace a file that `note_sources` noted. A symlink at `outfile` is replaced
+/// itself, and of a file with several hard links the others stay, so the real paths are compared. With
+/// `--preserve-symlinks` a noted path can lead through a link.
+pub fn is_source_replaced(outfile: &[u8]) -> bool {
+    let Some(sources) = SOURCES.get() else {
+        return false;
+    };
+    let is_regular_file = bun_sys::lstat(&bun_paths::Path::from(outfile))
+        .is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
+    if !is_regular_file {
+        return false;
+    }
+    let Some(replaced) = real_path(outfile) else {
+        return false;
+    };
+    sources.iter().any(|source| {
+        crate::overwrite::is_same_file(source, &replaced)
+            && real_path(source).as_deref() == Some(&*replaced)
+    })
+}
+
+fn real_path(path: &[u8]) -> Option<Vec<u8>> {
+    let mut buffer = bun_paths::path_buffer_pool::get();
+    let found = bun_sys::realpath(&bun_paths::Path::from(path), &mut buffer).ok()?;
+    Some(found.to_vec())
+}

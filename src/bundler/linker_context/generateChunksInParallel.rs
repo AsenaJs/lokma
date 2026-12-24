@@ -623,6 +623,7 @@ pub(crate) fn generate_chunks_in_parallel<'a>(
 
     check_paths_of_copies(c, log, chunks)?;
     check_overwritten_inputs(c, log, chunks)?;
+    crate::lokma_keeps::note_sources(c);
 
     let mut static_route_visitor = StaticRouteVisitor {
         parse_graph: c.parse_graph(),
