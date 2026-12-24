@@ -711,6 +711,13 @@ static void says_where_options_cannot_be_read(void)
         "export const o = { port: 0 }; Bun.serve(o)",
         "Bun.listen(x)",
         "const { connect } = Bun; connect(x)",
+        "Bun.serve(...x)",
+        "Bun.serve.apply(Bun, x)",
+        "Bun.serve.call(Bun, x)",
+        "const start = Bun.serve.bind(Bun, x); start()",
+        "x(Bun.serve)",
+        "export const start = Bun.serve",
+        "[Bun.serve][0](x)",
     };
     for (size_t i = 0; i < countof(texts); i++) {
         uses_of(texts[i]);
