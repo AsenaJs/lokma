@@ -363,6 +363,8 @@ static void t2_read_switches(void);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
 static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
+static uint32_t t2_known_places(JSRuntime *rt, JSShape *from, JSShape *to);
+static void t2_learn_places(JSRuntime *rt, JSShape *from, JSShape *to);
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -19992,7 +19994,45 @@ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueCons
     return 0;
 }
 
-static __exception int JS_CopyDataProperties(JSContext *ctx,
+/// What a copy has found out is remembered only at each fourth time: a program that copies ever new layouts shall not pay for remembering all of them.
+static __exception int JS_CopyDataProperties(JSContext *ctx, JSValue target, JSValue source, JSValue excluded, bool setprop);
+
+/// `{ ...source }`, or with `assigns` `Object.assign(target, source)`, if the table knows the layouts of both. An empty target takes the layout of the source
+/// as it is, and one that has all names of a small source gets only the values. Returns 0 if nothing has happened, 1 if all has, -1 without memory.
+static int js_copy_known(JSContext *ctx, JSValueConst target, JSValueConst source, bool assigns)
+{
+    if (JS_VALUE_GET_TAG(target) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(source) != JS_TAG_OBJECT)
+        return 0;
+    JSObject *t = JS_VALUE_GET_OBJ(target), *p = JS_VALUE_GET_OBJ(source);
+    JSShape *from = p->shape, *to = t->shape;
+    if (t->class_id != JS_CLASS_OBJECT || p->class_id != JS_CLASS_OBJECT || t->is_exotic || p->is_exotic || !t->extensible || t->is_prototype)
+        return 0;
+    if (to->prop_count != 0) {
+        uint32_t places = assigns ? t2_known_places(ctx->rt, from, to) : 0;
+        if (!places)
+            return 0;
+        for (const JSProperty *pr = p->prop; places; places >>= 8, pr++)
+            set_value(ctx, &t->prop[(places & 255) - 1].u.value, js_dup(pr->u.value));
+        return 1;
+    }
+    if (!t2_copies_whole(ctx->rt, from, to, assigns))
+        return 0;
+    if (to->prop_size < from->prop_size) {
+        JSProperty *room = js_resize_props(ctx, t, to->prop_size, from->prop_size);
+        if (unlikely(!room))
+            return -1;
+        t->prop = room;
+    }
+    const JSProperty *values = p->prop;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (int i = 0, count = from->prop_count; i < count; i++)
+        t->prop[i].u.value = js_dup(values[i].u.value);
+    t->shape = js_dup_shape(from);
+    js_free_shape(ctx->rt, to);
+    return 1;
+}
+
+static no_inline __exception int js_copy_data_usual(JSContext *ctx,
                                              JSValue target,
                                              JSValue source,
                                              JSValue excluded,
@@ -20036,8 +20076,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             bool plain_order = true;
             bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
                               t->shape->proto == sh->proto && sh->is_hashed && count > 0);
-            bool is_known = exact_cwe && t2_copies_whole(rt, sh, t->shape, setprop);
-            for (i = 0; !is_known && i < count; i++) {
+            for (i = 0; i < count; i++) {
                 JSAtom atom = prs[i].atom;
                 if (atom == JS_ATOM_NULL) {
                     exact_cwe = false;
@@ -20062,11 +20101,11 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     exact_cwe = false;
             }
             if (likely(plain_order)) {
-                for (i = 0; setprop && exact_cwe && !is_known && i < count; i++)
+                for (i = 0; setprop && exact_cwe && i < count; i++)
                     if (js_chain_knows(sh->proto, prs[i].atom))
                         goto general;
                 if (exact_cwe) {
-                    if (!is_known)
+                    if (++rt->t2_copies % 4 == 0)
                         t2_learn_copy(rt, sh, t->shape, setprop);
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
@@ -20081,6 +20120,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     js_free_shape(rt, old_sh);
                     return 0;
                 }
+                JSShape *before = t->shape;
                 for (i = 0; i < count; i++) {
                     JSAtom atom = prs[i].atom;
                     if (atom != JS_ATOM_NULL && (prs[i].flags & JS_PROP_ENUMERABLE)) {
@@ -20092,6 +20132,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                             goto general;
                     }
                 }
+                if (setprop && t->shape == before && count <= 4 && ++rt->t2_copies % 4 == 0)
+                    t2_learn_places(rt, sh, before);
                 return 0;
             }
         }
@@ -20137,6 +20179,15 @@ general:
  exception:
     js_free_prop_enum(ctx, tab_atom, tab_atom_count);
     return -1;
+}
+
+static __exception int JS_CopyDataProperties(JSContext *ctx, JSValue target, JSValue source, JSValue excluded, bool setprop)
+{
+    int done = JS_VALUE_GET_TAG(excluded) == JS_TAG_OBJECT ? 0 : js_copy_known(ctx, target, source, setprop);
+
+    if (likely(done))
+        return done < 0 ? -1 : 0;
+    return js_copy_data_usual(ctx, target, source, excluded, setprop);
 }
 
 /* only valid inside C functions */
@@ -20537,6 +20588,8 @@ static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
 static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) {}
+static uint32_t t2_known_places(JSRuntime *rt, JSShape *from, JSShape *to) { return 0; }
+static void t2_learn_places(JSRuntime *rt, JSShape *from, JSShape *to) {}
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
@@ -48552,11 +48605,14 @@ static JSValue js_object_assign(JSContext *ctx, JSValueConst this_val,
     if (JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]))
         return JS_ThrowTypeError(ctx, "Object.assign requires that input parameter not be null or undefined");
     s = JS_UNDEFINED;
-    obj = JS_ToObject(ctx, argv[0]);
+    obj = JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT ? js_dup(argv[0]) : JS_ToObject(ctx, argv[0]);
     if (JS_IsException(obj))
         goto exception;
     for (i = 1; i < argc; i++) {
-        if (!JS_IsNull(argv[i]) && !JS_IsUndefined(argv[i])) {
+        if (likely(JS_VALUE_GET_TAG(argv[i]) == JS_TAG_OBJECT)) {
+            if (JS_CopyDataProperties(ctx, obj, unsafe_unconst(argv[i]), JS_UNDEFINED, true))
+                goto exception;
+        } else if (!JS_IsNull(argv[i]) && !JS_IsUndefined(argv[i])) {
             s = JS_ToObject(ctx, argv[i]);
             if (JS_IsException(s))
                 goto exception;
@@ -51023,6 +51079,18 @@ static JSValue js_array_toString(JSContext *ctx, JSValueConst this_val,
     return ret;
 }
 
+/// The only element of an ordinary list, if it is a text: that is what `join` gives. Borrowed, or undefined.
+static JSValueConst js_only_text(JSValueConst list)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(list);
+
+    if (JS_VALUE_GET_TAG(list) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && p->u.array.count == 1
+        && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(p->prop[0].u.value) == 1
+        && JS_VALUE_GET_TAG(p->u.array.u.values[0]) == JS_TAG_STRING)
+        return p->u.array.u.values[0];
+    return JS_UNDEFINED;
+}
+
 static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv, int toLocaleString)
 {
@@ -51032,13 +51100,10 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
     int64_t i, n;
     int c;
 
-    if (!toLocaleString && JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT
-        && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
-        JSObject *array = JS_VALUE_GET_OBJ(this_val);
-        if (array->class_id == JS_CLASS_ARRAY && array->fast_array && array->u.array.count == 1
-            && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(array->prop[0].u.value) == 1
-            && JS_VALUE_GET_TAG(array->u.array.u.values[0]) == JS_TAG_STRING)
-            return js_dup(array->u.array.u.values[0]);
+    if (!toLocaleString && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
+        JSValueConst only = js_only_text(this_val);
+        if (!JS_IsUndefined(only))
+            return js_dup(only);
     }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &n, obj))
@@ -51103,6 +51168,11 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
 {
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         return js_array_join_elements(ctx, this_val, argc, argv, toLocaleString);
+    if (!js_joins && !toLocaleString && (argc < 1 || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
+        JSValueConst only = js_only_text(this_val);
+        if (!JS_IsUndefined(only))
+            return js_dup(only);
+    }
     JSJoin join = { JS_VALUE_GET_OBJ(this_val), js_joins };
     for (const JSJoin *around = join.outer; around; around = around->outer)
         if (around->object == join.object)

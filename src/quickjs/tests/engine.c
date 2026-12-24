@@ -1169,6 +1169,54 @@ static void a_definition_exchanges_a_value(void)
     js("delete globalThis.named; delete globalThis.again");
 }
 
+/// `Object.assign` onto names that are there: from the second time on by the places that the table knows, beside the same written out.
+static void a_small_source_knows_its_places(void)
+{
+    js("var target = () => ({ a: 1, b: { x: 1 }, c: 'c' + 1, d: 4, e: 5 }), show = o => Object.entries(o).map(([k, v]) => k + '=' + (v?.x ?? v)).join(); undefined");
+    CHECK(holds("(() => { for (let i = 0; i < 60; i++) { const v = { x: i }, t = target(), r = Object.assign(t, { d: v, b: 'b' + i }); if (r !== t || t.d !== v || show(t) !== `a=1,b=b${i},c=c1,d=${i},e=5`) return false; } return true; })()"));
+    CHECK(holds("(() => { for (let i = 0; i < 60; i++) { const t = target(); Object.assign(t, { e: 1, a: 2, d: 3, c: 4 }); if (show(t) !== 'a=2,b=1,c=4,d=3,e=1') return false; } return true; })()"));
+    CHECK(holds("(() => { for (let i = 0; i < 60; i++) { const t = target(); Object.assign(t, { e: 1, a: 2, d: 3, c: 4, b: 5 }); if (show(t) !== 'a=2,b=5,c=4,d=3,e=1') return false; } return true; })()"));
+    CHECK(holds("(() => { for (let i = 0; i < 60; i++) { const t = target(); Object.assign(t, { d: i, z: 7 }); if (show(t) !== `a=1,b=1,c=c1,d=${i},e=5,z=7`) return false; } return true; })()"));
+    CHECK(holds("(() => { let heard = 0; const source = () => ({ d: 9, a: 8 }); for (let i = 0; i < 20; i++) Object.assign(target(), source());"
+                " const frozen = Object.freeze(target()), hidden = Object.defineProperty(target(), 'd', { set(v) { heard += v; }, get() { return 0; }, enumerable: true, configurable: true });"
+                " let said = 0; try { Object.assign(frozen, source()); } catch (e) { said += e instanceof TypeError; } Object.assign(hidden, source()); return said === 1 && frozen.d === 4 && heard === 9 && hidden.a === 8; })()"));
+    CHECK(holds("(() => { const t = target(); for (let i = 0; i < 20; i++) Object.assign(t, t); const o = { a: 1, b: 2 }, p = { a: 3, b: 4 }; for (let i = 0; i < 20; i++) Object.assign(o, p); Object.assign(o, o); return o.a === 3 && o.b === 4 && show(t) === 'a=1,b=1,c=c1,d=4,e=5'; })()"));
+    CHECK(holds("(() => { const s = { a: 1, b: 2 }; for (let i = 0; i < 20; i++) Object.assign(target(), s); const less = { a: 1, get b() { return 'got'; } }, t = Object.assign(target(), less); delete s.a; const u = Object.assign(target(), s); return t.b === 'got' && u.a === 1 && u.b === 2; })()"));
+    js("delete globalThis.target; delete globalThis.show");
+}
+
+static void assign_asks_each_argument_once(void)
+{
+    CHECK(holds("(() => { const t = {}; return Object.assign(t, null, undefined, 1, true, 'ab', { z: 1 }, Symbol()) === t && Object.keys(t).join() === '0,1,z' && t[1] === 'b'; })()"));
+    CHECK(holds("(() => { const n = Object.assign(5, { a: 1 }); return typeof n === 'object' && n.a === 1 && n + 1 === 6; })()"));
+    CHECK(holds("(() => { try { Object.assign(null, {}); } catch (e) { return e instanceof TypeError; } })()"));
+    CHECK(holds("(() => { const seen = [], t = {}; try { Object.assign(t, { a: 1 }, { get b() { seen.push('b'); throw 7; } }, { c: 1 }); } catch (e) { return e === 7 && t.a === 1 && !('c' in t) && seen.length === 1; } })()"));
+    CHECK(holds("(() => { let keep = { get a() { keep = null; return { deep: 1 }; }, b: 2 }; const t = Object.assign({}, keep); return t.a.deep === 1 && t.b === 2; })()"));
+}
+
+/// The list that is being joined is empty for whoever joins it again on the way, also if it holds one text.
+static void join_of_one_text(void)
+{
+    CHECK(holds("['abc'].join() === 'abc' && ['abc'].join('x') === 'abc' && ['abc'].join(undefined) === 'abc' && [1].join() === '1' && [null].join() === '' && [].join() === '' && [, 'a'].join('-') === '-a'"));
+    CHECK(holds("(() => { let asked = 0; const r = ['abc'].join({ toString() { asked++; return '-'; } }); return r === 'abc' && asked === 1; })()"));
+    CHECK(holds("(() => { const l = ['abc']; let inner; const r = l.join({ toString() { inner = l.join(); return '-'; } }); return r === 'abc' && inner === ''; })()"));
+    CHECK(holds("(() => { class L extends Array {} const l = L.from(['a']); l.length = 1; const sparse = ['a']; sparse.length = 2; return l.join('-') === 'a' && sparse.join('-') === 'a-'; })()"));
+}
+
+/// `to.push(...from)`: whatever is no ordinary list of this realm, or whose iterator somebody has changed, goes the usual way.
+static void push_of_a_spread_list(void)
+{
+    js("var add = (to, from) => to.push(...from), text = l => l.length + ':' + Array.from(l, String).join(); undefined");
+    CHECK(holds("(() => { for (let i = 0; i < 60; i++) { const l = [1], o = {}; if (add(l, []) !== 1 || add(l, [o]) !== 2 || add(l, ['a', i, null]) !== 5 || l[1] !== o || text(l) !== `5:1,[object Object],a,${i},null`) return false; } return true; })()"));
+    CHECK(holds("(() => { const l = [1, 2]; for (let i = 0; i < 6; i++) add(l, l); return l.length === 128 && l.every((x, i) => x === 1 + i % 2); })()"));
+    CHECK(holds("(() => { const frozen = Object.freeze([1]), fixed = Object.preventExtensions([1]), short = Object.defineProperty([1], 'length', { writable: false }); let said = 0;"
+                " for (const l of [frozen, fixed, short]) { try { add(l, [2]); } catch (e) { said += e instanceof TypeError; } } return said === 3 && [frozen, fixed, short].every(l => text(l) === '1:1' || l.length === 1); })()"));
+    CHECK(holds("(() => { const l = [], own = [1, 2]; own[Symbol.iterator] = function* () { yield 7; }; add(l, own); add(l, [1, , 3]); add(l, new Set([4])); add(l, 'ab'); class L extends Array {} const m = new L(); add(m, [5]); add(l, m); return text(l) === '8:7,1,undefined,3,4,a,b,5'; })()"));
+    CHECK(holds("(() => { const like = Object.setPrototypeOf({ 0: 1 }, Array.prototype); Object.defineProperty(like, 'length', { value: 1, writable: true }); return add(like, [2]) === 2 && like[1] === 2 && like.length === 2; })()"));
+    CHECK(holds("(() => { const was = Array.prototype[Symbol.iterator], l = []; Array.prototype[Symbol.iterator] = function () { return ['x'].values === was ? was.call(this) : was.call(['changed']); }; let r; try { add(l, [1, 2]); } finally { Array.prototype[Symbol.iterator] = was; } add(l, [3]); return l[l.length - 1] === 3 && l.length >= 2; })()"));
+    js("delete globalThis.add; delete globalThis.text");
+}
+
 static void a_write_below_a_namespace_is_refused(void)
 {
     static const char text[] = "export let x = 1;";
@@ -2428,6 +2476,10 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "lists of names without memory", lists_of_names_without_memory },
     { "a copy takes a layout whole", a_copy_takes_a_layout_whole },
     { "a definition exchanges a value", a_definition_exchanges_a_value },
+    { "a small source knows its places", a_small_source_knows_its_places },
+    { "assign asks each argument once", assign_asks_each_argument_once },
+    { "join of one text", join_of_one_text },
+    { "push of a spread list", push_of_a_spread_list },
     { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },

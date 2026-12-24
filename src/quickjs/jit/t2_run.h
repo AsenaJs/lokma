@@ -348,7 +348,6 @@ static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool a
     return JS_REF_COUNT(from) > 1 && rt->t2_lookups && t2_look(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE));
 }
 
-/// Only at each fourth time: a program that copies ever new layouts shall not pay for remembering all of them.
 /// Puts a copy into the table. Copies come here at each fourth time, by a count of their own, `t2_copies`: with the count of the others a loop could always
 /// come at the wrong time. So whoever is here has waited enough, and a full table takes it.
 static void t2_learn_waited(JSRuntime *rt, JSShape *from, JSShape *to, uint32_t kind, uint32_t places)
@@ -359,8 +358,36 @@ static void t2_learn_waited(JSRuntime *rt, JSShape *from, JSShape *to, uint32_t 
 
 static no_inline __attribute__((minsize)) void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
 {
-    if (rt->t2_lookups && from->is_hashed && empty->is_hashed && ++rt->t2_copies % 4 == 0)
+    if (rt->t2_lookups && from->is_hashed && empty->is_hashed)
         t2_learn_waited(rt, from, empty, assigns ? T2_WRITE : T2_DEFINE, 0);
+}
+
+/// Where the names of a small layout stand in another one that has all of them, a byte for each: its place and one, the first name in the lowest byte.
+/// 0 if it is not known. The key is the layout of an object that has properties, so nobody takes it for an entry of `t2_learn_copy`.
+static uint32_t t2_known_places(JSRuntime *rt, JSShape *from, JSShape *to)
+{
+    const T2Known *known = rt->t2_lookups ? t2_look(rt, from, t2_key(to, T2_WRITE)) : NULL;
+    return known ? known->offset : 0;
+}
+
+/// After every property of `from` has been written to an object of the layout `to` and nothing was added.
+static no_inline __attribute__((minsize)) void t2_learn_places(JSRuntime *rt, JSShape *from, JSShape *to)
+{
+    const JSShapeProperty *prs = get_shape_prop(from), *own = get_shape_prop(to);
+    uint32_t places = 0;
+
+    if (!rt->t2_lookups || !from->is_hashed || !to->is_hashed || from->prop_count > 4)
+        return;
+    for (int i = 0; i < from->prop_count; i++) {
+        int at = 0;
+        while (at < to->prop_count && own[at].atom != prs[i].atom)
+            at++;
+        if (prs[i].atom == JS_ATOM_NULL || !(prs[i].flags & JS_PROP_ENUMERABLE) || at >= 255 || at == to->prop_count)
+            return;
+        places |= (uint32_t)(at + 1) << 8 * i;
+    }
+    if (places)
+        t2_learn_waited(rt, from, to, T2_WRITE, places);
 }
 
 /// The value that a way or an entry of the table leads to, for an object of the right shape.
@@ -1819,6 +1846,15 @@ static bool t2_is_plain_list(JSContext *ctx, JSValueConst list)
 /// was never made, its length 0 and the list. With the push of the engine, an array that takes values and a plain list the elements go
 /// straight to the array: no script can run in between that would miss the other one. The list may be the array itself, so its elements are
 /// looked up after the array has grown.
+/// Whether a value is a list with the layout that lists of this realm are born with. The layout says its prototype, that `length` can be written,
+/// and that it has no iterator of its own.
+static inline bool t2_is_usual_list(JSContext *ctx, JSValueConst list)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(list);
+    return T2_TAG(list) == JS_TAG_OBJECT && p->shape == ctx->array_shape && p->class_id == JS_CLASS_ARRAY && p->fast_array
+        && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(p->prop[0].u.value) == p->u.array.count;
+}
+
 HELPER(push_spread)
 {
     JSValue object = sp[-5], func = sp[-4], list = sp[-1], ret;
@@ -1826,7 +1862,10 @@ HELPER(push_spread)
 
     AFTER(0);
     if (likely(T2_TAG(func) == JS_TAG_OBJECT && f->class_id == JS_CLASS_C_FUNCTION && f->u.cfunc.c_function.generic == (JSCFunction *)js_array_push)
-        && likely(!f->u.cfunc.magic && t2_takes_values(f->u.cfunc.realm, object) && t2_is_plain_list(ctx, list))) {
+        && likely(!f->u.cfunc.magic)
+        && (likely(f->u.cfunc.realm == ctx && t2_is_usual_list(ctx, object) && t2_is_usual_list(ctx, list) && JS_VALUE_GET_OBJ(object)->extensible
+                   && ctx->std_array_prototype && ctx->std_array_iterator)
+            || (t2_takes_values(f->u.cfunc.realm, object) && t2_is_plain_list(ctx, list)))) {
         JSObject *to = JS_VALUE_GET_OBJ(object), *from = JS_VALUE_GET_OBJ(list);
         uint32_t count = from->u.array.count, length = to->u.array.count;
         if (likely(count <= JS_MAX_CALL_ARGUMENTS && count <= INT32_MAX - length)) {
