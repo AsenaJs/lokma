@@ -747,7 +747,9 @@ pub(crate) mod js_bundler {
                 let Some(compile_value) = config.get_truthy(global_this, "compile")? else {
                     return Ok(None);
                 };
-                crate::removed_feature::throw_if_cut(global_this, "compile of Bun.build")?;
+                if compile_value.get_boolean() != Some(false) {
+                    crate::removed_feature::throw_if_cut(global_this, "compile of Bun.build")?;
+                }
 
                 if let Some(compile) = compile_value.get_boolean() {
                     if !compile {
