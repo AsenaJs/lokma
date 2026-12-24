@@ -931,6 +931,11 @@ bool Bun__isESModuleByExtensionOrPackageType(JSContext *realm, const BunString *
     return true;
 }
 
+JSValue lk_module_mock_pending_require(JSContext *realm, JSValue key)
+{
+    return key;
+}
+
 bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueConst object, JSValueConst value)
 {
     return false;
@@ -1013,7 +1018,8 @@ void URL__deinit(void *storage)
 
 BunString URL__fileSystemPath(const void *storage)
 {
-    return impl_string(((const FakeUrl *)storage)->path);
+    const FakeUrl *url = storage;
+    return memmem(url->path->characters, url->path->length, "%de", 3) ? owned("") : impl_string(url->path);
 }
 
 EncodedSlice URL__queryWithLeadingQuestionMark(const void *storage)
