@@ -138,7 +138,20 @@ static void gives_the_native_object(void)
     CHECK(holds("at % 7 === 6 && shot.nodes[at - 1] === cell && heap.of('Native')[0] === shot.nodes[at - 6]"));
 }
 
-RUN_TESTS({ "has the form of JavaScriptCore", has_the_form_of_javascriptcore },
+static void tells_the_size_of_a_string(void)
+{
+    install();
+    js("globalThis.texts = { long: 'x'.repeat(100000), wide: '\\u0131'.repeat(50000) }; texts.slice = texts.long.slice(1000, 90000)");
+    js("globalThis.sizeOf = name => { const s = snapshot(), at = s.edges.findIndex((from, i) => i % 4 === 0 && s.edges[i + 2] === 1"
+       " && s.edgeNames[s.edges[i + 3]] === name); return s.nodes[s.edges[at + 1] * 7 + 1] }");
+    CHECK(holds("sizeOf('long') > 100000 && sizeOf('long') < 100100"));
+    CHECK(holds("sizeOf('wide') >= 100000 && sizeOf('wide') < 100100"));
+    CHECK(holds("sizeOf('slice') < 100"));
+    CHECK(holds("delete globalThis.texts"));
+}
+
+RUN_TESTS({ "tells the size of a string", tells_the_size_of_a_string },
+    { "has the form of JavaScriptCore", has_the_form_of_javascriptcore },
     { "names an ordinary object by its constructor", names_an_ordinary_object_by_its_constructor },
     { "counts every snapshot", counts_every_snapshot },
     { "follows what holds a cell", follows_what_holds_a_cell },

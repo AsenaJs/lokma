@@ -24,6 +24,7 @@ typedef struct HeapSnapshotEdge {
 /// cells, one number for each string however many properties hold it.
 typedef struct HeapSnapshotString {
     const void *string;
+    size_t size;
     uint32_t from;
     uint32_t to;
     JSAtom name;
@@ -115,15 +116,34 @@ static int heap_snapshot_compare_strings(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
+/// What the engine holds for a string itself: a slice and a rope refer to the characters of others.
+static size_t heap_snapshot_string_size(JSValueConst value)
+{
+    if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE)
+        return sizeof(JSStringRope);
+    const JSString *string = JS_VALUE_GET_STRING(value);
+    size_t characters = ((size_t)string->len << string->is_wide_char) + !string->is_wide_char;
+    switch (string->kind) {
+    case JS_STRING_KIND_SLICE:
+        return sizeof(JSString) + sizeof(JSStringSlice);
+    case JS_STRING_KIND_INDIRECT:
+        return sizeof(JSString) + sizeof(void *) + characters;
+    case JS_STRING_KIND_EXTERNAL:
+        return sizeof(JSString) + sizeof(JSStringExternal) + characters;
+    default:
+        return sizeof(JSString) + characters;
+    }
+}
+
 /// The string that a value of a string is. A rope that was made flat stands for the flat string that it holds.
-static const void *heap_snapshot_string(JSValueConst value)
+static JSValueConst heap_snapshot_string(JSValueConst value)
 {
     if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE) {
         const JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
         if (JS_VALUE_GET_TAG(rope->right) == JS_TAG_STRING && !JS_VALUE_GET_STRING(rope->right)->len)
-            return JS_VALUE_GET_PTR(rope->left);
+            return rope->left;
     }
-    return JS_VALUE_GET_PTR(value);
+    return value;
 }
 
 static void heap_snapshot_walk_strings(JSRuntime *rt, HeapSnapshot *heap)
@@ -147,7 +167,10 @@ static void heap_snapshot_walk_strings(JSRuntime *rt, HeapSnapshot *heap)
                 if (!heap->strings)
                     abort();
             }
-            heap->strings[heap->string_edge_count++] = (HeapSnapshotString){ heap_snapshot_string(object->prop[at].u.value), i, 0, name };
+            JSValueConst string = heap_snapshot_string(object->prop[at].u.value);
+            heap->strings[heap->string_edge_count++] = (HeapSnapshotString){
+                .string = JS_VALUE_GET_PTR(string), .size = heap_snapshot_string_size(string), .from = i, .name = name,
+            };
         }
     }
     if (!heap->string_edge_count)
@@ -261,7 +284,10 @@ static JSAtom heap_snapshot_constructor(JSContext *ctx, const JSObject *object)
         if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_STRING
             || JS_IsEmptyString(property->u.value))
             continue;
-        return JS_ValueToAtom(ctx, property->u.value);
+        JSAtom name = JS_ValueToAtom(ctx, property->u.value);
+        if (name == JS_ATOM_NULL)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        return name;
     }
     return JS_ATOM_NULL;
 }
@@ -450,7 +476,7 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         const HeapSnapshotString *property = &heap->strings[i];
         if (!i || property->string != heap->strings[i - 1].string) {
             heap_snapshot_push(&nodes, js_int32(property->to));
-            heap_snapshot_push(&nodes, js_int32(sizeof(JSString)));
+            heap_snapshot_push(&nodes, JS_NewInt64(ctx, property->size));
             heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_KINDS + class_count + 1 + constructors.count));
             heap_snapshot_push(&nodes, js_int32(0));
             heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_LABEL_NONE));
