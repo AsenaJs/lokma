@@ -1822,7 +1822,7 @@ static JSValue bindgen_property_value(JSContext *ctx, JSValueConst object, const
 {
     switch (property->kind) {
     case BINDGEN_FUNCTION:
-        return lk_new_host_function(ctx, property->key == BINDGEN_KEY_STRING ? property->name : property->text, property->length, property->function, false);
+        return lk_new_host_function(ctx, property->key == BINDGEN_KEY_STRING ? property->name : property->key == BINDGEN_KEY_PRIVATE ? "" : property->text, property->length, property->function, false);
     case BINDGEN_CONSTANT:
         return JS_NewInt64(ctx, property->constant);
     case BINDGEN_BUILTIN:
