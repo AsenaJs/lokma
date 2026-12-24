@@ -148,6 +148,11 @@ fn make_runtime(
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
             let (mut words, computed_load) = words_of(options, output_files, maps);
+            for file in output_files {
+                if [file.input_loader, file.loader].contains(&bun_ast::Loader::Napi) {
+                    words.add_add_on(&rules, file.value.as_slice());
+                }
+            }
             for name in &options.trim.keep {
                 words.keep(words_to_keep(&rules, name).ok_or_else(|| {
                     let name = bstr::BStr::new(name);

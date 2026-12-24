@@ -850,6 +850,12 @@ static JSValue builtins_make(JSContext *ctx, LkValue (*create)(JSContext *ctx))
     return value;
 }
 
+/// `--keep` takes the name of a module as a program writes it. Any other native value has a name of ours.
+static const char *builtins_name_to_keep(const char *name)
+{
+    return !strncmp(name, "node:", 5) || !strncmp(name, "bun:", 4) ? name : NULL;
+}
+
 static JSValue builtins_lazy(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     uint32_t id;
@@ -859,7 +865,7 @@ static JSValue builtins_lazy(JSContext *ctx, JSValueConst this_value, int argc, 
         return JS_ThrowInternalError(ctx, "there is no native value %u", id);
     const LkNative *native = &lk_natives[id];
     if (!native->create && !native->function)
-        return lk_throw_left_out(ctx, native->name, (int)strlen(native->name), strcmp(native->name, "bun") ? NULL : "g:Bun");
+        return lk_throw_left_out(ctx, native->name, (int)strlen(native->name), strcmp(native->name, "bun") ? builtins_name_to_keep(native->name) : "g:Bun");
     if (native->create)
         return builtins_make(ctx, native->create);
     return lk_new_host_function(ctx, native->name, native->length, native->function, false);
