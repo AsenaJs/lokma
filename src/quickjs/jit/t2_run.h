@@ -834,6 +834,8 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     sf->t2_argv = vc(argv);
     sf->prev_frame = rt->current_stack_frame;
     rt->current_stack_frame = sf;
+    if (!moves)
+        JS_REF_COUNT_INC(p);
     ret = t2_go(code, code->start, fp, ctx, sf);
     if (likely(!JS_IsException(ret))) {
         if (unlikely(b->var_ref_count != 0))
@@ -845,7 +847,9 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     } else {
         ret = t2_call_unwind(caller_ctx, sf, flags, borrowed, given);
     }
-    if (moves && unlikely(argc > given))
+    if (!moves)
+        JS_FreeValueRT(rt, sf->cur_func);
+    else if (unlikely(argc > given))
         t2_free_values(ctx, argv + given, argc - given);
     return ret;
 }
@@ -899,15 +903,18 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
     sf.t2_argv = vc(argv);
     sf.prev_frame = rt->current_stack_frame;
     rt->current_stack_frame = &sf;
+    JS_REF_COUNT_INC(p);
     JSValue ret = t2_go(code, code->start, fp, ctx, &sf);
     if (likely(!JS_IsException(ret))) {
         #pragma clang loop unroll(disable) vectorize(disable)
         for (i = borrowed ? arg_count : 0; i < held; i++)
             JS_FreeValue(ctx, fp[i]);
         rt->current_stack_frame = sf.prev_frame;
-        return ret;
+    } else {
+        ret = t2_call_unwind(caller_ctx, &sf, 0, borrowed, given);
     }
-    return t2_call_unwind(caller_ctx, &sf, 0, borrowed, given);
+    JS_FreeValueRT(rt, sf.cur_func);
+    return ret;
 }
 
 static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)

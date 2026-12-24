@@ -6,6 +6,7 @@ static void note_operations(const struct T2Builder *t);
 
 #include <time.h>
 #ifdef __linux__
+#include <sys/resource.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #endif
@@ -466,6 +467,105 @@ static void only_the_files_of_a_system_know_it(void)
     }
 }
 
+/// One region of a process is large, the next ones are not, and when it has gone somebody else may have it. Where addresses are limited, or
+/// every function is out of reach, the usual size does.
+static void one_region_is_large(void)
+{
+#ifdef T2_LARGE_CODE_SIZE
+    enum { ROOM = 60 << 20 };
+    bool was_taken = t2_large_is_taken;
+    T2Region first = { 0 }, second = { 0 }, third = { 0 };
+    t2_large_is_taken = false;
+    CHECK(t2_reserve_near(&first, (uintptr_t)t2_reserve) && first.is_large && first.memory.code_size == T2_LARGE_CODE_SIZE);
+    CHECK(t2_reserve_near(&second, (uintptr_t)t2_reserve) && !second.is_large && second.memory.code_size == T2_CODE_SIZE);
+    CHECK(!first.has_ways && !second.has_ways);
+    memset(first.memory.code + first.memory.code_size - 1, 0, 1);
+    memset(first.memory.data + first.memory.data_size - 1, 0, 1);
+    t2_give_memory(&second);
+    CHECK(t2_large_is_taken);
+    t2_give_memory(&first);
+    CHECK(!t2_large_is_taken && !first.memory.code);
+    CHECK(t2_reserve_near(&third, (uintptr_t)t2_reserve) && third.is_large);
+    t2_give_memory(&third);
+    CHECK(t2_reserve_near(&third, (uintptr_t)1 << 42) && !third.is_large && third.has_ways && !t2_large_is_taken);
+    t2_give_memory(&third);
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        unsigned long pages = 0;
+        FILE *file = fopen("/proc/self/statm", "r");
+        bool is_known = file && fscanf(file, "%lu", &pages) == 1;
+        rlim_t most = pages * sysconf(_SC_PAGESIZE) + ROOM;
+        if (!is_known || setrlimit(RLIMIT_AS, &(struct rlimit){ most, most }))
+            _exit(2);
+        _exit(t2_reserve_near(&third, (uintptr_t)t2_reserve) && !third.is_large && third.memory.code_size == T2_CODE_SIZE && !t2_large_is_taken ? 0 : 1);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    t2_large_is_taken = was_taken;
+#endif
+}
+
+static bool is_translated(JSValueConst function) { return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL; }
+
+/// One function that is too large for what is left of the region stays with the interpreter. The next ones are translated, and what it had taken
+/// for its caches is free again. A region without any function goes back at once. The log says so, but only once.
+static void no_room_for_one_is_no_reason_for_all(void)
+{
+    enum { LEFT = 100000 };
+    static const char large[] = "new Function('o', 'let t = 0;' + 't += o.a + t % 2;'.repeat(2000) + 'return t')", small[] = "(o => o.a + 1)", without_caches[] = "((a, b) => a + b)";
+    T2Region ours = t2_region;
+    bool was_taken = t2_large_is_taken;
+    t2_large_is_taken = false;
+    t2_region = (T2Region){ 0 };
+    translate_after(1);
+    JSRuntime *other = JS_NewRuntime();
+    JSContext *realm = JS_NewContext(other);
+    JSValue o = JS_Eval(realm, "({ a: 1 })", 10, "o.js", JS_EVAL_TYPE_GLOBAL), functions[5], number = js_int32(1);
+    static const char *const sources[] = { small, large, small, small, without_caches };
+    for (size_t i = 0; i < countof(functions); i++) {
+        functions[i] = JS_Eval(realm, sources[i], strlen(sources[i]), "room.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsFunction(realm, functions[i]));
+    }
+    FILE *log = t2_log;
+    JSValue refused = JS_Eval(realm, small, strlen(small), "room.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK((t2_log = tmpfile()) != NULL && t2_reserve(&t2_region));
+    t2_region.code_used = t2_region.memory.code_size;
+    JS_FreeValue(realm, JS_Call(realm, refused, JS_UNDEFINED, 1, vc(&o)));
+    CHECK(!is_translated(refused) && !t2_region.memory.code);
+    JS_FreeValue(realm, refused);
+    for (size_t i = 0; i < countof(functions); i++) {
+        if (i == 1)
+            CHECK(t2_take_block(t2_region.memory.code_size - t2_region.code_used - LEFT, 0));
+        if (i == 2)
+            CHECK(t2_take_block(16, t2_region.memory.data_size / 2));
+        if (i == 3)
+            CHECK(t2_take_block(16, t2_region.memory.data_size - t2_region.data_used - sizeof(T2Block) - 100));
+        size_t code_used = t2_region.code_used, data_used = t2_region.data_used;
+        JSValue args[2] = { i == 4 ? number : o, number }, ret = JS_Call(realm, functions[i], JS_UNDEFINED, 2, vc(args));
+        CHECK(!JS_IsException(ret));
+        JS_FreeValue(realm, ret);
+        CHECK(is_translated(functions[i]) == (i != 1 && i != 3));
+        CHECK(i != 1 || t2_region.data_used == data_used);
+        CHECK(t2_native_enabled && t2_region.code_used >= code_used);
+    }
+    char line[256];
+    int told = 0;
+    for (rewind(t2_log); fgets(line, sizeof(line), t2_log);)
+        told += !strncmp(line, "no room\t", 8);
+    CHECK(told == 2);
+    fclose(t2_log);
+    t2_log = log;
+    for (size_t i = 0; i < countof(functions); i++)
+        JS_FreeValue(realm, functions[i]);
+    JS_FreeValue(realm, o);
+    JS_FreeContext(realm);
+    JS_FreeRuntime(other);
+    CHECK(t2_region.memory.code == NULL && t2_native_enabled && !t2_large_is_taken);
+    t2_large_is_taken = was_taken;
+    t2_region = ours;
+}
+
 #ifdef __linux__
 /// Where a system refuses to make memory executable, the interpreter does all of it.
 static void without_new_code(void)
@@ -643,6 +743,8 @@ RUN_TESTS(
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
+    { "one region is large", one_region_is_large },
+    { "no room for one is no reason for all", no_room_for_one_is_no_reason_for_all },
     { "code out of reach calls the same functions", code_out_of_reach_calls_the_same_functions },
     { "only the files of a system know it", only_the_files_of_a_system_know_it },
 #ifdef __linux__

@@ -88,19 +88,15 @@ typedef struct T2Entry {
 } T2Entry;
 
 /// `held` is the number of arguments and variables. `var_at` and `refs_at` say where in the frame the variables and the references to
-/// captured variables begin, `frame_bytes` how large it is.
+/// captured variables begin, `frame_bytes` how large it is. What a call reads and counts stands first, within 64 bytes: a new field goes
+/// behind it, or each function that is called costs one more line of memory.
 typedef struct T2Code {
-    struct list_head link;
     const char *start;
-    uint32_t native_size;
-    uint64_t *places;
-    uint32_t place_count;
-    struct JSFunctionBytecode *b;
-    T2IC *ics;
-    T2Entry *entries;
-    uint32_t ic_count;
-    uint32_t entry_count;
-    uint32_t word_count;
+    T2FrameHead head;
+    uint32_t held;
+    uint32_t var_at;
+    uint32_t refs_at;
+    uint32_t frame_bytes;
     bool uses_arguments;
     bool pure_args;
     bool small_frame;
@@ -109,17 +105,24 @@ typedef struct T2Code {
     bool fits_small_frame;
     bool is_worth_looking;
     uint8_t look_modes;
-    /// The one function object with this code that has answers. Where a second one comes, functions are made anew all the time.
-    const JSObject *look_func;
     uint32_t look_hits;
     uint32_t look_misses;
-    uint32_t held;
-    uint32_t var_at;
-    uint32_t refs_at;
-    uint32_t frame_bytes;
-    T2FrameHead head;
+    /// The one function object with this code that has answers. Where a second one comes, functions are made anew all the time.
+    const JSObject *look_func;
+    struct list_head link;
+    struct T2Block *block;
+    struct JSFunctionBytecode *b;
+    T2IC *ics;
+    T2Entry *entries;
+    uint64_t *places;
+    uint32_t place_count;
+    uint32_t native_size;
+    uint32_t ic_count;
+    uint32_t entry_count;
+    uint32_t word_count;
     uint64_t words[];
 } T2Code;
+_Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
 
 enum { T2_THROWN = 1, T2_LEFT = 2 };
 
