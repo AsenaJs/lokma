@@ -457,7 +457,8 @@ static void a_bound_function_is_made_when_somebody_asks(void)
     JS_RunGC(rt);
 }
 
-/// A method whose bound functions are wanted does not wait any more, beside one that nobody asks for. One that is asked for now and then goes on waiting.
+/// A method whose bound functions are wanted does not wait any more, beside one that nobody asks for. One that is asked for now and then goes on waiting. With more properties than
+/// a layout that is kept may have, a third is too often already.
 static void a_method_that_is_asked_for_is_bound_at_once(void)
 {
     rt->bound_walks = 0;
@@ -470,10 +471,14 @@ static void a_method_that_is_asked_for_is_bound_at_once(void)
     CHECK(kind_of("new Seldom()", "m") == JS_PROP_AUTOINIT);
     js("globalThis.kept = Array.from({ length: 300 }, () => new Seldom()); for (const o of kept) if (!asks(o)) throw 0; undefined");
     CHECK(kind_of("new Seldom()", "m") == JS_PROP_NORMAL);
+    js("globalThis.wide = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i); return (0, eval)(`(class { constructor() { ${names.map(k => `this.${k} = this.${k}.bind(this)`).join(';')} } ${names.map(k => k + '() { return this }').join(' ')} })`) }; undefined");
+    js("globalThis.Wide = wide(60); globalThis.Narrow = wide(40); for (const Of of [Wide, Narrow]) for (let i = 0; i < 600; i++) { const o = new Of(); if (i % 3 === 0 && o.m0() !== o) throw i } undefined");
+    CHECK(kind_of("new Wide()", "m0") == JS_PROP_NORMAL && kind_of("new Wide()", "m1") == JS_PROP_AUTOINIT);
+    CHECK(kind_of("new Narrow()", "m0") == JS_PROP_AUTOINIT && kind_of("new Narrow()", "m1") == JS_PROP_AUTOINIT);
     rt->t2_hides = false;
     js("globalThis.long = 'n'.repeat(200); globalThis.puts = (o, k) => { o[k] = 1 }; globalThis.above = { [long]: 0 }; for (let i = 0; i < 60; i++) puts(Object.create(above), long); undefined");
     CHECK(!rt->t2_hides);
-    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above']) delete globalThis[name]; 0");
+    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow']) delete globalThis[name]; 0");
 }
 
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
