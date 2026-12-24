@@ -111,6 +111,13 @@ static void what_only_the_call_holds_dies(void)
 }
 
 #ifdef LOKMA_JIT
+/// Each ten thousandth call goes the usual way and asks whether to stop. None of these hundred does, whatever ran before.
+static void run_a_hundred(void)
+{
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+    js("run(100); undefined");
+}
+
 /// Runs `work` a hundred times from machine code, after it has been translated, and says how often a way was taken.
 static unsigned takes(int way, const char *work)
 {
@@ -119,7 +126,7 @@ static unsigned takes(int way, const char *work)
     snprintf(source, sizeof(source), "globalThis.run = (() => { 'use strict'; %s; return n => { while (n--) once(n); }; })(); run(3); undefined", work);
     js(source);
     unsigned before = taken[way];
-    js("run(100); undefined");
+    run_a_hundred();
     CHECK(!JS_HasException(ctx));
     return taken[way] - before;
 }
@@ -174,7 +181,7 @@ static void each_call_takes_its_way(void)
         unsigned before[WAYS];
         takes(ANSWER, answered[i]);
         memcpy(before, taken, sizeof(before));
-        js("run(100); undefined");
+        run_a_hundred();
         CHECK(!JS_HasException(ctx) && taken[SMALL] >= before[SMALL] + 100);
         CHECK(taken[ANSWER] == before[ANSWER] && taken[ENGINE] == before[ENGINE] && taken[OTHER] == before[OTHER] && taken[COMPARED] == before[COMPARED]);
     }
