@@ -250,7 +250,7 @@
              JSClosureVar *cv = &b->closure_var[i];
              JSVarRef *var_ref;
              switch(cv->closure_type) {
-@@ -20457,54 +20505,93 @@ static void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+@@ -20457,26 +20505,58 @@ static void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
      var_ref->is_detached = true;
      var_ref->is_coro = false;
      if (coro)
@@ -305,6 +305,14 @@
 +    return ret;
  }
  
+ /// Whether a call has made a function that refers to one of its variables. Most calls that could have, have not.
+ static inline bool js_has_captured(const JSStackFrame *sf)
+ {
+     #pragma clang loop unroll(disable) vectorize(disable)
+     for (int i = 0; i < sf->var_ref_count; i++)
+         if (sf->var_refs[i])
+@@ -20486,35 +20566,42 @@ static inline bool js_has_captured(const JSStackFrame *sf)
+ 
  /// The function of a script that a value is, if it refers to captured variables. One whose making ran out of memory has none yet.
  static inline JSObject *js_closure_in(JSValueConst v)
  {
@@ -349,7 +357,7 @@
      if (unlikely(rt->gc_phase != JS_GC_PHASE_NONE))
          return false;
      for (; at < end; at++) {
-@@ -20525,49 +20612,52 @@ static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *
+@@ -20535,49 +20622,53 @@ static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *
      }
      for (i = 0; i < variable_count; i++)
          JS_GC_MARK(variables[i]) = 1;
@@ -380,17 +388,18 @@
  /// Ends the frame of a call that has captured variables, and lets go of the values from `at` to `end`. If only functions made in the call refer to the
  /// variables and nobody else holds one of these functions, the functions die here by their counts, and the variables with them. A place is emptied
  /// before its value dies: the finalizer of an addon may run then and take hold of a function that still waits. Such a function finds `undefined` for what
--/// has died already.
+-/// has died already, and what it writes there goes behind the variables.
 -static no_inline void js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
-+/// has died already. `-1` with an exception if a declared function that still waits could not be made.
++/// has died already, and what it writes there goes behind the variables. `-1` with an exception if a declared function that still waits could not be
++/// made.
 +static no_inline int js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
  {
 +    int ret;
 +
      if (js_is_left_alone(rt, sf, at, end)) {
-         for (; at < end; at++) {
-             JSValue value = *at;
-             *at = JS_UNDEFINED;
+         for (JSValue *v = at; v < end; v++) {
+             JSValue value = *v;
+             *v = JS_UNDEFINED;
              JS_FreeValueRT(rt, value);
          }
      }
@@ -407,7 +416,7 @@
      JSVarRef *var_ref;
      int var_ref_idx;
  
-@@ -21339,16 +21429,21 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -21349,16 +21440,21 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  sp[-3] = sp[-1];
                  sp[-2] = tmp1;
                  sp[-1] = tmp2;
@@ -429,7 +438,7 @@
              }
              BREAK;
          CASE(OP_call0):
-@@ -21899,17 +21994,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -21909,17 +22005,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  sp++;
              }
              BREAK;
@@ -448,7 +457,7 @@
              }
              BREAK;
          CASE(OP_put_var_ref_check_init):
-@@ -21934,30 +22029,34 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -21944,30 +22040,34 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              }
              BREAK;
          CASE(OP_get_loc_check):
@@ -487,14 +496,14 @@
                  sp--;
              }
              BREAK;
-@@ -23907,17 +24006,20 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -23917,17 +24017,20 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
      if (b->func_kind != JS_FUNC_NORMAL) {
      done_generator:
          sf->cur_pc = pc;
          sf->cur_sp = sp;
      } else {
      done:
-         if (unlikely(sf->var_ref_count != 0)) {
+         if (unlikely(sf->var_ref_count != 0) && js_has_captured(sf)) {
              /* variable references reference the stack: must close them */
 -            js_leave_with_closures(rt, sf, local_buf, sp);
 +            if (unlikely(js_leave_with_closures(rt, sf, local_buf, sp))) {
@@ -509,7 +518,7 @@
          }
      }
      rt->current_stack_frame = sf->prev_frame;
-@@ -39798,16 +39900,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -39808,16 +39911,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              dbuf_putc(bc, OP_throw_error);
              dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
              dbuf_putc(bc, JS_THROW_VAR_RO);
@@ -528,7 +537,7 @@
                  dbuf_putc(bc, OP_object);
                  dbuf_putc(bc, OP_get_loc);
                  dbuf_put_u16(bc, var_idx);
-@@ -40022,16 +40126,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -40032,16 +40137,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  dbuf_putc(bc, OP_get_var_ref);
                  dbuf_put_u16(bc, idx);
                  var_object_test(ctx, s, var_name, op, bc, &label_done, is_with);
@@ -547,7 +556,7 @@
                                    var_name, false, false, JS_VAR_NORMAL);
          } else {
              capture_var(fd, &fd->vars[var_idx]);
-@@ -40850,17 +40956,17 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+@@ -40860,17 +40967,17 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
              dbuf_putc(bc, OP_put_arg);
              dbuf_put_u16(bc, i);
          }
@@ -566,7 +575,7 @@
      /* the module global variables must be initialized before
         evaluating the module so that the exported functions are
         visible if there are cyclic module references */
-@@ -42330,17 +42436,17 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -42340,17 +42447,17 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                      break;
                  }
              }
@@ -585,7 +594,7 @@
                  }
              }
              goto no_change;
-@@ -43132,16 +43238,42 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
+@@ -43142,16 +43249,42 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
          }
      }
      return 0;
@@ -628,7 +637,7 @@
      int stack_size, scope, idx;
      int function_size, byte_code_offset, cpool_offset;
      int closure_var_offset, vardefs_offset;
-@@ -43187,16 +43319,17 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -43197,16 +43330,17 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
  #endif // QJS_DISABLE_PARSER
  
      /* add the module global variables in the closure */
@@ -646,7 +655,7 @@
          fd1 = list_entry(el, JSFunctionDef, link);
          cpool_idx = fd1->parent_cpool_idx;
          if (cpool_idx < 0) {
-@@ -43365,18 +43498,21 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+@@ -43375,18 +43509,21 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
      if (b->byte_code_buf)
          free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
  
@@ -669,7 +678,7 @@
      if (b->realm)
          JS_FreeContext(b->realm);
  
-@@ -44812,17 +44948,17 @@ typedef enum BCTagEnum {
+@@ -44822,17 +44959,17 @@ typedef enum BCTagEnum {
      BC_TAG_OBJECT_VALUE,
      BC_TAG_OBJECT_REFERENCE,
      BC_TAG_MAP,
@@ -688,7 +697,7 @@
      bool allow_sab;
      bool allow_reference;
      bool allow_source;
-@@ -46273,16 +46409,17 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+@@ -46283,16 +46420,17 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
              vd->scope_next--;
              if (bc_get_u8(s, &v8))
                  goto fail;
