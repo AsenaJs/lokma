@@ -203,6 +203,59 @@ static void record_release(void *context, void *characters, size_t length)
     released_length = length;
 }
 
+static int texts_given_back;
+
+static void give_text_back(void *characters, void *opaque)
+{
+    texts_given_back++;
+}
+
+static void a_name_holds_the_text_of_an_addon(void)
+{
+    static char characters[] = "a name that an addon lends";
+    texts_given_back = 0;
+    size_t mark = lk_scope_open(runtime);
+    LkValue text = lk_own(ctx, lk_new_shared_string(ctx, characters, sizeof(characters) - 1, false, give_text_back, NULL));
+    lk_name_shared_text(ctx, lk_decode(text));
+    lk_name_shared_text(ctx, lk_decode(text));
+    LkStringImpl *name = (LkStringImpl *)JSC__JSString__addressOfAtom(js("'a name that an addon lends'"));
+    CHECK(name->characters == characters && string_flags(name) & LK_IMPL_ATOM);
+    lk_impl_ref(name);
+    lk_scope_close(runtime, mark);
+    lk_settle(runtime, mark);
+    CHECK(texts_given_back == 0);
+    lk_impl_deref(name);
+    CHECK(texts_given_back == 1);
+    mark = lk_scope_open(runtime);
+    name = (LkStringImpl *)JSC__JSString__addressOfAtom(js("'a name that an addon lends'"));
+    CHECK(name->characters != characters);
+    lk_scope_close(runtime, mark);
+}
+
+static void a_long_text_is_copied_once(void)
+{
+    size_t outer = lk_scope_open(runtime);
+    LkValue text = js("'\\u00e9'.repeat(200000)"), other = js("'x'.repeat(200000)"), few = js("'y'.repeat(2000)");
+    LkStringImpl *first = lk_impl_of(lk_decode(text)), *second = lk_impl_of(lk_decode(text));
+    CHECK(first == second && first->length == 200000);
+    CHECK(WTFStringImpl__shareInPlace(first, ctx) == first && lk_impl_of(lk_decode(text)) == first);
+    LkStringImpl *third = lk_impl_of(lk_decode(other)), *fourth = lk_impl_of(lk_decode(text));
+    CHECK(third != first && fourth != first && runtime->text_impl == fourth);
+    LkStringImpl *small = lk_impl_of(lk_decode(few)), *smaller = lk_impl_of(lk_decode(few));
+    CHECK(small != smaller);
+    for (int i = 0; i < 4; i++)
+        lk_impl_deref(first);
+    lk_impl_deref(third);
+    lk_impl_deref(fourth);
+    lk_impl_deref(small);
+    lk_impl_deref(smaller);
+    uint32_t depth = runtime->depth;
+    runtime->depth = 1;
+    lk_scope_close(runtime, outer);
+    CHECK(!runtime->text_impl);
+    runtime->depth = depth - 1;
+}
+
 static void external_characters_are_given_back(void)
 {
     static const uint8_t bytes[] = "external";
@@ -1127,6 +1180,8 @@ RUN_TESTS(
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
     { "decoding stays inside what was counted", decoding_stays_inside_what_was_counted },
     { "atoms are shared and go away", atoms_are_shared_and_go_away },
+    { "a name holds the text of an addon", a_name_holds_the_text_of_an_addon },
+    { "a long text is copied once", a_long_text_is_copied_once },
     { "external characters are given back", external_characters_are_given_back },
     { "static strings are never freed", static_strings_are_never_freed },
     { "the hash ignores the encoding", the_hash_ignores_the_encoding },

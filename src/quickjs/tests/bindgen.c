@@ -1,5 +1,9 @@
 #include "harness.h"
 
+void lk_name_shared_text(JSContext *context, JSValueConst text)
+{
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);

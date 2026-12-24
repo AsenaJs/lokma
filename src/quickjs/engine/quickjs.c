@@ -470,6 +470,7 @@ struct JSRuntime {
     JSDynamicImportFunc *dynamic_import;
     void *dynamic_import_opaque;
     int deferred_evaluations;
+    JSModuleDef *importing_module;
     JSCollectionHook *collection_hook;
     JSFreeHook *free_hook;
     int counts_blocks;
@@ -11703,8 +11704,10 @@ retry:
                     JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                     return -1;
                 }
-            } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
-                /* nothing to do: delay instantiation until actual value and/or attributes are read */
+            } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && pflags && p->class_id == JS_CLASS_MODULE_NS) {
+                if (JS_AutoInitProperty(ctx, p, prop, pr, prs))
+                    return -1;
+                goto retry;
             }
         }
         return true;
@@ -12559,6 +12562,17 @@ static int js_throw_not_extensible(JSContext *ctx, JSObject *p, JSAtom prop,
    */
 static bool js_is_module_ns(JSObject *p);
 
+static bool js_is_es_module_atom(JSRuntime *rt, JSAtom atom)
+{
+    static const char marker[] = "__esModule";
+
+    if (__JS_AtomIsTaggedInt(atom))
+        return false;
+    JSString *p = rt->atom_array[atom];
+    return p->atom_type == JS_ATOM_TYPE_STRING && !p->is_wide_char && p->len == sizeof(marker) - 1
+        && !memcmp(str8(p), marker, sizeof(marker) - 1);
+}
+
 /// Whether a write of `prop` that meets `p` on the way from `obj` is refused because `p` is a module namespace. Below a
 /// namespace JavaScriptCore writes an array index as if the namespace were not there.
 static bool js_namespace_refuses(JSContext *ctx, JSObject *p, JSValueConst obj, JSAtom prop)
@@ -12644,6 +12658,10 @@ retry:
         }
     }
 
+    if (unlikely(p->class_id == JS_CLASS_MODULE_NS && JS_VALUE_GET_OBJ(obj) == p && js_is_es_module_atom(ctx->rt, prop))) {
+        p->u.opaque = JS_ToBoolFree(ctx, val) > 0 ? p : NULL;
+        return true;
+    }
     for(;;) {
         if (p1->is_exotic) {
             if (unlikely(js_namespace_refuses(ctx, p1, obj, prop)))
@@ -27366,9 +27384,13 @@ static __exception int next_token(JSParseState *s)
             /* reject `10instanceof Number` */
             if (JS_VALUE_IS_NAN(ret) ||
                 lre_js_is_ident_next(utf8_decode(p, &p1))) {
+                bool is_nan = JS_VALUE_IS_NAN(ret);
                 JS_FreeValue(s->ctx, ret);
                 s->col_num = max_int(1, js_parse_column(s, s->mark));
-                js_parse_error(s, "invalid number literal");
+                if (is_nan && s->token.ptr[0] == '0' && (s->token.ptr[1] | 0x20) == 'x')
+                    js_parse_error(s, "No hexadecimal digits after '0x'");
+                else
+                    js_parse_error(s, "No identifiers allowed directly after numeric literal");
                 goto fail;
             }
             s->token.val = TOK_NUMBER;
@@ -29833,7 +29855,11 @@ static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *
             goto fail;
     }
     js_make_literal(s, fields);
-    if (js_parse_expect(s, '}'))
+    if (s->token.val != '}') {
+        js_parse_error_unexpected(s, ". Expected '}' to end an object literal.");
+        goto fail;
+    }
+    if (next_token(s))
         goto fail;
     return 0;
  fail:
@@ -30608,6 +30634,8 @@ static __exception int js_parse_array_literal(JSParseState *s)
         if (s->token.val == ',') {
             if (next_token(s))
                 return -1;
+        } else if (s->token.val != ']') {
+            goto done;
         }
     }
     if (s->token.val == ']') {
@@ -30664,7 +30692,9 @@ static __exception int js_parse_array_literal(JSParseState *s)
         emit_op(s, OP_drop);    /* array length - array */
     }
 done:
-    return js_parse_expect(s, ']');
+    if (s->token.val != ']')
+        return js_parse_error_unexpected(s, ". Expected either a closing ']' or a ',' following an array element.");
+    return next_token(s);
 }
 
 /* check if scope chain contains a with statement */
@@ -30704,22 +30734,28 @@ static bool js_is_call(JSFunctionDef *fd)
     }
 }
 
+static const char *js_step_of_no_reference(JSParseState *s, int tok)
+{
+    bool is_postfix = s->token.val == tok && !s->got_lf;
+
+    if (tok == TOK_INC)
+        return is_postfix ? "Postfix ++ operator applied to value that is not a reference."
+                          : "Prefix ++ operator applied to value that is not a reference.";
+    return is_postfix ? "Postfix -- operator applied to value that is not a reference."
+                      : "Prefix -- operator applied to value that is not a reference.";
+}
+
 /// Puts an error in the place of the target of an assignment. What follows it is never reached, so any target will do.
 static int js_emit_not_a_reference(JSParseState *s, int tok)
 {
     const char *text = "Left side of assignment is not a reference.";
-    bool is_postfix = s->token.val == tok && !s->got_lf;
     JSAtom atom;
 
     if (tok == TOK_FOR)
         text = s->token.val == TOK_IN ? "Left side of for-in statement is not a reference."
                                       : "Left side of for-of statement is not a reference.";
-    else if (tok == TOK_INC)
-        text = is_postfix ? "Postfix ++ operator applied to value that is not a reference."
-                          : "Prefix ++ operator applied to value that is not a reference.";
-    else if (tok == TOK_DEC)
-        text = is_postfix ? "Postfix -- operator applied to value that is not a reference."
-                          : "Prefix -- operator applied to value that is not a reference.";
+    else if (tok == TOK_INC || tok == TOK_DEC)
+        text = js_step_of_no_reference(s, tok);
     atom = JS_NewAtom(s->ctx, text);
     if (atom == JS_ATOM_NULL)
         return -1;
@@ -30759,7 +30795,7 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
         scope = get_u16(fd->byte_code.buf + fd->last_opcode_pos + 5);
         if ((name == JS_ATOM_arguments || name == JS_ATOM_eval) &&
             fd->is_strict_mode) {
-            return js_parse_error(s, "invalid lvalue in strict mode");
+            return js_parse_error(s, "Cannot modify '%s' in strict mode.", name == JS_ATOM_eval ? "eval" : "arguments");
         }
         if (name == JS_ATOM_this || name == JS_ATOM_new_target)
             goto invalid_lvalue;
@@ -30787,11 +30823,11 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
     default:
     invalid_lvalue:
         if (tok == TOK_FOR) {
-            return js_parse_error(s, "invalid for-in/of left-hand side");
+            return js_parse_error(s, "Left side of assignment is not a reference.");
         } else if (tok == TOK_INC || tok == TOK_DEC) {
-            return js_parse_error(s, "invalid increment/decrement operand");
+            return js_parse_error(s, "%s", js_step_of_no_reference(s, tok));
         } else if (tok == '[' || tok == '{') {
-            return js_parse_error(s, "invalid destructuring target");
+            return js_parse_error(s, "Invalid destructuring assignment target.");
         } else {
             return js_parse_error(s, "invalid assignment left-hand side");
         }
@@ -36147,11 +36183,20 @@ static __exception int get_exported_names(JSContext *ctx,
 /* Unfortunately, the spec gives a different behavior from GetOwnProperty ! */
 static int js_module_ns_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
 {
-    return (find_own_property1(JS_VALUE_GET_OBJ(obj), atom) != NULL);
+    return (find_own_property1(JS_VALUE_GET_OBJ(obj), atom) != NULL) || js_is_es_module_atom(ctx->rt, atom);
+}
+
+/// What a namespace has no export for: `__esModule` is true once a script or `require()` has set it, as in Bun.
+static JSValue js_module_ns_get(JSContext *ctx, JSValueConst obj, JSAtom atom, JSValueConst receiver)
+{
+    if (JS_VALUE_GET_OBJ(obj)->u.opaque && js_is_es_module_atom(ctx->rt, atom))
+        return JS_TRUE;
+    return JS_UNDEFINED;
 }
 
 static const JSClassExoticMethods js_module_ns_exotic_methods = {
     .has_property = js_module_ns_has,
+    .get_property = js_module_ns_get,
 };
 
 static int exported_names_cmp(const void *p1, const void *p2, void *opaque)
@@ -37454,8 +37499,8 @@ static int js_is_ready_for_sync_execution(JSContext *ctx, JSModuleDef *m,
     return true;
 }
 
-static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
-                                      ExecModuleList *exec_list)
+static int gather_available_ancestors_from(JSContext *ctx, JSModuleDef *module,
+                                           int first, ExecModuleList *exec_list)
 {
     int i;
 
@@ -37463,7 +37508,7 @@ static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
-    for(i = 0; i < module->async_parent_modules_count; i++) {
+    for(i = first; i < module->async_parent_modules_count; i++) {
         JSModuleDef *m = module->async_parent_modules[i];
         if (!find_in_exec_module_list(exec_list, m) &&
             !m->cycle_root->eval_has_exception) {
@@ -37478,13 +37523,19 @@ static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
                 }
                 exec_list->tab[exec_list->count++] = m;
                 if (!m->has_tla) {
-                    if (gather_available_ancestors(ctx, m, exec_list))
+                    if (gather_available_ancestors_from(ctx, m, 0, exec_list))
                         return -1;
                 }
             }
         }
     }
     return 0;
+}
+
+static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
+                                      ExecModuleList *exec_list)
+{
+    return gather_available_ancestors_from(ctx, module, 0, exec_list);
 }
 
 static int exec_module_list_cmp(const void *p1, const void *p2, void *opaque)
@@ -37594,6 +37645,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
             js_execute_async_module(ctx, m);
         } else {
             JSValue error;
+            int parents = m->async_parent_modules_count;
             if (js_execute_sync_module(ctx, m, &error) < 0) {
                 JSValue m_obj = JS_NewModuleValue(ctx, m);
                 js_async_module_execution_rejected(ctx, JS_UNDEFINED,
@@ -37604,6 +37656,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
             } else {
                 m->async_evaluation = false;
                 js_set_module_evaluated(ctx, m);
+                if (m->async_parent_modules_count > parents) {
+                    if (gather_available_ancestors_from(ctx, m, parents, exec_list) < 0) {
+                        js_free(ctx, exec_list->tab);
+                        return JS_EXCEPTION;
+                    }
+                    rqsort(exec_list->tab + i + 1, exec_list->count - i - 1, sizeof(exec_list->tab[0]),
+                           exec_module_list_cmp, NULL);
+                }
             }
         }
     }
@@ -37718,6 +37778,16 @@ static int js_execute_sync_module(JSContext *ctx, JSModuleDef *m,
     return 0;
 }
 
+/// Whether `m` is the module whose `import()` asked for this evaluation and its own body has begun. That body may
+/// wait for the answer, so what imports it does not wait for it.
+static bool js_is_running_importer(JSContext *ctx, const JSModuleDef *m)
+{
+    const JSModuleDef *importer = ctx->rt->importing_module;
+
+    return importer && importer->status == JS_MODULE_STATUS_EVALUATING_ASYNC && importer->cycle_root == m
+        && m->has_tla && !m->pending_async_dependencies;
+}
+
 /* spec: InnerModuleEvaluation. Return (index, JS_UNDEFINED) or (-1,
    exception) */
 static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
@@ -37790,7 +37860,7 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
                 goto fail;
             }
         }
-        if (m1->async_evaluation) {
+        if (m1->async_evaluation && !js_is_running_importer(ctx, m1)) {
             m->pending_async_dependencies++;
             if (js_resize_array(ctx, (void **)&m1->async_parent_modules, sizeof(m1->async_parent_modules[0]), &m1->async_parent_modules_size, m1->async_parent_modules_count + 1)) {
                 *pvalue = JS_GetException(ctx);
@@ -48580,7 +48650,8 @@ static JSValue JS_SpeciesConstructor(JSContext *ctx, JSValueConst obj,
     if (JS_IsUndefined(species) || JS_IsNull(species))
         return js_dup(defaultConstructor);
     if (!JS_IsConstructor(ctx, species)) {
-        JS_ThrowTypeError(ctx, "|this|.constructor[Symbol.species] is not a constructor");
+        JS_ThrowTypeError(ctx, JS_IsUninitialized(defaultConstructor) ? "species is not a constructor"
+                                   : "|this|.constructor[Symbol.species] is not a constructor");
         JS_FreeValue(ctx, species);
         return JS_EXCEPTION;
     }
@@ -68376,12 +68447,12 @@ static JSValue js_typed_array___speciesCreate(JSContext *ctx,
     p = get_typed_array(ctx, obj);
     if (!p)
         return JS_EXCEPTION;
-    ctor = JS_SpeciesConstructor(ctx, obj, JS_UNDEFINED);
+    ctor = JS_SpeciesConstructor(ctx, obj, JS_UNINITIALIZED);
     if (JS_IsException(ctor))
         return ctor;
     argc--;
     argv++;
-    if (JS_IsUndefined(ctor)) {
+    if (JS_IsUninitialized(ctor)) {
         ret = js_typed_array_constructor(ctx, JS_UNDEFINED, argc, argv,
                                          p->class_id);
     } else {

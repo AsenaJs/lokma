@@ -1275,6 +1275,24 @@ static LkValue process_stdin(JSContext *ctx)
     return process_call_builtin(ctx, "getStdinStream", 4, (LkValue[]){ self, descriptor, lk_bool(bun_stdio_tty[0]), LK_NUMBER | (uint32_t)type });
 }
 
+/// Like every function of src/js it has no `prototype` in the stock Bun.
+static LkValue process_next_tick(JSContext *ctx)
+{
+    LkValue made = Bun__Process__createNextTick(ctx);
+    JSValueConst function = lk_decode(made);
+    if (!JS_IsObject(function))
+        return made;
+    JSObject *object = JS_VALUE_GET_OBJ(function);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
+    if (!shape)
+        return made;
+    if (js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE)
+        || JS_DeleteProperty(ctx, function, JS_ATOM_prototype, 0) < 0)
+        return LK_EMPTY;
+    return made;
+}
+
 static LkValue process_pid(JSContext *ctx)
 {
     return LK_NUMBER | (uint32_t)getpid();
@@ -1681,7 +1699,7 @@ static const LkLazyProperty process_table[] = {
     PROCESS_VALUE("mainModule", process_main_module),
     PROCESS_VALUE("memoryUsage", process_memory_usage),
     PROCESS_VALUE("moduleLoadList", process_empty_array),
-    PROCESS_VALUE("nextTick", Bun__Process__createNextTick),
+    PROCESS_VALUE("nextTick", process_next_tick),
     PROCESS_FUNCTION("openStdin", 0, bindgen_Process_jsOpenStdin),
     PROCESS_VALUE("pid", process_pid),
     PROCESS_STRING("platform", process_platform),
