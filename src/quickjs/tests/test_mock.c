@@ -12,6 +12,11 @@ JSValue lk_module_mock_left_out(JSContext *context, JSValueConst mock, JSValueCo
     return JS_UNINITIALIZED;
 }
 
+bool lk_module_mock_has_no_exports_yet(JSContext *context, JSValueConst mock)
+{
+    return false;
+}
+
 JSValue lk_node_vm_spy_target(JSContext *context, JSValueConst object, JSAtom name)
 {
     return js_dup(object);

@@ -32,6 +32,10 @@ void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key);
 /// becomes a property there. What a preload has loaded stays.
 void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting);
 
+/// Forgets the module of a mock whose factory has failed, and with it those that import it, itself or through others, and
+/// have not finished: the next import loads them again.
+void lk_module_forget_failed(JSContext *ctx, JSValueConst key);
+
 /// Evicts the ES module `key` that waits for an answer that never comes, and what imports it and has not run. The loads
 /// that wait for them never end, and count as loading no more.
 void lk_module_abandon(JSContext *ctx, JSValueConst key);
