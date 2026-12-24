@@ -738,9 +738,10 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
 }
 
-static no_inline __attribute__((cold)) void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+static no_inline void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
 {
     close_var_refs(rt, sf);
+    js_assert_var_refs_closed(sf);
 }
 
 static no_inline __attribute__((cold)) void t2_copy_values(JSValue *dst, const JSValue *src, int n)
@@ -1596,6 +1597,7 @@ HELPER(special_object)
     }
     case OP_SPECIAL_OBJECT_VAR_OBJECT: v = JS_NewObjectProto(ctx, JS_NULL); break;
     case OP_SPECIAL_OBJECT_IMPORT_META: v = js_import_meta(ctx); break;
+    case OP_SPECIAL_OBJECT_HOLDS_SELF: js_watch_self_held(ctx, sf->t2_this); v = JS_UNDEFINED; break;
     default: v = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_OBJECT); break;
     }
     AFTER(1);

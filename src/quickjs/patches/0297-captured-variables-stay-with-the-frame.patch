@@ -1,0 +1,540 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -501,24 +501,30 @@
+     uint32_t kept_shape_index;
+     uint32_t seen_shapes[JS_KEPT_SHAPES];
+     bool keeps_shapes;
+     struct JsonMemory *json_memory;
+     void (*forget_json)(JSRuntime *rt);
+     void *user_opaque;
+     void *libc_opaque;
+     JSRuntimeFinalizerState *finalizers;
++#ifndef NDEBUG
++    /// How many counts of captured variables the frames hold.
++    int64_t var_refs_held;
++#endif
+ };
+ 
+ typedef struct JSStackFrame {
+     struct JSStackFrame *prev_frame; /* NULL if first stack frame */
+     JSValue cur_func; /* current function, JS_UNDEFINED if the frame is detached */
+     JSValue *arg_buf; /* arguments */
+     JSValue *var_buf; /* variables */
+-    struct JSVarRef **var_refs; /* references to arguments or local variables */
++    /// Its captured arguments and variables, NULL until a closure takes one. The frame holds one count of each until it ends or
++    /// leaves the block of the variable, so the next closure finds it. Not in a coroutine, which its captured variables keep alive.
++    struct JSVarRef **var_refs;
+     uint8_t *cur_pc; /* only used in bytecode functions : PC of the
+                         instruction after the call */
+     uint16_t var_ref_count; /* number of var refs */
+     uint32_t arg_count;
+     bool is_strict_mode;
+     bool is_constructor; /* true if invoked as a constructor (new) */
+     /* only used in generators. Current stack pointer value. NULL if
+        the function is running. */
+@@ -1353,16 +1359,18 @@
+     uint8_t free_mark : 1; /* only used when freeing objects with cycles */
+     uint8_t is_exotic : 1; /* true if object has exotic property handlers */
+     uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
+     uint8_t is_constructor : 1; /* true if object is a constructor function */
+     uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
+     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
+     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
+     uint8_t has_immutable_prototype : 1;
++    /// The `u.func.var_refs` of a function stand behind its properties and are no block of their own.
++    uint8_t var_refs_inside : 1;
+     uint16_t class_id; /* see JS_CLASS_x */
+     /* byte offsets: 16/24 */
+     JSShape *shape; /* prototype and property names + flag */
+     JSProperty *prop; /* array of properties */
+     /* byte offsets: 24/40 */
+     JSWeakRefRecord *first_weak_ref;
+     /* byte offsets: 28/48 */
+     union {
+@@ -3366,16 +3374,17 @@
+             }
+         }
+         if (count != 0)
+             printf("Secondary object leaks: %d\n", count);
+     }
+ #endif
+ 
+     assert(list_empty(&rt->gc_obj_list));
++    assert(rt->var_refs_held == 0);
+ 
+     /* free the classes */
+     for(i = 0; i < rt->class_count; i++) {
+         JSClass *cl = &rt->class_array[i];
+         if (cl->class_id != 0) {
+             JS_FreeAtomRT(rt, cl->class_name);
+         }
+     }
+@@ -7157,21 +7166,22 @@
+     const size_t at = sizeof(JSGCObjectHeader);
+     JSObject born = { .extensible = true, .class_id = class_id };
+     uint32_t word;
+     memcpy(&word, (uint8_t *)&born + at, sizeof(word));
+     memcpy((uint8_t *)p + at, &word, sizeof(word));
+ }
+ 
+ /// An object whose class and shape the caller knows, with the properties right behind it. It takes a count of `sh` of its own. `head` has the
+-/// flags and the class. What its class keeps in `u` and its properties are for the caller, before anything else asks for memory.
+-static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head)
++/// flags and the class, and `extra` bytes come behind the properties. What its class keeps in `u` and its properties are for the caller, before
++/// anything else asks for memory.
++static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head, size_t extra)
+ {
+     const size_t at = sizeof(JSGCObjectHeader);
+-    size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15);
++    size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15) + extra;
+     uint32_t word;
+     JSObject *p;
+ 
+     assert(sh->prop_size <= JS_PROPS_INSIDE_MAX);
+     JS_REF_COUNT_INC(sh);
+     js_trigger_gc(ctx->rt, size);
+     p = js_malloc(ctx, size);
+     if (unlikely(!p)) {
+@@ -7528,17 +7538,17 @@
+     JSObject *p;
+     int i;
+ 
+     if (count > 0) {
+         arr = js_malloc(ctx, sizeof(JSValue) * (uint32_t)count);
+         if (unlikely(!arr))
+             goto exception;
+     }
+-    p = js_birth(ctx, ctx->array_shape, (JSObject){ .extensible = true, .is_exotic = true, .fast_array = true, .class_id = JS_CLASS_ARRAY });
++    p = js_birth(ctx, ctx->array_shape, (JSObject){ .extensible = true, .is_exotic = true, .fast_array = true, .class_id = JS_CLASS_ARRAY }, 0);
+     if (unlikely(!p)) {
+         js_free(ctx, arr);
+         goto exception;
+     }
+     p->u.array.u.values = arr;
+     p->u.array.u1.size = count;
+     p->u.array.count = count;
+     js_props_inside(p)->u.value = js_int32(count);
+@@ -7563,17 +7573,17 @@
+     JSObject *p;
+ 
+ #ifndef NDEBUG
+     for (int i = 0; i < count; i++)
+         assert(!(get_shape_prop(sh)[i].flags & JS_PROP_TMASK));
+ #endif
+     if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX))
+         return JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, (JSProperty *)values);
+-    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT });
++    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT }, 0);
+     if (unlikely(!p)) {
+         for (int i = 0; i < count; i++)
+             JS_FreeValue(ctx, values[i]);
+         return JS_EXCEPTION;
+     }
+     p->u.opaque = NULL;
+     _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "properties lie as values do");
+     js_move_values(&js_props_inside(p)->u.value, values, count);
+@@ -8093,35 +8103,50 @@
+     case JS_GC_OBJ_TYPE_JS_OBJECT: /* generator / async generator */
+         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)coro));
+         break;
+     default:
+         abort();
+     }
+ }
+ 
+-static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
++/// Lets go of a count that the frame of an open variable holds. True if that was the last one, then the variable is gone.
++static inline bool js_frame_lets_go(JSRuntime *rt, JSVarRef *var_ref)
++{
++#ifndef NDEBUG
++    rt->var_refs_held--;
++#endif
++    assert(!var_ref->is_detached && !var_ref->is_coro);
++    if (JS_REF_COUNT_DEC(var_ref) > 0)
++        return false;
++    js_free_rt(rt, var_ref);
++    return true;
++}
++
++/// Nobody holds the variable any more. An open one belongs to a coroutine then, otherwise its frame would hold it.
++static no_inline void js_var_ref_dies(JSRuntime *rt, JSVarRef *var_ref)
++{
++    if (var_ref->is_detached) {
++        JS_FreeValueRT(rt, var_ref->value);
++    } else {
++        JSStackFrame *sf = var_ref->stack_frame;
++        assert(var_ref->is_coro && sf->var_refs[var_ref->var_ref_idx] == var_ref);
++        sf->var_refs[var_ref->var_ref_idx] = NULL;
++        js_release_coro(rt, sf->cur_gc_obj);
++    }
++    remove_gc_object(&var_ref->header);
++    js_free_rt(rt, var_ref);
++}
++
++static inline void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+ {
+     if (var_ref) {
+         assert(JS_REF_COUNT(var_ref) > 0);
+-        if (JS_REF_COUNT_DEC(var_ref) == 0) {
+-            if (var_ref->is_detached) {
+-                JS_FreeValueRT(rt, var_ref->value);
+-                remove_gc_object(&var_ref->header);
+-            } else {
+-                JSStackFrame *sf = var_ref->stack_frame;
+-                assert(sf->var_refs[var_ref->var_ref_idx] == var_ref);
+-                sf->var_refs[var_ref->var_ref_idx] = NULL;
+-                if (var_ref->is_coro) {
+-                    js_release_coro(rt, sf->cur_gc_obj);
+-                    remove_gc_object(&var_ref->header);
+-                }
+-            }
+-            js_free_rt(rt, var_ref);
+-        }
++        if (JS_REF_COUNT_DEC(var_ref) == 0)
++            js_var_ref_dies(rt, var_ref);
+     }
+ }
+ 
+ static void js_array_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(val);
+     JSValue *at = p->u.array.u.values, *end = at + p->u.array.count;
+ 
+@@ -8185,17 +8210,18 @@
+         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p1));
+     }
+     b = p->u.func.function_bytecode;
+     if (b) {
+         var_refs = p->u.func.var_refs;
+         if (var_refs) {
+             for(i = 0; i < b->closure_var_count; i++)
+                 free_var_ref(rt, var_refs[i]);
+-            js_free_rt(rt, var_refs);
++            if (!p->var_refs_inside)
++                js_free_rt(rt, var_refs);
+         }
+         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+     }
+ }
+ 
+ static void js_bytecode_function_mark(JSRuntime *rt, JSValueConst val,
+                                       JS_MarkFunc *mark_func)
+ {
+@@ -9156,17 +9182,17 @@
+             s->c_func_count++;
+             break;
+         case JS_CLASS_BYTECODE_FUNCTION: /* u.func */
+             {
+                 JSFunctionBytecode *b = p->u.func.function_bytecode;
+                 JSVarRef **var_refs = p->u.func.var_refs;
+                 /* home_object: object will be accounted for in list scan */
+                 if (var_refs) {
+-                    s->memory_used_count++;
++                    s->memory_used_count += !p->var_refs_inside;
+                     s->js_func_size += b->closure_var_count * sizeof(*var_refs);
+                     for (i = 0; i < b->closure_var_count; i++) {
+                         if (var_refs[i]) {
+                             double ref_count = JS_REF_COUNT(var_refs[i]);
+                             s->memory_used_count += 1 / ref_count;
+                             s->js_func_size += sizeof(*var_refs[i]) / ref_count;
+                             /* handle non object closed values */
+                             if (var_refs[i]->pvalue == &var_refs[i]->value) {
+@@ -20128,16 +20154,45 @@
+     var_ref->is_coro = false;
+     var_ref->value = JS_UNDEFINED;
+     var_ref->pvalue = &var_ref->value;
+     if (is_gc_object)
+         add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+     return var_ref;
+ }
+ 
++/// The captured variable at `pvalue` in the frame, with a count for the caller.
++static inline JSVarRef *js_open_var_ref(JSContext *ctx, JSStackFrame *sf, int var_ref_idx, JSValue *pvalue)
++{
++    JSVarRef *var_ref = js_malloc(ctx, sizeof(JSVarRef));
++
++    if (!var_ref)
++        return NULL;
++    var_ref->is_detached = false;
++    var_ref->is_lexical = false;
++    var_ref->is_const = false;
++    var_ref->var_ref_idx = var_ref_idx;
++    var_ref->stack_frame = sf;
++    var_ref->pvalue = pvalue;
++    sf->var_refs[var_ref_idx] = var_ref;
++    // keep the coroutine alive while a closure references its local
++    var_ref->is_coro = (sf->cur_gc_obj != NULL);
++    if (sf->cur_gc_obj) {
++        JS_REF_COUNT(var_ref) = 1;
++        JS_REF_COUNT_INC(sf->cur_gc_obj);
++        add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
++    } else {
++        JS_REF_COUNT(var_ref) = 2;
++#ifndef NDEBUG
++        ctx->rt->var_refs_held++;
++#endif
++    }
++    return var_ref;
++}
++
+ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
+                              bool is_arg)
+ {
+     JSObject *p;
+     JSFunctionBytecode *b;
+     JSVarRef *var_ref;
+     JSValue *pvalue;
+     int var_ref_idx;
+@@ -20159,80 +20214,82 @@
+         var_ref_idx = vd->var_ref_idx;
+         var_ref = sf->var_refs[var_ref_idx];
+         if (var_ref) {
+             /* reference to the already created local variable */
+             JS_REF_COUNT_INC(var_ref);
+             return var_ref;
+         }
+ 
+-        /* create a new one */
+-        var_ref = js_malloc(ctx, sizeof(JSVarRef));
+-        if (!var_ref)
+-            return NULL;
+-        JS_REF_COUNT(var_ref) = 1;
+-        var_ref->is_detached = false;
+-        var_ref->is_lexical = false;
+-        var_ref->is_const = false;
+-        var_ref->var_ref_idx = var_ref_idx;
+-        var_ref->stack_frame = sf;
+-        sf->var_refs[var_ref_idx] = var_ref;
+-        var_ref->pvalue = pvalue;
+-        // keep the coroutine alive while a closure references its local
+-        var_ref->is_coro = (sf->cur_gc_obj != NULL);
+-        if (sf->cur_gc_obj) {
+-            JS_REF_COUNT_INC(sf->cur_gc_obj);
+-            add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+-        }
+-        return var_ref;
++        return js_open_var_ref(ctx, sf, var_ref_idx, pvalue);
+     } else {
+         // not captured, e.g. from eval; copy the value
+         var_ref = js_malloc(ctx, sizeof(JSVarRef));
+         if (!var_ref)
+             return NULL;
+         JS_REF_COUNT(var_ref) = 1;
+         var_ref->is_detached = true;
+         var_ref->is_coro = false;
+         var_ref->value = js_dup(*pvalue);
+         var_ref->pvalue = &var_ref->value;
+         add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+         return var_ref;
+     }
+ }
+ 
++/// Up to so many captured variables of a function stand in its own block, behind the two properties that it is born with.
++#define JS_VAR_REFS_INSIDE_MAX 40
++
++static inline JSVarRef **js_var_refs_inside(JSObject *p)
++{
++    return (JSVarRef **)((uint8_t *)p + JS_PROPS_AT + 2 * sizeof(JSProperty));
++}
++
+ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
+                            JSFunctionBytecode *b,
+                            JSVarRef **cur_var_refs,
+                            JSStackFrame *sf)
+ {
+     JSObject *p;
+     JSVarRef **var_refs;
+     int i;
+ 
+     p = JS_VALUE_GET_OBJ(func_obj);
+     p->u.func.function_bytecode = b;
+     p->u.func.home_object = NULL;
+     p->u.func.var_refs = NULL;
+     if (b->closure_var_count) {
+-        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
+-        if (!var_refs)
+-            goto fail;
++        JSFunctionBytecode *outer = sf ? JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode : NULL;
++        if (p->var_refs_inside) {
++            var_refs = js_var_refs_inside(p);
++            memset(var_refs, 0, sizeof(var_refs[0]) * b->closure_var_count);
++        } else {
++            var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
++            if (!var_refs)
++                goto fail;
++        }
+         p->u.func.var_refs = var_refs;
+         for(i = 0; i < b->closure_var_count; i++) {
+             JSClosureVar *cv = &b->closure_var[i];
+             JSVarRef *var_ref;
+             switch(cv->closure_type) {
+             case JS_CLOSURE_LOCAL:
+-                /* reuse the existing variable reference if it already exists */
+-                var_ref = get_var_ref(ctx, sf, cv->var_idx, false);
+-                break;
+-            case JS_CLOSURE_ARG:
+-                /* reuse the existing variable reference if it already exists */
+-                var_ref = get_var_ref(ctx, sf, cv->var_idx, true);
++            case JS_CLOSURE_ARG: {
++                bool is_arg = cv->closure_type == JS_CLOSURE_ARG;
++                JSVarDef *vd = &outer->vardefs[is_arg ? cv->var_idx : outer->arg_count + cv->var_idx];
++                if (unlikely(!vd->is_captured)) {
++                    var_ref = get_var_ref(ctx, sf, cv->var_idx, is_arg);
++                } else if ((var_ref = sf->var_refs[vd->var_ref_idx])) {
++                    /* reuse the existing variable reference if it already exists */
++                    JS_REF_COUNT_INC(var_ref);
++                } else {
++                    var_ref = js_open_var_ref(ctx, sf, vd->var_ref_idx, is_arg ? &sf->arg_buf[cv->var_idx] : &sf->var_buf[cv->var_idx]);
++                }
+                 break;
++            }
+             case JS_CLOSURE_REF:
+             case JS_CLOSURE_GLOBAL_REF:
+                 var_ref = cur_var_refs[cv->var_idx];
+                 JS_REF_COUNT_INC(var_ref);
+                 break;
+             default:
+                 abort();
+             }
+@@ -20282,29 +20339,30 @@
+     JSValue func_obj;
+     JSAtom name_atom;
+ 
+     b = JS_VALUE_GET_PTR(bfunc);
+     name_atom = b->func_name;
+     if (name_atom == JS_ATOM_NULL)
+         name_atom = JS_ATOM_empty_string;
+     if (likely(b->func_kind == JS_FUNC_NORMAL && ctx->function_shape)) {
+-        JSProperty props[2];
+-        props[0].u.value = js_int32(b->defined_arg_count);
+-        props[1].u.value = JS_AtomToString(ctx, name_atom);
+-        if (unlikely(JS_IsException(props[1].u.value))) {
+-            JS_FreeValue(ctx, bfunc);
+-            return JS_EXCEPTION;
+-        }
+-        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape),
+-                                         JS_CLASS_BYTECODE_FUNCTION, props);
+-        if (unlikely(JS_IsException(func_obj))) {
++        bool is_inside = b->closure_var_count <= JS_VAR_REFS_INSIDE_MAX && ctx->function_shape->prop_size == 2;
++        JSValue name = JS_AtomToString(ctx, name_atom);
++        JSObject *p = NULL;
++        if (likely(!JS_IsException(name)))
++            p = js_birth(ctx, ctx->function_shape, (JSObject){ .extensible = true, .var_refs_inside = is_inside, .class_id = JS_CLASS_BYTECODE_FUNCTION },
++                         is_inside ? b->closure_var_count * sizeof(JSVarRef *) : 0);
++        if (unlikely(!p)) {
++            JS_FreeValue(ctx, name);
+             JS_FreeValue(ctx, bfunc);
+             return JS_EXCEPTION;
+         }
++        js_props_inside(p)[0].u.value = js_int32(b->defined_arg_count);
++        js_props_inside(p)[1].u.value = name;
++        func_obj = JS_MKPTR(JS_TAG_OBJECT, p);
+         func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf);
+         if (unlikely(JS_IsException(func_obj)))
+             goto fail;
+     } else {
+         func_obj = JS_NewObjectClass(ctx, func_kind_to_class_id[b->func_kind]);
+         if (JS_IsException(func_obj)) {
+             JS_FreeValue(ctx, bfunc);
+             return JS_EXCEPTION;
+@@ -20440,22 +20498,25 @@
+     JS_FreeValue(ctx, bfunc);
+     JS_FreeValue(ctx, proto);
+     JS_FreeValue(ctx, ctor);
+     sp[-2] = JS_UNDEFINED;
+     sp[-1] = JS_UNDEFINED;
+     return -1;
+ }
+ 
+-static void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
++/// The frame leaves a captured variable behind: it takes its value along if somebody still holds it.
++static inline void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+ {
+     JSGCObjectHeader *coro;
+     // closing a var_ref can free the coroutine and re-enter close_var_refs()
+     if (var_ref->is_detached)
+         return;
++    if (!var_ref->is_coro && js_frame_lets_go(rt, var_ref))
++        return;
+     // before |value| overwrites |stack_frame|, they share a union
+     coro = var_ref->is_coro ? var_ref->stack_frame->cur_gc_obj : NULL;
+     var_ref->value = js_dup(*var_ref->pvalue);
+     var_ref->pvalue = &var_ref->value;
+     /* the reference is no longer to a local variable */
+     var_ref->is_detached = true;
+     var_ref->is_coro = false;
+     if (coro)
+@@ -20466,21 +20527,33 @@
+ 
+ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+ {
+     JSVarRef *var_ref;
+     int i;
+ 
+     for (i = 0; i < sf->var_ref_count; i++) {
+         var_ref = sf->var_refs[i];
+-        if (var_ref)
++        if (var_ref) {
++            if (!sf->cur_gc_obj)
++                sf->var_refs[i] = NULL;
+             close_var_ref(rt, var_ref);
++        }
+     }
+ }
+ 
++/// A frame that ends without close_var_refs() would keep the counts of its captured variables for ever.
++static inline void js_assert_var_refs_closed(const JSStackFrame *sf)
++{
++#ifndef NDEBUG
++    for (int i = 0; i < sf->var_ref_count; i++)
++        assert(!sf->var_refs[i]);
++#endif
++}
++
+ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+                               JSStackFrame *sf, int var_idx)
+ {
+     JSVarRef *var_ref;
+     int var_ref_idx;
+ 
+     var_ref_idx = b->vardefs[b->arg_count + var_idx].var_ref_idx;
+     var_ref = sf->var_refs[var_ref_idx];
+@@ -23819,16 +23892,17 @@
+     done_generator:
+         sf->cur_pc = pc;
+         sf->cur_sp = sp;
+     } else {
+     done:
+         if (unlikely(sf->var_ref_count != 0)) {
+             /* variable references reference the stack: must close them */
+             close_var_refs(rt, sf);
++            js_assert_var_refs_closed(sf);
+         }
+         /* free the local variables and stack */
+         for(pval = local_buf; pval < sp; pval++) {
+             JS_FreeValue(ctx, *pval);
+         }
+     }
+     rt->current_stack_frame = sf->prev_frame;
+     return ret_val;
+@@ -24111,16 +24185,20 @@
+ {
+     JSStackFrame *sf = &s->frame;
+     int i;
+ 
+     sf->cur_gc_obj = gc_obj;
+     for(i = 0; i < sf->var_ref_count; i++) {
+         JSVarRef *var_ref = sf->var_refs[i];
+         if (var_ref && !var_ref->is_coro) {
++            sf->var_refs[i] = NULL;
++            if (js_frame_lets_go(rt, var_ref))
++                continue;
++            sf->var_refs[i] = var_ref;
+             var_ref->is_coro = true;
+             JS_REF_COUNT_INC(gc_obj);
+             add_gc_object(rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+         }
+     }
+ }
+ 
+ static void async_func_mark(JSRuntime *rt, JSAsyncFunctionState *s,

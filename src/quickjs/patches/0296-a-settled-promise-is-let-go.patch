@@ -1,0 +1,79 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1436,17 +1436,19 @@
+     JSValue func;
+     JSValue func_name;
+     bool native;
+     bool constructor;
+     int line_num;
+     int col_num;
+ } JSCallSiteData;
+ 
+-/// One for the two resolving functions of a promise, each of which holds a reference to the promise.
++/// One for the two resolving functions of a promise. Each of them holds a reference to the promise until one of them is called for the
++/// first time. From then on neither can do anything more, `promise` is undefined, and a program that stores them beside the promise has
++/// made no ring.
+ typedef struct JSPromiseFunctionData {
+     JSValue promise;
+     int ref_count;
+     bool already_resolved;
+ } JSPromiseFunctionData;
+ 
+ enum {
+     __JS_ATOM_NULL = JS_ATOM_NULL,
+@@ -63548,26 +63550,30 @@
+         args[2] = then;
+         JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
+                       3, args);
+         JS_FreeValue(ctx, then);
+     }
+     return JS_UNDEFINED;
+ }
+ 
++/// The first call takes over the references of both functions to the promise and gives them back when it is settled. Until then a script
++/// can run, the getter of a `then`, and let go of everything else that holds the promise.
+ static JSValue js_promise_resolve_function_call(JSContext *ctx,
+                                                 JSValueConst func_obj,
+                                                 JSValueConst this_val,
+                                                 int argc, JSValueConst *argv,
+                                                 int flags)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+     JSPromiseFunctionData *s;
+     JSValueConst resolution;
++    JSValue promise, ret;
+     bool is_reject;
++    int held;
+ 
+     s = p->u.promise_function_data;
+     if (!s || s->already_resolved)
+         return JS_UNDEFINED;
+     s->already_resolved = true;
+     is_reject = p->class_id - JS_CLASS_PROMISE_RESOLVE_FUNCTION;
+     if (argc > 0)
+         resolution = argv[0];
+@@ -63575,17 +63581,23 @@
+         resolution = JS_UNDEFINED;
+ #ifdef ENABLE_DUMPS // JS_DUMP_PROMISE
+     if (check_dump_flag(ctx->rt, JS_DUMP_PROMISE)) {
+         printf("js_promise_resolving_function_call: is_reject=%d resolution=", is_reject);
+         JS_DumpValue(ctx->rt, resolution);
+         printf("\n");
+     }
+ #endif
+-    return js_promise_settle(ctx, s->promise, resolution, is_reject);
++    promise = s->promise;
++    held = s->ref_count;
++    s->promise = JS_UNDEFINED;
++    ret = js_promise_settle(ctx, promise, resolution, is_reject);
++    while (held-- > 0)
++        JS_FreeValue(ctx, promise);
++    return ret;
+ }
+ 
+ static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+     JSPromiseData *s = &JS_VALUE_GET_OBJ(val)->u.promise;
+     JSJobEntry *first = js_promise_first(s);
+ 
+     if (unlikely(first)) {
