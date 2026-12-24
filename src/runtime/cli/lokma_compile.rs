@@ -333,6 +333,7 @@ pub(crate) fn apply_api_defaults(
     if !says_bunfig && (trims || compile.trim.sealed) {
         compile.autoload_bunfig = false;
     }
+    Ok(())
 }
 
 /// The request of a build that compiles and says nothing about what to cut.
