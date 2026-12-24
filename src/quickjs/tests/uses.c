@@ -18,7 +18,7 @@ static char places[1 << 16];
 
 static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~', [LK_USE_COMPUTED_CALL] = '#' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
@@ -695,6 +695,24 @@ static void sees_options_that_are_written_out(void)
     CHECK(reads_options("Bun.serve({ port: 0, routes: { ['/' + x]: 1 } })"));
     CHECK(reads_options("console.log({ ...x })"));
     CHECK(reads_options("Bun.file(x)"));
+    CHECK(reads_options("fetch(x)"));
+    CHECK(reads_options("fetch(x, undefined)"));
+    CHECK(reads_options("fetch(x, { method: 'POST', body: y, headers: { a: z } })"));
+    CHECK(reads_options("const o = { method: 'POST' }; function f() { return fetch(x, o) } export default f"));
+}
+
+static void sees_a_method_that_is_called_by_a_computed_name(void)
+{
+    static const char *const texts[] = { "x[y]()", "x[y](1)", "x[y].call(x)", "x[y]?.apply(x, [])", "export default async (r, type) => await r[type]()" };
+    for (size_t i = 0; i < countof(texts); i++) {
+        uses_of(texts[i]);
+        HAS("#");
+    }
+    static const char *const others[] = { "x.y()", "x['y']()", "x[1]()", "x[y]" };
+    for (size_t i = 0; i < countof(others); i++) {
+        uses_of(others[i]);
+        HAS_NOT("#");
+    }
 }
 
 static void says_where_options_cannot_be_read(void)
@@ -723,6 +741,13 @@ static void says_where_options_cannot_be_read(void)
         uses_of(texts[i]);
         CHECK(strstr(report, "~Bun.") != NULL);
     }
+    static const char *const calls_of_fetch[] = { "fetch(x, y)", "fetch(x, { ...y })", "const get = fetch; get(x, y)", "globalThis.fetch(x, y)" };
+    for (size_t i = 0; i < countof(calls_of_fetch); i++) {
+        uses_of(calls_of_fetch[i]);
+        CHECK(strstr(report, "~fetch;") != NULL);
+    }
+    uses_of("Bun.fetch(x, y)");
+    CHECK(strstr(report, "~Bun.fetch;") != NULL);
     uses_of("let x;\n\nBun.serve(x)");
     CHECK(strstr(places, "~Bun.serve:3;") != NULL);
 }
@@ -761,6 +786,7 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "a regular expression uses its class", a_regular_expression_uses_its_class },
     { "sees options that are written out", sees_options_that_are_written_out },
     { "says where options cannot be read", says_where_options_cannot_be_read },
+    { "sees a method that is called by a computed name", sees_a_method_that_is_called_by_a_computed_name },
     { "a program without a language asks for none", a_program_without_a_language_asks_for_none },
     { "a fixed tag is named", a_fixed_tag_is_named },
     { "a language that is known at run time can be any", a_language_that_is_known_at_run_time_can_be_any })
