@@ -316,6 +316,197 @@ static void gives_the_original(void)
     end();
 }
 
+static void the_original_runs_ahead_of_a_factory_that_names_it(void)
+{
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'; export const extra = 'extra'; export default 'dflt'");
+    file("/app/barrel.js", ESM, "export * from './logged.js'");
+    file("/app/asks.js", ESM, "import * as barrel from './barrel.js'; import { value } from './logged.js'; export const look = () => [value, barrel.value, barrel.extra, Object.keys(barrel).sort().join('+')].join()");
+    CHECK(run("vi.mock('./logged.js', async importOriginal => { log.push('factory'); return { value: 'mock', added: 1 } });"
+              "globalThis.inner = (await import('./asks.js')).look(); globalThis.user = log.splice(0).join()"));
+    CHECK(holds("inner === 'mock,mock,,extra+value' && user === 'original,factory'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'");
+    CHECK(run("vi.mock('./logged.js', async () => { log.push('factory'); return { value: 'mock' } }); globalThis.inner = [(await import('./logged.js')).value, ...log.splice(0)].join()"));
+    CHECK(holds("inner === 'mock,factory'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'");
+    CHECK(run("mockModule('./logged.js', () => { log.push('factory'); return { ...jest.requireActual('./logged.js'), other: 1 } });"
+              "const all = await import('./logged.js'); globalThis.inner = [all.value, all.other, ...log.splice(0)].join()"));
+    CHECK(holds("inner === 'real,1,original,factory,original'") || holds("inner === 'real,1,original,factory'"));
+    end();
+    begin();
+    file("/app/cycle.js", ESM, "import { seen } from './cycle-user.js'; export const value = 'real'; export const saw = () => seen");
+    file("/app/cycle-user.js", ESM, "import { value } from './cycle.js'; export let seen; try { seen = value } catch (error) { seen = error.name }");
+    CHECK(run("vi.mock('./cycle.js', async importOriginal => ({ ...(await importOriginal()), value: 'mock' })); const cycle = await import('./cycle.js'); globalThis.inner = [cycle.value, cycle.saw()].join()"));
+    CHECK(holds("inner === 'mock,ReferenceError'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "export const value = 'real'");
+    file("/app/imports-it.js", ESM, "import { value } from './logged.js'; export const seen = value");
+    file("/app/both.js", ESM, "import { value } from './logged.js'; import { seen } from './imports-it.js'; export const look = () => [value, seen].join()");
+    CHECK(run("vi.mock('./logged.js', async importOriginal => { await 0; const { seen } = await import('./imports-it.js'); return { ...(await importOriginal()), value: 'mock ' + seen } });"
+              "globalThis.inner = (await import('./both.js')).look()"));
+    CHECK(holds("inner === 'mock real,mock real'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "export const value = 'real'");
+    CHECK(run("let calls = 0; vi.doMock('./logged.js', async importOriginal => { await 0; if (!calls++) throw new RangeError('first'); return { value: 'second' } });"
+              "await import('./logged.js').catch(error => { globalThis.inner = error.message }); globalThis.user = (await import('./logged.js')).value"));
+    CHECK(holds("inner === 'first' && user === 'second'"));
+    end();
+    begin();
+    file("/app/a.js", ESM, "import './b.js'; export const a = 'real'");
+    file("/app/b.js", ESM, "import { a } from './a.js'; export const seen = () => a");
+    CHECK(run("let calls = 0; vi.doMock('./a.js', async importOriginal => { const original = await importOriginal(); if (++calls === 1) throw new RangeError('failed'); return { ...original, a: 'mock' } });"
+              "await import('./b.js').catch(error => { globalThis.inner = error.message });"
+              "globalThis.user = [(await import('./a.js')).a, (await import('./b.js')).seen(), calls].join()"));
+    CHECK(holds("inner === 'failed' && user === 'mock,mock,2'"));
+    end();
+    begin();
+    file("/app/a.js", ESM, "import './b.js'; export const a = () => 'real'");
+    file("/app/b.js", ESM, "import { a } from './a.js'; export const seen = () => a()");
+    CHECK(run("vi.mock('./a.js'); globalThis.inner = (await import('./b.js')).seen()"));
+    CHECK(holds("String(inner).startsWith('mocked')"));
+    end();
+    begin();
+    file("/app/dep.js", ESM, "export const kind = 'real'");
+    file("/app/uses.js", ESM, "import { kind } from './dep.js'; export const sees = () => kind");
+    file("/app/app.js", ESM, "import { sees as other } from './uses.js'; import { kind } from './dep.js'; export const look = () => [kind, other()].join()");
+    CHECK(run("vi.doMock('./dep.js', async () => ({ kind: 'mock', seen: (await vi.importActual('./uses.js')).sees() }));"
+              "const app = await import('./app.js'); globalThis.inner = [app.look(), (await import('./dep.js')).seen].join()"));
+    CHECK(holds("inner === 'mock,mock,real'"));
+    end();
+    begin();
+    file("/app/dep.js", ESM, "export const kind = 'real'");
+    file("/app/uses.js", ESM, "import { kind } from './dep.js'; export const sees = () => kind");
+    file("/app/app.js", ESM, "import { kind } from './dep.js'; import { sees as other } from './uses.js'; export const look = () => [kind, other()].join()");
+    CHECK(run("vi.doMock('./dep.js', async () => ({ kind: 'mock', seen: (await vi.importActual('./uses.js')).sees() }));"
+              "const app = await import('./app.js'); globalThis.inner = [app.look(), (await import('./dep.js')).seen].join()"));
+    CHECK(holds("inner === 'mock,mock,real'"));
+    end();
+    begin();
+    file("/app/index.js", ESM, "export * from './component.js'; export * from './util.js'");
+    file("/app/component.js", ESM, "import { util } from './index.js'; export const component = () => util()");
+    file("/app/util.js", ESM, "export const util = () => 'real'");
+    CHECK(run("vi.mock('./index.js', async importOriginal => ({ ...(await importOriginal()), util: () => 'mock' })); globalThis.inner = (await import('./component.js')).component()"));
+    CHECK(holds("inner === 'mock'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'");
+    CHECK(run("vi.mock('./logged.js', async (...given) => { log.push('factory'); return { value: 'mock' } }); globalThis.inner = [(await import('./logged.js')).value, ...log.splice(0)].join()"));
+    CHECK(holds("inner === 'mock,original,factory'"));
+    end();
+    begin();
+    file("/app/one.js", ESM, "export const x = 1; export const y = 1");
+    file("/app/two.js", ESM, "export const x = 2");
+    file("/app/both-stars.js", ESM, "export * from './one.js'; export * from './two.js'");
+    file("/app/above-both.js", ESM, "export * from './both-stars.js'");
+    CHECK(run("vi.mock('./both-stars.js', async importOriginal => ({ ...(await importOriginal()) })); globalThis.inner = Object.keys(await import('./above-both.js')).join()"));
+    CHECK(holds("inner === 'y'"));
+    end();
+}
+
+static void a_factory_imports_what_another_load_is_fetching(void)
+{
+    begin();
+    file("/app/rate.js", ESM, "export const rate = 'real'");
+    file("/app/shared.js", ESM, "import { rate } from './rate.js'; export const shared = () => rate");
+    file("/app/chain.js", ESM, "import { shared } from './shared.js'; export { shared }");
+    file("/app/uses.js", ESM, "import { shared } from './shared.js'; export const look = () => shared()");
+    find_file("/app/shared.js")->is_async = true;
+    CHECK(run("vi.mock('./rate.js', async () => ({ rate: 'mock', seen: (await import('./chain.js')).shared() }));"
+              "import('./uses.js').then(uses => { globalThis.user = uses.look() }); import('./rate.js').then(mock => { globalThis.inner = [mock.rate, mock.seen].join() })"));
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(delivery_count == 1);
+    if (delivery_count)
+        deliver(0);
+    CHECK(holds("globalThis.inner === 'mock,real' && globalThis.user === 'mock'"));
+    CHECK(run("const chain = import('./chain.js'); chain.then(chain => { globalThis.user = chain.shared() })"));
+    while (delivery_count)
+        deliver(0);
+    CHECK(holds("globalThis.user === 'mock'"));
+    end();
+    begin();
+    file("/app/rate.js", ESM, "export const rate = 'real'");
+    file("/app/shared.js", ESM, "import { rate } from './rate.js'; export const shared = () => rate");
+    file("/app/left.js", ESM, "import { shared } from './shared.js'; export const left = () => shared()");
+    file("/app/right.js", ESM, "import { shared } from './shared.js'; export const right = () => shared()");
+    file("/app/chain.js", ESM, "export * from './left.js'; export * from './right.js'");
+    file("/app/uses.js", ESM, "import { shared } from './shared.js'; export const look = () => shared()");
+    find_file("/app/shared.js")->is_async = true;
+    CHECK(run("vi.mock('./rate.js', async () => { const { left, right } = await import('./chain.js'); return { rate: 'mock', seen: left() + right() } });"
+              "import('./uses.js').then(uses => { globalThis.user = uses.look() }); import('./rate.js').then(mock => { globalThis.inner = [mock.rate, mock.seen].join() })"));
+    for (int i = 0; i < 2 && delivery_count; i++)
+        deliver(0);
+    CHECK(holds("globalThis.inner === 'mock,realreal' && globalThis.user === 'mock'"));
+    end();
+    begin();
+    file("/app/shared.js", ESM, "log.push('shared')");
+    file("/app/page.js", ESM, "import './shared.js'");
+    file("/app/helper.js", ESM, "import './shared.js'");
+    file("/app/mocked.js", ESM, "");
+    find_file("/app/shared.js")->is_async = true;
+    CHECK(run("vi.mock('./mocked.js', async () => (await import('./helper.js'), { value: 'mock' }));"
+              "import('./page.js'); import('./mocked.js').then(mock => { globalThis.inner = mock.value })"));
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(delivery_count == 0);
+    CHECK(holds("globalThis.inner === 'mock' && log.splice(0).join() === 'shared'"));
+    end();
+}
+
+static void require_keeps_the_default_of_the_original(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/itself.cjs", CJS, "exports.__esModule = true; exports.name = 'real'; exports.other = 'other'; exports.default = exports");
+    CHECK(run("mockModule('./itself.cjs', () => ({ ...jest.requireActual('./itself.cjs'), name: 'mocked' }));"
+              "globalThis.inner = [jest.requireActual('./itself.cjs').name, (await import('./itself.cjs')).name].join()"));
+    CHECK(holds("inner === 'real,mocked'"));
+    CHECK(holds("require('./itself.cjs').name === 'mocked' && require('./itself.cjs').other === 'other'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/other.cjs", CJS, "exports.__esModule = true; exports.default = () => 'real'; exports.name = 'real'");
+    CHECK(run("mockModule('./other.cjs', () => ({ __esModule: true, default: () => 'mock', name: 'mocked' }))"));
+    CHECK(holds("require('./other.cjs')() === 'mock'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/bare.cjs", CJS, "exports.__esModule = true; exports.name = 'real'; exports.default = Object.assign(Object.create(null), { only: 'default' })");
+    CHECK(run("mockModule('./bare.cjs', () => ({ __esModule: true, name: 'mocked', default: jest.requireActual('./bare.cjs').default }))"));
+    CHECK(holds("require('./bare.cjs').only === 'default'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/getter.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("mockModule('./getter.cjs', () => ({ __esModule: true, name: 'mocked', get default() { throw new RangeError('getter') } }))"));
+    CHECK(holds("(() => { try { require('./getter.cjs') } catch (error) { return error.message } })() === 'getter'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/keys.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("mockModule('./keys.cjs', () => ({ __esModule: true, name: 'mocked', default: new Proxy({}, { ownKeys() { throw new RangeError('keys') } }) }))"));
+    CHECK(holds("(() => { try { require('./keys.cjs') } catch (error) { return error.message } })() === 'keys'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/above.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("mockModule('./above.cjs', () => ({ __esModule: true, name: 'mocked', default: new Proxy({ own: 1 }, { getPrototypeOf() { throw new RangeError('above') } }) }))"));
+    CHECK(holds("(() => { try { require('./above.cjs') } catch (error) { return error.message } })() === 'above'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/round.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("const round = new Proxy({}, { getPrototypeOf: () => round }); mockModule('./round.cjs', () => ({ __esModule: true, name: 'mocked', default: round }))"));
+    CHECK(holds("(() => { try { require('./round.cjs') } catch (error) { return error.name } })() === 'RangeError'"));
+    end();
+}
+
 static void mocks_the_exports_without_a_factory(void)
 {
     begin();
@@ -1665,6 +1856,9 @@ RUN_TESTS(
     { "packages get the original", packages_get_the_original },
     { "packages get what was patched in place", packages_get_what_was_patched_in_place },
     { "gives the original", gives_the_original },
+    { "require keeps the default of the original", require_keeps_the_default_of_the_original },
+    { "the original runs ahead of a factory that names it", the_original_runs_ahead_of_a_factory_that_names_it },
+    { "a factory imports what another load is fetching", a_factory_imports_what_another_load_is_fetching },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },
     { "a disposable mock ends", a_disposable_mock_ends },

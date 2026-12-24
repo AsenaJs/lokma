@@ -885,6 +885,31 @@ bool lk_module_mock_is(JSContext *realm, JSValueConst value)
     return false;
 }
 
+JSValue lk_module_mock_ahead_of_factory(JSContext *realm, JSValueConst key, JSValue *original)
+{
+    return JS_UNDEFINED;
+}
+
+JSValue lk_module_mock_behind_original(JSContext *realm, JSValueConst key, JSValueConst namespace)
+{
+    return JS_UNDEFINED;
+}
+
+bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueConst object, JSValueConst value)
+{
+    return false;
+}
+
+bool lk_module_mock_is_registered(JSContext *realm, JSValueConst key)
+{
+    return false;
+}
+
+bool lk_module_mock_has_no_exports_yet(JSContext *realm, JSValueConst mock)
+{
+    return false;
+}
+
 JSValue lk_module_mock_exports(JSContext *realm, JSValueConst mock)
 {
     return js_dup(mock);
