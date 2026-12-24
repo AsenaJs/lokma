@@ -65,7 +65,7 @@ picture-of-a-page	b73.ts	browser.ts	97	same	P2
 worker-that-is-not-there	b72.ts	-	41	same	P2
 bun-as-a-module	b74.ts	-	111	same	P2
 bun-or-another-module	b75.ts	-	111	same	P2
-member-of-bun-or-another	b76.ts	-	111	error	P3
+member-of-bun-or-another	b76.ts	-	111	same	P3
 bun-by-a-variable	b77.ts	-	111	same	P2
 test-runner-out-of-a-list	b78.ts	-	47	error	P2
 page-from-disk-beside-a-plugin	b79.ts	-	32	error	P2
