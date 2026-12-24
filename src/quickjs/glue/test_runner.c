@@ -603,6 +603,8 @@ static JSValue test_runner_class_name(JSContext *ctx, JSObject *object)
 {
     if (object->class_id == JS_CLASS_PROXY)
         return JS_NewString(ctx, "ProxyObject");
+    if (test_runner_realm_of_global(ctx->rt, object))
+        return JS_NewString(ctx, "GlobalObject");
     JSValue constructor, name = JS_UNDEFINED;
     test_runner_peek_own(ctx, object, JS_ATOM_constructor, &constructor);
     if (!test_runner_may_name_class(ctx, constructor)) {

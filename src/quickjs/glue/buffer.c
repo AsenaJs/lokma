@@ -1453,7 +1453,13 @@ LkValue EncodedSlice__toJSONObject(const EncodedSlice *slice, JSContext *ctx)
     if (!text)
         return lk_own(ctx, buffer_throw_allocation_failed(ctx));
     JSValue string = JS_NewStringLen(ctx, text, length);
+    uintptr_t bits = (uintptr_t)slice->ptr;
+    bool wide = bits & LK_SLICE_UTF16;
+    for (size_t i = 0; !wide && (bits & LK_SLICE_UTF8) && i < length; i++)
+        wide = (uint8_t)text[i] >= 0x80;
     js_free(ctx, text);
+    if (wide && !JS_IsException(string))
+        string = lk_widen(ctx, string);
     JSValue result = JS_IsException(string) ? JS_EXCEPTION : json_parse(ctx, string);
     JS_FreeValue(ctx, string);
     return lk_own(ctx, result);

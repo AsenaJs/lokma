@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../module_env.h"
 #include "ErrorCode.generated.h"
 
 typedef struct ErrorZigPosition {
@@ -1747,7 +1748,7 @@ static JSContext *error_realm_of_object(JSContext *ctx, const JSObject *object)
 static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValueConst target = argv[0];
-    if (!JS_IsObject(target) || JS_VALUE_GET_OBJ(target)->class_id == JS_CLASS_PROXY)
+    if (!JS_IsObject(target) || JS_VALUE_GET_OBJ(target)->class_id == JS_CLASS_PROXY || lk_module_env_is(target))
         return JS_ThrowTypeError(ctx, "invalid_argument");
     size_t limit;
     if (!error_stack_limit(ctx, &limit) || !limit)

@@ -546,6 +546,25 @@ static void remembers_layouts_between_documents(void)
     js("delete globalThis.size");
 }
 
+static void keeps_the_width_of_long_values(void)
+{
+    static const char source[] = "'[' + Q + '\\u4e2d' + Q + ',' + Q + 'x'.repeat(16) + Q + ',' + Q + 'x'.repeat(17) + Q + ',' + Q + 'x'.repeat(16) + B + 'u0078' + Q + ',{' + Q + 'k'.repeat(17) + Q + ':1}]'";
+    give("widths", lk_own(ctx, json_parse(ctx, lk_decode(js(source)))));
+    JSValue *items = JS_VALUE_GET_OBJ(lk_decode(js("widths")))->u.array.u.values;
+    CHECK(!JS_VALUE_GET_STRING(items[1])->is_wide_char);
+    CHECK(JS_VALUE_GET_STRING(items[2])->is_wide_char);
+    CHECK(JS_VALUE_GET_STRING(items[3])->is_wide_char);
+    CHECK(holds("widths[2] === 'x'.repeat(17) && widths[3] === widths[2] && widths[4]['k'.repeat(17)] === 1"));
+    CHECK(!rt->atom_array[get_shape_prop(JS_VALUE_GET_OBJ(lk_decode(js("widths[4]")))->shape)->atom]->is_wide_char);
+    JSValue wide = lk_widen(ctx, JS_NewString(ctx, "[\"short\",\"one that is long enough\"]"));
+    CHECK(JS_VALUE_GET_STRING(wide)->is_wide_char);
+    give("widened", lk_own(ctx, json_parse(ctx, wide)));
+    JS_FreeValue(ctx, wide);
+    items = JS_VALUE_GET_OBJ(lk_decode(js("widened")))->u.array.u.values;
+    CHECK(!JS_VALUE_GET_STRING(items[0])->is_wide_char);
+    CHECK(JS_VALUE_GET_STRING(items[1])->is_wide_char);
+}
+
 static void reads_lines(void)
 {
     give("JSONL", lk_jsonl_object(ctx));
@@ -628,4 +647,5 @@ RUN_TESTS({ "prepare", prepare },
     { "writes every character", writes_every_character },
     { "remembers the names of a layout", remembers_the_names_of_a_layout },
     { "remembers layouts between documents", remembers_layouts_between_documents },
-    { "reads lines", reads_lines })
+    { "reads lines", reads_lines },
+    { "keeps the width of long values", keeps_the_width_of_long_values })

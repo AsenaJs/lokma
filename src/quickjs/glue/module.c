@@ -234,6 +234,8 @@ struct ModuleEntry {
     ModuleLoad **waiting;
     int waiting_count;
     int waiting_size;
+    /// How many `onLoad()` calls for this module are on the stack. A call may load the module again.
+    int asking;
 };
 
 typedef struct ModuleStep {
@@ -1163,7 +1165,8 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
     JSAtom marker = JS_NewAtom(ctx, "__esModule");
     if (marker == JS_ATOM_NULL)
         return false;
-    bool has_marker = !ignores_marker && module_has_marker(ctx, value, marker);
+    bool is_namespace = JS_VALUE_GET_OBJ(value)->class_id == JS_CLASS_MODULE_NS;
+    bool has_marker = !ignores_marker && !is_namespace && module_has_marker(ctx, value, marker);
     JSAtom skipped = has_marker ? marker : JS_ATOM_default;
     JSPropertyEnum *names = NULL;
     uint32_t count = 0;
@@ -1181,7 +1184,7 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
                 succeeded = false;
             if (exists <= 0)
                 continue;
-            bool is_hidden = !(property.flags & JS_PROP_ENUMERABLE) && (has_marker || (property.flags & JS_PROP_GETSET));
+            bool is_hidden = !(property.flags & JS_PROP_ENUMERABLE) && (has_marker || (is_namespace && name == marker) || (property.flags & JS_PROP_GETSET));
             js_free_desc(ctx, &property);
             if (is_hidden)
                 continue;
@@ -1637,7 +1640,7 @@ static ModuleClasses *module_classes(JSRuntime *rt)
     rt->class_array[classes->meta->id].exotic = (JSClassExoticMethods *)&module_meta_methods;
     classes->require_cache = module_register_exotic(rt, "Object", &module_require_cache_methods);
     classes->extensions = module_register_exotic(rt, "Object", &module_extensions_methods);
-    classes->env = module_register_exotic(rt, "Object", &module_env_methods);
+    classes->env = module_register_exotic(rt, "ImportMetaEnv", &module_env_methods);
     classes->realm = module_register_exotic(rt, "Object", NULL);
     return classes;
 }
@@ -3345,6 +3348,18 @@ static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEnt
     }
 }
 
+/// The plugins have declined after a promise. Under `bun test` they are asked before the builtins are looked up.
+static void module_entry_declined(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+{
+    BunString key = module_string_of_atom(ctx, entry->key);
+    ModuleSourceResult result = { 0 };
+    if (isBunTest && Bun__fetchBuiltinModule(lk_context(ctx)->bun_vm, ctx, &key, false, &result))
+        module_entry_accept(ctx, state, entry, &result, false, false);
+    else
+        module_entry_transpile(ctx, state, entry, false);
+    module_string_free(&key);
+}
+
 static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
     ModuleState *state = module_state(ctx);
@@ -3359,7 +3374,7 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
             JS_Throw(ctx, js_dup(argv[0]));
             module_entry_forget(ctx, entry);
         } else if (JS_IsUndefined(argv[0]) && !is_mock) {
-            module_entry_transpile(ctx, state, entry, false);
+            module_entry_declined(ctx, state, entry);
         } else {
             module_entry_answered(ctx, state, entry, argv[0], is_mock, false);
         }
@@ -3374,6 +3389,30 @@ static bool module_react(JSContext *ctx, JSValueConst promise, const JSValue han
 {
     JSValueConst nobody[] = { JS_UNDEFINED, JS_UNDEFINED };
     return !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && perform_promise_then(ctx, promise, (JSValueConst *)handlers, nobody) >= 0;
+}
+
+/// A file that a plugin answered for and that `require()` has run as CommonJS is not asked for again while `require.cache`
+/// holds it. Outside of `bun test`, where a mock may have taken its place.
+static bool module_entry_take_required(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+{
+    JSValue key = JS_AtomToString(ctx, entry->key);
+    JSValueConst map = module_require_map(ctx, state);
+    JSValue existing = JS_IsException(key) || JS_IsException(map) ? JS_EXCEPTION : module_map_get(ctx, map, key);
+    JS_FreeValue(ctx, key);
+    if (JS_IsException(existing)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return false;
+    }
+    LkInstance *instance = module_instance(ctx, existing);
+    bool is_taken = instance && module_native(instance)->has_run_as_commonjs;
+    if (is_taken) {
+        if (module_entry_set_commonjs(ctx, entry, existing))
+            entry->status = MODULE_READY;
+        else
+            module_entry_forget(ctx, entry);
+    }
+    JS_FreeValue(ctx, existing);
+    return is_taken;
 }
 
 static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleEntry *entry, const BunString *key, bool is_synchronous)
@@ -3398,16 +3437,25 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
             return true;
         }
     }
+    if (!is_synchronous && !isBunTest && entry->type == JS_ATOM_empty_string && module_entry_take_required(ctx, state, entry))
+        return true;
     BunString type = module_string_of_atom(ctx, entry->type);
     bool is_mock = false;
     entry->status = MODULE_FETCHING;
+    entry->asking++;
     JSValue answer = lk_plugin_load(ctx, key, module_string_is_empty(&type) ? NULL : &type, true, &is_mock);
+    entry->asking--;
     module_string_free(&type);
-    if (entry->status != MODULE_FETCHING) {
-        if (JS_IsException(answer))
+    if (entry->status != MODULE_FETCHING && entry->status != MODULE_FAILED) {
+        if (JS_IsException(answer) && !is_synchronous)
             JS_FreeValue(ctx, JS_GetException(ctx));
         JS_FreeValue(ctx, answer);
         return true;
+    }
+    if (entry->status == MODULE_FAILED) {
+        entry->can_retry = false;
+        entry->threw_in_require = false;
+        module_value_clear(JS_GetRuntime(ctx), &entry->error);
     }
     entry->status = MODULE_NEW;
     if (JS_IsException(answer)) {
@@ -4045,6 +4093,10 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
         }
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
+        if (load->is_synchronous && entry->status == MODULE_READY && JS_HasException(ctx)) {
+            module_load_fail(ctx, load);
+            continue;
+        }
         if (load->is_synchronous && entry->status == MODULE_RUNNING && JS_IsObject(entry->module)) {
             if ((!entry->definition && !module_entry_set_commonjs(ctx, entry, entry->module)) || !module_load_expand(ctx, state, load, entry))
                 module_load_fail(ctx, load);
@@ -4056,7 +4108,7 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
             if (!module_load_expand(ctx, state, load, entry))
                 module_load_fail(ctx, load);
         } else if (entry->status == MODULE_FAILED) {
-            if (entry->waiting_count)
+            if (entry->waiting_count && !entry->asking)
                 module_entry_wake(ctx, state, entry);
             module_load_settle(ctx, load, false, js_dup(entry->error));
         } else if (load->is_synchronous) {
@@ -4093,6 +4145,23 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
     JS_SetAsyncContext(ctx->rt, previous);
 }
 
+/// Whether the module has a default export that its own code knows by `name`. A module read from bytecode keeps the name
+/// of the variable of a local export, not the name of the export entry.
+static bool module_default_is_named(const JSModuleDef *definition, JSAtom name)
+{
+    const JSFunctionBytecode *code = NULL;
+    if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_FUNCTION_BYTECODE)
+        code = JS_VALUE_GET_PTR(definition->func_obj);
+    else if (JS_IsObject(definition->func_obj) && js_class_has_bytecode(JS_VALUE_GET_OBJ(definition->func_obj)->class_id))
+        code = JS_VALUE_GET_OBJ(definition->func_obj)->u.func.function_bytecode;
+    for (int i = 0; code && i < definition->export_entries_count; i++) {
+        const JSExportEntry *exported = &definition->export_entries[i];
+        if (exported->export_name == JS_ATOM_default && exported->export_type == JS_EXPORT_TYPE_LOCAL)
+            return exported->u.local.var_idx < code->closure_var_count && code->closure_var[exported->u.local.var_idx].var_name == name;
+    }
+    return false;
+}
+
 static JSValue module_describe_link_error(JSContext *ctx, JSModuleDef *definition)
 {
     for (int i = 0; i < definition->import_entries_count + definition->export_entries_count; i++) {
@@ -4116,15 +4185,21 @@ static JSValue module_describe_link_error(JSContext *ctx, JSModuleDef *definitio
         JSResolveResultEnum outcome = js_resolve_export(ctx, &found_in, &found, from, name);
         if (outcome == JS_RESOLVE_RES_FOUND)
             continue;
-        const char *file = JS_AtomToCString(ctx, from->module_name);
-        const char *missing = JS_AtomToCString(ctx, name);
+        bool is_passed_on = i >= definition->import_entries_count;
+        JSAtom asked = is_passed_on ? definition->export_entries[i - definition->import_entries_count].export_name : name;
+        const char *file = JS_AtomToCString(ctx, is_passed_on ? definition->req_module_entries[request].module_name : from->module_name);
+        const char *missing = JS_AtomToCString(ctx, outcome == JS_RESOLVE_RES_AMBIGUOUS ? name : asked);
         JSValue error = JS_UNDEFINED;
-        if (file && missing && outcome == JS_RESOLVE_RES_AMBIGUOUS)
+        if (file && missing && is_passed_on && outcome != JS_RESOLVE_RES_AMBIGUOUS)
+            error = asked == JS_ATOM_default ? module_new_error(ctx, JS_SYNTAX_ERROR, "export default cannot be used with export *", "", "", "", "")
+                                             : module_new_error(ctx, JS_SYNTAX_ERROR, "export '", missing, "' not found in '", file, "'");
+        else if (file && missing && outcome == JS_RESOLVE_RES_AMBIGUOUS)
             error = module_new_error(ctx, JS_SYNTAX_ERROR, "Export named '", missing, "' cannot be resolved due to ambiguous multiple bindings in module '", file, "'.");
         else if (file && missing && name == JS_ATOM_default)
             error = module_new_error(ctx, JS_SYNTAX_ERROR, "Missing 'default' export in module '", file, "'.", "", "");
         else if (file && missing)
-            error = module_new_error(ctx, JS_SYNTAX_ERROR, "Export named '", missing, "' not found in module '", file, "'.");
+            error = module_new_error(ctx, JS_SYNTAX_ERROR, "Export named '", missing, "' not found in module '", file,
+                module_default_is_named(from, name) ? "'. Did you mean to import default?" : "'.");
         JS_FreeCString(ctx, missing);
         JS_FreeCString(ctx, file);
         return error;
@@ -4557,7 +4632,7 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
             succeeded = module_detour_left_out(ctx, state, &detours, load->visited[i]->definition);
     if (succeeded && js_link_module(ctx, definition) < 0) {
         succeeded = false;
-        for (int i = 0; load && i < load->visited_count; i++) {
+        for (int i = load ? load->visited_count - 1 : -1; i >= 0; i--) {
             JSValue saved = JS_GetException(ctx);
             JSValue better = module_describe_link_error(ctx, load->visited[i]->definition);
             bool is_better = JS_IsObject(better);
@@ -4678,6 +4753,11 @@ static JSValue module_finish_job(JSContext *ctx, int argc, JSValueConst *argv)
     ModuleLoad *load = list_entry(state->ready_loads.next, ModuleLoad, ready);
     list_del(&load->ready);
     load->is_ready = false;
+    if (load->is_done || load->pending || load->stack_count) {
+        module_load_release(JS_GetRuntime(ctx), load);
+        lk_scope_close(runtime, mark);
+        return JS_UNDEFINED;
+    }
     JSValue promise = module_load_evaluate(ctx, load);
     if (JS_IsException(promise)) {
         module_load_fail(ctx, load);
@@ -6865,13 +6945,18 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
             required = module_use_result(ctx, state, target, key, &result, false, false);
         }
     }
-    if (!is_answered && !isBunTest)
-        required = module_ask_plugins_for_require(ctx, state, target, key, &name, typed, &is_answered);
+    ModuleEntry *loaded = NULL;
     if (!is_answered) {
         JSAtom atom = JS_ValueToAtom(ctx, key);
-        ModuleEntry *loaded = atom == JS_ATOM_NULL ? NULL : module_entry_find(state, atom, JS_ATOM_empty_string);
+        loaded = atom == JS_ATOM_NULL ? NULL : module_entry_find(state, atom, JS_ATOM_empty_string);
         JS_FreeAtom(ctx, atom);
-        if (loaded && (loaded->status == MODULE_READY || (loaded->status == MODULE_FAILED && !loaded->can_retry))) {
+        if (loaded && loaded->status != MODULE_READY && !(loaded->status == MODULE_FAILED && !loaded->can_retry))
+            loaded = NULL;
+    }
+    if (!is_answered && !loaded && !isBunTest)
+        required = module_ask_plugins_for_require(ctx, state, target, key, &name, typed, &is_answered);
+    if (!is_answered) {
+        if (loaded) {
             required = MODULE_REQUIRED_ESM;
         } else {
             JSAtom cached_as = typed ? JS_ATOM_NULL : JS_ValueToAtom(ctx, key);
@@ -8133,6 +8218,7 @@ static JSValue module_meta_env(JSContext *ctx)
         JSValue env = module_new_realm_object(ctx, module_classes(JS_GetRuntime(ctx))->env, ctx->class_proto[JS_CLASS_OBJECT]);
         if (JS_IsException(env))
             return env;
+        lk_runtime(ctx)->module_env_class = module_classes(JS_GetRuntime(ctx))->env;
         module_value_set(ctx, state, MODULE_META_ENV, env);
     }
     return js_dup(state->values[MODULE_META_ENV]);
@@ -8439,8 +8525,8 @@ static int module_env_get_own_property(JSContext *caller, JSPropertyDescriptor *
     JSValue value = JS_UNDEFINED;
     if (exists > 0) {
         flags = own.flags & JS_PROP_GETSET ? (own.flags & (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE)) | JS_PROP_WRITABLE : own.flags & JS_PROP_C_W_E;
+        value = own.flags & JS_PROP_GETSET ? JS_GetProperty(ctx, env, key) : js_dup(own.value);
         js_free_desc(ctx, &own);
-        value = JS_GetProperty(ctx, env, key);
         if (JS_IsException(value))
             exists = -1;
         else if (JS_IsFunction(ctx, value))
@@ -8518,18 +8604,81 @@ static int module_env_define_own_property(JSContext *caller, JSValueConst object
     return result;
 }
 
+/// The last steps of OrdinarySet: the property is written to the receiver.
+static int module_env_set_on_receiver(JSContext *ctx, JSValueConst receiver, JSAtom key, JSValueConst value, int flags)
+{
+    if (!JS_IsObject(receiver))
+        return JS_ThrowTypeErrorOrFalse(ctx, flags, "not an object");
+    int throws = flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT);
+    JSPropertyDescriptor own;
+    int exists = JS_GetOwnProperty(ctx, &own, receiver, key);
+    if (exists < 0)
+        return -1;
+    if (!exists)
+        return JS_DefinePropertyValue(ctx, receiver, key, js_dup(value), JS_PROP_C_W_E | throws);
+    bool is_fixed = (own.flags & JS_PROP_GETSET) || !(own.flags & JS_PROP_WRITABLE);
+    js_free_desc(ctx, &own);
+    if (is_fixed)
+        return JS_ThrowTypeErrorReadOnly(ctx, flags, key);
+    return JS_DefineProperty(ctx, receiver, key, value, JS_UNDEFINED, JS_UNDEFINED, JS_PROP_HAS_VALUE | throws);
+}
+
+/// Whether `env` is the object that `process.env` is at the start, not one that the program has put there.
+static bool module_env_is_of_the_process(JSContext *ctx, JSValueConst env)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    JSValue own = lk_process_env(ctx);
+    lk_scope_close(runtime, mark);
+    bool is_it = JS_IsObject(own) && JS_VALUE_GET_PTR(own) == JS_VALUE_GET_PTR(env);
+    JS_FreeValue(ctx, own);
+    return is_it;
+}
+
+/// A write to the view itself is a write to `process.env`. A write to an object that inherits from the view stays on that
+/// object. If that object is the `process.env` of the process, Bun's `ImportMetaEnv` and `process.env` hand the write to each other until the
+/// stack ends, so it is a `RangeError` here as well.
 static int module_env_set_property(JSContext *caller, JSValueConst object, JSAtom key, JSValueConst value, JSValueConst receiver, int flags)
 {
     JSContext *ctx = module_realm_of(object);
-    if (!JS_IsObject(receiver) || JS_VALUE_GET_PTR(receiver) != JS_VALUE_GET_PTR(object))
-        return JS_DefinePropertyValue(ctx, receiver, key, js_dup(value), JS_PROP_C_W_E);
     JSValue env = module_env_target(ctx, object);
     if (JS_IsException(env))
         return -1;
-    JSValue stored = module_vite_variable(ctx, key) >= 2 ? JS_NewString(ctx, JS_ToBool(ctx, value) > 0 ? "1" : "") : js_dup(value);
-    int result = JS_IsException(stored) ? -1 : JS_SetProperty(ctx, env, key, stored);
+    int result;
+    if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object)) {
+        JSValue stored = module_vite_variable(ctx, key) >= 2 ? JS_NewString(ctx, JS_ToBool(ctx, value) > 0 ? "1" : "") : js_dup(value);
+        result = JS_IsException(stored) ? -1 : JS_SetProperty(ctx, env, key, stored);
+    } else if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(env) && module_env_is_of_the_process(ctx, env)) {
+        JS_ThrowStackOverflow(caller);
+        result = -1;
+    } else {
+        JSPropertyDescriptor own;
+        int exists = module_env_get_own_property(caller, &own, object, key);
+        if (exists < 0) {
+            result = -1;
+        } else if (exists) {
+            bool is_writable = own.flags & JS_PROP_WRITABLE;
+            js_free_desc(caller, &own);
+            result = is_writable ? module_env_set_on_receiver(caller, receiver, key, value, flags) : JS_ThrowTypeErrorReadOnly(caller, flags, key);
+        } else {
+            JSValue above = JS_GetPrototype(caller, object);
+            if (JS_IsException(above))
+                result = -1;
+            else if (JS_IsObject(above))
+                result = JS_SetPropertyInternal2(caller, above, key, js_dup(value), receiver, flags);
+            else
+                result = module_env_set_on_receiver(caller, receiver, key, value, flags);
+            JS_FreeValue(caller, above);
+        }
+    }
     JS_FreeValue(ctx, env);
     return result;
+}
+
+/// `ImportMetaEnv` cannot be frozen, sealed or made non-extensible.
+static int module_env_prevent_extensions(JSContext *ctx, JSValueConst object)
+{
+    return false;
 }
 
 static const JSClassExoticMethods module_env_methods = {
@@ -8538,4 +8687,5 @@ static const JSClassExoticMethods module_env_methods = {
     .delete_property = module_env_delete_property,
     .define_own_property = module_env_define_own_property,
     .set_property = module_env_set_property,
+    .prevent_extensions = module_env_prevent_extensions,
 };

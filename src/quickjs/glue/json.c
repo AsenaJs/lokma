@@ -2,6 +2,7 @@
 #define JSON_SITES 64
 #define JSON_TEXTS 64
 #define JSON_SHORT_TEXT 16
+#define JSON_NARROWED_TEXT 16
 #define JSON_NUMBER_TEXT 128
 #define JSON_TEMPLATES 128
 #define JSON_KEPT_NAMES 48
@@ -523,6 +524,15 @@ static JSValue json_text16(JsonParser *s, const uint16_t *p, size_t length)
     return JS_MKPTR(JS_TAG_STRING, string);
 }
 
+/// A string that is a value of a text in 16-bit units. Past `JSON_NARROWED_TEXT` units it keeps the width of the text,
+/// as in Bun. A key never does: an atom of ASCII is stored in bytes.
+static JSValue json_value16(JsonParser *s, const uint16_t *p, size_t length)
+{
+    if (length > JSON_NARROWED_TEXT)
+        return js_new_string16_len(s->ctx, p, length);
+    return json_text16(s, p, length);
+}
+
 /// Finds the object layout with these properties in this order, or makes it. A key that occurs twice keeps its
 /// first place and its last value: `count` then becomes smaller. The caller owns the result.
 static JSShape *json_shape_for(JsonParser *s, JSAtom *atoms, JSValue *values, size_t *count)
@@ -693,7 +703,7 @@ JSON_TEMPLATE const uint8_t *json_skip_space(const uint8_t *p, const uint8_t *en
 }
 
 /// Reads the rest of a string that has escapes. `start` is its first character, `p` the first backslash.
-static no_inline JsonStatus json_unescape(JsonParser *s, const uint8_t *start, const uint8_t **pp, const uint8_t *end, JSValue *result, bool wide)
+static no_inline JsonStatus json_unescape(JsonParser *s, const uint8_t *start, const uint8_t **pp, const uint8_t *end, JSValue *result, bool wide, bool is_value)
 {
     const size_t unit = 1 + wide;
     const uint8_t *p = *pp;
@@ -755,7 +765,7 @@ static no_inline JsonStatus json_unescape(JsonParser *s, const uint8_t *start, c
         *to++ = c;
     }
     *pp = close + unit;
-    *result = json_text16(s, s->scratch, to - s->scratch);
+    *result = wide && is_value ? json_value16(s, s->scratch, to - s->scratch) : json_text16(s, s->scratch, to - s->scratch);
     return JS_IsException(*result) ? JSON_THROWN : JSON_OK;
 }
 
@@ -967,7 +977,7 @@ JSON_TEMPLATE JsonStatus json_member(JsonParser *s, const uint8_t **pp, const ui
         p += unit;
     } else {
         JSValue text;
-        JsonStatus status = json_unescape(s, start, &p, end, &text, wide);
+        JsonStatus status = json_unescape(s, start, &p, end, &text, wide, false);
         if (status != JSON_OK)
             return status;
         frame->escaped = true;
@@ -1016,11 +1026,11 @@ value:
         if (p == end)
             return JSON_SYNTAX;
         if (json_unit(p, wide) == '"') {
-            v = json_text(s, start, (p - start) / unit, wide);
+            v = wide ? json_value16(s, (const uint16_t *)start, (p - start) / unit) : json_text8(s, start, (p - start) / unit);
             p += unit;
             break;
         }
-        status = json_unescape(s, start, &p, end, &v, wide);
+        status = json_unescape(s, start, &p, end, &v, wide, true);
         if (status != JSON_OK)
             return status;
         break;

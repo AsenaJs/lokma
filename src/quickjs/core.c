@@ -436,6 +436,19 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
     return JS_MKPTR(JS_TAG_STRING, string);
 }
 
+JSValue lk_widen(JSContext *ctx, JSValue text)
+{
+    if (JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_STRING(text)->is_wide_char)
+        return text;
+    JSString *narrow = JS_VALUE_GET_STRING(text);
+    JSString *string = js_alloc_string(ctx, narrow->len, 1);
+    if (string)
+        for (uint32_t i = 0; i < narrow->len; i++)
+            str16(string)[i] = str8(narrow)[i];
+    JS_FreeValue(ctx, text);
+    return string ? JS_MKPTR(JS_TAG_STRING, string) : JS_EXCEPTION;
+}
+
 size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)
 {
     size_t count = 0;

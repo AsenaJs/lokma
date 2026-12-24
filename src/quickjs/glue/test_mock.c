@@ -1,4 +1,5 @@
 #include "../module.h"
+#include "../module_env.h"
 #include "../module_live.h"
 #include "../realm.h"
 
@@ -551,7 +552,9 @@ LkValue JSMock__spyTarget(JSContext *ctx, LkValue object, LkValue key)
     if (name == JS_ATOM_NULL)
         return LK_EMPTY;
     JSValue spied = lk_node_vm_spy_target(ctx, lk_decode(object), name);
-    JSValue target = lk_module_live_holder(ctx, spied, name);
+    if (!JS_IsException(spied))
+        spied = lk_module_env_behind(ctx, spied);
+    JSValue target = JS_IsException(spied) ? JS_EXCEPTION : lk_module_live_holder(ctx, spied, name);
     JS_FreeValue(ctx, spied);
     JS_FreeAtom(ctx, name);
     return JS_IsException(target) ? LK_EMPTY : lk_own(ctx, target);

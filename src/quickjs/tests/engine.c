@@ -1871,6 +1871,40 @@ static void a_length_that_cannot_be_written_is_not_read(void)
     CHECK(holds("(() => { try { [].length = -1 } catch (error) { return error instanceof RangeError } })()"));
 }
 
+static void an_array_iterator_keeps_its_step_when_length_runs_it(void)
+{
+    CHECK(holds("(() => { let it, calls = 0; const like = { get length() { if (++calls === 2) while (!it.next().done); return 3 }, 0: 'a', 1: 'b', 2: 'c' };"
+                " it = Array.prototype.values.call(like); const seen = [it.next(), it.next(), it.next()];"
+                " return seen.map(step => step.value + ' ' + step.done).join() === 'a false,b false,undefined true' })()"));
+}
+
+static void lists_are_made_of_own_elements(void)
+{
+    CHECK(holds("(() => { Object.defineProperty(Array.prototype, 0, { set() {}, configurable: true }); "
+                "const made = JSON.stringify(['a\\nb\\n'.match(/\\n/g), Object.groupBy([1, 2], () => 'k').k, Map.groupBy([1], () => 'k').get('k')].map(list => list.length)); "
+                "const first = String([ 'a\\nb\\n'.match(/\\n/g)[0] === '\\n', Object.groupBy([1], () => 'k').k[0], Map.groupBy([2], () => 'k').get('k')[0] ]); "
+                "delete Array.prototype[0]; return made === '[2,2,1]' && first === 'true,1,2' })()"));
+}
+
+static int refuses_to_end_extensions(JSContext *context, JSValueConst object)
+{
+    return false;
+}
+
+static void a_class_can_refuse_to_end_extensions(void)
+{
+    static const JSClassExoticMethods refuses = { .prevent_extensions = refuses_to_end_extensions };
+    JSClassID id = 0;
+    JS_NewClassID(JS_GetRuntime(ctx), &id);
+    JSClassDef definition = { .class_name = "Refusing", .exotic = (JSClassExoticMethods *)&refuses };
+    CHECK(JS_NewClass(JS_GetRuntime(ctx), id, &definition) == 0);
+    give("refusing", lk_own(ctx, JS_NewObjectClass(ctx, id)));
+    CHECK(holds("Reflect.preventExtensions(refusing) === false && Object.isExtensible(refusing)"));
+    CHECK(holds("[Object.freeze, Object.seal, Object.preventExtensions].every(f => { try { f(refusing); return false } catch (e) { return e instanceof TypeError } })"));
+    CHECK(holds("refusing.a = 1, refusing.a === 1"));
+    js("refusing = undefined");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -1955,4 +1989,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a number is ordered beside a BigInt", a_number_is_ordered_beside_a_bigint },
     { "a next of another realm makes its pairs there", a_next_of_another_realm_makes_its_pairs_there },
     { "nothing does not ask its key", nothing_does_not_ask_its_key },
-    { "then is asked as before", then_is_asked_as_before })
+    { "then is asked as before", then_is_asked_as_before },
+    { "a class can refuse to end extensions", a_class_can_refuse_to_end_extensions },
+    { "an array iterator keeps its step when length runs it", an_array_iterator_keeps_its_step_when_length_runs_it },
+    { "lists are made of own elements", lists_are_made_of_own_elements })

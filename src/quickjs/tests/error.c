@@ -369,6 +369,16 @@ static void captures_a_stack_for_any_object(void)
     CHECK(threw("TypeError"));
     CHECK(js("Error.captureStackTrace(Object.freeze({}))") == LK_EMPTY);
     CHECK(threw("TypeError"));
+    JSClassID view = 0;
+    JS_NewClassID(JS_GetRuntime(ctx), &view);
+    JSClassDef definition = { .class_name = "ImportMetaEnv" };
+    CHECK(JS_NewClass(JS_GetRuntime(ctx), view, &definition) == 0);
+    runtime->module_env_class = view;
+    give("view", lk_own(ctx, JS_NewObjectClass(ctx, view)));
+    CHECK(js("Error.captureStackTrace(view)") == LK_EMPTY);
+    CHECK(threw("TypeError") && holds("thrown.message === 'invalid_argument'"));
+    runtime->module_env_class = 0;
+    js("view = undefined");
 }
 
 static LkValue calls_its_argument(JSContext *context, LkCallFrame *frame)

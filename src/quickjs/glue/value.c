@@ -1,6 +1,7 @@
 #include <math.h>
 
 #include "../bindgen.h"
+#include "../module_env.h"
 #include "../module_live.h"
 #include "../module.h"
 #include "promise.h"
@@ -1271,6 +1272,8 @@ BunString JSC__JSValue__getClassName(LkValue value, JSContext *ctx)
 {
     if (!value_is_object(value))
         return value_empty_bun_string();
+    if (lk_module_env_is(lk_decode(value)))
+        return value_to_bun(ctx, JS_NewString(ctx, "ImportMetaEnv"));
     if (value_is_named_as_a_function(ctx, lk_decode(value)))
         return value_name_property(ctx, lk_decode(value));
     return value_to_bun(ctx, value_calculated_class_name(ctx, value_object(value)));

@@ -302,6 +302,27 @@ static void describes_values(void)
     CHECK(holds("jsc.jscDescribe('a\\0b') === 'String (atomic),8Bit:(1),length:(3): a\\0b'"));
 }
 
+static void leaves_marks_of_ours_out_of_a_description(void)
+{
+    JSValue symbol = JS_NewPrivateSymbol(ctx, "vmContext");
+    JSAtom mark = JS_ValueToAtom(ctx, symbol);
+    JSValue object = JS_NewObject(ctx);
+    CHECK(JS_DefinePropertyValue(ctx, object, mark, JS_TRUE, 0) >= 0);
+    JS_FreeAtom(ctx, mark);
+    JS_FreeValue(ctx, symbol);
+    give("marked", lk_own(ctx, object));
+    CHECK(holds("jsc.jscDescribe(marked).includes(', {}')"));
+    CHECK(holds("class Named { #x = 1; static read = o => o.#x } jsc.jscDescribe(new Named()).includes('{#x:0}')"));
+    js("marked = undefined");
+}
+
+static void names_the_class_where_javascriptcore_does(void)
+{
+    CHECK(holds("[[Promise.resolve(1), 'Promise'], [[], 'Array'], [() => 1, 'Function'], [new Proxy({}, {}), 'ProxyObject']]"
+                ".every(([value, name]) => /^Object: .*?\\[0x[0-9a-f]+\\/\\d+, (\\w+),/.exec(jsc.describe(value))?.[1] === name)"));
+    CHECK(holds("globalThis.lazy = function () {}; !jsc.jscDescribe(lazy).includes('prototype:') && !!lazy.prototype && jsc.jscDescribe(lazy).includes('prototype:')"));
+}
+
 static void describes_a_rope_without_reading_it(void)
 {
     CHECK(holds("globalThis.half = 'y'.repeat(9000); globalThis.tied = half + half; jsc.jscDescribe(tied) === 'String (rope) (unresolved),8Bit:(1),length:(18000)'"));
@@ -315,7 +336,7 @@ static void describes_an_object_by_its_shape(void)
     CHECK(holds("globalThis.number = text => /StructureID: (\\d+)$/.exec(jsc.jscDescribe(text))[1]; "
                 "globalThis.first = { a: 1, b: 2 }; globalThis.second = { a: 3, b: 4 }; "
                 "number(first) === number(second) && number(first) !== number({ b: 1 })"));
-    CHECK(holds("/^Object: 0x[0-9a-f]+ \\(Structure 0x[0-9a-f]+:\\[0x[0-9a-f]+, Object, \\{a:0, b:1\\}, Proto:0x[0-9a-f]+\\]\\), StructureID: \\d+$/.test(jsc.jscDescribe(first))"));
+    CHECK(holds("/^Object: 0x[0-9a-f]+ \\(Structure 0x[0-9a-f]+:\\[0x[0-9a-f]+\\/\\d+, Object, \\{a:0, b:1\\}, Proto:0x[0-9a-f]+\\]\\), StructureID: \\d+$/.test(jsc.jscDescribe(first))"));
     CHECK(holds("/0x[0-9a-f]+/.exec(jsc.jscDescribe(first))[0] === /0x[0-9a-f]+/.exec(jsc.jscDescribe(first))[0]"));
     CHECK(holds("/0x[0-9a-f]+/.exec(jsc.jscDescribe(first))[0] !== /0x[0-9a-f]+/.exec(jsc.jscDescribe(second))[0]"));
     CHECK(holds("delete first.a; jsc.jscDescribe(first).includes('{b:')"));
@@ -537,6 +558,8 @@ RUN_TESTS({ "gives the default export", gives_the_default_export },
     { "tells a rope until it is read", tells_a_rope_until_it_is_read },
     { "answers as a Bun without a JIT", answers_as_a_bun_without_a_jit },
     { "describes values", describes_values },
+    { "leaves marks of ours out of a description", leaves_marks_of_ours_out_of_a_description },
+    { "names the class where JavaScriptCore does", names_the_class_where_javascriptcore_does },
     { "describes a rope without reading it", describes_a_rope_without_reading_it },
     { "describes an object by its shape", describes_an_object_by_its_shape },
     { "describes the elements of an array", describes_the_elements_of_an_array },

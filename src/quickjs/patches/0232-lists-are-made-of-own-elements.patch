@@ -1,0 +1,60 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -47443,7 +47443,7 @@
+ static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv)
+ {
+-    JSValue res, iter, next, groups, k, v, prop;
++    JSValue iter, next, groups, k, v, prop;
+     JSValueConst cb, args[2];
+     int64_t idx;
+     int done;
+@@ -47505,10 +47505,10 @@
+             }
+         }
+ 
+-        res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
+-        if (JS_IsException(res))
++        uint32_t length;
++        if (js_get_length32(ctx, &length, prop)
++        ||  JS_CreateDataPropertyUint32Const(ctx, prop, length, v, JS_PROP_THROW) < 0)
+             goto exception_close;
+-        // res is an int64
+ 
+         JS_FreeValue(ctx, prop);
+         JS_FreeValue(ctx, k);
+@@ -56479,7 +56479,7 @@
+             if (JS_IsException(matchStr))
+                 goto exception;
+             isEmpty = JS_IsEmptyString(matchStr);
+-            if (JS_SetPropertyInt64(ctx, A, n++, matchStr) < 0)
++            if (JS_CreateDataPropertyUint32(ctx, A, n++, matchStr, JS_PROP_THROW) < 0)
+                 goto exception;
+             if (isEmpty) {
+                 int64_t thisIndex, nextIndex;
+@@ -58213,8 +58213,9 @@
+             sep = js_dup(jsc->empty);
+             sep1 = js_dup(jsc->empty);
+         }
+-        v = js_array_push(ctx, jsc->stack, 1, vc(&val), 0);
+-        if (check_exception_free(ctx, v))
++        uint32_t depth;
++        if (js_get_length32(ctx, &depth, jsc->stack)
++        ||  JS_CreateDataPropertyUint32Const(ctx, jsc->stack, depth, val, JS_PROP_THROW) < 0)
+             goto exception;
+         ret = js_is_array(ctx, val);
+         if (ret < 0)
+@@ -60531,10 +60532,10 @@
+             JS_FreeValue(ctx, res);
+         }
+ 
+-        res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
+-        if (JS_IsException(res))
++        uint32_t length;
++        if (js_get_length32(ctx, &length, prop)
++        ||  JS_CreateDataPropertyUint32Const(ctx, prop, length, v, JS_PROP_THROW) < 0)
+             goto exception_close;
+-        // res is an int64
+ 
+         JS_FreeValue(ctx, prop);
+         JS_FreeValue(ctx, k);
