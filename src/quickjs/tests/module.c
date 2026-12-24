@@ -449,6 +449,11 @@ LkValue Bun__Mock__didResolveDynamicImport(JSContext *realm, LkValue import, LkV
     return LK_UNDEFINED;
 }
 
+bool Lokma__throwIfTestModuleIsUnnamed(JSContext *realm)
+{
+    return false;
+}
+
 JSValue lk_test_module(JSContext *realm, JSValueConst filename)
 {
     JSValue module = JS_NewObject(realm);

@@ -29,3 +29,15 @@ pub(super) fn error_if_unnamed(
             .to_js()
     })
 }
+
+/// Whether `require("bun:test")` has to throw, and then the error is pending. The loader answers that name by itself.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__throwIfTestModuleIsUnnamed(global: &JSGlobalObject) -> bool {
+    let is_trimmed = bun_removable_features::is_trimmed();
+    let error = is_trimmed.then(|| error_if_unnamed(global, b"bun:test", ErrCode::MODULE_NOT_FOUND));
+    let error = error.flatten();
+    if let Some(error) = error {
+        let _ = global.throw_value(error);
+    }
+    error.is_some()
+}
