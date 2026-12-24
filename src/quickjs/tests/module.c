@@ -2195,6 +2195,232 @@ static void an_evicted_module_keeps_its_import_meta(void)
     js("old = before = undefined");
 }
 
+static int modules_of_the_realm(void)
+{
+    int count = 0;
+    struct list_head *el;
+    list_for_each(el, &ctx->loaded_modules)
+        count++;
+    return count;
+}
+
+static int old_entries(void)
+{
+    int count = 0;
+    struct list_head *el;
+    list_for_each(el, &module_state(ctx)->evicted)
+        count++;
+    return count;
+}
+
+/// What `--hot` does between two copies of a program.
+static void reload(void)
+{
+    lk_module_clear(ctx);
+    lk_module_let_go_of_old(ctx);
+}
+
+/// Loads the program and forgets what the test itself holds of it.
+static void load_and_run(const char *specifier, const char *then)
+{
+    size_t mark = lk_scope_open(runtime);
+    load(specifier);
+    js(then);
+    js("ns = error = undefined");
+    lk_scope_close(runtime, mark);
+}
+
+static void a_reload_lets_go_of_the_old_copy(void)
+{
+    reset();
+    reload();
+    reload();
+    int before = old_entries();
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ })");
+    file("/app/dep.js", ESM, "export let count = 0; export const add = () => ++count; registry.register(add, 0)");
+    file("/app/old.cjs", CJS, "exports.f = () => exports; registry.register(exports.f, 0)");
+    file("/app/main.js", ESM, "import { count, add } from './dep.js'; import * as all from './dep.js'; import old from './old.cjs'; import fs from 'node:fs';"
+        "const main = () => [count, all, old, fs, import.meta]; registry.register(main, 0); export { main, add }; export * as again from './dep.js'");
+    int modules = 0;
+    for (int i = 0; i < 20; i++) {
+        load_and_run("/app/main.js", "ns.main(); ns.add()");
+        CHECK(modules_of_the_realm() > 4);
+        reload();
+        if (!i)
+            modules = modules_of_the_realm();
+        CHECK(modules_of_the_realm() == modules && old_entries() == before && module_state(ctx)->old_meta_count == 0);
+    }
+    collect();
+    jobs();
+    CHECK(holds("told === 60"));
+}
+
+/// An answer that is still being made while its file is saved twice.
+static void an_old_closure_goes_on(void)
+{
+    reset();
+    file("/app/dep.js", ESM, "export let count = 0; export const add = () => ++count");
+    file("/app/inner.js", ESM, "export const deep = 'deep'; export * as dep from './dep.js'");
+    file("/app/main.js", ESM, "import { count, add } from './dep.js'; import * as all from './dep.js'; import * as inner from './inner.js';"
+        "export const kept = import.meta; export const meta = () => import.meta; export const read = () => [count, all.count].join(); export { add };"
+        "export const others = () => inner; export const again = () => import('./dep.js')");
+    file("/app/plain.js", ESM, "export const where = () => [import.meta.path, import.meta.dir, import.meta.url, typeof import.meta.require, import.meta === import.meta].join()");
+    load_and_run("/app/main.js", "globalThis.old = { meta: ns.meta, read: ns.read, add: ns.add, others: ns.others, again: ns.again, kept: ns.kept }; old.add()");
+    load_and_run("/app/plain.js", "globalThis.where = ns.where; globalThis.wasThere = where()");
+    reload();
+    CHECK(holds("old.read() === '1,1' && old.add() === 2 && old.read() === '2,2'"));
+    load_and_run("/app/main.js", "ns.add()");
+    reload();
+    collect();
+    CHECK(holds("old.read() === '2,2' && old.add() === 3 && old.read() === '3,3'"));
+    CHECK(holds("old.meta() === old.kept && old.meta().path === '/app/main.js' && old.meta().dir === '/app' && typeof old.meta().require === 'function'"));
+    CHECK(holds("where() === wasThere && wasThere.startsWith('/app/plain.js,/app,file:')"));
+    CHECK(holds("old.others().deep === 'deep' && old.others().dep.count === 3 && Object.keys(old.others()).join() === 'deep,dep'"));
+    js("keep(old.again())");
+    jobs();
+    CHECK(holds("ns.count === 0 && old.read() === '3,3'"));
+    js("ns = undefined");
+    collect();
+    reload();
+    CHECK(module_state(ctx)->old_meta_count == 2);
+    CHECK(holds("old.read() === '3,3' && old.meta() === old.kept && where() === wasThere"));
+    js("old = where = undefined");
+    collect();
+    reload();
+    collect();
+    reload();
+    CHECK(module_state(ctx)->old_meta_count == 0);
+}
+
+static void a_hundred_reloads_leave_nothing_behind(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import.meta.mark = 1; export const kept = import.meta; export const meta = () => import.meta");
+    load_and_run("/app/main.js", "globalThis.first = ns.meta; globalThis.firstMeta = ns.kept");
+    int most = 0, before = old_entries();
+    for (int i = 0; i < 100; i++) {
+        reload();
+        load_and_run("/app/main.js", "globalThis.last = ns.meta; last()");
+        collect();
+        most = max_int(most, module_state(ctx)->old_meta_count);
+    }
+    CHECK(most <= 3 && old_entries() == before);
+    CHECK(holds("first() === firstMeta && first().mark === 1 && last() !== firstMeta"));
+    js("first = firstMeta = last = undefined");
+}
+
+static void what_still_runs_or_loads_stays(void)
+{
+    reset();
+    reload();
+    int before = old_entries(), modules = modules_of_the_realm();
+    file("/app/main.js", ESM, "import { x } from './waits.js'; log.push('main', x)");
+    file("/app/waits.js", ESM, "import './done.js'; export const x = await new Promise(go => { globalThis.go = go }); log.push('waits', import.meta.path)");
+    file("/app/done.js", ESM, "log.push('done')");
+    load_and_run("/app/main.js", "0");
+    reload();
+    CHECK(old_entries() > before && holds("log.join() === 'done'"));
+    js("go(5)");
+    jobs();
+    CHECK(holds("log.join() === 'done,waits,/app/waits.js,main,5'"));
+    reload();
+    CHECK(old_entries() == before && modules_of_the_realm() == modules);
+
+    file_async("/app/late.js", ESM, "log.push('late')");
+    load_and_run("/app/late.js", "log.length = 0");
+    reload();
+    deliver(0);
+    jobs();
+    CHECK(holds("log.join() === 'late'"));
+    reload();
+    CHECK(old_entries() == before && modules_of_the_realm() == modules);
+
+    file("/app/broken.js", ESM, "import './done.js'; throw new Error('broken')");
+    file("/app/unlinked.js", ESM, "import { nothing } from './done.js'");
+    load_and_run("/app/broken.js", "0");
+    load_and_run("/app/unlinked.js", "0");
+    reload();
+    CHECK(old_entries() == before && modules_of_the_realm() == modules);
+    js("log.length = 0; delete globalThis.go");
+}
+
+/// Whatever else knows an old module: the promise of a plugin, a name that is still to come, a namespace that nobody has read.
+static void what_else_knows_an_old_module(void)
+{
+    reset();
+    reload();
+    int before = old_entries();
+    has_plugins = true;
+    js("globalThis.open = []; globalThis.thrown = undefined; plugin = key => key === '/app/slow.js' ? new Promise(go => { open.push(go) }) : undefined");
+    file("/app/slow.js", ESM, "log.push('disk')");
+    file("/app/main.js", ESM, "import './slow.js'; export const x = 1");
+    load_and_run("/app/main.js", "0");
+    require_from("/app/x.js");
+    js("try { require('./main.js') } catch (e) { thrown = e }");
+    CHECK(holds("open.length === 2"));
+    js("open[1]({ contents: 'log.push(2)', loader: 'js' })");
+    jobs();
+    reload();
+    CHECK(old_entries() > before);
+    js("open[0]({ contents: 'log.push(1)', loader: 'js' })");
+    jobs();
+    reload();
+    CHECK(old_entries() == before);
+    has_plugins = false;
+    js("plugin = open = thrown = undefined; delete globalThis.require");
+
+    const char *late = "export const kept = import.meta; export const meta = () => import.meta; export const here = () => new Error().stack";
+    file_async("/app/late.js", ESM, late);
+    load_and_run("/app/late.js", "0");
+    reload();
+    deliver(0);
+    js("globalThis.old = { kept: ns.kept, meta: ns.meta, here: ns.here }; ns = undefined");
+    reload();
+    file("/app/late.js", ESM, late);
+    for (int i = 0; i < 2; i++) {
+        load_and_run("/app/late.js", "globalThis.now = { kept: ns.kept, meta: ns.meta }");
+        CHECK(holds("now.meta() === now.kept && now.kept !== old.kept && old.meta() === old.kept && old.kept.path === now.kept.path && /late\\.js\\x01\\d+:/.test(old.here())"));
+        reload();
+    }
+
+    file("/app/again.js", ESM, "export * as p from 'node:process'; export const a = 1");
+    load_and_run("/app/again.js", "globalThis.unread = ns");
+    reload();
+    CHECK(holds("typeof unread.p.on === 'function' && unread.p.own !== undefined && unread.p.own === unread.p.default.own"));
+    js("globalThis.weak = new WeakMap");
+    file("/app/weak.js", ESM, "weak.set(import.meta, 7); export const read = () => weak.get(import.meta)");
+    load_and_run("/app/weak.js", "globalThis.read = ns.read");
+    reload();
+    CHECK(holds("read() === 7"));
+    js("old = now = unread = weak = read = undefined");
+}
+
+/// The test runner and mocks bring old modules back.
+static void who_brings_modules_back_keeps_them(void)
+{
+    reset();
+    reload();
+    int before = old_entries();
+    file("/app/main.js", ESM, "export const x = 1");
+    isBunTest = true;
+    load_and_run("/app/main.js", "0");
+    reload();
+    CHECK(old_entries() == before + 1);
+    isBunTest = false;
+    load_and_run("/app/main.js", "0");
+    JSValue key = JS_NewString(ctx, "/app/main.js");
+    bool is_stale;
+    JSModuleDef *definition = lk_module_linked(ctx, key, &is_stale);
+    CHECK(definition && !is_stale);
+    reload();
+    CHECK(old_entries() == before + 2);
+    CHECK(lk_module_rejoin(ctx, key, definition, JS_UNDEFINED) && lk_module_linked(ctx, key, &is_stale) == definition);
+    JS_FreeValue(ctx, key);
+    module_state(ctx)->keeps_old = false;
+    reload();
+    CHECK(old_entries() == before);
+}
+
 static void imports_commonjs(void)
 {
     reset();
@@ -3296,6 +3522,12 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "tells the inspector what a module is", tells_the_inspector_what_a_module_is },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
+    { "a reload lets go of the old copy", a_reload_lets_go_of_the_old_copy },
+    { "an old closure goes on", an_old_closure_goes_on },
+    { "a hundred reloads leave nothing behind", a_hundred_reloads_leave_nothing_behind },
+    { "what still runs or loads stays", what_still_runs_or_loads_stays },
+    { "what else knows an old module", what_else_knows_an_old_module },
+    { "who brings modules back keeps them", who_brings_modules_back_keeps_them },
     { "evicts the importers too", evicts_the_importers_too },
     { "keeps the importers outside of a test", keeps_the_importers_outside_of_a_test },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },

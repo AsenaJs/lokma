@@ -831,6 +831,10 @@ void lk_module_install(JSContext *ctx)
 {
 }
 
+void lk_module_let_go_of_old(JSContext *ctx)
+{
+}
+
 void lk_module_clear(JSContext *ctx)
 {
 }

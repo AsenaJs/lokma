@@ -121,6 +121,8 @@ typedef struct NodeVmRuntime {
     void *enclosing_handler_opaque;
     JSImportCallFunc *default_import;
     void *default_import_opaque;
+    JSImportMetaFunc *default_meta;
+    void *default_meta_opaque;
     JSDynamicCodeHooks default_hooks;
     void *default_hooks_opaque;
 } NodeVmRuntime;
@@ -971,7 +973,11 @@ static void node_vm_hook(JSContext *ctx)
         state->default_import_opaque = rt->import_call_opaque;
         JS_SetImportCallFunc(rt, node_vm_import_call, state);
     }
-    JS_SetImportMetaFunc(rt, node_vm_import_meta, NULL);
+    if (rt->import_meta != node_vm_import_meta) {
+        state->default_meta = rt->import_meta;
+        state->default_meta_opaque = rt->import_meta_opaque;
+        JS_SetImportMetaFunc(rt, node_vm_import_meta, NULL);
+    }
     if (rt->dynamic_code_hooks.ensure_can_compile != node_vm_ensure_can_compile) {
         state->default_hooks = rt->dynamic_code_hooks;
         state->default_hooks_opaque = rt->dynamic_code_hooks_opaque;
@@ -2977,8 +2983,10 @@ static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool i
 {
     LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
     LkInstance *instance = code && JS_IsObject(code->slots[NODE_VM_CODE_MODULE]) ? node_vm_module_of(ctx->rt, code->slots[NODE_VM_CODE_MODULE]) : NULL;
-    if (!instance)
-        return JS_UNDEFINED;
+    if (!instance) {
+        const NodeVmRuntime *state = node_vm_runtime(ctx->rt);
+        return state->default_meta ? state->default_meta(ctx, function, is_before_body, state->default_meta_opaque) : JS_UNDEFINED;
+    }
     JSContext *realm = node_vm_module_realm(ctx, instance);
     if (!JS_IsObject(instance->slots[NODE_VM_MODULE_META])) {
         JSValue made = JS_NewObjectProto(realm, JS_NULL);

@@ -102,7 +102,8 @@ bool lk_module_have_unfinished_importer(JSContext *ctx, JSValueConst one, JSValu
 bool lk_module_is_loading(JSContext *ctx, JSValueConst key);
 
 /// The ES module `key` if its variables exist. NULL if there is none, or with `is_stale` if there is one that has none
-/// yet, or several with different `type`s. It lives as long as the realm, evicted or not.
+/// yet, or several with different `type`s. It lives as long as the realm, evicted or not: lk_module_let_go_of_old() does nothing in a
+/// realm where this has been called.
 JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale);
 
 /// Whether the body of a linked module has yet to run and can run now. It would assign to what is written before.
