@@ -31,7 +31,8 @@ test("a build is a release unless it is asked to be a canary", () => {
   expect(toldToTheRuntime({ canary: true })[0]).toContain("IS_CANARY: bool = true;");
 });
 
-const isRelease = !Bun.version_with_sha.includes("-canary") && !Bun.version.includes("-debug");
+const versions = Bun.spawnSync([bunExe(), "-p", "Bun.version + Bun.version_with_sha"], { env: bunEnv }).stdout.toString();
+const isRelease = !/-(canary|debug)/.test(versions);
 
 test.skipIf(!isRelease)("an option of Bun.serve() that is called app is nothing special in a release", async () => {
   const program = `
