@@ -7,6 +7,8 @@ Each of these small programs tries one way into a part that `conditions.txt` can
 python3 src/lokma/cut/programs/run.py <lokma binary> --mark
 ```
 
+With `--minify` as well the short names that a minifier gives are tried: none of them may count as a word of a condition.
+
 A build that fails and a program that does not end are wrong in every case.
 
 One folder for each part of the table of conditions, `A/` to `E/`. In it the programs, as small as they are, and `cases.tsv` with one line for each case, separated by tabs:

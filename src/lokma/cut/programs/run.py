@@ -1,7 +1,8 @@
 """Runs the cases of the cut set against a Lokma binary, see README.md beside this file.
 
     . $LOKMA/tools/env.sh
-    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark] [--tsv <file>]
+    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark] [--minify]
+        [--tsv <file>]
 
 The tables and the programs of a part are read once, at the start, and each case runs on a copy of that in
 /tmp/lokma-read/cut-set/. Every program goes through `tools/limited run`. A case is compared with the stock `bun` by
@@ -23,6 +24,9 @@ database.
 
 A warning names each program whose file name holds a word that the conditions of the cut ask for and that the program
 itself does not hold: the bundle carries the file name, so that word keeps a part which the case may be meant to miss.
+
+With `--minify` every program is built that way too. Two cases expect something else then, see `MINIFIED`: the minifier
+gives a class that the program prints another name, and joins the parts of a module's name, so that the build sees it.
 
 Exit code 1 when a case is wrong.
 """
@@ -53,6 +57,7 @@ NO_DATABASE = {"DATABASE_URL": "postgres://u:p@127.0.0.1:1/d", "REDIS_URL": "red
 ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY)\w*URL")
 FOLDER_PREFIX = "lokma-cut-"
 REFUSAL = "which needs the command line of Bun"
+MINIFIED = {("B", "module-by-computed-name"): "same", ("D", "inspect"): "differs"}
 EXPECTED = ("same", "error", "refused", "red:same", "red:error")
 AT_ONCE = 4
 RUN_SECONDS = 10
@@ -111,10 +116,11 @@ def read_cases(parts):
 
 
 class Runner:
-    def __init__(self, lokma, bun, mark, root):
+    def __init__(self, lokma, bun, mark, minify, root):
         self.lokma = lokma
         self.bun = bun
         self.mark = mark
+        self.minify = minify
         self.root = root
         self.stock_answers = {}
         self.folders_lock = threading.Lock()
@@ -156,6 +162,7 @@ class Runner:
                 "build",
                 "--compile",
                 "--sealed",
+                *(["--minify"] if self.minify else []),
                 *[word for word in shlex.split(case.flags) if not word.startswith("./")],
                 "./" + case.program,
                 *[word for word in shlex.split(case.flags) if word.startswith("./")],
@@ -341,6 +348,7 @@ def main():
     parser.add_argument("--part", action="append", help="only this part, may be given more than once")
     parser.add_argument("--only", help="only the cases with this name")
     parser.add_argument("--mark", action="store_true", help="build with LOKMA_CUT=mark")
+    parser.add_argument("--minify", action="store_true", help="build with --minify")
     parser.add_argument("--tsv", help="write all results to this file")
     args = parser.parse_args()
 
@@ -365,9 +373,11 @@ def main():
                 sys.exit(f"no such part: {part}")
             shutil.copytree(SET / part, root / "parts" / part)
         cases = [c for c in read_cases(parts) if args.only in (None, c.name)]
+        if args.minify:
+            cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]
         if not cases:
             sys.exit("no case")
-        runner = Runner(lokma, bun, args.mark, root)
+        runner = Runner(lokma, bun, args.mark, args.minify, root)
         outcomes = []
         pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
         try:
