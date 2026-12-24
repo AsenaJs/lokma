@@ -397,11 +397,11 @@ fn find_kept_languages(tags: &[Box<[u8]>]) -> Result<bun_trim::KeptLanguages, bu
     })
 }
 
-/// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux x64 alone.
+/// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux alone.
 /// A build that does not ask gets the whole runtime.
 fn refuse_cut_without_tables(flag: &str) -> ! {
     Output::err_generic(
-        "{} is not there yet for this system: Lokma {} leaves out unused parts only on Linux x64. Without the flag the executable holds the whole runtime",
+        "{} is not there yet for this system: Lokma {} leaves out unused parts only on Linux. Without the flag the executable holds the whole runtime",
         (flag, bun_core::lokma_name::VERSION),
     );
     Global::exit(1);

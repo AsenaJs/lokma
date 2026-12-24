@@ -39,23 +39,23 @@ function missing(name) {
   if (usesMusl()) return musl();
   return (
     `lokma: the package with the program, ${name}@${version}, is not installed.\n` +
-    `It is an optional dependency of "lokma". An install with --omit=optional or --no-optional leaves it out,\n` +
+    `It is an optional dependency of "@asenajs/lokma". An install with --omit=optional or --no-optional leaves it out,\n` +
     `and so does a node_modules folder that was copied from another system.\n` +
-    `Install lokma again on this system, without that option.`
+    `Install @asenajs/lokma again on this system, without that option.`
   );
 }
 
 function mismatch(name, found) {
   return (
     `lokma: ${name} is version ${found}, but lokma is version ${version}.\n` +
-    `Install lokma again, so that both have the same version.`
+    `Install @asenajs/lokma again, so that both have the same version.`
   );
 }
 
 function damaged(name) {
   return (
     `lokma: this copy of lokma is damaged, its package.json does not name ${name}@${version}.\n` +
-    `Install lokma again.`
+    `Install @asenajs/lokma again.`
   );
 }
 
