@@ -1247,6 +1247,9 @@ static void replace_leaves_out_only_what_nobody_sees(void)
     CHECK(!replaces_plainly("'bench'", "/x/g", "'1234567$'") && !replaces_plainly("'bench'", "/x/g", "'12345678$'") && !replaces_plainly("'bench'", "/x/g", "'$'") && !replaces_plainly("'bench'", "/x/g", "'\\u20ac$'"));
     CHECK(replaces_plainly("'bench'", "/x/g", "'12345678'") && replaces_plainly("'bench'", "/x/g", "'123456789'") && replaces_plainly("'bench'", "/x/g", "''"));
     CHECK(holds("/[a-]*(?:\\b|$)/.exec('a-a-;')[0] === 'a-a' && /[a-]*(?:$|\\b)/.exec('a-a-;')[0] === 'a-a' && /[a-]*(?:$|(?=-))/.exec('a-a-;')[0] === 'a-a'"));
+    CHECK(holds("(() => { const pair = '\\u{1f600}', mixed = (pair + '\\u0436').repeat(20); return /.(?=x)/.exec(mixed + 'x')[0] === '\\u0436' && !/.(?=x)/.test(mixed) && /.(?=x)/u.exec(mixed + pair + 'x')[0] === pair"
+                " && /.(?=x)/.exec(mixed + pair + 'x')[0] === '\\ude00' && /[^\\u0436](?=x)/u.exec(mixed + 'x') === null && mixed.match(/[\\u0430-\\u044f]/gu).length === 20 && mixed.replace(/./gu, 'a') === 'a'.repeat(40)"
+                " && mixed.replace(/./g, 'a') === 'a'.repeat(60) && /.(?=x)/u.exec('\\ud83d'.repeat(9) + 'x')[0] === '\\ud83d' && (mixed + '\\u2028').match(/./gu).length === 40 && '\\u2028\\u2029\\u4e00'.search(/./) === 2; })()"));
     CHECK(holds("'aXbX'.replace(/X/g, '[$&]') === 'a[X]b[X]' && 'aXbX'.replace(/X/g, '123456789$&') === 'a123456789Xb123456789X'"));
     CHECK(holds("'X'.replace(/X/g, '') === '' && 'aX'.replace(/X/g, '-') === 'a-' && 'Xa'.replace(/X/g, '-') === '-a' && 'XX'.replace(/X/g, '--') === '----' && ''.replace(/X/g, '-') === ''"));
     CHECK(holds("'a\\xffb'.replace(/\\xff/g, '-') === 'a-b' && 'a\\0b'.replace(/\\0/g, '-') === 'a-b' && 'ab'.replace(/\\u0162/g, '-') === 'ab' && '\\u0162b'.replace(/b/g, '-') === '\\u0162-'"));
@@ -2172,6 +2175,38 @@ static void long_searches_can_be_stopped(void)
     js("delete globalThis.long; delete globalThis.wide");
 }
 
+/// The letters that fold into each other below 256 are written down in the search of an expression without the tables of cases. Here each letter is asked for each
+/// other one, alone, left out and as the first of a range, and the tables say what is right.
+static void a_search_knows_both_cases_of_each_letter(void)
+{
+    static const char *const forms[] = { "[\\x%02x\\x01]", "[^\\x%02x]", "[\\x%02x\\u0100]", "[\\x%02x-\\u0101]+$" };
+    int wrong = 0;
+    for (int flags = LRE_FLAG_IGNORECASE; flags <= (LRE_FLAG_IGNORECASE | LRE_FLAG_UNICODE); flags += LRE_FLAG_UNICODE) {
+        for (int form = 0; form < countof(forms); form++) {
+            for (uint32_t letter = 0; letter < 256; letter++) {
+                char source[32], error[64];
+                int size;
+                snprintf(source, sizeof(source), forms[form], letter);
+                uint8_t *code = lre_compile(&size, error, sizeof(error), source, strlen(source), flags, ctx);
+                CHECK(code != NULL);
+                bool takes[0x103] = { false };
+                for (uint32_t other = form == 3 ? letter : 0; other < (form == 3 ? 0x102 : 0x103); other++)
+                    if (form == 3 || other == letter || (form == 0 && other == 1) || (form == 2 && other == 0x100))
+                        takes[other] = true;
+                for (uint32_t c = 0; code && c < 256; c++) {
+                    uint8_t text = c, *capture[8];
+                    bool right = false;
+                    for (uint32_t other = 0; other < countof(takes) && !right; other++)
+                        right = takes[other] && lre_canonicalize(other, flags & LRE_FLAG_UNICODE) == lre_canonicalize(c, flags & LRE_FLAG_UNICODE);
+                    wrong += (lre_exec(capture, code, &text, 0, 1, 0, ctx) == 1) != (form == 1 ? !right : right);
+                }
+                js_free(ctx, code);
+            }
+        }
+    }
+    CHECK(wrong == 0);
+}
+
 static int refuses_to_end_extensions(JSContext *context, JSValueConst object)
 {
     return false;
@@ -2475,6 +2510,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "which expressions are shortened", which_expressions_are_shortened },
     { "expressions with many groups are shortened", expressions_with_many_groups_are_shortened },
     { "long searches can be stopped", long_searches_can_be_stopped },
+    { "a search knows both cases of each letter", a_search_knows_both_cases_of_each_letter },
     { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },

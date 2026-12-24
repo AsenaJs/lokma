@@ -2704,41 +2704,66 @@ enum { ABOVE_SPACE = 1, ABOVE_NO_SPACE = 2, ABOVE_LINE = 4, ABOVE_NO_LINE = 8, A
 
 enum { NEXT_MOST = 256, NEXT_END = 32, NEXT_END_IF = 64, NEXT_UNKNOWN = 128 };
 
-/// Adds the first 256 letters that a step takes, and says what it can take above them. Below 128 only the two cases of a letter fold into each other. With `i` and no `u` no letter above 127 folds into one below, with `u`
-/// only two do: into `k` and `s`.
-static no_inline small_code int lre_mark_letters(uint8_t map[32], const uint8_t *op, bool is_unicode)
+/// Sets the bits of the letters from `low` to `high`, both below 256.
+static inline void lre_mark(uint8_t map[32], uint32_t low, uint32_t high)
+{
+    const uint32_t first = low >> 3, last = high >> 3;
+    const uint8_t from = 255 << (low & 7), to = 255 >> (7 - (high & 7));
+    if (first == last) {
+        map[first] |= from & to;
+        return;
+    }
+    map[first] |= from;
+    map[last] |= to;
+    for (uint32_t i = first + 1; i < last; i++)
+        map[i] = 255;
+}
+
+/// Gives both cases of a letter the bit of the one that a set is written with: 32 letters from `upper` on and the 32 behind them, of which `pairs` says which have a second case.
+static inline void lre_mark_pairs(uint8_t map[32], uint32_t upper, uint32_t pairs, bool is_lower)
+{
+    const uint32_t big = get_u32(map + upper / 8), small = get_u32(map + upper / 8 + 4), both = (is_lower ? small : big) & pairs;
+    put_u32(map + upper / 8, (big & ~pairs) | both);
+    put_u32(map + upper / 8 + 4, (small & ~pairs) | both);
+}
+
+/// Adds the first 256 letters that a step takes, and says what it can take above them. A set with `i` holds letters of one case, with `u` the small ones. Below 256 the other case is 32
+/// away. Only two letters fold to one above 255: U+00B5, and without `u` U+00FF. With `i` and no `u` no letter above 127 folds into one below, with `u` only two do: into `k` and `s`.
+static no_inline int lre_mark_letters(uint8_t map[32], const uint8_t *op, bool is_unicode)
 {
     static const uint8_t spaces[] = { 10, 13, 9, 11, 12, 32, 160 };
     const bool folds = lre_folds(op);
-    uint32_t low, high = 0;
+    uint32_t low = 0, high = 0;
+    uint8_t part[32] = { 0 };
     if (*op >= REOP_dot && *op <= REOP_not_space) {
-        uint8_t part[32] = { 0 };
         for (int i = 0; i < (*op == REOP_any ? 0 : *op == REOP_dot ? 2 : 7); i++)
             part[spaces[i] >> 3] |= 1 << (spaces[i] & 7);
         for (int i = 0; i < 32; i++)
             map[i] |= *op == REOP_space ? part[i] : ~part[i];
         return *op == REOP_dot ? ABOVE_NO_LINE : *op == REOP_any ? ABOVE_ANY : *op == REOP_space ? ABOVE_SPACE : ABOVE_NO_SPACE;
     }
-    const uint32_t count = *op < REOP_range ? 1 : get_u16(op + 1), most = folds ? 128 : 256;
-    for (uint32_t i = 0; lre_interval(op, i, &low, &high) && low < most; i++)
-        for (uint32_t c = low; c <= high && c < most;) {
-            if (!folds && c % 8 == 0 && c + 7 <= high) {
-                map[c >> 3] = 255;
-                c += 8;
-                continue;
-            }
-            if (!folds || (uint32_t)lre_canonicalize(c, is_unicode) == c)
-                map[c >> 3] |= 1 << (c & 7);
-            if (folds && (uint32_t)lre_canonicalize(c ^ 32, is_unicode) == c)
-                map[(c ^ 32) >> 3] |= 1 << (c & 7);
-            c++;
-        }
+    const uint32_t count = *op < REOP_range ? 1 : get_u16(op + 1);
+    uint8_t *letters = folds ? part : map;
+    for (uint32_t i = 0; lre_interval(op, i, &low, &high) && low < 256; i++)
+        lre_mark(letters, low, min_uint32(high, 255));
     if (count > 0)
         lre_interval(op, count - 1, &low, &high);
-    for (uint32_t c = 128; folds && high >= 128 && c < 256; c++)
-        if (lre_takes(op, c, is_unicode))
-            map[c >> 3] |= 1 << (c & 7);
-    return high > (folds ? 127 : 255) || (folds && is_unicode && (lre_takes(op, 'k', true) || lre_takes(op, 's', true))) ? ABOVE_ANY : 0;
+    if (!folds)
+        return high > 255 ? ABOVE_ANY : 0;
+    lre_mark_pairs(part, 'A' - 1, 0x07fffffe, is_unicode);
+    lre_mark_pairs(part, 0xc0, 0x7f7fffff, is_unicode);
+    part[0xb5 >> 3] &= ~(1 << (0xb5 & 7));
+    if (!is_unicode)
+        part[0xff >> 3] &= 0x7f;
+    if (high > 255) {
+        if (lre_takes(op, 0xb5, is_unicode))
+            part[0xb5 >> 3] |= 1 << (0xb5 & 7);
+        if (lre_takes(op, 0xff, is_unicode))
+            part[0xff >> 3] |= 0x80;
+    }
+    for (int i = 0; i < 32; i++)
+        map[i] |= part[i];
+    return high > 127 || (is_unicode && ((part['k' >> 3] >> ('k' & 7) & 1) || (part['s' >> 3] >> ('s' & 7) & 1))) ? ABOVE_ANY : 0;
 }
 
 /// The letters that can be taken next from here on, and whether the end can come before one: `NEXT_END` if nothing is asked on the way but the end of the text
@@ -2902,6 +2927,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
 
     dbuf_init2(&s->byte_code, opaque, lre_bytecode_realloc);
     dbuf_init2(&s->group_names, opaque, lre_realloc);
+    dbuf_claim(&s->byte_code, 96 + 2 * buf_len);
 
     dbuf_put_u16(&s->byte_code, re_flags); /* first element is the flags */
     dbuf_put_u16(&s->byte_code, 0); /* second element is the number of captures */
@@ -3221,6 +3247,23 @@ static no_inline const uint8_t *lre_walk(REExecContext *s, const uint8_t *letter
     s->now = (LREStretch){ low, low + span, taken };
     s->other = other;
     return p;
+}
+
+/// One of the two stretches that the last walk with this set has left, if the letter lies in it. If not, `looks` has the set asked for it. Otherwise NULL.
+static inline const LREStretch *lre_remembered(REExecContext *s, const uint8_t *set, uint32_t c, bool looks)
+{
+    if (s->walked == set) {
+        if (likely(c - s->now.low <= s->now.high - s->now.low))
+            return &s->now;
+        if (c - s->other.low <= s->other.high - s->other.low)
+            return &s->other;
+    }
+    if (!looks)
+        return NULL;
+    s->other = s->walked == set ? s->now : (LREStretch){ UINT32_MAX, UINT32_MAX, false };
+    s->now = lre_stretch(set, c);
+    s->walked = set;
+    return &s->now;
 }
 
 /// A loop over one set takes letters as long as there are some. NULL is a stop, and `behind` says where the program goes on.
@@ -3907,9 +3950,19 @@ static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, co
                         goto done;
                     uint32_t next = is_wide ? *(const uint16_t *)p : *p;
                     bool is_sure = next < 256, is_there = is_sure ? lre_in_map(letters, next) : others && !walks;
-                    if (walks && !is_sure && !is_surrogate(next) && !folds && s->walked == begins && next - s->now.low <= s->now.high - s->now.low)
-                        is_sure = is_there = s->now.taken;
-                    if (!is_there && !(walks && !is_sure && !tried)) {
+                    bool is_known = is_sure || !walks || tried;
+                    if (walks && !is_sure && !folds && (s->walked == begins || is_one)) {
+                        if (is_surrogate(next)) {
+                            const uint8_t *behind = p;
+                            GET_CHAR(next, behind, s->cbuf_end, s->cbuf_type);
+                        }
+                        const LREStretch *stretch = lre_remembered(s, begins, next, is_one);
+                        if (stretch) {
+                            is_sure = is_there = stretch->taken;
+                            is_known = true;
+                        }
+                    }
+                    if (!is_there && is_known) {
                         p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, others, p);
                         if (!p) {
                             ret = LRE_RET_TIMEOUT;

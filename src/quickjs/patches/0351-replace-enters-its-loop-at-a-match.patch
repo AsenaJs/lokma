@@ -1,6 +1,40 @@
 --- a/libregexp.c
 +++ b/libregexp.c
-@@ -3793,23 +3793,38 @@
+@@ -3244,16 +3244,33 @@
+             return NULL;
+     }
+     s->walked = set;
+     s->now = (LREStretch){ low, low + span, taken };
+     s->other = other;
+     return p;
+ }
+ 
++/// One of the two stretches that the last walk with this set has left, if the letter lies in it. If not, `looks` has the set asked for it. Otherwise NULL.
++static inline const LREStretch *lre_remembered(REExecContext *s, const uint8_t *set, uint32_t c, bool looks)
++{
++    if (s->walked == set) {
++        if (likely(c - s->now.low <= s->now.high - s->now.low))
++            return &s->now;
++        if (c - s->other.low <= s->other.high - s->other.low)
++            return &s->other;
++    }
++    if (!looks)
++        return NULL;
++    s->other = s->walked == set ? s->now : (LREStretch){ UINT32_MAX, UINT32_MAX, false };
++    s->now = lre_stretch(set, c);
++    s->walked = set;
++    return &s->now;
++}
++
+ /// A loop over one set takes letters as long as there are some. NULL is a stop, and `behind` says where the program goes on.
+ static no_inline const uint8_t *lre_eat(REExecContext *s, const uint8_t *letters, const uint8_t *cptr)
+ {
+     if (s->cbuf_type == 0)
+         return lre_find_letter(s, letters, false, cptr);
+     return lre_walk(s, letters, s->program + get_u32(letters + LETTERS_SET), true, cptr);
+ }
+ 
+@@ -3819,23 +3836,38 @@
  #ifdef DUMP_EXEC
              printf("unknown opcode pc=%ld\n", pc - 1 - pc_start);
  #endif            
@@ -39,7 +73,7 @@
      s->is_unicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
      s->capture_count = lre_get_capture_count(bc_buf);
      s->cbuf = cbuf;
-@@ -3850,24 +3865,16 @@
+@@ -3876,24 +3908,16 @@
                  capture[0] = (uint8_t *)cptr;
                  ret = lre_exec_backtrack(s, capture, body + 1, cptr);
                  goto done;
@@ -64,6 +98,39 @@
                      const uint8_t *found = memchr(p, (int)ch, s->cbuf_end - p);
                      if (!found)
                          goto done;
+@@ -3921,19 +3945,29 @@
+                 while (*begins == REOP_save_start)
+                     begins += lre_op_size(begins);
+                 const bool walks = is_wide && others && lre_takes_a_letter(begins), folds = walks && lre_folds(begins);
+                 for (;;) {
+                     if (p >= s->cbuf_end)
+                         goto done;
+                     uint32_t next = is_wide ? *(const uint16_t *)p : *p;
+                     bool is_sure = next < 256, is_there = is_sure ? lre_in_map(letters, next) : others && !walks;
+-                    if (walks && !is_sure && !is_surrogate(next) && !folds && s->walked == begins && next - s->now.low <= s->now.high - s->now.low)
+-                        is_sure = is_there = s->now.taken;
+-                    if (!is_there && !(walks && !is_sure && !tried)) {
++                    bool is_known = is_sure || !walks || tried;
++                    if (walks && !is_sure && !folds && (s->walked == begins || is_one)) {
++                        if (is_surrogate(next)) {
++                            const uint8_t *behind = p;
++                            GET_CHAR(next, behind, s->cbuf_end, s->cbuf_type);
++                        }
++                        const LREStretch *stretch = lre_remembered(s, begins, next, is_one);
++                        if (stretch) {
++                            is_sure = is_there = stretch->taken;
++                            is_known = true;
++                        }
++                    }
++                    if (!is_there && is_known) {
+                         p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, others, p);
+                         if (!p) {
+                             ret = LRE_RET_TIMEOUT;
+                             goto done;
+                         }
+                         if (p >= s->cbuf_end)
+                             goto done;
+                         is_sure = walks || !is_wide || *(const uint16_t *)p < 256;
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -54620,26 +54620,33 @@
