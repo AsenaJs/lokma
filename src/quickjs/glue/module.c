@@ -7404,11 +7404,8 @@ static JSValue module_exports_of_namespace(JSContext *ctx, JSValueConst namespac
             module_swallow(ctx);
         if (exists > 0)
             js_free_desc(ctx, &known);
-        if (exists == 0) {
-            JSProperty *property = add_property(ctx, JS_VALUE_GET_OBJ(namespace), marker, JS_PROP_WRITABLE);
-            if (property)
-                property->u.value = JS_TRUE;
-        }
+        if (exists == 0)
+            JS_VALUE_GET_OBJ(namespace)->u.opaque = JS_VALUE_GET_OBJ(namespace);
     }
     JS_FreeAtom(ctx, marker);
     if (!JS_IsException(exports) && !JS_IsUndefined(exports) && !JS_IsNull(exports))
