@@ -146,8 +146,10 @@ impl Words {
                 self.add_global(b"Function", true);
                 self.evaluates_in_place |= name == b"eval";
             }
+            9 if matches!(name, b"fetch" | b"Bun.fetch") => {}
             9 => self.unread_options.push(name.into()),
             10 => self.add_language(name),
+            11 => {}
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
         }
     }

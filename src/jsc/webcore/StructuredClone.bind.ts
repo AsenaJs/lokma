@@ -7,6 +7,7 @@ const js = { returns: b.any, capability: "js", throws: true } as const;
 export const structuredClone = b.fn({
   args: { value: b.any.ifPassed, options: b.any },
   checksTermination: true,
+  removable: "StructuredClone",
   ...js,
 });
 const external = { ...js, feature: "ExternalSerializedValues" } as const;
@@ -20,5 +21,6 @@ export const CloneContext = b.enumeration({
 });
 export const structuredCloneAdvanced = b.fn({
   args: { value: b.any, transferList: b.jsArray, forTransfer: b.bool, forStorage: b.bool, context: CloneContext },
+  removable: "StructuredClone",
   ...js,
 });

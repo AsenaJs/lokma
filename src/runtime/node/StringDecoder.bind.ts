@@ -6,6 +6,7 @@ const decodes = { returns: b.string.local, invalidThis: "accept", configurable: 
 
 export const StringDecoder = b.class({
   rustPath: "crate::node::string_decoder::StringDecoder",
+  removable: "StringDecoder",
   jsType: "JSC::ObjectType",
   construct: { args: { encoding: b.any }, length: 0, ...js },
   call: { args: { encoding: b.any }, returns: b.object, invalidThis: "accept", ...js },
