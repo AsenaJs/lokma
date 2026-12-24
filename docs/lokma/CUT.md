@@ -23,6 +23,7 @@ Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 - The resolver and the transpiler, unless the program names `Bun.resolve`, `Bun.Transpiler`, `Bun.build` or `Bun.plugin`, or loads code that it makes from text.
 - Variants of functions for processors with AVX-512, in programs that name neither files nor network. They help with large data, and such a program has hardly any.
 - `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 9.8 MB instead of 3 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
+- `GET /bun:info` of a server in development, which needs the transpiler. The server answers with 501 and says so.
 - The reader of `BUN_OPTIONS`. A program that is started with this variable says so and ends. `--no-install` in it is ignored.
 
 `NODE_COMPILE_CACHE` has no effect in such a program: it has its bytecode already. The profiler (`--cpu-prof`) needs `--keep=build:options`.
