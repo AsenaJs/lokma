@@ -448,6 +448,75 @@ static void finalizes_the_externals_of_a_worker_that_ends(void)
     }
 }
 
+static char queue_log[24];
+
+static void log_with_instance_data(napi_env env, void *data, void *hint)
+{
+    char *log;
+    napi_get_instance_data(env, (void **)&log);
+    strcat(log, hint);
+}
+
+static void log_and_post(napi_env env, void *data, void *hint)
+{
+    log_with_instance_data(env, data, hint);
+    node_api_post_finalizer(env, log_with_instance_data, NULL, "p");
+}
+
+static void log_the_instance(napi_env env, void *data, void *hint)
+{
+    strcat(data, "i");
+    node_api_post_finalizer(env, log_with_instance_data, NULL, "!");
+}
+
+static void let_go(JSValue value)
+{
+    size_t mark = lk_scope_open(runtime);
+    JS_FreeValue(ctx, value);
+    lk_settle(runtime, mark);
+    lk_scope_close(runtime, mark);
+}
+
+static void let_go_of_one_of_each_kind(napi_env env)
+{
+    static char text[] = "a text of the addon", bytes[8];
+    napi_value value;
+    let_go(napi_external_new(ctx, env, NULL, log_with_instance_data, "e"));
+    size_t mark = lk_scope_open(runtime);
+    CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, log_with_instance_data, "s", &value, NULL) == napi_ok);
+    lk_scope_close(runtime, mark);
+    mark = lk_scope_open(runtime);
+    CHECK(napi_create_external_arraybuffer(env, bytes, sizeof(bytes), log_with_instance_data, "b", &value) == napi_ok);
+    lk_scope_close(runtime, mark);
+    CHECK(node_api_post_finalizer(env, log_with_instance_data, NULL, "o") == napi_ok);
+    napi_ref reference;
+    JSValue object = JS_NewObject(ctx);
+    CHECK(napi_add_finalizer(env, (napi_value)(uintptr_t)lk_peek(object), NULL, log_with_instance_data, "r", &reference) == napi_ok);
+    let_go(object);
+}
+
+/// A worker can end between the death of an object and the turn of the event loop that would run its finalizer. The finalizers that wait run before
+/// the one of the instance data, each once, and none runs after it.
+static void no_finalizer_waits_longer_than_the_instance_data(void)
+{
+    const napi_module module = { .nm_version = NAPI_VERSION_OF_PLAIN_MODULE, .nm_modname = "ends" };
+    napi_env env = napi_env_new(ctx, &module, "");
+    CHECK(napi_set_instance_data(env, queue_log, log_the_instance, NULL) == napi_ok);
+    let_go_of_one_of_each_kind(env);
+    CHECK(!strcmp(queue_log, ""));
+    run_queued();
+    CHECK(!strcmp(queue_log, "esbor"));
+    JSValue held = napi_external_new(ctx, env, NULL, log_with_instance_data, "!");
+    let_go_of_one_of_each_kind(env);
+    let_go(napi_external_new(ctx, env, NULL, log_and_post, "c"));
+    CHECK(!strcmp(queue_log, "esbor"));
+    NapiEnv__runFinalizers(env);
+    CHECK(!strcmp(queue_log, "esborresbocpi"));
+    let_go(held);
+    run_queued();
+    CHECK(!strcmp(queue_log, "esborresbocpi") && list_empty(&env->queued));
+}
+
 static void runs_hooks_and_finalizers_at_the_end(void)
 {
     void *library = dlopen(NAPI_TEST_ADDON, RTLD_LAZY | RTLD_NOLOAD);
@@ -487,4 +556,5 @@ RUN_TESTS(
     { "no string outlives the instance data", no_string_outlives_the_instance_data },
     { "an external that dies at the end is finalized at once", an_external_that_dies_at_the_end_is_finalized_at_once },
     { "finalizes the externals of a worker that ends", finalizes_the_externals_of_a_worker_that_ends },
+    { "no finalizer waits longer than the instance data", no_finalizer_waits_longer_than_the_instance_data },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })
