@@ -468,15 +468,16 @@ impl UpgradeCommand {
 
     #[cold]
     pub(crate) fn exec(ctx: Command::Context) -> crate::Result<()> {
-        super::lokma_commands::say_how_to_update();
         let args = bun_core::argv();
         if args.len() > 2 {
-            for arg in args.iter().skip(2) {
+            for arg in args.iter().skip(2 + bun_core::bun_options_argc()) {
                 if !strings::contains(arg, b"--") {
+                    let words = bun_core::lokma_name::help_text();
                     bun_core::pretty_error!(
                         "<r><red>error<r><d>:<r> This command updates Bun itself, and does not take package names.\n<blue>note<r><d>:<r> Use `bun update"
                     );
-                    for arg_err in args.iter().skip(2) {
+                    drop(words);
+                    for arg_err in args.iter().skip(2 + bun_core::bun_options_argc()) {
                         bun_core::pretty_error!(" {}", bstr::BStr::new(arg_err));
                     }
                     bun_core::pretty_errorln!("` instead.");
@@ -485,6 +486,7 @@ impl UpgradeCommand {
             }
         }
 
+        super::lokma_commands::say_how_to_update();
         let exit_code = Self::_exec(ctx).unwrap_or_else(|err| {
             bun_core::pretty_errorln!("<r><red>error<r><d>:<r> bun upgrade failed: {}", err.name());
             bun_core::note!(
