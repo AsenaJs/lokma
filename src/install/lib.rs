@@ -104,6 +104,7 @@ pub mod git_runner;
 pub mod hoisted_install;
 pub mod isolated_install;
 pub mod lifecycle_script_runner;
+pub mod lokma_links;
 pub mod migration;
 #[path = "PackageInstall.rs"]
 pub mod package_install;
