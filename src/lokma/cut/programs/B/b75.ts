@@ -1,5 +1,3 @@
-try {
-  Bun.resolveSync("./_nothing", "/");
-} catch (error: any) {
-  console.log(error.name);
-}
+const name = process.versions.bun ? "bun" : "node:os";
+const found = await import(name);
+console.log(typeof found);

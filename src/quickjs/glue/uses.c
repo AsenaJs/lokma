@@ -613,12 +613,27 @@ static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name)
 }
 
 /// The object of the global `process`, which is also what its module gives.
+static UsesValue uses_global(UsesReader *reader, const char *text)
+{
+    JSAtom name = JS_NewAtom(reader->ctx, text);
+    UsesValue global = uses_member(reader, USES_ROOT, name);
+    JS_FreeAtom(reader->ctx, name);
+    return global;
+}
+
 static UsesValue uses_process(UsesReader *reader)
 {
-    JSAtom name = JS_NewAtom(reader->ctx, "process");
-    UsesValue process = uses_member(reader, USES_ROOT, name);
-    JS_FreeAtom(reader->ctx, name);
-    return process;
+    return uses_global(reader, "process");
+}
+
+/// The global that a load of a module by the name `value` gives: `process`, and `Bun` for "bun". Anything else for any other name.
+static UsesValue uses_global_of_module(UsesReader *reader, UsesValue value)
+{
+    if (value.kind == USES_TEXT && uses_names_process(reader->ctx, reader->texts[value.index]))
+        return uses_process(reader);
+    if (value.kind == USES_TEXT && uses_atom_is(reader->ctx, reader->texts[value.index], "bun"))
+        return uses_global(reader, "Bun");
+    return uses_other();
 }
 
 /// What a place holds that got `a` first and `b` later. An object that may be there counts as being there, and so does a
@@ -948,9 +963,11 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
 
 static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue argument)
 {
-    if (function.kind == USES_PATH && uses_is_require(reader, function.index) && argument.kind == USES_TEXT
-        && uses_names_process(reader->ctx, reader->texts[argument.index]))
-        return uses_process(reader);
+    if (function.kind == USES_PATH && uses_is_require(reader, function.index)) {
+        UsesValue global = uses_global_of_module(reader, argument);
+        if (global.kind == USES_PATH)
+            return global;
+    }
     if (argument.kind == USES_FUNCTION && uses_is_get_prototype_of(reader, function))
         return argument;
     if (uses_path_is(reader, function, USES_ROOT, "Symbol"))
@@ -1712,8 +1729,7 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_import:
         uses_pop(walk);
         value = uses_pop(walk);
-        if (value.kind == USES_TEXT && uses_names_process(reader->ctx, reader->texts[value.index]))
-            uses_let_go(reader, uses_process(reader));
+        uses_let_go(reader, uses_global_of_module(reader, value));
         uses_note_module(reader, value, &reader->imports_any_module, &reader->any_import_at);
         uses_push(walk, uses_other());
         return true;

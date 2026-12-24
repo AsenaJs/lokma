@@ -859,7 +859,7 @@ static JSValue builtins_lazy(JSContext *ctx, JSValueConst this_value, int argc, 
         return JS_ThrowInternalError(ctx, "there is no native value %u", id);
     const LkNative *native = &lk_natives[id];
     if (!native->create && !native->function)
-        return JS_ThrowTypeError(ctx, "%s was left out of this executable", native->name);
+        return lk_throw_left_out(ctx, native->name, (int)strlen(native->name), strcmp(native->name, "bun") ? NULL : "g:Bun");
     if (native->create)
         return builtins_make(ctx, native->create);
     return lk_new_host_function(ctx, native->name, native->length, native->function, false);

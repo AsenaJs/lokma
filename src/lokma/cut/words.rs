@@ -225,8 +225,12 @@ impl Words {
         }
         let names_in_objects = self.names_in_objects(&texts);
         if self.loads_by_computed_name {
-            for name in names_in_objects.iter().filter(|name| has_prefix(name)) {
+            let is_bun = |name: &[u8]| name == b"bun";
+            for name in names_in_objects.iter().filter(|name| has_prefix(name) || is_bun(name)) {
                 self.add_module(name);
+            }
+            if texts.iter().any(|text| is_bun(text)) {
+                self.add_module(b"bun");
             }
         }
         self.runs_text |= self.loads_text_as_module(&texts);
@@ -361,8 +365,6 @@ impl Words {
             || self.has_one_of(&[b"i:worker_threads"]) && self.has_one_of(&[b"q:eval"])
     }
 
-    /// A text is the name of such an event, or code that is made from text quotes one.
-    /// The keys of the program's objects and classes, and those in its texts that look like JSON.
     /// The module of `import db from "./t.db" with { type: "sqlite" }` is a text of ours that opens the file
     /// (`lokma_data_files.rs`), so it needs the parser and `bun:sqlite`.
     fn add_database(&mut self, texts: &[Box<[u8]>]) {
@@ -373,6 +375,7 @@ impl Words {
         }
     }
 
+    /// The keys of the program's objects and classes, and those in its texts that look like JSON.
     fn names_in_objects(&mut self, texts: &[Box<[u8]>]) -> Vec<Box<[u8]>> {
         let is_json = |text: &&Box<[u8]>| matches!(text.trim_ascii_start().first(), Some(b'{' | b'['));
         let in_json = texts.iter().filter(is_json).flat_map(|text| code_text::quoted_names(text));
@@ -381,6 +384,7 @@ impl Words {
         names
     }
 
+    /// A text is the name of such an event, or code that is made from text quotes one.
     fn names_a_channel_event(&self, texts: &[Box<[u8]>]) -> bool {
         let is_event = |name: &[u8]| CHANNEL_EVENTS.contains(&name);
         let mut quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
@@ -453,6 +457,9 @@ impl Words {
         let name = without_node(name);
         self.runs_text |= matches!(name, b"vm" | b"worker_threads");
         self.loads_by_computed_name |= name == b"module";
+        if name == b"bun" {
+            self.add_global(b"Bun", false);
+        }
         self.add(b"i:", name);
     }
 
@@ -812,6 +819,16 @@ mod tests {
         assert!(says(&of("a", &[(TEXT, "s3://bucket/x")]), "q:s3"));
         assert!(says(&of("a", &[(KEY, "tls")]), "q:tls"));
         assert!(says(&of("function http2(){}", &[]), "q:http2"));
+    }
+
+    #[test]
+    fn a_name_that_may_be_bun_brings_the_object() {
+        const ANY_MODULE: (u32, &str) = (3, "");
+        assert!(says(&words(&[(2, "bun")]), "g:Bun"));
+        assert!(says(&words(&[ANY_MODULE, (TEXT, "bun")]), "g:Bun"));
+        assert!(says(&words(&[ANY_MODULE, (KEY, "bun")]), "g:Bun"));
+        assert!(!says(&words(&[ANY_MODULE, (TEXT, "bun")]), "p:Bun.*"));
+        assert!(!says(&words(&[(TEXT, "bun")]), "g:Bun"));
     }
 
     #[test]
