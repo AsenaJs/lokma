@@ -3042,6 +3042,16 @@ bool SnapshotFormat__forEachOfCollection(JSContext *ctx, LkValue value, LkValue 
     return true;
 }
 
+size_t BunTest__openScope(JSContext *ctx)
+{
+    return lk_scope_open(lk_runtime(ctx));
+}
+
+void BunTest__closeScope(JSContext *ctx, size_t mark)
+{
+    lk_scope_close(lk_runtime(ctx), mark);
+}
+
 static LkValue test_runner_builtin_module(JSContext *ctx, const char *name)
 {
     int32_t id = lk_builtin_module_id(name, strlen(name));
