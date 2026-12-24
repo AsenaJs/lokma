@@ -164,7 +164,6 @@ export interface Config {
   assertions: boolean;
   /** x64-only: target nehalem (no AVX). Default true on x64 — the only x64 build we ship. */
   baseline: boolean;
-  /** Default false with quickjs-ng, true otherwise. A canary has what a release of Bun leaves out: `app` of `Bun.serve()`, `bun:bake`, the conformance runners, and `-canary` in the version. */
   canary: boolean;
   /** MinSizeRel → optimize for size. */
   smol: boolean;
