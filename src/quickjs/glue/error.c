@@ -323,6 +323,17 @@ static bool error_has_text(JSValueConst v)
     return JS_IsString(v) && !JS_IsEmptyString(v);
 }
 
+/// The global object of any realm gets no `stack`, as in the stock Bun.
+static bool error_is_global_object(JSRuntime *rt, JSValueConst value)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        if (JS_VALUE_GET_PTR(list_entry(el, JSContext, link)->global_obj) == JS_VALUE_GET_PTR(value))
+            return true;
+    }
+    return false;
+}
+
 /// The name of a function in a stack: what the program sees without running a getter. Undefined if it has none.
 static JSValue error_function_name(JSContext *ctx, JSValueConst function)
 {
@@ -1035,6 +1046,9 @@ static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
 {
     if (frame->code_type == ERROR_CODE_EVAL || frame->code_type == ERROR_CODE_MODULE || frame->code_type == ERROR_CODE_GLOBAL)
         return JS_UNDEFINED;
+    const LkHostFunctionData *host = JS_GetOpaque(frame->function, lk_runtime(ctx)->host_function_class);
+    if (host && host->is_anonymous_in_stacks)
+        return JS_NewString(ctx, "anonymous");
     return frame->is_async ? error_waiting_name(ctx, frame->function) : error_function_name(ctx, frame->function);
 }
 
@@ -1716,6 +1730,20 @@ static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
     return result;
 }
 
+/// The realm whose `Object.prototype` is on the prototype chain of `object`, `ctx` when there is none. A proxy ends the chain.
+static JSContext *error_realm_of_object(JSContext *ctx, const JSObject *object)
+{
+    for (const JSObject *at = object->shape->proto; at; at = at->shape->proto) {
+        struct list_head *el;
+        list_for_each(el, &ctx->rt->context_list) {
+            JSContext *realm = list_entry(el, JSContext, link);
+            if (JS_IsObject(realm->class_proto[JS_CLASS_OBJECT]) && JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_OBJECT]) == at)
+                return realm;
+        }
+    }
+    return ctx;
+}
+
 static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValueConst target = argv[0];
@@ -1724,6 +1752,8 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
     size_t limit;
     if (!error_stack_limit(ctx, &limit) || !limit)
         limit = ERROR_DEFAULT_LIMIT;
+    if (error_is_global_object(ctx->rt, target))
+        return JS_UNDEFINED;
     ErrorWalk walk = error_walk_here(ctx, true);
     if (JS_IsObject(argv[1])) {
         while (walk.frame && !walk.is_async && !error_same_value(walk.frame->cur_func, argv[1]))
@@ -1741,7 +1771,7 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
         error_set_trace(ctx, target, holder, true);
         return JS_UNDEFINED;
     }
-    JSValue stack = error_compute_stack(ctx, target, error_trace_of(ctx->rt, holder), false);
+    JSValue stack = error_compute_stack(error_realm_of_object(ctx, JS_VALUE_GET_OBJ(target)), target, error_trace_of(ctx->rt, holder), false);
     JS_FreeValue(ctx, holder);
     if (JS_IsException(stack) || JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, stack, ERROR_HIDDEN | JS_PROP_THROW) < 0)
         return JS_EXCEPTION;

@@ -7502,14 +7502,15 @@ JSValue JS_NewObject(JSContext *ctx)
     return JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT);
 }
 
-static void js_function_set_properties(JSContext *ctx, JSValue func_obj,
-                                       JSAtom name, int len)
+static int js_function_set_properties(JSContext *ctx, JSValue func_obj,
+                                      JSAtom name, int len)
 {
     /* ES6 feature non compatible with ES5.1: length is configurable */
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, js_int32(len),
-                           JS_PROP_CONFIGURABLE);
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name,
-                           JS_AtomToString(ctx, name), JS_PROP_CONFIGURABLE);
+    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, js_int32(len),
+                               JS_PROP_CONFIGURABLE) < 0)
+        return -1;
+    return JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name,
+                                  JS_AtomToString(ctx, name), JS_PROP_CONFIGURABLE);
 }
 
 static bool js_class_has_bytecode(JSClassID class_id)
@@ -10135,6 +10136,8 @@ static JSValue js_throw_not_an_object(JSContext *ctx, JSValueConst val,
                                       JSAtom prop);
 static JSValue js_throw_not_an_object_text(JSContext *ctx, JSValueConst val,
                                            const char *text);
+static JSValue js_throw_no_member(JSContext *ctx, JSValueConst val,
+                                  JSValueConst key);
 static JSValue js_throw_not_iterable(JSContext *ctx, JSValueConst val);
 static JSValue js_throw_to_object(JSContext *ctx, JSValueConst val);
 static JSValue js_throw_invalid_right_side(JSContext *ctx, JSValueConst val,
@@ -10816,11 +10819,10 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     func = js_autoinit_func_table[js_autoinit_get_id(pr)];
     /* 'func' shall not modify the object properties 'pr' */
     val = func(realm, p, prop, pr->u.init.opaque);
-    js_autoinit_free(ctx->rt, pr);
-    prs->flags &= ~JS_PROP_TMASK;
-    pr->u.value = JS_UNDEFINED;
     if (JS_IsException(val))
         return -1;
+    js_autoinit_free(ctx->rt, pr);
+    prs->flags &= ~JS_PROP_TMASK;
     pr->u.value = val;
     return 0;
 }
@@ -20051,8 +20053,9 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
         if (JS_IsException(func_obj)) {
             goto fail;
         }
-        js_function_set_properties(ctx, func_obj, name_atom,
-                                   b->defined_arg_count);
+        if (js_function_set_properties(ctx, func_obj, name_atom,
+                                       b->defined_arg_count) < 0)
+            goto fail;
     }
 
     if (b->func_kind & JS_FUNC_GENERATOR) {
@@ -20067,16 +20070,18 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
         proto = JS_NewObjectProto(ctx, ctx->class_proto[proto_class_id]);
         if (JS_IsException(proto))
             goto fail;
-        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_prototype, proto,
-                               JS_PROP_WRITABLE);
+        if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_prototype, proto,
+                                   JS_PROP_WRITABLE) < 0)
+            goto fail;
     } else if (b->has_prototype) {
         /* add the 'prototype' property: delay instantiation to avoid
            creating cycles for every javascript function. The prototype
            object is created on the fly when first accessed */
         JS_SetConstructorBit(ctx, func_obj, true);
-        JS_DefineAutoInitProperty(ctx, func_obj, JS_ATOM_prototype,
-                                  JS_AUTOINIT_ID_PROTOTYPE, NULL,
-                                  JS_PROP_WRITABLE);
+        if (JS_DefineAutoInitProperty(ctx, func_obj, JS_ATOM_prototype,
+                                      JS_AUTOINIT_ID_PROTOTYPE, NULL,
+                                      JS_PROP_WRITABLE) < 0)
+            goto fail;
     }
     return func_obj;
  fail:
@@ -23306,7 +23311,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             /* must be tested first */
             if (unlikely(JS_IsUndefined(sp[-2]) || JS_IsNull(sp[-2]))) {
                 sf->cur_pc = pc;
-                js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
+                js_throw_no_member(ctx, sp[-2], sp[-1]);
                 goto exception;
             }
             switch (JS_VALUE_GET_TAG(sp[-1])) {
@@ -25909,6 +25914,16 @@ static JSValue js_throw_evaluating(JSContext *ctx, const char *text)
     dbuf_putstr(&message, text);
     js_find_throw_site(ctx, &site);
     return js_throw_evaluating_site(ctx, &message, &site);
+}
+
+/// For `val[key] op= x`, `val[key]++` and the like where `val` is `undefined` or `null`. A symbol is never a key that
+/// the source spells out, and JavaScriptCore names neither side of one that is made at run time.
+static JSValue js_throw_no_member(JSContext *ctx, JSValueConst val,
+                                  JSValueConst key)
+{
+    if (JS_VALUE_GET_TAG(key) == JS_TAG_SYMBOL)
+        return JS_ThrowTypeError(ctx, "Cannot access property of undefined or null");
+    return js_throw_not_an_object(ctx, val, JS_ATOM_NULL);
 }
 
 /// `prop` is the property that was asked for, or JS_ATOM_NULL.

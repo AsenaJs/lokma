@@ -8,6 +8,18 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 
 static LkCallFrame nothing;
 
+static uint8_t code_generation;
+
+uint8_t Bun__codeGenerationFromStrings(void)
+{
+    return code_generation;
+}
+
+LkValue Bun__createCodeGenerationFromStringsError(JSContext *context)
+{
+    return LK_TRUE;
+}
+
 static void nobody_listens(void)
 {
     BunString text = { 0 };
@@ -51,6 +63,13 @@ static void inspector_open_throws_what_the_module_prints(void)
     CHECK(holds("thrown.message === 'Failed to start inspector: Lokma has no debugger, quickjs-ng cannot step through code'"));
 }
 
+static void inspector_open_gives_the_refusal_of_code_from_strings(void)
+{
+    code_generation = 2;
+    CHECK(jsFunction_openNodeInspector(ctx, &nothing) == LK_TRUE);
+    code_generation = 0;
+}
+
 static void there_is_no_server(void)
 {
     CHECK(jsFunction_closeNodeInspector(ctx, &nothing) == LK_UNDEFINED);
@@ -62,4 +81,5 @@ RUN_TESTS(
     { "nobody listens", nobody_listens },
     { "no debugger starts", no_debugger_starts },
     { "inspector.open() throws what the module prints", inspector_open_throws_what_the_module_prints },
-    { "there is no server", there_is_no_server })
+    { "there is no server", there_is_no_server },
+    { "inspector.open() gives the refusal of code from strings", inspector_open_gives_the_refusal_of_code_from_strings })

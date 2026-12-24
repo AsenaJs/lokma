@@ -1434,10 +1434,19 @@ static void memory_is_counted(void)
 {
     ProcessHeapUsage before;
     ProcessHeapUsage after;
+    vm_runtime(rt)->used_at_collection = 0;
     Bun__Process__heapUsage(ctx, &before);
+    CHECK(before.used == before.total);
+    size_t collected = JSC__VM__runGC(rt, true);
+    Bun__Process__heapUsage(ctx, &before);
+    CHECK(before.used == collected);
     js("globalThis.kept = [new ArrayBuffer(1 << 20), new Uint8Array(4096), new SharedArrayBuffer(16)]");
     Bun__Process__heapUsage(ctx, &after);
     CHECK(after.array_buffers - before.array_buffers == (1 << 20) + 4096 + 16);
+    CHECK(after.used == collected);
+    JSC__VM__runGC(rt, true);
+    Bun__Process__heapUsage(ctx, &after);
+    CHECK(after.used >= collected + (1 << 20));
     CHECK(before.used > 0 && before.total >= before.used && after.total >= after.used);
     size_t resident = 0;
     size_t peak = 0;

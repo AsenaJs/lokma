@@ -1780,6 +1780,90 @@ static void numbers_are_those_of_bun(void)
     CHECK(holds("Math.hypot(NaN, 1, -Infinity) === Infinity && Number.isNaN(Math.hypot(1, NaN, 2)) && (() => { const seen = []; try { Math.hypot({ valueOf() { seen.push(1); return NaN } }, { valueOf() { throw seen } }) } catch (error) { return error.length === 1 } })()"));
 }
 
+static void collect_before_the_next_birth(JSRuntime *runtime, bool is_done)
+{
+    if (is_done)
+        runtime->malloc_gc_threshold = 0;
+}
+
+/// Calls `source` with every room from nothing to enough, with a collection at each birth. Whatever it gives has to hold
+/// `property`, and once there is room it has to give something.
+static int holds_in_every_room(const char *source, const char *property)
+{
+    JSValue work = JS_Eval(ctx, source, strlen(source), "work.js", JS_EVAL_TYPE_GLOBAL);
+    int refused = 0, given = 0;
+    size_t threshold = rt->malloc_gc_threshold;
+    JS_SetCollectionHook(rt, collect_before_the_next_birth);
+    rt->malloc_gc_threshold = 0;
+    for (int room = 0; room < 14000; room += room < 3000 ? 7 : 97) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue result = JS_Call(ctx, work, JS_UNDEFINED, 0, NULL);
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(result)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            refused++;
+            continue;
+        }
+        CHECK(!JS_HasException(ctx));
+        JSValue value = JS_GetPropertyStr(ctx, result, property);
+        CHECK(!JS_IsUndefined(value) && !JS_IsException(value));
+        JS_FreeValue(ctx, value);
+        JS_FreeValue(ctx, result);
+        given++;
+    }
+    JS_SetCollectionHook(rt, NULL);
+    rt->malloc_gc_threshold = threshold;
+    CHECK(given > 0);
+    JS_FreeValue(ctx, work);
+    return refused;
+}
+
+static void no_function_is_given_out_without_its_parts(void)
+{
+    int refused = holds_in_every_room("(() => function F() {})", "prototype");
+    refused += holds_in_every_room("(() => function* G() {})", "prototype");
+    refused += holds_in_every_room("(() => async function A() {})", "name");
+    CHECK(refused > 0);
+}
+
+static void what_is_made_at_first_use_is_made_later_if_there_is_no_room(void)
+{
+    static const char source[] = "(function F() {})";
+    int refused = 0;
+    size_t threshold = rt->malloc_gc_threshold;
+    JS_SetCollectionHook(rt, collect_before_the_next_birth);
+    for (int room = 0; room < 14000; room += room < 3000 ? 7 : 97) {
+        JSValue function = JS_Eval(ctx, source, strlen(source), "work.js", JS_EVAL_TYPE_GLOBAL);
+        rt->malloc_gc_threshold = 0;
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue first = JS_GetPropertyStr(ctx, function, "prototype");
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(first)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            refused++;
+        }
+        JSValue again = JS_GetPropertyStr(ctx, function, "prototype");
+        CHECK(JS_IsObject(again));
+        JS_FreeValue(ctx, again);
+        JS_FreeValue(ctx, first);
+        JS_FreeValue(ctx, function);
+    }
+    JS_SetCollectionHook(rt, NULL);
+    rt->malloc_gc_threshold = threshold;
+    CHECK(refused > 0);
+}
+
+static void a_symbol_key_of_nothing_names_no_side(void)
+{
+    js("globalThis.message = f => { try { f() } catch (e) { return e.message } }; globalThis.key = Symbol('k'); globalThis.none = undefined");
+    CHECK(holds("[() => { none[key] |= 1 }, () => { none[key] += 1 }, () => { none[key]++ }, () => { --none[key] }, () => { none[key] ||= 1 }, () => { null[key] &= 1 }]"
+                ".every(f => message(f) === 'Cannot access property of undefined or null')"));
+    CHECK(holds("message(() => { none['a' + 'b'] += 1 }).includes('is not an object') && message(() => { none[key] }).includes('is not an object')"));
+    CHECK(holds("message(() => { none[key] = 1 }).includes('is not an object')"));
+    js("for (let i = 0; i < 3; i++) globalThis.fromLoop = message(() => { none[key] |= 1 })");
+    CHECK(holds("fromLoop === 'Cannot access property of undefined or null'"));
+}
+
 static void a_length_that_cannot_be_written_is_not_read(void)
 {
     CHECK(holds("[Infinity, -1, 'x', 5].every(length => { const frozen = Object.freeze([1, 2]); frozen.length = length; return frozen.length === 2 && !Reflect.set(frozen, 'length', length) })"));
@@ -1790,6 +1874,9 @@ static void a_length_that_cannot_be_written_is_not_read(void)
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
+    { "a symbol key of nothing names no side", a_symbol_key_of_nothing_names_no_side },
+    { "no function is given out without its parts", no_function_is_given_out_without_its_parts },
+    { "what is made at first use is made later if there is no room", what_is_made_at_first_use_is_made_later_if_there_is_no_room },
     { "local time is right around a change", local_time_is_right_around_a_change },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },

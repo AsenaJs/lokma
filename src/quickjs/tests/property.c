@@ -386,6 +386,24 @@ static void forgets_names_that_nobody_holds(void)
     js("many = undefined");
 }
 
+static void reads_a_long_name_once(void)
+{
+    LkValue object = js("({ ['n'.repeat(5000)]: 7, short: 1 })");
+    PropertyNames *names = JSC__JSObject__ownKeys(object, ctx);
+    LkStringImpl *const *all = JSC__PropertyNameArray__names(names).ptr;
+    PropertyCache *cache = property_cache(rt);
+    for (int round = 0; round < 2; round++)
+        CHECK(matches("value === 7", JSC__JSObject__getOwnPropertyByImpl(object, ctx, all[0])));
+    size_t kept = 0;
+    for (int i = 0; i < PROPERTY_IMPL_CACHE; i++)
+        kept += cache->impl_atoms[i].atom && cache->impl_atoms[i].impl == all[0];
+    CHECK(kept == 1);
+    CHECK(matches("value === 1", JSC__JSObject__getOwnPropertyByImpl(object, ctx, all[1])));
+    for (int i = 0; i < PROPERTY_IMPL_CACHE; i++)
+        CHECK(!cache->impl_atoms[i].atom || cache->impl_atoms[i].impl != all[1]);
+    JSC__PropertyNameArray__deref(names);
+}
+
 static void reads_properties(void)
 {
     LkValue object = js("globalThis.reads = 0; globalThis.object = Object.create({ method: 'inherited', far: 'far' });"
@@ -1061,6 +1079,7 @@ int main(void)
         { "lists names that are no index", lists_names_that_are_no_index },
         { "lists enumerable keys of both kinds and reads them", lists_enumerable_keys_of_both_kinds_and_reads_them },
     { "forgets names that nobody holds", forgets_names_that_nobody_holds },
+        { "reads a long name once", reads_a_long_name_once },
         { "reads properties", reads_properties },
         { "reads builtin names", reads_builtin_names },
         { "reads unless the object prototype was polluted", reads_unless_the_object_prototype_was_polluted },

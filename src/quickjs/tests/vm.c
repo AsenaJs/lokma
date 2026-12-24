@@ -3,6 +3,7 @@
 #include "../glue/vm.c"
 
 #include <pthread.h>
+#include <sys/stat.h>
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -1061,6 +1062,56 @@ static void microtasks_and_errors(void)
     CHECK(noted("report rejections;release 7;"));
 }
 
+#ifdef __linux__
+static void write_group_file(const char *root, const char *name, const char *text)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", root, name);
+    for (char *slash = path + strlen(root) + 1; (slash = strchr(slash, '/')); slash++) {
+        *slash = 0;
+        mkdir(path, 0700);
+        *slash = '/';
+    }
+    FILE *file = fopen(path, "w");
+    CHECK(file && fputs(text, file) >= 0 && !fclose(file));
+}
+
+static void reads_the_limits_of_control_groups(void)
+{
+    static const struct {
+        const char *groups;
+        const char *files[8];
+        long long processors, memory;
+    } cases[] = {
+        { "0::/\n", { "cpu.max", "200000 100000\n", "memory.max", "1024\n" }, 2, 1024 },
+        { "0::/a/b\n", { "a/cpu.max", "100000 100000\n", "a/b/cpu.max", "max 100000\n", "a/memory.max", "2048\n", "a/b/memory.max", "max\n" }, 1, 2048 },
+        { "5:cpu,cpuacct:/a\n4:memory:/a\n1:name=systemd:/a\n",
+            { "cpu/a/cpu.cfs_quota_us", "300000\n", "cpu/a/cpu.cfs_period_us", "100000\n", "memory/a/memory.limit_in_bytes", "4096\n" }, 3, 4096 },
+        { "5:cpu,cpuacct:/a\n4:memory:/a\n0::/a\n",
+            { "cpu/a/cpu.cfs_quota_us", "300000\n", "cpu/a/cpu.cfs_period_us", "100000\n", "memory/a/memory.limit_in_bytes", "4096\n" }, 3, 4096 },
+        { "3:cpu,cpuacct,memory:/a\n0::/a\n",
+            { "cpu/cpu.cfs_quota_us", "50000\n", "cpu/cpu.cfs_period_us", "100000\n", "memory/memory.limit_in_bytes", "512\n" }, 1, 512 },
+        { "1:name=systemd:/\n0::/a\n", { "a/cpu.max", "100000 100000\n", "a/memory.max", "8192\n" }, 1, 8192 },
+        { "0::/a\n", { "a/cpu.max", "max 100000\n", "a/memory.max", "max\n" }, 0, 0 },
+    };
+    const char *temporary = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+    for (size_t i = 0; i < countof(cases); i++) {
+        char root[256], groups[300], command[300];
+        snprintf(root, sizeof(root), "%s/lokma-groups-XXXXXX", temporary);
+        CHECK(mkdtemp(root));
+        for (size_t file = 0; file < countof(cases[i].files) && cases[i].files[file]; file += 2)
+            write_group_file(root, cases[i].files[file], cases[i].files[file + 1]);
+        write_group_file(root, "groups", cases[i].groups);
+        snprintf(groups, sizeof(groups), "%s/groups", root);
+        CHECK(vm_lowest_limit(groups, root, "cpu", vm_processor_limit) == cases[i].processors);
+        CHECK(vm_lowest_limit(groups, root, "memory", vm_memory_limit) == cases[i].memory);
+        snprintf(command, sizeof(command), "rm -r '%s'", root);
+        CHECK(!system(command));
+    }
+    CHECK(lk_ram_size() > 0 && lk_ram_size() <= (size_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE));
+}
+#endif
+
 static void navigator_describes_the_machine(void)
 {
     CHECK(holds("navigator.userAgent === 'Bun/1.2.3' && navigator.hardwareConcurrency > 0"));
@@ -1774,6 +1825,9 @@ static const LkTest tests[] = {
     { "natives do not see what the program does", natives_do_not_see_what_the_program_does },
     { "base64", base64 },
     { "microtasks and errors", microtasks_and_errors },
+#ifdef __linux__
+    { "reads the limits of control groups", reads_the_limits_of_control_groups },
+#endif
     { "navigator describes the machine", navigator_describes_the_machine },
     { "crypto is what Rust makes", crypto_is_what_rust_makes },
     { "objects of the realm outlive their names", objects_of_the_realm_outlive_their_names },

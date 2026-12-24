@@ -1792,7 +1792,7 @@ HELPER(to_propkey)
     JSValue v;
     AFTER(0);
     if (pc[0] == OP_to_propkey2 && (JS_IsUndefined(sp[-2]) || JS_IsNull(sp[-2]))) {
-        js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
+        js_throw_no_member(ctx, sp[-2], sp[-1]);
         return 1;
     }
     if (tag == JS_TAG_INT || tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE || tag == JS_TAG_SYMBOL)

@@ -354,25 +354,16 @@ static JSValue node_module_constants(JSContext *ctx)
     return constants;
 }
 
-static LkValue node_module_get_require(JSContext *ctx, LkCallFrame *frame)
-{
-    return lk_own(ctx, lk_module_overridable_require(ctx));
-}
-
-static LkValue node_module_set_require(JSContext *ctx, LkCallFrame *frame)
-{
-    lk_module_set_overridable_require(ctx, node_module_argument(frame, 0));
-    return LK_UNDEFINED;
-}
-
 static JSValue node_module_prototype(JSContext *ctx)
 {
     JSValue prototype = JS_NewObject(ctx);
     if (JS_IsException(prototype))
         return prototype;
-    if (node_module_define_accessor(ctx, prototype, "require", node_module_get_require, node_module_set_require, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)
-        && node_module_define(ctx, prototype, "_compile", lk_module_compile_function(ctx)))
+    if (node_module_define(ctx, prototype, "require", lk_module_overridable_require(ctx))
+        && node_module_define(ctx, prototype, "_compile", lk_module_compile_function(ctx))) {
+        lk_module_set_constructor_prototype(ctx, prototype);
         return prototype;
+    }
     JS_FreeValue(ctx, prototype);
     return JS_EXCEPTION;
 }

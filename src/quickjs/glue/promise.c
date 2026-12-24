@@ -33,10 +33,14 @@ typedef struct PromiseRejection {
     JSValue async_context;
 } PromiseRejection;
 
+/// The rejections that wait before the handled ones among them are dropped. After that it takes twice as many as were left.
+#define PROMISE_REJECTIONS_BEFORE_A_SWEEP 64
+
 typedef struct PromiseRejections {
     PromiseRejection *entries;
     size_t length;
     size_t capacity;
+    size_t sweep_at;
 } PromiseRejections;
 
 typedef struct PromiseState {
@@ -691,6 +695,7 @@ static PromiseRejections promise_rejections_take_unhandled(JSRuntime *rt, Promis
     for (size_t i = mark; i < list->length; i++)
         promise_rejections_append(promise_is_handled(&list->entries[i]) ? &handled : &taken, list->entries[i]);
     list->length = mark;
+    list->sweep_at = 0;
     promise_rejections_clear(rt, &handled);
     return taken;
 }
@@ -707,11 +712,10 @@ static void promise_rejections_put_first(PromiseRejections *list, PromiseRejecti
 static void promise_was_rejected(JSContext *ctx, PromiseState *state, JSValueConst promise)
 {
     PromiseRejections *list = &state->rejected;
-    if (list->length == list->capacity && list->capacity >= 64) {
+    if (list->length >= PROMISE_REJECTIONS_BEFORE_A_SWEEP && list->length >= list->sweep_at) {
         PromiseRejections unhandled = promise_rejections_take_unhandled(ctx->rt, list, 0);
         promise_rejections_put_first(list, unhandled);
-        if (list->length > list->capacity / 2)
-            promise_rejections_reserve(list, list->capacity * 2);
+        list->sweep_at = 2 * list->length;
     }
     LkValue owner = state->graphs ? state->graphs->rejecting(ctx) : LK_NULL;
     promise_rejections_append(list, (PromiseRejection){

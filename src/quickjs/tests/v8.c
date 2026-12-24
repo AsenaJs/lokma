@@ -27,6 +27,10 @@ void lk_module_each_field(JSRuntime *engine, JSValueConst value, void (*edge)(vo
 {
 }
 
+void lk_module_each_child(JSRuntime *engine, JSValueConst value, void (*child)(void *opaque, JSValueConst value), void *opaque)
+{
+}
+
 static void *event_loop = &event_loop;
 
 void *Bun__VirtualMachine__uvLoop(void *bun_vm)

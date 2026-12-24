@@ -274,6 +274,7 @@ typedef struct VmRuntime {
     uint32_t patience;
     uint32_t small_collections;
     size_t used_after_collection;
+    size_t used_at_collection;
     size_t allowance;
     size_t extra;
     size_t threshold;
@@ -1031,6 +1032,7 @@ static void vm_collect(JSRuntime *rt)
     lk_scope_close(runtime, mark);
     vm_give_back_stack(rt);
     vm_begin_cycle(rt, vm);
+    vm->used_at_collection = vm->used_after_collection;
     if (unlikely(lk_collection_observer))
         lk_collection_observer(rt, true);
     if (unlikely(lk_addon_collection_observer))
@@ -1041,8 +1043,10 @@ static void vm_collect(JSRuntime *rt)
 static VmRuntime *vm_current_cycle(JSRuntime *rt)
 {
     VmRuntime *vm = vm_runtime(rt);
-    if (rt->malloc_gc_threshold != vm->threshold)
+    if (rt->malloc_gc_threshold != vm->threshold) {
         vm_begin_cycle(rt, vm);
+        vm->used_at_collection = vm->used_after_collection;
+    }
     return vm;
 }
 
@@ -1058,6 +1062,7 @@ static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
     lk_scope_close(runtime, mark);
     vm->small_collections++;
     vm->extra = 0;
+    vm->used_at_collection = vm_used(rt);
     return true;
 }
 
@@ -1196,7 +1201,14 @@ size_t JSC__VM__runGC(JSRuntime *rt, bool sync)
 {
     JSC__VM__releaseWeakRefs(rt);
     vm_collect(rt);
-    return vm_used(rt);
+    return vm_runtime(rt)->used_at_collection = lk_vm_heap_size(rt);
+}
+
+/// What `process.memoryUsage().heapUsed` reports: the size that the last collection left, 0 before the first. One that
+/// was asked for counts the external memory too. Of the engine's own collections of young objects none is seen.
+size_t lk_vm_used_at_collection(JSRuntime *rt)
+{
+    return vm_current_cycle(rt)->used_at_collection;
 }
 
 /// A request without `full` gets a collection of the young objects. Where that is not possible, one that the garbage collection
@@ -1637,48 +1649,115 @@ static LkValue vm_btoa(JSContext *ctx, LkCallFrame *frame)
 }
 
 #ifdef __linux__
-static bool vm_read_line(const char *path, const char *prefix, char *line, size_t size)
+static bool vm_read_line(const char *directory, const char *name, char *line, size_t size)
 {
+    char path[4600];
+    snprintf(path, sizeof(path), "%s/%s", directory, name);
     FILE *file = fopen(path, "re");
     if (!file)
         return false;
-    bool found = false;
-    while (!found && fgets(line, size, file))
-        found = !strncmp(line, prefix, strlen(prefix));
+    bool found = fgets(line, size, file);
     fclose(file);
-    if (found)
-        line[strcspn(line, "\n")] = 0;
     return found;
 }
 
-static int vm_processors_of_quota(void)
+static bool vm_list_has(const char *list, const char *name)
 {
-    char line[1024], path[1200];
-    long long quota = -1, period = 0;
-    if (vm_read_line("/proc/self/cgroup", "0::/", line, sizeof(line))) {
-        char *slash;
-        int fewest = 0;
-        while ((slash = strrchr(line, '/'))) {
-            char limit[128];
-            snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max", line + strlen("0::"));
-            if (vm_read_line(path, "", limit, sizeof(limit)) && sscanf(limit, "%lld %lld", &quota, &period) == 2 && quota > 0 && period > 0) {
-                int processors = quota / period > 0 ? quota / period : 1;
-                if (!fewest || processors < fewest)
-                    fewest = processors;
-            }
-            *slash = 0;
-        }
-        return fewest;
+    size_t length = strlen(name);
+    for (;;) {
+        if (!strncmp(list, name, length) && (!list[length] || list[length] == ','))
+            return true;
+        if (!(list = strchr(list, ',')))
+            return false;
+        list++;
     }
-    if (vm_read_line("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "", line, sizeof(line)))
-        quota = atoll(line);
-    if (vm_read_line("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "", line, sizeof(line)))
-        period = atoll(line);
+}
+
+/// The limit that the files of one control group set, 0 if they set none. `unified` is true for cgroup v2.
+typedef long long VmGroupLimit(const char *directory, bool unified);
+
+/// The lowest limit of this process's control groups and of those above them, 0 if there is none. `groups` has the lines of
+/// `/proc/self/cgroup`, such as `0::/a` for cgroup v2 and `4:cpu,cpuacct:/a` for v1, and `mounted` stands for `/sys/fs/cgroup`.
+/// A host can have both versions, so each line counts.
+static long long vm_lowest_limit(const char *groups, const char *mounted, const char *controller, VmGroupLimit *limit_of)
+{
+    FILE *file = fopen(groups, "re");
+    if (!file)
+        return 0;
+    long long lowest = 0;
+    char line[4096], directory[4400];
+    while (fgets(line, sizeof(line), file)) {
+        line[strcspn(line, "\n")] = 0;
+        char *controllers = strchr(line, ':');
+        char *group = controllers ? strchr(controllers + 1, ':') : NULL;
+        if (!group)
+            continue;
+        controllers++;
+        *group++ = 0;
+        bool unified = !*controllers;
+        if (!unified && !vm_list_has(controllers, controller))
+            continue;
+        char *end = group + strlen(group);
+        for (;;) {
+            while (end > group && end[-1] == '/')
+                end--;
+            *end = 0;
+            snprintf(directory, sizeof(directory), "%s%s%s%s", mounted, unified ? "" : "/", unified ? "" : controller, group);
+            long long limit = limit_of(directory, unified);
+            if (limit > 0 && (!lowest || limit < lowest))
+                lowest = limit;
+            if (end == group)
+                break;
+            while (end > group && end[-1] != '/')
+                end--;
+        }
+    }
+    fclose(file);
+    return lowest;
+}
+
+static long long vm_processor_limit(const char *directory, bool unified)
+{
+    char line[128];
+    long long quota = 0, period = 0;
+    if (unified) {
+        if (!vm_read_line(directory, "cpu.max", line, sizeof(line)) || sscanf(line, "%lld %lld", &quota, &period) != 2)
+            return 0;
+    } else {
+        if (vm_read_line(directory, "cpu.cfs_quota_us", line, sizeof(line)))
+            quota = atoll(line);
+        if (vm_read_line(directory, "cpu.cfs_period_us", line, sizeof(line)))
+            period = atoll(line);
+    }
     if (quota <= 0 || period <= 0)
         return 0;
     return quota / period > 0 ? quota / period : 1;
 }
+
+static long long vm_memory_limit(const char *directory, bool unified)
+{
+    char line[128];
+    return vm_read_line(directory, unified ? "memory.max" : "memory.limit_in_bytes", line, sizeof(line)) ? atoll(line) : 0;
+}
 #endif
+
+/// The memory that this process may use: that of the machine, or less if a control group says so. It is asked for once.
+size_t lk_ram_size(void)
+{
+    static _Atomic size_t known;
+    size_t size = atomic_load_explicit(&known, memory_order_relaxed);
+    if (size)
+        return size;
+    long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    size = pages > 0 && page > 0 ? (size_t)pages * (size_t)page : 0;
+#ifdef __linux__
+    long long limit = vm_lowest_limit("/proc/self/cgroup", "/sys/fs/cgroup", "memory", vm_memory_limit);
+    if (limit > 0 && (size_t)limit < size)
+        size = limit;
+#endif
+    atomic_store_explicit(&known, size, memory_order_relaxed);
+    return size;
+}
 
 /// The processors that this process may use: on Linux also by its affinity and by the quota of its control group.
 int WTF__numberOfProcessorCores(void)
@@ -1694,7 +1773,7 @@ int WTF__numberOfProcessorCores(void)
     cpu_set_t allowed;
     if (!sched_getaffinity(0, sizeof(allowed), &allowed) && CPU_COUNT(&allowed) < processors)
         processors = CPU_COUNT(&allowed);
-    int quota = vm_processors_of_quota();
+    long long quota = vm_lowest_limit("/proc/self/cgroup", "/sys/fs/cgroup", "cpu", vm_processor_limit);
     if (quota && quota < processors)
         processors = quota;
 #endif

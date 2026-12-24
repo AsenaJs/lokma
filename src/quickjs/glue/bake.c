@@ -24,6 +24,7 @@ void Bun__removeBakeSourceProviderSourceMap(void *bun_vm, void *provider, const 
 void Bun__addDevServerSourceProvider(void *bun_vm, void *provider, const BunString *specifier);
 void Bun__removeDevServerSourceProvider(void *bun_vm, void *provider, const BunString *specifier);
 JSContext *Bun__getDefaultGlobalObject(void);
+uint8_t Bun__codeGenerationFromStrings(void);
 BunString BakeProdResolve(JSContext *ctx, const BunString *referrer, const BunString *specifier);
 BunString BakeProdLoad(void *per_thread, const BunString *key);
 JSValue lk_module_import_meta(JSContext *ctx, JSValueConst key);
@@ -210,9 +211,15 @@ static JSValue bake_runtime_meta(JSContext *ctx)
     return JS_EXCEPTION;
 }
 
-/// The server bundle is a function of `separateSSRGraph` and of the `import.meta` of the runtime.
+/// The server bundle is a function of `separateSSRGraph` and of the `import.meta` of the runtime. It is text that the dev server has
+/// made, so `--disallow-code-generation-from-strings=strict` refuses it.
 LkValue BakeLoadInitialServerCode(JSContext *ctx, BunString source, bool separate_ssr_graph)
 {
+    if (Bun__codeGenerationFromStrings() == 2) {
+        bake_string_release(&source);
+        JS_Throw(ctx, JS_MakeError2(ctx, JS_EVAL_ERROR, true, "Code generation from strings disallowed for this context"));
+        return LK_EMPTY;
+    }
     JSValue function = bake_evaluate(ctx, &source, BAKE_SERVER_RUNTIME);
     if (JS_IsException(function))
         return LK_EMPTY;
