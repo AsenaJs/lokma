@@ -51,7 +51,7 @@ static void has_the_form_of_javascriptcore(void)
     install();
     js("globalThis.heap = read()");
     CHECK(holds("Object.keys(shot).join() === 'version,type,nodes,nodeClassNames,edges,edgeTypes,edgeNames,roots,labels'"));
-    CHECK(holds("shot.version === 3 && shot.type === 'GCDebugging' && shot.edgeTypes.join() === 'Internal'"));
+    CHECK(holds("shot.version === 3 && shot.type === 'GCDebugging' && shot.edgeTypes.join() === 'Internal,Property'"));
     CHECK(holds("shot.nodes.length % 7 === 0 && shot.edges.length % 4 === 0 && shot.roots.length % 3 === 0"));
     CHECK(holds("shot.nodes.slice(0, 7).join() === '0,0,0,0,0,0x0,0x0' && heap.className.get(0) === '<root>'"));
     CHECK(holds("heap.className.size === shot.nodes.length / 7 && heap.of('Shape').length > 10"));
@@ -60,6 +60,9 @@ static void has_the_form_of_javascriptcore(void)
     CHECK(holds("heap.out.get(0).length === heap.reason.size && heap.out.get(0).every(id => heap.reason.has(id))"));
     CHECK(holds("shot.nodes.every((value, i) => i < 7 || i % 7 !== 1 || value > 0) && shot.nodes.every((value, i) => i % 7 < 5 || BigInt(value) >= 0n)"));
     CHECK(holds("shot.nodeClassNames.indexOf('Function') === shot.nodes[shot.nodes.findIndex((v, i) => i % 7 === 0 && heap.className.get(v) === 'Function') + 2]"));
+    js("const one = String(Math.random()); globalThis.holders = [{ sharedName: one }, { sharedName: one }, { sharedName: String(Math.random()) }]; heap = read()");
+    CHECK(holds("shot.edges.filter((v, i) => i % 4 === 3 && shot.edgeTypes[shot.edges[i - 1]] === 'Property' && shot.edgeNames[v] === 'sharedName').length === 3"));
+    CHECK(holds("new Set(shot.edges.filter((v, i) => i % 4 === 1 && shot.edgeTypes[shot.edges[i + 1]] === 'Property' && shot.edgeNames[shot.edges[i + 2]] === 'sharedName')).size === 2"));
 }
 
 static void counts_every_snapshot(void)

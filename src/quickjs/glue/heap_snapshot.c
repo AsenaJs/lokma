@@ -17,6 +17,15 @@ typedef struct HeapSnapshotEdge {
     uint32_t to;
 } HeapSnapshotEdge;
 
+/// A property of an object whose value is a string. Strings are no cells of the collector, `to` numbers them after the
+/// cells, one number for each string however many properties hold it.
+typedef struct HeapSnapshotString {
+    const void *string;
+    uint32_t from;
+    uint32_t to;
+    JSAtom name;
+} HeapSnapshotString;
+
 /// The heap as the collector walks it. Node 0 is `<root>`, `table` finds the number of a cell.
 typedef struct HeapSnapshot {
     HeapSnapshotNode *nodes;
@@ -27,6 +36,9 @@ typedef struct HeapSnapshot {
     size_t edge_count;
     size_t edge_capacity;
     uint32_t from;
+    HeapSnapshotString *strings;
+    uint32_t string_edge_count;
+    uint32_t string_count;
 } HeapSnapshot;
 
 typedef struct HeapSnapshotState {
@@ -68,6 +80,46 @@ static void heap_snapshot_add_edge(JSRuntime *rt, JSGCObjectHeader *cell)
     heap->nodes[to].inner_references++;
 }
 
+static int heap_snapshot_compare_strings(const void *left, const void *right)
+{
+    uintptr_t a = (uintptr_t)((const HeapSnapshotString *)left)->string, b = (uintptr_t)((const HeapSnapshotString *)right)->string;
+    return (a > b) - (a < b);
+}
+
+static void heap_snapshot_walk_strings(JSRuntime *rt, HeapSnapshot *heap)
+{
+    size_t capacity = 0;
+    for (uint32_t i = 1; i < heap->count; i++) {
+        const JSObject *object = (const JSObject *)heap->nodes[i].cell;
+        if (JS_GC_TYPE(heap->nodes[i].cell) != JS_GC_OBJ_TYPE_JS_OBJECT)
+            continue;
+        const JSShape *shape = object->shape;
+        const JSShapeProperty *properties = get_shape_prop((JSShape *)shape);
+        for (int at = 0; at < shape->prop_count; at++) {
+            JSAtom name = properties[at].atom;
+            if (name == JS_ATOM_NULL || (properties[at].flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsString(object->prop[at].u.value))
+                continue;
+            if (!__JS_AtomIsTaggedInt(name) && rt->atom_array[name]->atom_type != JS_ATOM_TYPE_STRING)
+                continue;
+            if (heap->string_edge_count == capacity) {
+                capacity = capacity ? capacity * 2 : 1024;
+                heap->strings = realloc(heap->strings, capacity * sizeof(*heap->strings));
+                if (!heap->strings)
+                    abort();
+            }
+            heap->strings[heap->string_edge_count++] = (HeapSnapshotString){ JS_VALUE_GET_PTR(object->prop[at].u.value), i, 0, name };
+        }
+    }
+    if (!heap->string_edge_count)
+        return;
+    qsort(heap->strings, heap->string_edge_count, sizeof(*heap->strings), heap_snapshot_compare_strings);
+    for (uint32_t i = 0; i < heap->string_edge_count; i++) {
+        if (!i || heap->strings[i].string != heap->strings[i - 1].string)
+            heap->string_count++;
+        heap->strings[i].to = heap->count + heap->string_count - 1;
+    }
+}
+
 static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
 {
     struct list_head *el;
@@ -90,6 +142,7 @@ static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
     for (heap->from = 1; heap->from < heap->count; heap->from++)
         mark_children(rt, heap->nodes[heap->from].cell, heap_snapshot_add_edge);
     state->current = NULL;
+    heap_snapshot_walk_strings(rt, heap);
     size_t strong_count;
     LkValue *values = lk_strong_values(rt, &strong_count);
     for (size_t i = 0; i < strong_count; i++)
@@ -103,6 +156,7 @@ static void heap_snapshot_free(JSRuntime *rt, HeapSnapshot *heap)
     free(heap->nodes);
     free(heap->table);
     free(heap->edges);
+    free(heap->strings);
     ((HeapSnapshotState *)lk_runtime_state(rt, LK_UNIT_HEAP_SNAPSHOT, &heap_snapshot_state_ops))->kept--;
 }
 
@@ -231,9 +285,10 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
     static const char *const reasons[HEAP_SNAPSHOT_LABEL_COUNT] = { "", "StrongHandles", "NativeReferences" };
     JSRuntime *rt = ctx->rt;
     uint32_t class_count = rt->class_count;
-    HeapSnapshotList nodes = heap_snapshot_list(heap->count * (size_t)7), labels = heap_snapshot_list(heap->count + HEAP_SNAPSHOT_LABEL_COUNT);
-    HeapSnapshotList roots = heap_snapshot_list(heap->count * (size_t)3), edges = heap_snapshot_list((heap->edge_count + heap->count) * 4);
-    HeapSnapshotList classes = heap_snapshot_list(HEAP_SNAPSHOT_KINDS + class_count), edge_types = heap_snapshot_list(1), edge_names = heap_snapshot_list(0);
+    size_t node_count = (size_t)heap->count + heap->string_count;
+    HeapSnapshotList nodes = heap_snapshot_list(node_count * 7), labels = heap_snapshot_list(heap->count + HEAP_SNAPSHOT_LABEL_COUNT);
+    HeapSnapshotList roots = heap_snapshot_list(heap->count * (size_t)3), edges = heap_snapshot_list((heap->edge_count + heap->count + heap->string_edge_count) * 4);
+    HeapSnapshotList classes = heap_snapshot_list(HEAP_SNAPSHOT_KINDS + class_count + 1), edge_types = heap_snapshot_list(2), edge_names = heap_snapshot_list(heap->string_edge_count);
     for (int i = 0; i < HEAP_SNAPSHOT_LABEL_COUNT; i++)
         heap_snapshot_push(&labels, JS_NewString(ctx, reasons[i]));
     for (int i = 0; i < 5; i++)
@@ -270,11 +325,30 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         heap_snapshot_push(&edges, js_int32(0));
         heap_snapshot_push(&edges, js_int32(0));
     }
+    for (uint32_t i = 0; i < heap->string_edge_count; i++) {
+        const HeapSnapshotString *property = &heap->strings[i];
+        if (!i || property->string != heap->strings[i - 1].string) {
+            heap_snapshot_push(&nodes, js_int32(property->to));
+            heap_snapshot_push(&nodes, js_int32(sizeof(JSString)));
+            heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_KINDS + class_count));
+            heap_snapshot_push(&nodes, js_int32(0));
+            heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_LABEL_NONE));
+            heap_snapshot_push(&nodes, heap_snapshot_address(ctx, property->string));
+            heap_snapshot_push(&nodes, heap_snapshot_address(ctx, NULL));
+        }
+        heap_snapshot_push(&edges, js_int32(property->from));
+        heap_snapshot_push(&edges, js_int32(property->to));
+        heap_snapshot_push(&edges, js_int32(1));
+        heap_snapshot_push(&edges, js_int32(i));
+        heap_snapshot_push(&edge_names, JS_AtomToString(ctx, property->name));
+    }
     for (int i = 0; i < HEAP_SNAPSHOT_KINDS; i++)
         heap_snapshot_push(&classes, JS_NewString(ctx, kinds[i]));
     for (uint32_t i = 0; i < class_count; i++)
         heap_snapshot_push(&classes, JS_AtomToString(ctx, rt->class_array[i].class_name));
+    heap_snapshot_push(&classes, JS_NewString(ctx, "string"));
     heap_snapshot_push(&edge_types, JS_NewString(ctx, "Internal"));
+    heap_snapshot_push(&edge_types, JS_NewString(ctx, "Property"));
     HeapSnapshotList *lists[] = { &nodes, &classes, &edges, &edge_types, &edge_names, &roots, &labels };
     static const char *const names[] = { "nodes", "nodeClassNames", "edges", "edgeTypes", "edgeNames", "roots", "labels" };
     bool succeeded = JS_DefinePropertyValueStr(ctx, snapshot, "version", js_int32(3), JS_PROP_C_W_E) >= 0;
@@ -288,7 +362,8 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
 /// The heap in the form of JavaScriptCore's `GCDebugging` snapshot: `nodes` has <number, size, class, flags, label, cell,
 /// native object>, `edges` <from, to, type, data>, `roots` <number, reason, 0>. A cell is a root when it has more
 /// references than the heap holds, as for the collector: a `Strong`, a field of native code or a running function has the
-/// others. The numbers count for one snapshot, and an edge has no name.
+/// others. The numbers count for one snapshot. The only edges with a name go from an object to a string that one of its
+/// properties holds.
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
 {
     Bun__Feature__heap_snapshot += 1;
