@@ -476,10 +476,10 @@ static void an_import_of_a_graph_takes_a_turn(void)
     file("/app/dep2.mjs", ESM, "export default 2");
     js("globalThis.a = make(); load(a, '/app/loop.mjs')");
     jobs();
-    int before = turns_taken;
+    int before = turns_taken, resolved = names_resolved;
     js("globalThis.got = []; globalThis.once = loaded.once; once(1).then(ns => { got.push(ns.default) }); 0");
     jobs();
-    CHECK(turns_taken == before + 1 && holds("got.join() === '1'"));
+    CHECK(turns_taken == before + 1 && names_resolved == resolved + 1 && holds("got.join() === '1'"));
     js("once(1).then(ns => { got.push(ns.default) }); 0");
     jobs();
     CHECK(turns_taken == before + 1 && holds("got.join() === '1,1'"));

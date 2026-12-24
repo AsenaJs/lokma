@@ -219,6 +219,8 @@ struct ModuleEntry {
     bool has_failed;
     /// A plugin has thrown for it. Who imports it has failed for good, although a later load may ask the plugin again.
     bool plugin_threw;
+    /// What it imports has failed so: `import_error` is its own error too, which may be `undefined`.
+    bool has_import_error;
     /// The plugins have passed the file on, and it is on its way from the disk.
     bool is_passed_on;
     /// A mock has set it aside and brings it back: what imports it is not built on something that is gone.
@@ -1865,6 +1867,8 @@ static void module_transpile_answer(JSContext *ctx, const BunString *key, const 
         JSValue name = lk_from_bun(ctx, key);
         atom = JS_IsException(name) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, name);
         JS_FreeValue(ctx, name);
+        if (atom == JS_ATOM_NULL)
+            module_swallow(ctx);
     }
     if (atom == JS_ATOM_NULL) {
         Bun__transpileVirtualModule(ctx, key, &referrer, contents, loader, result);
@@ -3518,9 +3522,9 @@ static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEnt
     module_string_free(&type);
     module_string_free(&key);
     if (promise) {
+        module_value_clear(JS_GetRuntime(ctx), &entry->promise);
         entry->promise = lk_dup((uintptr_t)promise);
         entry->status = MODULE_FETCHING;
-        entry->is_passed_on = true;
     } else {
         module_entry_accept(ctx, state, entry, &result, is_synchronous, true, false);
     }
@@ -3529,6 +3533,7 @@ static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEnt
 /// The plugins have declined after a promise. Under `bun test` they are asked before the builtins are looked up.
 static void module_entry_declined(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
 {
+    entry->is_passed_on = true;
     BunString key = module_string_of_atom(ctx, entry->key);
     ModuleSourceResult result = { 0 };
     if (isBunTest && Bun__fetchBuiltinModule(lk_context(ctx)->bun_vm, ctx, &key, false, &result))
@@ -3605,6 +3610,7 @@ static bool module_entry_take_required(JSContext *ctx, ModuleState *state, Modul
 
 static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleEntry *entry, const BunString *key, bool is_synchronous)
 {
+    entry->is_passed_on = false;
     if (!Bun__hasPlugins(ctx) && !isBunTest)
         return false;
     if (!is_synchronous) {
@@ -3646,14 +3652,16 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
         module_value_clear(JS_GetRuntime(ctx), &entry->error);
     }
     entry->status = MODULE_NEW;
-    entry->plugin_threw = entry->is_passed_on = false;
+    entry->plugin_threw = false;
     if (JS_IsException(answer)) {
         module_entry_forget(ctx, entry);
         entry->plugin_threw = !is_mock;
         return true;
     }
-    if (JS_IsUninitialized(answer))
+    if (JS_IsUninitialized(answer)) {
+        entry->is_passed_on = true;
         return false;
+    }
     if (JS_IsPromise(answer) && JS_PromiseState(ctx, answer) != JS_PROMISE_PENDING) {
         JSValue settled = JS_PromiseResult(ctx, answer);
         bool is_rejected = JS_PromiseState(ctx, answer) == JS_PROMISE_REJECTED;
@@ -3666,8 +3674,10 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
             entry->plugin_threw = !is_mock;
             return true;
         }
-        if (JS_IsUndefined(answer) && !is_mock)
+        if (JS_IsUndefined(answer) && !is_mock) {
+            entry->is_passed_on = true;
             return false;
+        }
     }
     if (!JS_IsPromise(answer)) {
         module_entry_answered(ctx, state, entry, answer, is_mock, is_synchronous);
@@ -4291,14 +4301,10 @@ static void module_load_remember(JSContext *ctx, const ModuleLoad *load, const M
     for (int i = 0; i < count; i++) {
         for (int j = 0; j < load->visited_count; j++) {
             ModuleEntry *importer = load->visited[j];
-            bool is_known = false;
-            for (int k = 0; k < count && !is_known; k++)
-                is_known = gone[k] == importer;
-            if (is_known || !module_entry_imports(importer, gone[i]))
+            if (importer == failed || importer->has_import_error || !module_entry_imports(importer, gone[i]))
                 continue;
-            JSValue previous = importer->import_error;
+            importer->has_import_error = true;
             importer->import_error = js_dup(error);
-            JS_FreeValue(ctx, previous);
             gone[count++] = importer;
         }
     }
@@ -4314,7 +4320,7 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
             module_load_fail(ctx, load);
             continue;
         }
-        if (unlikely(!JS_IsUndefined(entry->import_error)) && !step.is_wakeup) {
+        if (unlikely(entry->has_import_error) && !step.is_wakeup) {
             module_load_settle(ctx, load, false, js_dup(entry->import_error));
             continue;
         }
@@ -5322,6 +5328,25 @@ static bool module_import_waits(JSContext *ctx, const ModuleState *state, const 
     return state->take_turn && module_has_own_main(ctx, state) && entry->status == MODULE_NEW && !module_key_is_builtin(ctx, entry->key);
 }
 
+/// The job goes on in a later turn with what has been resolved: its fourth and fifth argument are the key and the type then.
+static void module_import_take_turn(JSContext *ctx, JSJobFunc *job, const ModuleState *state, const ModuleEntry *entry, JSValueConst *argv)
+{
+    JSValue key = JS_AtomToString(ctx, entry->key), type = JS_AtomToString(ctx, entry->type);
+    JSValueConst arguments[MODULE_IMPORT_ARGUMENTS] = { argv[0], argv[1], argv[2], key, type, argv[5], argv[6] };
+    state->take_turn(ctx, job, MODULE_IMPORT_ARGUMENTS, arguments);
+    JS_FreeValue(ctx, key);
+    JS_FreeValue(ctx, type);
+}
+
+static ModuleEntry *module_import_resolved(JSContext *ctx, ModuleState *state, JSValueConst key, JSValueConst type)
+{
+    JSAtom key_atom = JS_ValueToAtom(ctx, key), type_atom = JS_ValueToAtom(ctx, type);
+    ModuleEntry *entry = key_atom == JS_ATOM_NULL || type_atom == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, key_atom, type_atom);
+    JS_FreeAtom(ctx, key_atom);
+    JS_FreeAtom(ctx, type_atom);
+    return entry ? module_entry_for_caller(ctx, state, entry, true) : NULL;
+}
+
 /// Loads what an `import()` asked for. The engine cannot do that while the code that asks is running.
 static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
 {
@@ -5337,10 +5362,12 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
         module_throw_disposed(ctx);
     else if (referrer != JS_ATOM_NULL && phase == JS_IMPORT_PHASE_SOURCE)
         module_throw_no_source(ctx, argv[3], referrer, false);
+    else if (argc > MODULE_IMPORT_ARGUMENTS)
+        entry = module_import_resolved(ctx, state, argv[3], argv[4]);
     else if (referrer != JS_ATOM_NULL)
         entry = module_entry_resolve(ctx, state, argv[3], argv[4], referrer, false);
     if (entry && argc == MODULE_IMPORT_ARGUMENTS && module_import_waits(ctx, state, entry)) {
-        state->take_turn(ctx, module_import_job, argc, argv);
+        module_import_take_turn(ctx, module_import_job, state, entry, argv);
         module_leave_graph(ctx, previous);
         JS_FreeAtom(ctx, referrer);
         lk_scope_close(runtime, mark);
@@ -6946,7 +6973,7 @@ static int module_line_of_await(JSContext *ctx, JSModuleDef *definition, int *co
 
 static bool module_entry_is_settled(ModuleEntry *entry)
 {
-    if (entry->status == MODULE_FAILED)
+    if (entry->status == MODULE_FAILED || entry->has_import_error)
         return true;
     if (entry->status != MODULE_READY)
         return false;
