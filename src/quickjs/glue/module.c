@@ -4305,10 +4305,13 @@ static void module_load_remember(JSContext *ctx, const ModuleLoad *load, const M
     for (int i = 0; i < count; i++) {
         for (int j = 0; j < load->visited_count; j++) {
             ModuleEntry *importer = load->visited[j];
-            if (importer == failed || importer->has_import_error || !module_entry_imports(importer, gone[i]))
+            bool is_known = importer == failed || (importer->has_import_error && JS_IsSameValue(ctx, importer->import_error, error));
+            if (is_known || !module_entry_imports(importer, gone[i]))
                 continue;
+            JSValue previous = importer->import_error;
             importer->has_import_error = true;
             importer->import_error = js_dup(error);
+            JS_FreeValue(ctx, previous);
             gone[count++] = importer;
         }
     }
