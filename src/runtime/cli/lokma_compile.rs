@@ -113,6 +113,7 @@ fn flags_of_aot(aot: &AotOptions) -> StandaloneFlags {
     if !aot.loads_code_from_disk && (omits_text || !aot.admits_inspector) {
         flags |= StandaloneFlags::RUNS_ONLY_COMPILED_CODE;
     }
+    bun_bundler::lokma_keeps::keep_sources();
     flags
 }
 
@@ -184,6 +185,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
         bun_bundler::lokma_keeps::keep_sources();
+        bun_bundler::lokma_forked::compile_forked_files();
     }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),
@@ -253,14 +255,45 @@ fn does_without_machine_code(aot: &AotOptions) -> bool {
 /// Ends the build if the executable would replace a file of its program that is not an entry point.
 pub(crate) fn exit_if_source_is_replaced(
     outfile: &[u8],
+    output_files: &[OutputFile],
     log: &bun_ast::Log,
     target: &CompileTarget,
 ) {
-    if bun_bundler::lokma_keeps::is_source_replaced(outfile) {
+    if bun_bundler::lokma_keeps::is_source_replaced(outfile, entry_sources(output_files)) {
         let outfile = outfile.to_vec();
         let failure = CompileFailure::OverwritesSource { outfile };
         exit_with_failure(log, RequestOrigin::BuildFlag, target, &failure);
     }
+}
+
+/// The files that the entry points among `output_files` were read from.
+fn entry_sources(output_files: &[OutputFile]) -> impl Iterator<Item = &[u8]> {
+    let entry_points = output_files
+        .iter()
+        .filter(|file| file.output_kind == options::OutputKind::EntryPoint);
+    entry_points.map(|file| &*file.src_path)
+}
+
+/// Why `Bun.build` must not write its executable to `outfile`, if it would replace a file of the program.
+pub(crate) fn refusal_to_replace<'a>(
+    outfile: &[u8],
+    written: impl Iterator<Item = &'a [u8]>,
+    output_files: &'a [OutputFile],
+    target: &CompileTarget,
+) -> Option<Vec<u8>> {
+    let sources = entry_sources(output_files);
+    let checked = crate::cli::compile_command::check_entry_points_are_kept(outfile, written, sources);
+    let failure = match checked {
+        Err(failure) => failure,
+        Ok(()) if bun_bundler::lokma_keeps::is_source_replaced(outfile, entry_sources(output_files)) => {
+            let outfile = outfile.to_vec();
+            CompileFailure::OverwritesSource { outfile }
+        }
+        Ok(()) => return None,
+    };
+    let mut message = Vec::new();
+    failure.write_message(RequestOrigin::BuildApi, target, &mut message);
+    Some(message)
 }
 
 /// The values of `--keep`, each one name.
@@ -321,6 +354,7 @@ pub(crate) fn apply_api_defaults(
     let Some(compile) = compile else {
         return Ok(());
     };
+    compile.asks_for_aot = compile.aot.is_some();
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
         if bytecode {
             return Err(OptionError::Bytecode);

@@ -3147,7 +3147,7 @@ pub mod bv2_impl {
         }
 
         /// An entry point that no onResolve plugin resolves.
-        fn enqueue_unmatched_entry_point(
+        pub(crate) fn enqueue_unmatched_entry_point(
             &mut self,
             entry_point: &[u8],
         ) -> Result<EntryPointModule, Error> {
@@ -3252,7 +3252,7 @@ pub mod bv2_impl {
 
         /// The module of a plugin-routed entry point, which an import made first. It can be a barrel
         /// with re-exports that no import asked for.
-        fn set_existing_entry_point(&mut self, slot: u32, source_index: IndexInt) {
+        pub(crate) fn set_existing_entry_point(&mut self, slot: u32, source_index: IndexInt) {
             self.set_entry_point(slot, bun_ast::Index::init(source_index));
             barrel_imports::request_every_export(self, source_index);
             self.schedule_barrel_imports_after_plugin_resolve(source_index);
@@ -4006,6 +4006,7 @@ pub mod bv2_impl {
 
             // Like `run_from_js_in_new_thread`: drain the pool, then report entry point errors.
             this.wait_for_parse();
+            this.enqueue_forked_files()?;
             this.dump_pool_stats("parse");
 
             *minify_duration = (((bun_core::time::nano_timestamp() as i64)
