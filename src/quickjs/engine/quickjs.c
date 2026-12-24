@@ -23584,6 +23584,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     return ret_val;
 }
 
+/// The interpreter holds nothing that it runs: whoever calls it from C comes here.
+static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
+{
+    JSValue held = js_dup(func_obj);
+    JSValue ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    JS_FreeValue(ctx, held);
+    return ret;
+}
+
+/// The function is held while it runs: a script can let go of the last reference to it in the middle. t2_call_copy() and t2_call() count it, and
+/// so do js_call_held() and the two constructors below. They are the only ways into a function where neither the stack of the caller nor the
+/// frame counts it. A generator, whose frame lies in its own data, holds itself while it runs.
 JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                 int argc, JSValueConst *argv)
 {
@@ -23598,8 +23610,7 @@ JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
             return js_call_c_function(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
         }
     }
-    return JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED,
-                           argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    return js_call_held(ctx, func_obj, this_obj, argc, argv);
 }
 
 static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
@@ -23747,17 +23758,18 @@ JSValue JS_CallConstructor2(JSContext *ctx, JSValueConst func_obj,
                             JSValueConst new_target,
                             int argc, JSValueConst *argv)
 {
-    return JS_CallConstructorInternal(ctx, func_obj, new_target,
-                                      argc, argv,
-                                      JS_CALL_FLAG_COPY_ARGV);
+    JSValue held = js_dup(func_obj);
+    JSValue ret = JS_CallConstructorInternal(ctx, func_obj, new_target,
+                                             argc, argv,
+                                             JS_CALL_FLAG_COPY_ARGV);
+    JS_FreeValue(ctx, held);
+    return ret;
 }
 
 JSValue JS_CallConstructor(JSContext *ctx, JSValueConst func_obj,
                            int argc, JSValueConst *argv)
 {
-    return JS_CallConstructorInternal(ctx, func_obj, func_obj,
-                                      argc, argv,
-                                      JS_CALL_FLAG_COPY_ARGV);
+    return JS_CallConstructor2(ctx, func_obj, func_obj, argc, argv);
 }
 
 JSValue JS_Invoke(JSContext *ctx, JSValueConst this_val, JSAtom atom,
@@ -24040,11 +24052,13 @@ static JSValue js_generator_next(JSContext *ctx, JSValueConst this_val,
             s->func_state.throw_flag = false;
         }
         s->state = JS_GENERATOR_STATE_EXECUTING;
+        js_dup(this_val);
         func_ret = async_func_resume(ctx, &s->func_state);
         s->state = JS_GENERATOR_STATE_SUSPENDED_YIELD;
         if (JS_IsException(func_ret)) {
             /* finalize the execution in case of exception */
             free_generator_stack(ctx, s);
+            JS_FreeValue(ctx, unsafe_unconst(this_val));
             return func_ret;
         }
         if (JS_VALUE_GET_TAG(func_ret) == JS_TAG_INT) {
@@ -24065,6 +24079,7 @@ static JSValue js_generator_next(JSContext *ctx, JSValueConst this_val,
             JS_FreeValue(ctx, func_ret);
             free_generator_stack(ctx, s);
         }
+        JS_FreeValue(ctx, unsafe_unconst(this_val));
         break;
     case JS_GENERATOR_STATE_COMPLETED:
     done:

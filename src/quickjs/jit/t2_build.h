@@ -1379,7 +1379,7 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
         t2_empty_way(rt, &code->ics[i].way);
     list_del(&code->link);
 #ifdef T2_NATIVE
-    t2_native_freed();
+    t2_native_freed(code->block);
 #else
     js_free_rt(rt, code->ics);
 #endif
@@ -1478,12 +1478,12 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     }
     T2IC *ics = t->ics;
 #ifdef T2_NATIVE
-    if (t->ic_count) {
-        ics = t2_take_data(sizeof(T2IC) * t->ic_count);
-        if (!ics)
-            goto no_room;
+    T2Block *block = t2_block_for(t, t->words);
+    if (!block)
+        goto no_room;
+    ics = t2_caches_of(block);
+    if (t->ic_count)
         memcpy(ics, t->ics, sizeof(T2IC) * t->ic_count);
-    }
 #endif
     for (uint32_t i = 0; i < t->word_count; i += T2_WORDS)
         if (t2_takes_cache(t->words[i]))
@@ -1495,9 +1495,9 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         }
     code->ics = ics;
 #ifdef T2_NATIVE
-    if (!t2_assemble(t, code, t->words)) {
+    if (!t2_assemble(t, code, t->words, block)) {
     no_room:
-        t2_native_enabled = false;
+        t2_native_refused(block);
         js_free_rt(rt, code->entries);
         js_free_rt(rt, code);
         goto done;
