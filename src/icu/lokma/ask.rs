@@ -108,7 +108,7 @@ pub fn ask(question: u8, texts: &[&[u16]]) -> Option<Vec<u16>> {
         (LIST, [id, kind, width, elements @ ..]) => {
             let (text, starts) = words::list(number(id)?, number(kind)?, number(width)?, elements).ok()?;
             run(|| {
-                let mut result = try_to_vec(&two_units(starts.len() as u32))?;
+                let mut result = try_to_vec(&two_units(starts.len() as u32 / 2))?;
                 try_extend(&mut result, starts.into_iter().flat_map(two_units))?;
                 try_extend_from_slice(&mut result, &text)?;
                 Ok(result)

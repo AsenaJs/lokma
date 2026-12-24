@@ -59,16 +59,14 @@ function defineIntl(intl, displayName, brand, ask) {
     for (let i = 0; i < list.length; i++) request.push(list[i]);
     const answer = answered(apply(ask, undefined, request));
     const count = twoUnits(answer, 0);
-    const text = answer.slice(2 + count * 2);
+    const text = answer.slice(2 + count * 4);
     let end = 0;
-    let next = 0;
-    for (let i = 0; i < list.length; i++) {
-      const element = list[i];
-      if (element === "") continue;
-      const start = twoUnits(answer, 2 + 2 * next++);
+    for (let i = 0; i < count; i++) {
+      const start = twoUnits(answer, 2 + 4 * i);
+      const limit = twoUnits(answer, 4 + 4 * i);
       if (start > end) parts.push({ type: "literal", value: text.slice(end, start) });
-      parts.push({ type: "element", value: element });
-      end = start + element.length;
+      parts.push({ type: "element", value: text.slice(start, limit) });
+      end = limit;
     }
     if (end < text.length) parts.push({ type: "literal", value: text.slice(end) });
     return parts;
