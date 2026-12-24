@@ -31298,6 +31298,7 @@ static void js_note_import_meta(JSFunctionDef *fd)
 }
 
 /* allowed parse_flags: PF_POSTFIX_CALL */
+/// Without PF_POSTFIX_CALL it reads what `new` constructs: the first arguments behind it belong to that `new`, and an optional chain is refused.
 static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
 {
     FuncCallType call_type;
@@ -31519,7 +31520,6 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             s->new_ptr = start_ptr;
             if (js_parse_postfix_expr(s, 0))
                 return -1;
-            accept_lparen = true;
             if (s->token.val != '(') {
                 /* new operator on an object */
                 emit_source_loc_at(s, new_line_num, new_col_num);
@@ -31528,6 +31528,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 emit_op(s, OP_call_constructor);
                 emit_u16(s, 0);
             } else {
+                accept_lparen = true;
                 call_type = FUNC_CALL_NEW;
             }
         }
@@ -31631,6 +31632,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
 
         if (s->token.val == TOK_QUESTION_MARK_DOT) {
             /* optional chaining */
+            if (!(parse_flags & PF_POSTFIX_CALL))
+                return js_parse_error(s, "Cannot call constructor in an optional chain.");
             s->chain_start = s->last_ptr;
             if (next_token(s))
                 return -1;
@@ -31929,6 +31932,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (call_type == FUNC_CALL_TEMPLATE)
                 fd->last_opcode_pos = -1;
             call_type = FUNC_CALL_NORMAL;
+            accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
         } else if (s->token.val == '.') {
             if (next_token(s))
                 return -1;
