@@ -7,7 +7,7 @@ const source = `/*${Buffer.alloc(64 * 1024, "*")}*/\nconsole.log("hello");\n`;
 
 function cacheOf(dir: string) {
   const cache = join(dir, "cache");
-  return { cache, env: { ...bunEnv, BUN_RUNTIME_TRANSPILER_CACHE_PATH: cache } };
+  return { cache, env: { ...bunEnv, BUN_RUNTIME_TRANSPILER_CACHE_PATH: cache, BUN_DEBUG_ENABLE_RESTORE_FROM_TRANSPILER_CACHE: "1" } };
 }
 
 function onlyEntry(cache: string) {
