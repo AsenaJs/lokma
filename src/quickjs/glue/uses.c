@@ -51,9 +51,11 @@ typedef struct UsesPath {
 } UsesPath;
 
 /// An object that the program writes out where it makes it. `is_open`: it can have members whose names stand nowhere.
+/// `has_accessor`: it has a member `get` or `set`, so a property that is defined with it can run a function.
 typedef struct UsesObject {
     UsesPlace made_at;
     bool is_open;
+    bool has_accessor;
 } UsesObject;
 
 /// The options of a call of `path`, which may be left to one place several times.
@@ -206,6 +208,9 @@ typedef struct UsesReader {
     bool trusts_reflect;
     bool trusts_object;
     UsesPlace trusted_at;
+    /// The global object went to `defineProperty`, which defines a variable on it and hands it to nobody.
+    bool trusts_define_property;
+    UsesPlace defined_at;
     UsesCandidate *candidates;
     uint32_t candidate_count;
     /// The first reading looks whether the candidates are known, the second goes by what it found.
@@ -517,6 +522,15 @@ static void uses_open_object(UsesReader *reader, UsesValue value)
     reader->is_changed = true;
 }
 
+/// The object gets a member of this name.
+static void uses_note_field(UsesReader *reader, UsesValue object, JSAtom name)
+{
+    if (object.kind != USES_OBJECT || reader->objects[object.index].has_accessor || (name != JS_ATOM_get && name != JS_ATOM_set))
+        return;
+    reader->objects[object.index].has_accessor = true;
+    reader->is_changed = true;
+}
+
 static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name);
 static bool uses_path_is(const UsesReader *reader, UsesValue value, uint32_t parent, const char *name);
 
@@ -693,7 +707,7 @@ static UsesValue uses_object(UsesReader *reader)
         if (!reader->objects)
             abort();
     }
-    reader->objects[reader->object_count] = (UsesObject){ reader->here, false };
+    reader->objects[reader->object_count] = (UsesObject){ reader->here, false, false };
     uses_note_in_index(reader, &reader->object_index, reader->object_count, uses_numbers_of_object);
     return (UsesValue){ USES_OBJECT, reader->object_count++ };
 }
@@ -1018,8 +1032,10 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
 static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue value)
 {
     uses_let_go(walk->reader, value);
-    if (object.kind == USES_OBJECT)
+    if (object.kind == USES_OBJECT) {
+        uses_note_field(walk->reader, object, name);
         return;
+    }
     if (object.kind != USES_PATH) {
         uses_let_go(walk->reader, object);
         return;
@@ -1036,17 +1052,50 @@ typedef struct UsesArguments {
     int count;
     UsesValue first;
     UsesValue second;
+    UsesValue third;
 } UsesArguments;
 
-/// What stands on the stack below `count` arguments, and the first two of them. The arguments stay.
+/// What stands on the stack below `count` arguments, and the first three of them. The arguments stay.
 static UsesArguments uses_arguments(UsesWalk *walk, int count)
 {
-    UsesArguments arguments = { count, uses_plain(), uses_plain() };
+    UsesArguments arguments = { count, uses_plain(), uses_plain(), uses_plain() };
     if (count > 0)
         arguments.first = *uses_top(walk, count - 1);
     if (count > 1)
         arguments.second = *uses_top(walk, count - 2);
+    if (count > 2)
+        arguments.third = *uses_top(walk, count - 3);
     return arguments;
+}
+
+/// `Object.defineProperty`, or the one of `Reflect`.
+static bool uses_is_define_property(const UsesReader *reader, UsesValue function)
+{
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
+        return false;
+    UsesValue holder = uses_path(reader->paths[function.index].parent);
+    return uses_atom_is(reader->ctx, reader->paths[function.index].name, "defineProperty")
+        && (uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect"));
+}
+
+/// `Object.defineProperty.bind(Object)`, which libraries keep under a name of their own. The function that is bound is as good.
+static bool uses_binds_define_property(const UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    return arguments.count <= 1 && function.kind == USES_PATH && function.index >= USES_FIRST_NAMED
+        && reader->paths[function.index].name == reader->atoms[USES_BIND]
+        && uses_is_define_property(reader, uses_path(reader->paths[function.index].parent));
+}
+
+/// `Object.defineProperty(globalThis, "x", { value })` does what `globalThis.x = value` does. The name has to be known, or be
+/// a symbol, and the program has to write out the object that describes the property, without an accessor: a getter would
+/// get the global object as its `this` from whoever reads the variable. What is not known yet can still be all of that.
+static bool uses_defines_variable(const UsesReader *reader, UsesValue function, UsesArguments arguments)
+{
+    if (arguments.count < 3 || !uses_is_define_property(reader, function) || arguments.first.kind != USES_PATH || arguments.first.index != USES_ROOT)
+        return false;
+    bool has_name = arguments.second.kind == USES_TEXT || arguments.second.kind == USES_PLAIN || arguments.second.kind == USES_NOTHING;
+    const UsesObject *described = arguments.third.kind == USES_OBJECT ? &reader->objects[arguments.third.index] : NULL;
+    return has_name && (described ? !described->is_open && !described->has_accessor : arguments.third.kind == USES_NOTHING);
 }
 
 /// What is known about code that is made from a constant text, or run from one.
@@ -1119,6 +1168,10 @@ static UsesValue uses_answer(UsesReader *reader, UsesValue function, UsesArgumen
         return uses_prototype_of_function(reader);
     if (function.kind == USES_FUNCTION && reader->frames[function.index]->code->func_kind == JS_FUNC_NORMAL)
         return reader->frames[function.index]->returned;
+    if (uses_binds_define_property(reader, function, arguments))
+        return uses_path(reader->paths[function.index].parent);
+    if (uses_defines_variable(reader, function, arguments))
+        return arguments.first;
     return uses_result(reader, function, arguments.first);
 }
 
@@ -1205,6 +1258,8 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     else if (function.kind == USES_PATH && (uses_takes_locales(reader, function.index) || uses_is_supported_locales_of(reader, function.index)))
         language = 0;
     int place_of_options = uses_place_of_options(reader, function);
+    UsesArguments arguments = uses_arguments(walk, count);
+    bool defines_variable = uses_defines_variable(reader, function, arguments);
     bool stores_types = count > 1 && uses_stores_types(reader, function, count, *uses_top(walk, count - 1));
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
@@ -1224,6 +1279,9 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
             uses_note_first(&reader->trusted_at, reader->here);
             continue;
         }
+        bool is_global_object = value.kind == USES_PATH && value.index == USES_ROOT;
+        if ((defines_variable && (i == 0 || i == 2)) || (function.kind == USES_NOTHING && (is_global_object || value.kind == USES_OBJECT)))
+            continue;
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
         if (takes_options && i == place_of_options)
@@ -1236,6 +1294,12 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     }
     for (int i = count; called && i < called->code->arg_count; i++)
         uses_assign(reader, &called->locals[i], uses_plain());
+    if (defines_variable) {
+        reader->trusts_define_property = true;
+        uses_note_first(&reader->defined_at, reader->here);
+        if (arguments.second.kind == USES_TEXT)
+            uses_write(walk, arguments.first, reader->texts[arguments.second.index], uses_plain());
+    }
 }
 
 /// `function` is called, with a spread argument list if `is_spread`.
@@ -1367,6 +1431,8 @@ static bool uses_define(UsesWalk *walk, int depth)
     if (depth < 2)
         return true;
     UsesValue key = *uses_top(walk, 0);
+    if (key.kind == USES_TEXT)
+        uses_note_field(walk->reader, object, walk->reader->texts[key.index]);
     if (key.kind != USES_TEXT && key.kind != USES_PLAIN && key.kind != USES_NOTHING)
         uses_open_object(walk->reader, object);
     return true;
@@ -1707,6 +1773,8 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_object_from:
         uses_take_arguments(walk, get_u16(at + 1), uses_other());
         uses_push(walk, uses_object(reader));
+        for (int i = 0; i < get_u16(at + 1); i++)
+            uses_note_field(reader, *uses_top(walk, 0), get_u32(at + 5 * i + 4));
         return true;
     case OP_field_name:
         uses_note_key(reader, get_u32(at + 1));
@@ -1750,6 +1818,7 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_define_field:
     case OP_define_method:
         uses_note_key(reader, get_u32(at + 1));
+        uses_note_field(reader, *uses_top(walk, 1), get_u32(at + 1));
         if (!uses_define(walk, 1))
             uses_step_by_table(walk, shape, false);
         return true;
@@ -1767,6 +1836,8 @@ static bool uses_step(UsesWalk *walk, int position)
         value = *uses_top(walk, (at[1] >> 2) & 7);
         if (value.kind != USES_OBJECT || reader->objects[value.index].is_open)
             uses_open_object(reader, *uses_top(walk, at[1] & 3));
+        else if (reader->objects[value.index].has_accessor)
+            uses_note_field(reader, *uses_top(walk, at[1] & 3), JS_ATOM_get);
         if (value.kind != USES_OBJECT)
             uses_let_go(reader, value);
         return true;
@@ -2077,6 +2148,20 @@ static void uses_note_replaced_function(UsesReader *reader)
     }
 }
 
+/// The same for a program that replaces `defineProperty`: its own function gets the global object then.
+static void uses_note_replaced_define_property(UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; reader->trusts_define_property && i < reader->path_count; i++) {
+        UsesValue path = uses_path(i);
+        bool is_holder = uses_path_is(reader, path, USES_ROOT, "Object") || uses_path_is(reader, path, USES_ROOT, "Reflect");
+        if (!reader->paths[i].is_written || !(is_holder || uses_is_define_property(reader, path)))
+            continue;
+        reader->here = reader->defined_at;
+        uses_let_go(reader, uses_path(USES_ROOT));
+        return;
+    }
+}
+
 /// `Function("return this")` that is handed on, or called by `call`: the global object comes to where nobody sees it.
 static void uses_note_hidden_global_object(UsesReader *reader)
 {
@@ -2101,6 +2186,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             uses_note_first(&holder->whole_at, reader->paths[i].called_at);
         }
     uses_note_replaced_function(reader);
+    uses_note_replaced_define_property(reader);
     uses_note_hidden_global_object(reader);
     uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)

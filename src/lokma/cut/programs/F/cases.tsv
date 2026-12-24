@@ -73,3 +73,4 @@ server-for-a-listener-out-of-a-key	t78.js	hands-over.js	97	red:same	P2
 server-for-a-listener-of-a-class	t79.js	hands-over.js	97	red:same	P2
 server-for-a-listener-of-the-message-alone	t80.js	hands-over.js	97	red:same	P2
 server-for-an-event-by-a-joined-name	t81.js	hands-over.js	97	red:same	P2
+variables-defined-on-the-global-object	t77.ts	-	-	same	-

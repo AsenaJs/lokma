@@ -197,6 +197,82 @@ static void a_method_of_the_program_gets_its_object(void)
     KEEPS_NOTHING_WHOLE();
 }
 
+static void a_variable_can_be_defined_on_the_global_object(void)
+{
+    static const char *const programs[] = {
+        "Object.defineProperty(globalThis, 'mine', { value: 1 }); log(mine)",
+        "Object.defineProperty(globalThis, Symbol.for('mine'), { value: { a: x }, writable: false, enumerable: false, configurable: false })",
+        "const define = Object.defineProperty.bind(Object); const g = globalThis; const KEY = Symbol.for('mine'); class Own { constructor() { define(g, KEY, { value: this, writable: false }) } } log(Own, g[KEY])",
+        "const define = Object.defineProperty.bind(Object); define(globalThis, 'mine', { value: x => x }); define(globalThis, 'other', { value: 2 })",
+        "const define = Object.defineProperty; if (!globalThis.mine) define(globalThis, 'mine', { value: x, configurable: true })",
+        "Reflect.defineProperty(globalThis, 'mine', { value: x, writable: true })",
+        "const how = { value: x }; how.writable = true; Object.defineProperty(globalThis, 'mine', how)",
+        "const more = { writable: true }; Object.defineProperty(globalThis, 'mine', { ...more, value: x })",
+        "function put(name, value) { Object.defineProperty(globalThis, 'mine', { value }) } put('mine', x)",
+        "Object.defineProperty(globalThis, 'mine', { value: 1 }).fetch",
+        "log(typeof x); Object.fromEntries = y; Object.defineProperty(globalThis, 'mine', { value: 1 })",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        uses_of(programs[i]);
+        if (has("*") || has("!"))
+            printf("     in: %s: %s\n", programs[i], report);
+        HAS_NOT("*");
+        HAS_NOT("!");
+    }
+    uses_of("Object.defineProperty(globalThis, 'mine', { value: 1 }).fetch(x)");
+    HAS("=fetch");
+    uses_of("Object.defineProperty(globalThis, 'fetch', { value: x }); fetch(y)");
+    HAS("=fetch");
+}
+
+static void what_defines_a_variable_can_need_everything(void)
+{
+    static const char *const programs[] = {
+        "Object.defineProperty(globalThis, x, { value: 1 })",
+        "Object.defineProperty(globalThis, 'a' + x, { value: 1 })",
+        "Object.defineProperty(globalThis, `a${x}`, { value: 1 })",
+        "export default name => Object.defineProperty(globalThis, name, { value: 1 })",
+        "for (const name of ['a', 'b']) Object.defineProperty(globalThis, name, { value: 1 })",
+        "Object.defineProperty(globalThis, 'mine', x)",
+        "Object.defineProperty(globalThis, 'mine', { ...x })",
+        "Object.defineProperty(globalThis, 'mine', { [x]: y })",
+        "Object.defineProperty(globalThis, 'mine', { get() { return this } })",
+        "Object.defineProperty(globalThis, 'mine', { get: x, configurable: true })",
+        "Object.defineProperty(globalThis, 'mine', { set(value) { log(this) } })",
+        "Object.defineProperty(globalThis, 'mine', { ['get']: x })",
+        "const how = { configurable: true }; how.get = x; Object.defineProperty(globalThis, 'mine', how)",
+        "const how = { configurable: true }; Object.defineProperty(globalThis, 'mine', how); how.get = x; Object.defineProperty(globalThis, 'other', how)",
+        "const how = { configurable: true }; how['set'] = x; Object.defineProperty(globalThis, 'mine', how)",
+        "const how = { configurable: true }; log(how); Object.defineProperty(globalThis, 'mine', how)",
+        "const more = { get: x }; Object.defineProperty(globalThis, 'mine', { ...more })",
+        "const how = { __proto__: x }; Object.defineProperty(globalThis, 'mine', how)",
+        "Object.defineProperty(globalThis, 'mine', { value: globalThis })",
+        "Object.defineProperty(globalThis, 'mine', { value() { return this } }); globalThis.mine()",
+        "Object.defineProperty(globalThis, Symbol.for('mine'), { value: x }); globalThis[Symbol.for('mine')]()",
+        "log(Object.defineProperty(globalThis, 'mine', { value: 1 }))",
+        "const g = Object.defineProperty(globalThis, 'mine', { value: 1 }); g[x]",
+        "Object.defineProperty = x; Object.defineProperty(globalThis, 'mine', { value: 1 })",
+        "Object.defineProperty(globalThis, 'mine', { value: 1 }); function later() { Object.defineProperty = x } later()",
+        "globalThis.Object = x; Object.defineProperty(globalThis, 'mine', { value: 1 })",
+        "globalThis.Reflect = x; Reflect.defineProperty(globalThis, 'mine', { value: 1 })",
+        "Object.defineProperty(globalThis, 'Object', { value: x }); Object.defineProperty(globalThis, 'mine', { value: 1 })",
+        "const define = x ? Object.defineProperty : y; define(globalThis, 'mine', { value: 1 })",
+        "let define = Object.defineProperty; define = x; define(globalThis, 'mine', { value: 1 })",
+        "Object.defineProperty.call(Object, globalThis, 'mine', { value: 1 })",
+        "Object.defineProperty(...x, globalThis, 'mine', { value: 1 })",
+        "other.defineProperty(globalThis, 'mine', { value: 1 })",
+        "Object.defineProperties(globalThis, { mine: { value: 1 } })",
+        "function own(o) { o[x] } own(Object.defineProperty(globalThis, 'mine', { value: 1 }))",
+        "var late; function run() { late(globalThis) } late = x; run()",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        uses_of(programs[i]);
+        if (!has("*"))
+            printf("     in: %s: %s\n", programs[i], report);
+        HAS("*");
+    }
+}
+
 static void this_of_a_sloppy_function_is_the_global_object(void)
 {
     read_kind("(function (exports, require, module, __filename, __dirname) { function root() { return this } exports.root = root })", false);
@@ -1201,6 +1277,8 @@ RUN_TESTS({ "a listener for an unknown event is told", a_listener_for_an_unknown
     { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
     { "reads what runs without Reflect", reads_what_runs_without_reflect },
     { "what the build cannot see", what_the_build_cannot_see },
+    { "a variable can be defined on the global object", a_variable_can_be_defined_on_the_global_object },
+    { "what defines a variable can need everything", what_defines_a_variable_can_need_everything },
     { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
     { "knows the generator of Zod", knows_the_generator_of_zod },
     { "knows no changed copy of the generator", knows_no_changed_copy_of_the_generator },
