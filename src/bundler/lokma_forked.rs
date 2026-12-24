@@ -1,9 +1,14 @@
 //! `fork()` in an executable that was built with `--aot` runs only what the build has put into it. Bun's ahead-of-time
-//! compiler finds the files that a program names there. Lokma has none, so it reads the text of the modules that are
-//! outside of `node_modules` and import `child_process` or `cluster`: `lokma_forks` says which path each call names, and
-//! where a file of code is looked for under it. That file becomes an entry point.
+//! compiler finds the files that a program names there. Lokma has none, so it reads the trees of the modules that are
+//! outside of `node_modules`: [`read`] says which path each call names and where a file of code is looked for under it.
+//! That file becomes an entry point. A path that cannot be read is told in one line of the build.
+
+mod read;
+mod walk;
 
 use core::sync::atomic::{AtomicBool, Ordering};
+
+use bun_core::strings;
 
 use crate::bundle_v2::BundleV2;
 use crate::bundle_v2::bv2_impl::EntryPointModule;
@@ -28,6 +33,14 @@ pub fn compile_forked_files() {
 fn is_in_packages(path: &[u8]) -> bool {
     path.split(|&byte| byte == b'/')
         .any(|folder| folder == b"node_modules")
+}
+
+/// What the calls of the modules of a build name.
+#[derive(Default)]
+struct Named {
+    files: Vec<Forked>,
+    /// The module and the line of each call whose path cannot be read.
+    unread: Vec<(Vec<u8>, usize)>,
 }
 
 /// The path as a line of the build shows it.
@@ -56,65 +69,101 @@ fn say(mut files: Vec<Vec<u8>>) {
     }
 }
 
+/// Says for which calls the build could not tell which file they start.
+fn say_unread(mut unread: Vec<(Vec<u8>, usize)>) {
+    unread.sort_unstable();
+    let Some((module, line)) = unread.first() else {
+        return;
+    };
+    let module = shown(module);
+    let module = bstr::BStr::new(&module);
+    let more = match unread.len() - 1 {
+        0 => String::new(),
+        1 => ", and at 1 more call".into(),
+        more => format!(", and at {more} more calls"),
+    };
+    bun_core::Output::println(format_args!(
+        "fork: the path at {module}:{line} cannot be read{more}. Name such a file as another entry point"
+    ));
+}
+
 fn is_file(path: &[u8]) -> bool {
     bun_sys::stat(&bun_paths::Path::from(path))
         .is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _))
 }
 
-/// The files that the calls in the module at `path` name.
-fn named_by(path: &[u8], text: &[u8], files: &mut Vec<Forked>) {
-    let Some(directory) = bun_paths::dirname(path) else {
+/// The line of the byte at `at`, the first one being 1.
+fn line_of(text: &[u8], at: i32) -> usize {
+    let before = &text[..usize::try_from(at).unwrap_or(0).min(text.len())];
+    1 + before.iter().filter(|&&byte| byte == b'\n').count()
+}
+
+/// Adds what the calls in the tree of one module name.
+fn named_by(tree: &read::Tree<'_>, text: &[u8], named: &mut Named) {
+    let Some(directory) = bun_paths::dirname(tree.path) else {
         return;
     };
-    for named in lokma_forks::forked(text) {
-        let found = named.places().into_iter().find_map(|(folder, name)| {
+    let found = read::read(tree);
+    for call in found.named {
+        let file = call.places().into_iter().find_map(|(folder, name)| {
             let file = match folder {
                 Some(folder) => bun_paths::Path::resolve(&[directory, folder, &name]).to_vec(),
                 None => bun_paths::Path::resolve(&[directory, &name]).to_vec(),
             };
             is_file(&file).then_some(file)
         });
-        if let Some(file) = found
-            && !files.iter().any(|it| it.file == file)
+        if let Some(file) = file
+            && !named.files.iter().any(|it| it.file == file)
         {
-            let module = path.to_vec();
-            files.push(Forked { file, module });
+            let module = tree.path.to_vec();
+            named.files.push(Forked { file, module });
         }
     }
+    let unread = found.unread.into_iter();
+    named
+        .unread
+        .extend(unread.map(|at| (tree.path.to_vec(), line_of(text, at))));
 }
 
 /// The files of code that the modules of `bundle` may `fork()`, whether the build has them already or not.
-fn named_files(bundle: &BundleV2<'_>) -> Vec<Forked> {
-    let mut files = Vec::new();
+fn named_files(bundle: &BundleV2<'_>) -> Named {
+    let mut named = Named::default();
     if !IS_ASKED.load(Ordering::Relaxed) || !bundle.transpiler.options.compile_mode.is_executable()
     {
-        return files;
+        return named;
     }
     let sources = bundle.graph.input_files.items_source();
+    let parts = bundle.graph.ast.items_parts();
+    let symbols = bundle.graph.ast.items_symbols();
+    let imports = bundle.graph.ast.items_named_imports();
     let records = bundle.graph.ast.items_import_records();
-    for (source, imports) in sources.iter().zip(records) {
+    for (index, source) in sources.iter().enumerate().take(parts.len()) {
         let path: &[u8] = source.path.text;
-        let starts_processes = imports.as_slice().iter().any(|record| {
-            let name: &[u8] = record.path.text;
-            matches!(
-                name.strip_prefix(b"node:").unwrap_or(name),
-                b"child_process" | b"cluster"
-            )
-        });
-        if starts_processes && source.path.is_file() && !is_in_packages(path) {
-            named_by(path, source.contents(), &mut files);
+        let text: &[u8] = source.contents();
+        let may_start =
+            strings::contains(text, b"child_process") || strings::contains(text, b"cluster");
+        if may_start && source.path.is_file() && !is_in_packages(path) {
+            let tree = read::Tree {
+                path,
+                parts: parts[index].as_slice(),
+                symbols: symbols[index].as_slice(),
+                imports: &imports[index],
+                records: records[index].as_slice(),
+            };
+            named_by(&tree, text, &mut named);
         }
     }
-    files
+    named
 }
 
 impl BundleV2<'_> {
     /// Makes entry points of the files that the modules of this build may `fork()`, until a round finds no new one.
     pub(crate) fn enqueue_forked_files(&mut self) -> Result<(), crate::Error> {
         let mut brought: Vec<(Forked, u32)> = Vec::new();
-        loop {
+        let unread = loop {
             let before = brought.len();
-            for forked in named_files(self) {
+            let named = named_files(self);
+            for forked in named.files {
                 match self.enqueue_unmatched_entry_point(&forked.file)? {
                     EntryPointModule::New => {
                         if let Some(entry) = self.graph.entry_points.last() {
@@ -130,12 +179,13 @@ impl BundleV2<'_> {
                 }
             }
             if brought.len() == before {
-                break;
+                break named.unread;
             }
             self.wait_for_parse();
-        }
+        };
         self.say_why_failed_files_are_built(&brought);
         say(brought.into_iter().map(|(forked, _)| forked.file).collect());
+        say_unread(unread);
         Ok(())
     }
 

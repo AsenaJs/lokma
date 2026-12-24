@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, tempDir } from "harness";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 const TIMEOUT = 120_000;
 
@@ -198,5 +198,117 @@ await one("./app.ts", "./word.ts", { allowCodeFromDisk: true });
       expect(await Bun.file(join(String(dir), "word.ts")).text()).toBe(`export const word = "app";\n`);
     },
     TIMEOUT,
+  );
+});
+
+const SHARED = `import { fork } from "node:child_process";
+import * as cp from "node:child_process";
+import cluster from "node:cluster";
+import path from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+`;
+
+const CANDIDATES = [
+  "kid.js",
+  "sub/kid.js",
+  "a.js",
+  "b.js",
+  "x.js",
+  "y.js",
+  "w.js",
+  "a/w.js",
+  "b/w.js",
+  "x/a.js",
+  "y/b.js",
+  "lib/kid.js",
+  "sub/lib/kid.js",
+  "server.js",
+  "ä.js",
+  "config.js",
+  "secret.js",
+  "dead.js",
+];
+
+/** A case is a line `=== name | what is right | flags` and then the text of a module. */
+async function cases() {
+  const text = await Bun.file(join(import.meta.dir, "lokma-forked-cases.txt")).text();
+  return text
+    .split(/^=== /m)
+    .filter(Boolean)
+    .map((block, index) => {
+      const end = block.indexOf("\n");
+      const [name, right, flags = ""] = block.slice(0, end).split("|").map(field => field.trim());
+      const unread = Number(/\[unread at (\d+) call/.exec(right)?.[1] ?? 0);
+      const named = right.replace(/\s*\[unread.*$/, "");
+      const files = (named === "nothing" || named === "DOES NOT PARSE" ? "" : named)
+        .split(", ")
+        .filter(Boolean)
+        .flatMap(entry => {
+          const [file, folder = "."] = entry.split(" in ");
+          if (file.startsWith("/")) return [];
+          const found = posix.join(folder.startsWith("/") ? "." : folder, file);
+          return [posix.extname(found) ? found : `${found}.js`];
+        });
+      const extension = flags.includes("tsx") ? "tsx" : flags.includes("ts") ? "ts" : "mjs";
+      return {
+        name,
+        flags,
+        unread,
+        files: [...new Set(files)].filter(file => CANDIDATES.includes(file)).sort(),
+        folder: `c${index}`,
+        entry: `c${index}/app.${extension}`,
+        text: block.slice(end + 1).replace("@import\n", SHARED),
+      };
+    });
+}
+
+describe.concurrent.each([
+  ["", []],
+  ["min", ["--minify-syntax"]],
+  ["cjs", ["--bytecode"]],
+])("the calls of fork() that the build reads from the tree %s", (flag, flags) => {
+  test(
+    "bring in the files of the cases, and count the paths that cannot be read",
+    async () => {
+      const all = await cases();
+      const chosen = all.filter(
+        it => !it.flags.includes("harness") && it.flags.includes("min") === (flag === "min") && it.flags.includes("cjs") === (flag === "cjs"),
+      );
+      const files: Record<string, string> = {
+        "node_modules/react/jsx-runtime.js": `export const jsx = () => {}; export const jsxs = jsx; export const Fragment = 0;\n`,
+        "node_modules/react/jsx-dev-runtime.js": `export const jsxDEV = () => {}; export const Fragment = 0;\n`,
+        "app.ts": chosen.map(it => `import "./${it.entry}";\n`).join(""),
+      };
+      const mark = (folder: string, file: string) => `mark<${folder}:${file}>`;
+      for (const it of chosen) {
+        files[it.entry] = it.text;
+        files[`${it.folder}/own.js`] = `export const fork = () => {};\n`;
+        files[`${it.folder}/s.js`] = `export default "s";\n`;
+        for (const file of CANDIDATES) files[`${it.folder}/${file}`] = `console.log("${mark(it.folder, file)}");\n`;
+      }
+      using dir = tempDir("lokma-forked-cases", files);
+      const executable = join(String(dir), "out");
+      const built = await run(
+        [bunExe(), "build", "--compile", "--aot", ...flags, "./app.ts", "--outfile", executable],
+        String(dir),
+      );
+      expect({ exitCode: built.exitCode, errors: built.stderr.match(/^error.*$/gm) }).toEqual({
+        exitCode: 0,
+        errors: null,
+      });
+      const bytes = Buffer.from(await Bun.file(executable).arrayBuffer());
+      const found = Object.fromEntries(
+        chosen.map(it => [it.name, CANDIDATES.filter(file => bytes.includes(mark(it.folder, file))).sort()]),
+      );
+      expect(found).toEqual(Object.fromEntries(chosen.map(it => [it.name, it.files])));
+      const unread = chosen.reduce((sum, it) => sum + it.unread, 0);
+      const more = unread < 2 ? "" : unread === 2 ? ", and at 1 more call" : `, and at ${unread - 1} more calls`;
+      const lines = built.stdout.match(/^fork: the path at .*$/gm);
+      expect(lines?.map(line => line.replace(/^.* cannot be read/, "")) ?? []).toEqual(
+        unread ? [`${more}. Name such a file as another entry point`] : [],
+      );
+    },
+    TIMEOUT * 3,
   );
 });

@@ -1,0 +1,510 @@
+=== literal | ./kid.js | 
+@import
+fork("./kid.js")
+=== join of import.meta.dirname | ./kid.js | 
+@import
+fork(path.join(import.meta.dirname, "kid.js"))
+=== new URL through fileURLToPath | ./kid.js | 
+@import
+fork(fileURLToPath(new URL("./kid.js", import.meta.url)))
+=== new URL itself | ./kid.js | 
+@import
+fork(new URL("./kid.js", import.meta.url), [], {})
+=== import.meta.resolve | ./kid.js | 
+@import
+fork(fileURLToPath(import.meta.resolve("./kid.js")))
+=== constant of path.resolve | ././kid.js | 
+@import
+const file = path.resolve(import.meta.dirname, "./kid.js");
+fork(file)
+=== parameter | ./kid.js | 
+@import
+const start = file => fork(file);
+start(path.join(import.meta.dirname, "kid.js"))
+=== require.resolve | ./kid.js | 
+@import
+fork(require.resolve("./kid.js"))
+=== __dirname | ./kid.js | 
+const { fork } = require("node:child_process");
+const path = require("node:path");
+fork(path.join(__dirname, "kid.js"))
+=== require of the module | ./kid.js | 
+require("node:child_process").fork(`./kid.js`)
+=== TS annotation | ./kid.js | ts
+@import
+const file: string = "./kid.js"
+fork(file)
+=== cluster | ./kid.js | 
+@import
+cluster.setupPrimary({ exec: "./kid.js" });
+cluster.fork()
+=== __dirname below cjs bundle | ./kid.js | cjs
+const cp = require("child_process");
+cp.fork(require("path").join(__dirname, "kid.js"))
+=== import.meta in cjs output | /m/src/kid.js | cjs
+@import
+fork(path.join(import.meta.dirname, "kid.js"))
+=== new URL in cjs output | ./kid.js | cjs
+@import
+fork(new URL("./kid.js", import.meta.url))
+=== minified constant in function | ./kid.js | min
+@import
+function go() { const f = "./kid.js"; fork(f); }
+go()
+=== minified folding | x.js | min
+@import
+fork("x" + ".js")
+=== cwd literal | ./kid.js in sub | 
+@import
+fork("./kid.js", { cwd: "sub" })
+=== cwd bare | kid.js in ./sub | 
+@import
+fork("kid.js", { cwd: "./sub" })
+=== cwd of path.resolve | ./kid.js in sub | 
+@import
+fork("./kid.js", [], { cwd: path.resolve("sub") })
+=== cwd after arguments | ./kid.js in sub | 
+@import
+fork("./kid.js", [], { env: {}, cwd: "sub" })
+=== variables | ./kid.js in sub | 
+@import
+const file = "./kid.js", cwd = "sub";
+fork(file, { cwd })
+=== setupPrimary with cwd | kid.js in sub | 
+@import
+cluster.setupPrimary({ exec: "kid.js", cwd: "sub" });
+=== cwd __dirname | ./kid.js in . | 
+const { fork } = require("child_process");
+fork("./kid.js", [], { cwd: __dirname })
+=== cwd unknown Buffer | ./kid.js | 
+@import
+fork("./kid.js", { cwd: Buffer.from("sub") })
+=== cwd process.cwd() | ./kid.js | 
+@import
+fork("./kid.js", { cwd: process.cwd() })
+=== options unknown | server.js | 
+@import
+export function go(options) { fork("server.js", options) }
+=== options spread | server.js | 
+@import
+export function go(o) { fork("server.js", [], { ...o }) }
+=== shorthand of the object's scope | w.js in a | 
+@import
+const cwd = "a"; const o = { cwd };
+{ const cwd = "b"; fork("w.js", o) }
+=== anchored: dirname | ./kid.js | 
+@import
+fork(path.join(import.meta.dirname, "kid.js"), { cwd: "sub" })
+=== anchored: import.meta.dir | ./kid.js | 
+@import
+fork(path.join(import.meta.dir, "kid.js"), { cwd: "sub" })
+=== anchored: path.resolve | kid.js | 
+@import
+fork(path.resolve("kid.js"), { cwd: "sub" })
+=== anchored: URL pathname | ./kid.js | 
+@import
+fork(new URL("./kid.js", import.meta.url).pathname, { cwd: "sub" })
+=== anchored: require.resolve | ./kid.js | 
+@import
+fork(require.resolve("./kid.js"), { cwd: "sub" })
+=== anchored: root | /srv/kid.js | 
+@import
+fork("/srv/kid.js", { cwd: "sub" })
+=== relative join keeps cwd | lib/kid.js in sub | 
+@import
+fork(path.join("lib", "kid.js"), { cwd: "sub" })
+=== renamed import | ./kid.js | 
+import { fork as start } from "child_process";
+start("./kid.js")
+=== namespace import | ./kid.js | 
+@import
+cp.fork("./kid.js")
+=== default import, optional | ./kid.js | 
+import cp, { spawn } from "node:child_process";
+cp?.fork?.("./kid.js")
+=== const require | ./kid.js | 
+const cp = require("child_process");
+cp.fork("./kid.js")
+=== destructured require | ./kid.js | 
+const { fork: run } = require("node:child_process");
+run("./kid.js")
+=== require().fork | ./kid.js | 
+const run = require("child_process").fork;
+run("./kid.js")
+=== await import | ./kid.js | 
+const { fork } = await import("node:child_process");
+fork("./kid.js")
+=== import = require | ./kid.js | ts
+import cp = require("child_process");
+cp.fork("./kid.js")
+=== launch = fork | ./kid.js | 
+@import
+const launch = fork;
+launch("./kid.js")
+=== element access | ./kid.js | 
+@import
+cp["fork"]("./kid.js")
+=== getBuiltinModule | ./kid.js | 
+process.getBuiltinModule("child_process").fork("./kid.js")
+=== getBuiltinModule of process module | ./kid.js | 
+import { getBuiltinModule as load } from "node:process";
+load("node:child_process").fork("./kid.js")
+=== createRequire | ./kid.js | 
+import { createRequire } from "node:module";
+createRequire(import.meta.url)("child_process").fork("./kid.js")
+=== require from createRequire | ./kid.js | 
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const { fork } = require("child_process");
+fork("./kid.js")
+=== import.meta.require | ./kid.js | 
+const load = import.meta.require;
+load("child_process").fork("./kid.js")
+=== cluster renamed | ./kid.js | 
+import * as c from "node:cluster";
+c.setupMaster({ exec: "./kid.js" })
+=== destructured setupPrimary | ./kid.js | 
+const { setupPrimary } = require("cluster");
+setupPrimary({ exec: "./kid.js" })
+=== path.posix | ./kid.js | 
+@import
+fork(path.posix.join(import.meta.dirname, "kid.js"))
+=== path/posix destructured | ./kid.js | 
+import { fork } from "child_process";
+import { join as j } from "node:path/posix";
+fork(j(import.meta.dirname, "kid.js"))
+=== nothing: another fork | nothing | 
+import { spawn } from "child_process";
+octokit.fork("config.js")
+=== nothing: property of this | nothing | 
+import * as cp from "child_process";
+export class A { go() { this.cp.fork("config.js") } }
+=== nothing: not imported | nothing | 
+import { spawn } from "child_process";
+fork("config.js")
+=== nothing: own module | nothing | 
+import { fork } from "./own";
+fork("config.js")
+=== nothing: declared function | nothing | 
+function fork(name) {}
+fork("config.js")
+=== nothing: shadowed | nothing | 
+import { fork } from "child_process";
+{ const fork = read; fork("config.js") }
+=== nothing: function of same name | nothing | 
+import { fork } from "child_process";
+function a() { function fork() {} fork("config.js") }
+=== nothing: type import | nothing | ts
+import type { fork } from "child_process";
+fork("config.js")
+=== nothing: cluster.fork | nothing | 
+const cluster = require("cluster");
+cluster.fork("config.js")
+=== nothing: cp.setupPrimary | nothing | 
+const cp = require("child_process");
+cp.setupPrimary({ exec: "config.js" })
+=== a list beside the call | [unread at 1 call(s), first line 8] | 
+@import
+const configs = ["app.config.ts"];
+export function go(x) { fork(x) }
+=== nothing: comment, string, regex | nothing | 
+@import
+// fork("secret.js")
+/* fork("secret.js") */
+console.log("fork('x.js')", `fork("x.js") ${1}`, /fork\("x.js"\)/)
+=== nothing: other calls | nothing | 
+@import
+existsSync("vite.config.ts"); readFileSync(path.join(dir, "secret.js")); if (file === "x.js") prefork("x.js")
+=== nothing: fork as declared | nothing | ts
+@import
+export class Tree { fork(name) { return name; } }
+=== unread: array | [unread at 1 call(s), first line 7] | 
+@import
+fork(["x.js"])
+=== unread: object | [unread at 1 call(s), first line 7] | 
+@import
+fork({ name: "x.js" })
+=== unread: ternary | [unread at 1 call(s), first line 7] | 
+@import
+fork(production ? "x.js" : "y.js")
+=== unread: comparison | [unread at 1 call(s), first line 7] | 
+@import
+fork(name === "x.js" && other)
+=== unread: concatenation | [unread at 1 call(s), first line 7] | 
+@import
+fork("x" + ".js")
+=== unread: or | [unread at 1 call(s), first line 7] | 
+@import
+fork(process.env.W || "./w.js")
+=== unread: await | [unread at 1 call(s), first line 7] | 
+@import
+fork(await find("x.js"))
+=== unread: foreign resolve | [unread at 1 call(s), first line 7] | 
+@import
+fork(registry.resolve("config.js"))
+=== unread: foreign join | [unread at 1 call(s), first line 7] | 
+@import
+const join2 = x => x; fork(join2("config.js"))
+=== unread: Promise.resolve | [unread at 1 call(s), first line 7] | 
+@import
+fork(Promise.resolve("x.js"))
+=== unread: list.join | [unread at 1 call(s), first line 7] | 
+@import
+fork(list.join("y.js"))
+=== unread: join of unknown | [unread at 1 call(s), first line 7] | 
+@import
+fork(path.join(dir, "x.js"))
+=== unread: class field | [unread at 1 call(s), first line 7] | 
+@import
+export class A { f = "x.js"; go() { fork(this.f) } }
+=== unread: catch name | [unread at 1 call(s), first line 7] | 
+@import
+const f = "x.js"; try { go() } catch (f) { fork(f) }
+=== unread: imported name | [unread at 1 call(s), first line 7] | 
+@import
+import f from "./s.js"; fork(f)
+=== unread: default parameter | [unread at 1 call(s), first line 7] | 
+@import
+function s(f = "x.js") { fork(f) } s()
+=== unread: object key | [unread at 1 call(s), first line 7] | 
+@import
+const o = { f: "x.js" }; const { f } = o; fork(f)
+=== unread: for of | [unread at 1 call(s), first line 7] | 
+@import
+const f = "x.js"; for (const f of l) { fork(f) }
+=== unread: for over a variable | [unread at 1 call(s), first line 7] | 
+@import
+let f = "x.js"; for (f of l) { fork(f) }
+=== unread: reassigned | [unread at 1 call(s), first line 7] | 
+@import
+let f = "./a.js"; f = other; fork(f)
+=== unread: spread | [unread at 1 call(s), first line 7] | 
+@import
+const s = (a, f) => fork(f); s(...list, "x.js")
+=== unread: two steps | [unread at 1 call(s), first line 7] | 
+@import
+const a = b => fork(b); const c = d => a(d); c("x.js")
+=== unread: declared twice | [unread at 1 call(s), first line 7] | 
+@import
+var f = "a.js"; if (x) { var f = "b.js" } fork(f)
+=== unread: shadow in block | [unread at 1 call(s), first line 7] | 
+@import
+const f = "x.js"; { let f; fork(f) }
+=== unread: shadow by function | [unread at 1 call(s), first line 7] | 
+@import
+const f = "x.js"; function f2() { function f() {} fork(f) } f2()
+=== unread: shadow by class | [unread at 1 call(s), first line 7] | 
+@import
+const f = "x.js"; { class f {} fork(f) }
+=== unread: param hides constant | [unread at 1 call(s), first line 7] | 
+@import
+const file = "x.js"; export function start(file) { fork(file) }
+=== unread: destructured hides | [unread at 1 call(s), first line 7] | 
+@import
+const file = "x.js"; const { file: other } = config; fork(other)
+=== unread: block constant gone | [unread at 1 call(s), first line 7] | 
+@import
+{ const file = "x.js"; } fork(file)
+=== nothing: JSX text | nothing | tsx
+@import
+const v = <p>fork("x.js")</p>
+=== nothing: dead branch | nothing | 
+@import
+if (false) fork("dead.js")
+=== program: __filename | /m/src/app.mjs | 
+@import
+fork(__filename)
+=== program: argv[1] | nothing | 
+@import
+fork(process.argv[1])
+=== program: import.meta.path | /m/src/app.mjs | 
+@import
+fork(import.meta.path)
+=== program: import.meta.filename | /m/src/app.mjs | 
+@import
+fork(import.meta.filename)
+=== every call | ./a.js, ./b.js | 
+@import
+const start = file => fork(file); start("./a.js"); start("./b.js")
+=== function, join of parameter | ./a.js, ./b.js | 
+const { fork } = require("child_process");
+const path = require("path");
+function start(name) { fork(path.join(__dirname, name)) }
+start("a.js"); start("b.js")
+=== one call unreadable | ./b.js  [unread at 1 call(s), first line 7] | 
+@import
+const start = file => fork(file); start(name); start("./b.js")
+=== never called | [unread at 1 call(s), first line 7] | 
+@import
+export function start(file) { fork(file) }
+=== folders of calls | w.js in a, w.js in b | 
+@import
+const start = cwd => fork("w.js", { cwd }); start("a"); start("b")
+=== two parameters together | a.js in x, b.js in y | 
+@import
+const s = (f, cwd) => fork(f, { cwd }); s("a.js", "x"); s("b.js", "y")
+=== options from parameters | a.js in x, b.js in y | 
+@import
+function s(f, dir) { const o = { cwd: dir }; fork(f, o) } s("a.js", "x"); s("b.js", "y")
+=== setup from parameters | a.js in x, b.js in y | 
+@import
+const s = (exec, cwd) => cluster.setupPrimary({ exec, cwd }); s("a.js", "x"); s("b.js", "y")
+=== optional second | a.js, b.js in y | 
+@import
+const s = (f, cwd) => fork(f, { cwd }); s("a.js"); s("b.js", "y")
+=== unread: other same name elsewhere | [unread at 1 call(s), first line 7] | 
+@import
+const start = f => fork(f); function other() { const start = x => read(x); start("secret.js") } other()
+=== unread: other inner function | [unread at 1 call(s), first line 7] | 
+@import
+const start = f => fork(f); function other() { function start(x) {} start("secret.js") } other()
+=== unread: other method | [unread at 1 call(s), first line 7] | 
+@import
+const start = f => fork(f); class A { start(x) {} } a.start("secret.js")
+=== unread: other parameter of same name | [unread at 1 call(s), first line 7] | 
+@import
+const start = f => fork(f); export function other(start) { start("secret.js") }
+=== helper: called from elsewhere | ./kid.js | 
+@import
+function start(f) { fork(f) } function other() { start("./kid.js") } other()
+=== helper: export default | ./kid.js | 
+@import
+export default async function start(f) { fork(f) } start("./kid.js")
+=== helper: typed constant | ./kid.js | ts
+@import
+const start: (f: string) => void = f => fork(f); start("./kid.js")
+=== helper: function expression | ./kid.js | 
+@import
+const start = async function (f) { fork(f) }; start("./kid.js")
+=== helper: hoisted | ./kid.js | 
+@import
+start("./kid.js"); function start(f) { fork(f) }
+=== helper: Promise<void> | ./kid.js | ts
+@import
+async function start(f: string): Promise<void> { fork(f) } start("./kid.js")
+=== helper: arrow Promise<void> | ./kid.js | ts
+@import
+const start = (f: string): Promise<void> => { fork(f) }; start("./kid.js")
+=== helper: arrow cp.X | ./kid.js | ts
+@import
+const start = (f: string): cp.ChildProcess => cp.fork(f); start("./kid.js")
+=== helper: function cp.X | ./kid.js | ts
+@import
+function start(f: string): cp.ChildProcess { return cp.fork(f) } start("./kid.js")
+=== helper: method of an object | ./kid.js | 
+@import
+const o = { run() { start("./kid.js") } }; function start(f) { fork(f) }
+=== 300 calls | ./kid.js  [unread at 1 call(s), first line 7] | 
+@import
+const s = f => fork(f);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s(x);s("./kid.js")
+=== in template | ./kid.js | 
+@import
+log(`pid=${fork("./kid.js").pid}`)
+=== loop constant | ./kid.js | 
+@import
+const f = "./kid.js"; for (const f of l) log(f); fork(f)
+=== destructured key | ./kid.js | 
+@import
+const { fork: other } = config; fork("./kid.js")
+=== parameter named like import | ./kid.js | 
+import * as cp from "child_process";
+function log(cp) {}
+const { fork } = cp;
+fork("./kid.js")
+=== quotes in JSX | ./kid.js | tsx
+@import
+const view = <p>Don't</p>;
+fork("./kid.js")
+=== regex with brackets | ./kid.js | 
+@import
+const quote = /[\"'`(]/g;
+fork("./kid.js")
+=== template with braces | ./kid.js | 
+@import
+const s = `a ${ { b: "}" }.b } (`;
+fork("./kid.js")
+=== nothing: does not parse | DOES NOT PARSE | harness
+@import
+fork("a.js"
+=== utf8 | ./ä.js | 
+@import
+fork("./ä.js")
+=== comment in call | x.js | 
+@import
+fork(/* "s.js" */ "x.js" // "t.js"
+)
+=== two in one file | ./a.js, ./b.js | 
+@import
+fork("./a.js"); fork("./b.js"); fork("./a.js")
+=== spread before it | [unread at 1 call(s), first line 7] | 
+@import
+const s = (a, b, f) => fork(f); s(a, ...list, "x.js")
+=== spread after it | ./kid.js | 
+@import
+const s = (f, ...rest) => fork(f); s("./kid.js", ...list)
+=== declared twice at the top | [unread at 1 call(s), first line 9] | 
+@import
+var f = "a.js";
+var f = "b.js";
+fork(f)
+=== require.resolve of a package | pkg | harness
+@import
+fork(require.resolve("pkg"))
+=== assigned in a block | [unread at 1 call(s), first line 9] | 
+@import
+let f = "a.js";
+if (x) { f = other }
+fork(f)
+=== assigned by a destructuring | [unread at 1 call(s), first line 9] | 
+@import
+let f = "a.js";
+[f] = other;
+fork(f)
+=== appended to | [unread at 1 call(s), first line 9] | 
+@import
+let f = "a.js";
+f += "x";
+fork(f)
+=== var declared once in a block | ./a.js | 
+@import
+if (x) { var f = "./a.js" }
+fork(f)
+=== parameter reassigned | [unread at 1 call(s), first line 7] | 
+@import
+const s = f => { f = other; fork(f) }; s("x.js")
+=== assigned after a bare let | [unread at 1 call(s), first line 9] | 
+@import
+let f;
+f = "a.js";
+fork(f)
+=== counted up | [unread at 1 call(s), first line 9] | 
+@import
+let f = "a.js";
+f++;
+fork(f)
+=== type declarations | nothing | ts
+@import
+declare function other(f: "x.js"): void; type F = typeof fork; let q: ReturnType<typeof fork>;
+=== generic call | ./kid.js | ts
+@import
+fork<string>("./kid.js")
+=== optional call | ./kid.js | 
+@import
+cp?.fork?.("./kid.js")
+=== parentheses | ./kid.js | 
+@import
+fork(("./kid.js"))
+=== nothing: script in a template | nothing | 
+@import
+const h = `<script>fork("x.js")</script>`; log(h)
+=== nothing: nested templates | nothing | 
+@import
+const h = `${`fork("x.js")`}`; log(h)
+=== unread: a list as argument | [unread at 1 call(s), first line 7] | 
+@import
+fork(["x.js"])
+
+=== unread: a URL of the program's own | [unread at 1 call(s), first line 8] | 
+@import
+class URL {}
+fork(new URL("./kid.js", import.meta.url))

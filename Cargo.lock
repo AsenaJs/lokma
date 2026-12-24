@@ -375,7 +375,6 @@ dependencies = [
  "bun_wyhash",
  "bun_zstd",
  "enum-map",
- "lokma_forks",
  "lol_html",
  "scopeguard",
  "strum",
@@ -3222,10 +3221,6 @@ dependencies = [
  "bun_zstd",
  "thiserror",
 ]
-
-[[package]]
-name = "lokma_forks"
-version = "0.0.0"
 
 [[package]]
 name = "lokma_marks"
