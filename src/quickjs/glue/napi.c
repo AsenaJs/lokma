@@ -3786,6 +3786,30 @@ static int napi_has_exports(JSContext *ctx, JSValueConst object)
     return has;
 }
 
+int32_t Bun__addonNeedsGlibcOnMusl(const char *path, size_t path_length, uint8_t *soname, size_t soname_capacity);
+
+/// A glibc addon in a musl program crashes inside of the loader: it is refused before, as the C++ of Bun did.
+static bool napi_refuse_glibc_addon(JSContext *ctx, const char *path)
+{
+    char soname[64] = { 0 };
+    if (!Bun__addonNeedsGlibcOnMusl(path, strlen(path), (uint8_t *)soname, sizeof(soname)))
+        return false;
+    DynBuf message;
+    js_dbuf_init(ctx, &message);
+    dbuf_putstr(&message, path);
+    dbuf_putstr(&message, " is linked against glibc (DT_NEEDED ");
+    dbuf_putstr(&message, soname);
+    dbuf_putstr(&message, "), but this Bun build uses musl. glibc-targeted native addons cannot be loaded on Alpine/musl even with gcompat. "
+        "Use a glibc-based image (e.g. oven/bun:debian) or install a musl build of this addon.");
+    dbuf_putc(&message, '\0');
+    if (dbuf_error(&message))
+        JS_ThrowOutOfMemory(ctx);
+    else
+        napi_fail(ctx, "ERR_DLOPEN_FAILED", (const char *)message.buf);
+    dbuf_free(&message);
+    return true;
+}
+
 /// `process.dlopen(module, filename)`.
 LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
 {
@@ -3851,7 +3875,7 @@ LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
                 "'better-sqlite3' is not yet supported in Bun.\nIn the meantime, you could try bun:sqlite which has a similar API.");
         else if (length >= PATH_MAX)
             napi_fail(ctx, "ERR_DLOPEN_FAILED", "dlopen failed: File name too long");
-        else
+        else if (from_embedded || !napi_refuse_glibc_addon(ctx, text))
             result = napi_load(ctx, text, &embedded, from_embedded, object, lk_decode(exports));
     }
     if (text)
