@@ -63,7 +63,6 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::WebView,
     Feature::MessageChannel,
     Feature::S3Responses,
-    Feature::CompressionStreams,
     Feature::BrotliEncoder,
     Feature::BrotliDecoder,
     Feature::ZstdCompressor,

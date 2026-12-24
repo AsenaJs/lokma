@@ -28,7 +28,6 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::WebView,
     Feature::MessageChannel,
     Feature::S3Responses,
-    Feature::CompressionStreams,
     Feature::BrotliEncoder,
     Feature::BrotliDecoder,
     Feature::ZstdCompressor,
@@ -117,7 +116,6 @@ const WORKERS: &[Feature] = &[
     Feature::Macros,
 ];
 const COMPRESSION: &[Feature] = &[
-    Feature::CompressionStreams,
     Feature::BrotliEncoder,
     Feature::BrotliDecoder,
     Feature::ZstdCompressor,
@@ -129,7 +127,6 @@ const ARCHIVE: &[Feature] = &[
     Feature::ZstdCompressor,
     Feature::BrotliEncoder,
     Feature::BrotliDecoder,
-    Feature::CompressionStreams,
     Feature::LegacyEncodings,
 ];
 /// `for await (const line of console)` finds lines and decodes them.
