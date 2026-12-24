@@ -117,7 +117,7 @@ mod tests {
     fn json_with_comments_becomes_json() {
         for (text, expected) in [
             (r#"{"a":1}"#, Some(r#"{"a":1}"#)),
-            ("{\"a\":1, // one\n}", Some("{\"a\":1         \n}")),
+            ("{\"a\":1, // one\n}", Some("{\"a\":1        \n}")),
             (r#"{/*x*/"a":[1,2,],}"#, Some(r#"{     "a":[1,2 ] }"#)),
             (r#"{"a":"//\",}/*"}"#, Some(r#"{"a":"//\",}/*"}"#)),
             ("[1]//", Some("[1]  ")),
