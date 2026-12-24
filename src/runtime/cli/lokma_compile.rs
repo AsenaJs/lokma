@@ -350,11 +350,11 @@ pub(crate) fn apply_api_defaults(
     Ok(())
 }
 
-/// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux x64 alone.
+/// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux alone.
 /// A build that does not ask gets the whole runtime.
 fn refuse_cut_without_tables(flag: &str) -> ! {
     Output::err_generic(
-        "{} is not there yet for this system: Lokma {} leaves out unused parts only on Linux x64. Without the flag the executable holds the whole runtime",
+        "{} is not there yet for this system: Lokma {} leaves out unused parts only on Linux. Without the flag the executable holds the whole runtime",
         (flag, bun_core::lokma_name::VERSION),
     );
     Global::exit(1);
@@ -482,9 +482,10 @@ impl Sealed {
             Sealed::KeepsCommandLine { .. } => false,
         };
         let mut used = UsedFeatures::with_cause(UnseenCodeCause::ProgramNotCompiled);
-        if !leaves_languages {
+        let languages = (!leaves_languages).then_some(Feature::IntlLanguages);
+        for feature in languages.into_iter().chain([Feature::PackageFiles]) {
             used.features.push(UsedFeature {
-                feature: Feature::IntlLanguages,
+                feature,
                 witness: None,
                 is_named: true,
             });
@@ -814,9 +815,11 @@ unsafe extern "C" fn note_use(
         2 => (Some(ProgramUse::Module(name)), Some(Seen::Module(name))),
         3 => (Some(ProgramUse::AnyModule), Some(Seen::AnyModule)),
         4 => (None, Some(Seen::AnyImport)),
-        5 | 9 | 10 => (None, None),
-        7 => (None, Some(Seen::Call(name))),
+        5 | 10 => (None, None),
+        7 => (Some(ProgramUse::Call(name)), Some(Seen::Call(name))),
         8 => (None, Some(Seen::RunsText(name))),
+        9 => (Some(ProgramUse::UnreadOptions(name)), None),
+        11 => (Some(ProgramUse::ComputedCall), None),
         _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),
     };
     reading.words.note(kind, name);

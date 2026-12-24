@@ -29,6 +29,12 @@ pub(crate) fn note_sources(c: &LinkerContext) {
     let _ = SOURCES.set(files.map(|path| Box::from(path.text)).collect());
 }
 
+/// Whether the program asks for a module that the build did not find again when it runs. An executable that Bun compiles
+/// ahead of time does, so its error has the `code` that programs look at.
+pub(crate) fn looks_for_missing_modules(c: &LinkerContext) -> bool {
+    KEEPS_SOURCES.load(Ordering::Relaxed) && c.options.compile_mode.is_executable()
+}
+
 /// Whether an executable at `outfile` would replace a file that `note_sources` noted. A symlink at `outfile` is replaced
 /// itself, and of a file with several hard links the others stay, so the real paths are compared. With
 /// `--preserve-symlinks` a noted path can lead through a link.
