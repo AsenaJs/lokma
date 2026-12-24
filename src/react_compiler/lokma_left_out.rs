@@ -1,6 +1,7 @@
 //! Whether the React Compiler is in this executable. A cut one (`src/lokma/cut`) has it only if its program has the word
-//! `reactCompiler`. The parser asks before it hands a function over, so that a build whose options come out of data ends with
-//! an error of the file, and a file without such a function is built as ever.
+//! `reactCompiler`. What is left out is the one function that compiles, `maybe_compile_pending`, and what only it reaches. The
+//! parser asks as ever which functions there are to compile, and before it hands one over it asks here. So a build whose
+//! options come out of data ends with an error of the file, and a file without such a function is built as ever.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

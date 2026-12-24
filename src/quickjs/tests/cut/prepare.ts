@@ -361,8 +361,8 @@ for (const [condition, names] of [
   ["g:crypto m:node:crypto", ["lk_crypto_use", "CryptoObject__create"]],
   [conditionOf("bun_sourcemap::mapping::parse"), ["lokma_source_maps_use"]],
   [conditionOf("bun_bundler::defines::insert_define"), ["lokma_transpiler_use"]],
-  ["q:reactCompiler", ["lokma_react_compiler_use", "bun_react_compiler::program::finish_program"]],
-  ["always", ["bun_react_compiler::lokma_left_out::is_left_out"]],
+  ["q:reactCompiler", ["lokma_react_compiler_use", "bun_react_compiler::program::maybe_compile_pending"]],
+  ["always", ["bun_react_compiler::lokma_left_out::is_left_out", "bun_react_compiler::program::finish", "<bun_react_compiler::program::ReactCompilerState>::may_compile"]],
   ["w:localeCompare g:Intl q:reactCompiler", ["lk_collation_use", "collation_locale_compare", "bun_icu::bun_collation::compare::<u8>"]],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
