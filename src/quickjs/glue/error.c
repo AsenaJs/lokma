@@ -620,11 +620,48 @@ static int error_implicit_column(const JSFunctionBytecode *code)
     return 0;
 }
 
+/// What a trace keeps of a function that runs. The function is not counted yet.
+static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
+{
+    const JSFunctionBytecode *code = walk->at.code;
+    ErrorFrame frame = { .function = walk->at.function, .is_async = walk->is_async };
+    frame.is_host = JS_GetOpaque(frame.function, lk_runtime(ctx)->host_function_class) != NULL;
+    if (!code)
+        return frame;
+    frame.code_type = error_code_type(ctx, &walk->at);
+    frame.is_constructor = frame.code_type == ERROR_CODE_CONSTRUCTOR;
+    int column = error_implicit_column(code);
+    frame.is_implicit = column > 0;
+    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || code->pc2line_len));
+    if (frame.is_implicit)
+        frame.pc = column;
+    else if (frame.has_position)
+        frame.pc = js_walk_position(&walk->at);
+    return frame;
+}
+
+static void error_trace_add(ErrorTrace *trace, ErrorFrame frame)
+{
+    js_dup(frame.function);
+    trace->frames[trace->count++] = frame;
+}
+
+/// The first frames are kept while they are counted. Only what lies below them is walked again.
 static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
 {
+    enum { ERROR_USUAL_FRAMES = 16 };
+    ErrorFrame usual[ERROR_USUAL_FRAMES];
+    ErrorWalk below = { 0 };
     size_t count = 0;
-    for (ErrorWalk walk = start; walk.at.frame && count < limit; error_walk_next(&walk))
-        count += error_is_shown(&walk.at);
+    for (ErrorWalk walk = start; walk.at.frame && count < limit; error_walk_next(&walk)) {
+        if (!error_is_shown(&walk.at))
+            continue;
+        if (count < ERROR_USUAL_FRAMES)
+            usual[count] = error_frame_of(ctx, &walk);
+        else if (count == ERROR_USUAL_FRAMES)
+            below = walk;
+        count++;
+    }
     ErrorTrace *trace = js_mallocz(ctx, sizeof(*trace) + sizeof(ErrorFrame) * count);
     if (!trace)
         return JS_EXCEPTION;
@@ -635,26 +672,11 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
         js_free(ctx, trace);
         return holder;
     }
-    for (ErrorWalk walk = start; walk.at.frame && trace->count < count; error_walk_next(&walk)) {
-        if (!error_is_shown(&walk.at))
-            continue;
-        ErrorFrame *frame = &trace->frames[trace->count++];
-        JSFunctionBytecode *code = walk.at.code;
-        frame->function = js_dup(walk.at.function);
-        frame->is_async = walk.is_async;
-        frame->is_host = JS_GetOpaque(frame->function, lk_runtime(ctx)->host_function_class) != NULL;
-        if (!code)
-            continue;
-        frame->code_type = error_code_type(ctx, &walk.at);
-        frame->is_constructor = frame->code_type == ERROR_CODE_CONSTRUCTOR;
-        int column = error_implicit_column(code);
-        frame->is_implicit = column > 0;
-        frame->has_position = frame->is_implicit || (walk.at.pc && (code->line_num > 0 || code->pc2line_len));
-        if (frame->is_implicit)
-            frame->pc = column;
-        else if (frame->has_position)
-            frame->pc = js_walk_position(&walk.at);
-    }
+    while (trace->count < count && trace->count < ERROR_USUAL_FRAMES)
+        error_trace_add(trace, usual[trace->count]);
+    for (ErrorWalk walk = below; walk.at.frame && trace->count < count; error_walk_next(&walk))
+        if (error_is_shown(&walk.at))
+            error_trace_add(trace, error_frame_of(ctx, &walk));
     JS_SetOpaque(holder, trace);
     return holder;
 }

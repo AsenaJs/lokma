@@ -787,6 +787,7 @@ static void second_after(uint32_t runs)
     t2_runs_before = runs;
     t2_runs_watched = runs < 100 ? 1 : 8;
     t2_runs_apart = runs < 100 ? 1 : 16;
+    t2_runs_waited = runs < 100 ? 4 : 512;
 }
 
 /// What stands in place of a call belongs to another function, and everybody who asks is told so. The listing goes with its function.
@@ -856,6 +857,23 @@ static int questions_of(const char *name, bool is_watched, const char *turns)
     js(source);
     t2_makes_second = true;
     return times_asked;
+}
+
+/// A name of a script is hidden from the functions of the runtime that are written in JavaScript, and the frame says which of the two asks. So neither goes
+/// into the other.
+static void a_function_of_the_runtime_stands_in_no_script(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; const onlyOfTheScript = 7; let ofBoth = 2; globalThis.ofBoth = 1; Object.assign(globalThis, { reads: n => n + onlyOfTheScript, readsBoth: n => n + ofBoth, asks: n => reads(n), asksBoth: n => readsBoth(n), asksToo: n => readsBoth(n) }); 0");
+    ((JSFunctionBytecode *)bytecode_of("readsBoth"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asks"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asksToo"))->is_builtin = 1;
+    js("for (let i = 0; i < 9; i++) { asks(i); asksBoth(i); asksToo(i); } 0");
+    CHECK(!bytecode_of("asks")->second && !bytecode_of("asksBoth")->second && bytecode_of("asksToo")->second);
+    CHECK(holds("asks(1) === 8 && asksBoth(1) === 2 && asksToo(1) === 2"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['reads', 'readsBoth', 'asks', 'asksBoth', 'asksToo']) delete globalThis[name]; 0");
 }
 
 /// Watching a function takes the counter of interrupts away from its calls. It comes back, nothing is lost of it, and a stop that somebody wants comes at
@@ -957,23 +975,27 @@ static void functions_stand_inside_of_each_other(void)
     js("for (const name of ['one', 'two', 'three', 'where', 'deep1', 'deep2', 'even', 'odd']) delete globalThis[name]; 0");
 }
 
-/// Calls in an async function go in, those behind an `await` too. A frame that waits stays with the listing that it was made for.
+/// Calls in an async function go in, those behind an `await` too, although more of its runs begin while the watched one waits. A frame that waits stays with
+/// the listing that it was made for.
 static void calls_in_an_async_function_go_in(void)
 {
     second_after(3);
     translate_after(1);
     js("'use strict'; globalThis.got = []; globalThis.next = n => n + 1; Object.assign(globalThis, { fails: n => { if (n > 6) throw new Error('late'); return n; },"
-       "waits: async n => { const a = next(n); await null; const b = next(a); await 0; return fails(next(b)) + a; } }); for (let i = 0; i < 3; i++) waits(i).then(v => got.push(v)); 0");
+       "waits: async n => { const a = next(n); await null; const b = next(a); await 0; return fails(next(b)) + a; } }); for (let i = 0; i < 4; i++) waits(i).then(v => got.push(v)); for (let i = 0; i < 3; i++) waits(0); 0");
     CHECK(!bytecode_of("waits")->second);
     for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
     js("for (let i = 3; i < 5; i++) waits(i).then(v => got.push(v), e => got.push(e.stack.split('\\n')[1].trim().split(' ')[1])); 0");
     CHECK(bytecode_of("waits")->second && bytecode_of("waits")->second->parts->count == 5);
     for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
-    CHECK(holds("got.join() === '4,6,8,10,waits'"));
+    CHECK(holds("got.join() === '4,6,8,10,10,waits'"));
 
     js("'use strict'; globalThis.wide = n => { let a = n, b = a + 1, c = b + 1, d = c + 1, e = d + 1, f = e + 1, g = f + 1, h = g + 1, i = h + 1, j = i + 1, k = j + 1, l = k + 1, m = l + 1; return a + b + c + d + e + f + g + h + i + j + k + l + m; };"
-       "globalThis.goesOn = n => wide(n) + next(n); globalThis.mayWait = async n => { await (wide(n) + next(n)); }; for (let i = 0; i < 5; i++) { goesOn(i); mayWait(i); } 0");
-    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+       "globalThis.goesOn = n => wide(n) + next(n); globalThis.mayWait = async n => { await (wide(n) + next(n)); }; 0");
+    for (int i = 0; i < 2; i++) {
+        js("for (let i = 0; i < 5; i++) { goesOn(i); mayWait(i); } 0");
+        for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    }
     CHECK(bytecode_of("goesOn")->second->parts->count == 3 && bytecode_of("mayWait")->second->parts->count == 2);
     CHECK(bytecode_of("mayWait")->second->stack_size <= bytecode_of("mayWait")->stack_size + T2S_MORE_WHEN_WAITING);
     second_after(T2_RUNS_BEFORE);
@@ -1112,6 +1134,7 @@ RUN_TESTS(
     { "a frame says which code it runs", a_frame_says_which_code_it_runs },
     { "a function is judged once", a_function_is_judged_once },
     { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
+    { "a function of the runtime stands in no script", a_function_of_the_runtime_stands_in_no_script },
     { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
     { "second listings have one purse", second_listings_have_one_purse },
     { "functions stand inside of each other", functions_stand_inside_of_each_other },

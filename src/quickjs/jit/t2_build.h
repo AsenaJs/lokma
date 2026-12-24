@@ -1685,7 +1685,7 @@ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entere
         if (i == code->entry_count)
             return NULL;
         if (*entered == T2_WATCHED_FRAME)
-            t2_watch_on(code);
+            t2_watch_on(code, &container_of(entered, JSAsyncFunctionState, t2_near)->frame);
         else
             *entered = i;
     }
@@ -1709,7 +1709,7 @@ static void t2_read_switches_once(void)
         t2_makes_second = atoi(runs) > 0;
         t2_runs_before = t2_makes_second ? atoi(runs) : T2_RUNS_BEFORE;
         if (t2_runs_before < 100)
-            t2_runs_watched = t2_runs_apart = 1;
+            t2_runs_watched = t2_runs_apart = 1, t2_runs_waited = 4;
     }
     if (log)
         t2_log = fopen(log, "a");

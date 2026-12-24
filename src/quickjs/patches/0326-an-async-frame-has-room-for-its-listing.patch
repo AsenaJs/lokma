@@ -1,6 +1,24 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -24249,55 +24249,57 @@
+@@ -20712,16 +20712,17 @@
+ static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
+ static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
+ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
+ static void t2_free_code(JSRuntime *rt, T2Code *code) {}
+ static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
+ static bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps) { return true; }
+ static bool t2_is_only_watched(JSContext *ctx) { return false; }
++static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s) {}
+ static void t2_leave_watched_run(JSContext *ctx) {}
+ #endif
+ 
+ /// The listing that the frame of a function with bytecode stands in.
+ static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf)
+ {
+     return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+ }
+@@ -24266,55 +24267,57 @@
                               int argc, JSValueConst *argv)
  {
      JSValue res = JS_Invoke(ctx, this_val, atom, argc, argv);
@@ -63,3 +81,39 @@
      n = arg_buf_len + b->var_count;
      for(i = argc; i < n; i++)
          sf->arg_buf[i] = JS_UNDEFINED;
+@@ -24398,33 +24401,34 @@
+     if (T2_IS_BUILT && !s->throw_flag) {
+         JSStackFrame *sf = &s->frame;
+         JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
+         JSFunctionBytecode *b = js_code_of(sf);
+         T2Code *own = b->t2_own;
+         if (own && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
+             uint32_t offset = sf->cur_pc - b->byte_code_buf;
+             const void *code = offset == 0 ? (const void *)own->start : t2_entry_near(own, offset, &s->t2_near);
+-            if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0)) {
++            if (likely(code != NULL) && (likely(--ctx->interrupt_counter > 0) || (ctx->rt->t2_watch && t2_is_only_watched(ctx)))) {
+                 JSRuntime *rt = ctx->rt;
+                 JSValue ret_val;
+                 sf->cur_sp = NULL;
+                 sf->prev_frame = rt->current_stack_frame;
+                 rt->current_stack_frame = sf;
+                 if (!s->is_ready) {
+                     s->is_ready = true;
+                     sf->closure_refs = p->u.func.var_refs;
+                     sf->t2_this = s->this_val;
+                     sf->t2_new_target = JS_UNDEFINED;
+                     sf->t2_argc = s->argc;
+                     sf->t2_argv = vc(sf->arg_buf);
+                 }
+                 sf->t2_caller = ctx;
+                 sf->t2_code = own;
+                 ret_val = t2_go(own, code, sf->var_buf - b->arg_count, b->realm, sf);
++                t2_watch_no_more(rt, s);
+                 if (likely(!JS_IsException(ret_val))) {
+                     rt->current_stack_frame = sf->prev_frame;
+                     return ret_val;
+                 }
+                 return JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, sf), s->this_val, JS_UNDEFINED,
+                                        s->argc, vc(sf->arg_buf), JS_CALL_FLAG_T2_FRAME);
+             }
+         }

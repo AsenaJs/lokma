@@ -133,7 +133,7 @@ static void t2_take_note(JSRuntime *rt, const uint8_t *pc, JSValueConst function
 
 /// A function that could get a second listing has run often. The run that begins now is watched, `begin` says where its stack does. If one around it is
 /// watched, that one goes on, and its calls leave notes for both.
-static bool t2_begin_watched_run(T2Code *code, uintptr_t begin)
+static bool t2_begin_watched_run(T2Code *code, const JSStackFrame *sf, uintptr_t begin)
 {
     JSContext *ctx = code->b->realm;
     JSRuntime *rt = ctx->rt;
@@ -148,17 +148,25 @@ static bool t2_begin_watched_run(T2Code *code, uintptr_t begin)
         w->counter = ctx->interrupt_counter;
         w->left = T2_MOST_WATCHED;
         w->begin = begin;
+        w->frame = sf;
         ctx->interrupt_counter = 1;
     }
     return w->ctx == ctx;
 }
 
 /// The function has waited in the middle of a watched run and goes on now. async_func_go_on() still takes one from the counter behind this.
-static no_inline __attribute__((cold)) void t2_watch_on(T2Code *code)
+static no_inline __attribute__((cold)) void t2_watch_on(T2Code *code, const JSStackFrame *sf)
 {
     enum { FRAMES_BETWEEN = 128 };
-    if (code->runs_left && t2_begin_watched_run(code, (uintptr_t)__builtin_frame_address(0) + FRAMES_BETWEEN))
+    if (code->runs_left && t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0) + FRAMES_BETWEEN))
         code->b->realm->interrupt_counter = 2;
+}
+
+/// The async function has gone out, at an `await` or at its end. If its run was watched, that is over until it goes on.
+static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s)
+{
+    if (unlikely(s->t2_near == T2_WATCHED_FRAME) && rt->t2_watch && rt->t2_watch->ctx && rt->t2_watch->frame == &s->frame)
+        t2_end_watched_run(rt);
 }
 
 /// Second listings have gone. Who found no room counts its runs once more, from the beginning.
@@ -190,10 +198,13 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
     code->waits_for_room = t2_can_have_second(code) && code->b->realm->rt->t2_second_bytes >= t2_second_room;
     if (!code->waits_for_room && t2_can_have_second(code) && code->watched < t2_runs_watched) {
         code->runs_left = t2_runs_apart;
-        if (t2_begin_watched_run(code, (uintptr_t)__builtin_frame_address(0))) {
+        if (t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0))) {
             code->watched++;
-            if (code->b->func_kind == JS_FUNC_ASYNC)
+            if (code->b->func_kind == JS_FUNC_ASYNC) {
                 container_of(sf, JSAsyncFunctionState, frame)->t2_near = T2_WATCHED_FRAME;
+                if (code->watched >= t2_runs_watched)
+                    code->runs_left = t2_runs_waited;
+            }
         }
         return;
     }
@@ -231,10 +242,7 @@ static no_inline __attribute__((cold)) JSValue t2_leave(JSStackFrame *sf, JSValu
 static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
-    if (is_ref)
-        JS_ThrowReferenceErrorUninitialized2(ctx, js_code_of(sf), index / (int)sizeof(JSVarRef *), true);
-    else
-        js_throw_unborn_variable(ctx, sf->t2_caller, js_code_of(sf), pc, index);
+    JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, js_code_of(sf), is_ref ? index / (int)sizeof(JSVarRef *) : index, is_ref);
 }
 
 static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int distance, JSValue *to, const uint8_t *pc)
