@@ -1180,12 +1180,13 @@ static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length,
     return program;
 }
 
-/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called.
+/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called. One that only returns the value of a call has left, as for js_running_script().
 static JSFunctionBytecode *node_vm_calling_function(JSRuntime *rt)
 {
     for (JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
         JSFunctionBytecode *function = JS_GetFunctionBytecode(frame->cur_func);
-        if (function)
+        bool has_left = function && frame != rt->current_stack_frame && rt->role_of_frame && rt->role_of_frame(frame) == JS_FRAME_HAS_LEFT;
+        if (function && !has_left)
             return function;
     }
     return NULL;
