@@ -46,6 +46,7 @@ static HAS_TLS: AtomicBool = AtomicBool::new(false);
 static HAS_PACKERS: AtomicBool = AtomicBool::new(false);
 static HAS_SOURCE_MAPS: AtomicBool = AtomicBool::new(false);
 static HAS_CHANNEL: AtomicBool = AtomicBool::new(false);
+static HAS_PRELOADS: AtomicBool = AtomicBool::new(false);
 
 /// Says that TLS is there. A cut leaves this function out together with it, and what stands in its place does nothing
 /// (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
@@ -74,6 +75,20 @@ extern "C" fn lokma_source_maps_use() {
 #[inline(never)]
 extern "C" fn lokma_channel_use() {
     HAS_CHANNEL.store(true, Ordering::Relaxed);
+}
+
+/// The same for what runs the modules that a Worker loads before its own.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_preloads_use() {
+    HAS_PRELOADS.store(true, Ordering::Relaxed);
+}
+
+/// Whether a Worker can have a `preload`. Its options can come out of data, and then the build does not see the name.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__hasPreloads() -> bool {
+    lokma_preloads_use();
+    HAS_PRELOADS.load(Ordering::Relaxed)
 }
 
 /// Whether the listener that was added has to throw, because the build did not see that the program listens to its parent.

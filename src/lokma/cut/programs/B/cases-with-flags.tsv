@@ -15,3 +15,4 @@ each-way-brings-its-module-back	b90.ts	-	-	same	-	--keep=abort-controller,bun,bu
 resolve-without-env-files	b27.ts	-	43	red:same	P1	--no-compile-autoload-dotenv
 resolve-ahead-of-time	b27.ts	-	43	red:same	P2	--aot
 preconnect-from-outside	b93.ts	preconnects.ts	87	error	P3	--compile-exec-argv=--no-warnings
+worker-preload-from-data	b94.ts	-	41	error	P2	./b67.ts
