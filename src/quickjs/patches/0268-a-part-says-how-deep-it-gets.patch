@@ -1,0 +1,21 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1063,16 +1063,18 @@
+     /// The first listing of the function.
+     JSFunctionBytecode *code;
+     /// The last byte of the call in the first listing of `parent`.
+     uint32_t call_at;
+     /// Where the part begins in the second listing.
+     uint32_t start;
+     /// The result goes where `this` or the function lies. Arguments lie behind the function, then come the variables, then the values of the part.
+     uint16_t result_at, function_at, variables_at, stack_at;
++    /// How deep the stack of the frame gets at most while the part runs, without the parts inside of it.
++    uint16_t most;
+     uint16_t argc;
+     uint8_t parent;
+     bool is_method;
+ } JSPart;
+ 
+ /// The bytes of a second listing from `start` on, up to the next range, come from those from `from` on in the first listing of `part`, but from none
+ /// behind the one at the distance `last`: an instruction that has become longer has a range of its own.
+ typedef struct JSPartRange {

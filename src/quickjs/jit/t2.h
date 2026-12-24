@@ -129,6 +129,12 @@ typedef struct T2Code {
     /// How many of its runs have been watched since the last collection.
     uint8_t watched;
     bool has_calls;
+    /// Known as soon as `goes_in` is.
+    bool takes_rest;
+    /// There was no room for a second listing when the function had run often enough.
+    bool waits_for_room;
+    /// A second listing has taken the function in.
+    bool is_taken;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
@@ -146,6 +152,8 @@ typedef struct T2Note {
     struct JSFunctionBytecode *met;
     uint32_t times, others;
 } T2Note;
+/// In place of the number of an entry (t2_entry_near()): the function waits in the middle of a watched run, which goes on when the function does.
+#define T2_WATCHED_FRAME (UINT32_MAX - 1)
 enum { T2_NOTES = 512, T2_NOTE_TRIES = 4, T2_MOST_WATCHED = 2000 };
 typedef struct T2Watch {
     /// The realm of the run that is watched now, or NULL.
@@ -176,6 +184,14 @@ static uint32_t t2_runs_before = T2_RUNS_BEFORE;
 static bool t2_makes_second = true;
 /// Before a function is judged so many of its runs are watched, one of every `t2_runs_apart`.
 static uint32_t t2_runs_watched = 8, t2_runs_apart = 16;
+/// So many bytes of bytecode may a function have that another listing has already, for each time its call runs in one run of the caller. A copy is cold
+/// where the function itself is warm, and each byte is 35 to 40 of machine code: beyond this it costs more than the call.
+static int t2_most_copy = 90;
+/// For the machine code of all second listings of a runtime.
+#ifndef T2_SECOND_ROOM
+#define T2_SECOND_ROOM (512 << 10)
+#endif
+static size_t t2_second_room = T2_SECOND_ROOM;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);
@@ -187,6 +203,7 @@ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name);
 static void t2_free_code(JSRuntime *rt, T2Code *code);
 static bool t2_can_have_second(const T2Code *code);
 static no_inline void t2_make_second(T2Code *code);
+static no_inline void t2_watch_on(T2Code *code);
 static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.

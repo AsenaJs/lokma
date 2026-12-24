@@ -799,8 +799,11 @@ static void a_function_stands_in_place_of_its_call(void)
     js("sum = undefined; globalThis.text = (() => { try { return twice(1, 2); } catch (e) { return e.message; } })(); 0");
     CHECK(holds("text === \"sum is not a function. (In 'sum(a, b)', 'sum' is undefined)\""));
 
-    js("'use strict'; globalThis.sloppy = new Function('return typeof this'); globalThis.closure = (() => { let n = 0; return () => ++n; })(); globalThis.long = new Function('a', '\"use strict\"; return a' + ' + a'.repeat(200));"
-       "globalThis.own = n => n ? own(n - 1) : 0; globalThis.waits = async a => a; globalThis.many = a => [sloppy(), closure(), long(a), waits(a)]; for (let i = 0; i < 9; i++) { many(i); own(i); } 0");
+    js("'use strict'; globalThis.plus = (k => n => n + k)(3); globalThis.uses = n => plus(n); for (let i = 0; i < 4; i++) uses(i); 0");
+    CHECK(!strcmp(operations, "get_var dup jncode ref_of add_ss free free move return call loop"));
+    CHECK(holds("uses(4) === 7 && ((plus = (k => n => n * k)(4)), uses(4) === 16)"));
+    js("'use strict'; globalThis.sloppy = new Function('return typeof this'); globalThis.closure = (() => { let n = 0; return () => ++n; })(); globalThis.gives = n => () => n; globalThis.long = new Function('a', '\"use strict\"; return a' + ' + a'.repeat(400));"
+       "globalThis.own = n => n ? own(n - 1) : 0; globalThis.waits = async a => a; globalThis.many = a => [sloppy(), closure(), gives(a), long(a), waits(a)]; for (let i = 0; i < 9; i++) { many(i); own(i); } 0");
     CHECK(!bytecode_of("many")->second && !bytecode_of("own")->second && bytecode_of("many")->t2->start > bytecode_of("many")->t2->base);
 
     t2_makes_second = false;
@@ -808,7 +811,7 @@ static void a_function_stands_in_place_of_its_call(void)
     CHECK(!bytecode_of("never")->second && !bytecode_of("never")->t2->watched);
     t2_makes_second = true;
     second_after(T2_RUNS_BEFORE);
-    js("for (const name of ['sum', 'twice', 'text', 'sloppy', 'closure', 'long', 'own', 'waits', 'many', 'never']) delete globalThis[name]; 0");
+    js("for (const name of ['sum', 'twice', 'text', 'plus', 'uses', 'gives', 'sloppy', 'closure', 'long', 'own', 'waits', 'many', 'never']) delete globalThis[name]; 0");
 }
 
 static int seen_counters[3];
@@ -895,6 +898,78 @@ static void a_watched_run_gives_the_counter_back(void)
     CHECK(!rt->t2_watch);
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['counter', 'inner', 'outer', 'after', 'turns', 'ends', 'short']) delete globalThis[name]; 0");
+}
+
+/// Second listings come out of one purse. When it is empty nobody gets one, and when a function goes, the others are asked again.
+static void second_listings_have_one_purse(void)
+{
+    second_after(3);
+    translate_after(1);
+    size_t before = rt->t2_second_bytes;
+    js("'use strict'; globalThis.small = n => n + 1; globalThis.first = new Function('small', '\"use strict\"; return n => small(n) * 2')(small); for (let i = 0; i < 5; i++) first(i); 0");
+    CHECK(bytecode_of("first")->second && rt->t2_second_bytes == before + bytecode_of("first")->second->t2_own->native_size);
+    t2_second_room = rt->t2_second_bytes;
+    js("globalThis.late = new Function('small', '\"use strict\"; return n => small(n) * 3')(small); for (let i = 0; i < 9; i++) late(i); 0");
+    const T2Code *late = bytecode_of("late")->t2;
+    CHECK(!bytecode_of("late")->second && late->waits_for_room && late->start > late->base);
+    js("first = undefined; 0");
+    JS_RunGC(rt);
+    CHECK(rt->t2_second_bytes == before && rt->t2_has_room_again);
+    js("globalThis.other = n => n; for (let i = 0; i < 5; i++) other(i); for (let i = 0; i < 9; i++) late(i); 0");
+    CHECK(bytecode_of("late")->second && !rt->t2_has_room_again && holds("late(4) === 15"));
+    t2_second_room = T2_SECOND_ROOM;
+
+    js("'use strict'; globalThis.long = new Function('a', '\"use strict\"; return a' + ' + a'.repeat(200)); globalThis.often = a => long(a); globalThis.seldom = a => a < 0 ? long(a) : small(a); 0");
+    second_after(100);
+    js("for (let i = 0; i < 400; i++) { often(i); seldom(i % 200 === 199 ? -1 : i); } 0");
+    CHECK(bytecode_of("often")->second && bytecode_of("seldom")->second && bytecode_of("seldom")->second->parts->count == 2);
+    CHECK(holds("often(1) === 201 && seldom(-1) === -201 && seldom(1) === 2"));
+    js("globalThis.again = a => long(a); globalThis.turns = a => { let sum = 0; for (let i = 0; i < 8; i++) sum += long(a); return sum; }; for (let i = 0; i < 400; i++) { again(i); turns(i); } 0");
+    CHECK(bytecode_of("long")->t2_own->is_taken && !bytecode_of("again")->second && bytecode_of("turns")->second && holds("again(1) === 201 && turns(1) === 1608"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['small', 'first', 'late', 'other', 'long', 'often', 'seldom', 'again', 'turns']) delete globalThis[name]; 0");
+}
+
+/// A function that goes in takes along what its own calls have met, whether it has a second listing of its own or not. Nobody goes into himself.
+static void functions_stand_inside_of_each_other(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; globalThis.one = n => n + 1; globalThis.two = n => one(n) + one(n); globalThis.three = n => two(n) * 2; Object.assign(globalThis, { where: n => { if (n) throw new Error('here'); return 1; }, deep1: n => where(n) + 1, deep2: n => deep1(n) + 1 });"
+       "globalThis.even = n => n === 0 || odd(n - 1); globalThis.odd = n => n !== 0 && even(n - 1); 0");
+    js("for (let i = 0; i < 6; i++) two(i); for (let i = 0; i < 6; i++) three(i); for (let i = 0; i < 6; i++) deep2(0); for (let i = 0; i < 6; i++) even(4); 0");
+    const JSParts *parts = bytecode_of("three")->second->parts;
+    CHECK(bytecode_of("two")->second->parts->count == 3 && parts->count == 4 && parts->list[1].code == bytecode_of("two") && parts->list[2].code == bytecode_of("one") && parts->list[2].parent == 1 && parts->list[3].parent == 1);
+    CHECK(holds("three(4) === 20 && even(10) && !even(11) && odd(7)"));
+    const JSFunctionBytecode *even = bytecode_of("even");
+    for (int i = 1; even->second && i < even->second->parts->count; i++)
+        CHECK(even->second->parts->list[i].code != even);
+    CHECK(holds("(() => { try { deep2(1); } catch (e) { return e.stack.split('\\n').slice(0, 3).map(line => /at (\\w+)/.exec(line)?.[1]).join(); } })() === 'where,deep1,deep2'"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['one', 'two', 'three', 'where', 'deep1', 'deep2', 'even', 'odd']) delete globalThis[name]; 0");
+}
+
+/// Calls in an async function go in, those behind an `await` too. A frame that waits stays with the listing that it was made for.
+static void calls_in_an_async_function_go_in(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; globalThis.got = []; globalThis.next = n => n + 1; Object.assign(globalThis, { fails: n => { if (n > 6) throw new Error('late'); return n; },"
+       "waits: async n => { const a = next(n); await null; const b = next(a); await 0; return fails(next(b)) + a; } }); for (let i = 0; i < 3; i++) waits(i).then(v => got.push(v)); 0");
+    CHECK(!bytecode_of("waits")->second);
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    js("for (let i = 3; i < 5; i++) waits(i).then(v => got.push(v), e => got.push(e.stack.split('\\n')[1].trim().split(' ')[1])); 0");
+    CHECK(bytecode_of("waits")->second && bytecode_of("waits")->second->parts->count == 5);
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(holds("got.join() === '4,6,8,10,waits'"));
+
+    js("'use strict'; globalThis.wide = n => { let a = n, b = a + 1, c = b + 1, d = c + 1, e = d + 1, f = e + 1, g = f + 1, h = g + 1, i = h + 1, j = i + 1, k = j + 1, l = k + 1, m = l + 1; return a + b + c + d + e + f + g + h + i + j + k + l + m; };"
+       "globalThis.goesOn = n => wide(n) + next(n); globalThis.mayWait = async n => { await wide(n) + next(n); }; for (let i = 0; i < 5; i++) { goesOn(i); mayWait(i); } 0");
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(bytecode_of("goesOn")->second->parts->count == 3 && bytecode_of("mayWait")->second->parts->count == 2);
+    CHECK(bytecode_of("mayWait")->second->stack_size <= bytecode_of("mayWait")->stack_size + T2S_MORE_WHEN_WAITING);
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['got', 'next', 'fails', 'waits', 'wide', 'goesOn', 'mayWait']) delete globalThis[name]; 0");
 }
 
 /// A variable without a value is an error of the realm that called the function. For one that stands in place of a call that is the realm around it.
@@ -1029,6 +1104,9 @@ RUN_TESTS(
     { "a function is judged once", a_function_is_judged_once },
     { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
     { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
+    { "second listings have one purse", second_listings_have_one_purse },
+    { "functions stand inside of each other", functions_stand_inside_of_each_other },
+    { "calls in an async function go in", calls_in_an_async_function_go_in },
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },

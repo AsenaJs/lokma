@@ -21,6 +21,7 @@
 #undef OWNED_A
 #undef OWNED_B
 #undef REF
+#undef REF_OF
 #undef T2_OP
 
 #define S(offset) (*(JSValue *)((char *)fp + (intptr_t)(offset)))
@@ -52,6 +53,7 @@
 #define T2_OP(name) __attribute__((used)) T2_CC JSValue T2_FORM(T2_STENCILS, name)(T2_PARAMS)
 /// Reads a captured variable's place. `B` counts in bytes.
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + (uintptr_t)T2_HOLE_B))
+#define REF_OF (*(JSVarRef *const *)((const char *)JS_VALUE_GET_OBJ(SA)->u.func.var_refs + (uintptr_t)T2_HOLE_B))
 #else
 #define A (((const int32_t *)ip)[2])
 #define B (((const int32_t *)ip)[3])
@@ -66,6 +68,7 @@
 #define OWNED_A (X & T2_X_OWNS_A)
 #define OWNED_B (X & T2_X_OWNS_B)
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + B))
+#define REF_OF (*(JSVarRef *const *)((const char *)JS_VALUE_GET_OBJ(SA)->u.func.var_refs + B))
 #define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
 #define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
@@ -99,6 +102,21 @@ T2_OP(ref_check) {
     JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
+    NEXT;
+}
+/// The same three for a function that stands in place of its call: the captured variables are those of the function `SA`.
+T2_OP(ref_of) { SD = js_dup(*REF_OF->pvalue); NEXT; }
+T2_OP(ref_of_lend) { SD = *REF_OF->pvalue; NEXT; }
+T2_OP(ref_of_check) {
+    JSValue v = *REF_OF->pvalue;
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized_of)(ctx, sf, &SA, B, &SD, PTR))) THROW; NEXT; }
+    SD = js_dup(v);
+    NEXT;
+}
+/// The object that the function `SA` was defined on.
+T2_OP(home_of) {
+    JSObject *home = JS_VALUE_GET_OBJ(SA)->u.func.home_object;
+    if (home) { JS_REF_COUNT_INC(home); SD = JS_MKPTR(JS_TAG_OBJECT, home); } else { SD = JS_UNDEFINED; }
     NEXT;
 }
 T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }

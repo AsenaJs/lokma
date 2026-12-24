@@ -131,10 +131,26 @@ const literals = x => { const o = { a: givesFirst(x), b: { c: add(x, 1), d: give
 const swaps = (a, b) => { let t = a; a = b; b = t; return [a, b]; }, swapsTwice = (a, b) => { const [c, d] = swaps(a, b); return swaps(c, d).join() + a + b; };
 const nestsIn = x => add(add(x, add(1, 2)), add(givesFirst(3), add(x, x))), picks = x => (x ? givesFirst : givesThird)(x, 1, "third") + pick(x);
 const later1 = x => { const a = [x, x + 1], b = a.map(y => givesFirst(y) + down(y)); return b.join() + a.length; };
+/** Captured variables that are only read, by several functions of one code, and `rest`. */
+let shared = 1; const readsShared = x => x + shared, twoReads = x => shared + x + shared, asksShared = x => shared === x ? "same" : typeof shared;
+const makers = [1, 2, 3].map(k => x => k + ":" + x), ofMakers = (x, i) => makers[i % 3](x) + makers[0](x);
+const reads = x => { const a = readsShared(x); shared = x; return [a, readsShared(x), twoReads(x), asksShared(x), asksShared(shared + 1)].join(); };
+const holdsObject = (o => ({ get: () => o, field: k => o[k], drops: () => { o = { gone: 1 }; } }))({ a: [1] }), viaObject = x => { const o = holdsObject.get(); if (x === 4) holdsObject.drops(); return typeof o + holdsObject.field("a") + holdsObject.field("gone"); };
+const unbornOutside = () => lateOne, asksLate = x => { let y = x; try { return unbornOutside() + y; } catch (e) { return e.name + e.message + y; } };
+const rest = (a, ...more) => a + "/" + more.length + "/" + more.join(), restOnly = (...all) => all, restAfter = (a = 7, b, ...more) => { more.push(a); return more.concat(b); };
+const rests = x => [rest(x), rest(), rest(x, 1), rest(x, 1, [2], 3), restOnly().length, restOnly(x, x).join("-"), restAfter(), restAfter(undefined, x, 1, 2), restAfter(x)].map(String).join("|");
+let made = 0; class Fields { value = 5; brand; list = [1, this.value]; constructor(x) { this.x = x; made++; } } class More extends Fields { more = this.x + 1; #own = 2; constructor(x) { super(x); this.after = this.#own; } }
+class Asks { base = super.toString === Object.prototype.toString; who = new.target === undefined; } class Fails { early = 1; field = breaks(null); constructor() { this.never = 1; } }
+const fields = x => { const a = new Fields(x), b = new More(x), c = new Asks(); let said; try { new Fails(); } catch (e) { said = shows(e); } return JSON.stringify([a, b, c]) + said; };
+const selfNamed = function self(n) { return typeof self + (self === selfNamed) + n; }, asksTarget = function (n) { return new.target === undefined ? n : "new"; }, names = x => selfNamed(x) + asksTarget(x) + typeof new asksTarget(x);
+const tag = (strings, ...values) => strings.raw.join("_") + values.join(), tags = x => tag`a${x}b${x + 1}c` + tag`` + tag`${x}`;
 for (let round = 0; round < 40; round++) {
   const r = round % 5;
+  say(reads(r), ofMakers(r, round), viaObject(round === 30 ? 4 : r % 4), asksLate(r), rests(r), tags(r), fields(r), names(r));
   say(asksForUnborn(unbornInside, r), asksForUnborn(writtenTooEarly, r), asksForUnborn2(r), loopsFirst(r), leavesLoop(r), throwsInLoop(r), closes.splice(0).join());
   say(counts(r), methods(r), tells(r % 2 ? { a: { b: r } } : {}), tells(r ? { a: null } : null), catchesText(r), cuts(r), literals(r), swapsTwice(r, "s"), nestsIn(r), picks(r), later1(r));
   calls.f = [x => x + 1, x => x + 1, undefined, String, Point, x => x + 1, (function (y) { return this + y; }).bind(3), new Proxy(add, {}), x => x + 2, null][round >> 2]; say(meets(r));
 }
+const lateOne = 5;
+say(asksLate(1));
 for (const line of out) console.log(line);
