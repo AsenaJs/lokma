@@ -3111,39 +3111,6 @@ pub mod bv2_impl {
             Ok(())
         }
 
-        fn enqueue_forked_files(&mut self) -> Result<(), Error> {
-            loop {
-                let mut has_new = false;
-                for file in crate::lokma_forked::named_files(self) {
-                    match self.enqueue_unmatched_entry_point(&file)? {
-                        EntryPointModule::New => has_new = true,
-                        EntryPointModule::Existing(index) if self.is_only_resolved(index) => {
-                            let slot = self.graph.entry_points.len() as u32;
-                            self.set_existing_entry_point(slot, index);
-                        }
-                        EntryPointModule::Existing(_) | EntryPointModule::None => {}
-                    }
-                }
-                if !has_new {
-                    return Ok(());
-                }
-                self.wait_for_parse();
-            }
-        }
-
-        /// Whether the module is no entry point and `require.resolve()` names it. Its path leads to nothing in an executable
-        /// unless it is one.
-        fn is_only_resolved(&self, index: IndexInt) -> bool {
-            let entry_points = &self.graph.entry_points;
-            !entry_points.iter().any(|it| it.get() == index)
-                && self.graph.ast.items_import_records().iter().any(|records| {
-                    records.as_slice().iter().any(|record| {
-                        record.kind == ImportKind::RequireResolve
-                            && record.source_index.get() == index
-                    })
-                })
-        }
-
         #[optimize(size)]
         fn enqueue_declined_entry_point(&mut self, entry_point: &[u8], slot: u32) {
             if let Some(glob) = self.globs_at_plugins.iter().position(|it| it.0 == slot) {
@@ -3180,7 +3147,7 @@ pub mod bv2_impl {
         }
 
         /// An entry point that no onResolve plugin resolves.
-        fn enqueue_unmatched_entry_point(
+        pub(crate) fn enqueue_unmatched_entry_point(
             &mut self,
             entry_point: &[u8],
         ) -> Result<EntryPointModule, Error> {
@@ -3285,7 +3252,7 @@ pub mod bv2_impl {
 
         /// The module of a plugin-routed entry point, which an import made first. It can be a barrel
         /// with re-exports that no import asked for.
-        fn set_existing_entry_point(&mut self, slot: u32, source_index: IndexInt) {
+        pub(crate) fn set_existing_entry_point(&mut self, slot: u32, source_index: IndexInt) {
             self.set_entry_point(slot, bun_ast::Index::init(source_index));
             barrel_imports::request_every_export(self, source_index);
             self.schedule_barrel_imports_after_plugin_resolve(source_index);
