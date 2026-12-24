@@ -505,8 +505,14 @@ LkValue createNodeTTYWrapObject(JSContext *ctx)
     return make_binding(ctx, "tty_wrap");
 }
 
+static bool function_cannot_be_made;
+
 LkValue lk_builtin_function(JSContext *ctx, const char *name)
 {
+    if (function_cannot_be_made) {
+        JS_ThrowInternalError(ctx, "interrupted");
+        return LK_EMPTY;
+    }
     static const struct {
         const char *name;
         const char *text;
@@ -973,6 +979,41 @@ static void it_is_made_once(void)
     CHECK(Bun__Process__object(ctx) == js("process") && Bun__Process__objectIfCreated(ctx) == js("process"));
     CHECK(holds("Object.getPrototypeOf(process) === process.constructor.prototype && process.constructor.name === 'EventEmitter'"));
     CHECK(holds("Object.prototype.toString.call(process) === '[object process]' && !('_events' in process)"));
+}
+
+static void it_is_made_although_something_is_pending(void)
+{
+    JS_ThrowTypeError(ctx, "on its way");
+    LkValue made = Bun__Process__object(ctx);
+    CHECK(made != LK_EMPTY && threw("TypeError"));
+    CHECK(noted("created;") && made == js("process"));
+}
+
+static void what_is_pending_stays_as_it_was_thrown(void)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JS_SetAsyncContext(rt, JS_NewInt32(ctx, 1));
+    JS_ThrowTypeError(ctx, "on its way");
+    JSValue error = JS_GetException(ctx);
+    JS_SetUncatchableError(ctx, error);
+    JS_Throw(ctx, error);
+    JS_SetAsyncContext(rt, JS_NewInt32(ctx, 2));
+    CHECK(Bun__Process__object(ctx) != LK_EMPTY && JS_HasException(ctx));
+    JSValue thrown_in = JS_GetExceptionAsyncContext(rt);
+    CHECK(JS_VALUE_GET_TAG(thrown_in) == JS_TAG_INT && JS_VALUE_GET_INT(thrown_in) == 1);
+    error = JS_GetException(ctx);
+    CHECK(JS_IsUncatchableError(error));
+    JS_FreeValue(ctx, error);
+    JS_SetAsyncContext(rt, JS_UNDEFINED);
+}
+
+static void a_function_that_cannot_be_made_is_an_exception(void)
+{
+    function_cannot_be_made = true;
+    CHECK(Bun__Process__internalFunction(ctx, 0) == LK_EMPTY && threw("InternalError"));
+    CHECK(Bun__Process__internalFunction(ctx, 1) == LK_EMPTY && threw("InternalError"));
+    function_cannot_be_made = false;
+    CHECK(JS_IsFunction(ctx, lk_decode(Bun__Process__internalFunction(ctx, 0))));
 }
 
 static int listed_processes;
@@ -1645,6 +1686,8 @@ int main(void)
     GROUP("frozen", it_can_be_frozen);
     GROUP("sealed", a_refused_change_leaves_exit_code_live);
     GROUP("creation fails", it_can_fail_to_be_made);
+    GROUP("something is pending", it_is_made_although_something_is_pending, what_is_pending_stays_as_it_was_thrown);
+    GROUP("a function cannot be made", a_function_that_cannot_be_made_is_an_exception);
     GROUP("a realm for each test file", it_is_made_once, a_realm_for_each_test_file);
     is_node_worker = true;
     GROUP("a worker", streams_of_a_worker);

@@ -2,7 +2,7 @@
 //!
 //! The name that the program is started by decides. As `bun` or `bunx`, which is what the scripts of a `package.json` do
 //! (`src/install/lokma_links.rs`), it answers as the Bun that it stands in for, so that programs which ask for the version of
-//! Bun go on working. Under every other name it is Lokma.
+//! Bun go on working. `BUN_BE_BUN=1` asks for the same, under any name. Otherwise it is Lokma.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::borrow::Cow;
@@ -24,8 +24,13 @@ const REVISION: &str = if crate::env::GIT_SHA.is_empty() {
     const_format::concatcp!(VERSION, "+", crate::env::GIT_SHA_SHORT)
 };
 
-/// Whether the program was started by a name that begins with `bun`.
+/// Whether the program is asked to be Bun: by its name, or by `BUN_BE_BUN=1`, which makes a compiled program the command line.
 pub fn is_called_bun() -> bool {
+    has_name_of_bun() || crate::env_var::feature_flag::BUN_BE_BUN::get().unwrap_or(false)
+}
+
+/// Whether the program was started by a name that begins with `bun`.
+pub fn has_name_of_bun() -> bool {
     crate::argv_if_initialized()
         .get(0)
         .is_some_and(|name| is_name_of_bun(name.as_bytes()))

@@ -1,6 +1,6 @@
 //! Commands of Bun that would do something for Bun, and what Lokma says instead.
 
-use bun_core::lokma_name::{ISSUES, VERSION, is_called_bun};
+use bun_core::lokma_name::{ISSUES, VERSION, has_name_of_bun};
 use bun_core::{Global, Output, pretty, pretty_errorln};
 
 const NEW_VERSIONS: &str = "https://github.com/AsenaJs/lokma";
@@ -15,7 +15,7 @@ pub(crate) fn say_how_to_update() {
     Global::exit(1);
 }
 
-/// `lokma upgrade --help`
+/// `lokma upgrade --help`, under the name `bun` too: the help of Bun promises an update that never comes.
 pub(crate) fn print_help_of_upgrade() {
     pretty!(
         "<b>Usage<r>: <b><green>lokma upgrade<r>\n  Lokma does not update itself, and it is not published at npm yet. New versions:\n\n  <b><cyan>{}<r>\n",
@@ -34,9 +34,10 @@ pub(crate) fn say_where_to_ask() {
 }
 
 /// `lokma completions`: the scripts are written for a command `bun`, and would take the place of those of a real Bun, together
-/// with a `bunx` that starts Lokma. Called as `bun`, it does what Bun does.
+/// with a `bunx` that starts Lokma. Started by the name `bun`, it does what Bun does. `BUN_BE_BUN=1` is not enough: the
+/// `bunx` would start the compiled program, without the variable.
 pub(crate) fn say_that_completions_are_missing() {
-    if is_called_bun() {
+    if has_name_of_bun() {
         return;
     }
     pretty_errorln!(
