@@ -873,6 +873,42 @@ static void makes_system_errors(void)
         error_drop_bun_string(texts[i]);
 }
 
+static void a_plain_object_is_captured_in_its_realm(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    lk_error_install(other);
+    const char *source = "Error.prepareStackTrace = () => 'of its realm'; ({})";
+    JSValue object = JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL);
+    JSValue global_object = JS_GetGlobalObject(ctx);
+    CHECK(!JS_IsException(object) && JS_SetPropertyStr(ctx, global_object, "foreign", object) >= 0);
+    JS_FreeValue(ctx, global_object);
+    IS("Error.captureStackTrace(foreign); foreign.stack", "of its realm");
+    js("foreign = undefined");
+    lk_context_destroy(other);
+}
+
+static void a_host_function_can_have_no_name_in_a_stack(void)
+{
+    JSValue host = lk_new_host_function(ctx, "hidden", 1, calls_its_argument, false);
+    ((LkHostFunctionData *)JS_GetOpaque(host, lk_runtime(ctx)->host_function_class))->is_anonymous_in_stacks = true;
+    give("host", lk_own(ctx, host));
+    IS("host(() => new Error().stack.split('\\n')[2].trim())", "at anonymous (unknown)");
+    js("host = undefined");
+}
+
+static void a_global_object_gets_no_stack(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    lk_error_install(other);
+    JSValue theirs = JS_GetGlobalObject(other);
+    JSValue global_object = JS_GetGlobalObject(ctx);
+    CHECK(JS_SetPropertyStr(ctx, global_object, "theirs", theirs) >= 0);
+    JS_FreeValue(ctx, global_object);
+    IS("String([Error.captureStackTrace(globalThis), Object.hasOwn(globalThis, 'stack'), Error.captureStackTrace(theirs), Object.hasOwn(theirs, 'stack')])", ",false,,false");
+    js("theirs = undefined");
+    lk_context_destroy(other);
+}
+
 static void a_failed_allocation_can_be_caught(void)
 {
     JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
@@ -1793,6 +1829,9 @@ RUN_TESTS(
     { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },
     { "the call stack is that of the callers", the_call_stack_is_that_of_the_callers },
     { "makes system errors", makes_system_errors },
+    { "a plain object is captured in its realm", a_plain_object_is_captured_in_its_realm },
+    { "a global object gets no stack", a_global_object_gets_no_stack },
+    { "a host function can have no name in a stack", a_host_function_can_have_no_name_in_a_stack },
     { "a failed allocation can be caught", a_failed_allocation_can_be_caught },
     { "makes an error from its parts", makes_an_error_from_its_parts },
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },

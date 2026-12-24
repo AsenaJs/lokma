@@ -60,6 +60,13 @@ uint8_t Bun__codeGenerationFromStrings(void)
     return strings_mode;
 }
 
+static bool is_strict_by_flags;
+
+bool Bun__isCodeGenerationFromStringsStrictByFlags(void)
+{
+    return is_strict_by_flags;
+}
+
 bool collation_install(JSContext *ctx)
 {
     return true;
@@ -719,6 +726,9 @@ static void module_contexts(void)
     js("var plain = linked(source('export var meta = () => import.meta')); plain.native.evaluate(); var same = linked(source('export var meta = () => import.meta', { meta(meta) { meta.mine = 1 } })); same.native.evaluate()");
     IS("text([plain.namespace.meta(), same.namespace.meta(), plain.namespace.meta() === plain.namespace.meta()])", "[{},{\"mine\":1},true]");
     IS("var throws = linked(source('import.meta', { meta() { throw 3 } })); failure(() => throws.native.evaluate()) + throws.status", "3errored");
+    is_strict_by_flags = true;
+    IS("var held = linked(source('globalThis.ran = 1', { context: c })); var refused = failure(() => held.native.evaluate(5)); refused.code + held.status", "ERR_INVALID_ARG_VALUElinked");
+    is_strict_by_flags = false;
     IS("var slow = linked(source('for (;;) {}', { context: c })); failure(() => slow.native.evaluate(5)).code + slow.status", "ERR_SCRIPT_EXECUTION_TIMEOUTerrored");
     js("var dep = linked(source('export var url = import.meta.url', { meta() { throw 3 } })), before = linked(source('globalThis.ranBefore = true'))");
     js("var root = linked(source('import \"before\"; import { url } from \"dep\"; globalThis.ranRoot = true'), before, dep)");

@@ -8,6 +8,7 @@ LkStringImpl *JSC__Identifier__create(JSContext *ctx, const EncodedSlice *name);
 #define PROPERTY_HEADER_SHAPES 4
 #define PROPERTY_STRUCTURE_LIMIT 4096
 #define PROPERTY_IMPL_CACHE 256
+#define PROPERTY_LONG_NAME 4096
 #define PROPERTY_IMPL_SWEEP 8
 
 typedef enum PropertyBuiltin {
@@ -328,6 +329,28 @@ static JSAtom property_atom_of_slice(JSContext *ctx, const EncodedSlice *slice)
     return property_atom_of_characters(ctx, characters, slice->len, false);
 }
 
+/// The atom of a string that names a property. It is kept beside the string, so that its characters are read once.
+static JSAtom property_atom_of_kept_impl(JSContext *ctx, LkStringImpl *impl, uint32_t flags)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    PropertyCache *cache = property_cache(rt);
+    uint32_t slot = (uint32_t)(((uintptr_t)impl >> 4) ^ ((uintptr_t)impl >> 12)) & (PROPERTY_IMPL_CACHE - 1);
+    PropertyName *entry = &cache->impl_atoms[slot];
+    if (likely(entry->atom && entry->impl == impl))
+        return JS_DupAtom(ctx, entry->atom);
+    JSAtom atom = property_atom_of_characters(ctx, impl->characters, impl->length, !(flags & LK_IMPL_8_BIT));
+    if (unlikely(atom == JS_ATOM_NULL))
+        return JS_ATOM_NULL;
+    if (entry->atom) {
+        JS_FreeAtomRT(rt, entry->atom);
+        lk_impl_deref(entry->impl);
+    }
+    lk_impl_ref(impl);
+    entry->impl = impl;
+    entry->atom = JS_DupAtom(ctx, atom);
+    return atom;
+}
+
 static JSAtom property_atom_of_impl(JSContext *ctx, const LkStringImpl *impl)
 {
     uint32_t flags = atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed);
@@ -338,6 +361,8 @@ static JSAtom property_atom_of_impl(JSContext *ctx, const LkStringImpl *impl)
                 return JS_DupAtom(ctx, cache->slots[i].atom);
         abort();
     }
+    if ((flags & LK_IMPL_ATOM) && impl->length >= PROPERTY_LONG_NAME)
+        return property_atom_of_kept_impl(ctx, (LkStringImpl *)impl, flags);
     return property_atom_of_characters(ctx, impl->characters, impl->length, !(flags & LK_IMPL_8_BIT));
 }
 
@@ -351,23 +376,7 @@ static JSAtom property_atom_of_bun(JSContext *ctx, const BunString *string)
             return property_atom_of_impl(ctx, impl);
         if (!(flags & LK_IMPL_ATOM))
             return property_atom_of_characters(ctx, impl->characters, impl->length, !(flags & LK_IMPL_8_BIT));
-        JSRuntime *rt = JS_GetRuntime(ctx);
-        PropertyCache *cache = property_cache(rt);
-        uint32_t slot = (uint32_t)(((uintptr_t)impl >> 4) ^ ((uintptr_t)impl >> 12)) & (PROPERTY_IMPL_CACHE - 1);
-        PropertyName *entry = &cache->impl_atoms[slot];
-        if (likely(entry->atom && entry->impl == impl))
-            return JS_DupAtom(ctx, entry->atom);
-        JSAtom atom = property_atom_of_characters(ctx, impl->characters, impl->length, !(flags & LK_IMPL_8_BIT));
-        if (unlikely(atom == JS_ATOM_NULL))
-            return JS_ATOM_NULL;
-        if (entry->atom) {
-            JS_FreeAtomRT(rt, entry->atom);
-            lk_impl_deref(entry->impl);
-        }
-        lk_impl_ref(impl);
-        entry->impl = impl;
-        entry->atom = JS_DupAtom(ctx, atom);
-        return atom;
+        return property_atom_of_kept_impl(ctx, impl, flags);
     }
     case LK_BUN_STRING_SLICE:
     case LK_BUN_STRING_STATIC:

@@ -6,6 +6,13 @@ static int sources_added;
 static int sources_removed;
 static int dev_sources_added;
 static int dev_sources_removed;
+static uint8_t code_generation;
+
+uint8_t Bun__codeGenerationFromStrings(void)
+{
+    return code_generation;
+}
+
 static void *last_provider;
 static const char *built_key;
 static const char *built_text;
@@ -137,6 +144,10 @@ static void the_server_bundle_is_called_with_its_meta(void)
     CHECK(threw("RangeError"));
     CHECK(BakeLoadInitialServerCode(ctx, owned_text("("), false) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
+    code_generation = 2;
+    CHECK(BakeLoadInitialServerCode(ctx, owned_text("(function () {})"), false) == LK_EMPTY);
+    CHECK(threw("EvalError"));
+    code_generation = 0;
 }
 
 static bool is_slice(BunString string, const char *expected)

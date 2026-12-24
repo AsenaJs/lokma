@@ -490,14 +490,14 @@ static void the_default_require_is_the_modules(void)
     jobs();
     js("globalThis.B = loaded.default");
     CHECK(holds("A.n === 1 && B.n === 2 && A.later() === 1 && B.later() === 2"));
-    lk_module_set_overridable_require(ctx, lk_decode(js("(function (id) { return original.apply(this, arguments) })")));
+    lk_module_set_constructor_prototype(ctx, lk_decode(js("({ require: function (id) { return original.apply(this, arguments) } })")));
     js("load(c, '/app/uses.cjs')");
     jobs();
     js("globalThis.C = loaded.default");
     CHECK(holds("C.n === 3 && C.later() === 3 && A.later() === 1 && B.later() === 2"));
     js("b.dispose()");
     CHECK(holds("(() => { try { B.later(); return false } catch (e) { return e.code === 'ERR_INVALID_STATE' } })()"));
-    lk_module_set_overridable_require(ctx, JS_UNINITIALIZED);
+    lk_module_set_constructor_prototype(ctx, JS_UNDEFINED);
     js("A = B = C = original = again = undefined");
 }
 

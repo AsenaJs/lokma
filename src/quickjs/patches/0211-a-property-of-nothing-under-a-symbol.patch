@@ -1,0 +1,38 @@
+diff --git a/quickjs.c b/quickjs.c
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10135,6 +10135,8 @@ static JSValue js_throw_not_an_object(JSContext *ctx, JSValueConst val,
+                                       JSAtom prop);
+ static JSValue js_throw_not_an_object_text(JSContext *ctx, JSValueConst val,
+                                            const char *text);
++static JSValue js_throw_no_member(JSContext *ctx, JSValueConst val,
++                                  JSValueConst key);
+ static JSValue js_throw_not_iterable(JSContext *ctx, JSValueConst val);
+ static JSValue js_throw_to_object(JSContext *ctx, JSValueConst val);
+ static JSValue js_throw_invalid_right_side(JSContext *ctx, JSValueConst val,
+@@ -23306,7 +23308,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             /* must be tested first */
+             if (unlikely(JS_IsUndefined(sp[-2]) || JS_IsNull(sp[-2]))) {
+                 sf->cur_pc = pc;
+-                js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
++                js_throw_no_member(ctx, sp[-2], sp[-1]);
+                 goto exception;
+             }
+             switch (JS_VALUE_GET_TAG(sp[-1])) {
+@@ -25911,6 +25913,16 @@ static JSValue js_throw_evaluating(JSContext *ctx, const char *text)
+     return js_throw_evaluating_site(ctx, &message, &site);
+ }
+ 
++/// For `val[key] op= x`, `val[key]++` and the like where `val` is `undefined` or `null`. A symbol is never a key that
++/// the source spells out, and JavaScriptCore names neither side of one that is made at run time.
++static JSValue js_throw_no_member(JSContext *ctx, JSValueConst val,
++                                  JSValueConst key)
++{
++    if (JS_VALUE_GET_TAG(key) == JS_TAG_SYMBOL)
++        return JS_ThrowTypeError(ctx, "Cannot access property of undefined or null");
++    return js_throw_not_an_object(ctx, val, JS_ATOM_NULL);
++}
++
+ /// `prop` is the property that was asked for, or JS_ATOM_NULL.
+ static JSValue js_throw_not_an_object(JSContext *ctx, JSValueConst val,
+                                       JSAtom prop)

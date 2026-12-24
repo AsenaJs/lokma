@@ -6,6 +6,13 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+static uint8_t code_generation;
+
+uint8_t Bun__codeGenerationFromStrings(void)
+{
+    return code_generation;
+}
+
 size_t Bun__Feature__heap_snapshot;
 
 static size_t collections;
@@ -99,6 +106,12 @@ void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const 
 
 void lk_module_each_field(JSRuntime *runtime, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
 {
+}
+
+void lk_module_each_child(JSRuntime *runtime, JSValueConst value, void (*child)(void *opaque, JSValueConst value), void *opaque)
+{
+    if (JS_IsObject(native_owner) && JS_IsStrictEqual(ctx, value, native_owner))
+        child(opaque, native_held);
 }
 
 static int on_interrupt(JSContext *context, void *opaque)
@@ -211,6 +224,7 @@ static void fields_of_native_code_have_names(void)
     JS_FreeValue(ctx, global);
     CHECK(holds("globalThis.fields = read(snapshot('v8')), true"));
     CHECK(holds("fields.nodes.some(n => n.edges.some(e => e.type === 'property' && e.name === 'heldByNativeCode' && e.to.edges.some(f => f.name === 'heldMarker')))"));
+    CHECK(holds("fields.nodes.some(n => n.edges.some(e => e.type === 'internal' && e.name === 'child' && e.to.edges.some(f => f.name === 'heldMarker')))"));
     JS_FreeValue(ctx, native_owner);
     JS_FreeValue(ctx, native_held);
     native_owner = native_held = JS_UNDEFINED;
@@ -531,6 +545,10 @@ static void sampling_profiler_of_bun_jsc(void)
     CHECK(threw("Error"));
     js("startRemoteDebugger()");
     CHECK(threw("Error"));
+    code_generation = 2;
+    js("startRemoteDebugger(1)");
+    CHECK(threw("EvalError"));
+    code_generation = 0;
     js("profile(1)");
     CHECK(threw("TypeError"));
     js("profile(() => { throw new RangeError('inside') })");

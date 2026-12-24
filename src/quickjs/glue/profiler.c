@@ -7,6 +7,7 @@ size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
 void lk_process_each(JSRuntime *rt, void (*each)(void *opaque, JSValueConst process), void *opaque);
 void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque);
 void lk_module_each_field(JSRuntime *rt, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque);
+void lk_module_each_child(JSRuntime *rt, JSValueConst value, void (*child)(void *opaque, JSValueConst value), void *opaque);
 size_t JSC__VM__heapSize(JSRuntime *rt);
 size_t JSC__VM__heapCapacity(JSRuntime *rt);
 size_t JSC__VM__extraMemorySize(JSRuntime *rt);
@@ -22,6 +23,7 @@ LkValue lk_profiler_start_sampling(JSContext *ctx, LkCallFrame *frame);
 LkValue lk_profiler_stack_traces(JSContext *ctx, LkCallFrame *frame);
 LkValue lk_profiler_profile(JSContext *ctx, LkCallFrame *frame);
 LkValue lk_profiler_start_remote_debugger(JSContext *ctx, LkCallFrame *frame);
+uint8_t Bun__codeGenerationFromStrings(void);
 
 enum {
     PROFILER_DEFAULT_INTERVAL_US = 1000,
@@ -698,6 +700,14 @@ static void profiler_on_field(void *opaque, const char *name, JSValueConst value
         profiler_value_edge(graph, PROFILER_EDGE_PROPERTY, profiler_intern(&graph->strings, name), value);
 }
 
+/// From a `Module` to a child, as if the object held it itself and not through the array of `children`.
+static void profiler_on_module_child(void *opaque, JSValueConst value)
+{
+    ProfilerGraph *graph = opaque;
+    if (profiler_node_of_value(graph, value))
+        profiler_value_edge(graph, PROFILER_EDGE_INTERNAL, profiler_intern(&graph->strings, "child"), value);
+}
+
 static void profiler_property_edges(ProfilerGraph *graph, const JSObject *object)
 {
     JSRuntime *rt = graph->rt;
@@ -743,6 +753,7 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
     profiler_property_edges(graph, object);
     lk_bindgen_each_field(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_field, graph);
     lk_module_each_field(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_field, graph);
+    lk_module_each_child(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object), profiler_on_module_child, graph);
     if (object->fast_array && (object->class_id == JS_CLASS_ARRAY || object->class_id == JS_CLASS_ARGUMENTS)) {
         for (uint32_t i = 0; i < object->u.array.count; i++)
             profiler_value_edge(graph, PROFILER_EDGE_ELEMENT, i, object->u.array.u.values[i]);
@@ -2809,6 +2820,10 @@ LkValue lk_profiler_profile(JSContext *ctx, LkCallFrame *frame)
 
 LkValue lk_profiler_start_remote_debugger(JSContext *ctx, LkCallFrame *frame)
 {
+    if (Bun__codeGenerationFromStrings() == 2) {
+        JS_Throw(ctx, JS_MakeError2(ctx, JS_EVAL_ERROR, true, "Code generation from strings disallowed for this context"));
+        return LK_EMPTY;
+    }
     JS_ThrowPlainError(ctx, "startRemoteDebugger is not available: this runtime has no debugger");
     return LK_EMPTY;
 }

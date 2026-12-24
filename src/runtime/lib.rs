@@ -77,6 +77,7 @@ pub(crate) mod removed_feature;
 #[path = "../bun.js.rs"]
 pub(crate) mod run_main;
 pub(crate) mod timer;
+pub(crate) mod lokma_strict;
 
 // In the crate graph for the functions generated C++ calls.
 use {bun_css_jsc as _, bun_install_jsc as _, bun_patch_jsc as _, bun_semver_jsc as _, bun_temporal as _};

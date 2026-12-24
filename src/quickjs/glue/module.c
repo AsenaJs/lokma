@@ -126,6 +126,7 @@ LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value,
 void JSC__JSPromise__setHandled(LkValue promise);
 BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *importer);
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
+extern size_t Bun__stringSyntheticAllocationLimit;
 LkValue Bun__resolveSyncWithPaths(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length);
 bool Bun__resolveWithOnResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
 bool Bun__AOT__isFileInExecutable(const BunString *path);
@@ -280,6 +281,7 @@ typedef enum ModuleValue {
     MODULE_REQUIRE,
     MODULE_RESOLVE,
     MODULE_OVERRIDABLE_REQUIRE,
+    MODULE_CONSTRUCTOR_PROTOTYPE,
     MODULE_RESOLVE_FILENAME,
     MODULE_COMPILE,
     MODULE_WRAPPER_BEFORE,
@@ -1739,6 +1741,12 @@ static BunString module_string_share(const BunString *string)
     return *string;
 }
 
+/// A CommonJS file is neither kept nor taken from what is kept while `Module.wrapper` is replaced.
+static bool module_wrapper_is_replaced(JSContext *ctx)
+{
+    return !JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]);
+}
+
 /// Answers for the transpiler if `bun test --isolate` has the file.
 static bool module_cache_answer(JSContext *ctx, JSAtom key, const BunString *name, ModuleSourceResult *result)
 {
@@ -1746,7 +1754,7 @@ static bool module_cache_answer(JSContext *ctx, JSAtom key, const BunString *nam
     if (!isBunTest || !Bun__VM__useIsolationSourceProviderCache(bun_vm) || Bun__VM__isMainModule(bun_vm, name))
         return false;
     const ModuleCached *cached = module_cache_find(ctx, key, name);
-    if (!cached)
+    if (!cached || (cached->is_commonjs && module_wrapper_is_replaced(ctx)))
         return false;
     *result = (ModuleSourceResult){ .success = true };
     result->result.value.source_code = module_string_share(&cached->code);
@@ -1768,7 +1776,8 @@ static void module_cache_keep(JSContext *ctx, JSAtom key, const BunString *name,
     const ModuleResolvedSource *value = &result->result.value;
     bool is_script = value->tag == 0 || value->tag == MODULE_TAG_IGNORES_MARKER || value->tag == MODULE_TAG_COMMONJS_PACKAGE || value->tag == MODULE_TAG_ESM;
     if (!is_script || value->depends_on_more_than_source || value->bytecode.bytes || value->source_code.tag == LK_BUN_STRING_SLICE
-        || value->source_url.tag == LK_BUN_STRING_SLICE || module_string_is_empty(&value->source_code))
+        || value->source_url.tag == LK_BUN_STRING_SLICE || module_string_is_empty(&value->source_code)
+        || (value->is_commonjs_module && module_wrapper_is_replaced(ctx)))
         return;
     if (module_cache_find(ctx, key, name)) {
         module_cache_did_load(ctx, key);
@@ -1836,6 +1845,22 @@ void lk_module_each_field(JSRuntime *rt, JSValueConst value, void (*edge)(void *
     LkInstance *instance = classes->object ? lk_instance_of(value, classes->object) : NULL;
     for (size_t i = 0; instance && i < countof(fields); i++)
         edge(opaque, fields[i].name, instance->slots[fields[i].slot]);
+}
+
+/// The children of a `Module` object whose `children` nothing has read yet. A heap snapshot lists an edge to each of them,
+/// as if the object held them itself.
+void lk_module_each_child(JSRuntime *rt, JSValueConst value, void (*child)(void *opaque, JSValueConst value), void *opaque)
+{
+    ModuleClasses *classes = lk_runtime_state(rt, LK_UNIT_MODULE, &module_classes_ops);
+    LkInstance *instance = classes->object ? lk_instance_of(value, classes->object) : NULL;
+    if (!instance || ((ModuleObject *)instance->native)->are_children_exposed)
+        return;
+    JSValueConst children = instance->slots[MODULE_SLOT_CHILDREN];
+    if (!JS_IsObject(children) || !JS_VALUE_GET_OBJ(children)->fast_array)
+        return;
+    const JSObject *array = JS_VALUE_GET_OBJ(children);
+    for (uint32_t i = 0; i < array->u.array.count; i++)
+        child(opaque, array->u.array.u.values[i]);
 }
 
 static LkInstance *module_instance(JSContext *ctx, JSValueConst value)
@@ -2364,6 +2389,27 @@ static bool module_refuses_strings(JSContext *ctx)
     return true;
 }
 
+extern bool Bun__isObjectURLOfFile(const BunString *url);
+
+/// Code of a `data:` or `blob:` URL, except JSON, under `--disallow-code-generation-from-strings=strict`. A `blob:` URL of a file is
+/// that file.
+static bool module_refuses_url_source(JSContext *ctx, JSValueConst key, const ModuleSourceResult *result)
+{
+    if (!result->success || result->result.value.tag == MODULE_TAG_JSON || Bun__codeGenerationFromStrings() != 2)
+        return false;
+    LkStringView view;
+    if (!lk_view(ctx, key, &view) || (!module_has_prefix(&view, "data:") && !module_has_prefix(&view, "blob:")))
+        return false;
+    if (module_has_prefix(&view, "blob:")) {
+        BunString url = lk_to_bun(ctx, key);
+        bool is_of_file = Bun__isObjectURLOfFile(&url);
+        module_string_free(&url);
+        if (is_of_file)
+            return false;
+    }
+    return module_refuses_strings(ctx);
+}
+
 static int module_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque)
 {
     if (Bun__codeGenerationFromStrings() == 0)
@@ -2880,6 +2926,14 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
 {
     if (!result->success) {
         JS_Throw(ctx, lk_dup(result->result.error));
+        module_entry_forget(ctx, entry);
+        return;
+    }
+    JSValue name = JS_AtomToString(ctx, entry->key);
+    bool is_refused = module_refuses_url_source(ctx, name, result);
+    JS_FreeValue(ctx, name);
+    if (is_refused) {
+        module_result_free(result);
         module_entry_forget(ctx, entry);
         return;
     }
@@ -6424,6 +6478,7 @@ static JSValue module_call_resolve_filename(JSContext *ctx, ModuleState *state, 
     return text;
 }
 
+/// The list that Rust gets counts against the limit that `BUN_FEATURE_FLAG_SYNTHETIC_MEMORY_LIMIT` sets, as a string does.
 static JSValue module_resolve_with_paths(JSContext *ctx, JSValueConst specifier, JSValueConst from, JSValueConst paths, bool is_user_resolve)
 {
     if (!JS_IsArray(paths))
@@ -6442,6 +6497,10 @@ static JSValue module_resolve_with_paths(JSContext *ctx, JSValueConst specifier,
             char name[40];
             snprintf(name, sizeof(name), "paths[%lld]", (long long)i);
             module_throw_invalid_type(ctx, name, path);
+        }
+        if (succeeded && (size_t)(count + 1) * sizeof(*folders) > __atomic_load_n(&Bun__stringSyntheticAllocationLimit, __ATOMIC_RELAXED)) {
+            JS_ThrowRangeError(ctx, "Out of memory");
+            succeeded = false;
         }
         if (succeeded && js_resize_array(ctx, (void **)&folders, sizeof(*folders), &size, count + 1))
             succeeded = false;
@@ -6795,7 +6854,10 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
                     module_cache_keep(ctx, cached_as, &name, &result);
             }
             JS_FreeAtom(ctx, cached_as);
-            required = module_use_result(ctx, state, target, key, &result, false, typed != NULL);
+            if (module_refuses_url_source(ctx, key, &result))
+                module_result_free(&result);
+            else
+                required = module_use_result(ctx, state, target, key, &result, false, typed != NULL);
         }
     }
     module_string_free(&attribute);
@@ -6954,12 +7016,18 @@ static LkValue module_overridable_require_host(JSContext *ctx, LkCallFrame *fram
     return module_returned(ctx, module_require(ctx, state, lk_decode(frame->this_value), module_argument(frame, 0), module_argument(frame, 1)));
 }
 
+/// What a program has put into `Module.prototype.require` runs in place of the engine's own.
 static LkValue module_require_host(JSContext *ctx, LkCallFrame *frame)
 {
-    JSValueConst override = module_settings(ctx)[MODULE_OVERRIDABLE_REQUIRE];
-    if (JS_IsUninitialized(override))
+    JSValueConst *settings = module_settings(ctx);
+    if (JS_IsUndefined(settings[MODULE_CONSTRUCTOR_PROTOTYPE]))
         return module_overridable_require_host(ctx, frame);
-    return Bun__JSValue__call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
+    LkValue function = lk_own(ctx, JS_GetPropertyStr(ctx, settings[MODULE_CONSTRUCTOR_PROTOTYPE], "require"));
+    if (function == LK_EMPTY)
+        return LK_EMPTY;
+    if (function == lk_peek(settings[MODULE_OVERRIDABLE_REQUIRE]))
+        return module_overridable_require_host(ctx, frame);
+    return Bun__JSValue__call(ctx, function, frame->this_value, frame->argc, frame->argv);
 }
 
 static LkValue module_resolve_host(JSContext *ctx, LkCallFrame *frame)
@@ -7079,6 +7147,8 @@ static LkValue module_compile_host(JSContext *ctx, LkCallFrame *frame)
     if (!module_instance(ctx, module))
         return LK_UNDEFINED;
     ctx = module_caller_ctx(ctx);
+    if (module_refuses_strings(ctx))
+        return LK_EMPTY;
     ModuleState *state = module_state(ctx);
     JSValue text = JS_ToString(ctx, module_argument(frame, 0));
     JSValue filename = JS_IsException(text) ? text : JS_ToString(ctx, module_argument(frame, 1));
@@ -7821,6 +7891,8 @@ static bool module_make_require_functions(JSContext *ctx, ModuleState *state)
         return true;
     JSValue resolve = lk_new_host_function(ctx, "resolve", 1, module_resolve_host, false);
     JSValue require = lk_new_host_function(ctx, "require", 1, module_require_host, false);
+    if (!JS_IsException(require))
+        ((LkHostFunctionData *)JS_GetOpaque(require, lk_runtime(ctx)->host_function_class))->is_anonymous_in_stacks = true;
     JSValue resolve_prototype = JS_NewObjectProto(ctx, ctx->function_proto);
     JSValue require_prototype = JS_NewObjectProto(ctx, ctx->function_proto);
     bool succeeded = !JS_IsException(resolve) && !JS_IsException(require) && !JS_IsException(resolve_prototype) && !JS_IsException(require_prototype)
@@ -7866,9 +7938,9 @@ JSValue lk_module_overridable_require(JSContext *ctx)
     return js_dup(module_settings(ctx)[MODULE_OVERRIDABLE_REQUIRE]);
 }
 
-void lk_module_set_overridable_require(JSContext *ctx, JSValueConst function)
+void lk_module_set_constructor_prototype(JSContext *ctx, JSValueConst prototype)
 {
-    module_value_set(ctx, module_state(lk_context_host(ctx)), MODULE_OVERRIDABLE_REQUIRE, js_dup(function));
+    module_value_set(ctx, module_state(lk_context_host(ctx)), MODULE_CONSTRUCTOR_PROTOTYPE, js_dup(prototype));
 }
 
 void lk_module_set_resolve_filename(JSContext *ctx, JSValueConst function)

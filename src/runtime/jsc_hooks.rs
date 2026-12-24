@@ -409,10 +409,6 @@ fn configure_debugger(
         return None;
     }
     let asked_by = flag.unwrap_or("BUN_INSPECT");
-    if cfg!(bun_engine_quickjs) {
-        crate::lokma_absent::refuse_debugger(&debugger, asked_by);
-        return None;
-    }
     if bun_removable_features::is_removed(bun_removable_features::Feature::Inspector) {
         if debugger.mode != Mode::Connect {
             bun_core::warn!(
@@ -453,6 +449,11 @@ fn configure_debugger(
             (asked_by, STRICT),
         );
         bun_core::Global::exit(1);
+    }
+
+    if cfg!(bun_engine_quickjs) {
+        crate::lokma_absent::refuse_debugger(&debugger, asked_by);
+        return None;
     }
 
     // The inspector is always enabled at this point, so disable the cache
@@ -3669,6 +3670,9 @@ fn loader_refusal_error<const DATA_ONLY: bool>(
     lr: &LoaderResult<'_>,
     log: &mut bun_ast::Log,
 ) -> Option<JSValue> {
+    if let Some(refusal) = crate::lokma_strict::refusal_of_script_from_disk(global, loader, lr.path.text, lr.virtual_source.is_some()) {
+        return Some(refusal);
+    }
     let refusal = refusal_of_what_loading_gives::<DATA_ONLY>(
         global,
         specifier,

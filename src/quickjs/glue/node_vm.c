@@ -19,6 +19,7 @@ bool JSGlobalObject__clearExceptionExceptTermination(JSContext *ctx);
 LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
 uint8_t Bun__codeGenerationFromStrings(void);
+bool Bun__isCodeGenerationFromStringsStrictByFlags(void);
 LkValue JSBuffer__prototype(JSContext *ctx);
 LkValue jsFunctionMakeErrorWithCode(JSContext *ctx, LkCallFrame *frame);
 uint64_t highway_xxhash3_64(const uint8_t *input, size_t length, uint64_t seed);
@@ -3452,6 +3453,10 @@ static LkValue node_vm_module_run(JSContext *ctx, LkCallFrame *frame)
     options.timeout = options.has_timeout ? (int64_t)milliseconds : 0;
     options.breaks_on_sigint = JS_IsBool(breaks) && JS_VALUE_GET_BOOL(breaks);
     NODE_VM_THIS_MODULE(instance)
+    if ((options.has_timeout || options.breaks_on_sigint) && Bun__isCodeGenerationFromStringsStrictByFlags())
+        return node_vm_throw_value(ctx, options.has_timeout ? "options.timeout" : "options.breakOnSigint",
+            options.has_timeout ? lk_own(ctx, JS_NewInt64(ctx, options.timeout)) : LK_TRUE,
+            "cannot be used with --disallow-code-generation-from-strings=strict");
     return node_vm_module_evaluate(ctx, instance, &options);
 }
 

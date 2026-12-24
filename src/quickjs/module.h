@@ -185,8 +185,8 @@ JSValue lk_module_overridable_require(JSContext *ctx);
 /// with `node:module`.
 void lk_node_module_set_cache(JSContext *ctx);
 
-/// `Module.prototype.require = function`.
-void lk_module_set_overridable_require(JSContext *ctx, JSValueConst function);
+/// The `Module.prototype` of `node:module`. `require()` runs its `require` once that is no longer the engine's own.
+void lk_module_set_constructor_prototype(JSContext *ctx, JSValueConst prototype);
 
 /// `Module._resolveFilename = function`, or `undefined` for the default.
 void lk_module_set_resolve_filename(JSContext *ctx, JSValueConst function);

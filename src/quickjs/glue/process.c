@@ -166,7 +166,7 @@ JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message
 JSValue lk_error_call_stack(JSContext *ctx);
 JSValue lk_process_env(JSContext *ctx);
 
-size_t lk_vm_heap_size(JSRuntime *rt);
+size_t lk_vm_used_at_collection(JSRuntime *rt);
 size_t JSC__VM__heapCapacity(JSRuntime *rt);
 size_t JSC__VM__extraMemorySize(JSRuntime *rt);
 
@@ -1895,15 +1895,17 @@ bool Bun__Process__isSignalOfEngine(JSContext *ctx, int number)
     return false;
 }
 
-/// Finding the `ArrayBuffer`s walks the heap. `used` is what is alive now, not as of the last collection.
+/// Finding the `ArrayBuffer`s walks the heap. `used` is as of the last collection, and all of `total` before the first.
 void Bun__Process__heapUsage(JSContext *ctx, ProcessHeapUsage *usage)
 {
     JSRuntime *rt = ctx->rt;
     *usage = (ProcessHeapUsage){
         .total = JSC__VM__heapCapacity(rt),
-        .used = lk_vm_heap_size(rt),
+        .used = lk_vm_used_at_collection(rt),
         .external = JSC__VM__extraMemorySize(rt),
     };
+    if (!usage->used)
+        usage->used = usage->total;
     if (usage->total < usage->used)
         usage->total = usage->used;
     struct list_head *el;

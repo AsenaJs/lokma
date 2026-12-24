@@ -790,6 +790,25 @@ static void many_rejections(void)
     js("kept = undefined");
 }
 
+static void handled_rejections_do_not_wait_after_a_burst(void)
+{
+    js("for (let i = 0; i < 1000; i++) Promise.reject(i)");
+    lk_report_rejections(ctx);
+    js("taken()");
+    js("globalThis.before = Promise.reject(0)");
+    size_t most = 0;
+    for (int i = 0; i < 2000; i++) {
+        js("globalThis.after = Promise.reject(1); before.catch(() => {}); before = after");
+        if (promise_state(rt)->rejected.length > most)
+            most = promise_state(rt)->rejected.length;
+    }
+    CHECK(most <= PROMISE_REJECTIONS_BEFORE_A_SWEEP);
+    js("before.catch(() => {}); before = after = undefined");
+    drain();
+    lk_report_rejections(ctx);
+    CHECK(noted(""));
+}
+
 static void a_reported_promise_can_die(void)
 {
     size_t mark = lk_scope_open(runtime);
@@ -1292,6 +1311,7 @@ RUN_TESTS({ "set up", set_up },
     { "a report can reject and throw", a_report_can_reject_and_throw },
     { "holds rejections back", holds_rejections_back },
     { "many rejections", many_rejections },
+    { "handled rejections do not wait after a burst", handled_rejections_do_not_wait_after_a_burst },
     { "a reported promise can die", a_reported_promise_can_die },
     { "jobs that throw do not stop the drain", jobs_that_throw_do_not_stop_the_drain },
     { "ticks run in node order", ticks_run_in_node_order },

@@ -205,6 +205,7 @@ typedef struct LkHostFunctionData {
     JSContext *realm;
     void *data;
     bool carries_data;
+    bool is_anonymous_in_stacks;
 } LkHostFunctionData;
 
 static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
@@ -284,6 +285,7 @@ JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHos
     data->realm = JS_DupContext(ctx);
     data->data = NULL;
     data->carries_data = false;
+    data->is_anonymous_in_stacks = false;
     JS_SetOpaque(object, data);
     JSValue text = JS_NewString(ctx, name);
     if (JS_IsException(text) || JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, length), JS_PROP_CONFIGURABLE) < 0) {

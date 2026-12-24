@@ -4,6 +4,9 @@
 
 #include "../builtins.h"
 
+uint8_t Bun__codeGenerationFromStrings(void);
+LkValue Bun__createCodeGenerationFromStringsError(JSContext *ctx);
+
 void Debugger__didScheduleAsyncCall(JSContext *ctx, uint8_t call, uint64_t id, bool single_shot)
 {
 }
@@ -98,10 +101,12 @@ void InspectorBunFrontendDevServerAgent__notifyConsoleLog(void *agent, int32_t d
 {
 }
 
-/// `inspector.open()`. src/js/node/inspector.ts writes "Starting inspector on <host>:<port> failed: " and the rest of this message, as for a port
+/// `inspector.open()`. With `--disallow-code-generation-from-strings=strict` it gives the error that the module throws. Else src/js/node/inspector.ts writes "Starting inspector on <host>:<port> failed: " and the rest of this message, as for a port
 /// that is in use, and goes on: `inspector.url()` stays undefined.
 LkValue jsFunction_openNodeInspector(JSContext *ctx, LkCallFrame *frame)
 {
+    if (Bun__codeGenerationFromStrings() == 2)
+        return Bun__createCodeGenerationFromStringsError(ctx);
     JS_ThrowPlainError(ctx, "Failed to start inspector: Lokma has no debugger, quickjs-ng cannot step through code");
     return LK_EMPTY;
 }

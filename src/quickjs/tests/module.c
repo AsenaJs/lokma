@@ -14,6 +14,7 @@ JSValue json_parse(JSContext *context, JSValueConst text)
 }
 
 bool isBunTest;
+size_t Bun__stringSyntheticAllocationLimit = SIZE_MAX;
 static bool isolates, is_unchanged;
 
 JSValue lk_bake_resolve(JSContext *context, JSValueConst specifier, JSValueConst referrer, bool is_statement)
@@ -394,6 +395,16 @@ static LkValue diagnostics_hooks[11];
 LkValue Bun__diagnosticsHook(JSContext *realm, uint8_t which)
 {
     return diagnostics_hooks[which];
+}
+
+bool Bun__isObjectURLOfFile(const BunString *url)
+{
+    JSValue value = lk_from_bun(ctx, url);
+    const char *text = JS_ToCString(ctx, value);
+    bool is_of_file = text && !strcmp(text, "blob:file");
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, value);
+    return is_of_file;
 }
 
 uint8_t Bun__codeGenerationFromStrings(void)
@@ -1988,6 +1999,8 @@ static void requires_in_a_circle(void)
     file("/app/b.cjs", CJS, "const a = require('./a.cjs'); exports.seen = [a.a, a.b]");
     require_from("/app/x.js");
     CHECK(holds("JSON.stringify(require('./a.cjs')) === '{\"a\":1,\"b\":[1,null]}'"));
+    const LkHostFunctionData *host = JS_GetOpaque(module_state(ctx)->values[MODULE_REQUIRE], lk_runtime(ctx)->host_function_class);
+    CHECK(host && host->is_anonymous_in_stacks);
 }
 
 static void a_file_that_throws_runs_again(void)
@@ -2021,6 +2034,11 @@ static void checks_what_require_gets(void)
     CHECK(holds("require('./order.cjs').path === '/lib/x.cjs'"));
     CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: [3] })) === 'ERR_INVALID_ARG_TYPE|The \"paths[0]\" argument must be of type string. Received 3'"));
     CHECK(holds("require.resolve('./x.cjs', { paths: ['/lib'] }) === '/lib/x.cjs'"));
+    size_t limit = Bun__stringSyntheticAllocationLimit;
+    Bun__stringSyntheticAllocationLimit = 2 * sizeof(BunString);
+    CHECK(holds("require.resolve('./x.cjs', { paths: ['/none', '/lib'] }) === '/lib/x.cjs'"));
+    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: ['/none', '/none', '/lib'] })).endsWith('|Out of memory')"));
+    Bun__stringSyntheticAllocationLimit = limit;
     CHECK(holds("require.resolve('fs', { paths: [3] }) === 'node:fs'"));
     CHECK(holds("require.resolve.paths('fs') === null && require.resolve.paths('./x')[0] === '/app' && require.resolve.paths('x')[0] === '/app/x.js'"));
     CHECK(holds("caught(() => require.resolve.paths(1)).startsWith('ERR_INVALID_ARG_TYPE')"));
@@ -2507,17 +2525,21 @@ static void lets_a_program_replace_parts(void)
     lk_module_set_resolve_filename(ctx, JS_UNDEFINED);
     LkValue original = lk_own(ctx, lk_module_overridable_require(ctx));
     give("original", original);
-    lk_module_set_overridable_require(ctx, lk_decode(js("(function (id) { return id === 'mine' ? this.filename : original.call(this, id) })")));
+    give("prototype", lk_own(ctx, JS_NewObject(ctx)));
+    lk_module_set_constructor_prototype(ctx, lk_decode(js("prototype.require = original, prototype")));
+    CHECK(holds("require('./b.cjs').b === 1"));
+    js("prototype.require = function (id) { return id === 'mine' ? this.filename : original.call(this, id) }");
     CHECK(holds("require('mine') === '/app/x.js' && require('./b.cjs').b === 1"));
-    lk_module_set_overridable_require(ctx, lk_decode(original));
+    js("Object.seal(prototype); Object.defineProperty(prototype, 'require', { value: id => 'defined ' + id })");
+    CHECK(holds("require('mine') === 'defined mine'"));
+    js("new Proxy(prototype, {}).require = original");
     give("map", lk_own(ctx, lk_module_require_map(ctx)));
     lk_private_symbol(rt, LK_PRIVATE_traceRequire);
     js("map[traceRequire] = function trace(parent, id, options) { log.push('trace ' + id); return original.call(parent, id, trace, trace) }");
-    lk_module_set_overridable_require(ctx, lk_decode(original));
     CHECK(holds("require('./b.cjs').b === 1 && log.join() === 'trace ./b.cjs'"));
     js("log = []; map[traceRequire] = function trace(parent, id) { log.push('trace ' + id); return 'traced' }");
     CHECK(holds("require('./b.cjs') === 'traced' && log.join() === 'trace ./b.cjs'"));
-    js("delete map[traceRequire]; map = original = resolving = traceRequire = undefined");
+    js("delete map[traceRequire]; map = original = resolving = traceRequire = prototype = undefined");
 }
 
 static void has_import_meta(void)
@@ -2732,6 +2754,22 @@ static void refuses_code_from_strings(void)
     code_generation = 2;
     CHECK(!lk_module_set_wrapper(ctx, lk_decode(js("'a'")), lk_decode(js("'b'"))));
     CHECK(threw("EvalError"));
+    file("data:text/javascript,1", ESM, "export default 1");
+    load("data:text/javascript,1");
+    CHECK(holds("ns === undefined && error instanceof EvalError"));
+    file("blob:a", ESM, "export default 1");
+    require_from("/app/x.js");
+    js("require('blob:a')");
+    CHECK(threw("EvalError"));
+    file("blob:b", JSON, "[1]");
+    load("blob:b");
+    CHECK(holds("ns.default[0] === 1"));
+    file("blob:file", ESM, "export default 3");
+    load("blob:file");
+    CHECK(holds("ns.default === 3"));
+    file("/app/y.cjs", CJS, "exports.own = () => module._compile('module.exports = 1', '/app/z.js')");
+    require_from("/app/x.js");
+    CHECK(holds("(() => { try { require('./y.cjs').own(); return false } catch (e) { return e instanceof EvalError } })()"));
     code_generation = 0;
     CHECK(holds("eval('1') === 1"));
 }
@@ -2924,6 +2962,24 @@ static void keeps_the_text_of_a_file_for_the_next_test_file(void)
     CHECK(is_kept_as("/app/kept.json", NULL));
 }
 
+static void keeps_no_commonjs_file_while_the_wrapper_is_replaced(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file("/app/before.cjs", CJS, "log.push(typeof added + ' one')");
+    require_from("/app/x.js");
+    CHECK(holds("require('./before.cjs') && log.at(-1) === 'undefined one'"));
+    file("/app/before.cjs", CJS, "log.push(typeof added + ' two')");
+    file("/app/during.cjs", CJS, "log.push(typeof added + ' three')");
+    lk_module_clear(ctx);
+    lk_module_set_wrapper(ctx, lk_decode(js("'(function(exports,require,module,__filename,__dirname){const added = 1;'")), lk_decode(js("'\\n})'")));
+    require_from("/app/x.js");
+    CHECK(holds("require('./before.cjs') && log.at(-1) === 'number two'"));
+    CHECK(holds("require('./during.cjs') && log.at(-1) === 'number three'"));
+    CHECK(is_kept_as("/app/during.cjs", NULL));
+    lk_module_set_wrapper(ctx, lk_decode(js("'(function(exports,require,module,__filename,__dirname){'")), lk_decode(js("'})'")));
+}
+
 static void a_late_answer_does_not_replace_what_is_kept(void)
 {
     reset();
@@ -3055,6 +3111,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },
+    { "keeps no CommonJS file while the wrapper is replaced", keeps_no_commonjs_file_while_the_wrapper_is_replaced },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
     { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
     TEST_MODULE_MORE_TESTS
