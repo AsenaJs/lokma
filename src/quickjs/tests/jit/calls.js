@@ -149,6 +149,30 @@ for (const [name, work] of [["straight", straight], ["through map", through], ["
   for (let round = 0; round < 4; round++) check(`the end of the stack, ${name}`, end.includes(outcome(() => work(0))), true);
 check("calls after the end of the stack", often(calls.five), "1|2|3|4|5");
 
+/** What machine code answers itself about a text, beside the same function through `Reflect.apply`, which asks the function of the engine. */
+const pieces = (() => { let s = "ab"; for (let i = 0; i < 300; i++) s += "cab=" + i; return s; }), written = "name=asena&page=3".repeat(40), wide = "aüb€cab€\ud83d\ude00".repeat(30);
+const texts = ["", "a", "€", "name=asena&page=3", written, written.slice(3, 500), wide, wide.slice(4, 200), wide.slice(0, 2), pieces(), new String("abc")];
+const parts = ["", "a", "=", "€", "ü", "page", "ab€", "\ude00", written, pieces(), /a/, undefined, null, 1, { toString: () => "ab" }, Symbol("a"), { toString() { throw new RangeError("inner"); } }];
+const numbers = [0, 1, -1, 5, 17, -17, 639, 5000, 2147483647, -2147483648, 4294967297, 1.5, -1.5, -0, NaN, Infinity, -Infinity, undefined, null, "2", { valueOf: () => 2 }, 1n];
+const ask = {
+  indexOf: [t => t.indexOf(), (t, a) => t.indexOf(a), (t, a, b) => t.indexOf(a, b), (t, a, b) => t.indexOf(a, b, 0)],
+  includes: [t => t.includes(), (t, a) => t.includes(a), (t, a, b) => t.includes(a, b), (t, a, b) => t.includes(a, b, 0)],
+  startsWith: [t => t.startsWith(), (t, a) => t.startsWith(a), (t, a, b) => t.startsWith(a, b), (t, a, b) => t.startsWith(a, b, 0)],
+  endsWith: [t => t.endsWith(), (t, a) => t.endsWith(a), (t, a, b) => t.endsWith(a, b), (t, a, b) => t.endsWith(a, b, 0)],
+  charCodeAt: [t => t.charCodeAt(), (t, a) => t.charCodeAt(a), (t, a, b) => t.charCodeAt(a, b), (t, a, b) => t.charCodeAt(a, b, 0)],
+  charAt: [t => t.charAt(), (t, a) => t.charAt(a), (t, a, b) => t.charAt(a, b), (t, a, b) => t.charAt(a, b, 0)],
+  at: [t => t.at(), (t, a) => t.at(a), (t, a, b) => t.at(a, b), (t, a, b) => t.at(a, b, 0)],
+  slice: [t => t.slice(), (t, a) => t.slice(a), (t, a, b) => t.slice(a, b), (t, a, b) => t.slice(a, b, 0)],
+};
+const told = work => { try { return work(); } catch (error) { return error.name + error.message; } };
+let turn = 0;
+for (const name of Object.keys(ask))
+  for (const text of texts)
+    for (const first of ["indexOf", "includes", "startsWith", "endsWith"].includes(name) ? parts : numbers) {
+      const second = numbers[turn++ % numbers.length], given = turn % 7 ? 1 + turn % 2 : turn % 4;
+      check(`${name} of a text`, told(() => ask[name][given](text, first, second)), told(() => Reflect.apply(String.prototype[name], text, [first, second, 0].slice(0, given))));
+    }
+
 if (hasHost) {
   const vm = require("node:vm"), realm = vm.createContext({});
   check("a function of another realm", often(() => vm.runInContext("(() => { class A { me() { return this; } } const a = new A(); let same = 0; for (let i = 0; i < 60; i++) same += a.me() === a; return same; })()", realm)), 60);

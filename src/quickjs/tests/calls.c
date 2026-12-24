@@ -183,6 +183,14 @@ static void each_call_takes_its_way(void)
     CHECK(takes(SPREAD, "const l = [1, 2], once = n => { const to = []; to.push(...l); to.push(...to); }") >= 200);
     CHECK(takes(SPREAD, "const o = { l: [] }, to = [], once = n => to.push(...o.l)") >= 100);
     CHECK(takes(SPREAD, "const l = new Set([1]), once = n => { const to = []; to.push(...l); }") == 0);
+    static const char *const of_text[] = { "s.indexOf('b')", "s.indexOf('b', 1)", "s.includes('bc')", "s.startsWith('a')", "s.endsWith('c', 2)", "s.charCodeAt(1)", "s.charAt(9)", "s.at(-1)", "s.slice(1)", "s.slice(-2, -1)" };
+    static const char *const not_of_text[] = { "s.indexOf(1)", "s.indexOf('b', 1.5)", "s.includes('b', undefined)", "s.startsWith('a', '0')", "s.lastIndexOf('b')", "s.charCodeAt('1')", "s.slice()", "s.slice(1, 2, 3)", "s.trim()", "pieces.indexOf('b')", "boxed.at(1)" };
+    for (size_t i = 0; i < countof(of_text) + countof(not_of_text); i++) {
+        char work[256];
+        bool is_answered = i < countof(of_text);
+        snprintf(work, sizeof(work), "let pieces = 'abc'.repeat(4000); pieces += pieces; const s = 'abc', boxed = new String(s), once = n => %s", is_answered ? of_text[i] : not_of_text[i - countof(of_text)]);
+        CHECK(is_answered == (takes(ANSWER, work) >= 100));
+    }
     js("delete globalThis.run");
 }
 
@@ -199,8 +207,8 @@ static JSValue says_seven_with_magic(JSContext *realm, JSValueConst this_val, in
 /// vm.c puts another function into an object that the engine made. The short answer must not come from the one before.
 static void a_function_that_is_replaced(void)
 {
-    static const char *const calls_of[] = { "[1].push(...[1].slice())", "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "Object.prototype.hasOwnProperty.call({ a: 1 }, 'a')" };
-    static const char *const objects[] = { "Array.prototype.push", "Object.getPrototypeOf", "Array.isArray", "Array.prototype.push", "Function.prototype.call" };
+    static const char *const calls_of[] = { "'ab'.indexOf('b')", "'ab'.startsWith('b')", "'ab'.slice(1)", "[1].push(...[1].slice())", "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "Object.prototype.hasOwnProperty.call({ a: 1 }, 'a')" };
+    static const char *const objects[] = { "String.prototype.indexOf", "String.prototype.startsWith", "String.prototype.slice", "Array.prototype.push", "Object.getPrototypeOf", "Array.isArray", "Array.prototype.push", "Function.prototype.call" };
     translate_after(1);
     for (size_t i = 0; i < countof(objects); i++) {
         char source[256];
@@ -219,6 +227,34 @@ static void a_function_that_is_replaced(void)
     }
     js("delete globalThis.asks");
 }
+
+/// A new text finds no memory, at the call and in the function itself: an error, or `null` if there is no room for one, and nothing is lost or
+/// let go twice.
+static void a_text_without_memory(void)
+{
+    static const char *const cuts[] = { "kept.slice(from, from + 900)", "String.prototype.slice.call(kept, from, from + 900)" };
+    static const char fill[] = "for (let i = 0; i < 5000; i++) held[i] = cut(i % 50);";
+    translate_after(1);
+    js("globalThis.held = new Array(5000).fill(0); globalThis.kept = 'abc'.repeat(400).split('').join(''); undefined");
+    for (size_t i = 0; i < countof(cuts); i++) {
+        char source[256];
+        snprintf(source, sizeof(source), "globalThis.cut = from => %s; for (let i = 0; i < 50; i++) cut(i); undefined", cuts[i]);
+        js(source);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 200 * 1024);
+        JSValue filled = JS_Eval(ctx, fill, strlen(fill), "fill.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetMemoryLimit(rt, 0);
+        CHECK(JS_IsException(filled));
+        JSValue error = JS_GetException(ctx);
+        const char *told = JS_ToCString(ctx, error);
+        CHECK(JS_IsNull(error) || (told && strstr(told, "ut of memory")));
+        JS_FreeCString(ctx, told);
+        JS_FreeValue(ctx, error);
+        CHECK(holds("held[0].length === 900 && held[4999] === 0"));
+        js("held.fill(0); undefined");
+        CHECK(holds("cut(1).length === 900"));
+    }
+    js("delete globalThis.held; delete globalThis.kept; delete globalThis.cut");
+}
 #endif
 
 RUN_TESTS(
@@ -226,6 +262,7 @@ RUN_TESTS(
     { "a large frame stays on the stack", a_large_frame_stays_on_the_stack },
     { "each call takes its way", each_call_takes_its_way },
     { "a function that is replaced", a_function_that_is_replaced },
+    { "a text without memory", a_text_without_memory },
 #endif
     { "every call is right", every_call_is_right },
     { "what only the call holds dies", what_only_the_call_holds_dies })
