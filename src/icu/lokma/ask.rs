@@ -39,6 +39,8 @@ pub const TIME_SEPARATOR: u8 = 9;
 /// `REPLACED`: whether the English words of `bun_intl` do not count, because files can replace the data of ICU, or native
 /// code of the program has set another default locale. The answer is empty, and there is none if they count.
 pub const REPLACED: u8 = 10;
+/// `LIST_OF_DURATION`: what `LIST` gives, for the parts of a duration. They stay in a program that lists nothing else.
+pub const LIST_OF_DURATION: u8 = 11;
 
 fn to_string(text: &[u16]) -> Option<String> {
     run(|| utf16_string(text)).ok()
@@ -105,7 +107,7 @@ pub fn ask(question: u8, texts: &[&[u16]]) -> Option<Vec<u16>> {
             let found = words::plural_categories(number(id)?, is(kind, "ordinal")).ok()?;
             parts(found.iter().map(String::as_str))
         }
-        (LIST, [id, kind, width, elements @ ..]) => {
+        (LIST | LIST_OF_DURATION, [id, kind, width, elements @ ..]) => {
             let (text, starts) = words::list(number(id)?, number(kind)?, number(width)?, elements).ok()?;
             run(|| {
                 let mut result = try_to_vec(&two_units(starts.len() as u32))?;

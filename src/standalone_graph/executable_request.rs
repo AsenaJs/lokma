@@ -65,6 +65,8 @@ pub(crate) struct GraphBytes {
 
 pub(crate) struct InjectionAdditions<'a> {
     pub(crate) has_code: bool,
+    /// The build asked for `--aot`. Such an executable has a name although it holds no machine code.
+    pub(crate) was_asked_for_code: bool,
     pub(crate) symbols: Option<ImageSymbols<'a>>,
     pub(crate) has_symbols: bool,
     build_id: Option<[u8; bun_exe_format::build_id::SIZE]>,
@@ -85,6 +87,7 @@ impl<'a> ExecutableAdditions<'a, '_> {
             });
         InjectionAdditions {
             has_code: self.compiled_program.is_some(),
+            was_asked_for_code: false,
             symbols,
             has_symbols: false,
             build_id: None,
@@ -97,7 +100,8 @@ impl<'a> ExecutableAdditions<'a, '_> {
 impl InjectionAdditions<'_> {
     /// `payload` is what the executable gets, with the image as the compiler made it.
     pub(crate) fn name_executable(&mut self, payload: &PayloadParts<'_>) {
-        self.build_id = self.has_code.then(|| {
+        let is_named = self.has_code || self.was_asked_for_code && self.trims();
+        self.build_id = is_named.then(|| {
             let removed = (self.trim).map_or(bun_trim::FeatureSet::EMPTY, |plan| plan.removed());
             let removed: Vec<u8> = (removed.iter())
                 .flat_map(|feature| feature.index().to_le_bytes())

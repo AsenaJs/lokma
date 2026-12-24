@@ -48,6 +48,7 @@ never:the-command-line-of-Bun	^<?bun_runtime::cli::(?!run_command::|cli::|comman
 never:the-development-server-or-the-test-runner	^<?bun_runtime::(bake::(?!dev_server::http::(is_allowed_host_header|has_domain_suffix|host_without_port)\b)|test_runner::(?!timers))
 never:the-tracing-of-Node	^Bun__preExecutionBootstrap$
 never:the-command-line-of-Bun	^lokma_command_line_use$
+never:the-check-for-unnamed-modules	^bun_jsc::module_loader::unnamed_modules::error_if_unnamed\b
 never:code-that-was-compiled-ahead-of-time	^<bun_resolver::compiled_program::CompiledProgram>::|^<?bun_standalone_graph::compiled_program::(read|try_read|add_source_directories)\b|bun_jsc::compiled_program::use_image::\{closure
 build:options	^<?bun_jsc::hot_reloader::(?!HotReloader as)
 build:options i:bun:jsc	^bun_runtime::cli::run_command::start_profilers$|^<bun_jsc::virtual_machine::VirtualMachine>::write_profiles$|^lk_profiler_sample_from_start$

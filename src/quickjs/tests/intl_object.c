@@ -322,6 +322,21 @@ static void canonicalizes_locales(void)
 
 static void leaves_rare_tags_to_icu(void)
 {
+    for (size_t i = 0; i < 5; i++) {
+        static const char *const pairs[][2] = {
+            { "ja-latn-hepburn-heploc", "ja-Latn-alalc97" },
+            { "ja-latn-hepburn-heploc-aaaaa-x-a", "ja-Latn-aaaaa-alalc97-x-a" },
+            { "ja-latn-hepburn-heploc-u-ca-buddhist", "ja-Latn-alalc97-u-ca-buddhist" },
+            { "ja-latn-heploc-hepburn", "ja-Latn-hepburn-heploc" },
+            { "en-hepburn-heploc", "en-hepburn-heploc" },
+        };
+        DynBuf buffer;
+        js_dbuf_init(ctx, &buffer);
+        CHECK(intl_object_canonicalize(pairs[i][0], strlen(pairs[i][0]), &buffer));
+        dbuf_putc(&buffer, 0);
+        CHECK(!strcmp((const char *)buffer.buf, pairs[i][1]));
+        dbuf_free(&buffer);
+    }
     CHECK(holds("Intl.getCanonicalLocales(['de-x-lvariant-a', 'ja-Latn-hepburn-heploc', 'fr-u-va-posix', 'de-x-a']).join() === 'of-ICU,de-x-a'"));
     CHECK(holds("failure(() => Intl.getCanonicalLocales('en-x' + '-abcdefgh'.repeat(12))).startsWith('RangeError: invalid language tag: en-x-abcdefgh-')"));
 }
