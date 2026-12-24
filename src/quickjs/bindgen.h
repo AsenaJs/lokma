@@ -476,9 +476,12 @@ LkValue bindgen_put_field(JSContext *ctx, LkCallFrame *frame, const BindgenClass
 /// The prototype and the constructor in the realm that has the classes of Bun.
 LkValue bindgen_prototype(JSContext *ctx, const BindgenClass *type);
 LkValue bindgen_constructor(JSContext *ctx, const BindgenClass *type);
-/// Of what `new` makes: the class's, or the one that a subclass or `Reflect.construct` asks for. LK_EMPTY: it threw.
+/// The prototype of the class in the realm of the call: `bindgen_create` has the layout for it ready.
+#define BINDGEN_OWN_PROTOTYPE LK_NULL
+/// Of what `new` makes: BINDGEN_OWN_PROTOTYPE, or the one that a subclass or `Reflect.construct` asks for. LK_EMPTY: it threw.
+/// It is only for `bindgen_create`, which has to get the `ctx` of the same call.
 LkValue bindgen_prototype_for_new_target(JSContext *ctx, LkCallFrame *frame, const BindgenClass *type);
-/// A new instance. LK_EMPTY stands for the prototype of the class. `wrapped` is for a BINDGEN_REF_COUNTED class, which takes over the reference.
+/// A new instance. LK_EMPTY stands for BINDGEN_OWN_PROTOTYPE. `wrapped` is for a BINDGEN_REF_COUNTED class, which takes over the reference.
 LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototype, void *wrapped);
 /// Whether `object[Symbol.iterator]` is that function. False if it takes JavaScript to find out.
 bool bindgen_is_iterated_by(LkValue object, LkHostFunction *function);

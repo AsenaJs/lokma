@@ -421,6 +421,15 @@ static JSAtom property_builtin_atom(JSContext *ctx, uint8_t name)
     return cache->builtins[name];
 }
 
+/// As property_builtin_atom(), for names that have been asked before.
+static inline JSAtom property_known_atom(JSContext *ctx, uint8_t name)
+{
+    const PropertyCache *cache = lk_runtime(ctx)->states[LK_UNIT_PROPERTY].state;
+    if (likely(cache && name < PROPERTY_BUILTIN_COUNT) && likely(cache->builtins[name]))
+        return cache->builtins[name];
+    return property_builtin_atom(ctx, name);
+}
+
 static JSContext *property_context(void)
 {
     return list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link);
@@ -698,6 +707,10 @@ static LkValue property_get_unless_polluted(JSContext *ctx, LkValue object, JSAt
     if (atom == JS_ATOM_NULL)
         return LK_EMPTY;
     JSValue target = lk_decode(object);
+    JSValue value;
+    LkLook look = lk_look(ctx, target, atom, &value);
+    if (likely(look != LK_LOOK_ASK))
+        return look == LK_LOOK_FOUND ? lk_own(ctx, value) : absent;
     JSValue holder;
     int found = property_holder(ctx, target, atom, true, &holder);
     LkValue result = found < 0 ? LK_EMPTY : absent;
@@ -705,6 +718,12 @@ static LkValue property_get_unless_polluted(JSContext *ctx, LkValue object, JSAt
         result = lk_own(ctx, JS_GetPropertyInternal(ctx, holder, atom, target, false));
         JS_FreeValue(ctx, holder);
     }
+    return result;
+}
+
+static LkValue property_get_unless_polluted_and_free(JSContext *ctx, LkValue object, JSAtom atom, LkValue absent)
+{
+    LkValue result = property_get_unless_polluted(ctx, object, atom, absent);
     JS_FreeAtom(ctx, atom);
     return result;
 }
@@ -1170,7 +1189,7 @@ LkValue JSC__JSObject__getIfExistsNamedBy(LkValue object, JSContext *ctx, LkValu
 
 LkValue JSC__JSObject__getOption(LkValue object, JSContext *ctx, const EncodedSlice *name)
 {
-    return property_get_unless_polluted(ctx, object, property_atom_of_slice(ctx, name), LK_EMPTY);
+    return property_get_unless_polluted_and_free(ctx, object, property_atom_of_slice(ctx, name), LK_EMPTY);
 }
 
 bool JSC__JSObject__setProperty(LkValue object, JSContext *ctx, const EncodedSlice *name, LkValue value)
@@ -1261,16 +1280,14 @@ LkValue JSC__JSValue__fastGet(LkValue value, JSContext *ctx, uint8_t name)
 {
     if (!property_is_object(value))
         return PROPERTY_ABSENT;
-    JSAtom atom = JS_DupAtom(ctx, property_builtin_atom(ctx, name));
-    return property_get_unless_polluted(ctx, value, atom, PROPERTY_ABSENT);
+    return property_get_unless_polluted(ctx, value, property_known_atom(ctx, name), PROPERTY_ABSENT);
 }
 
 LkValue JSC__JSValue__getIfPropertyExistsImpl(LkValue value, JSContext *ctx, const unsigned char *name, size_t length)
 {
     if (!property_is_object(value))
         return PROPERTY_ABSENT;
-    JSAtom atom = property_atom_of_characters(ctx, name, length, false);
-    return property_get_unless_polluted(ctx, value, atom, PROPERTY_ABSENT);
+    return property_get_unless_polluted_and_free(ctx, value, property_atom_of_characters(ctx, name, length, false), PROPERTY_ABSENT);
 }
 
 LkValue JSC__JSValue__getOwn(LkValue value, JSContext *ctx, const BunString *name)

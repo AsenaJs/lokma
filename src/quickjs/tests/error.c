@@ -602,6 +602,14 @@ static void scopes_see_what_is_pending(void)
     Bun__GlobalObject__clearExceptionsForExit(ctx);
     CHECK(!JSGlobalObject__hasException(ctx));
     CHECK(JSC__JSValue__toError_(js("({ message: 'no' })")) == LK_EMPTY && JSC__JSValue__toError_(js("5")) == LK_EMPTY);
+    static const char *const no_errors[] = { "Object.create(Error.prototype)", "new Proxy(new Error, {})", "[]", "(() => {})", "Promise.resolve()", "null", "undefined", "'Error'", "1n", "1.5", "Symbol('Error')", "false" };
+    for (size_t i = 0; i < countof(no_errors); i++)
+        CHECK(JSC__JSValue__toError_(js(no_errors[i])) == LK_EMPTY);
+    static const char *const errors[] = { "new (class Mine extends TypeError {})", "new AggregateError([])", "Object.setPrototypeOf(new Error, null)" };
+    for (size_t i = 0; i < countof(errors); i++) {
+        LkValue one = js(errors[i]);
+        CHECK(one != LK_EMPTY && JSC__JSValue__toError_(one) == one);
+    }
     LkValue error = js("globalThis.kept = new Error('y')");
     CHECK(JSC__JSValue__toError_(error) == error && JSC__JSValue__isAnyError(error) && !JSC__JSValue__isAnyError(js("({})")) && !JSC__JSValue__isAnyError(LK_TRUE));
     js("kept = undefined");

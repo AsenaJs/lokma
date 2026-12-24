@@ -358,9 +358,10 @@ typedef struct TestToken {
 #define PAYLOAD(type, self) ((type *)bindgen_payload(self, &bindgen_class_##type))
 #define FIELD(type, index) (bindgen_class_##type.fields_offset + 8 * (index))
 /// `JsWrapper::create_with_structure`: the object is made, then its struct is written.
-#define CREATE(type, prototype, ...)                                                       \
+#define CREATE(type, prototype, ...) CREATE_IN(ctx, type, prototype, __VA_ARGS__)
+#define CREATE_IN(realm, type, prototype, ...)                                             \
     ({                                                                                     \
-        LkValue made = Bun__Bindgen__##type##__create(ctx, prototype);                     \
+        LkValue made = Bun__Bindgen__##type##__create(realm, prototype);                   \
         *(type *)((char *)Bun__Bindgen__cellMemory(made) + bindgen_class_##type.payload_offset) = (type)__VA_ARGS__; \
         made;                                                                              \
     })
@@ -891,7 +892,7 @@ LkValue Bun__Bindgen__TestNoteClass__construct(JSContext *realm, LkValue prototy
         JS_ThrowTypeError(ctx, "text is required");
         return LK_EMPTY;
     }
-    LkValue note = CREATE(TestNote, prototype, { size });
+    LkValue note = CREATE_IN(realm, TestNote, prototype, { size });
     Bun__Bindgen__notifyInitialized(ctx, note, size);
     Bun__Bindgen__setInternalField(ctx, note, FIELD(TestNote, 0), text);
     return note;
@@ -914,7 +915,7 @@ LkValue Bun__Bindgen__TestRefCountedNoteClass__construct(JSContext *realm, LkVal
     }
     TestRefCountedNote *wrapped = malloc(sizeof(*wrapped));
     *wrapped = (TestRefCountedNote){ 1, size };
-    LkValue note = Bun__Bindgen__TestRefCountedNote__createWithStructure(ctx, prototype, wrapped);
+    LkValue note = Bun__Bindgen__TestRefCountedNote__createWithStructure(realm, prototype, wrapped);
     Bun__Bindgen__setInternalField(ctx, note, FIELD(TestRefCountedNote, 0), text);
     return note;
 }

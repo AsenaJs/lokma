@@ -652,6 +652,12 @@ LkValue lk_call_with_async_context(JSContext *ctx, LkValue function, LkValue thi
 {
     if (!lk_is_heap(function) || promise_vm_is_stopped(ctx))
         return LK_UNDEFINED;
+    if (likely(argc <= LK_FEW_ARGUMENTS && lk_is_plain_function(function))) {
+        JSValueConst arguments[LK_FEW_ARGUMENTS];
+        for (uint32_t i = 0; i < argc; i++)
+            arguments[i] = lk_decode(argv[i]);
+        return lk_own(ctx, JS_Call(ctx, lk_decode(function), lk_decode(this_value), (int)argc, arguments));
+    }
     LkInstance *frame = promise_frame(function);
     if (!frame)
         return lk_call(ctx, function, this_value, argc, argv);
@@ -1144,7 +1150,29 @@ static uint8_t promise_checkpoint(JSContext *ctx)
     return result;
 }
 
-uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx)
+/// Whether promise_drain() would find nothing to do, which is so after most events. Looks at the things themselves that it asks for, so
+/// whoever puts something there has nobody to tell. Whatever is not there yet, or not as it was left, means the long way. Who teaches the
+/// drain something new has to ask for it here too: promise_drain_changes_nothing() notices it in a debug build.
+static inline bool promise_has_nothing(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+    const LkRuntime *runtime = lk_runtime_of(rt);
+    PromiseState *state = runtime->states[LK_UNIT_PROMISE].state;
+    if (!JS_IsUninitialized(rt->current_exception) || JS_IsJobPending(rt) || !JS_IsUndefined(rt->async_context))
+        return false;
+    if (!state || !state->ready || state->graphs || runtime->has_file_context || runtime->dead || !list_empty(&state->later_cleanups))
+        return false;
+    if (!state->vm_handle || !Bun__VmHandle__scriptAllowed(state->vm_handle) || JSC__VM__executionForbidden(rt))
+        return false;
+    const LkContext *context = lk_context(ctx);
+    const PromiseRealm *realm = (context->host ? context->host : context)->states[LK_UNIT_PROMISE].state;
+    if (!realm || !JS_IsObject(realm->tick_queue))
+        return true;
+    JSValueConst scheduled = ((const LkInstance *)JS_VALUE_GET_OBJ(realm->tick_queue)->u.opaque)->slots[PROMISE_TICKS_SCHEDULED];
+    return JS_VALUE_GET_TAG(scheduled) == JS_TAG_INT && JS_VALUE_GET_INT(scheduled) == 0;
+}
+
+static __attribute__((noinline)) uint8_t promise_drain(JSContext *ctx)
 {
     bool is_pending = JS_HasException(ctx);
     if (is_pending && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
@@ -1161,6 +1189,28 @@ uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx)
     uint8_t result = promise_checkpoint(ctx);
     lk_scope_close(runtime, mark);
     return result;
+}
+
+/// Goes the long way after promise_has_nothing() has said yes. Only for assert(): a stop from another thread can come in between, all else
+/// has to be as it was, down to the number of blocks of memory.
+static __maybe_unused bool promise_drain_changes_nothing(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+    const LkRuntime *runtime = lk_runtime_of(rt);
+    size_t blocks = rt->malloc_state.malloc_count, handles = runtime->length, rejected = promise_state(rt)->rejected.length;
+    uint8_t result = promise_drain(ctx);
+    return (result == PROMISE_DRAINED || !Bun__VmHandle__scriptAllowed(promise_state(rt)->vm_handle)) && rt->malloc_state.malloc_count == blocks &&
+        runtime->length == handles && promise_state(rt)->rejected.length == rejected && !JS_HasException(ctx) && !JS_IsJobPending(rt) &&
+        JS_IsUndefined(rt->async_context) && !promise_has_ticks(ctx);
+}
+
+uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx)
+{
+    if (likely(promise_has_nothing(ctx))) {
+        assert(promise_drain_changes_nothing(ctx));
+        return PROMISE_DRAINED;
+    }
+    return promise_drain(ctx);
 }
 
 bool Bun__hasJobsForCheckpoint(JSContext *ctx)

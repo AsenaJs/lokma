@@ -42,6 +42,16 @@ void lk_report_rejections(JSContext *ctx);
 size_t lk_hold_rejections(JSRuntime *rt);
 void lk_release_rejections(JSRuntime *rt, size_t mark);
 
+enum { LK_FEW_ARGUMENTS = 4 };
+
+/// A function written in a script that is neither `async` nor a generator. A frame of an async context is none.
+static inline bool lk_is_plain_function(LkValue v)
+{
+    if (!lk_is_heap(v) || (v & LK_KIND_MASK) != LK_KIND_OBJECT)
+        return false;
+    return JS_VALUE_GET_OBJ(lk_decode(v))->class_id == JS_CLASS_BYTECODE_FUNCTION;
+}
+
 LkValue lk_call_with_async_context(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);
 void lk_drop_async_context_at_event_loop(JSContext *ctx);
 

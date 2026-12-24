@@ -108,6 +108,8 @@ typedef struct LkRuntime {
     size_t high_water;
     uint32_t depth;
     bool settling;
+    /// Set for good when a file of modules leaves an async context to the next one: from then on each drain has to forget it.
+    bool has_file_context;
     JSClassID host_function_class;
     JSClassID realm_class;
     JSClassID live_namespace_class;
@@ -335,6 +337,18 @@ static inline LkValue lk_own(JSContext *ctx, JSValue v)
 {
     return lk_own_runtime(lk_runtime(ctx), v);
 }
+
+/// What lk_look() says of a name.
+typedef enum LkLook {
+    /// A script could notice the question, or the answer is no plain value: ask the engine.
+    LK_LOOK_ASK,
+    LK_LOOK_ABSENT,
+    LK_LOOK_FOUND,
+} LkLook;
+
+/// Looks for `atom` on an object and its prototypes, but not on `Object.prototype` unless that is the object, as Bun reads options. It only
+/// looks at shapes, so no script runs and nothing has to be held meanwhile. `value` is a new reference.
+LkLook lk_look(JSContext *ctx, JSValueConst object, JSAtom atom, JSValue *value);
 
 size_t lk_scope_open(LkRuntime *runtime);
 void lk_scope_close(LkRuntime *runtime, size_t mark);

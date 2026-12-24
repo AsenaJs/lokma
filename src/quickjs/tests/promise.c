@@ -1054,6 +1054,138 @@ static void frames_carry_the_context(void)
     CHECK(holds("getContext() === undefined"));
 }
 
+static LkValue nothing_entered(JSContext *asked)
+{
+    return LK_UNDEFINED;
+}
+
+/// Each thing that a drain asks for, alone. promise_has_nothing() has to see every one of them, and the drain does what it did before.
+static void a_drain_sees_each_thing_that_waits(void)
+{
+    js("startTicks()");
+    drain();
+    CHECK(promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && noted(""));
+
+    js("queueMicrotask(() => note('job'))");
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && noted("job") && promise_has_nothing(ctx));
+    js("nextTick(() => note('tick'))");
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && noted("tick") && promise_has_nothing(ctx));
+    js("queueMicrotask(() => nextTick(() => note('tick of a job'))); Promise.resolve().then(() => note('then'))");
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && noted("then tick of a job") && promise_has_nothing(ctx));
+    js("nextTick(() => queueMicrotask(() => note('job of a tick')))");
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && noted("job of a tick") && promise_has_nothing(ctx));
+
+    js("throw 1");
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_EXCEPTION_PENDING);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    int before = taken_terminations;
+    terminate(ctx, NULL);
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_STOPPED && taken_terminations == before + 1 && promise_has_nothing(ctx));
+
+    stopped = true;
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_STOPPED);
+    stopped = false;
+    forbidden = true;
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_STOPPED);
+    forbidden = false;
+    CHECK(promise_has_nothing(ctx));
+
+    JS_SetAsyncContext(rt, lk_dup(js("'left'")));
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && holds("getContext() === undefined") && promise_has_nothing(ctx));
+
+    int forgotten = forgotten_files;
+    runtime->has_file_context = true;
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && forgotten_files == forgotten + 1 && !promise_has_nothing(ctx));
+    runtime->has_file_context = false;
+
+    static const LkModuleGraphHooks hooks = { .context_at_event_loop = nothing_entered };
+    lk_promise_set_module_graph_hooks(rt, &hooks);
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED);
+    lk_promise_set_module_graph_hooks(rt, NULL);
+
+    js("globalThis.cleaned = 0; globalThis.registry = new FinalizationRegistry(() => { if (++cleaned < 3) registry.register({}, 0) }); registry.register({}, 0); 0");
+    for (int i = 1; i <= 3; i++) {
+        CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED);
+        give("expected", lk_peek(JS_NewInt32(ctx, i)));
+        CHECK(holds("cleaned === expected"));
+    }
+    CHECK(promise_has_nothing(ctx));
+    js("delete globalThis.cleaned; delete globalThis.registry; delete globalThis.expected");
+
+    LkInstance *dead = runtime->dead, ended = { 0 };
+    runtime->dead = &ended;
+    CHECK(!promise_has_nothing(ctx));
+    runtime->dead = dead;
+
+    js("globalThis.rejected = Promise.reject('kept')");
+    CHECK(promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && Bun__hasJobsForCheckpoint(ctx) && noted(""));
+    js("rejected.catch(() => {})");
+    drain();
+    lk_report_rejections(ctx);
+    CHECK(noted("") && promise_has_nothing(ctx));
+
+    CHECK(holds("checkpoint() === 0"));
+    js("(() => { queueMicrotask(() => note('under a script')); note(checkpoint()) })()");
+    CHECK(noted("under a script 0") && promise_has_nothing(ctx));
+    js("delete globalThis.rejected");
+}
+
+static LkValue call_again(JSContext *realm, LkCallFrame *frame)
+{
+    return lk_call_with_async_context(realm, frame->argv[0], LK_UNDEFINED, frame->argc - 1, frame->argv + 1);
+}
+
+static int stop_after;
+
+static int stop_when_asked(JSContext *asked, void *opaque)
+{
+    return stop_after > 0 && --stop_after == 0;
+}
+
+/// A plain function is called without a look for a frame. What asks for the stack, for a stop and for the number of calls is still asked.
+static void a_plain_function_is_called_at_once(void)
+{
+    LkValue arguments[] = { js("1"), js("2"), js("3"), js("4"), js("5"), js("6") };
+    LkValue adds = js("globalThis.adds = function (...all) { return all.length * 1000 + all.reduce((a, b) => a + b, 0) }");
+    for (uint32_t count = 0; count <= countof(arguments); count++)
+        CHECK(lk_call_with_async_context(ctx, adds, LK_UNDEFINED, count, arguments) == lk_peek(JS_NewInt32(ctx, count * 1000 + count * (count + 1) / 2)));
+    js("setContext('here')");
+    give("seen", lk_call_with_async_context(ctx, js("(() => getContext())"), LK_UNDEFINED, 0, NULL));
+    CHECK(holds("seen === 'here'"));
+    LkValue leaves = js("(() => { setContext('left') })");
+    CHECK(lk_call_with_async_context(ctx, leaves, LK_UNDEFINED, 0, NULL) == LK_UNDEFINED && holds("getContext() === 'left'"));
+    js("setContext(undefined)");
+
+    CHECK(lk_call_with_async_context(ctx, js("(() => { throw new TypeError })"), LK_UNDEFINED, 0, NULL) == LK_EMPTY && threw("TypeError"));
+    CHECK(lk_call_with_async_context(ctx, js("(() => terminate())"), LK_UNDEFINED, 0, NULL) == LK_EMPTY && JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+
+    give_function("callAgain", call_again);
+    CHECK(js("(() => { let depth = 0; const down = () => { depth++; callAgain(down) }; try { down() } catch (e) { return e instanceof Error && depth > 10 } })()") == LK_TRUE);
+    CHECK(holds("callAgain((a, b, c, d) => [a, b, c, d].join(), 1, 2, 3, 4) === '1,2,3,4'"));
+
+    JS_SetInterruptHandler(rt, stop_when_asked, NULL);
+    stop_after = 1;
+    LkValue idle = js("(() => 1)"), last = LK_TRUE;
+    int calls = 0;
+    while (last != LK_EMPTY && calls < 1000000) {
+        size_t mark = lk_scope_open(runtime);
+        last = lk_call_with_async_context(ctx, idle, LK_UNDEFINED, 0, NULL);
+        lk_scope_close(runtime, mark);
+        calls++;
+    }
+    CHECK(last == LK_EMPTY && calls > 1 && JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+
+    JSFunctionBytecode *code = JS_VALUE_GET_OBJ(lk_decode(js("globalThis.fresh = () => 2")))->u.func.function_bytecode;
+    CHECK(!code->t2);
+    for (int i = 0; i < 3; i++)
+        CHECK(lk_call_with_async_context(ctx, js("fresh"), LK_UNDEFINED, 0, NULL) == lk_peek(JS_NewInt32(ctx, 2)));
+    CHECK(!T2_IS_BUILT || code->t2 || code->t2_calls == 3);
+    js("delete globalThis.fresh; delete globalThis.adds; delete globalThis.seen; delete globalThis.callAgain");
+}
+
 static void an_unwrapped_callback_is_owned(void)
 {
     LkValue returned[2];
@@ -1367,6 +1499,8 @@ RUN_TESTS({ "set up", set_up },
     { "a checkpoint forgets the context of the last file", a_checkpoint_forgets_the_context_of_the_last_file },
     { "a stopped vm runs nothing", a_stopped_vm_runs_nothing },
     { "frames carry the context", frames_carry_the_context },
+    { "a drain sees each thing that waits", a_drain_sees_each_thing_that_waits },
+    { "a plain function is called at once", a_plain_function_is_called_at_once },
     { "an unwrapped callback is owned", an_unwrapped_callback_is_owned },
     { "enters and leaves", enters_and_leaves },
     { "await keeps the context", await_keeps_the_context },

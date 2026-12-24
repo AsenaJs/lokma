@@ -218,7 +218,7 @@ static bool t2_measure(T2Builder *t)
             continue;
         int next = at + t2_size_of(code + at);
         if (op == OP_gosub || op == OP_await || op == OP_yield || op == OP_yield_star || op == OP_async_yield_star || op == OP_initial_yield
-            || op == OP_if_true || op == OP_if_false || op == OP_if_true8 || op == OP_if_false8 || op == OP_import || op == OP_nip_catch)
+            || op == OP_if_true || op == OP_if_false || op == OP_if_true8 || op == OP_if_false8 || op == OP_import)
             t->starts[next] |= T2_IS_START;
         VISIT(next, depth, catch_at);
     }
@@ -577,11 +577,12 @@ static bool t2_gives_value(uint64_t op)
     }
 }
 
-/// A debug build looks into the variable: as the operation in front has stored nothing yet, the question has to stand before it.
-static void t2_ask_if_empty(T2Builder *t, int32_t to, bool before_last)
+/// A debug build looks at the place that is written without freeing what is there: an empty variable, or what `mark` says.
+/// As the operation in front has stored nothing yet, the question has to stand before it.
+static void t2_ask_what_is_there(T2Builder *t, int32_t to, uintptr_t mark, bool before_last)
 {
 #ifndef NDEBUG
-    uint32_t at = t2_emit(t, OP_WORD(helper), to, T2H_is_empty, 0, 0, t->code);
+    uint32_t at = t2_emit(t, OP_WORD(helper), to, mark ? T2H_is_mark : T2H_is_empty, 0, 0, mark ? (const void *)mark : t->code);
     if (t->failed || !before_last)
         return;
     for (int i = 0; i < T2_WORDS; i++) {
@@ -592,16 +593,17 @@ static void t2_ask_if_empty(T2Builder *t, int32_t to, bool before_last)
 #endif
 }
 
-/// Moves the value on top of the stack into an empty variable. If the last operation has just made it, that one stores it there itself.
-static void t2_move_top(T2Builder *t, int32_t to)
+/// Moves the value on top of the stack into an empty variable or over the mark of a handler. If the last operation has just made it, that one
+/// stores it there itself.
+static void t2_move_top(T2Builder *t, int32_t to, uintptr_t mark)
 {
     int32_t from = STACK_AT(t->depth - 1);
     uint64_t *last = t->word_count > t->block_word ? t->words + t->word_count - T2_WORDS : NULL;
     if (last && t2_gives_value(last[0]) && (int32_t)last[2] == from) {
         last[2] = (last[2] & ~0xffffffffull) | (uint32_t)to;
-        t2_ask_if_empty(t, to, true);
+        t2_ask_what_is_there(t, to, mark, true);
     } else {
-        t2_ask_if_empty(t, to, false);
+        t2_ask_what_is_there(t, to, mark, false);
         t2_emit(t, OP_WORD(move), from, 0, to, 0, NULL);
     }
 }
@@ -620,14 +622,14 @@ static void t2_put(T2Builder *t, int slot)
     t->depth++;
     if (t2_is_empty(t, slot)) {
         if (kept.kind == T2_NAMED) {
-            t2_ask_if_empty(t, to, false);
+            t2_ask_what_is_there(t, to, 0, false);
             t2_emit(t, OP_WORD(dup), VARIABLE_AT(kept.value), 0, to, 0, NULL);
         } else if (kept.kind == T2_IMMEDIATE) {
-            t2_ask_if_empty(t, to, false);
+            t2_ask_what_is_there(t, to, 0, false);
             t2_emit(t, OP_WORD(imm), kept.value, kept.tag, to, 0, NULL);
         } else {
             t2_place(t, t->depth - 1);
-            t2_move_top(t, to);
+            t2_move_top(t, to, 0);
         }
     } else if (kept.kind == T2_NAMED) {
         t2_emit(t, OP_WORD(put_dup), VARIABLE_AT(kept.value), 0, to, 0, NULL);
@@ -759,6 +761,27 @@ static void t2_return(T2Builder *t)
         t2_place(t, t->depth - 1);
         t2_emit(t, OP_WORD(return), STACK_AT(t->depth - 1), 0, 0, 0, NULL);
     }
+}
+
+/// The `return` at `at` leaves a `try` or a loop over an iterator: what lies above the mark of its handler goes, and the value takes the place
+/// of the mark, at `to`. A value that is only named stays so. Nothing is lent here any more.
+static void t2_nip_catch(T2Builder *t, int at, int to)
+{
+    int from = t->depth - 1;
+    int handler = t->catch_at[at];
+    uintptr_t mark = T2_MARK_OF(t->code[handler] == OP_catch ? t2_target_of(t->code, handler) : 0);
+    for (int i = from - 1; i > to; i--) {
+        if (t->stack[i].kind != T2_IN_PLACE)
+            continue;
+        t2_ask_what_is_there(t, STACK_AT(i), T2_NO_MARK, false);
+        t2_emit(t, OP_WORD(free), STACK_AT(i), 0, 0, 0, NULL);
+    }
+    if (t->stack[from].kind == T2_IN_PLACE)
+        t2_move_top(t, STACK_AT(to), mark);
+    else
+        t2_ask_what_is_there(t, STACK_AT(to), mark, false);
+    t->stack[to] = t->stack[from];
+    t->depth = to + 1;
 }
 
 static void t2_field(T2Builder *t, JSAtom atom, bool keeps, const uint8_t *cur_pc)
@@ -1234,6 +1257,7 @@ static int t2_instruction(T2Builder *t, int at)
         t2_emit(t, OP_WORD(int), at + 5, 0, STACK_AT(t->depth), 0, NULL);
         t2_emit_jump(t, OP_WORD(goto), 0, 0, 0, NULL, t2_target_of(t->code, at));
         break;
+    case OP_nip_catch: t2_nip_catch(t, at, t->level[next] - 1); break;
     case OP_nop: break;
     case OP_ret:
         t2_place_all(t);

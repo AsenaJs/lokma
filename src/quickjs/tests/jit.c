@@ -50,6 +50,11 @@ static const char empty[] = {
     , 0
 };
 
+static const char returns[] = {
+#embed "jit/returns.js"
+    , 0
+};
+
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
     , 0
@@ -249,6 +254,11 @@ static void closures_see_the_variables_of_bun(void)
 static void variables_hold_what_they_get(void)
 {
     says_with_each_setting(empty, "empty.js", "every variable holds its value");
+}
+
+static void a_return_leaves_a_try(void)
+{
+    says_with_each_setting(returns, "returns.js", "every return brings its value");
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -599,6 +609,9 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "o => { let n = o; return n; }", "dup return_dup" },
     { "o => { let n = o(); return n; }", "dup call move return_dup" },
     { "o => { let n, m = () => n; n = o.x; return m; }", "put_imm put_imm helper helper move get put return_dup" },
+    /// A `return` inside of `try` stays in machine code, and its value goes over the mark of the handler at once.
+    { "o => { try { return o.x; } catch { return 1; } }", "catch get return free catch return_imm helper raise" },
+    { "o => { try { return o(); } catch { return o; } }", "catch dup call move return free catch return_dup helper raise" },
 };
 
 static void functions_become_these_operations(void)
@@ -644,6 +657,7 @@ RUN_TESTS(
     { "what is lent stays", what_is_lent_stays },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
+    { "a return leaves a try", a_return_leaves_a_try },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },

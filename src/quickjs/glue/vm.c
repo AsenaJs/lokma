@@ -1261,6 +1261,9 @@ void JSC__VM__shrinkFootprint(JSRuntime *rt)
 void JSC__VM__releaseWeakRefs(JSRuntime *rt)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
+    const VmRuntime *vm = runtime->states[LK_UNIT_VM].state;
+    if (likely(vm && vm->ready && JS_IsUndefined(vm->kept_targets) && !runtime->dead))
+        return;
     size_t mark = lk_scope_open(runtime);
     vm_let_go_of_targets(rt, vm_runtime_here(rt));
     lk_scope_close(runtime, mark);
