@@ -9,13 +9,13 @@
 #define CUT_KEPT __attribute__((used, retain, noinline))
 
 /// The line for a part that was left out and is needed after all. `part` is its name and, behind a tab, what `--keep` takes
-/// for it. It is empty for what no sealed program has. The address leads to the caller.
+/// for it. No tab stands behind what no sealed program has. The address leads to the caller.
 static int cut_describe(char *text, size_t size, const char *part, const void *caller)
 {
     const char *tab = strchr(part, '\t');
     int length = tab
         ? snprintf(text, size, "lokma: %.*s was left out of this executable, because nothing in the program names it, and it is needed now (called from %p). To keep it, build with --keep=%s\n", (int)(tab - part), part, caller, tab + 1)
-        : snprintf(text, size, "lokma: a part that no sealed executable has was left out of this one, and it is needed now (called from %p). Build the program without --sealed\n", caller);
+        : snprintf(text, size, "lokma: %s was left out of this executable, as of every one that --sealed cuts, and it is needed now (called from %p). To keep it, build with --no-cut\n", *part ? part : "a part without a name", caller);
     return length < (int)size ? length : (int)size - 1;
 }
 

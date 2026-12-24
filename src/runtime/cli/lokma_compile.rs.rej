@@ -1,9 +1,0 @@
-diff a/src/runtime/cli/lokma_compile.rs b/src/runtime/cli/lokma_compile.rs	(rejected hunks)
-@@ -227,6 +265,7 @@
-     let target = &options.compile_target;
-     note_packing(args, options.compile, options.aot.is_some(), target);
-     note_whole_runtime(args);
-+    let is_bunfig_left_to_us = options.compile && !args.flag(b"--no-compile-autoload-bunfig");
-     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
-         Err(refusal) => {
-             Output::err_generic("{}", format_args!("{}", refusal.message()));

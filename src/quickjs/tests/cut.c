@@ -59,7 +59,8 @@ static bool describes(const char *part, const char *expected)
 static void a_native_call_of_what_was_left_out_says_how_to_keep_it(void)
 {
     CHECK(describes("tls\tq:tls", "lokma: tls was left out of this executable, because nothing in the program names it, and it is needed now (called from 0x1234). To keep it, build with --keep=q:tls\n"));
-    CHECK(describes("", "lokma: a part that no sealed executable has was left out of this one, and it is needed now (called from 0x1234). Build the program without --sealed\n"));
+    CHECK(describes("the debugger", "lokma: the debugger was left out of this executable, as of every one that --sealed cuts, and it is needed now (called from 0x1234). To keep it, build with --no-cut\n"));
+    CHECK(describes("", "lokma: a part without a name was left out of this executable, as of every one that --sealed cuts, and it is needed now (called from 0x1234). To keep it, build with --no-cut\n"));
     char text[16];
     CHECK(cut_describe(text, sizeof(text), "tls\tq:tls", NULL) == 15 && !strcmp(text, "lokma: tls was "));
 }

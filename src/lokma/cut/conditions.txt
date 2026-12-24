@@ -5,7 +5,7 @@
 # if something that stays refers to it, and
 #
 #   always    nothing else is asked
-#   never     no sealed program has it
+#   never:x   no sealed program has it, and an error calls it x, with spaces in the place of the dashes
 #   words     one of the words is known, as the first lines of cut-rules.ts describe them
 #
 # The start sets up what a transpiler would need, and makes none.
@@ -29,28 +29,28 @@ always	^<?bun_watcher::inotify_watcher::Event(Iterator)?\b|^<bun_watcher::watche
 always	^bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start$
 always	^lk_module_mock_(is|original_builtin|evict_loaded)$|^module_mock_(instance|class|view_of_commonjs|has|copy_exports|original_builtin_id|evict_table|take_table|state|evict_keys|table)$
 build:options	^lokma_options_use$|^<?&?\[?bun_clap::|<bun_clap::|^<?bun_runtime::cli::(command::create_context_data|arguments::(?!parse_)|run_compiled::exit_with_decoded|compile_options::(apply_runtime_flags|checks_before_each_run|reject_unknown_flags|suggest$|exit_with_message$|exit_for_misplaced_program_file_flag$)|compile_command::printing::print_error_and_notes$|apply_watch_mode_flags$|getcwd_or_exe_dir$|print_(version|revision)_and_exit$)
-never	^<*bun_runtime::server::html_bundle::(?!\w+\sas\sbun_jsc::JsClass>)|::(apply_static_route|route_raw::cb)::<bun_runtime::server::html_bundle::Route,|ServePlugins>::(get_or_start_load|init_pending|load_and_resolve_plugins)
-never	^<?bun_runtime::server::.*::(on_bun_info_request$|BunInfo::)|^<bun_runtime::server::NewServer<\w+>>::on_bun_info_request$
+never:HTML-files-as-routes-of-Bun.serve	^<*bun_runtime::server::html_bundle::(?!\w+\sas\sbun_jsc::JsClass>)|::(apply_static_route|route_raw::cb)::<bun_runtime::server::html_bundle::Route,|ServePlugins>::(get_or_start_load|init_pending|load_and_resolve_plugins)
+never:/bun:info	^<?bun_runtime::server::.*::(on_bun_info_request$|BunInfo::)|^<bun_runtime::server::NewServer<\w+>>::on_bun_info_request$
 p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client	^(<*|<bun_ptr::ref_count::RefCount<)bun_s3_signing::(credentials|upload|acl|storage_class)::|::get_optional_enum_from_map::<bun_s3_signing::|^<*bun_runtime::webcore::__s3_(client|credentials_jsc|multipart|simple_request|download_stream)::
 #
 # A sealed program loads no code from disk: resolver, parser and bundler stay only for one that asks for them, and package manager, debugger and command line never.
-never	^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
+never:the-package-manager	^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<bun_resolver::resolver::Resolver>::(?!import_path_names_directory\b)|^<?bun_resolver::(tsconfig_json|node_fallbacks)::|^<?bun_js_parser::lexer::
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<bun_jsc::lazy_transpiler::LazyTranspiler>::(new|init_deferred|make)\b|^<bun_jsc::virtual_machine::VirtualMachine>::resolve_with_resolver\b|^bun_jsc::compiled_program::find_without_plugins\b|^bun_runtime::jsc_hooks::(begin_preloads|continue_load)\b|^bun_runtime::api::bun_object::resolve_with_paths\b|^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b
 build:bunfig build:options	^<?bun_bunfig::(?!error::)
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^<?&?\[?bun_(js_printer|bundler|js_parser)::|^<?bun_runtime::(jsc_hooks::transpile_|api::(js_bundler|js_bundle_completion_task|js_transpiler))|^JSBundlerPlugin__loadAndResolvePluginsForServe$|^bun_jsc\.fetch_without_on_load_plugins$
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^mod:(loadAndResolvePluginsForServe|runSetupFunction)$
-never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
-never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
-never	^<?bun_runtime::(bake::|test_runner::(?!timers))
-never	^Bun__preExecutionBootstrap$
-never	^lokma_command_line_use$
-never	^<bun_resolver::compiled_program::CompiledProgram>::|^<?bun_standalone_graph::compiled_program::(read|try_read|add_source_directories)\b|bun_jsc::compiled_program::use_image::\{closure
+never:a-tool-of-the-command-line-of-Bun	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
+never:the-command-line-of-Bun	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
+never:the-development-server-or-the-test-runner	^<?bun_runtime::(bake::|test_runner::(?!timers))
+never:the-tracing-of-Node	^Bun__preExecutionBootstrap$
+never:the-command-line-of-Bun	^lokma_command_line_use$
+never:code-that-was-compiled-ahead-of-time	^<bun_resolver::compiled_program::CompiledProgram>::|^<?bun_standalone_graph::compiled_program::(read|try_read|add_source_directories)\b|bun_jsc::compiled_program::use_image::\{closure
 build:options	^<?bun_jsc::hot_reloader::(?!HotReloader as)
 build:options i:bun:jsc	^bun_runtime::cli::run_command::start_profilers$|^<bun_jsc::virtual_machine::VirtualMachine>::write_profiles$|^lk_profiler_sample_from_start$
 q:enableCompileCache build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^bun_jsc::node_compile_cache::persist_(pass|now|at_exit)$
 p:process.stderr	^lk_stream_of_errors_use$
-never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$
+never:the-debugger	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$
 p:Bun.plugin	^module_mock|^lk_module_mock
 #
 # What only some programs use.
@@ -87,7 +87,7 @@ p:Bun.serve p:Bun.listen p:Bun.connect p:Bun.udpSocket p:Bun.spawn p:Bun.stdin p
 p:Bun.cron	^<?bun_runtime::api::cron_os::
 p:Bun.serve build:serves build:options	^<?bun_runtime::server::file_response_stream::
 g:MessageChannel g:MessagePort g:Worker g:BroadcastChannel g:postMessage g:structuredClone m:node:worker_threads i:worker_threads m:node:v8 m:node:inspector m:undici i:bun:jsc q:ipc q:serialization q:detail	^<?bun_jsc::webcore::(message_pipe|message_port|envelope)::
-never	^bun_jsc::bytecode_order_recorder::write_at_exit$
+never:the-recorder-of-the-order-of-bytecode	^bun_jsc::bytecode_order_recorder::write_at_exit$
 i:net i:dgram m:node:net m:node:dgram	^mod:(serialize|parseHandle)$
 q:Glob q:glob q:globSync q:matchesGlob q:ignore p:Bun.*	^getGlobConstructor$
 w:localeCompare g:Intl	^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))

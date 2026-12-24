@@ -188,6 +188,7 @@ fn make_runtime(
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             tell_unread_options(&rules, &kept, &needs.unread_options);
             tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
+            super::lokma_compile::warn_of_unread_bunfig(output_files, !rules.reads_no_code(&kept));
             let texts = rules
                 .texts(&kept)
                 .map(|(name, text)| match rules.has_bytecode() {
@@ -301,6 +302,7 @@ fn words_of(options: &BundlerOptions, output_files: &[OutputFile]) -> Words {
     let mut words = Words::default();
     if options.compile_autoload_bunfig {
         words.add(b"build:", b"bunfig");
+        words.add(b"build:", b"transpiler");
     }
     for file in output_files {
         add_file(&mut words, file, output_files);

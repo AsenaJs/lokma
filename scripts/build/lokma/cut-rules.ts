@@ -869,13 +869,17 @@ class RuleBuilder {
     };
     const add = (node: number, conditions: string[]) => {
       if (conditions.includes("always")) return;
-      const words = conditions.filter(condition => condition !== "never").flatMap(condition => condition.split(" "));
+      const never = conditions.find(condition => condition.startsWith("never:"));
+      const words = conditions
+        .filter(condition => !condition.startsWith("never:"))
+        .flatMap(condition => condition.split(" "));
       const known = new Set(words.flatMap(word => [word, ...allOf(word)]));
       this.#guards.set(
         node,
         [...known].map(word => this.#word(word)),
       );
-      const word = words.find(word => !word.startsWith("build:")) ?? words[0];
+      const name = never && "no:" + never.slice("never:".length).replaceAll("-", " ");
+      const word = words.find(word => !word.startsWith("build:")) ?? words[0] ?? name;
       if (word !== undefined) this.#wordsToKeep.set(node, this.#word(word));
     };
     for (const { node, builtin } of this.#builtins.values()) add(node, [conditionOf("mod:" + builtin.name)]);
@@ -919,6 +923,7 @@ class RuleBuilder {
     const heard = new Set([
       ...this.#conditions.flatMap(condition => condition.words),
       ...[...this.#guards.values()].flat(),
+      ...this.#wordsToKeep.values(),
     ]);
     const words = [...this.#words.keys()];
     const kept = [...this.#words].filter(([, number]) => heard.has(number));
@@ -938,8 +943,9 @@ class RuleBuilder {
         [...this.#names].map(([node, { name, prefix }]) => {
           const guard = this.#guards.get(node)?.map(number => words[number]!);
           const error = nameInError(name, prefix, guard);
-          const word = this.#wordsToKeep.get(node);
-          return [node, error.includes("\t") || word === undefined ? error : `${error}\t${words[word]}`];
+          const word = words[this.#wordsToKeep.get(node) ?? -1];
+          const isWhole = error.includes("\t") || word === undefined || word.startsWith("no:");
+          return [node, isWhole ? error : `${error}\t${word}`];
         }),
       ),
       builtins: [...this.#builtins.values()],

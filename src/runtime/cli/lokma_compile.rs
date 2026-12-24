@@ -271,6 +271,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     let target = &options.compile_target;
     note_packing(args, options.compile, options.aot.is_some(), target);
     note_whole_runtime(args);
+    let is_bunfig_left_to_us = options.compile && !args.flag(b"--no-compile-autoload-bunfig");
     if let Some(flag) = flags.asks_for_a_cut
         && flags.compiles
         && !flags.compiles_ahead_of_time

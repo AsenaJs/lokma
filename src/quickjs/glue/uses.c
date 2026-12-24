@@ -1776,6 +1776,10 @@ static void uses_free(UsesReader *reader)
     free(reader->locales);
     free(reader->frames);
     free(reader->paths);
+    free(reader->path_index.slots);
+    free(reader->text_index.slots);
+    free(reader->object_index.slots);
+    free(reader->frame_index.slots);
     free(reader->texts);
     free(reader->modules);
     free(reader->module_places);

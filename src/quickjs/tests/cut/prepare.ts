@@ -244,7 +244,7 @@ for (const name of [
   "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
   "bun_runtime::cli::lokma_start::is_cut",
 ])
-  assert.notEqual(conditionOf(name), "never", name);
+  assert.doesNotMatch(conditionOf(name) ?? "", /^never/, name);
 for (const name of [
   "lokma_icu_use",
   "bun_jsc::intl_format::languages::with_icu::<bun_jsc::intl_format::Bun__intlResolveLocale::{closure#1}, ()>",
@@ -280,7 +280,7 @@ for (const name of [
   "Bun__preExecutionBootstrap",
   "lokma_command_line_use",
 ])
-  assert.equal(conditionOf(name), "never", name);
+  assert.match(conditionOf(name), /^never:[\w-]+$/, name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -294,10 +294,10 @@ for (const name of ["bun::N_AVX3::IndexOfCharImpl(", "bun::N_AVX3_DL::Crc32(", "
   assert.equal(conditionOf(name), holdsLargeData, name);
 assert.equal(conditionOf("bun::N_AVX2::MemMemImpl("), "always");
 for (const [condition, names] of [
+  ["never:/bun:info", ["<bun_runtime::server::NewServer<false>>::on_bun_info_request"]],
   [
-    "never",
+    "never:HTML-files-as-routes-of-Bun.serve",
     [
-      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
       "<bun_runtime::server::html_bundle::Route>::on_any_request",
       "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
     ],
@@ -324,7 +324,7 @@ for (const [condition, names] of [
       "bun_runtime::webcore::__s3_client::upload",
     ],
   ],
-  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+  ["never:the-command-line-of-Bun", ["bun_runtime::cli::arguments::parse_build_command_options"]],
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
   [
     "always",

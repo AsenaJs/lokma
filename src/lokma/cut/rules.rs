@@ -642,8 +642,8 @@ impl Rules {
     }
 
     /// What the error says for a section that is left out and is needed after all (`lokma_cut_call` in
-    /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it. Empty if no word keeps
-    /// the section.
+    /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it, if a word keeps the
+    /// section. A word that begins with `no:` is only the name of a part that nothing keeps.
     pub(crate) fn part_of(&self, kept: &Kept, section: usize) -> Vec<u8> {
         let word = self.word_to_keep(section).or_else(|| {
             if self.is_guarded[section] {
@@ -660,6 +660,9 @@ impl Rules {
         let Some(word) = word else {
             return Vec::new();
         };
+        if let Some(name) = word.strip_prefix(b"no:") {
+            return name.to_vec();
+        }
         const NAMES: [&[u8]; 9] = [
             b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:",
         ];
@@ -909,7 +912,7 @@ pub(crate) mod tests {
 
     /// Eight sections and a module of three pieces. Section 0 is a root with an explicit list: it leads to nothing by
     /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`, and with `g:fetch` to 9, which is guarded and has no
-    /// word. Section 1 refers to 2, which `x:read` guards. The module declares
+    /// word but the name `a tool`. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
     pub(crate) fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
@@ -926,7 +929,7 @@ pub(crate) mod tests {
             .collect();
         let tables = Tables::of(&[".text"], &sections);
         let mut out = Writer::default();
-        out.number(15).number(6);
+        out.number(15).number(7);
         for word in [
             "g:fetch",
             "i:fs",
@@ -934,6 +937,7 @@ pub(crate) mod tests {
             "x:write",
             "x:node:fs:*",
             "w:useBoth",
+            "no:a tool",
         ] {
             out.text(word);
         }
@@ -959,7 +963,7 @@ pub(crate) mod tests {
         }
         out.number(2);
         out.number(2).number(3).list(0, &[2]);
-        out.number(9).number(0).list(0, &[]);
+        out.number(9).number(7).list(0, &[]);
         out.number(1).number(1).text("fetch");
         out.number(4).number(5).number(6).number(7);
         out.number(1).text("FileResolution").list(0, &[2]);
@@ -1174,7 +1178,7 @@ pub(crate) mod tests {
         assert_eq!(part(2), "read\tx:read");
         assert_eq!(part(1), "fetch\tg:fetch");
         assert_eq!(part(3), "");
-        assert_eq!(part(9), "");
+        assert_eq!(part(9), "a tool");
         assert!(!rules.leaves_out(&nothing, b"x:read"));
         let fetches = rules.keep(&tables, [&b"g:fetch"[..]]);
         assert!(rules.leaves_out(&fetches, b"x:read"));
