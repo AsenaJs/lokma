@@ -302,6 +302,11 @@ static void descriptors(void)
     IS("text([runInContext('a = 2; a', c), runInContext('b = 2; typeof b', c)])", "[1,\"undefined\"]");
     IS("failure(() => runInContext('\"use strict\"; a = 2', c)).name", "TypeError");
     IS("runInContext('var q = 2; typeof q', c)", "undefined");
+    js("var asked = createContext(DONT_CONTEXTIFY); var seen = [];"
+       "Object.setPrototypeOf(runInContext('this', asked), Object.create(new Proxy({}, { has(t, k) { seen.push('has ' + String(k)); return k in t }, get(t, k) { seen.push('get ' + String(k)); return t[k] } })));"
+       "seen.length = 0");
+    IS("failure(() => runInContext('missingName', asked)).name", "ReferenceError");
+    IS("text([runInContext('typeof missingName', asked), seen.includes('has missingName'), seen.includes('get missingName')])", "[\"undefined\",true,false]");
     IS("text(runInContext('var gone = 1; function f() {} [delete gone, delete f, typeof gone, typeof f]', createContext({})))", "[false,false,\"number\",\"function\"]");
     IS("var k = createContext({}); runInContext('var gone = 1', k); text(Object.getOwnPropertyDescriptor(k, 'gone'))", "{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true}");
     js("var h = createContext({}); var ofScript = runInContext('var kept = 1; function called() { return 1 } this', h)");

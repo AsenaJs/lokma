@@ -13968,9 +13968,13 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
         if (likely((prs->flags & JS_PROP_TMASK) == 0))
             return js_dup(pr->u.value);
     } else {
-        while (p->shape->proto && !p->is_exotic && !find_own_property1(p, prop))
+        while (p->shape->proto) {
             p = p->shape->proto;
-        if (unlikely(p->class_id == JS_CLASS_PROXY)) {
+            if (p->is_exotic || find_own_property1(p, prop))
+                break;
+        }
+        if (unlikely(p->class_id == JS_CLASS_PROXY)
+            && JS_GetOwnProperty(ctx, NULL, ctx->global_obj, prop) == 0) {
             JSValue proxy = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
             int found = JS_HasProperty(ctx, proxy, prop);
             JS_FreeValue(ctx, proxy);
@@ -31820,6 +31824,11 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     return -1;
                 }
             do_get_var:
+                if (s->columns_at_callee_end) {
+                    JSSourceLoc end = js_last_token_end(s);
+                    identifier_line_num = end.line_num;
+                    identifier_col_num = end.col_num;
+                }
                 emit_source_loc_at(s, identifier_line_num, identifier_col_num);
                 emit_op(s, OP_scope_get_var);
                 emit_u32(s, name);
