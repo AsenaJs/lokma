@@ -135,6 +135,59 @@ describe.skipIf(!canTrim)("build --compile without a flag", () => {
     expect(result.exitCode).toBe(0);
   });
 
+  test("Function that was stored as a type runs a text, and a part that was left out says so", async () => {
+    const result = await buildAndRun({
+      "app.ts": `${guard}
+        const made: [string, any][] = [];
+        const reflect: any = Reflect;
+        let name = "fetched again";
+        const keep = (key: unknown, type: unknown) => { made.push([name, type]); return () => {}; };
+        const type = "design:type";
+        const types = new Map();
+        const define = (value: unknown) => Object.defineProperty(Reflect, "metadata", { value, configurable: true, writable: true });
+
+        define((key: string, value: unknown) => (target: object) => void types.set(key, value));
+        (Reflect as any).metadata("design:type", Function)(made);
+        made.push([name, types.get(type)]);
+        name = "replaced by defineProperty";
+        define(keep);
+        (Reflect as any).metadata("design:type", Function);
+        name = "replaced by assign";
+        Object.assign(Reflect, { metadata: keep });
+        (Reflect as any).metadata("design:type", Function);
+        name = "a key from outside";
+        (Reflect as any).metadata(["mi", "ne"].join(""), Function);
+        name = "a name from outside";
+        reflect["meta" + ["da", "ta"].join("")]("design:type", Function);
+        name = "a function from outside";
+        const unknown: any = [keep][0];
+        unknown("design:type", Function);
+
+        const texts = [["return 1", "1"].join(" + "), ["return fet", "ch('http://127.0.0.1:1')"].join("")];
+        for (const [name, stored] of made) {
+          const answers: unknown[] = [];
+          for (const text of texts) {
+            try {
+              answers.push(await stored(text)());
+            } catch (error: any) {
+              answers.push(error.code, error.message.startsWith("fetch "), error.message.includes("--no-trim"));
+            }
+          }
+          console.log(name + ":", ...answers);
+        }
+      `,
+    });
+    const says = "2 ERR_FEATURE_REMOVED true true";
+    expect(result.stdout).toBe(
+      ["fetched again", "replaced by defineProperty", "replaced by assign", "a key from outside", "a name from outside"]
+        .concat("a function from outside")
+        .map(name => `${name}: ${says}\n`)
+        .join(""),
+    );
+    expect(result.line).toContain("as no code arrives that the build has not seen");
+    expect(result.exitCode).toBe(0);
+  });
+
   test("image() of a Blob", async () => {
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const result = await buildAndRun({

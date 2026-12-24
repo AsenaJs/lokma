@@ -89,6 +89,12 @@ pub(crate) fn runs_only_compiled_code() -> bool {
     has_flag(StandaloneFlags::RUNS_ONLY_COMPILED_CODE)
 }
 
+/// Whether the build of this executable cut it without being told to.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__wasTrimmedByItself() -> bool {
+    has_flag(StandaloneFlags::TRIMMED_BY_ITSELF)
+}
+
 /// Whether this executable was built with `--no-compile-function-source`.
 pub(crate) fn omits_source_text() -> bool {
     has_flag(StandaloneFlags::OMITS_SOURCE_TEXT)

@@ -570,6 +570,30 @@ static void lets_a_decorator_store_function_as_a_type(void)
     HAS_NOT("*Function");
 }
 
+static bool counts_as_code(const char *program)
+{
+    uses_of(program);
+    return has("(Function") || has("*Function");
+}
+
+/// Here the reader is wrong and nobody can help it: `Function` comes back from where it was stored, or goes to somebody who
+/// calls it. The text runs then, and a part of the runtime that is gone names itself. `compile-defaults.test.ts` runs them.
+static void what_the_build_cannot_see(void)
+{
+    static const char *const programs[] = {
+        "Reflect.metadata('design:type', Function)(y); Reflect.getMetadata('design:type', y, 'a')(x)()",
+        "Object.defineProperty(Reflect, 'metadata', { value: (k, v) => v(x) }); Reflect.metadata('design:type', Function)",
+        "Object.assign(Reflect, { metadata: (k, v) => v(x) }); Reflect.metadata('design:type', Function)",
+        "Reflect.metadata(y, Function)",
+        "Reflect['meta' + y]('design:type', Function)",
+        "y('design:type', Function)",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        CHECK(!counts_as_code(programs[i]));
+        HAS("=Function");
+    }
+}
+
 static void sees_a_stored_function_that_may_be_called(void)
 {
     static const Expected cases[] = {
@@ -660,12 +684,6 @@ static char *with_change(const char *text, const char *from, const char *to, con
     char *changed = malloc(size);
     snprintf(changed, size, "%.*s%s%s%s", (int)(at - text), text, to, at + strlen(from), behind);
     return changed;
-}
-
-static bool counts_as_code(const char *program)
-{
-    uses_of(program);
-    return has("(Function") || has("*Function");
 }
 
 static void knows_the_generator_of_zod(void)
@@ -1076,6 +1094,7 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "sees other texts as code", sees_other_texts_as_code },
     { "knows functions that do nothing", knows_functions_that_do_nothing },
     { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
+    { "what the build cannot see", what_the_build_cannot_see },
     { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
     { "knows the generator of Zod", knows_the_generator_of_zod },
     { "knows no changed copy of the generator", knows_no_changed_copy_of_the_generator },

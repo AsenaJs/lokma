@@ -31,7 +31,7 @@ use crate::cli::compile_command::{CompileFailure, RequestOrigin, exit_with_failu
 /// `--pack` of this process's build.
 static PACKS: AtomicBool = AtomicBool::new(false);
 
-/// The `flags_of_aot` of this process's build.
+/// The `flags_of_aot` of this process's build, and whether it trims without being told to.
 static AOT_FLAGS: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
@@ -219,6 +219,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         }
         Ok(Choice::Trims) => {
             trim_by_default(&mut options.trim);
+            AOT_FLAGS.fetch_or(StandaloneFlags::TRIMMED_BY_ITSELF.bits(), Ordering::Relaxed);
             if !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
             }
@@ -323,6 +324,7 @@ pub(crate) fn apply_api_defaults(
         lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims);
     if trims {
         trim_by_default(&mut compile.trim);
+        compile.aot_flags |= StandaloneFlags::TRIMMED_BY_ITSELF;
     }
     if !says_bunfig && (trims || compile.trim.sealed) {
         compile.autoload_bunfig = false;
