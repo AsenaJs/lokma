@@ -3115,14 +3115,33 @@ pub mod bv2_impl {
             loop {
                 let mut has_new = false;
                 for file in crate::lokma_forked::named_files(self) {
-                    let added = self.enqueue_unmatched_entry_point(&file)?;
-                    has_new |= matches!(added, EntryPointModule::New);
+                    match self.enqueue_unmatched_entry_point(&file)? {
+                        EntryPointModule::New => has_new = true,
+                        EntryPointModule::Existing(index) if self.is_only_resolved(index) => {
+                            let slot = self.graph.entry_points.len() as u32;
+                            self.set_existing_entry_point(slot, index);
+                        }
+                        EntryPointModule::Existing(_) | EntryPointModule::None => {}
+                    }
                 }
                 if !has_new {
                     return Ok(());
                 }
                 self.wait_for_parse();
             }
+        }
+
+        /// Whether the module is no entry point and `require.resolve()` names it. Its path leads to nothing in an executable
+        /// unless it is one.
+        fn is_only_resolved(&self, index: IndexInt) -> bool {
+            let entry_points = &self.graph.entry_points;
+            !entry_points.iter().any(|it| it.get() == index)
+                && self.graph.ast.items_import_records().iter().any(|records| {
+                    records.as_slice().iter().any(|record| {
+                        record.kind == ImportKind::RequireResolve
+                            && record.source_index.get() == index
+                    })
+                })
         }
 
         #[optimize(size)]
