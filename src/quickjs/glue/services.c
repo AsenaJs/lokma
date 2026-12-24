@@ -161,10 +161,10 @@ static double services_utc_of_local(double local)
         return NAN;
     int before = os_timezone_offset((int64_t)(local - 86400000));
     int after = os_timezone_offset((int64_t)(local + 86400000));
-    double first = local + before * 60000.0;
+    double first = local + before * 1000.0;
     if (before == after || os_timezone_offset((int64_t)first) == before)
         return first;
-    double second = local + after * 60000.0;
+    double second = local + after * 1000.0;
     return os_timezone_offset((int64_t)second) == after ? second : first;
 }
 
