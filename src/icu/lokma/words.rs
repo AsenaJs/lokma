@@ -10,8 +10,7 @@ use crate::common::locid::Locale;
 use crate::common::memory::{try_push, try_to_vec};
 use crate::common::uenum::{Item, StringEnumeration};
 use crate::common::utypes::{U_UNSUPPORTED_ERROR, UErrorCode};
-use crate::i18n::formattedval_impl::FormattedValueStringBuilderImpl;
-use crate::i18n::formattedvalue::{ConstrainedFieldPosition, FormattedValue as _};
+use crate::i18n::formattedvalue::{ConstrainedFieldPosition, FormattedValue};
 use crate::i18n::listformatter::ListFormatter;
 use crate::i18n::number_fluent::{LocalizedNumberFormatter, UFormattedNumberData};
 use crate::i18n::number_skeletons;
@@ -125,7 +124,11 @@ pub fn list(id: u32, kind: u8, width: u8, elements: &[&[u16]]) -> Result<(Vec<u1
 
 /// `style` is `long`, `short` or `narrow` as 0 to 2, `unit` is a `URelativeDateTimeUnit`.
 pub fn relative(id: u32, style: u8, is_auto: bool, unit: i32, value: &[u8]) -> Result<Vec<u16>, Failed> {
-    run(|| try_to_vec(relative_value(id, style, is_auto, unit, value)?.string().chars()))
+    run(|| {
+        let formatted = relative_value(id, style, is_auto, unit, value)?;
+        let text = formatted.terminated_text();
+        try_to_vec(text.get(..text.len().saturating_sub(1)).unwrap_or_default())
+    })
 }
 
 /// Where the number and the fields of the number are in that text, three values each: start, limit, field. The field of
@@ -155,7 +158,7 @@ fn relative_value(
     is_auto: bool,
     unit: i32,
     value: &[u8],
-) -> Result<FormattedValueStringBuilderImpl, UErrorCode> {
+) -> Result<impl FormattedValue + use<>, UErrorCode> {
     let format = TIMES.with_borrow_mut(|known| {
             if let Some(format) = known.get(&(id, style)) {
                 return Ok::<_, UErrorCode>(format);
