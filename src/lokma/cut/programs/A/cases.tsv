@@ -4,7 +4,7 @@ ipc-send	a02.ts	parent.ts	80	same	P1
 serve-cert-key	a03.ts	ask-tls.ts	82	same	P2
 serve-cert-file	a04.ts	ask-tls.ts	82	same	P2
 serve-options-from-data	a05.ts	ask-tls.ts	82	same	P2
-fetch-protocol-from-data	a06.ts	servers.ts	77	red:error	P3
+fetch-protocol-from-data	a06.ts	servers.ts	77	error	P3
 serve-deflate-from-data	a07.ts	ask-ws.ts	105	error	P3
 bucket-from-data	a08.ts	-	34	error	P3
 serve-http2	a09.ts	ask-http2.ts	74	same	-
@@ -65,7 +65,7 @@ json-with-comments	a63.ts	files.ts	-	same	P3
 json-as-raw	a64.ts	files.ts	-	error	P1
 json-as-url	a65.ts	files.ts	-	error	P1
 quic-connect	a66.ts	-	78	same	P2
-serve-with-a-wrong-ca	a67.ts	-	79	red:error	-
+serve-with-a-wrong-ca	a67.ts	-	79	error	-
 serve-that-rejects-nobody	a68.ts	-	79	same	P2
 quic-client-reads-a-certificate	a69.ts	quic.ts	78	same	P2
 quic-server	a70.ts	pair.ts	79	same	P2

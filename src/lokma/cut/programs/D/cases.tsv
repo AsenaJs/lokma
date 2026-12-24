@@ -52,8 +52,8 @@ is-ip	d49.js	-	86	same	-
 block-list	d50.js	-	86	same	-
 watch	d51.js	-	86	same	-
 template-match	d52.js	drive-template-match.js	86	same	-
-match-by-name	d53.js	drive-match.js	86	red:error	P3
-search-by-name	d53.js	drive-search.js	86	red:error	P3
+match-by-name	d53.js	drive-match.js	86	error	P3
+search-by-name	d53.js	drive-search.js	86	error	P3
 ipc-regexp	d54.js	drive-ipc.js	86	same	P1
 joined-name	d55.js	-	95	same	-
 reflect-method	d56.js	-	95	same	-

@@ -8,7 +8,7 @@ listen-tls-and-upgrade	t06.ts	certs.ts	82	same	-
 tls-over-a-stream	t07.ts	certs.ts	82	same	-
 fetch-checks-a-server	t08.ts	servers.ts	82	same	-
 socket-with-its-ca	t09.ts	servers.ts	82	same	-
-serve-ca-alone	t10.ts	servers.ts	82	red:error	P3
+serve-ca-alone	t10.ts	servers.ts	82	error	P3
 fetch-over-http2	t11.ts	servers.ts	83	same	-
 default-certificates	t12.ts	servers.ts	82	same	-
 psk	t13.ts	certs.ts	82	same	-
@@ -16,11 +16,11 @@ https-agent	t14.ts	servers.ts	82	same	-
 names-of-a-server	t16.ts	certs.ts	82	same	-
 listen-options-from-data	t17.ts	out-listen.ts	82	same	-
 connect-options-from-data	t17.ts	out-connect.ts	82	same	-
-upgrade-options-from-data	t18.ts	out-connect.ts	82	red:error	-
+upgrade-options-from-data	t18.ts	out-connect.ts	82	error	-
 plain-net-sockets	t19.ts	-	82	same	-
 plain-sockets-asked-for-tls	t20.ts	-	82	same	-
 bodies-of-fetch	t21.ts	feeds.ts	83	same	-
-packed-body-from-data	t22.ts	feeds.ts	106	red:error	-
+packed-body-from-data	t22.ts	feeds.ts	106	error	-
 router-with-a-request	t23.ts	-	99	same	-
 picture	t24.ts	-	99	same	-
 stdin-from-a-value	t25.ts	-	84	same	-

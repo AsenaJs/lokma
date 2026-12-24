@@ -9,5 +9,5 @@ worker-preload	b11.ts	-	39	same	-	./b67.ts ./b68.ts
 settings-beside-a-program	b74.ts	settings.ts	43	same	P2	--compile-autoload-bunfig
 settings-beside-one-that-resolves	b75.ts	settings.ts	41	same	P2	--compile-autoload-bunfig
 module-that-is-not-there-in-a-trimmed-build	b82.ts	-	41	same	-	--trim
-option-without-effect	b60.ts	-	33	red:same	P3	--compile-exec-argv=--runExternalCode
+option-without-effect	b60.ts	-	33	same	P3	--compile-exec-argv=--runExternalCode
 define-beside-a-resolver	b87.ts	-	43	same	P3	'--compile-exec-argv=--define A=1'
