@@ -1,0 +1,25 @@
+"use strict";
+
+const { spawnSync } = require("child_process");
+const { linkSync, renameSync, unlinkSync } = require("fs");
+const { join } = require("path");
+const { find } = require("./lib/find");
+
+function install() {
+  if (process.platform === "win32") return;
+  if (!/^(npm|bun)\//.test(process.env.npm_config_user_agent || "")) return;
+  const { path } = find();
+  if (!path || spawnSync(path, ["--version"], { stdio: "ignore" }).status !== 0) return;
+  const start = join(__dirname, "bin", "lokma");
+  const next = `${start}.${process.pid}`;
+  try {
+    linkSync(path, next);
+    renameSync(next, start);
+  } catch {
+    try {
+      unlinkSync(next);
+    } catch {}
+  }
+}
+
+install();
