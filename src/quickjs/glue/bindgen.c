@@ -2439,7 +2439,7 @@ void Bun__Bindgen__closeScope(JSContext *ctx, size_t mark)
     lk_settle(runtime, mark);
     lk_scope_close(runtime, mark);
     if (runtime->after_call)
-        lk_after_call_run(ctx);
+        lk_after_call_run(ctx, ctx->rt->current_stack_frame);
 }
 
 bool Bun__Bindgen__mayHaveToStop(JSContext *ctx)

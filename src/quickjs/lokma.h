@@ -100,9 +100,10 @@ typedef struct LkStateSlot {
 } LkStateSlot;
 
 /// Work that native code leaves for the moment when the native function that runs has returned: its caller gets what the
-/// work throws.
+/// work throws. `frame` is that of the function: another one that it calls returns before it, and leaves the work alone.
 typedef struct LkAfterCall {
     struct LkAfterCall *next;
+    const struct JSStackFrame *frame;
     void (*run)(JSContext *ctx, struct LkAfterCall *self);
 } LkAfterCall;
 
@@ -435,8 +436,9 @@ JSValue lk_new_shared_string(JSContext *ctx, void *characters, size_t length, bo
 /// Leaves `work` for the return of the native function that runs. False if none does or a collection runs: then nobody
 /// would run it. JS thread only.
 bool lk_after_call_add(LkRuntime *runtime, LkAfterCall *work);
-/// Runs what waits, in the order in which it was added. False if one threw, or if an exception was pending before.
-bool lk_after_call_run(JSContext *ctx);
+/// Runs what waits for the function of `frame`, in the order in which it was added. False if one threw, or if an exception
+/// was pending before. The first exception stays, with the async context in which it was thrown.
+bool lk_after_call_run(JSContext *ctx, const struct JSStackFrame *frame);
 
 const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
 JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);

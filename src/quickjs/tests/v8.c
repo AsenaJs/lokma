@@ -322,6 +322,39 @@ static void answers_as_node_in_a_debug_build(void)
     answers_as_node("globalThis.debugMode = true");
 }
 
+static int works_run;
+
+static void throw_after_call(JSContext *context, LkAfterCall *self)
+{
+    works_run++;
+    JS_ThrowTypeError(context, "after the call");
+}
+
+static LkAfterCall throwing_work = { .run = throw_after_call };
+
+static void give_back_lent(void *characters, void *opaque)
+{
+    CHECK(lk_after_call_add(runtime, &throwing_work));
+}
+
+static LkValue lend_text(JSContext *context, LkCallFrame *frame)
+{
+    static char text[] = "a text that somebody lends";
+    return lk_own(context, lk_new_shared_string(context, text, sizeof(text) - 1, false, give_back_lent, NULL));
+}
+
+static void a_callback_that_lets_go_of_a_text_hears_of_it(void)
+{
+    give_function("lend", 0, lend_text);
+    js("globalThis.toldBy = f => { try { f(); return 'nothing' } catch (error) { return error.message } }");
+    works_run = 0;
+    CHECK(program("(() => { const holder = { held: lend() }; return toldBy(() => own.drop(holder)) === 'after the call' })()"));
+    CHECK(works_run == 1 && !runtime->after_call);
+    CHECK(program("(() => { own.dropper.held = lend(); return toldBy(() => own.dropper.dropped) === 'after the call' })()"));
+    CHECK(works_run == 2 && !runtime->after_call);
+    CHECK(program("toldBy(() => own.drop({ held: 1 })) === 'nothing'"));
+}
+
 static void does_what_the_addon_of_its_own_asks(void)
 {
     CHECK(evaluate(V8_TEST_CHECKS, "/tests/checks.js"));
@@ -710,6 +743,7 @@ RUN_TESTS(
     { "loads the addons", loads_the_addons },
     { "answers as Node in a release build", answers_as_node_in_a_release_build },
     { "answers as Node in a debug build", answers_as_node_in_a_debug_build },
+    { "a callback that lets go of a text hears of it", a_callback_that_lets_go_of_a_text_hears_of_it },
     { "does what the addon of its own asks", does_what_the_addon_of_its_own_asks },
     { "has the rest of the interface", has_the_rest_of_the_interface },
     { "loads an addon again", loads_an_addon_again },

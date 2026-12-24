@@ -248,35 +248,59 @@ bool lk_after_call_add(LkRuntime *runtime, LkAfterCall *work)
         || JS_VALUE_GET_OBJ(frame->cur_func)->class_id < JS_CLASS_INIT_COUNT)
         return false;
     work->next = runtime->after_call;
+    work->frame = frame;
     runtime->after_call = work;
     return true;
 }
 
-no_inline bool lk_after_call_run(JSContext *ctx)
+typedef struct LkPending {
+    JSValue exception;
+    JSValue async_context;
+} LkPending;
+
+static LkPending lk_pending_take(JSRuntime *rt)
+{
+    LkPending pending = { rt->current_exception, rt->exception_async_context };
+    rt->current_exception = JS_UNINITIALIZED;
+    rt->exception_async_context = JS_UNDEFINED;
+    return pending;
+}
+
+static void lk_pending_free(JSRuntime *rt, LkPending pending)
+{
+    JS_FreeValueRT(rt, pending.exception);
+    JS_FreeValueRT(rt, pending.async_context);
+}
+
+no_inline bool lk_after_call_run(JSContext *ctx, const JSStackFrame *frame)
 {
     LkRuntime *runtime = lk_runtime(ctx);
     LkAfterCall *first = NULL;
-    while (runtime->after_call) {
+    while (runtime->after_call && runtime->after_call->frame == frame) {
         LkAfterCall *work = runtime->after_call;
         runtime->after_call = work->next;
         work->next = first;
         first = work;
     }
     JSRuntime *rt = ctx->rt;
-    JSValue thrown = rt->current_exception;
-    rt->current_exception = JS_UNINITIALIZED;
+    if (!first)
+        return JS_IsUninitialized(rt->current_exception);
+    LkPending kept = lk_pending_take(rt);
     while (first) {
         LkAfterCall *work = first;
         first = work->next;
         work->run(ctx, work);
-        if (JS_IsUninitialized(thrown))
-            thrown = rt->current_exception;
-        else
-            JS_FreeValueRT(rt, rt->current_exception);
-        rt->current_exception = JS_UNINITIALIZED;
+        LkPending thrown = lk_pending_take(rt);
+        if (JS_IsUninitialized(kept.exception)) {
+            LkPending none = kept;
+            kept = thrown;
+            thrown = none;
+        }
+        lk_pending_free(rt, thrown);
     }
-    rt->current_exception = thrown;
-    return JS_IsUninitialized(thrown);
+    rt->current_exception = kept.exception;
+    rt->exception_async_context = kept.async_context;
+    return JS_IsUninitialized(kept.exception);
 }
 
 static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
@@ -313,7 +337,7 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     runtime->depth--;
     if (arguments != inline_arguments)
         js_free(realm, arguments);
-    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(realm)) {
+    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(realm, &stack_frame)) {
         JS_FreeValue(realm, result);
         return JS_EXCEPTION;
     }
