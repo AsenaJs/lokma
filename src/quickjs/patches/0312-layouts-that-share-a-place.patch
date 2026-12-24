@@ -27,8 +27,8 @@
  // numbers that they do not know: they cannot compute properties that end
  // up in the same bucket, or a property that undoes what an earlier one
  // did to the hash.
-+/// A name that nobody holds any more gives its number to the next new one. So the name itself is in the hash too: a shape with a name of its own would else look
-+/// like the one before it.
++/// A name that nobody holds any more gives its number to the next new one. So its text is in the hash as well: a shape with a name of its own would else look
++/// like the one before it. The number stays in it, because a shape whose names nobody holds in between is not worth keeping: its next object grows in place.
  static uint32_t shape_hash(JSRuntime *rt, uint32_t h, JSAtom atom,
                             int prop_flags)
  {

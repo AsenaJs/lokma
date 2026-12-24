@@ -2129,16 +2129,16 @@ static void what_comes_once_is_not_kept(void)
 {
     bool kept = rt->keeps_shapes;
     rt->keeps_shapes = true;
-    js("globalThis.once = (from, to) => { for (let i = from; i < to; i++) { const o = {}; o['once' + i] = i; o.last = i } }; once(0, 100); undefined");
+    js("globalThis.comesOnce = (from, to) => { for (let i = from; i < to; i++) { const o = {}; o['once' + i] = i; o.last = i } }; comesOnce(0, 100); undefined");
     uint32_t before = rt->kept_shape_index;
-    js("once(100, 3000); undefined");
+    js("comesOnce(100, 3000); undefined");
     CHECK(rt->kept_shape_index - before <= 60);
     js("for (let i = 0; i < 100; i++) { const o = {}; for (let k = 0; k < 30; k++) o['once' + i + '_' + k] = k } undefined");
     CHECK(rt->kept_shape_index - before <= 60);
     before = rt->kept_shape_index;
-    js("globalThis.twice = i => { const o = {}; o['twice' + i] = i }; for (let i = 0; i < 100; i++) { twice(i); twice(i) } undefined");
+    js("globalThis.comesTwice = i => { const o = {}; o['twice' + i] = i }; for (let i = 0; i < 100; i++) { comesTwice(i); comesTwice(i) } undefined");
     CHECK(rt->kept_shape_index - before >= 100);
-    js("delete globalThis.once; delete globalThis.twice; 0");
+    js("delete globalThis.comesOnce; delete globalThis.comesTwice; 0");
     rt->keeps_shapes = kept;
 }
 
