@@ -829,13 +829,15 @@ static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name,
 
 /// The engine defines the variables and functions that a script declares from the script itself, `Object.defineProperty` is a
 /// native function. As in Node, the object of the context says that a declaration can be deleted, the global itself keeps it,
-/// and an object that refuses it says nothing.
+/// and an object that refuses it says nothing. A variable without a value reaches that object with its first store.
 static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
 {
     JSStackFrame *frame = ctx->rt->current_stack_frame;
     if (!frame || !JS_GetFunctionBytecode(frame->cur_func))
         return node_vm_define_both(ctx, object, name, value, getter, setter, flags, flags);
     int quiet = flags & ~JS_PROP_THROW;
+    if (JS_IsUndefined(value) && !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)))
+        return JS_DefineProperty(ctx, node_vm_global_of(ctx->rt, object)->real, name, value, getter, setter, quiet) < 0 ? -1 : true;
     int defined = node_vm_define_both(ctx, object, name, value, getter, setter, quiet | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE, quiet);
     return defined < 0 ? -1 : true;
 }
