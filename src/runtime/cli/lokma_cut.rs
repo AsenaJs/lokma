@@ -83,6 +83,11 @@ fn make_runtime(
             let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
+            if let Some(name) = &needs.of_command_line {
+                return Err(format!(
+                    "the program uses {name}, which needs the command line of Bun"
+                ));
+            }
             tell_modules_in_doubt(&rules, &tables, &needs);
             tell_every_language(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
