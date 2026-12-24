@@ -19,6 +19,8 @@ pub struct Words {
     loads_by_computed_name: bool,
     unread_options: Vec<Box<[u8]>>,
     reason_to_keep_all: Option<String>,
+    /// The first of its names that need the command line of Bun, as a reason to keep everything.
+    needs_command_line: Option<String>,
     /// The program can ask for any language.
     takes_any_language: bool,
     /// Where it was first seen to, as file and line.
@@ -130,7 +132,8 @@ impl Words {
     pub fn note(&mut self, kind: u32, name: &[u8]) {
         if matches!(kind, 0 | 2 | 7) && NEEDS_COMMAND_LINE.contains(&name) {
             let name = String::from_utf8_lossy(name);
-            self.keep_all(format!("it uses {name}, which needs the command line of Bun"));
+            let reason = format!("it uses {name}, which needs the command line of Bun");
+            self.needs_command_line.get_or_insert(reason);
         }
         match kind {
             0 => self.add_path(name, false),
@@ -155,7 +158,7 @@ impl Words {
     /// Code that is made from text (`eval`, `Function`) can name what a text of the program says as code would
     /// (`code_text.rs`). A module whose name is only known at run time can be each one that a text names with its prefix.
     pub fn finish(mut self) -> Result<Needs, String> {
-        if let Some(reason) = self.reason_to_keep_all.take() {
+        if let Some(reason) = self.reason_to_keep_all.take().or(self.needs_command_line.take()) {
             return Err(reason);
         }
         let texts = core::mem::take(&mut self.texts);
@@ -219,6 +222,13 @@ impl Words {
             unread_options: self.unread_options,
             language_from_program: from_program.then(|| self.any_language_place.unwrap_or_default()),
         })
+    }
+
+    /// Whether the program can ask for something that needs the data of ICU, in a runtime that has the command line of Bun
+    /// where the program needs it. What needs it asks for no language by itself.
+    pub fn asks_for_languages(mut self) -> bool {
+        self.needs_command_line = None;
+        self.finish().map_or(true, |needs| needs.asks_for_languages())
     }
 
     fn add_language(&mut self, tag: &[u8]) {
@@ -1065,6 +1075,23 @@ mod tests {
         assert_eq!(needs("", &["locale:*"]), None);
         assert_eq!(needs("de", &[]), None);
         assert_eq!(needs("de", &["locale:*"]), None);
+    }
+
+    #[test]
+    fn a_program_that_needs_the_command_line_asks_for_no_language_by_that() {
+        let words = |uses: &[(u32, &str)]| {
+            let mut words = Words::default();
+            for (kind, name) in uses {
+                words.note(*kind, name.as_bytes());
+            }
+            words
+        };
+        for used in [(CALL, "Bun.build"), (PATH, "Bun.jest"), (MODULE, "bun:test")] {
+            assert!(words(&[used]).finish().is_err(), "{used:?}");
+            assert!(!words(&[used]).asks_for_languages(), "{used:?}");
+            assert!(words(&[used, (LOCALE, "de")]).asks_for_languages(), "{used:?}");
+            assert!(words(&[used, (EVERYTHING, "a reason")]).asks_for_languages(), "{used:?}");
+        }
     }
 
     #[test]

@@ -406,6 +406,8 @@ pub(crate) enum Sealed {
     Promised(SealedProgram),
     /// No code arrives that the build has not seen.
     Proven(SealedProgram),
+    /// The same, in a build that was told to trim.
+    AskedAndProven(SealedProgram),
     /// Code may arrive, for these reasons, and for `others` more. `reads_bunfig`: the executable reads `bunfig.toml`.
     InTheWay {
         shown: Vec<String>,
@@ -430,23 +432,42 @@ impl Sealed {
         } else if trim.seals_if_proven {
             prove(output_files, format, &kept, flags, exec_argv)
         } else {
-            let may_leave = trim.removes_unused
-                && !trim.is_template
-                && trim.locales.is_none();
-            Sealed::No {
-                leaves_languages: may_leave
-                    && leaves_languages(&read_program(output_files, format, &kept, None)),
-            }
+            Sealed::as_asked(output_files, format, trim, kept, flags, exec_argv)
         };
         maps.forget(output_files);
         sealed
+    }
+
+    /// A build that was told to trim leaves out at least what one without a flag does. It keeps no command line, prints no line
+    /// of its own, and `--trim-locales` says which languages stay.
+    fn as_asked(
+        output_files: &[OutputFile],
+        format: options::Format,
+        trim: &TrimRequest,
+        mut kept: Vec<KeptName<'_>>,
+        flags: StandaloneFlags,
+        exec_argv: &[u8],
+    ) -> Sealed {
+        if !trim.removes_unused || trim.is_template {
+            return Sealed::No { leaves_languages: false };
+        }
+        if trim.locales.is_some() {
+            kept.push(KeptName::Languages);
+        }
+        let (proof, program) = read_proof(output_files, format, &kept, flags, exec_argv);
+        match proof.into_obstacles().is_empty() {
+            true => Sealed::AskedAndProven(program),
+            false => Sealed::No { leaves_languages: leaves_languages(&program) },
+        }
     }
 
     /// What stays because the program can use it. Code that the build has not seen can use everything but the languages: they
     /// leave with an error that names them, unless the program asks for one or runs scripts on disk.
     pub(crate) fn used_features(&self) -> UsedFeatures {
         let leaves_languages = match self {
-            Sealed::Promised(program) | Sealed::Proven(program) => return program.used_features(),
+            Sealed::Promised(program) | Sealed::Proven(program) | Sealed::AskedAndProven(program) => {
+                return program.used_features();
+            }
             Sealed::No { leaves_languages } | Sealed::InTheWay { leaves_languages, .. } => *leaves_languages,
             Sealed::KeepsCommandLine { .. } => false,
         };
@@ -496,7 +517,7 @@ impl Sealed {
     /// The lines that the build prints about `plan`.
     pub(crate) fn lines(&self, plan: &TrimPlan) -> Vec<String> {
         match self {
-            Sealed::No { .. } => Vec::new(),
+            Sealed::No { .. } | Sealed::AskedAndProven(_) => Vec::new(),
             Sealed::KeepsCommandLine {
                 why,
                 tools,
@@ -589,13 +610,14 @@ fn kept_for(
     Some(KeptFor::BuildsAtRunTime(describe(build, output_files, map)))
 }
 
-fn prove(
-    output_files: &[OutputFile],
+/// The program, and what stands in the way of the proof that no code arrives which the build has not seen.
+fn read_proof<'f>(
+    output_files: &'f [OutputFile],
     format: options::Format,
     kept: &[KeptName<'_>],
     flags: StandaloneFlags,
     exec_argv: &[u8],
-) -> Sealed {
+) -> (Proof<'f>, SealedProgram) {
     let paths: Vec<Option<&[u8]>> = output_files
         .iter()
         .map(|file| is_run(file).then(|| bun_paths::without_leading_dot_slash(&file.dest_path)))
@@ -614,6 +636,18 @@ fn prove(
         proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
     }
     let program = read_program(output_files, format, kept, Some(&mut proof));
+    (proof, program)
+}
+
+fn prove(
+    output_files: &[OutputFile],
+    format: options::Format,
+    kept: &[KeptName<'_>],
+    flags: StandaloneFlags,
+    exec_argv: &[u8],
+) -> Sealed {
+    let reads_bunfig = crate::cli::compile_command::trim_settings_of(flags, exec_argv, false).autoloads_bunfig;
+    let (proof, program) = read_proof(output_files, format, kept, flags, exec_argv);
     let mut obstacles = proof.into_obstacles();
     obstacles.shared_sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
@@ -625,7 +659,7 @@ fn prove(
                 !unreached.contains(Feature::Test),
                 !unreached.contains(Feature::Bundler),
             ),
-            reads_bunfig: settings.autoloads_bunfig,
+            reads_bunfig,
         };
     }
     if obstacles.is_empty() {
@@ -640,7 +674,7 @@ fn prove(
     Sealed::InTheWay {
         shown,
         others,
-        reads_bunfig: settings.autoloads_bunfig,
+        reads_bunfig,
         leaves_languages: leaves_languages(&program),
     }
 }
@@ -734,7 +768,7 @@ fn read_program(
             }
         }
     }
-    if words.finish().map_or(true, |needs| needs.asks_for_languages()) {
+    if words.asks_for_languages() {
         program.add(ProgramUse::Languages);
     }
     program
