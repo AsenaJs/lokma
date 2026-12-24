@@ -996,7 +996,7 @@ for (const name of [
 }
 
 for (const key of ObjectKeys(assert)) {
-  ObjectDefineProperty(strict, key, { __proto__: null, ...ObjectGetOwnPropertyDescriptor(assert, key)! });
+  ObjectDefineProperty(strict, key, ObjectGetOwnPropertyDescriptor(assert, key)!);
 }
 // The loop above already copied every other member of `assert` onto `strict`.
 assert.strict = ObjectAssign(strict, {
