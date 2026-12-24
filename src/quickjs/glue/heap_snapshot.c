@@ -240,7 +240,7 @@ static size_t heap_snapshot_size(const JSGCObjectHeader *cell)
         return sizeof(JSObject) + ((const JSObject *)cell)->shape->prop_size * sizeof(JSProperty);
     case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE: {
         const JSFunctionBytecode *code = (const JSFunctionBytecode *)cell;
-        return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue);
+        return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts);
     }
     case JS_GC_OBJ_TYPE_SHAPE: {
         const JSShape *shape = (const JSShape *)cell;

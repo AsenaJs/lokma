@@ -58,7 +58,7 @@
  
      uint16_t binary_object_count;
      uint32_t binary_object_size : 31;
-@@ -1042,18 +1051,68 @@
+@@ -1042,18 +1051,74 @@
          JSString *program; /// The text of the file, from the host. Only with `has_place`.
      };
      /// What a call runs.
@@ -103,6 +103,12 @@
 +    JSPart list[];
 +} JSParts;
 +
++/// What the parts of a listing take, beside the listing itself. A listing without parts is one that a function was compiled to.
++static inline size_t js_parts_size(const JSParts *parts)
++{
++    return parts ? sizeof(*parts) + parts->count * sizeof(*parts->list) + parts->range_count * sizeof(*parts->ranges) : 0;
++}
++
 +/// Which part the byte at `at` of a second listing belongs to. `position` is the byte of its first listing that it comes from.
 +static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
 +{
@@ -127,7 +133,7 @@
  } JSBoundFunction;
  
  typedef enum JSIteratorKindEnum {
-@@ -2761,16 +2820,17 @@
+@@ -2761,16 +2826,17 @@
      rt->keeps_shapes = JS_KEEPS_SHAPES;
  
  #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
@@ -145,7 +151,7 @@
      if (options) {
          rt->realtime_clock = options->realtime_clock;
          rt->monotonic_clock = options->monotonic_clock;
-@@ -7650,46 +7710,85 @@
+@@ -7650,46 +7716,85 @@
  /// lies in it, behind the instruction that runs, or is NULL if nobody has said where the function is. `frame` is the frame that it runs in: more than
  /// one function can have the same. Whoever wants to know who has called, or from where, asks here and not a frame.
  typedef struct JSWalk {
@@ -179,9 +185,9 @@
          return;
      walk->function = frame->cur_func;
      walk->code = JS_GetFunctionBytecode(frame->cur_func);
-     walk->pc = frame->cur_pc;
+     walk->pc = walk->code ? frame->cur_pc : NULL;
      walk->is_constructor = frame->is_constructor;
-+    if (walk->code && walk->pc) {
++    if (walk->pc) {
 +        const JSFunctionBytecode *listing = js_code_of(frame);
 +        uint32_t position;
 +        if (listing->parts) {
@@ -232,7 +238,7 @@
                                        JSValue home_obj)
  {
      JSObject *p, *p1;
-@@ -8695,16 +8794,23 @@
+@@ -8695,16 +8800,23 @@
              }
          }
          break;
@@ -256,7 +262,7 @@
          }
          break;
      case JS_GC_OBJ_TYPE_VAR_REF:
-@@ -9030,16 +9136,22 @@
+@@ -9030,16 +9142,22 @@
  }
  
  static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *hp)
@@ -267,7 +273,7 @@
      js_func_size = sizeof(*b);
 +    if (b->parts) {
 +        hp->js_func_code_size += b->byte_code_len;
-+        hp->js_func_size += js_func_size + b->cpool_count * sizeof(*b->cpool) + sizeof(JSParts) + b->parts->count * sizeof(JSPart) + b->parts->range_count * sizeof(JSPartRange);
++        hp->js_func_size += js_func_size + b->cpool_count * sizeof(*b->cpool) + js_parts_size(b->parts);
 +        hp->memory_used_count += 2;
 +        return;
 +    }
@@ -279,7 +285,7 @@
          for (i = 0; i < b->cpool_count; i++) {
              JSValue val = b->cpool[i];
              compute_value_size(val, hp);
-@@ -10393,21 +10505,38 @@
+@@ -10393,21 +10511,38 @@
      if (name == JS_ATOM_this)
          return JS_ThrowReferenceError(ctx, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
      if (name == JS_ATOM_NULL)
@@ -318,7 +324,7 @@
              atom = b->vardefs[b->arg_count + idx].var_name;
      }
      return JS_ThrowReferenceErrorUninitialized(ctx, atom);
-@@ -10481,33 +10610,47 @@
+@@ -10481,33 +10616,47 @@
  static void JS_ThrowInterrupted(JSContext *ctx)
  {
      if (JS_HasException(ctx))
@@ -367,7 +373,7 @@
  /// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
  /// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
  /// back, as in Bun.
-@@ -20553,16 +20696,19 @@
+@@ -20553,16 +20702,19 @@
  static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
  static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
  static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
@@ -387,7 +393,7 @@
      return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
  }
  
-@@ -20755,17 +20901,17 @@
+@@ -20755,17 +20907,17 @@
  #endif
  
  static bool needs_backtrace(JSValue exc)
@@ -406,7 +412,7 @@
  {
      JSRuntime *rt = caller_ctx->rt;
      JSContext *ctx;
-@@ -20790,17 +20936,16 @@
+@@ -20790,17 +20942,16 @@
  #define CASE(op)        case op
  #define DEFAULT         default
  #define BREAK           break
@@ -424,7 +430,7 @@
  #endif
  
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
-@@ -21399,16 +21544,27 @@
+@@ -21399,16 +21550,27 @@
              if (unlikely(JS_IsException(ret_val)))
                  goto exception;
              pc += 5 * call_argc;
@@ -452,7 +458,7 @@
                  sf->cur_pc = pc;
  
                  ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
-@@ -21895,30 +22051,32 @@
+@@ -21895,30 +22057,32 @@
              }
              BREAK;
          CASE(OP_get_loc_check):
@@ -485,7 +491,7 @@
                  sp--;
              }
              BREAK;
-@@ -42871,17 +43029,17 @@
+@@ -42871,17 +43035,17 @@
      if (ss_check(ctx, s, 0, OP_invalid, 0, -1))
          goto fail;
  
@@ -504,7 +510,7 @@
          if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STACK))
              printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_pos);
  #endif
-@@ -43302,16 +43460,25 @@
+@@ -43302,16 +43466,25 @@
  #endif // QJS_DISABLE_PARSER
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
@@ -530,7 +536,7 @@
              JS_FreeAtomRT(rt, b->vardefs[i].var_name);
          }
      }
-@@ -43328,16 +43495,17 @@
+@@ -43328,16 +43501,17 @@
      JS_FreeAtomRT(rt, b->func_name);
      JS_FreeAtomRT(rt, b->filename);
      js_free_rt(rt, b->pc2line_buf);

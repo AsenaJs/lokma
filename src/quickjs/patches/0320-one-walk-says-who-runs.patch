@@ -48,7 +48,7 @@
 +        return;
 +    walk->function = frame->cur_func;
 +    walk->code = JS_GetFunctionBytecode(frame->cur_func);
-+    walk->pc = frame->cur_pc;
++    walk->pc = walk->code ? frame->cur_pc : NULL;
 +    walk->is_constructor = frame->is_constructor;
 +}
 +

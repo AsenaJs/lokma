@@ -1092,6 +1092,12 @@ typedef struct JSParts {
     JSPart list[];
 } JSParts;
 
+/// What the parts of a listing take, beside the listing itself. A listing without parts is one that a function was compiled to.
+static inline size_t js_parts_size(const JSParts *parts)
+{
+    return parts ? sizeof(*parts) + parts->count * sizeof(*parts->list) + parts->range_count * sizeof(*parts->ranges) : 0;
+}
+
 /// Which part the byte at `at` of a second listing belongs to. `position` is the byte of its first listing that it comes from.
 static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
 {
@@ -7740,9 +7746,9 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
         return;
     walk->function = frame->cur_func;
     walk->code = JS_GetFunctionBytecode(frame->cur_func);
-    walk->pc = frame->cur_pc;
+    walk->pc = walk->code ? frame->cur_pc : NULL;
     walk->is_constructor = frame->is_constructor;
-    if (walk->code && walk->pc) {
+    if (walk->pc) {
         const JSFunctionBytecode *listing = js_code_of(frame);
         uint32_t position;
         if (listing->parts) {
@@ -9143,7 +9149,7 @@ static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *h
     js_func_size = sizeof(*b);
     if (b->parts) {
         hp->js_func_code_size += b->byte_code_len;
-        hp->js_func_size += js_func_size + b->cpool_count * sizeof(*b->cpool) + sizeof(JSParts) + b->parts->count * sizeof(JSPart) + b->parts->range_count * sizeof(JSPartRange);
+        hp->js_func_size += js_func_size + b->cpool_count * sizeof(*b->cpool) + js_parts_size(b->parts);
         hp->memory_used_count += 2;
         return;
     }

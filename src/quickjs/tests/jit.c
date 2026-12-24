@@ -855,6 +855,23 @@ static int questions_of(const char *name, bool is_watched, const char *turns)
     return times_asked;
 }
 
+/// A name of a script is hidden from the functions of the runtime that are written in JavaScript, and the frame says which of the two asks. So neither goes
+/// into the other.
+static void a_function_of_the_runtime_stands_in_no_script(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; const onlyOfTheScript = 7; let ofBoth = 2; globalThis.ofBoth = 1; Object.assign(globalThis, { reads: n => n + onlyOfTheScript, readsBoth: n => n + ofBoth, asks: n => reads(n), asksBoth: n => readsBoth(n), asksToo: n => readsBoth(n) }); 0");
+    ((JSFunctionBytecode *)bytecode_of("readsBoth"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asks"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asksToo"))->is_builtin = 1;
+    js("for (let i = 0; i < 9; i++) { asks(i); asksBoth(i); asksToo(i); } 0");
+    CHECK(!bytecode_of("asks")->second && !bytecode_of("asksBoth")->second && bytecode_of("asksToo")->second);
+    CHECK(holds("asks(1) === 8 && asksBoth(1) === 2 && asksToo(1) === 2"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['reads', 'readsBoth', 'asks', 'asksBoth', 'asksToo']) delete globalThis[name]; 0");
+}
+
 /// Watching a function takes the counter of interrupts away from its calls. It comes back, nothing is lost of it, and a stop that somebody wants comes at
 /// once. A collection lets go of all notes, and the function is watched anew.
 static void a_watched_run_gives_the_counter_back(void)
@@ -1036,6 +1053,7 @@ RUN_TESTS(
     { "a frame says which code it runs", a_frame_says_which_code_it_runs },
     { "a function is judged once", a_function_is_judged_once },
     { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
+    { "a function of the runtime stands in no script", a_function_of_the_runtime_stands_in_no_script },
     { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },

@@ -134,14 +134,10 @@ static void t2s_jump(T2Second *s, int op, int part, int target)
         s->jumps[s->jump_count++] = (T2SecondJump){ .at = s->size - 4, .part = part, .target = target };
 }
 
-/// What exists only in part has to be whole in front of each way out of the short way. Nothing is saved yet, so there is nothing to be made.
-static void t2s_make_real(T2Second *s) {}
-
 /// Writes a question about what has its turn. If it says no, the frame is as it was in front of that, and all that `covers` names is then done as in
 /// the first listing. There may be no jump among it. Gives the number for t2s_join().
 static int t2s_ask(T2Second *s, int kind, int operand)
 {
-    t2s_make_real(s);
     if (s->failed || !t2s_grow(s, (void **)&s->slow, &s->slow_size, s->slow_count + 1, sizeof(T2Slow)))
         return 0;
     s->slow[s->slow_count] = (T2Slow){ .question = s->size, .part = s->part, .at = s->at, .covers = s->covers };
@@ -246,7 +242,7 @@ static bool t2s_fits(const T2Second *s, T2Code *met, int argc, bool is_method, J
 
     if (s->part_count >= T2S_MOST_PARTS || stack_at + b->stack_size > T2S_MOST_STACK || s->b->var_count + stack_at > UINT8_MAX)
         return false;
-    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || !t2s_goes_in(met))
+    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || b->is_builtin != s->b->is_builtin || !t2s_goes_in(met))
         return false;
     for (int i = s->part; i >= 0; i = i ? s->parts[i].parent : -1)
         if (s->parts[i].code == b || depth++ == T2S_MOST_DEPTH)
