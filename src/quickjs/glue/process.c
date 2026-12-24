@@ -587,6 +587,11 @@ enum { PROCESS_NODE_API_VERSION = 10 };
 #define PROCESS_STRINGIFY_VALUE(value) #value
 #define PROCESS_STRINGIFY(value) PROCESS_STRINGIFY_VALUE(value)
 
+/// The same file that `src/bun_core/lokma_name.rs` and the npm package read.
+static const char process_lokma_version[] =
+#include "../../lokma/version.json"
+    ;
+
 /// Without `webkit`, which is not in the executable. `icu` is the version of its data and of `src/icu`. `zig` is the commit that the
 /// runtime was ported from. `jit` is there where the JIT is built, and `off` if LOKMA_JIT=0 or the system does not let it work.
 static LkValue process_versions(JSContext *ctx)
@@ -596,6 +601,7 @@ static LkValue process_versions(JSContext *ctx)
     const ProcessField fields[] = {
         PROCESS_TEXT("node", Bun__reported_node_version),
         PROCESS_TEXT("bun", Bun__version + 1),
+        PROCESS_TEXT("lokma", process_lokma_version),
 #ifdef BUN_VERSION_BORINGSSL
         PROCESS_TEXT("boringssl", BUN_VERSION_BORINGSSL),
 #endif

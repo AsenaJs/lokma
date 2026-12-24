@@ -484,6 +484,7 @@ impl UpgradeCommand {
             }
         }
 
+        super::lokma_commands::say_how_to_update();
         let exit_code = Self::_exec(ctx).unwrap_or_else(|err| {
             bun_core::pretty_errorln!("<r><red>error<r><d>:<r> bun upgrade failed: {}", err.name());
             bun_core::note!(

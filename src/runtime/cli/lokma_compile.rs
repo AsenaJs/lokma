@@ -207,6 +207,15 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
     note_packing(args, options.compile, options.aot.is_some(), target);
+    if let Some(flag) = flags.asks_for_a_cut
+        && flags.compiles
+        && !flags.compiles_ahead_of_time
+        && target.is_this_bun()
+        && executable_path.is_none()
+        && !can_be_cut(target, None)
+    {
+        refuse_cut_without_tables(flag);
+    }
     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
         Err(refusal) => {
             Output::err_generic("{}", format_args!("{}", refusal.message()));
@@ -327,6 +336,16 @@ pub(crate) fn apply_api_defaults(
     if !says_bunfig && (trims || compile.trim.sealed) {
         compile.autoload_bunfig = false;
     }
+}
+
+/// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux x64 alone.
+/// A build that does not ask gets the whole runtime.
+fn refuse_cut_without_tables(flag: &str) -> ! {
+    Output::err_generic(
+        "{} is not there yet for this system: Lokma {} leaves out unused parts only on Linux x64. Without the flag the executable holds the whole runtime",
+        (flag, bun_core::lokma_name::VERSION),
+    );
+    Global::exit(1);
 }
 
 /// The request of a build that compiles and says nothing about what to cut.

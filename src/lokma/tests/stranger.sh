@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/lokma-stranger.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+if [ "${1:-}" = --words ]; then
+  rustc --edition 2024 --test -A dead_code -o "$work/words" "$root/src/bun_core/lokma_words.rs" && "$work/words"
+  exit
+fi
+
+lokma=$(realpath "${1:?usage: stranger.sh <lokma> [<real bun>] | --words}")
+bun=${2:+$(realpath "$2")}
+version=$(tr -d '"\n' < "$root/src/lokma/version.json")
+ln -s "$lokma" "$work/lokma"
+ln -s "$lokma" "$work/bun"
+mkdir "$work/bin" "$work/project" "$work/empty" "$work/tmp"
+cd "$work/project" || exit 1
+export BUN_TMPDIR="$work/tmp" BUN_INSTALL="$work/tmp/install" NO_COLOR=1 npm_config_ignore_scripts=false npm_config_registry=http://127.0.0.1:9/ BUN_CONFIG_REGISTRY=http://127.0.0.1:9/
+unset BUN_CRASH_REPORT_URL
+failed=0
+
+start() { ${RUN:-} "$@"; }
+
+check() {
+  local name=$1 code=$2 pattern=$3
+  shift 3
+  local text status
+  text=$(start "$@" 2>&1 < /dev/null)
+  status=$?
+  if [ "$code" = any ] || [ "$status" = "$code" ]; then
+    if printf '%s\n' "$text" | grep -Eq -- "$pattern"; then
+      echo "ok    $name"
+      return
+    fi
+  fi
+  failed=1
+  echo "FAIL  $name: code $status, expected $code and /$pattern/"
+  printf '%s\n' "$text" | head -8 | sed 's/^/      /'
+}
+
+lacks() {
+  local name=$1 pattern=$2
+  shift 2
+  local text
+  text=$(start "$@" 2>&1 < /dev/null)
+  if [ -n "$text" ] && ! printf '%s\n' "$text" | grep -Eq -- "$pattern"; then
+    echo "ok    $name"
+  else
+    failed=1
+    echo "FAIL  $name: nothing was printed, or /$pattern/ is in it"
+    printf '%s\n' "$text" | grep -E -- "$pattern" | head -8 | sed 's/^/      /'
+  fi
+}
+
+number=${version//./\\.}
+check "--version" 0 "^$number\$" "$work/lokma" --version
+check "--revision" 0 "^$number(\\+[0-9a-f]+)?\$" "$work/lokma" --revision
+check "the version of Bun under the name bun" 0 '^1\.[0-9]+\.[0-9]+' "$work/bun" --version
+check "process.versions" 0 "^$number 1\\." "$work/lokma" -p 'process.versions.lokma + " " + process.versions.bun'
+
+check "upgrade says how" 1 'npm install -g lokma@latest' "$work/lokma" upgrade
+check "upgrade --stable says how" 1 'npm install -g lokma@latest' "$work/lokma" upgrade --stable
+check "discord" 1 'AsenaJs/lokma/issues' "$work/lokma" discord
+check "completions" 1 'no completions' "$work/lokma" completions
+
+echo 'console.log("hello")' > hello.ts
+case $(uname -s) in Darwin) other=bun-linux-x64 ;; *) other=bun-darwin-arm64 ;; esac
+case $(uname -s) in Darwin) own=bun-darwin ;; *) own=bun-linux ;; esac
+case $(uname -m) in x86_64) own=$own-x64 ;; *) own=$own-arm64 ;; esac
+check "--target of another system" 1 'compiles only for the system it runs on' "$work/lokma" build --compile "--target=$other" hello.ts --outfile other
+check "--target of another version" 1 'compiles only for the system it runs on' "$work/lokma" build --compile "--target=$own-v1.2.0" hello.ts --outfile other
+check "--target of the own system" 0 '.' "$work/lokma" build --compile "--target=$own" hello.ts --outfile own
+check "the program for the own system" 0 '^hello$' ./own
+check "Bun.build with a target" 0 'compiles only for the system it runs on' "$work/lokma" -e "const r = await Bun.build({ entrypoints: ['./hello.ts'], compile: { target: '$other', outfile: 'other' }, throw: false }).catch(e => ({ logs: [e, ...(e.errors ?? [])] })); console.log(r.logs.map(String).join('\n'))"
+if [ -n "$bun" ]; then
+  check "a real Bun as the runtime" 1 'is Bun, not Lokma' "$work/lokma" build --compile "--compile-executable-path=$bun" hello.ts --outfile other
+fi
+
+for command in "" run test build install add x init create upgrade pm; do
+  lacks "help of '$command'" '(^|[ `(])(bun|bunx) |oven-sh|bun\.com/discord' "$work/lokma" $command --help
+done
+
+printf '#!/bin/sh\necho a real node\n' > "$work/bin/node"
+printf '#!/bin/sh\necho another bun\n' > "$work/bin/bun"
+chmod +x "$work/bin/node" "$work/bin/bun"
+cat > package.json <<'J'
+{ "name": "stranger", "scripts": {
+  "say": "bun -p 'typeof process.versions.lokma'",
+  "outer": "bun run say",
+  "npm": "npm run say",
+  "named": "lokma -p 'typeof process.versions.lokma'",
+  "links": "command -v bunx",
+  "asks": "bun --version",
+  "postinstall": "bun -p '\"in postinstall \" + typeof process.versions.lokma'"
+} }
+J
+for script in say outer npm named; do
+  PATH="$work/bin:$PATH" check "script '$script' runs with Lokma" 0 '^string$' "$work/lokma" run "$script"
+done
+PATH="$work/bin:$PATH" check "bunx in a script" 0 '/lokma-names-[0-9]+-[^/]*/bunx$' "$work/lokma" run links
+PATH="$work/bin:$PATH" check "bun --version in a script" 0 '^1\.' "$work/lokma" run asks
+PATH="$work/bin:$PATH" check "postinstall runs with Lokma" 0 'in postinstall string' "$work/lokma" install
+
+printf '#!/bin/sh\necho "$@" >> "%s/calls"\n' "$work" > "$work/bin/curl"
+chmod +x "$work/bin/curl"
+crash='require("bun:internal-for-testing").crash_handler.segfault()'
+export BUN_GARBAGE_COLLECTOR_LEVEL=0 BUN_FEATURE_FLAG_INTERNAL_FOR_TESTING=1
+for setting in 0 1; do
+  PATH="$work/bin:$PATH" check "crash with BUN_ENABLE_CRASH_REPORTING=$setting" any 'AsenaJs/lokma/issues' env "BUN_ENABLE_CRASH_REPORTING=$setting" "$work/lokma" -e "$crash"
+done
+sleep 1
+if [ -e "$work/calls" ]; then
+  failed=1
+  echo "FAIL  a crash was reported: $(head -c 200 "$work/calls")"
+else
+  echo "ok    no crash was reported"
+fi
+
+cd "$work/empty" || exit 1
+check "init" any '.' "$work/lokma" init --yes
+if grep -Eq '`bun |^bun ' README.md 2> /dev/null; then
+  failed=1
+  echo "FAIL  README.md of init speaks of bun"
+else
+  echo "ok    README.md of init"
+fi
+exit $failed
