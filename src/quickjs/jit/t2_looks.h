@@ -520,8 +520,17 @@ typedef struct T2LookState {
     /// The names of large layouts that were counted since the last full collection, up to T2_NAMES_AT_ONCE.
     uint32_t counted_names;
     uint32_t dice;
+    /// The large layouts that caches have counted last, by their address. One that is gone may stand here still.
+    const JSShape *counted[64];
 } T2LookState;
 static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
+
+static const JSShape **t2_counted_at(JSRuntime *rt, const JSShape *shape)
+{
+    return &t2_look_state(rt)->counted[(uint32_t)((uintptr_t)shape >> 4) * 0x9e3779b1u >> 26];
+}
+static bool t2_is_counted(JSRuntime *rt, const JSShape *shape) { return JS_REF_COUNT(shape) != 1 && *t2_counted_at(rt, shape) == shape; }
+static void t2_counts(JSRuntime *rt, const JSShape *shape) { *t2_counted_at(rt, shape) = shape; }
 
 /// Large layouts of so many names together are counted at once between two full collections. That is enough for a program whose large objects stay as
 /// they are, and to copy them takes a fraction of a millisecond.
@@ -584,8 +593,10 @@ static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
     if (!state || state->is_closed)
         return false;
     state->is_closed = true;
-    if (gives_back)
+    if (gives_back) {
         state->counted_names = 0;
+        memset(state->counted, 0, sizeof(state->counted));
+    }
     if (state->looks) {
         for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
             while (state->looks->slots[slot])
