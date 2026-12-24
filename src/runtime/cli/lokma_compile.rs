@@ -171,11 +171,15 @@ pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Ve
 }
 
 /// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
-/// cuts what the program does not reach if it can prove that no code arrives.
+/// cuts what the program does not reach if it can prove that no code arrives. `--aot` is refused with a written
+/// `--bytecode`, but not with the one that `--sealed` implies.
 pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
     let aot = &mut ctx.bundler_options.aot;
     if let Some(aot) = aot.take_if(|aot| does_without_machine_code(aot)) {
+        let writes_bytecode = args.flag(b"--bytecode");
+        let bytecode = core::mem::replace(&mut ctx.bundler_options.bytecode, writes_bytecode);
         compile_options::check_build_conflicts(&ctx, RequestOrigin::BuildFlag);
+        ctx.bundler_options.bytecode = bytecode;
         AOT_FLAGS.store(flags_of_aot(&aot).bits(), Ordering::Relaxed);
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
