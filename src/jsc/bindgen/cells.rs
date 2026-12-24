@@ -525,23 +525,3 @@ impl JsHeap<'_> {
         crate::call_check_slow(self.global_object(), call)
     }
 }
-
-impl<'a> super::JsScope<'a> {
-    /// Runs `call` and lets go of the values that it has made, so that an addon whose string native code has read can
-    /// throw here and not when the native function returns. No value of `call` can be in the result.
-    pub(crate) fn in_own_scope<R>(
-        &mut self,
-        call: impl FnOnce(&mut Self) -> JsResult<R>,
-    ) -> JsResult<R> {
-        let mark = super::extern_types::Bun__Bindgen__openScope(&self.heap);
-        let result = call(self);
-        // SAFETY: `mark` is that of the scope above, and those opened since are closed.
-        let close = || unsafe { super::extern_types::Bun__Bindgen__closeScope(&self.heap, mark) };
-        let Ok(result) = result else {
-            close();
-            return result;
-        };
-        self.heap.unless_thrown(close)?;
-        Ok(result)
-    }
-}

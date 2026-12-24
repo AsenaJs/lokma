@@ -214,10 +214,6 @@ unsafe extern "C" {
         class_index: u32,
     ) -> JSValue;
     pub(super) safe fn Bun__Bindgen__mayHaveToStop(heap: &JsHeap<'_>) -> bool;
-    pub(super) safe fn Bun__Bindgen__openScope(heap: &JsHeap<'_>) -> usize;
-    /// `mark` is what the opening gave. Lets go of the values of the scope and runs the finalizers of addons that
-    /// waited for that: one can throw.
-    pub(super) fn Bun__Bindgen__closeScope(heap: &JsHeap<'_>, mark: usize);
     pub(super) safe fn Bun__Bindgen__isWithinHeapLimit(heap: &JsHeap<'_>) -> bool;
     pub(super) safe fn Bun__Bindgen__defaultGlobalObject<'h, 'a>(
         heap: &'h JsHeap<'a>,
