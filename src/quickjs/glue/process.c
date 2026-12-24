@@ -405,6 +405,14 @@ static int process_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
         if (!found)
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
     }
+    for (int i = PROCESS_SETTLED_STDOUT; i <= PROCESS_SETTLED_STDERR; i++) {
+        if (realm->settling_names[i] != name || realm->settled[i])
+            continue;
+        JSValue stream = JS_GetProperty(ctx, object, name);
+        if (JS_IsException(stream))
+            return -1;
+        JS_FreeValue(ctx, stream);
+    }
     process_settle(realm, name);
     JSValue properties = js_dup(realm->properties);
     int result = JS_DefineProperty(ctx, properties, name, value, getter, setter, flags);
