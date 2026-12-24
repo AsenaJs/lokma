@@ -90,10 +90,26 @@ pub(crate) struct Builtin {
     pieces: Vec<Piece>,
 }
 
+/// The name under which a module exports the member with this text. None for one without a name in the text, and for the
+/// mark of a module that was ESM, which others look for in every module.
+fn name_of_export(member: &[u8]) -> Option<&[u8]> {
+    let member = [&b"async "[..], b"get ", b"set ", b"*"]
+        .iter()
+        .fold(member, |rest, word| {
+            rest.strip_prefix(*word).unwrap_or(rest)
+        });
+    let end = member.iter().position(|byte| matches!(byte, b':' | b'('));
+    let name = &member[..end.unwrap_or(member.len())];
+    let is_name = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
+    (!name.is_empty() && name != b"__esModule" && name.iter().all(is_name)).then_some(name)
+}
+
 impl Builtin {
-    /// The text with the pieces and the members that stay.
+    /// The text with the pieces and the members that stay. An export that is left out throws an error with its name when it is
+    /// read, because native code can take one by a name that the build does not see.
     fn text(&self, lives: &[bool]) -> Vec<u8> {
         let mut text = self.open.to_vec();
+        let mut has_missing_export = false;
         for piece in &self.pieces {
             if let Some(((_, declaring), names)) = piece.hidden.split_last() {
                 let is_there = |nodes: &[u32]| nodes.iter().any(|&node| lives[node as usize]);
@@ -113,16 +129,43 @@ impl Builtin {
                 continue;
             }
             text.extend_from_slice(&piece.text);
+            let holds_exports = self.is_module && *piece.separator == *b",";
             let mut is_first = true;
-            for (_, member) in piece.members.iter().filter(|&&(node, _)| lives[node]) {
+            for (node, member) in &piece.members {
+                let name = match lives[*node] {
+                    true => None,
+                    false if !holds_exports => continue,
+                    false => match name_of_export(member) {
+                        Some(name) => Some(name),
+                        None => continue,
+                    },
+                };
                 if !is_first {
                     text.extend_from_slice(&piece.separator);
                 }
                 is_first = false;
-                text.extend_from_slice(member);
+                let Some(name) = name else {
+                    text.extend_from_slice(member);
+                    continue;
+                };
+                has_missing_export = true;
+                text.extend_from_slice(b"get ");
+                text.extend_from_slice(name);
+                text.extend_from_slice(b"(){return $leftOut(\"");
+                text.extend_from_slice(name);
+                text.extend_from_slice(b"\")}");
             }
             text.extend_from_slice(&piece.end);
             text.push(b'\n');
+        }
+        if has_missing_export {
+            text.extend_from_slice(b"function $leftOut(name){throw new TypeError(name+\" of ");
+            text.extend_from_slice(&self.name);
+            text.extend_from_slice(
+                b" was left out of this executable. To keep it, build with --keep=x:",
+            );
+            text.extend_from_slice(&self.name);
+            text.extend_from_slice(b":\"+name)}\n");
         }
         text.extend_from_slice(&self.close);
         text
@@ -523,6 +566,16 @@ impl Rules {
         Some(&self.words[self.words_to_keep[index].1 as usize])
     }
 
+    /// Whether something that stays refers to a part that is left out and that `word` would keep, as the errors name it.
+    pub fn leaves_out(&self, kept: &Kept, word: &[u8]) -> bool {
+        let mut nodes = self.words_to_keep.iter();
+        nodes.any(|&(node, own)| {
+            *self.words[own as usize] == *word
+                && kept.reasons[node as usize].is_some()
+                && !kept.has_node(node as usize)
+        })
+    }
+
     /// What the error says for a section that is left out and is needed after all (`lokma_cut_call` in
     /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it. Empty if no word keeps
     /// the section.
@@ -907,14 +960,19 @@ pub(crate) mod tests {
 
     #[test]
     fn a_module_has_the_pieces_that_are_taken() {
+        const LEFT_OUT: &str = "function $leftOut(name){throw new TypeError(name+\" of node:fs was left out of this executable. To keep it, build with --keep=x:node:fs:\"+name)}\n";
         assert!(kept(&["x:read"]).1.is_empty());
         assert_eq!(
             kept(&["i:fs", "x:read"]).1,
-            ["(function(){function read(){}\nvar $={read};\nhideFromStack(read);\nreturn $;})"]
+            [format!(
+                "(function(){{function read(){{}}\nvar $={{read,get write(){{return $leftOut(\"write\")}}}};\nhideFromStack(read);\n{LEFT_OUT}return $;}})"
+            )]
         );
         assert_eq!(
             kept(&["i:fs", "x:write"]).1,
-            ["(function(){function write(){}\nvar $={write};\nreturn $;})"]
+            [format!(
+                "(function(){{function write(){{}}\nvar $={{get read(){{return $leftOut(\"read\")}},write}};\n{LEFT_OUT}return $;}})"
+            )]
         );
         assert_eq!(
             kept(&["i:fs", "x:read", "x:write"]).1,
@@ -922,6 +980,28 @@ pub(crate) mod tests {
                 "(function(){function read(){}\nfunction write(){}\nvar $={read,write};\nhideFromStack(read,write);\nreturn $;})"
             ]
         );
+    }
+
+    #[test]
+    fn an_export_has_the_name_before_its_value() {
+        for (member, name) in [
+            ("read", Some("read")),
+            ("default:Database", Some("default")),
+            ("async read(a,b){}", Some("read")),
+            ("get size(){return 1}", Some("size")),
+            ("*all(){}", Some("all")),
+            ("$one:1", Some("$one")),
+            ("__esModule:!0", None),
+            ("\"a-b\":1", None),
+            ("[Symbol.iterator]:all", None),
+            ("...rest", None),
+        ] {
+            assert_eq!(
+                name_of_export(member.as_bytes()),
+                name.map(str::as_bytes),
+                "{member}"
+            );
+        }
     }
 
     #[test]
@@ -983,6 +1063,12 @@ pub(crate) mod tests {
         assert_eq!(part(1), "fetch\tg:fetch");
         assert_eq!(part(3), "");
         assert_eq!(part(9), "");
+        assert!(!rules.leaves_out(&nothing, b"x:read"));
+        let fetches = rules.keep(&tables, [&b"g:fetch"[..]]);
+        assert!(rules.leaves_out(&fetches, b"x:read"));
+        assert!(!rules.leaves_out(&fetches, b"g:fetch"));
+        let all = rules.keep(&tables, [&b"g:fetch"[..], b"x:read"]);
+        assert!(!rules.leaves_out(&all, b"x:read"));
     }
 
     #[test]

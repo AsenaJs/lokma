@@ -72,6 +72,7 @@ pub(crate) mod jsc_hooks;
 pub(crate) mod json_line_buffer;
 pub(crate) mod linear_fifo_testing;
 pub(crate) mod lokma_absent;
+pub(crate) mod lokma_data_files;
 pub(crate) mod napi;
 pub(crate) mod removed_feature;
 #[path = "../bun.js.rs"]

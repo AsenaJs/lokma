@@ -8,6 +8,7 @@ use bun_sort::SortByNumber as _;
 use core::ops::Range;
 use std::collections::BTreeMap;
 
+use crate::dynamic::DynamicTables;
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
 use crate::rules::{Kept, Rules, flag};
 use crate::{Error, Reference, ReferenceKind, Tables};
@@ -17,7 +18,11 @@ const LINE: u64 = 64;
 /// How many bytes a new runtime may have beside twice those of the old one: more than padding between sections takes.
 const SPARE_BYTES: u64 = 64 << 20;
 const HEADER_BYTES: usize = 64;
+/// What `bun_trim` reads (`scripts/build/trim/linker-elf.ts`).
+const TRIM_TABLE: &[u8] = b".bun_trim";
 const RESERVED_SECTION_NUMBERS: u16 = 0xFF00;
+/// `SHN_ABS`: defined, without a section.
+const NO_SECTION_OF_ITS_OWN: u16 = 0xFFF1;
 const DYNAMIC_INIT: u64 = 12;
 const DYNAMIC_FINI: u64 = 13;
 const DYNAMIC_ENTRY_BYTES: usize = 16;
@@ -143,7 +148,7 @@ struct NewText {
     is_partial: bool,
 }
 
-fn align_up(value: u64, alignment: u64) -> u64 {
+pub(crate) fn align_up(value: u64, alignment: u64) -> u64 {
     value.next_multiple_of(alignment.max(1))
 }
 
@@ -231,6 +236,8 @@ struct Layout<'c> {
     addresses: Vec<u64>,
     /// `.rodata`, `.text`, and every other section of their segments that does not keep its address.
     blocks: Vec<Block>,
+    /// The tables in front of `.rodata`, where a cut writes them anew.
+    dynamic: Option<DynamicTables>,
     /// The address of the stub that a section has for itself.
     stubs: Vec<Option<u64>>,
     /// The address of the stub for a call of a section. The sections of one part share it.
@@ -278,6 +285,7 @@ impl<'c> Layout<'c> {
                 .map(|section| section.address)
                 .collect(),
             blocks: Vec::new(),
+            dynamic: None,
             read_only_end: 0,
             code: 0..0,
             code_offset: 0,
@@ -292,6 +300,16 @@ impl<'c> Layout<'c> {
         let is_behind_data = |section: &&SectionHeader| {
             section.address > data.address && *section.name != *b".eh_frame"
         };
+        if layout.choice.is_some() {
+            let is_left_out = |address| {
+                let section = tables.section_at(address);
+                section.is_some_and(|section| {
+                    let is_code = *tables.outputs[tables.sections[section].output as usize] == *b".text";
+                    is_code && !layout.stays(section)
+                })
+            };
+            layout.dynamic = DynamicTables::plan(image, is_left_out)?;
+        }
         let wanted = layout.wanted_stubs(image, tables);
         let stubs = layout.collect_data(tables, &wanted);
         (layout.data_start, layout.read_only_end) = layout.place(
@@ -299,7 +317,7 @@ impl<'c> Layout<'c> {
             tables,
             order,
             data,
-            data.address,
+            layout.end_of_front(image, data),
             layout.data.len() as u64,
             &read_only,
             is_behind_data,
@@ -340,6 +358,22 @@ impl<'c> Layout<'c> {
         layout.writable_offset =
             code_end + (writable.address % PAGE + PAGE - code_end % PAGE) % PAGE;
         Ok(layout)
+    }
+
+    /// Where `.rodata` starts. A cut runtime does not have the table in front of it, whose only reader trims a runtime by the
+    /// addresses of the old one.
+    fn end_of_front(&self, image: &Image<'_>, data: &SectionHeader) -> u64 {
+        if self.choice.is_none() {
+            return data.address;
+        }
+        if let Some(dynamic) = &self.dynamic {
+            return align_up(dynamic.end, LINE);
+        }
+        let front = image.sections.iter().filter(|section| {
+            section.is_loaded() && section.address < data.address && *section.name != *TRIM_TABLE
+        });
+        let end = front.map(|section| section.address + section.size).max();
+        end.map_or(data.address, |end| align_up(end, LINE))
     }
 
     /// Whether a section is in the new file. What can be written always is, but what only that refers to is not.
@@ -599,7 +633,8 @@ impl<'c> Layout<'c> {
             Ok(())
         };
         let read_only = &self.segments.read_only;
-        let unmoved = self.blocks[0].old.start - read_only.address;
+        let Block { old, new } = &self.blocks[0];
+        let unmoved = old.start.min(new.start) - read_only.address;
         copy(read_only.offset as usize, 0, unmoved)?;
         copy(
             writable.offset as usize,
@@ -621,6 +656,15 @@ impl<'c> Layout<'c> {
         ] {
             let at = self.offset_of(start);
             file[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        if let Some(tables) = &self.dynamic {
+            let section = image
+                .section(b".dynamic")
+                .ok_or(Error::Missing("section .dynamic"))?;
+            let start = self.offset_of(section.address);
+            let end = self.blocks[0].new.start;
+            let entries = start..start + section.size as usize;
+            tables.write(&mut file, |address| self.offset_of(address), end, entries)?;
         }
         Ok(file)
     }
@@ -753,7 +797,8 @@ impl<'c> Layout<'c> {
             if !section.has_bytes() {
                 return Err(Error::Damaged("a dynamic table has no bytes"));
             }
-            let start = self.offset_of(section.address);
+            let new = (self.dynamic.as_ref()).and_then(|tables| tables.place_of(name.as_bytes()));
+            let start = self.offset_of(new.map_or(section.address, |(address, _)| address));
             for (index, entry) in image
                 .bytes_of(section)?
                 .chunks_exact(entry_bytes)
@@ -768,7 +813,11 @@ impl<'c> Layout<'c> {
                     }
                     _ => matches!(u32_at(entry, 8)?, RELATIVE | INDIRECT_RELATIVE),
                 };
-                if has_address {
+                let index = match &self.dynamic {
+                    Some(tables) if name == ".dynsym" => tables.symbol(index),
+                    _ => Some(index),
+                };
+                if let Some(index) = index.filter(|_| has_address) {
                     rewrite(start + index * entry_bytes + value_at, name == ".dynsym")?;
                 }
             }
@@ -824,7 +873,9 @@ impl<'c> Layout<'c> {
     /// exported symbols name their sections by the number of the header.
     fn write_section_headers(&self, image: &Image<'_>, file: &mut Vec<u8>) -> Result<(), Error> {
         let is_kept = |section: &SectionHeader| {
-            section.is_loaded() && *section.name != *b".eh_frame" || section.kind == 0
+            let is_left_out = *section.name == *b".eh_frame"
+                || *section.name == *TRIM_TABLE && self.choice.is_some();
+            section.is_loaded() && !is_left_out || section.kind == 0
         };
         let mut number = 0;
         let numbers: Vec<u32> = image
@@ -837,18 +888,9 @@ impl<'c> Layout<'c> {
             })
             .collect();
         let number_of = |old: u32| numbers.get(old as usize).copied().unwrap_or(0);
-        if let Some(symbols) = image.section(b".dynsym") {
-            let start = self.offset_of(symbols.address);
-            for index in 0..image.bytes_of(symbols)?.len() / SYMBOL_BYTES {
-                let at = start + index * SYMBOL_BYTES + 6;
-                let old = u16_at(file, at)?;
-                if old != 0 && old < RESERVED_SECTION_NUMBERS {
-                    put(file, at, (number_of(old.into()) as u16).to_le_bytes());
-                }
-            }
-        }
         let mut names = vec![0];
         let mut headers = Vec::new();
+        let mut places = Vec::new();
         for section in image.sections.iter().filter(|section| is_kept(section)) {
             let mut section = section.clone();
             section.link = number_of(section.link);
@@ -867,8 +909,11 @@ impl<'c> Layout<'c> {
                 names.extend_from_slice(&section.name);
                 names.push(0);
             }
+            let number = (headers.len() / elf::SECTION_HEADER_BYTES) as u16;
+            places.push((section.address..section.address + section.size, number));
             section.write(name, &mut headers);
         }
+        self.name_sections_of_symbols(image, file, &places)?;
         let names_name = names.len() as u32;
         names.extend_from_slice(b".shstrtab\0");
         let own = SectionHeader {
@@ -895,6 +940,33 @@ impl<'c> Layout<'c> {
         Ok(())
     }
 
+    /// Gives each symbol that has a section the number of its header, found by its address: the runtime is stripped, and its
+    /// own numbers are from before that. The dynamic linker takes a symbol without a section for one of another library.
+    fn name_sections_of_symbols(
+        &self,
+        image: &Image<'_>,
+        file: &mut [u8],
+        places: &[(Range<u64>, u16)],
+    ) -> Result<(), Error> {
+        let Some(symbols) = image.section(b".dynsym") else {
+            return Ok(());
+        };
+        let new = (self.dynamic.as_ref()).and_then(|tables| tables.place_of(b".dynsym"));
+        let (address, size) = new.unwrap_or((symbols.address, symbols.size));
+        let start = self.offset_of(address);
+        for at in (start..start + size as usize).step_by(SYMBOL_BYTES) {
+            let old = u16_at(file, at + 6)?;
+            if old == 0 || old >= RESERVED_SECTION_NUMBERS {
+                continue;
+            }
+            let address = u64_at(file, at + 8)?;
+            let mut found = places.iter().filter(|(place, _)| place.contains(&address));
+            let number = found.next().map_or(NO_SECTION_OF_ITS_OWN, |&(_, number)| number);
+            put(file, at + 6, number.to_le_bytes());
+        }
+        Ok(())
+    }
+
     fn move_header(&self, section: &mut SectionHeader) {
         if let Some(block) = self
             .blocks
@@ -903,6 +975,10 @@ impl<'c> Layout<'c> {
         {
             section.address = block.new.start;
             section.size = block.new.end - block.new.start;
+        }
+        let new = (self.dynamic.as_ref()).and_then(|tables| tables.place_of(&section.name));
+        if let Some((address, size)) = new {
+            (section.address, section.size) = (address, size);
         }
         section.offset = if section.has_bytes() {
             self.offset_of(section.address) as u64
@@ -949,6 +1025,7 @@ impl<'c> Layout<'c> {
                         .wrapping_add(self.addresses[target]),
                     (ReferenceKind::Relative32, Aim::Stub(address)) => address - 4,
                     (_, Aim::Stub(address)) => address,
+                    (ReferenceKind::Relative32, Aim::Nothing) => new_address + offset as u64,
                     (_, Aim::Nothing) => 0,
                 };
                 let is_new_text = self
@@ -1163,7 +1240,15 @@ pub(crate) mod tests {
     /// Cuts [`runtime`] with `extra` flags for the second function, which nothing lets stay. The first function stands in
     /// for all stubs, and the bytes of nobody for data that is left out.
     fn without_second_function(extra: u8, names: &[(u32, &str)], order: Order) -> Vec<u8> {
-        let (file, tables) = runtime();
+        cut_without_second_function(&runtime(), extra, names, order)
+    }
+
+    fn cut_without_second_function(
+        (file, tables): &(Vec<u8>, Tables),
+        extra: u8,
+        names: &[(u32, &str)],
+        order: Order,
+    ) -> Vec<u8> {
         let explicit = flag::ROOT | flag::EXPLICIT;
         let stubs = Stubs {
             call: 2,
@@ -1172,10 +1257,10 @@ pub(crate) mod tests {
             data: 1,
         };
         let rules = Rules::of(&[explicit, 0, explicit, extra, flag::ROOT], names, stubs);
-        let kept = rules.keep(&tables, []);
+        let kept = rules.keep(tables, []);
         let stays: Vec<bool> = (0..5).map(|section| kept.has_node(section)).collect();
         assert_eq!(stays, [true, true, true, false, true]);
-        cut(&file, &tables, &rules, &kept, &[], order).unwrap()
+        cut(file, tables, &rules, &kept, &[], order).unwrap()
     }
 
     #[test]
@@ -1208,6 +1293,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cut_runtime_has_no_table_for_trimming() {
+        let with_table = runtime_with(&[
+            (".note.bun", 7, 2, BASE + 0x200, 0x200, 0x10),
+            (".bun_trim", 1, 2, BASE + 0x300, 0x300, 0xD00),
+        ]);
+        let result = cut_without_second_function(&with_table, 0, &[], Order::AsLinked);
+        let image = Image::read(&result).unwrap();
+        assert!(image.section(b".bun_trim").is_none());
+        assert_eq!(image.section(b".rodata").unwrap().address, BASE + 0x240);
+        assert_eq!(result[..0x18], with_table.0[..0x18]);
+        assert_eq!(result[0x200..0x210], with_table.0[0x200..0x210]);
+        let before = cut_without_second_function(&runtime(), 0, &[], Order::AsLinked);
+        let before = Image::read(&before).unwrap();
+        assert_eq!(
+            before.programs[0].file_size - image.programs[0].file_size,
+            0x1000 - 0x240
+        );
+        let whole = compact(&with_table.0, &with_table.1, Order::AsLinked).unwrap();
+        let whole = Image::read(&whole).unwrap();
+        assert!(whole.section(b".bun_trim").is_some());
+    }
+
+    #[test]
     fn a_release_that_is_left_out_does_nothing() {
         let result = without_second_function(flag::RELEASE, &[], Order::AsLinked);
         let image = Image::read(&result).unwrap();
@@ -1230,6 +1338,31 @@ pub(crate) mod tests {
         let result = cut(&file, &tables, &rules, &kept, &[], Order::AsLinked).unwrap();
         let image = Image::read(&result).unwrap();
         assert_eq!(word(&image, follow(&image, image.entry)), 0);
+    }
+
+    #[test]
+    fn a_table_of_distances_that_moves_can_have_zeros_too() {
+        let (file, tables) = runtime();
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let stubs = Stubs {
+            call: 2,
+            throw: 2,
+            nothing: 2,
+            data: 1,
+        };
+        let flags = [0, 0, explicit | flag::ZEROED, flag::ROOT, flag::ROOT];
+        let rules = Rules::of(&flags, &[], stubs);
+        let kept = rules.keep(&tables, []);
+        let places: Vec<u64> = (0..8)
+            .map(|seed| {
+                let order = Order::Shuffled(seed);
+                let result = cut(&file, &tables, &rules, &kept, &[], order).unwrap();
+                let image = Image::read(&result).unwrap();
+                assert_eq!(word(&image, image.entry) as u32, 0);
+                image.entry
+            })
+            .collect();
+        assert!(places.iter().any(|place| *place != places[0]));
     }
 
     #[test]
@@ -1336,6 +1469,17 @@ pub(crate) mod tests {
                 Err(Error::Moves(name))
             );
         }
+    }
+
+    #[test]
+    fn a_symbol_stays_defined_when_its_section_has_an_old_number() {
+        let (mut file, tables) = runtime_with_dynamic_tables();
+        put(&mut file, 0x200 + 4 * SYMBOL_BYTES + 6, 40_u16.to_le_bytes());
+        let result = compact(&file, &tables, Order::AsLinked).unwrap();
+        let image = Image::read(&result).unwrap();
+        let number = u16_at(&result, 0x200 + 4 * SYMBOL_BYTES + 6).unwrap();
+        assert_eq!(*image.sections[number as usize].name, *b".data");
+        assert_eq!(u16_at(&result, 0x200 + 3 * SYMBOL_BYTES + 6), Ok(0));
     }
 
     #[test]

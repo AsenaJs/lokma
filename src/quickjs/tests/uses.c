@@ -18,7 +18,7 @@ static char places[1 << 16];
 
 static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
@@ -454,6 +454,23 @@ static void says_where_text_is_run(void)
     HAS_NOT("$the constructor of a function");
 }
 
+static void follows_what_may_be_require(void)
+{
+    static const char *const texts[] = {
+        "(typeof __webpack_require__ !== 'undefined' ? __non_webpack_require__ : require)('url')",
+        "(typeof __webpack_require__ === 'undefined' ? require : __non_webpack_require__)('url')",
+        "const load = typeof require === 'function' ? require : null; load('url')",
+        "const load = typeof require === 'function' && require; load('url')",
+    };
+    for (size_t i = 0; i < countof(texts); i++) {
+        uses_of(texts[i]);
+        HAS("@url");
+        HAS_NOT("?");
+    }
+    uses_of("(x ? __non_webpack_require__ : require)(name)");
+    HAS("?");
+}
+
 static void finds_every_way_to_the_constructor_of_a_function(void)
 {
     const Expected cases[] = {
@@ -502,6 +519,57 @@ static void says_where_a_name_stands(void)
     CHECK(strstr(places, "@node:vm:0;") != NULL);
 }
 
+static void a_regular_expression_uses_its_class(void)
+{
+    static const char *const texts[] = { "export default /a/", "export default x => x.replace(/a/g, 'b')", "export default x => { for (const a of x) if (/a/.test(a)) return a }" };
+    for (size_t i = 0; i < countof(texts); i++) {
+        uses_of(texts[i]);
+        CHECK(strstr(report, "=RegExp;") != NULL);
+    }
+    uses_of("export default x => x.replace('/a/', '/b/')");
+    CHECK(strstr(report, "=RegExp;") == NULL);
+}
+
+static bool reads_options(const char *text)
+{
+    uses_of(text);
+    return strstr(report, "~") == NULL;
+}
+
+static void sees_options_that_are_written_out(void)
+{
+    CHECK(reads_options("Bun.serve({ port: 0, fetch() {} })"));
+    CHECK(reads_options("const o = { port: 0, fetch: () => 1 }; Bun.serve(o)"));
+    CHECK(reads_options("const o = { port: 0 }; o.fetch = () => 1; Bun.serve(o)"));
+    CHECK(reads_options("const a = { port: 0 }; export const s = Bun.serve({ ...a, fetch() {} })"));
+    CHECK(reads_options("Bun.serve({ port: 0, routes: { ['/' + x]: 1 } })"));
+    CHECK(reads_options("console.log({ ...x })"));
+    CHECK(reads_options("Bun.file(x)"));
+}
+
+static void says_where_options_cannot_be_read(void)
+{
+    static const char *const texts[] = {
+        "Bun.serve(x)",
+        "Bun.serve({ ...x })",
+        "Bun.serve({ [x]: 1 })",
+        "Bun.serve({ [x]() {} })",
+        "const o = { port: 0 }; o[x] = 1; Bun.serve(o)",
+        "const o = { port: 0 }; Object.assign(o, x); Bun.serve(o)",
+        "const o = x ? { port: 0 } : y; Bun.serve(o)",
+        "function f(o) { return Bun.serve(o) } f({ port: 0 }); f(x)",
+        "export const o = { port: 0 }; Bun.serve(o)",
+        "Bun.listen(x)",
+        "const { connect } = Bun; connect(x)",
+    };
+    for (size_t i = 0; i < countof(texts); i++) {
+        uses_of(texts[i]);
+        CHECK(strstr(report, "~Bun.") != NULL);
+    }
+    uses_of("let x;\n\nBun.serve(x)");
+    CHECK(strstr(places, "~Bun.serve:3;") != NULL);
+}
+
 RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "a local name is not a global", a_local_name_is_not_a_global },
     { "follows variables", follows_variables },
@@ -530,5 +598,9 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "follows every kind of jump", follows_every_kind_of_jump },
     { "says what is called", says_what_is_called },
     { "says where text is run", says_where_text_is_run },
+    { "follows what may be require", follows_what_may_be_require },
     { "finds every way to the constructor of a function", finds_every_way_to_the_constructor_of_a_function },
-    { "says where a name stands", says_where_a_name_stands })
+    { "says where a name stands", says_where_a_name_stands },
+    { "a regular expression uses its class", a_regular_expression_uses_its_class },
+    { "sees options that are written out", sees_options_that_are_written_out },
+    { "says where options cannot be read", says_where_options_cannot_be_read })

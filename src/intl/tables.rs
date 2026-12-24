@@ -1,4 +1,4 @@
-//! The tables of `data/`: lines of text in zstd frames, opened at first use and never freed.
+//! The tables of `data/`: lines of text, all but `zones.txt` in zstd frames, opened at first use and never freed.
 
 use bun_zstd_decoder::{ContentSize, Output, decompress, frame_content_size};
 use std::cmp::Ordering;
@@ -222,8 +222,21 @@ pub(crate) fn language(index: u8) -> &'static Language {
     LANGUAGES.get(usize::from(index)).unwrap_or(&LANGUAGES[0])
 }
 
-/// `zone;name;name in summer;long name;long name in summer;short name;short name in summer`, and for some zones the
-/// offset of summer time in seconds. An empty name stands for the offset.
-pub(crate) static ZONES: Table = Table::new(include_bytes!("data/zones.zst"));
+/// The names, `name;name in summer;long name;long name in summer;short name;short name in summer`, and for some zones the
+/// offset of summer time in seconds, and `zone;line of its names`, ordered by zone. An empty name stands for the offset, `=`
+/// for the name two columns before it. Not packed: any program can print a date, and few of these need the reader of zstd.
+pub(crate) fn zones() -> (&'static [&'static str], &'static [&'static str]) {
+    static LINES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let lines = match LINES.get() {
+        Some(lines) => lines,
+        None => keep(&LINES, include_str!("data/zones.txt").lines().collect()),
+    };
+    let middle = lines
+        .iter()
+        .position(|line| line.is_empty())
+        .unwrap_or(lines.len());
+    let (names, zones) = lines.split_at(middle);
+    (names, zones.get(1..).unwrap_or(&[]))
+}
 /// The identifiers that `Intl.supportedValuesOf("timeZone")` lists, one to a line.
 pub(crate) static ZONE_LIST: Table = Table::new(include_bytes!("data/zone-list.zst"));

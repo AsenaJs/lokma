@@ -17,6 +17,7 @@ pub struct Words {
     /// The text runs in the place of the program where it is evaluated, which has a `require`.
     evaluates_in_place: bool,
     loads_by_computed_name: bool,
+    unread_options: Vec<Box<[u8]>>,
     reason_to_keep_all: Option<String>,
 }
 
@@ -27,6 +28,8 @@ pub struct Needs {
     /// Texts such as `http` that can be the names of modules, of a program that computes the name of one. Only a name with
     /// its prefix (`node:http`) counts there: `http`, `url` and `path` are everyday words.
     pub names_without_prefix: Vec<Box<[u8]>>,
+    /// The functions, such as `Bun.serve`, that get options which the program does not write out.
+    pub unread_options: Vec<Box<[u8]>>,
 }
 
 /// The names of the global object. The reader follows them to the object and does not report them, so the words in the text of
@@ -42,6 +45,23 @@ const LISTENS: [&[u8]; 5] = [
     b"p:process.addListener",
     b"p:process.prependListener",
     b"p:process.prependOnceListener",
+];
+/// `q:tls` is there only because the program hands on options that the build cannot read.
+pub(crate) const TLS_OF_OPTIONS: &[u8] = b"build:tls-of-options";
+/// Options of the run that connect before the program starts, and the word of the client that they use.
+const STARTS_WITH_OPTION: [(&[u8], &[u8], &[u8]); 3] = [
+    (b"--fetch-preconnect", b"g:", b"fetch"),
+    (b"--sql-preconnect", b"p:", b"Bun.sql"),
+    (b"--redis-preconnect", b"p:", b"Bun.redis"),
+];
+/// The paths and modules that need the command line of Bun, which no runtime of a program has.
+const NEEDS_COMMAND_LINE: [&[u8]; 4] = [b"Bun.build", b"Bun.jest", b"bun:test", b"bun:test/vitest"];
+/// What else opens the channel to the parent. Messages can arrive then, in the form that the parent has chosen, and
+/// `conditions.txt` has all of that with `p:process.send`.
+const OPENS_CHANNEL: [&[u8]; 3] = [
+    b"p:process.channel",
+    b"p:process.connected",
+    b"p:process.disconnect",
 ];
 /// The events that make a child process open the channel to its parent.
 const CHANNEL_EVENTS: [&[u8]; 3] = [b"message", b"disconnect", b"internalMessage"];
@@ -66,6 +86,17 @@ impl Words {
         }
     }
 
+    /// What `--compile-exec-argv` asks for: the reader of options, and what some of them start before the program.
+    pub fn add_run_options(&mut self, argv: &[u8]) {
+        self.add(b"build:", b"options");
+        for (option, prefix, name) in STARTS_WITH_OPTION {
+            let mut written = argv.split(u8::is_ascii_whitespace);
+            if written.any(|word| word.starts_with(option)) {
+                self.add(prefix, name);
+            }
+        }
+    }
+
     /// The program can use everything, and `reason` says why. The first reason is the one that is told.
     pub fn keep_all(&mut self, reason: String) {
         self.reason_to_keep_all.get_or_insert(reason);
@@ -73,6 +104,10 @@ impl Words {
 
     /// A use that the reader of the bytecode reports. `kind` is an `LkUseKind` of `src/quickjs/uses.h`, in the order there.
     pub fn note(&mut self, kind: u32, name: &[u8]) {
+        if matches!(kind, 0 | 2 | 7) && NEEDS_COMMAND_LINE.contains(&name) {
+            let name = String::from_utf8_lossy(name);
+            self.keep_all(format!("it uses {name}, which needs the command line of Bun"));
+        }
         match kind {
             0 => self.add_path(name, false),
             1 => self.add_all_of(name),
@@ -85,6 +120,7 @@ impl Words {
                 self.add_global(b"Function", true);
                 self.evaluates_in_place |= name == b"eval";
             }
+            9 => self.unread_options.push(name.into()),
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
         }
     }
@@ -120,6 +156,12 @@ impl Words {
         if self.loads_text_as_module(&texts) {
             self.add(b"build:", b"transpiler");
         }
+        if self.loads_by_computed_name {
+            self.add(b"build:", b"computed");
+        }
+        if self.runs_text {
+            self.add_global(b"RegExp", false);
+        }
         for (name, is_made) in core::mem::take(&mut self.globals) {
             self.add(b"g:", &name);
             if is_made {
@@ -134,12 +176,20 @@ impl Words {
         if self.has_one_of(&LISTENS) && self.names_a_channel_event(&texts) {
             self.add(b"p:", b"process.channel");
         }
+        if self.has_one_of(&OPENS_CHANNEL) {
+            self.add(b"p:", b"process.send");
+        }
+        if !self.unread_options.is_empty() && !self.has_one_of(&[b"q:tls"]) {
+            self.add(b"q:", b"tls");
+            self.words.push(TLS_OF_OPTIONS.to_vec());
+        }
         if self.has_one_of(&[b"i:http"]) && self.has_one_of(&[b"q:WebSocket"]) {
             self.add(b"n:", b"WebSocket");
         }
         Ok(Needs {
             words: self.words,
             names_without_prefix,
+            unread_options: self.unread_options,
         })
     }
 
@@ -444,12 +494,12 @@ mod tests {
                 (TEXT, "node:*"),
                 (TEXT, "see node:os"),
             ]);
-            let modules: Vec<_> = needs
+            let found: Vec<_> = needs
                 .words
                 .iter()
                 .filter(|word| *word != b"i:module" && !word.starts_with(b"w:"))
                 .collect();
-            assert_eq!(modules, [&b"i:fs"[..], b"i:bun:sqlite"]);
+            assert_eq!(found, [&b"i:fs"[..], b"i:bun:sqlite", b"build:computed"]);
             assert_eq!(
                 needs.names_without_prefix,
                 [Box::from(&b"http"[..]), Box::from(&b"child_process"[..])]
@@ -518,6 +568,47 @@ mod tests {
     }
 
     #[test]
+    fn an_option_that_connects_brings_its_client() {
+        let words = |argv: &[u8]| {
+            let mut words = Words::default();
+            words.add_run_options(argv);
+            words.finish().unwrap().words
+        };
+        let fetch = b"g:fetch".to_vec();
+        assert!(words(b"--fetch-preconnect=http://a").contains(&fetch));
+        let smol = words(b"--smol");
+        assert!(smol.contains(&b"build:options".to_vec()) && !smol.contains(&fetch));
+    }
+
+    #[test]
+    fn what_needs_the_command_line_keeps_the_whole_runtime() {
+        let result = |kind, name: &str| {
+            let mut words = Words::default();
+            words.note(kind, name.as_bytes());
+            words.finish().map(|_| ())
+        };
+        for (kind, name) in [(PATH, "Bun.build"), (CALL, "Bun.build"), (MODULE, "bun:test")] {
+            let reason = result(kind, name).unwrap_err();
+            assert!(reason.contains(name), "{reason}");
+        }
+        for (kind, name) in [(PATH, "Bun.buildings"), (TEXT, "bun:test"), (ALL_OF, "Bun")] {
+            assert!(result(kind, name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn whoever_opens_the_channel_can_get_a_message() {
+        let (channel, send) = ("p:process.channel", "p:process.send");
+        let uses = |path: &'static str| words(&[(PATH, path)]);
+        for path in ["process.channel", "process.connected", "process.disconnect"] {
+            assert!(says(&uses(path), send), "{path}");
+        }
+        assert!(!says(&uses("process.on"), send));
+        let listens = words(&[(PATH, "process.on"), (TEXT, "message")]);
+        assert!(says(&listens, channel) && says(&listens, send));
+    }
+
+    #[test]
     fn code_in_a_text_listens_for_messages_of_the_parent() {
         let code = (TEXT, "process.on('message', f)");
         let channel = "p:process.channel";
@@ -580,6 +671,10 @@ mod tests {
         ]);
         assert!(says(&computed, "i:os"));
         assert!(says(&computed, "i:bun:sqlite"));
+        assert!(says(&computed, "build:computed"));
+        assert!(!says(&evaluated, "build:computed"));
+        assert!(says(&evaluated, "g:RegExp"));
+        assert!(!says(&words(&texts), "g:RegExp"));
     }
 
     #[test]
@@ -642,6 +737,24 @@ mod tests {
             words.finish().unwrap().words,
             [&b"q:global"[..], b"g:global"]
         );
+    }
+
+    #[test]
+    fn options_that_nobody_can_read_are_told_and_bring_tls() {
+        let with = needs(&[(CALL, "Bun.serve"), (9, "Bun.serve")]);
+        let without = needs(&[(CALL, "Bun.serve")]);
+        assert_eq!(with.unread_options, [Box::from(&b"Bun.serve"[..])]);
+        let brought = [&b"q:tls"[..], TLS_OF_OPTIONS].map(<[u8]>::to_vec);
+        assert_eq!(with.words, [without.words, brought.to_vec()].concat());
+    }
+
+    #[test]
+    fn a_program_that_names_tls_has_it_for_itself() {
+        let mut words = Words::default();
+        words.add(b"q:", b"tls");
+        words.note(9, b"Bun.serve");
+        let words = words.finish().unwrap().words;
+        assert!(!words.contains(&TLS_OF_OPTIONS.to_vec()));
     }
 
     #[test]

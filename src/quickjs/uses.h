@@ -32,6 +32,9 @@ typedef enum LkUseKind {
     LK_USE_CALL,
     /// Text is run as code in a way that no path names: `eval(text)`, or the constructor of a function. `name` says which.
     LK_USE_RUNS_TEXT,
+    /// `name` (`Bun.serve`) gets options that the program does not write out in that file: a member of them can have a name
+    /// that no text of the program has.
+    LK_USE_UNREAD_OPTIONS,
 } LkUseKind;
 
 /// `line` and `column` count from 1 and name the first place of the use in the compiled text. Both are 0 where the reader

@@ -13,6 +13,7 @@
 
 mod code_text;
 mod compact;
+mod dynamic;
 mod elf;
 mod error;
 mod features;

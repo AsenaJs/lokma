@@ -16,6 +16,25 @@ function write(name: string, lines: string[]) {
   console.log(name, "lines", lines.length, "bytes", text.length, "packed", frame.length);
 }
 
+/**
+ * `zones.txt`, which is not packed: every program that prints a date reads it, and few of these need the reader of zstd.
+ * First the names, each set once, then an empty line, then `zone;line of its names`. `=` stands for the name two columns
+ * before it.
+ */
+function writeZones(lines: string[]) {
+  const sets = new Map<string, number>();
+  const zones = lines.map(line => {
+    const [zone, ...columns] = line.split(";");
+    const isSame = (name: string, at: number) => name && (at === 2 || at === 3) && name === columns[at - 2];
+    const names = columns.map((name, at) => (isSame(name, at) ? "=" : name)).join(";");
+    if (!sets.has(names)) sets.set(names, sets.size);
+    return zone + ";" + sets.get(names);
+  });
+  const text = [...sets.keys(), "", ...zones].join("\n") + "\n";
+  Bun.write(join(data, "zones.txt"), text);
+  console.log("zones.txt", "lines", lines.length, "bytes", text.length);
+}
+
 const probe = new Date(Date.UTC(2024, 0, 5, 3, 4, 9, 7));
 
 /** What cannot be asked of the stock `bun`: the plural rules of CLDR and the letters that a language orders on their own. */
@@ -831,5 +850,5 @@ const lower = (zone: string) => zone.toLowerCase();
 const zones = zoneNames("/usr/share/zoneinfo").sort((a, b) => (lower(a) < lower(b) ? -1 : 1));
 const others = new Map(languages.slice(1).map(({ tag }) => [tag, [] as string[]]));
 write("zone-list.zst", Intl.supportedValuesOf("timeZone"));
-write("zones.zst", zones.map(zone => zoneLine(zone, others)));
+writeZones(zones.map(zone => zoneLine(zone, others)));
 for (const { code, tag } of languages.slice(1)) write(`${code}-zones.zst`, others.get(tag)!);

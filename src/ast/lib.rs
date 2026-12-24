@@ -906,7 +906,7 @@ fn width_before(line: &[u8], units: usize) -> usize {
     }
     // The width of a tab is 0 there.
     let tabs = strings::count_char(&before, b'\t');
-    strings::visible::width::exclude_ansi_colors::utf8(&before) + tabs + past_the_end
+    lokma_columns::columns(&before) + tabs + past_the_end
 }
 
 fn write_n_bytes(to: &mut dyn fmt::Write, b: u8, n: usize) -> fmt::Result {
@@ -2685,6 +2685,7 @@ pub fn to_source(path: &bun_core::ZStr, opts: ToSourceOptions) -> bun_sys::Resul
 // all consume these.
 // ───────────────────────────────────────────────────────────────────────────
 
+mod lokma_columns;
 pub mod ast_memory_allocator;
 pub mod b;
 pub mod base;

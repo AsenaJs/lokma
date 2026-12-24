@@ -1,0 +1,789 @@
+Greenwich Mean Time;Greenwich Mean Time;=;=;GMT;GMT
+East Africa Time;East Africa Time;=;=;;
+Central European Standard Time;Central European Summer Time;=;=;;
+West Africa Time;West Africa Time;=;=;;
+Central Africa Time;Central Africa Time;=;=;;
+Eastern European Standard Time;Eastern European Summer Time;=;=;;
+Western European Standard Time;Western European Summer Time;;;;;3600
+South Africa Standard Time;GMT+02:00;=;;;
+Central Africa Time;GMT+02:00;=;;;
+West Africa Time;GMT+01:00;=;;;
+Hawaii-Aleutian Standard Time;Hawaii-Aleutian Daylight Time;=;=;HAST;HADT
+Alaska Standard Time;Alaska Daylight Time;=;=;AKST;AKDT
+Atlantic Standard Time;Atlantic Daylight Time;=;=;AST;
+Brasilia Standard Time;Brasilia Summer Time;=;=;;
+Argentina Standard Time;Argentina Summer Time;=;=;;
+Paraguay Standard Time;Paraguay Summer Time;=;=;;
+Eastern Standard Time;Eastern Standard Time;=;=;EST;EST
+Central Standard Time;Central Daylight Time;=;=;CST;CDT
+Atlantic Standard Time;Atlantic Daylight Time;=;=;AST;ADT
+Amazon Standard Time;Amazon Summer Time;=;=;;
+Colombia Standard Time;Colombia Summer Time;=;=;;
+Mountain Standard Time;Mountain Daylight Time;=;=;MST;MDT
+Eastern Standard Time;Eastern Daylight Time;=;=;EST;CDT
+Venezuela Time;Venezuela Time;=;=;;
+French Guiana Time;French Guiana Time;=;=;;
+Central Standard Time;Central Daylight Time;=;Mexican Pacific Daylight Time;CST;
+Chile Standard Time;Chile Summer Time;=;=;;;-10800
+Mountain Standard Time;Mountain Daylight Time;=;=;MST;
+Greenwich Mean Time;GMT+00:00;=;;GMT;
+Yukon Time;GMT-07:00;=;Pacific Daylight Time;;PDT
+Mountain Standard Time;Mountain Daylight Time;=;=;MST;PDT
+Eastern Standard Time;Eastern Daylight Time;=;=;EST;EDT
+Mountain Standard Time;Mountain Daylight Time;=;=;MST;MDT;-21600
+Acre Standard Time;Acre Summer Time;=;=;;
+Pacific Standard Time;Pacific Daylight Time;=;=;PST;PDT
+Greenland Standard Time;Greenland Summer Time;=;=;;
+Ecuador Time;GMT-05:00;=;;;
+Guyana Time;Guyana Time;=;=;;
+Cuba Standard Time;Cuba Daylight Time;=;=;;
+Mexican Pacific Standard Time;Mexican Pacific Daylight Time;=;=;;
+Bolivia Time;GMT-04:00;=;;;
+Peru Standard Time;Peru Summer Time;=;=;;
+St. Pierre & Miquelon Standard Time;St. Pierre & Miquelon Daylight Time;=;=;;
+Uruguay Standard Time;Uruguay Summer Time;=;=;;
+Fernando de Noronha Standard Time;Fernando de Noronha Summer Time;=;=;;
+Suriname Time;Suriname Time;=;=;;
+Central Standard Time;Central Daylight Time;=;=;CST;CDT;-18000
+Central Standard Time;Central Daylight Time;=;=;CST;
+Chile Standard Time;Chile Summer Time;=;=;;
+Newfoundland Standard Time;Newfoundland Daylight Time;=;=;;
+Pacific Standard Time;Pacific Daylight Time;=;=;PST;PDT;-25200
+Australian Western Standard Time;Australian Western Standard Time;=;=;;
+Davis Time;Davis Time;=;=;;
+Dumont d’Urville Time;Dumont d’Urville Time;=;=;;
+Australian Eastern Standard Time;Australian Eastern Daylight Time;=;=;;
+Mawson Time;Mawson Time;=;=;;
+New Zealand Standard Time;New Zealand Daylight Time;=;=;;
+GMT-03:00;GMT-03:00;;;;
+Rothera Time;Rothera Time;=;=;;
+Syowa Time;Syowa Time;=;=;;
+Greenwich Mean Time;GMT+02:00;=;;GMT;
+Vostok Time;Vostok Time;=;=;;
+Arabian Standard Time;Arabian Standard Time;=;=;;
+Kazakhstan Time;GMT+05:00;=;;;
+GMT+03:00;GMT+03:00;;Eastern European Summer Time;;
+Kamchatka Standard Time;Kamchatka Summer Time;=;=;;
+Turkmenistan Standard Time;Turkmenistan Summer Time;=;=;;
+Arabian Standard Time;Arabian Daylight Time;=;=;;
+Azerbaijan Standard Time;Azerbaijan Summer Time;=;=;;
+Indochina Time;Indochina Time;=;=;;
+Krasnoyarsk Standard Time;Krasnoyarsk Summer Time;=;=;;
+Kyrgyzstan Time;GMT+06:00;=;;;
+Brunei Time;GMT+08:00;=;;;
+India Standard Time;GMT+05:30;=;;;
+Yakutsk Standard Time;Yakutsk Summer Time;=;=;;
+Ulaanbaatar Standard Time;Ulaanbaatar Summer Time;=;=;;
+China Standard Time;China Daylight Time;=;=;;
+Bangladesh Standard Time;Bangladesh Summer Time;=;=;;
+Timor-Leste Time;Timor-Leste Time;=;=;;
+Gulf Standard Time;Gulf Standard Time;=;=;;
+Tajikistan Time;GMT+05:00;=;;;
+Hong Kong Standard Time;Hong Kong Summer Time;=;=;;
+Khovd Standard Time;Khovd Summer Time;=;=;;
+Irkutsk Standard Time;Irkutsk Summer Time;=;=;;
+Türkiye Standard Time;Türkiye Summer Time;=;=;;
+Western Indonesia Time;Western Indonesia Time;=;=;;
+Eastern Indonesia Time;Eastern Indonesia Time;=;=;;
+Israel Standard Time;Israel Daylight Time;=;=;;
+Afghanistan Time;Afghanistan Time;=;=;;
+Pakistan Standard Time;Pakistan Summer Time;=;=;;
+Ürümqi Time;Ürümqi Time;=;=;;
+Nepal Time;Nepal Time;=;=;;
+Malaysia Time;GMT+08:00;=;;;
+Magadan Standard Time;Magadan Summer Time;=;=;;
+Central Indonesia Time;Central Indonesia Time;=;=;;
+Philippine Standard Time;Philippine Summer Time;=;=;;
+Omsk Standard Time;Omsk Summer Time;=;=;;
+Korean Standard Time;Korean Standard Time;=;=;;
+Myanmar Time;Myanmar Time;=;=;;
+Uzbekistan Standard Time;Uzbekistan Summer Time;=;=;;
+Korean Standard Time;Korean Daylight Time;=;=;;
+Singapore Standard Time;GMT+08:00;=;;;
+Taiwan Standard Time;Taiwan Daylight Time;=;=;;
+Georgia Standard Time;Georgia Summer Time;=;=;;
+Iran Standard Time;Iran Daylight Time;=;=;;
+Bhutan Time;Bhutan Time;=;=;;
+Japan Standard Time;Japan Daylight Time;=;=;;
+Vladivostok Standard Time;Vladivostok Summer Time;=;=;;
+Yekaterinburg Standard Time;Yekaterinburg Summer Time;=;=;;
+Armenia Standard Time;Armenia Summer Time;=;=;;
+Azores Standard Time;Azores Summer Time;=;=;;
+Western European Standard Time;Western European Summer Time;=;=;;
+Cape Verde Standard Time;Cape Verde Summer Time;=;=;;
+South Georgia Time;South Georgia Time;=;=;;
+Falkland Islands Standard Time;Falkland Islands Summer Time;=;=;;
+Australian Central Standard Time;Australian Central Daylight Time;=;=;;
+Australian Central Western Standard Time;Australian Central Western Daylight Time;=;=;;
+Lord Howe Standard Time;Lord Howe Daylight Time;=;=;;
+Australian Western Standard Time;Australian Western Daylight Time;=;=;;
+Easter Island Standard Time;Easter Island Summer Time;=;=;;
+Irish Standard Time;GMT+00:00;=;;;
+Coordinated Universal Time;Coordinated Universal Time;Greenwich Mean Time;Greenwich Mean Time;GMT;GMT
+GMT-01:00;GMT-01:00;;;;
+GMT-10:00;GMT-10:00;;;;
+GMT-11:00;GMT-11:00;;;;
+GMT-12:00;GMT-12:00;;;;
+GMT-02:00;GMT-02:00;;;;
+GMT-04:00;GMT-04:00;;;;
+GMT-05:00;GMT-05:00;;;;
+GMT-06:00;GMT-06:00;;;;
+GMT-07:00;GMT-07:00;;;;
+GMT-08:00;GMT-08:00;;;;
+GMT-09:00;GMT-09:00;;;;
+GMT+01:00;GMT+01:00;;;;
+GMT+10:00;GMT+10:00;;;;
+GMT+11:00;GMT+11:00;;;;
+GMT+12:00;GMT+12:00;;;;
+GMT+13:00;GMT+13:00;;;;
+GMT+14:00;GMT+14:00;;;;
+GMT+02:00;GMT+02:00;;;;
+GMT+03:00;GMT+03:00;;;;
+GMT+04:00;GMT+04:00;;;;
+GMT+05:00;GMT+05:00;;;;
+GMT+06:00;GMT+06:00;;;;
+GMT+07:00;GMT+07:00;;;;
+GMT+08:00;GMT+08:00;;;;
+GMT+09:00;GMT+09:00;;;;
+Coordinated Universal Time;Coordinated Universal Time;=;=;UTC;UTC
+Samara Standard Time;Samara Summer Time;=;=;;
+GMT+00:00;British Summer Time;;=;;
+Moscow Standard Time;Moscow Summer Time;=;=;;
+Hawaii Time;GMT-10:00;=;;HST;
+Indian Ocean Time;Indian Ocean Time;=;=;;
+Christmas Island Time;Christmas Island Time;=;=;;
+Cocos Islands Time;Cocos Islands Time;=;=;;
+French Southern Territories Time;French Southern Territories Time;=;=;;
+Seychelles Time;Seychelles Time;=;=;;
+Maldives Time;Maldives Time;=;=;;
+Mauritius Standard Time;Mauritius Summer Time;=;=;;
+Réunion Time;Réunion Time;=;=;;
+Marshall Islands Time;Marshall Islands Time;=;=;;
+Chatham Standard Time;Chatham Daylight Time;=;=;;
+West Samoa Standard Time;West Samoa Daylight Time;=;=;;
+Chuuk Time;Chuuk Time;=;=;;
+Vanuatu Standard Time;Vanuatu Summer Time;=;=;;
+Phoenix Islands Time;Phoenix Islands Time;=;=;;
+Tokelau Time;Tokelau Time;=;=;;
+Fiji Standard Time;Fiji Summer Time;=;=;;
+Tuvalu Time;Tuvalu Time;=;=;;
+Galapagos Time;GMT-06:00;=;;;
+Gambier Time;Gambier Time;=;=;;
+Solomon Islands Time;Solomon Islands Time;=;=;;
+Chamorro Standard Time;GMT+10:00;=;;;
+Line Islands Time;Line Islands Time;=;=;;
+Kosrae Time;Kosrae Time;=;=;;
+Marquesas Time;Marquesas Time;=;=;;
+American Samoa Time;American Samoa Time;=;=;;
+Nauru Time;Nauru Time;=;=;;
+Niue Time;Niue Time;=;=;;
+Norfolk Island Standard Time;Norfolk Island Daylight Time;=;=;;
+New Caledonia Standard Time;New Caledonia Summer Time;=;=;;
+Palau Time;Palau Time;=;=;;
+Pitcairn Time;Pitcairn Time;=;=;;
+Pohnpei Time;Pohnpei Time;=;=;;
+Papua New Guinea Time;Papua New Guinea Time;=;=;;
+Cook Islands Standard Time;Cook Islands Summer Time;=;=;;
+Tahiti Time;Tahiti Time;=;=;;
+Gilbert Islands Time;Gilbert Islands Time;=;=;;
+Tonga Standard Time;Tonga Summer Time;=;=;;
+Wake Island Time;Wake Island Time;=;=;;
+Wallis & Futuna Time;Wallis & Futuna Time;=;=;;
+
+Africa/Abidjan;0
+Africa/Accra;0
+Africa/Addis_Ababa;1
+Africa/Algiers;2
+Africa/Asmara;1
+Africa/Asmera;1
+Africa/Bamako;0
+Africa/Bangui;3
+Africa/Banjul;0
+Africa/Bissau;0
+Africa/Blantyre;4
+Africa/Brazzaville;3
+Africa/Bujumbura;4
+Africa/Cairo;5
+Africa/Casablanca;6
+Africa/Ceuta;2
+Africa/Conakry;0
+Africa/Dakar;0
+Africa/Dar_es_Salaam;1
+Africa/Djibouti;1
+Africa/Douala;3
+Africa/El_Aaiun;6
+Africa/Freetown;0
+Africa/Gaborone;4
+Africa/Harare;4
+Africa/Johannesburg;7
+Africa/Juba;8
+Africa/Kampala;1
+Africa/Khartoum;8
+Africa/Kigali;4
+Africa/Kinshasa;3
+Africa/Lagos;3
+Africa/Libreville;3
+Africa/Lome;0
+Africa/Luanda;3
+Africa/Lubumbashi;4
+Africa/Lusaka;4
+Africa/Malabo;3
+Africa/Maputo;4
+Africa/Maseru;7
+Africa/Mbabane;7
+Africa/Mogadishu;1
+Africa/Monrovia;0
+Africa/Nairobi;1
+Africa/Ndjamena;9
+Africa/Niamey;3
+Africa/Nouakchott;0
+Africa/Ouagadougou;0
+Africa/Porto-Novo;3
+Africa/Sao_Tome;0
+Africa/Timbuktu;0
+Africa/Tripoli;5
+Africa/Tunis;2
+Africa/Windhoek;4
+America/Adak;10
+America/Anchorage;11
+America/Anguilla;12
+America/Antigua;12
+America/Araguaina;13
+America/Argentina/Buenos_Aires;14
+America/Argentina/Catamarca;14
+America/Argentina/ComodRivadavia;14
+America/Argentina/Cordoba;14
+America/Argentina/Jujuy;14
+America/Argentina/La_Rioja;14
+America/Argentina/Mendoza;14
+America/Argentina/Rio_Gallegos;14
+America/Argentina/Salta;14
+America/Argentina/San_Juan;14
+America/Argentina/San_Luis;14
+America/Argentina/Tucuman;14
+America/Argentina/Ushuaia;14
+America/Aruba;12
+America/Asuncion;15
+America/Atikokan;16
+America/Atka;10
+America/Bahia;13
+America/Bahia_Banderas;17
+America/Barbados;18
+America/Belem;13
+America/Belize;17
+America/Blanc-Sablon;12
+America/Boa_Vista;19
+America/Bogota;20
+America/Boise;21
+America/Buenos_Aires;14
+America/Cambridge_Bay;21
+America/Campo_Grande;19
+America/Cancun;22
+America/Caracas;23
+America/Catamarca;14
+America/Cayenne;24
+America/Cayman;16
+America/Chicago;17
+America/Chihuahua;25
+America/Ciudad_Juarez;21
+America/Coral_Harbour;16
+America/Cordoba;14
+America/Costa_Rica;17
+America/Coyhaique;26
+America/Creston;27
+America/Cuiaba;19
+America/Curacao;12
+America/Danmarkshavn;28
+America/Dawson;29
+America/Dawson_Creek;30
+America/Denver;21
+America/Detroit;31
+America/Dominica;12
+America/Edmonton;32
+America/Eirunepe;33
+America/El_Salvador;17
+America/Ensenada;34
+America/Fort_Nelson;30
+America/Fort_Wayne;31
+America/Fortaleza;13
+America/Glace_Bay;18
+America/Godthab;35
+America/Goose_Bay;18
+America/Grand_Turk;31
+America/Grenada;12
+America/Guadeloupe;12
+America/Guatemala;17
+America/Guayaquil;36
+America/Guyana;37
+America/Halifax;18
+America/Havana;38
+America/Hermosillo;39
+America/Indiana/Indianapolis;31
+America/Indiana/Knox;17
+America/Indiana/Marengo;31
+America/Indiana/Petersburg;31
+America/Indiana/Tell_City;17
+America/Indiana/Vevay;31
+America/Indiana/Vincennes;31
+America/Indiana/Winamac;31
+America/Indianapolis;31
+America/Inuvik;21
+America/Iqaluit;31
+America/Jamaica;31
+America/Jujuy;14
+America/Juneau;11
+America/Kentucky/Louisville;31
+America/Kentucky/Monticello;31
+America/Knox_IN;17
+America/Kralendijk;12
+America/La_Paz;40
+America/Lima;41
+America/Los_Angeles;34
+America/Louisville;31
+America/Lower_Princes;12
+America/Maceio;13
+America/Managua;17
+America/Manaus;19
+America/Marigot;12
+America/Martinique;18
+America/Matamoros;17
+America/Mazatlan;39
+America/Mendoza;14
+America/Menominee;17
+America/Merida;17
+America/Metlakatla;11
+America/Mexico_City;17
+America/Miquelon;42
+America/Moncton;18
+America/Monterrey;17
+America/Montevideo;43
+America/Montreal;31
+America/Montserrat;12
+America/Nassau;31
+America/New_York;31
+America/Nipigon;31
+America/Nome;11
+America/Noronha;44
+America/North_Dakota/Beulah;17
+America/North_Dakota/Center;17
+America/North_Dakota/New_Salem;17
+America/Nuuk;35
+America/Ojinaga;17
+America/Panama;16
+America/Pangnirtung;31
+America/Paramaribo;45
+America/Phoenix;27
+America/Port-au-Prince;31
+America/Port_of_Spain;12
+America/Porto_Acre;33
+America/Porto_Velho;19
+America/Puerto_Rico;12
+America/Punta_Arenas;26
+America/Rainy_River;46
+America/Rankin_Inlet;17
+America/Recife;13
+America/Regina;47
+America/Resolute;17
+America/Rio_Branco;33
+America/Rosario;14
+America/Santa_Isabel;34
+America/Santarem;13
+America/Santiago;48
+America/Santo_Domingo;12
+America/Sao_Paulo;13
+America/Scoresbysund;35
+America/Shiprock;21
+America/Sitka;11
+America/St_Barthelemy;12
+America/St_Johns;49
+America/St_Kitts;12
+America/St_Lucia;12
+America/St_Thomas;12
+America/St_Vincent;12
+America/Swift_Current;47
+America/Tegucigalpa;17
+America/Thule;18
+America/Thunder_Bay;31
+America/Tijuana;34
+America/Toronto;31
+America/Tortola;12
+America/Vancouver;50
+America/Virgin;12
+America/Whitehorse;29
+America/Winnipeg;46
+America/Yakutat;11
+America/Yellowknife;32
+Antarctica/Casey;51
+Antarctica/Davis;52
+Antarctica/DumontDUrville;53
+Antarctica/Macquarie;54
+Antarctica/Mawson;55
+Antarctica/McMurdo;56
+Antarctica/Palmer;57
+Antarctica/Rothera;58
+Antarctica/South_Pole;56
+Antarctica/Syowa;59
+Antarctica/Troll;60
+Antarctica/Vostok;61
+Arctic/Longyearbyen;2
+Asia/Aden;62
+Asia/Almaty;63
+Asia/Amman;64
+Asia/Anadyr;65
+Asia/Aqtau;63
+Asia/Aqtobe;63
+Asia/Ashgabat;66
+Asia/Ashkhabad;66
+Asia/Atyrau;63
+Asia/Baghdad;67
+Asia/Bahrain;62
+Asia/Baku;68
+Asia/Bangkok;69
+Asia/Barnaul;70
+Asia/Beirut;5
+Asia/Bishkek;71
+Asia/Brunei;72
+Asia/Calcutta;73
+Asia/Chita;74
+Asia/Choibalsan;75
+Asia/Chongqing;76
+Asia/Chungking;76
+Asia/Colombo;73
+Asia/Dacca;77
+Asia/Damascus;64
+Asia/Dhaka;77
+Asia/Dili;78
+Asia/Dubai;79
+Asia/Dushanbe;80
+Asia/Famagusta;5
+Asia/Gaza;5
+Asia/Harbin;76
+Asia/Hebron;5
+Asia/Ho_Chi_Minh;69
+Asia/Hong_Kong;81
+Asia/Hovd;82
+Asia/Irkutsk;83
+Asia/Istanbul;84
+Asia/Jakarta;85
+Asia/Jayapura;86
+Asia/Jerusalem;87
+Asia/Kabul;88
+Asia/Kamchatka;65
+Asia/Karachi;89
+Asia/Kashgar;90
+Asia/Kathmandu;91
+Asia/Katmandu;91
+Asia/Khandyga;74
+Asia/Kolkata;73
+Asia/Krasnoyarsk;70
+Asia/Kuala_Lumpur;92
+Asia/Kuching;92
+Asia/Kuwait;62
+Asia/Macao;76
+Asia/Macau;76
+Asia/Magadan;93
+Asia/Makassar;94
+Asia/Manila;95
+Asia/Muscat;79
+Asia/Nicosia;5
+Asia/Novokuznetsk;70
+Asia/Novosibirsk;70
+Asia/Omsk;96
+Asia/Oral;63
+Asia/Phnom_Penh;69
+Asia/Pontianak;85
+Asia/Pyongyang;97
+Asia/Qatar;62
+Asia/Qostanay;63
+Asia/Qyzylorda;63
+Asia/Rangoon;98
+Asia/Riyadh;62
+Asia/Saigon;69
+Asia/Sakhalin;93
+Asia/Samarkand;99
+Asia/Seoul;100
+Asia/Shanghai;76
+Asia/Singapore;101
+Asia/Srednekolymsk;93
+Asia/Taipei;102
+Asia/Tashkent;99
+Asia/Tbilisi;103
+Asia/Tehran;104
+Asia/Tel_Aviv;87
+Asia/Thimbu;105
+Asia/Thimphu;105
+Asia/Tokyo;106
+Asia/Tomsk;70
+Asia/Ujung_Pandang;94
+Asia/Ulaanbaatar;75
+Asia/Ulan_Bator;75
+Asia/Urumqi;90
+Asia/Ust-Nera;107
+Asia/Vientiane;69
+Asia/Vladivostok;107
+Asia/Yakutsk;74
+Asia/Yangon;98
+Asia/Yekaterinburg;108
+Asia/Yerevan;109
+Atlantic/Azores;110
+Atlantic/Bermuda;18
+Atlantic/Canary;111
+Atlantic/Cape_Verde;112
+Atlantic/Faeroe;111
+Atlantic/Faroe;111
+Atlantic/Jan_Mayen;2
+Atlantic/Madeira;111
+Atlantic/Reykjavik;0
+Atlantic/South_Georgia;113
+Atlantic/St_Helena;0
+Atlantic/Stanley;114
+Australia/ACT;54
+Australia/Adelaide;115
+Australia/Brisbane;54
+Australia/Broken_Hill;115
+Australia/Canberra;54
+Australia/Currie;54
+Australia/Darwin;115
+Australia/Eucla;116
+Australia/Hobart;54
+Australia/LHI;117
+Australia/Lindeman;54
+Australia/Lord_Howe;117
+Australia/Melbourne;54
+Australia/North;115
+Australia/NSW;54
+Australia/Perth;118
+Australia/Queensland;54
+Australia/South;115
+Australia/Sydney;54
+Australia/Tasmania;54
+Australia/Victoria;54
+Australia/West;118
+Australia/Yancowinna;115
+Brazil/Acre;33
+Brazil/DeNoronha;44
+Brazil/East;13
+Brazil/West;19
+Canada/Atlantic;18
+Canada/Central;46
+Canada/Eastern;31
+Canada/Mountain;32
+Canada/Newfoundland;49
+Canada/Pacific;50
+Canada/Saskatchewan;47
+Canada/Yukon;29
+CET;2
+Chile/Continental;48
+Chile/EasterIsland;119
+CST6CDT;17
+Cuba;38
+EET;5
+Egypt;5
+Eire;120
+EST;16
+EST5EDT;31
+Etc/GMT;121
+Etc/GMT+0;121
+Etc/GMT+1;122
+Etc/GMT+10;123
+Etc/GMT+11;124
+Etc/GMT+12;125
+Etc/GMT+2;126
+Etc/GMT+3;57
+Etc/GMT+4;127
+Etc/GMT+5;128
+Etc/GMT+6;129
+Etc/GMT+7;130
+Etc/GMT+8;131
+Etc/GMT+9;132
+Etc/GMT-0;121
+Etc/GMT-1;133
+Etc/GMT-10;134
+Etc/GMT-11;135
+Etc/GMT-12;136
+Etc/GMT-13;137
+Etc/GMT-14;138
+Etc/GMT-2;139
+Etc/GMT-3;140
+Etc/GMT-4;141
+Etc/GMT-5;142
+Etc/GMT-6;143
+Etc/GMT-7;144
+Etc/GMT-8;145
+Etc/GMT-9;146
+Etc/GMT0;121
+Etc/Greenwich;121
+Etc/UCT;147
+Etc/Universal;147
+Etc/UTC;147
+Etc/Zulu;147
+Europe/Amsterdam;2
+Europe/Andorra;2
+Europe/Astrakhan;148
+Europe/Athens;5
+Europe/Belfast;149
+Europe/Belgrade;2
+Europe/Berlin;2
+Europe/Bratislava;2
+Europe/Brussels;2
+Europe/Bucharest;5
+Europe/Budapest;2
+Europe/Busingen;2
+Europe/Chisinau;5
+Europe/Copenhagen;2
+Europe/Dublin;120
+Europe/Gibraltar;2
+Europe/Guernsey;149
+Europe/Helsinki;5
+Europe/Isle_of_Man;149
+Europe/Istanbul;84
+Europe/Jersey;149
+Europe/Kaliningrad;5
+Europe/Kiev;5
+Europe/Kirov;150
+Europe/Kyiv;5
+Europe/Lisbon;111
+Europe/Ljubljana;2
+Europe/London;149
+Europe/Luxembourg;2
+Europe/Madrid;2
+Europe/Malta;2
+Europe/Mariehamn;5
+Europe/Minsk;150
+Europe/Monaco;2
+Europe/Moscow;150
+Europe/Nicosia;5
+Europe/Oslo;2
+Europe/Paris;2
+Europe/Podgorica;2
+Europe/Prague;2
+Europe/Riga;5
+Europe/Rome;2
+Europe/Samara;148
+Europe/San_Marino;2
+Europe/Sarajevo;2
+Europe/Saratov;148
+Europe/Simferopol;150
+Europe/Skopje;2
+Europe/Sofia;5
+Europe/Stockholm;2
+Europe/Tallinn;5
+Europe/Tirane;2
+Europe/Tiraspol;5
+Europe/Ulyanovsk;148
+Europe/Uzhgorod;5
+Europe/Vaduz;2
+Europe/Vatican;2
+Europe/Vienna;2
+Europe/Vilnius;5
+Europe/Volgograd;150
+Europe/Warsaw;2
+Europe/Zagreb;2
+Europe/Zaporozhye;5
+Europe/Zurich;2
+GB;149
+GB-Eire;149
+GMT;121
+GMT+0;121
+GMT-0;121
+GMT0;121
+Greenwich;121
+Hongkong;81
+HST;151
+Iceland;0
+Indian/Antananarivo;1
+Indian/Chagos;152
+Indian/Christmas;153
+Indian/Cocos;154
+Indian/Comoro;1
+Indian/Kerguelen;155
+Indian/Mahe;156
+Indian/Maldives;157
+Indian/Mauritius;158
+Indian/Mayotte;1
+Indian/Reunion;159
+Iran;104
+Israel;87
+Jamaica;31
+Japan;106
+Kwajalein;160
+Libya;5
+MET;2
+Mexico/BajaNorte;34
+Mexico/BajaSur;39
+Mexico/General;17
+MST;27
+MST7MDT;21
+Navajo;21
+NZ;56
+NZ-CHAT;161
+Pacific/Apia;162
+Pacific/Auckland;56
+Pacific/Bougainville;135
+Pacific/Chatham;161
+Pacific/Chuuk;163
+Pacific/Easter;119
+Pacific/Efate;164
+Pacific/Enderbury;165
+Pacific/Fakaofo;166
+Pacific/Fiji;167
+Pacific/Funafuti;168
+Pacific/Galapagos;169
+Pacific/Gambier;170
+Pacific/Guadalcanal;171
+Pacific/Guam;172
+Pacific/Honolulu;151
+Pacific/Johnston;151
+Pacific/Kanton;165
+Pacific/Kiritimati;173
+Pacific/Kosrae;174
+Pacific/Kwajalein;160
+Pacific/Majuro;160
+Pacific/Marquesas;175
+Pacific/Midway;176
+Pacific/Nauru;177
+Pacific/Niue;178
+Pacific/Norfolk;179
+Pacific/Noumea;180
+Pacific/Pago_Pago;176
+Pacific/Palau;181
+Pacific/Pitcairn;182
+Pacific/Pohnpei;183
+Pacific/Ponape;183
+Pacific/Port_Moresby;184
+Pacific/Rarotonga;185
+Pacific/Saipan;172
+Pacific/Samoa;176
+Pacific/Tahiti;186
+Pacific/Tarawa;187
+Pacific/Tongatapu;188
+Pacific/Truk;163
+Pacific/Wake;189
+Pacific/Wallis;190
+Pacific/Yap;163
+Poland;2
+Portugal;111
+PRC;76
+PST8PDT;34
+ROC;102
+ROK;100
+Singapore;101
+Turkey;84
+UCT;147
+Universal;147
+US/Alaska;11
+US/Aleutian;10
+US/Arizona;27
+US/Central;17
+US/East-Indiana;31
+US/Eastern;31
+US/Hawaii;151
+US/Indiana-Starke;17
+US/Michigan;31
+US/Mountain;21
+US/Pacific;34
+US/Samoa;176
+UTC;147
+W-SU;150
+WET;111
+Zulu;147

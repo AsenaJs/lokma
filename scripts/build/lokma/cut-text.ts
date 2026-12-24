@@ -111,6 +111,35 @@ function isNameOfMethod(text: string, start: number, end: number): boolean {
   return text[at] === "{" && !text.slice(Math.max(0, start - 9), start).endsWith("function ");
 }
 
+/** Whether the text has a regular expression between slashes. A text that looks like one counts too. */
+export function hasRegularExpression(text: string): boolean {
+  const behindOperator = /(?:^|[(,=:[!&|?{};+%~^<>-]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|new|yield|await))\s*\/(?![*/])/;
+  const behindCondition = /\)\s*\/(?![*/\s])[^/\n]*\/[a-z]*\.(?:test|exec)\b/;
+  return behindOperator.test(text) || behindCondition.test(text);
+}
+
+/**
+ * The places in a table of virtual methods that machine code of x64 may call, as distances from its first method: what a
+ * `call` or `jmp` through memory adds to a register, and where the code calls a register, also what a `mov` adds. The bytes
+ * are not read as instructions, so there can be places among them that no instruction has, but none is missing.
+ */
+export function methodsCalledIn(code: Uint8Array): Set<number> {
+  const found = new Set<number>();
+  const view = new DataView(code.buffer, code.byteOffset, code.byteLength);
+  const callsRegister = code.some((byte, at) => byte === 0xff && [0xd0, 0xe0].includes((code[at + 1] ?? 0) & 0xf8));
+  for (let at = 0; at + 1 < code.length; at++) {
+    const mode = code[at + 1]!;
+    const operation = (mode >> 3) & 7;
+    const isJump = code[at] === 0xff && (operation === 2 || operation === 4);
+    if (!isJump && !(callsRegister && code[at] === 0x8b)) continue;
+    const place = at + 2 + ((mode & 7) === 4 ? 1 : 0);
+    if (mode >> 6 === 0) found.add(0);
+    if (mode >> 6 === 1 && place < code.length) found.add(view.getInt8(place));
+    if (mode >> 6 === 2 && place + 4 <= code.length) found.add(view.getInt32(place, true));
+  }
+  return found;
+}
+
 const holders = "process|Bun|console";
 
 const givenToName =
