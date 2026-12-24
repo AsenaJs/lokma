@@ -339,36 +339,50 @@ pub(crate) fn apply_api_defaults(
 }
 
 /// The languages of `--trim-locales`. A template keeps them all, and an executable without the data of ICU has none to cut.
-/// The tables are where this `bun` has them: a build from another one fails at the first table that is none.
+/// A `bun` that was trimmed itself and has no languages cannot say where they are.
 pub(crate) fn keep_languages_only(request: &TrimRequest, plan: &mut TrimPlan) -> Result<(), bun_trim::TrimError> {
-    use bun_trim::{Removal, TrimRequestError};
+    use bun_trim::{Removal, UnsupportedReason};
 
-    unsafe extern "C" {
-        static Bun__removableFeatureState: u8;
-    }
     let Some(tags) = &request.locales else {
         return Ok(());
     };
     if request.is_template || plan.removal_of(Feature::IntlLanguages) != Removal::Present {
         return Ok(());
     }
+    let kept = bun_removable_features::call_removable_or!(
+        IntlLanguages,
+        Abort,
+        { Err(UnsupportedReason::AlreadyTrimmed.into()) },
+        find_kept_languages,
+        tags
+    )?;
+    plan.keep_languages_only(kept);
+    Ok(())
+}
+
+/// The tables are where this `bun` has them: a build from another one fails at the first table that is none. Every program
+/// with `Bun.build` has this function, and without the guard at its call it would hold the data of all languages.
+#[inline(never)]
+fn find_kept_languages(tags: &[Box<[u8]>]) -> Result<bun_trim::KeptLanguages, bun_trim::TrimError> {
+    unsafe extern "C" {
+        static Bun__removableFeatureState: u8;
+    }
     let mut codes = Vec::new();
     for tag in tags {
         let of_tag = lokma_cut::codes_of_tag(tag);
         if !of_tag.iter().any(|code| bun_icu::has_language(*code)) {
-            return Err(TrimRequestError::UnknownLocale(tag.clone()).into());
+            return Err(bun_trim::TrimRequestError::UnknownLocale(tag.clone()).into());
         }
         codes.extend(of_tag);
     }
     let state = (&raw const Bun__removableFeatureState).addr();
     let distance = |table: *const u8| table.addr().wrapping_sub(state) as i64;
     let (languages, shared) = bun_icu::tables();
-    plan.keep_languages_only(bun_trim::KeptLanguages {
+    Ok(bun_trim::KeptLanguages {
         codes,
         to_languages: distance(languages),
         to_shared: distance(shared),
-    });
-    Ok(())
+    })
 }
 
 /// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux x64 alone.
