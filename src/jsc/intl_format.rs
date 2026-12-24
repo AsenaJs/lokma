@@ -144,11 +144,34 @@ fn format_unit(options: &NumberOptions, text: &[u8]) -> String {
     bun_intl::number::format_number(options, text)
 }
 
-/// The same with the data of ICU.
+/// The same with the data of ICU. The guard is outside of the one of ICU: a function that is always there and calls ICU by
+/// itself would keep all its data in every program.
 #[inline(never)]
-fn format_unit_with_icu(options: &NumberOptions, value: Value<'_>) -> Result<Formatted, Failed> {
+fn format_unit_with_icu(language: &[u8], options: &NumberOptions, value: Value<'_>) -> Option<Result<Formatted, Failed>> {
     bun_removable_features::removable_definition!(IntlUnits, format_unit_with_icu);
-    lokma::number::format(options, value, false)
+    languages::ask_icu(language, || lokma::number::format(options, value, false))
+}
+
+/// An answer of `lokma::ask`, or `None` if ICU or the language was left out.
+type Answer = Option<Option<Vec<u16>>>;
+
+#[inline(never)]
+fn ask_for_name(language: &[u8], texts: &[&[u16]]) -> Answer {
+    bun_removable_features::removable_definition!(IntlDisplayNames, ask_for_name);
+    languages::ask_icu(language, || lokma::ask::ask(lokma::ask::NAME, texts))
+}
+
+#[inline(never)]
+fn ask_for_segments(language: &[u8], texts: &[&[u16]]) -> Answer {
+    bun_removable_features::removable_definition!(IntlSegmenter, ask_for_segments);
+    languages::ask_icu(language, || lokma::ask::ask(lokma::ask::SEGMENT, texts))
+}
+
+/// Lists, plurals and relative times.
+#[inline(never)]
+fn ask_for_words(question: u8, language: &[u8], texts: &[&[u16]]) -> Answer {
+    bun_removable_features::removable_definition!(IntlOther, ask_for_words);
+    languages::ask_icu(language, || lokma::ask::ask(question, texts))
 }
 
 /// What `format_number` writes, as type and text of every part, each followed by a NUL.
@@ -578,10 +601,11 @@ unsafe extern "C" fn Bun__intlFormatNumber(
     if !is_own_number(options) {
         let language = languages::language_of_locale(options.locale);
         let value = value(text, is_double.into(), 0);
-        let Some(result) = languages::ask_icu(language, || match options.style {
-            bun_intl::number::STYLE_UNIT => format_unit_with_icu(options, value),
-            _ => lokma::number::format(options, value, false),
-        }) else {
+        let result = match options.style {
+            bun_intl::number::STYLE_UNIT => format_unit_with_icu(language, options, value),
+            _ => languages::ask_icu(language, || lokma::number::format(options, value, false)),
+        };
+        let Some(result) = result else {
             return FAILED;
         };
         return unsafe { give_formatted(result, None, out, capacity) };
@@ -675,7 +699,15 @@ unsafe extern "C" fn Bun__intlAsk(
         Some(id) => languages::language_of_locale(id).into(),
         None => languages::language_asked(&first),
     };
-    let Some(Some(answer)) = languages::ask_icu(&language, || lokma::ask::ask(question, &texts)) else {
+    let answer = match question {
+        lokma::ask::NAME => ask_for_name(&language, &texts),
+        lokma::ask::SEGMENT => ask_for_segments(&language, &texts),
+        lokma::ask::PLURAL | lokma::ask::PLURAL_CATEGORIES | lokma::ask::LIST | lokma::ask::RELATIVE => {
+            ask_for_words(question, &language, &texts)
+        }
+        _ => languages::ask_icu(&language, || lokma::ask::ask(question, &texts)),
+    };
+    let Some(Some(answer)) = answer else {
         return FAILED;
     };
     if question == lokma::ask::RESOLVE {

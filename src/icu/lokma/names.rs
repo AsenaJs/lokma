@@ -41,9 +41,7 @@ thread_local! {
 }
 
 /// The name of `code`, or `None` if the data have none. `width` is `long`, `short` or `narrow` as 0 to 2.
-#[inline(never)]
 pub fn name(id: u32, kind: u8, width: u8, is_dialect: bool, code: &[u8]) -> Result<Option<Vec<u16>>, Failed> {
-    bun_removable_features::removable_definition!(IntlDisplayNames, name);
     run(|| {
         let entry = locale::entry(id).ok_or(U_UNSUPPORTED_ERROR)?;
         let found = match kind {
