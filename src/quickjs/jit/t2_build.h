@@ -1596,7 +1596,7 @@ static void t2_read_switches_once(void)
     if (log)
         t2_log = fopen(log, "a");
     if (calls && !strcmp(calls, "all")) {
-        t2_translates_all = true;
+        t2_enabled = t2_translates_all = true;
         t2_calls_before = 1;
     } else if (calls) {
         t2_enabled = atoi(calls) != 0;
