@@ -3,3 +3,4 @@ fetch-that-offers-http2	a74.ts	servers.ts	74	same	P2	--compile-exec-argv=--exper
 serve-by-exports	a75.ts	ask-tls.ts	82	same	-	--minify --splitting
 listen-by-an-export	a78.ts	-	109	same	-	--minify --splitting
 environment-by-an-import	a77.ts	-	-	same	-	--minify
+fetch-that-offers-http2-in-quotes	a74.ts	servers.ts	74	red:same	P2	'--compile-exec-argv="--experimental-http2-fetch"'

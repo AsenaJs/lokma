@@ -150,12 +150,12 @@ impl Words {
         }
     }
 
-    /// What `--compile-exec-argv` asks for: the reader of options, and what some of them start before the program.
-    pub fn add_run_options(&mut self, argv: &[u8]) {
+    /// What `--compile-exec-argv` asks for: the reader of options, and what some of them start before the program. `argv` has
+    /// the options as the start splits them, which reads quotation marks and backslashes.
+    pub fn add_run_options(&mut self, argv: &[Vec<u8>]) {
         self.add(b"build:", b"options");
         for (option, prefix, name) in STARTS_WITH_OPTION {
-            let mut written = argv.split(u8::is_ascii_whitespace);
-            if written.any(|word| word.starts_with(option)) {
+            if argv.iter().any(|word| word.starts_with(option)) {
                 self.add(prefix, name);
             }
         }
@@ -783,7 +783,8 @@ mod tests {
     fn an_option_that_connects_brings_its_client() {
         let words = |argv: &[u8]| {
             let mut words = Words::default();
-            words.add_run_options(argv);
+            let argv: Vec<_> = argv.split(|byte| *byte == b' ').map(<[u8]>::to_vec).collect();
+            words.add_run_options(&argv);
             words.finish().unwrap().words
         };
         let fetch = b"g:fetch".to_vec();

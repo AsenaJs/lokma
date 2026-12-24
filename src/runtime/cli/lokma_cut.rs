@@ -162,8 +162,8 @@ fn make_runtime(
                     format!("--keep={name} names nothing that can be left out")
                 })?);
             }
-            if options.compile_exec_argv.is_some() {
-                words.add_run_options(options.compile_exec_argv.as_deref().unwrap_or_default());
+            if let Some(argv) = &options.compile_exec_argv {
+                words.add_run_options(&super::startup_options::split_option_words(argv));
             }
             let needs = match words.finish() {
                 Ok(needs) => needs,

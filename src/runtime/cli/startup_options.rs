@@ -137,6 +137,9 @@ impl UnusableOption {
             }
         }
         let reason: &[u8] = match self.obstacle {
+            Obstacle::FeatureRemoved if bun_removable_features::is_cut() => {
+                b" because the feature it needs was left out of this executable"
+            }
             Obstacle::FeatureRemoved => b" because --trim removed the feature it needs",
             Obstacle::NoCommandLine => b" because it doesn't include the Bun command line. Run bun instead",
             Obstacle::BuiltWithoutFunctionSource => {
