@@ -1246,6 +1246,7 @@ static void replace_leaves_out_only_what_nobody_sees(void)
     CHECK(replaces_plainly("'bench'", "/b/g", "'c'"));
     CHECK(!replaces_plainly("'bench'", "/x/g", "'1234567$'") && !replaces_plainly("'bench'", "/x/g", "'12345678$'") && !replaces_plainly("'bench'", "/x/g", "'$'") && !replaces_plainly("'bench'", "/x/g", "'\\u20ac$'"));
     CHECK(replaces_plainly("'bench'", "/x/g", "'12345678'") && replaces_plainly("'bench'", "/x/g", "'123456789'") && replaces_plainly("'bench'", "/x/g", "''"));
+    CHECK(holds("/[a-]*(?:\\b|$)/.exec('a-a-;')[0] === 'a-a' && /[a-]*(?:$|\\b)/.exec('a-a-;')[0] === 'a-a' && /[a-]*(?:$|(?=-))/.exec('a-a-;')[0] === 'a-a'"));
     CHECK(holds("'aXbX'.replace(/X/g, '[$&]') === 'a[X]b[X]' && 'aXbX'.replace(/X/g, '123456789$&') === 'a123456789Xb123456789X'"));
     CHECK(holds("'X'.replace(/X/g, '') === '' && 'aX'.replace(/X/g, '-') === 'a-' && 'Xa'.replace(/X/g, '-') === '-a' && 'XX'.replace(/X/g, '--') === '----' && ''.replace(/X/g, '-') === ''"));
     CHECK(holds("'a\\xffb'.replace(/\\xff/g, '-') === 'a-b' && 'a\\0b'.replace(/\\0/g, '-') === 'a-b' && 'ab'.replace(/\\u0162/g, '-') === 'ab' && '\\u0162b'.replace(/b/g, '-') === '\\u0162-'"));
@@ -2075,6 +2076,12 @@ static void a_search_finds_the_first_place(void)
 #endif
     CHECK(holds("sources.every(source => ['', 'i', 'ms', 'iu', 'v'].every(flags => texts.every(text => same(source, flags, text))))"));
     CHECK(holds("['\\\\p{Lu}+', '\\\\u{1f600}+a', '[\\\\u{1f600}-\\\\u{1f64f}]', '[^\\\\u{1f600}]+'].every(source => ['u', 'iu', 'v', 'iv'].every(flags => texts.every(text => same(source, flags, text))))"));
+    js("texts = ['\\u4f60\\u597d\\u0431\\u0411x', '\\u0431\\u0432 \\u0411\\u4f60!', '\\uffff\\ufffe\\u4f60', '\\ud83d\\ude00\\ud83d\\ude80\\u4f60a', '\\ude00\\ud83d\\u0431', '\\u212a\\u017f\\u0411\\u0431', '\\u2028\\u3000\\ufeff\\u4f60', '\\u4f60\\u0431'.repeat(9) + '1']; undefined");
+    CHECK(holds("['[\\\\p{L}]+', '[^\\\\p{L}]+', '[\\\\p{L}\\\\p{N}_]+$', '[\\\\p{Lu}]+x', '((\\\\p{Lu})x)', '[\\\\p{Script=Han}]*\\\\s', '[\\\\p{Emoji_Presentation}]+', '[\\\\u{ffff}-\\\\u{1f600}]+', '[^\\\\u{10000}-\\\\u{10ffff}]*a']"
+                ".every(source => ['u', 'iu', 'v', 'mu'].every(flags => texts.every(text => same(source, flags, text))))"));
+    CHECK(holds("['[\\\\ufff0-\\\\uffff]+', '[^\\\\ufff0-\\\\uffff]+', '[\\\\ufff0-\\\\ufffe]+', '[a\\\\u0410-\\\\u042f\\\\u4e00-\\\\u9fff]+', '\\\\u0411+', '(\\\\u0411)x', '[\\\\S]+$', '[.]+', '[\\\\ud800-\\\\udbff]+']"
+                ".every(source => ['', 'i', 'u', 'iu', 's'].every(flags => texts.every(text => same(source, flags, text))))"));
+    CHECK(holds("(() => { const long = '\\u4f60\\u0431'.repeat(12000); return /[\\u0400-\\u9fff]+/.exec(long)[0].length === 24000 && /[\\u0100-\\u03ff]/.exec(long + '\\u0101').index === 24000 && /\\p{L}+$/u.test(long); })()"));
     CHECK(holds("(() => { const rx = /a|\\ud83d\\ude00/gu, text = '\\ud83d\\ude00xa'; rx.lastIndex = 1; const got = rx.exec(text); return got.index === 0 && got[0].length === 2; })()"));
     CHECK(holds("['\\n', '\\r', '\\u2028', '\\u2029'].every(end => { const found = new RegExp('[' + end + ']*$', 'm').exec(end.repeat(3) + 'b'); return found.index === 0 && found[0].length === 2; })"));
     js("delete globalThis.same; delete globalThis.slow; delete globalThis.sources; delete globalThis.texts");
@@ -2152,6 +2159,14 @@ static void long_searches_can_be_stopped(void)
         JSValue error = JS_GetException(ctx);
         CHECK(JS_IsUncatchableError(error));
         JS_FreeValue(ctx, error);
+    }
+    static const char *const none[] = { "/[\\u4e00-\\u9fff]/.test(long)", "/\\p{Script=Han}+x/u.test(long)", "/(\\u0431)/i.test(long)", "/[\\u4e00-\\u9fff]|\\u20ac/.test(long)" };
+    for (size_t i = 0; i < countof(none); i++) {
+        ctx->interrupt_counter = 1000000;
+        stop_at = -1;
+        polls = 0;
+        JSValue all = JS_Eval(ctx, none[i], strlen(none[i]), "none.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(all) == JS_TAG_BOOL && !JS_VALUE_GET_BOOL(all) && polls == 0);
     }
     JS_SetInterruptHandler(rt, NULL, NULL);
     js("delete globalThis.long; delete globalThis.wide");

@@ -1,6 +1,6 @@
 --- a/libregexp.c
 +++ b/libregexp.c
-@@ -3682,23 +3682,38 @@
+@@ -3793,23 +3793,38 @@
  #ifdef DUMP_EXEC
              printf("unknown opcode pc=%ld\n", pc - 1 - pc_start);
  #endif            
@@ -39,7 +39,7 @@
      s->is_unicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
      s->capture_count = lre_get_capture_count(bc_buf);
      s->cbuf = cbuf;
-@@ -3738,24 +3753,16 @@
+@@ -3850,24 +3865,16 @@
                  capture[0] = (uint8_t *)cptr;
                  ret = lre_exec_backtrack(s, capture, body + 1, cptr);
                  goto done;

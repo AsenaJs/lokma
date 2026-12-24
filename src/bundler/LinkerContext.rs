@@ -1958,6 +1958,7 @@ impl<'a> LinkerContext<'_, 'a> {
                 Format::Cjs => None, // use unbounded global
                 _ => runtime_require_ref,
             },
+            looks_for_missing_modules: crate::lokma_keeps::looks_for_missing_modules(self),
             require_or_import_meta_source: Some(self),
             full_source_map: self.options.full_source_maps,
             input_source_map: self.input_source_map(source_index.get()),
