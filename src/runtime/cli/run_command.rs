@@ -1118,6 +1118,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             return;
         };
         let name = tz.strip_prefix(b":").unwrap_or(tz);
+        let name = bun_jsc::own_zones::name_of_missing_file(name).unwrap_or(name);
         if name.is_empty() || name.starts_with(b"/") || name.starts_with(b"<") {
             return;
         }
@@ -1126,7 +1127,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
                 .set_time_zone(&bun_core::EncodedSlice::from_bytes(name))
         };
         if !set(name) {
-            let _ = set(b"Etc/UTC");
+            let _ = set(b"UTC");
         }
     }
 
@@ -1209,7 +1210,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             crate::run_main::fail_with_build_error(vm);
         }
 
-        if runs_compiled_code {
+        if runs_compiled_code || bun_core::getenv_z(bun_core::zstr!("TZ")).is_some() {
             Self::set_time_zone_from_env(vm);
         }
 
