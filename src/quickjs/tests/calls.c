@@ -175,6 +175,17 @@ static void each_call_takes_its_way(void)
         CHECK(taken[ANSWER] == before[ANSWER] && taken[ENGINE] == before[ENGINE] && taken[OTHER] == before[OTHER] && taken[COMPARED] == before[COMPARED]);
     }
     CHECK(takes(COMPARED, "const of = ['one', {}], once = n => { if (of[0] === of[1]) throw 1; }") >= 100);
+    static const char *const no_number[] = { "undefined", "null", "true", "false", "'one'", "{}", "Symbol()", "1n" };
+    for (size_t i = 0; i < countof(no_number); i++) {
+        char work[256];
+        snprintf(work, sizeof(work), "const v = %s, any = x => { if (x === 1 || x === 2 || x === 3) return 1; }, none = x => { if (x !== 1 && x !== 2) return 1; }, once = n => { if (any(v) || !none(v)) throw 1; }", no_number[i]);
+        CHECK(takes(COMPARED, work) == 0);
+        snprintf(work, sizeof(work), "const v = %s, any = x => x === 1 || x === 2 || x === 3, none = x => x !== 1 && x !== 2 && x !== 3, once = n => { if (any(v) || !none(v)) throw 1; }", no_number[i]);
+        CHECK(takes(COMPARED, work) <= (i < 2 ? 0 : 200));
+        snprintf(work, sizeof(work), "const l = [%s], once = n => { if (l[0] === 1 || l[0] === 2 || !(l[0] !== 3)) throw 1; }", no_number[i]);
+        CHECK(i >= 4 || takes(COMPARED, work) == 0);
+    }
+    CHECK(takes(COMPARED, "const v = 1.5, any = x => x === 1 || x === 2 || x === 3, once = n => { if (any(v)) throw 1; }") >= 300);
     CHECK(takes(ANSWER, "const o = {}, once = n => Array.isArray(o)") >= 100);
     CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
     CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);

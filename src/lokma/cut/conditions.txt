@@ -10,6 +10,7 @@
 #
 # The start sets up what a transpiler would need, and makes none.
 always	^<?bun_bundler::(options_impl|analyze_transpiled_module)::|^<bun_bundler::entry_points::ServerEntryPoint>::generate$
+always	^<bun_bundler::options::ImportSuffix>::find$
 always	^<bun_bundler::transpiler::Transpiler>::prepare\b
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<bun_bundler::transpiler::Transpiler>::|^bun_bundler::transpiler::resolver_bundle_options_subset$
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<?bun_js_parser::defines::|^<bun_js_parser::parser::Runtime::Features>::init_bundler_feature_flags$
@@ -40,9 +41,10 @@ build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.
 build:bunfig build:options	^<?bun_bunfig::(?!error::)
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^<?&?\[?bun_(js_printer|bundler|js_parser)::|^<?bun_runtime::(jsc_hooks::transpile_|api::(js_bundler|js_bundle_completion_task|js_transpiler))|^JSBundlerPlugin__loadAndResolvePluginsForServe$|^bun_jsc\.fetch_without_on_load_plugins$
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^mod:(loadAndResolvePluginsForServe|runSetupFunction)$
+build:bunfig build:options	^<?bun_install_types::NodeLinker::
 never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
-never	^<?bun_runtime::(bake::|test_runner::(?!timers))
+never	^<?bun_runtime::(bake::(?!dev_server::http::(is_allowed_host_header|has_domain_suffix|host_without_port)\b)|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
 never	^lokma_command_line_use$
 never	^<bun_resolver::compiled_program::CompiledProgram>::|^<?bun_standalone_graph::compiled_program::(read|try_read|add_source_directories)\b|bun_jsc::compiled_program::use_image::\{closure
@@ -74,9 +76,9 @@ q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic	^bun_http::h2_client::dispatc
 q:h2 q:http2 m:node:http2	^<?bun_http::h2_client|^<?bun_runtime::api::h2|uWS::Http2
 n:WebSocket m:ws m:undici	^<?bun_runtime::webcore::websocket::|^<?&?\[?bun_http::websocket_client|^bindgen_WebSocket_constructWebSocket\b
 p:Bun.spawn p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process m:node:cluster p:process.send p:Bun.Terminal p:Bun.cron p:Bun.openInEditor p:process.disconnect p:process.connected p:process.channel p:Bun.WebView	^<?bun_runtime::api::(bun_subprocess|js_bun_spawn_bindings|subprocess)|^<?bun_runtime::ipc::|^<?&?\[?bun_spawn::
-g:structuredClone g:postMessage g:MessageChannel g:Worker g:BroadcastChannel m:node:worker_threads m:node:v8 i:bun:jsc q:ipc q:serialization q:detail p:process.send	^<?bun_jsc::webcore::structured_clone
-q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici m:node:crypto q:cert q:certFile q:keyFile	^X509(?!_ALGOR)|bssl::X509(?!_ALGOR)|^<?bun_runtime::api::bun_x509
-q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici q:cert q:certFile q:keyFile	^us_(internal_)?ssl|^us_cert|^us_credential|^us_x509|^us_new_store|^us_bundled|^<?bun_http::ssl_config::|^<?bun_runtime::api::bun_(secure_context|ssl_context_cache|x509)|uWS::TemplatedApp<true>|uWS::HttpContext<true>|uWS::HttpResponse<true>|^bun_runtime::socket::bundled_root_certs|bun_uws::ssl_wrapper|^SSL_|^X509(?!_ALGOR)|^ssl_|bssl::(ssl|SSL|tls|dtls|X509)
+g:structuredClone g:postMessage g:MessageChannel g:Worker g:BroadcastChannel m:node:worker_threads m:node:v8 i:bun:jsc q:ipc q:serialization q:detail p:process.send p:Bun.Transpiler	^<?bun_jsc::webcore::structured_clone
+q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici m:node:crypto q:cert q:certFile q:keyFile q:caFile q:passphrase q:ciphers q:serverName q:rejectUnauthorized m:node:quic	^X509(?!_ALGOR)|bssl::X509(?!_ALGOR)|^<?bun_runtime::api::bun_x509
+q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici q:cert q:certFile q:keyFile q:caFile q:passphrase q:ciphers q:serverName q:rejectUnauthorized m:node:quic	^us_(internal_)?ssl|^us_cert|^us_credential|^us_x509|^us_new_store|^us_bundled|^<?bun_http::ssl_config::|^<?bun_runtime::api::bun_(secure_context|ssl_context_cache|x509)|uWS::TemplatedApp<true>|uWS::HttpContext<true>|uWS::HttpResponse<true>|^bun_runtime::socket::bundled_root_certs|bun_uws::ssl_wrapper|^SSL_|^X509(?!_ALGOR)|^ssl_|bssl::(ssl|SSL|tls|dtls|X509)
 always	^bun_http::(async_http::breaks_header_line|http_thread::shutdown_for_exit)$
 g:fetch n:WebSocket p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client m:ws m:undici	^<?&?\[?bun_http::
 g:ReadableStream g:WritableStream g:TransformStream g:Response g:Request g:Blob g:File g:fetch g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream p:Bun.file p:Bun.stdin p:Bun.serve p:Bun.spawn p:Bun.readableStreamToText m:node:stream m:node:stream/web m:node:fs p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:Bun.write p:Bun.stdout p:Bun.stderr p:Bun.ArrayBufferSink p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles g:HTMLRewriter m:undici m:node:buffer	^streams_|^lk_streams|^ReadableStream__|^jsFunctionReadableStream|bun_runtime::webcore::(streams|readable_stream|byte_stream|file_reader|sink|file_sink)
@@ -113,4 +115,4 @@ m:node:net m:node:tls q:trace_events q:createTracing m:node:http m:node:https m:
 g:Worker n:Worker i:worker_threads m:node:worker_threads	^<bun_jsc::web_worker::(WorkerThread|WebWorker)>::|^<bun_jsc::webcore::worker::Worker>::|^<*bun_jsc::webcore::worker_mailbox::|^bun_jsc::web_worker::(resolve_entry_point_specifier|on_unhandled_rejection)$|^<bun_jsc::webcore::dom_context::WeakDomContext>::with_scope::<.*bun_jsc::webcore::worker::|::__rust_begin_short_backtrace::<<bun_jsc::web_worker::
 g:Worker w:MessageChannel i:worker_threads m:node:v8 m:node:inspector	^mod:node:worker_threads
 g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)
-p:Bun.serve m:node:fs/watch q:watch q:watchFile	^mod:internal:fs/watch$
+q:watch p:Bun.serve m:node:fs/watch q:watchFile	^mod:internal:fs/watch$

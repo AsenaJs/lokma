@@ -8,6 +8,7 @@ export const TextEncoderEncodeIntoResult = b.dictionary({ read: b.usize, written
 
 export const TextEncoder = b.class({
   rustPath: "crate::webcore::TextEncoder",
+  removable: "TextEncoder",
   webIDL: true,
   construct: {},
   proto: {

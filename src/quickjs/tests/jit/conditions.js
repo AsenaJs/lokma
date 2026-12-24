@@ -105,6 +105,18 @@ check("a loop that ends with a bit", often(n => { let turns = 0; do { turns++; n
 const asksBit = Function("return a => { if (a & 4) return 1; return 2; }")(), stacks = new Set();
 for (let i = 0; i < 60; i++) try { asksBit(1n); } catch (error) { stacks.add(error.stack); }
 check("a bit that throws, its place in the interpreter and in machine code", stacks.size + typeof [...stacks][0], "1string");
+const whole = {
+  "one of three": [x => x === 4 || x === 5 || x === 6, x => [4, 5, 6].includes(x)],
+  "none of three": [x => x !== 4 && x !== 5 && x !== 6, x => ![4, 5, 6].includes(x)],
+  "one of three, asked": [x => { if (x === 4 || x === 5 || x === 6) return true; return false; }, x => [4, 5, 6].includes(x)],
+  "none of three, asked": [x => { if (x !== 4 && x !== 5 && x !== 6) return true; return false; }, x => ![4, 5, 6].includes(x)],
+  "nothing or one": [x => x === 0 || x === 1, x => [0, 1].includes(x)],
+  "of a list": [x => [x][0] === 5 || [x][0] === 6 || !([x][0] !== 0), x => [0, 5, 6].includes(x)],
+  "of a text that dies": [x => `${typeof x}${[x].length}` === 5 || typeof x === 5, () => false],
+};
+const doubles = new Float64Array([5, 0, -0, 1, 7, 5.5]);
+for (const name in whole)
+  for (const x of [...numbers, ...doubles, Math.sqrt(36), 5, 6, Infinity, "5", 5n, 2n ** 70n, [5], new Number(5), "k".repeat(40) + "5"]) check(`${name} ${typeof x} ${String(x)}`, often(whole[name][0], x), whole[name][1](x));
 const many = Function("x", "y", `const all = []; ${Array.from({ length: 50 }, (_, i) => `all.push(x === ${i} || y, x !== ${i} && y);`).join(" ")} return all.join();`);
 const manyOf = (x, y) => Array.from({ length: 50 }, (_, i) => (x === i ? [true, false] : [y, y])).join();
 for (const x of [0, 7, 49, 50, "7"]) check(`more ends than there is room for, ${typeof x} ${x}`, often(many, x, 5), manyOf(x, 5));
