@@ -71,7 +71,7 @@ try {
     add(values.binary, "bin/lokma", 0o755);
     write(
       "README.md",
-      `# ${name}\n\nThe program of [lokma](https://www.npmjs.com/package/lokma) for ${title}. Do not install this package by itself: \`npm install lokma\` picks it.\n`,
+      `# ${name}\n\nThe program of Lokma for ${title}. Do not install this package by itself: the main package of Lokma picks it.\n`,
     );
     write(
       "package.json",
