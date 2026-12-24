@@ -42,7 +42,7 @@ const copyProps = (src, dest) => {
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     if (!ObjectPrototypeHasOwnProperty(dest, key)) {
-      Reflect.defineProperty(dest, key, { __proto__: null, ...Reflect.getOwnPropertyDescriptor(src, key) });
+      Reflect.defineProperty(dest, key, Reflect.getOwnPropertyDescriptor(src, key));
     }
   }
 };
@@ -77,7 +77,7 @@ const makeSafe = (unsafe, safe) => {
           };
         }
       }
-      Reflect.defineProperty(safePrototype, key, { __proto__: null, ...desc });
+      Reflect.defineProperty(safePrototype, key, desc);
     }
   } else copyProps(unsafePrototype, safePrototype);
   copyProps(unsafe, safe);
