@@ -106,6 +106,7 @@ LkValue createBunObject(JSContext *ctx);
 LkValue createProcessObject(JSContext *ctx);
 LkValue ProcessBindingConstants__create(JSContext *ctx);
 LkValue CryptoObject__create(JSContext *ctx);
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep);
 LkValue createJSDOMFileConstructor(JSContext *ctx);
 uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void);
 JSContext *lk_node_vm_create_shadow(JSContext *from);
@@ -2129,15 +2130,46 @@ static JSValue vm_create_stylize_with_color(JSContext *ctx)
     return stylize;
 }
 
+static _Atomic bool vm_has_bun, vm_has_file, vm_has_crypto;
+
+/// Each of these says that an object of a realm is there. A cut leaves the function out together with the object, and what
+/// stands in its place does nothing (`scripts/build/lokma/cut-rules.ts`). Each writes to a variable of its own, so that no
+/// other function has its code.
+__attribute__((noinline)) void lk_bun_object_use(void)
+{
+    atomic_store_explicit(&vm_has_bun, true, memory_order_relaxed);
+}
+
+__attribute__((noinline)) void lk_file_class_use(void)
+{
+    atomic_store_explicit(&vm_has_file, true, memory_order_relaxed);
+}
+
+__attribute__((noinline)) void lk_crypto_use(void)
+{
+    atomic_store_explicit(&vm_has_crypto, true, memory_order_relaxed);
+}
+
+/// An object of a realm that a cut can leave out. A program that comes to it by another way than its name, as by
+/// `this.crypto` in a text that `node:vm` runs, gets an error that it can catch.
+static JSValue vm_take_if_there(JSContext *ctx, void (*use)(void), _Atomic bool *is_there, LkValue (*create)(JSContext *ctx), const char *name, const char *keep)
+{
+    use();
+    if (atomic_load_explicit(is_there, memory_order_relaxed))
+        return vm_take(ctx, create);
+    (void)Lokma__throwForPart(ctx, name, keep);
+    return JS_EXCEPTION;
+}
+
 static JSValue vm_create_object(JSContext *ctx, LkRealmObject object)
 {
     switch (object) {
     case LK_REALM_BUN:
-        return vm_take(ctx, createBunObject);
+        return vm_take_if_there(ctx, lk_bun_object_use, &vm_has_bun, createBunObject, "Bun", "g:Bun");
     case LK_REALM_FILE:
-        return vm_take(ctx, createJSDOMFileConstructor);
+        return vm_take_if_there(ctx, lk_file_class_use, &vm_has_file, createJSDOMFileConstructor, "File", "g:File");
     case LK_REALM_CRYPTO:
-        return vm_take(ctx, CryptoObject__create);
+        return vm_take_if_there(ctx, lk_crypto_use, &vm_has_crypto, CryptoObject__create, "crypto", "g:crypto");
     case LK_REALM_NAVIGATOR:
         return vm_create_navigator(ctx);
     case LK_REALM_PERFORMANCE: {

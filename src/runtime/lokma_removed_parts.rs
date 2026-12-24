@@ -44,6 +44,7 @@ unsafe extern "C" {
 
 static HAS_TLS: AtomicBool = AtomicBool::new(false);
 static HAS_PACKERS: AtomicBool = AtomicBool::new(false);
+static HAS_SOURCE_MAPS: AtomicBool = AtomicBool::new(false);
 
 /// Says that TLS is there. A cut leaves this function out together with it, and what stands in its place does nothing
 /// (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
@@ -60,6 +61,13 @@ extern "C" fn lokma_packers_use() {
     HAS_PACKERS.store(true, Ordering::Relaxed);
 }
 
+/// The same for the reader of source maps.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_source_maps_use() {
+    HAS_SOURCE_MAPS.store(true, Ordering::Relaxed);
+}
+
 /// A part that an option can ask for whose name or value comes out of data, so that the build does not see it.
 #[derive(Clone, Copy)]
 pub(crate) enum PartOfOptions {
@@ -69,6 +77,8 @@ pub(crate) enum PartOfOptions {
     Tls,
     /// `compress` of `fetch`.
     Compress,
+    /// `SourceMap` of `node:module`, by a name out of data.
+    SourceMaps,
 }
 
 impl PartOfOptions {
@@ -83,6 +93,10 @@ impl PartOfOptions {
                 lokma_packers_use();
                 HAS_PACKERS.load(Ordering::Relaxed)
             }
+            Self::SourceMaps => {
+                lokma_source_maps_use();
+                HAS_SOURCE_MAPS.load(Ordering::Relaxed)
+            }
         }
     }
 
@@ -92,6 +106,7 @@ impl PartOfOptions {
             Self::FetchHttp2 => (c"HTTP/2 in fetch()", c"q:h2"),
             Self::Tls => (c"TLS", c"q:tls"),
             Self::Compress => (c"compress of fetch()", c"q:compress"),
+            Self::SourceMaps => (c"SourceMap", c"w:SourceMap"),
         }
     }
 

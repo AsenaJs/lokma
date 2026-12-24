@@ -2,6 +2,12 @@
 #include "../glue/strong.c"
 #include "../glue/vm.c"
 
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep)
+{
+    (void)JS_ThrowTypeError(ctx, "%s %s", part, keep);
+    return LK_EMPTY;
+}
+
 #include <pthread.h>
 #include <sys/stat.h>
 

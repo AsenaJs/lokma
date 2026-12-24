@@ -68,3 +68,4 @@ rejection-that-the-program-handles	t72.ts	told.ts	102	same	P2
 warning-for-a-timer	t73.ts	told.ts	102	same	P2
 warning-that-the-program-hears	t74.ts	told.ts	102	same	P2
 listeners-of-an-abort-signal	t75.ts	told.ts	102	same	P2
+members-of-the-root-by-name	t76.ts	-	115	red:error	P3
