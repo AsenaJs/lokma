@@ -58,3 +58,4 @@ function-constructors	b56.ts	-	64	same	-
 vm	b57.ts	-	64	same	-
 worker-from-text	b58.ts	-	64	same	-
 foreign-function	b59.ts	-	64	same	-
+transpiler-with-a-context	b66.ts	-	77	red	P2
