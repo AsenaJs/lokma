@@ -1025,11 +1025,13 @@ function defineIntl(intl, displayName, brand, ask) {
       subtag("script", /^[a-z]{4}$/i);
       subtag("region", /^([a-z]{2}|\d{3})$/i);
       subtag("variants", /^([a-z\d]{5,8}|\d[a-z\d]{3})(-([a-z\d]{5,8}|\d[a-z\d]{3}))*$/i);
+      let isAfterPrivateUse = false;
       if (given.variants !== undefined) {
         if (fields.keywords.get("va")?.join("-") === "posix") fields.keywords.delete("va");
         if (fields.privateUse.startsWith("-x-lvariant-")) {
           fields.privateUse += `-${fields.variants}`;
           fields.variants = undefined;
+          isAfterPrivateUse = true;
         }
       }
       for (const [name, key] of keywordNames) {
@@ -1046,7 +1048,7 @@ function defineIntl(intl, displayName, brand, ask) {
         }
         fields.keywords.set(key, value === "true" ? [] : value.toLowerCase().split("-"));
       }
-      this.#tag = getCanonicalLocales(writeTag(fields))[0];
+      this.#tag = isAfterPrivateUse ? writeTag(fields) : getCanonicalLocales(writeTag(fields))[0];
       this.#fields = parseTag(this.#tag);
       brand(this, this.#tag);
     }
