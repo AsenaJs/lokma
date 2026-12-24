@@ -109,6 +109,9 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale);
 /// Whether the body of a linked module has yet to run and can run now. It would assign to what is written before.
 bool lk_module_has_to_run(JSModuleDef *definition);
 
+/// The object that an export of a lazy module is read from, while nothing has read it; `undefined` for any other.
+JSValue lk_module_unread_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);
+
 /// The value of an export, `JS_UNINITIALIZED` before its declaration has run. An export of a builtin that nobody has read
 /// is read now. The caller owns the value. False if there is no such export, if it is one of a mock that the module exports
 /// again, or with an exception.

@@ -6028,6 +6028,17 @@ static JSVarRef *module_export_variable(JSContext *ctx, JSModuleDef *definition,
     return variable && !js_is_live_binding(variable) ? variable : NULL;
 }
 
+JSValue lk_module_unread_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
+{
+    JSModuleDef *holder;
+    JSExportEntry *exported;
+    JSVarRef *variable = module_export_variable(ctx, definition, name, &holder, &exported);
+    if (!variable || !JS_IsUninitialized(*variable->pvalue))
+        return JS_UNDEFINED;
+    ModuleEntry *entry = module_entry_of_definition(module_state(ctx), holder);
+    return entry && entry->is_lazy ? js_dup(holder->private_value) : JS_UNDEFINED;
+}
+
 bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue *value)
 {
     JSModuleDef *holder;

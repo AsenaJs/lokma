@@ -1715,12 +1715,37 @@ JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name)
     return answer;
 }
 
+static JSValue module_mock_read_source(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSAtom name = JS_ValueToAtom(ctx, data[1]);
+    JSValue value = name == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, data[0], name);
+    JS_FreeAtom(ctx, name);
+    return value;
+}
+
+/// The original of an export of a lazy module that nothing has read yet is read when the mock ends, not before.
+static bool module_mock_save_unread(JSContext *ctx, JSValueConst originals, JSAtom name, JSValueConst source)
+{
+    JSValueConst data[] = { source, JS_UNDEFINED };
+    JSValue key = JS_AtomToValue(ctx, name);
+    data[1] = key;
+    JSValue getter = JS_IsException(key) ? JS_EXCEPTION : JS_NewCFunctionData(ctx, module_mock_read_source, 0, 0, 2, data);
+    JS_FreeValue(ctx, key);
+    return !JS_IsException(getter) && JS_DefinePropertyGetSet(ctx, originals, name, getter, JS_UNDEFINED, JS_PROP_C_W_E) >= 0;
+}
+
 /// Notes in `ORIGINALS` what a patch is about to overwrite, unless an earlier one has.
 static bool module_mock_save_export(JSContext *ctx, LkInstance *instance, JSModuleDef *definition, JSAtom name)
 {
     JSValueConst originals = instance->slots[MODULE_MOCK_ORIGINALS];
     if (!JS_IsObject(originals) || module_mock_has(ctx, originals, name))
         return true;
+    JSValue source = lk_module_unread_export(ctx, definition, name);
+    if (JS_IsObject(source)) {
+        bool is_saved = module_mock_save_unread(ctx, originals, name, source);
+        JS_FreeValue(ctx, source);
+        return is_saved;
+    }
     JSValue value;
     if (!lk_module_read_export(ctx, definition, name, &value))
         return !JS_HasException(ctx);
