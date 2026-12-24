@@ -99,6 +99,14 @@ typedef struct LkStateSlot {
     const LkStateOps *ops;
 } LkStateSlot;
 
+/// Work that native code leaves for the moment when the native function that runs has returned: its caller gets what the
+/// work throws. `frame` is that of the function: another one that it calls returns before it, and leaves the work alone.
+typedef struct LkAfterCall {
+    struct LkAfterCall *next;
+    const struct JSStackFrame *frame;
+    void (*run)(JSContext *ctx, struct LkAfterCall *self);
+} LkAfterCall;
+
 typedef struct LkRuntime {
     JSRuntime *rt;
     void *bun_vm;
@@ -117,6 +125,13 @@ typedef struct LkRuntime {
     LkInstance *dead;
     LkInstance *ending;
     LkClass *classes;
+    LkAfterCall *after_call;
+    /// The last long string that native code asked for and what it got, until the outermost scope closes: a text that a
+    /// program sends many times is copied once. `text_impl` is null if there is none.
+    struct JSString *text;
+    struct LkStringImpl *text_impl;
+    /// What a collection that a program asks for does at its end. Null until an addon is loaded.
+    void (*after_collection)(JSRuntime *rt);
     /// Set for good by lk_context_retire(): until then nobody asks whether the realm of a job is retired.
     bool has_retired_realm;
     LkStateSlot states[LK_UNIT_COUNT];
@@ -413,6 +428,18 @@ void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), voi
 JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
     void (*release)(JSRuntime *rt, void *characters, void *opaque), void *opaque);
 
+/// The same for characters that native code can hold on to as well: `lk_impl_of` gives it the string without a copy.
+/// `release` runs once, when neither the engine nor native code has the string any more, on the thread that drops it.
+JSValue lk_new_shared_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+    void (*release)(void *characters, void *opaque), void *opaque);
+
+/// Leaves `work` for the return of the native function that runs. False if none does or a collection runs: then nobody
+/// would run it. JS thread only.
+bool lk_after_call_add(LkRuntime *runtime, LkAfterCall *work);
+/// Runs what waits for the function of `frame`, in the order in which it was added. False if one threw, or if an exception
+/// was pending before. The first exception stays, with the async context in which it was thrown.
+bool lk_after_call_run(JSContext *ctx, const struct JSStackFrame *frame);
+
 const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
 JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);
 LkInstance *lk_instance_of(JSValueConst v, const LkClass *class_info);
@@ -424,6 +451,8 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
 /// The same text stored in 16-bit units. `text` is consumed. Bun keeps a text that it decoded from UTF-16 or from
 /// bytes beyond ASCII in that width, and what `JSON.parse` takes out of it shows in how `Bun.inspect` breaks lines.
 JSValue lk_widen(JSContext *ctx, JSValue text);
+/// The string of `length` Latin-1 characters, for Rust. LK_EMPTY: it threw.
+LkValue lk_text_of_latin1(JSContext *ctx, const uint8_t *bytes, size_t length);
 /// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
 ///
 /// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it
@@ -434,12 +463,36 @@ size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
 
+typedef void StringReleaseExternal(void *context, void *characters, size_t length);
+
+typedef struct StringImplOwner {
+    LkStringImpl impl;
+    union {
+        LkStringImpl *base;
+        struct {
+            void *context;
+            StringReleaseExternal *release;
+        } external;
+        size_t pinned_at;
+    } owner;
+} StringImplOwner;
+
 LkStringImpl *lk_impl_create(const void *characters, size_t length, bool is_16_bit);
+/// The string of native code for `text`, which is a string and no rope: a copy, unless it is one of `lk_new_shared_string`.
+/// Null without memory.
+LkStringImpl *lk_impl_of(JSValueConst text);
+/// Whether `impl` has its characters from `lk_new_shared_string`: they belong to the thread that made it.
+bool lk_impl_is_shared(const LkStringImpl *impl);
+/// Lets the name that native code gets for `text` hold the characters of `lk_new_shared_string`, if `text` is such a string and
+/// no name has its characters yet. Without it a name has a copy. A unit `string` export.
+void lk_name_shared_text(JSContext *ctx, JSValueConst text);
 void lk_impl_ref(LkStringImpl *impl);
 void lk_impl_deref(LkStringImpl *impl);
 JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
 JSValue lk_from_bun(JSContext *ctx, const BunString *string);
 BunString lk_to_bun(JSContext *ctx, JSValueConst v);
+/// Overwrites the characters with zeros if nobody else holds the string. For a secret, right before the string is dropped.
+void BunString__wipe(const BunString *string);
 
 void lk_error_install(JSContext *ctx);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);

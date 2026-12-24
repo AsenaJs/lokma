@@ -113,6 +113,16 @@ static void lk_settle(LkRuntime *runtime, size_t mark)
     runtime->settling = false;
 }
 
+static no_inline void lk_forget_text(LkRuntime *runtime)
+{
+    LkStringImpl *impl = runtime->text_impl;
+    if (!impl)
+        return;
+    runtime->text_impl = NULL;
+    JS_FreeValueRT(runtime->rt, JS_MKPTR(JS_TAG_STRING, runtime->text));
+    lk_impl_deref(impl);
+}
+
 size_t lk_scope_open(LkRuntime *runtime)
 {
     runtime->depth++;
@@ -125,6 +135,8 @@ void lk_scope_close(LkRuntime *runtime, size_t mark)
         lk_pool_drain(runtime, mark);
     if (runtime->depth == 1 && unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
+    if (unlikely(runtime->text_impl != NULL) && runtime->depth == 1)
+        lk_forget_text(runtime);
     runtime->depth--;
 }
 
@@ -231,6 +243,69 @@ typedef struct LkHostFunctionData {
     bool is_anonymous_in_stacks;
 } LkHostFunctionData;
 
+bool lk_after_call_add(LkRuntime *runtime, LkAfterCall *work)
+{
+    JSRuntime *rt = runtime->rt;
+    const JSStackFrame *frame = rt->current_stack_frame;
+    if (!frame || rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES || !JS_IsObject(frame->cur_func)
+        || JS_VALUE_GET_OBJ(frame->cur_func)->class_id < JS_CLASS_INIT_COUNT)
+        return false;
+    work->next = runtime->after_call;
+    work->frame = frame;
+    runtime->after_call = work;
+    return true;
+}
+
+typedef struct LkPending {
+    JSValue exception;
+    JSValue async_context;
+} LkPending;
+
+static LkPending lk_pending_take(JSRuntime *rt)
+{
+    LkPending pending = { rt->current_exception, rt->exception_async_context };
+    rt->current_exception = JS_UNINITIALIZED;
+    rt->exception_async_context = JS_UNDEFINED;
+    return pending;
+}
+
+static void lk_pending_free(JSRuntime *rt, LkPending pending)
+{
+    JS_FreeValueRT(rt, pending.exception);
+    JS_FreeValueRT(rt, pending.async_context);
+}
+
+no_inline bool lk_after_call_run(JSContext *ctx, const JSStackFrame *frame)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    LkAfterCall *first = NULL;
+    while (runtime->after_call && runtime->after_call->frame == frame) {
+        LkAfterCall *work = runtime->after_call;
+        runtime->after_call = work->next;
+        work->next = first;
+        first = work;
+    }
+    JSRuntime *rt = ctx->rt;
+    if (!first)
+        return JS_IsUninitialized(rt->current_exception);
+    LkPending kept = lk_pending_take(rt);
+    while (first) {
+        LkAfterCall *work = first;
+        first = work->next;
+        work->run(ctx, work);
+        LkPending thrown = lk_pending_take(rt);
+        if (JS_IsUninitialized(kept.exception)) {
+            LkPending none = kept;
+            kept = thrown;
+            thrown = none;
+        }
+        lk_pending_free(rt, thrown);
+    }
+    rt->current_exception = kept.exception;
+    rt->exception_async_context = kept.async_context;
+    return JS_IsUninitialized(kept.exception);
+}
+
 static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
     LkRuntime *runtime = lk_runtime(realm);
@@ -257,14 +332,18 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     LkValue returned = function(realm, &frame);
     if (unlikely(lk_sampler))
         lk_sampler(realm, true);
-    realm->rt->current_stack_frame = stack_frame.prev_frame;
     JSValue result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);
     if (unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
+    realm->rt->current_stack_frame = stack_frame.prev_frame;
     runtime->depth--;
     if (arguments != inline_arguments)
         js_free(realm, arguments);
+    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(realm, &stack_frame)) {
+        JS_FreeValue(realm, result);
+        return JS_EXCEPTION;
+    }
     if (unlikely(realm->interrupt_counter <= 0) && __js_poll_interrupts(realm)) {
         JS_FreeValue(realm, result);
         return JS_EXCEPTION;
@@ -472,6 +551,11 @@ JSValue lk_widen(JSContext *ctx, JSValue text)
     return string ? JS_MKPTR(JS_TAG_STRING, string) : JS_EXCEPTION;
 }
 
+LkValue lk_text_of_latin1(JSContext *ctx, const uint8_t *bytes, size_t length)
+{
+    return lk_own(ctx, lk_new_latin1(ctx, bytes, length));
+}
+
 size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)
 {
     size_t count = 0;
@@ -581,6 +665,19 @@ void lk_impl_ref(LkStringImpl *impl)
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl);
 
+void BunString__wipe(const BunString *string)
+{
+    if (string->tag != LK_BUN_STRING_IMPL)
+        return;
+    const LkStringImpl *impl = string->impl.wtf;
+    uint32_t flags = atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed);
+    if (atomic_load_explicit(&impl->ref_count, memory_order_relaxed) != LK_IMPL_REF || (flags & (LK_IMPL_OWNERSHIP | LK_IMPL_ATOM)) != LK_IMPL_INTERNAL)
+        return;
+    void *characters = (void *)impl->characters;
+    memset(characters, 0, flags & LK_IMPL_8_BIT ? impl->length : (size_t)impl->length * 2);
+    __asm__ volatile("" : : "r"(characters) : "memory");
+}
+
 void lk_impl_deref(LkStringImpl *impl)
 {
     if (atomic_load_explicit(&impl->ref_count, memory_order_relaxed) & LK_IMPL_STATIC)
@@ -621,12 +718,14 @@ BunString lk_to_bun(JSContext *ctx, JSValueConst v)
     JSValue text = JS_ToString(ctx, v);
     if (JS_IsException(text))
         return (BunString){ .tag = LK_BUN_STRING_DEAD };
-    LkStringView view;
-    if (!lk_view(ctx, lk_decode(lk_own(ctx, text)), &view))
+    LkValue owned = lk_own(ctx, text);
+    if (JS_VALUE_GET_TAG(text) == JS_TAG_STRING_ROPE)
+        owned = lk_own(ctx, js_linearize_string_rope(ctx, text));
+    if (owned == LK_EMPTY)
         return (BunString){ .tag = LK_BUN_STRING_DEAD };
-    if (view.length == 0)
+    if (JS_VALUE_GET_STRING(lk_decode(owned))->len == 0)
         return (BunString){ .tag = LK_BUN_STRING_EMPTY };
-    LkStringImpl *impl = lk_impl_create(view.characters, view.length, view.is_16_bit);
+    LkStringImpl *impl = lk_impl_of(lk_decode(owned));
     if (!impl)
         return (BunString){ .tag = LK_BUN_STRING_OUT_OF_MEMORY };
     return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
@@ -652,6 +751,97 @@ no_inline JSValue lk_new_external_string(JSContext *ctx, void *characters, size_
     string->len = length;
     *(JSStringExternal *)&string[1] = (JSStringExternal){ characters, release, opaque };
     return JS_MKPTR(JS_TAG_STRING, string);
+}
+
+/// The sizes in bytes between which the last text that native code asked for is kept.
+enum {
+    LK_LONG_TEXT = 64 << 10,
+    LK_LONGEST_KEPT_TEXT = 16 << 20,
+};
+
+/// Characters of somebody else that the engine and native code have together. One string of the engine is one reference,
+/// and so is one string of native code.
+typedef struct LkSharedText {
+    _Atomic(uint32_t) references;
+    void (*release)(void *characters, void *opaque);
+    void *opaque;
+} LkSharedText;
+
+static void lk_shared_text_release(void *context, void *characters, size_t length)
+{
+    LkSharedText *text = context;
+    if (atomic_fetch_sub_explicit(&text->references, 1, memory_order_acq_rel) != 1)
+        return;
+    text->release(characters, text->opaque);
+    free(text);
+}
+
+static void lk_shared_string_release(JSRuntime *rt, void *characters, void *opaque)
+{
+    lk_shared_text_release(opaque, characters, 0);
+}
+
+no_inline JSValue lk_new_shared_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+    void (*release)(void *characters, void *opaque), void *opaque)
+{
+    LkSharedText *text = malloc(sizeof(*text));
+    if (!text)
+        return JS_ThrowOutOfMemory(ctx);
+    *text = (LkSharedText){ .references = 1, .release = release, .opaque = opaque };
+    JSValue string = lk_new_external_string(ctx, characters, length, is_16_bit, lk_shared_string_release, text);
+    if (JS_IsException(string))
+        free(text);
+    return string;
+}
+
+static no_inline LkStringImpl *lk_impl_of_shared(const JSString *string, const JSStringExternal *external)
+{
+    StringImplOwner *owner = calloc(1, sizeof(*owner));
+    if (!owner)
+        return NULL;
+    LkSharedText *text = external->opaque;
+    atomic_fetch_add_explicit(&text->references, 1, memory_order_relaxed);
+    atomic_init(&owner->impl.ref_count, LK_IMPL_REF);
+    owner->impl.length = string->len;
+    owner->impl.characters = external->characters;
+    atomic_init(&owner->impl.hash_and_flags, LK_IMPL_EXTERNAL | (string->is_wide_char ? 0 : LK_IMPL_8_BIT));
+    owner->owner.external.context = text;
+    owner->owner.external.release = lk_shared_text_release;
+    return &owner->impl;
+}
+
+bool lk_impl_is_shared(const LkStringImpl *impl)
+{
+    uint32_t flags = atomic_load_explicit(&((LkStringImpl *)impl)->hash_and_flags, memory_order_relaxed);
+    return (flags & LK_IMPL_OWNERSHIP) == LK_IMPL_EXTERNAL
+        && ((const StringImplOwner *)impl)->owner.external.release == lk_shared_text_release;
+}
+
+LkStringImpl *lk_impl_of(JSValueConst text)
+{
+    JSString *string = JS_VALUE_GET_STRING(text);
+    if (unlikely(string->kind == JS_STRING_KIND_EXTERNAL)) {
+        const JSStringExternal *external = (const JSStringExternal *)&string[1];
+        if (external->release == lk_shared_string_release)
+            return lk_impl_of_shared(string, external);
+    }
+    size_t bytes = (size_t)string->len << string->is_wide_char;
+    LkRuntime *runtime = lk_thread_runtime;
+    if (likely(bytes < LK_LONG_TEXT) || bytes > LK_LONGEST_KEPT_TEXT || !runtime || !runtime->depth)
+        return lk_impl_create(strv(string), string->len, string->is_wide_char);
+    if (runtime->text_impl && runtime->text == string) {
+        lk_impl_ref(runtime->text_impl);
+        return runtime->text_impl;
+    }
+    LkStringImpl *impl = lk_impl_create(strv(string), string->len, string->is_wide_char);
+    if (!impl)
+        return NULL;
+    lk_forget_text(runtime);
+    lk_impl_ref(impl);
+    runtime->text = string;
+    js_dup(text);
+    runtime->text_impl = impl;
+    return impl;
 }
 
 /// Memory of somebody else that has become a shared buffer. The first record of an address counts the references for all

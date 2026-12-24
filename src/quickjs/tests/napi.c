@@ -151,7 +151,7 @@ static void refuses_script_in_a_stopping_vm(void)
     CHECK(program("addon.dateValue(new Date(1)) === 1"));
 }
 
-static void finalizes_a_module_of_the_experimental_version_at_once(void)
+static void finalizes_a_module_of_the_experimental_version_in_a_collection(void)
 {
     give("experimentalPath", lk_own(ctx, JS_NewString(ctx, NAPI_TEST_EXPERIMENTAL)));
     CHECK(program("(globalThis.experimental = load(experimentalPath)) && typeof experimental.made === 'function'"));
@@ -162,6 +162,8 @@ static void finalizes_a_module_of_the_experimental_version_at_once(void)
         lk_settle(runtime, mark);
         lk_scope_close(runtime, mark);
     }
+    CHECK(program("experimental.counts().finalized === 0"));
+    runtime->after_collection(rt);
     CHECK(program("experimental.counts().finalized === 1 && experimental.counts().posted === 0"));
     run_queued();
     CHECK(program("experimental.counts().posted === 1"));
@@ -284,6 +286,108 @@ static void makes_strings_over_memory_of_the_addon(void)
     CHECK(holds("part.length === 1499 && delete globalThis.part"));
 }
 
+static BunString held_text;
+
+static LkValue hold_text(JSContext *ctx, LkCallFrame *frame)
+{
+    held_text = lk_to_bun(ctx, lk_decode(frame->argv[0]));
+    return LK_UNDEFINED;
+}
+
+static LkValue drop_text(JSContext *ctx, LkCallFrame *frame)
+{
+    lk_impl_deref(held_text.impl.wtf);
+    return lk_peek(js_int32(released_memory));
+}
+
+static void throw_from_finalizer(napi_env env, void *data, void *hint)
+{
+    released_memory++;
+    napi_throw_error(env, NULL, "from the finalizer");
+}
+
+static void a_native_function_that_lets_go_of_a_string_gets_its_finalizer(void)
+{
+    napi_env env = ZigGlobalObject__makeNapiEnvForFFI(ctx);
+    static char text[] = "lent to native code";
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "holdText", lk_new_host_function(ctx, "holdText", 1, hold_text, false));
+    JS_SetPropertyStr(ctx, global, "dropText", lk_new_host_function(ctx, "dropText", 0, drop_text, false));
+    JS_FreeValue(ctx, global);
+    for (int throws = 0; throws < 2; throws++) {
+        released_memory = 0;
+        size_t mark = lk_scope_open(runtime);
+        napi_value string = NULL;
+        CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, throws ? throw_from_finalizer : count_string, NULL,
+                  &string, NULL) == napi_ok);
+        give("lent", (LkValue)(uintptr_t)string);
+        lk_scope_close(runtime, mark);
+        CHECK(holds("holdText(lent), delete globalThis.lent"));
+        collect();
+        run_queued();
+        CHECK(held_text.impl.wtf->characters == text && lk_impl_is_shared(held_text.impl.wtf) && released_memory == 0);
+        if (throws)
+            CHECK(holds("(() => { try { dropText() } catch (error) { return error.message === 'from the finalizer' } })()"));
+        else
+            CHECK(holds("dropText() === 0"));
+        CHECK(released_memory == 1);
+    }
+}
+
+static char end_log[16];
+
+static void log_end(napi_env env, void *data, void *hint)
+{
+    strcat(end_log, hint);
+}
+
+static void *let_go_of_text(void *impl)
+{
+    lk_impl_deref(impl);
+    return NULL;
+}
+
+static LkStringImpl *lent_impl(napi_env env, const char *name)
+{
+    static char text[] = "lent until the end";
+    size_t mark = lk_scope_open(runtime);
+    napi_value string = NULL;
+    CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, log_end, (void *)name, &string, NULL) == napi_ok);
+    LkStringImpl *impl = lk_impl_of(lk_decode((LkValue)(uintptr_t)string));
+    lk_scope_close(runtime, mark);
+    return impl;
+}
+
+static void log_end_and_let_go(napi_env env, void *data, void *hint)
+{
+    strcat(end_log, "w");
+    lk_impl_deref(hint);
+}
+
+static void no_string_outlives_the_instance_data(void)
+{
+    napi_env env = ZigGlobalObject__makeNapiEnvForFFI(ctx), other = ZigGlobalObject__makeNapiEnvForFFI(ctx);
+    LkStringImpl *elsewhere = lent_impl(env, "e"), *inside = lent_impl(env, "b"), *late = lent_impl(env, "!"), *others = lent_impl(other, "o");
+    size_t mark = lk_scope_open(runtime);
+    LkValue object = js("globalThis.wrapped = {}");
+    CHECK(napi_wrap(env, (napi_value)(uintptr_t)object, end_log, log_end_and_let_go, inside, NULL) == napi_ok);
+    lk_scope_close(runtime, mark);
+    CHECK(napi_set_instance_data(env, end_log, log_end, "i") == napi_ok);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, let_go_of_text, elsewhere) && !pthread_join(thread, NULL));
+    CHECK(!pthread_create(&thread, NULL, let_go_of_text, others) && !pthread_join(thread, NULL));
+    CHECK(!strcmp(end_log, "") && napi_waiting_strings);
+    NapiEnv__runFinalizers(env);
+    CHECK(!strcmp(end_log, "ewbi"));
+    lk_impl_deref(late);
+    run_queued();
+    CHECK(!strcmp(end_log, "ewbio") && !napi_waiting_strings);
+    CHECK(holds("delete globalThis.wrapped"));
+    collect();
+    run_queued();
+    CHECK(!strcmp(end_log, "ewbio"));
+}
+
 static void count_in_instance_data(napi_env env, void *data, void *hint)
 {
     int *ended;
@@ -294,6 +398,25 @@ static void count_in_instance_data(napi_env env, void *data, void *hint)
 static void count_in_data(napi_env env, void *data, void *hint)
 {
     ++*(int *)data;
+}
+
+static void an_external_that_dies_at_the_end_is_finalized_at_once(void)
+{
+    const napi_module module = { .nm_version = NAPI_VERSION_EXPERIMENTAL, .nm_modname = "ends" };
+    napi_env env = napi_env_new(ctx, &module, "");
+    for (int has_ended = 0; has_ended < 2; has_ended++) {
+        int ended = 0;
+        JSValue held = napi_external_new(ctx, env, &ended, count_in_data, NULL);
+        if (has_ended)
+            NapiEnv__runFinalizers(env);
+        size_t mark = lk_scope_open(runtime);
+        JS_FreeValue(ctx, held);
+        lk_settle(runtime, mark);
+        lk_scope_close(runtime, mark);
+        CHECK(ended == has_ended);
+        run_queued();
+        CHECK(ended == 1);
+    }
 }
 
 /// At the end of a worker Bun calls the finalizer of an external that is still held only for a module of the experimental version. The instance data
@@ -325,6 +448,75 @@ static void finalizes_the_externals_of_a_worker_that_ends(void)
     }
 }
 
+static char queue_log[24];
+
+static void log_with_instance_data(napi_env env, void *data, void *hint)
+{
+    char *log;
+    napi_get_instance_data(env, (void **)&log);
+    strcat(log, hint);
+}
+
+static void log_and_post(napi_env env, void *data, void *hint)
+{
+    log_with_instance_data(env, data, hint);
+    node_api_post_finalizer(env, log_with_instance_data, NULL, "p");
+}
+
+static void log_the_instance(napi_env env, void *data, void *hint)
+{
+    strcat(data, "i");
+    node_api_post_finalizer(env, log_with_instance_data, NULL, "!");
+}
+
+static void let_go(JSValue value)
+{
+    size_t mark = lk_scope_open(runtime);
+    JS_FreeValue(ctx, value);
+    lk_settle(runtime, mark);
+    lk_scope_close(runtime, mark);
+}
+
+static void let_go_of_one_of_each_kind(napi_env env)
+{
+    static char text[] = "a text of the addon", bytes[8];
+    napi_value value;
+    let_go(napi_external_new(ctx, env, NULL, log_with_instance_data, "e"));
+    size_t mark = lk_scope_open(runtime);
+    CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, log_with_instance_data, "s", &value, NULL) == napi_ok);
+    lk_scope_close(runtime, mark);
+    mark = lk_scope_open(runtime);
+    CHECK(napi_create_external_arraybuffer(env, bytes, sizeof(bytes), log_with_instance_data, "b", &value) == napi_ok);
+    lk_scope_close(runtime, mark);
+    CHECK(node_api_post_finalizer(env, log_with_instance_data, NULL, "o") == napi_ok);
+    napi_ref reference;
+    JSValue object = JS_NewObject(ctx);
+    CHECK(napi_add_finalizer(env, (napi_value)(uintptr_t)lk_peek(object), NULL, log_with_instance_data, "r", &reference) == napi_ok);
+    let_go(object);
+}
+
+/// A worker can end between the death of an object and the turn of the event loop that would run its finalizer. The finalizers that wait run before
+/// the one of the instance data, each once, and none runs after it.
+static void no_finalizer_waits_longer_than_the_instance_data(void)
+{
+    const napi_module module = { .nm_version = NAPI_VERSION_OF_PLAIN_MODULE, .nm_modname = "ends" };
+    napi_env env = napi_env_new(ctx, &module, "");
+    CHECK(napi_set_instance_data(env, queue_log, log_the_instance, NULL) == napi_ok);
+    let_go_of_one_of_each_kind(env);
+    CHECK(!strcmp(queue_log, ""));
+    run_queued();
+    CHECK(!strcmp(queue_log, "esbor"));
+    JSValue held = napi_external_new(ctx, env, NULL, log_with_instance_data, "!");
+    let_go_of_one_of_each_kind(env);
+    let_go(napi_external_new(ctx, env, NULL, log_and_post, "c"));
+    CHECK(!strcmp(queue_log, "esbor"));
+    NapiEnv__runFinalizers(env);
+    CHECK(!strcmp(queue_log, "esborresbocpi"));
+    let_go(held);
+    run_queued();
+    CHECK(!strcmp(queue_log, "esborresbocpi") && list_empty(&env->queued));
+}
+
 static void runs_hooks_and_finalizers_at_the_end(void)
 {
     void *library = dlopen(NAPI_TEST_ADDON, RTLD_LAZY | RTLD_NOLOAD);
@@ -352,13 +544,17 @@ RUN_TESTS(
     { "finalizes what is gone", finalizes_what_is_gone },
     { "holds and releases references", holds_and_releases_references },
     { "knows its externals", knows_its_externals },
+    { "a native function that lets go of a string gets its finalizer", a_native_function_that_lets_go_of_a_string_gets_its_finalizer },
     { "runs a module that registers itself", runs_a_module_that_registers_itself },
     { "refuses what is no addon", refuses_what_is_no_addon },
     { "refuses script in a stopping VM", refuses_script_in_a_stopping_vm },
-    { "finalizes a module of the experimental version at once", finalizes_a_module_of_the_experimental_version_at_once },
+    { "finalizes a module of the experimental version in a collection", finalizes_a_module_of_the_experimental_version_in_a_collection },
     { "runs no string at the strict level", runs_no_string_at_the_strict_level },
     { "takes environments to the next realm", takes_environments_to_the_next_realm },
     { "shares memory of the addon without a copy", shares_memory_of_the_addon_without_a_copy },
     { "makes strings over memory of the addon", makes_strings_over_memory_of_the_addon },
+    { "no string outlives the instance data", no_string_outlives_the_instance_data },
+    { "an external that dies at the end is finalized at once", an_external_that_dies_at_the_end_is_finalized_at_once },
     { "finalizes the externals of a worker that ends", finalizes_the_externals_of_a_worker_that_ends },
+    { "no finalizer waits longer than the instance data", no_finalizer_waits_longer_than_the_instance_data },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })

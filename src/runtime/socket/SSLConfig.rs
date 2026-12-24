@@ -44,7 +44,13 @@ fn from_string(string: &bun_core::String) -> SensitiveCString {
     let mut utf8 = string.to_utf8();
     let copy = SensitiveCString::new(utf8.slice());
     zero_transcoded(&mut utf8);
+    drop(utf8);
+    BunString__wipe(string);
     copy
+}
+
+unsafe extern "C" {
+    safe fn BunString__wipe(string: &bun_core::String);
 }
 
 fn zero_transcoded(utf8: &mut bun_core::Utf8Bytes<'_>) {

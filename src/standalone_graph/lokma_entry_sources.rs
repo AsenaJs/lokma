@@ -92,3 +92,11 @@ pub fn module_built_from(source: &[u8]) -> Option<&'static [u8]> {
     })?;
     graph.files.get(name).map(|file| file.name)
 }
+
+impl StandaloneModuleGraph {
+    /// Whether an embedded file of this executable can be opened and found by `realpath`, as in an executable that Bun
+    /// compiled ahead of time. Lokma does that for what was built with `--aot`.
+    pub fn opens_embedded_files(&self) -> bool {
+        self.compiled_program.is_some() || self.flags.contains(Flags::RUNS_ONLY_COMPILED_CODE)
+    }
+}

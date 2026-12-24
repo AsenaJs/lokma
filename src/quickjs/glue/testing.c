@@ -362,6 +362,7 @@ static LkValue testing_highway_run(JSContext *ctx, const LkCallFrame *frame, con
         if (len < 16 || needle_len != 32)
             return testing_range_error(ctx, "needs 16 bytes of text and a set of 32 bytes");
         result = highway_byte_set_prefix_length(haystack, len, needle);
+#if defined(__x86_64__)
     } else if (!strcmp(op, "zstdIsQuicker")) {
         result = highway_zstd_is_quicker();
     } else if (!strcmp(op, "zstdCountBytes") || !strcmp(op, "zstdWriteCodes")) {
@@ -371,6 +372,7 @@ static LkValue testing_highway_run(JSContext *ctx, const LkCallFrame *frame, con
             return testing_range_error(ctx, "arg is too short, or not aligned");
         result = counts ? highway_zstd_count_bytes(haystack, len, (uint32_t *)needle)
                         : highway_zstd_write_codes(haystack, len, (uint16_t *)(needle + codes), needle + room, needle_len - room, (uint64_t *)needle);
+#endif
     } else {
         JS_ThrowTypeError(ctx, "unknown op");
         return LK_EMPTY;

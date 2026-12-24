@@ -37,8 +37,8 @@
     "postinstall": "node install.js"
   },
   "optionalDependencies": {
-    "@lokma/darwin-arm64": "0.1.0",
-    "@lokma/linux-arm64": "0.1.0",
-    "@lokma/linux-x64": "0.1.0"
+    "@asenajs/lokma-darwin-arm64": "0.1.0",
+    "@asenajs/lokma-linux-arm64": "0.1.0",
+    "@asenajs/lokma-linux-x64": "0.1.0"
   }
 }

@@ -153,6 +153,52 @@ static void strings_cross_in_both_encodings(void)
     js("delete globalThis.text");
 }
 
+static void latin1_goes_straight_into_a_string(void)
+{
+    LkStringView view;
+    LkValue text = lk_text_of_latin1(ctx, (const uint8_t *)"a\0\xe9", 3);
+    CHECK(lk_view(ctx, lk_decode(text), &view) && !view.is_16_bit && view.length == 3);
+    give("text", text);
+    CHECK(holds("text === 'a\\0\\u00e9'"));
+    give("text", lk_text_of_latin1(ctx, (const uint8_t *)"", 0));
+    CHECK(holds("text === ''"));
+    CHECK(lk_text_of_latin1(ctx, (const uint8_t *)"x", (size_t)JS_STRING_LEN_MAX + 1) == LK_EMPTY && threw("RangeError"));
+    js("delete globalThis.text");
+}
+
+static bool is_wiped(const LkStringImpl *impl, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; i++)
+        if (((const char *)impl->characters)[i])
+            return false;
+    return true;
+}
+
+/// Only a string that nobody else holds: the characters of any other one are still read.
+static void a_secret_is_wiped(void)
+{
+    static const uint16_t units[] = { 0x131, 'b', 0x132 };
+    BunString narrow = { .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create("secret", 6, false) };
+    BunString wide = { .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create(units, 3, true) };
+    lk_impl_ref(narrow.impl.wtf);
+    BunString__wipe(&narrow);
+    CHECK(!memcmp(narrow.impl.wtf->characters, "secret", 6));
+    lk_impl_deref(narrow.impl.wtf);
+    BunString__wipe(&narrow);
+    BunString__wipe(&wide);
+    CHECK(is_wiped(narrow.impl.wtf, 6) && is_wiped(wide.impl.wtf, 6));
+    lk_impl_deref(narrow.impl.wtf);
+    lk_impl_deref(wide.impl.wtf);
+
+    static char foreign[] = "of somebody else";
+    LkStringImpl external = { .length = 16, .characters = foreign };
+    atomic_init(&external.ref_count, LK_IMPL_REF);
+    atomic_init(&external.hash_and_flags, LK_IMPL_EXTERNAL | LK_IMPL_8_BIT);
+    BunString__wipe(&(BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = &external });
+    CHECK(!strcmp(foreign, "of somebody else"));
+    BunString__wipe(&(BunString){ .tag = LK_BUN_STRING_EMPTY });
+}
+
 static void viewing_a_rope_keeps_its_count(void)
 {
     LkValue rope = js("globalThis.rope = 'left '.repeat(9000) + 'right '.repeat(9000)");
@@ -526,7 +572,86 @@ static void a_shared_context_hears_of_elements_in_a_prototype(void)
     lk_context_destroy(host);
 }
 
+typedef struct NotedWork {
+    LkAfterCall after_call;
+    const char *message;
+} NotedWork;
+
+static int works_run;
+static int works_run_inside;
+
+static void run_noted(JSContext *context, LkAfterCall *self)
+{
+    const char *message = ((NotedWork *)self)->message;
+    works_run++;
+    set_value(context, &context->rt->async_context, JS_NewString(context, message ? message : "none"));
+    if (message)
+        JS_ThrowTypeError(context, "%s", message);
+}
+
+static LkValue leave_nothing(JSContext *context, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+/// Leaves work of its own, some of it from a scope inside, and calls a native function in between.
+static LkValue leave_work(JSContext *context, LkCallFrame *frame)
+{
+    static NotedWork works[4];
+    static const char *const messages[] = { NULL, "the first", "the second", "the third" };
+    works_run = works_run_inside = 0;
+    size_t inner = 0;
+    for (int i = 0; i < 4; i++) {
+        works[i] = (NotedWork){ .after_call.run = run_noted, .message = messages[i] };
+        if (i == 2)
+            inner = lk_scope_open(runtime);
+        CHECK(lk_after_call_add(runtime, &works[i].after_call));
+        if (i == 2)
+            lk_scope_close(runtime, inner);
+        JS_FreeValue(context, JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL));
+        works_run_inside += works_run;
+        CHECK(!JS_HasException(context));
+    }
+    if (frame->argc > 1) {
+        set_value(context, &context->rt->async_context, JS_NewString(context, "its own"));
+        JS_ThrowTypeError(context, "its own");
+        return LK_EMPTY;
+    }
+    return LK_UNDEFINED;
+}
+
+static bool is_text(JSValue value, const char *expected)
+{
+    const char *text = JS_ToCString(ctx, value);
+    bool is_same = text && !strcmp(text, expected);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, value);
+    return is_same;
+}
+
+static void work_after_a_call_belongs_to_that_call(void)
+{
+    JSValue outer = lk_new_host_function(ctx, "outer", 1, leave_work, false);
+    JSValue inner = lk_new_host_function(ctx, "inner", 0, leave_nothing, false);
+    JSValue between = js_dup(rt->async_context);
+    JSValueConst arguments[] = { inner, JS_TRUE };
+    for (int throws = 0; throws < 2; throws++) {
+        const char *expected = throws ? "its own" : "the first";
+        CHECK(JS_IsException(JS_Call(ctx, outer, JS_UNDEFINED, 1 + throws, arguments)));
+        CHECK(works_run_inside == 0 && works_run == 4 && !runtime->after_call);
+        CHECK(is_text(JS_GetExceptionAsyncContext(rt), expected));
+        JSValue error = JS_GetException(ctx);
+        CHECK(is_text(JS_GetPropertyStr(ctx, error, "message"), expected));
+        JS_FreeValue(ctx, error);
+    }
+    CHECK(JS_IsUndefined(JS_Call(ctx, inner, JS_UNDEFINED, 0, NULL)));
+    set_value(ctx, &rt->async_context, between);
+    JS_FreeValue(ctx, inner);
+    JS_FreeValue(ctx, outer);
+}
+
 RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
+    { "work after a call belongs to that call", work_after_a_call_belongs_to_that_call },
     { "a value lives as long as its scope", a_value_lives_as_long_as_its_scope },
     { "an escaped value outlives the inner scope", an_escaped_value_outlives_the_inner_scope },
     { "a host function is called", a_host_function_is_called },
@@ -534,6 +659,8 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a native finalizer waits for the end of the call", a_native_finalizer_waits_for_the_end_of_the_call },
     { "the waiting finalizer has run", the_waiting_finalizer_has_run },
     { "strings cross in both encodings", strings_cross_in_both_encodings },
+    { "Latin-1 goes straight into a string", latin1_goes_straight_into_a_string },
+    { "a secret is wiped", a_secret_is_wiped },
     { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
     { "a waiting job keeps its realm", a_waiting_job_keeps_its_realm },
