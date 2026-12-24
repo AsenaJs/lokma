@@ -66,12 +66,16 @@ const program = `
     const worker = start(name, flag, index);
     const exits = [];
     const exit = new Promise(resolve => worker.on("exit", code => resolve(exits.push(code))));
-    worker.on("error", () => {});
-    if (name !== "during the start") await new Promise(resolve => worker.once("message", resolve));
+    const errors = [];
+    worker.on("error", error => errors.push(String(error?.message ?? error)));
+    const message = new Promise(resolve => worker.once("message", resolve));
+    if (name !== "during the start") await Promise.race([message, exit]);
     const ends = [worker.terminate()];
     if (name === "terminate twice") ends.push(worker.terminate());
     await Promise.all([exit, ...ends]);
     if (exits.length !== 1) throw new Error("exit came " + exits.length + " times");
+    const unexpected = errors.find(text => name !== "an error" || text !== "at the same moment");
+    if (unexpected !== undefined) throw new Error("a worker threw: " + unexpected);
   }
 
   if (isMainThread || workerData.nested) {
@@ -81,7 +85,7 @@ const program = `
       outer.on("message", text => console.log(text));
       outer.on("exit", code => console.log("outer", code));
     } else {
-      const flag = new Int32Array(new SharedArrayBuffer(4));
+      const flag = new Int32Array(new SharedArrayBuffer(8));
       const limit = setTimeout(() => {
         console.log(Atomics.load(flag, 0) ? "a script runs on" : "a worker does not end");
         process.reallyExit(3);
@@ -89,7 +93,11 @@ const program = `
       for (let round = 0; round < rounds; round++)
         await Promise.all([0, 1, 2, 3].map(index => end(name, flag, index)));
       clearTimeout(limit);
-      const text = Atomics.load(flag, 0) ? "a script ran on" : "all ended";
+      const text = Atomics.load(flag, 1)
+        ? "a worker caught an error"
+        : Atomics.load(flag, 0)
+          ? "a script ran on"
+          : "all ended";
       if (isMainThread) console.log(text);
       else {
         parentPort.postMessage(text);
@@ -98,7 +106,12 @@ const program = `
     }
   } else {
     parentPort.postMessage("here");
-    inWorker[workerData.name](workerData.index);
+    try {
+      inWorker[workerData.name](workerData.index);
+    } catch (error) {
+      if (workerData.name !== "an error") Atomics.add(workerData.flag, 1, 1);
+      throw error;
+    }
     for (;;) Atomics.add(workerData.flag, 0, 1);
   }
 `;
