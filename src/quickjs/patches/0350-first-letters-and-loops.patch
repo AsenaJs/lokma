@@ -1,6 +1,66 @@
+--- a/builtin-array-fromasync.h
++++ b/builtin-array-fromasync.h
+@@ -1,16 +1,16 @@
+ /* File generated automatically by the QuickJS-ng compiler. */
+ 
+ #include <inttypes.h>
+ 
+ const uint32_t qjsc_builtin_array_fromasync_size = 870;
+ 
+ const uint8_t qjsc_builtin_array_fromasync[870] = {
+- 0x22, 0x64, 0x96, 0xe7, 0x65, 0x0c, 0x01, 0x28,
++ 0x24, 0x64, 0x96, 0xe7, 0x65, 0x0c, 0x01, 0x28,
+  0x53, 0x79, 0x6d, 0x62, 0x6f, 0x6c, 0xb7, 0x61,
+  0x73, 0x79, 0x6e, 0x63, 0x49, 0x74, 0x65, 0x72,
+  0x61, 0x74, 0x6f, 0x72, 0x01, 0x2a, 0x4f, 0x62,
+  0x6a, 0x65, 0x63, 0x74, 0xb7, 0x64, 0x65, 0x66,
+  0x69, 0x6e, 0x65, 0x50, 0x72, 0x6f, 0x70, 0x65,
+  0x72, 0x74, 0x79, 0x01, 0x1e, 0x53, 0x79, 0x6d,
+  0x62, 0x6f, 0x6c, 0xb7, 0x69, 0x74, 0x65, 0x72,
+  0x61, 0x74, 0x6f, 0x72, 0x01, 0x12, 0x61, 0x72,
+--- a/builtin-iterator-zip.h
++++ b/builtin-iterator-zip.h
+@@ -1,16 +1,16 @@
+ /* File generated automatically by the QuickJS-ng compiler. */
+ 
+ #include <inttypes.h>
+ 
+ const uint32_t qjsc_builtin_iterator_zip_size = 2488;
+ 
+ const uint8_t qjsc_builtin_iterator_zip[2488] = {
+- 0x22, 0x94, 0x3a, 0x32, 0xc7, 0x29, 0x01, 0x1c,
++ 0x24, 0x94, 0x3a, 0x32, 0xc7, 0x29, 0x01, 0x1c,
+  0x49, 0x74, 0x65, 0x72, 0x61, 0x74, 0x6f, 0x72,
+  0x48, 0x65, 0x6c, 0x70, 0x65, 0x72, 0x01, 0x1e,
+  0x53, 0x79, 0x6d, 0x62, 0x6f, 0x6c, 0xb7, 0x69,
+  0x74, 0x65, 0x72, 0x61, 0x74, 0x6f, 0x72, 0x01,
+  0x0a, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x01, 0x0a,
+  0x63, 0x6c, 0x6f, 0x73, 0x65, 0x01, 0x10, 0x63,
+  0x6c, 0x6f, 0x73, 0x65, 0x61, 0x6c, 0x6c, 0x01,
+  0x02, 0x76, 0x01, 0x02, 0x73, 0x01, 0x08, 0x69,
+--- a/builtin-iterator-zip-keyed.h
++++ b/builtin-iterator-zip-keyed.h
+@@ -1,16 +1,16 @@
+ /* File generated automatically by the QuickJS-ng compiler. */
+ 
+ #include <inttypes.h>
+ 
+ const uint32_t qjsc_builtin_iterator_zip_keyed_size = 2424;
+ 
+ const uint8_t qjsc_builtin_iterator_zip_keyed[2424] = {
+- 0x22, 0x61, 0xf7, 0xa2, 0x71, 0x2a, 0x01, 0x1c,
++ 0x24, 0x61, 0xf7, 0xa2, 0x71, 0x2a, 0x01, 0x1c,
+  0x49, 0x74, 0x65, 0x72, 0x61, 0x74, 0x6f, 0x72,
+  0x48, 0x65, 0x6c, 0x70, 0x65, 0x72, 0x01, 0x24,
+  0x68, 0x61, 0x73, 0x4f, 0x77, 0x6e, 0x45, 0x6e,
+  0x75, 0x6d, 0x50, 0x72, 0x6f, 0x70, 0x65, 0x72,
+  0x74, 0x79, 0x01, 0x24, 0x67, 0x65, 0x74, 0x4f,
+  0x77, 0x6e, 0x50, 0x72, 0x6f, 0x70, 0x65, 0x72,
+  0x74, 0x79, 0x4b, 0x65, 0x79, 0x73, 0x01, 0x1e,
+  0x53, 0x79, 0x6d, 0x62, 0x6f, 0x6c, 0xb7, 0x69,
 --- a/libregexp.c
 +++ b/libregexp.c
-@@ -2585,16 +2585,279 @@
+@@ -2585,16 +2585,298 @@
          /* the bytecode cannot be larger than 2G. Leave some slack to 
             avoid some overflows. */
          return NULL;
@@ -123,7 +183,7 @@
 +
 +enum { NEXT_MOST = 256, NEXT_END = 32, NEXT_END_IF = 64, NEXT_UNKNOWN = 128 };
 +
-+/// Adds the first 256 letters that a step takes, and says what it can take above them. With `i` and no `u` no letter above 127 folds into one below, with `u`
++/// Adds the first 256 letters that a step takes, and says what it can take above them. Below 128 only the two cases of a letter fold into each other. With `i` and no `u` no letter above 127 folds into one below, with `u`
 +/// only two do: into `k` and `s`.
 +static no_inline small_code int lre_mark_letters(uint8_t map[32], const uint8_t *op, bool is_unicode)
 +{
@@ -138,10 +198,23 @@
 +            map[i] |= *op == REOP_space ? part[i] : ~part[i];
 +        return *op == REOP_dot ? ABOVE_NO_LINE : *op == REOP_any ? ABOVE_ANY : *op == REOP_space ? ABOVE_SPACE : ABOVE_NO_SPACE;
 +    }
-+    for (uint32_t i = 0; lre_interval(op, i, &low, &high); i++)
-+        for (uint32_t c = low; !folds && c <= high && c < 256; c++)
-+            map[c >> 3] |= 1 << (c & 7);
-+    for (uint32_t c = 0; folds && c < (high < 128 ? 128 : 256); c++)
++    const uint32_t count = *op < REOP_range ? 1 : get_u16(op + 1), most = folds ? 128 : 256;
++    for (uint32_t i = 0; lre_interval(op, i, &low, &high) && low < most; i++)
++        for (uint32_t c = low; c <= high && c < most;) {
++            if (!folds && c % 8 == 0 && c + 7 <= high) {
++                map[c >> 3] = 255;
++                c += 8;
++                continue;
++            }
++            if (!folds || (uint32_t)lre_canonicalize(c, is_unicode) == c)
++                map[c >> 3] |= 1 << (c & 7);
++            if (folds && (uint32_t)lre_canonicalize(c ^ 32, is_unicode) == c)
++                map[(c ^ 32) >> 3] |= 1 << (c & 7);
++            c++;
++        }
++    if (count > 0)
++        lre_interval(op, count - 1, &low, &high);
++    for (uint32_t c = 128; folds && high >= 128 && c < 256; c++)
 +        if (lre_takes(op, c, is_unicode))
 +            map[c >> 3] |= 1 << (c & 7);
 +    return high > (folds ? 127 : 255) || (folds && is_unicode && (lre_takes(op, 'k', true) || lre_takes(op, 's', true))) ? ABOVE_ANY : 0;
@@ -152,7 +225,7 @@
 +static no_inline small_code int lre_next_letters(const uint8_t *bc, uint32_t from, uint8_t map[32], uint32_t most, bool is_unicode)
 +{
 +    const uint32_t ASKED = 1u << 31;
-+    uint32_t seen[NEXT_MOST], known = 1;
++    uint32_t seen[NEXT_MOST], known = 1, highest = from;
 +    int found = 0;
 +    seen[0] = from;
 +    for (uint32_t done = 0; done < known; done++) {
@@ -198,13 +271,19 @@
 +            return NEXT_UNKNOWN;
 +        }
 +        while (ways--) {
-+            uint32_t i = 0;
-+            while (i < known && seen[i] != (next[ways] | asked))
++            const uint32_t to = next[ways] | asked;
++            uint32_t i = to > highest ? known : 0;
++            if (lre_takes_a_letter(bc + next[ways])) {
++                found |= lre_mark_letters(map, bc + next[ways], is_unicode);
++                continue;
++            }
++            while (i < known && seen[i] != to)
 +                i++;
 +            if (i == most)
 +                return NEXT_UNKNOWN;
 +            if (i == known)
-+                seen[known++] = next[ways] | asked;
++                seen[known++] = to;
++            highest = max_uint32(highest, to);
 +        }
 +    }
 +    return found;
@@ -280,7 +359,7 @@
                       const char *buf, size_t buf_len, int re_flags,
                       void *opaque)
  {
-@@ -2661,16 +2924,22 @@
+@@ -2661,16 +2943,22 @@
      }
  
      register_count = compute_register_count(s->byte_code.buf, s->byte_code.size);
@@ -303,7 +382,7 @@
      /* add the named groups if needed */
      if (s->group_names.size > (s->capture_count - 1) * LRE_GROUP_NAME_TRAILER_LEN) {
          if (dbuf_put(&s->byte_code, s->group_names.buf, s->group_names.size)) {
-@@ -2686,21 +2955,16 @@
+@@ -2686,21 +2974,16 @@
      lre_dump_bytecode(s->byte_code.buf, s->byte_code.size);
  #endif
  
@@ -325,7 +404,7 @@
              const uint16_t *_p = (const uint16_t *)cptr;                \
              const uint16_t *_end = (const uint16_t *)cbuf_end;          \
              c = *_p++;                                                  \
-@@ -2804,16 +3068,20 @@
+@@ -2804,16 +3087,20 @@
      const uint8_t *cbuf;
      const uint8_t *cbuf_end;
      /* 0 = 8 bit chars, 1 = 16 bit chars, 2 = 16 bit chars, UTF-16 */
@@ -346,7 +425,7 @@
  
  static int lre_poll_timeout(REExecContext *s)
  {
-@@ -2843,16 +3111,112 @@
+@@ -2843,16 +3130,112 @@
          if (!new_stack)
              return -1;
      }
@@ -459,7 +538,7 @@
      int cbuf_type;
      uint32_t val, c, idx;
      const uint8_t *cbuf_end;
-@@ -3037,16 +3401,27 @@
+@@ -3037,16 +3420,30 @@
                  sp[0].ptr = (uint8_t *)pc1;
                  sp[1].ptr = (uint8_t *)cptr;
                  sp[2].bp.val = bp - s->stack_buf;
@@ -472,7 +551,10 @@
 +            {
 +                const uint8_t *letters = s->program + get_u32(pc);
 +                pc = s->program + get_u32(letters + LETTERS_BEHIND);
-+                if (cptr >= cbuf_end || (cbuf_type == 0 && lre_in_map(letters, *cptr)))
++                if (cptr >= cbuf_end)
++                    break;
++                const uint32_t first = cbuf_type == 0 ? *cptr : *(const uint16_t *)cptr;
++                if (first < 256 && lre_in_map(letters, first))
 +                    break;
 +                cptr = lre_eat(s, letters, cptr);
 +                if (!cptr)
@@ -487,7 +569,7 @@
              sp[0].ptr = (uint8_t *)(pc + (int)val);
              sp[1].ptr = (uint8_t *)cptr;
              sp[2].bp.val = bp - s->stack_buf;
-@@ -3417,16 +3792,18 @@
+@@ -3417,16 +3814,18 @@
      s->capture_count = lre_get_capture_count(bc_buf);
      s->cbuf = cbuf;
      s->cbuf_end = cbuf + (clen << cbuf_type);
@@ -506,7 +588,7 @@
          capture[i] = NULL;
  
      cptr = cbuf + (cindex << cbuf_type);
-@@ -3436,17 +3813,17 @@
+@@ -3436,17 +3835,17 @@
              cptr = (const uint8_t *)(p - 1);
          }
      }
@@ -525,7 +607,7 @@
                      return 0;
                  capture[0] = (uint8_t *)cptr;
                  ret = lre_exec_backtrack(s, capture, body + 1, cptr);
-@@ -3482,67 +3859,52 @@
+@@ -3482,67 +3881,66 @@
                      tried = true;
                      p = found + 1;
                      if (lre_poll_timeout(s)) {
@@ -557,40 +639,56 @@
 -                }
 -                if ((mask[0] | mask[1] | mask[2] | mask[3]) == 0 || cptr >= s->cbuf_end)
 +            if (bc[0] == REOP_search) {
-+                const uint8_t *letters = bc + get_u32(bc + 1), *after = body + lre_op_size(body), *p = cptr;
-+                bool one = s->cbuf_type == 0 && lre_takes_a_letter(body) && after[0] == REOP_save_end && get_u16(after + 1) == 0 && after[3] == REOP_match, tried = false;
-+                if (s->cbuf_type == 0 && letters[LETTERS_BEHIND])
++                const uint8_t *letters = bc + get_u32(bc + 1), *p = cptr, *begins = body;
++                const bool is_wide = s->cbuf_type != 0, others = letters[LETTERS_SET];
++                bool tried = false, is_one = lre_takes_a_letter(body);
++                if (!is_wide && letters[LETTERS_BEHIND])
                      return 0;
 -                const uint8_t *after = body + 3 + 4 * n;
 -                bool simple = (after[0] == REOP_save_end && get_u16(after + 1) == 0 && after[3] == REOP_match);
 -                const uint8_t *p = cptr;
 -                const uint8_t *end = s->cbuf_end;
 -                bool tried = false;
-+                const uint8_t *begins = body;
 +                while (*begins == REOP_save_start)
 +                    begins += lre_op_size(begins);
-+                const bool walks = s->cbuf_type != 0 && letters[LETTERS_SET] && lre_takes_a_letter(begins);
-+                bool is_there = p < s->cbuf_end && (s->cbuf_type == 0 ? lre_in_map(letters, *p) : letters[LETTERS_SET] && *(const uint16_t *)p > 255);
++                const bool walks = is_wide && others && lre_takes_a_letter(begins), folds = walks && lre_folds(begins);
                  for (;;) {
 -                    while (p < end) {
 -                        uint8_t ch = *p;
 -                        if (mask[ch >> 6] & (1ULL << (ch & 63)))
 -                            break;
 -                        p++;
-+                    if (!is_there)
-+                        p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, letters[LETTERS_SET], p);
-+                    is_there = false;
-+                    if (!p) {
-+                        ret = LRE_RET_TIMEOUT;
-+                        goto done;
-                     }
+-                    }
 -                    if (p >= end)
 +                    if (p >= s->cbuf_end)
                          goto done;
 -                    if (simple) {
-+                    if (one) {
++                    uint32_t next = is_wide ? *(const uint16_t *)p : *p;
++                    bool is_sure = next < 256, is_there = is_sure ? lre_in_map(letters, next) : others && !walks;
++                    if (walks && !is_sure && !is_surrogate(next) && !folds && s->walked == begins && next - s->now.low <= s->now.high - s->now.low)
++                        is_sure = is_there = s->now.taken;
++                    if (!is_there && !(walks && !is_sure && !tried)) {
++                        p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, others, p);
++                        if (!p) {
++                            ret = LRE_RET_TIMEOUT;
++                            goto done;
++                        }
++                        if (p >= s->cbuf_end)
++                            goto done;
++                        is_sure = walks || !is_wide || *(const uint16_t *)p < 256;
++                    }
++                    if (is_one && is_sure) {
++                        const uint8_t *after = body + lre_op_size(body);
++                        is_one = after[0] == REOP_save_end && get_u16(after + 1) == 0 && after[3] == REOP_match;
++                    }
++                    if (is_one && is_sure) {
++                        const uint8_t *behind = p;
++                        uint32_t letter;
++                        GET_CHAR(letter, behind, s->cbuf_end, s->cbuf_type);
++                        (void)letter;
                          capture[0] = (uint8_t *)p;
-                         capture[1] = (uint8_t *)(p + 1);
+-                        capture[1] = (uint8_t *)(p + 1);
++                        capture[1] = (uint8_t *)behind;
                          return 1;
                      }
                      if (tried && s->capture_count > 1) {
@@ -629,3 +727,24 @@
 +DEF(letters, 41)
  
  #endif /* DEF */
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -44720,17 +44720,17 @@
+     BC_TAG_OBJECT_VALUE,
+     BC_TAG_OBJECT_REFERENCE,
+     BC_TAG_MAP,
+     BC_TAG_SET,
+     BC_TAG_SYMBOL,
+     BC_TAG_BLOCK_COUNTER,
+ } BCTagEnum;
+ 
+-#define BC_VERSION 34
++#define BC_VERSION 36
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+     DynBuf dbuf;
+     bool allow_bytecode;
+     bool allow_sab;
+     bool allow_reference;
+     bool allow_source;
