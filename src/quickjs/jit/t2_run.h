@@ -153,12 +153,12 @@ static bool t2_begin_watched_run(T2Code *code, uintptr_t begin)
     return w->ctx == ctx;
 }
 
-/// The function has waited in the middle of a watched run and goes on now.
+/// The function has waited in the middle of a watched run and goes on now. async_func_go_on() still takes one from the counter behind this.
 static no_inline __attribute__((cold)) void t2_watch_on(T2Code *code)
 {
     enum { FRAMES_BETWEEN = 128 };
-    if (code->runs_left)
-        t2_begin_watched_run(code, (uintptr_t)__builtin_frame_address(0) + FRAMES_BETWEEN);
+    if (code->runs_left && t2_begin_watched_run(code, (uintptr_t)__builtin_frame_address(0) + FRAMES_BETWEEN))
+        code->b->realm->interrupt_counter = 2;
 }
 
 /// Second listings have gone. Who found no room counts its runs once more, from the beginning.

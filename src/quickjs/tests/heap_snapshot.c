@@ -122,15 +122,16 @@ static void a_function_without_a_frame_holds_no_root(void)
     t2_runs_before = 3;
     t2_runs_watched = t2_runs_apart = 1;
 #endif
-    js("'use strict'; globalThis.Kept = class Kept {}; globalThis.inner = () => { const local = new Kept(), found = read(), here = found.of('Kept'); return local !== undefined && here.length === 1 && !found.reached.has(here[0]); };"
-       "globalThis.outer = () => inner() === true; 0");
-    CHECK(holds("[1, 2, 3, 4, 5, 6].every(() => outer())"));
+    js("'use strict'; globalThis.Kept = class Kept {}; globalThis.inner = reads => { const local = new Kept(); local.reads = reads; if (!reads) return true; const found = read(), here = found.of('Kept'); return local !== undefined && here.length === 1 && !found.reached.has(here[0]); };"
+       "globalThis.outer = reads => inner(reads) === true; 0");
+    CHECK(holds("[1, 2, 3, 4, 5, 6].every(() => outer(false))"));
 #ifdef LOKMA_JIT
     CHECK(JS_VALUE_GET_OBJ(lk_decode(js("outer")))->u.func.function_bytecode->second != NULL);
     t2_runs_before = before;
     t2_runs_watched = watched;
     t2_runs_apart = apart;
 #endif
+    CHECK(holds("outer(true)"));
     js("for (const name of ['Kept', 'inner', 'outer']) delete globalThis[name]; 0");
 }
 
