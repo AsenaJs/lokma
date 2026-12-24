@@ -10,7 +10,11 @@ use bun_jsc::debugger::{Debugger, Mode, Wait};
 /// when the debugger cannot start. `BUN_INSPECT_CONNECT_TO` is set for every program of a terminal and says nothing, as when nobody listens there.
 pub(crate) fn refuse_debugger(debugger: &Debugger, asked_by: &str) {
     static SAID: AtomicBool = AtomicBool::new(false);
-    if debugger.mode == Mode::Connect || SAID.swap(true, Ordering::Relaxed) {
+    if debugger.mode == Mode::Connect {
+        return;
+    }
+    bun_jsc::runtime_transpiler_cache::IS_DISABLED.store(true, Ordering::Relaxed);
+    if SAID.swap(true, Ordering::Relaxed) {
         return;
     }
     let waits = debugger.wait_for_connection.get() == Wait::Forever;
