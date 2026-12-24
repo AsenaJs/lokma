@@ -2609,6 +2609,33 @@ static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *
     }
 }
 
+/// A module is an object too: `await import("./config.js")` has the names of its exports as keys. The names of imports are here
+/// for `import { env } from "node:process"`, where the code has only the name that the minifier gave it. An import with
+/// `with { type: "sqlite" }` counts as an object that is written like this, as it is in the options of `import()`.
+static void uses_note_names_of_module(UsesReader *reader, const JSModuleDef *definition)
+{
+    for (int i = 0; i < definition->req_module_entries_count; i++) {
+        JSValueConst attributes = definition->req_module_entries[i].attributes;
+        JSValue type = JS_IsObject(attributes) ? JS_GetPropertyStr(reader->ctx, attributes, "type") : JS_UNDEFINED;
+        if (JS_IsString(type)) {
+            const char *const keys[] = { "with", "type" };
+            for (size_t k = 0; k < countof(keys); k++) {
+                JSAtom key = JS_NewAtom(reader->ctx, keys[k]);
+                uses_note_key(reader, key);
+                JS_FreeAtom(reader->ctx, key);
+            }
+            JSAtom text = JS_ValueToAtom(reader->ctx, type);
+            uses_text(reader, text);
+            JS_FreeAtom(reader->ctx, text);
+        }
+        JS_FreeValue(reader->ctx, type);
+    }
+    for (int i = 0; i < definition->export_entries_count; i++)
+        uses_note_key(reader, definition->export_entries[i].export_name);
+    for (int i = 0; i < definition->import_entries_count; i++)
+        uses_note_key(reader, definition->import_entries[i].import_name);
+}
+
 /// Without a `definition` the code is a script. Reads until nothing new is found: a variable may get its value after the
 /// function that reads it.
 static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModuleDef *definition)
@@ -2649,6 +2676,11 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
         return false;
     bool is_module = JS_VALUE_GET_TAG(read) == JS_TAG_MODULE;
     JSModuleDef *definition = is_module ? JS_VALUE_GET_PTR(read) : NULL;
+    if (is_module && !compiled_restore_attributes(ctx, definition, bytes + sizeof(header), header.attributes_length)) {
+        js_free_module_def(ctx, definition);
+        JS_FreeValue(ctx, read);
+        return false;
+    }
     JSFunctionBytecode *program = JS_VALUE_GET_PTR(is_module ? definition->func_obj : read);
     UsesReader reader = { .ctx = ctx, .looks_for_known = true };
     uses_read(&reader, program, definition);
@@ -2662,6 +2694,8 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
     }
     for (int i = 0; is_module && i < definition->req_module_entries_count; i++)
         uses_add_module(&reader, definition->req_module_entries[i].module_name, (UsesPlace){ 0 });
+    if (is_module)
+        uses_note_names_of_module(&reader, definition);
     uses_report(&reader, use, opaque);
     uses_free(&reader);
     if (is_module)

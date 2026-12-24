@@ -1,5 +1,6 @@
-//! JSON from disk in a program that was cut without its transpiler. `require(path)` of a file of settings loads data and no
-//! code, so it is no part of the promise that `--sealed` makes. The engine parses the text.
+//! JSON and databases from disk in a program that was cut without its transpiler. `require(path)` of a file of settings
+//! loads data and no code, so it is no part of the promise that `--sealed` makes. The engine parses the text. For a database
+//! it gets the text of ours that opens the file, as in a program with a transpiler.
 
 use bun_ast::Loader;
 use bun_bundler::options::ImportSuffix;
@@ -7,7 +8,7 @@ use bun_core::strings;
 use bun_jsc::resolved_source::Tag;
 use bun_jsc::{ErrorableResolvedSource, ResolvedSource};
 
-/// The module for the JSON file at the absolute path `specifier`, with or without a query behind it. None for any other file,
+/// The module for the JSON file or the database at the absolute path `specifier`, with or without a query behind it. None for any other file,
 /// for one that cannot be read, and if the program asks for something else than its data: `type` is what an import has in
 /// `with`, `loader` what it is forced to, and `?raw` or `?url` counts where there is no `type`.
 pub(crate) fn load(
@@ -26,12 +27,22 @@ pub(crate) fn load(
         (Some(r#type), _) => match r#type.to_utf8().slice() {
             b"json" => Loader::Json,
             b"jsonc" => Loader::Jsonc,
+            b"sqlite" => Loader::Sqlite,
             _ => return None,
         },
         (None, Some(loader)) => loader,
         (None, None) => loader_of_name(bun_paths::basename(path))?,
     };
     let asks_for_more = r#type.is_none() && ImportSuffix::find(query, Some(loader)).is_some();
+    if loader == Loader::Sqlite && query.is_empty() {
+        return Some(ErrorableResolvedSource::ok(ResolvedSource {
+            source_code: bun_core::String::clone_utf8(crate::jsc_hooks::SQLITE_MODULE_SOURCE),
+            source_url: specifier.clone(),
+            tag: Tag::Esm,
+            is_static: true,
+            ..Default::default()
+        }));
+    }
     if asks_for_more || !matches!(loader, Loader::Json | Loader::Jsonc) {
         return None;
     }

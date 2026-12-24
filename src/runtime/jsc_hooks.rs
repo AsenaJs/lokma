@@ -2894,7 +2894,7 @@ if (!db) {
 export default db;
 ";
 
-const SQLITE_MODULE_SOURCE: &[u8] = b"\
+pub(crate) const SQLITE_MODULE_SOURCE: &[u8] = b"\
 // Generated code
 import {Database} from 'bun:sqlite';
 export const db = new Database(import.meta.path);

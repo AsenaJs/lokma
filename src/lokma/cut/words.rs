@@ -218,6 +218,11 @@ impl Words {
             true => self.add_loadable(&texts),
             false => Vec::new(),
         };
+        self.add_database(&texts);
+        let has_text = |name: &[u8]| texts.iter().any(|text| **text == *name);
+        if self.has_one_of(&[b"p:process.emit"]) && has_text(b"warning") {
+            self.add(b"p:", b"process.emitWarning");
+        }
         let names_in_objects = self.names_in_objects(&texts);
         if self.loads_by_computed_name {
             for name in names_in_objects.iter().filter(|name| has_prefix(name)) {
@@ -358,6 +363,16 @@ impl Words {
 
     /// A text is the name of such an event, or code that is made from text quotes one.
     /// The keys of the program's objects and classes, and those in its texts that look like JSON.
+    /// The module of `import db from "./t.db" with { type: "sqlite" }` is a text of ours that opens the file
+    /// (`lokma_data_files.rs`), so it needs the parser and `bun:sqlite`.
+    fn add_database(&mut self, texts: &[Box<[u8]>]) {
+        let has_key = |name: &[u8]| self.keys.iter().any(|key| **key == *name);
+        if has_key(b"with") && has_key(b"type") && texts.iter().any(|text| **text == *b"sqlite") {
+            self.add_module(b"bun:sqlite");
+            self.add(b"build:", b"texts");
+        }
+    }
+
     fn names_in_objects(&mut self, texts: &[Box<[u8]>]) -> Vec<Box<[u8]>> {
         let is_json = |text: &&Box<[u8]>| matches!(text.trim_ascii_start().first(), Some(b'{' | b'['));
         let in_json = texts.iter().filter(is_json).flat_map(|text| code_text::quoted_names(text));
@@ -797,6 +812,22 @@ mod tests {
         assert!(says(&of("a", &[(TEXT, "s3://bucket/x")]), "q:s3"));
         assert!(says(&of("a", &[(KEY, "tls")]), "q:tls"));
         assert!(says(&of("function http2(){}", &[]), "q:http2"));
+    }
+
+    #[test]
+    fn a_warning_that_the_program_emits_is_one() {
+        let emits = (PATH, "process.emit");
+        assert!(says(&words(&[emits, (TEXT, "warning")]), "p:process.emitWarning"));
+        assert!(!says(&words(&[emits, (TEXT, "exit")]), "p:process.emitWarning"));
+        assert!(!says(&words(&[(TEXT, "warning")]), "p:process.emitWarning"));
+    }
+
+    #[test]
+    fn an_import_of_a_database_brings_what_opens_it() {
+        let import = words(&[(KEY, "with"), (KEY, "type"), (TEXT, "sqlite")]);
+        assert!(says(&import, "i:bun:sqlite") && says(&import, "build:texts"));
+        assert!(!says(&words(&[(KEY, "type"), (TEXT, "sqlite")]), "build:texts"));
+        assert!(!says(&words(&[(KEY, "with"), (KEY, "type"), (TEXT, "json")]), "build:texts"));
     }
 
     #[test]

@@ -1116,6 +1116,17 @@ static void the_keys_of_objects_and_classes_are_told(void)
     CHECK(writes_the_key("const h = {}; h.message = x; y(h)", "%message;"));
     CHECK(writes_the_key("export class H { message() {} }", "%message;"));
     CHECK(writes_the_key("export class H { static message = 1 }", "%message;"));
+    CHECK(writes_the_key("const a = 1; export { a as tls }", "%tls;"));
+    CHECK(writes_the_key("export { a as tls } from './x.js'", "%tls;"));
+    CHECK(writes_the_key("export * as tls from './x.js'", "%tls;"));
+    CHECK(writes_the_key("export function ipc(m) {}", "%ipc;"));
+    CHECK(writes_the_key("import { env as e } from 'node:process'; console.log(typeof e.HOME)", "%env;"));
+    CHECK(!writes_the_key("const tls = 1; export { tls as a }", "%tls;"));
+    CHECK(writes_the_key("import a from './a.db' with { type: 'sqlite' }; a()", "%with;"));
+    CHECK(writes_the_key("import a from './a.db' with { type: 'sqlite' }; a()", "%type;"));
+    CHECK(writes_the_key("import a from './a.db' with { type: 'sqlite' }; a()", "\"sqlite;"));
+    CHECK(writes_the_key("await import('./a.db', { with: { type: 'sqlite' } })", "%with;"));
+    CHECK(!writes_the_key("import a from './a.db'; a()", "%with;"));
     CHECK(!writes_the_key("console.log(x.message)", "%message;"));
     CHECK(!writes_the_key("const { message } = x; y(message)", "%message;"));
 }

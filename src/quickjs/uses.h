@@ -41,7 +41,8 @@ typedef enum LkUseKind {
     /// A method is called by a name that is only known at run time: `response[type]()`. `name` is empty.
     LK_USE_COMPUTED_CALL,
     /// `name` is the key of a member that the program writes into an object or a class: `{ "node:os": 1 }`, `{ message() {} }`,
-    /// `handlers.message = f`. A program can read the keys of an object and use one where another has a text.
+    /// `handlers.message = f`, or a name that a module exports or imports. A program can read the keys of an object and use one
+    /// where another has a text.
     LK_USE_KEY,
 } LkUseKind;
 

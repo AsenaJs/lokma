@@ -84,3 +84,4 @@ bun-info	d78.js	drive-info.js	33	error	P3
 worker-trace-exit	d79.js	drive-trace.js	46	same	P3
 print-a-database	d80.js	-	-	same	P2
 print-async-methods	d81.js	-	-	same	P2
+replace-by-an-object	d82.js	-	84	same	P1
