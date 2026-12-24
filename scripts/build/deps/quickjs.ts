@@ -43,7 +43,7 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
  * without it (`src/quickjs/tests/jit/engine.sh`). Elsewhere the interpreter runs everything.
  */
 function hasJit(cfg: Config): boolean {
-  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64);
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64) || (cfg.darwin && cfg.arm64);
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {
