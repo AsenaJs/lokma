@@ -4,6 +4,7 @@
 /// InternalForTesting.cpp that do not ask for JavaScriptCore.
 
 #include "../builtins.h"
+#include "../module.h"
 #include "../realm.h"
 
 #include <execinfo.h>
@@ -184,13 +185,13 @@ LkValue createNativeFrameForTesting(JSContext *ctx)
 
 static LkValue testing_source_type(JSContext *ctx, LkCallFrame *frame)
 {
-    JSValue key = JS_ToString(ctx, lk_decode(testing_argument(frame, 0)));
-    JS_FreeValue(ctx, key);
-    return JS_IsException(key) ? LK_EMPTY : LK_NULL;
+    JSValue specifier = JS_ToString(ctx, lk_decode(testing_argument(frame, 0)));
+    LkValue type = JS_IsException(specifier) ? LK_EMPTY : lk_module_cached_type(ctx, specifier);
+    JS_FreeValue(ctx, specifier);
+    return type;
 }
 
-/// `bun test --isolate` keeps the parsed files of JavaScriptCore for the next realm. There is no such cache for this engine, so
-/// no file is ever in it.
+/// What `bun test --isolate` keeps of a file for the next realm: how it would run it, or `null` if it has to read it.
 LkValue createIsolatedModuleCacheSourceTypeForTesting(JSContext *ctx)
 {
     return lk_own(ctx, lk_new_host_function(ctx, "isolatedModuleCacheSourceType", 1, testing_source_type, false));

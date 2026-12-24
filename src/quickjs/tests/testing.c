@@ -217,6 +217,11 @@ static void does_nothing(void)
     CHECK(jsFunction_isASANEnabled(ctx, NULL) == LK_TRUE);
 }
 
+LkValue lk_module_cached_type(JSContext *ctx, JSValueConst specifier)
+{
+    return LK_NULL;
+}
+
 static bool ran(const char *name)
 {
     bool is_it = !strcmp(kernel, name);
