@@ -515,3 +515,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0203-group-by-closes-its-iterator.patch` | `Object.groupBy` and `Map.groupBy` close the iterator when the function throws. Test: `engine.c` |
 | `0204-a-class-in-a-default-value.patch` | A class in a default value can have the name of a parameter that comes after it. Test: `engine.c` |
 | `0233-a-new-inside-of-a-new.patch` | `new new F(1)(2)` and `new (new F(1))(2)` construct what the inner `new` has made, with the second pair of arguments, and do not call it. An optional chain is refused as what `new` constructs. Test: `engine.c` |
+| `0236-a-length-below-zero-is-none.patch` | `apply`, `Reflect.construct`, spread, `ownKeys` of a proxy, `replace` and a reviver of JSON take the length of an object that is like a list as the standard says: below zero is none, 2^32 + 2 is not 2. Test: `engine.c` |

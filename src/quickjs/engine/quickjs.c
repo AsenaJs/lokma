@@ -48451,16 +48451,15 @@ static JSValue js_to_object_receiver(JSContext *ctx, JSValueConst val)
     return JS_ToObject(ctx, val);
 }
 
+/// The length of a list or of an object like one, for those who count with 32 bits: what is longer than they can count is as long as they can.
 static __exception int js_get_length32(JSContext *ctx, uint32_t *pres,
                                        JSValueConst obj)
 {
-    JSValue len_val;
-    len_val = JS_GetProperty(ctx, obj, JS_ATOM_length);
-    if (JS_IsException(len_val)) {
-        *pres = 0;
-        return -1;
-    }
-    return JS_ToUint32Free(ctx, pres, len_val);
+    int64_t len;
+    int ret = js_get_length64(ctx, &len, obj);
+
+    *pres = min_int64(len, UINT32_MAX);
+    return ret;
 }
 
 /// The length of an array is always its first property, and always a value.
@@ -57123,6 +57122,10 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
             goto exception;
         if (JS_ToLengthFree(ctx, &position, JS_GetProperty(ctx, result, JS_ATOM_index)))
             goto exception;
+        if (nCaptures > 1 << 28) {
+            JS_ThrowRangeError(ctx, "Out of memory");
+            goto exception;
+        }
         if (position > sp->len)
             position = sp->len;
         else if (position < 0)
@@ -58029,8 +58032,14 @@ static JSValue internalize_json_property(JSContext *ctx, JSValueConst holder,
         if (is_array < 0)
             goto fail;
         if (is_array) {
-            if (js_get_length32(ctx, &len, val))
+            int64_t length;
+            if (js_get_length64(ctx, &length, val))
                 goto fail;
+            if (length > UINT32_MAX) {
+                JS_ThrowRangeError(ctx, "Out of memory");
+                goto fail;
+            }
+            len = length;
         } else {
             ret = JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, JS_VALUE_GET_OBJ(val), JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK);
             if (ret < 0)

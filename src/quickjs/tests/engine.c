@@ -1377,6 +1377,31 @@ static void a_few_digits_are_a_number(void)
     CHECK(holds("(() => { let rope = '1'.repeat(9000); rope += '2'; return Number(rope) === Infinity && Number('12345'.slice(1, 3)) === 23 })()"));
 }
 
+/// Whoever takes the elements of an object that is like a list asks for its length as the standard says: nothing below zero, nothing that is no number, and what is too
+/// long is too long. The third element of each list tells when somebody asks for more than there is.
+static void a_length_below_zero_is_none(void)
+{
+    js("globalThis.like = (length, ...items) => Object.defineProperty(Object.assign({ length }, items), 2, { get() { throw 'third' } });"
+        "globalThis.given = function () { return arguments.length };"
+        "globalThis.lent = length => (function () { arguments.length = length; return Object.defineProperty(arguments, 2, { get() { throw 'third' }, configurable: true }) })('a', 'b');"
+        "globalThis.failed = f => { try { return f() } catch (error) { return error } }; 0");
+    CHECK(holds("[-1, -4294967295, -4294967294, -Infinity, NaN, -0.5, 0.9, '-1', 'x', null, undefined].every(n => given.apply(null, like(n, 1, 2)) === 0 && Reflect.apply(given, null, like(n, 1, 2)) === 0"
+                " && Reflect.construct(Array, like(n, 1, 2)).length === 0 && given(...lent(n)) === 0 && [...lent(n)].length === 0 && Array.from(lent(n)).length === 0)"));
+    CHECK(holds("[2, 2.9, '2', { valueOf() { return 2 } }].every(n => given.apply(null, like(n, 1, 2)) === 2 && [...lent(n)].join() === 'a,b' && Reflect.construct(Array, like(n, 5, 6)).join() === '5,6')"));
+    CHECK(holds("[2 ** 32 - 1, 2 ** 32, 2 ** 32 + 2, 2 ** 53, Infinity].every(n => failed(() => given.apply(null, like(n, 1, 2))) instanceof RangeError && failed(() => Reflect.construct(Array, like(n, 1, 2))) instanceof RangeError"
+                " && failed(() => [...lent(n)]) === 'third')"));
+    CHECK(holds("(() => { let asked = 0; given.apply(null, { length: { valueOf() { asked++; return -1 } } }); return asked === 1 && failed(() => given.apply(null, { length: 1n })) instanceof TypeError })()"));
+    CHECK(holds("Array.prototype.keys.call({ length: -1 }).next().done && Array.prototype.values.call({ length: 2 ** 32 + 2, 0: 7 }).next().value === 7"));
+    CHECK(holds("Reflect.ownKeys(new Proxy({}, { ownKeys: () => like(-1, 'a', 'b') })).length === 0 && failed(() => Reflect.ownKeys(new Proxy({}, { ownKeys: () => like(2 ** 32 + 2, 'a', 'b') }))) === 'third'"));
+    CHECK(holds("[-1, 2 ** 32].every((n, i) => { const x = /x/; x.exec = () => Object.assign(like(n, 'x', 'y'), { index: 1 }); const answer = failed(() => 'axb'.replace(x, '[$&]')); return i === 0 ? answer === 'a[x]b' : answer instanceof RangeError })"));
+    CHECK(holds("(() => { const asked = [], x = /x/; x.exec = () => new Proxy({ length: 2 ** 32, 0: 'x', index: 1 }, { get: (found, key) => { asked.push(key); return found[key] } });"
+                " return failed(() => 'axb'.replace(x, '')) instanceof RangeError && asked.join() === 'length,0,index' })()"));
+    CHECK(holds("[-1, 2 ** 32].every((n, i) => { const list = new Proxy(['a', 'b'], { get: (list, key) => { if (key === '2') throw 'third'; return key === 'length' ? n : list[key] } }), seen = [];"
+                " const last = failed(() => JSON.parse('{\"p\":0,\"q\":0}', function (key, value) { key === 'p' ? this.q = list : seen.push(key); return value }));"
+                " return i === 0 ? seen.join() === 'q,' : seen.length === 0 && last instanceof RangeError })"));
+    js("delete globalThis.like; delete globalThis.given; delete globalThis.lent; delete globalThis.failed; 0");
+}
+
 static void a_cut_array_with_holes_keeps_no_element(void)
 {
     js("globalThis.holes = () => { const list = []; for (let i = 3; i < 12; i++) list[i] = i; return list };"
@@ -2012,6 +2037,7 @@ RUN_TESTS({ "prepare", prepare },
     { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
     { "one text is joined to itself", one_text_is_joined_to_itself },
     { "a few digits are a number", a_few_digits_are_a_number },
+    { "a length below zero is none", a_length_below_zero_is_none },
     { "a cut array with holes keeps no element", a_cut_array_with_holes_keeps_no_element },
     { "a refused property leaves the length of an array", a_refused_property_leaves_the_length_of_an_array },
     { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign },
