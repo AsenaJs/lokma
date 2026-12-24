@@ -21,7 +21,7 @@ lokma --version
 |---|---|
 | Linux x64 and arm64 with glibc 2.31 or newer (Ubuntu 20.04, Debian 11) | yes |
 | macOS on Apple chips | yes |
-| Windows | not yet (WSL works as Linux) |
+| Windows | not yet (WSL should work as Linux, we have not tried it) |
 | Macs with an Intel processor | not yet |
 | Linux with musl (Alpine) | not yet |
 
@@ -205,12 +205,13 @@ With that `--keep` it runs. It becomes the default when it is proved that progra
 
 ## Known limits
 
-These come from the engine. They are accepted, and are not faults.
+These come from the engine.
 
 - No `WebAssembly`.
 - No step-by-step debugging: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
 - Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS 0.1 runs without the JIT.
 - A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters. Larger ones throw a `RangeError`.
+- A regular expression holds at most 254 groups. One with more throws `SyntaxError: Invalid regular expression: regular expression too large`.
 - Very deep tail recursion fills the stack.
 
 If you need one of these, use Bun.

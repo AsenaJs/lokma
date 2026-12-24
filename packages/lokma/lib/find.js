@@ -24,7 +24,7 @@ function musl() {
 
 function unsupported() {
   if (process.platform === "win32") {
-    return `lokma: there is no build for Windows yet.\n${present}\nIn WSL, install lokma inside of Linux.`;
+    return `lokma: there is no build for Windows yet.\n${present}\nWSL should work as Linux, but that has not been tried.`;
   }
   if (process.platform === "darwin" && process.arch === "x64") {
     return (
