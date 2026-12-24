@@ -102,6 +102,18 @@ pub(crate) fn words_of_language(tag: &[u8]) -> Vec<Vec<u8>> {
     words.map(|language| [PREFIX, language.as_bytes()].concat()).collect()
 }
 
+/// The languages whose data a tag needs, each as its code with zeros behind it.
+pub fn codes_of_tag(tag: &[u8]) -> Vec<[u8; 4]> {
+    let words = words_of_language(tag);
+    let codes = words.iter().filter_map(|word| word.strip_prefix(PREFIX));
+    let padded = codes.filter_map(|code| {
+        let mut padded = [0; 4];
+        padded.get_mut(..code.len())?.copy_from_slice(code);
+        Some(padded)
+    });
+    padded.collect()
+}
+
 /// What a program needs for a tag that it names. `en` and `en-US` alone need nothing of ICU.
 pub(crate) fn words_of_tag(tag: &[u8]) -> Vec<Vec<u8>> {
     let is_english = divide(tag).is_some_and(|(language, rest)| {
