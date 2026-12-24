@@ -92,6 +92,10 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::TextDecoder,
     Feature::TextEncoder,
     Feature::Base64Globals,
+    Feature::Histogram,
+    Feature::CryptoObject,
+    Feature::FormData,
+    Feature::Headers,
 ];
 
 const BUNDLER: &[Feature] = &[

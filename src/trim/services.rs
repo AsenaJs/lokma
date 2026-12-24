@@ -57,6 +57,10 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::TextDecoder,
     Feature::TextEncoder,
     Feature::Base64Globals,
+    Feature::Histogram,
+    Feature::CryptoObject,
+    Feature::FormData,
+    Feature::Headers,
 ];
 
 const NONE: &[Feature] = &[];
@@ -146,6 +150,9 @@ pub(crate) const OF_ANY_MODULE: &[Feature] = &[
     Feature::TextDecoder,
     Feature::TextEncoder,
     Feature::Base64Globals,
+    Feature::CryptoObject,
+    Feature::Headers,
+    Feature::FormData,
 ];
 /// `node:v8` clones values, writes heap snapshots and takes the coverage.
 const V8: &[Feature] = &[
@@ -258,7 +265,14 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("tls", CLIENT),
     ("_tls_common", CLIENT),
     ("_tls_wrap", CLIENT),
-    ("perf_hooks", TIMELINE),
+    (
+        "perf_hooks",
+        &[
+            Feature::PerformanceTimeline,
+            Feature::StructuredClone,
+            Feature::Histogram,
+        ],
+    ),
     ("console", CONSOLE),
     ("isomorphic-fetch", CLIENT),
     ("node-fetch", CLIENT),
@@ -296,6 +310,13 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("atob", &[Feature::Base64Globals]),
     ("btoa", &[Feature::Base64Globals]),
     ("StringDecoder", &[Feature::StringDecoder]),
+    ("crypto", &[Feature::CryptoObject]),
+    ("Crypto", &[Feature::CryptoObject]),
+    ("FormData", &[Feature::FormData]),
+    ("formData", &[Feature::FormData]),
+    ("readableStreamToFormData", &[Feature::FormData]),
+    ("Headers", &[Feature::Headers]),
+    ("headers", &[Feature::Headers]),
     ("setEncoding", OF_ANY_MODULE),
     ("stdin", OF_ANY_MODULE),
     ("stdout", OF_ANY_MODULE),
