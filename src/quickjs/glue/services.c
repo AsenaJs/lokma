@@ -325,31 +325,67 @@ static bool services_zone_exists(const char *name)
     }
     return false;
 }
+
+bool Bun__isTimeZoneName(const char *name, size_t length);
+const void *Bun__ownTimeZoneOfProcess(void);
+int Bun__offsetInOwnTimeZone(const void *zone, int64_t time);
+
+static pthread_mutex_t services_zone_lock = PTHREAD_MUTEX_INITIALIZER;
+/// The zone of `TZ` if the system has no file for it (`src/jsc/own_zones.rs`). NULL until a local time is asked for.
+static const void *_Atomic services_own_zone;
+
+static int services_own_offset(int64_t time)
+{
+    const void *zone = atomic_load_explicit(&services_own_zone, memory_order_acquire);
+    if (unlikely(!zone)) {
+        pthread_mutex_lock(&services_zone_lock);
+        zone = atomic_load_explicit(&services_own_zone, memory_order_acquire);
+        if (!zone) {
+            zone = Bun__ownTimeZoneOfProcess();
+            atomic_store_explicit(&services_own_zone, zone, memory_order_release);
+        }
+        pthread_mutex_unlock(&services_zone_lock);
+    }
+    return Bun__offsetInOwnTimeZone(zone, time);
+}
+
+/// Whether the name is that of a zone, and the C library cannot find it.
+static bool services_zone_lacks_file(const char *name)
+{
+    return !services_zone_exists(name) && Bun__isTimeZoneName(name, strlen(name));
+}
 #endif
 
-/// The time zone of the whole process, as in WTF: the engine asks the C library, which reads `TZ`. An empty name goes back to
+/// The time zone of the whole process, as in WTF: the engine asks the C library, which reads `TZ`, and
+/// `src/jsc/own_zones.rs` for a zone that the C library has no file for. An empty name goes back to
 /// the zone that the process was started with. False for a name that nobody knows, and then nothing changes.
 bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
 {
 #if defined(_WIN32)
     return false;
 #else
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static bool is_known;
     static char *at_start;
     char name[SERVICES_ZONE_LONGEST] = "";
-    if (time_zone->len && (!services_zone_name(*time_zone, name) || !services_zone_exists(name)))
+    if (time_zone->len && !services_zone_name(*time_zone, name))
         return false;
-    pthread_mutex_lock(&lock);
+    bool is_own = *name && !services_zone_exists(name);
+    if (is_own && !Bun__isTimeZoneName(name, strlen(name)))
+        return false;
+    pthread_mutex_lock(&services_zone_lock);
     if (!is_known) {
         const char *given = getenv("TZ");
         at_start = given ? strdup(given) : NULL;
         is_known = true;
     }
     const char *wanted = time_zone->len ? name : at_start;
+    if (!time_zone->len && at_start)
+        is_own = services_zone_lacks_file(*at_start == ':' ? at_start + 1 : at_start);
     bool is_changed = !(wanted ? setenv("TZ", wanted, 1) : unsetenv("TZ"));
     tzset();
-    pthread_mutex_unlock(&lock);
+    atomic_store_explicit(&services_own_zone, NULL, memory_order_relaxed);
+    atomic_store_explicit(&lk_offset_without_library, is_own ? services_own_offset : NULL, memory_order_release);
+    pthread_mutex_unlock(&services_zone_lock);
     return is_changed;
 #endif
 }

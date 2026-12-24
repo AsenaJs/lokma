@@ -1,4 +1,5 @@
-//! Time zones by name for SQL and `Bun.cron`, from the zone files of the system.
+//! Time zones by name for SQL and `Bun.cron`, from the zone files of the system, or from `own_zones.rs` for a zone that it has
+//! no file for.
 //!
 //! A `TimeZoneID` counts the zones in the order in which they were asked for. The zones stay for as long as the process
 //! runs. `Date` does not come here: it asks the C library, which goes by `TZ`. The zone of the process is the one that the
@@ -10,7 +11,7 @@ use bun_sys::{Fd, File};
 use bun_threading::RwLock;
 use bun_time_zone::{Date, Zone, is_name, weekday_of_day};
 
-use crate::GregorianDateTime;
+use crate::{GregorianDateTime, own_zones};
 
 const DAY: i64 = 24 * 60 * 60;
 /// `Date` knows no time further from 1970, in milliseconds.
@@ -38,7 +39,7 @@ struct Known {
 
 static KNOWN: RwLock<Vec<&'static Known>> = RwLock::new(Vec::new());
 
-fn read(path: &[u8]) -> Option<Zone> {
+pub(crate) fn read(path: &[u8]) -> Option<Zone> {
     Zone::parse(&File::read_from(Fd::cwd(), path).ok()?)
 }
 
@@ -98,7 +99,7 @@ fn find(name: &[u8]) -> Option<&'static Known> {
     } else if UTC_NAMES.contains(&name.as_slice()) {
         Zone::UTC
     } else {
-        read_named(&name)?
+        read_named(&name).or_else(|| own_zones::zone_without_file(&name))?
     };
     let mut zones = KNOWN.write();
     if let Some(known) = known_in(&zones, &name) {
@@ -135,20 +136,25 @@ fn of_process() -> Option<&'static Known> {
 }
 
 /// The part of the path of a zone file that is the name of the zone, `None` for a path that leads elsewhere.
-fn name_in_path(path: &[u8]) -> Option<&[u8]> {
+pub(crate) fn name_in_path(path: &[u8]) -> Option<&[u8]> {
     const FOLDER_NAME: &[u8] = b"zoneinfo/";
     strings::index_of(path, FOLDER_NAME).map(|at| &path[at + FOLDER_NAME.len()..])
 }
 
-/// The name of the zone that the system is set to, empty if `/etc/localtime` does not say it.
-fn system_name() -> &'static [u8] {
+/// The name of the zone that the system is set to: the one in the target of the link `/etc/localtime`, or the one that a file
+/// there has the history of. UTC without such a file, and empty if nothing says the name.
+pub fn name_of_system_zone() -> &'static [u8] {
     static NAME: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
+        let Some(zone) = read(SYSTEM_ZONE) else {
+            return b"UTC".to_vec();
+        };
         let mut buffer = [0u8; 512];
         let target = bun_sys::readlink(bun_core::zstr!("/etc/localtime"), &mut buffer)
             .ok()
             .and_then(|length| name_in_path(&buffer[..length]));
-        target.map_or_else(Vec::new, <[u8]>::to_vec)
+        let name = target.or_else(|| own_zones::name_by_history(&zone).map(str::as_bytes));
+        name.map_or_else(Vec::new, <[u8]>::to_vec)
     })
 }
 
@@ -157,7 +163,7 @@ fn system_name() -> &'static [u8] {
 pub(crate) fn at(id: u32, time: i64) -> (&'static [u8], i32, bool) {
     let known: &'static Known = KNOWN.read()[id as usize];
     let name = match known.name.as_slice() {
-        b"" => system_name(),
+        b"" => name_of_system_zone(),
         rule if rule.starts_with(b":") && known.zone == Zone::UTC => b"utc",
         rule if rule.starts_with(b":") => b"",
         path if path.starts_with(b"/") => name_in_path(path).unwrap_or(b""),
@@ -175,6 +181,10 @@ pub(crate) fn resolve(name: &[u8]) -> Option<u32> {
 
 pub(crate) fn id_of_process() -> u32 {
     of_process().map_or(0, |known| known.id)
+}
+
+pub(crate) fn zone_of_process() -> Option<&'static Zone> {
+    of_process().map(|known| &known.zone)
 }
 
 pub(crate) fn offset_seconds(ms: i64, id: u32) -> i64 {

@@ -18,11 +18,13 @@ English has these:
 
 For all languages: `zone-list.zst`, a zone of `Intl.supportedValuesOf("timeZone")`, and `zones.txt`: first the names, `name;summer;long name;summer;short name;summer[;offset]`, each set once, with `=` for a long name that is the same as the first one, then an empty line, then `zone;line of its names`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset.
 
+`zone-histories.zst` has when the clocks of each zone changed, for a system without zone files (`src/jsc/own_zones.rs`). `generate-histories.ts` makes it from `tzdata.zi` of the [IANA time zone database](https://www.iana.org/time-zones), which is in the public domain. Its first line has the version, now 2026f. `history.rs` describes the format. `zones.txt` has to be made first: the table goes by its lines.
+
 ## What differs from the stock `bun`
 
 - `formatRange` of rare sets of fields is written otherwise: a weekday and a month without a day; seconds or fractions next to an hour without minutes; a day period with fractions and an offset as zone name.
 - `timeZoneName` uses the zone's names of today for all years from 1970 on. ICU has the names that a zone had then: Istanbul before 2016 was `Eastern European Standard Time`.
-- The zone files are those of the system. ICU has its own, of another release.
+- The zone files are those of the system, and the histories here for a zone that it has no file for. ICU has its own, of another release.
 - `toLocaleString()` and its sisters without arguments follow a later change of `process.env.TZ`. The stock `bun` keeps the zone that it first saw.
 - A POSIX rule in `TZ` (`UTC-3`, `CET-1CEST`) is followed as the C library does. The stock `bun` takes most of them as the zone of the system.
 - `Date` has whole minutes of offset, so before the time zones `toString` is off by the seconds of local mean time. `toLocaleString` has them.

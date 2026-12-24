@@ -3,8 +3,10 @@
 use crate::date::{DateOptions, date_parts, date_range, format_date, resolved};
 use crate::names::display_name;
 use crate::number::*;
-use crate::tables::{ENGLISH, KEYS};
+use crate::history::{name_of, zone_named};
+use crate::tables::{ENGLISH, KEYS, unpack, zones};
 use crate::zone::{NAME_LONG, NAME_LONG_OFFSET, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, date_string_zone_name};
+use bun_time_zone::Zone;
 
 fn decimal() -> NumberOptions {
     NumberOptions {
@@ -668,4 +670,67 @@ fn there_is_a_line_for_every_key() {
     for name in KEYS {
         assert!(ENGLISH.words.value(name.as_bytes()).is_some(), "{name}");
     }
+}
+
+fn time(year: i64, month: i64, day: i64, hour: i64) -> i64 {
+    bun_time_zone::Date { year, month, day }.days() * 86400 + hour * 3600
+}
+
+#[test]
+fn a_zone_without_the_files_of_the_system() {
+    let berlin = zone_named(b"Europe/Berlin").unwrap();
+    let hours = |time| (berlin.offset_at(time), berlin.is_summer_at(time));
+    assert_eq!(hours(time(1890, 1, 1, 0)), (3208, false));
+    assert_eq!(hours(time(1945, 6, 1, 0)), (3 * 3600, true));
+    assert_eq!(hours(time(2026, 3, 29, 0)), (3600, false));
+    assert_eq!(hours(time(2026, 3, 29, 1)), (2 * 3600, true));
+    assert_eq!(hours(time(2099, 7, 1, 0)), (2 * 3600, true));
+    let offset = |name: &[u8], time| zone_named(name).unwrap().offset_at(time);
+    assert_eq!(offset(b"Asia/Tokyo", time(2026, 6, 1, 12)), 9 * 3600);
+    assert_eq!(offset(b"asia/KOLKATA", time(2026, 6, 1, 12)), 19800);
+    assert_eq!(offset(b"Etc/GMT+3", 0), -3 * 3600);
+    assert_eq!(offset(b"Africa/Monrovia", time(1960, 1, 1, 0)), -2670);
+    assert_eq!(offset(b"Pacific/Apia", time(2011, 12, 30, 9)), -10 * 3600);
+    assert_eq!(offset(b"Pacific/Apia", time(2011, 12, 30, 10)), 14 * 3600);
+    for unknown in [&b""[..], b"Nowhere/City", b"Europe", b"Factory", b"posixrules", b"GMT+3", b"../UTC"] {
+        assert!(zone_named(unknown).is_none(), "{unknown:?}");
+    }
+}
+
+#[test]
+fn every_zone_has_a_history() {
+    let names: Vec<_> = zones().1.iter().map(|line| line.split(';').next().unwrap()).collect();
+    assert_eq!(names.len(), 597);
+    for name in names {
+        let zone = zone_named(name.as_bytes()).unwrap_or_else(|| panic!("{name}"));
+        assert!(zone.offset_at(0).abs() <= 14 * 3600, "{name}");
+    }
+}
+
+#[test]
+fn the_name_of_a_copied_zone_file() {
+    let name = |name: &[u8]| name_of(&zone_named(name).unwrap());
+    assert_eq!(name(b"US/Eastern"), Some("America/New_York"));
+    assert_eq!(name(b"Arctic/Longyearbyen"), Some("Europe/Berlin"));
+    assert_eq!(name(b"Asia/Calcutta"), Some("Asia/Kolkata"));
+    assert!(zone_named(b"Etc/UTC").unwrap().is_utc() && Zone::UTC.is_utc());
+    assert!(!zone_named(b"Africa/Abidjan").unwrap().is_utc() && !zone_named(b"Etc/GMT+3").unwrap().is_utc());
+    let until_2037 = zone_named(b"Europe/Berlin").unwrap();
+    let mut changes = Vec::new();
+    let mut last = 0;
+    while let Some(change) = until_2037.change_after(last).filter(|&change| change < time(2038, 1, 1, 0)) {
+        changes.push((change, (until_2037.offset_at(change), until_2037.is_summer_at(change))));
+        last = change;
+    }
+    let rule = b"CET-1CEST,M3.5.0,M10.5.0/3";
+    let file = Zone::of_history((3600, false), changes.clone(), rule).unwrap();
+    assert_eq!(name_of(&file), Some("Europe/Berlin"));
+    changes[10].1 = (0, false);
+    assert_eq!(name_of(&Zone::of_history((3600, false), changes, rule).unwrap()), None);
+}
+
+#[test]
+fn the_histories_say_their_version() {
+    let table = unpack(include_bytes!("data/zone-histories.zst")).unwrap();
+    assert!(table.starts_with(b"tzdata 2026f\n"));
 }

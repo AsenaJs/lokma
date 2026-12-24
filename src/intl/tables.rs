@@ -50,14 +50,18 @@ fn keep<'a>(cell: &'a OnceLock<Vec<&'static str>>, lines: Vec<&'static str>) -> 
     cell.get_or_init(|| lines)
 }
 
-fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
+/// `None` only for a frame that is not sound.
+pub(crate) fn unpack(frame: &[u8]) -> Option<Vec<u8>> {
     let ContentSize::Known(size) = frame_content_size(frame) else {
         return None;
     };
-    let size = usize::try_from(size).ok()?;
-    let mut text = vec![0u8; size];
-    decompress(frame, &mut Output::slice(&mut text), None).ok()?;
-    let text: &'static str = std::str::from_utf8(text.leak()).ok()?;
+    let mut bytes = vec![0u8; usize::try_from(size).ok()?];
+    decompress(frame, &mut Output::slice(&mut bytes), None).ok()?;
+    Some(bytes)
+}
+
+fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
+    let text: &'static str = std::str::from_utf8(unpack(frame)?.leak()).ok()?;
     Some(text.lines().collect())
 }
 
