@@ -169,7 +169,8 @@ typedef struct UsesReader {
     uint32_t key_count;
     uint32_t key_size;
     bool listens_to_any_event;
-    /// The program may put something in the place of what goes through a list: `forEach`, or the iterator of a list.
+    /// The program may put something in the place of what goes through a list: `forEach`, or the iterator of a list. So may
+    /// one that asks a list or an object for its prototype, where it can add keys to all objects as well.
     bool replaces_iteration;
     UsesPath *paths;
     uint32_t path_count;
@@ -1021,6 +1022,7 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
         return object.kind == USES_NOTHING ? object : (UsesValue){ USES_METHOD, method };
     if (object.kind == USES_FUNCTION && name == JS_ATOM___proto__)
         return object;
+    reader->replaces_iteration |= name == JS_ATOM___proto__ && (object.kind == USES_LIST || object.kind == USES_OBJECT);
     return uses_other();
 }
 
@@ -1035,6 +1037,8 @@ static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue a
     }
     if (argument.kind == USES_FUNCTION && uses_is_get_prototype_of(reader, function))
         return argument;
+    if ((argument.kind == USES_LIST || argument.kind == USES_OBJECT) && uses_is_get_prototype_of(reader, function))
+        reader->replaces_iteration = true;
     if (uses_path_is(reader, function, USES_ROOT, "Symbol"))
         return uses_plain();
     bool is_member = function.kind == USES_PATH && function.index >= USES_FIRST_NAMED;
@@ -1075,7 +1079,7 @@ static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue 
     uses_let_go(walk->reader, value);
     if (object.kind == USES_OBJECT) {
         uses_note_field(walk->reader, object, name);
-        if (uses_atom_is(walk->reader->ctx, name, "__proto__"))
+        if (name == JS_ATOM___proto__)
             uses_open_object(walk->reader, object);
         return;
     }
