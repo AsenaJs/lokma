@@ -3,7 +3,9 @@
 
 use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
+use crate::words::Parts;
 use crate::{Error, Tables};
+use bun_sort::{SharedSort as _, SortByNumber as _};
 
 /// The bits of a section, as `SectionFlag` in `scripts/build/lokma/cut-rules.ts` has them.
 pub(crate) mod flag {
@@ -152,6 +154,8 @@ pub struct Rules {
     /// By section, the name of a function that a program can name.
     names: Vec<(u32, Box<[u8]>)>,
     pub(crate) stubs: Stubs,
+    /// The name of a removable feature, and the functions that do its work.
+    features: Vec<(Box<[u8]>, Vec<u32>)>,
     has_bytecode: bool,
     pub(crate) builtins: Vec<Builtin>,
 }
@@ -230,6 +234,15 @@ impl Rules {
             true => name.to_vec(),
             false => with_node,
         }
+    }
+
+    /// The names of the features of which no function stays.
+    pub(crate) fn gone_features<'k>(&'k self, kept: &'k Kept) -> impl Iterator<Item = &'k [u8]> {
+        let is_gone = |nodes: &[u32]| nodes.iter().all(|&node| !kept.has_node(node as usize));
+        let features = self.features.iter();
+        features
+            .filter(move |(_, nodes)| is_gone(nodes))
+            .map(|(name, _)| &name[..])
     }
 
     /// The sections come first, then the further nodes.
@@ -381,7 +394,7 @@ impl Rules {
                 Ok((node as u32, reader.text()?))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        names.sort_unstable_by_key(|&(node, _)| node);
+        names.sort_by_number(|&(node, _)| node);
         let mut stub = || {
             let node = reader.node()?;
             reader.check(node, section_count)
@@ -392,6 +405,9 @@ impl Rules {
             nothing: stub()?,
             data: stub()?,
         };
+        let features = (0..reader.stream.length()?)
+            .map(|_| Ok((reader.text()?, reader.list(0, section_count)?)))
+            .collect::<Result<Vec<_>, Error>>()?;
         let has_bytecode = reader.stream.take(1)?[0] != 0;
         let mut builtins = Vec::new();
         for _ in 0..reader.stream.length()? {
@@ -424,6 +440,7 @@ impl Rules {
             conditions,
             names,
             stubs,
+            features,
             has_bytecode,
             builtins,
         })
@@ -449,6 +466,7 @@ impl Rules {
                 .map(|&(node, name)| (node, name.as_bytes().into()))
                 .collect(),
             stubs,
+            features: Vec::new(),
             has_bytecode: false,
             builtins: Vec::new(),
         }
@@ -572,9 +590,14 @@ impl Rules {
             open: Vec::new(),
         };
         let mut used: Vec<&[u8]> = words.into_iter().collect();
-        used.sort_unstable();
+        used.shared_sort_unstable();
+        let parts = Parts::of(&used);
         for (number, word) in self.words.iter().enumerate() {
-            if used.binary_search(&&word[..]).is_ok() {
+            let is_made = || {
+                word.strip_prefix(b"w:")
+                    .is_some_and(|name| parts.can_make(name))
+            };
+            if used.binary_search(&&word[..]).is_ok() || is_made() {
                 marker.learn(number, None);
             }
         }
@@ -747,7 +770,7 @@ pub(crate) mod tests {
             "x:read",
             "x:write",
             "x:node:fs:*",
-            "w:use",
+            "w:useBoth",
         ] {
             out.text(word);
         }
@@ -776,6 +799,7 @@ pub(crate) mod tests {
         out.number(9).list(0, &[]);
         out.number(1).number(1).text("fetch");
         out.number(4).number(5).number(6).number(7);
+        out.number(1).text("FileResolution").list(0, &[2]);
         out.0.push(1);
         out.number(1);
         out.0.push(1);
@@ -819,6 +843,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_name_of_a_member_can_be_put_together() {
+        let with = kept(&["w:useBoth"]);
+        assert!(!with.1.is_empty());
+        for parts in [&["w:useB*"][..], &["w:use*", "w:*Both"]] {
+            assert_eq!(kept(parts), with, "{parts:?}");
+        }
+        for parts in [&["w:use*"][..], &["w:*Both"], &["x:useB*"]] {
+            assert!(kept(parts).1.is_empty(), "{parts:?}");
+        }
+    }
+
+    #[test]
     fn a_guarded_node_needs_a_reference_and_a_word() {
         assert_eq!(kept(&["x:read"]).0, [0, 4, 5, 6, 7]);
         assert_eq!(kept(&["g:fetch", "x:read"]).0, [0, 1, 2, 4, 5, 6, 7]);
@@ -853,6 +889,18 @@ pub(crate) mod tests {
         };
         assert!(is_partial(&[b"i:fs", b"x:read"]));
         assert!(!is_partial(&[b"i:fs", b"x:node:fs:*"]));
+    }
+
+    #[test]
+    fn a_feature_is_gone_where_no_function_of_it_stays() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let gone = |words: &[&[u8]]| {
+            let kept = rules.keep(&tables, words.iter().copied());
+            rules.gone_features(&kept).count()
+        };
+        assert_eq!(gone(&[b"g:fetch"]), 1);
+        assert_eq!(gone(&[b"g:fetch", b"x:read"]), 0);
     }
 
     #[test]

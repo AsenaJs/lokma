@@ -1,7 +1,7 @@
 /// Writes what `src/codegen/builtins/host/features-*.builtins.ts` declare as `BuiltinEntry[]` of `scripts/build/trim/types.ts`, for
 /// `builtinFeatureUses()` of `bun:internal-for-testing`. The files are written for the generator of WebKit, which this tree does
 /// not have: they run here against a stand-in for `bun-builtins-table` that keeps the paths and the features only.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuiltinEntry, BuiltinKind } from "../../scripts/build/trim/types.ts";
 import { readOptions, writeOutputs } from "./generator.ts";
@@ -81,7 +81,8 @@ function addBindingsOfModulesForTests() {
   const nativeCall = /\$(cpp|newCppFunction|bindgen)\(\s*"([^"\n]+)"\s*,\s*"([^"\n]+)"/g;
   const namedByOthers = new Set<string>();
   const namedByTests = new Set<string>();
-  for (const file of new Bun.Glob("**/*.ts").scanSync({ cwd: modules })) {
+  for (const file of readdirSync(modules, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts")) continue;
     const isForTests = file === "internal-for-testing.ts" || file === "internal/test/binding.ts";
     for (const [, macro, nativeFile, symbol] of readFileSync(join(modules, file), "utf8").matchAll(nativeCall)) {
       if (nativeFile!.endsWith("_test.bind.ts")) continue;

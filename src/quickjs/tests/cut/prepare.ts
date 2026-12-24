@@ -12,7 +12,10 @@ import {
   globalsIn,
   identifiers,
   nameInError,
+  otherNamesIn,
   pathsIn,
+  takenIn,
+  takersIn,
 } from "../../../../scripts/build/lokma/cut-text.ts";
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
@@ -33,6 +36,8 @@ takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
 takes('typeof globalThis < "u"', []);
 takes("if (value === globalThis || globalThis !== other) run()", []);
 takes("options.globalThis.fetch", [], ["fetch"]);
+takes('var known = new Set(["Intl", "Map"]);', ["Set"]);
+takes('say("in " + Intl + " it is");', ["say", "Intl"]);
 for (const text of [
   "context = globalThis;",
   "ObjectGetOwnPropertyNames(globalThis)",
@@ -58,6 +63,41 @@ for (const text of [
 for (const text of ["var {log}=console;", "globalThis.console.log(1)", "console.error(1)", "$={console:1}"])
   assert.ok(!pathsIn(text).has("console.*"), `no console.* in ${JSON.stringify(text)}`);
 
+const takers = new Set(["start", "install"]);
+const whole = "var held;function install(process2,mark){held=process2,mark()}function late(){return held._exiting}";
+const paths = (text: string, module = text) => [...pathsIn(text, otherNamesIn(module), takers)].sort();
+assert.deepEqual(takersIn(`${whole}function start(process){}function other(mark,process){}if(process){}`), [
+  "install",
+  "start",
+]);
+for (const [text, module, names] of [
+  ["{let target=process,current=target.nextTick;$call(current,target,first)}", undefined, ["process.nextTick"]],
+  ["var process=this.process;return{getStream(process,fd){return process.stdout}}", undefined, ["process.stdout"]],
+  ["function install(process2,mark){held=process2,mark()}", whole, []],
+  ["function late(){return held._exiting}", whole, ["process._exiting"]],
+  ["function late(){let{exit}=held;exit()}", whole, ["process.exit"]],
+  [
+    "createOnWarning(processObject){let{stderr}=processObject;return processObject.pid}",
+    undefined,
+    ["process.pid", "process.stderr"],
+  ],
+  ["ring.start(process,marker)", undefined, []],
+  ["Object.getPrototypeOf(process)", undefined, []],
+] as const)
+  assert.deepEqual(paths(text, module), names, text);
+for (const [text, module] of [
+  ["run(process,marker)", undefined],
+  ["process[name]", undefined],
+  ["let target=process;run(target)", undefined],
+  ["let target=process;target[name]", undefined],
+  ["let target=process;return target}", undefined],
+  ["stream||=process,other()", undefined],
+  ["function late(){return held}", whole],
+  ["if(process){run(process)}", undefined],
+] as const)
+  assert.ok(paths(text, module).includes("process.*"), `process.* in ${text}`);
+assert.ok(!globals("Function.prototype.toString;value instanceof Function").has("Function"));
+for (const text of ["new Function(code)", "Function(code)"]) assert.ok(globals(text).has("Function"), text);
 assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
 assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
@@ -70,6 +110,19 @@ assert.equal(classOfConstructor("bindgen_WebSocket_constructWebSocket.llvm.123")
 assert.equal(classOfConstructor("bindgen_Server_constructServerWebSocket"), "ServerWebSocket");
 for (const other of ["bindgen_WebSocket_jsWebSocketPrototypeFunction_send", "bindgen_construct", "constructWebSocket"])
   assert.equal(classOfConstructor(other), undefined, other);
+for (const [text, member] of [
+  ["var {shared}=$require(35);", "shared"],
+  ["var { shared: own } = ($require(35));", "shared"],
+  ["const exports = $require(35);", undefined],
+] as const)
+  assert.deepEqual(takenIn(text), { id: 35, member }, text);
+for (const text of [
+  "var {a}=$require(35).b;",
+  "var a = make($require(35));",
+  "$require(35);",
+  "function a() { $require(35); }",
+])
+  assert.equal(takenIn(text), undefined, text);
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];
@@ -113,6 +166,36 @@ for (const [before, index] of [
 ] as const)
   assert.equal(dispatcher([...before], index), undefined, `no arms after ${before.join("; ")}`);
 
+const frequentTagFirst = (changes: Record<number, string> = {}) => {
+  const lines: Record<number, string> = {
+    0x1000: "movzbl\t0x8(%rdi), %eax",
+    0x1002: "cmpl\t$0x1, %eax",
+    0x1004: "jne\t0x1010 <f+0x10>",
+    0x1006: "callq\t0x2100 <b>",
+    0x1008: "retq",
+    0x1010: "movl\t%eax, %eax",
+    0x1012: "jmpq\t*0x5000(,%rax,8)",
+    0x1020: "callq\t0x2000 <a>",
+    0x1025: "retq",
+    0x1030: "callq\t0x2200 <c>",
+    0x1035: "retq",
+    ...changes,
+  };
+  const listing = Object.entries(lines).map(([address, text]) => `  ${Number(address).toString(16)}:      \t${text}`);
+  return armsIn(listing.join("\n"), 0x1000, 0x1036, entryAt);
+};
+const known = frequentTagFirst();
+assert.ok(known, "the arms behind a tag that is asked for first");
+assert.deepEqual([known(0x1020), known(0x1030), known(0x1006)], [[0], [1], undefined]);
+for (const changes of [
+  { 0x1008: "nop" },
+  { 0x1025: "jmp\t0x1010 <f+0x10>" },
+  { 0x1002: "decl\t%eax" },
+  { 0x1004: "jmp\t0x1010 <f+0x10>" },
+  { 0x1010: "decl\t%eax" },
+])
+  assert.equal(frequentTagFirst(changes), undefined, `no arms with ${JSON.stringify(changes)}`);
+
 assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
 
 const conditions = readFileSync(join(import.meta.dir, "../../../lokma/cut/conditions.txt"), "utf8")
@@ -133,7 +216,6 @@ for (const name of [
   "<bun_bundler::HTMLScanner::OutputBuffer>::grow",
   "bun_runtime::jsc_hooks::console_print_runtime_object",
   "bun_runtime::jsc_hooks::load_preloads",
-  "Bun__preExecutionBootstrap",
   "bun_runtime::api::filesystem_router::load_router",
   "<bun_runtime::cli::open_full::EditorContext>::detect_editor",
   "bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start",
@@ -141,24 +223,32 @@ for (const name of [
   "lk_module_mock_original_builtin",
   "lk_module_mock_evict_loaded",
   "module_mock_evict_table",
+  "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
+  "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
+const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";
+assert.equal(
+  conditionOf("<bun_bundler::transpiler::Transpiler>::print"),
+  `build:resolver ${transpiles} p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter`,
+);
 for (const name of [
-  "<bun_bundler::transpiler::Transpiler>::print",
   "<bun_js_parser::parser::Parser>::parse",
   "bun_js_printer::print_ast",
   "bun_runtime::jsc_hooks::transpile_file::<false>",
   "bun_runtime::api::js_transpiler::clone_macro_map",
-  "<bun_runtime::cli::test_command::TestCommand>::exec",
-  "lk_module_mock_redirect",
-  "module_mock_install",
-])
-  assert.equal(conditionOf(name), "never", name);
-for (const name of [
   "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
-  assert.equal(conditionOf(name), "p:Bun.serve", name);
+  assert.equal(conditionOf(name), transpiles, name);
+for (const name of ["lk_module_mock_redirect", "module_mock_install"])
+  assert.equal(conditionOf(name), "p:Bun.plugin", name);
+for (const name of [
+  "<bun_runtime::cli::test_command::TestCommand>::exec",
+  "Bun__preExecutionBootstrap",
+  "lokma_command_line_use",
+])
+  assert.equal(conditionOf(name), "never", name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -166,6 +256,72 @@ for (const name of [
 ])
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
+for (const [condition, names] of [
+  [
+    "never",
+    [
+      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
+      "<bun_runtime::server::html_bundle::Route>::on_any_request",
+      "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
+    ],
+  ],
+  [
+    "build:options",
+    [
+      "lokma_options_use",
+      "bun_runtime::cli::command::create_context_data",
+      "bun_runtime::cli::arguments::parse",
+      "<bun_clap::streaming::StreamingClap>::next",
+      "bun_runtime::cli::compile_options::reject_unknown_flags",
+      "bun_runtime::cli::compile_options::suggest",
+      "bun_runtime::cli::compile_options::exit_with_message",
+      "bun_runtime::cli::compile_command::printing::print_error_and_notes",
+      "bun_runtime::cli::apply_watch_mode_flags",
+    ],
+  ],
+  [
+    "p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client",
+    [
+      "<bun_s3_signing::credentials::S3Credentials>::sign",
+      "<bun_runtime::webcore::__s3_multipart::NetworkSink>::take_step",
+      "bun_runtime::webcore::__s3_client::upload",
+    ],
+  ],
+  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+  ["p:process.stderr", ["lk_stream_of_errors_use"]],
+  [
+    "always",
+    [
+      "<bun_uws_sys::h3::Endpoint>::stop",
+      "<bun_uws_sys::h3::Endpoint>::app",
+      "<bun_uws_sys::h3::Endpoint>::listener",
+    ],
+  ],
+  ["q:h3 q:http3 m:node:quic", ["<bun_uws_sys::h3::Endpoint>::listen", "uws_h3_app_close"]],
+  [
+    "p:Bun.Archive m:node:zlib",
+    [
+      "bun_runtime::api::archive::error_to_js",
+      "bun_runtime::api::archive::dos_time_to_ms",
+      "bun_runtime::api::archive::ms_to_dos_time",
+    ],
+  ],
+  ["p:Bun.Archive", ["<bun_runtime::api::archive::Archive>::write_to_blob"]],
+  [
+    "q:perMessageDeflate n:WebSocket m:ws m:undici",
+    ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
+  ],
+] as const)
+  for (const name of names) assert.equal(conditionOf(name), condition, name);
+for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {
+  const words = conditionOf(name)?.split(" ") ?? [];
+  for (const word of ["g:URL", "m:node:events", "p:Bun.inspect"]) assert.ok(words.includes(word), `${word} of ${name}`);
+  for (const word of ["q:on", "q:once", "q:custom"]) assert.ok(!words.includes(word), `${word} of ${name}`);
+}
+
+for (const name of ["<bun_http::ssl_config::Builder>::build", "<bun_http::ssl_config::SSLConfig>::as_usockets"])
+  for (const word of ["q:tls", "m:node:tls", "m:node:https", "g:fetch"])
+    assert.ok(conditionOf(name)?.split(" ").includes(word), `${word} of ${name}`);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });
@@ -204,6 +360,14 @@ const values = piecesOf(
     "var symbol={[Symbol.iterator]:1,[kName](){}}",
     "var simple=class extends Base{static x=1;y=make();run(){make()}}",
   ].join(";"),
+);
+const prototype = piecesOf("function Url(){}$assignPrototype(Url,{});$assignPrototype(make(),{})");
+assert.deepEqual(
+  prototype.filter(piece => piece.text.includes("$assignPrototype")).map(piece => [piece.always, piece.prepares]),
+  [
+    [false, ["Url"]],
+    [true, []],
+  ],
 );
 for (const name of ["computed", "method", "accessor", "extending", "block", "field", "member"])
   assert.ok(declaring(values, name).always, `${name} always stays`);

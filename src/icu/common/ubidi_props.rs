@@ -30,6 +30,7 @@ const UBIDI_ESC_MIRROR_DELTA: i32 = -4;
 const UBIDI_MIRROR_INDEX_SHIFT: u32 = 21;
 
 /// The parts of `ubidi.icu`. Layout: indexes[16], the trie, mirrors[], jgArray[], jgArray2[]
+#[derive(Default)]
 struct Tables {
     trie: UTrie2<'static>,
     mirrors: U32s<'static>,

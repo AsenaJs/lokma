@@ -1,6 +1,7 @@
 /**
  * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
- * that no run had before. calls.js, corners.js, sizes.js, leaks.js, promises.js, timeout.js and workers.js say themselves whether they are right.
+ * that no run had before. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, lent.js, empty.js, leaks.js, promises.js,
+ * timeout.js and workers.js say themselves whether they are right.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
  *
@@ -82,13 +83,26 @@ async function randomPrograms(from: number, count: number) {
   report(wrong.every(text => !text), `${groups.length * GROUP} random programs from ${from} on`, wrong.join(""));
 }
 
+/** names.js sees the same with every setting. */
+async function names(number: number) {
+  const settings = [INTERPRETER, ...TRANSLATED, DEFAULT];
+  const seen = await Promise.all(settings.map(setting => output(setting, "names.js", String(number), "14000")));
+  const isRight = /^-?\d+\n$/.test(seen[0]) && seen.every(text => text === seen[0]);
+  report(isRight, `names.js ${number}`, seen.map((text, i) => `LOKMA_JIT=${settings[i] ?? ""}: ${text}`).join(""));
+}
+
 const EXPECTED: Record<string, RegExp> = {
   "corners.js": /^nothing wrong in the corners\n$/,
+  "loops.js": /^nothing wrong in the loops\n$/,
   "calls.js": /^every call is right\n$/,
   "sizes.js": /^every size is right\n$/,
+  "conditions.js": /^every condition is right\n$/,
   "edges.js": /^all right\n$/,
+  "empty.js": /^every variable holds its value\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
+  "lent.js": /^nobody takes what is lent\n$/,
   "promises.js": /^the order of Bun\n$/,
+  "properties.js": /^nothing wrong with the properties\n$/,
   "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
   "workers.js": /: the same\n$/,
 };
@@ -103,6 +117,7 @@ const fresh = first === undefined ? Math.floor(Date.now() / 1000) % 1_000_000_00
 await Promise.all([
   hasSwitches(),
   ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", DEFAULT].map(setting => says(script, setting))),
+  ...[1, 2, 3, 4, fresh].map(names),
   randomPrograms(0, count),
   randomPrograms(fresh, count),
 ]);

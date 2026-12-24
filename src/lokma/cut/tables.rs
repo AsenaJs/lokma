@@ -4,7 +4,7 @@ use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, u32_at, u64_at};
 use crate::{Error, Rules};
 
 const MAGIC: &[u8] = b"LOKMACUT";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const TRAILER_BYTES: usize = 32;
 const STREAMS: usize = 9;
 

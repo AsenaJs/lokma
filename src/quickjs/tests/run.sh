@@ -54,7 +54,8 @@ prepare() {
   for part in libregexp libunicode dtoa; do
     [ -f "$library/$mode-$part.o" ] && continue
     clang $flags $common -w -c "$here/../engine/$part.c" -o "$out/$mode-$part.o"
-    mv "$out/$mode-$part.o" "$library/$mode-$part.o"
+    cp "$out/$mode-$part.o" "$library/.$mode-$part.$$"
+    mv "$library/.$mode-$part.$$" "$library/$mode-$part.o"
   done
 }
 
@@ -80,6 +81,7 @@ unit() {
     [ "$(wc -l < "$out/$name-$mode.out")" -le 80 ] || { echo "..." && tail -40 "$out/$name-$mode.out"; }
     : > "$out/failed"
   fi
+  : > "$out/$name-$mode.done"
 }
 
 modes=${quick:+fast}
@@ -98,7 +100,8 @@ case $(uname -sm) in
 esac
 if [ -n "$translating" ] && [ -z "$quick" ]; then
   if command -v opt > /dev/null && command -v zig > /dev/null; then
-    (bun "$here/../jit/stencils.ts" --check || : > "$out/failed") &
+    : > "$out/stencils"
+    (bun "$here/../jit/stencils.ts" --check && rm "$out/stencils") &
   else
     echo "skip  the machine code of the JIT is not compared with its operations: opt or zig is not here"
   fi
@@ -115,5 +118,9 @@ for name in "$@"; do
   [ "$name" = jit ] && only=$translating
   for mode in $only; do unit "$name" "$mode" & done
   wait
+  for mode in $only; do
+    [ -f "$out/$name-$mode.done" ] || { echo "FAIL  $name ($mode): it ended without a result" && : > "$out/failed"; }
+  done
 done
+[ ! -f "$out/stencils" ] || { echo "FAIL  the machine code of the JIT is not compared with its operations, or is not what they give" && : > "$out/failed"; }
 [ ! -f "$out/failed" ]

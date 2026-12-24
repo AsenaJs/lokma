@@ -1,0 +1,13 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12322,6 +12322,10 @@ retry:
+         } else if (prs->flags & JS_PROP_LENGTH) {
+             assert(p->class_id == JS_CLASS_ARRAY);
+             assert(prop == JS_ATOM_length);
++            if (!(prs->flags & JS_PROP_WRITABLE)) {
++                JS_FreeValue(ctx, val);
++                return JS_ThrowTypeErrorOrFalse(ctx, flags, "Array length is not writable");
++            }
+             return set_array_length(ctx, p, val, flags);
+         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
+             return set_accessor(ctx, prs->flags, pr->u.getset.setter, this_obj, val, flags);

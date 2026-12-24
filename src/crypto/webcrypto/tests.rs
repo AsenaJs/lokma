@@ -77,11 +77,6 @@ impl Table {
 
 impl Drop for Table {
     fn drop(&mut self) {
-        println!(
-            "table of {} cases, {} failed",
-            self.total,
-            self.failures.len()
-        );
         if !std::thread::panicking() {
             assert!(
                 self.failures.is_empty(),

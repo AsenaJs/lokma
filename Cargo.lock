@@ -1820,6 +1820,8 @@ dependencies = [
  "libc",
  "lokma_compile_defaults",
  "lokma_cut",
+ "lokma_marks",
+ "lokma_pack",
  "lol_html",
  "rust-argon2",
  "scopeguard",
@@ -3211,6 +3213,8 @@ version = "0.0.0"
 dependencies = [
  "bun_core",
  "bun_highway",
+ "bun_removable_features",
+ "bun_sort",
  "bun_zstd",
  "thiserror",
 ]
@@ -3218,6 +3222,14 @@ dependencies = [
 [[package]]
 name = "lokma_marks"
 version = "0.0.0"
+
+[[package]]
+name = "lokma_pack"
+version = "0.0.0"
+dependencies = [
+ "bun_highway",
+ "bun_zstd",
+]
 
 [[package]]
 name = "lol_html"

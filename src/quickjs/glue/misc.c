@@ -34,6 +34,9 @@ enum {
 
 MiscFeature Bun__RemovableFeature__describe(uint16_t feature);
 extern intptr_t Bun__placeInRemovedCode[2];
+/// `src/jsc/embedded_modules.rs`. For a feature that a cut left out, the value of `--keep` that brings it back, or an empty
+/// text. NULL for any other feature. `UINT16_MAX` stands for code from disk.
+const char *Lokma__valueThatKeeps(uint16_t feature);
 
 LkValue Bun__JSBoundFunction__boundThis(LkValue value)
 {
@@ -424,6 +427,13 @@ static LkValue misc_error_about(JSContext *ctx, uint16_t code, const char *prefi
 
 #define MISC_NOT_IMPORTED "': it isn't in this executable. Import it by name somewhere in your program to keep it."
 
+/// What `--keep` takes for a feature that a cut leaves out of some programs (`src/lokma/cut/features.rs`). A cut runtime
+/// does not count as trimmed.
+static const char *misc_name_to_keep(const MiscFeature *feature)
+{
+    return feature->trim_name_length == 2 && !memcmp(feature->trim_name, "s3", 2) ? "Bun.s3" : NULL;
+}
+
 LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
 {
     MiscFeature described = Bun__RemovableFeature__describe(feature);
@@ -431,9 +441,16 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
     int name_length = (int)described.trim_name_length;
     char *message = NULL;
     int length;
-    if (described.removal == MISC_REMOVAL_REQUESTED) {
+    const char *keep = Lokma__valueThatKeeps(feature);
+    if (keep) {
+        length = asprintf(&message, "%.*s was left out of this executable because the program doesn't ask for it by name.%s%s",
+            text_length, described.text, *keep ? " To keep it, build with --keep=" : "", keep);
+    } else if (described.removal == MISC_REMOVAL_REQUESTED) {
         length = asprintf(&message, "%.*s isn't in this executable: it was built with compile.trim.remove in Bun.build().",
             text_length, described.text);
+    } else if (!described.is_trimmed) {
+        const char *name = misc_name_to_keep(&described);
+        length = asprintf(&message, "This executable was built without %.*s.%s%s", text_length, described.text, name ? " To keep it, build with --keep=" : "", name ? name : "");
     } else {
         length = asprintf(&message, "%.*s was removed by --trim because your code never uses it by name. A name known only at run time, as in object[key]() or eval(text), does not count. To keep it, %s%.*s%s",
             text_length, described.text,
@@ -493,6 +510,9 @@ LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const
         JS_FreeValue(ctx, name);
         return Bun__createCodeGenerationFromStringsError(ctx);
     }
+    if (Lokma__valueThatKeeps(UINT16_MAX))
+        return misc_error_about(ctx, code, "Cannot load '", name,
+            "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler to load code from disk.");
     return misc_error_about(ctx, code, "Cannot load '", name,
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.");
 }

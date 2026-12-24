@@ -1,11 +1,14 @@
 //! What `lokma build --compile` leaves out by itself, from the side of the build: the flags of the command line, and the
 //! files that the bundler wrote. The decisions are those of `lokma_compile_defaults`.
 
+use bun_sort::SharedSort as _;
 use std::borrow::Cow;
 
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
-use bun_core::{Global, Ordinal, Output, ZBox, strings};
+use bun_core::{Fd, Global, Ordinal, Output, ZBox, strings};
+use bun_jsc::{JSGlobalObject, JSValue, JsResult};
+use bun_options_types::aot_options::{AotOptions, CompiledOutput};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
 use bun_resolve_builtins::Alias;
@@ -16,12 +19,138 @@ use lokma_compile_defaults::{
     BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
 };
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::api::js_bundler::js_bundler::CompileOptions;
 use crate::cli::command::Context;
+use crate::cli::compile_command::{CompileFailure, RequestOrigin, exit_with_failure};
+
+/// `--pack` of this process's build.
+static PACKS: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    static lokma_pack_starter: [u8; 0];
+    static lokma_pack_starter_end: [u8; 0];
+}
+
+/// The starter of packed programs, which `src/quickjs/pack_starter.c` holds. Empty where this `bun` cannot pack. Both
+/// symbols bound one object in the read-only data, and the first is not behind the second, so the slice between them is
+/// sound.
+fn starter() -> &'static [u8] {
+    let start = (&raw const lokma_pack_starter).cast::<u8>();
+    let end = (&raw const lokma_pack_starter_end).cast::<u8>();
+    unsafe { core::slice::from_raw_parts(start, end.addr() - start.addr()) }
+}
+
+fn note_packing(
+    args: &bun_clap::Args<bun_clap::Help>,
+    compiles: bool,
+    compiles_ahead_of_time: bool,
+    target: &CompileTarget,
+) {
+    if !args.flag(b"--pack") {
+        return;
+    }
+    if !compiles {
+        Output::err_generic("--pack requires --compile", ());
+        Global::exit(1);
+    }
+    let is_browser = args.option(b"--target") == Some(b"browser");
+    if let Some(why) = cannot_pack(compiles_ahead_of_time, target, is_browser) {
+        Output::err_generic("--pack {}", format_args!("{why}"));
+        Global::exit(1);
+    }
+    PACKS.store(true, Ordering::Relaxed);
+}
+
+/// Why this build cannot pack, for the command line and for `Bun.build`.
+fn cannot_pack(is_aot: bool, target: &CompileTarget, is_browser: bool) -> Option<&'static str> {
+    if is_aot {
+        return Some("cannot be used with aot");
+    }
+    (!target.is_default() || starter().is_empty() || is_browser)
+        .then_some("is not there yet for this target, only for Linux x64")
+}
+
+/// `compile.pack` of `Bun.build`.
+pub(crate) fn read_pack(
+    global: &JSGlobalObject,
+    compile: JSValue,
+    target: &CompileTarget,
+    is_aot: bool,
+) -> JsResult<bool> {
+    if !compile.get_boolean_loose(global, "pack")?.unwrap_or(false) {
+        return Ok(false);
+    }
+    if let Some(why) = cannot_pack(is_aot, target, false) {
+        return Err(global.throw_invalid_arguments(format_args!("compile.pack {why}")));
+    }
+    Ok(true)
+}
+
+/// What the program has to know about being packed.
+pub(crate) fn flags_of_packing() -> StandaloneFlags {
+    packed_flags(PACKS.load(Ordering::Relaxed))
+}
+
+/// The flags of a program that is packed, or none.
+pub(crate) fn packed_flags(is_packed: bool) -> StandaloneFlags {
+    match is_packed {
+        true => StandaloneFlags::PACKED,
+        false => StandaloneFlags::default(),
+    }
+}
+
+/// Puts the packed form of the executable in its place, if the build asked for `--pack`.
+pub(crate) fn pack_if_asked(folder: Fd, outfile: &[u8]) {
+    if !PACKS.load(Ordering::Relaxed) {
+        return;
+    }
+    match pack_file(folder, outfile) {
+        Ok((plain, packed)) => bun_core::pretty!(
+            "    <green>pack<r>  <b><blue>{}<r>  {} to {}. It needs /proc and memory that may be made executable, and perf and gdb cannot read it\n",
+            bstr::BStr::new(outfile),
+            bun_core::fmt::size(plain, Default::default()),
+            bun_core::fmt::size(packed, Default::default()),
+        ),
+        Err(why) => {
+            Output::err_generic(
+                "--pack failed for {}: {}",
+                (bstr::BStr::new(outfile), bstr::BStr::new(&why)),
+            );
+            Global::exit(1);
+        }
+    }
+}
+
+/// Puts the packed form in the place of the executable, and gives the sizes of the file before and after. `folder` is
+/// the one that `outfile` names, as for the writer of the executable.
+pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
+    let failed = |error: bun_sys::Error| error.name().to_vec();
+    let name = ZBox::from_bytes(bun_paths::basename(outfile));
+    let program = bun_sys::File::read_from(folder, name.as_bytes()).map_err(failed)?;
+    let packed = lokma_pack::pack(&program, starter())
+        .map_err(|error| error.message().as_bytes().to_vec())?;
+    let mut buffer = [0u8; 64];
+    let written =
+        bun_paths::fs::FileSystem::tmpname(b"packed", &mut buffer, bun_core::fast_random())
+            .map_err(|error| bun_core::output::ErrName::name(&error).to_vec())?;
+    let temporary = bun_sys::Tmpfile::create_with_mode(folder, written, 0o755).map_err(failed)?;
+    bun_sys::File::borrow(&temporary.file.fd()).write_all(&packed).map_err(failed)?;
+    bun_sys::fchmod(temporary.file.fd(), 0o755).map_err(failed)?;
+    temporary.close().rename_to(folder, &name).map_err(failed)?;
+    Ok((program.len(), packed.len()))
+}
 
 /// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
 /// cuts what the program does not reach if it can prove that no code arrives.
 pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
+    let aot = &mut ctx.bundler_options.aot;
+    if let Some(aot) = aot.take_if(|aot| does_without_machine_code(aot)) {
+        ctx.bundler_options.trim = aot.trim;
+        ctx.bundler_options.keeps_entry_points = true;
+        bun_bundler::lokma_keeps::keep_sources();
+    }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),
         ("--sealed", args.flag(b"--sealed")),
@@ -49,18 +178,46 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     };
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
+    note_packing(args, options.compile, options.aot.is_some(), target);
     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
         Err(refusal) => {
             Output::err_generic("{}", format_args!("{}", refusal.message()));
             Global::exit(1);
         }
-        Ok(Choice::AsWritten) => {}
+        Ok(Choice::AsWritten) => {
+            if options.trim.sealed && !args.flag(b"--compile-autoload-bunfig") {
+                options.compile_autoload_bunfig = false;
+            }
+        }
         Ok(Choice::Trims) => {
             trim_by_default(&mut options.trim);
             if !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
             }
         }
+    }
+}
+
+/// `--aot` asks for an executable that holds machine code, and nothing makes it here: the executable is built as one
+/// without the flag, and the JIT translates the program while it runs. Two requests stay refused, as only machine code can
+/// fulfil them: a program file without a runtime, and an executable without the source text of its functions
+/// (`--no-compile-function-source`, `--obfuscate`, and `--sourcemap=external`, which means that with `--aot`).
+fn does_without_machine_code(aot: &AotOptions) -> bool {
+    aot.output == CompiledOutput::WithRuntime
+        && aot.embeds_function_source
+        && !bun_aot::engine::has_compiler()
+}
+
+/// Ends the build if the executable would replace a file of its program that is not an entry point.
+pub(crate) fn exit_if_source_is_replaced(
+    outfile: &[u8],
+    log: &bun_ast::Log,
+    target: &CompileTarget,
+) {
+    if bun_bundler::lokma_keeps::is_source_replaced(outfile) {
+        let outfile = outfile.to_vec();
+        let failure = CompileFailure::OverwritesSource { outfile };
+        exit_with_failure(log, RequestOrigin::BuildFlag, target, &failure);
     }
 }
 
@@ -121,6 +278,9 @@ pub(crate) fn apply_api_defaults(
     let Some(compile) = compile else {
         return;
     };
+    if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
+        compile.trim = aot.trim;
+    }
     let flags = Flags {
         compiles: true,
         keeps_all,
@@ -131,11 +291,13 @@ pub(crate) fn apply_api_defaults(
     let path = compile.executable_path.list.as_slice();
     let path = (!path.is_empty()).then_some(path);
     let target = &compile.compile_target;
-    if lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims) {
+    let trims =
+        lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims);
+    if trims {
         trim_by_default(&mut compile.trim);
-        if !says_bunfig {
-            compile.autoload_bunfig = false;
-        }
+    }
+    if !says_bunfig && (trims || compile.trim.sealed) {
+        compile.autoload_bunfig = false;
     }
 }
 
@@ -387,7 +549,7 @@ fn prove(
     }
     let program = read_program(output_files, format, kept, Some(&mut proof));
     let mut obstacles = proof.into_obstacles();
-    obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
+    obstacles.shared_sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
     if let Some(why) = kept_for(output_files, &obstacles, &mut map) {
         let unreached = program.unreached();

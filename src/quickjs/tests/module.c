@@ -14,6 +14,7 @@ JSValue json_parse(JSContext *context, JSValueConst text)
 }
 
 bool isBunTest;
+static bool isolates, is_unchanged;
 
 JSValue lk_bake_resolve(JSContext *context, JSValueConst specifier, JSValueConst referrer, bool is_statement)
 {
@@ -328,6 +329,31 @@ void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result)
     give("evalResult", result);
 }
 
+bool Bun__VM__useIsolationSourceProviderCache(const void *bun_vm)
+{
+    return isolates;
+}
+
+bool Bun__VM__isSourceFileUnchanged(const void *bun_vm, const BunString *key)
+{
+    return is_unchanged;
+}
+
+bool Bun__VM__isTestEntryPoint(const void *bun_vm, const BunString *key)
+{
+    return false;
+}
+
+bool Bun__VM__hasGlobalsOfVitest(const void *bun_vm)
+{
+    return false;
+}
+
+bool Bun__VM__isMainModule(const void *bun_vm, const BunString *key)
+{
+    return false;
+}
+
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename)
 {
     noted_commonjs++;
@@ -621,11 +647,12 @@ static const char *compiled_from;
 
 static void (*changes_bytecode)(ModuleResolvedSource *value);
 
-/// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it.
+/// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it. Under `--isolate` a file
+/// comes as text, because what is kept from one test file to the next is no bytecode.
 static void give_bytecode(ModuleSourceResult *result)
 {
     ModuleResolvedSource *value = &result->result.value;
-    if (!result->success || (value->tag && value->tag != MODULE_TAG_IGNORES_MARKER))
+    if (isolates || !result->success || (value->tag && value->tag != MODULE_TAG_IGNORES_MARKER))
         return;
     BunString url = bun("/compiled/elsewhere.js");
     void *handle;
@@ -869,9 +896,19 @@ JSValue lk_module_mock_behind_original(JSContext *realm, JSValueConst key, JSVal
     return JS_UNDEFINED;
 }
 
+bool Bun__isESModuleByExtensionOrPackageType(JSContext *realm, const BunString *path)
+{
+    return true;
+}
+
 bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueConst object, JSValueConst value)
 {
     return false;
+}
+
+bool lk_module_mock_is_current(JSContext *realm, JSValueConst key, JSValueConst mock)
+{
+    return true;
 }
 
 bool lk_module_mock_is_registered(JSContext *realm, JSValueConst key)
@@ -1009,7 +1046,7 @@ static void reset(void)
     file_count = 0;
     imported_by[0] = 0;
     extension_log[0] = 0;
-    has_plugins = holds_files = isBunTest = false;
+    has_plugins = holds_files = isBunTest = isolates = is_unchanged = false;
     held_count = 0;
     main_path = "/app/main.js";
     js("globalThis.log = []; globalThis.process = { env: { A: 'a' }, dlopen(module, file) { module.exports = { addon: file } } };"
@@ -2495,7 +2532,12 @@ static void has_import_meta(void)
     CHECK(holds("[meta.dir, meta.dirname, meta.file, meta.filename, meta.path, meta.url, meta.main].join() === '/app/src,/app/src,main.js,/app/src/main.js,/app/src/main.js,file:///app/src/main.js?x=1,true'"));
     CHECK(holds("Reflect.ownKeys(meta).length === 0 && 'dir' in meta && meta.hot === undefined && meta.env === process.env && String(meta) === '[object ImportMeta]'"));
     CHECK(holds("meta.require('./b.js').b === 1 && meta.require === meta.require"));
-    CHECK(holds("meta.require = 3, typeof meta.require === 'function' && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("meta.require = 3, meta.require === 3 && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("Object.getPrototypeOf(meta) === null && meta.__proto__ === null && !(meta instanceof Object) && !Object.prototype.isPrototypeOf(meta)"));
+    CHECK(holds("(() => { for (const key in meta) if (key !== 'require') return false; return ['url', 'env', 'toString', 'hasOwnProperty'].every(key => key in meta) && !('nope' in meta) })()"));
+    CHECK(holds("['url', 'dir', 'env', 'resolve'].every(key => (meta[key] = 3, meta[key] === 3 && Object.hasOwn(meta, key)))"));
+    CHECK(holds("(() => { const own = { fresh: 1 }; Object.setPrototypeOf(meta, own); return Object.getPrototypeOf(meta) === own && meta.fresh === 1 && meta.file === undefined })()"));
+    CHECK(holds("Object.setPrototypeOf(meta, null), ['url', 'dir', 'env', 'require', 'resolve'].every(key => delete meta[key]) && meta.url === 'file:///app/src/main.js?x=1'"));
     CHECK(holds("meta.resolve('./zz.js') === 'file:///app/src/zz.js' && meta.resolve('/q') === 'file:///q' && meta.resolve('node:zork') === 'node:zork' && meta.resolve('fs') === 'node:fs'"));
     CHECK(holds("meta.resolve('./x.js', '/z/y.js') === 'file:///z/x.js'"));
     CHECK(holds("meta.resolveSync('./b.js') === '/app/src/b.js' && meta.resolveSync('./b.js', '/other/zz') === '/other/b.js'"));
@@ -2509,6 +2551,36 @@ static void has_import_meta(void)
     js("meta.resolve('nowhere')");
     CHECK(threw("Error"));
     js("meta = undefined");
+}
+
+static void ends_a_long_chain_of_import_metas(void)
+{
+    reset();
+    JSValue key = JS_NewString(ctx, "/app/main.js");
+    JSValue last = JS_NULL;
+    for (int i = 0; i < 500; i++) {
+        JSValue meta = lk_module_import_meta(ctx, key);
+        CHECK(JS_SetPrototype(ctx, meta, last) >= 0);
+        JS_FreeValue(ctx, last);
+        last = meta;
+    }
+    JS_FreeValue(ctx, key);
+    JSAtom missing = JS_NewAtom(ctx, "missing");
+    CHECK(JS_HasProperty(ctx, last, missing) == 0);
+    CHECK(JS_IsUndefined(JS_GetProperty(ctx, last, missing)));
+    size_t usual = rt->stack_size;
+    JS_SetMaxStackSize(rt, 32 << 10);
+    int has = JS_HasProperty(ctx, last, missing);
+    JS_SetMaxStackSize(rt, usual);
+    CHECK(has == -1);
+    CHECK(threw("RangeError"));
+    JS_SetMaxStackSize(rt, 32 << 10);
+    JSValue value = JS_GetProperty(ctx, last, missing);
+    JS_SetMaxStackSize(rt, usual);
+    CHECK(JS_IsException(value));
+    CHECK(threw("RangeError"));
+    JS_FreeAtom(ctx, missing);
+    JS_FreeValue(ctx, last);
 }
 
 static void shows_the_environment_of_a_test(void)
@@ -2800,6 +2872,95 @@ static void a_file_of_the_executable_is_one_module(void)
     CHECK(holds("ns.same === 'true,false'"));
 }
 
+static bool is_kept_as(const char *path, const char *type)
+{
+    JSValue specifier = JS_NewString(ctx, path);
+    LkValue kept = lk_module_cached_type(ctx, specifier);
+    JS_FreeValue(ctx, specifier);
+    give("kept", kept);
+    give("expected", type ? lk_own(ctx, JS_NewString(ctx, type)) : LK_NULL);
+    return holds("kept === expected");
+}
+
+static void delete_from_registry(const char *path)
+{
+    JSC__JSGlobalObject__deleteModuleRegistryEntry(ctx, &(EncodedSlice){ (const unsigned char *)path, strlen(path) });
+}
+
+static void keeps_the_text_of_a_file_for_the_next_test_file(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file("/app/kept.js", ESM, "log.push('one')");
+    load("/app/kept.js");
+    CHECK(is_kept_as("/app/kept.js", "BunTranspiledModule"));
+    file("/app/kept.js", ESM, "log.push('two')");
+    lk_module_clear(ctx);
+    is_unchanged = false;
+    load("/app/kept.js");
+    CHECK(holds("log.join() === 'one,one'"));
+    delete_from_registry("/app/kept.js");
+    is_unchanged = true;
+    load("/app/kept.js");
+    CHECK(holds("log.join() === 'one,one,one'"));
+    delete_from_registry("/app/kept.js");
+    is_unchanged = false;
+    load("/app/kept.js");
+    CHECK(holds("log.join() === 'one,one,one,two'"));
+
+    file("/app/kept.cjs", CJS_IGNORES_MARKER, "log.push('three'); exports.__esModule = true; exports.default = 3");
+    load("/app/kept.cjs");
+    CHECK(is_kept_as("/app/kept.cjs", "Program"));
+    file("/app/kept.cjs", CJS, "log.push('four')");
+    lk_module_clear(ctx);
+    require_from("/app/x.js");
+    CHECK(holds("require('./kept.cjs').default === 3 && log.at(-1) === 'three'"));
+    lk_module_clear(ctx);
+    load("/app/kept.cjs");
+    CHECK(holds("ns.default.default === 3"));
+
+    file("/app/kept.json", JSON, "{}");
+    load("/app/kept.json");
+    CHECK(is_kept_as("/app/kept.json", NULL));
+}
+
+static void a_late_answer_does_not_replace_what_is_kept(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file_async("/app/raced.js", ESM, "log.push('new')");
+    start("/app/raced.js");
+    delete_from_registry("/app/raced.js");
+    start("/app/raced.js");
+    CHECK(delivery_count == 2);
+    deliver(1);
+    file_async("/app/raced.js", ESM, "log.push('old')");
+    deliver(0);
+    lk_module_clear(ctx);
+    js("log = []");
+    load("/app/raced.js");
+    CHECK(delivery_count == 0);
+    CHECK(holds("log.join() === 'new'"));
+}
+
+static void looks_again_at_a_file_that_a_graph_has_loaded(void)
+{
+    reset();
+    isBunTest = isolates = true;
+    lk_module_set_graph(ctx, 5, NULL);
+    file("/app/graph.js", ESM, "log.push('one')");
+    load("/app/graph.js");
+    file("/app/graph.js", ESM, "log.push('two')");
+    lk_module_clear(ctx);
+    is_unchanged = true;
+    load("/app/graph.js");
+    lk_module_clear(ctx);
+    is_unchanged = false;
+    load("/app/graph.js");
+    lk_module_set_graph(ctx, 0, NULL);
+    CHECK(holds("log.join() === 'one,one,two'"));
+}
+
 static void leaves_loads_unfinished_at_exit(void)
 {
     reset();
@@ -2875,6 +3036,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "has extensions", has_extensions },
     { "lets a program replace parts", lets_a_program_replace_parts },
     { "has import.meta", has_import_meta },
+    { "ends a long chain of import.metas", ends_a_long_chain_of_import_metas },
     { "shows the environment of a test", shows_the_environment_of_a_test },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },
@@ -2892,6 +3054,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
+    { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },
+    { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
+    { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif

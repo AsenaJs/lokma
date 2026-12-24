@@ -823,7 +823,9 @@ impl ExitHandler {
         }
         let exit_code = vm.exit_handler.exit_code.get();
         let global = vm.global();
-        let _ = crate::process::dispatch_on_before_exit(global, exit_code);
+        let _ = jsc::from_js_host_call_generic(global, || {
+            crate::process::dispatch_on_before_exit(global, exit_code)
+        });
     }
 }
 
@@ -4776,7 +4778,7 @@ impl VirtualMachine {
         global: &JSGlobalObject,
         specifier: &bun_core::String,
         source: &bun_core::String,
-        query_string: Option<&mut bun_core::String>,
+        mut query_string: Option<&mut bun_core::String>,
         mode: ResolveMode,
         // `None` is what the options say.
         global_cache: Option<bun_resolver::GlobalCache>,
@@ -4855,6 +4857,16 @@ impl VirtualMachine {
             return Ok(Ok(specifier.clone()));
         }
 
+        if let Some(answer) = crate::embedded_modules::resolve(
+            global,
+            &specifier_utf8,
+            &source_utf8,
+            query_string.as_deref_mut(),
+            mode,
+            IS_A_FILE_PATH,
+        ) {
+            return Ok(answer);
+        }
         bun_removable_features::call_removable_or!(
             FileResolution,
             Throw,
@@ -5992,7 +6004,7 @@ impl VirtualMachine {
                 let Ok(original_source) = bun_removable_features::call_removable_or!(
                     RuntimeTranspiler,
                     ReturnDefault,
-                    { break 'code bun_core::Utf8Bytes::EMPTY },
+                    { break 'code crate::embedded_modules::text_of(self, &frames[top].source_url) },
                     ModuleLoader::fetch_without_on_load_plugins,
                     self,
                     global,

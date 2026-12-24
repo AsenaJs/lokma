@@ -1,3 +1,4 @@
+#define JS_PRIVATE_ON_NON_EXTENSIBLE true
 #include "engine/quickjs.c"
 #include "lokma.h"
 
@@ -800,12 +801,10 @@ JSRuntime *lk_runtime_create(void *bun_vm)
 
 static void lk_drop_job(JSRuntime *rt, JSJobEntry *job)
 {
+    JSContext *ctx = job->ctx;
     list_del(&job->link);
-    for (int i = 0; i < job->argc; i++)
-        JS_FreeValueRT(rt, job->argv[i]);
-    JS_FreeValueRT(rt, job->async_context);
-    JS_FreeContext(job->ctx);
-    js_free_rt(rt, job);
+    js_free_job(rt, job);
+    JS_FreeContext(ctx);
 }
 
 /// Drops the jobs of one realm, or of all of them without `ctx`.

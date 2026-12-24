@@ -19,6 +19,10 @@ void lk_module_clear(JSContext *ctx);
 /// Forgets one ES module, whatever the `type` it was imported with. False if there is none.
 bool lk_module_evict(JSContext *ctx, JSValueConst key);
 
+/// How `bun test --isolate` would run what it keeps of the file of `specifier`, a string: "Program", "BunTranspiledModule",
+/// or `null` if it has to read the file.
+LkValue lk_module_cached_type(JSContext *ctx, JSValueConst specifier);
+
 /// Forgets the module `key`, as an ES module and as a CommonJS one. In `bun test` it also forgets every ES module that
 /// imports it and has run, as Bun does: those keep the old one otherwise. One that is still loading stays.
 void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key);

@@ -76,6 +76,7 @@ STAND_IN_PROFILER(lk_profiler_start_remote_debugger)
 
 static int collections, weak_refs_released;
 static JSContext *drained;
+static int jobs_drained;
 static bool draining_stops;
 
 size_t lk_vm_heap_size(JSRuntime *engine)
@@ -104,6 +105,12 @@ size_t JSC__VM__runGC(JSRuntime *engine, bool sync)
 void JSC__VM__releaseWeakRefs(JSRuntime *engine)
 {
     weak_refs_released++;
+}
+
+void JSC__VM__drainMicrotasks(JSRuntime *engine)
+{
+    drained = NULL;
+    jobs_drained++;
 }
 
 uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *realm)
@@ -259,7 +266,7 @@ static void gives_what_the_engine_can_answer(void)
     CHECK(holds("jsc.gcAndSweep() === 101 && jsc.fullGC() === 102 && jsc.edenGC() === 103"));
     CHECK(holds("jsc.releaseWeakRefs() === undefined") && weak_refs_released == 1);
     CHECK(holds("JSON.stringify(jsc.memoryUsage()) === '{\"current\":11,\"peak\":12,\"currentCommit\":13,\"peakCommit\":14,\"pageFaults\":15}'"));
-    CHECK(holds("jsc.drainMicrotasks() === undefined") && drained == ctx);
+    CHECK(holds("jsc.drainMicrotasks() === undefined") && drained == ctx && jobs_drained == 1);
     draining_stops = true;
     CHECK(js("jsc.drainMicrotasks()") == LK_EMPTY);
     CHECK(threw("TypeError"));
@@ -491,6 +498,10 @@ static void counts_the_heap(void)
     CHECK(holds("const { Map, Set, string, symbol, BigInt } = stats.protectedObjectTypeCounts; Map === 2 && Set === 1 && string === 1 && symbol === 1 && BigInt === 1"));
     CHECK(holds("Object.keys(stats.protectedObjectTypeCounts)[0] === 'Map' && stats.protectedObjectCount === 7"));
     CHECK(holds("stats.globalObjectCount === 1 && stats.protectedGlobalObjectCount === 1"));
+    JSContext *shared = lk_context_share(ctx, JS_UNDEFINED);
+    CHECK(holds("(globalThis.stats = jsc.heapStats()).objectTypeCounts.GlobalObject === 1 && stats.globalObjectCount === 1"));
+    CHECK(holds("Object.values(stats.objectTypeCounts).reduce((a, b) => a + b) === stats.objectCount"));
+    lk_context_release(shared);
     CHECK(holds("stats.heapCapacity === 200 && stats.extraMemorySize === 5000000000 && stats.mimalloc.pages === 3 && !('mimallocDump' in stats)"));
     heap_capacity = 50;
     CHECK(holds("jsc.heapStats().heapCapacity === jsc.heapStats().heapSize"));

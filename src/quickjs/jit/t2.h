@@ -23,29 +23,54 @@
 
 typedef JSValue (T2_CC *T2Op)(T2_PARAMS);
 
-#ifndef T2_WAYS
-#define T2_WAYS 4
-#endif
 /// The size of the table that all places share.
-#define T2_LOOKUPS 1024
+#define T2_LOOKUP_BITS 10
+#define T2_LOOKUPS (1 << T2_LOOKUP_BITS)
 
+/// `holder` is NULL for the object itself. For a write that adds a property `next_shape` is the shape that it leads to.
 typedef struct T2Way {
     JSShape *shape;
     JSObject *holder;
     JSShape *next_shape;
     uint32_t offset;
-    JSAtom atom;
 } T2Way;
 
-/// What one access to a property found lately. `shape` and `next_shape` are counted, `holder` is NULL for the object itself.
-/// Ways that look at a prototype are emptied as soon as any prototype changes, all are emptied before a collection.
+/// One access to a property, and the shape that it saw first or often. `shape` and `next_shape` are counted. A way that looks at a
+/// prototype is emptied as soon as any prototype changes, all are emptied before a collection. Other shapes are in the table that
+/// all places share. `key` is the address of the name, NULL if it is a number. After `patience` answers from the table the shape
+/// of that moment takes the place.
+/// A literal keeps the shape that it ends with, and `offset` is the number of its properties. For the definitions of a literal
+/// `back` is the distance to its place, `ends` marks the last one.
 typedef struct T2IC {
-    T2Way way[T2_WAYS];
+    T2Way way;
     const uint8_t *pc;
+    void *key;
     JSAtom atom;
-    uint8_t next;
-    uint8_t refills;
+    uint8_t patience;
+    bool ends;
+    uint16_t back;
 } T2IC;
+#define T2_PATIENCE 100
+
+/// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
+/// last bits of `key` tell what for: a read, a write, a definition, a read that finds a getter. For a write and a definition
+/// `holder` is the shape that they lead to, or NULL if the property is there. An entry holds a reference to its shape, to such a
+/// shape, and to the name: only as long as a name lives its address belongs to one text.
+typedef struct T2Known {
+    JSShape *shape;
+    void *holder;
+    void *key;
+    uint32_t offset;
+    uint32_t atom;
+} T2Known;
+enum { T2_READ, T2_WRITE, T2_DEFINE, T2_GETTER = 4 };
+/// The key under which a class has its entry for `instanceof`. No name has this address, and a place without a name has the key NULL,
+/// which no entry has.
+#define T2_CLASS_KEY ((void *)8)
+/// Names that are longer than this are not kept, so that the table holds no large texts.
+#define T2_LONGEST_NAME 128
+/// In `atom`: no object of the chain has the property.
+#define T2_ABSENT 0x80000000u
 
 /// What a frame says about its function, as it lies in JSStackFrame from `var_ref_count` on: a call copies it in one move.
 typedef struct T2FrameHead {
@@ -102,6 +127,8 @@ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst thi
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b);
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b);
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
+static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered);
+static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name);
 static void t2_free_code(JSRuntime *rt, T2Code *code);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.

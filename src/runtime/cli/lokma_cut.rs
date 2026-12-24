@@ -13,8 +13,10 @@ use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
+use bun_sort::SharedSort as _;
 use lokma_cut::{
-    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, modules_in_doubt, words_to_keep,
+    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features, modules_in_doubt,
+    words_to_keep,
 };
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
@@ -28,7 +30,7 @@ pub(crate) fn replace_runtime(options: &mut BundlerOptions, output_files: &[Outp
     }
     if let Some(path) = setting.strip_prefix(b"words=") {
         let written = bun_sys::File::create(bun_sys::Fd::cwd(), path, true)
-            .and_then(|file| file.write_all(&describe(words_of(output_files))));
+            .and_then(|file| file.write_all(&describe(words_of(options, output_files))));
         if let Err(reason) = written {
             Output::err_generic("cannot write the words: {}", (reason.to_string().as_str(),));
             Global::exit(1);
@@ -68,12 +70,15 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let mut words = words_of(output_files);
+            let mut words = words_of(options, output_files);
             for name in &options.trim.keep {
                 words.keep(words_to_keep(&rules, name).ok_or_else(|| {
                     let name = bstr::BStr::new(name);
                     format!("--keep={name} names nothing that can be left out")
                 })?);
+            }
+            if options.compile_exec_argv.is_some() {
+                words.add(b"build:", b"options");
             }
             let needs = words
                 .finish()
@@ -87,7 +92,18 @@ fn make_runtime(
                     false => Ok(text.to_vec()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked)
+            let mut new = cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked);
+            if let Ok(new) = &mut new {
+                let knows = |wanted: &[u8]| {
+                    let brought = |(number, word): (usize, &[u8])| {
+                        *word == *wanted && kept.source_of(number).is_some()
+                    };
+                    needs.words.iter().any(|word| word[..] == *wanted)
+                        || rules.words().enumerate().any(brought)
+                };
+                mark_features(new, &rules, &kept, knows).map_err(|error| error.to_string())?;
+            }
+            new
         }
         number => {
             let number = core::str::from_utf8(number)
@@ -122,8 +138,11 @@ fn tell_modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) {
     Output::flush();
 }
 
-fn words_of(output_files: &[OutputFile]) -> Words {
+fn words_of(options: &BundlerOptions, output_files: &[OutputFile]) -> Words {
     let mut words = Words::default();
+    if options.compile_autoload_bunfig {
+        words.add(b"build:", b"bunfig");
+    }
     for file in output_files {
         add_file(&mut words, file, output_files);
     }
@@ -136,7 +155,7 @@ fn describe(words: Words) -> Vec<u8> {
     match words.finish() {
         Ok(Needs { mut words, .. }) => {
             words.retain(|word| bun_core::strings::index_of_any(word, b"\r\n").is_none());
-            words.sort_unstable();
+            words.shared_sort_unstable();
             words.dedup();
             words.push(Vec::new());
             words.join(&b'\n')
@@ -148,12 +167,14 @@ fn describe(words: Words) -> Vec<u8> {
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
 /// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
-    match file.input_loader {
-        bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
-            words.add(b"i:", b"bun:sqlite");
+    for loader in [file.input_loader, file.loader] {
+        match loader {
+            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
+                words.add(b"i:", b"bun:sqlite");
+            }
+            bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
+            _ => {}
         }
-        bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
-        _ => {}
     }
     if file.source_map_index != u32::MAX {
         words.add(b"build:", b"sourcemap");

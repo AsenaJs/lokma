@@ -8,8 +8,6 @@ mod numbers;
 mod search;
 mod text;
 
-pub(crate) use errors::{invalid_arg_type, invalid_this, not_enough_arguments, unknown_encoding};
-
 use bun_jsc::bindgen::{JsHeap, JsLocal, JsScope};
 use bun_jsc::{ArrayBuffer, JSArrayBufferView, JSGlobalObject, JSType, JSValue, JsResult};
 

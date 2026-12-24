@@ -64,7 +64,7 @@ macro_rules! fields {
             }
 
             pub(super) fn $set(self, global: &JSGlobalObject, value: Option<JSValue>) {
-                $module::$write(self.0, global, value.unwrap_or(JSValue::ZERO));
+                $module::$write(self.0, global, value.unwrap_or_default());
             }
         )*
     };

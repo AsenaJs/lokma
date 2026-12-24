@@ -61,6 +61,7 @@ const OTHER_COMPILE_KEYS: &[&str] = &[
     "executablePath",
     "jitPolicy",
     "outfile",
+    "pack",
     "target",
     "windows",
 ];

@@ -84,6 +84,7 @@ TypeError: node:http was left out of this executable. To keep it, build with --k
 |---|---|
 | A module by a computed name: `import(name)`, `require(name)`, `process.getBuiltinModule(name)` | Each module that a text of the program names **with its prefix**, as `"node:http"` or `"bun:sqlite"`. A bare `"http"` does not count, because `http`, `url` and `path` are everyday words: the AsenaJS example has `scope: "http"`, and `node:http` would cost it 3.2 MB |
 | Code from text: `eval`, `Function`, `node:vm`, `node:worker_threads` (also when a computed name is what loads them), a `Worker` that is made or handed on | What the texts of the program name as code would. `new File(` and `case File:` are a global, `File closed` is prose (in code two names never stand side by side), `x.File`, `{ File: 1 }` and `'File'` are a property, a key and a string. A module counts where a text loads it, as in `import("node:fs")`; a text such as `import('' + name)` loads by a computed name. A quoted `'message'` or `'disconnect'` keeps the channel to the parent. `src/lokma/cut/code_text.rs` |
+| The name of a member that is put together: `buffer["readUInt" + bits + "BE"]()`, `date["get" + unit]()` | Every member whose name begins with a text of the program of at least four letters (`"readUInt"`, `"toLocale"`), or with one of three letters if another text is the end of the name (`"get"` and `"Hours"`). `--keep=w:readUInt*` does the same by hand. It costs hello nothing, the server 240 bytes and the AsenaJS example 24 KB [E] |
 | A class of which only constants are read, such as `WebSocket.OPEN` | The class without the native code behind it, 2.5 MB in the AsenaJS example. Its constructor throws the error above, with `--keep=n:WebSocket` |
 
 The exception: a child process that takes the names of its events from the keys of an object, as `for (const k in handlers) process.on(k, handlers[k])` with `{ message() {} }`. A key is no text of the program, so the channel to the parent is left out and the child hears nothing. `--keep=process.channel` keeps it.
@@ -93,6 +94,17 @@ A module can also be there in part, because another built-in module uses a piece
 If a program computes the name of a module and has bare names in its texts, the build says so once, on stderr, with the option ready to copy: at most ten modules, the largest first.
 
 `--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). The whole value has to name a module, a global or a member, and behind `node:` only a module. A value that names nothing ends the build with an error. What is kept counts as used: what follows from a use follows from it too.
+
+**A start of our own.** A cut program finds what it holds by name (`src/jsc/embedded_modules.rs`): its entry point, `import()` of a file in the executable, Workers. It has no resolver and no transpiler, and makes neither. The cut marks both as gone in the table of removable features (`src/lokma/cut/features.rs`), so Bun's own guards answer in their place. On disk such a program finds a file by its whole name only. These programs keep them:
+
+| In the program | What stays |
+|---|---|
+| `Bun.resolve`, `Bun.resolveSync`, `Bun.FileSystemRouter` | The resolver |
+| `Bun.Transpiler`, `Bun.build`, `Bun.plugin` | The resolver and the transpiler |
+| A Worker or an `import()` by a computed name beside `URL.createObjectURL`, a text `data:text/javascript,…`, `eval` beside `node:worker_threads` | The same: the loader reads such a text as it reads a file |
+| `--keep=build:resolver`, `--keep=build:transpiler` | What they name. For `require.resolve` of a package on disk, and for code on disk |
+
+Without them, code from disk and a name that only the search of `bun run` finds throw an error that can be caught and names the option. `GET /bun:info` of a server in development mode goes to the program's own handler.
 
 `--trim` leaves out whole features, so it knows modules and names, with `i:`, `m:`, `g:`, `n:` or `p:` in front or without. It ends the build at a module that there is not, at a `Bun.x` that `Bun` does not have, and at a word that starts with `w:`, `q:`, `x:`, `b:`, `task:` or `timer:`. A name that it never leaves out, such as `fetch` or `Bun.file`, is accepted. A name that it has in no list, and everything of `process` and `console`, gets one line on stderr that it changes nothing.
 
@@ -105,6 +117,8 @@ AsenaJS through the reader of the bytecode: 10,738,272 bytes in place of 18,315,
 - **One failure was silent:** an uncaught error printed nothing and the program ended with 0, because native code asks `process` for `emit` and got a stub that throws.
 - Rust asks for a class by its number (`constructorForClass(31)`). No linker sees that edge. It should name the class.
 - The engine calls `toString`, `valueOf`, `toJSON` and `then` without the program naming them.
+- Text that only looks like a use keeps megabytes. A built-in function with a parameter `process` counted as one that hands the whole object on, so `process.on` brought the standard streams, `node:fs` and `node:net`: 10.2 MB in place of 5.0 [M]. `Url.prototype = {}` kept the old parser of URLs behind every `util.inspect`, and `Function.prototype` the parser of the engine. The other way round, `console.log(new URL(…))` failed: a condition asked for words of the program, and native code had made the object that prints itself with `util.inspect`.
+- A printer reads names that nobody writes. `console.log(new Event("x"))` printed `undefined` for each field, without an error: the getters were left out, and the printer takes a getter that throws for `undefined`. A class that stays keeps its getters now, 28 to 59 KB [calculated].
 - C passes module names through helpers, so the text stands in another function than the call.
 
 ## 6. Techniques of others

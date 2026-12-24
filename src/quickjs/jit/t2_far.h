@@ -7,17 +7,18 @@ extern int T2_FAR_t2_far_call(JSContext *ctx, JSStackFrame *sf, JSValue *argv, i
 extern int T2_FAR_t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);
 extern int T2_FAR_t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);
 extern int T2_FAR_t2_far_define(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *value, T2IC *ic);
-extern int T2_FAR_t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, T2IC *ic);
+extern int T2_FAR_t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *object, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_get_free(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *to, T2IC *ic, int throws);
 extern int T2_FAR_t2_far_length(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic, bool frees);
+extern int T2_FAR_t2_far_literal(JSContext *ctx, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_object(JSContext *ctx, JSValue *to);
 extern int T2_FAR_t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *value, T2IC *ic, bool frees);
 extern int T2_FAR_t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, const JSValue *value, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *sp, int offset, const uint8_t *pc);
 extern void T2_FAR_t2_free(JSContext *ctx, JSValue v);
-extern int T2_FAR_t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, JSValue *to, uint32_t x, T2IC *ic);
+extern int T2_FAR_t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_increment_slow(JSContext *ctx, JSStackFrame *sf, JSValue *at, int step, const uint8_t *pc);
 extern JSValue T2_FAR_t2_leave(JSStackFrame *sf, JSValue *sp, const uint8_t *pc);
 extern int T2_FAR_t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc);
@@ -28,4 +29,4 @@ extern int T2_FAR_t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int in
 extern JSValue T2_FAR_t2_throw(JSStackFrame *sf, JSValue *fp, uint32_t x);
 extern void T2_FAR_t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc);
 extern bool T2_FAR_t2_truth(JSContext *ctx, JSValueConst v);
-extern int T2_FAR_t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const JSValue *type, JSValue *to, uint32_t x, T2IC *ic);
+extern int T2_FAR_t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const JSValue *type, uint32_t x, T2IC *ic);

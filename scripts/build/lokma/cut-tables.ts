@@ -22,7 +22,7 @@ import { Demangler } from "../trim/report.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { tablesOf } from "./link-inputs.ts";
 
-const tablesVersion = 2;
+const tablesVersion = 3;
 const magic = "LOKMACUT";
 const trailerBytes = 32;
 const compressionLevel = 19;
@@ -626,6 +626,11 @@ function encodeRules(rules: Rules): Buffer {
     out.text(name);
   }
   for (const stub of [rules.stubs.call, rules.stubs.throw, rules.stubs.nothing, rules.stubs.data]) out.number(stub);
+  out.number(rules.features.size);
+  for (const [name, nodes] of rules.features) {
+    out.text(name);
+    list(nodes);
+  }
   out.byte(rules.hasBytecode ? 1 : 0);
   out.number(rules.builtins.length);
   for (const { builtin, node, table, row, pieces } of rules.builtins) {
@@ -671,9 +676,11 @@ export function writeCutTables(
 ): { rules: Rules; references: Reference[][] } | undefined {
   if (graph.format !== "elf" || graph.isArm64) return undefined;
   const elf = openElf(executable, "r");
-  if (elf === undefined) throw new BuildError(`${executable} is not an ELF file`);
+  if (elf === undefined) return undefined;
   const linked = new Linked(elf, executable);
   closeSync(elf.fd);
+  const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
+  if (lists.every(list => linked.addressesOf(list).length === 0)) return undefined;
   const builder = new TableBuilder(graph, linked, foldedSections(log));
   const archives = new ArchiveCache();
   for (const object of new Set(graph.object)) {

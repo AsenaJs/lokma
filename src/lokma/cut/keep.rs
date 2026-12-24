@@ -2,26 +2,34 @@
 //! line that tells which modules a computed name could have meant.
 
 use crate::rules::{Kept, Rules};
-use crate::words::{identifiers, without_node};
+use crate::words::{Parts, identifiers, without_node};
 use crate::{Needs, Tables};
+use bun_sort::SharedSort as _;
 
 /// How many modules the line names.
 const MOST_MODULES: usize = 10;
 
 /// The kinds of words (`scripts/build/lokma/cut-rules.ts`).
-const PREFIXES: [&[u8]; 11] = [
-    b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:", b"task:", b"timer:",
+const PREFIXES: [&[u8]; 12] = [
+    b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:", b"task:", b"timer:", b"build:",
 ];
 
 /// The words for a value of `--keep`: a word of the conditions as it stands there (`p:Bun.serve`), or a name as a program
-/// writes it (`node:fs`, `fetch`, `Bun.serve`), which counts as every use that the name can have. `None` if nothing that can
+/// writes it (`node:fs`, `fetch`, `Bun.serve`), which counts as every use that the name can have. `w:readUInt*` is every
+/// member whose name begins so. `None` if nothing that can
 /// be left out has that name. It is the whole value that has to be a module, a global or a member, and behind `node:` only
 /// a module.
 pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
     if PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
         let word = name.to_vec();
-        return knows(&word).then(|| vec![word]);
+        let parts = Parts::of(&[name]);
+        let begins = |known: &[u8]| {
+            known
+                .strip_prefix(b"w:")
+                .is_some_and(|name| parts.can_make(name))
+        };
+        return (knows(&word) || rules.words().any(begins)).then(|| vec![word]);
     }
     let module = without_node(name);
     let has_node = module.len() < name.len();
@@ -54,7 +62,7 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
         rules.keep(tables, words)
     };
     let mut names: Vec<_> = needs.names_without_prefix.iter().collect();
-    names.sort_unstable();
+    names.shared_sort_unstable();
     names.dedup();
     let mut modules: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut before = None;
@@ -74,7 +82,7 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
             modules.push((more, module));
         }
     }
-    modules.sort_by(|(one, name), (other, second)| other.cmp(one).then(name.cmp(second)));
+    modules.shared_sort_by(|(one, name), (other, second)| other.cmp(one).then(name.cmp(second)));
     let others = modules.len().saturating_sub(MOST_MODULES);
     modules.truncate(MOST_MODULES);
     let modules = modules.into_iter().map(|(_, name)| name).collect();
@@ -107,6 +115,14 @@ mod tests {
         }
         assert_eq!(keep("fetch").unwrap(), ["g:fetch"]);
         assert_eq!(keep("x:read").unwrap(), ["x:read"]);
+    }
+
+    #[test]
+    fn the_beginning_of_the_names_of_members_can_be_kept() {
+        assert_eq!(keep("w:useB*").unwrap(), ["w:useB*"]);
+        for name in ["w:used*", "w:use*", "x:rea*", "w:*Both"] {
+            assert_eq!(keep(name), None, "{name}");
+        }
     }
 
     #[test]
@@ -186,7 +202,7 @@ mod tests {
         let (tables, bytes) = rules();
         let rules = Rules::decode(&bytes, 8).unwrap();
         let needs = Needs {
-            words: [&b"w:use"[..], b"x:read", b"x:write"]
+            words: [&b"w:useBoth"[..], b"x:read", b"x:write"]
                 .map(<[u8]>::to_vec)
                 .into(),
             names_without_prefix: [Box::from(&b"fs"[..])].into(),
