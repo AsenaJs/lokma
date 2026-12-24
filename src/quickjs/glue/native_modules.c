@@ -226,7 +226,7 @@ static int native_modules_compare_counts(const void *left, const void *right)
 }
 
 /// `counts` has one number per class, then those of strings, symbols, BigInts, shapes, which JavaScriptCore calls Structure,
-/// and module records.
+/// module records, readable and writable streams.
 static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *counts, uint32_t class_count)
 {
     LkValue result = lk_own(ctx, JS_NewObject(ctx));
@@ -242,6 +242,13 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     }
     JSAtom readable = JS_NewAtom(ctx, "ReadableStream");
     JSAtom writable = JS_NewAtom(ctx, "WritableStream");
+    if (readable == JS_ATOM_NULL || writable == JS_ATOM_NULL) {
+        JS_FreeAtom(ctx, shape);
+        JS_FreeAtom(ctx, record);
+        JS_FreeAtom(ctx, readable);
+        JS_FreeAtom(ctx, writable);
+        return LK_EMPTY;
+    }
     const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape, record, readable, writable };
     NativeModulesTypeCount *types = calloc(class_count + countof(primitives), sizeof(*types));
     if (!types)
@@ -424,7 +431,7 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
     for (size_t i = 0; i < heap->protected_values; i++) {
         JSValueConst value = lk_decode(values[i]);
         int tag = JS_VALUE_GET_TAG(value);
-        uint32_t type = tag == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value)->class_id
+        uint32_t type = tag == JS_TAG_OBJECT ? native_modules_type_of(rt, JS_VALUE_GET_OBJ(value))
             : rt->class_count + (tag == JS_TAG_SYMBOL ? 1 : tag == JS_TAG_BIG_INT ? 2 : 0);
         heap->protected_counts[type]++;
         heap->protected_globals += tag == JS_TAG_OBJECT && native_modules_is_global(rt, value);

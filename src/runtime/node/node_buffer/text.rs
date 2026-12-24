@@ -1,9 +1,8 @@
 //! Strings from buffers and into buffers: `toString`, `write`, their `*Slice` and `*Write` forms,
 //! `slice` and `inspect`.
 
-use bun_core::EncodedSlice;
 use bun_core::string::WTF_STRING_MAX_LENGTH;
-use bun_jsc::{EncodedSliceJsc as _, JSGlobalObject, JSValue, JsError, JsResult, StringJsc as _};
+use bun_jsc::{JSGlobalObject, JSValue, JsError, JsResult, StringJsc as _};
 use bun_node_buffer::{adjust_slice_offset, inspect_bytes};
 
 use crate::node::Encoding;
@@ -41,19 +40,14 @@ pub(crate) fn bytes_to_value(
     }
     match chosen {
         Encoding::Buffer => copy_of(global, bytes),
-        Encoding::Latin1 if bytes.len() <= 64 * 1024 => {
-            Ok(EncodedSlice::latin1(bytes).to_js(global))
-        }
-        Encoding::Latin1 | Encoding::Ascii | Encoding::Ucs2 | Encoding::Utf16le => {
+        Encoding::Latin1 => bun_jsc::bindgen::text_of_latin1(global, bytes),
+        Encoding::Ucs2 | Encoding::Utf16le => bun_jsc::bindgen::text_of_utf16(global, bytes),
+        Encoding::Ascii => {
             let string = encoding::to_bun_string(bytes, chosen);
             if string.is_dead() {
                 return Err(global.throw_memory_allocation_failed());
             }
-            let value = string.into_js(global)?;
-            Ok(match chosen {
-                Encoding::Ucs2 | Encoding::Utf16le => bun_jsc::bindgen::widened(global, value),
-                _ => value,
-            })
+            string.into_js(global)
         }
         Encoding::Utf8 | Encoding::Base64 | Encoding::Base64url | Encoding::Hex => {
             encoding::to_string(bytes, global, chosen)

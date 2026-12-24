@@ -469,9 +469,19 @@ JSValue lk_widen(JSContext *ctx, JSValue text)
     return string ? JS_MKPTR(JS_TAG_STRING, string) : JS_EXCEPTION;
 }
 
-LkValue lk_widened(JSContext *ctx, LkValue text)
+LkValue lk_text_of_bytes(JSContext *ctx, const void *bytes, size_t length, bool is_wide)
 {
-    return lk_own(ctx, lk_widen(ctx, JS_DupValue(ctx, lk_decode(text))));
+    if (!length)
+        return lk_own(ctx, js_empty_string(ctx->rt));
+    if (length > JS_STRING_LEN_MAX)
+        return lk_own(ctx, JS_ThrowStringTooLong(ctx));
+    JSString *string = js_alloc_string(ctx, length, is_wide);
+    if (!string)
+        return LK_EMPTY;
+    memcpy(strv(string), bytes, length << is_wide);
+    if (!is_wide)
+        str8(string)[length] = 0;
+    return lk_own(ctx, JS_MKPTR(JS_TAG_STRING, string));
 }
 
 size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)

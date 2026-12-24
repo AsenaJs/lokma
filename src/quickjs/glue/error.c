@@ -567,7 +567,6 @@ static bool error_is_emit_of_native_code(JSStackFrame *frame)
     return !text->is_wide_char && text->len == 4 && !memcmp(str8(text), "emit", 4);
 }
 
-/// The engine's own closures have no name and are nothing that a program called.
 LkHostFunction jsFunctionMakeErrorWithCode;
 
 /// `$makeErrorWithCode` has no name, and its frame is shown all the same: `at unknown`, as in Bun.
@@ -578,6 +577,7 @@ static bool error_is_maker_of_errors(JSValueConst function)
         && ((const LkHostFunctionData *)object->u.opaque)->function == jsFunctionMakeErrorWithCode;
 }
 
+/// The engine's own closures have no name and are nothing that a program called.
 static bool error_is_shown(JSStackFrame *frame)
 {
     if (!JS_IsObject(frame->cur_func) || error_only_forwards(frame->cur_func) || error_is_emit_of_native_code(frame))

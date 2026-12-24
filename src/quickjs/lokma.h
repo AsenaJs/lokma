@@ -424,7 +424,9 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
 /// The same text stored in 16-bit units. `text` is consumed. Bun keeps a text that it decoded from UTF-16 or from
 /// bytes beyond ASCII in that width, and what `JSON.parse` takes out of it shows in how `Bun.inspect` breaks lines.
 JSValue lk_widen(JSContext *ctx, JSValue text);
-LkValue lk_widened(JSContext *ctx, LkValue text);
+/// A string of `length` Latin-1 characters, or of as many UTF-16 units if `is_wide`: they stay in 16 bits, also where 8
+/// would do. `bytes` need no alignment. The characters are copied once, straight into the string.
+LkValue lk_text_of_bytes(JSContext *ctx, const void *bytes, size_t length, bool is_wide);
 /// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
 ///
 /// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it
@@ -441,6 +443,7 @@ void lk_impl_deref(LkStringImpl *impl);
 JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
 JSValue lk_from_bun(JSContext *ctx, const BunString *string);
 BunString lk_to_bun(JSContext *ctx, JSValueConst v);
+/// Overwrites the characters with zeros if nobody else holds the string. For a secret, right before the string is dropped.
 void BunString__wipe(const BunString *string);
 
 void lk_error_install(JSContext *ctx);

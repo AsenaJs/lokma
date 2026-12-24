@@ -24,7 +24,7 @@ mod argument_validators;
 mod cells;
 #[path = "bindgen/wide_string.rs"]
 mod wide_string;
-pub use wide_string::widened;
+pub use wide_string::{text_of_latin1, text_of_utf16};
 pub(crate) use cells::OwnedWeakImpl;
 pub use cells::{
     Collection, DirectValue, Fillable, Fresh, FreshIfFillable, HiddenSlots, Inherits, JsCellClass,

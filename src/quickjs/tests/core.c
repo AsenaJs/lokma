@@ -153,6 +153,59 @@ static void strings_cross_in_both_encodings(void)
     js("delete globalThis.text");
 }
 
+static void a_text_keeps_the_width_of_its_bytes(void)
+{
+    static const char bytes[] = "xa\0b\0\xe9";
+    LkStringView view;
+    LkValue wide = lk_text_of_bytes(ctx, bytes + 1, 3, true);
+    CHECK(lk_view(ctx, lk_decode(wide), &view) && view.is_16_bit && view.length == 3);
+    give("text", wide);
+    CHECK(holds("text === 'ab\\u00e9' && ({ 'ab\\u00e9': 1 })[text] === 1 && new Set([text, 'ab\\u00e9']).size === 1"));
+    LkValue narrow = lk_text_of_bytes(ctx, bytes, 7, false);
+    CHECK(lk_view(ctx, lk_decode(narrow), &view) && !view.is_16_bit && view.length == 7);
+    give("text", narrow);
+    CHECK(holds("text === 'xa\\0b\\0\\u00e9\\0'"));
+    for (int is_wide = 0; is_wide < 2; is_wide++) {
+        give("text", lk_text_of_bytes(ctx, NULL, 0, is_wide));
+        CHECK(holds("text === ''"));
+        CHECK(lk_text_of_bytes(ctx, bytes, (size_t)JS_STRING_LEN_MAX + 1, is_wide) == LK_EMPTY && threw("RangeError"));
+    }
+    js("delete globalThis.text");
+}
+
+static bool is_wiped(const LkStringImpl *impl, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; i++)
+        if (((const char *)impl->characters)[i])
+            return false;
+    return true;
+}
+
+/// Only a string that nobody else holds: the characters of any other one are still read.
+static void a_secret_is_wiped(void)
+{
+    static const uint16_t units[] = { 0x131, 'b', 0x132 };
+    BunString narrow = { .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create("secret", 6, false) };
+    BunString wide = { .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create(units, 3, true) };
+    lk_impl_ref(narrow.impl.wtf);
+    BunString__wipe(&narrow);
+    CHECK(!memcmp(narrow.impl.wtf->characters, "secret", 6));
+    lk_impl_deref(narrow.impl.wtf);
+    BunString__wipe(&narrow);
+    BunString__wipe(&wide);
+    CHECK(is_wiped(narrow.impl.wtf, 6) && is_wiped(wide.impl.wtf, 6));
+    lk_impl_deref(narrow.impl.wtf);
+    lk_impl_deref(wide.impl.wtf);
+
+    static char foreign[] = "of somebody else";
+    LkStringImpl external = { .length = 16, .characters = foreign };
+    atomic_init(&external.ref_count, LK_IMPL_REF);
+    atomic_init(&external.hash_and_flags, LK_IMPL_EXTERNAL | LK_IMPL_8_BIT);
+    BunString__wipe(&(BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = &external });
+    CHECK(!strcmp(foreign, "of somebody else"));
+    BunString__wipe(&(BunString){ .tag = LK_BUN_STRING_EMPTY });
+}
+
 static void viewing_a_rope_keeps_its_count(void)
 {
     LkValue rope = js("globalThis.rope = 'left '.repeat(9000) + 'right '.repeat(9000)");
@@ -534,6 +587,8 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a native finalizer waits for the end of the call", a_native_finalizer_waits_for_the_end_of_the_call },
     { "the waiting finalizer has run", the_waiting_finalizer_has_run },
     { "strings cross in both encodings", strings_cross_in_both_encodings },
+    { "a text keeps the width of its bytes", a_text_keeps_the_width_of_its_bytes },
+    { "a secret is wiped", a_secret_is_wiped },
     { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
     { "a waiting job keeps its realm", a_waiting_job_keeps_its_realm },
