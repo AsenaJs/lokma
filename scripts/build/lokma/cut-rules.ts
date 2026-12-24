@@ -717,6 +717,7 @@ class RuleBuilder {
     const globals = globalsIn(text, uses.words);
     for (const word of globals) this.#learn(node, "g:" + word);
     if (globals.has("*")) this.#learn(node, "n:*");
+    if (text.includes('process.binding("constants")')) this.#learn(node, "g:processBindingConstants");
     if (hasRegularExpression(text)) this.#learn(node, "g:RegExp");
     for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
       this.#learn(node, "n:" + name);
