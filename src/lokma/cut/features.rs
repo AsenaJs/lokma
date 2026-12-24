@@ -14,19 +14,22 @@ use crate::Error;
 use crate::rules::{Kept, Rules};
 
 /// No line of `conditions.txt` lets a function of these stay.
-const NEVER_THERE: [Feature; 3] = [Feature::BunInfo, Feature::ReactCompiler, Feature::Tools];
+const NEVER_THERE: [Feature; 2] = [Feature::BunInfo, Feature::Tools];
 
 /// The features that are there with one of some words. `conditions.txt` has the same words for their functions.
-const THERE_WITH: [(Feature, &[&[u8]]); 1] = [(
-    Feature::S3Client,
-    &[
-        b"p:Bun.s3",
-        b"p:Bun.S3Client",
-        b"p:Bun.*",
-        b"q:s3",
-        b"q:S3Client",
-    ],
-)];
+const THERE_WITH: [(Feature, &[&[u8]]); 2] = [
+    (
+        Feature::S3Client,
+        &[
+            b"p:Bun.s3",
+            b"p:Bun.S3Client",
+            b"p:Bun.*",
+            b"q:s3",
+            b"q:S3Client",
+        ],
+    ),
+    (Feature::ReactCompiler, &[b"q:reactCompiler"]),
+];
 
 /// Marks the features as gone in a runtime that [`cut`](crate::cut) made, whose words `knows` tells. Their table is the only place with its magic in
 /// front of nothing but zeros.
@@ -129,7 +132,8 @@ mod tests {
     #[test]
     fn the_conditions_have_the_words_of_the_features() {
         let conditions = include_str!("conditions.txt");
-        for (feature, words) in THERE_WITH {
+        let parts = ["bun_s3_signing", "bun_react_compiler::"];
+        for ((feature, words), part) in THERE_WITH.into_iter().zip(parts) {
             let is_same = |line: &str| {
                 let (condition, pattern) = line.split_once('\t').unwrap_or_default();
                 let mut wanted: Vec<_> = words
@@ -140,7 +144,7 @@ mod tests {
                 let mut found: Vec<_> = condition.split(' ').collect();
                 wanted.sort_unstable();
                 found.sort_unstable();
-                wanted == found && pattern.contains("bun_s3_signing")
+                wanted == found && pattern.contains(part)
             };
             assert!(conditions.lines().any(is_same), "{feature:?}");
         }
