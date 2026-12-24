@@ -1202,6 +1202,8 @@ size_t JSC__VM__runGC(JSRuntime *rt, bool sync)
 {
     JSC__VM__releaseWeakRefs(rt);
     vm_collect(rt);
+    if (lk_runtime_of(rt)->after_collection)
+        lk_runtime_of(rt)->after_collection(rt);
     return vm_runtime(rt)->used_at_collection = lk_vm_heap_size(rt);
 }
 

@@ -13,20 +13,6 @@ JSValue json_parse(JSContext *ctx, JSValueConst value);
 #define STRING_NEVER_ATOM (1u << 6)
 #define STRING_SHARE_MINIMUM 256
 
-typedef void StringReleaseExternal(void *context, void *characters, size_t length);
-
-typedef struct StringImplOwner {
-    LkStringImpl impl;
-    union {
-        LkStringImpl *base;
-        struct {
-            void *context;
-            StringReleaseExternal *release;
-        } external;
-        size_t pinned_at;
-    } owner;
-} StringImplOwner;
-
 static const LkStringImpl string_empty_impl = {
     .ref_count = LK_IMPL_STATIC,
     .length = 0,
@@ -612,7 +598,8 @@ static void string_freeze(LkStringImpl *impl)
 static bool string_is_thread_isolated(const LkStringImpl *impl)
 {
     uint32_t flags = string_flags(impl);
-    return !(flags & (LK_IMPL_ATOM | LK_IMPL_SYMBOL)) && (flags & LK_IMPL_OWNERSHIP) != LK_IMPL_SUBSTRING;
+    return !(flags & (LK_IMPL_ATOM | LK_IMPL_SYMBOL)) && (flags & LK_IMPL_OWNERSHIP) != LK_IMPL_SUBSTRING
+        && !lk_impl_is_shared(impl);
 }
 
 static LkStringImpl *string_make_thread_shareable(LkStringImpl *impl)
@@ -957,7 +944,7 @@ LkStringImpl *JSC__JSString__tryGetValueImpl(LkValue string)
     JSString *flat = string_flat(lk_decode(string));
     if (!flat)
         return NULL;
-    LkStringImpl *impl = string_copy_view(string_view_of_engine(flat));
+    LkStringImpl *impl = flat->len ? lk_impl_of(JS_MKPTR(JS_TAG_STRING, flat)) : string_empty();
     if (impl)
         string_pin(impl);
     return impl;

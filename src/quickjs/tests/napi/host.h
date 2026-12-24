@@ -24,6 +24,10 @@ _Atomic(size_t) Bun__process_dlopen_count;
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
+    if (lk_impl_is_shared(impl)) {
+        StringImplOwner *owner = (StringImplOwner *)impl;
+        owner->owner.external.release(owner->owner.external.context, (void *)impl->characters, impl->length);
+    }
     free(impl);
 }
 

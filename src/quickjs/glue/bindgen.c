@@ -924,10 +924,9 @@ static LkValue bindgen_accept_string(JSContext *ctx, LkValue v, const BindgenCon
 
 static LkStringImpl *bindgen_string_impl(JSContext *ctx, LkValue string)
 {
-    LkStringView view;
-    if (string == LK_EMPTY || !lk_view(ctx, lk_decode(string), &view))
+    if (string == LK_EMPTY)
         return NULL;
-    LkStringImpl *impl = lk_impl_create(view.characters, view.length, view.is_16_bit);
+    LkStringImpl *impl = lk_impl_of(lk_decode(string));
     if (!impl)
         bindgen_throw_out_of_memory(ctx);
     return impl;
