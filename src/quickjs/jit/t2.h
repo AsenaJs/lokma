@@ -104,6 +104,15 @@ typedef struct T2Code {
     bool uses_arguments;
     bool pure_args;
     bool small_frame;
+    /// Whether a call asks t2_looks.h for the answer first. Such a function has no small frame for the calls, so that nobody else is asked.
+    bool only_looks;
+    bool fits_small_frame;
+    bool is_worth_looking;
+    uint8_t look_modes;
+    /// The one function object with this code that has answers. Where a second one comes, functions are made anew all the time.
+    const JSObject *look_func;
+    uint32_t look_hits;
+    uint32_t look_misses;
     uint32_t held;
     uint32_t var_at;
     uint32_t refs_at;

@@ -1,5 +1,5 @@
 #ifdef LOKMA_JIT
-enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, SPREAD, COMPARED, WAYS };
+enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, LOOKED, SPREAD, COMPARED, WAYS };
 static unsigned taken[WAYS];
 #define T2_TAKES(way) (taken[way]++, note_stack())
 
@@ -178,6 +178,8 @@ static void each_call_takes_its_way(void)
     CHECK(takes(ANSWER, "const o = {}, once = n => Array.isArray(o)") >= 100);
     CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
     CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);
+    CHECK(takes(LOOKED, "const o = { is(a, t) { let p = a; while (p) { p = Object.getPrototypeOf(p); if (p === t) return true; } return a instanceof t; } }, l = [], once = n => o.is(l, Array)") >= 80);
+    CHECK(takes(LOOKED, "const o = { is(a) { a.x = 1; return 'x' in a; } }, l = {}, once = n => o.is(l)") == 0);
     CHECK(takes(SPREAD, "const l = [1, 2], once = n => { const to = []; to.push(...l); to.push(...to); }") >= 200);
     CHECK(takes(SPREAD, "const o = { l: [] }, to = [], once = n => to.push(...o.l)") >= 100);
     CHECK(takes(SPREAD, "const l = new Set([1]), once = n => { const to = []; to.push(...l); }") == 0);
@@ -208,10 +210,10 @@ static void a_function_that_is_replaced(void)
         JSObject *p = JS_VALUE_GET_OBJ(object);
         JSCFunction *before = p->u.cfunc.c_function.generic;
         CHECK(p->u.cfunc.t2_answer != 0);
-        js_replace_c_function(object, p->u.cfunc.cproto == JS_CFUNC_generic ? says_seven : (JSCFunction *)says_seven_with_magic);
+        js_replace_c_function(rt, object, p->u.cfunc.cproto == JS_CFUNC_generic ? says_seven : (JSCFunction *)says_seven_with_magic);
         CHECK(p->u.cfunc.t2_answer == 0);
         bool is_new = holds("asks() === 7");
-        js_replace_c_function(object, before);
+        js_replace_c_function(rt, object, before);
         CHECK(is_new && holds("asks() !== 7"));
         JS_FreeValue(ctx, object);
     }

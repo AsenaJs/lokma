@@ -7607,10 +7607,11 @@ static uint8_t t2_answer_of(JSCFunction *func, int magic);
 
 /// Puts another function of the same kind into an object that the engine made. Only this and JS_NewCFunction4() write a function there, so
 /// that the number behind it stays true: machine code answers some calls by that number alone.
-static void js_replace_c_function(JSValueConst object, JSCFunction *func)
+static void js_replace_c_function(JSRuntime *rt, JSValueConst object, JSCFunction *func)
 {
     JSObject *p = JS_VALUE_GET_OBJ(object);
 
+    t2_forget(rt, true);
     p->u.cfunc.c_function.generic = func;
     p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
 }

@@ -99,6 +99,7 @@ const EXPECTED: Record<string, RegExp> = {
   "conditions.js": /^every condition is right\n$/,
   "edges.js": /^all right\n$/,
   "empty.js": /^every variable holds its value\n$/,
+  "looks.js": /^every answer is still true\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
   "lent.js": /^nobody takes what is lent\n$/,
   "promises.js": /^the order of Bun\n$/,

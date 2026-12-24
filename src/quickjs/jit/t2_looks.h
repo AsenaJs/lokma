@@ -1,0 +1,806 @@
+/// Remembers the answers of functions that only look: that read, compare and jump, and neither change nor make anything. The answer of such a
+/// function follows from its arguments and from what it has read, and stays the same until one of these changes.
+///
+/// The translator marks what may be such a function (t2_may_only_look). A call of it asks here first (t2_ask). When no answer is known,
+/// t2_evaluate runs the bytecode on borrowed values. It knows the instructions that cannot run a script, and gives up at any other, so that
+/// nothing has happened and the function runs as usual. Beside the answer it notes what that rests on:
+///
+/// - Of an argument the prototype and the class, if that is all that was asked for, else its shape, or the object itself once a value of its
+///   own was read or it was compared. Of a text only whether it is empty. These are the key.
+/// - The shape of each object that was asked for a name. An object that is a prototype has t2_forget() for that, which empties the table.
+/// - Each value that was read, with its place.
+///
+/// An answer keeps alive what it compares until the next full collection. So it only rests on what lives long anyway (t2_lives_long), and only
+/// on shapes that are small: a shape that is counted here is copied when its object gets one more property.
+///
+/// Shapes and values are compared at each hit, so nobody who writes a value has to tell. An answer counts all that it compares: a shape that
+/// somebody else counts is never changed in place, and no address can come back with another meaning.
+
+enum { T2_BY_PROTO, T2_BY_SHAPE, T2_BY_SELF };
+enum { T2_MOST_ARGS = 4, T2_MOST_LOOKED = 24, T2_MOST_STEPS = 600, T2_MOST_VARS = 12, T2_MOST_DEPTH = 24 };
+/// The slots of the table, and how many bytes its answers may take. A test has one slot, so that every question meets every answer.
+#ifndef T2_LOOK_SLOTS
+#define T2_LOOK_SLOTS 64
+#endif
+enum { T2_LOOK_BYTES = 22 << 10 };
+/// An answer that took less work than this is quicker found again than asked for. It is only kept if the function has more expensive ones. A test
+/// wants to see all of them kept.
+#ifndef T2_WORTH
+#define T2_WORTH 35
+#endif
+/// So many answers may be missed for nothing, and one more for every fourth that is known. An answer that is not kept counts for several.
+#ifndef T2_LOOK_CREDIT
+#define T2_LOOK_CREDIT 250
+#endif
+enum { T2_FOR_NOTHING = 32 };
+/// Properties of the largest shape that an answer may rest on.
+enum { T2_LARGEST_SHAPE = 64 };
+
+/// Two keys that were made in different ways are never the same: the prototype and the shape are counted, so they lie at different addresses.
+/// `kind` is the tag, or for an object that is not known by itself its class and the flag that makes it look like nothing.
+enum { T2_KIND_OF_OBJECT = 1 << 20 };
+typedef struct T2Key {
+    uint64_t bits;
+    int64_t kind;
+} T2Key;
+
+typedef struct T2ShapeSeen {
+    JSObject *object;
+    JSShape *shape;
+} T2ShapeSeen;
+
+/// A value at `*base + offset`: a property of an object, whose list of properties can move, or a captured variable, which can leave its frame.
+typedef struct T2ValueSeen {
+    char *const *base;
+    uint64_t bits;
+    uint32_t offset;
+    int32_t tag;
+} T2ValueSeen;
+
+/// The keys follow, then the shapes, then the values, those of the captured variables first.
+typedef struct T2Answer {
+    struct T2Answer *next;
+    JSObject *func;
+    JSValue answer;
+    uint8_t argc, shape_count, value_count, ref_count;
+    uint8_t modes;
+    T2Key keys[];
+} T2Answer;
+
+typedef struct T2Looks {
+    uint32_t bytes;
+    uint32_t next_out;
+    T2Answer *slots[T2_LOOK_SLOTS];
+} T2Looks;
+
+static T2ShapeSeen *t2_shapes_of(T2Answer *a) { return (T2ShapeSeen *)&a->keys[a->argc]; }
+static T2ValueSeen *t2_values_of(T2Answer *a) { return (T2ValueSeen *)&t2_shapes_of(a)[a->shape_count]; }
+static size_t t2_answer_size(int argc, int shapes, int values)
+{
+    return sizeof(T2Answer) + argc * sizeof(T2Key) + shapes * sizeof(T2ShapeSeen) + values * sizeof(T2ValueSeen);
+}
+static int t2_mode_of(int modes, int i) { return modes >> 2 * i & 3; }
+
+#define T2_SMALL __attribute__((minsize))
+
+/// Whether a function has parameters and no instruction that a function which only looks cannot have. The evaluator decides at each call.
+static T2_SMALL bool t2_may_only_look(const JSFunctionBytecode *b)
+{
+    static const uint8_t looks[] = { OP_in, OP_instanceof, OP_call_method, OP_get_array_el, OP_get_field2 }, refused[] = {
+        OP_put_field, OP_put_array_el, OP_define_field, OP_put_private_field, OP_put_var, OP_object, OP_array_from, OP_regexp, OP_put_var_ref, OP_put_var_ref0, OP_put_var_ref1,
+        OP_put_var_ref2, OP_put_var_ref3, OP_put_var_ref_check, OP_set_var_ref, OP_fclosure, OP_fclosure8, OP_for_of_start, OP_for_in_start, OP_catch, OP_gosub, OP_special_object,
+        OP_rest, OP_push_this, OP_apply, OP_delete,
+    };
+    bool only_looks = false;
+
+    if (b->func_kind != JS_FUNC_NORMAL || b->var_ref_count || !b->arg_count || b->arg_count > T2_MOST_ARGS || b->var_count > T2_MOST_VARS || b->stack_size > T2_MOST_DEPTH || b->byte_code_len > 1500)
+        return false;
+    for (int at = 0; at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at)) {
+        if (memchr(refused, b->byte_code_buf[at], sizeof(refused)))
+            return false;
+        only_looks |= memchr(looks, b->byte_code_buf[at], sizeof(looks)) != NULL;
+    }
+    return only_looks;
+}
+
+/// `from` is the argument that a value is, or -1.
+typedef struct T2Looked {
+    JSValue v;
+    int from;
+} T2Looked;
+
+typedef struct T2Evaluation {
+    JSContext *ctx;
+    JSObject *func;
+    int argc;
+    const JSValue *argv;
+    int modes;
+    int work;
+    int shape_count, value_count, ref_count;
+    T2ShapeSeen shapes[T2_MOST_LOOKED];
+    T2ValueSeen values[T2_MOST_LOOKED];
+    T2ValueSeen refs[T2_MOST_LOOKED];
+} T2Evaluation;
+
+static void t2_look_at_arg(T2Evaluation *e, int from, int mode)
+{
+    if (from >= 0 && t2_mode_of(e->modes, from) < mode)
+        e->modes = (e->modes & ~(3 << 2 * from)) | mode << 2 * from;
+}
+
+/// The value of an ordinary property of the object itself, if that is an object.
+static T2_SMALL JSObject *t2_own_object(JSObject *p, JSAtom atom, int *flags)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, atom);
+
+    if (!prs || prs->flags & JS_PROP_TMASK || T2_TAG(pr->u.value) != JS_TAG_OBJECT)
+        return NULL;
+    *flags = prs->flags;
+    return JS_VALUE_GET_OBJ(pr->u.value);
+}
+
+/// Whether a function is a class. The `prototype` of one cannot be written. A function of the old kind counts when it has made an object.
+static T2_SMALL bool t2_is_class(JSObject *p)
+{
+    int flags;
+    JSObject *proto = p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->is_constructor ? t2_own_object(p, JS_ATOM_prototype, &flags) : NULL;
+    return proto && (!(flags & JS_PROP_WRITABLE) || proto->is_prototype);
+}
+
+/// Whether nobody waits for a value to die: a number, a name, a symbol, a function of the engine, a class, a prototype, also that of a class which
+/// has made no object yet. Not an object that somebody has just made, not a function that may have captured one, not a text that may still grow.
+static T2_SMALL bool t2_lives_long(JSValueConst v)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(v), *type;
+    int flags;
+
+    if (!JS_VALUE_HAS_REF_COUNT(v) || T2_TAG(v) == JS_TAG_SYMBOL)
+        return true;
+    if (T2_TAG(v) == JS_TAG_STRING)
+        return JS_VALUE_GET_STRING(v)->atom_type == JS_ATOM_TYPE_STRING;
+    if (T2_TAG(v) != JS_TAG_OBJECT)
+        return false;
+    if (p->is_prototype || p->class_id == JS_CLASS_C_FUNCTION || t2_is_class(p))
+        return true;
+    type = t2_own_object(p, JS_ATOM_constructor, &flags);
+    return type && t2_is_class(type) && t2_own_object(type, JS_ATOM_prototype, &flags) == p;
+}
+
+static T2_SMALL bool t2_note_value(T2ValueSeen *list, int *count, char *const *base, uint32_t offset, JSValue v)
+{
+    for (int i = 0; i < *count; i++)
+        if (list[i].base == base && list[i].offset == offset)
+            return true;
+    if (*count == T2_MOST_LOOKED || !t2_lives_long(v))
+        return false;
+    list[(*count)++] = (T2ValueSeen){ base, *(uint64_t *)&v.u, offset, (int32_t)v.tag };
+    return true;
+}
+
+static T2_SMALL bool t2_note_shape(T2Evaluation *e, JSObject *p)
+{
+    if (p->is_prototype) {
+        e->ctx->rt->t2_uses_prototypes = true;
+        return true;
+    }
+    for (int i = 0; i < e->shape_count; i++)
+        if (e->shapes[i].object == p)
+            return true;
+    if (e->shape_count == T2_MOST_LOOKED || (p->shape->prop_count > T2_LARGEST_SHAPE && p != JS_VALUE_GET_OBJ(e->ctx->global_obj) && p != JS_VALUE_GET_OBJ(e->ctx->global_var_obj)))
+        return false;
+    e->shapes[e->shape_count++] = (T2ShapeSeen){ p, p->shape };
+    return true;
+}
+
+/// Notes that an answer rests on the shape of an object, which may be an argument.
+static bool t2_look_at_shape(T2Evaluation *e, T2Looked object, int mode)
+{
+    if (object.from < 0)
+        return t2_note_shape(e, JS_VALUE_GET_OBJ(object.v));
+    t2_look_at_arg(e, object.from, mode);
+    return true;
+}
+
+static bool t2_is_plain_object(JSValueConst v)
+{
+    return T2_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v)->class_id != JS_CLASS_PROXY && !JS_VALUE_GET_OBJ(v)->is_HTMLDDA;
+}
+
+/// Looks for a name as t2_find does. `found` gets the value, if there is one, and the answer rests on it then. With NULL only whether it is there
+/// is asked. False if only the general way can tell.
+static T2_SMALL bool t2_look_up(T2Evaluation *e, T2Looked object, JSAtom atom, T2Looked *found, bool *is_there)
+{
+    T2Looked at = object;
+
+    if (!t2_is_plain_object(object.v) || atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
+        return false;
+    e->work += 3;
+    for (;;) {
+        JSObject *p = JS_VALUE_GET_OBJ(at.v);
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, p, atom);
+        if (!t2_look_at_shape(e, at, T2_BY_SHAPE))
+            return false;
+        if (prs) {
+            *is_there = true;
+            if (prs->flags & JS_PROP_TMASK)
+                return false;
+            if (!found)
+                return true;
+            if (at.from >= 0)
+                t2_look_at_arg(e, at.from, T2_BY_SELF);
+            *found = (T2Looked){ pr->u.value, -1 };
+            return t2_note_value(e->values, &e->value_count, (char *const *)&p->prop, (char *)pr - (char *)p->prop, pr->u.value);
+        }
+        if (!t2_passes_names(p))
+            return false;
+        p = p->shape->proto;
+        if (!p) {
+            *is_there = false;
+            if (found)
+                *found = (T2Looked){ JS_UNDEFINED, -1 };
+            return true;
+        }
+        at = (T2Looked){ JS_MKPTR(JS_TAG_OBJECT, p), -1 };
+    }
+}
+
+/// The name that a key is. A text of an argument is none, because the key of an answer does not know it.
+static JSAtom t2_look_at_key(T2Evaluation *e, T2Looked key)
+{
+    return key.from >= 0 && T2_TAG(key.v) != JS_TAG_SYMBOL ? JS_ATOM_NULL : t2_name_of_key(e->ctx, key.v);
+}
+
+static bool t2_look_at_proto(T2Evaluation *e, T2Looked object, JSObject **proto)
+{
+    if (!t2_is_plain_object(object.v) || !t2_look_at_shape(e, object, T2_BY_PROTO))
+        return false;
+    *proto = JS_VALUE_GET_OBJ(object.v)->shape->proto;
+    return true;
+}
+
+/// -1 if only the general way can tell, as in all that follow.
+static T2_SMALL int t2_look_at_truth(T2Looked s)
+{
+    switch (T2_TAG(s.v)) {
+    case JS_TAG_INT: case JS_TAG_BOOL: case JS_TAG_NULL: case JS_TAG_UNDEFINED: return T2_INT(s.v) != 0;
+    case JS_TAG_STRING: return JS_VALUE_GET_STRING(s.v)->len != 0;
+    case JS_TAG_SYMBOL: return 1;
+    case JS_TAG_OBJECT: return JS_VALUE_GET_OBJ(s.v)->is_HTMLDDA ? -1 : 1;
+    default: return -1;
+    }
+}
+
+static T2_SMALL int t2_look_if_same(T2Evaluation *e, T2Looked a, T2Looked b)
+{
+    int tag = T2_TAG(a.v);
+    if (t2_look_at_truth(a) < 0 || t2_look_at_truth(b) < 0)
+        return -1;
+    if (tag != T2_TAG(b.v))
+        return 0;
+    switch (tag) {
+    case JS_TAG_STRING:
+        return a.from >= 0 || b.from >= 0 ? -1 : js_string_eq(JS_VALUE_GET_STRING(a.v), JS_VALUE_GET_STRING(b.v));
+    case JS_TAG_OBJECT:
+        t2_look_at_arg(e, a.from, T2_BY_SELF);
+        t2_look_at_arg(e, b.from, T2_BY_SELF);
+    case JS_TAG_SYMBOL:
+        return JS_VALUE_GET_PTR(a.v) == JS_VALUE_GET_PTR(b.v);
+    default:
+        return T2_INT(a.v) == T2_INT(b.v);
+    }
+}
+
+/// `==` where no value has to be converted.
+static T2_SMALL int t2_look_if_equal(T2Evaluation *e, T2Looked a, T2Looked b)
+{
+    bool a_is_nothing = T2_TAG(a.v) == JS_TAG_NULL || T2_TAG(a.v) == JS_TAG_UNDEFINED, b_is_nothing = T2_TAG(b.v) == JS_TAG_NULL || T2_TAG(b.v) == JS_TAG_UNDEFINED;
+    if (a_is_nothing || b_is_nothing)
+        return t2_look_at_truth(a) < 0 || t2_look_at_truth(b) < 0 ? -1 : a_is_nothing && b_is_nothing;
+    return T2_TAG(a.v) == T2_TAG(b.v) ? t2_look_if_same(e, a, b) : -1;
+}
+
+static T2_SMALL int t2_look_if_instance(T2Evaluation *e, T2Looked value, T2Looked type)
+{
+    T2Looked test, wanted;
+    JSObject *proto;
+    bool is_there;
+
+    if (!t2_is_plain_object(type.v) || (JS_VALUE_GET_OBJ(type.v)->class_id != JS_CLASS_BYTECODE_FUNCTION && JS_VALUE_GET_OBJ(type.v)->class_id != JS_CLASS_C_FUNCTION))
+        return -1;
+    if (!t2_look_up(e, type, JS_ATOM_Symbol_hasInstance, &test, &is_there) || T2_TAG(test.v) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(test.v)->class_id != JS_CLASS_C_FUNCTION
+        || JS_VALUE_GET_OBJ(test.v)->u.cfunc.c_function.generic != js_function_hasInstance)
+        return -1;
+    if (T2_TAG(value.v) != JS_TAG_OBJECT)
+        return 0;
+    if (!t2_look_up(e, type, JS_ATOM_prototype, &wanted, &is_there) || T2_TAG(wanted.v) != JS_TAG_OBJECT)
+        return -1;
+    for (;;) {
+        if (!t2_look_at_proto(e, value, &proto))
+            return -1;
+        if (!proto || proto == JS_VALUE_GET_OBJ(wanted.v))
+            return proto != NULL;
+        value = (T2Looked){ JS_MKPTR(JS_TAG_OBJECT, proto), -1 };
+    }
+}
+
+/// A call of a method: only what the machine code answers itself.
+static T2_SMALL bool t2_look_at_call(T2Evaluation *e, const T2Looked *args, int argc, T2Looked *result)
+{
+    JSValue func = args[-1].v;
+    JSObject *proto;
+
+    e->work += 12;
+    if (args[-1].from >= 0)
+        return false;
+    if (argc == 1 && T2_ANSWERS(func, T2_PROTOTYPE_OF)) {
+        if (!t2_look_at_proto(e, args[0], &proto))
+            return false;
+        *result = (T2Looked){ proto ? JS_MKPTR(JS_TAG_OBJECT, proto) : JS_NULL, -1 };
+        return true;
+    }
+    if (argc == 1 && T2_ANSWERS(func, T2_IS_ARRAY)) {
+        if (T2_TAG(args[0].v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(args[0].v)->class_id == JS_CLASS_PROXY)
+            return false;
+        *result = (T2Looked){ js_bool(T2_TAG(args[0].v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(args[0].v)->class_id == JS_CLASS_ARRAY), -1 };
+        return true;
+    }
+    if (argc == 2 && T2_ANSWERS(func, T2_CALL) && args[-2].from < 0 && T2_ANSWERS(args[-2].v, T2_HAS_OWN)) {
+        JSAtom atom = t2_look_at_key(e, args[1]);
+        if (!t2_is_plain_object(args[0].v) || JS_VALUE_GET_OBJ(args[0].v)->is_exotic || atom == JS_ATOM_NULL || !t2_look_at_shape(e, args[0], T2_BY_SHAPE))
+            return false;
+        JSShapeProperty *prs = find_own_property1(JS_VALUE_GET_OBJ(args[0].v), atom);
+        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+            return false;
+        *result = (T2Looked){ js_bool(prs != NULL), -1 };
+        return true;
+    }
+    return false;
+}
+
+static T2_SMALL bool t2_look_at_global(T2Evaluation *e, JSAtom atom, T2Looked *found)
+{
+    JSContext *realm = e->func->u.func.function_bytecode->realm;
+    JSObject *global = JS_VALUE_GET_OBJ(realm->global_obj), *vars = JS_VALUE_GET_OBJ(realm->global_var_obj);
+    bool is_there;
+    return !find_own_property1(vars, atom) && t2_note_shape(e, vars) && find_own_property1(global, atom)
+        && t2_look_up(e, (T2Looked){ JS_MKPTR(JS_TAG_OBJECT, global), -1 }, atom, found, &is_there);
+}
+
+/// Runs a function on its arguments. True if it only looked and has given an answer, which `answer` borrows.
+static T2_SMALL bool t2_evaluate(T2Evaluation *e, JSValue *answer)
+{
+    const JSFunctionBytecode *b = e->func->u.func.function_bytecode;
+    const uint8_t *code = b->byte_code_buf, *pc = code;
+    T2Looked vars[T2_MOST_ARGS + T2_MOST_VARS], stack[T2_MOST_DEPTH + 2], *sp = stack;
+    T2Builder names = { .b = (JSFunctionBytecode *)b };
+
+    for (int i = 0; i < b->arg_count + b->var_count; i++)
+        vars[i] = i < e->argc ? (T2Looked){ e->argv[i], i } : (T2Looked){ JS_UNDEFINED, -1 };
+#define T2_GIVE(value) (*sp++ = (T2Looked){ value, -1 })
+#define T2_ANSWER_TWO(question) do { int r_ = (question); if (r_ < 0) return false; sp--; sp[-1] = (T2Looked){ js_bool(r_), -1 }; } while (0)
+    while (++e->work < T2_MOST_STEPS) {
+        int op = *pc, slot = t2_variable_of(&names, pc), truth;
+        const uint8_t *next = pc + t2_size_of(pc);
+        bool is_there;
+        if (slot >= 0 && op != OP_set_loc_uninitialized) {
+            int pops, pushes;
+            t2_stack_change(pc, &pops, &pushes);
+            if (op == OP_inc_loc || op == OP_dec_loc || op == OP_add_loc || ((op == OP_get_loc_check || op == OP_put_loc_check) && T2_TAG(vars[slot].v) == JS_TAG_UNINITIALIZED))
+                return false;
+            if (pops)
+                vars[slot] = *--sp;
+            if (pushes)
+                *sp++ = vars[slot];
+            pc = next;
+            continue;
+        }
+        switch (op) {
+        case OP_push_i32: T2_GIVE(js_int32(get_u32(pc + 1))); break;
+        case OP_push_0: case OP_push_1: T2_GIVE(js_int32(op - OP_push_0)); break;
+        case OP_push_i8: T2_GIVE(js_int32(get_i8(pc + 1))); break;
+        case OP_undefined: T2_GIVE(JS_UNDEFINED); break;
+        case OP_null: T2_GIVE(JS_NULL); break;
+        case OP_push_false: T2_GIVE(JS_FALSE); break;
+        case OP_push_true: T2_GIVE(JS_TRUE); break;
+        case OP_push_atom_value: {
+            JSAtom atom = get_u32(pc + 1);
+            if (__JS_AtomIsTaggedInt(atom) || e->ctx->rt->atom_array[atom]->atom_type != JS_ATOM_TYPE_STRING)
+                return false;
+            T2_GIVE(JS_MKPTR(JS_TAG_STRING, e->ctx->rt->atom_array[atom]));
+            break;
+        }
+        case OP_get_loc0_loc1:
+            *sp++ = vars[b->arg_count];
+            *sp++ = vars[b->arg_count + 1];
+            break;
+        case OP_set_loc_uninitialized: vars[slot] = (T2Looked){ JS_UNINITIALIZED, -1 }; break;
+        case OP_get_var_ref: case OP_get_var_ref_check: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: {
+            JSVarRef *ref = e->func->u.func.var_refs[op == OP_get_var_ref || op == OP_get_var_ref_check ? get_u16(pc + 1) : op - OP_get_var_ref0];
+            JSValue v = *ref->pvalue;
+            if (T2_TAG(v) == JS_TAG_UNINITIALIZED || !t2_note_value(e->refs, &e->ref_count, (char *const *)&ref->pvalue, 0, v))
+                return false;
+            T2_GIVE(v);
+            break;
+        }
+        case OP_get_var:
+            if (!t2_look_at_global(e, get_u32(pc + 1), sp++))
+                return false;
+            break;
+        case OP_drop: sp--; break;
+        case OP_dup: sp[0] = sp[-1]; sp++; break;
+        case OP_nop: case OP_close_loc: break;
+        case OP_get_field:
+            if (!t2_look_up(e, sp[-1], get_u32(pc + 1), &sp[-1], &is_there))
+                return false;
+            break;
+        case OP_get_field2:
+            if (!t2_look_up(e, sp[-1], get_u32(pc + 1), sp, &is_there))
+                return false;
+            sp++;
+            break;
+        case OP_get_array_el:
+            if (!t2_look_up(e, sp[-2], t2_look_at_key(e, sp[-1]), &sp[-2], &is_there))
+                return false;
+            sp--;
+            break;
+        case OP_in: T2_ANSWER_TWO(t2_look_up(e, sp[-1], t2_look_at_key(e, sp[-2]), NULL, &is_there) ? is_there : -1); break;
+        case OP_instanceof: T2_ANSWER_TWO(t2_look_if_instance(e, sp[-2], sp[-1])); break;
+        case OP_strict_eq: T2_ANSWER_TWO(t2_look_if_same(e, sp[-2], sp[-1])); break;
+        case OP_eq: T2_ANSWER_TWO(t2_look_if_equal(e, sp[-2], sp[-1])); break;
+        case OP_strict_neq: case OP_neq:
+            T2_ANSWER_TWO(op == OP_neq ? t2_look_if_equal(e, sp[-2], sp[-1]) : t2_look_if_same(e, sp[-2], sp[-1]));
+            sp[-1].v = js_bool(!T2_INT(sp[-1].v));
+            break;
+        case OP_typeof: case OP_typeof_is_function: case OP_typeof_is_undefined: {
+            if (T2_TAG(sp[-1].v) == JS_TAG_OBJECT && !t2_is_plain_object(sp[-1].v))
+                return false;
+            JSAtom kind = js_operator_typeof(e->ctx, sp[-1].v);
+            sp[-1] = (T2Looked){ op == OP_typeof ? JS_MKPTR(JS_TAG_STRING, e->ctx->rt->atom_array[kind]) : js_bool(kind == (op == OP_typeof_is_function ? JS_ATOM_function : JS_ATOM_undefined)), -1 };
+            break;
+        }
+        case OP_is_undefined_or_null: case OP_is_undefined: case OP_is_null: {
+            int tag = T2_TAG(sp[-1].v);
+            sp[-1] = (T2Looked){ js_bool((op != OP_is_null && tag == JS_TAG_UNDEFINED) || (op != OP_is_undefined && tag == JS_TAG_NULL)), -1 };
+            break;
+        }
+        case OP_lnot:
+            truth = t2_look_at_truth(sp[-1]);
+            if (truth < 0)
+                return false;
+            sp[-1] = (T2Looked){ js_bool(!truth), -1 };
+            break;
+        case OP_if_true: case OP_if_true8: case OP_if_false: case OP_if_false8:
+            truth = t2_look_at_truth(*--sp);
+            if (truth < 0)
+                return false;
+            if (truth == (op == OP_if_true || op == OP_if_true8))
+                next = code + t2_target_of(code, pc - code);
+            break;
+        case OP_goto: case OP_goto8: case OP_goto16: next = code + t2_target_of(code, pc - code); break;
+        case OP_call_method: case OP_tail_call_method: {
+            int argc = get_u16(pc + 1);
+            T2Looked result;
+            if (!t2_look_at_call(e, sp - argc, argc, &result))
+                return false;
+            sp -= argc + 2;
+            *sp++ = result;
+            if (op == OP_call_method)
+                break;
+        }
+        case OP_return:
+            if (sp[-1].from >= 0 && JS_VALUE_HAS_REF_COUNT(sp[-1].v) && T2_TAG(sp[-1].v) != JS_TAG_OBJECT)
+                return false;
+            t2_look_at_arg(e, sp[-1].from, T2_BY_SELF);
+            *answer = sp[-1].v;
+            goto answered;
+        case OP_return_undef: *answer = JS_UNDEFINED; goto answered;
+        default: return false;
+        }
+        pc = next;
+    }
+    return false;
+#undef T2_GIVE
+#undef T2_ANSWER_TWO
+answered:
+    return true;
+}
+
+/// What a runtime keeps behind the shared table of properties, which is there as soon as anything is translated. While `is_closed` nobody asks.
+typedef struct T2LookState {
+    T2Looks *looks;
+    bool is_closed;
+} T2LookState;
+static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
+
+/// Takes the answer at `place` out of the table. It has left the table before anything of it is let go, because that can run a script.
+static T2_SMALL void t2_drop_answer(JSRuntime *rt, T2Looks *looks, T2Answer **place)
+{
+    T2Answer *a = *place;
+    T2ShapeSeen *shapes = t2_shapes_of(a);
+    T2ValueSeen *values = t2_values_of(a);
+
+    *place = a->next;
+    looks->bytes -= t2_answer_size(a->argc, a->shape_count, a->value_count);
+    for (int i = 0; i < a->argc; i++) {
+        const T2Key *key = &a->keys[i];
+        if (key->kind < 0)
+            JS_FreeValueRT(rt, JS_MKPTR(key->kind, (void *)key->bits));
+        else if (key->kind >= T2_KIND_OF_OBJECT && t2_mode_of(a->modes, i) == T2_BY_SHAPE)
+            js_free_shape(rt, (JSShape *)key->bits);
+        else if (key->kind >= T2_KIND_OF_OBJECT && key->bits)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, (void *)key->bits));
+    }
+    for (int i = 0; i < a->shape_count; i++) {
+        js_free_shape(rt, shapes[i].shape);
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, shapes[i].object));
+    }
+    for (int i = 0; i < a->value_count; i++) {
+        if (i < a->ref_count)
+            free_var_ref(rt, container_of(values[i].base, JSVarRef, pvalue));
+        else
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, container_of(values[i].base, JSObject, prop)));
+        JS_FreeValueRT(rt, JS_MKPTR(values[i].tag, (void *)values[i].bits));
+    }
+    JS_FreeValueRT(rt, a->answer);
+    JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, a->func));
+    js_free_rt(rt, a);
+}
+
+/// Empties the table and closes it, because something is about to change: what runs meanwhile must not remember how it was. With `gives_back`
+/// the memory goes too. True if the caller has to open it again.
+static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
+{
+    T2LookState *state = rt->t2_lookups ? t2_look_state(rt) : NULL;
+    if (!state || state->is_closed)
+        return false;
+    state->is_closed = true;
+    if (state->looks) {
+        for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
+            while (state->looks->slots[slot])
+                t2_drop_answer(rt, state->looks, &state->looks->slots[slot]);
+        if (gives_back) {
+            js_free_rt(rt, state->looks);
+            state->looks = NULL;
+        }
+    }
+    return true;
+}
+static void t2_open_looks(JSRuntime *rt) { t2_look_state(rt)->is_closed = false; }
+
+/// Makes the table, or room in it for one more answer.
+static T2_SMALL T2Looks *t2_make_room(JSRuntime *rt)
+{
+    const size_t most = t2_answer_size(T2_MOST_ARGS, T2_MOST_LOOKED / 2, T2_MOST_LOOKED);
+    T2LookState *state = t2_look_state(rt);
+    T2Looks *looks = state->looks;
+    if (!looks)
+        return state->looks = js_mallocz_rt(rt, sizeof(T2Looks));
+    while (looks && looks->bytes + most > T2_LOOK_BYTES) {
+        uint32_t slot = looks->next_out++ % T2_LOOK_SLOTS;
+        if (looks->slots[slot])
+            t2_drop_answer(rt, looks, &looks->slots[slot]);
+        looks = state->looks;
+    }
+    return looks;
+}
+
+static bool t2_is_same_key(const T2Key *a, const T2Key *b, int count)
+{
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (int i = 0; i < count; i++)
+        if (a[i].bits != b[i].bits || a[i].kind != b[i].kind)
+            return false;
+    return true;
+}
+
+/// The keys of the arguments. False if one of them is something that no answer knows.
+static inline __attribute__((always_inline)) bool t2_keys_of(int modes, int argc, const JSValue *argv, T2Key *keys, uint32_t *slot)
+{
+    uint32_t h = 0;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (int i = 0; i < argc; i++, modes >>= 2) {
+        int32_t tag = T2_TAG(argv[i]);
+        T2Key key = { (uintptr_t)JS_VALUE_GET_PTR(argv[i]), tag };
+        if (likely(tag == JS_TAG_OBJECT)) {
+            const JSObject *p = JS_VALUE_GET_OBJ(argv[i]);
+            if ((modes & 3) != T2_BY_SELF) {
+                key.kind = p->class_id | (T2_FLAGS_OF(p) & T2_IS_HTMLDDA) << 16 | T2_KIND_OF_OBJECT;
+                key.bits = modes & 3 ? (uintptr_t)p->shape : (uintptr_t)p->shape->proto;
+            }
+        } else if (tag == JS_TAG_STRING) {
+            key = (T2Key){ JS_VALUE_GET_STRING(argv[i])->len != 0, JS_TAG_EXCEPTION };
+        } else if ((unsigned)tag <= JS_TAG_UNDEFINED) {
+            key.bits = (uint32_t)T2_INT(argv[i]);
+        } else if (tag != JS_TAG_SYMBOL) {
+            return false;
+        }
+        h = (h ^ (uint32_t)(key.bits >> 4) ^ (uint32_t)key.bits << 9) * 0x9e3779b1u;
+        keys[i] = key;
+    }
+    *slot = h >> 20;
+    return true;
+}
+
+static inline __attribute__((always_inline)) bool t2_is_still_true(const T2Answer *a)
+{
+    const T2ShapeSeen *shape = (const T2ShapeSeen *)&a->keys[a->argc], *shapes_end = shape + a->shape_count;
+    const T2ValueSeen *value = (const T2ValueSeen *)shapes_end, *values_end = value + a->value_count;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (; shape < shapes_end; shape++)
+        if (unlikely(shape->object->shape != shape->shape))
+            return false;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (; value < values_end; value++) {
+        const JSValue *v = (const JSValue *)(*value->base + value->offset);
+        if (unlikely(*(const uint64_t *)&v->u != value->bits || (int32_t)T2_TAG(*v) != value->tag))
+            return false;
+    }
+    return true;
+}
+
+/// The function is asked nothing any more, and its answers go now.
+static T2_SMALL void t2_stop_looking(JSRuntime *rt, T2Code *code)
+{
+    T2LookState *state = t2_look_state(rt);
+
+    code->only_looks = false;
+    code->small_frame = code->fits_small_frame;
+    for (uint32_t slot = 0; state->looks && slot < T2_LOOK_SLOTS;) {
+        T2Answer **place = &state->looks->slots[slot];
+        while (*place && (*place)->func->u.func.function_bytecode->t2 != code)
+            place = &(*place)->next;
+        if (*place)
+            t2_drop_answer(rt, state->looks, place);
+        else
+            slot++;
+    }
+}
+
+/// Counts answers that were missed. False if the function has missed too many.
+static T2_SMALL bool t2_miss(JSRuntime *rt, T2Code *code, uint32_t count)
+{
+    code->look_misses += count;
+    if (code->look_misses <= code->look_hits / 4 + T2_LOOK_CREDIT)
+        return true;
+    t2_stop_looking(rt, code);
+    return false;
+}
+
+#ifndef NDEBUG
+/// A debug build runs the function as well and stops where it says something else.
+static void t2_check_answer(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValueConst answer)
+{
+    JSValue args[T2_MOST_ARGS], real;
+    for (int i = 0; i < argc; i++)
+        args[i] = js_dup(argv[i]);
+    int before = ctx->interrupt_counter;
+    ctx->interrupt_counter = INT32_MAX;
+    real = t2_call(ctx, f, JS_UNDEFINED, JS_UNDEFINED, argc, args, 0, true);
+    ctx->interrupt_counter = before;
+    if (JS_IsException(real)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
+    if (!js_same_value(ctx, real, answer)) {
+        fprintf(stderr, "JIT: a function that only looks has another answer now\n");
+        abort();
+    }
+    JS_FreeValue(ctx, real);
+}
+#else
+#define t2_check_answer(ctx, f, argc, argv, answer)
+#endif
+
+/// Evaluates a call that no answer is known for, and keeps the answer. Room is made first: letting an answer go can run a script, and after the
+/// evaluation nothing may happen any more until the answer is in the table.
+static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Code *code = f->u.func.function_bytecode->t2;
+    T2Evaluation e = { .ctx = ctx, .func = f, .argc = argc, .argv = argv };
+    T2Key keys[T2_MOST_ARGS];
+    T2Answer *a;
+    JSValue answer;
+    uint32_t slot;
+    int values;
+
+    if (code->look_func != f) {
+        if (code->look_func) {
+            t2_stop_looking(rt, code);
+            return false;
+        }
+        code->look_func = f;
+    }
+    if (!t2_make_room(rt))
+        return false;
+    bool is_known = t2_evaluate(&e, &answer);
+    code->is_worth_looking |= is_known && e.work >= T2_WORTH;
+    for (int i = 0; is_known && i < argc; i++) {
+        int mode = max_int(t2_mode_of(code->look_modes, i), t2_mode_of(e.modes, i));
+        if (T2_TAG(argv[i]) == JS_TAG_OBJECT && mode == T2_BY_SELF)
+            is_known = t2_lives_long(argv[i]) && t2_note_shape(&e, JS_VALUE_GET_OBJ(argv[i]));
+        else if (T2_TAG(argv[i]) == JS_TAG_OBJECT && mode == T2_BY_SHAPE)
+            is_known = JS_VALUE_GET_OBJ(argv[i])->shape->prop_count <= T2_LARGEST_SHAPE;
+        if (is_known)
+            code->look_modes = (code->look_modes & ~(3 << 2 * i)) | mode << 2 * i;
+    }
+    is_known &= code->is_worth_looking;
+    if (!t2_miss(rt, code, is_known ? 1 : T2_FOR_NOTHING) || !is_known)
+        return false;
+    values = e.ref_count + e.value_count;
+    if (values > T2_MOST_LOOKED || e.shape_count > T2_MOST_LOOKED / 2 || !t2_keys_of(code->look_modes, argc, argv, keys, &slot))
+        return false;
+    a = js_malloc_rt(rt, t2_answer_size(argc, e.shape_count, values));
+    if (!a)
+        return false;
+    *a = (T2Answer){ .func = f, .answer = js_dup(answer), .argc = argc, .shape_count = e.shape_count, .value_count = values, .ref_count = e.ref_count, .modes = code->look_modes };
+    js_dup(JS_MKPTR(JS_TAG_OBJECT, f));
+    memcpy(a->keys, keys, argc * sizeof(T2Key));
+    memcpy(t2_shapes_of(a), e.shapes, e.shape_count * sizeof(T2ShapeSeen));
+    memcpy(t2_values_of(a), e.refs, e.ref_count * sizeof(T2ValueSeen));
+    memcpy(t2_values_of(a) + e.ref_count, e.values, e.value_count * sizeof(T2ValueSeen));
+    for (int i = 0; i < argc; i++) {
+        if (keys[i].kind < 0)
+            js_dup(argv[i]);
+        else if (keys[i].kind >= T2_KIND_OF_OBJECT && t2_mode_of(a->modes, i) == T2_BY_SHAPE)
+            js_dup_shape((JSShape *)keys[i].bits);
+        else if (keys[i].kind >= T2_KIND_OF_OBJECT && keys[i].bits)
+            js_dup(JS_MKPTR(JS_TAG_OBJECT, (void *)keys[i].bits));
+    }
+    for (int i = 0; i < e.shape_count; i++) {
+        js_dup(JS_MKPTR(JS_TAG_OBJECT, e.shapes[i].object));
+        js_dup_shape(e.shapes[i].shape);
+    }
+    for (int i = 0; i < values; i++) {
+        const T2ValueSeen *seen = &t2_values_of(a)[i];
+        if (i < e.ref_count)
+            JS_REF_COUNT_INC(container_of(seen->base, JSVarRef, pvalue));
+        else
+            js_dup(JS_MKPTR(JS_TAG_OBJECT, container_of(seen->base, JSObject, prop)));
+        js_dup(JS_MKPTR(seen->tag, (void *)seen->bits));
+    }
+    T2Looks *looks = t2_look_state(rt)->looks;
+    slot = (slot ^ (uint32_t)(uintptr_t)f >> 5) % T2_LOOK_SLOTS;
+    a->next = looks->slots[slot];
+    looks->slots[slot] = a;
+    looks->bytes += t2_answer_size(argc, e.shape_count, values);
+    *ret = js_dup(answer);
+    t2_check_answer(ctx, f, argc, argv, answer);
+    return true;
+}
+
+/// Whether the answer of a function that only looks is known for these arguments, or can be found by looking. Lets go of nothing.
+static no_inline bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Code *code = f->u.func.function_bytecode->t2;
+    T2LookState *state = t2_look_state(rt);
+    T2Looks *looks = state->looks;
+    T2Key keys[T2_MOST_ARGS];
+    uint32_t slot;
+
+    if (unlikely(state->is_closed))
+        return false;
+    if (unlikely(argc > T2_MOST_ARGS || !t2_keys_of(code->look_modes, argc, argv, keys, &slot))) {
+        t2_miss(rt, code, T2_FOR_NOTHING);
+        return false;
+    }
+    if (likely(looks != NULL)) {
+        slot = (slot ^ (uint32_t)(uintptr_t)f >> 5) % T2_LOOK_SLOTS;
+        for (T2Answer **place = &looks->slots[slot], *a; (a = *place); place = &a->next) {
+            if (a->func != f || a->argc != argc || !t2_is_same_key(a->keys, keys, argc))
+                continue;
+            if (unlikely(!t2_is_still_true(a))) {
+                t2_drop_answer(rt, looks, place);
+                break;
+            }
+            code->look_hits++;
+            *ret = js_dup(a->answer);
+            t2_check_answer(ctx, f, argc, argv, *ret);
+            return true;
+        }
+    }
+    return t2_find_answer(ctx, f, argc, argv, ret);
+}
