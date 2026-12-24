@@ -5165,13 +5165,14 @@ static bool module_waits_since(const JSModuleDef *m, int64_t since)
 /// In `dfs_index`, which nothing reads any more once a module waits.
 enum { MODULE_STAYS_WAITING = -2 };
 
-/// A cycle of which one module has run cannot be linked again, and neither can what it waits for.
+/// A cycle of which one module has run, or has begun to, cannot be linked again, and neither can what it waits for.
 static void module_keep_waiting(JSContext *ctx, int64_t since)
 {
     struct list_head *el;
     list_for_each(el, &ctx->loaded_modules) {
         const JSModuleDef *m = list_entry(el, JSModuleDef, link);
-        if (m->status >= JS_MODULE_STATUS_EVALUATING_ASYNC && !m->async_evaluation && m->cycle_root && m->cycle_root != m
+        bool has_begun = !m->async_evaluation || (m->has_tla && !m->pending_async_dependencies);
+        if (m->status >= JS_MODULE_STATUS_EVALUATING_ASYNC && has_begun && m->cycle_root && m->cycle_root != m
             && module_waits_since(m->cycle_root, since))
             m->cycle_root->dfs_index = MODULE_STAYS_WAITING;
     }

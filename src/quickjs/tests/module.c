@@ -1175,6 +1175,19 @@ static void a_cycle_of_which_one_has_run_stays_waiting_after_a_refused_require(v
     CHECK(holds("log.join() === 'main,x,value'"));
 }
 
+static void a_cycle_of_which_one_has_begun_stays_waiting_after_a_refused_require(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './caller.js'; log.push('main'); await import('./other.js')");
+    file("/app/awaits.js", ESM, "await 0");
+    file("/app/caller.js", ESM, "import './awaits.js'; try { import.meta.require('/app/x.js') } catch (e) { log.push(e.code) }");
+    file("/app/x.js", ESM, "import './caller.js'; import './reader.js'; export let value = 'value'; log.push('x')");
+    file("/app/reader.js", ESM, "import { value } from './x.js'; export const read = () => value; log.push('begun'); await 0; log.push('reader')");
+    file("/app/other.js", ESM, "import { read } from './reader.js'; log.push(read())");
+    load("/app/main.js");
+    CHECK(holds("log.filter(name => name === 'x').length === 1 && log[0] === 'begun' && log.at(-1) === 'value'"));
+}
+
 static void a_module_below_two_refused_requires_runs_with_an_import(void)
 {
     reset();
@@ -1981,8 +1994,8 @@ static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
     file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
     load("/app/main.js");
     CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
-    CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
     CHECK(holds("Object.keys(ns.all).join() === ns.names && log.join() === 'eager,later'"));
+    CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
     CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
     CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
     CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && Object.isFrozen(ns.all) === false) && ns.all.later === 2"));
@@ -3683,6 +3696,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
     { "an import of an await does not wait for the module that asked", an_import_of_an_await_does_not_wait_for_the_module_that_asked },
     { "a cycle of which one has run stays waiting after a refused require", a_cycle_of_which_one_has_run_stays_waiting_after_a_refused_require },
+    { "a cycle of which one has begun stays waiting after a refused require", a_cycle_of_which_one_has_begun_stays_waiting_after_a_refused_require },
     { "a module below two refused requires runs with an import", a_module_below_two_refused_requires_runs_with_an_import },
     { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },

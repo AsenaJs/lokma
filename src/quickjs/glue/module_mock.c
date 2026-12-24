@@ -1731,10 +1731,15 @@ static JSValue module_mock_read_source(JSContext *ctx, JSValueConst this_value, 
     JSAtom name = JS_ValueToAtom(ctx, data[1]);
     JSValue value = name == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, data[0], name);
     JS_FreeAtom(ctx, name);
+    if (JS_IsException(value) && !JS_IsUncatchableError(ctx->rt->current_exception)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
     return value;
 }
 
-/// The original of an export of a lazy module that nothing has read yet is read when the mock ends, not before.
+/// The original of an export of a lazy module that nothing has read yet is read when the mock ends, not before. A getter that
+/// throws gives `undefined`, as when a program reads the export.
 static bool module_mock_save_unread(JSContext *ctx, JSValueConst originals, JSAtom name, JSValueConst source)
 {
     JSValueConst data[] = { source, JS_UNDEFINED };
@@ -1831,7 +1836,7 @@ static bool module_mock_restore_exports(JSContext *ctx, LkInstance *instance)
         return false;
     for (uint32_t i = 0; i < count; i++) {
         JSValue value = JS_GetProperty(ctx, originals, names[i].atom);
-        if (js_same_value(ctx, value, originals))
+        if (JS_IsException(value) || js_same_value(ctx, value, originals))
             JS_FreeValue(ctx, value);
         else
             lk_module_write_export(ctx, patched, names[i].atom, value);
