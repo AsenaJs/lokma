@@ -1,0 +1,27 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -48505,7 +48505,8 @@ static JSValue JS_SpeciesConstructor(JSContext *ctx, JSValueConst obj,
+     if (JS_IsUndefined(species) || JS_IsNull(species))
+         return js_dup(defaultConstructor);
+     if (!JS_IsConstructor(ctx, species)) {
+-        JS_ThrowTypeError(ctx, "|this|.constructor[Symbol.species] is not a constructor");
++        JS_ThrowTypeError(ctx, JS_IsUninitialized(defaultConstructor) ? "species is not a constructor"
++                                   : "|this|.constructor[Symbol.species] is not a constructor");
+         JS_FreeValue(ctx, species);
+         return JS_EXCEPTION;
+     }
+@@ -68303,12 +68304,12 @@ static JSValue js_typed_array___speciesCreate(JSContext *ctx,
+     p = get_typed_array(ctx, obj);
+     if (!p)
+         return JS_EXCEPTION;
+-    ctor = JS_SpeciesConstructor(ctx, obj, JS_UNDEFINED);
++    ctor = JS_SpeciesConstructor(ctx, obj, JS_UNINITIALIZED);
+     if (JS_IsException(ctor))
+         return ctor;
+     argc--;
+     argv++;
+-    if (JS_IsUndefined(ctor)) {
++    if (JS_IsUninitialized(ctor)) {
+         ret = js_typed_array_constructor(ctx, JS_UNDEFINED, argc, argv,
+                                          p->class_id);
+     } else {
