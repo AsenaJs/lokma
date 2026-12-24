@@ -186,8 +186,10 @@ typedef struct UsesReader {
     UsesPlace unknown_member_at;
     bool calls_computed_name;
     UsesPlace computed_call_at;
-    bool stores_maker;
-    UsesPlace maker_stored_at;
+    /// `Function` went to a function of `Reflect`, or of `Object`, that does not call it.
+    bool trusts_reflect;
+    bool trusts_object;
+    UsesPlace trusted_at;
     UsesCandidate *candidates;
     uint32_t candidate_count;
     /// The first reading looks whether the candidates are known, the second goes by what it found.
@@ -941,9 +943,17 @@ static void uses_call_with(UsesReader *reader, UsesValue function, UsesArguments
         uses_call(reader, function, arguments.first);
 }
 
+/// The prototype of `Function`. A function without any code of its own is as good: both have the same `constructor`.
+static UsesValue uses_prototype_of_function(UsesReader *reader)
+{
+    return uses_member(reader, uses_path_of_maker(reader).index, reader->atoms[USES_PROTOTYPE]);
+}
+
 /// What a call without `new` gives.
 static UsesValue uses_answer(UsesReader *reader, UsesValue function, UsesArguments arguments)
 {
+    if (uses_code_of(reader, function, arguments) == USES_CODE_WITHOUT_EFFECT)
+        return uses_prototype_of_function(reader);
     if (uses_code_of(reader, function, arguments) == USES_CODE_FOR_GLOBAL_OBJECT) {
         bool makes_function = uses_path_is(reader, function, USES_ROOT, "Function");
         return makes_function ? uses_member(reader, function.index, reader->texts[arguments.first.index]) : uses_path(USES_ROOT);
@@ -951,7 +961,7 @@ static UsesValue uses_answer(UsesReader *reader, UsesValue function, UsesArgumen
     if (function.kind == USES_PATH && uses_gives_global_object(reader, function.index))
         return uses_path(USES_ROOT);
     if (arguments.count > 0 && uses_is_get_prototype_of(reader, function) && uses_path_is(reader, arguments.first, USES_ROOT, "Function"))
-        return uses_member(reader, arguments.first.index, reader->atoms[USES_PROTOTYPE]);
+        return uses_prototype_of_function(reader);
     if (function.kind == USES_FUNCTION && reader->frames[function.index]->code->func_kind == JS_FUNC_NORMAL)
         return reader->frames[function.index]->returned;
     return uses_result(reader, function, arguments.first);
@@ -968,22 +978,23 @@ static void uses_return(UsesWalk *walk, UsesValue value)
 }
 
 /// Whether `function` is one that stores the type of a decorated member under `key`: `Reflect.metadata`,
-/// `Reflect.defineMetadata`, or a helper of a compiler, which gets the name of the type first. The helpers of TypeScript look
+/// `Reflect.defineMetadata`, or a helper of a compiler, which gets the name of the type first. A key that is not known counts
+/// as one for the two of `Reflect`, since the helper hands on what it gets. The helpers of TypeScript look
 /// for one of the program before their own, so nobody knows them by name.
 static bool uses_stores_types(const UsesReader *reader, UsesValue function, int count, UsesValue key)
 {
     static const char *const names[] = { "design:type", "design:paramtypes", "design:returntype" };
     if (function.kind == USES_FUNCTION)
         return false;
+    bool is_type = false;
+    for (size_t i = 0; key.kind == USES_TEXT && i < countof(names); i++)
+        is_type |= uses_atom_is(reader->ctx, reader->texts[key.index], names[i]);
     if (function.kind == USES_PATH && function.index >= USES_FIRST_NAMED) {
         const UsesPath *path = &reader->paths[function.index];
         if (uses_path_is(reader, uses_path(path->parent), USES_ROOT, "Reflect"))
-            return uses_atom_is(reader->ctx, path->name, "metadata") || uses_atom_is(reader->ctx, path->name, "defineMetadata");
+            return (is_type || key.kind != USES_TEXT) && (uses_atom_is(reader->ctx, path->name, "metadata") || uses_atom_is(reader->ctx, path->name, "defineMetadata"));
     }
-    for (size_t i = 0; count == 2 && key.kind == USES_TEXT && i < countof(names); i++)
-        if (uses_atom_is(reader->ctx, reader->texts[key.index], names[i]))
-            return true;
-    return false;
+    return count == 2 && is_type;
 }
 
 /// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
@@ -1005,11 +1016,16 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     bool stores_types = count > 1 && uses_stores_types(reader, function, count, *uses_top(walk, count - 1));
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
-        if (i == 0 && uses_path_is(reader, value, USES_ROOT, "Function") && uses_is_get_prototype_of(reader, function))
+        if (i == 0 && uses_path_is(reader, value, USES_ROOT, "Function") && uses_is_get_prototype_of(reader, function)) {
+            bool is_of_object = uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "Object");
+            reader->trusts_object |= is_of_object;
+            reader->trusts_reflect |= !is_of_object;
+            uses_note_first(&reader->trusted_at, reader->here);
             continue;
+        }
         if (stores_types && i == 1 && uses_may_make_code(reader, value)) {
-            reader->stores_maker = true;
-            uses_note_first(&reader->maker_stored_at, reader->here);
+            reader->trusts_reflect = true;
+            uses_note_first(&reader->trusted_at, reader->here);
             continue;
         }
         if (called && i < called->code->arg_count)
@@ -1108,9 +1124,10 @@ static void uses_let_go_of_function(UsesReader *reader, UsesValue function)
         uses_let_go(reader, function);
 }
 
+/// The function that the code makes. The constructor of a class comes as a constant, and everybody can call it.
 static UsesValue uses_function(UsesWalk *walk, JSValueConst code)
 {
-    for (UsesFrame *frame = walk->frame->next; frame; frame = frame->next)
+    for (UsesFrame *frame = walk->frame->next; frame && JS_VALUE_GET_TAG(code) == JS_TAG_FUNCTION_BYTECODE; frame = frame->next)
         if (frame->parent == walk->frame && frame->code == JS_VALUE_GET_PTR(code))
             return (UsesValue){ USES_FUNCTION, frame->index };
     return uses_other();
@@ -1188,6 +1205,24 @@ static void uses_check_constructor(UsesWalk *walk, int position, UsesValue objec
         uses_runs_text(walk->reader, "the constructor of a function");
 }
 
+/// `if (typeof Reflect === "undefined")`, also as `typeof Reflect > "u"`, asks for something that is always there. A polyfill
+/// writes its own `Reflect` behind it. Gives the place of the jump, whose way is the only one, or -1 for anything else.
+static int uses_jump_over_missing_reflect(const UsesReader *reader, const JSFunctionBytecode *code, int position, UsesValue asked)
+{
+    const uint8_t *at = code->byte_code_buf + position;
+    int next = position + short_opcode_info(at[0]).size;
+    if (!uses_path_is(reader, asked, USES_ROOT, "Reflect"))
+        return -1;
+    if (at[0] == OP_typeof) {
+        const uint8_t *text = code->byte_code_buf + next;
+        if (next + 6 >= code->byte_code_len || text[0] != OP_push_atom_value || !uses_atom_is(reader->ctx, get_u32(text + 1), "u") || text[5] != OP_gt)
+            return -1;
+        next += 6;
+    }
+    bool is_jump = next < code->byte_code_len && (code->byte_code_buf[next] == OP_if_false || code->byte_code_buf[next] == OP_if_false8);
+    return is_jump ? next : -1;
+}
+
 /// Runs the instruction at `position` on the model. False if the next one in the text is not reached from it.
 /// Whoever writes to the `arguments` of a sloppy function writes to its parameters.
 static bool uses_step(UsesWalk *walk, int position)
@@ -1251,10 +1286,10 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_push(walk, uses_text(reader, JS_ATOM_empty_string));
         return true;
     case OP_push_const:
-        uses_push(walk, uses_constant(reader, code->cpool[get_u32(at + 1)]));
-        return true;
     case OP_push_const8:
-        uses_push(walk, uses_constant(reader, code->cpool[at[1]]));
+        object = uses_function(walk, code->cpool[operation == OP_push_const ? get_u32(at + 1) : at[1]]);
+        uses_let_go(reader, object);
+        uses_push(walk, uses_constant(reader, code->cpool[operation == OP_push_const ? get_u32(at + 1) : at[1]]));
         return true;
     case OP_push_this:
         uses_push(walk, code->is_strict_mode ? uses_other() : uses_path(USES_ROOT));
@@ -1356,7 +1391,17 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
 
     case OP_typeof:
-    case OP_typeof_is_undefined:
+    case OP_typeof_is_undefined: {
+        int jump = uses_jump_over_missing_reflect(reader, code, position, *uses_top(walk, 0));
+        if (jump >= 0) {
+            const uint8_t *jump_at = code->byte_code_buf + jump;
+            uses_pop(walk);
+            uses_arrive(walk, jump + uses_offset(jump_at, short_opcode_info(jump_at[0]).fmt), 0);
+            return false;
+        }
+        uses_step_by_table(walk, shape, true);
+        return true;
+    }
     case OP_typeof_is_function:
     case OP_is_undefined:
     case OP_is_null:
@@ -1810,15 +1855,22 @@ static void uses_report_locales(UsesReader *reader, LkUseFunction *use, void *op
         uses_report_at(reader, unknown_at, LK_USE_LOCALE, "", 0, use, opaque);
 }
 
-/// A program that puts a function of its own in the place of `Reflect.metadata` may call what it gets.
-static void uses_note_replaced_store(UsesReader *reader)
+/// A program that puts something of its own in the place of `Reflect.metadata` or `Object.getPrototypeOf`, or of their
+/// holder, may call what it gets.
+static void uses_note_replaced_function(UsesReader *reader)
 {
-    for (uint32_t i = USES_FIRST_NAMED; reader->stores_maker && i < reader->path_count; i++)
-        if (reader->paths[i].is_written && uses_path_is(reader, uses_path(reader->paths[i].parent), USES_ROOT, "Reflect")) {
-            reader->here = reader->maker_stored_at;
+    for (uint32_t i = USES_FIRST_NAMED; (reader->trusts_reflect || reader->trusts_object) && i < reader->path_count; i++) {
+        if (!reader->paths[i].is_written)
+            continue;
+        UsesValue holder = reader->paths[i].parent == USES_ROOT ? uses_path(i) : uses_path(reader->paths[i].parent);
+        bool is_of_reflect = reader->trusts_reflect && uses_path_is(reader, holder, USES_ROOT, "Reflect");
+        bool is_of_object = reader->trusts_object && uses_path_is(reader, holder, USES_ROOT, "Object");
+        if (is_of_reflect || is_of_object) {
+            reader->here = reader->trusted_at;
             uses_let_go(reader, uses_path_of_maker(reader));
             return;
         }
+    }
 }
 
 /// `Function("return this")` that is handed on, or called by `call`: the global object comes to where nobody sees it.
@@ -1844,7 +1896,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             holder->is_whole = true;
             uses_note_first(&holder->whole_at, reader->paths[i].called_at);
         }
-    uses_note_replaced_store(reader);
+    uses_note_replaced_function(reader);
     uses_note_hidden_global_object(reader);
     uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
@@ -2185,8 +2237,19 @@ static bool uses_has_known_writers(const UsesReader *reader, uint32_t index, con
     return true;
 }
 
+/// Whether the program writes `JSON` or a member of it, which quotes what a generator puts into its text.
+static bool uses_replaces_json(const UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++)
+        if (reader->paths[i].is_written && (uses_path_is(reader, uses_path(i), USES_ROOT, "JSON") || uses_path_is(reader, uses_path(reader->paths[i].parent), USES_ROOT, "JSON")))
+            return true;
+    return false;
+}
+
 static void uses_decide_candidates(UsesReader *reader)
 {
+    if (uses_replaces_json(reader))
+        return;
     for (uint32_t i = 0; i < reader->candidate_count; i++) {
         UsesCandidate *candidate = &reader->candidates[i];
         const UsesFrame *maker = uses_frame_of(reader, candidate->made_at.code);

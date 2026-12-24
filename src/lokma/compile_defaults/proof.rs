@@ -166,6 +166,7 @@ impl<'a> Proof<'a> {
                 Some(what) => what.to_string(),
                 None => return,
             },
+            Seen::AllOf(b"Function.prototype") => "the constructor of a function".to_string(),
             Seen::AllOf(path) => match makes_code(path).or_else(|| whole_object(path)) {
                 Some(what) => what.to_string(),
                 None => return,
@@ -257,7 +258,6 @@ mod tests {
                 Seen::Path(b"eval"),
                 Seen::Call(b"Function.prototype.call.bind"),
                 Seen::Call(b"Function.return this"),
-                Seen::AllOf(b"Function.prototype"),
                 Seen::AllOf(b"Bun.env"),
                 Seen::Module(b"node:fs"),
                 Seen::Module(b"bun:sqlite"),
@@ -276,6 +276,7 @@ mod tests {
             Seen::Call(b"eval"),
             Seen::Call(b"Function"),
             Seen::AllOf(b"Function"),
+            Seen::AllOf(b"Function.prototype"),
             Seen::Call(b"Function.prototype.constructor"),
             Seen::Call(b"Worker"),
             Seen::Call(b"ShadowRealm"),
