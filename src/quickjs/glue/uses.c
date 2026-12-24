@@ -749,7 +749,8 @@ static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue functio
 
 /// The value under a constant name. The prototype of a function stands for the function: both lead to the same
 /// `constructor`. A method that takes a language and is called by `call`, `apply` or `bind` can get any, and so can
-/// whatever is read as `Intl` from an object that the reader does not know.
+/// whatever is read as `Intl` from an object that the reader does not know. An array of types that is asked whether it has one
+/// hands none out.
 static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
 {
     if (name == reader->atoms[USES_CALL] || name == reader->atoms[USES_APPLY] || name == reader->atoms[USES_BIND]) {
@@ -762,6 +763,9 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
             uses_note_first(&reader->computed_call_at, reader->here);
         }
     }
+    bool only_compares = object.kind == USES_MAKER && object.index == 1 && (uses_atom_is(reader->ctx, name, "includes") || uses_atom_is(reader->ctx, name, "indexOf"));
+    if (only_compares)
+        return uses_plain();
     if (object.kind == USES_MAKER)
         uses_let_go(reader, object);
     if (object.kind == USES_PATH)
@@ -1044,6 +1048,8 @@ static UsesValue uses_array(UsesWalk *walk, int count)
 static void uses_call_method(UsesWalk *walk, UsesValue receiver, UsesValue function)
 {
     UsesReader *reader = walk->reader;
+    if (receiver.kind == USES_MAKER && function.kind == USES_PLAIN)
+        return;
     if (receiver.kind != USES_PATH) {
         uses_let_go(reader, receiver);
         return;

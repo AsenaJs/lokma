@@ -253,6 +253,8 @@ mod tests {
                 Seen::Path(b"Function"),
                 Seen::Path(b"eval"),
                 Seen::Call(b"Function.prototype.call.bind"),
+                Seen::Call(b"Function.return this"),
+                Seen::AllOf(b"Function.prototype"),
                 Seen::AllOf(b"Bun.env"),
                 Seen::Module(b"node:fs"),
                 Seen::Module(b"bun:sqlite"),

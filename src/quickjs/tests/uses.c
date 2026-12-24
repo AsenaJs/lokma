@@ -555,6 +555,7 @@ static void lets_a_decorator_store_function_as_a_type(void)
         "var meta = (x && x.__metadata) || function (k, v) { return Reflect.metadata(k, v) }; log(meta('design:type', Function), meta('design:paramtypes', [Object, Function]))",
         "import { meta } from './chunk.js'; log(meta('design:type', Function))",
         "const types = [String, Function]; log(types.length)",
+        "const types = [Promise, Array, Object, Function]; export default t => types.includes(t) || types.indexOf(t) > 0",
     };
     for (size_t i = 0; i < countof(programs); i++) {
         uses_of(programs[i]);
@@ -576,6 +577,9 @@ static void sees_a_stored_function_that_may_be_called(void)
         { "*Function", "function meta(k, v) { for (const t of v) t('return 1') } meta('design:paramtypes', [String, Function])" },
         { "*Function", "function meta(k, v) { v.map(t => t('return 1')) } meta('design:paramtypes', [String, Function])" },
         { "*Function", "function meta() { log(arguments) } meta('design:type', Function)" },
+        { "*Function", "const types = [String, Function]; types.includes(types)" },
+        { "*Function", "const types = [String, Function]; export default t => types.find(x => x === t)" },
+        { "*Function", "const types = [String, Function]; log(types.includes, types)" },
         { "*Function", "store('type', Function)" },
         { "*Function", "store('design:type', Function, 1)" },
         { "*Function", "store(x, [Function])" },
