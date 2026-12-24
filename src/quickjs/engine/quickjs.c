@@ -30696,13 +30696,13 @@ static int js_parse_check_duplicate_parameter(JSParseState *s, JSAtom name)
 {
     /* Check for duplicate parameter names */
     JSFunctionDef *fd = s->cur_func;
-    int i;
+    int i, level = fd->has_parameter_expressions ? ARG_SCOPE_INDEX : 0;
     for (i = 0; i < fd->arg_count; i++) {
         if (fd->args[i].var_name == name)
             goto duplicate;
     }
     for (i = 0; i < fd->var_count; i++) {
-        if (fd->vars[i].var_name == name)
+        if (fd->vars[i].var_name == name && fd->vars[i].scope_level == level)
             goto duplicate;
     }
     return 0;
@@ -47481,28 +47481,28 @@ static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
         args[1] = js_int64(idx);
         k = JS_Call(ctx, cb, ctx->global_obj, 2, args);
         if (JS_IsException(k))
-            goto exception;
+            goto exception_close;
 
         k = js_dup(k);
         prop = JS_GetPropertyValue(ctx, groups, k);
         if (JS_IsException(prop))
-            goto exception;
+            goto exception_close;
 
         if (JS_IsUndefined(prop)) {
             prop = JS_NewArray(ctx);
             if (JS_IsException(prop))
-                goto exception;
+                goto exception_close;
             k = js_dup(k);
             prop = js_dup(prop);
             if (JS_SetPropertyValue(ctx, groups, k, prop,
                                     JS_PROP_C_W_E|JS_PROP_THROW) < 0) {
-                goto exception;
+                goto exception_close;
             }
         }
 
         res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
         if (JS_IsException(res))
-            goto exception;
+            goto exception_close;
         // res is an int64
 
         JS_FreeValue(ctx, prop);
@@ -47517,6 +47517,8 @@ static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
     JS_FreeValue(ctx, next);
     return groups;
 
+exception_close:
+    JS_IteratorClose(ctx, iter, true);
 exception:
     JS_FreeValue(ctx, prop);
     JS_FreeValue(ctx, k);
@@ -49119,7 +49121,7 @@ static JSValue js_array_from(JSContext *ctx, JSValueConst this_val,
     iter = JS_GetProperty(ctx, items, JS_ATOM_Symbol_iterator);
     if (JS_IsException(iter))
         goto exception;
-    if (!JS_IsUndefined(iter)) {
+    if (!JS_IsUndefined(iter) && !JS_IsNull(iter)) {
         JS_FreeValue(ctx, iter);
         if (JS_IsConstructor(ctx, this_val))
             r = JS_CallConstructor(ctx, this_val, 0, NULL);
@@ -52713,6 +52715,20 @@ static int js_get_radix(JSContext *ctx, JSValueConst val)
     return radix;
 }
 
+static JSValue JS_ToBigIntCtorFree(JSContext *ctx, JSValue val);
+
+/// All digits of a number so large that it has no fraction. The shortest digits that mean it end in zeros.
+static JSValue js_whole_number_to_string(JSContext *ctx, double d, int base)
+{
+    JSValue number = JS_ToBigIntCtorFree(ctx, js_float64(d)), text;
+
+    if (JS_IsException(number))
+        return number;
+    text = js_bigint_to_string1(ctx, number, base);
+    JS_FreeValue(ctx, number);
+    return text;
+}
+
 static JSValue js_number_toString(JSContext *ctx, JSValueConst this_val,
                                   int argc, JSValueConst *argv, int magic)
 {
@@ -52738,6 +52754,8 @@ static JSValue js_number_toString(JSContext *ctx, JSValueConst this_val,
     }
     if (JS_ToFloat64Free(ctx, &d, val))
         return JS_EXCEPTION;
+    if (base != 10 && isfinite(d) && fabs(d) > (double)MAX_SAFE_INTEGER)
+        return js_whole_number_to_string(ctx, d, base);
     flags = JS_DTOA_FORMAT_FREE;
     if (base != 10)
         flags |= JS_DTOA_EXP_DISABLED;
@@ -60484,27 +60502,27 @@ static JSValue js_map_groupBy(JSContext *ctx, JSValueConst this_val,
         args[1] = js_int64(idx);
         k = JS_Call(ctx, cb, ctx->global_obj, 2, args);
         if (JS_IsException(k))
-            goto exception;
+            goto exception_close;
 
         prop = js_map_get(ctx, groups, 1, vc(&k), 0);
         if (JS_IsException(prop))
-            goto exception;
+            goto exception_close;
 
         if (JS_IsUndefined(prop)) {
             prop = JS_NewArray(ctx);
             if (JS_IsException(prop))
-                goto exception;
+                goto exception_close;
             args[0] = k;
             args[1] = prop;
             res = js_map_set(ctx, groups, 2, args, 0);
             if (JS_IsException(res))
-                goto exception;
+                goto exception_close;
             JS_FreeValue(ctx, res);
         }
 
         res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
         if (JS_IsException(res))
-            goto exception;
+            goto exception_close;
         // res is an int64
 
         JS_FreeValue(ctx, prop);
@@ -60519,6 +60537,8 @@ static JSValue js_map_groupBy(JSContext *ctx, JSValueConst this_val,
     JS_FreeValue(ctx, next);
     return groups;
 
+exception_close:
+    JS_IteratorClose(ctx, iter, true);
 exception:
     JS_FreeValue(ctx, prop);
     JS_FreeValue(ctx, k);
@@ -66660,6 +66680,8 @@ static JSValue js_array_buffer_get_maxByteLength(JSContext *ctx,
     JSArrayBuffer *abuf = JS_GetOpaque2(ctx, this_val, class_id);
     if (!abuf)
         return JS_EXCEPTION;
+    if (abuf->detached)
+        return js_int32(0);
     if (array_buffer_is_resizable(abuf))
         return js_uint32(abuf->max_byte_length);
     return js_uint32(abuf->byte_length);

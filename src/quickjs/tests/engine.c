@@ -1715,6 +1715,8 @@ static void an_iterator_that_fails_is_not_closed(void)
                 "  try { use({ [Symbol.iterator]: () => ({ next: () => ({ value: 1, done: false }), return() { closed++; return {} } }) }) } catch { return closed === 1 } })"));
     CHECK(holds("(() => { closed = 0; const inner = () => { let i = 0; return { [Symbol.iterator]() { return this }, next: () => ({ value: i, done: i++ > 1 }), return() { closed++; return {} } } };"
                 "  return [1, 2].values().flatMap(inner).toArray().join() === '0,1,0,1' && closed === 0 && [1].values().flatMap(inner).take(1).toArray().join() === '0' && closed === 1 })()"));
+    CHECK(holds("[Object, Map].every(owner => { closed = 0; try { owner.groupBy({ [Symbol.iterator]: () => ({ next: () => ({ value: 1, done: false }), return() { closed++; return {} } }) }, () => { throw 5 }) }"
+                "  catch (error) { return error === 5 && closed === 1 } })"));
     js("delete globalThis.closed; delete globalThis.users; delete globalThis.fails");
 }
 
@@ -1744,6 +1746,8 @@ static void patterns_and_fields_are_parsed_as_in_bun(void)
                 " 'try {} catch ([b = class { m() {} }, a]) { const a = 1 }', 'function f({ a = class b {} }) { let a }'].every(text => !parses(text))"));
     CHECK(holds("['try {} catch ({ a }) { { let a } }', 'try {} catch ({ a }) { for (let a of []) { let a } }', 'try {} catch { let a }', 'try {} catch ({ a = class b {} }) { let b; { let a } }'].every(parses)"));
     CHECK(holds("Object.keys(new (class { static\n})).join() === 'static' && Object.keys(new (class { static; get\n})).join() === 'static,get' && Object.keys(class { static static }).join() === 'static'"));
+    CHECK(holds("['function f(a = class b {}, b) {}', 'function f(a = class b {}, { b }) {}', '(a = class b {}, b = 1) => {}'].every(parses)"));
+    CHECK(holds("['function f({ b }, b) {}', 'function f(b, { b }) {}', 'function f(b = class b {}, b) {}', '(b, a = class b {}, b) => {}'].every(text => !parses(text))"));
     js("delete globalThis.parses");
 }
 
@@ -1755,10 +1759,22 @@ static void a_regexp_is_text_as_in_bun(void)
     CHECK(holds("[0x2028, 0x2029, 10, 13].every(code => { const c = String.fromCharCode(code); return new RegExp(new RegExp('^\\\\' + c + '$').source).test(c) })"));
 }
 
+static void a_name_after_a_name_is_found(void)
+{
+    CHECK(holds("/\\k<n>(?<m>(?<n>a))/.exec('a').groups.n === 'a' && /(?:\\k<n>x)?(?<m>(?<n>a))\\2/.exec('aa')[2] === 'a'"));
+    CHECK(holds("(() => { const found = /(?<m>(?<n>a)(b))\\k<n>(c)/.exec('abac'); return found.length === 5 && found.groups.n === 'a' && found[3] === 'b' && found[4] === 'c' })()"));
+    CHECK(holds("(() => { try { new RegExp('\\\\k<n>(?<m>(?<o>a))'); return false } catch (error) { return error instanceof SyntaxError } })()"));
+    CHECK(holds("(() => { const old = new ArrayBuffer(8, { maxByteLength: 16 }), other = old.transfer(4); return old.maxByteLength === 0 && old.resizable && other.maxByteLength === 16 })()"));
+    CHECK(holds("Array.from({ [Symbol.iterator]: null, length: 2, 0: 'a', 1: 'b' }).join() === 'a,b'"));
+}
+
 static void numbers_are_those_of_bun(void)
 {
     CHECK(holds("String(2 ** 172) === '5.986310706507379e+51' && String(2 ** -662) === '5.225680706521042e-200' && String(-(2 ** 305)) === '-6.518515124270356e+91' && String(2 ** -791) === '7.678447687145631e-239'"));
     CHECK(holds("(() => { for (let i = -1074; i < 1024; i++) if (Number(String(2 ** i)) !== 2 ** i) return false; return true })()"));
+    CHECK(holds("(1e21).toString(7) === '5135235413265003022550266' && (3491685e14).toString(36) === '21otgv54lkbw8w' && (-48622190e12).toString(36) === '-a9epjvfyod2ww'"));
+    CHECK(holds("(2 ** 1000).toString(16) === '1' + '0'.repeat(250) && (1.5e300).toString(3) === BigInt(1.5e300).toString(3) && Infinity.toString(5) === 'Infinity' && (1e21).toString(10) === '1e+21'"));
+    CHECK(holds("(() => { let asked = 0; (1e21).toString({ valueOf() { asked++; return 7 } }); return asked === 1 })()"));
     CHECK(holds("Math.hypot(1, 2, 3) === 3.741657386773941 && Math.hypot(4, 14, 10) === 17.663521732655695 && Math.hypot(3, 4) === 5 && Math.hypot(1, 1, 1, 1) === 2"));
     CHECK(holds("Math.hypot(1, 2, 3, 4, 5) === 7.416198487095663 && Math.hypot() === 0 && Object.is(Math.hypot(-0), 0) && Math.hypot(-3) === 3 && Math.hypot(1e200, 1e200, 1e200) > 1e200"));
     CHECK(holds("Math.hypot(NaN, 1, -Infinity) === Infinity && Number.isNaN(Math.hypot(1, NaN, 2)) && (() => { const seen = []; try { Math.hypot({ valueOf() { seen.push(1); return NaN } }, { valueOf() { throw seen } }) } catch (error) { return error.length === 1 } })()"));
@@ -1827,6 +1843,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a constant is not there before its line", a_constant_is_not_there_before_its_line },
     { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },
     { "a regexp is text as in Bun", a_regexp_is_text_as_in_bun },
+    { "a name after a name is found", a_name_after_a_name_is_found },
     { "numbers are those of Bun", numbers_are_those_of_bun },
     { "a length that cannot be written is not read", a_length_that_cannot_be_written_is_not_read },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },

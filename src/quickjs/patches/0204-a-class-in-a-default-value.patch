@@ -1,0 +1,18 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -30548,13 +30548,13 @@ static int js_parse_check_duplicate_para
+ {
+     /* Check for duplicate parameter names */
+     JSFunctionDef *fd = s->cur_func;
+-    int i;
++    int i, level = fd->has_parameter_expressions ? ARG_SCOPE_INDEX : 0;
+     for (i = 0; i < fd->arg_count; i++) {
+         if (fd->args[i].var_name == name)
+             goto duplicate;
+     }
+     for (i = 0; i < fd->var_count; i++) {
+-        if (fd->vars[i].var_name == name)
++        if (fd->vars[i].var_name == name && fd->vars[i].scope_level == level)
+             goto duplicate;
+     }
+     return 0;
