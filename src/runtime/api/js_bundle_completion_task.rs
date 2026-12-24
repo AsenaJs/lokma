@@ -467,6 +467,16 @@ impl JSBundleCompletionTask {
         };
 
         let full_outfile_path = executable_path(config, compile_options);
+        if !compile_options.aot_flags.is_empty()
+            && let Some(refusal) = crate::cli::lokma_compile::refusal_to_replace(
+                &full_outfile_path,
+                config.entry_points.keys().iter().map(|path| &path[..]),
+                output_files,
+                &compile_options.compile_target,
+            )
+        {
+            return CompileResult::fail_fmt(format_args!("{}", bstr::BStr::new(&refusal)));
+        }
 
         let dirname: &[u8] = paths::dirname(&full_outfile_path).unwrap_or(b".");
         let basename: &[u8] = paths::basename(&full_outfile_path);
