@@ -2147,6 +2147,16 @@ static bool module_refuses_strings(JSContext *ctx)
     return true;
 }
 
+static bool module_refuses_url_source(JSContext *ctx, JSValueConst key, const ModuleSourceResult *result)
+{
+    if (!result->success || result->result.value.tag == MODULE_TAG_JSON || Bun__codeGenerationFromStrings() != 2)
+        return false;
+    LkStringView view;
+    if (!lk_view(ctx, key, &view) || (!module_has_prefix(&view, "data:") && !module_has_prefix(&view, "blob:")))
+        return false;
+    return module_refuses_strings(ctx);
+}
+
 static int module_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque)
 {
     if (Bun__codeGenerationFromStrings() == 0)
@@ -2986,9 +2996,16 @@ static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEnt
     if (promise) {
         entry->promise = lk_dup((uintptr_t)promise);
         entry->status = MODULE_FETCHING;
+        return;
+    }
+    JSValue name = JS_AtomToString(ctx, entry->key);
+    if (module_refuses_url_source(ctx, name, &result)) {
+        module_result_free(&result);
+        module_entry_forget(ctx, entry);
     } else {
         module_entry_accept(ctx, state, entry, &result, is_synchronous, true);
     }
+    JS_FreeValue(ctx, name);
 }
 
 static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
@@ -6245,7 +6262,10 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
             required = MODULE_REQUIRED_ESM;
         } else {
             Bun__transpileFile(bun_vm, ctx, &name, &importer, typed, &result, false, true, MODULE_LOADER_NONE, LK_EMPTY);
-            required = module_use_result(ctx, state, target, key, &result, false, typed != NULL);
+            if (module_refuses_url_source(ctx, key, &result))
+                module_result_free(&result);
+            else
+                required = module_use_result(ctx, state, target, key, &result, false, typed != NULL);
         }
     }
     module_string_free(&attribute);

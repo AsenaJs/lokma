@@ -2670,6 +2670,16 @@ static void refuses_code_from_strings(void)
     code_generation = 2;
     CHECK(!lk_module_set_wrapper(ctx, lk_decode(js("'a'")), lk_decode(js("'b'"))));
     CHECK(threw("EvalError"));
+    file("data:text/javascript,1", ESM, "export default 1");
+    load("data:text/javascript,1");
+    CHECK(holds("ns === undefined && error instanceof EvalError"));
+    file("blob:a", ESM, "export default 1");
+    require_from("/app/x.js");
+    js("require('blob:a')");
+    CHECK(threw("EvalError"));
+    file("blob:b", JSON, "[1]");
+    load("blob:b");
+    CHECK(holds("ns.default[0] === 1"));
     code_generation = 0;
     CHECK(holds("eval('1') === 1"));
 }
