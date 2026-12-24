@@ -531,6 +531,7 @@ impl SealedProgram {
     }
 
     /// All that a program can use, without what nothing reaches. The runtime's own edges between features still apply.
+    /// No realm runs a built-in module from its text here, so `ShadowRealm` does not count as named, which would keep the transpiler.
     pub fn used_features(&self) -> UsedFeatures {
         let unreached = self.unreached();
         let mut features = Feature::all_entered_from(EnteredFrom::Program);
@@ -546,7 +547,7 @@ impl SealedProgram {
                 .map(|feature| UsedFeature {
                     feature,
                     witness: None,
-                    is_named: true,
+                    is_named: feature != Feature::ShadowRealm,
                 })
                 .collect(),
             causes: Vec::new(),
