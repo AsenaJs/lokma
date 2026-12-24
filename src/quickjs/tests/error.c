@@ -873,6 +873,23 @@ static void makes_system_errors(void)
         error_drop_bun_string(texts[i]);
 }
 
+static void a_failed_allocation_can_be_caught(void)
+{
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
+    IS("(() => { try { new ArrayBuffer(1 << 24) } catch (e) { return e.name + ' ' + e.message } })()", "RangeError Out of memory");
+    JS_SetMemoryLimit(rt, 0);
+    js("globalThis.long = 'ab'.repeat(1 << 20)");
+    const char *const searches[] = { "/(?:a|b)*c/.exec(long)", "/(?:a|b)*c/.test(long)", "long.match(/(?:a|b)*c/g)", "long.replace(/(?:a|b)*c/g, '')", "/(?:a|b)*c/g[Symbol.replace](long, '')" };
+    for (size_t i = 0; i < countof(searches); i++) {
+        char source[160];
+        snprintf(source, sizeof(source), "(() => { try { %s } catch (e) { return e.name + ' ' + e.message } })()", searches[i]);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
+        IS(source, "RangeError Out of memory");
+        JS_SetMemoryLimit(rt, 0);
+    }
+    js("delete globalThis.long");
+}
+
 static void makes_an_error_from_its_parts(void)
 {
     LkValue message = js("'parts'"), file = js("'/a.js'"), stack = js("'the stack'");
@@ -907,6 +924,12 @@ static void an_object_gets_the_text_of_javascriptcore(void)
     give_function("addInfo", adds_error_info);
     IS("(function caller() { const o = {}; [1].map(() => addInfo(o)); return names(o) + ' ' + o.line + ' ' + o.sourceURL + ' ' + o.stack.replace(/:\\d+/g, '').replaceAll('\\n', '|') + flags(o, 'stack') })()",
         "line,column,sourceURL,stack 1 test.js addInfo@[native code]|@test.js|map@[native code]|caller@test.js|@test.jsw-c");
+    js("(async function outer() { await (async function inner() { await 1; const o = {}; addInfo(o); globalThis.made = o.stack })() })()");
+    jobs();
+    IS("made.replace(/:\\d+/g, '').split('\\n').filter(line => line.startsWith('async ')).join('|')", "async outer@test.js");
+    js("(async function outer() { await (async () => { await (async function inner() { await 1; const o = {}; addInfo(o); globalThis.made = o.stack })() })() })()");
+    jobs();
+    IS("made.replace(/:\\d+/g, '').split('\\n').slice(-3).join('|')", "inner@test.js|@test.js|async outer@test.js");
     js("addInfo = undefined");
 }
 
@@ -1770,6 +1793,7 @@ RUN_TESTS(
     { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },
     { "the call stack is that of the callers", the_call_stack_is_that_of_the_callers },
     { "makes system errors", makes_system_errors },
+    { "a failed allocation can be caught", a_failed_allocation_can_be_caught },
     { "makes an error from its parts", makes_an_error_from_its_parts },
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
     { "every code has its class", every_code_has_its_class },

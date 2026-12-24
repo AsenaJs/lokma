@@ -673,7 +673,7 @@ static void reports_an_overflow(void *context, void *opaque)
     MarkedArgumentBuffer__append(arguments, LK_TRUE);
     arguments->overflowed = true;
     CHECK(MarkedArgumentBuffer__constructArray(arguments, ctx) == LK_EMPTY);
-    CHECK(threw("InternalError"));
+    CHECK(threw("RangeError"));
 }
 
 static void an_argument_buffer_keeps_its_values_while_it_runs(void)

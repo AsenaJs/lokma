@@ -10111,7 +10111,7 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     if (!rt->in_out_of_memory) {
         rt->in_out_of_memory = true;
-        JS_ThrowInternalError(ctx, "out of memory");
+        JS_ThrowRangeError(ctx, "Out of memory");
         rt->in_out_of_memory = false;
     }
     return JS_EXCEPTION;
@@ -56313,7 +56313,7 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
                     JS_ThrowInterrupted(ctx);
                     break;
                 case LRE_RET_MEMORY_ERROR:
-                    JS_ThrowInternalError(ctx, "out of memory in regexp execution");
+                    JS_ThrowOutOfMemory(ctx);
                     break;
                 case LRE_RET_BYTECODE_ERROR:
                     JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");

@@ -605,7 +605,7 @@ static bool fails_to_ask_for_lack_of_memory(const BunString *importer, const Bun
     JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 64 * 1024);
     LkValue answer = Bun__runOnResolvePlugins(ctx, NULL, &path, importer, &namespace, resolve_dir, 0);
     JS_SetMemoryLimit(rt, 0);
-    bool result = answer == LK_EMPTY && threw("InternalError") && holds("thrown.message === 'out of memory' && log.length === 0");
+    bool result = answer == LK_EMPTY && threw("RangeError") && holds("thrown.message === 'Out of memory' && log.length === 0");
     lk_scope_close(runtime, mark);
     return result;
 }
