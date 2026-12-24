@@ -299,6 +299,25 @@ static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGE
     return !starts_part;
 }
 
+/// `GMT0`, or `GMT` with a sign and an offset: no zone of a file, and the stock takes each of them for UTC.
+static bool services_is_gmt_offset(EncodedSlice slice)
+{
+    uintptr_t bits = (uintptr_t)slice.ptr;
+    const uint8_t *text = (const uint8_t *)(bits & LK_SLICE_POINTER);
+    const uint16_t *wide = bits & LK_SLICE_UTF16 ? (const uint16_t *)text : NULL;
+    if (slice.len < 4 || slice.len >= SERVICES_ZONE_LONGEST)
+        return false;
+    for (size_t i = 0; i < slice.len; i++) {
+        unsigned unit = wide ? wide[i] : text[i];
+        bool fits = i < 3 ? unit == (unsigned char)"GMT"[i]
+            : i == 3     ? unit == '+' || unit == '-' || (unit == '0' && slice.len == 4)
+                         : (unit >= '0' && unit <= '9') || (unit == ':' && i > 4);
+        if (!fits)
+            return false;
+    }
+    return slice.len > 4 || (wide ? wide[3] : text[3]) == '0';
+}
+
 #if !defined(_WIN32)
 /// Whether the C library knows the zone. It takes a name that it does not know for UTC and says nothing. With `TZDIR` it looks
 /// nowhere else.
@@ -338,7 +357,9 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
     static bool is_known;
     static char *at_start;
     char name[SERVICES_ZONE_LONGEST] = "";
-    if (time_zone->len && (!services_zone_name(*time_zone, name) || !services_zone_exists(name)))
+    if (services_is_gmt_offset(*time_zone))
+        memcpy(name, "UTC", 4);
+    else if (time_zone->len && (!services_zone_name(*time_zone, name) || !services_zone_exists(name)))
         return false;
     pthread_mutex_lock(&lock);
     if (!is_known) {
