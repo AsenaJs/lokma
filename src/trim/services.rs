@@ -279,13 +279,17 @@ const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
 
 /// The built-in modules that lead to none of [`SERVICES`]. Any other keeps them all.
 const MODULES_WITHOUT_SERVICES: &str = "_stream_duplex _stream_passthrough _stream_readable _stream_transform \
-_stream_wrap _stream_writable assert assert/strict async_hooks buffer constants crypto domain events fs fs/promises os \
+_stream_wrap _stream_writable assert assert/strict async_hooks constants crypto domain events fs fs/promises os \
 path path/posix path/win32 punycode querystring readline readline/promises sqlite bun:sqlite stream stream/consumers \
-stream/promises string_decoder sys timers timers/promises tty util util/types dns dns/promises \
+stream/promises string_decoder timers timers/promises tty util/types dns dns/promises \
 dgram";
 
 const MODULES: &[(&str, &[Feature])] = &[
     ("bun:ffi", ADDONS),
+    ("process", NONE),
+    ("util", ENCODINGS),
+    ("sys", ENCODINGS),
+    ("buffer", ENCODINGS),
     ("child_process", PROCESSES),
     ("v8", V8),
     ("url", &[Feature::NodeUrl]),
@@ -392,8 +396,6 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("onresourcetimingbufferfull", TIMELINE),
     ("setResourceTimingBufferSize", TIMELINE),
     ("timing", TIMELINE),
-    ("compress", COMPRESSION),
-    ("compression", COMPRESSION),
     ("eval", FOR_EVALUATED_TEXT),
     ("Function", FOR_EVALUATED_TEXT),
 ];
@@ -482,6 +484,30 @@ pub(crate) fn of_call(path: &[u8]) -> &'static [Feature] {
         }
         _ => NONE,
     }
+}
+
+/// What a function can ask for by options that the build does not see. `Bun.listen` and `Bun.connect` have all of it already.
+pub(crate) fn of_unread_options(path: &[u8]) -> &'static [Feature] {
+    match path {
+        b"Bun.serve" => &[Feature::ServeHttp2, Feature::Http3],
+        b"fetch" | b"Bun.fetch" => COMPRESSION,
+        _ => NONE,
+    }
+}
+
+/// The words of the option of `fetch` that compresses what it sends. They are everyday names of parameters, so they count
+/// only in a program that calls `fetch`: [`of_compression`].
+pub(crate) fn names_compression(word: &[u8]) -> bool {
+    matches!(word, b"compress" | b"compression")
+}
+
+pub(crate) fn of_compression() -> &'static [Feature] {
+    COMPRESSION
+}
+
+/// Whether the module hands the options of a program to `fetch`.
+pub(crate) fn is_client_module(name: &[u8]) -> bool {
+    matches!(name, b"isomorphic-fetch" | b"node-fetch")
 }
 
 /// An object that is used as a whole, or with a computed name.
@@ -617,13 +643,7 @@ mod tests {
     #[test]
     fn a_module_that_is_not_known_keeps_all() {
         assert!(of_module(b"path").is_empty());
-        for name in [
-            &b"http"[..],
-            b"vm",
-            b"bun:jsc",
-            b"worker_threads",
-            b"process",
-        ] {
+        for name in [&b"http"[..], b"vm", b"bun:jsc", b"worker_threads"] {
             assert_eq!(of_module(name), SERVICES);
         }
         assert_eq!(of_whole(b"Bun"), SERVICES);

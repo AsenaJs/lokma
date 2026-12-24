@@ -168,6 +168,8 @@ typedef struct UsesReader {
     bool lets_method_name_go;
     bool calls_unknown_member;
     UsesPlace unknown_member_at;
+    bool calls_computed_name;
+    UsesPlace computed_call_at;
 } UsesReader;
 
 typedef struct UsesState {
@@ -506,17 +508,26 @@ static UsesValue uses_object(UsesReader *reader)
     return (UsesValue){ USES_OBJECT, reader->object_count++ };
 }
 
-/// The functions whose options say which parts of the runtime they need.
-static bool uses_takes_options(const UsesReader *reader, UsesValue function)
+/// Which argument has the options, for a function whose options say which parts of the runtime it needs. -1 for any other.
+static int uses_place_of_options(const UsesReader *reader, UsesValue function)
 {
     static const char *const names[] = { "serve", "listen", "connect" };
     if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
-        return false;
-    UsesValue holder = uses_path(reader->paths[function.index].parent);
-    for (size_t i = 0; uses_path_is(reader, holder, USES_ROOT, "Bun") && i < countof(names); i++)
-        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, names[i]))
-            return true;
-    return false;
+        return -1;
+    uint32_t parent = reader->paths[function.index].parent;
+    JSAtom name = reader->paths[function.index].name;
+    bool is_of_bun = uses_path_is(reader, uses_path(parent), USES_ROOT, "Bun");
+    if ((is_of_bun || parent == USES_ROOT) && uses_atom_is(reader->ctx, name, "fetch"))
+        return 1;
+    for (size_t i = 0; is_of_bun && i < countof(names); i++)
+        if (uses_atom_is(reader->ctx, name, names[i]))
+            return 0;
+    return -1;
+}
+
+static bool uses_takes_options(const UsesReader *reader, UsesValue function)
+{
+    return uses_place_of_options(reader, function) >= 0;
 }
 
 static void uses_note_options(UsesReader *reader, UsesValue function, UsesValue value)
@@ -524,7 +535,9 @@ static void uses_note_options(UsesReader *reader, UsesValue function, UsesValue 
     for (uint32_t i = 0; i < reader->option_count; i++) {
         UsesOptions *known = &reader->options[i];
         if (known->at.code == reader->here.code && known->at.position == reader->here.position && known->path == function.index) {
-            if (known->value.kind != value.kind || known->value.index != value.index)
+            if (known->value.kind == USES_NOTHING)
+                known->value = value;
+            else if (known->value.kind != value.kind || known->value.index != value.index)
                 known->value = uses_other();
             return;
         }
@@ -808,13 +821,14 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
         language = method == USES_LOCALE_COMPARE;
     else if (function.kind == USES_PATH && (uses_takes_locales(reader, function.index) || uses_is_supported_locales_of(reader, function.index)))
         language = 0;
+    int place_of_options = uses_place_of_options(reader, function);
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
-        if (takes_options && i == 0)
+        if (takes_options && i == place_of_options)
             uses_note_options(reader, function, value);
-        if (takes_options && i == 0 && value.kind == USES_OBJECT)
+        if (takes_options && i == place_of_options && value.kind == USES_OBJECT)
             continue;
         bool is_read_only = value.kind == USES_LIST && (i == language || (function.kind == USES_NOTHING && i < 2));
         if ((!called || called->reads_all_arguments) && !is_read_only)
@@ -827,6 +841,10 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
 /// `function` is called, with a spread argument list if `is_spread`.
 static void uses_ask_for_locales(UsesReader *reader, UsesValue function, UsesArguments arguments, bool is_spread)
 {
+    if (uses_is_unknown_member(function)) {
+        reader->calls_computed_name = true;
+        uses_note_first(&reader->computed_call_at, reader->here);
+    }
     if (uses_is_unknown_member(function) && (arguments.count || is_spread)) {
         reader->calls_unknown_member = true;
         uses_note_first(&reader->unknown_member_at, reader->here);
@@ -1628,6 +1646,9 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, reader->texts_run[i].at, LK_USE_RUNS_TEXT, reader->texts_run[i].how, strlen(reader->texts_run[i].how), use, opaque);
     for (uint32_t i = 0; i < reader->option_count; i++) {
         UsesOptions *options = &reader->options[i];
+        bool can_be_missing = uses_place_of_options(reader, uses_path(options->path)) > 0;
+        if (can_be_missing && (options->value.kind == USES_PLAIN || options->value.kind == USES_NOTHING))
+            continue;
         if (options->value.kind == USES_OBJECT && !reader->objects[options->value.index].is_open)
             continue;
         DynBuf text;
@@ -1636,6 +1657,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, options->at, LK_USE_UNREAD_OPTIONS, (const char *)text.buf, text.size, use, opaque);
         dbuf_free(&text);
     }
+    if (reader->calls_computed_name)
+        uses_report_at(reader, reader->computed_call_at, LK_USE_COMPUTED_CALL, "", 0, use, opaque);
     uses_report_locales(reader, use, opaque);
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);

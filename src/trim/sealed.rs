@@ -273,6 +273,10 @@ pub enum ProgramUse<'a> {
     /// The path is called or constructed. It is reported as a [`ProgramUse::Path`] too.
     Call(&'a [u8]),
     AllOf(&'a [u8]),
+    /// The options of `Bun.serve`, `Bun.listen`, `Bun.connect` or `fetch` are not written out where it is called.
+    UnreadOptions(&'a [u8]),
+    /// A method is called by a name that is only known at run time: `response[type]()`.
+    ComputedCall,
     Module(&'a [u8]),
     AnyModule,
     Everything(&'a [u8]),
@@ -359,6 +363,9 @@ pub struct SealedProgram {
     unread: Vec<String>,
     reads_package_files: bool,
     served_export: services::ServedExport,
+    names_compression: bool,
+    calls_fetch: bool,
+    calls_by_computed_name: bool,
 }
 
 fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
@@ -415,7 +422,9 @@ impl SealedProgram {
     pub fn add(&mut self, used: ProgramUse<'_>) {
         match used {
             ProgramUse::Path(path) => self.add_path(path),
-            ProgramUse::Call(path) => self.need(services::of_call(path)),
+            ProgramUse::Call(path) => self.add_call(path),
+            ProgramUse::UnreadOptions(path) => self.need(services::of_unread_options(path)),
+            ProgramUse::ComputedCall => self.calls_by_computed_name = true,
             ProgramUse::AllOf(path) => self.add_all_of(path),
             ProgramUse::Module(name) => self.add_module(name),
             ProgramUse::AnyModule => self.keep(
@@ -430,6 +439,7 @@ impl SealedProgram {
                     self.need(features);
                 }
                 self.need(services::of_word(word));
+                self.names_compression |= services::names_compression(word);
                 let served = self.served_export.add_word(word);
                 self.need(served);
             }
@@ -446,7 +456,7 @@ impl SealedProgram {
             }
             KeptName::Path(path) => {
                 self.add_path(path);
-                self.need(services::of_call(path));
+                self.add_call(path);
                 self.need(services::of_word(path));
             }
             KeptName::AllOfBun => {
@@ -486,9 +496,15 @@ impl SealedProgram {
         }
     }
 
+    fn add_call(&mut self, path: &[u8]) {
+        let features = services::of_call(path);
+        self.calls_fetch |= !features.is_empty();
+        self.need(features);
+    }
+
     fn add_all_of(&mut self, path: &[u8]) {
         self.need(services::of_whole(path));
-        self.need(services::of_call(path));
+        self.add_call(path);
         self.need(services::OF_BUILTIN_CODE);
         match path {
             b"" => self.keep_all("everything (globalThis is used as a whole)".into()),
@@ -523,6 +539,7 @@ impl SealedProgram {
             return;
         }
         self.need(services::of_module(name));
+        self.calls_fetch |= services::is_client_module(name);
         self.need(services::OF_ANY_MODULE);
         self.need(services::OF_BUILTIN_CODE);
         if let Some(features) = features_of(MODULES, name) {
@@ -553,6 +570,12 @@ impl SealedProgram {
     pub fn unreached(&self) -> FeatureSet {
         let mut features = FeatureSet::from_features(CUTTABLE);
         features.subtract(&self.needed);
+        if self.calls_fetch && self.names_compression {
+            features.subtract(&FeatureSet::from_features(services::of_compression()));
+        }
+        if self.calls_by_computed_name && self.needed.contains(Feature::Headers) {
+            features.remove(Feature::FormData);
+        }
         features
     }
 
@@ -810,6 +833,43 @@ mod tests {
             ProgramUse::Call(b"fetch")
         ]));
         assert!(has_headers(&[ProgramUse::AllOf(b"fetch")]));
+    }
+
+    #[test]
+    fn what_only_data_asks_for_stays() {
+        let has = |uses: &[ProgramUse<'_>], feature| !program(uses).unreached().contains(feature);
+        let server = ProgramUse::Path(b"Bun.serve");
+        let options = ProgramUse::UnreadOptions(b"Bun.serve");
+        for feature in [Feature::ServeHttp2, Feature::Http3] {
+            assert!(!has(&[server], feature) && has(&[server, options], feature));
+        }
+        let client = [ProgramUse::Path(b"fetch"), ProgramUse::Call(b"fetch")];
+        let compress = ProgramUse::Word(b"compress");
+        let brotli = Feature::BrotliEncoder;
+        assert!(!has(&client, brotli) && !has(&[server, compress], brotli));
+        assert!(has(&[client[0], client[1], compress], brotli));
+        assert!(has(
+            &[client[0], ProgramUse::UnreadOptions(b"fetch")],
+            brotli
+        ));
+        let form = Feature::FormData;
+        assert!(!has(&client, form) && !has(&[ProgramUse::ComputedCall], form));
+        assert!(has(&[client[1], ProgramUse::ComputedCall], form));
+        assert!(has(
+            &[ProgramUse::Module(b"node:util")],
+            Feature::LegacyEncodings
+        ));
+    }
+
+    #[test]
+    fn the_module_process_is_the_global() {
+        let imported = program(&[
+            ProgramUse::Module(b"node:process"),
+            ProgramUse::Path(b"process.cwd"),
+        ]);
+        assert!(imported.unreached().contains(Feature::Worker));
+        let whole = program(&[ProgramUse::AllOf(b"process")]);
+        assert!(!whole.unreached().contains(Feature::Worker));
     }
 
     #[test]
