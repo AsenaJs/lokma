@@ -744,6 +744,7 @@ typedef enum {
     JS_WEAK_REF_KIND_MAP,
     JS_WEAK_REF_KIND_WEAK_REF,
     JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY,
+    JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN,
     JS_WEAK_REF_KIND_HOST,
 } JSWeakRefKindEnum;
 
@@ -754,6 +755,8 @@ typedef struct JSWeakRefRecord {
         struct JSMapRecord *map_record;
         struct JSWeakRefData *weak_ref_data;
         struct JSFinRecEntry *fin_rec_entry;
+        /// JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN: the record lies in it.
+        struct JSFinRecToken *fin_rec_token;
         /// JS_WEAK_REF_KIND_HOST: the record is memory of the host, in the list of its target exactly while this is true. The death
         /// of the target makes it false, or the host does with js_unwatch_target().
         bool *is_watching;
@@ -71336,10 +71339,21 @@ typedef struct JSFinRecEntry {
     struct list_head link;
     JSValueConst target;
     JSValue held_val;
-    JSValue token;
+    /// By which it can be unregistered, NULL without a token or when the token is dead. `token_link` is in its list then.
+    struct JSFinRecToken *token;
+    struct list_head token_link;
     JSValue cb;
     JSContext *ctx;
 } JSFinRecEntry;
+
+/// The entries of a registry that have the same unregister token, in the order in which they came. It stands in the list of weak references of
+/// the token and nobody holds the token for it. So it is found by way of the token and goes when the token dies or the last entry does.
+typedef struct JSFinRecToken {
+    JSWeakRefRecord weak;
+    struct JSFinalizationRegistryData *registry;
+    JSValueConst value;
+    struct list_head entries;
+} JSFinRecToken;
 
 typedef struct JSFinalizationRegistryData {
     struct list_head entries;
@@ -71363,18 +71377,70 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
     js_free_rt(rt, wr);
 }
 
-/// The registry holds a token without a reference if it is the target, or the target would never die.
-static bool js_finrec_token_is_target(const JSFinRecEntry *fre)
+/// Where the entries of `frd` with this token hang in the list of its weak references, or NULL.
+static JSWeakRefRecord **js_finrec_find_token(const JSFinalizationRegistryData *frd, JSValueConst token)
 {
-    return JS_VALUE_GET_TAG(fre->token) == JS_VALUE_GET_TAG(fre->target)
-        && JS_VALUE_GET_PTR(fre->token) == JS_VALUE_GET_PTR(fre->target);
+    for (JSWeakRefRecord **pwr = get_first_weak_ref(token); *pwr; pwr = &(*pwr)->next_weak_ref)
+        if ((*pwr)->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN && (*pwr)->u.fin_rec_token->registry == frd)
+            return pwr;
+    return NULL;
+}
+
+/// Gives the entry its token. The record goes to the front of the list, so that the next one with this token finds it at once. False without memory.
+static bool js_finrec_set_token(JSContext *ctx, JSFinalizationRegistryData *frd, JSFinRecEntry *fre, JSValueConst token)
+{
+    JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
+    JSFinRecToken *shared;
+
+    if (pwr) {
+        shared = (*pwr)->u.fin_rec_token;
+        *pwr = shared->weak.next_weak_ref;
+    } else {
+        shared = js_malloc(ctx, sizeof(*shared));
+        if (!shared)
+            return false;
+        shared->weak.kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN;
+        shared->weak.u.fin_rec_token = shared;
+        shared->registry = frd;
+        shared->value = token;
+        init_list_head(&shared->entries);
+    }
+    insert_weakref_record(token, &shared->weak);
+    fre->token = shared;
+    list_add_tail(&fre->token_link, &shared->entries);
+    return true;
+}
+
+static void js_finrec_drop_token(JSRuntime *rt, JSFinRecEntry *fre)
+{
+    JSFinRecToken *shared = fre->token;
+
+    if (!shared)
+        return;
+    fre->token = NULL;
+    list_del(&fre->token_link);
+    if (!list_empty(&shared->entries))
+        return;
+    JSWeakRefRecord **pwr = js_finrec_find_token(shared->registry, shared->value);
+    assert(pwr && *pwr == &shared->weak);
+    *pwr = shared->weak.next_weak_ref;
+    js_free_rt(rt, shared);
+}
+
+/// The token is dead: nobody can ask for its entries any more.
+static void js_finrec_forget_token(JSRuntime *rt, JSFinRecToken *shared)
+{
+    struct list_head *el;
+
+    list_for_each(el, &shared->entries)
+        list_entry(el, JSFinRecEntry, token_link)->token = NULL;
+    js_free_rt(rt, shared);
 }
 
 static void js_finrec_free(JSRuntime *rt, JSFinRecEntry *fre)
 {
+    assert(!fre->token);
     JS_FreeValueRT(rt, fre->held_val);
-    if (!js_finrec_token_is_target(fre))
-        JS_FreeValueRT(rt, fre->token);
     JS_FreeValueRT(rt, fre->cb);
     JS_FreeContext(fre->ctx);
     js_free_rt(rt, fre);
@@ -71386,10 +71452,11 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
     if (frd) {
         struct list_head *el, *el1;
         /* first pass to remove the weak ref entries and avoid having them modified
-           by freeing a token / held value. */
+           by freeing a held value. */
         list_for_each_safe(el, el1, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             delete_finrec_weakref(rt, fre);
+            js_finrec_drop_token(rt, fre);
         }
         /* second pass to actually free all objects. */
         list_for_each_safe(el, el1, &frd->entries) {
@@ -71414,8 +71481,6 @@ static void js_finrec_mark(JSRuntime *rt, JSValueConst val,
         list_for_each(el, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             JS_MarkValue(rt, fre->held_val, mark_func);
-            if (!js_finrec_token_is_target(fre))
-                JS_MarkValue(rt, fre->token, mark_func);
             JS_MarkValue(rt, fre->cb, mark_func);
             mark_func(rt, &fre->ctx->header);
         }
@@ -71474,13 +71539,16 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
         js_free(ctx, fre);
         return JS_EXCEPTION;
     }
+    fre->token = NULL;
+    if (!JS_IsUndefined(token) && !js_finrec_set_token(ctx, frd, fre, token)) {
+        js_free(ctx, wr);
+        js_free(ctx, fre);
+        return JS_EXCEPTION;
+    }
     fre->cb = js_dup(frd->cb);
     fre->ctx = JS_DupContext(frd->ctx);
     fre->target = target;
     fre->held_val = js_dup(held_val);
-    fre->token = token;
-    if (!js_finrec_token_is_target(fre))
-        js_dup(token);
     list_add_tail(&fre->link, &frd->entries);
     wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
     wr->u.fin_rec_entry = fre;
@@ -71501,22 +71569,27 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
 
     struct list_head *el, *el1;
     struct list_head removed;
-    bool found;
+    JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
+    JSFinRecToken *shared;
+
+    if (!pwr)
+        return JS_FALSE;
+    shared = (*pwr)->u.fin_rec_token;
+    *pwr = shared->weak.next_weak_ref;
 
     // First pass: unlink the matching entries and drop their weak
     // references. Freeing a held value can free the target of another
     // entry of this registry, which would otherwise unlink and free that
     // entry while we iterate.
     init_list_head(&removed);
-    list_for_each_safe(el, el1, &frd->entries) {
-        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
-        if (js_same_value(ctx, fre->token, token)) {
-            list_del(&fre->link);
-            delete_finrec_weakref(ctx->rt, fre);
-            list_add_tail(&fre->link, &removed);
-        }
+    list_for_each(el, &shared->entries) {
+        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, token_link);
+        fre->token = NULL;
+        list_del(&fre->link);
+        delete_finrec_weakref(ctx->rt, fre);
+        list_add_tail(&fre->link, &removed);
     }
-    found = !list_empty(&removed);
+    js_free_rt(ctx->rt, shared);
     // Second pass: free them. Nothing else can reach 'removed'.
     list_for_each_safe(el, el1, &removed) {
         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
@@ -71524,7 +71597,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
         js_finrec_free(ctx->rt, fre);
     }
 
-    return js_bool(found);
+    return JS_TRUE;
 }
 
 static const JSCFunctionListEntry js_finrec_proto_funcs[] = {
@@ -71615,6 +71688,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
             *pwr = wr->next_weak_ref;
             continue;
         }
+        if (wr->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN) {
+            *pwr = wr->next_weak_ref;
+            js_finrec_forget_token(rt, wr->u.fin_rec_token);
+            continue;
+        }
         pwr = &wr->next_weak_ref;
         switch(wr->kind) {
         case JS_WEAK_REF_KIND_MAP:
@@ -71633,6 +71711,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
         case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY:
             fre = wr->u.fin_rec_entry;
             list_del(&fre->link);
+            js_finrec_drop_token(rt, fre);
             break;
         default:
             abort();
