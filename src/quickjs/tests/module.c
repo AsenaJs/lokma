@@ -424,6 +424,9 @@ bool Bun__getEnvValue(JSContext *realm, const EncodedSlice *name, EncodedSlice *
 
 JSValue lk_process_env(JSContext *realm)
 {
+    JSValue own = JS_GetPropertyStr(realm, realm->global_obj, "ownEnv");
+    if (!JS_IsUndefined(own))
+        return own;
     JSValue process = JS_GetPropertyStr(realm, realm->global_obj, "process");
     JSValue env = JS_GetPropertyStr(realm, process, "env");
     JS_FreeValue(realm, process);
@@ -787,7 +790,23 @@ bool Bun__transpileVirtualModule(JSContext *realm, const BunString *specifier, c
 {
     JSValue text = lk_from_slice(ctx, *source);
     *result = (ModuleSourceResult){ .success = true };
-    result->result.value.source_code = lk_to_bun(ctx, text);
+    const char *written = JS_ToCString(ctx, text);
+    if (written && strncmp(written, "exports.", 8) == 0) {
+        char wrapped[4096];
+        snprintf(wrapped, sizeof(wrapped), "(function(exports, require, module, __filename, __dirname) {// @bun @bun-cjs\n%s\n})\n", written);
+        result->result.value.source_code = owned(wrapped);
+        result->result.value.is_commonjs_module = true;
+        char path[512];
+        JSValue name = lk_from_bun(ctx, specifier);
+        const char *name_text = JS_ToCString(ctx, name);
+        snprintf(path, sizeof(path), "%s", name_text ? name_text : "");
+        JS_FreeCString(ctx, name_text);
+        JS_FreeValue(ctx, name);
+        result->result.value.source_url = owned(path);
+    } else {
+        result->result.value.source_code = lk_to_bun(ctx, text);
+    }
+    JS_FreeCString(ctx, written);
     if (loader == MODULE_LOADER_JSON)
         result->result.value.tag = MODULE_TAG_JSON;
     JS_FreeValue(ctx, text);
@@ -1352,11 +1371,28 @@ static void names_the_export_that_is_missing(void)
     load("/app/two.js");
     CHECK(holds("error.message === \"Missing 'default' export in module '/app/a.js'.\""));
     load("/app/three.js");
-    CHECK(holds("error.message === \"Export named 'nope' not found in module '/app/a.js'.\""));
+    CHECK(holds("error.message === \"export 'nope' not found in './a.js'\""));
     load("/app/five.js");
     CHECK(holds("/ambiguous/.test(error.message)"));
     load("/app/one.js");
     CHECK(holds("error instanceof SyntaxError"));
+}
+
+static void words_link_errors_as_bun_does(void)
+{
+    reset();
+    file("/app/a.js", ESM, "export default function named() {}");
+    file("/app/b.js", ESM, "import { named } from './a.js'");
+    file("/app/c.js", ESM, "export { nope as q } from './a.js'");
+    file("/app/d.js", ESM, "import { q } from './c.js'");
+    file("/app/e.js", ESM, "export { default } from './f.js'");
+    file("/app/f.js", ESM, "export const a = 1");
+    load("/app/b.js");
+    CHECK(holds("error.message === \"Export named 'named' not found in module '/app/a.js'. Did you mean to import default?\""));
+    load("/app/d.js");
+    CHECK(holds("error.message === \"export 'q' not found in './a.js'\""));
+    load("/app/e.js");
+    CHECK(holds("error.message === 'export default cannot be used with export *'"));
 }
 
 static void survives_what_a_program_does_to_promises(void)
@@ -2636,7 +2672,133 @@ static void shows_the_environment_of_a_test(void)
     CHECK(holds("env.B = 2, process.env.B === 2 && delete env.B && !('B' in process.env)"));
     CHECK(holds("env.PROD = true, process.env.PROD === '1' && env.PROD === true && (env.PROD = 0, env.PROD === false)"));
     CHECK(holds("process.env = { C: 'c' }, env.C === 'c' && env.A === undefined"));
-    js("env = undefined");
+    CHECK(holds("[Object.freeze, Object.seal, Object.preventExtensions].every(f => { try { f(env); return false } catch (e) { return e instanceof TypeError } })"));
+    CHECK(holds("Reflect.preventExtensions(env) === false && Object.isExtensible(env) && Object.isExtensible(process.env)"));
+    CHECK(holds("child = Object.create(env), child.DEV = false, child.X = 1, child.DEV === false && child.X === 1 && !('X' in process.env) && !('DEV' in process.env)"));
+    CHECK(holds("child.__proto__ = null, Object.getPrototypeOf(child) === null"));
+    CHECK(holds("receiver = {}, Reflect.set(env, 'PROD', true, receiver) && receiver.PROD === true && !('PROD' in process.env)"));
+    CHECK(holds("Object.setPrototypeOf(process.env, env), [process.env, env].every(o => { try { o.Y = 'y'; return false } catch (e) { return e instanceof RangeError } })"));
+    CHECK(holds("Object.setPrototypeOf(process.env, Object.prototype), env.Y = 'y', process.env.Y === 'y'"));
+    CHECK(holds("reads = [], process.env = new Proxy({ A: 'a' }, { get: (o, k) => (reads.push(k), o[k]) }), env.A === 'a' && reads.length === 0"));
+    CHECK(holds("Object.prototype.toString.call(env) === '[object Object]'"));
+    CHECK(holds("ownEnv = {}, process.env = Object.create(env, { OWN: { value: 'own', writable: true, enumerable: true, configurable: true } }),"
+                " env.WRITTEN = 'written', env.DEV = false, Object.keys(process.env).join() === 'OWN,WRITTEN,DEV' && env.DEV === false"));
+    js("env = child = receiver = reads = ownEnv = undefined");
+}
+
+static void keeps_each_onload_answer_of_a_module_apart(void)
+{
+    reset();
+    has_plugins = true;
+    file("/app/k.js", ESM, "export const a = 'file'");
+    file("/app/m.js", ESM, "import { a } from './k.js'; export const m = a");
+    file("/app/imports-m.js", ESM, "import { m } from './m.js'; export const x = m");
+    file("/app/imports-k.js", ESM, "import { a } from './k.js'; export const x = 'x+' + a");
+    require_from("/app/main.js");
+    js("calls = 0; inner = undefined; answers = { '/app/k.js': () => { if (++calls > 1) throw new Error('call 2 fails');"
+       " try { require('/app/imports-m.js') } catch (e) { inner = e.message } throw new Error('call 1 fails') } }; plugin = key => answers[key]?.()");
+    load("/app/m.js");
+    CHECK(holds("inner === 'call 2 fails' && error.message === 'call 1 fails' && calls === 2"));
+    load("/app/m.js");
+    reset();
+    has_plugins = true;
+    file("/app/k.js", ESM, "export const a = 'file'");
+    file_async("/app/l.js", ESM, "export const l = 'l'");
+    file_async("/app/m.js", ESM, "import { l } from './l.js'; import { a } from './k.js'; export const m = l + a");
+    file("/app/imports-m.js", ESM, "import { m } from './m.js'; export const x = m");
+    require_from("/app/main.js");
+    js("calls = 0; inner = undefined; answers = { '/app/k.js': () => { if (++calls > 1) throw new Error('call 2 fails');"
+       " try { require('/app/imports-m.js') } catch (e) { inner = e.message } throw new Error('call 1 fails') } }; plugin = key => answers[key]?.()");
+    load("/app/m.js");
+    while (delivery_count)
+        deliver(0);
+    jobs();
+    CHECK(holds("inner === 'call 2 fails' && error.message === 'call 1 fails' && calls === 2"));
+    collect();
+
+    reset();
+    has_plugins = true;
+    file("/app/k.js", ESM, "export const a = 'file'");
+    file("/app/m.js", ESM, "import { a } from './k.js'; export const m = a");
+    file("/app/imports-k.js", ESM, "import { a } from './k.js'; export const x = 'x+' + a");
+    require_from("/app/main.js");
+    js("calls = 0; inner = undefined; answers = { '/app/k.js': () => { const call = ++calls;"
+       " const answer = { contents: 'export const a = \"call ' + call + '\"', loader: 'js' };"
+       " if (call === 1) return new Promise(done => { release = () => done(answer) });"
+       " if (call === 2) try { require('/app/imports-k.js') } catch (e) { inner = e.message }"
+       " if (call === 3) throw new Error('call 3 fails'); return answer } }; plugin = key => answers[key]?.()");
+    start("/app/m.js");
+    jobs();
+    CHECK(holds("required = require('/app/m.js').m, required === 'call 2' && inner === 'call 3 fails'"));
+    js("release()");
+    jobs();
+    CHECK(holds("error === undefined && ns.m === 'call 2' && calls === 3"));
+    js("answers = plugin = calls = inner = release = required = require = undefined");
+
+    reset();
+    has_plugins = true;
+    file("/app/k.js", ESM, "export const a = 'file'");
+    file("/app/m.js", ESM, "import { a } from './k.js'; export const m = a");
+    file("/app/imports-k.js", ESM, "import { a } from './k.js'; export const x = 'x+' + a");
+    require_from("/app/main.js");
+    js("calls = 0; inner = undefined; answers = { '/app/k.js': () => { const call = ++calls;"
+       " const answer = { contents: 'export const a = \"call ' + call + '\"', loader: 'js' };"
+       " if (call === 1) return new Promise(done => { release = () => done(answer) });"
+       " if (call === 2) { inner = require('/app/imports-k.js').x; throw new Error('call 2 fails') } return answer } };"
+       " plugin = key => answers[key]?.()");
+    start("/app/m.js");
+    jobs();
+    CHECK(holds("(() => { try { require('/app/m.js') } catch (e) { return e.message === 'call 2 fails' && inner === 'x+call 3' } })()"));
+    js("release()");
+    jobs();
+    CHECK(holds("error === undefined && ns.m === 'call 3' && calls === 3"));
+    js("answers = plugin = calls = inner = release = require = undefined");
+}
+
+static void asks_plugins_once_for_import_and_require(void)
+{
+    reset();
+    has_plugins = true;
+    file("/app/index.js", ESM, "import './requires.cjs'; import { slow } from './slow.js'; export const seen = slow");
+    file("/app/requires.cjs", CJS, "require('./slow.js')");
+    file("/app/slow.js", ESM, "throw new Error('the plugin has the source')");
+    js("calls = 0; answers = { '/app/slow.js': () => (calls++, { contents: 'export const slow = 1', loader: 'js' }) };"
+       " plugin = key => answers[key]?.()");
+    load("/app/index.js");
+    CHECK(holds("error === undefined && ns.seen === 1 && calls === 1"));
+
+    reset();
+    has_plugins = true;
+    file("/app/list.cjs", CJS, "throw new Error('the plugin has the source')");
+    require_from("/app/main.js");
+    js("calls = 0; answers = { '/app/list.cjs': () => (calls++, { contents: 'exports.list = []', loader: 'js' }) };"
+       " plugin = key => answers[key]?.()");
+    js("required = require('/app/list.cjs')");
+    load("/app/list.cjs");
+    CHECK(holds("ns.default === required && calls === 1"));
+    js("delete require.cache['/app/list.cjs']; require('/app/list.cjs')");
+    CHECK(holds("calls === 2"));
+    js("answers = plugin = calls = required = require = undefined");
+}
+
+static void loads_a_builtin_that_plugins_decline_after_a_promise(void)
+{
+    reset();
+    has_plugins = true;
+    isBunTest = true;
+    js("answers = { 'node:process': async () => { await 0 } }; plugin = key => answers[key]?.()");
+    load("node:process");
+    CHECK(holds("error === undefined && typeof ns.default === 'object'"));
+    js("answers = plugin = undefined");
+}
+
+static void gives_the_namespace_of_a_required_module_as_default(void)
+{
+    reset();
+    file("/app/real.js", ESM, "export default 'D'; export const x = 1");
+    file("/app/again.cjs", CJS, "module.exports = require('./real.js')");
+    load("/app/again.cjs");
+    CHECK(holds("ns.default.default === 'D' && ns.default.x === 1 && ns.x === 1 && Object.keys(ns).join() === 'default,x'"));
 }
 
 static void asks_plugins(void)
@@ -3091,6 +3253,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an evicted module still arrives", an_evicted_module_still_arrives },
     { "reports what fails", reports_what_fails },
     { "names the export that is missing", names_the_export_that_is_missing },
+    { "words link errors as Bun does", words_link_errors_as_bun_does },
     { "survives what a program does to promises", survives_what_a_program_does_to_promises },
     { "imports in a circle", imports_in_a_circle },
     { "imports dynamically", imports_dynamically },
@@ -3145,6 +3308,10 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "has import.meta", has_import_meta },
     { "ends a long chain of import.metas", ends_a_long_chain_of_import_metas },
     { "shows the environment of a test", shows_the_environment_of_a_test },
+    { "keeps each onLoad answer of a module apart", keeps_each_onload_answer_of_a_module_apart },
+    { "asks plugins once for an import and a require", asks_plugins_once_for_import_and_require },
+    { "loads a builtin that plugins decline after a promise", loads_a_builtin_that_plugins_decline_after_a_promise },
+    { "gives the namespace of a required module as default", gives_the_namespace_of_a_required_module_as_default },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },
     { "keeps the value of the last statement", keeps_the_value_of_the_last_statement },

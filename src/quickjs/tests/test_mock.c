@@ -166,7 +166,17 @@ static void makes_objects(void)
     CHECK(runtime->length == held + 1);
     CHECK(JSMock__spyTarget(ctx, receiver, LK_UNDEFINED) == receiver);
     CHECK(runtime->length == held + 2);
-    js("made = parent = undefined");
+    JSClassID view = 0;
+    JS_NewClassID(JS_GetRuntime(ctx), &view);
+    JSClassDef definition = { .class_name = "ImportMetaEnv" };
+    CHECK(JS_NewClass(JS_GetRuntime(ctx), view, &definition) == 0);
+    runtime->module_env_class = view;
+    give("view", lk_own(ctx, JS_NewObjectClass(ctx, view)));
+    LkValue env = js("(globalThis.process = { env: { A: 'a' } }).env");
+    CHECK(JSMock__spyTarget(ctx, js("view"), LK_UNDEFINED) == env);
+    runtime->module_env_class = 0;
+    CHECK(JSMock__spyTarget(ctx, js("view"), LK_UNDEFINED) == js("view"));
+    js("made = parent = view = process = undefined");
 }
 
 static void knows_the_state_of_a_mock(void)

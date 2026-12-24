@@ -1134,6 +1134,15 @@ static void names_functions(void)
 static void names_classes(void)
 {
     CHECK(class_name_is("new (class Foo {})()", "Foo"));
+    JSClassID view = 0;
+    JS_NewClassID(JS_GetRuntime(ctx), &view);
+    JSClassDef definition = { .class_name = "ImportMetaEnv" };
+    CHECK(JS_NewClass(JS_GetRuntime(ctx), view, &definition) == 0);
+    lk_runtime(ctx)->module_env_class = view;
+    give("view", lk_own(ctx, JS_NewObjectClass(ctx, view)));
+    CHECK(class_name_is("view", "ImportMetaEnv"));
+    lk_runtime(ctx)->module_env_class = 0;
+    js("view = undefined");
     CHECK(class_name_is("(class Foo {}).prototype", "Foo"));
     CHECK(class_name_is("new (class \\u015f {})()", "\xc5\x9f"));
     CHECK(class_name_is("function Old() {}; new Old()", "Old"));

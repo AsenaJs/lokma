@@ -740,6 +740,7 @@ typedef struct JSClassExoticMethods {
     int (*get_own_property_flags)(JSContext *ctx, int *flags,
                                   JSValueConst obj, JSAtom prop);
     JSValue *(*get_own_value_slot)(JSContext *ctx, JSValueConst obj, JSAtom prop);
+    int (*prevent_extensions)(JSContext *ctx, JSValueConst obj);
 } JSClassExoticMethods;
 
 typedef void JSClassFinalizer(JSRuntime *rt, JSValueConst val);

@@ -522,21 +522,32 @@ static void native_modules_describe_string(StringBuffer *text, JSValueConst valu
     string_buffer_concat(text, string, 0, string->len);
 }
 
+/// A private symbol that is no `#name` of a class is bookkeeping of ours, which JavaScriptCore keeps beside the object.
+static bool native_modules_is_mark(JSContext *ctx, JSAtom name)
+{
+    if (JS_AtomGetKind(ctx, name) != JS_ATOM_KIND_PRIVATE)
+        return false;
+    JSString *description = ctx->rt->atom_array[name];
+    return !description->len || string_get(description, 0) != '#';
+}
+
 /// What JavaScriptCore calls a structure is a shape here: objects that have the same one share its number.
 static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, const JSObject *object)
 {
     JSShape *shape = object->shape;
-    native_modules_write(text, "Object: 0x%" PRIxPTR " (Structure 0x%" PRIxPTR ":[0x%" PRIxPTR ", ", (uintptr_t)object,
-        (uintptr_t)shape, (uintptr_t)shape);
+    native_modules_write(text, "Object: 0x%" PRIxPTR " (Structure 0x%" PRIxPTR ":[0x%" PRIxPTR "/%u, ", (uintptr_t)object,
+        (uintptr_t)shape, (uintptr_t)shape, (unsigned)object->class_id);
     if (object->class_id == JS_CLASS_PROXY)
         native_modules_write(text, "ProxyObject");
+    else if (object->class_id == JS_CLASS_MODULE_NS)
+        native_modules_write(text, "ModuleNamespaceObject");
     else
         native_modules_write_atom(ctx, text, ctx->rt->class_array[object->class_id].class_name);
     native_modules_write(text, ", {");
     const char *separator = "";
     for (int i = 0; i < shape->prop_count; i++) {
         JSAtom name = get_shape_prop(shape)[i].atom;
-        if (name == JS_ATOM_NULL)
+        if (name == JS_ATOM_NULL || (get_shape_prop(shape)[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT || native_modules_is_mark(ctx, name))
             continue;
         native_modules_write(text, "%s", separator);
         native_modules_write_atom(ctx, text, name);

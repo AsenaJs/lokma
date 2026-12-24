@@ -111,6 +111,7 @@ typedef struct LkRuntime {
     JSClassID host_function_class;
     JSClassID realm_class;
     JSClassID live_namespace_class;
+    JSClassID module_env_class;
     LkInstance *dead;
     LkInstance *ending;
     LkClass *classes;
@@ -406,6 +407,9 @@ void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t ind
 
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length);
 JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
+/// The same text stored in 16-bit units. `text` is consumed. Bun keeps a text that it decoded from UTF-16 or from
+/// bytes beyond ASCII in that width, and what `JSON.parse` takes out of it shows in how `Bun.inspect` breaks lines.
+JSValue lk_widen(JSContext *ctx, JSValue text);
 /// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
 ///
 /// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it

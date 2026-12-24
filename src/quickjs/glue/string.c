@@ -564,6 +564,8 @@ LkValue BunString__toJSON(JSContext *ctx, const BunString *string)
         return LK_EMPTY;
     }
     JSValue text = string_new_from_bun(ctx, string);
+    if (string->tag == LK_BUN_STRING_IMPL && string_view_of_impl(string->impl.wtf).is_16_bit && !JS_IsException(text))
+        text = lk_widen(ctx, text);
     if (JS_IsException(text))
         return LK_EMPTY;
     JSValue result = json_parse(ctx, text);

@@ -1,0 +1,24 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11620,6 +11620,11 @@
+     p = JS_VALUE_GET_OBJ(obj);
+     if (unlikely(p->class_id == JS_CLASS_PROXY))
+         return js_proxy_preventExtensions(ctx, obj);
++    if (unlikely(p->is_exotic)) {
++        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
++        if (em && em->prevent_extensions)
++            return em->prevent_extensions(ctx, obj);
++    }
+     if (is_typed_array(p->class_id)) {
+         JSTypedArray *ta = p->u.typed_array;
+         JSArrayBuffer *abuf = ta->buffer->u.array_buffer;
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -740,6 +740,7 @@
+     int (*get_own_property_flags)(JSContext *ctx, int *flags,
+                                   JSValueConst obj, JSAtom prop);
+     JSValue *(*get_own_value_slot)(JSContext *ctx, JSValueConst obj, JSAtom prop);
++    int (*prevent_extensions)(JSContext *ctx, JSValueConst obj);
+ } JSClassExoticMethods;
+ 
+ typedef void JSClassFinalizer(JSRuntime *rt, JSValueConst val);

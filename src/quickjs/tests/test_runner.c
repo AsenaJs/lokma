@@ -471,6 +471,33 @@ static void compares_primitives_and_plain_objects(void)
     check_rows(rows, countof(rows));
 }
 
+static void a_global_is_of_a_class_of_its_own(void)
+{
+    JSContext *other = JS_NewContext(JS_GetRuntime(ctx));
+    JSValue global = JS_GetGlobalObject(other);
+    CHECK(JS_SetPropertyStr(other, global, "a", JS_NewInt32(other, 1)) >= 0);
+    give("otherGlobal", lk_own(ctx, js_dup(global)));
+    CHECK(holds("deepEquals(otherGlobal, { ...otherGlobal })"));
+    CHECK(holds("!bunStrict(otherGlobal, { ...otherGlobal })"));
+    CHECK(holds("bunStrict(otherGlobal, otherGlobal)"));
+    js("otherGlobal = undefined");
+    JS_FreeValue(other, global);
+    JS_FreeContext(other);
+    other = JS_NewContext(JS_GetRuntime(ctx));
+    JSValue replaced = other->global_obj;
+    JSClassID id = 0;
+    JS_NewClassID(JS_GetRuntime(ctx), &id);
+    JSClassDef definition = { .class_name = "Object" };
+    CHECK(JS_NewClass(JS_GetRuntime(ctx), id, &definition) == 0);
+    other->global_obj = JS_NewObjectClass(other, id);
+    give("replacedGlobal", lk_own(ctx, js_dup(other->global_obj)));
+    CHECK(holds("!bunStrict(replacedGlobal, {}) && deepEquals(replacedGlobal, {})"));
+    js("replacedGlobal = undefined");
+    JS_FreeValue(other, other->global_obj);
+    other->global_obj = replaced;
+    JS_FreeContext(other);
+}
+
 static void compares_classes_by_name(void)
 {
     static const Row rows[] = {
@@ -1167,6 +1194,7 @@ static void sees_which_objects_changed(void)
 RUN_TESTS(
     { "compares primitives and plain objects", compares_primitives_and_plain_objects },
     { "compares classes by name", compares_classes_by_name },
+    { "a global is of a class of its own", a_global_is_of_a_class_of_its_own },
     { "compares arrays", compares_arrays },
     { "compares collections", compares_collections },
     { "compares buffers", compares_buffers },

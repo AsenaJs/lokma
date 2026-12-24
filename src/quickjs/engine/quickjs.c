@@ -11622,6 +11622,11 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
     p = JS_VALUE_GET_OBJ(obj);
     if (unlikely(p->class_id == JS_CLASS_PROXY))
         return js_proxy_preventExtensions(ctx, obj);
+    if (unlikely(p->is_exotic)) {
+        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
+        if (em && em->prevent_extensions)
+            return em->prevent_extensions(ctx, obj);
+    }
     if (is_typed_array(p->class_id)) {
         JSTypedArray *ta = p->u.typed_array;
         JSArrayBuffer *abuf = ta->buffer->u.array_buffer;
@@ -47453,7 +47458,7 @@ static JSValue js_object_getOwnPropertySymbols(JSContext *ctx, JSValueConst this
 static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv)
 {
-    JSValue res, iter, next, groups, k, v, prop;
+    JSValue iter, next, groups, k, v, prop;
     JSValueConst cb, args[2];
     int64_t idx;
     int done;
@@ -47515,10 +47520,10 @@ static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
             }
         }
 
-        res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
-        if (JS_IsException(res))
+        uint32_t length;
+        if (js_get_length32(ctx, &length, prop)
+        ||  JS_CreateDataPropertyUint32Const(ctx, prop, length, v, JS_PROP_THROW) < 0)
             goto exception_close;
-        // res is an int64
 
         JS_FreeValue(ctx, prop);
         JS_FreeValue(ctx, k);
@@ -51116,7 +51121,7 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
 {
     JSArrayIteratorData *it;
     uint32_t len, idx;
-    JSValue val, obj;
+    JSValue val, obj, held;
     JSObject *p;
 
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ARRAY_ITERATOR);
@@ -51124,22 +51129,26 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
         goto fail1;
     if (JS_IsUndefined(it->obj))
         goto done;
-    p = JS_VALUE_GET_OBJ(it->obj);
+    held = js_dup(it->obj);
+    idx = it->idx;
+    p = JS_VALUE_GET_OBJ(held);
     if (is_typed_array(p->class_id)) {
         if (typed_array_is_oob(p)) {
             JS_ThrowTypeErrorArrayBufferOOB(ctx);
-            goto fail1;
+            goto fail2;
         }
         len = p->u.array.count;
     } else {
-        if (js_get_length32(ctx, &len, it->obj)) {
+        if (js_get_length32(ctx, &len, held)) {
+        fail2:
+            JS_FreeValue(ctx, held);
         fail1:
             *pdone = false;
             return JS_EXCEPTION;
         }
     }
-    idx = it->idx;
     if (idx >= len) {
+        JS_FreeValue(ctx, held);
         JS_FreeValue(ctx, it->obj);
         it->obj = JS_UNDEFINED;
     done:
@@ -51149,9 +51158,11 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
     it->idx = idx + 1;
     *pdone = false;
     if (it->kind == JS_ITERATOR_KIND_KEY) {
+        JS_FreeValue(ctx, held);
         return js_uint32(idx);
     } else {
-        val = JS_GetPropertyUint32(ctx, it->obj, idx);
+        val = JS_GetPropertyUint32(ctx, held, idx);
+        JS_FreeValue(ctx, held);
         if (JS_IsException(val))
             return JS_EXCEPTION;
         if (it->kind == JS_ITERATOR_KIND_VALUE) {
@@ -56483,7 +56494,7 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
             if (JS_IsException(matchStr))
                 goto exception;
             isEmpty = JS_IsEmptyString(matchStr);
-            if (JS_SetPropertyInt64(ctx, A, n++, matchStr) < 0)
+            if (JS_CreateDataPropertyUint32(ctx, A, n++, matchStr, JS_PROP_THROW) < 0)
                 goto exception;
             if (isEmpty) {
                 int64_t thisIndex, nextIndex;
@@ -58217,8 +58228,9 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
             sep = js_dup(jsc->empty);
             sep1 = js_dup(jsc->empty);
         }
-        v = js_array_push(ctx, jsc->stack, 1, vc(&val), 0);
-        if (check_exception_free(ctx, v))
+        uint32_t depth;
+        if (js_get_length32(ctx, &depth, jsc->stack)
+        ||  JS_CreateDataPropertyUint32Const(ctx, jsc->stack, depth, val, JS_PROP_THROW) < 0)
             goto exception;
         ret = js_is_array(ctx, val);
         if (ret < 0)
@@ -60535,10 +60547,10 @@ static JSValue js_map_groupBy(JSContext *ctx, JSValueConst this_val,
             JS_FreeValue(ctx, res);
         }
 
-        res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
-        if (JS_IsException(res))
+        uint32_t length;
+        if (js_get_length32(ctx, &length, prop)
+        ||  JS_CreateDataPropertyUint32Const(ctx, prop, length, v, JS_PROP_THROW) < 0)
             goto exception_close;
-        // res is an int64
 
         JS_FreeValue(ctx, prop);
         JS_FreeValue(ctx, k);
