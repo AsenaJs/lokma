@@ -64,3 +64,5 @@ readline-stdin	c63.js	lines.js	117	same	-
 readline-cursor	c64.js	-	117	same	-
 data-linked	c65.js	linked.js	-	red:same	P2
 environment-data	c66.js	-	-	red:same	P1
+servers-while-asking	c67.js	-	98	red:same	P2
+coverage-of-nothing	c68.js	-	41	red:same	P3
