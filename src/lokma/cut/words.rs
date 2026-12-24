@@ -259,9 +259,6 @@ impl Words {
         {
             self.add(b"p:", b"process.channel");
         }
-        if self.has_one_of(&[b"p:process.binding"]) && self.has_one_of(&[b"q:constants"]) {
-            self.add(b"g:", b"processBindingConstants");
-        }
         if self.has_one_of(&OPENS_CHANNEL) {
             self.add(b"p:", b"process.send");
         }
@@ -774,19 +771,6 @@ mod tests {
         assert!(!says(&uses("process.on"), send));
         let listens = words(&[(PATH, "process.on"), (TEXT, "message")]);
         assert!(says(&listens, channel) && says(&listens, send));
-    }
-
-    #[test]
-    fn the_constants_of_a_binding_are_asked_for_by_name() {
-        let of = |code: &str| {
-            let mut words = Words::default();
-            words.add_names(code.as_bytes());
-            words.note(PATH, b"process.binding");
-            words.finish().unwrap().words
-        };
-        let constants = b"g:processBindingConstants".to_vec();
-        assert!(of("process.binding(\"constants\")").contains(&constants));
-        assert!(!of("process.binding(\"uv\")").contains(&constants));
     }
 
     #[test]

@@ -197,6 +197,7 @@ function holderOf(expression: string, f: Function, seen = new Set<string>()): st
   if (/^(lk_decode|lk_peek|lk_dup|lk_own|js_dup|vc)$/.test(call[1]))
     return holderOf(passed.at(-1)!.replace(/^&/, ""), f, seen);
   if (call[1] === "lk_realm_object") return realms.get(passed[1]);
+  if (call[1] === "lk_builtins_natives") return "g:";
   if (/^JS_GetProperty(Str|Internal)?$/.test(call[1])) {
     if (holderOf(passed[1], f, seen) !== "g:") return;
     const atom = new RegExp(`\\b${passed[2]}\\s*=\\s*JS_NewAtom\\(\\w+,\\s*("\\w+")\\)`);

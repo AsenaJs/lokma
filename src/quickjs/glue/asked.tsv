@@ -143,6 +143,7 @@ named	g:Node	-
 named	g:WeakSet	-
 named	g:console	-
 named	g:process	q:env
+named	g:processBindingConstants	q:constants
 named	p:Bun.redis	-
 named	p:Bun.sql	-
 named	p:process._fatalException	-
