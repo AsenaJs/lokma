@@ -86,6 +86,17 @@ static int heap_snapshot_compare_strings(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
+/// The string that a value of a string is. A rope that was made flat stands for the flat string that it holds.
+static const void *heap_snapshot_string(JSValueConst value)
+{
+    if (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE) {
+        const JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
+        if (JS_VALUE_GET_TAG(rope->right) == JS_TAG_STRING && !JS_VALUE_GET_STRING(rope->right)->len)
+            return JS_VALUE_GET_PTR(rope->left);
+    }
+    return JS_VALUE_GET_PTR(value);
+}
+
 static void heap_snapshot_walk_strings(JSRuntime *rt, HeapSnapshot *heap)
 {
     size_t capacity = 0;
@@ -107,7 +118,7 @@ static void heap_snapshot_walk_strings(JSRuntime *rt, HeapSnapshot *heap)
                 if (!heap->strings)
                     abort();
             }
-            heap->strings[heap->string_edge_count++] = (HeapSnapshotString){ JS_VALUE_GET_PTR(object->prop[at].u.value), i, 0, name };
+            heap->strings[heap->string_edge_count++] = (HeapSnapshotString){ heap_snapshot_string(object->prop[at].u.value), i, 0, name };
         }
     }
     if (!heap->string_edge_count)
