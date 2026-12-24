@@ -1,0 +1,106 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -19516,7 +19516,7 @@ static __exception int js_append_enumera
+             int done;
+             value = JS_IteratorNext(ctx, enumobj, method, 0, NULL, &done);
+             if (JS_IsException(value))
+-                goto exception;
++                goto step_exception;
+             if (done) {
+                 /* value is JS_UNDEFINED */
+                 break;
+@@ -19533,6 +19533,7 @@ static __exception int js_append_enumera
+ 
+ exception:
+     JS_IteratorClose(ctx, enumobj, true);
++step_exception:
+     JS_FreeValue(ctx, enumobj);
+     JS_FreeValue(ctx, method);
+     return -1;
+@@ -47761,13 +47762,13 @@ static JSValue js_object_fromEntries(JSC
+         goto fail;
+     next_method = JS_GetProperty(ctx, iter, JS_ATOM_next);
+     if (JS_IsException(next_method))
+-        goto fail;
++        goto step_fail;
+ 
+     for(;;) {
+         JSValue key, value, item;
+         item = JS_IteratorNext(ctx, iter, next_method, 0, NULL, &done);
+         if (JS_IsException(item))
+-            goto fail;
++            goto step_fail;
+         if (done)
+             break;
+ 
+@@ -47801,6 +47802,7 @@ static JSValue js_object_fromEntries(JSC
+         /* close the iterator object, preserving pending exception */
+         JS_IteratorClose(ctx, iter, true);
+     }
++ step_fail:
+     JS_FreeValue(ctx, next_method);
+     JS_FreeValue(ctx, iter);
+     JS_FreeValue(ctx, obj);
+@@ -48513,7 +48515,7 @@ static JSValue iterator_to_array(JSConte
+     for (k = 0;; k++) {
+         v = JS_IteratorNext(ctx, iter, next_method, 0, NULL, &done);
+         if (JS_IsException(v))
+-            goto exception_close;
++            goto exception;
+         if (done)
+             break;
+         if (JS_DefinePropertyValueInt64(ctx, r, k, v,
+@@ -48936,7 +48938,7 @@ static JSValue js_array_from(JSContext *
+         for (k = 0;; k++) {
+             v = JS_IteratorNext(ctx, stack[0], stack[1], 0, NULL, &done);
+             if (JS_IsException(v))
+-                goto exception_close;
++                goto exception;
+             if (done)
+                 break;
+             if (mapping) {
+@@ -52196,7 +52198,6 @@ static JSValue js_iterator_helper_next(J
+                 goto inner_fail;
+             if (*pdone) {
+                 *pdone = false; // The outer iterator must continue.
+-                JS_IteratorClose(ctx, it->inner, false);
+                 JS_FreeValue(ctx, it->inner);
+                 it->inner = JS_UNDEFINED;
+                 goto flat_map_again;
+@@ -59705,12 +59706,12 @@ static JSValue js_map_constructor(JSCont
+             goto fail;
+         next_method = JS_GetProperty(ctx, iter, JS_ATOM_next);
+         if (JS_IsException(next_method))
+-            goto fail;
++            goto step_fail;
+ 
+         for(;;) {
+             item = JS_IteratorNext(ctx, iter, next_method, 0, NULL, &done);
+             if (JS_IsException(item))
+-                goto fail;
++                goto step_fail;
+             if (done)
+                 break;
+             if (is_set) {
+@@ -59760,6 +59761,7 @@ static JSValue js_map_constructor(JSCont
+         /* close the iterator object, preserving pending exception */
+         JS_IteratorClose(ctx, iter, true);
+     }
++ step_fail:
+     JS_FreeValue(ctx, next_method);
+     JS_FreeValue(ctx, iter);
+     JS_FreeValue(ctx, adder);
+@@ -67420,11 +67422,11 @@ static JSValue js_typed_array_from(JSCon
+             goto exception;
+         stack[1] = JS_GetProperty(ctx, stack[0], JS_ATOM_next);
+         if (JS_IsException(stack[1]))
+-            goto exception_close;
++            goto exception;
+         for (k = 0;; k++) {
+             v = JS_IteratorNext(ctx, stack[0], stack[1], 0, NULL, &done);
+             if (JS_IsException(v))
+-                goto exception_close;
++                goto exception;
+             if (done)
+                 break;
+             if (JS_DefinePropertyValueInt64(ctx, arr, k, v, JS_PROP_C_W_E | JS_PROP_THROW) < 0)

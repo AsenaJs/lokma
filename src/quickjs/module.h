@@ -19,6 +19,10 @@ void lk_module_clear(JSContext *ctx);
 /// Forgets one ES module, whatever the `type` it was imported with. False if there is none.
 bool lk_module_evict(JSContext *ctx, JSValueConst key);
 
+/// How `bun test --isolate` would run what it keeps of the file of `specifier`, a string: "Program", "BunTranspiledModule",
+/// or `null` if it has to read the file.
+LkValue lk_module_cached_type(JSContext *ctx, JSValueConst specifier);
+
 /// Forgets the module `key`, as an ES module and as a CommonJS one. In `bun test` it also forgets every ES module that
 /// imports it and has run, as Bun does: those keep the old one otherwise. One that is still loading stays.
 void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key);
@@ -27,6 +31,10 @@ void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key);
 /// CommonJS module in `require.cache`. With an object as `waiting`, a module that is still loading stays too, and its key
 /// becomes a property there. What a preload has loaded stays.
 void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting);
+
+/// Forgets the module of a mock whose factory has failed, and with it those that import it, itself or through others, and
+/// have not finished: the next import loads them again.
+void lk_module_forget_failed(JSContext *ctx, JSValueConst key);
 
 /// Evicts the ES module `key` that waits for an answer that never comes, and what imports it and has not run. The loads
 /// that wait for them never end, and count as loading no more.

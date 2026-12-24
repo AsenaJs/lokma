@@ -410,10 +410,10 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
         if (!data || data->promise_state != JS_PROMISE_PENDING || !js_promise_first(data))
             return NULL;
         const JSJobEntry *reaction = js_promise_first(data);
-        JSValueConst next = reaction->argv[0];
-        JSAsyncFunctionData *waiting = js_async_handler(reaction->argv[2]);
+        JSAsyncFunctionData *waiting = js_async_handler_of(reaction);
         if (waiting)
             return waiting->is_active && !error_is_module_body(waiting->func_state.frame.cur_func) ? &waiting->func_state.frame : NULL;
+        JSValueConst next = reaction->argv[0];
         if (JS_VALUE_GET_TAG(reaction->argv[2]) == JS_TAG_OBJECT) {
             JSObject *handler = JS_VALUE_GET_OBJ(reaction->argv[2]);
             if (handler->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE) {

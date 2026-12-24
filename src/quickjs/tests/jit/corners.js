@@ -164,5 +164,48 @@ for (const [what, turn] of [["Symbol(text)", t => Symbol(t)], ["Symbol.for(text)
   for (let i = 0; i < 300; i++) for (const o of named) { read(o, name); has(o, name); }
   const later = turn(name); for (const o of named) check(`${what} of a name is another one`, `${read(o, later)} ${has(o, later)} ${read(o, later.description)} ${has(o, later.description)}`, "undefined false 1 true");
 }
+{
+  const loop = new Function("c,f", "const out = []; for (const x of c) { out.push(String(x)); if (f(x, out.length) === 'leave') break; } return out.join('|')");
+  const collect = typeof Bun !== "undefined" ? () => Bun.gc(true) : () => {};
+  const apart = new Function("c", "const out = []; for (const [k, v] of c) out.push(k + v); return out.join()"), nothing = () => {};
+  const byHand = (c, f) => { const it = c[Symbol.iterator](), out = []; for (let r; !(r = it.next()).done;) { out.push(String(r.value)); if (f(r.value, out.length) === "leave") { it.return?.(); break; } } return out.join("|"); };
+  const makes = { set: () => new Set([1, 2, 3, 4]), "entries of a set": () => new Set([1, 2]).entries(), map: () => new Map([[1, "a"], [2, "b"], [3, "c"]]), keys: () => new Map([[1, "a"], [2, "b"]]).keys(), values: () => new Map([[1, 5], [2, 6]]).values(), "an empty set": () => new Set(), "an empty map": () => new Map() };
+  const warmLoops = () => { for (const make of Object.values(makes)) warm(c => loop(c, nothing), make); warm(apart, makes.map); };
+  warmLoops();
+  for (const [name, make] of Object.entries(makes)) check(`a loop over ${name}`, loop(make(), nothing), byHand(make(), nothing));
+  check("pairs taken apart", apart(makes.map()), "1a,2b,3c");
+  const changes = { "deletes itself": (c, x) => c.delete(x), "deletes the next": (c, x) => c.delete(x + 1), "deletes the one before": (c, x) => c.delete(x - 1), "adds": (c, x, n) => { if (n < 6) c.add(x + 10); }, "clears": (c, x, n) => { if (n === 2) c.clear(); }, "clears and adds": (c, x, n) => { if (n === 2) { c.clear(); c.add(9); c.add(1); } }, "moves to the end": (c, x, n) => { if (n < 7) { c.delete(x); c.add(x); } }, "collects": () => collect(), "loops inside": c => loop(c, nothing), "leaves": (c, x, n) => n === 2 ? "leave" : 0 };
+  for (const [name, change] of Object.entries(changes)) { const run = how => { const c = makes.set(); return how(c, (x, n) => change(c, x, n)) + " left " + [...c]; }; check(`a set that ${name}`, run(loop), run(byHand)); }
+  const again = makes.set().values(); check("one iterator in two loops", [loop(again, (x, n) => n === 2 ? "leave" : 0), loop(again, nothing), loop(again, nothing)].join(";"), "1|2;3|4;");
+  const wrongKind = makes.set().values(); wrongKind.next = Object.getPrototypeOf(new Map().keys()).next; check("next of the other kind", outcome(() => loop({ [Symbol.iterator]: () => wrongKind }, nothing)), "TypeError");
+  const ownNext = makes.set().values(); ownNext.next = () => ({ done: ownNext.over, value: ownNext.over = true }); check("an iterator with a next of its own", loop(ownNext, nothing), "true");
+  class Other extends Set { *[Symbol.iterator]() { yield "own"; } } check("a set with an iterator of its own", loop(new Other([1]), nothing), "own");
+  for (const [name, make] of [["Set", makes.set], ["Map", makes.map]]) {
+    const proto = Object.getPrototypeOf(make()[Symbol.iterator]()), next = proto.next;
+    let closed = 0; proto.return = () => { closed++; return {}; };
+    loop(make(), () => "leave"); outcome(() => loop(make(), () => { throw new RangeError("out"); })); loop(make(), nothing); check(`return of a ${name} iterator`, closed, 2);
+    delete proto.return;
+    const late = loop(make(), (x, n) => { if (n === 1) proto.next = () => ({ done: true }); }); check(`next of ${name} replaced during the loop`, late.split("|").length, make().size);
+    let left = 3; proto.next = function () { return { done: left-- === 0, value: left }; }; check(`next of ${name} replaced before the loop`, loop(make(), nothing), "2|1|0");
+    proto.next = next; check(`next of ${name} put back`, loop(make(), nothing), byHand(make(), nothing));
+  }
+}
+{
+  const show = o => `${Reflect.ownKeys(o).map(k => { const d = Object.getOwnPropertyDescriptor(o, k); return `${String(k)}=${String(d.value)}${d.writable ? "w" : ""}${d.enumerable ? "e" : ""}${d.configurable ? "c" : ""}`; }).join()}${Object.isExtensible(o) ? "" : " closed"}`;
+  const into = (target, work) => { const list = [1, 2, 3]; list.constructor = { [Symbol.species]: function () { return target; } }; const how = outcome(() => (work(list), "done")); return `${how} ${show(target)}`; };
+  const slice = l => l.slice(), sized = n => new Array(n), fixed = a => Object.defineProperty(a, "length", { writable: false }); class Sub extends Array {} class Plain extends Array { static get [Symbol.species]() { return Array; } }
+  const three = "0=1wec,1=2wec,2=3wec,length=3w";
+  check("a slice into lists of all kinds", [into([], slice), into(sized(5), slice), into([9], slice), into(Object.preventExtensions([]), slice), into(Object.preventExtensions(sized(5)), slice), into(Object.freeze([9]), slice), into(Object.seal([8, 9]), slice), into(fixed([]), slice), into(new Sub(), slice), into({}, slice)].join(";"),
+    [`done ${three}`, `done ${three}`, `done ${three}`, "TypeError length=0w closed", "TypeError length=5w closed", "TypeError 0=9e,length=1 closed", "TypeError 0=8we,1=9we,length=2w closed", "TypeError length=0", `done ${three}`, "done 0=1wec,1=2wec,2=3wec,length=3wec"].join(";"));
+  check("a list with a length and fewer elements", show(Array.of.call(function () { const a = sized(5); a[0] = 7; return a; }, 1, 2)), "0=1wec,1=2wec,length=2w");
+  check("classes above Array", [new Sub(3).length, Sub.from([1, 2]).slice(1) instanceof Sub, Plain.from([1, 2]).map(x => x) instanceof Plain, sized(3) instanceof Sub, Object.getPrototypeOf(Reflect.construct(Array, [3], Sub)) === Sub.prototype].join(), "3,true,false,false,true");
+  check("lengths", [sized(0).length, sized(2 ** 31 - 1).length, sized(2 ** 31).length, outcome(() => sized(-1)), outcome(() => sized(1.5)), show(sized("3")), show(Array(2))].join(";"), "0;2147483647;2147483648;RangeError;RangeError;0=3wec,length=1w;length=2w");
+  check("splices of closed lists", [Object.freeze([1, 2]), fixed([1, 2]), Object.preventExtensions([1, 2])].map(l => outcome(() => l.splice(0, 1).join()) + show(l)).join(";"), "TypeError0=1e,1=2e,length=2 closed;TypeError0=2wec,length=2;10=2wec,length=1w closed");
+  const settle = () => { let both; new Promise((a, b) => { both = [a, b]; }); return both; }, [yes, no] = settle(), [other] = settle(); delete yes.name; yes.extra = 1; Object.freeze(no);
+  check("resolve and reject are functions of their own", [show(yes), show(no), show(other)].join(";"), "length=1c,extra=1wec;length=1,name= closed;length=1c,name=c");
+  const bound = (f, ...args) => { const b = Function.prototype.bind.call(f, null, ...args); return `${show(b)} ${Object.getPrototypeOf(b) === Object.getPrototypeOf(f)}`; };
+  check("bound functions", [bound(function add(a, b) {}, 1), bound(async (a, b) => {}), bound(Object.setPrototypeOf(function low(a) {}, { x: 1 })), bound(Object.setPrototypeOf(function none(a) {}, null)), bound(Object.defineProperty(() => {}, "length", { value: Infinity })), bound(Object.defineProperty(() => {}, "name", { value: 5 }))].join(";"),
+    "length=1c,name=bound addc true;length=2c,name=bound c true;length=1c,name=bound lowc true;length=1c,name=bound nonec true;length=Infinityc,name=bound c true;length=0c,name=bound c true");
+}
 const later = async () => { let sum = 0; for (let i = 0; i < 100; i++) sum += await i; try { await Promise.reject(new Error("no")); } catch (e) { sum += e.message.length; } return sum; };
 later().then(sum => { check("await in a loop", sum, 4952); console.log(wrong.length ? wrong.join("\n") : "nothing wrong in the corners"); });

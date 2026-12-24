@@ -1,7 +1,7 @@
 /**
  * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
- * that no run had before. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, leaks.js, promises.js, timeout.js and
- * workers.js say themselves whether they are right.
+ * that no run had before. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, lent.js, empty.js, leaks.js, promises.js,
+ * timeout.js and workers.js say themselves whether they are right.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
  *
@@ -96,8 +96,11 @@ const EXPECTED: Record<string, RegExp> = {
   "loops.js": /^nothing wrong in the loops\n$/,
   "calls.js": /^every call is right\n$/,
   "sizes.js": /^every size is right\n$/,
+  "conditions.js": /^every condition is right\n$/,
   "edges.js": /^all right\n$/,
+  "empty.js": /^every variable holds its value\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
+  "lent.js": /^nobody takes what is lent\n$/,
   "promises.js": /^the order of Bun\n$/,
   "properties.js": /^nothing wrong with the properties\n$/,
   "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,

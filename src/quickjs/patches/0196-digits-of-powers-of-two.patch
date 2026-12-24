@@ -1,0 +1,44 @@
+--- a/dtoa.c
++++ b/dtoa.c
+@@ -1103,7 +1103,8 @@ static void dtoa_free(void *ptr)
+ }
+ #endif
+ 
+-/* return the length */
++/// Writes a number and returns the length. The numbers above a power of two are twice as far apart as those below, so the
++/// shortest digits that mean it may be the ones behind the nearest.
+ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+             JSDTOATempMem *tmp_mem)
+ {
+@@ -1182,7 +1183,8 @@ int js_dtoa(char *buf, double d, int rad
+     
+     if (fmt == JS_DTOA_FORMAT_FREE) {
+         int P_max, E0, e1, E_found, P_found;
+-        uint64_t m1, mant_found, mant, mant_max1;
++        uint64_t m1, mant_found, mant, mant_max1, mant_above;
++        int P_above;
+         /* P_max is guarranteed to work by construction */
+         P_max = dtoa_max_digits_table[radix - 2];
+         E0 = E;
+@@ -1204,6 +1206,8 @@ int js_dtoa(char *buf, double d, int rad
+                     break;
+                 E++; /* at most one iteration is possible */
+             }
++            mant_above = mant + 1;
++            P_above = P;
+             /* remove useless trailing zero digits */
+             while ((mant % radix) == 0) {
+                 mant /= radix;
+@@ -1216,6 +1220,12 @@ int js_dtoa(char *buf, double d, int rad
+             mpb_set_u64(tmp1, mant);
+             m1 = mul_pow_round_to_d(&e1, tmp1, radix1, radix_shift, E - P, JS_RNDN);
+             //            printf("P=%2d: m=0x%016" PRIx64 " e=%d m1=0x%016" PRIx64 " e1=%d\n", P, m, e, m1, e1);
++            if (radix == 10 && m == (uint64_t)1 << 52 && (m1 != m || e1 != e) && mant_above < mant_max1) {
++                mant = mant_above;
++                P = P_above;
++                mpb_set_u64(tmp1, mant);
++                m1 = mul_pow_round_to_d(&e1, tmp1, radix1, radix_shift, E - P, JS_RNDN);
++            }
+             /* Note: (m, e) is never zero here, so the exponent for m1
+                = 0 does not matter */
+             if (m1 == m && e1 == e) {

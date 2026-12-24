@@ -134,13 +134,12 @@ fn find_on_disk(folder: &[u8], name: &[u8]) -> Found {
 
 /// Whether a `node_modules` at or above `folder` has the package of `specifier`.
 fn is_installed(folder: &[u8], specifier: &[u8]) -> bool {
-    let is_scoped = specifier.starts_with(b"@");
-    let end = specifier
-        .iter()
-        .enumerate()
-        .filter(|&(_, byte)| *byte == b'/')
-        .nth(usize::from(is_scoped))
-        .map_or(specifier.len(), |(at, _)| at);
+    let slash_from = |from| bun_core::strings::index_of_char_pos(specifier, b'/', from);
+    let mut slash = slash_from(0);
+    if specifier.starts_with(b"@") {
+        slash = slash.and_then(|at| slash_from(at + 1));
+    }
+    let end = slash.unwrap_or(specifier.len());
     bun_paths::ancestors(folder).any(|ancestor| {
         let package = Path::resolve(&[ancestor, b"node_modules", &specifier[..end]]);
         kind_of(&package).is_some()

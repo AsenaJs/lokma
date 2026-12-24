@@ -977,6 +977,7 @@ impl BuildCommand {
                             &failure,
                         );
                     }
+                    super::lokma_compile::exit_if_source_is_replaced(outfile, log, compile_target);
                 }
                 let flags = {
                     use bun_standalone_module_graph::StandaloneModuleGraph::Flags;

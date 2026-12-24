@@ -18,6 +18,28 @@ JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name);
 /// Whether fetching this key would call a factory that nobody has called yet. The loader decides when.
 bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key);
 
+/// The mock of `key` if its factory asks for the original and has not run: an import loads `*original` first, then calls
+/// what `lk_module_mock_behind_original` gives. `JS_UNDEFINED` if there is none. The caller owns both values.
+JSValue lk_module_mock_ahead_of_factory(JSContext *ctx, JSValueConst key, JSValue *original);
+
+/// The function that calls the factory of the mock of `key` once the original has run. `namespace` is that of the module
+/// of the mock. It returns a promise if the factory is asynchronous. The caller owns the value.
+JSValue lk_module_mock_behind_original(JSContext *ctx, JSValueConst key, JSValueConst namespace);
+
+/// Whether no factory of the mock has given its exports yet: reading one is as reading a variable before its declaration.
+bool lk_module_mock_has_no_exports_yet(JSContext *ctx, JSValueConst mock);
+
+/// Whether `value`, the `default` of the `object` that the factory of the mock of `key` has returned, is that of the original,
+/// and the object has other exports: `require()` gets the object then, not its `default`. False with an exception if a proxy
+/// among them throws.
+bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst object, JSValueConst value);
+
+/// Whether `mock` is the one that stands for this key.
+bool lk_module_mock_is_current(JSContext *ctx, JSValueConst key, JSValueConst mock);
+
+/// Whether a mock stands for this key.
+bool lk_module_mock_is_registered(JSContext *ctx, JSValueConst key);
+
 /// The object that the exports of a mock are read from, `JS_UNDEFINED` if its factory has not settled. The caller owns it.
 JSValue lk_module_mock_exports(JSContext *ctx, JSValueConst mock);
 
