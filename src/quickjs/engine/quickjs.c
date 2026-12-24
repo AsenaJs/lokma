@@ -12750,7 +12750,7 @@ retry:
                                 if (likely(p == p1)) {
                                     ret = JS_DefineProperty(ctx, this_obj, prop, val,
                                                             JS_UNDEFINED, JS_UNDEFINED,
-                                                            JS_PROP_HAS_VALUE);
+                                                            JS_PROP_HAS_VALUE | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
                                     JS_FreeValue(ctx, val);
                                     return ret;
                                 } else {
@@ -12841,7 +12841,7 @@ retry:
         }
         ret = JS_DefineProperty(ctx, this_obj, prop, val,
                                 JS_UNDEFINED, JS_UNDEFINED,
-                                JS_PROP_HAS_VALUE);
+                                JS_PROP_HAS_VALUE | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
     } else {
         if (unlikely(!p->extensible)) {
             ret = js_throw_not_extensible(ctx, p, prop, flags);
@@ -60073,7 +60073,8 @@ static int js_proxy_define_own_property(JSContext *ctx, JSValueConst obj,
         return -1;
     ret = JS_ToBoolFree(ctx, ret1);
     if (!ret) {
-        if (flags & JS_PROP_THROW) {
+        if ((flags & JS_PROP_THROW) ||
+            ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
             JS_ThrowTypeErrorAtom(ctx, "Proxy's 'defineProperty' trap returned falsy value for property '%s'", prop);
             return -1;
         } else {

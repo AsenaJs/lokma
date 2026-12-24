@@ -2069,6 +2069,28 @@ static void a_class_can_refuse_to_end_extensions(void)
     js("refusing = undefined");
 }
 
+/// A write that the target of a proxy or its `defineProperty` refuses: strict code gets an error, sloppy code hears nothing, and `Reflect.set` says false.
+static void a_refused_write_through_a_proxy_is_heard(void)
+{
+    static const char *const refusing[] = {
+        "new Proxy(Object.seal([0, 1, 2]), {})", "new Proxy(new Proxy(Object.seal([0, 1, 2]), {}), {})", "new Proxy([0, 1, 2], { defineProperty: () => false })",
+        "new Proxy(Object.preventExtensions([0, 1, 2]), { defineProperty: Reflect.defineProperty })", "new Proxy(Object.seal([0, 1, 2]), { set: Reflect.set })",
+    };
+    js("globalThis.strictly = (o, k, v) => { 'use strict'; try { o[k] = v; return 'silent' } catch (e) { return e.name } }; globalThis.named = o => { 'use strict'; try { o.length = 1; return 'silent' } catch (e) { return e.name } };"
+        "globalThis.sloppily = Function('o', 'k', 'v', 'try { o[k] = v; return `silent` } catch (e) { return e.name }'); undefined");
+    for (size_t i = 0; i < countof(refusing); i++) {
+        char text[700];
+        const char *name = i == 3 ? "7" : "'length'";
+        snprintf(text, sizeof(text), "(() => { for (let i = 0; i < 60; i++) { const o = %s; if (strictly(o, %s, 1) !== 'TypeError' || sloppily(o, %s, 1) !== 'silent' || Reflect.set(o, %s, 1) !== false || o.length !== 3) return false } return true })()", refusing[i], name, name, name);
+        CHECK(holds(text));
+        snprintf(text, sizeof(text), "(() => { for (let i = 0; i < 60; i++) if (named(%s) !== '%s') return false; return true })()", refusing[i], i == 3 ? "silent" : "TypeError");
+        CHECK(holds(text));
+    }
+    CHECK(holds("(() => { const o = new Proxy([0, 1, 2], {}), p = new Proxy([0], { defineProperty: Reflect.defineProperty }); return strictly(o, 'length', 1) === 'silent' && o.length === 1 && strictly(p, 4, 9) === 'silent' && p.length === 5 && Reflect.set(p, 0, 7) && p[0] === 7 })()"));
+    CHECK(holds("(() => { const below = { set() { return false } }, o = Object.create(new Proxy({}, below)); return strictly(o, 'a', 1) === 'TypeError' && sloppily(o, 'a', 1) === 'silent' && !('a' in o) })()"));
+    js("for (const name of ['strictly', 'named', 'sloppily']) delete globalThis[name]; 0");
+}
+
 /// Every room from nothing to enough: a text is refused for want of memory and for nothing else, or its function gives the right answer. An error may have no words left. The sanitizers see whether the
 /// code is read or written behind the place where it ended.
 static void a_text_is_read_with_too_little_memory(void)
@@ -2350,6 +2372,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "an array iterator keeps its step when length runs it", an_array_iterator_keeps_its_step_when_length_runs_it },
     { "lists are made of own elements", lists_are_made_of_own_elements },
     { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
+    { "a refused write through a proxy is heard", a_refused_write_through_a_proxy_is_heard },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
     { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })
