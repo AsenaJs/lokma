@@ -175,6 +175,9 @@ typedef struct UsesReader {
     /// The program puts a key that is not known on an object that is not known either. That can be the prototype of all
     /// objects, and then a loop over any of them gives the key as well.
     bool adds_keys_anywhere;
+    /// The file has a default export that it does not write out. Known once `has_decided_default` is set.
+    bool has_unread_default;
+    bool has_decided_default;
     UsesPath *paths;
     uint32_t path_count;
     uint32_t path_size;
@@ -2831,13 +2834,34 @@ static void uses_let_go_of_exports(UsesReader *reader, const JSModuleDef *defini
 {
     for (int i = 0; i < definition->export_entries_count; i++) {
         const JSExportEntry *entry = &definition->export_entries[i];
-        if (entry->export_type == JS_EXPORT_TYPE_LOCAL)
+        bool waits = entry->export_name == JS_ATOM_default && !reader->has_decided_default;
+        if (entry->export_type == JS_EXPORT_TYPE_LOCAL && !waits)
             uses_let_go(reader, *reader->first->captured[entry->u.local.var_idx]);
-        else
+        else if (entry->export_type != JS_EXPORT_TYPE_LOCAL)
             uses_let_go_of_reexport(reader, definition, entry->u.req_module_idx);
     }
     for (int i = 0; i < definition->star_export_entries_count; i++)
         uses_let_go_of_reexport(reader, definition, definition->star_export_entries[i].req_module_idx);
+}
+
+/// `bun:main` hands the default export of the entry point to `Bun.serve`, if it can serve, or that of what a `then` gives.
+/// An object that the program writes out has no member that nobody knows. A function, a text and a number do not serve. To be
+/// asked once all values have arrived and before the export lets the object go, and gives true for that one time.
+static bool uses_decide_default_export(UsesReader *reader, const JSModuleDef *definition)
+{
+    if (!definition || reader->has_decided_default)
+        return false;
+    reader->has_decided_default = true;
+    for (int i = 0; i < definition->export_entries_count; i++) {
+        const JSExportEntry *entry = &definition->export_entries[i];
+        bool is_default = entry->export_name == JS_ATOM_default;
+        if (!is_default && !uses_atom_is(reader->ctx, entry->export_name, "then"))
+            continue;
+        UsesValue value = entry->export_type == JS_EXPORT_TYPE_LOCAL && is_default ? *reader->first->captured[entry->u.local.var_idx] : uses_other();
+        bool is_written_out = value.kind == USES_OBJECT && !reader->objects[value.index].is_open;
+        reader->has_unread_default |= !is_written_out && value.kind != USES_FUNCTION && value.kind != USES_TEXT && value.kind != USES_PLAIN;
+    }
+    return true;
 }
 
 /// What a module imports from "process" is the object that the global of that name holds, or one of its properties. `createRequire`
@@ -2936,7 +2960,7 @@ static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModu
         reader->here = (UsesPlace){ 0 };
         if (definition)
             uses_let_go_of_exports(reader, definition);
-    } while ((reader->is_changed || uses_give_up_on_unseen(reader)) && !reader->lost);
+    } while ((reader->is_changed || uses_give_up_on_unseen(reader) || uses_decide_default_export(reader, definition)) && !reader->lost);
 }
 
 bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)
@@ -2973,6 +2997,9 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
     if (is_module)
         uses_note_names_of_module(&reader, definition);
     uses_report(&reader, use, opaque);
+    static const char default_export[] = "export default";
+    if (reader.has_unread_default)
+        use(opaque, LK_USE_UNREAD_OPTIONS, default_export, sizeof(default_export) - 1, 0, 0);
     uses_free(&reader);
     if (is_module)
         js_free_module_def(ctx, definition);

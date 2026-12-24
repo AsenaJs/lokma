@@ -33,4 +33,4 @@ pub use languages::codes_of_tag;
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};
-pub use words::{Needs, Words, identifiers};
+pub use words::{DEFAULT_EXPORT, Needs, Words, identifiers};

@@ -943,7 +943,7 @@ static const char *languages(void)
         const char *end = strchr(start, ';');
         if (!end)
             break;
-        if (*start == '~')
+        if (*start == '~' && strncmp(start, "~export default;", 16))
             strncat(found, start, end + 1 - start);
         start = end + 1;
     }
@@ -1100,6 +1100,51 @@ static void says_where_a_name_stands(void)
     CHECK(strstr(places, "@node:vm:3;") != NULL);
     uses_of("import v from 'node:vm'; export const a = v");
     CHECK(strstr(places, "@node:vm:0;") != NULL);
+}
+
+static void a_default_export_that_is_not_written_out_is_told(void)
+{
+    static const char *const unread[] = {
+        "export default { port: 0, ...x }",
+        "export default { port: 0, [x]: 1 }",
+        "export default x",
+        "export default x()",
+        "export default new X",
+        "export default await x",
+        "const o = { port: 0 }; Object.assign(o, x); export default o",
+        "const o = { port: 0 }; o[x] = 1; export default o",
+        "const o = { port: 0 }; x(o); export default o",
+        "let o = { port: 0 }; if (x) o = x; export { o as default }",
+        "export { default } from './a.js'",
+        "import o from './a.js'; export default o",
+        "import * as o from './a.js'; export default o",
+        "export function then(f) { f(x) }",
+        "class S { fetch() {} } export default new S",
+    };
+    static const char *const known[] = {
+        "export default { port: 0, fetch: () => new Response }",
+        "export default { port: 0, fetch() {}, tls: { key: x } }",
+        "const o = { port: x, fetch: x.fetch }; o.port = 1; export default o",
+        "const o = { port: 0, ...{ fetch: x } }; export { o as default }",
+        "export default function f() {}",
+        "export default () => {}",
+        "export default 1",
+        "export default 'a'",
+        "export const o = x",
+        "x({ port: 0 })",
+    };
+    for (size_t i = 0; i < countof(unread); i++) {
+        uses_of(unread[i]);
+        if (!has("~export default"))
+            printf("     in: %s: %s\n", unread[i], report);
+        HAS("~export default");
+    }
+    for (size_t i = 0; i < countof(known); i++) {
+        uses_of(known[i]);
+        if (has("~export default"))
+            printf("     in: %s: %s\n", known[i], report);
+        HAS_NOT("~export default");
+    }
 }
 
 static void a_regular_expression_uses_its_class(void)
@@ -1464,7 +1509,8 @@ static void a_loop_over_names_that_can_change_hears_any(void)
     CHECK(has("?"));
 }
 
-RUN_TESTS({ "a listener for an unknown event is told", a_listener_for_an_unknown_event_is_told },
+RUN_TESTS({ "a default export that is not written out is told", a_default_export_that_is_not_written_out_is_told },
+    { "a listener for an unknown event is told", a_listener_for_an_unknown_event_is_told },
     { "a wrapper hides no call", a_wrapper_hides_no_call },
     { "a loop over constant names hears only those", a_loop_over_constant_names_hears_only_those },
     { "a loop over names that can change hears any", a_loop_over_names_that_can_change_hears_any },

@@ -69,6 +69,9 @@ const LISTENS: [&[u8]; 5] = [
 ];
 /// `q:tls` is there only because the program hands on options that the build cannot read.
 pub(crate) const TLS_OF_OPTIONS: &[u8] = b"build:tls-of-options";
+/// What the reader calls a default export that the file does not write out. Only that of the entry point is served, so whoever
+/// knows which file that is says `Bun.serve` in its place.
+pub const DEFAULT_EXPORT: &[u8] = b"export default";
 /// Options of the run that do something before the program starts, and the word of what they use: those that connect a
 /// client or change how one connects. `--define` and `--drop` are not among them. They change code that is transpiled, and
 /// a program without a transpiler forgets them (`has_transpiler` in `src/runtime/cli/lokma_start.rs`).
@@ -80,7 +83,14 @@ const STARTS_WITH_OPTION: [(&[u8], &[u8], &[u8]); 5] = [
     (b"--redis-preconnect", b"p:", b"Bun.redis"),
 ];
 /// The paths and modules that need the command line of Bun, which no runtime of a program has.
-const NEEDS_COMMAND_LINE: [&[u8]; 5] = [b"Bun.build", b"Bun.jest", b"bun:test", b"bun:test/vitest", b"node:test"];
+const NEEDS_COMMAND_LINE: [&[u8]; 6] = [
+    b"Bun.build",
+    b"Bun.jest",
+    b"bun:test",
+    b"bun:test/vitest",
+    b"node:test",
+    b"bun:internal-for-testing",
+];
 /// What else opens the channel to the parent. Messages can arrive then, in the form that the parent has chosen, and
 /// `conditions.txt` has all of that with `p:process.send`.
 const OPENS_CHANNEL: [&[u8]; 3] = [
@@ -192,7 +202,7 @@ impl Words {
                 self.add_global(b"Function", true);
                 self.evaluates_in_place |= name == b"eval";
             }
-            9 if matches!(name, b"fetch" | b"Bun.fetch") => {}
+            9 if matches!(name, b"fetch" | b"Bun.fetch" | DEFAULT_EXPORT) => {}
             9 => self.unread_options.push(name.into()),
             10 => self.add_language(name),
             11 => {}
@@ -809,7 +819,7 @@ mod tests {
         ] {
             assert_eq!(of(uses).as_deref(), Some("Bun.build"));
         }
-        for module in ["bun:test", "bun:test/vitest", "node:test"] {
+        for module in ["bun:test", "bun:test/vitest", "node:test", "bun:internal-for-testing"] {
             assert_eq!(of(&[(MODULE, module)]).as_deref(), Some(module));
         }
         for one in [

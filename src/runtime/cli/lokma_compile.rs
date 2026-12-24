@@ -1034,6 +1034,7 @@ unsafe extern "C" fn note_use(
         5 | 10 | 12 => (None, None),
         7 => (Some(ProgramUse::Call(name)), Some(Seen::Call(name))),
         8 => (None, Some(Seen::RunsText(name))),
+        9 if name == lokma_cut::DEFAULT_EXPORT => (None, None),
         9 => (Some(ProgramUse::UnreadOptions(name)), None),
         11 => (Some(ProgramUse::ComputedCall), None),
         _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),

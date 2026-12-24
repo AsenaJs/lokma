@@ -74,3 +74,6 @@ file-of-a-form-that-is-streamed	a72.ts	-	82	same	P1
 serve-with-a-version-of-tls	a73.ts	-	79	same	P2
 fetch-with-the-variable-for-http2	a74.ts	two.ts	74	same	P2
 http2-of-a-server-out-of-data	a80.ts	pair-only.ts	74	same	P2
+export-default-from-data	a81.ts	ask-tls.ts	85	red:same	P1
+export-default-after-an-await	a82.ts	ask-tls.ts	85	red:same	P1
+exports-from-data	a83.cjs	ask-tls.ts	85	red:same	P1

@@ -33,7 +33,8 @@ typedef enum LkUseKind {
     /// Text is run as code in a way that no path names: `eval(text)`, or the constructor of a function. `name` says which.
     LK_USE_RUNS_TEXT,
     /// `name` (`Bun.serve`, `fetch`) gets options that the program does not write out in that file: a member of them can have a
-    /// name that no text of the program has.
+    /// name that no text of the program has. `export default`: the same of what the file exports under that name, which is what
+    /// `Bun.serve` gets if the file is the entry point.
     LK_USE_UNREAD_OPTIONS,
     /// A language is asked for, by `toLocale…String`, `localeCompare` or a part of `Intl`. `name` is the tag as the program
     /// has it, or empty if it is only known at run time.

@@ -19,7 +19,7 @@ use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
 use lokma_cut::{
-    Kept, Needs, Order, Rules, Tables, Words, asks_for_test_runner, bytes_of_languages, compact, cut, identifiers,
+    DEFAULT_EXPORT, Kept, Needs, Order, Rules, Tables, Words, asks_for_test_runner, bytes_of_languages, compact, cut, identifiers,
     mark_features, modules_in_doubt, words_to_keep,
 };
 
@@ -423,7 +423,8 @@ fn add_file(
     if !is_run {
         return None;
     }
-    if file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice()) {
+    let serves = file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice());
+    if serves {
         let served = [
             &b"build:serves"[..],
             b"g:Bun",
@@ -437,12 +438,16 @@ fn add_file(
             b"w:protocol",
         ];
         words.keep(served.map(<[u8]>::to_vec).into());
+        if is_commonjs(file.value.as_slice()) {
+            words.note(UNREAD_OPTIONS, b"Bun.serve");
+        }
     }
     words.add_names(file.value.as_slice());
     let mut uses = Uses {
         words,
         file: &file.dest_path,
         computed_load: None,
+        serves,
     };
     let is_read = output_files
         .get(file.bytecode_index as usize)
@@ -457,10 +462,17 @@ fn add_file(
     computed_load
 }
 
+/// The number of `LK_USE_UNREAD_OPTIONS` in `src/quickjs/uses.h`.
+const UNREAD_OPTIONS: u32 = 9;
+
+/// The reader does not say what a CommonJS file exports, so nobody knows whether it writes that out.
+fn is_commonjs(text: &[u8]) -> bool {
+    strings::contains(&text[..text.len().min(64)], b"@bun-cjs")
+}
+
 /// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
 /// CommonJS bundle names `exports` once, so a second time means that something is exported.
 fn may_serve(text: &[u8]) -> bool {
-    let is_commonjs = strings::contains(&text[..text.len().min(64)], b"@bun-cjs");
     let (mut exports, mut export, mut named) = (0_usize, false, false);
     for word in identifiers(text) {
         match word {
@@ -470,7 +482,7 @@ fn may_serve(text: &[u8]) -> bool {
             _ => {}
         }
     }
-    if is_commonjs {
+    if is_commonjs(text) {
         exports > 1
     } else {
         export && named
@@ -483,6 +495,8 @@ struct Uses<'a> {
     file: &'a [u8],
     /// The first place in the text of the file. The reader does not report in that order.
     computed_load: Option<(u32, u32)>,
+    /// Its default export is what `bun:main` hands to `Bun.serve`.
+    serves: bool,
 }
 
 impl Uses<'_> {
@@ -539,6 +553,10 @@ unsafe extern "C" fn note_use(
             .flatten()
             .min_by_key(|&(line, column)| (line == 0, line, column));
     }
+    let name = match name {
+        DEFAULT_EXPORT if kind == UNREAD_OPTIONS && uses.serves => b"Bun.serve",
+        name => name,
+    };
     uses.words.note(kind, name);
     uses.words.add_short_names(kind, name);
     if line > 0 {
