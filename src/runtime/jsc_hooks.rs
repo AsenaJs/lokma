@@ -3700,14 +3700,20 @@ fn refusal_of_what_loading_gives<const DATA_ONLY: bool>(
     loader: Loader,
     is_main: bool,
 ) -> Option<JSValue> {
-    if !DATA_ONLY && bun_jsc::compiled_program::compiled_program().is_none() {
-        return None;
-    }
     let code = if is_commonjs_require {
         bun_jsc::ErrCode::MODULE_NOT_FOUND
     } else {
         bun_jsc::ErrCode::ERR_MODULE_NOT_FOUND
     };
+    if !DATA_ONLY && bun_jsc::compiled_program::compiled_program().is_none() {
+        return (what_loading_gives(loader) == Loaded::Code)
+            .then(|| {
+                crate::cli::lokma_start::refusal_of_code_from_outside(
+                    global, code, specifier, is_main,
+                )
+            })
+            .flatten();
+    }
     let changed = bun_jsc::compiled_program::error_if_compiled_file_changed_out_of_sight(
         global, code, specifier,
     );
@@ -3917,6 +3923,11 @@ fn transpile_file<const DATA_ONLY: bool>(
         )
     {
         *ret = ErrorableResolvedSource::err(error);
+        return ptr::null_mut();
+    }
+    if lr.loader.is_none()
+        && crate::cli::lokma_start::refuses_url(global, specifier, lr.is_main, ret)
+    {
         return ptr::null_mut();
     }
 

@@ -994,7 +994,7 @@ impl BuildCommand {
                     if !ctx.bundler_options.compile_autoload_package_json {
                         flags |= Flags::DISABLE_AUTOLOAD_PACKAGE_JSON;
                     }
-                    flags | super::lokma_compile::flags_of_packing()
+                    flags | super::lokma_compile::flags_of_this_build()
                 };
                 let mut trim_lines = Vec::new();
                 let trim_plan = match plan_bundle_trimming(
@@ -1648,7 +1648,12 @@ pub(crate) fn plan_bundle_trimming(
     };
     let template =
         target_executable(target, env, executable_path).map_err(CompileFailure::Executable)?;
-    let plan = plan_trimming(&used, &settings, &sealed.request(trim), &template)?;
+    let plan = plan_trimming(
+        &used,
+        &settings,
+        &sealed.request(trim, output_files),
+        &template,
+    )?;
     if let Some(plan) = &plan {
         lines.extend(sealed.lines(plan));
     }

@@ -1228,7 +1228,13 @@ bitflags::bitflags! {
         const HAS_COMPILED_PROGRAM          = 1 << 14;
         /// The executable unpacks itself: its pages are no file's, so none of them may be dropped.
         const PACKED                        = 1 << 15;
-        // _padding: u16
+        /// The files that have bytecode are in the executable without their source text.
+        const OMITS_SOURCE_TEXT             = 1 << 16;
+        /// The executable loads no code that the build has not put into it.
+        const RUNS_ONLY_COMPILED_CODE       = 1 << 17;
+        /// The record of `lokma_entry_sources.rs` is there.
+        const HAS_ENTRY_SOURCES             = 1 << 18;
+        // _padding: u13
     }
 }
 
@@ -1799,6 +1805,7 @@ pub(crate) fn to_bytes(
     let mut string_builder = bun_core::StringBuilder::default();
     let mut module_count: usize = 0;
     for output_file in output_files {
+        crate::lokma_entry_sources::count(&mut string_builder, output_file, flags);
         // `module.name` is formatted through `BStr`, which expands each invalid UTF-8 byte to 3 bytes.
         string_builder.fmt_count(format_args!(
             "{}\0",
@@ -2149,11 +2156,17 @@ pub(crate) fn to_bytes(
     let mut source_hashes: Vec<u8> = Vec::with_capacity(modules.len() * size_of::<u32>());
     for (module, output_file) in modules.iter_mut().zip(&module_files) {
         let mut hash = 0u32;
+        let omits_text = flags.contains(Flags::OMITS_SOURCE_TEXT) && module.bytecode.length != 0;
+        let text = if omits_text {
+            b"".as_slice()
+        } else {
+            output_file.value.as_slice()
+        };
         if is_stored_as_string(output_file) {
             (module.contents, module.encoding, hash) =
-                encode_text_module(&mut string_builder, output_file.value.as_slice());
+                encode_text_module(&mut string_builder, text);
         } else {
-            let bytes = output_file.value.as_slice();
+            let bytes = text;
             if bytes.len() >= bun_sys::private_copy::MIN_MAPPED_BYTES {
                 align_next_append(&mut string_builder, bun_sys::private_copy::ALIGNMENT);
             }
@@ -2264,6 +2277,12 @@ pub(crate) fn to_bytes(
     {
         flags |= Flags::CROSS_COMPILED_BYTECODE;
     }
+    let names = modules.iter().map(|module| module.name);
+    flags |= crate::lokma_entry_sources::append(
+        &mut string_builder,
+        names.zip(module_files.iter().copied()),
+        flags,
+    );
     let compile_exec_argv_ptr = string_builder.append_count_z(compile_exec_argv);
 
     // Every region above is addressed by a `StringPointer`, so `len` itself has to fit in u32
@@ -3451,6 +3470,15 @@ impl StandaloneModuleGraph {
         let data: Option<(*mut u8, usize)> = None;
         let (base, len) = data?;
         Self::from_payload(base, len, None).transpose()
+    }
+
+    /// The flags of the program in this executable, read without loading the program. Linux only.
+    pub fn flags_of_executable() -> Option<Flags> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        if let Some((base, len)) = elf::get_data() {
+            return Self::read_offsets(base, len).map(|offsets| offsets.flags);
+        }
+        None
     }
 
     /// For an executable that can run nothing but its embedded program, and found none.

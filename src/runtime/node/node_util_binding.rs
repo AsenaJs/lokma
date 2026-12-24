@@ -138,6 +138,9 @@ pub(crate) fn module_to_fork_in_executable(
         None => path,
     };
     let find_by_source_path = |path: &[u8]| {
+        if let Some(module) = bun_standalone_graph::lokma_entry_sources::module_built_from(path) {
+            return Some(module);
+        }
         let entry = bun_jsc::compiled_program::find_entry_point_by_source_path(path)?;
         Some(bun_jsc::compiled_program::module_key(entry))
     };
@@ -202,6 +205,7 @@ pub(crate) fn module_to_fork_in_executable(
     if graph.compiled_program.is_none()
         && from_directory_of_child.is_none()
         && bun_paths::is_absolute(path)
+        && !crate::cli::lokma_start::runs_only_compiled_code()
     {
         return None;
     }

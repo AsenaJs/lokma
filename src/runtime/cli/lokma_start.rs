@@ -3,6 +3,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use bun_core::{Global, Output};
+use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSValue};
+use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 
 static READS_OPTIONS: AtomicBool = AtomicBool::new(false);
 
@@ -39,8 +41,22 @@ extern "C" fn lokma_command_line_use() {
     HAS_COMMAND_LINE.store(true, Ordering::Relaxed);
 }
 
-/// Ends an executable that is started with `BUN_BE_BUN=1` and whose runtime was cut, so that it cannot be `bun`.
+/// Ends an executable that is started with `BUN_BE_BUN=1` and whose runtime was cut, so that it cannot be `bun`, and one
+/// that runs only what was compiled into it, with the words of an executable that Bun compiled ahead of time: that one
+/// still prints its version. A `fork()` of a file that it does not hold ends here too.
 pub(crate) fn refuse_to_be_bun_without_command_line() {
+    let flags = bun_standalone_graph::Graph::flags_of_executable().unwrap_or_default();
+    let asks_for_version = bun_core::argv()
+        .iter()
+        .nth(1)
+        .is_some_and(|word| matches!(word, b"--version" | b"-v" | b"--revision"));
+    if flags.contains(StandaloneFlags::RUNS_ONLY_COMPILED_CODE) && !asks_for_version {
+        Output::err_generic(
+            "BUN_BE_BUN is set, but this executable doesn't include the Bun command line. Run bun instead.",
+            (),
+        );
+        Global::exit(70);
+    }
     lokma_command_line_use();
     if !HAS_COMMAND_LINE.load(Ordering::Relaxed) {
         Output::err_generic(
@@ -54,4 +70,59 @@ pub(crate) fn refuse_to_be_bun_without_command_line() {
 /// Whether a part of the runtime is gone, which options may need: a cut runtime does not count as trimmed.
 pub(crate) fn is_cut() -> bool {
     bun_removable_features::is_removed(bun_removable_features::Feature::Bundler)
+}
+
+fn has_flag(flag: StandaloneFlags) -> bool {
+    bun_standalone_graph::Graph::get_ref().is_some_and(|graph| graph.flags.contains(flag))
+}
+
+/// Whether this executable was built with `--aot` and loads no code that the build has not put into it.
+pub(crate) fn runs_only_compiled_code() -> bool {
+    has_flag(StandaloneFlags::RUNS_ONLY_COMPILED_CODE)
+}
+
+/// Whether this executable was built with `--no-compile-function-source`.
+pub(crate) fn omits_source_text() -> bool {
+    has_flag(StandaloneFlags::OMITS_SOURCE_TEXT)
+}
+
+/// The error for code from outside in an executable that `runs_only_compiled_code`: a file of code on the disk, or the
+/// code in a `data:` or `blob:` URL other than the main module of a Worker, which `is_main` says. `None` for everything
+/// else.
+pub(crate) fn refusal_of_code_from_outside(
+    global: &JSGlobalObject,
+    code: bun_jsc::ErrCode,
+    specifier: &bun_core::String,
+    is_main: bool,
+) -> Option<JSValue> {
+    if !runs_only_compiled_code() {
+        return None;
+    }
+    let path = specifier.to_utf8();
+    let path = path.slice();
+    let is_on_disk = path.starts_with(b"/")
+        && !bun_options_types::standalone_path::is_bun_standalone_file_path(path);
+    let is_url_of_code = !is_main && (path.starts_with(b"blob:") || path.starts_with(b"data:"));
+    (is_on_disk || is_url_of_code)
+        .then(|| bun_jsc::module_loader::module_not_compiled_in_error(global, code, specifier))
+}
+
+/// Refuses into `ret`, as `refusal_of_code_from_outside` does, a `data:` or `blob:` URL that says no kind, which is run
+/// as code. `false` for everything else.
+pub(crate) fn refuses_url(
+    global: &JSGlobalObject,
+    specifier: &bun_core::String,
+    is_main: bool,
+    ret: &mut ErrorableResolvedSource,
+) -> bool {
+    let name = specifier.to_utf8();
+    if !name.slice().starts_with(b"data:") && !name.slice().starts_with(b"blob:") {
+        return false;
+    }
+    let code = bun_jsc::ErrCode::ERR_MODULE_NOT_FOUND;
+    let refusal = refusal_of_code_from_outside(global, code, specifier, is_main);
+    if let Some(error) = refusal {
+        *ret = ErrorableResolvedSource::err(error);
+    }
+    refusal.is_some()
 }
