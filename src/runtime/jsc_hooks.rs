@@ -1302,6 +1302,7 @@ fn parse_worker_exec_argv_flags(
         let words: Vec<&[u8]> = words.iter().map(|word| word.as_bytes()).collect();
         crate::cli::startup_options::warn_of_ignored_options(&words);
     }
+    crate::cli::lokma_start::warn_of_options_of_worker(exec_argv);
     for arg in exec_argv {
         let owned = arg.to_owned_slice_z();
         let bytes = owned.as_bytes();
@@ -2315,7 +2316,9 @@ fn transpile_source_code_of_any_provenance<const DATA_ONLY: bool>(
                     let already_bundled = core::mem::take(&mut parse_result.already_bundled);
                     let is_commonjs_module = already_bundled.is_common_js();
                     let bytecode_cache = Bytecode::owned(already_bundled.into_bytecode());
-                    jsc_vm.source_mappings.put_bundled_file(path.text, &source.contents);
+                    jsc_vm
+                        .source_mappings
+                        .put_bundled_file(path.text, &source.contents);
                     return Ok(ResolvedSource {
                         source_code: bun_core::String::clone_latin1(&source.contents),
                         source_url: input_specifier.create_if_different(path.text),
@@ -3670,7 +3673,12 @@ fn loader_refusal_error<const DATA_ONLY: bool>(
     lr: &LoaderResult<'_>,
     log: &mut bun_ast::Log,
 ) -> Option<JSValue> {
-    if let Some(refusal) = crate::lokma_strict::refusal_of_script_from_disk(global, loader, lr.path.text, lr.virtual_source.is_some()) {
+    if let Some(refusal) = crate::lokma_strict::refusal_of_script_from_disk(
+        global,
+        loader,
+        lr.path.text,
+        lr.virtual_source.is_some(),
+    ) {
         return Some(refusal);
     }
     let refusal = refusal_of_what_loading_gives::<DATA_ONLY>(
@@ -3800,7 +3808,11 @@ pub(crate) extern "C" fn Bun__transpileFile(
                 DataFileLoaders,
                 Throw,
                 {
-                    if let Some(loaded) = crate::lokma_data_files::load(specifier) {
+                    if let Some(loaded) = crate::lokma_data_files::load(
+                        specifier,
+                        type_attribute,
+                        force_loader_from_api_u8(force_loader),
+                    ) {
                         *ret = loaded;
                         return ptr::null_mut();
                     }
@@ -3946,13 +3958,12 @@ fn transpile_file<const DATA_ONLY: bool>(
 
     #[cfg(not(bun_no_code_tools))]
     if !DATA_ONLY && lr.virtual_source.is_none() {
-        stand_in = crate::defer_require::stand_in_of(jsc_vm, lr.path.text).map(|code| {
-            bun_ast::Source {
+        stand_in =
+            crate::defer_require::stand_in_of(jsc_vm, lr.path.text).map(|code| bun_ast::Source {
                 path: Fs::Path::init(lr.path.text),
                 contents: std::borrow::Cow::Owned(code),
                 ..Default::default()
-            }
-        });
+            });
         lr.virtual_source = stand_in.as_ref();
     }
 

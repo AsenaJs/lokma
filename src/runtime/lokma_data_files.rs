@@ -1,22 +1,144 @@
 //! JSON from disk in a program that was cut without its transpiler. `require(path)` of a file of settings loads data and no
 //! code, so it is no part of the promise that `--sealed` makes. The engine parses the text.
 
+use bun_ast::Loader;
+use bun_core::strings;
 use bun_jsc::resolved_source::Tag;
 use bun_jsc::{ErrorableResolvedSource, ResolvedSource};
 
-/// The module for the JSON file at the absolute path `specifier`. None for any other file and for one that cannot be read.
-pub(crate) fn load(specifier: &bun_core::String) -> Option<ErrorableResolvedSource> {
-    let path = specifier.to_utf8();
-    let path = path.slice();
-    if !path.starts_with(b"/") || !path.ends_with(b".json") {
+/// The module for the JSON file at the absolute path `specifier`, with or without a query behind it. None for any other file,
+/// for one that cannot be read, and if the program asks for something else than its data: `type` is what an import has in
+/// `with`, `loader` what it is forced to.
+pub(crate) fn load(
+    specifier: &bun_core::String,
+    r#type: Option<&bun_core::String>,
+    loader: Option<Loader>,
+) -> Option<ErrorableResolvedSource> {
+    let specifier_utf8 = specifier.to_utf8();
+    let path = specifier_utf8.slice();
+    let path = strings::split_once_char(path, b'?').map_or(path, |(path, _)| path);
+    if !path.starts_with(b"/") {
+        return None;
+    }
+    let loader = match (r#type, loader) {
+        (Some(r#type), _) => match r#type.to_utf8().slice() {
+            b"json" => Loader::Json,
+            b"jsonc" => Loader::Jsonc,
+            _ => return None,
+        },
+        (None, Some(loader)) => loader,
+        (None, None) => loader_of_name(bun_paths::basename(path))?,
+    };
+    if !matches!(loader, Loader::Json | Loader::Jsonc) {
         return None;
     }
     let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
-    let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
+    let mut text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text).to_vec();
+    if loader == Loader::Jsonc && !blank_comments(&mut text) {
+        return None;
+    }
     Some(ErrorableResolvedSource::ok(ResolvedSource {
-        source_code: bun_core::String::clone_utf8(text),
+        source_code: bun_core::String::clone_utf8(&text),
         source_url: specifier.clone(),
         tag: Tag::JsonForObjectLoader,
         ..Default::default()
     }))
+}
+
+/// What [`crate::jsc_hooks::loader_for_path`] says about a name that ends in `.json` or `.jsonc`, and `bun.lock`.
+fn loader_of_name(name: &[u8]) -> Option<Loader> {
+    let is_config = name.starts_with(b"tsconfig.") || name.starts_with(b"jsconfig.");
+    match name {
+        b"package.json" | b"bun.lock" => Some(Loader::Jsonc),
+        _ if name.ends_with(b".jsonc") => Some(Loader::Jsonc),
+        _ if !name.ends_with(b".json") => None,
+        _ if is_config => Some(Loader::Jsonc),
+        _ => Some(Loader::Json),
+    }
+}
+
+/// Puts blanks in the place of the comments of JSONC and of the commas behind a last member, so that what is left is JSON.
+/// False if there is more that only the parser of JSONC takes: text in single quotes, or no value at all.
+fn blank_comments(text: &mut [u8]) -> bool {
+    let mut comma = None;
+    let mut has_value = false;
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        let rest = &text[at..];
+        let comment = match rest {
+            [b'/', b'/', ..] => Some(strings::index_of_any(rest, b"\r\n").unwrap_or(rest.len())),
+            [b'/', b'*', ..] => match strings::index_of(&rest[2..], b"*/") {
+                Some(end) => Some(end + 4),
+                None => return false,
+            },
+            _ => None,
+        };
+        if let Some(length) = comment {
+            for byte in &mut text[at..at + length] {
+                if !matches!(byte, b'\r' | b'\n') {
+                    *byte = b' ';
+                }
+            }
+            at += length;
+            continue;
+        }
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => {}
+            b'\'' => return false,
+            b'"' => {
+                at += 1;
+                while let Some(&byte) = text.get(at)
+                    && byte != b'"'
+                {
+                    at += 1 + usize::from(byte == b'\\');
+                }
+            }
+            b'}' | b']' => {
+                if let Some(comma) = comma {
+                    text[comma] = b' ';
+                }
+            }
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            comma = (byte == b',').then_some(at);
+            has_value = true;
+        }
+        at += 1;
+    }
+    has_value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_with_comments_becomes_json() {
+        for (text, expected) in [
+            (r#"{"a":1}"#, Some(r#"{"a":1}"#)),
+            ("{\"a\":1, // one\n}", Some("{\"a\":1         \n}")),
+            (r#"{/*x*/"a":[1,2,],}"#, Some(r#"{     "a":[1,2 ] }"#)),
+            (r#"{"a":"//\",}/*"}"#, Some(r#"{"a":"//\",}/*"}"#)),
+            ("[1]//", Some("[1]  ")),
+            ("{'a':1}", None),
+            ("[1]/*", None),
+            (" // one", None),
+            ("", None),
+        ] {
+            let mut bytes = text.as_bytes().to_vec();
+            let is_json = blank_comments(&mut bytes);
+            let left = is_json.then(|| String::from_utf8(bytes).unwrap());
+            assert_eq!(left.as_deref(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_file_says_whether_it_has_comments() {
+        assert_eq!(loader_of_name(b"a.json"), Some(Loader::Json));
+        assert_eq!(loader_of_name(b"tsconfig.base.json"), Some(Loader::Jsonc));
+        assert_eq!(loader_of_name(b"package.json"), Some(Loader::Jsonc));
+        assert_eq!(loader_of_name(b"a.jsonc"), Some(Loader::Jsonc));
+        assert_eq!(loader_of_name(b"a.toml"), None);
+    }
 }

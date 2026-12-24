@@ -104,12 +104,36 @@ fn name_of_export(member: &[u8]) -> Option<&[u8]> {
     (!name.is_empty() && name != b"__esModule" && name.iter().all(is_name)).then_some(name)
 }
 
+/// The beginning of a method, a getter or a setter of a class as in its text, without what only its body needs, and its
+/// name.
+fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let (mut head, mut rest) = (Vec::new(), member);
+    for word in [&b"static "[..], b"get ", b"set "] {
+        if let Some(behind) = rest.strip_prefix(word) {
+            head.extend_from_slice(word);
+            rest = behind;
+        }
+    }
+    if rest.starts_with(b"async*") {
+        rest = &rest[5..];
+    }
+    let name = name_of_export(rest)?;
+    head.extend_from_slice(name);
+    head.extend_from_slice(match head.windows(4).any(|word| word == b"set ") {
+        true => b"(_)",
+        false => b"()",
+    });
+    Some((head, name))
+}
+
 impl Builtin {
     /// The text with the pieces and the members that stay. An export that is left out throws an error with its name when it is
-    /// read, because native code can take one by a name that the build does not see.
+    /// read, and a method of a class when it is called: a program or native code can take one by a name that the build does
+    /// not see.
     fn text(&self, lives: &[bool]) -> Vec<u8> {
         let mut text = self.open.to_vec();
         let mut has_missing_export = false;
+        let mut has_missing_method = false;
         for piece in &self.pieces {
             if let Some(((_, declaring), names)) = piece.hidden.split_last() {
                 let is_there = |nodes: &[u32]| nodes.iter().any(|&node| lives[node as usize]);
@@ -132,11 +156,14 @@ impl Builtin {
             let holds_exports = self.is_module && *piece.separator == *b",";
             let mut is_first = true;
             for (node, member) in &piece.members {
-                let name = match lives[*node] {
+                let stub = match lives[*node] {
                     true => None,
-                    false if !holds_exports => continue,
-                    false => match name_of_export(member) {
-                        Some(name) => Some(name),
+                    false if holds_exports => match name_of_export(member) {
+                        Some(name) => Some(([b"get ", name, b"()"].concat(), name)),
+                        None => continue,
+                    },
+                    false => match head_of_method(member) {
+                        Some(stub) => Some(stub),
                         None => continue,
                     },
                 };
@@ -144,16 +171,23 @@ impl Builtin {
                     text.extend_from_slice(&piece.separator);
                 }
                 is_first = false;
-                let Some(name) = name else {
+                let Some((head, name)) = stub else {
                     text.extend_from_slice(member);
                     continue;
                 };
-                has_missing_export = true;
-                text.extend_from_slice(b"get ");
-                text.extend_from_slice(name);
-                text.extend_from_slice(b"(){return $leftOut(\"");
-                text.extend_from_slice(name);
-                text.extend_from_slice(b"\")}");
+                let function = match holds_exports {
+                    true => {
+                        has_missing_export = true;
+                        &b"$leftOut"[..]
+                    }
+                    false => {
+                        has_missing_method = true;
+                        b"$leftOutMethod"
+                    }
+                };
+                for part in [&head, &b"{return "[..], function, b"(\"", name, b"\")}"] {
+                    text.extend_from_slice(part);
+                }
             }
             text.extend_from_slice(&piece.end);
             text.push(b'\n');
@@ -166,6 +200,15 @@ impl Builtin {
             );
             text.extend_from_slice(&self.name);
             text.extend_from_slice(b":\"+name)}\n");
+        }
+        if has_missing_method {
+            text.extend_from_slice(
+                b"function $leftOutMethod(name){throw new TypeError(name+\" of ",
+            );
+            text.extend_from_slice(&self.name);
+            text.extend_from_slice(
+                b" was left out of this executable. To keep it, build with --keep=w:\"+name)}\n",
+            );
         }
         text.extend_from_slice(&self.close);
         text
@@ -1002,6 +1045,53 @@ pub(crate) mod tests {
                 "{member}"
             );
         }
+    }
+
+    #[test]
+    fn a_method_that_is_left_out_says_its_name() {
+        for (member, stub) in [
+            ("run(store){return 1}", "run()"),
+            ("async*glob(){}", "glob()"),
+            ("async *glob(){}", "glob()"),
+            ("async close(){}", "close()"),
+            ("static bind(fn){}", "static bind()"),
+            ("get size(){return 1}", "get size()"),
+            ("static get size(){return 1}", "static get size()"),
+            ("set size(to){}", "set size(_)"),
+            ("get(key){}", "get()"),
+            ("set(key){}", "set()"),
+        ] {
+            let (head, _) = head_of_method(member.as_bytes()).unwrap();
+            assert_eq!(String::from_utf8(head).unwrap(), stub, "{member}");
+        }
+        assert!(head_of_method(b"[Symbol.iterator](){}").is_none());
+
+        let builtin = Builtin {
+            is_module: true,
+            name: Box::from(*b"node:some"),
+            node: 0,
+            table: 0,
+            row: 0,
+            open: Box::from(*b"(function(){"),
+            close: Box::from(*b"})"),
+            pieces: vec![Piece {
+                node: 0,
+                text: Box::from(*b"class A{\n"),
+                members: vec![
+                    (0, Box::from(*b"stays(){}")),
+                    (1, Box::from(*b"static async goes(a){a}")),
+                ],
+                separator: Box::from(*b"\n"),
+                end: Box::from(*b"}"),
+                hidden: Vec::new(),
+            }],
+        };
+        assert_eq!(
+            String::from_utf8(builtin.text(&[true, false])).unwrap(),
+            "(function(){class A{\nstays(){}\nstatic goes(){return $leftOutMethod(\"goes\")}}\n\
+             function $leftOutMethod(name){throw new TypeError(name+\" of node:some was left out of this executable. To \
+             keep it, build with --keep=w:\"+name)}\n})"
+        );
     }
 
     #[test]

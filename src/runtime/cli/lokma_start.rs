@@ -80,6 +80,27 @@ pub(crate) fn is_cut() -> bool {
     bun_removable_features::is_removed(bun_removable_features::Feature::Bundler)
 }
 
+/// Says which of the `execArgv` of a Worker do nothing after a cut, which always leaves out `Bun__preExecutionBootstrap`.
+/// `startup_options::warn_of_ignored_options` does it for a runtime that was trimmed, with the parser of options.
+pub(crate) fn warn_of_options_of_worker(options: &[bun_core::SharedString]) {
+    if !is_cut() {
+        return;
+    }
+    for option in options {
+        let option = option.to_owned_slice_z();
+        let option = option.as_bytes();
+        if bun_core::is_bootstrap_flag(option)
+            && !bun_core::is_stack_trace_limit_flag(option)
+            && !option.starts_with(b"--trace-env-native-stack")
+        {
+            bun_core::warn!(
+                "{} is ignored by this executable, because the part that reads it was left out. To keep it, build with --no-cut",
+                bstr::BStr::new(option)
+            );
+        }
+    }
+}
+
 fn has_flag(flag: StandaloneFlags) -> bool {
     bun_standalone_graph::Graph::get_ref().is_some_and(|graph| graph.flags.contains(flag))
 }

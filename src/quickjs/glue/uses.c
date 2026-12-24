@@ -538,6 +538,19 @@ static void uses_note_options(UsesReader *reader, UsesValue function, UsesValue 
     reader->options[reader->option_count++] = (UsesOptions){ reader->here, function.index, value };
 }
 
+/// `Bun.serve.apply(…)` and its kin hand over options that are not followed.
+static void uses_note_borrowed_options(UsesReader *reader, UsesValue function)
+{
+    static const char *const names[] = { "apply", "call", "bind" };
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED)
+        return;
+    const UsesPath *path = &reader->paths[function.index];
+    UsesValue holder = uses_path(path->parent);
+    for (size_t i = 0; uses_takes_options(reader, holder) && i < countof(names); i++)
+        if (uses_atom_is(reader->ctx, path->name, names[i]))
+            uses_note_options(reader, holder, uses_other());
+}
+
 static UsesValue uses_text(UsesReader *reader, JSAtom atom)
 {
     if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
@@ -801,6 +814,7 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
     UsesReader *reader = walk->reader;
     UsesFrame *called = function.kind == USES_FUNCTION ? reader->frames[function.index] : NULL;
     bool takes_options = uses_takes_options(reader, function);
+    uses_note_borrowed_options(reader, function);
     UsesValue value = uses_plain();
     int language = -1;
     int method = uses_method_of(reader, function);
@@ -1260,6 +1274,9 @@ static bool uses_step(UsesWalk *walk, int position)
         object = uses_pop(walk);
         value = uses_pop(walk);
         uses_let_go_of_function(reader, value);
+        if (uses_takes_options(reader, value))
+            uses_note_options(reader, value, uses_other());
+        uses_note_borrowed_options(reader, value);
         uses_call_method(walk, object, value);
         uses_call(reader, value, uses_other());
         uses_ask_for_locales(reader, value, (UsesArguments){ 0 }, true);
@@ -1603,6 +1620,10 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         if (i >= USES_FIRST_NAMED && reader->paths[i].is_whole && (uses_is_require(reader, i) || uses_hands_out_modules(reader, i))) {
             reader->uses_any_module = true;
             uses_note_first(&reader->any_module_at, reader->paths[i].whole_at);
+        }
+        if (reader->paths[i].is_whole && uses_takes_options(reader, uses_path(i))) {
+            reader->here = reader->paths[i].whole_at;
+            uses_note_options(reader, uses_path(i), uses_other());
         }
         if (!reader->paths[i].is_read && !reader->paths[i].is_whole && !reader->paths[i].is_called)
             continue;
