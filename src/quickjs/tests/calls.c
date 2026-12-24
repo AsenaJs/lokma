@@ -152,6 +152,10 @@ static void each_call_takes_its_way(void)
     CHECK(takes(LARGE, "const once = n => { let a, b, c, d, e, f, g, h, i, j, k, l, m, o, p; return n; }") >= 100);
     CHECK(takes(ENGINE, "const once = n => Math.imul(n, 2)") >= 100);
     CHECK(takes(OTHER, "const once = n => Math.imul(n, 2)") == 0);
+    CHECK(takes(SMALL, "const o = { get x() { return 1; } }, once = n => o.x") >= 200);
+    CHECK(takes(SMALL, "class C { get x() { return 1; } set x(v) {} } const o = new C(), once = n => { o.x = o.x; }") >= 300);
+    CHECK(takes(SMALL, "class C { get length() { return 1; } } const o = new C(), once = n => o.length") >= 200);
+    CHECK(takes(SMALL, "const k = Symbol(), o = { get [k]() { return 1; } }, once = n => o[k]") >= 200);
     CHECK(takes(OTHER, "const f = a => a, once = n => f(n, n)") >= 100);
     CHECK(takes(OTHER, "const f = (a => a).bind(null), once = n => f(n)") >= 100);
     CHECK(takes(ANSWER, "const o = {}, { getPrototypeOf: of } = Object, r = { of }, once = n => r.of(o)") == 0);

@@ -302,6 +302,30 @@ static void the_machine_code_asks_the_table(void)
     js("delete globalThis.kinds; delete globalThis.read; delete globalThis.pick; delete globalThis.knows");
 }
 
+/// The same for a getter behind a key, which only C asks for: the entry leads to the pair beside it, and one is made for a name that nobody has.
+static void a_getter_behind_a_key_is_in_the_table(void)
+{
+    js("globalThis.above = { get one() { return 1 }, get two() { return 2 } }; globalThis.below = Object.create(above); globalThis.pick = (o, k) => o[k]; globalThis.knows = (o, k) => k in o; undefined");
+    CHECK(holds("for (let i = 0; i < 8; i++) if (!knows(below, 'one') || pick(below, 'one') !== 1 || pick(below, 'two') !== 2) throw i; true"));
+    JSObject *object = JS_VALUE_GET_OBJ(lk_decode(js("below"))), *holder = object->shape->proto;
+    JSAtom one = JS_NewAtom(ctx, "one"), none = JS_NewAtom(ctx, "nobody has this name");
+    T2Known *known = (T2Known *)t2_look(rt, object->shape, t2_key(rt->atom_array[one], T2_GETTER));
+    CHECK(known && known->holder == holder);
+    if (known) {
+        uint32_t offset = known->offset;
+        known->offset += sizeof(JSProperty);
+        CHECK(holds("pick(below, 'one') === 2"));
+        t2_forget(rt, false);
+        t2_learn(rt, object->shape, t2_key(rt->atom_array[none], T2_GETTER), holder, offset, none);
+        CHECK(holds("knows(below, 'nobody has this name')"));
+        t2_forget(rt, false);
+        CHECK(holds("pick(below, 'one') === 1 && !knows(below, 'nobody has this name')"));
+    }
+    JS_FreeAtom(ctx, one);
+    JS_FreeAtom(ctx, none);
+    js("delete globalThis.above; delete globalThis.below; delete globalThis.pick; delete globalThis.knows");
+}
+
 static const T2Code *code_of(const char *function)
 {
     return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
@@ -844,6 +868,7 @@ RUN_TESTS(
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },
     { "the machine code asks the table", the_machine_code_asks_the_table },
+    { "a getter behind a key is in the table", a_getter_behind_a_key_is_in_the_table },
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },

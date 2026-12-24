@@ -40,14 +40,15 @@ typedef struct T2Way {
 /// all places share. `key` is the address of the name, NULL if it is a number. After `patience` answers from the table the shape
 /// of that moment takes the place.
 /// A literal keeps the shape that it ends with, and `offset` is the number of its properties. For the definitions of a literal
-/// `back` is the distance to its place, `ends` marks the last one.
+/// `back` is the distance to its place, `ends` marks the last one. `is_accessor` marks a place that has found a getter or a setter.
 typedef struct T2IC {
     T2Way way;
     const uint8_t *pc;
     void *key;
     JSAtom atom;
     uint8_t patience;
-    bool ends;
+    bool ends : 1;
+    bool is_accessor : 1;
     uint16_t back;
 } T2IC;
 #define T2_PATIENCE 100

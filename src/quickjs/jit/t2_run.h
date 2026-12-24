@@ -258,6 +258,7 @@ static void t2_empty_known(JSRuntime *rt, T2Known *known)
 static bool t2_close_looks(JSRuntime *rt, bool gives_back);
 static void t2_open_looks(JSRuntime *rt);
 static no_inline bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret);
+static no_inline int t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);
 
 /// Empties the caches before a full collection, or those that depend on a prototype when one changes. Emptying can free a prototype,
 /// and with it any function. So each one is held for as long as its caches are looked at, and the list is taken apart and put
@@ -382,20 +383,12 @@ static JSValue *t2_find(JSObject *p, JSAtom atom, JSObject **holder, uint32_t *o
 static JSValue t2_no_value = { { .uint64 = 0 }, JS_TAG_UNDEFINED };
 static JSObject t2_nothing = { .prop = (JSProperty *)&t2_no_value };
 
-/// The value of an ordinary property, by the table or by looking for it. `way` gets the holder and the offset. NULL if only the
-/// general way can tell.
-static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *key, T2Way *way, bool learns)
+/// The value of an ordinary property that the table does not know. `way` gets the holder and the offset. NULL if only the general way can tell.
+static JSValue *t2_find_unknown(JSContext *ctx, JSObject *p, JSAtom atom, void *key, T2Way *way, bool learns)
 {
-    JSRuntime *rt = ctx->rt;
-    const T2Known *known = t2_look(rt, p->shape, key);
     bool is_absent;
-
-    if (known) {
-        way->holder = known->holder;
-        way->offset = known->offset;
-        return t2_found(way, p);
-    }
     JSValue *found = t2_find(p, atom, &way->holder, &way->offset, &is_absent);
+
     if (!found) {
         if (!is_absent)
             return NULL;
@@ -405,8 +398,20 @@ static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *k
         atom |= T2_ABSENT;
     }
     if (learns)
-        t2_learn(rt, p->shape, key, way->holder, way->offset, atom);
+        t2_learn(ctx->rt, p->shape, key, way->holder, way->offset, atom);
     return found;
+}
+
+/// The same by the table or by looking for it.
+static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *key, T2Way *way, bool learns)
+{
+    const T2Known *known = t2_look(ctx->rt, p->shape, key);
+
+    if (!known)
+        return t2_find_unknown(ctx, p, atom, key, way, learns);
+    way->holder = known->holder;
+    way->offset = known->offset;
+    return t2_found(way, p);
 }
 
 /// JS_GetProperty() for a name that C asks of ever the same kinds of objects: what the chain has or has not comes from the table, a
@@ -422,30 +427,62 @@ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name)
     return JS_GetPropertyInternal(ctx, object, name, object, false);
 }
 
-/// The getter that a read finds, NULL if there is something else. It is read from its place each time: a script can replace it, and
-/// the shape stays the same.
-static JSProperty *t2_find_getter(JSContext *ctx, JSObject *p, JSAtom atom, void *key, bool learns)
+/// The getter and the setter that the table knows for a name, or NULL. They are read where they lie each time: a script can put others there,
+/// and the shape stays the same.
+static JSProperty *t2_known_pair(JSRuntime *rt, JSObject *p, void *name)
 {
-    JSRuntime *rt = ctx->rt;
-    const T2Known *known = t2_look(rt, p->shape, key);
+    const T2Known *known = t2_look(rt, p->shape, t2_key(name, T2_GETTER));
+    return known ? (JSProperty *)t2_found_at(known->holder, known->offset, p) : NULL;
+}
+
+/// The same for a name that the table does not know, NULL if there is something else.
+static JSProperty *t2_find_pair(JSContext *ctx, JSObject *p, JSAtom atom, void *name)
+{
     JSObject *start = p;
 
-    if (known)
-        return (JSProperty *)t2_found_at(known->holder, known->offset, p);
-    if (!learns)
-        return NULL;
     for (;;) {
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, p, atom);
         if (prs) {
             if ((prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
                 return NULL;
-            t2_learn(rt, start->shape, key, p == start ? NULL : p, (char *)pr - (char *)p->prop, atom);
+            t2_learn(ctx->rt, start->shape, t2_key(name, T2_GETTER), p == start ? NULL : p, (char *)pr - (char *)p->prop, atom);
             return pr;
         }
         if (!t2_passes_names(p) || !(p = p->shape->proto))
             return NULL;
     }
+}
+
+/// What lies behind a name: a value, as t2_find_shared() says it, or NULL and in `pair` a getter and a setter. Both are NULL if only the general
+/// way can tell. The table knows one of them at most.
+static JSValue *t2_find_any(JSContext *ctx, JSObject *p, JSAtom atom, void *name, T2Way *way, bool learns, JSProperty **pair)
+{
+    const T2Known *known = t2_look(ctx->rt, p->shape, name);
+    JSValue *found;
+
+    *pair = NULL;
+    if (known) {
+        way->holder = known->holder;
+        way->offset = known->offset;
+        return t2_found(way, p);
+    }
+    *pair = t2_known_pair(ctx->rt, p, name);
+    if (*pair)
+        return NULL;
+    found = t2_find_unknown(ctx, p, atom, name, way, learns);
+    if (!found)
+        *pair = t2_find_pair(ctx, p, atom, name);
+    return found;
+}
+
+/// What the getter of `pair` returns, which is called like a method. Takes over `object`.
+static JSValue t2_call_getter(JSContext *ctx, JSStackFrame *sf, JSValue object, const JSProperty *pair, const uint8_t *pc)
+{
+    JSValue call[2] = { object, js_dup(JS_MKPTR(JS_TAG_OBJECT, pair->u.getset.getter)) };
+
+    t2_far_call_method(ctx, sf, call + 2, 0, pc);
+    return call[0];
 }
 
 static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, T2IC *ic)
@@ -456,21 +493,17 @@ static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueCo
     sf->cur_pc = (uint8_t *)ic->pc;
     if (tag == JS_TAG_OBJECT && ic->key) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
-        void *key = t2_key(ic->key, T2_GETTER);
+        JSProperty *pair;
         bool wants = t2_wants_way(ic);
-        JSProperty *getter = t2_find_getter(ctx, p, ic->atom, key, false);
-        if (!getter) {
-            JSValue *found = t2_find_shared(ctx, p, ic->atom, ic->key, &way, !wants);
-            if (found) {
-                if (wants)
-                    t2_place_way(ctx->rt, ic, p->shape, way.holder, NULL, way.offset);
-                return js_dup(*found);
-            }
-            getter = t2_find_getter(ctx, p, ic->atom, key, true);
+        JSValue *found = t2_find_any(ctx, p, ic->atom, ic->key, &way, !wants, &pair);
+        if (found) {
+            if (wants)
+                t2_place_way(ctx->rt, ic, p->shape, way.holder, NULL, way.offset);
+            return js_dup(*found);
         }
-        if (getter) {
-            JSObject *function = getter->u.getset.getter;
-            return function ? JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, function)), object, 0, NULL) : JS_UNDEFINED;
+        if (pair) {
+            ic->is_accessor = pair->u.getset.getter != NULL;
+            return ic->is_accessor ? t2_call_getter(ctx, sf, js_dup(object), pair, ic->pc) : JS_UNDEFINED;
         }
     } else if ((tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE) && ic->key && ic->atom != JS_ATOM_length) {
         JSObject *texts = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
@@ -585,6 +618,12 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
             old = js_dup_shape(p->shape);
             js_dup(object);
         }
+        if (!old && ic && kind == T2_WRITE && (prs ? (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET : p->shape->is_hashed && !p->is_prototype)) {
+            const JSProperty *pair = t2_known_pair(rt, p, name);
+            if (!pair)
+                pair = t2_find_pair(ctx, p, atom, name);
+            ic->is_accessor = pair && pair->u.getset.setter;
+        }
     }
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
     if (old) {
@@ -698,11 +737,11 @@ static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
         return JS_UNDEFINED;
     JSAtom atom = t2_name_of_key(ctx, key);
     if (T2_TAG(object) == JS_TAG_OBJECT && atom != JS_ATOM_NULL) {
-        JSObject *p = JS_VALUE_GET_OBJ(object);
+        JSProperty *pair;
         T2Way way;
-        JSValue *found = t2_find_shared(ctx, p, atom, JS_VALUE_GET_PTR(key), &way, true);
-        if (found) {
-            JSValue v = js_dup(*found);
+        JSValue *found = t2_find_any(ctx, JS_VALUE_GET_OBJ(object), atom, JS_VALUE_GET_PTR(key), &way, true, &pair);
+        if (found || (pair && pair->u.getset.getter)) {
+            JSValue v = found ? js_dup(*found) : t2_call_getter(ctx, sf, js_dup(object), pair, pc);
             if (x & T2_X_OWNS_B)
                 JS_FreeValue(ctx, key);
             return v;
@@ -1048,40 +1087,63 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
     return js_for_of_next(ctx, sp, offset);
 }
 
+/// The pair that a place finds which has found one before. If the table knows none for this object, the place forgets that it had one.
+static inline JSProperty *t2_pair_again(JSRuntime *rt, JSValueConst object, T2IC *ic)
+{
+    JSProperty *pair = T2_TAG(object) == JS_TAG_OBJECT ? t2_known_pair(rt, JS_VALUE_GET_OBJ(object), ic->key) : NULL;
+    ic->is_accessor = pair != NULL;
+    return pair;
+}
+
 /// The first of the long ways of the operations, `t2_far_…`. Each stores its result itself and returns whether there was an
 /// exception. An operand that is not taken over is held all the same: a getter could change the variable that it was read from.
 static no_inline void t2_free(JSContext *ctx, JSValue v) { js_free_value_rt(ctx->rt, v); }
 
-static no_inline int t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *object, JSValue *to, T2IC *ic)
+/// Takes over the count of `object`.
+static inline __attribute__((always_inline)) int t2_get_any(JSContext *ctx, JSStackFrame *sf, JSValue object, JSValue *to, T2IC *ic)
 {
-    JSValue held = js_dup(*object), v = t2_get_slow(ctx, sf, held, ic);
-    JS_FreeValue(ctx, held);
+    const JSProperty *pair = unlikely(ic->is_accessor) ? t2_pair_again(ctx->rt, object, ic) : NULL;
+    JSValue v;
+
+    if (pair && pair->u.getset.getter) {
+        v = t2_call_getter(ctx, sf, object, pair, ic->pc);
+    } else {
+        v = t2_get_slow(ctx, sf, object, ic);
+        JS_FreeValue(ctx, object);
+    }
     if (unlikely(JS_IsException(v)))
         return 1;
     *to = v;
     return 0;
+}
+static no_inline int t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *object, JSValue *to, T2IC *ic)
+{
+    return t2_get_any(ctx, sf, js_dup(*object), to, ic);
 }
 static no_inline int t2_far_get_free(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic)
 {
-    JSValue object = *at, v = t2_get_slow(ctx, sf, object, ic);
-    JS_FreeValue(ctx, object);
-    if (unlikely(JS_IsException(v)))
-        return 1;
-    *to = v;
-    return 0;
+    return t2_get_any(ctx, sf, *at, to, ic);
 }
 static no_inline int t2_far_length(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic, bool frees)
 {
-    JSValue object = frees ? *at : js_dup(*at), v = T2_TAG(object) == JS_TAG_STRING ? js_int32(JS_VALUE_GET_STRING(object)->len) : t2_get_slow(ctx, sf, object, ic);
+    JSValue object = frees ? *at : js_dup(*at);
+    if (T2_TAG(object) != JS_TAG_STRING)
+        return t2_far_get_free(ctx, sf, &object, to, ic);
+    *to = js_int32(JS_VALUE_GET_STRING(object)->len);
     JS_FreeValue(ctx, object);
-    if (unlikely(JS_IsException(v)))
-        return 1;
-    *to = v;
     return 0;
 }
 static no_inline int t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *value, T2IC *ic, bool frees)
 {
     JSValue object = *at;
+    const JSProperty *pair = unlikely(ic->is_accessor) ? t2_pair_again(ctx->rt, object, ic) : NULL;
+    if (pair && pair->u.getset.setter) {
+        JSValue call[3] = { frees ? object : js_dup(object), js_dup(JS_MKPTR(JS_TAG_OBJECT, pair->u.getset.setter)), *value };
+        if (t2_far_call_method(ctx, sf, call + 2, 1, ic->pc))
+            return 1;
+        JS_FreeValue(ctx, call[0]);
+        return 0;
+    }
     int r = t2_set_slow(ctx, sf, object, *value, ic, T2_WRITE);
     if (frees)
         JS_FreeValue(ctx, object);
@@ -2169,14 +2231,15 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
 {
     JSValue left = *key, right = *object;
     JSAtom atom = t2_name_of_key(ctx, left);
+    JSProperty *accessor = NULL;
     T2Way way;
-    JSValue *found = T2_TAG(right) != JS_TAG_OBJECT || atom == JS_ATOM_NULL ? NULL : t2_find_shared(ctx, JS_VALUE_GET_OBJ(right), atom, JS_VALUE_GET_PTR(left), &way, true);
-    if (found) {
+    JSValue *found = T2_TAG(right) != JS_TAG_OBJECT || atom == JS_ATOM_NULL ? NULL : t2_find_any(ctx, JS_VALUE_GET_OBJ(right), atom, JS_VALUE_GET_PTR(left), &way, true, &accessor);
+    if (found || accessor) {
         if (x & T2_X_OWNS_A)
             JS_FreeValue(ctx, left);
         if (x & T2_X_OWNS_B)
             JS_FreeValue(ctx, right);
-        return way.holder != &t2_nothing;
+        return accessor || way.holder != &t2_nothing;
     }
     JSValue pair[2];
     sf->cur_pc = (uint8_t *)pc;
