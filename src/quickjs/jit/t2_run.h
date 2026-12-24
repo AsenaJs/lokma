@@ -1534,8 +1534,8 @@ static void t2_count_unknown(JSFunctionBytecode *b)
 /// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function
 /// whose name or length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one: false, and nothing has
 /// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there. For the latter the
-/// layout is walked over and copied until the table knows it. When the table hardly ever knows it, because more classes take turns than it has room for, the
-/// method does not wait any more (t2_count_unknown). Of a wide object the copies are so large that they bring the next collection, which empties the table,
+/// layout is walked over and copied until the table knows it. When the table hardly ever knows it, because a collection empties it before a class has its
+/// next turn, the method does not wait any more (t2_count_unknown). Of a wide object the copies are so large that they bring the next collection, which empties the table,
 /// and the next object makes them again. So there a function is bound at once, and that counts as if somebody had asked for it.
 static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
 {
