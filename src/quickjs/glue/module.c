@@ -3451,8 +3451,11 @@ static void module_entry_declined(JSContext *ctx, ModuleState *state, ModuleEntr
     module_string_free(&key);
 }
 
+/// `data` is the address of the entry, the question and the marker of the context whose module it is: a job runs in the context
+/// of whoever settled the promise.
 static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
+    ctx = module_realm_of(data[2]);
     ModuleState *state = module_state(ctx);
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
@@ -3586,10 +3589,12 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
     }
     entry->status = MODULE_FETCHING;
     entry->awaits_factory = is_mock;
-    JSValue data[] = { JS_NewInt64(ctx, (uintptr_t)entry), JS_NewUint32(ctx, entry->question) };
+    JSValue data[] = { JS_NewInt64(ctx, (uintptr_t)entry), JS_NewUint32(ctx, entry->question), module_realm_marker(ctx) };
+    if (JS_IsException(data[2]))
+        abort();
     JSValue handlers[] = {
-        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 2 : 0, 2, vc(data)),
-        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 3 : 1, 2, vc(data)),
+        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 2 : 0, countof(data), vc(data)),
+        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 3 : 1, countof(data), vc(data)),
     };
     if (module_react(ctx, answer, handlers)) {
         entry->addresses_out++;
@@ -3601,8 +3606,8 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
     }
     JS_FreeValue(ctx, handlers[0]);
     JS_FreeValue(ctx, handlers[1]);
-    JS_FreeValue(ctx, data[0]);
-    JS_FreeValue(ctx, data[1]);
+    for (size_t i = 0; i < countof(data); i++)
+        JS_FreeValue(ctx, data[i]);
     JS_FreeValue(ctx, answer);
     return true;
 }

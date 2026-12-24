@@ -494,6 +494,29 @@ static void an_import_of_a_graph_takes_a_turn(void)
     js("delete globalThis.got; delete globalThis.once");
 }
 
+static void an_answer_of_a_plugin_is_for_the_graph_that_asked(void)
+{
+    graphs();
+    has_plugins = true;
+    file("/app/held.mjs", ESM, "export default ModuleGraph.current");
+    js("globalThis.plugin = key => key === '/app/held.mjs' ? new Promise(resolve => { globalThis.answer = resolve }) : undefined");
+    js("globalThis.a = make(); load(a, '/app/held.mjs')");
+    jobs();
+    CHECK(holds("loaded === undefined && typeof answer === 'function'"));
+    js("answer(undefined)");
+    jobs();
+    CHECK(holds("failed === undefined && loaded.default === a"));
+    js("load(make(), '/app/held.mjs')");
+    jobs();
+    js("a = undefined");
+    JS_RunGC(rt);
+    js("answer(undefined)");
+    jobs();
+    CHECK(holds("failed === undefined && loaded.default instanceof ModuleGraph"));
+    has_plugins = false;
+    js("delete globalThis.plugin; delete globalThis.answer");
+}
+
 static void a_disposed_graph_runs_no_deferred_module(void)
 {
     graphs();
@@ -707,6 +730,7 @@ RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
     { "a disposed graph loads nothing", a_disposed_graph_loads_nothing },
     { "an import is the caller's", an_import_is_the_callers },
     { "an import of a graph takes a turn", an_import_of_a_graph_takes_a_turn },
+    { "an answer of a plugin is for the graph that asked", an_answer_of_a_plugin_is_for_the_graph_that_asked },
     { "a disposed graph runs no deferred module", a_disposed_graph_runs_no_deferred_module },
     { "a builtin module is the realm's", a_builtin_module_is_the_realms },
     { "a graph that disposes itself while it loads", a_graph_that_disposes_itself_while_it_loads },
