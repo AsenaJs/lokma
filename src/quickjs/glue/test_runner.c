@@ -3042,17 +3042,6 @@ bool SnapshotFormat__forEachOfCollection(JSContext *ctx, LkValue value, LkValue 
     return true;
 }
 
-bool SnapshotFormat__includes(LkValue list, uint32_t length, LkValue value)
-{
-    const JSObject *array = test_runner_object(lk_decode(list));
-    if (!array || array->class_id != JS_CLASS_ARRAY || !array->fast_array)
-        return false;
-    for (uint32_t i = 0; i < length && i < array->u.array.count; i++)
-        if (lk_peek(array->u.array.u.values[i]) == value)
-            return true;
-    return false;
-}
-
 static LkValue test_runner_builtin_module(JSContext *ctx, const char *name)
 {
     int32_t id = lk_builtin_module_id(name, strlen(name));
