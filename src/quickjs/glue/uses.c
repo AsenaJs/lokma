@@ -1025,7 +1025,7 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_push(walk, uses_plain());
         return true;
     case OP_fclosure:
-        uses_push(walk, uses_function(walk, code->cpool[get_u32(at + 1)]));
+        uses_push(walk, uses_function(walk, code->cpool[get_u32(at + 1) & ~JS_LATE_FUNCTION]));
         return true;
     case OP_fclosure8:
         uses_push(walk, uses_function(walk, code->cpool[at[1]]));

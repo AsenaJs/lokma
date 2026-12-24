@@ -71,6 +71,32 @@ static no_inline __attribute__((cold)) JSValue t2_leave(JSStackFrame *sf, JSValu
     return JS_EXCEPTION;
 }
 
+/// A variable of the function itself that has no value: makes the declared function that it waits for, or throws.
+static no_inline int t2_check_failed(JSContext *ctx, JSStackFrame *sf, int index, JSValue *at, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    if (js_is_late(*at)) {
+        return js_make_late(sf, at) != 0;
+    }
+    JS_ThrowReferenceErrorUninitialized2(sf->t2_caller, t2_code_of(sf), index, false);
+    return 1;
+}
+
+/// The same for a captured variable whose value is only lent.
+static no_inline int t2_lend_late(JSContext *ctx, JSStackFrame *sf, int distance, JSValue *to, const uint8_t *pc)
+{
+    JSVarRef *var_ref = sf->closure_refs[distance / (int)sizeof(JSVarRef *)];
+    sf->cur_pc = (uint8_t *)pc;
+    if (!js_is_late(*var_ref->pvalue)) {
+        JS_ThrowReferenceErrorUninitialized2(ctx, t2_code_of(sf), distance / (int)sizeof(JSVarRef *), true);
+        return 1;
+    }
+    if (js_make_late(var_ref->stack_frame, var_ref->pvalue))
+        return 1;
+    *to = *var_ref->pvalue;
+    return 0;
+}
+
 /// `index` is the number of a variable of the function, or for a captured one the distance of its place in bytes.
 static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc)
 {
@@ -844,7 +870,10 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     ret = t2_go(code, code->start, fp, ctx, sf);
     if (likely(!JS_IsException(ret))) {
         if (unlikely(b->var_ref_count != 0) && t2_has_captured(sf)) {
-            js_leave_with_closures(rt, sf, fp + (borrowed ? arg_count : 0), fp + held);
+            if (unlikely(js_leave_with_closures(rt, sf, fp + (borrowed ? arg_count : 0), fp + held))) {
+                JS_FreeValue(ctx, ret);
+                ret = JS_EXCEPTION;
+            }
         } else {
             #pragma clang loop unroll(disable) vectorize(disable)
             for (i = borrowed ? arg_count : 0; i < held; i++)
@@ -1133,12 +1162,51 @@ static inline __attribute__((always_inline)) int t2_leave_call(JSRuntime *rt, JS
     return JS_IsException(ret);
 }
 
+static bool t2_is_never_written(const JSFunctionBytecode *b, int index);
+
+/// A call of a captured variable whose declared function still waits: machine code does not ask at the read, because the call sees it here. Nothing
+/// else is ever written to such a variable (`is_written`), so the function in it now is the one that was read. One that is written to can hold the
+/// function of the same bytecode out of another call, so it is not looked at.
+static no_inline JSValue t2_make_called(JSContext *ctx, JSValueConst mark)
+{
+    JSStackFrame *sf = ctx->rt->current_stack_frame;
+    const JSFunctionBytecode *b = t2_code_of(sf);
+
+    if (!js_is_late(mark))
+        return JS_ThrowReferenceErrorUninitialized(ctx, JS_ATOM_NULL);
+    for (int i = 0; i < b->closure_var_count; i++) {
+        JSVarRef *var_ref = sf->closure_refs[i];
+        if (b->closure_var[i].var_kind != JS_VAR_LATE || !t2_is_never_written(b, i))
+            continue;
+        if (js_is_late(*var_ref->pvalue)) {
+            if (JS_VALUE_GET_PTR(*var_ref->pvalue) != JS_VALUE_GET_PTR(mark))
+                continue;
+            if (js_make_late(var_ref->stack_frame, var_ref->pvalue))
+                return JS_EXCEPTION;
+        } else if (T2_TAG(*var_ref->pvalue) != JS_TAG_OBJECT || (void *)JS_VALUE_GET_OBJ(*var_ref->pvalue)->u.func.function_bytecode != JS_VALUE_GET_PTR(mark)) {
+            continue;
+        }
+        return js_dup(*var_ref->pvalue);
+    }
+    return JS_ThrowInternalError(ctx, "a declared function is lost");
+}
+
 /// Everything that has no way of its own: no function, no machine code, more arguments than parameters, other classes, an interrupt.
 static no_inline int t2_call_other(JSContext *ctx, JSValue *argv, int argc, bool is_method)
 {
     JSValue func = argv[-1], ret;
     JSValueConst this_obj = is_method ? argv[-2] : JS_UNDEFINED;
 
+    if (unlikely(T2_TAG(func) == JS_TAG_UNINITIALIZED)) {
+        func = argv[-1] = t2_make_called(ctx, func);
+        if (JS_IsException(func)) {
+            argv[-1] = JS_UNDEFINED;
+            for (int i = 0; i < argc; i++)
+                JS_FreeValue(ctx, argv[i]);
+            argv[-1] = JS_EXCEPTION;
+            return 1;
+        }
+    }
     T2_TAKES(OTHER);
     if (likely(T2_TAG(func) == JS_TAG_OBJECT) && likely(--ctx->interrupt_counter > 0)) {
         JSObject *p = JS_VALUE_GET_OBJ(func);
@@ -1214,7 +1282,10 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     at = sf->arg_buf;
     end = at + t2_code_of(sf)->t2->held;
     if (!is_small && unlikely(t2_has_captured(sf))) {
-        js_leave_with_closures(rt, sf, at, end);
+        if (unlikely(js_leave_with_closures(rt, sf, at, end))) {
+            JS_FreeValueRT(rt, ret);
+            ret = JS_EXCEPTION;
+        }
         at = end;
     }
     #pragma clang loop unroll(disable) vectorize(disable)

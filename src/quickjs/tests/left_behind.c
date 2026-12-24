@@ -136,7 +136,8 @@ static void a_ring_beside_one_that_lives_waits(void)
     CHECK(alive == 0);
 }
 
-/// Memory runs out at each place of a call that leaves functions behind. It is refused or right, no count is left over, and what was kept works.
+/// Memory runs out at each place of a call that leaves functions behind. It is refused or right. What was kept works, or says that its neighbour was
+/// never made: those who still wait are made at the return, and there the call ended with the error.
 static void no_memory_in_the_middle(void)
 {
     prepare();
@@ -156,7 +157,7 @@ static void no_memory_in_the_middle(void)
                 CHECK(JS_VALUE_GET_INT(ret) == n);
             }
         }
-        CHECK(holds("kept.every(f => f(3) === 1)"));
+        CHECK(holds("kept.every(f => { try { return f(3) === 1; } catch (error) { return error instanceof ReferenceError; } })"));
     }
     CHECK(refused > 0);
     js("delete globalThis.kept; delete globalThis.work; undefined");

@@ -251,6 +251,12 @@ static int t2_variable_of(T2Builder *t, const uint8_t *pc)
     }
 }
 
+/// Whether the instruction at `pc` puts the mark of a declared function into its variable: it comes directly behind the operation that makes the mark.
+static bool t2_puts_mark(T2Builder *t, const uint8_t *pc)
+{
+    return pc - t->code >= 5 && pc[-5] == OP_fclosure && pc[-1] & 0x80;
+}
+
 static T2Facts t2_flow(T2Builder *t, const uint8_t *pc, T2Facts facts)
 {
     int slot = t2_variable_of(t, pc);
@@ -265,7 +271,7 @@ static T2Facts t2_flow(T2Builder *t, const uint8_t *pc, T2Facts facts)
     case OP_get_loc_check: facts.known |= bit; break;
     case OP_put_loc: case OP_set_loc: case OP_put_loc8: case OP_set_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
     case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: case OP_put_loc_check: case OP_put_loc_check_init:
-        facts.known |= bit;
+        facts.known = t2_puts_mark(t, pc) ? facts.known & ~bit : facts.known | bit;
         facts.empty &= ~bit;
         break;
     default: facts.empty &= ~bit; break;
@@ -426,7 +432,7 @@ static void t2_place(T2Builder *t, int index)
             t2_emit(t, OP_WORD(imm), v->value, v->tag, STACK_AT(index), 0, NULL);
         break;
     case T2_TEXT: t2_emit(t, OP_WORD(string), 0, 0, STACK_AT(index), 0, v->text); break;
-    case T2_LENT: t->words[v->value] = OP_WORD(ref); break;
+    case T2_LENT: t->words[v->value] = t->words[v->value] == OP_WORD(ref_lend_late) ? OP_WORD(ref_check) : OP_WORD(ref); break;
     }
     v->kind = T2_IN_PLACE;
 }
@@ -873,11 +879,38 @@ static bool t2_keeps_lent(int opcode)
     }
 }
 
+/// Whether nothing is ever written to the variable of a declared function that `b` has captured.
+static bool t2_is_never_written(const JSFunctionBytecode *b, int index)
+{
+    const JSClosureVar *cv = &b->closure_var[index];
+
+    for (; cv->closure_type == JS_CLOSURE_REF; cv = &b->closure_var[cv->var_idx])
+        if (!(b = b->maker))
+            return false;
+    if (cv->closure_type != JS_CLOSURE_LOCAL || !(b = b->maker) || !b->vardefs)
+        return false;
+    return b->vardefs[b->arg_count + cv->var_idx].var_kind == JS_VAR_LATE && !b->vardefs[b->arg_count + cv->var_idx].is_written;
+}
+
+/// The function that is called has just been read from the variable of a declared function: the read need not ask whether it is made, the call finds out by itself.
+static void t2_call_asks(T2Builder *t, int argc)
+{
+    T2Value *v = &t->stack[t->depth - argc - 1];
+
+    if (v->kind == T2_LENT && t->words[v->value] == OP_WORD(ref_lend_late) && t2_is_never_written(t->b, (int)((t->words[v->value + 1] >> 32) / sizeof(JSVarRef *)))) {
+        t->words[v->value] = OP_WORD(ref);
+        v->kind = T2_IN_PLACE;
+    }
+}
+
 /// Puts the value of a captured variable on the stack.
 static void t2_captured(T2Builder *t, int index, bool checks, const uint8_t *pc)
 {
     int32_t distance = index * (int)sizeof(JSVarRef *);
-    if (checks) {
+    if (checks && t->b->closure_var[index].var_kind == JS_VAR_LATE) {
+        uint32_t x = t2_exit_at(t, t->depth), word = t2_emit(t, OP_WORD(ref_lend_late), 0, distance, STACK_AT(t->depth), x, pc);
+        t2_push(t, (T2Value){ .kind = T2_LENT, .value = word });
+    } else if (checks) {
         t2_emit(t, OP_WORD(ref_check), 0, distance, STACK_AT(t->depth), t2_exit_at(t, t->depth), pc);
         t2_push_placed(t);
     } else {
@@ -925,6 +958,8 @@ static int t2_instruction(T2Builder *t, int at)
     int op = *pc, next = at + t2_size_of(pc), slot = t2_variable_of(t, pc);
     JSFunctionBytecode *b = t->b;
 
+    if (op == OP_call || op == OP_tail_call || (op >= OP_call0 && op <= OP_call3))
+        t2_call_asks(t, op == OP_call || op == OP_tail_call ? get_u16(pc + 1) : op - OP_call0);
     if (!t2_keeps_lent(op))
         t2_own_all(t, t->depth);
     switch (op) {
@@ -1296,7 +1331,20 @@ static int t2_instruction(T2Builder *t, int at)
         t2_emit(t, OP_WORD(this), 0, 0, STACK_AT(t->depth), 0, NULL);
         t2_push_placed(t);
         break;
-    case OP_fclosure: case OP_fclosure8: t2_helper(t, T2H_closure, pc); break;
+    case OP_fclosure:
+        if (pc[4] & 0x80) {
+            const void *code = JS_VALUE_GET_PTR(b->cpool[get_u32(pc + 1) & ~JS_LATE_FUNCTION]);
+            slot = next < t->length && !t->starts[next] ? t2_variable_of(t, t->code + next) : -1;
+            if (slot >= 0 && t2_is_put_of(t->code + next, slot, t)) {
+                t2_place_names_of(t, slot);
+                t2_emit(t, OP_WORD(late), 0, 0, VARIABLE_AT(slot), 0, code);
+                return next + t2_size_of(t->code + next);
+            }
+            t2_emit(t, OP_WORD(late), 0, 0, STACK_AT(t->depth), 0, code);
+            t2_push_placed(t);
+            break;
+        }
+    case OP_fclosure8: t2_helper(t, T2H_closure, pc); break;
     case OP_array_from:
         t->spread = t2_spread_of(t, at);
         if (t->spread < 0)

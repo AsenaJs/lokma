@@ -940,7 +940,11 @@ typedef enum {
     JS_VAR_USING_METHOD, /* hidden local holding the cached dispose method
                             for the preceding JS_VAR_USING var (always
                             allocated immediately after it). */
+    JS_VAR_LATE,
 } JSVarKindEnum;
+
+/// `OP_fclosure` with this bit: the function is not made. Its variable gets a mark with the bytecode, and whoever reads the variable first makes it.
+#define JS_LATE_FUNCTION 0x80000000u
 
 /* XXX: could use a different structure in bytecode functions to save
    memory */
@@ -962,6 +966,8 @@ typedef struct JSVarDef {
     uint8_t is_captured : 1;
     uint8_t is_static_private : 1; /* only used during private class field parsing */
     uint8_t var_kind : 4; /* see JSVarKindEnum */
+    /// The variable of a declared function that something else is written to.
+    uint8_t is_written : 1;
     /* if is_captured = true, provides the index of the corresponding
        JSVarRef on stack */
     uint16_t var_ref_idx;
@@ -1041,6 +1047,9 @@ typedef struct JSFunctionBytecode {
     struct T2Code *t2;
     uint32_t t2_calls;
     uint32_t t2_loops;
+    /// The function around this one, as long as it is there. Not counted. For code out of an `eval` it can be another one that is gone, so it is only
+    /// followed from a captured variable of the kind JS_VAR_LATE: where an `eval` is in sight there is none.
+    struct JSFunctionBytecode *maker;
 } JSFunctionBytecode;
 
 typedef struct JSBoundFunction {
@@ -10376,9 +10385,39 @@ static bool js_is_live_binding(const JSVarRef *var_ref)
     return var_ref->pvalue == &js_live_binding;
 }
 
+static JSValue js_closure(JSContext *ctx, JSValue bfunc, JSVarRef **cur_var_refs, JSStackFrame *sf);
+
+/// Whether a variable waits for its declared function. The mark holds the address of the bytecode, an empty variable a zero in the lower half.
+static inline bool js_is_late(JSValueConst v)
+{
+    return JS_VALUE_GET_TAG(v) == JS_TAG_UNINITIALIZED && JS_VALUE_GET_INT(v) != 0;
+}
+
+static inline JSValue js_late_mark(JSValueConst bfunc)
+{
+    JSValue mark = JS_MKPTR(JS_TAG_UNINITIALIZED, JS_VALUE_GET_PTR(bfunc));
+
+    assert(js_is_late(mark));
+    return mark;
+}
+
+/// Makes the function that the variable at `slot` of `sf` waits for. Runs no script.
+static no_inline int js_make_late(JSStackFrame *sf, JSValue *slot)
+{
+    JSObject *maker = JS_VALUE_GET_OBJ(sf->cur_func);
+    JSValue f = js_closure(maker->u.func.function_bytecode->realm, js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, JS_VALUE_GET_PTR(*slot))), maker->u.func.var_refs, sf);
+    if (JS_IsException(f))
+        return -1;
+    *slot = f;
+    return 0;
+}
+
 /// A variable without a value. A live binding holds a function that is called for each read.
 static no_inline JSValue js_read_uninitialized(JSContext *ctx, JSVarRef *var_ref, JSAtom name)
 {
+    if (js_is_late(*var_ref->pvalue)) {
+        return js_make_late(var_ref->stack_frame, var_ref->pvalue) ? JS_EXCEPTION : js_dup(*var_ref->pvalue);
+    }
     if (js_is_live_binding(var_ref))
         return JS_CallFree(ctx, js_dup(var_ref->value), JS_UNDEFINED, 0, NULL);
     return JS_ThrowReferenceErrorUninitialized(ctx, name);
@@ -11486,7 +11525,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
                 if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) &&
                     (flags & (JS_GPN_SET_ENUM | JS_GPN_ENUM_ONLY))) {
                     JSVarRef *var_ref = p->prop[i].u.var_ref;
-                    if (unlikely(JS_IsUninitialized(*var_ref->pvalue)) && !js_is_live_binding(var_ref)) {
+                    if (unlikely(JS_IsUninitialized(*var_ref->pvalue)) && !js_is_live_binding(var_ref) && !js_is_late(*var_ref->pvalue)) {
                         JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                         return -1;
                     }
@@ -11702,7 +11741,7 @@ retry:
             }
             /* for consistency, send the exception even if desc is NULL */
             if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)) {
-                if (unlikely(JS_IsUninitialized(*pr->u.var_ref->pvalue)) && !js_is_live_binding(pr->u.var_ref)) {
+                if (unlikely(JS_IsUninitialized(*pr->u.var_ref->pvalue)) && !js_is_live_binding(pr->u.var_ref) && !js_is_late(*pr->u.var_ref->pvalue)) {
                     JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                     return -1;
                 }
@@ -20196,6 +20235,13 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
     }
 }
 
+/// The code of the function whose frame makes another one. Code out of an `eval` can be made below a function of the engine, which has none.
+static inline JSFunctionBytecode *js_maker_of(const JSStackFrame *sf)
+{
+    return JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT && js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id)
+        ? JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode : NULL;
+}
+
 static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
                            JSFunctionBytecode *b,
                            JSVarRef **cur_var_refs,
@@ -20210,6 +20256,8 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
     p->u.func.home_object = NULL;
     p->u.func.var_refs = NULL;
     if (b->closure_var_count) {
+        if (unlikely(!b->maker) && sf)
+            b->maker = js_maker_of(sf);
         var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
         if (!var_refs)
             goto fail;
@@ -20462,16 +20510,48 @@ static void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
         add_gc_object(rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
 }
 
-static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+/// Makes the functions that somebody can still ask for when the frame has gone. Each one can take more variables along, so it goes on until none is
+/// left. Without memory the variable stays without a value, as before a `let`, and the call has to end with the exception.
+static no_inline int js_make_survivors(JSStackFrame *sf)
+{
+    bool again;
+    int ret = 0;
+
+    do {
+        again = false;
+        for (int i = 0; i < sf->var_ref_count; i++) {
+            JSVarRef *var_ref = sf->var_refs[i];
+            if (var_ref && !var_ref->is_detached && js_is_late(*var_ref->pvalue)) {
+                if (js_make_late(sf, var_ref->pvalue)) {
+                    *var_ref->pvalue = JS_UNINITIALIZED;
+                    ret = -1;
+                }
+                again = true;
+            }
+        }
+    } while (again);
+    return ret;
+}
+
+/// `-1` if a declared function that still waits could not be made.
+static int close_var_refs(JSRuntime *rt, JSStackFrame *sf)
 {
     JSVarRef *var_ref;
-    int i;
+    int i, ret = 0;
 
+    for (i = 0; i < sf->var_ref_count; i++) {
+        var_ref = sf->var_refs[i];
+        if (unlikely(var_ref && !var_ref->is_detached && js_is_late(*var_ref->pvalue))) {
+            ret = js_make_survivors(sf);
+            break;
+        }
+    }
     for (i = 0; i < sf->var_ref_count; i++) {
         var_ref = sf->var_refs[i];
         if (var_ref)
             close_var_ref(rt, var_ref);
     }
+    return ret;
 }
 
 /// The function of a script that a value is, if it refers to captured variables. One whose making ran out of memory has none yet.
@@ -20481,10 +20561,16 @@ static inline JSObject *js_closure_in(JSValueConst v)
     return p && js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode && p->u.func.var_refs ? p : NULL;
 }
 
-/// Takes off, or puts back, what a function counts of the variables that are marked.
-static inline void js_count_marked(const JSObject *p, int change)
+/// Takes off, or puts back, what a function counts of the variables that are marked. One that the function of the frame, `maker`, has made can only have
+/// taken them from that frame itself. What was handed on to it belongs to a call further up.
+static inline void js_count_marked(const JSObject *p, const JSFunctionBytecode *maker, int change)
 {
-    for (int i = 0; i < p->u.func.function_bytecode->closure_var_count; i++) {
+    const JSFunctionBytecode *b = p->u.func.function_bytecode;
+    bool is_own = b->maker == maker;
+
+    for (int i = 0; i < b->closure_var_count; i++) {
+        if (is_own && b->closure_var[i].closure_type != JS_CLOSURE_LOCAL && b->closure_var[i].closure_type != JS_CLOSURE_ARG)
+            continue;
         JSVarRef *var_ref = p->u.func.var_refs[i];
         if (var_ref && JS_GC_MARK(var_ref))
             JS_REF_COUNT(var_ref) += change;
@@ -20500,6 +20586,7 @@ static inline void js_count_marked(const JSObject *p, int change)
 static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *sf, const JSValue *at, const JSValue *end)
 {
     enum { JS_MOST_ASKED = 96 };
+    const JSFunctionBytecode *maker = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
     JSObject *functions[JS_MOST_ASKED];
     JSVarRef *variables[JS_MOST_ASKED];
     int function_count = 0, variable_count = 0, i;
@@ -20530,7 +20617,7 @@ static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *
     for (i = 0; i < function_count; i++) {
         if (JS_REF_COUNT(functions[i]) == 0 && !JS_GC_MARK(functions[i])) {
             JS_GC_MARK(functions[i]) = 1;
-            js_count_marked(functions[i], -1);
+            js_count_marked(functions[i], maker, -1);
         }
     }
     for (i = 0; i < variable_count && is_dead; i++)
@@ -20539,7 +20626,7 @@ static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *
         JS_REF_COUNT(functions[i])++;
         if (JS_GC_MARK(functions[i])) {
             JS_GC_MARK(functions[i]) = 0;
-            js_count_marked(functions[i], 1);
+            js_count_marked(functions[i], maker, 1);
         }
     }
     for (i = 0; i < variable_count; i++)
@@ -20550,9 +20637,11 @@ static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *
 /// Ends the frame of a call that has captured variables, and lets go of the values from `at` to `end`. If only functions made in the call refer to the
 /// variables and nobody else holds one of these functions, the functions die here by their counts, and the variables with them. A place is emptied
 /// before its value dies: the finalizer of an addon may run then and take hold of a function that still waits. Such a function finds `undefined` for what
-/// has died already.
-static no_inline void js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
+/// has died already. `-1` with an exception if a declared function that still waits could not be made.
+static no_inline int js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
 {
+    int ret;
+
     if (js_is_left_alone(rt, sf, at, end)) {
         for (; at < end; at++) {
             JSValue value = *at;
@@ -20560,9 +20649,10 @@ static no_inline void js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JS
             JS_FreeValueRT(rt, value);
         }
     }
-    close_var_refs(rt, sf);
+    ret = close_var_refs(rt, sf);
     for (; at < end; at++)
         JS_FreeValueRT(rt, *at);
+    return ret;
 }
 
 static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
@@ -21344,6 +21434,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
         CASE(OP_fclosure):
             {
+                if (get_u32(pc) & JS_LATE_FUNCTION) {
+                    *sp++ = js_late_mark(b->cpool[get_u32(pc) & ~JS_LATE_FUNCTION]);
+                    pc += 4;
+                    BREAK;
+                }
                 JSValue bfunc = js_dup(b->cpool[get_u32(pc)]);
                 pc += 4;
                 *sp++ = js_closure(ctx, bfunc, var_refs, sf);
@@ -21904,7 +21999,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                if (unlikely(JS_IsUninitialized(*var_refs[idx]->pvalue))) {
+                if (unlikely(JS_IsUninitialized(*var_refs[idx]->pvalue)) && !js_is_late(*var_refs[idx]->pvalue)) {
                     JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, true);
                     goto exception;
                 }
@@ -21939,9 +22034,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 idx = get_u16(pc);
                 pc += 2;
                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
-                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
-                                                         false);
-                    goto exception;
+                    if (!js_is_late(var_buf[idx])) {
+                        JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+                                                             false);
+                        goto exception;
+                    }
+                    if (js_make_late(sf, &var_buf[idx]))
+                        goto exception;
                 }
                 sp[0] = js_dup(var_buf[idx]);
                 sp++;
@@ -21952,7 +22051,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 int idx;
                 idx = get_u16(pc);
                 pc += 2;
-                if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
+                if (unlikely(JS_IsUninitialized(var_buf[idx])) && !js_is_late(var_buf[idx])) {
                     JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
                                                          false);
                     goto exception;
@@ -23912,7 +24011,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     done:
         if (unlikely(sf->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
-            js_leave_with_closures(rt, sf, local_buf, sp);
+            if (unlikely(js_leave_with_closures(rt, sf, local_buf, sp))) {
+                JS_FreeValue(ctx, ret_val);
+                ret_val = JS_EXCEPTION;
+            }
         } else {
             /* free the local variables and stack */
             for(pval = local_buf; pval < sp; pval++) {
@@ -39803,6 +39905,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
         /* OP_scope_put_var_init is only used to initialize a
            lexical variable, so it is never used in a with or var object. It
            can be used with a closure (module global variable case). */
+        if (!(var_idx & ARGUMENT_VAR_OFFSET) && s->vars[var_idx].var_kind == JS_VAR_LATE && (op == OP_scope_put_var || op == OP_scope_make_ref || op == OP_scope_get_ref))
+            s->vars[var_idx].is_written = 1;
         switch (op) {
         case OP_scope_make_ref:
             if (!(var_idx & ARGUMENT_VAR_OFFSET) &&
@@ -40027,6 +40131,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
     }
 
     if (var_idx >= 0) {
+        if (!(var_idx & ARGUMENT_VAR_OFFSET) && fd->vars[var_idx].var_kind == JS_VAR_LATE && (op == OP_scope_put_var || op == OP_scope_make_ref || op == OP_scope_get_ref))
+            fd->vars[var_idx].is_written = 1;
         /* find the corresponding closure variable */
         if (var_idx & ARGUMENT_VAR_OFFSET) {
             capture_var(fd, &fd->args[var_idx - ARGUMENT_VAR_OFFSET]);
@@ -40855,7 +40961,7 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
         JSVarDef *vd = &s->vars[i];
         if (vd->scope_level == 0 && vd->func_pool_idx >= 0) {
             dbuf_putc(bc, OP_fclosure);
-            dbuf_put_u32(bc, vd->func_pool_idx);
+            dbuf_put_u32(bc, vd->func_pool_idx | (vd->var_kind == JS_VAR_LATE ? JS_LATE_FUNCTION : 0));
             dbuf_putc(bc, OP_put_loc);
             dbuf_put_u16(bc, i);
         }
@@ -42335,7 +42441,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         case OP_push_const:
         case OP_fclosure:
             {
-                int idx = get_u32(bc_buf + pos + 1);
+                uint32_t idx = get_u32(bc_buf + pos + 1);
                 if (idx < 256) {
                     add_pc2line_info(s, bc_out.size, line_num, col_num);
                     dbuf_putc(&bc_out, OP_push_const8 + op - OP_push_const);
@@ -43137,6 +43243,32 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
 /* create a function object from a function definition. The function
    definition is freed. All the child functions are also created. It
    must be done this way to resolve all the variables. */
+static bool js_has_eval_inside(JSFunctionDef *fd)
+{
+    struct list_head *el;
+
+    if (fd->has_eval_call)
+        return true;
+    list_for_each(el, &fd->child_list)
+        if (js_has_eval_inside(list_entry(el, JSFunctionDef, link)))
+            return true;
+    return false;
+}
+
+/// Lets the functions declared in `fd` wait until somebody reads their variable. Comes before the functions inside of `fd` are finished, because they look at the variables.
+static void js_let_functions_wait(JSFunctionDef *fd)
+{
+    if (!fd->parent || fd->func_kind != JS_FUNC_NORMAL || fd->is_eval || fd->is_global_var || fd->module || js_has_eval_inside(fd))
+        return;
+    for (int i = 0; i < fd->var_count; i++) {
+        JSVarDef *vd = &fd->vars[i];
+        if (vd->scope_level == 0 && vd->func_pool_idx >= 0 && vd->var_kind == JS_VAR_NORMAL && !vd->is_lexical) {
+            vd->is_lexical = 1;
+            vd->var_kind = JS_VAR_LATE;
+        }
+    }
+}
+
 static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 {
     JSValue func_obj;
@@ -43192,6 +43324,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
             goto fail;
     }
 
+    js_let_functions_wait(fd);
     /* first create all the child functions */
     list_for_each_safe(el, el1, &fd->child_list) {
         JSFunctionDef *fd1;
@@ -43370,8 +43503,11 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
             JS_FreeAtomRT(rt, b->vardefs[i].var_name);
         }
     }
-    for(i = 0; i < b->cpool_count; i++)
+    for(i = 0; i < b->cpool_count; i++) {
+        if (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE && ((JSFunctionBytecode *)JS_VALUE_GET_PTR(b->cpool[i]))->maker == b)
+            ((JSFunctionBytecode *)JS_VALUE_GET_PTR(b->cpool[i]))->maker = NULL;
         JS_FreeValueRT(rt, b->cpool[i]);
+    }
 
     for(i = 0; i < b->closure_var_count; i++) {
         JSClosureVar *cv = &b->closure_var[i];
@@ -44817,7 +44953,7 @@ typedef enum BCTagEnum {
     BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
-#define BC_VERSION 34
+#define BC_VERSION 35
 
 typedef struct BCWriterState {
     JSContext *ctx;
@@ -46278,6 +46414,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
             vd->is_const = bc_get_flags(v8, &idx, 1);
             vd->is_lexical = bc_get_flags(v8, &idx, 1);
             vd->is_captured = bc_get_flags(v8, &idx, 1);
+            vd->is_written = 1;
             if (vd->is_captured) {
                 if (bc_get_leb128_u16(s, &vd->var_ref_idx))
                     goto fail;

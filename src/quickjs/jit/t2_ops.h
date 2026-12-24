@@ -88,11 +88,20 @@ T2_OP(free) { FREE(SA); NEXT; }
 T2_OP(put) { JSValue old = SD; SD = SA; FREE(old); NEXT; }
 T2_OP(put_dup) { JSValue old = SD; SD = js_dup(SA); FREE(old); NEXT; }
 T2_OP(put_imm) { JSValue old = SD; SD = JS_MKVAL(B, A); FREE(old); NEXT; }
-T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, false, PTR); THROW; } NEXT; }
+T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_check_failed)(ctx, sf, B, &SA, PTR))) THROW; } NEXT; }
+/// The mark of a declared function that nobody has asked for yet.
+T2_OP(late) { SD = JS_MKPTR(JS_TAG_UNINITIALIZED, PTR); NEXT; }
 T2_OP(ref) { SD = js_dup(*REF->pvalue); NEXT; }
 /// The value of a captured variable without a count of its own, for an operation that only looks at it and comes before anything that could
 /// change the variable. A variable that may be unborn is never lent: reading it can run a script (js_read_uninitialized).
 T2_OP(ref_lend) { T2_COPY(&SD, REF->pvalue); NEXT; }
+/// The same for the variable of a declared function that may not be made yet. Making it runs no script.
+T2_OP(ref_lend_late) {
+    const JSValue *at = REF->pvalue;
+    if (unlikely(T2_TAG(*at) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_lend_late)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
+    T2_COPY(&SD, at);
+    NEXT;
+}
 T2_OP(ref_check) {
     JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
@@ -102,7 +111,7 @@ T2_OP(ref_check) {
 T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
 T2_OP(ref_put_check) {
     JSValue *at = REF->pvalue, old = *at;
-    if (unlikely(T2_TAG(old) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
+    if (unlikely(T2_TAG(old) == JS_TAG_UNINITIALIZED && T2_INT(old) == 0)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
     *at = SA;
     FREE(old);
     NEXT;
