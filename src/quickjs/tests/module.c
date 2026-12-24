@@ -3385,6 +3385,24 @@ static void keeps_the_text_of_a_file_for_the_next_test_file(void)
     CHECK(is_kept_as("/app/kept.json", NULL));
 }
 
+static void a_require_does_not_ask_again_for_what_was_passed_on(void)
+{
+    reset();
+    has_plugins = true;
+    delivery_count = 0;
+    file_async("/app/passed.mjs", ESM, "log.push('runs'); export const x = 1");
+    js("globalThis.plugin = key => { if (key === '/app/passed.mjs') log.push('asked') }");
+    start("/app/passed.mjs");
+    jobs();
+    CHECK(delivery_count == 1 && holds("log.join() === 'asked'"));
+    require_from("/app/x.js");
+    CHECK(holds("require('./passed.mjs').x === 1 && log.join() === 'asked,runs'"));
+    deliver(0);
+    CHECK(holds("ns.x === 1 && log.join() === 'asked,runs'"));
+    has_plugins = false;
+    js("globalThis.plugin = undefined; delete globalThis.require");
+}
+
 static void keeps_the_text_of_an_answer_for_the_next_test_file(void)
 {
     reset();
@@ -3599,6 +3617,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },
+    { "a require does not ask again for what was passed on", a_require_does_not_ask_again_for_what_was_passed_on },
     { "keeps the text of an answer for the next test file", keeps_the_text_of_an_answer_for_the_next_test_file },
     { "keeps no CommonJS file while the wrapper is replaced", keeps_no_commonjs_file_while_the_wrapper_is_replaced },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },

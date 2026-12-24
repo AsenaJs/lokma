@@ -219,6 +219,8 @@ struct ModuleEntry {
     bool has_failed;
     /// A plugin has thrown for it. Who imports it has failed for good, although a later load may ask the plugin again.
     bool plugin_threw;
+    /// The plugins have passed the file on, and it is on its way from the disk.
+    bool is_passed_on;
     /// A mock has set it aside and brings it back: what imports it is not built on something that is gone.
     bool is_aside;
     bool is_mock;
@@ -3518,6 +3520,7 @@ static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEnt
     if (promise) {
         entry->promise = lk_dup((uintptr_t)promise);
         entry->status = MODULE_FETCHING;
+        entry->is_passed_on = true;
     } else {
         module_entry_accept(ctx, state, entry, &result, is_synchronous, true, false);
     }
@@ -3643,7 +3646,7 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
         module_value_clear(JS_GetRuntime(ctx), &entry->error);
     }
     entry->status = MODULE_NEW;
-    entry->plugin_threw = false;
+    entry->plugin_threw = entry->is_passed_on = false;
     if (JS_IsException(answer)) {
         module_entry_forget(ctx, entry);
         entry->plugin_threw = !is_mock;
@@ -7460,12 +7463,23 @@ static JSValue module_answer_under_way(JSContext *ctx, ModuleState *state, JSVal
     return JS_UNINITIALIZED;
 }
 
+/// Whether an `import` has asked the plugins for a file, and none has answered. A `require()` takes it from the disk then.
+static bool module_is_passed_on(JSContext *ctx, ModuleState *state, JSValueConst key)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    const ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_find(state, atom, JS_ATOM_empty_string);
+    JS_FreeAtom(ctx, atom);
+    return entry && entry->status == MODULE_FETCHING && entry->is_passed_on;
+}
+
 static ModuleRequired module_ask_plugins_for_require(JSContext *ctx, ModuleState *state, JSValueConst target, JSValueConst key, const BunString *name, const BunString *type, bool *is_answered)
 {
     *is_answered = false;
     if (!Bun__hasPlugins(ctx) && !isBunTest)
         return MODULE_REQUIRED_NOTHING;
     bool is_mock = false;
+    if (!type && !isBunTest && module_is_passed_on(ctx, state, key))
+        return MODULE_REQUIRED_NOTHING;
     JSValue value = type ? JS_UNINITIALIZED : module_answer_under_way(ctx, state, key);
     if (JS_IsUninitialized(value))
         value = lk_plugin_load(ctx, name, type, false, &is_mock);
