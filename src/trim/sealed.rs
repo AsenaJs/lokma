@@ -574,7 +574,7 @@ impl SealedProgram {
             features.subtract(&FeatureSet::from_features(services::of_compression()));
         }
         if self.calls_by_computed_name && self.needed.contains(Feature::Headers) {
-            features.remove(Feature::FormData);
+            features.subtract(&FeatureSet::from_features(&[Feature::FormData]));
         }
         features
     }
