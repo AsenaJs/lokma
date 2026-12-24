@@ -51,6 +51,7 @@ use super::bun_test::{
     StepResult,
 };
 use super::expect::expect_deferred::ExpectDeferred;
+use super::step_scope::StepScope;
 use super::test_context::{self, Deferred, TestContext};
 use super::test_context_around::{self, AroundHook};
 use super::test_context_fixtures::{Next as NextFixture, TestFixtures};
@@ -1054,6 +1055,7 @@ fn step_sequence(
     now: &mut Timespec,
 ) -> JsResult<AdvanceSequenceStatus> {
     loop {
+        let _scope = StepScope::open(global_this);
         if let Some(r) =
             step_sequence_one(buntest, global_this, group, sequence_index, now)?
         {

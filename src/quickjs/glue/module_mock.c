@@ -1889,6 +1889,8 @@ static bool module_mock_end(JSContext *ctx, LkInstance *instance)
     bool keeps_module = is_original || (had_commonjs && !definition && !is_stale);
     bool keeps_required = had_commonjs && !module_mock_is_namespace(lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_COMMONJS])));
     lk_module_evict_graph(ctx, specifier, keeps_module, keeps_required, module_mock_table(ctx, MODULE_MOCK_WAITING));
+    if (is_original && !had_commonjs)
+        lk_module_forget_required(ctx, specifier);
     if (!JS_HasException(ctx))
         module_mock_rejoin(ctx, instance);
     return !JS_HasException(ctx);

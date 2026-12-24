@@ -906,7 +906,7 @@ mod draft {
                                 .unwrap_or(b"<unknown>");
                             if write!(
                                 writer,
-                                bun_core::pretty_fmt!("Bun encountered a crash when running a NAPI module that tried to call\nthe <red>{s}<r> libuv function.\n\nBun is actively working on supporting all libuv functions, please see\nthis issue to track our progress:\n\n<cyan>https://github.com/oven-sh/bun/issues/18546<r>\n\n", true),
+                                bun_core::pretty_fmt!("Bun encountered a crash when running a NAPI module that tried to call\nthe <red>{s}<r> libuv function.\n\nLokma does not have this function yet. Please say at\nhttps://github.com/AsenaJs/lokma/issues that you need it.\n\n", true),
                                 bstr::BStr::new(name)
                             )
                             .is_err()
@@ -1119,7 +1119,7 @@ mod draft {
                                     .unwrap_or(b"<unknown>");
                                 if write!(
                                     writer,
-                                    bun_core::pretty_fmt!("Bun encountered a crash when running a NAPI module that tried to call\nthe <red>{s}<r> libuv function.\n\nBun is actively working on supporting all libuv functions, please see\nthis issue to track our progress:\n\n<cyan>https://github.com/oven-sh/bun/issues/18546<r>\n\n", true),
+                                    bun_core::pretty_fmt!("Bun encountered a crash when running a NAPI module that tried to call\nthe <red>{s}<r> libuv function.\n\nLokma does not have this function yet. Please say at\nhttps://github.com/AsenaJs/lokma/issues that you need it.\n\n", true),
                                     bstr::BStr::new(name)
                                 )
                                 .is_err()
@@ -1505,7 +1505,8 @@ mod draft {
     };
 
     const METADATA_VERSION_LINE: &str = const_format::formatcp!(
-        "Bun {}v{} {} {}\n",
+        "Lokma {}, Bun {}v{} {} {}\n",
+        bun_core::lokma_name::VERSION,
         if Environment::IS_DEBUG {
             "Debug "
         } else if Environment::IS_CANARY {
@@ -2875,7 +2876,7 @@ mod draft {
 
         // Environment variable to specifically enable or disable reporting
         if let Some(enable_crash_reporting) = env_var::BUN_ENABLE_CRASH_REPORTING::get() {
-            return enable_crash_reporting;
+            return enable_crash_reporting && !cfg!(bun_engine_quickjs);
         }
 
         // A hardened build starts no other program and opens no connection that nobody asked for.

@@ -36,6 +36,9 @@ pub mod posix_spawn;
 #[path = "spawn_process.rs"]
 pub mod spawn_process;
 
+#[cfg(target_os = "macos")]
+mod no_orphans;
+
 // ──────────────────────────────────────────────────────────────────────────
 // Signal-forwarding / no-orphans FFI surface — moved down from
 // `bun_spawn::process::sync` so the decls live next to `posix_spawn_bun`.

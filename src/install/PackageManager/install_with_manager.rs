@@ -2464,7 +2464,7 @@ fn run_security_scanner(
                     "security scanner cannot be a dependency of a workspace package. It must be a direct dependency of the root package."
                 }
                 crate::Error::SecurityScannerRetryFailed => {
-                    "security scanner failed after partial install. This is probably a bug in Bun. Please report it at https://github.com/oven-sh/bun/issues"
+                    "security scanner failed after partial install. This is probably a bug in Bun. Please report it at https://github.com/AsenaJs/lokma/issues"
                 }
                 crate::Error::PartialInstallFailed => "failed to install security scanner package",
                 crate::Error::NoPackagesInstalled => {
