@@ -11,8 +11,10 @@
     X(put_dup) \
     X(put_imm) \
     X(check) \
+    X(late) \
     X(ref) \
     X(ref_lend) \
+    X(ref_lend_late) \
     X(ref_check) \
     X(ref_put) \
     X(ref_put_check) \
