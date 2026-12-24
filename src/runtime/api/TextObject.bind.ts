@@ -44,6 +44,7 @@ export const sliceAnsi = b.fn({
 });
 
 export const stringWidth = b.fn({
+  removable: "StringWidth",
   args: { input: b.string.loose.local.optional, options: b.any },
   returns: b.f64,
   capability: "js",

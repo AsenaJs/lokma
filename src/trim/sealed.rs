@@ -96,6 +96,10 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::CryptoObject,
     Feature::FormData,
     Feature::Headers,
+    Feature::NodeValidators,
+    Feature::NodeUtil,
+    Feature::NodeSmallModules,
+    Feature::StringWidth,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -437,6 +441,9 @@ impl SealedProgram {
 
     fn add_path(&mut self, path: &[u8]) {
         self.need(services::of_path(path));
+        if services::may_run_builtin_code(path) {
+            self.need(services::OF_BUILTIN_CODE);
+        }
         let mut names = bun_core::strings::split(path, b".");
         let first = names.next().unwrap_or_default();
         if first != b"Bun" {
@@ -462,6 +469,7 @@ impl SealedProgram {
 
     fn add_all_of(&mut self, path: &[u8]) {
         self.need(services::of_whole(path));
+        self.need(services::OF_BUILTIN_CODE);
         match path {
             b"" => self.keep_all("everything (globalThis is used as a whole)".into()),
             b"Bun" => self.keep(
@@ -490,6 +498,7 @@ impl SealedProgram {
         }
         self.need(services::of_module(name));
         self.need(services::OF_ANY_MODULE);
+        self.need(services::OF_BUILTIN_CODE);
         if let Some(features) = features_of(MODULES, name) {
             self.need(features);
             return;
@@ -649,7 +658,7 @@ mod tests {
     fn a_program_that_uses_nothing_reaches_nothing() {
         let program = program(&[
             ProgramUse::Path(b"console.log"),
-            ProgramUse::Path(b"Bun.inspect"),
+            ProgramUse::Path(b"JSON.stringify"),
         ]);
         assert_eq!(program.unreached(), FeatureSet::from_features(CUTTABLE));
         assert!(program.unread().is_empty());

@@ -61,6 +61,10 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::CryptoObject,
     Feature::FormData,
     Feature::Headers,
+    Feature::NodeValidators,
+    Feature::NodeUtil,
+    Feature::NodeSmallModules,
+    Feature::StringWidth,
 ];
 
 const NONE: &[Feature] = &[];
@@ -144,6 +148,13 @@ const ENCODINGS: &[Feature] = &[
     Feature::TextDecoder,
     Feature::TextEncoder,
 ];
+/// What the runtime's own JavaScript uses everywhere: to check arguments, to print values, to name errors.
+pub(crate) const OF_BUILTIN_CODE: &[Feature] = &[
+    Feature::NodeValidators,
+    Feature::NodeUtil,
+    Feature::NodeSmallModules,
+    Feature::StringWidth,
+];
 /// What the built-in modules use among themselves.
 pub(crate) const OF_ANY_MODULE: &[Feature] = &[
     Feature::StringDecoder,
@@ -184,6 +195,10 @@ const FOR_EVALUATED_TEXT: &[Feature] = &[
     Feature::LegacyEncodings,
     Feature::Terminal,
     Feature::PerformanceTimeline,
+    Feature::NodeValidators,
+    Feature::NodeUtil,
+    Feature::NodeSmallModules,
+    Feature::StringWidth,
 ];
 
 const GLOBALS: &[(&str, &[Feature])] = &[
@@ -317,6 +332,8 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("readableStreamToFormData", &[Feature::FormData]),
     ("Headers", &[Feature::Headers]),
     ("headers", &[Feature::Headers]),
+    ("nodejs", OF_BUILTIN_CODE),
+    ("inspect", OF_BUILTIN_CODE),
     ("setEncoding", OF_ANY_MODULE),
     ("stdin", OF_ANY_MODULE),
     ("stdout", OF_ANY_MODULE),
@@ -374,6 +391,17 @@ setUncaughtExceptionCaptureCallback unref versions";
 const PROPERTIES_OF_PROCESS: &str = "addListener channel connected disconnect emit eventNames listenerCount listeners \
 on once prependListener prependOnceListener rawListeners send";
 
+/// The globals of the language, which are native.
+const LANGUAGE: &str = "AggregateError Array ArrayBuffer Atomics BigInt BigInt64Array BigUint64Array Boolean DataView Date \
+Error EvalError FinalizationRegistry Float16Array Float32Array Float64Array Function Infinity Int16Array Int32Array \
+Int8Array Iterator JSON Map Math NaN Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set \
+SharedArrayBuffer String Symbol SyntaxError TypeError URIError Uint16Array Uint32Array Uint8Array Uint8ClampedArray \
+WeakMap WeakRef WeakSet decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval isFinite isNaN parseFloat \
+parseInt undefined unescape";
+
+const NATIVE_METHODS_OF_CONSOLE: &str = "assert count countReset debug error group groupCollapsed groupEnd info log time \
+timeEnd timeLog trace warn";
+
 fn features_of(table: &[(&str, &'static [Feature])], name: &[u8]) -> Option<&'static [Feature]> {
     table
         .iter()
@@ -387,6 +415,18 @@ fn lists(names: &str, name: &[u8]) -> bool {
 
 pub(crate) fn has_global(name: &[u8]) -> bool {
     features_of(GLOBALS, name).is_some()
+}
+
+/// Whether `path` may run JavaScript of the runtime. **In doubt, yes.**
+pub(crate) fn may_run_builtin_code(path: &[u8]) -> bool {
+    let mut names = bun_core::strings::split(path, b".");
+    let first = names.next().unwrap_or_default();
+    match (first, names.next()) {
+        (b"console", Some(method)) => !lists(NATIVE_METHODS_OF_CONSOLE, method),
+        (b"Bun", Some(member)) => features_of(PROPERTIES_OF_BUN, member) != Some(UTILITIES),
+        (b"console" | b"Bun", None) => false,
+        _ => !lists(LANGUAGE, first),
+    }
 }
 
 /// `path` is what the reader of the bytecode reports: a global, or one with the name of a member behind it.
@@ -488,6 +528,16 @@ mod tests {
         assert!(of_path(b"console.log").is_empty());
         assert!(of_path(b"Response").is_empty());
         assert!(of_word(b"table").contains(&Feature::ConsoleTable));
+    }
+
+    #[test]
+    fn the_language_runs_no_code_of_the_runtime() {
+        for path in [&b"console.log"[..], b"Array.isArray", b"Bun.sleep", b"Math"] {
+            assert!(!may_run_builtin_code(path));
+        }
+        for path in [&b"console.table"[..], b"process.on", b"Bun.inspect", b"setTimeout"] {
+            assert!(may_run_builtin_code(path));
+        }
     }
 
     #[test]
