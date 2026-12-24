@@ -55,13 +55,13 @@ function mismatch(name, found) {
 function find() {
   const name = packages[`${process.platform} ${process.arch}`];
   if (!name) return { problem: unsupported() };
-  let manifest;
+  let manifest, found;
   try {
     manifest = require.resolve(`${name}/package.json`);
+    found = require(manifest).version;
   } catch {
     return { problem: missing(name) };
   }
-  const found = require(manifest).version;
   if (found !== version) return { problem: mismatch(name, found) };
   const path = join(dirname(manifest), "bin", "lokma");
   try {

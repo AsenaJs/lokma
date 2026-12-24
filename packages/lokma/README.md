@@ -126,13 +126,13 @@ $ ./hello
 Hello, world!
 ```
 
-On Linux x64 `hello` is about 20 MB, because the parts of the runtime that the program cannot reach are left out:
+On Linux `hello` is about 20 MB, because the parts of the runtime that the program cannot reach are left out:
 
 - When the program can get code that the build has not seen (`eval`, an `import()` of a computed name), those parts stay, and the file is larger.
 - `Intl` has all languages. A compiled program carries English only when nothing in it names a language. When something does (`toLocaleString("de-DE")`, or a language that comes from a variable), it carries all of them and is about 9 MB larger. `--keep=locale:de` keeps them for code that the build has not seen.
 - `--no-trim` keeps everything.
 
-Parts are left out on Linux x64 only. On Linux arm64 and macOS a compiled program is as large as the whole runtime, and `--sealed` and `--trim` end with a message there.
+Parts are left out on Linux only. On macOS a compiled program is as large as the whole runtime, and `--sealed` and `--trim` end with a message there.
 
 A script that begins with `#!/usr/bin/env bun` needs a `bun` in `PATH` when the shell starts it directly. The package does not bring one, so that it never takes the place of a Bun that you have. `lokma run`, `lokma x` and the scripts of `package.json` find Lokma under the names `bun` and `bunx`.
 
@@ -209,7 +209,7 @@ These come from the engine.
 
 - No `WebAssembly`.
 - No step-by-step debugging: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
-- Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS 0.1 runs without the JIT.
+- Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS the JIT is in the program but off in 0.1; `LOKMA_JIT=1` turns it on.
 - A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters. Larger ones throw a `RangeError`.
 - A regular expression holds at most 254 groups. One with more throws `SyntaxError: Invalid regular expression: regular expression too large`.
 - Very deep tail recursion fills the stack.
