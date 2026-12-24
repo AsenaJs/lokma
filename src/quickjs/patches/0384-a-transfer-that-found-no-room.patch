@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -67770,6 +67770,8 @@
+@@ -67778,6 +67778,8 @@
                                         JS_CLASS_ARRAY_BUFFER, bs,
                                         realloc_func, opaque,
                                         /*alloc_flag*/false);

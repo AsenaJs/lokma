@@ -476,6 +476,8 @@ struct JSRuntime {
     /// The lengths of all buffers that live: first of those whose memory the allocator of the engine holds, then of all others, shared ones too. js_count_buffer()
     /// keeps them right.
     size_t buffer_bytes[2];
+    /// Whether the memory behind a function of the host is still the engine's. Null until the host has put one of its own in front of the engine's.
+    bool (*holds_engine_memory)(JSReallocArrayBufferDataFunc *realloc_func, void *opaque);
     int counts_blocks;
     JSCountedScript **counted;
     int counted_count, counted_size;
@@ -67204,6 +67206,12 @@ static uint8_t const typed_array_size_log2[JS_TYPED_ARRAY_COUNT] = {
     1, 2, 3                 // Float16Array, Float32Array, Float64Array
 };
 
+/// Whether the memory of a buffer comes from somewhere else than the allocator of the engine. That can change whenever `realloc_func` has moved it.
+static bool js_is_foreign_memory(JSRuntime *rt, JSReallocArrayBufferDataFunc *realloc_func, void *opaque)
+{
+    return realloc_func != js_array_buffer_realloc && !(rt->holds_engine_memory && rt->holds_engine_memory(realloc_func, opaque));
+}
+
 /// The length of a buffer changes by `change`. Whoever writes a `byte_length` calls this.
 static inline void js_count_buffer(JSRuntime *rt, const JSArrayBuffer *abuf, int64_t change)
 {
@@ -67291,7 +67299,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
             realloc_func = js_array_buffer_realloc;
         }
         if (unlikely(realloc_func != js_array_buffer_realloc || class_id != JS_CLASS_ARRAY_BUFFER))
-            abuf->is_foreign = realloc_func != js_array_buffer_realloc || rt->sab_funcs.sab_alloc;
+            abuf->is_foreign = js_is_foreign_memory(rt, realloc_func, opaque) || (class_id != JS_CLASS_ARRAY_BUFFER && rt->sab_funcs.sab_alloc);
     }
     init_list_head(&abuf->array_list);
     abuf->detached = false;
@@ -67832,7 +67840,9 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
             return JS_ThrowOutOfMemory(ctx);
         if (len > abuf->byte_length)
             memset(&data[abuf->byte_length], 0, len - abuf->byte_length);
-        js_count_buffer(ctx->rt, abuf, len - abuf->byte_length);
+        js_count_buffer(ctx->rt, abuf, -(int64_t)abuf->byte_length);
+        abuf->is_foreign = js_is_foreign_memory(ctx->rt, abuf->realloc_func, abuf->opaque);
+        js_count_buffer(ctx->rt, abuf, len);
         abuf->byte_length = len;
         abuf->data = data;
     }
