@@ -301,7 +301,8 @@ static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
 
 /// Whether a place, the table or an answer may count a layout, asked right before it does. A counted layout is copied when its object gets one more
 /// name, and then it is counted anew: an object that is used as a dictionary would be copied for each name. So a large layout that nobody counts
-/// yet is only counted now and then.
+/// yet is only counted now and then. Whoever takes the step to a new name counts two, and either asks for both at once or for each by itself: one
+/// that is free because somebody counts it says nothing about the next.
 static inline bool t2_may_count(JSRuntime *rt, const JSShape *shape, uint32_t copies)
 {
     return likely(shape->prop_count <= T2_NAMES_FREE) || JS_REF_COUNT(shape) != 1 || t2_can_pay(rt, copies * shape->prop_count);
@@ -568,6 +569,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
+    bool is_paid = false;
 
     if (T2_TAG(object) == JS_TAG_OBJECT && name) {
         JSObject *p = JS_VALUE_GET_OBJ(object), *holder;
@@ -587,6 +589,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent)) && t2_may_count(rt, p->shape, 2)) {
+            is_paid = JS_REF_COUNT(p->shape) == 1;
             old = js_dup_shape(p->shape);
             js_dup(object);
         }
@@ -594,7 +597,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E))
+        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (is_paid || t2_may_count(rt, next, 1)))
             t2_keep_write(rt, ic, old, key, next, 0, atom);
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);

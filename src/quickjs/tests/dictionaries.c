@@ -88,6 +88,35 @@ static void a_new_name_costs_the_same(void)
         }
 }
 
+/// A full collection empties the caches and gives the names back that go at once. The names behind it are copied no more often than those, whatever
+/// the object has already: no step to a new name lets the next one pass.
+static void a_collection_starts_no_row_of_copies(void)
+{
+    static const int sizes[] = { 1000, 8000, 30000, 50000 };
+    enum { MORE = 1000 };
+    prepare();
+    for (size_t i = 0; i < countof(sizes); i++)
+        for (size_t j = 0; j < countof(questions); j++) {
+            static char code[1024];
+            snprintf(code, sizeof code,
+                     "globalThis.words = Object.keys(Object.fromEntries(Array.from({ length: %d }, (_, i) => ['w' + i, i])));"
+                     " globalThis.grown = { first: 1, call: () => 1 }; for (let i = 0; i < %d; i++) grown[words[i]] = i;"
+                     " globalThis.grow = (o, from) => { const ask = (o, k, i) => { %s; }; for (let i = from; i < from + %d; i++) { const k = words[i]; ask(o, k, i); o[k] = i; look(o); ask(o, k, i); look(o); } }; undefined",
+                     sizes[i] + MORE, sizes[i], questions[j], MORE);
+            js(code);
+            JS_RunGC(rt);
+            copied = 0;
+            last = NULL;
+            snprintf(code, sizeof code, "grow(grown, %d); undefined", sizes[i]);
+            js(code);
+            CHECK(!JS_HasException(ctx));
+            CHECK(copied < 64000 + (uint64_t)(sizes[i] + MORE) * 2 + MORE * 20);
+            if (copied >= 64000 + (uint64_t)(sizes[i] + MORE) * 2 + MORE * 20)
+                printf("     %d names, %s: %.0f names copied for each new one\n", sizes[i], questions[j], (double)copied / MORE);
+        }
+    js("delete globalThis.words; delete globalThis.grown; delete globalThis.grow; undefined");
+}
+
 /// A large object that does not grow any more is learned soon: a question about 3,000 names learns them with a chance of one in 3,000.
 static void what_stays_is_learned(void)
 {
@@ -106,5 +135,6 @@ static void what_stays_is_learned(void)
 
 RUN_TESTS(
     { "a new name costs the same", a_new_name_costs_the_same },
+    { "a collection starts no row of copies", a_collection_starts_no_row_of_copies },
     { "what stays is learned", what_stays_is_learned }
 )
