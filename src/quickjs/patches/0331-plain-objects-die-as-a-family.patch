@@ -1,0 +1,249 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -7154,29 +7154,57 @@ static inline void js_init_object_head(JSObject *p, JSClassID class_id)
+ {
+     const size_t at = sizeof(JSGCObjectHeader);
+     JSObject born = { .extensible = true, .class_id = class_id };
+     uint32_t word;
+     memcpy(&word, (uint8_t *)&born + at, sizeof(word));
+     memcpy((uint8_t *)p + at, &word, sizeof(word));
+ }
+ 
++static no_inline JSObject *js_object_block_slow(JSContext *ctx, size_t size)
++{
++    js_trigger_gc(ctx->rt, size);
++    return js_malloc(ctx, size);
++}
++
++/// A block for an object with room for `prop_size` properties behind it: the first of its list. An empty list, or a collection that is due, goes
++/// the way of js_trigger_gc() and js_malloc().
++static inline __attribute__((always_inline)) JSObject *js_object_block(JSContext *ctx, uint32_t prop_size)
++{
++    _Static_assert(sizeof(JSProperty) % 8 == 0, "each property is a number of steps in arena_size_indexes");
++    JSRuntime *rt = ctx->rt;
++    int index = arena_size_indexes[(JS_PROPS_AT + sizeof(JSMallocBlockHeader) + 7) / 8 + prop_size * (sizeof(JSProperty) / 8)];
++    JSBlockCache *cache = &rt->arena_state.cache[index];
++    JSObject *p = cache->head;
++    size_t used = rt->malloc_state.malloc_size + arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
++    bool is_due = used > rt->young_threshold || used > rt->malloc_gc_threshold;
++
++#ifdef FORCE_GC_AT_MALLOC
++    is_due = true;
++#endif
++    if (unlikely(!p) || unlikely(is_due))
++        return js_object_block_slow(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
++    cache->head = *(void **)p;
++    cache->count--;
++    rt->malloc_state.malloc_count++;
++    rt->malloc_state.malloc_size = used;
++    return p;
++}
++
+ /// An object whose class and shape the caller knows, with the properties right behind it. It takes a count of `sh` of its own. `head` has the
+ /// flags and the class. What its class keeps in `u` and its properties are for the caller, before anything else asks for memory.
+ static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head)
+ {
+     const size_t at = sizeof(JSGCObjectHeader);
+-    size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15);
+     uint32_t word;
+     JSObject *p;
+ 
+     assert(sh->prop_size <= JS_PROPS_INSIDE_MAX);
+     JS_REF_COUNT_INC(sh);
+-    js_trigger_gc(ctx->rt, size);
+-    p = js_malloc(ctx, size);
++    p = js_object_block(ctx, (uint32_t)sh->prop_size & 15);
+     if (unlikely(!p)) {
+         js_free_shape(ctx->rt, sh);
+         return NULL;
+     }
+     memcpy(&word, (uint8_t *)&head + at, sizeof(word));
+     memcpy((uint8_t *)p + at, &word, sizeof(word));
+     p->prop = js_props_inside(p);
+     p->first_weak_ref = NULL;
+@@ -7190,23 +7218,23 @@ static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx,
+    of elements depends on the shape. */
+ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
+                                      JSProperty *props)
+ {
+     JSObject *p;
+     uint32_t prop_size = sh->prop_size;
+     int i;
+ 
+-    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
+     if (likely(prop_size <= JS_PROPS_INSIDE_MAX)) {
+-        p = js_malloc(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
++        p = js_object_block(ctx, prop_size);
+         if (unlikely(!p))
+             goto fail;
+         p->prop = js_props_inside(p);
+     } else {
++        js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
+         p = js_malloc(ctx, sizeof(JSObject));
+         if (unlikely(!p))
+             goto fail;
+         p->prop = js_malloc(ctx, sizeof(JSProperty) * prop_size);
+         if (unlikely(!p->prop)) {
+             js_free(ctx, p);
+             goto fail;
+         }
+@@ -8419,16 +8447,137 @@ static no_inline void js_free_first(JSRuntime *rt, JSObject *p)
+     rt->gc_phase = JS_GC_PHASE_DECREF;
+     js_end_object(rt, p);
+     if (list_empty(&rt->gc_zero_ref_count_list))
+         rt->gc_phase = JS_GC_PHASE_NONE;
+     else
+         free_zero_refcount(rt);
+ }
+ 
++static no_inline void js_free_value_slow(JSRuntime *rt, JSValue v);
++
++/// What a family has given back to the lists of blocks. The runtime counts it once, at the end.
++typedef struct JSGone {
++    size_t count, size;
++} JSGone;
++
++static no_inline __attribute__((preserve_most)) void js_give_back(JSRuntime *rt, void *ptr)
++{
++    js_free_rt(rt, ptr);
++}
++
++/// Ends what is neither an object nor a plain text, while a family dies. The host may be called, and what dies by that goes at once.
++static no_inline __attribute__((preserve_most)) void js_end_other(JSRuntime *rt, JSValue v)
++{
++    rt->gc_phase = JS_GC_PHASE_DECREF;
++    js_free_value_slow(rt, v);
++    if (list_empty(&rt->gc_zero_ref_count_list))
++        rt->gc_phase = JS_GC_PHASE_NONE;
++    else
++        free_zero_refcount(rt);
++}
++
++static inline __attribute__((always_inline)) void js_end_block(JSRuntime *rt, void *ptr, JSGone *gone)
++{
++    JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
++    int index = b->block_size_idx;
++    JSBlockCache *cache = &rt->arena_state.cache[index & 31];
++
++    assert(index != JS_NOT_A_BLOCK);
++    if (unlikely(b->u.block_idx == JS_ARENA_FREE_NIL) || unlikely(cache->count >= cache->limit)) {
++        js_give_back(rt, ptr);
++        return;
++    }
++    *(void **)ptr = cache->head;
++    cache->head = ptr;
++    cache->count++;
++    gone->count++;
++    gone->size += arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
++}
++
++/// Lets go of the values from `at` to `end`. The objects among them that nobody else holds are put before `waiting`, each points to the next.
++static inline __attribute__((always_inline)) JSObject *js_let_go(JSRuntime *rt, const JSValue *at, const JSValue *end, JSObject *waiting, JSGone *gone)
++{
++    #pragma clang loop unroll(disable) vectorize(disable)
++    for (; at != end; at++) {
++        if (!JS_VALUE_HAS_REF_COUNT(*at) || JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(*at)) > 0)
++            continue;
++        if (likely(JS_VALUE_GET_TAG(*at) == JS_TAG_OBJECT)) {
++            JSObject *child = JS_VALUE_GET_OBJ(*at);
++            assert(JS_GC_TYPE(child) == JS_GC_OBJ_TYPE_JS_OBJECT);
++            js_leave_list(&child->header);
++            child->header.link.next = (struct list_head *)waiting;
++            waiting = child;
++        } else if (likely(JS_VALUE_GET_TAG(*at) == JS_TAG_STRING) && likely(!JS_VALUE_GET_STRING(*at)->atom_type)
++                   && likely(JS_VALUE_GET_STRING(*at)->kind == JS_STRING_KIND_NORMAL)) {
++            js_end_block(rt, JS_VALUE_GET_STRING(*at), gone);
++        } else {
++            js_end_other(rt, *at);
++        }
++    }
++    return waiting;
++}
++
++/// Counts what a family has given back. If `p` needs more than letting go, it and the rest go the way of js_free_first(), in the same order.
++static no_inline void js_family_ends(JSRuntime *rt, JSObject *p, JSObject *waiting, const JSGone *gone)
++{
++    rt->malloc_state.malloc_count -= gone->count;
++    rt->malloc_state.malloc_size -= gone->size;
++    if (!p)
++        return;
++    while (waiting) {
++        JSObject *next = (JSObject *)waiting->header.link.next;
++        list_add_tail(&waiting->header.link, &rt->gc_zero_ref_count_list);
++        waiting = next;
++    }
++    rt->gc_phase = JS_GC_PHASE_DECREF;
++    js_end_object(rt, p);
++    free_zero_refcount(rt);
++}
++
++/// Nobody holds `p` any more, and nothing else is dying. Plain objects and lists end here, with all of these that go with them, the last one
++/// first, as in free_zero_refcount(). They have no finalizer and nobody can look meanwhile, so the runtime is not told that something dies.
++static no_inline void js_family_dies(JSRuntime *rt, JSObject *p)
++{
++    JSObject *waiting = NULL;
++    JSGone gone = { 0, 0 };
++
++    js_leave_list(&p->header);
++    for (;;) {
++        JSShape *sh = p->shape;
++        const JSValue *at;
++
++        assert(JS_REF_COUNT(p) == 0 && JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_JS_OBJECT);
++        if (unlikely((uint32_t)(p->class_id - JS_CLASS_OBJECT) > JS_CLASS_ARRAY - JS_CLASS_OBJECT) || unlikely(sh->has_other_kinds)
++            || unlikely(!js_props_are_inside(p)) || unlikely(p->first_weak_ref != NULL) || unlikely(JS_REF_COUNT(sh) == 1)) {
++            js_family_ends(rt, p, waiting, &gone);
++            return;
++        }
++        JS_REF_COUNT_DEC(sh);
++        at = &p->prop->u.value;
++        waiting = js_let_go(rt, at, at + sh->prop_count, waiting, &gone);
++        if (p->class_id == JS_CLASS_ARRAY && p->u.array.u.values) {
++            at = p->u.array.u.values;
++            waiting = js_let_go(rt, at, at + p->u.array.count, waiting, &gone);
++            js_end_block(rt, p->u.array.u.values, &gone);
++        }
++#ifndef NDEBUG
++        p->class_id = 0;
++        p->shape = NULL;
++        p->prop = NULL;
++#endif
++        js_end_block(rt, p, &gone);
++        if (!waiting)
++            break;
++        p = waiting;
++        waiting = (JSObject *)p->header.link.next;
++    }
++    js_family_ends(rt, NULL, NULL, &gone);
++}
++
+ /* called with the ref_count of 'v' reaches zero. */
+ static no_inline void js_free_value_slow(JSRuntime *rt, JSValue v)
+ {
+     uint32_t tag = JS_VALUE_GET_TAG(v);
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_FREE
+     if (check_dump_flag(rt, JS_DUMP_FREE)) {
+         /* Prevent invalid object access during GC */
+@@ -8510,17 +8659,20 @@ static no_inline void js_free_value_slow(JSRuntime *rt, JSValue v)
+ 
+ /// The last count of a value is gone.
+ static no_inline void js_free_value_rt(JSRuntime *rt, JSValue v)
+ {
+ #ifndef ENABLE_DUMPS
+     if (likely(JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT)) {
+         JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
+         if (likely(rt->gc_phase == JS_GC_PHASE_NONE)) {
+-            js_free_first(rt, (JSObject *)p);
++            if (likely(!rt->free_hook))
++                js_family_dies(rt, (JSObject *)p);
++            else
++                js_free_first(rt, (JSObject *)p);
+             return;
+         }
+         if (likely(rt->gc_phase == JS_GC_PHASE_DECREF)) {
+             js_leave_list(p);
+             list_add(&p->link, &rt->gc_zero_ref_count_list);
+             return;
+         }
+     } else if (likely(JS_VALUE_GET_TAG(v) == JS_TAG_STRING)) {
