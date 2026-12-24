@@ -242,6 +242,9 @@ static void the_limit_is_read_when_an_error_is_made(void)
     IS("deep(80, 10)", "10");
     IS("deep(80, 70)", "70");
     IS("deep(80, Infinity)", "83");
+    js("globalThis.inOrder = limit => { let f = () => new Error('x'); const names = ['f']; for (let i = 0; i < 40; i++) { const inner = f, name = 'f' + i; f = { [name]: () => { const e = inner(); return e } }[name]; names.push(name) }"
+       " Error.stackTraceLimit = limit; const { stack } = f(); Error.stackTraceLimit = 10; const said = stack.split('\\n').slice(1).map(line => /at (\\S+)/.exec(line)[1]); return said.length === limit && said.join() === names.slice(0, limit).join() }");
+    IS("[1, 15, 16, 17, 18, 30, 41].map(inOrder).join()", "true,true,true,true,true,true,true");
 }
 
 static void a_thrown_error_keeps_the_stack_it_was_made_with(void)
