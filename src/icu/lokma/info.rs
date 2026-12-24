@@ -84,7 +84,7 @@ pub fn zones() -> Result<Vec<String>, Failed> {
             let id: Vec<u16> = try_collect(item_text(item)?.encode_utf16())?;
             let name = utf16_string(&TimeZone::get_iana_id(&id)?)?;
             let has_offset = name.starts_with("Etc/GMT+") || name.starts_with("Etc/GMT-");
-            if has_offset || (name.contains('/') && !name.starts_with("Etc/")) {
+            if has_offset || (name.contains('/') && !name.starts_with("Etc/") && !name.starts_with("SystemV/")) {
                 try_push(&mut result, name)?;
             }
         }
