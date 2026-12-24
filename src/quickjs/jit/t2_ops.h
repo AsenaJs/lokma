@@ -214,6 +214,18 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         if (unlikely(r < 0)) THROW; SD = js_bool(r); NEXT; \
     }
 
+/// `x & 4` in front of a jump, which only asks whether the result is 0.
+T2_OP(jand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) & B) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT;
+}
+T2_OP(jnand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) & B)) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT;
+}
+
 T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED)
 T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED)
 T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED)

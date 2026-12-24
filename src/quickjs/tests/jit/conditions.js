@@ -20,6 +20,13 @@ const pairs = {
   "the value itself": [(a, b) => a || b, (a, b) => (is(truth(a)) ? a : b)],
   "the value itself, and": [(a, b) => a && b, (a, b) => (is(truth(a)) ? b : a)],
   "a result that is kept and asked": [(a, b) => { let c; if ((c = a) && b) return c; return b; }, (a, b) => (is(truth(a)) ? (is(truth(b)) ? a : b) : b)],
+  "a question, then a value": [(a, b) => a === 1 || b, (a, b) => (a === 1 ? true : b)],
+  "a question, then a value, and": [(a, b) => a !== "a" && b, (a, b) => (a !== "a" ? b : false)],
+  "turned, then a value": [(a, b) => !a || b, (a, b) => (is(truth(a)) ? b : true)],
+  "a chain of questions": [(a, b) => a === 1 || typeof a === "string" || a === b || b == null, (a, b) => (a === 1 ? true : typeof a === "string" ? true : a === b ? true : b == null)],
+  "chains in a chain": [(a, b) => (a === b && a !== 1) || (typeof b === "object" && !a) || b === "a", (a, b) => ((a === b ? a !== 1 : false) ? true : (typeof b === "object" ? !a : false) ? true : b === "a")],
+  "kinds, then a question": [(a, b) => a instanceof Array || (b instanceof Object && a !== b), (a, b) => (a instanceof Array ? true : b instanceof Object ? a !== b : false)],
+  "a chain that is kept and asked": [(a, b) => { const one = a === 1 || b === 1, other = one && a !== b; return one ? (other ? 1 : 2) : other; }, (a, b) => ((a === 1 ? true : b === 1) ? (a !== b ? 1 : 2) : false)],
   "with ??": [(a, b) => { if ((a ?? b) || !b) return 1; return 2; }, (a, b) => (is(truth(a === null || a === undefined ? b : a)) ? 1 : is(truth(b)) ? 2 : 1)],
 };
 for (const name in pairs)
@@ -77,4 +84,28 @@ const closes = { [Symbol.iterator]: () => ({ next: () => ({ done: false, value: 
 check("for of that ends early", often(each, closes) + closed, "60");
 check("for of that throws", often(() => outcome(() => each({ [Symbol.iterator]: () => ({ next() { throw new RangeError(); } }) }))), "RangeError");
 check("for of nothing", often(() => outcome(() => each(5))), "TypeError");
+
+const bits = {
+  "a bit": [a => { if (a & 4) return 1; return 2; }, a => ((a & 4) === 0 ? 2 : 1)],
+  "no bit": [a => { if (!(a & 4)) return 1; return 2; }, a => ((a & 4) === 0 ? 1 : 2)],
+  "bits of two": [(a, b) => { if (a & 4 && b & 3) return 1; return 2; }, (a, b) => ((a & 4) === 0 ? 2 : (b & 3) === 0 ? 2 : 1)],
+  "a bit of one of two": [(a, b) => { if (a & 4 || !(b & 3)) return 1; return 2; }, (a, b) => ((a & 4) === 0 ? ((b & 3) === 0 ? 1 : 2) : 1)],
+  "no bit, then a value": [(a, b) => !(a & 4) || b, (a, b) => ((a & 4) === 0 ? true : b)],
+  "a bit itself": [(a, b) => a & 4 || b, (a, b) => ((a & 4) === 0 ? b : 4)],
+  "the highest bit": [a => (a & -2147483648 ? 1 : 2), a => ((a & -2147483648) === 0 ? 2 : 1)],
+};
+const numbers = [...values, 4, 7, 8, -4, 4.9, 2 ** 32 + 4, 2 ** 31, "4", "0x7", [4], new Date(4), { valueOf: () => 4 }, { valueOf: () => "x" }, { valueOf: () => 4n }];
+for (const name in bits)
+  for (const a of numbers) for (const b of [0, 4, 5, "3", null, 1n]) check(`${name} ${String(a)} ${String(b)}`, outcome(() => often(bits[name][0], a, b)), outcome(() => bits[name][1](a, b)));
+check("a bit of an object that dies", often(() => ({ valueOf: churn } & 8 ? 1 : 2)), 1);
+check("a bit of a text that dies", often(i => (("1" + i) & 8 ? 1 : 2), 0), 1);
+check("a bit, while others wait", often((a, b) => [a, { id: b }.id, b & 4 ? "yes" : "no", a].join(), 1, 6), "1,6,yes,1");
+check("a bit that throws, while others wait", often(() => outcome(() => [{}, "a" + churn(), { valueOf() { throw new RangeError(); } } & 4 ? 1 : 2])), "RangeError");
+check("a loop that ends with a bit", often(n => { let turns = 0; do { turns++; n--; } while (n & 3); return turns; }, 7), 3);
+const asksBit = Function("return a => { if (a & 4) return 1; return 2; }")(), stacks = new Set();
+for (let i = 0; i < 60; i++) try { asksBit(1n); } catch (error) { stacks.add(error.stack); }
+check("a bit that throws, its place in the interpreter and in machine code", stacks.size + typeof [...stacks][0], "1string");
+const many = Function("x", "y", `const all = []; ${Array.from({ length: 50 }, (_, i) => `all.push(x === ${i} || y, x !== ${i} && y);`).join(" ")} return all.join();`);
+const manyOf = (x, y) => Array.from({ length: 50 }, (_, i) => (x === i ? [true, false] : [y, y])).join();
+for (const x of [0, 7, 49, 50, "7"]) check(`more ends than there is room for, ${typeof x} ${x}`, often(many, x, 5), manyOf(x, 5));
 console.log(wrong.length ? wrong.join("\n") : "every condition is right");
