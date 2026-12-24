@@ -1265,7 +1265,11 @@ static no_inline int t2_enter_c_method(JSContext *ctx, JSStackFrame *caller, JSV
 /// Functions of the engine that machine code answers itself, as long as no script can run and nothing is thrown that a script could catch: so
 /// nobody can see that the function had no frame. The number in the object always belongs to the function in it: js_replace_c_function()
 /// sets both.
-enum { T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH, T2_HAS_OWN };
+enum {
+    T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH, T2_HAS_OWN,
+    T2_INDEX_OF, T2_INCLUDES, T2_STARTS_WITH, T2_ENDS_WITH, T2_CHAR_CODE_AT, T2_CHAR_AT, T2_AT, T2_SLICE,
+    T2_FIRST_OF_TEXT = T2_INDEX_OF,
+};
 
 /// Whether `func` is the function of the engine with this number.
 #define T2_ANSWERS(func, number) (T2_TAG(func) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func)->class_id == JS_CLASS_C_FUNCTION && JS_VALUE_GET_OBJ(func)->u.cfunc.t2_answer == (number))
@@ -1284,6 +1288,16 @@ back:
     return false;
 }
 
+static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int lastIndexOf);
+static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
+static JSValue js_string_charCodeAt(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_string_charAt(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_string_at(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_string_slice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static int string_indexof(JSString *p1, JSString *p2, int from);
+static int string_cmp(JSString *p1, JSString *p2, int x1, int x2, int len);
+static inline int js_place_in(int place, int len);
+
 static uint8_t t2_answer_of(JSCFunction *func, int magic)
 {
     if (func == (JSCFunction *)js_object_getPrototypeOf && !magic)
@@ -1296,6 +1310,18 @@ static uint8_t t2_answer_of(JSCFunction *func, int magic)
         return T2_PUSH;
     if (func == js_object_hasOwnProperty)
         return T2_HAS_OWN;
+    if (func == (JSCFunction *)js_string_indexOf && !magic)
+        return T2_INDEX_OF;
+    if (func == (JSCFunction *)js_string_includes)
+        return T2_INCLUDES + magic;
+    if (func == js_string_charCodeAt)
+        return T2_CHAR_CODE_AT;
+    if (func == js_string_charAt)
+        return T2_CHAR_AT;
+    if (func == js_string_at)
+        return T2_AT;
+    if (func == js_string_slice)
+        return T2_SLICE;
     return T2_ASK;
 }
 
@@ -1307,6 +1333,74 @@ static bool t2_takes_values(JSContext *realm, JSValueConst list)
         && p->shape->proto == JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]) && realm->std_array_prototype
         && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(p->prop[0].u.value) == p->u.array.count
         && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE);
+}
+
+/// Functions of a text, with a flat text for `this`, flat texts and whole numbers for the arguments, and nothing missing but the last one: no
+/// script can run then, and nothing but the end of the memory can throw, an error that never says where it was. Everything else goes the
+/// usual way.
+static no_inline int t2_enter_text(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
+{
+    JSObject *f = JS_VALUE_GET_OBJ(argv[-1]);
+    JSRuntime *rt = ctx->rt;
+    int answer = f->u.cfunc.t2_answer, length, from, to;
+    JSString *text, *part;
+    JSValue ret;
+
+    assert(answer == t2_answer_of(f->u.cfunc.c_function.generic, f->u.cfunc.magic));
+    if (unlikely(T2_TAG(argv[-2]) != JS_TAG_STRING || argc < 1 || argc > 2 || (argc == 2 && T2_TAG(argv[1]) != JS_TAG_INT)))
+        goto ask;
+    text = JS_VALUE_GET_STRING(argv[-2]);
+    length = text->len;
+    if (answer <= T2_ENDS_WITH) {
+        if (unlikely(T2_TAG(argv[0]) != JS_TAG_STRING))
+            goto ask;
+        part = JS_VALUE_GET_STRING(argv[0]);
+        from = argc == 2 ? js_place_in(T2_INT(argv[1]), length) : answer == T2_ENDS_WITH ? length : 0;
+        if (answer <= T2_INCLUDES) {
+            if (likely(part->len == 1 && !part->is_wide_char && !text->is_wide_char)) {
+                const uint8_t *letters = str8(text), *found = memchr(letters + from, *str8(part), length - from);
+                from = found ? (int)(found - letters) : -1;
+            } else {
+                from = string_indexof(text, part, from);
+            }
+            ret = answer == T2_INDEX_OF ? js_int32(from) : js_bool(from >= 0);
+        } else {
+            if (answer == T2_ENDS_WITH)
+                from -= part->len;
+            ret = js_bool(from >= 0 && (int)part->len <= length - from && !string_cmp(text, part, from, 0, part->len));
+        }
+        JS_FreeValueRT(rt, argv[0]);
+    } else {
+        if (unlikely(T2_TAG(argv[0]) != JS_TAG_INT))
+            goto ask;
+        from = T2_INT(argv[0]);
+        if (answer == T2_SLICE) {
+            to = argc == 2 ? T2_INT(argv[1]) : length;
+            from = js_place_in(from < 0 ? from + length : from, length);
+            to = max_int(from, js_place_in(to < 0 ? to + length : to, length));
+        } else {
+            if (answer == T2_AT && from < 0)
+                from += length;
+            if (unlikely((uint32_t)from >= (uint32_t)length)) {
+                if (answer != T2_CHAR_AT) {
+                    ret = answer == T2_AT ? JS_UNDEFINED : JS_NAN;
+                    goto done;
+                }
+                from = to = 0;
+            } else if (answer == T2_CHAR_CODE_AT) {
+                ret = js_int32(string_get(text, from));
+                goto done;
+            } else {
+                to = from + 1;
+            }
+        }
+        ret = js_sub_string(ctx, text, from, to);
+    }
+done:
+    T2_TAKES(ANSWER);
+    return t2_leave_call(rt, argv, true, ret);
+ask:
+    return likely(argc >= f->u.cfunc.length) ? t2_enter_c_method(ctx, caller, argv, argc) : t2_call_other(ctx, argv, argc, true);
 }
 
 /// The answer without a frame, or the usual way.
@@ -1401,8 +1495,11 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
         } else if (p->class_id == JS_CLASS_C_FUNCTION && likely(p->u.cfunc.cproto <= JS_CFUNC_generic_magic) && likely(argc >= p->u.cfunc.length) && likely(!js_check_stack_overflow(ctx->rt, T2_C_STACK))) {
             ctx->interrupt_counter--;
             if (is_method && p->u.cfunc.t2_answer)
-                return t2_enter_answer(ctx, sf, argv, argc);
+                return p->u.cfunc.t2_answer >= T2_FIRST_OF_TEXT ? t2_enter_text(ctx, sf, argv, argc) : t2_enter_answer(ctx, sf, argv, argc);
             return is_method ? t2_enter_c_method(ctx, sf, argv, argc) : t2_enter_c_function(ctx, sf, argv, argc);
+        } else if (is_method && p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.t2_answer >= T2_FIRST_OF_TEXT && likely(!js_check_stack_overflow(ctx->rt, T2_C_STACK))) {
+            ctx->interrupt_counter--;
+            return t2_enter_text(ctx, sf, argv, argc);
         }
     }
     return t2_call_other(ctx, argv, argc, is_method);

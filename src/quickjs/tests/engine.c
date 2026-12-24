@@ -1243,6 +1243,67 @@ static void replace_leaves_out_only_what_nobody_sees(void)
     js("delete globalThis.rx; delete globalThis.used; delete globalThis.used2; delete globalThis.own; delete globalThis.getter; delete globalThis.called");
 }
 
+static int place_of(const char *expression, const char *text, bool from_start)
+{
+    LkValue rx = js(expression), string = js(text);
+    return js_regexp_place(ctx, lk_decode(rx), lk_decode(string), from_start);
+}
+
+/// `test` and `search` without the list of the match, beside `exec` on an equal expression: the answer, `lastIndex`, and what `RegExp` remembers.
+static void test_and_search_need_no_list(void)
+{
+    js("var same = (make, text, at) => {"
+       "  const seen = () => [RegExp.lastMatch, RegExp.$1, RegExp.leftContext, RegExp.rightContext, RegExp.input].join('|');"
+       "  const by_exec = (r, start) => { const before = r.lastIndex; if (start) r.lastIndex = 0; const m = r.exec(text); if (start) r.lastIndex = before; return [start ? m ? m.index : -1 : !!m, r.lastIndex, seen()].join(); };"
+       "  const one = make(), two = make(), three = make(), four = make();"
+       "  for (const r of [one, two, three, four]) r.lastIndex = at;"
+       "  /q/.exec('q'); const a = [one.test(text), one.lastIndex, seen()].join(); /q/.exec('q'); const b = by_exec(two, false);"
+       "  /q/.exec('q'); const c = [text.search(three), three.lastIndex, seen()].join(); /q/.exec('q'); const d = by_exec(four, true);"
+       "  return a === b && c === d; }; undefined");
+    CHECK(holds("['', 'g', 'y', 'gy', 'gu', 'd', 'gd', 'i', 'v', 'yv'].every(flags => ['b', '(a)|(b)', '(?<n>a)b', '^', '$', '', 'x', '(?=b)', '(?<=a)b', '\\u20ac', '[^ab]', '(a)(b)(c)(d)(e)(f)(g)?(h)?(i)?'].every(source =>"
+                " ['', 'ab', 'aab', 'xxabcdefghi', 'a\\u20acb', '\\ud83d\\ude00b'.slice(1), 'ab'.repeat(900).slice(3)].every(text => [0, 1, 2, 5, 2000, -3, 2147483647].every(at => same(() => (0, eval)('/' + (source || '(?:)') + '/' + flags), text, at) && same(() => new RegExp(source, flags), text, at)))))"));
+    CHECK(place_of("/b/", "'ab'", false) == 1 && place_of("/b/", "'ab'", true) == 1 && place_of("/c/", "'ab'", false) == REGEXP_NOWHERE);
+    static const char *const asked[] = {
+        "var r = /b/; r.lastIndex = 1.5; r", "var r = /b/; r.lastIndex = { valueOf() { return 0; } }; r", "Object.freeze(/b/)", "var r = /b/; r.exec = () => null; r", "var r = /b/; r.own = 1; r",
+        "new (class extends RegExp {})('b')", "Object.setPrototypeOf(/b/, {})", "({ exec() { return {}; } })", "/(b)()()()()()()()/",
+    };
+    for (size_t i = 0; i < countof(asked); i++)
+        CHECK(place_of(asked[i], "'ab'", false) == REGEXP_ASK && place_of(asked[i], "'ab'", true) == REGEXP_ASK);
+    CHECK(place_of("/b/", "12", false) == REGEXP_ASK && place_of("/b/", "var rope = 'ab'.repeat(5000); rope += rope; rope", false) == REGEXP_ASK);
+    CHECK(holds("var method = RegExp.prototype.exec, called = 0; RegExp.prototype.exec = function (s) { called++; return method.call(this, s); }; /b/.test('ab') && 'ab'.search(/b/) === 1 && called === 2"));
+    CHECK(place_of("/b/", "'ab'", false) == REGEXP_ASK);
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'exec', { configurable: true, get() { called++; return method; } }); /b/.test('ab') && called === 3"));
+    CHECK(holds("delete RegExp.prototype.exec; /b/.test('ab')"));
+    js("Object.defineProperty(RegExp.prototype, 'exec', { value: method, writable: true, enumerable: false, configurable: true })");
+    CHECK(place_of("/b/", "'ab'", false) == 1);
+    CHECK(holds("'a.b.c'.replaceAll(/\\./g, '-') === 'a-b-c' && 'abab'.replaceAll(/(a)/g, '') === 'bb' && RegExp.$1 === 'a'"));
+    CHECK(holds("(() => { try { 'a'.replaceAll(/a/, 'b'); } catch (e) { return e instanceof TypeError; } })() && (() => { try { 'a'.replaceAll(/a/y, 'b'); } catch (e) { return e instanceof TypeError; } })()"));
+    CHECK(holds("called = 0; var own = Object.getOwnPropertyDescriptor(RegExp.prototype, Symbol.match); Object.defineProperty(RegExp.prototype, Symbol.match, { configurable: true, get() { called++; return own.value; } });"
+                " 'abab'.replaceAll(/a/g, '') === 'bb' && called === 1"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, Symbol.match, { ...own, value: false }); 'abab'.replaceAll(/a/g, '') === 'bb' && 'abab'.replaceAll(/a/, '') === 'bab'"));
+    js("Object.defineProperty(RegExp.prototype, Symbol.match, own); delete globalThis.method; delete globalThis.called; delete globalThis.own; delete globalThis.same; delete globalThis.r; delete globalThis.rope");
+}
+
+/// A stop reaches both, once, and leaves `lastIndex` as the usual way does.
+static void test_and_search_can_be_stopped(void)
+{
+    LkValue text = js("'a'.repeat(22) + 'b'"), rx = js("/^(a|a)*$/");
+    JSObject *p = JS_VALUE_GET_OBJ(lk_decode(rx));
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (int from_start = 0; from_start < 2; from_start++) {
+        p->prop[0].u.value = js_int32(7);
+        ctx->interrupt_counter = 1000000;
+        stop_at = 3;
+        polls = 0;
+        CHECK(js_regexp_place(ctx, lk_decode(rx), lk_decode(text), from_start) == REGEXP_THROWN && polls == 3);
+        CHECK(JS_VALUE_GET_INT(p->prop[0].u.value) == (from_start ? 0 : 7));
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
 /// The usual way must not come after an expression has run: it would run twice, and a request to stop would be lost.
 static void replace_runs_an_expression_once(void)
 {
@@ -2168,6 +2229,8 @@ RUN_TESTS({ "prepare", prepare },
     { "lastIndex is zero after a stop", last_index_is_zero_after_a_stop },
     { "withResolvers names its properties as Bun", with_resolvers_names_its_properties_as_bun },
     { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
+    { "test and search need no list", test_and_search_need_no_list },
+    { "test and search can be stopped", test_and_search_can_be_stopped },
     { "replace runs an expression once", replace_runs_an_expression_once },
     { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
     { "replace fails as the usual way", replace_fails_as_the_usual_way },

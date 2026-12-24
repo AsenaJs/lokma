@@ -1,0 +1,212 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -54199,27 +54199,28 @@
+         i = j;
+     }
+     string_buffer_concat(b, rp, i, rp->len);
+     return string_buffer_end(b);
+ exception:
+     string_buffer_free(b);
+     return JS_EXCEPTION;
+ }
+ 
+ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
++static bool js_regexp_has_plain_match(JSObject *p);
+ 
+ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv,
+                                  int is_replaceAll)
+ {
+-    if (!is_replaceAll && JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
+-        && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING) {
++    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
++        && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING && (!is_replaceAll || js_regexp_has_plain_match(JS_VALUE_GET_OBJ(argv[0])))) {
+         JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
+         if (!JS_IsUninitialized(replaced))
+             return replaced;
+     }
+     // replace(rx, rep)
+     JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
+     JSValueConst args[6];
+     JSValue str, search_str, replaceValue_str, repl_str;
+     JSString *sp, *searchp;
+     StringBuffer b_s, *b = &b_s;
+@@ -56716,28 +56717,35 @@
+         if (!JS_IsObject(ret) && !JS_IsNull(ret)) {
+             JS_FreeValue(ctx, ret);
+             return JS_ThrowTypeError(ctx, "RegExp exec method must return an object or null");
+         }
+         return ret;
+     }
+     JS_FreeValue(ctx, method);
+     return js_regexp_exec(ctx, r, 1, &s);
+ }
+ 
++enum { REGEXP_NOWHERE = -1, REGEXP_THROWN = -2, REGEXP_ASK = -3 };
++static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start);
++
+ static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+ {
+     JSValue val;
+     bool ret;
++    int place;
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "RegExp.prototype.test requires that |this| be an Object");
++    place = js_regexp_place(ctx, this_val, argv[0], false);
++    if (place != REGEXP_ASK)
++        return place == REGEXP_THROWN ? JS_EXCEPTION : js_bool(place >= 0);
+     val = JS_RegExpExec(ctx, this_val, argv[0]);
+     if (JS_IsException(val))
+         return JS_EXCEPTION;
+     ret = !JS_IsNull(val);
+     JS_FreeValue(ctx, val);
+     return js_bool(ret);
+ }
+ 
+ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx);
+ 
+@@ -57123,20 +57131,40 @@
+ {
+     return p && p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx;
+ }
+ 
+ static inline bool js_is_own_method(JSContext *ctx, JSValueConst v, JSCFunction *function)
+ {
+     return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && js_is_own_builtin(ctx, JS_VALUE_GET_OBJ(v))
+         && JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == function;
+ }
+ 
++/// Whether nobody hears that `replaceAll` reads `Symbol.match` of this expression. What it reads does not matter: an expression with `g` passes
++/// as an expression and as anything else.
++static bool js_regexp_has_plain_match(JSObject *p)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs = p->class_id == JS_CLASS_REGEXP && p->shape->proto ? find_own_property(&pr, p->shape->proto, JS_ATOM_Symbol_match) : NULL;
++    return prs && (prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET;
++}
++
++/// Throws what `lre_exec` could not end.
++static no_inline void js_regexp_throw(JSContext *ctx, int rc)
++{
++    if (rc == LRE_RET_TIMEOUT)
++        JS_ThrowInterrupted(ctx);
++    else if (rc == LRE_RET_MEMORY_ERROR)
++        JS_ThrowOutOfMemory(ctx);
++    else
++        JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
++}
++
+ /// Whether `replace` with this expression runs nothing but the engine. The layouts say that every property is where it was
+ /// and of the same kind, but nothing about values: those are compared at each call.
+ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+ {
+     if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
+         return false;
+     JSObject *proto = p->shape->proto;
+     if (unlikely(proto->shape != ctx->regexp_proto_shape) && !js_regexp_find_places(ctx, proto))
+         return false;
+     const JSProperty *at = proto->prop;
+@@ -57194,36 +57222,71 @@
+         p->prop[0].u.value = js_int32(from);
+         if (js_poll_interrupts(ctx)) {
+             p->prop[0].u.value = js_int32(0);
+             string_buffer_free(b);
+             return JS_EXCEPTION;
+         }
+     }
+     if (rc < 0) {
+         if (found)
+             string_buffer_free(b);
+-        if (rc == LRE_RET_TIMEOUT) {
++        if (rc == LRE_RET_TIMEOUT)
+             p->prop[0].u.value = js_int32(0);
+-            JS_ThrowInterrupted(ctx);
+-        } else if (rc == LRE_RET_MEMORY_ERROR)
+-            JS_ThrowOutOfMemory(ctx);
+-        else
+-            JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
++        js_regexp_throw(ctx, rc);
+         return JS_EXCEPTION;
+     }
+     p->prop[0].u.value = js_int32(0);
+     if (!found)
+         return js_dup(text);
+     string_buffer_concat(b, string, copied, string->len);
+     return string_buffer_end(b);
+ }
+ 
++/// Where an expression matches, for those who throw the list of the match away. Only for an expression as it was born, whose `exec` is the
++/// one of the engine and of this realm, with a whole number in `lastIndex` and a flat text: then no script can see that `exec` was not called.
++/// Otherwise `REGEXP_ASK`, and nothing has happened. `from_start` is `search`, which puts `lastIndex` back unless it is stopped.
++static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(rx);
++    uint8_t *capture[16];
++    JSProperty *exec;
++    if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape || JS_VALUE_GET_TAG(text) != JS_TAG_STRING
++        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
++        return REGEXP_ASK;
++    const JSShapeProperty *prs = find_own_property(&exec, p->shape->proto, JS_ATOM_exec);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !js_is_own_method(ctx, exec->u.value, js_regexp_exec))
++        return REGEXP_ASK;
++    const uint8_t *code = str8(p->u.regexp.bytecode);
++    if (lre_get_alloc_count(code) > countof(capture))
++        return REGEXP_ASK;
++    JSString *string = JS_VALUE_GET_STRING(text);
++    uint8_t *characters = str8(string);
++    int shift = string->is_wide_char, from = 0, rc;
++    bool moves = !from_start && (lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY));
++    if (moves)
++        from = max_int(JS_VALUE_GET_INT(p->prop[0].u.value), 0);
++    rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
++    if (unlikely(rc < 0)) {
++        if (from_start)
++            p->prop[0].u.value = js_int32(0);
++        js_regexp_throw(ctx, rc);
++        return REGEXP_THROWN;
++    }
++    if (moves)
++        p->prop[0].u.value = js_int32(rc == 1 ? (capture[1] - characters) >> shift : 0);
++    if (rc != 1)
++        return REGEXP_NOWHERE;
++    int start = (capture[0] - characters) >> shift;
++    js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
++    return start;
++}
++
+ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+                                         int argc, JSValueConst *argv)
+ {
+     // [Symbol.replace](str, rep)
+     JSValueConst rx = this_val, rep = argv[1];
+     JSValueConst args[6];
+     JSValue flags, str, rep_val, matched, tab, rep_str, namedCaptures, res, pattern;
+     JSString *p, *sp, *rp;
+     StringBuffer b_s, *b = &b_s;
+     ValueBuffer v_b, *results = &v_b;
+@@ -57426,20 +57489,23 @@
+ }
+ 
+ static JSValue js_regexp_Symbol_search(JSContext *ctx, JSValueConst this_val,
+                                        int argc, JSValueConst *argv)
+ {
+     JSValueConst rx = this_val;
+     JSValue str, previousLastIndex, currentLastIndex, result, index;
+ 
+     if (!JS_IsObject(rx))
+         return JS_ThrowTypeError(ctx, "RegExp.prototype.@@search requires that |this| be an Object");
++    int place = js_regexp_place(ctx, rx, argv[0], true);
++    if (place != REGEXP_ASK)
++        return place == REGEXP_THROWN ? JS_EXCEPTION : js_int32(place);
+ 
+     result = JS_UNDEFINED;
+     currentLastIndex = JS_UNDEFINED;
+     previousLastIndex = JS_UNDEFINED;
+     str = JS_ToString(ctx, argv[0]);
+     if (JS_IsException(str))
+         goto exception;
+ 
+     previousLastIndex = JS_GetProperty(ctx, rx, JS_ATOM_lastIndex);
+     if (JS_IsException(previousLastIndex))
