@@ -929,6 +929,9 @@ static void code_from_text_imports_from_its_script(void)
     CHECK(imports_from("runInThisContext('eval(' + made + ')\\n//# sourceURL=/named/so.js', { filename: '/other/file.js', importModuleDynamically: other })", "/other/file.js"));
     CHECK(imports_from("runInNewContext('eval(' + made + ')\\n//# sourceURL=/named/so.js', {}, { filename: '/other/file.js', importModuleDynamically: other })", "/other/file.js"));
     CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; return (0, eval)(' + made + ') })', { filename: '/other/file.js', importModuleDynamically: other })()", "/made/here.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; return (0, eval)(' + made + ') })', { filename: '/other/file.js' })()", "/made/here.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; return Function(' + made + ') })', { filename: '/other/file.js' })()()", "/made/here.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; const made = (0, eval)(' + made + '); return made })', { filename: '/other/file.js' })().catch(() => {})", ""));
     js("delete globalThis.made; delete globalThis.other");
 }
 
