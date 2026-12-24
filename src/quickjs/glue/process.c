@@ -1835,16 +1835,20 @@ LkValue createProcessObject(JSContext *ctx)
     return LK_EMPTY;
 }
 
-/// Making it runs no script, so what is pending, as in a thread that is being taken down, waits until it is there.
+/// Making it runs no script, so what is pending, as in a thread that is being taken down, waits until it is there, with the
+/// async context that it was thrown in.
 LkValue Bun__Process__object(JSContext *ctx)
 {
     bool is_pending = JS_HasException(ctx);
+    JSValue async_context = JS_GetExceptionAsyncContext(JS_GetRuntime(ctx));
     JSValue pending = is_pending ? JS_GetException(ctx) : JS_UNDEFINED;
     LkValue process = process_self(ctx);
     if (process == LK_EMPTY)
         abort();
     if (is_pending)
-        JS_Throw(ctx, pending);
+        js_throw_from(ctx, pending, async_context);
+    else
+        JS_FreeValue(ctx, async_context);
     return process;
 }
 
