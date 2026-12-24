@@ -67,3 +67,6 @@ environment-data	c66.js	-	-	red:same	P1
 servers-while-asking	c67.js	-	98	red:same	P2
 coverage-of-nothing	c68.js	-	41	red:same	P3
 certificate-from-a-parent	c69.js	parent-certificate.js	78	red:same	P2
+channel-by-a-key	c70.js	parent-json.js	79	red:same	P2
+modules-by-keys	c71.js	-	41	red:same	P2
+modules-by-keys-of-json	c72.js	-	41	red:same	P2
