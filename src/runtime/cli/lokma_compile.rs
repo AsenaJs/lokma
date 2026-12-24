@@ -329,6 +329,39 @@ pub(crate) fn apply_api_defaults(
     }
 }
 
+/// The languages of `--trim-locales`. A template keeps them all, and an executable without the data of ICU has none to cut.
+/// The tables are where this `bun` has them: a build from another one fails at the first table that is none.
+pub(crate) fn keep_languages_only(request: &TrimRequest, plan: &mut TrimPlan) -> Result<(), bun_trim::TrimError> {
+    use bun_trim::{Removal, TrimRequestError};
+
+    unsafe extern "C" {
+        static Bun__removableFeatureState: u8;
+    }
+    let Some(tags) = &request.locales else {
+        return Ok(());
+    };
+    if request.is_template || plan.removal_of(Feature::IntlLanguages) != Removal::Present {
+        return Ok(());
+    }
+    let mut codes = Vec::new();
+    for tag in tags {
+        let of_tag = lokma_cut::codes_of_tag(tag);
+        if !of_tag.iter().any(|code| bun_icu::has_language(*code)) {
+            return Err(TrimRequestError::UnknownLocale(tag.clone()).into());
+        }
+        codes.extend(of_tag);
+    }
+    let state = (&raw const Bun__removableFeatureState).addr();
+    let distance = |table: *const u8| table.addr().wrapping_sub(state) as i64;
+    let (languages, shared) = bun_icu::tables();
+    plan.keep_languages_only(bun_trim::KeptLanguages {
+        codes,
+        to_languages: distance(languages),
+        to_shared: distance(shared),
+    });
+    Ok(())
+}
+
 /// The request of a build that compiles and says nothing about what to cut.
 fn trim_by_default(trim: &mut TrimRequest) {
     trim.removes_unused = true;

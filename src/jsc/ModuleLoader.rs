@@ -135,6 +135,9 @@ unsafe extern "C" {
     safe fn Bun__isCompiledProgramFile(path: &bun_core::String) -> bool;
 }
 
+#[path = "lokma_unnamed_modules.rs"]
+mod unnamed_modules;
+
 fn module_removal(module: &[u8]) -> bun_removable_features::Removal {
     if !bun_removable_features::is_trimmed() {
         return bun_removable_features::Removal::Present;
@@ -165,30 +168,6 @@ fn error_if_removed(global: &JSGlobalObject, module: &[u8], code: jsc::ErrCode) 
         Bun__throwIfModuleIsRemoved(global, feature.index(), module.as_ptr(), module.len(), code)
     };
     has_thrown.then(|| global.take_error(jsc::JsError::Thrown))
-}
-
-/// A name of run time finds a module that is nothing without its feature only if the program names it too, as in an
-/// executable that Bun compiled. With `compile.trim.remove` the module stays, and its functions throw.
-fn error_if_unnamed(global: &JSGlobalObject, module: &[u8], code: jsc::ErrCode) -> Option<JSValue> {
-    use bun_removable_features::{Feature, Removal, removal_of};
-
-    let feature = match module {
-        b"bun:test" | b"node:test" => Feature::Test,
-        b"bun:sqlite" | b"node:sqlite" => Feature::Sqlite,
-        b"bun:ffi" => Feature::Ffi,
-        _ => return None,
-    };
-    (removal_of(feature) == Removal::Unused).then(|| {
-        let name = bstr::BStr::new(module);
-        global
-            .err(
-                code,
-                format_args!(
-                    "Cannot load '{name}': it isn't in this executable. Import it by name somewhere in your program to keep it. (bun compile differs from bun run here: https://bun.com/docs/compiler/compatibility)"
-                ),
-            )
-            .to_js()
-    })
 }
 
 pub fn is_module_removed(module: &[u8]) -> bool {
@@ -234,7 +213,7 @@ extern "C" fn Bun__fetchBuiltinModule(
     }
     if bun_removable_features::is_trimmed()
         && let name = specifier.to_utf8()
-        && let Some(error) = error_if_unnamed(global_object, name.slice(), code)
+        && let Some(error) = unnamed_modules::error_if_unnamed(global_object, name.slice(), code)
             .or_else(|| error_if_removed(global_object, name.slice(), code))
     {
         *ret = ErrorableResolvedSource::err(error);
