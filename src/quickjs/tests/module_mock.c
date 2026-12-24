@@ -1913,6 +1913,15 @@ static void a_builtin_gets_back_what_nobody_had_read(void)
     end();
 }
 
+static void an_unread_getter_that_throws_comes_back_as_undefined(void)
+{
+    begin();
+    CHECK(run("const all = await import('lazy'); mockModule('lazy', () => ({ later: 'mock', bad: 'mock' }));"
+              "log.push(all.later, all.bad); vi.unmock('lazy'); log.push(all.later, String(all.bad))"));
+    CHECK(holds("log.filter(entry => entry !== 'eager').join() === 'mock,mock,later,2,undefined'"));
+    end();
+}
+
 static void a_required_module_does_not_run_again(void)
 {
     begin();
@@ -2384,6 +2393,7 @@ RUN_TESTS(
     { "what never runs does not count as loading", what_never_runs_does_not_count_as_loading },
     { "what was given the original goes with its factory", what_was_given_the_original_goes_with_its_factory },
     { "a builtin gets back what nobody had read", a_builtin_gets_back_what_nobody_had_read },
+    { "an unread getter that throws comes back as undefined", an_unread_getter_that_throws_comes_back_as_undefined },
     { "a required module does not run again", a_required_module_does_not_run_again },
     { "a name that a mock left out is undefined", a_name_that_a_mock_left_out_is_undefined },
     { "a second mock of a mock takes its place", a_second_mock_of_a_mock_takes_its_place },
