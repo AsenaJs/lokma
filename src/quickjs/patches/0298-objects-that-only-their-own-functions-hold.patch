@@ -21,7 +21,7 @@
      struct list_head left_by_young;
      bool collects_young;
  #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
-@@ -1689,16 +1693,28 @@
+@@ -1691,16 +1695,28 @@
  static int js_proxy_preventExtensions(JSContext *ctx, JSValueConst obj);
  static int js_proxy_isArray(JSContext *ctx, JSValueConst obj);
  static int JS_CreateProperty(JSContext *ctx, JSObject *p,
@@ -50,7 +50,7 @@
                                              uint64_t len, uint64_t *max_len,
                                              JSClassID class_id,
                                              uint8_t *buf,
-@@ -2772,16 +2788,17 @@
+@@ -2774,16 +2790,17 @@
      js_arena_init(rt);
      rt->malloc_gc_threshold = 256 * 1024;
      rt->young_threshold = SIZE_MAX;
@@ -68,7 +68,7 @@
  #endif
      init_list_head(&rt->job_list);
      init_list_head(&rt->t2_codes);
-@@ -3330,16 +3347,17 @@
+@@ -3332,16 +3349,17 @@
      js_free_rt(rt, rt->counted);
      rt->counted = NULL;
      rt->counted_count = rt->counted_size = 0;
@@ -86,7 +86,7 @@
      rt->exception_async_context = JS_UNDEFINED;
  
      list_for_each_safe(el, el1, &rt->job_list) {
-@@ -20782,16 +20800,18 @@
+@@ -20787,16 +20805,18 @@
      OP_SPECIAL_OBJECT_ARGUMENTS,
      OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS,
      OP_SPECIAL_OBJECT_THIS_FUNC,
@@ -105,7 +105,7 @@
  
  #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_*
  static void dump_single_byte_code(JSContext *ctx, const uint8_t *pc,
-@@ -21177,16 +21197,20 @@
+@@ -21182,16 +21202,20 @@
                      if (unlikely(JS_IsException(sp[-1])))
                          goto exception;
                      break;
@@ -126,7 +126,7 @@
                  default:
                      abort();
                  }
-@@ -30077,21 +30101,37 @@
+@@ -30089,21 +30113,37 @@
          emit_op(s, OP_add_brand);
  
          emit_label(s, label_add_brand);
@@ -164,7 +164,7 @@
      emit_op(s, OP_fclosure);
      emit_u32(s, cpool_idx);
      emit_op(s, OP_set_home_object);
-@@ -71756,16 +71796,192 @@
+@@ -71987,16 +72027,192 @@
  {
      JSWeakRefRecord **pwr = get_first_weak_ref(target);
      while (*pwr != wr)

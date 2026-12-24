@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1453,17 +1453,19 @@
+@@ -1455,17 +1455,19 @@
      JSValue func;
      JSValue func_name;
      bool native;
@@ -21,7 +21,7 @@
  
  enum {
      __JS_ATOM_NULL = JS_ATOM_NULL,
-@@ -63591,26 +63593,30 @@
+@@ -63789,26 +63791,30 @@
          args[2] = then;
          JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
                        3, args);
@@ -52,7 +52,7 @@
      is_reject = p->class_id - JS_CLASS_PROMISE_RESOLVE_FUNCTION;
      if (argc > 0)
          resolution = argv[0];
-@@ -63618,17 +63624,23 @@
+@@ -63816,17 +63822,23 @@
          resolution = JS_UNDEFINED;
  #ifdef ENABLE_DUMPS // JS_DUMP_PROMISE
      if (check_dump_flag(ctx->rt, JS_DUMP_PROMISE)) {

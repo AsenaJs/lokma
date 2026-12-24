@@ -742,6 +742,8 @@ struct JSContext {
     JSShape *regexp_proto_shape;
     uint8_t regexp_places[11];
     uint8_t regexp_looks;
+    /// What promises that no script has a class of its own for are born with. Made with the first one.
+    JSShape *promise_shape;
 };
 
 typedef union JSFloat64Union {
@@ -3772,6 +3774,8 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->regexp_proto_shape)
         mark_func(rt, &ctx->regexp_proto_shape->header);
+    if (ctx->promise_shape)
+        mark_func(rt, &ctx->promise_shape->header);
 }
 
 void JS_FreeContext(JSContext *ctx)
@@ -3858,6 +3862,7 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->promise_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
 
     list_del(&ctx->link);
@@ -23952,11 +23957,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     return ret_val;
 }
 
-/// The interpreter holds nothing that it runs: whoever calls it from C comes here.
+/// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
+/// host, needs no interpreter: it would only ask for an interrupt and go to the class.
 static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
 {
-    JSValue held = js_dup(func_obj);
-    JSValue ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    JSValue held = js_dup(func_obj), ret;
+    JSClassCall *call = NULL;
+    if (JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func_obj)->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        call = ctx->rt->class_array[JS_VALUE_GET_OBJ(func_obj)->class_id].call;
+    if (likely(call != NULL) && likely(--ctx->interrupt_counter > 0))
+        ret = call(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    else
+        ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
     JS_FreeValue(ctx, held);
     return ret;
 }
@@ -56502,7 +56514,7 @@ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
         goto fail;
     }
     prop.u.value = js_int32(0); // lastIndex
-    if (ctx->regexp_shape && JS_IsUndefined(ctor)) {
+    if (ctx->regexp_shape && (JS_IsUndefined(ctor) || (JS_IsObject(ctor) && JS_VALUE_GET_PTR(ctor) == JS_VALUE_GET_PTR(ctx->regexp_ctor)))) {
         obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->regexp_shape),
                                     JS_CLASS_REGEXP, &prop);
         if (JS_IsException(obj))
@@ -57306,6 +57318,7 @@ static JSValue JS_RegExpExec(JSContext *ctx, JSValueConst r, JSValueConst s)
 
 enum { REGEXP_NOWHERE = -1, REGEXP_THROWN = -2, REGEXP_ASK = -3 };
 static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start);
+static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text);
 
 static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv)
@@ -57362,6 +57375,12 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(S))
         goto exception;
 
+    A = js_regexp_match_plain(ctx, rx, S);
+    if (!JS_IsUninitialized(A)) {
+        JS_FreeValue(ctx, S);
+        return A;
+    }
+    A = JS_UNDEFINED;
     flags = JS_GetProperty(ctx, rx, JS_ATOM_flags);
     if (JS_IsException(flags))
         goto exception;
@@ -57679,15 +57698,17 @@ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
 static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
                                         int argc, JSValueConst *argv);
 
-/// What `replace` reads of `RegExp.prototype`: two methods, the getter of `flags` and the eight getters which that one asks.
+/// What a method that reads `flags` and matches reads of `RegExp.prototype`: `exec`, the getter of `flags` and the eight getters which that one
+/// asks. The last one is only for `replace`, which answers before it has been looked up, and may be missing: it is made when somebody first asks for it.
 static const struct { JSAtom name; int flag; } js_regexp_asked[] = {
-    { JS_ATOM_Symbol_replace, 0 }, { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
+    { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
     { JS_ATOM_hasIndices, LRE_FLAG_INDICES }, { JS_ATOM_global, LRE_FLAG_GLOBAL }, { JS_ATOM_ignoreCase, LRE_FLAG_IGNORECASE },
     { JS_ATOM_multiline, LRE_FLAG_MULTILINE }, { JS_ATOM_dotAll, LRE_FLAG_DOTALL }, { JS_ATOM_unicode, LRE_FLAG_UNICODE },
-    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY },
+    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY }, { JS_ATOM_Symbol_replace, 0 },
 };
+enum { REGEXP_EXEC, REGEXP_FLAGS, REGEXP_REPLACE = countof(js_regexp_asked) - 1, REGEXP_MISSING = UINT8_MAX };
 
-/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it.
+/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it. That changes the layout.
 static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
 {
     if (ctx->regexp_looks >= 16 || proto->is_exotic)
@@ -57698,9 +57719,10 @@ static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
     for (int i = 0; i < countof(js_regexp_asked); i++) {
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, proto, js_regexp_asked[i].name);
-        if (!prs || (prs->flags & JS_PROP_TMASK) != (i < 2 ? 0 : JS_PROP_GETSET) || pr - proto->prop > UINT8_MAX)
+        bool found = prs && (prs->flags & JS_PROP_TMASK) == (i == REGEXP_EXEC || i == REGEXP_REPLACE ? JS_PROP_NORMAL : JS_PROP_GETSET) && pr - proto->prop < REGEXP_MISSING;
+        if (!found && i != REGEXP_REPLACE)
             return false;
-        ctx->regexp_places[i] = pr - proto->prop;
+        ctx->regexp_places[i] = found ? pr - proto->prop : REGEXP_MISSING;
     }
     ctx->regexp_proto_shape = js_dup_shape(proto->shape);
     return true;
@@ -57738,9 +57760,9 @@ static no_inline void js_regexp_throw(JSContext *ctx, int rc)
         JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
 }
 
-/// Whether `replace` with this expression runs nothing but the engine. The layouts say that every property is where it was
-/// and of the same kind, but nothing about values: those are compared at each call.
-static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+/// Whether reading `flags` of this expression and matching with it run nothing but the engine. The layouts say that every property is where
+/// it was and of the same kind, but nothing about values: those are compared at each call.
+static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
 {
     if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
         return false;
@@ -57749,17 +57771,26 @@ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
         return false;
     const JSProperty *at = proto->prop;
     const uint8_t *places = ctx->regexp_places;
-    if (!js_is_own_method(ctx, at[places[0]].u.value, js_regexp_Symbol_replace) || !js_is_own_method(ctx, at[places[1]].u.value, js_regexp_exec))
+    if (!js_is_own_method(ctx, at[places[REGEXP_EXEC]].u.value, js_regexp_exec))
         return false;
-    for (int i = 2; i < countof(js_regexp_asked); i++) {
+    for (int i = REGEXP_FLAGS; i < REGEXP_REPLACE; i++) {
         JSObject *getter = at[places[i]].u.getset.getter;
         if (!js_is_own_builtin(ctx, getter))
             return false;
-        if (i == 2 ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
-                   : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
+        if (i == REGEXP_FLAGS ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
+                              : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
             return false;
     }
     return true;
+}
+
+/// The same for `replace`, whose method nobody has looked up yet.
+static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+{
+    if (!js_regexp_matches_plainly(ctx, p))
+        return false;
+    int place = ctx->regexp_places[REGEXP_REPLACE];
+    return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
 }
 
 /// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
@@ -58133,6 +58164,144 @@ exception:
     return JS_EXCEPTION;
 }
 
+/// Puts a piece of the text at the end of a new list that nobody else has.
+static int js_regexp_add_piece(JSContext *ctx, JSValue list, JSString *string, int start, int end)
+{
+    JSValue piece = js_sub_string(ctx, string, start, end);
+    return JS_IsException(piece) ? -1 : add_fast_array_element(ctx, JS_VALUE_GET_OBJ(list), piece, JS_PROP_THROW);
+}
+
+/// All matches of an expression with `g`, when no script can see how they are found. Otherwise `JS_UNINITIALIZED`, and nothing has happened.
+/// `lastIndex` and what `RegExp` remembers go the way of `exec`, also when it is stopped or there is no memory.
+static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (p->class_id != JS_CLASS_REGEXP)
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code);
+    if (!(flags & LRE_FLAG_GLOBAL) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_matches_plainly(ctx, p)
+        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, rc;
+    int64_t from = 0;
+    p->prop[0].u.value = js_int32(0);
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list))
+        return list;
+    for (;;) {
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+        if (rc != 1)
+            break;
+        found = true;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        p->prop[0].u.value = js_int32(end);
+        if (js_poll_interrupts(ctx) || js_regexp_add_piece(ctx, list, string, start, end) < 0)
+            goto fail;
+        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        p->prop[0].u.value = js_int32(from);
+    }
+    if (unlikely(rc < 0)) {
+        js_regexp_throw(ctx, rc);
+        goto fail;
+    }
+    p->prop[0].u.value = js_int32(0);
+    if (found)
+        return list;
+    JS_FreeValue(ctx, list);
+    return JS_NULL;
+fail:
+    js_regexp_rewind(ctx, rx);
+    JS_FreeValue(ctx, list);
+    return JS_EXCEPTION;
+}
+
+/// Whether `split` may work with the expression itself in place of a second one with `y`: nobody hears that the second one is made.
+static bool js_regexp_splits_plainly(JSContext *ctx, JSObject *p)
+{
+    JSProperty *pr;
+    if (!js_regexp_matches_plainly(ctx, p) || !js_regexp_has_plain_match(p))
+        return false;
+    JSShapeProperty *prs = find_own_property(&pr, p->shape->proto, JS_ATOM_constructor);
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT
+        || JS_VALUE_GET_PTR(pr->u.value) != JS_VALUE_GET_PTR(ctx->regexp_ctor))
+        return false;
+    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->regexp_ctor), JS_ATOM_Symbol_species);
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && js_is_own_builtin(ctx, pr->u.getset.getter)
+        && pr->u.getset.getter->u.cfunc.cproto == JS_CFUNC_getter && pr->u.getset.getter->u.cfunc.c_function.getter == js_get_this;
+}
+
+/// `split` with one search for each piece in place of one try at each letter, when no script can see it. Otherwise `JS_UNINITIALIZED`, and
+/// nothing has happened. An empty match at the end of the last piece or of the text is passed over. `RegExp` remembers it: Bun does that too, while
+/// the way by letters never tries at the end of the text. Only an empty text is tried there.
+static JSValue js_regexp_split_plain(JSContext *ctx, JSValueConst rx, JSValueConst text, JSValueConst limit)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (!js_regexp_splits_plainly(ctx, p) || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || !(JS_IsUndefined(limit) || JS_IsNumber(limit)))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code), groups = lre_get_capture_count(code);
+    if ((flags & LRE_FLAG_STICKY) || lre_get_alloc_count(code) > countof(capture))
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS);
+    uint32_t most = UINT32_MAX, count = 0;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, length = string->len, copied = 0, rc;
+    int64_t from = 0;
+    if (!JS_IsUndefined(limit) && JS_ToUint32(ctx, &most, limit) < 0)
+        return JS_EXCEPTION;
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list) || most == 0)
+        return list;
+    while (from < length || length == 0) {
+        rc = lre_exec(capture, code, characters, from, length, shift, ctx);
+        if (unlikely(rc < 0)) {
+            js_regexp_throw(ctx, rc);
+            goto fail;
+        }
+        if (rc == 0)
+            break;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        if (js_poll_interrupts(ctx))
+            goto fail;
+        if (length == 0)
+            return list;
+        if (start == length)
+            break;
+        if (end == copied) {
+            from = string_advance_index(string, start, by_code_points);
+            continue;
+        }
+        if (js_regexp_add_piece(ctx, list, string, copied, start) < 0)
+            goto fail;
+        if (++count == most)
+            return list;
+        for (int i = 1; i < groups; i++) {
+            uint8_t **group = capture + 2 * i;
+            if ((group[0] && group[1] ? js_regexp_add_piece(ctx, list, string, (group[0] - characters) >> shift, (group[1] - characters) >> shift)
+                                      : add_fast_array_element(ctx, JS_VALUE_GET_OBJ(list), JS_UNDEFINED, JS_PROP_THROW)) < 0)
+                goto fail;
+            if (++count == most)
+                return list;
+        }
+        from = copied = end;
+    }
+    if (js_regexp_add_piece(ctx, list, string, copied, length) < 0)
+        goto fail;
+    return list;
+fail:
+    JS_FreeValue(ctx, list);
+    return JS_EXCEPTION;
+}
+
 static JSValue js_regexp_Symbol_split(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv)
 {
@@ -58156,6 +58325,12 @@ static JSValue js_regexp_Symbol_split(JSContext *ctx, JSValueConst this_val,
     str = JS_ToString(ctx, argv[0]);
     if (JS_IsException(str))
         goto exception;
+    A = js_regexp_split_plain(ctx, rx, str, argv[1]);
+    if (!JS_IsUninitialized(A)) {
+        JS_FreeValue(ctx, str);
+        return A;
+    }
+    A = JS_UNDEFINED;
     ctor = JS_SpeciesConstructor(ctx, rx, ctx->regexp_ctor);
     if (JS_IsException(ctor))
         goto exception;
@@ -63491,13 +63666,31 @@ static inline void js_async_queue(JSContext *ctx, JSAsyncFunctionData *s, JSValu
 
 /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
 /// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
-static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
+static no_inline void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
 {
     JSRuntime *rt = ctx->rt;
     JSValue few[4], *dying = few;
     int count = 0, room = countof(few);
     JSJobEntry *rd = first, *next;
 
+    if (likely(first->link.next == &first->link) && !js_async_handler_of(first)) {
+        JSValue unused = first->argv[is_reject ? 2 : 4];
+        JSContext *owner;
+        if (is_reject)
+            first->argv[2] = first->argv[4];
+        first->argv[3] = js_bool(is_reject);
+        first->argv[4] = js_dup(value);
+        owner = js_job_context(ctx, first->argv[2]);
+        first->ctx = owner;
+        if (likely(!owner->holds_jobs)) {
+            JS_DupContext(owner);
+            list_add_tail(&first->link, &rt->job_list);
+        } else {
+            list_add_tail(&first->link, &owner->held_jobs);
+        }
+        JS_FreeValueRT(rt, unused);
+        return;
+    }
     do {
         JSAsyncFunctionData *waiting = js_async_handler_of(rd);
         JSValue unused;
@@ -63546,32 +63739,37 @@ static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst val
         js_free_rt(rt, dying);
 }
 
+/// What is asked only now and then: the hook of a host, and who is told of a rejection.
+static no_inline void js_promise_tell_of_end(JSContext *ctx, JSValueConst promise, bool is_reject)
+{
+    JSRuntime *rt = ctx->rt;
+    if (!is_reject && rt->promise_hook)
+        rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise, JS_UNDEFINED, rt->promise_hook_opaque);
+    call_promise_rejection_tracker(ctx, promise, false);
+}
+
 static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
                                       JSValueConst value, bool is_reject)
 {
     JSPromiseData *s = js_promise_of(promise);
+    JSAsyncFunctionData *waiting;
+    JSJobEntry *first;
+
     if (!s || s->promise_state != JS_PROMISE_PENDING)
         return; /* should never happen */
-    set_value(ctx, &s->promise_result, js_dup(value));
+    assert(!JS_VALUE_HAS_REF_COUNT(s->promise_result));
+    s->promise_result = js_dup(value);
     s->promise_state = JS_PROMISE_FULFILLED + is_reject;
-
-    promise_trace(ctx, "fulfill_or_reject_promise: is_reject=%d\n", is_reject);
-
-    if (s->promise_state == JS_PROMISE_FULFILLED) {
-        JSRuntime *rt = ctx->rt;
-        if (rt->promise_hook) {
-            rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise,
-                             JS_UNDEFINED, rt->promise_hook_opaque);
-        }
-    }
-
-    call_promise_rejection_tracker(ctx, promise, false);
-
-    JSJobEntry *first = js_promise_first(s);
-    if (first) {
-        s->reactions = 0;
+    if (unlikely(is_reject || ctx->rt->promise_hook))
+        js_promise_tell_of_end(ctx, promise, is_reject);
+    first = js_promise_first(s);
+    if (!first)
+        return;
+    s->reactions = 0;
+    if (likely(first->link.next == &first->link) && (waiting = js_async_handler_of(first)))
+        js_async_queue(ctx, waiting, js_dup(value), is_reject);
+    else
         js_promise_react(ctx, first, value, is_reject);
-    }
 }
 
 static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
@@ -63791,6 +63989,36 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
     JS_MarkValue(rt, s->promise_result, mark_func);
 }
 
+/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
+static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
+{
+    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
+    if (!JS_IsException(obj)) {
+        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
+        if (sh != ctx->promise_shape) {
+            js_free_shape_null(ctx->rt, ctx->promise_shape);
+            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
+        }
+    }
+    return obj;
+}
+
+/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
+static inline JSValue js_promise_birth(JSContext *ctx)
+{
+    JSShape *sh = ctx->promise_shape;
+    JSObject *p;
+
+    if (unlikely(!sh || sh->births.left <= 1))
+        return js_promise_born_slowly(ctx);
+    sh->births.left--;
+    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE }, 0);
+    if (unlikely(!p))
+        return JS_EXCEPTION;
+    p->u.promise = (JSPromiseData){ .promise_result = JS_UNDEFINED };
+    return JS_MKPTR(JS_TAG_OBJECT, p);
+}
+
 // resolving_funcs[0] is resolve, resolving_funcs[1] is reject
 static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
                                JSValue *resolving_funcs)
@@ -63798,7 +64026,10 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
     JSValue obj;
     JSRuntime *rt;
 
-    obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
+    if (JS_IsUndefined(new_target) || (JS_IsObject(new_target) && JS_VALUE_GET_PTR(new_target) == JS_VALUE_GET_PTR(ctx->promise_ctor)))
+        obj = js_promise_birth(ctx);
+    else
+        obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
