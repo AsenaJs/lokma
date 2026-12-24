@@ -836,6 +836,7 @@ export function createProcessFinalization(process) {
     // exit/beforeExit time when it's invoked.
     ensureInstalled();
     entries.push({ ref: new WeakRef(ref), fn, evt });
+    require("internal/finalization_hold")(ref);
   }
 
   return {

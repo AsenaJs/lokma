@@ -468,6 +468,7 @@ impl UpgradeCommand {
 
     #[cold]
     pub(crate) fn exec(ctx: Command::Context) -> crate::Result<()> {
+        super::lokma_commands::say_how_to_update();
         let args = bun_core::argv();
         if args.len() > 2 {
             for arg in args.iter().skip(2) {

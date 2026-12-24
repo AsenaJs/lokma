@@ -1,16 +1,15 @@
-/// macOS on arm64. Code needs a mapping with MAP_JIT, which each thread switches as a whole between writing and running. A program with a
-/// hardened runtime gets one only with the entitlement `com.apple.security.cs.allow-jit`. The caches change while code runs, so data is a
-/// mapping of its own, close enough for `adrp`.
+/// macOS on arm64: one mapping, code first. `mprotect` makes a page writable or executable, as on Linux.
+///
+/// This is ordinary memory and not one with MAP_JIT, which a thread switches as a whole between writing and running without a system call: a
+/// virtual Mac has no such switch, and a real one refuses `mprotect` for such memory. So only ordinary memory goes one way on both. A program
+/// with a hardened runtime needs the entitlement `com.apple.security.cs.allow-unsigned-executable-memory` for it.
 #include <libkern/OSCacheControl.h>
-#include <pthread.h>
 #include <sys/mman.h>
 
-#define T2_REACH_OF_DATA ((uintptr_t)1 << 32)
-
 /// A mapping at exactly this address, or NULL. With 0 for the address the system chooses.
-static uint8_t *t2_memory_at(uintptr_t address, size_t size, int flags)
+static uint8_t *t2_memory_at(uintptr_t address, size_t size)
 {
-    void *at = mmap((void *)address, size, PROT_READ | PROT_WRITE | (flags & MAP_JIT ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | flags, -1, 0);
+    void *at = mmap((void *)address, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (at == MAP_FAILED)
         return NULL;
     if (address && at != (void *)address) {
@@ -27,62 +26,46 @@ static uint8_t *t2_memory_close_to(uintptr_t home, size_t size)
     uint8_t *at;
 
     for (uintptr_t away = step; away < reach - size; away += step)
-        if ((at = t2_memory_at(middle + away, size, MAP_JIT)))
+        if ((at = t2_memory_at(middle + away, size)))
             return at;
-    return NULL;
-}
-
-static uint8_t *t2_memory_for_data(uintptr_t code, size_t code_size, size_t size)
-{
-    uint8_t *at = t2_memory_at(code + code_size, size, 0);
-    uintptr_t distance;
-
-    if (!at)
-        at = t2_memory_at(0, size, 0);
-    if (!at)
-        return NULL;
-    distance = (uintptr_t)at < code ? code + code_size - (uintptr_t)at : (uintptr_t)at + size - code;
-    if (distance < T2_REACH_OF_DATA)
-        return at;
-    munmap(at, size);
     return NULL;
 }
 
 static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, size_t data_size)
 {
-    uint8_t *code, *data;
+    size_t size = code_size + data_size, page = getpagesize();
+    uint8_t *at = t2_memory_close_to(home, size);
 
-    if (!pthread_jit_write_protect_supported_np())
+    if (!at)
+        at = t2_memory_at(0, size);
+    if (!at)
         return false;
-    code = t2_memory_close_to(home, code_size);
-    if (!code)
-        code = t2_memory_at(0, code_size, MAP_JIT);
-    if (!code)
-        return false;
-    data = t2_memory_for_data((uintptr_t)code, code_size, data_size);
-    if (!data) {
-        munmap(code, code_size);
+    if (mprotect(at, page, PROT_READ | PROT_EXEC) != 0 || mprotect(at, page, PROT_READ | PROT_WRITE) != 0) {
+        munmap(at, size);
         return false;
     }
-    *memory = (T2Memory){ .code = code, .data = data, .code_size = code_size, .data_size = data_size, .page = getpagesize() };
+    *memory = (T2Memory){ .code = at, .data = at + code_size, .code_size = code_size, .data_size = data_size, .page = page };
     return true;
+}
+
+static bool t2_memory_protect(const T2Memory *memory, uint8_t *at, size_t size, int rights)
+{
+    size_t before = (uintptr_t)at % memory->page;
+    return mprotect(at - before, before + size, rights) == 0;
 }
 
 static bool t2_memory_write(const T2Memory *memory, uint8_t *at, size_t size)
 {
-    pthread_jit_write_protect_np(false);
-    return true;
+    return t2_memory_protect(memory, at, size, PROT_READ | PROT_WRITE);
 }
 
 static bool t2_memory_run(const T2Memory *memory, uint8_t *at, size_t size)
 {
-    pthread_jit_write_protect_np(true);
     sys_icache_invalidate(at, size);
-    return true;
+    return t2_memory_protect(memory, at, size, PROT_READ | PROT_EXEC);
 }
 
 static void t2_memory_give_back(T2Memory *memory)
 {
-    munmap(memory->code, memory->code_size);
-    munmap(memory->data, memory->data_size);
+    munmap(memory->code, memory->code_size + memory->data_size);
 }

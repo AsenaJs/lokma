@@ -1,0 +1,13 @@
+diff --git a/quickjs.c b/quickjs.c
+index f68e2ce5dc4..e87b5fc70f0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -66045,8 +66045,6 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
+                 if (!level)
+                     break;
+             }
+-            if (level > 0)
+-                return false;
+         } else
+         if (c == ')') {
+             return false;

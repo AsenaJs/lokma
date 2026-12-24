@@ -1,0 +1,53 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12564,6 +12564,17 @@ static int js_throw_not_extensible(JSContext *ctx, JSObject *p, JSAtom prop,
+    */
+ static bool js_is_module_ns(JSObject *p);
+ 
++static bool js_is_es_module_atom(JSRuntime *rt, JSAtom atom)
++{
++    static const char marker[] = "__esModule";
++
++    if (__JS_AtomIsTaggedInt(atom))
++        return false;
++    JSString *p = rt->atom_array[atom];
++    return p->atom_type == JS_ATOM_TYPE_STRING && !p->is_wide_char && p->len == sizeof(marker) - 1
++        && !memcmp(str8(p), marker, sizeof(marker) - 1);
++}
++
+ /// Whether a write of `prop` that meets `p` on the way from `obj` is refused because `p` is a module namespace. Below a
+ /// namespace JavaScriptCore writes an array index as if the namespace were not there.
+ static bool js_namespace_refuses(JSContext *ctx, JSObject *p, JSValueConst obj, JSAtom prop)
+@@ -12649,6 +12660,10 @@ retry:
+         }
+     }
+ 
++    if (unlikely(p->class_id == JS_CLASS_MODULE_NS && JS_VALUE_GET_OBJ(obj) == p && js_is_es_module_atom(ctx->rt, prop))) {
++        p->u.opaque = JS_ToBoolFree(ctx, val) > 0 ? p : NULL;
++        return true;
++    }
+     for(;;) {
+         if (p1->is_exotic) {
+             if (unlikely(js_namespace_refuses(ctx, p1, obj, prop)))
+@@ -36114,11 +36129,20 @@ static __exception int get_exported_names(JSContext *ctx,
+ /* Unfortunately, the spec gives a different behavior from GetOwnProperty ! */
+ static int js_module_ns_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
+ {
+-    return (find_own_property1(JS_VALUE_GET_OBJ(obj), atom) != NULL);
++    return (find_own_property1(JS_VALUE_GET_OBJ(obj), atom) != NULL) || js_is_es_module_atom(ctx->rt, atom);
++}
++
++/// What a namespace has no export for: `__esModule` is true once a script or `require()` has set it, as in Bun.
++static JSValue js_module_ns_get(JSContext *ctx, JSValueConst obj, JSAtom atom, JSValueConst receiver)
++{
++    if (JS_VALUE_GET_OBJ(obj)->u.opaque && js_is_es_module_atom(ctx->rt, atom))
++        return JS_TRUE;
++    return JS_UNDEFINED;
+ }
+ 
+ static const JSClassExoticMethods js_module_ns_exotic_methods = {
+     .has_property = js_module_ns_has,
++    .get_property = js_module_ns_get,
+ };
+ 
+ static int exported_names_cmp(const void *p1, const void *p2, void *opaque)

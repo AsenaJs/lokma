@@ -8,10 +8,14 @@
  * `SHOW=1 <binary> random.js <number> 1` prints one program and what it saw.
  */
 import { join, resolve } from "node:path";
+import { jitIsOnBySwitch } from "../../../../scripts/build/deps/quickjs.ts";
 
 const INTERPRETER = "0";
 const TRANSLATED = ["1", "2", "7"];
 const DEFAULT = undefined;
+const isOnBySwitch = jitIsOnBySwitch({ darwin: process.platform === "darwin" });
+/** What a system does where the JIT is on by itself. */
+const USUAL = isOnBySwitch ? "40" : DEFAULT;
 const AT_ONCE = 4;
 const MEMORY_OF_PROGRAMS = "300M";
 const GROUP = 250;
@@ -54,7 +58,7 @@ function report(isRight: boolean, what: string, seen: string) {
 
 /** Without a JIT in the binary, or with switches that do nothing, everything below would be the same and say nothing. */
 async function hasSwitches() {
-  for (const [setting, expected] of [[INTERPRETER, "off"], ...TRANSLATED.map(calls => [calls, "on"]), [DEFAULT, "on"]]) {
+  for (const [setting, expected] of [[INTERPRETER, "off"], ...TRANSLATED.map(calls => [calls, "on"]), [DEFAULT, isOnBySwitch ? "off" : "on"]]) {
     const seen = await output(setting, "-e", "console.log(process.versions.jit)");
     report(seen.trim() === expected, `the JIT is ${expected}, LOKMA_JIT=${setting ?? ""}`, seen);
   }
@@ -85,7 +89,7 @@ async function randomPrograms(from: number, count: number) {
 
 /** names.js sees the same with every setting. */
 async function names(number: number) {
-  const settings = [INTERPRETER, ...TRANSLATED, DEFAULT];
+  const settings = [INTERPRETER, ...TRANSLATED, USUAL];
   const seen = await Promise.all(settings.map(setting => output(setting, "names.js", String(number), "14000")));
   const isRight = /^-?\d+\n$/.test(seen[0]) && seen.every(text => text === seen[0]);
   report(isRight, `names.js ${number}`, seen.map((text, i) => `LOKMA_JIT=${settings[i] ?? ""}: ${text}`).join(""));
@@ -119,7 +123,7 @@ const count = Number(programs);
 const fresh = first === undefined ? Math.floor(Date.now() / 1000) % 1_000_000_000 : Number(first);
 await Promise.all([
   hasSwitches(),
-  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", DEFAULT].map(setting => says(script, setting))),
+  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", USUAL].map(setting => says(script, setting))),
   ...[1, 2, 3, 4, fresh].map(names),
   randomPrograms(0, count),
   randomPrograms(fresh, count),
