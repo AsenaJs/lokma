@@ -23,16 +23,19 @@ const { values } = parseArgs({
     system: { type: "string" },
     binary: { type: "string" },
     out: { type: "string" },
+    commit: { type: "string" },
   },
 });
 
 function usage(): never {
-  console.error("pack.ts --out <folder> [--system <" + Object.keys(systems).join(" | ") + "> --binary <file>]");
+  console.error("pack.ts --commit <commit> --out <folder> [--system <" + Object.keys(systems).join(" | ") + "> --binary <file>]");
+  console.error("<commit> is the whole hash (40 digits) of the commit of this source.");
   process.exit(1);
 }
 
 if (!values.out || Boolean(values.system) !== Boolean(values.binary)) usage();
 if (values.system && !Object.hasOwn(systems, values.system)) usage();
+if (!/^[0-9a-f]{40}$/.test(values.commit ?? "")) usage();
 
 const out: string = resolve(values.out);
 mkdirSync(out, { recursive: true });
@@ -51,7 +54,9 @@ function write(to: string, text: string): void {
 }
 
 try {
-  add(join(source, "LICENSES.md"), "LICENSES.md");
+  const licenses: string = readFileSync(join(source, "LICENSES.md"), "utf8");
+  if (!licenses.includes("__LOKMA_COMMIT__")) throw new Error("LICENSES.md has no place for the commit");
+  write("LICENSES.md", licenses.replaceAll("__LOKMA_COMMIT__", values.commit));
   if (values.system) {
     const { os, cpu, libc, title } = systems[values.system];
     const name = `@lokma/${values.system}`;
