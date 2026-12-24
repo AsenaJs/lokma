@@ -668,6 +668,8 @@ struct JSContext {
     /// Nobody has written to `Promise.resolve`.
     uint8_t std_promise_resolve : 1;
     uint8_t holds_jobs : 1;
+    /// A `require` is evaluating: a module with a top-level `await` that nothing reaches finishes at once.
+    uint8_t evaluates_required : 1;
 
     JSShape *array_shape;   /* initial shape for Array objects */
     JSShape *arguments_shape;  /* shape for arguments objects */
@@ -37631,14 +37633,10 @@ static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
     return 0;
 }
 
-static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+static void js_wait_for_async_module(JSContext *ctx, JSModuleDef *m, JSValue promise)
 {
-    JSValue promise, m_obj;
+    JSValue m_obj;
     JSValue resolve_funcs[2];
-    promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
-                                      &m->body);
-    if (JS_IsException(promise))
-        return -1;
     m_obj = JS_NewModuleValue(ctx, m);
     resolve_funcs[0] = JS_NewCFunctionData(ctx, js_async_module_execution_fulfilled, 0, 0, 1, vc(&m_obj));
     resolve_funcs[1] = JS_NewCFunctionData(ctx, js_async_module_execution_rejected, 1, 0, 1, vc(&m_obj));
@@ -37647,6 +37645,44 @@ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
     JS_FreeValue(ctx, resolve_funcs[0]);
     JS_FreeValue(ctx, resolve_funcs[1]);
     JS_FreeValue(ctx, promise);
+}
+
+static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+{
+    JSValue promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+                                              &m->body);
+    if (JS_IsException(promise))
+        return -1;
+    js_wait_for_async_module(ctx, m, promise);
+    return 0;
+}
+
+/// A module with a top-level `await` under `require`: done at once when no `await` suspended it.
+static int js_execute_required_module(JSContext *ctx, JSModuleDef *m, JSValue *pvalue)
+{
+    JSValue promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+                                              &m->body);
+    if (JS_IsException(promise)) {
+        *pvalue = JS_GetException(ctx);
+        return -1;
+    }
+    JSPromiseStateEnum state = JS_PromiseState(ctx, promise);
+    if (state == JS_PROMISE_PENDING) {
+        m->async_evaluation = true;
+        m->async_evaluation_timestamp = ctx->rt->module_async_evaluation_next_timestamp++;
+        js_wait_for_async_module(ctx, m, promise);
+        return 0;
+    }
+    JSValue result = JS_PromiseResult(ctx, promise);
+    js_promise_set_handled(ctx, promise);
+    JS_FreeValue(ctx, promise);
+    js_free_module_body(ctx, m);
+    if (state == JS_PROMISE_REJECTED) {
+        *pvalue = result;
+        return -1;
+    }
+    js_set_module_completion(ctx, m, result);
+    JS_FreeValue(ctx, result);
     return 0;
 }
 
@@ -37793,6 +37829,10 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
         m->async_evaluation = true;
         m->async_evaluation_timestamp =
             ctx->rt->module_async_evaluation_next_timestamp++;
+    } else if (m->has_tla && ctx->evaluates_required) {
+        assert(!m->async_evaluation);
+        if (js_execute_required_module(ctx, m, pvalue) < 0)
+            return -1;
     } else if (m->has_tla) {
         assert(!m->async_evaluation);
         m->async_evaluation = true;

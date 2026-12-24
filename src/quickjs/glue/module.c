@@ -5048,7 +5048,10 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
         JS_Throw(ctx, js_dup(load->error));
     } else {
         int64_t since = JS_GetRuntime(ctx)->module_async_evaluation_next_timestamp;
+        bool was_requiring = ctx->evaluates_required;
+        ctx->evaluates_required = true;
         JSValue promise = module_load_evaluate(ctx, load);
+        ctx->evaluates_required = was_requiring;
         JSPromiseStateEnum outcome = JS_IsException(promise) ? JS_PROMISE_REJECTED : JS_PromiseState(ctx, promise);
         if (!JS_IsException(promise) && outcome == JS_PROMISE_PENDING)
             module_give_up_waiting(ctx, since);

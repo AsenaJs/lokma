@@ -2595,6 +2595,19 @@ static void refuses_a_module_that_waits(void)
     CHECK(holds("require('./waits.js').w === 1 && log.length === 1"));
 }
 
+static void requires_a_module_whose_await_is_never_reached(void)
+{
+    reset();
+    file("/app/dead.js", ESM, "log.push('dead'); if (globalThis.never) await 1; export const d = 1");
+    file("/app/above.js", ESM, "import { d } from './dead.js'; export const above = d + 1");
+    file("/app/rejects.js", ESM, "if (!globalThis.never) throw new Error('at once'); await 1");
+    require_from("/app/x.js");
+    CHECK(holds("require('./above.js').above === 2 && require('./dead.js').d === 1 && log.length === 1"));
+    js("require('./rejects.js')");
+    CHECK(threw("Error"));
+    jobs();
+}
+
 static void requires_inside_of_a_running_graph(void)
 {
     reset();
@@ -3577,6 +3590,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
     { "refuses a module that waits", refuses_a_module_that_waits },
+    { "requires a module whose await is never reached", requires_a_module_whose_await_is_never_reached },
     { "requires inside of a running graph", requires_inside_of_a_running_graph },
     { "a file that runs shows what it has so far", a_file_that_runs_shows_what_it_has_so_far },
     { "carries the async context", carries_the_async_context },
