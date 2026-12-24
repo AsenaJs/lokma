@@ -151,7 +151,7 @@ static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind,
         }
     }
     size_t length;
-    uint8_t *written = JS_WriteObject(ctx, &length, code, JS_WRITE_OBJ_BYTECODE | (keeps_source ? 0 : JS_WRITE_OBJ_STRIP_SOURCE));
+    uint8_t *written = JS_WriteObject(ctx, &length, code, JS_WRITE_OBJ_BYTECODE | (keeps_source ? 0 : JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_SOURCE_PLACES));
     uint8_t *bytes = written ? compiled_join(kind, source, attributes, attributes_length, written, length, size) : NULL;
     js_free(ctx, written);
     js_free(ctx, attributes);
@@ -296,14 +296,44 @@ static bool compiled_restore_attributes(JSContext *ctx, JSModuleDef *definition,
     return succeeded;
 }
 
-JSModuleDef *lk_compiled_module(JSContext *ctx, const uint8_t *bytes, size_t length)
+static void compiled_release_text(JSRuntime *rt, void *characters, void *impl)
+{
+    lk_impl_deref(impl);
+}
+
+/// The text of the file as a string over the same characters, which are not read. There is none if it has another length
+/// than what was compiled: a `.js` file next to its bytecode has more characters than its text if some are not ASCII.
+static JSValue compiled_text(JSContext *ctx, const CompiledHeader *header, const BunString *text)
+{
+    if (!text || text->tag != LK_BUN_STRING_IMPL || text->impl.wtf->length != header->source.length)
+        return JS_UNDEFINED;
+    LkStringImpl *impl = text->impl.wtf;
+    bool is_16_bit = !(atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed) & LK_IMPL_8_BIT);
+    lk_impl_ref(impl);
+    JSValue string = lk_new_external_string(ctx, (void *)impl->characters, impl->length, is_16_bit, compiled_release_text, impl);
+    if (JS_IsException(string))
+        lk_impl_deref(impl);
+    return string;
+}
+
+static JSValue compiled_read(JSContext *ctx, const CompiledHeader *header, const uint8_t *code, size_t length, const BunString *text)
+{
+    JSValue string = compiled_text(ctx, header, text);
+    if (JS_IsException(string))
+        return string;
+    JSValue read = JS_ReadProgram(ctx, code, length, JS_READ_OBJ_BYTECODE, string);
+    JS_FreeValue(ctx, string);
+    return read;
+}
+
+JSModuleDef *lk_compiled_module(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *text)
 {
     CompiledHeader header;
     if (!compiled_open(ctx, bytes, length, COMPILED_MODULE, &header))
         return NULL;
     const uint8_t *attributes = bytes + sizeof(header);
     const uint8_t *code = attributes + header.attributes_length;
-    JSValue read = JS_ReadObject(ctx, code, bytes + length - code, JS_READ_OBJ_BYTECODE);
+    JSValue read = compiled_read(ctx, &header, code, bytes + length - code, text);
     if (JS_IsException(read))
         return NULL;
     if (JS_VALUE_GET_TAG(read) != JS_TAG_MODULE) {
@@ -322,12 +352,12 @@ JSModuleDef *lk_compiled_module(JSContext *ctx, const uint8_t *bytes, size_t len
     return NULL;
 }
 
-JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length, JSValueConst name)
+JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length, JSValueConst name, const BunString *text)
 {
     CompiledHeader header;
     if (!compiled_open(ctx, bytes, length, COMPILED_SCRIPT, &header))
         return JS_EXCEPTION;
-    JSValue read = JS_ReadObject(ctx, bytes + sizeof(header), length - sizeof(header), JS_READ_OBJ_BYTECODE);
+    JSValue read = compiled_read(ctx, &header, bytes + sizeof(header), length - sizeof(header), text);
     if (JS_IsException(read))
         return read;
     if (JS_VALUE_GET_TAG(read) != JS_TAG_FUNCTION_BYTECODE) {

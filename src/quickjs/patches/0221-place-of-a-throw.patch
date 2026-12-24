@@ -1,0 +1,67 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -27796,6 +27796,26 @@
+     return (JSSourceLoc){ s->token.line_num, s->token.col_num };
+ }
+ 
++/// Where the token before this one ends. A `throw` is there, as in JavaScriptCore.
++static JSSourceLoc js_last_token_end(JSParseState *s)
++{
++    const uint8_t *p, *end = s->last_ptr;
++    JSSourceLoc loc = js_token_loc(s);
++    int breaks = 0;
++
++    for (p = end; p < s->token.ptr; p++)
++        breaks += *p == '\n';
++    if (!breaks) {
++        loc.col_num -= s->token.ptr - end - js_utf8_surplus(end, s->token.ptr);
++        return loc;
++    }
++    for (p = end; p > s->buf_start && p[-1] != '\n'; p--)
++        continue;
++    loc.line_num -= breaks;
++    loc.col_num = end - p + 1 - js_utf8_surplus(p, end);
++    return loc;
++}
++
+ /// Writes a position that `set_source_loc` gives its value. Returns where it is.
+ static int emit_open_source_loc(JSParseState *s, JSSourceLoc loc)
+ {
+@@ -33909,6 +33929,7 @@
+         emit_source_loc(s);
+         if (js_parse_expr(s))
+             goto fail;
++        emit_source_loc_again(s, js_last_token_end(s));
+         emit_op(s, OP_throw);
+         if (js_parse_expect_semi1(s, ". Expected a ';' after a throw statement."))
+             goto fail;
+@@ -41417,11 +41438,17 @@
+         case OP_return:
+         case OP_return_undef:
+         case OP_return_async:
++            pos_next = skip_dead_code(s, bc_buf, bc_len, pos_next,
++                                      &line_num, &col_num);
++            goto no_change;
++
+         case OP_throw:
+         case OP_throw_error:
++            add_pc2line_info(s, bc_out.size, line_num, col_num);
++            dbuf_put(&bc_out, bc_buf + pos, len);
+             pos_next = skip_dead_code(s, bc_buf, bc_len, pos_next,
+                                       &line_num, &col_num);
+-            goto no_change;
++            break;
+ 
+         case OP_goto:
+             label = get_u32(bc_buf + pos + 1);
+@@ -41434,8 +41461,8 @@
+                     update_label(s, label, -1);
+                     break;
+                 }
+-                if (op1 == OP_return || op1 == OP_return_undef || op1 == OP_throw) {
+-                    /* jump to return/throw: remove jump, append return/throw */
++                if (op1 == OP_return || op1 == OP_return_undef) {
++                    /* jump to return: remove jump, append return */
+                     /* updating the line number obfuscates assembly listing */
+                     update_label(s, label, -1);
+                     add_pc2line_info(s, bc_out.size, line_num, col_num);

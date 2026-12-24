@@ -1732,6 +1732,20 @@ static void a_constant_is_not_there_before_its_line(void)
     js("delete globalThis.kinds");
 }
 
+static void a_method_can_be_named_static(void)
+{
+    CHECK(holds("String(Object.getOwnPropertyNames((class { static\n() { return 1 } }).prototype).join()) === 'constructor,static'"));
+    CHECK(holds("String(new (class { static\n(a) { return a } })().static(2)) === '2'"));
+    CHECK(holds("String(new (class { static /* c\n */ (a) { return a } })().static(3)) === '3'"));
+    CHECK(holds("String((class { static\nname() { return 4 } }).name()) === '4'"));
+    CHECK(holds("String(Object.keys(new (class { static\n= 5 })()).join()) === 'static'"));
+    CHECK(holds("String(Object.keys(new (class { static\n; x = 1 })()).join()) === 'static,x'"));
+    CHECK(holds("String(Object.keys(new (class { static\n})()).join()) === 'static'"));
+    CHECK(holds("String((() => { let r; class A { static\n{ r = 6 } } return r })()) === '6'"));
+    CHECK(holds("String((class { static\nstatic\n() { return 7 } }).static()) === '7'"));
+    CHECK(holds("String(Object.keys(class { static\nx\n= 8 }).join()) === 'x'"));
+}
+
 static void patterns_and_fields_are_parsed_as_in_bun(void)
 {
     js("globalThis.parses = text => { try { new Function(text); return true } catch (error) { if (error.name !== 'SyntaxError') throw error; return false } };");
@@ -1962,6 +1976,7 @@ RUN_TESTS({ "prepare", prepare },
     { "an accessor comes through a proxy", accessors_come_through_a_proxy },
     { "an iterator that fails is not closed", an_iterator_that_fails_is_not_closed },
     { "a constant is not there before its line", a_constant_is_not_there_before_its_line },
+    { "a method can be named static", a_method_can_be_named_static },
     { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },
     { "a regexp is text as in Bun", a_regexp_is_text_as_in_bun },
     { "a name after a name is found", a_name_after_a_name_is_found },
