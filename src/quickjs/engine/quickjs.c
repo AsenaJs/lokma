@@ -20474,6 +20474,16 @@ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
     }
 }
 
+/// Whether a call has made a function that refers to one of its variables. Most calls that could have, have not.
+static inline bool js_has_captured(const JSStackFrame *sf)
+{
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (int i = 0; i < sf->var_ref_count; i++)
+        if (sf->var_refs[i])
+            return true;
+    return false;
+}
+
 /// The function of a script that a value is, if it refers to captured variables. One whose making ran out of memory has none yet.
 static inline JSObject *js_closure_in(JSValueConst v)
 {
@@ -20550,13 +20560,13 @@ static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *
 /// Ends the frame of a call that has captured variables, and lets go of the values from `at` to `end`. If only functions made in the call refer to the
 /// variables and nobody else holds one of these functions, the functions die here by their counts, and the variables with them. A place is emptied
 /// before its value dies: the finalizer of an addon may run then and take hold of a function that still waits. Such a function finds `undefined` for what
-/// has died already.
+/// has died already, and what it writes there goes behind the variables.
 static no_inline void js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
 {
     if (js_is_left_alone(rt, sf, at, end)) {
-        for (; at < end; at++) {
-            JSValue value = *at;
-            *at = JS_UNDEFINED;
+        for (JSValue *v = at; v < end; v++) {
+            JSValue value = *v;
+            *v = JS_UNDEFINED;
             JS_FreeValueRT(rt, value);
         }
     }
@@ -23910,7 +23920,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         sf->cur_sp = sp;
     } else {
     done:
-        if (unlikely(sf->var_ref_count != 0)) {
+        if (unlikely(sf->var_ref_count != 0) && js_has_captured(sf)) {
             /* variable references reference the stack: must close them */
             js_leave_with_closures(rt, sf, local_buf, sp);
         } else {
