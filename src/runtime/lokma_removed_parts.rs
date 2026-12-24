@@ -45,6 +45,7 @@ unsafe extern "C" {
 static HAS_TLS: AtomicBool = AtomicBool::new(false);
 static HAS_PACKERS: AtomicBool = AtomicBool::new(false);
 static HAS_SOURCE_MAPS: AtomicBool = AtomicBool::new(false);
+static HAS_CHANNEL: AtomicBool = AtomicBool::new(false);
 
 /// Says that TLS is there. A cut leaves this function out together with it, and what stands in its place does nothing
 /// (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
@@ -68,6 +69,20 @@ extern "C" fn lokma_source_maps_use() {
     HAS_SOURCE_MAPS.store(true, Ordering::Relaxed);
 }
 
+/// The same for the channel to the parent process.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_channel_use() {
+    HAS_CHANNEL.store(true, Ordering::Relaxed);
+}
+
+/// Whether the listener that was added has to throw, because the build did not see that the program listens to its parent.
+/// Then the error is pending. Without it the first message would end the program.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__throwIfChannelIsLeftOut(global: &JSGlobalObject) -> bool {
+    PartOfOptions::Channel.throw_if_left_out(global).is_err()
+}
+
 /// A part that an option can ask for whose name or value comes out of data, so that the build does not see it.
 #[derive(Clone, Copy)]
 pub(crate) enum PartOfOptions {
@@ -79,6 +94,8 @@ pub(crate) enum PartOfOptions {
     Compress,
     /// `SourceMap` of `node:module`, by a name out of data.
     SourceMaps,
+    /// A listener of `process` for `message` or `disconnect`, in a form that the reader of the bytecode does not follow.
+    Channel,
 }
 
 impl PartOfOptions {
@@ -97,6 +114,10 @@ impl PartOfOptions {
                 lokma_source_maps_use();
                 HAS_SOURCE_MAPS.load(Ordering::Relaxed)
             }
+            Self::Channel => {
+                lokma_channel_use();
+                HAS_CHANNEL.load(Ordering::Relaxed)
+            }
         }
     }
 
@@ -107,6 +128,7 @@ impl PartOfOptions {
             Self::Tls => (c"TLS", c"q:tls"),
             Self::Compress => (c"compress of fetch()", c"q:compress"),
             Self::SourceMaps => (c"SourceMap", c"w:SourceMap"),
+            Self::Channel => (c"the channel to the parent process", c"process.channel"),
         }
     }
 

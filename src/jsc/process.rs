@@ -1388,6 +1388,7 @@ fn memory_pressure_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> Js
 unsafe extern "C" {
     safe fn Bun__GlobalObject__hasIPC(global: &JSGlobalObject) -> bool;
     safe fn Bun__ensureProcessIPCInitialized(global: &JSGlobalObject);
+    safe fn Lokma__throwIfChannelIsLeftOut(global: &JSGlobalObject) -> bool;
     safe fn Bun__deliverHeldIPCMessage(global: &JSGlobalObject, message: JSValue, fd: JSValue);
     safe fn Bun__refChannelUnlessOverridden(global: &JSGlobalObject);
     safe fn Bun__unrefChannelUnlessOverridden(global: &JSGlobalObject);
@@ -1406,6 +1407,9 @@ fn channel_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> JsResult<(
         return Ok(());
     }
     if is_added && count == 1 {
+        if Lokma__throwIfChannelIsLeftOut(global) {
+            return Err(JsError::Thrown);
+        }
         bun_removable_features::removable_body!(Ipc, ReturnDefault, {
             Bun__ensureProcessIPCInitialized(global);
         });

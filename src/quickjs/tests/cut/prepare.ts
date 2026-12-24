@@ -356,6 +356,7 @@ for (const [condition, names] of [
   ],
   [conditionOf("us_internal_ssl_attach"), ["lokma_tls_use", "<bun_http::ssl_config::SSLConfig>::as_usockets", "SSL_new"]],
   [conditionOf("<bun_brotli::encoder::Encoder>::compress"), ["lokma_packers_use", "bun_zstd::compress_append", "<bun_deflate::encoder::parser::Parser>::parse"]],
+  [conditionOf("<bun_runtime::ipc::SendQueue>::open"), ["lokma_channel_use"]],
   ["g:Bun p:process.mainModule", ["lk_bun_object_use", "createBunObject"]],
   ["g:File m:node:buffer", ["lk_file_class_use", "createJSDOMFileConstructor"]],
   ["g:crypto m:node:crypto", ["lk_crypto_use", "CryptoObject__create"]],
