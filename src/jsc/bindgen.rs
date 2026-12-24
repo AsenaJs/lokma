@@ -22,6 +22,9 @@ use crate::{
 mod argument_validators;
 #[path = "bindgen/cells.rs"]
 mod cells;
+#[path = "bindgen/wide_string.rs"]
+mod wide_string;
+pub use wide_string::widened;
 pub(crate) use cells::OwnedWeakImpl;
 pub use cells::{
     Collection, DirectValue, Fillable, Fresh, FreshIfFillable, HiddenSlots, Inherits, JsCellClass,
@@ -334,18 +337,6 @@ impl<'a> JsHeap<'a> {
     ) -> Result<'a, JsLocal<'a, JSString>> {
         crate::bun_string_jsc::try_owned_utf16_into_js(self.global_object(), utf16)
             .map(JsLocal::from_raw)
-            .ok_or_else(|| self.string_too_long())
-    }
-
-    /// [`Self::create_utf16_string_from_vec`], for a string that stays in 16 bits.
-    #[inline]
-    pub fn create_wide_string_from_vec(
-        &self,
-        utf16: Vec<u16>,
-    ) -> Result<'a, JsLocal<'a, JSString>> {
-        let global = self.global_object();
-        crate::bun_string_jsc::try_owned_utf16_into_js(global, utf16)
-            .map(|text| JsLocal::from_raw(crate::bun_string_jsc::widened(global, text)))
             .ok_or_else(|| self.string_too_long())
     }
 

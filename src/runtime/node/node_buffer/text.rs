@@ -51,7 +51,7 @@ pub(crate) fn bytes_to_value(
             }
             let value = string.into_js(global)?;
             Ok(match chosen {
-                Encoding::Ucs2 | Encoding::Utf16le => bun_jsc::bun_string_jsc::widened(global, value),
+                Encoding::Ucs2 | Encoding::Utf16le => bun_jsc::bindgen::widened(global, value),
                 _ => value,
             })
         }

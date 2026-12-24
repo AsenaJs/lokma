@@ -185,14 +185,6 @@ pub fn parse_date(this: &String, global_object: &JSGlobalObject) -> JsResult<f64
     crate::cpp::Bun__parseDate(global_object, this)
 }
 
-/// The same text, held in 16 bits, as JavaScriptCore keeps what it decodes from UTF-16.
-pub fn widened(global_object: &JSGlobalObject, text: JSValue) -> JSValue {
-    unsafe extern "C" {
-        safe fn lk_widened(global_object: &JSGlobalObject, text: JSValue) -> JSValue;
-    }
-    lk_widened(global_object, text)
-}
-
 // ── escapeRegExp ────────────────────────────────────────────────────────────
 pub(crate) fn escape_reg_exp(input: &String) -> JsResult<Vec<u8>> {
     let input = input.to_utf8();
