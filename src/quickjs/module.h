@@ -45,6 +45,8 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
 /// Forgets the module of a mock whose factory has failed, and with it those that import it, itself or through others, and
 /// have not finished: the next import loads them again.
 void lk_module_forget_failed(JSContext *ctx, JSValueConst key);
+/// Drops what `require.cache` holds under a key: the next `require()` asks the loaded module again.
+void lk_module_forget_required(JSContext *ctx, JSValueConst key);
 
 /// Evicts the ES module `key` that waits for an answer that never comes, and what imports it and has not run. The loads
 /// that wait for them never end, and count as loading no more.

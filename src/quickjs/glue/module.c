@@ -5788,6 +5788,12 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
     JS_FreeAtom(ctx, atom);
 }
 
+void lk_module_forget_required(JSContext *ctx, JSValueConst key)
+{
+    ctx = module_file_ctx(ctx);
+    module_map_delete(ctx, module_require_map(ctx, module_state(ctx)), key);
+}
+
 void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
 {
     ctx = module_file_ctx(ctx);
