@@ -1273,8 +1273,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     { hint: "The -hardened WebKit prebuilts are compiled without it, the others with it" },
   );
   if (engine === "quickjs") {
-    assert(linux || freebsd, "engine=quickjs requires os=linux or os=freebsd", {
-      hint: "The stubs for missing functions are found with options of lld for ELF",
+    assert(linux || freebsd || darwinCross, "engine=quickjs requires os=linux, os=freebsd, or os=darwin from Linux", {
+      hint: "The stubs for missing functions are found with options of lld, and ICU's data are taken from a bun for Linux",
     });
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
     for (const option of ["jit", "webAssembly", "shadowRealm", "hardened", "fuzzilli"] as const) {

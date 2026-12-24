@@ -751,12 +751,30 @@ V8_EXPORT V8Local _ZN2v85Array3NewEPNS_7IsolateEPNS_5LocalINS_5ValueEEEm(V8Isola
     return v8_local(isolate, array);
 }
 
+#ifdef __APPLE__
+/// `std::function<v8::MaybeLocal<v8::Value>()>` of libc++. The call is the seventh virtual function of its target.
+typedef struct V8StdFunction {
+    void *data[3];
+    V8Local (***target)(void *target);
+} V8StdFunction;
+
+static V8Local v8_std_function_call(const V8StdFunction *function)
+{
+    return (*function->target)[6](function->target);
+}
+#else
 /// `std::function<v8::MaybeLocal<v8::Value>()>` of libstdc++.
 typedef struct V8StdFunction {
     void *data[2];
     void *manager;
     V8Local (*invoke)(const void *data);
 } V8StdFunction;
+
+static V8Local v8_std_function_call(const V8StdFunction *function)
+{
+    return function->invoke(function->data);
+}
+#endif
 
 /// `v8::Array::New(v8::Local<v8::Context>, unsigned long, std::function<v8::MaybeLocal<v8::Value>()>)`.
 V8_EXPORT V8Local _ZN2v85Array3NewENS_5LocalINS_7ContextEEEmSt8functionIFNS_10MaybeLocalINS_5ValueEEEvEE(V8Local context, size_t length,
@@ -767,7 +785,7 @@ V8_EXPORT V8Local _ZN2v85Array3NewENS_5LocalINS_7ContextEEEmSt8functionIFNS_10Ma
     JSValue array = JS_NewArray(ctx);
     for (size_t i = 0; i < length && !JS_IsException(array); i++) {
         size_t mark = v8_open(isolate);
-        V8Local element = next->invoke(next->data);
+        V8Local element = v8_std_function_call(next);
         bool is_added = element && JS_DefinePropertyValueInt64(ctx, array, i, lk_dup(v8_value(*element)), JS_PROP_C_W_E) >= 0;
         v8_close(isolate, mark);
         if (is_added)

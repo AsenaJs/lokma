@@ -437,6 +437,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
       [quote(compiler, cfg.host.os === "windows"), ...flags].join(" "),
     );
     const stubs = engineStubs(n, cfg, linkObjects, linkOptions, {
+      machO: cfg.darwin,
       rust: sources.rust.filter(path => path.endsWith(".rs")),
       compilations: [...compilations].map(([command, of]) => ({
         command,

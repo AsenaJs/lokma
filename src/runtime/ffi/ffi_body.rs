@@ -2028,6 +2028,7 @@ impl CompilerRT {
         }
     }
 
+    #[cfg_attr(not(target_arch = "x86_64"), expect(unused_variables))]
     pub(crate) fn define(state: &TCC::State) {
         #[cfg(target_arch = "x86_64")]
         {

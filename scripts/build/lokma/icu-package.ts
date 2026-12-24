@@ -1,8 +1,9 @@
 /**
- * `bun scripts/build/lokma/icu-package.ts <output folder>` makes the data package of `src/icu` for the build with
+ * `bun scripts/build/lokma/icu-package.ts <output folder> [macho]` makes the data package of `src/icu` for the build with
  * quickjs-ng from ICU's package inside the bun that runs it, and writes `icu_items.bin` and `icu_items.S`.
  * `src/icu/sys/lokma_package.rs` reads what they hold. The data are ICU 79.1's, of Unicode, Inc., under the Unicode License v3
- * (https://www.unicode.org/license.txt), which `LICENSE.md` names. Nothing is downloaded.
+ * (https://www.unicode.org/license.txt), which `LICENSE.md` names. Nothing is downloaded. `macho` writes the assembly for
+ * macOS, where all of it lies in one section. A bun for macOS has no such package, so that build runs on Linux.
  *
  * Every item is a zstd frame of its own, with the last bytes of the package's dictionary as raw content, and has its own
  * section. A table lists the items of a language, one more the items that all share, and one the languages. A reference
@@ -31,6 +32,12 @@ const dictionaryMagic = Buffer.from([0x37, 0xa4, 0x30, 0xec]);
 const headerAfterItsSize = Buffer.from([0xda, 0x27, 20, 0, 0, 0, 0, 0, 2, 0]);
 
 type Item = { name: string; bytes: Buffer };
+
+const [output, format] = process.argv.slice(2);
+if (output === undefined || (format !== undefined && format !== "macho")) {
+  throw new Error("usage: bun scripts/build/lokma/icu-package.ts <output folder> [macho]");
+}
+const isMachO = format === "macho";
 
 function otherIcu(found: string): Error {
   return new Error(
@@ -153,6 +160,9 @@ function symbolOf(name: string): string {
 }
 
 function section(symbol: string, alignment: number, body: string[]): string[] {
+  if (isMachO) {
+    return [`.balign ${alignment}`, `.globl _${symbol}`, `.private_extern _${symbol}`, `_${symbol}:`, ...body];
+  }
   return [
     `.section .rodata.${symbol},"a",%progbits`,
     `.balign ${alignment}`,
@@ -165,13 +175,17 @@ function section(symbol: string, alignment: number, body: string[]): string[] {
   ];
 }
 
+const global = (symbol: string) => (isMachO ? `_${symbol}` : symbol);
+const local = (symbol: string, index: number) => `${isMachO ? "L" : ".L"}${symbol}.${index}`;
+
 function itemTable(symbol: string, items: Packed[]): string[] {
   return section(symbol, 4, [
     `.long ${items.length}`,
     ...items.map(
-      (item, index) => `.long ${item.symbol} - .\n.long ${item.length}\n.long .L${symbol}.${index} - .\n.long ${item.name.length}`,
+      (item, index) =>
+        `.long ${global(item.symbol)} - .\n.long ${item.length}\n.long ${local(symbol, index)} - .\n.long ${item.name.length}`,
     ),
-    ...items.map((item, index) => `.L${symbol}.${index}: .ascii "${item.name}"`),
+    ...items.map((item, index) => `${local(symbol, index)}: .ascii "${item.name}"`),
   ]);
 }
 
@@ -189,23 +203,20 @@ function assembly(items: Packed[], dictionaryOffset: number): string {
   const data = (symbol: string, alignment: number, offset: number, length: number) =>
     section(symbol, alignment, [`.incbin "icu_items.bin", ${offset}, ${length}`]);
   return [
-    `.section .note.GNU-stack,"",%progbits`,
+    isMachO ? ".section __TEXT,__const" : `.section .note.GNU-stack,"",%progbits`,
     ...items.flatMap(item => data(item.symbol, 1, item.offset, item.length)),
     ...codes.flatMap(code => itemTable(`lokma_icu_language_${code}`, languages.get(code)!)),
     ...itemTable("lokma_icu_shared", shared),
     ...section("lokma_icu_languages", 4, [
       `.long ${codes.length}`,
       ...codes.map(
-        code => `.ascii "${code}${"\\0".repeat(4 - code.length)}"\n.long lokma_icu_language_${code} - .`,
+        code => `.ascii "${code}${"\\0".repeat(4 - code.length)}"\n.long ${global(`lokma_icu_language_${code}`)} - .`,
       ),
     ]),
     ...data("lokma_icu_dictionary", 1, dictionaryOffset, dictionaryBytes),
     "",
   ].join("\n");
 }
-
-const [output] = process.argv.slice(2);
-if (output === undefined) throw new Error("usage: bun scripts/build/lokma/icu-package.ts <output folder>");
 
 const { items, dictionary } = unpackedItems(readFileSync(process.execPath));
 const hash = hashOf(items);

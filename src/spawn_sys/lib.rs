@@ -36,6 +36,9 @@ pub mod posix_spawn;
 #[path = "spawn_process.rs"]
 pub mod spawn_process;
 
+#[cfg(target_os = "macos")]
+mod no_orphans;
+
 // ──────────────────────────────────────────────────────────────────────────
 // Signal-forwarding / no-orphans FFI surface — moved down from
 // `bun_spawn::process::sync` so the decls live next to `posix_spawn_bun`.
@@ -55,7 +58,7 @@ pub mod ffi {
         pub safe fn Bun__registerSignalsForForwarding();
         pub safe fn Bun__unregisterSignalsForForwarding();
 
-        // macOS p_puniqueid descendant tracker — see NoOrphansTracker.cpp.
+        // macOS p_puniqueid descendant tracker — see no_orphans.rs.
         pub safe fn Bun__noOrphans_begin(kq: c_int, root: pid_t);
         pub safe fn Bun__noOrphans_releaseKq();
         pub safe fn Bun__noOrphans_onFork();

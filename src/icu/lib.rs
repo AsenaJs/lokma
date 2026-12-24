@@ -1,5 +1,5 @@
-//! A part of ICU's C API (README.md). Derived from ICU4C 79.1 (LICENSE.md). macOS uses the system's.
-#![cfg(not(any(target_os = "macos", bun_system_icu)))]
+//! A part of ICU's C API (README.md). Derived from ICU4C 79.1 (LICENSE.md). macOS uses the system's, except with quickjs-ng.
+#![cfg(not(any(all(target_os = "macos", not(bun_engine_quickjs)), bun_system_icu)))]
 // The arguments come from JavaScript and a panic aborts the process.
 #![deny(
     clippy::indexing_slicing,
