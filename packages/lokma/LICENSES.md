@@ -2,7 +2,7 @@
 
 Lokma is made from the source tree of [Bun](https://github.com/oven-sh/bun), with [quickjs-ng](https://github.com/quickjs-ng/quickjs) as its JavaScript engine in place of JavaScriptCore. Lokma is an independent project and not a part of Bun.
 
-The package `lokma` holds only a start file, under the MIT license. The program is in the packages of the three systems, which `lokma` names as optional dependencies. This file lists what is in it. A program that `lokma build --compile` makes holds the Lokma runtime, and so the parts below as well.
+The package `@asenajs/lokma` holds only a start file, under the MIT license. The program is in the packages of the three systems, which `@asenajs/lokma` names as optional dependencies. This file lists what is in it. A program that `lokma build --compile` makes holds the Lokma runtime, and so the parts below as well.
 
 The complete source that this release was built from, with its build scripts, which pin the version of every library, is at <https://github.com/AsenaJs/lokma/tree/__LOKMA_COMMIT__>.
 

@@ -1205,7 +1205,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   // defaults to dlopen so both APIs share Apple's libsqlite3 (one library,
   // one POSIX-lock inode map — howtocorrupt.html §2.2.1); Linux/Windows
   // link the bundled amalgamation.
-  const staticSqlite = partial.staticSqlite ?? !darwin;
+  const staticSqlite = partial.staticSqlite ?? (!darwin || engine === "quickjs");
 
   // Static libatomic: on by default. Arch/Manjaro don't ship libatomic.a —
   // those users pass --static-libatomic=off. Not auto-detected: the link
@@ -1279,6 +1279,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     assert(!darwin || (partial.macosSdk ?? process.env.MACOS_SDK_PATH), "os=darwin needs --macos-sdk or MACOS_SDK_PATH", {
       hint: "The path of an SDK that is installed, as `xcrun --show-sdk-path` prints it. This build downloads none",
     });
+    assert(partial.staticSqlite ?? true, "engine=quickjs links SQLite in: it can't be combined with staticSqlite=false");
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
     for (const option of ["jit", "webAssembly", "shadowRealm", "hardened", "fuzzilli"] as const) {
       assert(!(partial[option] ?? false), `engine=quickjs can't be combined with ${option}=true`);
@@ -1565,6 +1566,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
       !asan &&
       !valgrind &&
       linksWithLld({ darwin, crossTarget }) &&
+      !(darwin && engine === "quickjs") &&
       host.os !== "windows",
     relr: partial.relr ?? false,
     pgoGenerate,
