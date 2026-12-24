@@ -1007,7 +1007,16 @@ static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const
     if (is_module)
         atomic_fetch_add_explicit(builtin->is_bytecode ? &builtins_modules_from_bytecode : &builtins_modules_compiled, 1, memory_order_relaxed);
     builtins_drop_source(ctx, code);
+    JSValue none = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_OBJECT);
+    if (JS_IsException(none)) {
+        JS_FreeValue(ctx, code);
+        return none;
+    }
+    JSValue lexicals = ctx->global_var_obj;
+    ctx->global_var_obj = none;
     JSValue wrapper = JS_EvalFunction(ctx, code);
+    ctx->global_var_obj = lexicals;
+    JS_FreeValue(ctx, none);
     if (JS_IsException(wrapper))
         return wrapper;
     JSValueConst values[LK_PRIVATE_COUNT + LK_BINDING_COUNT];
