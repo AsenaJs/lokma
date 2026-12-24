@@ -888,6 +888,10 @@ bool lk_plugins_resolve_statement(JSContext *realm, bool is_statement)
     return previous;
 }
 
+void lk_plugin_hurry(JSContext *realm, JSValueConst answer)
+{
+}
+
 JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *type, bool is_import, bool *is_mock)
 {
     give("pluginKey", lk_own(ctx, lk_from_bun(ctx, key)));
@@ -3101,7 +3105,7 @@ static void runs_text_from_the_command_line(void)
 #ifdef TEST_MODULE_FROM_BYTECODE
     give_bytecode(&result);
 #endif
-    module_entry_accept(ctx, state, entry, &result, false, false);
+    module_entry_accept(ctx, state, entry, &result, false, false, false);
     give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
     js("keep(loading); loading = undefined");
     jobs();
