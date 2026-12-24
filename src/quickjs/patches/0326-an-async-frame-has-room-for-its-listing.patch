@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -24246,55 +24246,57 @@
+@@ -24249,55 +24249,57 @@
                               int argc, JSValueConst *argv)
  {
      JSValue res = JS_Invoke(ctx, this_val, atom, argc, argv);
