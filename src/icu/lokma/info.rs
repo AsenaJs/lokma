@@ -94,6 +94,19 @@ pub fn zones() -> Result<Vec<String>, Failed> {
     })
 }
 
+/// Whether the data have a zone or another name of one that is `name` without regard to case.
+pub fn has_zone(name: &[u8]) -> Result<bool, Failed> {
+    run(|| {
+        let mut names = TZEnumeration::all()?;
+        while let Some(item) = names.next()? {
+            if item_text(item)?.as_bytes().eq_ignore_ascii_case(name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 fn one(value: &str) -> Result<Vec<String>, UErrorCode> {
     let mut result = Vec::new();
     try_push(&mut result, owned(value)?)?;

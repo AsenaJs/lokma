@@ -530,6 +530,9 @@ unsafe extern "C" fn Bun__intlZone(name: *const u8, length: usize) -> i64 {
     if name.eq_ignore_ascii_case(b"z") {
         return NO_ZONE;
     }
+    if languages::reads_files() && !matches!(languages::ask_icu(b"en", || lokma::info::has_zone(name)), Some(Ok(true))) {
+        return NO_ZONE;
+    }
     time_zone::resolve(name).map_or(NO_ZONE, i64::from)
 }
 
