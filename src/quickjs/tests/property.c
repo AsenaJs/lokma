@@ -82,6 +82,29 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+static JSClassID test_read_through_class;
+
+bool lk_module_is_require_cache(JSRuntime *runtime_of_objects, JSClassID class_id)
+{
+    return class_id && class_id == test_read_through_class;
+}
+
+static JSValue test_read_through_get(JSContext *context, JSValueConst object, JSAtom atom, JSValueConst receiver)
+{
+    return JS_NewInt32(context, 7);
+}
+
+static JSClassExoticMethods test_read_through_methods = { .get_property = test_read_through_get };
+
+static void test_read_through(void)
+{
+    JS_NewClassID(rt, &test_read_through_class);
+    JS_NewClass(rt, test_read_through_class, &(JSClassDef){ .class_name = "ReadThrough", .exotic = &test_read_through_methods });
+    LkValue object = lk_own(ctx, JS_NewObjectProtoClass(ctx, JS_NULL, test_read_through_class));
+    give("read", JSC__JSValue__fastGet(object, ctx, PROPERTY_METHOD));
+    CHECK(holds("read === 7"));
+}
+
 static void test_no_atom_is_left(void)
 {
     if (!test_atom_count)
@@ -1105,6 +1128,7 @@ int main(void)
         { "copies objects", copies_objects },
         { "remembers the shape of request headers", remembers_the_shape_of_request_headers },
         { "has no compiled objects", has_no_compiled_objects },
+        { "reads through an object that stands for a proxy", test_read_through },
     };
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]), (void *)0x1234567890ull);
 }

@@ -13,6 +13,16 @@
 /// Unit `vm` calls it when it has made the realm.
 void lk_module_install(JSContext *ctx);
 
+/// Whether objects of `class_id` are the `require.cache` of a realm. In Bun that is a proxy, so a lookup that asks the chain
+/// for a property reads it as one.
+bool lk_module_is_require_cache(JSRuntime *rt, JSClassID class_id);
+
+/// Whether `class_id` is the class of a `Module` object.
+bool lk_module_is_module_class(JSRuntime *rt, JSClassID class_id);
+
+/// Whether `getter` is one of those of `Module.prototype`, which the inspector reads as JavaScriptCore reads a custom accessor.
+bool lk_module_is_field_getter(JSValueConst getter);
+
 /// Forgets every ES module and every CommonJS module, so that the next import loads them again (`--hot`).
 void lk_module_clear(JSContext *ctx);
 

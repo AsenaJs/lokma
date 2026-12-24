@@ -378,6 +378,14 @@ void lk_discard_jobs(JSContext *ctx)
     lk_drop_jobs_of(ctx->rt, ctx);
 }
 
+void lk_promise_forget_realm(JSContext *ctx)
+{
+}
+
+void lk_promise_drop_later_cleanups(JSContext *ctx)
+{
+}
+
 static JSValue run_microtask(JSContext *ctx, int argc, JSValueConst *argv)
 {
     return JS_Call(ctx, argv[0], JS_UNDEFINED, 0, NULL);

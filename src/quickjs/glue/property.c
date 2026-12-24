@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../module.h"
 
 LkStringImpl *JSC__Identifier__create(JSContext *ctx, const EncodedSlice *name);
 
@@ -674,7 +675,9 @@ static int property_holder(JSContext *ctx, JSValueConst object, JSAtom atom, boo
     JSValue current = js_dup(object);
     for (;;) {
         JSObject *p = JS_VALUE_GET_OBJ(current);
-        int found = p->class_id == JS_CLASS_PROXY ? 1 : JS_GetOwnPropertyInternal(ctx, NULL, p, atom);
+        bool is_read_through = p->class_id == JS_CLASS_PROXY
+            || (unlikely(p->is_exotic) && lk_module_is_require_cache(ctx->rt, p->class_id));
+        int found = is_read_through ? 1 : JS_GetOwnPropertyInternal(ctx, NULL, p, atom);
         if (found > 0) {
             *holder = current;
             return 1;

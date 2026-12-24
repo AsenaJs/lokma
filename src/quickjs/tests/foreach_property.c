@@ -6,6 +6,13 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+static JSValueConst test_field_getter;
+
+bool lk_module_is_field_getter(JSValueConst getter)
+{
+    return JS_IsObject(getter) && JS_IsObject(test_field_getter) && JS_VALUE_GET_PTR(getter) == JS_VALUE_GET_PTR(test_field_getter);
+}
+
 static const LkClass *test_accessor_class;
 static uint32_t test_scripts_ended;
 static bool test_is_ending;
@@ -394,6 +401,18 @@ static void test_native_accessor(void)
     js("delete globalThis.prototype");
 }
 
+static void test_field_of_a_module(void)
+{
+    LkValue object = js("Object.create({ get field() { return 5 } })");
+    give("fielded", object);
+    CHECK(shows("fielded", JSC__JSValue__forEachProperty, "field=getter"));
+    test_field_getter = lk_decode(js("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(fielded), 'field').get"));
+    CHECK(shows("fielded", JSC__JSValue__forEachProperty, "field=value"));
+    CHECK(holds("values[0] === 5"));
+    test_field_getter = JS_UNDEFINED;
+    js("delete globalThis.fielded");
+}
+
 static void test_changes_while_walking(void)
 {
     js("changing = { a: 1, b: { c: 1 }, d: 3 };"
@@ -485,5 +504,6 @@ RUN_TESTS({ "start", test_start }, { "shapes that Bun prints", test_shapes_of_bu
     { "getters are called", test_calling_getters }, { "a symbol shows its description", test_description_of_a_symbol },
    { "sure to have no hidden property", test_sure_of_hidden },
     { "hidden properties", test_with_hidden }, { "accessors of native classes", test_native_accessor },
+    { "the getters of a module are values", test_field_of_a_module },
     { "the object changes", test_changes_while_walking }, { "an exception stops the walk", test_exception_stops },
     { "the termination stays", test_termination_stays }, { "what is no object", test_not_objects }, { "global objects", test_globals })

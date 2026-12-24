@@ -29,6 +29,11 @@ bool lk_run_jobs(JSRuntime *rt);
 LkValue lk_run_jobs_function(JSContext *ctx, LkCallFrame *frame);
 void lk_queue_microtask(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv);
 void lk_discard_jobs(JSContext *ctx);
+/// Lets go of the realm that rejections were last reported in, if it is this one: a retired realm hears of nothing.
+void lk_promise_forget_realm(JSContext *ctx);
+/// Drops the cleanups that wait for a later drain. At the change of a test file they are those of a registry that registers
+/// again, which would otherwise go on in the next file.
+void lk_promise_drop_later_cleanups(JSContext *ctx);
 bool lk_script_is_running(JSRuntime *rt);
 
 LkValue lk_next_tick_queue(JSContext *ctx);
