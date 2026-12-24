@@ -1071,7 +1071,9 @@ static void keys_values_and_entries_are_those_of_the_usual_way(void)
        "var say = f => { log = []; let r; try { r = JSON.stringify(f(), (k, v) => v === undefined ? 'undefined' : typeof v === 'function' ? 'f' : typeof v === 'symbol' ? 's' : v); } catch (e) { r = String(e); } return r + log; }, log = [];"
        "var same = make => ['keys', 'values', 'entries'].every(kind => { const a = say(() => Object[kind](make())), b = say(() => listed(make(), kind)); if (a === b) return true; throw new Error(kind + ' ' + make + ' ' + a + ' ' + b); }); undefined");
     static const char *const makes[] = {
-        "() => ({})", "() => ({ a: 1, b: 'x', c: undefined, d: null, e: {} })", "() => ({ b: 1, 2: 2, a: 3, 1: 4 })", "() => ({ b: 1, '01': 2, '-1': 3, '1.5': 4, '4294967294': 5, '4294967295': 6, '9x': 7 })", "() => ({ a: 1, [Symbol('s')]: 2, b: 3, [Symbol.iterator]: 4 })",
+        "() => ({})", "() => ({ a: 1, b: 'x', c: undefined, d: null, e: {} })", "() => ({ b: 1, 30: 2, 4: 3, a: 5, 21: 6, 100000: 7, '4294967294': 8, 0: 9 })", "() => Object.defineProperty({ a: 1, 5: 2, 3: 3 }, 4, { value: 9 })", "() => { const o = {}; for (let i = 40; i--;) { o[i * 7 % 41] = i; o['n' + i] = i; } delete o[3]; delete o.n5; return o; }",
+        "() => ({ 9: 1, get b() { log.push('b'); return 2; }, 8: 3 })", "() => ({ '2xl': 1, sm: 2, 7: 3, '1.5': 4, [Symbol.iterator]: 5 })",
+        "() => ({ b: 1, 2: 2, a: 3, 1: 4 })", "() => ({ b: 1, '01': 2, '-1': 3, '1.5': 4, '4294967294': 5, '4294967295': 6, '9x': 7 })", "() => ({ a: 1, [Symbol('s')]: 2, b: 3, [Symbol.iterator]: 4 })",
         "() => { const o = { a: 1, b: 2, c: 3 }; delete o.b; o.d = 4; delete o.a; o.a = 5; return o; }", "() => Object.defineProperty({ a: 1, c: 2 }, 'b', { value: 3 })", "() => Object.defineProperty({ a: 1 }, 'a', { enumerable: false })", "() => Object.freeze({ a: 1, b: 2 })", "() => Object.create({ inherited: 1 }, { own: { value: 2, enumerable: true } })", "() => Object.assign(Object.create(null), { a: 1 })",
         "() => ({ a: 1, get b() { log.push('b'); return 2; }, c: 3 })", "() => { const o = { a: 1, get b() { delete this.c; return 2; }, c: 3, d: 4 }; return o; }", "() => { const o = { get a() { this.z = 1; Object.defineProperty(this, 'c', { enumerable: false }); return 1; }, b: 2, c: 3 }; return o; }", "() => ({ a: 1, get b() { throw new Error('no'); } })",
         "() => new Proxy({ a: 1, b: 2 }, { ownKeys(t) { log.push('ownKeys'); return Reflect.ownKeys(t); }, getOwnPropertyDescriptor(t, k) { log.push('get ' + k); return Reflect.getOwnPropertyDescriptor(t, k); }, get(t, k) { log.push('read ' + k); return t[k]; } })",
@@ -1104,7 +1106,7 @@ static void only_plain_objects_are_listed_in_one_walk(void)
 {
     static const struct { const char *object; bool keys, values; } cases[] = {
         { "({ a: 1, b: 2 })", true, true }, { "({})", true, true }, { "({ a: 1, [Symbol()]: 2 })", true, true }, { "Object.freeze({ a: 1 })", true, true }, { "new (class { a = 1; #b = 2 })", true, true }, { "Object.create(null)", true, true },
-        { "({ get a() { return 1; } })", true, false }, { "({ a: 1, 1: 2 })", false, false }, { "({ '01': 1 })", false, false }, { "Object.defineProperty({ a: 1 }, 'b', { get() {} })", true, true },
+        { "({ get a() { return 1; } })", true, false }, { "({ a: 1, 1: 2 })", true, true }, { "({ '01': 1 })", true, true }, { "Object.defineProperty({ a: 1 }, 'b', { get() {} })", true, false },
         { "[1, 2]", false, false }, { "new Proxy({}, {})", false, false }, { "new String('a')", false, false }, { "new Date", false, false }, { "(function () { return arguments; })(1)", false, false }, { "new Uint8Array(2)", false, false }, { "() => 1", false, false },
     };
     for (size_t i = 0; i < countof(cases); i++) {
@@ -1117,12 +1119,12 @@ static void only_plain_objects_are_listed_in_one_walk(void)
 /// Every amount of memory from nothing to enough: the list or the error, and nothing is left over, which the end of the unit shows.
 static void lists_of_names_without_memory(void)
 {
-    LkValue o = js("({ a: {}, b: 'text ' + Math.random(), c: 3, d: [], e: null })");
-    for (int kind = JS_ITERATOR_KIND_KEY; kind <= JS_ITERATOR_KIND_KEY_AND_VALUE; kind++) {
+    LkValue objects[] = { js("({ a: {}, b: 'text ' + Math.random(), c: 3, d: [], e: null })"), js("({ a: {}, 7: 'text ' + Math.random(), c: 3, 5: [], 6: null })") };
+    for (int k = 0; k < 2; k++) for (int kind = JS_ITERATOR_KIND_KEY; kind <= JS_ITERATOR_KIND_KEY_AND_VALUE; kind++) {
         int failed = 0;
         for (size_t memory = 0; memory < 1600; memory += 8) {
             JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + memory);
-            JSValue list = JS_GetOwnPropertyNames2(ctx, lk_decode(o), JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK, kind);
+            JSValue list = JS_GetOwnPropertyNames2(ctx, lk_decode(objects[k]), JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK, kind);
             JS_SetMemoryLimit(rt, 0);
             if (JS_IsException(list)) {
                 failed++;

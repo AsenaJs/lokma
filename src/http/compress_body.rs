@@ -84,6 +84,13 @@ pub(crate) fn compress_into(
             Err(crate::Error::CompressionFailed)
         }
         CompressEncoding::Brotli => compress_brotli(state, input, opt.level, spill),
+        CompressEncoding::Zstd
+            if bun_removable_features::is_removed(
+                bun_removable_features::Feature::ZstdCompressor,
+            ) =>
+        {
+            Err(crate::Error::CompressionFailed)
+        }
         CompressEncoding::Zstd => compress_zstd(state, input, opt.level, spill),
     }
 }
@@ -98,7 +105,9 @@ fn deflate_to_shared_buffer(
     container: Container,
     level: Option<i32>,
 ) -> Option<usize> {
-    if bun_zlib::one_shot::compress_bound(input.len(), container) > SHARED_BUFFER_LEN {
+    if bun_removable_features::is_removed(bun_removable_features::Feature::LibdeflateCompressor)
+        || bun_zlib::one_shot::compress_bound(input.len(), container) > SHARED_BUFFER_LEN
+    {
         return None;
     }
 

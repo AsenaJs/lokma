@@ -342,14 +342,16 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
 
 /// Whether it is known that an empty object with the layout `empty` can take the layout `from` as it is when it gets all its properties. A spread defines
 /// them, `Object.assign` writes them and so has asked the prototypes: two kinds. Like a write that adds a property the entry goes when a prototype changes.
+/// The table holds every layout that it knows, so one that a single object has is not in it.
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
 {
-    return rt->t2_lookups && t2_look(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE));
+    return JS_REF_COUNT(from) > 1 && rt->t2_lookups && t2_look(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE));
 }
 
+/// Only at each fourth time: a program that copies ever new layouts shall not pay for remembering all of them.
 static no_inline __attribute__((minsize)) void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
 {
-    if (rt->t2_lookups && from->is_hashed && empty->is_hashed)
+    if (rt->t2_lookups && from->is_hashed && empty->is_hashed && ++rt->t2_misses % 4 == 0)
         t2_learn(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE), empty, 0, JS_ATOM_NULL);
 }
 

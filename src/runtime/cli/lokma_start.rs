@@ -2,9 +2,12 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use bun_core::{Global, Output};
+use bun_core::{Global, Output, WTFStringImplExt as _};
 use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSValue};
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
+
+use crate::bake::is_allowed_host_header;
+use crate::server::server_config::AllowedHosts;
 
 static READS_OPTIONS: AtomicBool = AtomicBool::new(false);
 
@@ -77,7 +80,49 @@ pub(crate) fn refuse_to_be_bun_without_command_line() {
 
 /// Whether a part of the runtime is gone, which options may need: a cut runtime does not count as trimmed.
 pub(crate) fn is_cut() -> bool {
-    bun_removable_features::is_removed(bun_removable_features::Feature::Bundler)
+    !bun_removable_features::is_trimmed()
+        && bun_removable_features::is_removed(bun_removable_features::Feature::BunInfo)
+}
+
+/// Says which of the `execArgv` of a Worker do nothing after a cut, which always leaves out `Bun__preExecutionBootstrap`.
+/// `startup_options::warn_of_ignored_options` does it for a runtime that was trimmed, with the parser of options.
+pub(crate) fn warn_of_options_of_worker(options: &[bun_core::SharedString]) {
+    if !is_cut() {
+        return;
+    }
+    for option in options {
+        let option = option.to_owned_slice_z();
+        let option = option.as_bytes();
+        if bun_core::is_bootstrap_flag(option)
+            && !bun_core::is_stack_trace_limit_flag(option)
+            && !option.starts_with(b"--trace-env-native-stack")
+        {
+            bun_core::warn!(
+                "{} is ignored by this executable, because the part that reads it was left out. To keep it, build with --no-trim",
+                bstr::BStr::new(option)
+            );
+        }
+    }
+}
+
+/// Answers `GET /bun:info` of a server in development, whose part every cut leaves out: it needs the transpiler. It says so
+/// to whom Bun answers, and hands on the request of anybody else, as Bun does.
+pub(crate) fn answer_without_bun_info<const SSL: bool>(
+    config: &crate::server::server_config::ServerConfig,
+    request: &bun_uws::Request,
+    response: &bun_uws_sys::NewAppResponse<SSL>,
+) {
+    let is_for_us = config.address.is_unix()
+        || (is_allowed_host_header(request, Some(config), &AllowedHosts::BuiltIn)
+            && (response.get_remote_socket_info()).is_some_and(|address| address.is_loopback()));
+    request.set_yield(!is_for_us);
+    if is_for_us {
+        response.write_status(b"501 Not Implemented");
+        response.end(
+            b"/bun:info was left out of this executable. To keep it, build with --no-cut\n",
+            false,
+        );
+    }
 }
 
 fn has_flag(flag: StandaloneFlags) -> bool {

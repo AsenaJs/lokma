@@ -65,6 +65,8 @@ const pureCalls =
   /^(\$require|\$lazy|\$builtin|\$?Symbol(\.for|For)?|SymbolFor|\$?(Safe)?(Weak)?(Map|Set|Ref)|\$?RegExp|\$?Object\.(freeze|create|keys)|Object(Freeze|Create|Keys)|\$?Array|\$?Array\.from|\$toClass|uncurryThis|hideFromStack|\$natives[\w.]*|\$?BigInt|\$?Error|\$?Uint8Array|Buffer\.(alloc|from)|\$?FinalizationRegistry|\$call|\$apply|\$getByIdDirect|\$?Promise|makeSafe)$/;
 const preparingCalls =
   /^(ObjectDefineProperty|ObjectDefineProperties|ObjectSetPrototypeOf|\$?Object\.(defineProperty|defineProperties|setPrototypeOf|assign)|\$assignPrototype|\$toClass|inherits|\$inherits)$/;
+/** What can be written once for each name that is taken from it. A native binding makes new objects each time it is asked. */
+const isSameEachTime = /^(\$require\(\d+\)|[A-Za-z_$][\w$]*)(\.[A-Za-z_$][\w$]*)*$/;
 /** The engine and `await` ask for them without a name in any text. */
 const membersThatStay = new Set(["constructor", "then"]);
 
@@ -309,8 +311,15 @@ class Splitter {
         canGo &&
         name.elements.every(element => element.dotDotDotToken === undefined)
       ) {
+        let from = this.#text(initializer!);
+        if (!isSameEachTime.test(from)) {
+          const shared = `takenFrom${this.pieces.length}`;
+          this.#own.add(shared);
+          this.#add(`const ${shared}=${from};`, { declares: [shared] });
+          from = shared;
+        }
         for (const element of name.elements)
-          this.#add(`${keyword}{${this.#text(element)}}=${this.#text(initializer!)};`, {
+          this.#add(`${keyword}{${this.#text(element)}}=${from};`, {
             declares: namesIn(element.name),
           });
       } else this.#add(`${keyword}${text};`, { declares: names, always: !canGo });

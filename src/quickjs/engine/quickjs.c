@@ -48025,18 +48025,39 @@ static int js_init_host_names(JSContext *ctx, JSObject *p)
     return 0;
 }
 
+/// A property whose name is the number of an element: such names come first in every list, in the order of the numbers.
+typedef struct { uint32_t number; int place; } JSNumberedName;
+
+static int js_numbered_name_cmp(const void *a, const void *b, void *opaque)
+{
+    return ((const JSNumberedName *)a)->number < ((const JSNumberedName *)b)->number ? -1 : 1;
+}
+
+/// The name or the value of a property, or both as a pair.
+static no_inline __attribute__((minsize)) JSValue js_listed(JSContext *ctx, const JSObject *p, int place, int kind)
+{
+    if (kind == JS_ITERATOR_KIND_VALUE)
+        return js_dup(p->prop[place].u.value);
+    JSValue name = JS_AtomToString(ctx, get_shape_prop(p->shape)[place].atom);
+    if (kind == JS_ITERATOR_KIND_KEY || JS_IsException(name))
+        return name;
+    JSValue pair[2] = { name, js_dup(p->prop[place].u.value) };
+    return JS_NewArrayFrom(ctx, 2, pair);
+}
+
 /// The names, values or pairs of a plain object that can be listed, in one walk over its layout. No script runs on the way, so nothing can change.
-/// `JS_UNINITIALIZED` if it is no plain object, if a name could be the number of an element, which has an order of its own, or if a value has a getter
-/// or is not made yet: then what was listed so far is let go of, and nobody has seen it.
+/// `JS_UNINITIALIZED` before anything is done if it is no plain object, or if values are asked for and one of them is or was a getter or is not made yet.
 static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext *ctx, const JSObject *p, int kind)
 {
     const JSShape *sh = p->shape;
     const JSShapeProperty *prs = get_shape_prop((JSShape *)sh);
-    JSValue *list = NULL, failed = JS_UNINITIALIZED;
-    int count = 0;
+    JSValue *list = NULL;
+    JSNumberedName *numbers = NULL;
+    int count = 0, numbered = 0;
+    bool in_order = true;
 
-    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic)
-        return failed;
+    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || (kind != JS_ITERATOR_KIND_KEY && sh->has_other_kinds))
+        return JS_UNINITIALIZED;
     if (sh->prop_count > 0) {
         list = js_malloc(ctx, sizeof(JSValue) * (size_t)sh->prop_count);
         if (unlikely(!list))
@@ -48044,40 +48065,62 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
     }
     for (int i = 0; i < sh->prop_count; i++) {
         JSAtom atom = prs[i].atom;
+        uint32_t number;
         if (atom == JS_ATOM_NULL || !(prs[i].flags & JS_PROP_ENUMERABLE))
             continue;
-        if (__JS_AtomIsTaggedInt(atom))
-            goto fail;
-        JSString *name = ctx->rt->atom_array[atom];
-        if (name->atom_type != JS_ATOM_TYPE_STRING)
-            continue;
-        if (js_may_be_number(name))
-            goto fail;
-        JSValue made = JS_MKPTR(JS_TAG_STRING, name);
-        if (kind != JS_ITERATOR_KIND_KEY) {
-            if ((prs[i].flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
-                goto fail;
-            if (kind == JS_ITERATOR_KIND_VALUE) {
-                made = p->prop[i].u.value;
-            } else {
-                JSValue pair[2] = { js_dup(made), js_dup(p->prop[i].u.value) };
-                made = JS_NewArrayFrom(ctx, 2, pair);
-                if (JS_IsException(made)) {
-                    failed = made;
-                    goto fail;
+        if (__JS_AtomIsTaggedInt(atom)) {
+            number = __JS_AtomToUInt32(atom);
+        } else {
+            JSString *name = ctx->rt->atom_array[atom];
+            if (name->atom_type != JS_ATOM_TYPE_STRING)
+                continue;
+            if (likely(!js_may_be_number(name) || !JS_AtomIsArrayIndex(ctx, &number, atom))) {
+                assert(kind == JS_ITERATOR_KIND_KEY || (prs[i].flags & JS_PROP_TMASK) == JS_PROP_NORMAL);
+                JSValue made = JS_MKPTR(JS_TAG_STRING, name);
+                if (kind == JS_ITERATOR_KIND_VALUE) {
+                    made = p->prop[i].u.value;
+                } else if (kind == JS_ITERATOR_KIND_KEY_AND_VALUE) {
+                    JSValue pair[2] = { js_dup(made), js_dup(p->prop[i].u.value) };
+                    made = JS_NewArrayFrom(ctx, 2, pair);
+                    if (JS_IsException(made))
+                        goto fail;
+                    list[count++] = made;
+                    continue;
                 }
-                list[count++] = made;
+                list[count++] = js_dup(made);
                 continue;
             }
         }
-        list[count++] = js_dup(made);
+        if (!numbers) {
+            numbers = js_malloc(ctx, sizeof(*numbers) * (size_t)sh->prop_count);
+            if (unlikely(!numbers))
+                goto fail;
+        }
+        in_order &= !numbered || numbers[numbered - 1].number < number;
+        numbers[numbered++] = (JSNumberedName){ number, i };
+    }
+    if (numbered) {
+        if (!in_order)
+            rqsort(numbers, numbered, sizeof(*numbers), js_numbered_name_cmp, NULL);
+        memmove(list + numbered, list, sizeof(JSValue) * (size_t)count);
+        for (int i = 0; i < numbered; i++)
+            list[i] = JS_UNDEFINED;
+        count += numbered;
+        for (int i = 0; i < numbered; i++) {
+            JSValue made = js_listed(ctx, p, numbers[i].place, kind);
+            if (JS_IsException(made))
+                goto fail;
+            list[i] = made;
+        }
+        js_free(ctx, numbers);
     }
     return js_new_array_around(ctx, count, sh->prop_count, list);
 fail:
     while (count--)
         JS_FreeValue(ctx, list[count]);
     js_free(ctx, list);
-    return failed;
+    js_free(ctx, numbers);
+    return JS_EXCEPTION;
 }
 
 static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
