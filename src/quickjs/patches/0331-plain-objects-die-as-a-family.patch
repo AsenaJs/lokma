@@ -87,7 +87,7 @@
              js_free(ctx, p);
              goto fail;
          }
-@@ -8419,16 +8447,137 @@ static no_inline void js_free_first(JSRuntime *rt, JSObject *p)
+@@ -8419,16 +8447,163 @@ static no_inline void js_free_first(JSRuntime *rt, JSObject *p)
      rt->gc_phase = JS_GC_PHASE_DECREF;
      js_end_object(rt, p);
      if (list_empty(&rt->gc_zero_ref_count_list))
@@ -108,15 +108,34 @@
 +    js_free_rt(rt, ptr);
 +}
 +
-+/// Ends what is neither an object nor a plain text, while a family dies. The host may be called, and what dies by that goes at once.
-+static no_inline __attribute__((preserve_most)) void js_end_other(JSRuntime *rt, JSValue v)
++/// Counts what a family has given back so far.
++static inline void js_count_gone(JSRuntime *rt, JSGone *gone)
 +{
++    rt->malloc_state.malloc_count -= gone->count;
++    rt->malloc_state.malloc_size -= gone->size;
++    *gone = (JSGone){ 0, 0 };
++}
++
++/// Ends what is neither an object nor a plain text, while a family dies. The host may be called and memory asked for, so the count is right before.
++/// The objects that go with it, what a `WeakMap` held for a symbol, are put before `waiting` as they would be in the queue of the runtime.
++static no_inline __attribute__((preserve_most)) JSObject *js_end_other(JSRuntime *rt, JSValue v, JSObject *waiting)
++{
++    struct list_head *queue = &rt->gc_zero_ref_count_list;
++
 +    rt->gc_phase = JS_GC_PHASE_DECREF;
 +    js_free_value_slow(rt, v);
-+    if (list_empty(&rt->gc_zero_ref_count_list))
-+        rt->gc_phase = JS_GC_PHASE_NONE;
-+    else
-+        free_zero_refcount(rt);
++    while (!list_empty(queue)) {
++        JSGCObjectHeader *p = list_entry(queue->prev, JSGCObjectHeader, link);
++        if (unlikely(JS_GC_TYPE(p) != JS_GC_OBJ_TYPE_JS_OBJECT)) {
++            free_zero_refcount(rt);
++            break;
++        }
++        js_leave_list(p);
++        p->link.next = (struct list_head *)waiting;
++        waiting = (JSObject *)p;
++    }
++    rt->gc_phase = JS_GC_PHASE_NONE;
++    return waiting;
 +}
 +
 +static inline __attribute__((always_inline)) void js_end_block(JSRuntime *rt, void *ptr, JSGone *gone)
@@ -152,19 +171,23 @@
 +            waiting = child;
 +        } else if (likely(JS_VALUE_GET_TAG(*at) == JS_TAG_STRING) && likely(!JS_VALUE_GET_STRING(*at)->atom_type)
 +                   && likely(JS_VALUE_GET_STRING(*at)->kind == JS_STRING_KIND_NORMAL)) {
++#ifdef ENABLE_DUMPS
++            js_free_string0(rt, JS_VALUE_GET_STRING(*at));
++#else
 +            js_end_block(rt, JS_VALUE_GET_STRING(*at), gone);
++#endif
 +        } else {
-+            js_end_other(rt, *at);
++            js_count_gone(rt, gone);
++            waiting = js_end_other(rt, *at, waiting);
 +        }
 +    }
 +    return waiting;
 +}
 +
 +/// Counts what a family has given back. If `p` needs more than letting go, it and the rest go the way of js_free_first(), in the same order.
-+static no_inline void js_family_ends(JSRuntime *rt, JSObject *p, JSObject *waiting, const JSGone *gone)
++static no_inline void js_family_ends(JSRuntime *rt, JSObject *p, JSObject *waiting, JSGone gone)
 +{
-+    rt->malloc_state.malloc_count -= gone->count;
-+    rt->malloc_state.malloc_size -= gone->size;
++    js_count_gone(rt, &gone);
 +    if (!p)
 +        return;
 +    while (waiting) {
@@ -192,9 +215,12 @@
 +        assert(JS_REF_COUNT(p) == 0 && JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_JS_OBJECT);
 +        if (unlikely((uint32_t)(p->class_id - JS_CLASS_OBJECT) > JS_CLASS_ARRAY - JS_CLASS_OBJECT) || unlikely(sh->has_other_kinds)
 +            || unlikely(!js_props_are_inside(p)) || unlikely(p->first_weak_ref != NULL) || unlikely(JS_REF_COUNT(sh) == 1)) {
-+            js_family_ends(rt, p, waiting, &gone);
++            js_family_ends(rt, p, waiting, gone);
 +            return;
 +        }
++#ifdef JS_ON_SHORT_DEATH
++        JS_ON_SHORT_DEATH();
++#endif
 +        JS_REF_COUNT_DEC(sh);
 +        at = &p->prop->u.value;
 +        waiting = js_let_go(rt, at, at + sh->prop_count, waiting, &gone);
@@ -214,7 +240,7 @@
 +        p = waiting;
 +        waiting = (JSObject *)p->header.link.next;
 +    }
-+    js_family_ends(rt, NULL, NULL, &gone);
++    js_family_ends(rt, NULL, NULL, gone);
 +}
 +
  /* called with the ref_count of 'v' reaches zero. */
@@ -225,12 +251,22 @@
  #ifdef ENABLE_DUMPS // JS_DUMP_FREE
      if (check_dump_flag(rt, JS_DUMP_FREE)) {
          /* Prevent invalid object access during GC */
-@@ -8510,17 +8659,20 @@ static no_inline void js_free_value_slow(JSRuntime *rt, JSValue v)
+@@ -8506,33 +8681,40 @@ static no_inline void js_free_value_slow(JSRuntime *rt, JSValue v)
+         printf("js_free_value_rt: unknown tag=%d\n", tag);
+         abort();
+     }
+ }
  
  /// The last count of a value is gone.
  static no_inline void js_free_value_rt(JSRuntime *rt, JSValue v)
  {
- #ifndef ENABLE_DUMPS
+-#ifndef ENABLE_DUMPS
++#ifdef ENABLE_DUMPS
++    if (check_dump_flag(rt, JS_DUMP_FREE)) {
++        js_free_value_slow(rt, v);
++        return;
++    }
++#endif
      if (likely(JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT)) {
          JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
          if (likely(rt->gc_phase == JS_GC_PHASE_NONE)) {
@@ -247,3 +283,15 @@
              return;
          }
      } else if (likely(JS_VALUE_GET_TAG(v) == JS_TAG_STRING)) {
+         js_free_string0(rt, JS_VALUE_GET_STRING(v));
+         return;
+     }
+-#endif
+     js_free_value_slow(rt, v);
+ }
+ 
+ void JS_FreeValueRT(JSRuntime *rt, JSValue v)
+ {
+     if (JS_VALUE_HAS_REF_COUNT(v)) {
+         void *p = JS_VALUE_GET_PTR(v);
+         if (JS_REF_COUNT_DEC(p) <= 0) {

@@ -1,3 +1,5 @@
+static int short_deaths;
+#define JS_ON_SHORT_DEATH() (short_deaths++)
 #include "harness.h"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
@@ -23,13 +25,16 @@ static JSValue new_mark(JSContext *of, JSValueConst self, int argc, JSValueConst
     return value;
 }
 
-/// `lets(f)`: calls the function and lets go of what it gives. Says how many blocks and bytes that has given back.
+/// `lets(f)`: calls the function twice and lets go of what the second call gives. The first one keeps the layouts alive. Says how many blocks
+/// and bytes that has given back, how many objects of the host died and how many objects ended in the short way.
 static size_t gone_blocks, gone_bytes;
+static int gone_marks, gone_short;
 static JSValue lets_go(JSContext *of, JSValueConst self, int argc, JSValueConst *argv)
 {
+    JSValue sample = JS_Call(of, argv[0], JS_UNDEFINED, 0, NULL);
     JSValue made = JS_Call(of, argv[0], JS_UNDEFINED, 0, NULL);
-    if (JS_IsException(made))
-        return made;
+    CHECK(!JS_IsException(sample) && !JS_IsException(made));
+    died = short_deaths = 0;
     JSRuntime *all = JS_GetRuntime(of);
     size_t blocks = all->malloc_state.malloc_count, bytes = all->malloc_state.malloc_size;
     CHECK(all->gc_phase == JS_GC_PHASE_NONE);
@@ -37,6 +42,9 @@ static JSValue lets_go(JSContext *of, JSValueConst self, int argc, JSValueConst 
     CHECK(all->gc_phase == JS_GC_PHASE_NONE && list_empty(&all->gc_zero_ref_count_list));
     gone_blocks = blocks - all->malloc_state.malloc_count;
     gone_bytes = bytes - all->malloc_state.malloc_size;
+    gone_marks = died;
+    gone_short = short_deaths;
+    JS_FreeValue(of, sample);
     return JS_UNDEFINED;
 }
 
@@ -52,6 +60,8 @@ static void prepare(void)
     JS_FreeValue(ctx, global);
 }
 
+/// The last two begin with an object that needs more than letting go, so nothing of them ends in the short way.
+enum { LONG_ONES = 2 };
 static const char *const families[] = {
     "() => ({ a: 1, b: 'x' })",
     "() => []",
@@ -61,17 +71,19 @@ static const char *const families[] = {
     "() => [mark(1), [mark(2), [mark(3), mark(4)], mark(5)], { a: mark(6), b: { c: mark(7) } }, mark(8)]",
     "() => { const shared = { m: mark(1) }; return [shared, { shared }, [shared, mark(2)], mark(3)]; }",
     "() => ({ a: () => 1, b: [mark(1)], c: { d: mark(2) } })",
-    "() => ({ a: [mark(1)], get b() { return 1; }, c: { d: mark(2) } })",
     "() => ({ a: [mark(1)], c: { get b() { return 1; }, d: mark(2), e: [mark(3)] }, f: { g: mark(4) } })",
     "() => { const o = { m: mark(1) }; for (let i = 0; i < 40; i++) o['name' + i] = [i, mark(i + 2)]; return [o, { m: mark(99) }]; }",
     "() => { const seen = { m: mark(1) }; globalThis.weak = new WeakRef(seen); return [mark(2), [seen], mark(3)]; }",
     "() => { const key = { m: mark(1) }; globalThis.map.set(key, [mark(2)]); return { a: mark(3), key, b: mark(4) }; }",
     "() => [Symbol('a'), 10n ** 40n, 'a'.repeat(9) + Math.random(), ('left' + Math.random()) + ('right' + Math.random()).repeat(40), new Map([[1, mark(1)]]), new Date(0), /x/g, mark(2)]",
+    "() => { const s = Symbol('s'); globalThis.map.set(s, [mark(1)]); return { a: mark(2), s, b: [mark(3)] }; }",
+    "() => { const s = Symbol('s'), shared = [mark(1)]; globalThis.map.set(s, { shared, m: mark(2), n: [mark(3), mark(4)] }); return [shared, mark(5), s, mark(6), [s, mark(7)]]; }",
     "() => { const list = []; list.length = 5; list[7] = mark(1); return [list, [, mark(2), , mark(3)]]; }",
     "() => { let all = null; for (let i = 0; i < 3000; i++) all = i % 2 ? [all] : { all }; return all; }",
     "() => Array.from({ length: 700 }, (_, i) => ({ i, m: i % 90 ? 0 : mark(i) }))",
     "() => { class A { x = mark(1); y = [mark(2)]; } class B extends A { z = { w: mark(3) }; } return [new B(), new A(), new B()]; }",
     "() => { const once = Object.create({ up: mark(1) }); once['only' + Math.random()] = [mark(2)]; return { once, b: mark(3) }; }",
+    "() => ({ a: [mark(1)], get b() { return 1; }, c: { d: mark(2) } })",
     "() => Object.freeze([Object.freeze({ a: mark(1) }), Object.seal([mark(2)])])",
 };
 
@@ -88,11 +100,10 @@ static void both_ways_are_the_same(void)
         snprintf(code, sizeof code, "lets(%s); undefined", families[i]);
         for (int turn = 0; turn < 4; turn++) {
             JS_SetFreeHook(rt, turn % 2 ? hear_nothing : NULL);
-            died = 0;
             js(code);
             CHECK(!JS_HasException(ctx));
-            count[turn % 2] = died;
-            memcpy(seen[turn % 2], order, sizeof order);
+            count[turn % 2] = gone_marks;
+            CHECK((gone_short > 0) == (turn % 2 == 0 && i < countof(families) - LONG_ONES));
             blocks[turn % 2] = gone_blocks;
             bytes[turn % 2] = gone_bytes;
         }
