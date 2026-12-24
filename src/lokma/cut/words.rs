@@ -252,7 +252,8 @@ impl Words {
         }
         let is_event = |name: &Box<[u8]>| CHANNEL_EVENTS.contains(&&name[..]);
         if self.has_one_of(&LISTENS)
-            && (self.names_a_channel_event(&texts) || names_in_objects.iter().any(is_event))
+            && (self.names_a_channel_event(&texts)
+                || self.has_one_of(&[b"p:process.anyEvent"]) && names_in_objects.iter().any(is_event))
         {
             self.add(b"p:", b"process.channel");
         }
@@ -796,11 +797,12 @@ mod tests {
     #[test]
     fn a_key_of_an_object_is_a_name_like_a_text() {
         let channel = "p:process.channel";
-        let on = (PATH, "process.on");
-        assert!(says(&words(&[on, (KEY, "message")]), channel));
-        assert!(says(&words(&[on, (TEXT, r#" {"message": 1}"#)]), channel));
-        assert!(!says(&words(&[on, (KEY, "messages")]), channel));
-        assert!(!says(&words(&[on, (TEXT, r#"no "message""#)]), channel));
+        let (on, any_event) = ((PATH, "process.on"), (PATH, "process.anyEvent"));
+        assert!(says(&words(&[on, any_event, (KEY, "message")]), channel));
+        assert!(says(&words(&[on, any_event, (TEXT, r#" {"message": 1}"#)]), channel));
+        assert!(!says(&words(&[on, (KEY, "message")]), channel));
+        assert!(!says(&words(&[on, any_event, (KEY, "messages")]), channel));
+        assert!(!says(&words(&[on, any_event, (TEXT, r#"no "message""#)]), channel));
         assert!(!says(&words(&[(KEY, "message")]), channel));
         let any = (ANY_IMPORT, "");
         assert!(says(&words(&[any, (KEY, "node:os")]), "i:os"));

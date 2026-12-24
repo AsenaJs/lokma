@@ -13,7 +13,7 @@
 
 typedef enum LkUseKind {
     /// `name` is read, called, written or asked for: `fetch`, `Bun.serve`, `import.meta.dir`. A longer path comes with
-    /// each of its parents.
+    /// each of its parents. `process.anyEvent`, which no object has, is a listener for an event whose name is not known.
     LK_USE_PATH,
     /// Everything below `name` may be used. An empty name stands for the global object.
     LK_USE_ALL_OF,

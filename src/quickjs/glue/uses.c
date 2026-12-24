@@ -140,6 +140,7 @@ typedef struct UsesReader {
     JSAtom *keys;
     uint32_t key_count;
     uint32_t key_size;
+    bool listens_to_any_event;
     UsesPath *paths;
     uint32_t path_count;
     uint32_t path_size;
@@ -920,25 +921,36 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
 /// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
 /// them. A list that is asked for as a language is read and not kept. A function about which nothing is known yet may
 /// become one that takes a language, and a list that has got away cannot come back.
-/// `process.on("message", (message, handle) => …)`: the parent may send a socket or a server with the message. A listener
-/// that takes no second argument does not ask for it. Counts as a read of `process.channel.handle`, which no object has.
-static void uses_note_handle_of_message(UsesReader *reader, UsesValue function, UsesValue event, UsesValue listener)
+/// `process.on` and its kin.
+static bool uses_listens_to_process(const UsesReader *reader, UsesValue function)
 {
     static const char *const names[] = { "on", "once", "addListener", "prependListener", "prependOnceListener" };
-    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED || event.kind != USES_TEXT)
-        return;
-    const UsesPath *path = &reader->paths[function.index];
-    uint32_t holder = path->parent;
-    bool listens = false;
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED || !uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "process"))
+        return false;
     for (size_t i = 0; i < countof(names); i++)
-        listens = listens || uses_atom_is(reader->ctx, path->name, names[i]);
-    if (!listens || !uses_path_is(reader, uses_path(holder), USES_ROOT, "process") || !uses_atom_is(reader->ctx, reader->texts[event.index], "message"))
+        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, names[i]))
+            return true;
+    return false;
+}
+
+/// `process.on(name, …)` can listen for any event. `process.on("message", (message, handle) => …)`: the parent may send a
+/// socket or a server with the message. A listener that takes no second argument does not ask for it. Counts as a read of
+/// `process.channel.handle`, which no object has.
+static void uses_note_event(UsesReader *reader, UsesValue function, UsesValue event, UsesValue listener)
+{
+    if (!uses_listens_to_process(reader, function))
+        return;
+    if (event.kind != USES_TEXT) {
+        reader->listens_to_any_event = true;
+        return;
+    }
+    if (!uses_atom_is(reader->ctx, reader->texts[event.index], "message"))
         return;
     const UsesFrame *called = listener.kind == USES_FUNCTION ? reader->frames[listener.index] : NULL;
     if (called && called->code->arg_count < 2 && !called->reads_all_arguments)
         return;
     JSAtom channel = JS_NewAtom(reader->ctx, "channel"), handle = JS_NewAtom(reader->ctx, "handle");
-    UsesValue of_process = uses_member(reader, holder, channel);
+    UsesValue of_process = uses_member(reader, reader->paths[function.index].parent, channel);
     if (of_process.kind == USES_PATH)
         uses_member(reader, of_process.index, handle);
     JS_FreeAtom(reader->ctx, channel);
@@ -963,7 +975,7 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
         if (i == 1)
             second = value;
         else if (i == 0 && count > 1)
-            uses_note_handle_of_message(reader, function, value, second);
+            uses_note_event(reader, function, value, second);
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
         if (takes_options && i == 0)
@@ -1765,6 +1777,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             reader->uses_any_module = true;
             uses_note_first(&reader->any_module_at, reader->paths[i].whole_at);
         }
+        reader->listens_to_any_event |= reader->paths[i].is_whole && uses_listens_to_process(reader, uses_path(i));
         if (reader->paths[i].is_whole && uses_takes_options(reader, uses_path(i))) {
             reader->here = reader->paths[i].whole_at;
             uses_note_options(reader, uses_path(i), uses_other());
@@ -1804,6 +1817,9 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
     uses_report_locales(reader, use, opaque);
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
+    static const char any_event[] = "process.anyEvent";
+    if (reader->listens_to_any_event)
+        use(opaque, LK_USE_PATH, any_event, sizeof(any_event) - 1, 0, 0);
     for (uint32_t i = 0; i < reader->key_count; i++)
         uses_report_atom(reader, reader->keys[i], LK_USE_KEY, (UsesPlace){ 0 }, use, opaque);
     for (UsesFrame *frame = reader->first; frame; frame = frame->next)

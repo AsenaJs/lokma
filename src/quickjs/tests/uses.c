@@ -762,7 +762,24 @@ static void the_keys_of_objects_and_classes_are_told(void)
     CHECK(!writes_the_key("const { message } = x; y(message)", "%message;"));
 }
 
-RUN_TESTS({ "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },
+static bool hears_any_event(const char *text)
+{
+    uses_of(text);
+    return strstr(report, "=process.anyEvent;") != NULL;
+}
+
+static void a_listener_for_an_unknown_event_is_told(void)
+{
+    CHECK(hears_any_event("const h = { message() {} }; for (const k in h) process.on(k, h[k])"));
+    CHECK(hears_any_event("for (const [k, f] of Object.entries({ message() {} })) process.once(k, f)"));
+    CHECK(hears_any_event("x(process.on)"));
+    CHECK(!hears_any_event("process.on('exit', x); process.on('message', x)"));
+    CHECK(!hears_any_event("x.on(y, z)"));
+    CHECK(!hears_any_event("process.emit(x)"));
+}
+
+RUN_TESTS({ "a listener for an unknown event is told", a_listener_for_an_unknown_event_is_told },
+    { "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },
     { "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
     { "constant names are paths", constant_names_are_paths },
     { "a local name is not a global", a_local_name_is_not_a_global },
