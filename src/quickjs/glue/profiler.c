@@ -618,6 +618,8 @@ static void profiler_describe_object(ProfilerGraph *graph, ProfilerNode *node, c
 
 static uint64_t profiler_bytecode_size(const JSFunctionBytecode *code)
 {
+    if (code->parts)
+        return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue);
     return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->arg_count + code->var_count) * sizeof(JSVarDef)
         + code->closure_var_count * sizeof(JSClosureVar) + code->source_len + code->pc2line_len;
 }
@@ -803,7 +805,7 @@ static void profiler_cell_edges(ProfilerGraph *graph, JSGCObjectHeader *cell)
         break;
     case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE: {
         const JSFunctionBytecode *code = (const JSFunctionBytecode *)cell;
-        for (int i = 0; i < code->cpool_count; i++)
+        for (int i = 0; !code->parts && i < code->cpool_count; i++)
             profiler_named_value_edge(graph, "constant", code->cpool[i]);
         break;
     }
@@ -1681,18 +1683,16 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
 static size_t profiler_capture(JSContext *ctx, ProfilerState *state, ProfilerFrame *frames)
 {
     size_t depth = 0;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame && depth < PROFILER_MOST_FRAMES; frame = frame->prev_frame) {
-        if (JS_VALUE_GET_TAG(frame->cur_func) != JS_TAG_OBJECT)
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && depth < PROFILER_MOST_FRAMES; js_walk_next(&walk)) {
+        if (JS_VALUE_GET_TAG(walk.function) != JS_TAG_OBJECT)
             continue;
-        const JSObject *object = JS_VALUE_GET_OBJ(frame->cur_func);
-        ProfilerFrame sampled = { .function = profiler_function_of_frame(ctx, state, object) };
-        if (js_class_has_bytecode(object->class_id)) {
-            JSFunctionBytecode *code = object->u.func.function_bytecode;
-            sampled.line = code->line_num;
-            sampled.column = code->col_num;
-            if (frame->cur_pc && frame->cur_pc > code->byte_code_buf) {
+        ProfilerFrame sampled = { .function = profiler_function_of_frame(ctx, state, JS_VALUE_GET_OBJ(walk.function)) };
+        if (walk.code) {
+            sampled.line = walk.code->line_num;
+            sampled.column = walk.code->col_num;
+            if (walk.pc && walk.pc > walk.code->byte_code_buf) {
                 int column;
-                sampled.line = find_line_num(ctx, code, frame->cur_pc - code->byte_code_buf - 1, &column);
+                sampled.line = find_line_num(ctx, walk.code, js_walk_position(&walk), &column);
                 sampled.column = column;
                 sampled.is_placed = true;
             }

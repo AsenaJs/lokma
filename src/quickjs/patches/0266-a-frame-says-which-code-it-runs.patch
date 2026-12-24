@@ -1,0 +1,252 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -525,16 +525,19 @@
+     JSValue *cur_sp;
+     // GC object that owns the frame of a generator or async function, else NULL
+     struct JSGCObjectHeader *cur_gc_obj;
+     struct JSVarRef **closure_refs;
+     JSValueConst t2_this;
+     JSValueConst t2_new_target;
+     JSValueConst *t2_argv;
+     JSContext *t2_caller;
++    /// The machine code that the frame was entered with. `cur_pc` lies in the listing that this code was made from. NULL as long as only the
++    /// interpreter has run the frame: then it is the listing of the function.
++    struct T2Code *t2_code;
+     int t2_argc;
+     uint8_t t2_status;
+ } JSStackFrame;
+ 
+ typedef enum {
+     JS_GC_OBJ_TYPE_JS_OBJECT,
+     JS_GC_OBJ_TYPE_FUNCTION_BYTECODE,
+     JS_GC_OBJ_TYPE_SHAPE,
+@@ -1033,17 +1036,20 @@
+     int pc2line_len;
+     int ranges_len;
+     uint8_t *pc2line_buf;
+     const char *source;
+     union {
+         JSSourceText *text;
+         JSString *program; /// The text of the file, from the host. Only with `has_place`.
+     };
++    /// What a call runs.
+     struct T2Code *t2;
++    /// The machine code of this very listing, for a frame that stands in the middle of it.
++    struct T2Code *t2_own;
+     uint32_t t2_calls;
+     uint32_t t2_loops;
+ } JSFunctionBytecode;
+ 
+ typedef struct JSBoundFunction {
+     JSValue func_obj;
+     JSValue this_val;
+     int argc;
+@@ -20533,32 +20539,38 @@
+ #ifdef LOKMA_JIT
+ #include "../jit/t2.h"
+ #else
+ /// Without the JIT the engine is one file and needs nothing of ../jit.
+ #define T2_IS_BUILT 0
+ #define T2_ROOM 0
+ #define T2_LOOPS_BEFORE 0
+ enum { T2_THROWN = 1 };
+-typedef struct T2Code { const char *start; bool uses_arguments; bool small_frame; } T2Code;
++typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
+ static const uint32_t t2_calls_before = 0;
+ static void t2_read_switches(void) {}
+ static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+ static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
+ static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
+ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
+ static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
+ static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
+ static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
+ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
+ static void t2_free_code(JSRuntime *rt, T2Code *code) {}
+ static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
+ #endif
+ 
++/// The listing that the frame of a function with bytecode stands in.
++static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf)
++{
++    return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
++}
++
+ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+                                   JSValueConst this_obj,
+                                   int argc, JSValueConst *argv, int flags)
+ {
+     JSRuntime *rt = ctx->rt;
+     JSCFunctionType func;
+     JSObject *p;
+     JSStackFrame sf_s, *sf = &sf_s, *prev_sf;
+@@ -20793,17 +20805,17 @@
+ 
+     if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
+         return JS_EXCEPTION;
+     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
+         if (T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) {
+             sf = JS_VALUE_GET_PTR(func_obj);
+             func_obj = sf->cur_func;
+             p = JS_VALUE_GET_OBJ(func_obj);
+-            b = p->u.func.function_bytecode;
++            b = js_code_of(sf);
+             ctx = b->realm;
+             var_refs = p->u.func.var_refs;
+             local_buf = arg_buf = sf->arg_buf;
+             var_buf = sf->var_buf;
+             stack_buf = var_buf + b->var_count;
+             sp = sf->cur_sp;
+             sf->cur_sp = NULL;
+             pc = sf->cur_pc;
+@@ -20812,17 +20824,17 @@
+             goto restart;
+         }
+         if (flags & JS_CALL_FLAG_GENERATOR) {
+             JSAsyncFunctionState *s = JS_VALUE_GET_PTR(func_obj);
+             /* func_obj get contains a pointer to JSFuncAsyncState */
+             /* the stack frame is already allocated */
+             sf = &s->frame;
+             p = JS_VALUE_GET_OBJ(sf->cur_func);
+-            b = p->u.func.function_bytecode;
++            b = js_code_of(sf);
+             ctx = b->realm;
+             var_refs = p->u.func.var_refs;
+             local_buf = arg_buf = sf->arg_buf;
+             var_buf = sf->var_buf;
+             stack_buf = sf->var_buf + b->var_count;
+             sp = sf->cur_sp;
+             sf->cur_sp = NULL; /* cur_sp is NULL if the function is running */
+             pc = sf->cur_pc;
+@@ -20900,16 +20912,17 @@
+ 
+     stack_buf = var_buf + b->var_count;
+     sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size + T2_ROOM);
+     sf->var_ref_count = b->var_ref_count;
+     for(i = 0; i < b->var_ref_count; i++)
+         sf->var_refs[i] = NULL;
+     /* ordinary C-stack frame: not owned by a coroutine GC object */
+     sf->cur_gc_obj = NULL;
++    sf->t2_code = NULL;
+     sp = stack_buf;
+     pc = b->byte_code_buf;
+     /* sf->cur_pc must we set to pc before any recursive calls to JS_CallInternal. */
+     sf->cur_pc = NULL;
+     sf->prev_frame = rt->current_stack_frame;
+     rt->current_stack_frame = sf;
+     ctx = b->realm; /* set the current realm */
+ 
+@@ -20919,26 +20932,27 @@
+ #endif
+ 
+     goto restart;
+ 
+  turned:
+     if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
+         t2_translate(ctx, b);
+  enter:
+-    if (T2_IS_BUILT && b->t2 && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
+-        const void *code = t2_entry(b->t2, pc - b->byte_code_buf);
++    if (T2_IS_BUILT && b->t2_own && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
++        const void *code = t2_entry(b->t2_own, pc - b->byte_code_buf);
+         if (code) {
++            sf->t2_code = b->t2_own;
+             sf->closure_refs = var_refs;
+             sf->t2_this = this_obj;
+             sf->t2_new_target = new_target;
+             sf->t2_argc = argc;
+             sf->t2_argv = argv;
+             sf->t2_caller = caller_ctx;
+-            ret_val = t2_go(b->t2, code, var_buf - b->arg_count, ctx, sf);
++            ret_val = t2_go(b->t2_own, code, var_buf - b->arg_count, ctx, sf);
+             if (likely(!JS_IsException(ret_val))) {
+                 if (b->func_kind != JS_FUNC_NORMAL) {
+                     rt->current_stack_frame = sf->prev_frame;
+                     return ret_val;
+                 }
+                 sp = stack_buf;
+                 goto done;
+             }
+@@ -24114,16 +24128,17 @@
+     sf->cur_func = js_dup(func_obj);
+     s->this_val = js_dup(this_obj);
+     s->argc = argc;
+     sf->arg_count = arg_buf_len;
+     sf->var_buf = sf->arg_buf + arg_buf_len;
+     sf->cur_sp = sf->var_buf + b->var_count;
+     /* set by the caller once the owning coroutine GC object exists */
+     sf->cur_gc_obj = NULL;
++    sf->t2_code = NULL;
+     s->throw_flag = false;
+     s->is_ready = false;
+     s->t2_near = 0;
+     sf->var_refs = (JSVarRef **)(sf->cur_sp + b->stack_size + T2_ROOM);
+     sf->var_ref_count = b->var_ref_count;
+     for(i = 0; i < b->var_ref_count; i++)
+         sf->var_refs[i] = NULL;
+     for(i = 0; i < argc; i++)
+@@ -24206,36 +24221,38 @@
+     JSValue func_obj;
+ 
+     if (js_check_stack_overflow(ctx->rt, 0))
+         return JS_ThrowStackOverflow(ctx);
+ 
+     if (T2_IS_BUILT && !s->throw_flag) {
+         JSStackFrame *sf = &s->frame;
+         JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
+-        JSFunctionBytecode *b = p->u.func.function_bytecode;
+-        if (b->t2 && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
++        JSFunctionBytecode *b = js_code_of(sf);
++        T2Code *own = b->t2_own;
++        if (own && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
+             uint32_t offset = sf->cur_pc - b->byte_code_buf;
+-            const void *code = offset == 0 ? (const void *)b->t2->start : t2_entry_near(b->t2, offset, &s->t2_near);
++            const void *code = offset == 0 ? (const void *)own->start : t2_entry_near(own, offset, &s->t2_near);
+             if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0)) {
+                 JSRuntime *rt = ctx->rt;
+                 JSValue ret_val;
+                 sf->cur_sp = NULL;
+                 sf->prev_frame = rt->current_stack_frame;
+                 rt->current_stack_frame = sf;
+                 if (!s->is_ready) {
+                     s->is_ready = true;
+                     sf->closure_refs = p->u.func.var_refs;
+                     sf->t2_this = s->this_val;
+                     sf->t2_new_target = JS_UNDEFINED;
+                     sf->t2_argc = s->argc;
+                     sf->t2_argv = vc(sf->arg_buf);
+                 }
+                 sf->t2_caller = ctx;
+-                ret_val = t2_go(b->t2, code, sf->var_buf - b->arg_count, b->realm, sf);
++                sf->t2_code = own;
++                ret_val = t2_go(own, code, sf->var_buf - b->arg_count, b->realm, sf);
+                 if (likely(!JS_IsException(ret_val))) {
+                     rt->current_stack_frame = sf->prev_frame;
+                     return ret_val;
+                 }
+                 return JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, sf), s->this_val, JS_UNDEFINED,
+                                        s->argc, vc(sf->arg_buf), JS_CALL_FLAG_T2_FRAME);
+             }
+         }
+@@ -43281,18 +43298,18 @@
+     js_free_function_def(ctx, fd);
+     return JS_EXCEPTION;
+ }
+ 
+ #endif // QJS_DISABLE_PARSER
+ 
+ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+ {
+-    if (T2_IS_BUILT && b->t2)
+-        t2_free_code(rt, b->t2);
++    if (T2_IS_BUILT && b->t2_own)
++        t2_free_code(rt, b->t2_own);
+     int i;
+ 
+     if (b->byte_code_buf)
+         free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
+ 
+     if (b->vardefs) {
+         for(i = 0; i < b->arg_count + b->var_count; i++) {
+             JS_FreeAtomRT(rt, b->vardefs[i].var_name);

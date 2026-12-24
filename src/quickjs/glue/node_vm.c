@@ -519,24 +519,22 @@ JSValue lk_node_vm_spy_target(JSContext *ctx, JSValueConst object, JSAtom name)
 /// for a property is not told, but the instruction that runs says so.
 static bool node_vm_is_reading_name(JSContext *ctx, JSValueConst global, JSAtom name, JSValueConst receiver)
 {
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
-    if (!function || !frame->cur_pc || lk_peek(global) != lk_peek(receiver) || lk_peek(function->realm->global_obj) != lk_peek(global))
+    const JSWalk walk = js_walk_begin(ctx->rt);
+    if (!walk.code || !walk.pc || lk_peek(global) != lk_peek(receiver) || lk_peek(walk.code->realm->global_obj) != lk_peek(global))
         return false;
-    return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_get_var && get_u32(frame->cur_pc - 4) == name;
+    return walk.pc - walk.code->byte_code_buf >= 5 && walk.pc[-5] == OP_get_var && get_u32(walk.pc - 4) == name;
 }
 
 /// Whether what the object of the context inherits does not count as a property of its global: when `in`, `Reflect.has()` or
 /// a store in strict mode ask. A name that a program reads and writes in one step has to be found.
 static bool node_vm_asks_for_own(JSContext *ctx, JSAtom name)
 {
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
-    if (!function || !frame->cur_pc)
+    const JSWalk walk = js_walk_begin(ctx->rt);
+    if (!walk.code || !walk.pc)
         return true;
-    if (frame->cur_pc > function->byte_code_buf && frame->cur_pc[-1] == OP_in)
+    if (walk.pc > walk.code->byte_code_buf && walk.pc[-1] == OP_in)
         return true;
-    return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_put_var && get_u32(frame->cur_pc - 4) == name;
+    return walk.pc - walk.code->byte_code_buf >= 5 && walk.pc[-5] == OP_put_var && get_u32(walk.pc - 4) == name;
 }
 
 static int node_vm_find(JSContext *ctx, JSValueConst start, JSAtom name, JSValueConst receiver, JSValue *value);
@@ -1178,12 +1176,10 @@ static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length,
 /// The function that runs `eval` or `new Function`. NULL in a job, which nobody called.
 static JSFunctionBytecode *node_vm_calling_function(JSRuntime *rt)
 {
-    for (JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        JSFunctionBytecode *function = JS_GetFunctionBytecode(frame->cur_func);
-        if (function)
-            return function;
-    }
-    return NULL;
+    JSWalk walk = js_walk_begin(rt);
+    while (walk.frame && !walk.code)
+        js_walk_next(&walk);
+    return walk.code;
 }
 
 /// What `eval` and `new Function` compile can `import()` like the code that calls them. If that is neither of `node:vm` nor of

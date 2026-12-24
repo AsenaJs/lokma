@@ -80,6 +80,8 @@
 
 T2_OP(dup) { SD = js_dup(SA); NEXT; }
 T2_OP(move) { SD = SA; NEXT; }
+/// The first operation of a function, until it is judged. `PTR` is the number of runs that are left.
+T2_OP(count) { uint32_t *left = PTR; if (unlikely(--*left == 0)) FAR(t2_judge)(sf); NEXT; }
 T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
 T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
 T2_OP(constant) { SD = js_dup(*VALUE); NEXT; }
@@ -235,6 +237,14 @@ T2_TEST(type, (FAR(js_operator_typeof)(ctx, SA) == B))
 
 T2_OP(not_bool) { SD = js_bool(!T2_INT(SA)); NEXT; }
 T2_OP(goto) { JUMP; }
+/// Goes on if the value is a function of a script with the bytecode `PTR`, and jumps if not.
+T2_OP(jncode) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->class_id == JS_CLASS_BYTECODE_FUNCTION) && likely(p->u.func.function_bytecode == PTR)) NEXT;
+    }
+    JUMP;
+}
 T2_OP(loop) {
     if (unlikely(--ctx->interrupt_counter <= 0) && FAR(t2_poll)(ctx, sf, PTR)) THROW;
     JUMP;

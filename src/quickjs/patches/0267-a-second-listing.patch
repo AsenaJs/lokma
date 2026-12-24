@@ -1,0 +1,513 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -370,16 +370,18 @@
+ 
+     int atom_hash_size; /* power of two */
+     int atom_count;
+     int atom_size;
+     int atom_count_resize; /* resize hash table at this count */
+     uint32_t *atom_hash;
+     JSAtomStruct **atom_array;
+     struct T2Known *t2_lookups;
++    /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
++    struct T2Watch *t2_watch;
+     int atom_free_index; /* 0 = none */
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+     int class_count;    /* size of class_array */
+     uint32_t prop_hash_seed; // of the property tables of shapes; 31 bits
+     // of strings, Map and Set; used from any context
+     uint64_t hash_key[WYHASH_KEY_WORDS];
+     uint64_t shape_hash_mul[2]; // odd numbers, as secret as hash_key
+@@ -642,16 +644,18 @@
+     JS_BUILTIN_ARRAY_FROMASYNC = 1,
+     JS_BUILTIN_ITERATOR_ZIP,
+     JS_BUILTIN_ITERATOR_ZIP_KEYED,
+ };
+ 
+ /* must be large enough to have a negligible runtime cost and small
+    enough to call the interrupt callback often. */
+ #define JS_INTERRUPT_COUNTER_INIT 10000
++/// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
++#define JS_INTERRUPT_NOW (INT32_MIN / 2)
+ 
+ struct JSContext {
+     JSGCObjectHeader header; /* must come first */
+     JSRuntime *rt;
+     struct list_head link;
+ 
+     uint16_t binary_object_count;
+     uint32_t binary_object_size : 31;
+@@ -1042,18 +1046,68 @@
+         JSString *program; /// The text of the file, from the host. Only with `has_place`.
+     };
+     /// What a call runs.
+     struct T2Code *t2;
+     /// The machine code of this very listing, for a frame that stands in the middle of it.
+     struct T2Code *t2_own;
+     uint32_t t2_calls;
+     uint32_t t2_loops;
++    /// Another listing of the same function, which calls run from some time on. It belongs to this one.
++    struct JSFunctionBytecode *second;
++    /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
++    struct JSParts *parts;
+ } JSFunctionBytecode;
+ 
++/// One function of a second listing. Part 0 is the function that the listing belongs to. The others stand in place of a call and run in its frame.
++/// Places are entries of the stack, counted from its start.
++typedef struct JSPart {
++    /// The first listing of the function.
++    JSFunctionBytecode *code;
++    /// The last byte of the call in the first listing of `parent`.
++    uint32_t call_at;
++    /// Where the part begins in the second listing.
++    uint32_t start;
++    /// The result goes where `this` or the function lies. Arguments lie behind the function, then come the variables, then the values of the part.
++    uint16_t result_at, function_at, variables_at, stack_at;
++    uint16_t argc;
++    uint8_t parent;
++    bool is_method;
++} JSPart;
++
++/// The bytes of a second listing from `start` on, up to the next range, come from those from `from` on in the first listing of `part`, but from none
++/// behind the one at the distance `last`: an instruction that has become longer has a range of its own.
++typedef struct JSPartRange {
++    uint32_t start, from;
++    uint16_t last;
++    uint8_t part;
++} JSPartRange;
++
++typedef struct JSParts {
++    int count, range_count;
++    JSPartRange *ranges;
++    JSPart list[];
++} JSParts;
++
++/// Which part the byte at `at` of a second listing belongs to. `position` is the byte of its first listing that it comes from.
++static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
++{
++    int low = 0, high = parts->range_count - 1;
++    while (low < high) {
++        int middle = (low + high + 1) / 2;
++        if (parts->ranges[middle].start <= at)
++            low = middle;
++        else
++            high = middle - 1;
++    }
++    const JSPartRange *range = &parts->ranges[low];
++    *position = range->from + min_uint32(at - range->start, range->last);
++    return range->part;
++}
++
+ typedef struct JSBoundFunction {
+     JSValue func_obj;
+     JSValue this_val;
+     int argc;
+     JSValue argv[];
+ } JSBoundFunction;
+ 
+ typedef enum JSIteratorKindEnum {
+@@ -7650,46 +7704,85 @@
+ /// lies in it, behind the instruction that runs, or is NULL if nobody has said where the function is. `frame` is the frame that it runs in: more than
+ /// one function can have the same. Whoever wants to know who has called, or from where, asks here and not a frame.
+ typedef struct JSWalk {
+     JSStackFrame *frame;
+     JSValueConst function;
+     JSFunctionBytecode *code;
+     const uint8_t *pc;
+     bool is_constructor;
++    /// The number of the function in the listing of the frame. All but 0 stand in place of a call.
++    int part;
+ } JSWalk;
+ 
++static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf);
++
++/// A function that stands in the listing of the frame, at the byte `position` of its own first listing.
++static void js_walk_to_part(JSWalk *walk, const JSFunctionBytecode *listing, int number, uint32_t position)
++{
++    const JSPart *part = &listing->parts->list[number];
++    walk->part = number;
++    walk->code = part->code;
++    walk->pc = part->code->byte_code_buf + position + 1;
++    walk->function = number ? walk->frame->var_buf[listing->var_count + part->function_at] : walk->frame->cur_func;
++    walk->is_constructor = !number && walk->frame->is_constructor;
++}
++
+ /// The function of a frame that need not be on the stack, as that of an async function that waits. Without a frame the walk is at its end.
+ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
+ {
+     *walk = (JSWalk){ .frame = frame, .function = JS_UNDEFINED };
+     if (!frame)
+         return;
+     walk->function = frame->cur_func;
+     walk->code = JS_GetFunctionBytecode(frame->cur_func);
+     walk->pc = frame->cur_pc;
+     walk->is_constructor = frame->is_constructor;
++    if (walk->code && walk->pc) {
++        const JSFunctionBytecode *listing = js_code_of(frame);
++        uint32_t position;
++        if (listing->parts) {
++            int part = js_part_of(listing->parts, walk->pc - listing->byte_code_buf - 1, &position);
++            js_walk_to_part(walk, listing, part, position);
++        }
++    }
+ }
+ 
+ static JSWalk js_walk_begin(const JSRuntime *rt)
+ {
+     JSWalk walk;
+     js_walk_to(&walk, rt->current_stack_frame);
+     return walk;
+ }
+ 
+-static void js_walk_next(JSWalk *walk) { js_walk_to(walk, walk->frame->prev_frame); }
++static void js_walk_next(JSWalk *walk)
++{
++    if (!walk->part) {
++        js_walk_to(walk, walk->frame->prev_frame);
++        return;
++    }
++    const JSFunctionBytecode *listing = js_code_of(walk->frame);
++    const JSPart *part = &listing->parts->list[walk->part];
++    js_walk_to_part(walk, listing, part->parent, part->call_at);
++}
+ 
+ /// The instruction that runs, in bytes from the first one. Only for a function that has `code` and `pc`.
+ static int js_walk_position(const JSWalk *walk) { return walk->pc - walk->code->byte_code_buf - 1; }
+ 
+ /// The arguments of a function that has `code`, or its variables. Gives how many there are.
+ static int js_walk_values(const JSWalk *walk, bool variables, const JSValue **values)
+ {
+     const JSStackFrame *frame = walk->frame;
++    if (walk->part) {
++        const JSFunctionBytecode *listing = js_code_of(frame);
++        const JSPart *part = &listing->parts->list[walk->part];
++        int from = variables ? part->variables_at : part->function_at + 1, to = variables ? part->stack_at : part->variables_at;
++        *values = frame->var_buf + listing->var_count + from;
++        return to - from;
++    }
+     *values = variables ? frame->var_buf : frame->arg_buf;
+     return !*values ? 0 : variables ? walk->code->var_count : frame->arg_count;
+ }
+ 
+ static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
+                                       JSValue home_obj)
+ {
+     JSObject *p, *p1;
+@@ -8695,16 +8788,23 @@
+             }
+         }
+         break;
+     case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE:
+         /* the template objects can be part of a cycle */
+         {
+             JSFunctionBytecode *b = (JSFunctionBytecode *)gp;
+             int i;
++            if (b->parts) {
++                for (i = 1; i < b->parts->count; i++)
++                    mark_func(rt, &b->parts->list[i].code->header);
++                break;
++            }
++            if (b->second)
++                mark_func(rt, &b->second->header);
+             for(i = 0; i < b->cpool_count; i++) {
+                 JS_MarkValue(rt, b->cpool[i], mark_func);
+             }
+             if (b->realm)
+                 mark_func(rt, &b->realm->header);
+         }
+         break;
+     case JS_GC_OBJ_TYPE_VAR_REF:
+@@ -9030,16 +9130,22 @@
+ }
+ 
+ static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *hp)
+ {
+     int memory_used_count, js_func_size, i;
+ 
+     memory_used_count = 0;
+     js_func_size = sizeof(*b);
++    if (b->parts) {
++        hp->js_func_code_size += b->byte_code_len;
++        hp->js_func_size += js_func_size + b->cpool_count * sizeof(*b->cpool) + sizeof(JSParts) + b->parts->count * sizeof(JSPart) + b->parts->range_count * sizeof(JSPartRange);
++        hp->memory_used_count += 2;
++        return;
++    }
+     if (b->vardefs) {
+         js_func_size += (b->arg_count + b->var_count) * sizeof(*b->vardefs);
+     }
+     if (b->cpool) {
+         js_func_size += b->cpool_count * sizeof(*b->cpool);
+         for (i = 0; i < b->cpool_count; i++) {
+             JSValue val = b->cpool[i];
+             compute_value_size(val, hp);
+@@ -10481,33 +10587,47 @@
+ static void JS_ThrowInterrupted(JSContext *ctx)
+ {
+     if (JS_HasException(ctx))
+         return;
+     JS_ThrowInternalError(ctx, "interrupted");
+     JS_SetUncatchableError(ctx, ctx->rt->current_exception);
+ }
+ 
++static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { return ctx->interrupt_counter <= JS_INTERRUPT_NOW + JS_INTERRUPT_COUNTER_INIT; }
++
++static bool t2_is_only_watched(JSContext *ctx);
++static void t2_leave_watched_run(JSContext *ctx);
++
++/// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
+ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
++    if (rt->t2_watch)
++        t2_leave_watched_run(ctx);
+     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     if (rt->interrupt_handler) {
+         if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
+             JS_ThrowInterrupted(ctx);
+             return -1;
+         }
+     }
+     return 0;
+ }
+ 
++/// The counter of interrupts is at its end. In a watched run it always is, and that says nothing.
++static no_inline __exception int js_counter_is_out(JSContext *ctx)
++{
++    return ctx->rt->t2_watch && t2_is_only_watched(ctx) ? 0 : __js_poll_interrupts(ctx);
++}
++
+ static inline __exception int js_poll_interrupts(JSContext *ctx)
+ {
+     if (unlikely(--ctx->interrupt_counter <= 0)) {
+-        return __js_poll_interrupts(ctx);
++        return js_counter_is_out(ctx);
+     } else {
+         return 0;
+     }
+ }
+ 
+ /// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
+ /// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
+ /// back, as in Bun.
+@@ -20553,24 +20673,43 @@
+ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
+ static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
+ static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
+ static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
+ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
+ static void t2_free_code(JSRuntime *rt, T2Code *code) {}
+ static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
++static bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps) { return true; }
++static bool t2_is_only_watched(JSContext *ctx) { return false; }
++static void t2_leave_watched_run(JSContext *ctx) {}
+ #endif
+ 
+ /// The listing that the frame of a function with bytecode stands in.
+ static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf)
+ {
+     return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+ }
+ 
++/// The instruction that ends at `pc` wants a variable of the frame that has no value yet. The function that it belongs to was called from `ctx` if it
++/// stands in place of a call, and from `caller_ctx` if the frame is its own.
++static no_inline void js_throw_unborn_variable(JSContext *ctx, JSContext *caller_ctx, JSFunctionBytecode *b, const uint8_t *pc, int variable)
++{
++    if (b->parts) {
++        uint32_t position;
++        int number = js_part_of(b->parts, pc - b->byte_code_buf - 1, &position);
++        if (number) {
++            variable -= b->var_count + b->parts->list[number].variables_at;
++            caller_ctx = ctx;
++        }
++        b = b->parts->list[number].code;
++    }
++    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, variable, false);
++}
++
+ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+                                   JSValueConst this_obj,
+                                   int argc, JSValueConst *argv, int flags)
+ {
+     JSRuntime *rt = ctx->rt;
+     JSCFunctionType func;
+     JSObject *p;
+     JSStackFrame sf_s, *sf = &sf_s, *prev_sf;
+@@ -20755,17 +20894,17 @@
+ #endif
+ 
+ static bool needs_backtrace(JSValue exc)
+ {
+     return can_store_error_stack(exc) || can_add_backtrace(exc);
+ }
+ 
+ #define js_poll_jump(ctx, sf, pc) \
+-    (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, __js_poll_interrupts(ctx)))
++    (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
+ 
+ /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
+ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                JSValueConst this_obj, JSValueConst new_target,
+                                int argc, JSValueConst *argv, int flags)
+ {
+     JSRuntime *rt = caller_ctx->rt;
+     JSContext *ctx;
+@@ -20790,17 +20929,16 @@
+ #define CASE(op)        case op
+ #define DEFAULT         default
+ #define BREAK           break
+ #else
+     __extension__ static const void * const dispatch_table[256] = {
+ #define DEF(id, size, n_pop, n_push, f) && case_OP_ ## id,
+ #define def(id, size, n_pop, n_push, f)
+ #include "quickjs-opcode.h"
+-        [ OP_COUNT ... 255 ] = &&case_default
+     };
+ #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
+ #define CASE(op)        case_ ## op
+ #define DEFAULT         case_default
+ #define BREAK           SWITCH(pc)
+ #endif
+ 
+     if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
+@@ -21399,16 +21537,24 @@
+             if (unlikely(JS_IsException(ret_val)))
+                 goto exception;
+             pc += 5 * call_argc;
+             *sp++ = ret_val;
+             BREAK;
+         CASE(OP_field_name):
+             pc += 4;
+             BREAK;
++        CASE(OP_inlined): {
++            bool jumps = false;
++            sf->cur_pc = pc;
++            if (unlikely(!t2_run_kind(ctx, sf, &sp, pc, &jumps)))
++                goto exception;
++            pc += jumps ? 1 + get_i32(pc + 1) : 7;
++            BREAK;
++        }
+ 
+         CASE(OP_apply):
+             {
+                 int magic;
+                 magic = get_u16(pc);
+                 sf->cur_pc = pc;
+ 
+                 ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
+@@ -21895,32 +22041,30 @@
+             }
+             BREAK;
+         CASE(OP_get_loc_check):
+             {
+                 int idx;
+                 idx = get_u16(pc);
+                 pc += 2;
+                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
+-                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+-                                                         false);
++                    js_throw_unborn_variable(ctx, caller_ctx, b, pc, idx);
+                     goto exception;
+                 }
+                 sp[0] = js_dup(var_buf[idx]);
+                 sp++;
+             }
+             BREAK;
+         CASE(OP_put_loc_check):
+             {
+                 int idx;
+                 idx = get_u16(pc);
+                 pc += 2;
+                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
+-                    JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
+-                                                         false);
++                    js_throw_unborn_variable(ctx, caller_ctx, b, pc, idx);
+                     goto exception;
+                 }
+                 set_value(ctx, &var_buf[idx], sp[-1]);
+                 sp--;
+             }
+             BREAK;
+         CASE(OP_put_loc_check_init):
+             {
+@@ -42871,17 +43015,17 @@
+     if (ss_check(ctx, s, 0, OP_invalid, 0, -1))
+         goto fail;
+ 
+     while (s->pc_stack_len > 0) {
+         pos = s->pc_stack[--s->pc_stack_len];
+         stack_len = s->stack_level_tab[pos];
+         catch_pos = s->catch_pos_tab[pos];
+         op = bc_buf[pos];
+-        if (op == 0 || op >= OP_COUNT) {
++        if (op == 0 || op == OP_inlined || op >= OP_COUNT) {
+             JS_ThrowInternalError(ctx, "invalid opcode (op=%d, pc=%d)", op, pos);
+             goto fail;
+         }
+         oi = &short_opcode_info(op);
+ #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_STACK
+         if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STACK))
+             printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_pos);
+ #endif
+@@ -43302,16 +43446,25 @@
+ #endif // QJS_DISABLE_PARSER
+ 
+ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+ {
+     if (T2_IS_BUILT && b->t2_own)
+         t2_free_code(rt, b->t2_own);
+     int i;
+ 
++    if (b->parts) {
++        for (i = 1; i < b->parts->count; i++)
++            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->parts->list[i].code));
++        js_free_rt(rt, b->parts);
++        goto done;
++    }
++    if (b->second)
++        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->second));
++
+     if (b->byte_code_buf)
+         free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
+ 
+     if (b->vardefs) {
+         for(i = 0; i < b->arg_count + b->var_count; i++) {
+             JS_FreeAtomRT(rt, b->vardefs[i].var_name);
+         }
+     }
+@@ -43328,16 +43481,17 @@
+     JS_FreeAtomRT(rt, b->func_name);
+     JS_FreeAtomRT(rt, b->filename);
+     js_free_rt(rt, b->pc2line_buf);
+     if (b->has_place)
+         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, b->program));
+     else
+         js_free_source_text(rt, b->text);
+ 
++done:
+     remove_gc_object(&b->header);
+     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
+         list_add_tail(&b->header.link, &rt->gc_zero_ref_count_list);
+     } else {
+         js_free_rt(rt, b);
+     }
+ }
+ 
+--- a/quickjs-opcode.h
++++ b/quickjs-opcode.h
+@@ -373,12 +373,14 @@
+ 
+ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
+ 
+ DEF(    object_from, 3, 0, 1, npop)
+ DEF(     field_name, 5, 0, 0, atom)
++/// Stands only in a listing that the JIT makes, never in one that is written or read. What it does says its second byte: jit/t2_kinds.h.
++DEF(        inlined, 8, 0, 0, none)
+ 
+ #undef DEF
+ #undef def
+ #endif  /* DEF */
