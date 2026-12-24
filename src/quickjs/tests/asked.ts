@@ -10,14 +10,23 @@
  *   describes them: with one of them the name stays. `-`: no program that is cut gets there, or the asker does without it.
  * - `loads`: a built-in module or function that native code loads by this name. It stays while the
  *   code that says the name stays.
- * - `options`: a member of a class of ours has this name too, and native code reads the name only from objects that the
- *   program writes for it, or from what native code has made.
  * - `mentions`: the text says the name of a built-in module and loads nothing.
  * - `given`: a function (`file:function`) that loads, or reads from `process`, `Bun` or the global
  *   object, by a name that it gets from JavaScript or from a table, which whoever cuts reads by
  *   itself.
  *
  * A name that this script finds and the table does not have is an error.
+ *
+ * `glue/reads.tsv` answers for every other property that native code reads by a text: file by file, which names, what the
+ * object is, and why no cut can have taken the name away from it. Somebody has read each of them. The kinds:
+ *
+ * - `asked`: the object can be one of ours, and the name is in `glue/asked.tsv`.
+ * - `options`: the program writes the object for this call.
+ * - `any`: the object is a value of the program, which the name is only tried on.
+ * - `ours`: native code or `src/js` has made the object, and the name is a field or something that always stays.
+ * - `gone`: no program that is cut has this code.
+ *
+ * A read that is not in it is an error, and so is a row for something that nobody reads any more.
  *
  * `bun src/quickjs/tests/asked.ts` checks, `--found` prints what the source asks for.
  */
@@ -27,7 +36,7 @@ import { join, relative } from "node:path";
 const quickjs = join(import.meta.dir, "..");
 const src = join(quickjs, "..");
 const withSlashes = (path: string) => path.replaceAll("\\", "/");
-const kinds = ["always", "named", "loads", "options", "mentions", "given"];
+const kinds = ["always", "named", "loads", "mentions", "given"];
 
 const table = new Map<string, string>();
 const problems: string[] = [];
@@ -44,10 +53,13 @@ for (const line of readFileSync(join(quickjs, "glue/asked.tsv"), "utf8").split("
   else table.set(name, kind);
 }
 
+/** The modules that native code makes. The words of a program bring them, so a row `named` with `i:` answers for one. */
+const natives = new Set<string>();
 const found = new Map<string, string>();
 function ask(name: string, wanted: string[], where: string) {
   if (!found.has(name)) found.set(name, where);
   const kind = table.get(name);
+  if (natives.has(name) && table.has(`i:${name.replace(/^node:/, "")}`)) return;
   if (!kind || !wanted.includes(kind))
     problems.push(`${where}: asks for ${name}, which asked.tsv does not list as ${wanted.join(" or ")}`);
 }
@@ -275,16 +287,11 @@ for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" }).map(
     ask(holders.get(read[1])! + read[2], row, at({ path: entry, text }, read.index));
 }
 
-const membersOfClasses = new Set<string>();
 const modules = new Set<string>();
 const functions = new Set<string>();
 for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "utf8" }).map(withSlashes)) {
   const module = /^(node|bun|internal|thirdparty)\/(.+)\.[mc]?[tj]s$/.exec(entry);
   if (module) {
-    const text = readFileSync(join(src, "js", entry), "utf8");
-    const member = /^ +(?:static )?(?:async )?(?:get |set )?\*?([a-zA-Z_$][\w$]*)(?:<[^>]*>)?\([^\n;]*\{\s*$/gm;
-    for (const made of text.matchAll(/^(?:export )?(?:default )?(?:var|let|const)?[^\n]*\bclass\b[^\n]*\{\n([\s\S]*?)^\}/gm))
-      for (const [, name] of made[1].matchAll(member)) membersOfClasses.add(name);
     const rest = module[2].replaceAll(".", "/");
     modules.add(module[1] === "thirdparty" ? rest : `${module[1]}:${rest}`);
   } else if (entry.startsWith("builtins/")) {
@@ -295,20 +302,56 @@ for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "u
   }
 }
 
-/** Any property that native code reads by a text. The object can be of a class of ours, whose members a cut leaves out. */
-const reads = [
-  /\bJS_(?:Get|Has)PropertyStr\((?:[^;"()]|\((?:[^()"]|\([^()"]*\))*\))*?"([A-Za-z_$][\w$]*)"(?:\s*:\s*"([A-Za-z_$][\w$]*)")?/g,
-  /\.\s*(?:get|get_own|get_stringish|get_truthy|get_function|get_optional\w*|get_boolean\w*|get_array|get_object|get_if_property_exists\w*|get_own_truthy)(?:::<[^>]*>)?\(\s*&?\w+(?:\.\w+(?:\(\))?)*\s*,\s*b?"([A-Za-z_$][\w$]*)"/g,
+for (const [, name] of readFileSync(join(src, "jsc/modules/NativeModuleList.h"), "utf8").matchAll(/\bmacro\("([^"]+)"_s/g))
+  if (name!.includes(":")) {
+    modules.add(name!);
+    natives.add(name!);
+  }
+
+/** Every property that native code reads by a text, whatever the object is. */
+const inRust = [
+  /\.\s*(?:get|get_own|get_stringish|get_truthy|get_function|get_optional\w*|get_boolean\w*|get_array|get_object|get_if_property_exists\w*|get_own_truthy|has_property\w*)(?:::<[^>]*>)?\(\s*&?\w+(?:\.\w+(?:\(\))?)*\s*,\s*b?"([A-Za-z_$][\w$]*)"/g,
+  /\b\w+\(\s*&?(?:cx\.)?global(?:_this|_object)?(?:\(\))?\s*,\s*&?\w+(?:\.\w+(?:\(\))?)*\s*,\s*b"([A-Za-z_$][\w$]*)"/g,
 ];
-const textOf = (entry: string) => readFileSync(join(src, entry), "utf8").replace(/\/\/[^\n]*/g, "");
+const reads = {
+  c: [/\bJS_(?:Get|Has)PropertyStr\((?:[^;"()]|\((?:[^()"]|\([^()"]*\))*\))*?"([^"\\]+)"(?:\s*:\s*"([^"\\]+)")?/g],
+  rs: [...inRust, /\bread\(b"([A-Za-z_$][\w$]*)"\)/g],
+  others: inRust,
+};
+const answers = new Map<string, Set<string>>();
+for (const line of readFileSync(join(quickjs, "glue/reads.tsv"), "utf8").split("\n").slice(1)) {
+  if (!line) continue;
+  const [file, kind, names, sentence, ...others] = line.split("\t");
+  if (!["asked", "options", "any", "ours", "gone"].includes(kind ?? "") || !names || !sentence || others.length)
+    problems.push(`reads.tsv: not a row: ${line}`);
+  for (const name of names?.split(" ") ?? []) {
+    const place = `${file} ${name}`;
+    if (answers.has(place)) problems.push(`reads.tsv: twice: ${place}`);
+    answers.set(place, new Set());
+    const isAsked = ["w:", "g:", "p:process.", "p:Bun."].some(holder => table.has(holder + name));
+    if (kind === "asked" && !isAsked) problems.push(`reads.tsv: ${place} is not in asked.tsv`);
+  }
+}
 const rustFiles = readdirSync(src, { recursive: true, encoding: "utf8" })
   .map(withSlashes)
-  .filter(entry => entry.endsWith(".rs") && !/^(aot|sema|react_compiler)\//.test(entry))
-  .map(path => ({ path, text: textOf(path) }));
+  .filter(entry => entry.endsWith(".rs") && !/^(aot|sema|react_compiler|cli)\//.test(entry))
+  .map(path => ({ path, text: readFileSync(join(src, path), "utf8").replace(/\/\/[^\n]*/g, "") }));
+const unanswered = new Map<string, string[]>();
 for (const file of [...cFiles, ...rustFiles])
-  for (const read of file.text.matchAll(reads[file.path.endsWith(".rs") ? 1 : 0]!))
-    for (const name of [read[1], read[2]])
-      if (name !== undefined && membersOfClasses.has(name)) ask(`w:${name}`, [...row, "options"], at(file, read.index));
+  for (const pattern of reads[file.path.endsWith(".rs") ? (/^(jsc|runtime)\//.test(file.path) ? "rs" : "others") : "c"])
+    for (const read of file.text.matchAll(pattern))
+      for (const name of [read[1], read[2]]) {
+        if (name === undefined) continue;
+        const answer = answers.get(`${file.path} ${name}`);
+        if (answer) answer.add(name);
+        else unanswered.set(file.path, [...(unanswered.get(file.path) ?? []), name]);
+        if (!answer) problems.push(`${at(file, read.index)}: reads ${name}, and nobody has answered for it in reads.tsv`);
+      }
+for (const [place, seen] of answers) if (!seen.size) problems.push(`reads.tsv: nobody reads ${place} any more`);
+if (process.argv.includes("--reads")) {
+  for (const [path, names] of unanswered) console.log(`${path}\t${[...new Set(names)].join(" ")}`);
+  process.exit(0);
+}
 
 const loaders = new Map<string, number>([
   ["lk_builtin_module_id", 0],

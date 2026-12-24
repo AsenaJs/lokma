@@ -563,8 +563,7 @@ class RuleBuilder {
 
   /** `from` loads a built-in module or function by its name and takes `members` of what it exports. */
   #load(from: number, name: string, members: string[]): void {
-    const rule = this.#builtinByName.get(name);
-    if (rule === undefined) return;
+    const rule = this.#builtinByName.get(name) ?? this.#fail(`native code loads ${name}, and no built-in has that name`);
     this.#edge(from, rule.node);
     if (rule.builtin.kind === "module") for (const member of members) this.#learn(from, `x:${name}:${member}`);
   }
