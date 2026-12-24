@@ -470,14 +470,15 @@ impl UpgradeCommand {
     pub(crate) fn exec(ctx: Command::Context) -> crate::Result<()> {
         let args = bun_core::argv();
         if args.len() > 2 {
-            for arg in args.iter().skip(2 + bun_core::bun_options_argc()) {
+            let given = || args.iter().skip_while(|arg| *arg != b"upgrade").skip(1);
+            for arg in given() {
                 if !strings::contains(arg, b"--") {
                     let words = bun_core::lokma_name::help_text();
                     bun_core::pretty_error!(
                         "<r><red>error<r><d>:<r> This command updates Bun itself, and does not take package names.\n<blue>note<r><d>:<r> Use `bun update"
                     );
                     drop(words);
-                    for arg_err in args.iter().skip(2 + bun_core::bun_options_argc()) {
+                    for arg_err in given() {
                         bun_core::pretty_error!(" {}", bstr::BStr::new(arg_err));
                     }
                     bun_core::pretty_errorln!("` instead.");

@@ -88,6 +88,8 @@ check "upgrade with an empty argument" 1 'Use `lokma update ` instead' "$work/lo
 check "upgrade with a file" 1 'Use `lokma update ./hello.ts` instead' "$work/lokma" upgrade ./hello.ts
 check "upgrade --canary says where new versions are" 1 'not published at npm yet' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade --canary
 check "upgrade with BUN_OPTIONS" 1 'not published at npm yet' env BUN_OPTIONS=--no-install HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade
+check "a flag in front of upgrade" 1 'not published at npm yet' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade
+check "a flag in front of upgrade with a package" 1 'Use `lokma update react` instead' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade react
 check "upgrade --stable says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade --stable
 check "discord" 1 'AsenaJs/lokma/issues' "$work/lokma" discord
 check "completions" 1 'no completions' "$work/lokma" completions
