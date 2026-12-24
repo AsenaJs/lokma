@@ -477,7 +477,7 @@ class RuleBuilder {
         if (kind === "class list" || isText) continue;
         this.#edge(text === undefined ? row.node : table, reference.target);
         if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
-          this.#names.set(reference.target, { name: row.name, prefix });
+          this.#names.set(reference.target, { name: kind === "native modules" ? withWay(row.name) : row.name, prefix });
       }
       if (kind === "members") {
         const isBuiltin = !row.fields.some(field => field.at === 16);
@@ -1023,6 +1023,14 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
 /** What a value is released with that lies in one of these is released with it. */
 const containers =
   /^((core::option::Option|alloc::boxed::Box|alloc::rcs::(rc::Rc|arc::Arc)|bun_ptr::[a-z_:]+[A-Za-z]+|alloc::vec::Vec)<)+/;
+
+/**
+ * A module that native code makes, and behind a tab what `--keep` takes for it: its name, as for every module. No `--keep`
+ * brings the test runner back.
+ */
+function withWay(module: string): string {
+  return module.startsWith("bun:test") ? module : `${module}\t${module}`;
+}
 
 /**
  * `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. Not for a word
