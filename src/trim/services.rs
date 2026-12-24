@@ -23,44 +23,87 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::StructuredClone,
     Feature::ConsoleTable,
     Feature::NativeAddons,
+    Feature::ChildProcess,
+    Feature::Terminal,
+    Feature::WebView,
+    Feature::MessageChannel,
+    Feature::S3Responses,
+    Feature::CompressionStreams,
+    Feature::BrotliEncoder,
+    Feature::BrotliDecoder,
+    Feature::ZstdCompressor,
+    Feature::LibdeflateCompressor,
+    Feature::LegacyEncodings,
+    Feature::Macros,
 ];
 
 const NONE: &[Feature] = &[];
+/// `fetch` sends and reads compressed bodies, and takes `s3:` URLs.
 const CLIENT: &[Feature] = &[
     Feature::Fetch,
     Feature::HttpClient,
     Feature::FetchHttp3,
     Feature::S3Client,
+    Feature::S3Responses,
     Feature::Tls,
     Feature::TlsSockets,
+    Feature::BrotliEncoder,
+    Feature::BrotliDecoder,
+    Feature::ZstdCompressor,
+    Feature::LibdeflateCompressor,
 ];
 const SERVER: &[Feature] = &[Feature::Serve, Feature::Tls, Feature::TlsSockets];
 const CLONE: &[Feature] = &[Feature::StructuredClone];
-/// A message from another process may hold a file of S3 or a `Blob`.
-const MESSAGES: &[Feature] = &[
-    Feature::Fetch,
-    Feature::HttpClient,
-    Feature::FetchHttp3,
-    Feature::S3Client,
-    Feature::Tls,
-    Feature::TlsSockets,
-    Feature::StructuredClone,
-];
+const TRANSPILES: &[Feature] = &[Feature::StructuredClone, Feature::Macros];
+/// A message from another process may hold a file of S3 or a `Blob`, so it comes with what [`CLIENT`] has.
 const PROCESSES: &[Feature] = &[
     Feature::Spawn,
+    Feature::ChildProcess,
+    Feature::Terminal,
+    Feature::StructuredClone,
     Feature::Fetch,
     Feature::HttpClient,
     Feature::FetchHttp3,
     Feature::S3Client,
+    Feature::S3Responses,
     Feature::Tls,
     Feature::TlsSockets,
-    Feature::StructuredClone,
+    Feature::BrotliEncoder,
+    Feature::BrotliDecoder,
+    Feature::ZstdCompressor,
+    Feature::LibdeflateCompressor,
 ];
 const ADDONS: &[Feature] = &[Feature::NativeAddons];
+const CHANNELS: &[Feature] = &[Feature::MessageChannel, Feature::StructuredClone];
 const WORKERS: &[Feature] = &[
     Feature::Worker,
     Feature::WorkerConstructor,
+    Feature::MessageChannel,
     Feature::StructuredClone,
+];
+const COMPRESSION: &[Feature] = &[
+    Feature::CompressionStreams,
+    Feature::BrotliEncoder,
+    Feature::BrotliDecoder,
+    Feature::ZstdCompressor,
+    Feature::LibdeflateCompressor,
+];
+/// `Bun.Archive` compresses, writes to S3 and reads names in old encodings.
+const ARCHIVE: &[Feature] = &[
+    Feature::LibdeflateCompressor,
+    Feature::ZstdCompressor,
+    Feature::BrotliEncoder,
+    Feature::BrotliDecoder,
+    Feature::CompressionStreams,
+    Feature::LegacyEncodings,
+];
+const ENCODINGS: &[Feature] = &[Feature::LegacyEncodings];
+/// The guards of these end the program, so a text for `eval` must not meet them.
+const FOR_EVALUATED_TEXT: &[Feature] = &[
+    Feature::StructuredClone,
+    Feature::MessageChannel,
+    Feature::LegacyEncodings,
+    Feature::Terminal,
 ];
 
 const GLOBALS: &[(&str, &[Feature])] = &[
@@ -79,7 +122,13 @@ const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
     ("SQL", CLIENT),
     ("Shell", PROCESSES),
     ("Terminal", PROCESSES),
-    ("Transpiler", CLONE),
+    ("Transpiler", TRANSPILES),
+    ("Archive", ARCHIVE),
+    ("FileSystemRouter", TRANSPILES),
+    ("deflateSync", COMPRESSION),
+    ("gzipSync", COMPRESSION),
+    ("zstdCompress", COMPRESSION),
+    ("zstdCompressSync", COMPRESSION),
     ("WebView", SERVICES),
     ("FetchSession", CLIENT),
     ("build", SERVICES),
@@ -106,12 +155,14 @@ const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
 const MODULES_WITHOUT_SERVICES: &str = "_stream_duplex _stream_passthrough _stream_readable _stream_transform \
 _stream_wrap _stream_writable assert assert/strict async_hooks buffer constants crypto domain events fs fs/promises os \
 path path/posix path/win32 punycode querystring readline readline/promises sqlite bun:sqlite stream stream/consumers \
-stream/promises stream/web string_decoder sys timers timers/promises tty url util util/types zlib dns dns/promises \
+stream/promises string_decoder sys timers timers/promises tty url util util/types dns dns/promises \
 dgram";
 
 const MODULES: &[(&str, &[Feature])] = &[
     ("bun:ffi", ADDONS),
     ("child_process", PROCESSES),
+    ("zlib", COMPRESSION),
+    ("stream/web", COMPRESSION),
     ("net", CLIENT),
     ("tls", CLIENT),
     ("_tls_common", CLIENT),
@@ -139,15 +190,22 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("Worker", WORKERS),
     ("structuredClone", CLONE),
     ("postMessage", CLONE),
-    ("MessageChannel", CLONE),
-    ("MessagePort", CLONE),
-    ("BroadcastChannel", CLONE),
+    ("MessageChannel", CHANNELS),
+    ("MessagePort", CHANNELS),
+    ("BroadcastChannel", CHANNELS),
+    ("CompressionStream", COMPRESSION),
+    ("DecompressionStream", COMPRESSION),
+    ("TextDecoder", ENCODINGS),
+    ("TextDecoderStream", ENCODINGS),
+    ("textStream", ENCODINGS),
+    ("transcode", ENCODINGS),
+    ("terminal", &[Feature::Terminal]),
     ("Performance", CLONE),
     ("PerformanceMark", CLONE),
     ("mark", CLONE),
     ("measure", CLONE),
-    ("eval", CLONE),
-    ("Function", CLONE),
+    ("eval", FOR_EVALUATED_TEXT),
+    ("Function", FOR_EVALUATED_TEXT),
 ];
 
 /// The properties of `process` through which a message of another process comes or goes.
@@ -177,7 +235,7 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
     match (first, member) {
         (b"Bun", Some(member)) => features_of(PROPERTIES_OF_BUN, member).unwrap_or(NONE),
         (b"process", Some(b"dlopen" | b"binding" | b"getBuiltinModule" | b"mainModule")) => SERVICES,
-        (b"process", Some(member)) if lists(PROPERTIES_OF_PROCESS, member) => MESSAGES,
+        (b"process", Some(member)) if lists(PROPERTIES_OF_PROCESS, member) => PROCESSES,
         _ => features_of(GLOBALS, first).unwrap_or(NONE),
     }
 }

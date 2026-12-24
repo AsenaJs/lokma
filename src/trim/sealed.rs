@@ -58,6 +58,18 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::StructuredClone,
     Feature::ConsoleTable,
     Feature::NativeAddons,
+    Feature::ChildProcess,
+    Feature::Terminal,
+    Feature::WebView,
+    Feature::MessageChannel,
+    Feature::S3Responses,
+    Feature::CompressionStreams,
+    Feature::BrotliEncoder,
+    Feature::BrotliDecoder,
+    Feature::ZstdCompressor,
+    Feature::LibdeflateCompressor,
+    Feature::LegacyEncodings,
+    Feature::Macros,
 ];
 
 const BUNDLER: &[Feature] = &[
