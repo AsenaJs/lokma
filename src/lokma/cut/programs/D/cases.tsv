@@ -80,7 +80,7 @@ decode-stdin	d74.js	drive-input.js	108	same	-
 member-by-name	d75.js	drive-member.js	-	red:error	P2
 store-by-name	d76.js	drive-store.js	-	red:error	P2
 range-before-1582	d77.js	-	61	red:same	P3
-bun-info	d78.js	drive-info.js	33	error	P3
+bun-info	d78.js	drive-info.js	33	red:error	P3
 worker-trace-exit	d79.js	drive-trace.js	46	red:same	P3
 print-a-database	d80.js	-	-	red:same	P2
 print-async-methods	d81.js	-	-	red:same	P2

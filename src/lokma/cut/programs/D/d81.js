@@ -1,1 +1,2 @@
-import { ZipFile, zipSync } from "node:zlib"; console.log(typeof ZipFile, Object.getOwnPropertyNames(ZipFile.prototype).length); console.log(ZipFile.prototype);
+import { ZipFile } from "node:zlib";
+for (const name of Object.getOwnPropertyNames(ZipFile.prototype).sort()) console.log(name, Object.getOwnPropertyDescriptor(ZipFile.prototype, name).value?.constructor.name);
