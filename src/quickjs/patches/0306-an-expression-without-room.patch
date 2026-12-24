@@ -1,0 +1,21 @@
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -2319,16 +2319,18 @@
+             }
+             if (last_atom_start < 0) {
+                 return re_parse_error(s, "nothing to repeat");
+             }
+             {
+                 bool need_capture_init, add_zero_advance_check;
+                 int len, pos;
+                 
++                if (dbuf_error(&s->byte_code))
++                    goto out_of_memory;
+                 /* the spec tells that if there is no advance when
+                    running the atom after the first quant_min times,
+                    then there is no match. We remove this test when we
+                    are sure the atom always advances the position. */
+                 add_zero_advance_check =
+                     re_need_check_adv_and_capture_init(&need_capture_init,
+                                                        s->byte_code.buf + last_atom_start,
+                                                        s->byte_code.size - last_atom_start);

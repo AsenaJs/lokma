@@ -2069,6 +2069,37 @@ static void a_class_can_refuse_to_end_extensions(void)
     js("refusing = undefined");
 }
 
+/// An expression whose last piece found no room is refused before anybody looks into that piece. Each `.` moves the class behind it by one byte, so that the memory ends
+/// at every place of it.
+static void an_expression_that_found_no_room_is_refused(void)
+{
+    enum { DOTS = 40 };
+    JSValue make = JS_Eval(ctx, "RegExp", 6, "make.js", JS_EVAL_TYPE_GLOBAL);
+    int made = 0, refused = 0;
+    for (int dots = 0; dots < DOTS; dots++) {
+        char text[DOTS + 16];
+        memset(text, '.', dots);
+        strcpy(text + dots, "[b-dx]+");
+        JSValue source = JS_NewString(ctx, text);
+        for (int room = 0, whole = 0; whole < 2 && room < 6000; room += 8) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue r = JS_CallConstructor(ctx, make, 1, vc(&source));
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(r)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                refused++;
+                continue;
+            }
+            JS_FreeValue(ctx, r);
+            whole++;
+            made++;
+        }
+        JS_FreeValue(ctx, source);
+    }
+    CHECK(made == 2 * DOTS && refused > 10 * DOTS);
+    JS_FreeValue(ctx, make);
+}
+
 /// Every room from nothing to enough: a text is refused for want of memory and for nothing else, or its function gives the right answer. An error may have no words left. The sanitizers see whether the
 /// code is read or written behind the place where it ended.
 static void a_text_is_read_with_too_little_memory(void)
@@ -2350,6 +2381,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "an array iterator keeps its step when length runs it", an_array_iterator_keeps_its_step_when_length_runs_it },
     { "lists are made of own elements", lists_are_made_of_own_elements },
     { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
+    { "an expression that found no room is refused", an_expression_that_found_no_room_is_refused },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
     { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })

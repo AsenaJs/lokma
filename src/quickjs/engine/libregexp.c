@@ -2324,6 +2324,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 bool need_capture_init, add_zero_advance_check;
                 int len, pos;
                 
+                if (dbuf_error(&s->byte_code))
+                    goto out_of_memory;
                 /* the spec tells that if there is no advance when
                    running the atom after the first quant_min times,
                    then there is no match. We remove this test when we
