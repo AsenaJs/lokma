@@ -10,6 +10,8 @@ typedef struct HeapSnapshotNode {
     JSGCObjectHeader *cell;
     int inner_references;
     bool is_strong;
+    /// Of a realm's global object: the number of the realm's context.
+    uint32_t context;
 } HeapSnapshotNode;
 
 typedef struct HeapSnapshotEdge {
@@ -153,6 +155,11 @@ static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
     for (heap->from = 1; heap->from < heap->count; heap->from++)
         mark_children(rt, heap->nodes[heap->from].cell, heap_snapshot_add_edge);
     state->current = NULL;
+    list_for_each(el, &rt->context_list) {
+        JSContext *realm = list_entry(el, JSContext, link);
+        if (lk_context(realm) && lk_context_host(realm) == realm && JS_IsObject(realm->global_obj))
+            heap->nodes[*heap_snapshot_place(heap, JS_VALUE_GET_PTR(realm->global_obj))].context = *heap_snapshot_place(heap, &realm->header);
+    }
     heap_snapshot_walk_strings(rt, heap);
     size_t strong_count;
     LkValue *values = lk_strong_values(rt, &strong_count);
@@ -280,8 +287,15 @@ enum {
     HEAP_SNAPSHOT_LABEL_NONE,
     HEAP_SNAPSHOT_LABEL_STRONG,
     HEAP_SNAPSHOT_LABEL_NATIVE,
+    HEAP_SNAPSHOT_LABEL_PROTECTED,
     HEAP_SNAPSHOT_LABEL_COUNT,
 };
+
+/// Whether something outside of the heap holds the cell.
+static bool heap_snapshot_is_held(const HeapSnapshotNode *node)
+{
+    return JS_REF_COUNT(node->cell) > node->inner_references;
+}
 
 static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSValueConst snapshot)
 {
@@ -293,13 +307,13 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         [JS_GC_OBJ_TYPE_ASYNC_FUNCTION] = "AsyncFunctionState",
         [JS_GC_OBJ_TYPE_JS_CONTEXT] = "Context",
     };
-    static const char *const reasons[HEAP_SNAPSHOT_LABEL_COUNT] = { "", "StrongHandles", "NativeReferences" };
+    static const char *const reasons[HEAP_SNAPSHOT_LABEL_COUNT] = { "", "StrongHandles", "NativeReferences", "ProtectedValues" };
     JSRuntime *rt = ctx->rt;
     uint32_t class_count = rt->class_count;
     size_t node_count = (size_t)heap->count + heap->string_count;
     HeapSnapshotList nodes = heap_snapshot_list(node_count * 7), labels = heap_snapshot_list(heap->count + HEAP_SNAPSHOT_LABEL_COUNT);
     HeapSnapshotList roots = heap_snapshot_list(heap->count * (size_t)3), edges = heap_snapshot_list((heap->edge_count + heap->count + heap->string_edge_count) * 4);
-    HeapSnapshotList classes = heap_snapshot_list(HEAP_SNAPSHOT_KINDS + class_count + 1), edge_types = heap_snapshot_list(2), edge_names = heap_snapshot_list(heap->string_edge_count);
+    HeapSnapshotList classes = heap_snapshot_list(HEAP_SNAPSHOT_KINDS + class_count + 2), edge_types = heap_snapshot_list(2), edge_names = heap_snapshot_list(heap->string_edge_count);
     for (int i = 0; i < HEAP_SNAPSHOT_LABEL_COUNT; i++)
         heap_snapshot_push(&labels, JS_NewString(ctx, reasons[i]));
     for (int i = 0; i < 5; i++)
@@ -308,7 +322,8 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
     heap_snapshot_push(&nodes, heap_snapshot_address(ctx, NULL));
     for (uint32_t i = 1; i < heap->count; i++) {
         const HeapSnapshotNode *node = &heap->nodes[i];
-        uint32_t class_index = heap_snapshot_class(rt, node->cell);
+        uint32_t class_index = node->context ? HEAP_SNAPSHOT_KINDS + class_count : heap_snapshot_class(rt, node->cell);
+        bool is_protected = node->context && heap_snapshot_is_held(&heap->nodes[node->context]);
         JSValueConst label = heap_snapshot_label(ctx, node->cell);
         bool is_object = class_index >= HEAP_SNAPSHOT_KINDS;
         heap_snapshot_push(&nodes, js_int32(i));
@@ -320,10 +335,10 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         heap_snapshot_push(&nodes, heap_snapshot_address(ctx, heap_snapshot_native(lk_runtime(ctx), node->cell)));
         if (!JS_IsUndefined(label))
             heap_snapshot_push(&labels, js_dup(label));
-        if (JS_REF_COUNT(node->cell) <= node->inner_references)
+        if (!is_protected && !heap_snapshot_is_held(node))
             continue;
         heap_snapshot_push(&roots, js_int32(i));
-        heap_snapshot_push(&roots, js_int32(node->is_strong ? HEAP_SNAPSHOT_LABEL_STRONG : HEAP_SNAPSHOT_LABEL_NATIVE));
+        heap_snapshot_push(&roots, js_int32(is_protected ? HEAP_SNAPSHOT_LABEL_PROTECTED : node->is_strong ? HEAP_SNAPSHOT_LABEL_STRONG : HEAP_SNAPSHOT_LABEL_NATIVE));
         heap_snapshot_push(&roots, js_int32(HEAP_SNAPSHOT_LABEL_NONE));
         heap_snapshot_push(&edges, js_int32(0));
         heap_snapshot_push(&edges, js_int32(i));
@@ -341,7 +356,7 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         if (!i || property->string != heap->strings[i - 1].string) {
             heap_snapshot_push(&nodes, js_int32(property->to));
             heap_snapshot_push(&nodes, js_int32(sizeof(JSString)));
-            heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_KINDS + class_count));
+            heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_KINDS + class_count + 1));
             heap_snapshot_push(&nodes, js_int32(0));
             heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_LABEL_NONE));
             heap_snapshot_push(&nodes, heap_snapshot_address(ctx, property->string));
@@ -357,6 +372,7 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         heap_snapshot_push(&classes, JS_NewString(ctx, kinds[i]));
     for (uint32_t i = 0; i < class_count; i++)
         heap_snapshot_push(&classes, JS_AtomToString(ctx, rt->class_array[i].class_name));
+    heap_snapshot_push(&classes, JS_NewString(ctx, "GlobalObject"));
     heap_snapshot_push(&classes, JS_NewString(ctx, "string"));
     heap_snapshot_push(&edge_types, JS_NewString(ctx, "Internal"));
     heap_snapshot_push(&edge_types, JS_NewString(ctx, "Property"));
@@ -373,8 +389,8 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
 /// The heap in the form of JavaScriptCore's `GCDebugging` snapshot: `nodes` has <number, size, class, flags, label, cell,
 /// native object>, `edges` <from, to, type, data>, `roots` <number, reason, 0>. A cell is a root when it has more
 /// references than the heap holds, as for the collector: a `Strong`, a field of native code or a running function has the
-/// others. The numbers count for one snapshot. The only edges with a name go from an object to a string that one of its
-/// properties holds.
+/// others. The global object of a realm that native code holds is a protected value, as in JavaScriptCore. The numbers
+/// count for one snapshot. The only edges with a name go from an object to a string that one of its properties holds.
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
 {
     Bun__Feature__heap_snapshot += 1;
