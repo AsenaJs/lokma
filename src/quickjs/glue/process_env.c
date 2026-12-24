@@ -597,8 +597,19 @@ static int process_env_assign(JSContext *ctx, JSValueConst object, ProcessEnv *e
 static int process_env_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
 {
     ProcessEnv *env = process_env_of(ctx->rt, object);
-    if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object))
+    if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object)) {
+        JSPropertyDescriptor held;
+        int is_held = JS_GetOwnProperty(ctx, &held, env->values, name);
+        if (is_held < 0)
+            return -1;
+        if (is_held) {
+            bool is_spied_on = held.flags & JS_PROP_GETSET;
+            js_free_desc(ctx, &held);
+            if (is_spied_on)
+                return JS_SetPropertyInternal2(ctx, env->values, name, js_dup(value), receiver, flags);
+        }
         return process_env_assign(ctx, object, env, name, value, flags, true);
+    }
     JSPropertyDescriptor descriptor;
     int found = process_env_get_own(ctx, &descriptor, object, name);
     if (found < 0)
