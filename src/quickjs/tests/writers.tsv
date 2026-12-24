@@ -75,7 +75,6 @@ value	engine/quickjs.c	set_array_length	2	length
 value	glue/collections.c	JSC__JSArray__lengthenWithHoles	1	length
 value	glue/collections.c	collections_new_array	1	length
 value	glue/json.c	json_array_from	1	length
-value	glue/module.c	module_exports_of_namespace	1	tells
 value	glue/module.c	module_react	1	because: the values are two handlers and no property
 value	glue/module_live.c	lk_module_live_variable	1	because: the value is a mark that is only compared, and no property
 value	glue/napi.c	napi_hidden_set	1	tells
@@ -84,7 +83,6 @@ value	glue/node_vm.c	node_vm_attach	1	tells
 value	glue/property.c	property_delete_keeping_slots	1	tells
 value	glue/property.c	property_from_shape	1	new
 value	glue/property.c	property_put_direct	2	tells
-value	glue/sql.c	Bun__SQL__rowOfShape	1	new
 value	glue/streams_bun.c	streams_bun_set_field	1	tells
 value	glue/structured_clone.c	structured_clone_set_mark	1	tells
 value	glue/vm.c	vm_slot_settle	1	tells
