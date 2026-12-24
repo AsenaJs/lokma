@@ -1,0 +1,303 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -356,16 +356,17 @@
+ #define JS_KEPT_SHAPE_PROPERTIES 48
+ /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
+ #ifndef JS_KEEPS_SHAPES
+ #define JS_KEEPS_SHAPES false
+ #endif
+ 
+ static void t2_read_switches(void);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
++static int js_make_all_bound(JSContext *ctx, JSObject *f);
+ 
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+     const char *rt_info;
+ 
+     int atom_hash_size; /* power of two */
+@@ -626,16 +627,18 @@
+ } JSBigIntBuf;
+ 
+ typedef enum {
+     JS_AUTOINIT_ID_PROTOTYPE,
+     JS_AUTOINIT_ID_MODULE_NS,
+     JS_AUTOINIT_ID_PROP,
+     JS_AUTOINIT_ID_BYTECODE,
+     JS_AUTOINIT_ID_HOST,
++    /// `opaque` is a function, counted: the value is this function bound to the object that the property lies in. There is no realm beside it.
++    JS_AUTOINIT_ID_BOUND,
+ } JSAutoInitIDEnum;
+ 
+ typedef int JSHostAutoInitFunc(JSContext *ctx, JSValueConst obj, JSAtom atom);
+ 
+ enum {
+     JS_BUILTIN_ARRAY_FROMASYNC = 1,
+     JS_BUILTIN_ITERATOR_ZIP,
+     JS_BUILTIN_ITERATOR_ZIP_KEYED,
+@@ -1353,16 +1356,18 @@
+     uint8_t free_mark : 1; /* only used when freeing objects with cycles */
+     uint8_t is_exotic : 1; /* true if object has exotic property handlers */
+     uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
+     uint8_t is_constructor : 1; /* true if object is a constructor function */
+     uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
+     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
+     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
+     uint8_t has_immutable_prototype : 1;
++    /// Some property may wait for this function to be bound (JS_AUTOINIT_ID_BOUND).
++    uint8_t is_bound_late : 1;
+     uint16_t class_id; /* see JS_CLASS_x */
+     /* byte offsets: 16/24 */
+     JSShape *shape; /* prototype and property names + flag */
+     JSProperty *prop; /* array of properties */
+     /* byte offsets: 24/40 */
+     JSWeakRefRecord *first_weak_ref;
+     /* byte offsets: 28/48 */
+     union {
+@@ -7910,23 +7915,29 @@
+ 
+ static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
+ {
+     return pr->u.init.realm_and_id & 7;
+ }
+ 
+ static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
+ {
+-    JS_FreeContext(js_autoinit_get_realm(pr));
++    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
++        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, pr->u.init.opaque));
++    else
++        JS_FreeContext(js_autoinit_get_realm(pr));
+ }
+ 
+ static void js_autoinit_mark(JSRuntime *rt, JSProperty *pr,
+                              JS_MarkFunc *mark_func)
+ {
+-    mark_func(rt, &js_autoinit_get_realm(pr)->header);
++    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
++        mark_func(rt, &((JSObject *)pr->u.init.opaque)->header);
++    else
++        mark_func(rt, &js_autoinit_get_realm(pr)->header);
+ }
+ 
+ typedef struct JSCClosureRecord {
+     JSCClosure *func;
+     uint16_t length;
+     uint16_t magic;
+     void *opaque;
+     void (*opaque_finalize)(void *opaque);
+@@ -10566,16 +10577,18 @@
+         proto = JS_VALUE_GET_OBJ(proto_val);
+     }
+ 
+     if (throw_flag && JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+         return true;
+ 
+     if (unlikely(p->class_id == JS_CLASS_PROXY))
+         return js_proxy_setPrototypeOf(ctx, obj, proto_val, throw_flag);
++    if (unlikely(p->is_bound_late) && js_make_all_bound(ctx, p))
++        return -1;
+     sh = p->shape;
+     if (sh->proto == proto)
+         return true;
+     if (p->has_immutable_prototype) {
+         if (throw_flag) {
+             JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
+             return -1;
+         }
+@@ -10971,25 +10984,155 @@
+ 
+ static JSAutoInitFunc *const js_autoinit_func_table[] = {
+     js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
+     js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
+     JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
+     js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
+ };
+ 
++/// The shared layout that differs from `sh`, which is shared too, in the flags of one property. The caller gets a count. NULL without memory.
++static JSShape *js_shape_with_flags(JSContext *ctx, JSShape *sh, uint32_t idx, int flags)
++{
++    JSRuntime *rt = ctx->rt;
++    JSShapeProperty *prs = get_shape_prop(sh), *prs1;
++    uint32_t h = shape_initial_hash(sh->proto);
++    bool has_other_kinds = false;
++    JSShape *sh1;
++    int i;
++
++    assert(sh->is_hashed && !sh->deleted_prop_count);
++    for (i = 0; i < sh->prop_count; i++) {
++        int each = i == idx ? flags : prs[i].flags;
++        has_other_kinds |= (each & JS_PROP_TMASK) != 0;
++        h = shape_hash(rt, h, prs[i].atom, each);
++    }
++    for (sh1 = rt->shape_hash[get_shape_hash(h, rt->shape_hash_bits)]; sh1; sh1 = sh1->shape_hash_next) {
++        if (sh1->hash != h || sh1->proto != sh->proto || sh1->answers_names != sh->answers_names || sh1->room != sh->room
++            || sh1->prop_size != sh->prop_size || sh1->prop_count != sh->prop_count)
++            continue;
++        prs1 = get_shape_prop(sh1);
++        for (i = 0; i < sh->prop_count; i++)
++            if (prs1[i].atom != prs[i].atom || prs1[i].flags != (i == idx ? flags : prs[i].flags))
++                break;
++        if (i == sh->prop_count)
++            return js_dup_shape(sh1);
++    }
++    sh1 = js_clone_shape(ctx, sh);
++    if (!sh1)
++        return NULL;
++    get_shape_prop(sh1)[idx].flags = flags;
++    sh1->has_other_kinds = has_other_kinds;
++    sh1->hash = h;
++    sh1->is_hashed = true;
++    js_shape_hash_link(rt, sh1);
++    return sh1;
++}
++
++static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
++
++/// Makes the bound function that a property waits for. It is made before anything changes: without memory the property goes on waiting.
++static int js_make_bound(JSContext *ctx, JSObject *p, uint32_t idx)
++{
++    JSObject *f = p->prop[idx].u.init.opaque;
++    JSValueConst object = JS_MKPTR(JS_TAG_OBJECT, p);
++    JSValue val = js_function_bind(f->u.func.function_bytecode->realm, JS_MKPTR(JS_TAG_OBJECT, f), 1, &object);
++    int flags = get_shape_prop(p->shape)[idx].flags & ~JS_PROP_TMASK;
++
++    if (JS_IsException(val))
++        return -1;
++    if (p->shape->is_hashed && !p->is_prototype) {
++        JSShape *sh = js_shape_with_flags(ctx, p->shape, idx, flags);
++        if (!sh)
++            goto fail;
++        js_free_shape(ctx->rt, p->shape);
++        p->shape = sh;
++    } else {
++        if (js_shape_prepare_update(ctx, p, NULL))
++            goto fail;
++        get_shape_prop(p->shape)[idx].flags = flags;
++    }
++    p->prop[idx].u.value = val;
++    JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, f));
++    return 0;
++fail:
++    JS_FreeValue(ctx, val);
++    return -1;
++}
++
++static bool js_waits_for(JSObject *p, uint32_t idx, const JSObject *f)
++{
++    JSProperty *pr = &p->prop[idx];
++    return (get_shape_prop(p->shape)[idx].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND && pr->u.init.opaque == f;
++}
++
++/// The name, the length or the prototype of `f` is about to change. `bind` has read them already, so what waits for `f` is made now.
++static no_inline __attribute__((cold)) int js_make_all_bound(JSContext *ctx, JSObject *f)
++{
++    JSRuntime *rt = ctx->rt;
++    struct list_head *el;
++    JSObject **found = NULL;
++    size_t count = 0, size = 0;
++    int ret = 0;
++
++    list_for_each(el, &rt->gc_obj_list) {
++        JSGCObjectHeader *h = list_entry(el, JSGCObjectHeader, link);
++        JSObject *p = (JSObject *)h;
++        if (JS_GC_TYPE(h) != JS_GC_OBJ_TYPE_JS_OBJECT || !p->shape->has_other_kinds)
++            continue;
++        for (int i = 0; i < p->shape->prop_count; i++) {
++            if (!js_waits_for(p, i, f))
++                continue;
++            if (count == size) {
++                JSObject **more = js_realloc_rt(rt, found, sizeof(*found) * (size = size ? size * 2 : 16));
++                if (!more) {
++                    JS_ThrowOutOfMemory(ctx);
++                    ret = -1;
++                    goto done;
++                }
++                found = more;
++            }
++            JS_REF_COUNT_INC(p);
++            found[count++] = p;
++            break;
++        }
++    }
++    for (size_t k = 0; k < count && !ret; k++)
++        for (int i = 0; i < found[k]->shape->prop_count && !ret; i++)
++            if (js_waits_for(found[k], i, f))
++                ret = js_make_bound(ctx, found[k], i);
++    if (!ret)
++        f->is_bound_late = false;
++done:
++    for (size_t k = 0; k < count; k++)
++        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, found[k]));
++    js_free_rt(rt, found);
++    return ret;
++}
++
++/// Whether the name or the length of a function is a plain value that only a definition can change. Whoever defines it makes what waits for the
++/// function first (js_make_all_bound), a plain write asks nobody.
++static bool js_is_settled(JSObject *f, JSAtom atom)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs = find_own_property(&pr, f, atom);
++    return prs && !(prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE));
++}
++
+ /* warning: 'prs' is reallocated after it */
+ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
+                                JSProperty *pr, JSShapeProperty *prs)
+ {
+     JSValue val;
+     JSContext *realm;
+     JSAutoInitFunc *func;
+     uint32_t idx = prs - get_shape_prop(p->shape);
+ 
++    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
++        return js_make_bound(ctx, p, idx);
+     if (js_shape_prepare_update(ctx, p, NULL))
+         return -1;
+     prs = &get_shape_prop(p->shape)[idx];
+ 
+     realm = js_autoinit_get_realm(pr);
+     if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
+         JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
+         JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+@@ -12235,16 +12378,18 @@
+ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
+ {
+     JSShape *sh;
+     JSShapeProperty *pr, *lpr, *prop;
+     JSProperty *pr1;
+     uint32_t lpr_idx;
+     intptr_t h, h1;
+ 
++    if (unlikely(p->is_bound_late) && (atom == JS_ATOM_name || atom == JS_ATOM_length) && js_make_all_bound(ctx, p))
++        return -1;
+  redo:
+     sh = p->shape;
+     h1 = hash_atom(atom, sh->prop_hash_mask, sh->prop_hash_seed);
+     h = prop_hash_end(sh)[-h1 - 1];
+     prop = get_shape_prop(sh);
+     lpr = NULL;
+     lpr_idx = 0;   /* prevent warning */
+     while (h != 0) {
+@@ -13344,16 +13489,18 @@
+     JSProperty *pr;
+     int mask, res;
+ 
+     if (JS_VALUE_GET_TAG(this_obj) != JS_TAG_OBJECT) {
+         JS_ThrowTypeErrorNotAnObject(ctx);
+         return -1;
+     }
+     p = JS_VALUE_GET_OBJ(this_obj);
++    if (unlikely(p->is_bound_late) && (prop == JS_ATOM_name || prop == JS_ATOM_length) && js_make_all_bound(ctx, p))
++        return -1;
+ 
+  redo_prop_update:
+     prs = find_own_property(&pr, p, prop);
+     if (prs) {
+         /* the range of the Array length property is always tested before */
+         if ((prs->flags & JS_PROP_LENGTH) && (flags & JS_PROP_HAS_VALUE)) {
+             uint32_t array_length;
+             if (JS_ToArrayLengthFree(ctx, &array_length,

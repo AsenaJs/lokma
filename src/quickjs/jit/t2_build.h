@@ -732,9 +732,11 @@ static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool neg
 
 static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uint8_t *cur_pc)
 {
-    for (int i = t->depth - argc - below; i < t->depth; i++)
-        t2_place(t, i);
     int at = t->depth - argc - below;
+    if (argc == 1 && below == 2 && at > 0 && *cur_pc == OP_put_field)
+        t2_place(t, at - 1);
+    for (int i = at; i < t->depth; i++)
+        t2_place(t, i);
     t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
     t->depth = at;
     t2_push_placed(t);

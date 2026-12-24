@@ -617,9 +617,11 @@ static int t2_define_in_literal(JSContext *ctx, JSObject *p, JSValue value, T2IC
     return ret;
 }
 
-/// Takes over `value`.
+/// Takes over `value`. What t2_bind_late() has written already comes here as the mark of something that is not there.
 static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue value, T2IC *ic, int kind)
 {
+    if (unlikely(T2_TAG(value) == JS_TAG_UNINITIALIZED))
+        return 0;
     sf->cur_pc = (uint8_t *)ic->pc;
     if (ic->back)
         return t2_define_in_literal(ctx, JS_VALUE_GET_OBJ(object), value, ic);
@@ -1287,7 +1289,7 @@ static no_inline int t2_enter_c_method(JSContext *ctx, JSStackFrame *caller, JSV
 /// nobody can see that the function had no frame. The number in the object always belongs to the function in it: js_replace_c_function()
 /// sets both.
 enum {
-    T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH, T2_HAS_OWN,
+    T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH, T2_HAS_OWN, T2_BIND,
     T2_INDEX_OF, T2_INCLUDES, T2_STARTS_WITH, T2_ENDS_WITH, T2_CHAR_CODE_AT, T2_CHAR_AT, T2_AT, T2_SLICE,
     T2_FIRST_OF_TEXT = T2_INDEX_OF,
 };
@@ -1331,6 +1333,8 @@ static uint8_t t2_answer_of(JSCFunction *func, int magic)
         return T2_PUSH;
     if (func == js_object_hasOwnProperty)
         return T2_HAS_OWN;
+    if (func == js_function_bind)
+        return T2_BIND;
     if (func == (JSCFunction *)js_string_indexOf && !magic)
         return T2_INDEX_OF;
     if (func == (JSCFunction *)js_string_includes)
@@ -1424,6 +1428,88 @@ ask:
     return likely(argc >= f->u.cfunc.length) ? t2_enter_c_method(ctx, caller, argv, argc) : t2_call_other(ctx, argv, argc, true);
 }
 
+/// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function
+/// whose name or length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one: false, and nothing has
+/// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there.
+static bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
+{
+    enum { T2_WAITS = JS_PROP_C_W_E | JS_PROP_AUTOINIT };
+    JSRuntime *rt = realm->rt;
+    JSObject *f = JS_VALUE_GET_OBJ(func), *p = JS_VALUE_GET_OBJ(object);
+    JSShape *old = p->shape, *next;
+    JSProperty *slot;
+    uint32_t offset;
+
+    if (T2_TAG(func) != JS_TAG_OBJECT || !js_class_has_bytecode(f->class_id)
+        || (f->shape != realm->function_shape && !(js_is_settled(f, JS_ATOM_length) && js_is_settled(f, JS_ATOM_name)))
+        || f->u.func.function_bytecode->realm != realm || p->class_id != JS_CLASS_OBJECT || p->is_exotic || p->is_prototype
+        || !old->is_hashed || __JS_AtomIsTaggedInt(atom))
+        return false;
+    void *key = t2_key(rt->atom_array[atom], T2_BIND_LATE);
+    const T2Known *known = t2_look(rt, old, key);
+    if (likely(known)) {
+        next = known->holder;
+        offset = known->offset;
+        if (next->prop_count != old->prop_count && !p->extensible)
+            return false;
+        JS_REF_COUNT_INC(next);
+    } else {
+        JSShapeProperty *prs = find_own_property(&slot, p, atom);
+        if (prs) {
+            if ((prs->flags & (JS_PROP_TMASK | JS_PROP_LENGTH | JS_PROP_C_W_E)) != JS_PROP_C_W_E)
+                return false;
+            offset = (char *)slot - (char *)p->prop;
+            next = js_shape_with_flags(realm, old, prs - get_shape_prop(old), T2_WAITS);
+            if (!next)
+                goto no_memory;
+            t2_learn(rt, old, key, next, offset, atom);
+        } else {
+            if (!p->extensible || !t2_may_hide(p->shape->proto, atom))
+                return false;
+            js_dup_shape(old);
+            slot = add_property(realm, p, atom, T2_WAITS);
+            if (!slot) {
+                js_free_shape(rt, old);
+                goto no_memory;
+            }
+            if (p->shape != old && p->shape->is_hashed)
+                t2_learn(rt, old, key, p->shape, (char *)slot - (char *)p->prop, atom);
+            js_free_shape(rt, old);
+            goto fill;
+        }
+    }
+    if (next->prop_size != old->prop_size) {
+        JSProperty *props = js_resize_props(realm, p, old->prop_size, next->prop_size);
+        if (!props) {
+            js_free_shape(rt, next);
+            goto no_memory;
+        }
+        p->prop = props;
+    }
+    slot = (JSProperty *)((char *)p->prop + offset);
+    p->shape = next;
+    if (next->prop_count == old->prop_count) {
+        JSValue was = slot->u.value;
+        slot->u.init.realm_and_id = JS_AUTOINIT_ID_BOUND;
+        slot->u.init.opaque = f;
+        f->is_bound_late = true;
+        js_free_shape(rt, old);
+        JS_FreeValueRT(rt, was);
+        return true;
+    }
+    if (unlikely(next->prop_size > old->prop_size))
+        js_count_growth(rt, p, old->prop_size);
+    js_free_shape(rt, old);
+fill:
+    slot->u.init.realm_and_id = JS_AUTOINIT_ID_BOUND;
+    slot->u.init.opaque = f;
+    f->is_bound_late = true;
+    return true;
+no_memory:
+    JS_FreeValue(realm, JS_GetException(realm));
+    return false;
+}
+
 /// The answer without a frame, or the usual way.
 static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
 {
@@ -1459,6 +1545,15 @@ static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSVal
         JS_FreeValueRT(rt, argv[1]);
         goto done;
     }
+    case T2_BIND:
+        if (argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || *caller->cur_pc != OP_put_field || T2_TAG(argv[-3]) != JS_TAG_OBJECT
+            || JS_VALUE_GET_PTR(argv[-3]) != JS_VALUE_GET_PTR(value) || !t2_bind_late(f->u.cfunc.realm, this_obj, value, get_u32(caller->cur_pc + 1)))
+            break;
+        T2_TAKES(ANSWER);
+        JS_FreeValueRT(rt, value);
+        JS_FreeValueRT(rt, argv[-1]);
+        argv[-2] = JS_MKVAL(JS_TAG_UNINITIALIZED, 0);
+        return 0;
     case T2_PUSH:
         p = JS_VALUE_GET_OBJ(this_obj);
         if (argc != 1 || !t2_takes_values(f->u.cfunc.realm, this_obj) || p->u.array.count >= INT32_MAX)

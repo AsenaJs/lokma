@@ -355,6 +355,55 @@ static void a_new_property_may_hide_one_of_the_prototype(void)
     js("for (const name of ['put', 'named', 'proto', 'below']) delete globalThis[name]; 0");
 }
 
+/// The kind of the property `name` in the object that `source` gives.
+static int kind_of(const char *source, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(lk_decode(js(source))), atom);
+    int kind = !prs ? -1 : (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND ? JS_PROP_AUTOINIT : prs->flags & JS_PROP_TMASK;
+    JS_FreeAtom(ctx, atom);
+    return kind;
+}
+
+/// `this.m = this.m.bind(this)` leaves a property that waits, in the layout that all such objects have. The first read makes the function, and so does a change of what
+/// `bind` has read. Without memory for the function the property goes on waiting. Collections find the method through it.
+static void a_bound_function_is_made_when_somebody_asks(void)
+{
+    js("globalThis.Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this); this.n = 1; } m(a) { return this.n } k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.one = new Bound(); globalThis.two = new Bound(); undefined");
+    CHECK(kind_of("one", "m") == JS_PROP_AUTOINIT && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("one", "n") == JS_PROP_NORMAL);
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    JS_RunGC(rt);
+    CHECK(holds("one.m() === 1 && one.m.name === 'bound m' && one.m.length === 1"));
+    CHECK(kind_of("one", "m") == JS_PROP_NORMAL && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("two", "m") == JS_PROP_AUTOINIT);
+    CHECK(holds("two.m() === 1"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    js("Object.defineProperty(Bound.prototype.k, 'name', { value: 'other' }); undefined");
+    CHECK(kind_of("one", "k") == JS_PROP_NORMAL && holds("one.k.name === 'bound k' && one.k() === one && new Bound().k.name === 'bound other'"));
+    js("globalThis.three = new Bound(); Object.defineProperty(Bound.prototype.m, 'name', { writable: true }); globalThis.four = new Bound(); undefined");
+    CHECK(kind_of("three", "m") == JS_PROP_NORMAL && kind_of("four", "m") == JS_PROP_NORMAL && kind_of("four", "k") == JS_PROP_AUTOINIT);
+    js("globalThis.five = new Bound(); undefined");
+    JSValueConst five = lk_decode(js("five"));
+    JSAtom k = JS_NewAtom(ctx, "k");
+    int refused = 0;
+    for (int room = 0; room < 4000; room += 16) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue value = JS_GetProperty(ctx, five, k);
+        JS_SetMemoryLimit(rt, 0);
+        if (!JS_IsException(value)) {
+            CHECK(JS_IsFunction(ctx, value));
+            JS_FreeValue(ctx, value);
+            break;
+        }
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        refused++;
+    }
+    JS_FreeAtom(ctx, k);
+    CHECK(refused > 0 && kind_of("five", "k") == JS_PROP_NORMAL && holds("five.k() === five"));
+    js("for (const name of ['Bound', 'one', 'two', 'three', 'four', 'five']) delete globalThis[name]; 0");
+    JS_RunGC(rt);
+}
+
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
 static void a_literal_is_born_with_its_values(void)
 {
@@ -847,6 +896,7 @@ RUN_TESTS(
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
+    { "a bound function is made when somebody asks", a_bound_function_is_made_when_somebody_asks },
     { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })
