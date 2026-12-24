@@ -74,6 +74,8 @@ static void has_the_form_of_javascriptcore(void)
     js("const one = String(Math.random()); globalThis.holders = [{ sharedName: one }, { sharedName: one }, { sharedName: String(Math.random()) }]; heap = read()");
     CHECK(holds("shot.edges.filter((v, i) => i % 4 === 3 && shot.edgeTypes[shot.edges[i - 1]] === 'Property' && shot.edgeNames[v] === 'sharedName').length === 3"));
     CHECK(holds("new Set(shot.edges.filter((v, i) => i % 4 === 1 && shot.edgeTypes[shot.edges[i + 1]] === 'Property' && shot.edgeNames[shot.edges[i + 2]] === 'sharedName')).size === 2"));
+    js("const rope = 'a'.repeat(9000) + 'b'.repeat(9000); globalThis.ropes = [{ ropeName: rope }]; rope.charCodeAt(1); ropes.push({ ropeName: rope }); heap = read()");
+    CHECK(holds("new Set(shot.edges.filter((v, i) => i % 4 === 1 && shot.edgeTypes[shot.edges[i + 1]] === 'Property' && shot.edgeNames[shot.edges[i + 2]] === 'ropeName')).size === 1"));
 }
 
 static void counts_every_snapshot(void)
