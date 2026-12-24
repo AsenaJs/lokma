@@ -154,7 +154,7 @@ pub fn preferences(tag: &str, what: u8) -> Result<Vec<String>, Failed> {
                 let number = |day: i32| owned(std::str::from_utf8(&decimal(from_sunday(day).into())).unwrap_or_default());
                 let mut result = Vec::new();
                 try_push(&mut result, number(calendar.first_day_of_week())?)?;
-                for day in (2..=7).chain([1]).filter(|&day| calendar.day_of_week_type(day) != 0) {
+                for day in (2..=7).chain([1]).filter(|&day| calendar.day_of_week_type(day) == 1) {
                     try_push(&mut result, number(day)?)?;
                 }
                 result
