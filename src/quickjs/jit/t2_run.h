@@ -116,12 +116,63 @@ static no_inline int t2_operator(JSContext *ctx, JSValue *sp, int opcode)
     }
 }
 
+/// Two texts of which neither is empty. Short ones of 8 bits become a new text. If nobody but its place holds the first one, it may grow where it
+/// lies: `JS_ConcatString2` decides that, and does the rest of the short ones.
+static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x)
+{
+    JSValue left = *a, right = *b, made;
+    JSString *p = JS_VALUE_GET_STRING(left), *q = JS_VALUE_GET_STRING(right);
+    bool owns_left = x & T2_X_OWNS_A, owns_right = x & T2_X_OWNS_B;
+    if (q->len > JS_STRING_ROPE_SHORT_LEN || p->len > JS_STRING_ROPE_SHORT2_LEN || p->is_wide_char || q->is_wide_char || (owns_left && JS_REF_COUNT(p) == 1)) {
+        left = owns_left ? left : js_dup(left);
+        right = owns_right ? right : js_dup(right);
+        made = q->len > JS_STRING_ROPE_SHORT_LEN || p->len > JS_STRING_ROPE_SHORT2_LEN ? JS_ConcatString(ctx, left, right) : JS_ConcatString2(ctx, left, right);
+        if (unlikely(JS_IsException(made)))
+            return -1;
+        *d = made;
+        return 0;
+    }
+    JSString *text = js_alloc_string(ctx, p->len + q->len, 0);
+    if (likely(text != NULL)) {
+        memcpy(str8(text), str8(p), p->len);
+        memcpy(str8(text) + p->len, str8(q), q->len);
+        str8(text)[text->len] = '\0';
+    }
+    if (owns_left)
+        JS_FreeValueRT(ctx->rt, left);
+    if (owns_right)
+        JS_FreeValueRT(ctx->rt, right);
+    if (unlikely(!text))
+        return -1;
+    *d = JS_MKPTR(JS_TAG_STRING, text);
+    return 0;
+}
+
+/// Two texts are most of what `t2_binary_slow` is asked for. If one of them is empty, the other one is the answer.
+static no_inline int t2_join(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x)
+{
+    JSValue kept = *a, gone = *b;
+    bool owns_kept = x & T2_X_OWNS_A, owns_gone = x & T2_X_OWNS_B;
+    if (JS_VALUE_GET_STRING(gone)->len != 0) {
+        if (JS_VALUE_GET_STRING(kept)->len != 0)
+            return t2_join_long(ctx, a, b, d, x);
+        kept = *b, gone = *a;
+        owns_kept = x & T2_X_OWNS_B, owns_gone = x & T2_X_OWNS_A;
+    }
+    *d = owns_kept ? kept : js_dup(kept);
+    if (owns_gone)
+        JS_FreeValueRT(ctx->rt, gone);
+    return 0;
+}
+
 static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, int32_t d, uint32_t x, const uint8_t *pc, int opcode)
 {
     JSValue pair[2];
 
 #define AT(offset) (*(JSValue *)((char *)fp + (offset)))
     sf->cur_pc = (uint8_t *)pc;
+    if (opcode == OP_add && T2_TAG(AT(a)) == JS_TAG_STRING && !(x & T2_X_NUMBER_B) && T2_TAG(AT(b)) == JS_TAG_STRING)
+        return t2_join(ctx, &AT(a), &AT(b), &AT(d), x);
     pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
     pair[1] = x & T2_X_NUMBER_B ? js_int32(b) : x & T2_X_OWNS_B ? AT(b) : js_dup(AT(b));
     if (t2_operator(ctx, pair + 2, opcode))

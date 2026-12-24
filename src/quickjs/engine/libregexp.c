@@ -3687,12 +3687,27 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
     }
 }
 
+static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque);
+
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
 int lre_exec(uint8_t **capture,
              const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,
              int cbuf_type, void *opaque)
+{
+    const uint8_t *bc = bc_buf + RE_HEADER_LEN, *body = bc + 14;
+    if (cbuf_type != 0 || bc[0] != REOP_split_goto_first || bc[11] != REOP_save_start || body[0] != REOP_char
+        || body[3] != REOP_save_end || get_u16(body + 4) != 0 || body[6] != REOP_match || lre_get_capture_count(bc_buf) != 1 || (lre_get_flags(bc_buf) & LRE_FLAG_STICKY))
+        return lre_exec_usual(capture, bc_buf, cbuf, cindex, clen, cbuf_type, opaque);
+    uint32_t letter = get_u16(body + 1);
+    const uint8_t *found = letter > 255 || cindex >= clen ? NULL : memchr(cbuf + cindex, (int)letter, clen - cindex);
+    capture[0] = (uint8_t *)found;
+    capture[1] = found ? (uint8_t *)(found + 1) : NULL;
+    return found != NULL;
+}
+
+static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque)
 {
     REExecContext s_s, *s = &s_s;
     int re_flags, i, ret;
@@ -3743,14 +3758,6 @@ int lre_exec(uint8_t **capture,
                 uint32_t ch = get_u16(body + 1);
                 if (ch > 255 || cptr >= s->cbuf_end)
                     return 0;
-                if (body[3] == REOP_save_end && get_u16(body + 4) == 0 && body[6] == REOP_match) {
-                    const uint8_t *found = memchr(cptr, (int)ch, s->cbuf_end - cptr);
-                    if (!found)
-                        return 0;
-                    capture[0] = (uint8_t *)found;
-                    capture[1] = (uint8_t *)(found + 1);
-                    return 1;
-                }
                 const uint8_t *p = cptr;
                 bool tried = false;
                 for (;;) {

@@ -60,6 +60,10 @@ static const char returns[] = {
 #embed "jit/returns.js"
     , 0
 };
+static const char joins[] = {
+#embed "jit/joins.js"
+    , 0
+};
 
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
@@ -270,6 +274,7 @@ static void variables_hold_what_they_get(void)
 static void a_return_leaves_a_try(void)
 {
     says_with_each_setting(returns, "returns.js", "every return brings its value");
+    says_with_each_setting(joins, "joins.js", "nothing is wrong when texts are joined");
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -542,6 +547,50 @@ static void one_region_is_large(void)
 
 static bool is_translated(JSValueConst function) { return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL; }
 
+/// A joined text that finds no room: an error as always, whatever the places hold is let go of once, and every text has as many holders as before.
+static void a_join_finds_no_memory(void)
+{
+    enum { MOST = 512, STEP = 8 };
+    static const char *const sources[] = {
+        "(o => { const a = o.a, b = o.b; return a + b; })", "(o => o.a + o.b)", "(o => (o.a + o.b) + (o.b + o.a))", "(o => { let s = o.a; s += o.b; s += o.a; return s; })",
+        "(o => (o.none + o.a) + (o.b + o.none))", "(o => { const f = () => o.none; return (f() + f()) + o.a + (f() + o.b); })", "(o => { try { return o.a + o.b; } catch { return o.b + o.none; } })",
+    };
+    translate_after(1);
+    JSValue o = lk_decode(js("({ a: 'a'.repeat(40), b: 'b'.repeat(30), none: 'x'.replace('x', '') })"));
+    JSValue texts[] = { JS_GetPropertyStr(ctx, o, "a"), JS_GetPropertyStr(ctx, o, "b"), JS_GetPropertyStr(ctx, o, "none") };
+    int refused = 0, before[countof(texts)];
+    for (size_t i = 0; i < countof(texts); i++)
+        before[i] = JS_REF_COUNT(JS_VALUE_GET_STRING(texts[i]));
+    for (size_t i = 0; i < countof(sources); i++) {
+        JSValue function = JS_Eval(ctx, sources[i], strlen(sources[i]), "join.js", JS_EVAL_TYPE_GLOBAL), first = JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&o));
+        CHECK(is_translated(function) && JS_IsString(first));
+        for (size_t room = 0; room <= MOST; room += STEP) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue ret = JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&o));
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(ret)) {
+                refused++;
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else {
+                CHECK(JS_IsString(ret));
+                if (i + 1 < countof(sources))
+                    CHECK(js_strict_eq(ctx, ret, first));
+            }
+            JS_FreeValue(ctx, ret);
+            ret = JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&o));
+            CHECK(js_strict_eq(ctx, ret, first));
+            JS_FreeValue(ctx, ret);
+        }
+        JS_FreeValue(ctx, first);
+        JS_FreeValue(ctx, function);
+        for (size_t k = 0; k < countof(texts); k++)
+            CHECK(JS_REF_COUNT(JS_VALUE_GET_STRING(texts[k])) == before[k]);
+    }
+    CHECK(refused > 0);
+    for (size_t i = 0; i < countof(texts); i++)
+        JS_FreeValue(ctx, texts[i]);
+}
+
 /// One function that is too large for what is left of the region stays with the interpreter. The next ones are translated, and what it had taken
 /// for its caches is free again. A region without any function goes back at once. The log says so, but only once.
 static void no_room_for_one_is_no_reason_for_all(void)
@@ -795,6 +844,7 @@ RUN_TESTS(
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },
+    { "a join finds no memory", a_join_finds_no_memory },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
