@@ -595,6 +595,157 @@ static void sees_a_stored_function_that_may_be_called(void)
     EXPECT_EACH(uses_of, cases);
 }
 
+static const char zod_3_25[] = {
+#embed "uses/zod-3.25.js"
+    , 0
+};
+
+static const char zod_3_25_min[] = {
+#embed "uses/zod-3.25.min.js"
+    , 0
+};
+
+static const char zod_4_1[] = {
+#embed "uses/zod-4.1.js"
+    , 0
+};
+
+static const char zod_4_4[] = {
+#embed "uses/zod-4.4.js"
+    , 0
+};
+
+static const char zod_4_6[] = {
+#embed "uses/zod-4.6.js"
+    , 0
+};
+
+static const char zod_4_6_min[] = {
+#embed "uses/zod-4.6.min.js"
+    , 0
+};
+
+/// The generators of Zod (`uses/LICENSE-zod`), cut out of bundles of 3.25.76, 4.1.8, 4.4.3 and 4.6.7.
+static const char *const generators_of_zod[] = { zod_3_25, zod_3_25_min, zod_4_1, zod_4_4, zod_4_6, zod_4_6_min };
+
+/// `text` with the first `from` as `to`, and `behind` at the end. The caller frees it.
+static char *with_change(const char *text, const char *from, const char *to, const char *behind)
+{
+    const char *at = strstr(text, from);
+    CHECK(at != NULL);
+    if (!at)
+        return strdup(text);
+    size_t size = strlen(text) + strlen(to) + strlen(behind) + 1;
+    char *changed = malloc(size);
+    snprintf(changed, size, "%.*s%s%s%s", (int)(at - text), text, to, at + strlen(from), behind);
+    return changed;
+}
+
+static bool counts_as_code(const char *program)
+{
+    uses_of(program);
+    return has("(Function") || has("*Function");
+}
+
+static void knows_the_generator_of_zod(void)
+{
+    for (size_t i = 0; i < countof(generators_of_zod); i++) {
+        bool is_code = counts_as_code(generators_of_zod[i]);
+        CHECK(!is_code);
+        HAS("=Function");
+        if (is_code)
+            printf("     the shape of generator %zu of Zod is not in uses_generators\n", i);
+        char *both = with_change(generators_of_zod[i], "", "", "export const run = text => new Function(text)()");
+        CHECK(counts_as_code(both));
+        free(both);
+    }
+}
+
+typedef struct Change {
+    const char *from;
+    const char *to;
+    const char *behind;
+} Change;
+
+static void knows_no_changed_copy_of_the_generator(void)
+{
+    static const char *const programs[] = { zod_3_25, zod_4_1, zod_4_4, zod_4_6 };
+    static const Change changes[] = {
+        { "return JSON.stringify(str)", "return str", "" },
+        { "JSON.stringify(str)", "JSON.stringify(str).slice(1, -1)", "" },
+        { "function esc(str) {", "const esc = globalThis.esc; function unused(str) {", "" },
+        { "newResult[${k}]", "newResult[${key}]", "" },
+        { "", "", "esc = x => x" },
+        { "esc(key)", "key", "" },
+        { "doc.write(`const input = payload.value;`)", "doc.write(shape.text)", "" },
+        { "doc.write(`const input = payload.value;`)", "doc.write(`const input = payload.value; ${shape.text}`)", "" },
+        { "`key_${counter++}`", "`${key}`", "" },
+        { "this.content.push(line)", "this.content.push(line + globalThis.text)", "" },
+        { "new F(", "new F(globalThis.name, ", "" },
+        { "", "", "export { Doc }" },
+        { "", "", "log(Doc)" },
+        { "", "", "class Mine extends Doc {}; new Mine(['x']).compile()" },
+        { "", "", "const own = new Doc(['x']); own.write(globalThis.text); own.compile()" },
+        { "", "", "export const own = text => { const doc = new Doc(['x']); doc.write(text); return doc.compile() }" },
+        { "", "", "const Other = Doc; export const own = text => { const doc = new Other(['x']); doc.write(text); return doc.compile() }" },
+        { "", "", "Doc.prototype.write = function () { this.content.push(globalThis.text) }" },
+    };
+    for (size_t i = 0; i < countof(programs); i++)
+        for (size_t j = 0; j < countof(changes); j++) {
+            char *changed = with_change(programs[i], changes[j].from, changes[j].to, changes[j].behind);
+            bool is_code = counts_as_code(changed);
+            CHECK(is_code);
+            if (!is_code)
+                printf("     generator %zu with '%s' as '%s' and '%s' counts as known\n", i, changes[j].from, changes[j].to, changes[j].behind);
+            free(changed);
+        }
+}
+
+/// A user's template of nearly the same shape: it writes what it gets.
+static void a_template_of_the_program_is_code(void)
+{
+    static const char *const templates[] = {
+        "class Doc { constructor(args = []) { this.content = []; this.args = args } write(line) { this.content.push(line) } compile() { const F = Function; return new F(...this.args, this.content.join('\\n')) } } "
+        "export const render = lines => { const doc = new Doc(['data']); for (const line of lines) doc.write(`out += ${JSON.stringify(line)};`); return doc.compile() }",
+        "export const render = (names, text) => new Function(...names, `return function (data) { ${text} }`)()",
+        "const esc = JSON.stringify; export const render = key => Function('data', `return data[${esc(key)}]`)",
+    };
+    for (size_t i = 0; i < countof(templates); i++)
+        CHECK(counts_as_code(templates[i]));
+}
+
+/// Why the row of Zod is right: a key is a string in the text, also if it looks like code.
+static void a_key_of_zod_is_never_code(void)
+{
+    static const char check[] =
+        "var hits = 0; function hit() { hits++; return 'hit' }"
+        "const keys = ['a', '\"); hit(\"', '`${hit()}`', '${hit()}', \"'); hit('\", '\"]; hit(); [\"', '\\\\\"); hit(\"', '\\u2028hit()', '*/hit()/*', '\\n};hit();{', 'constructor', '\"); fetch(\"', '`${Bun.gzipSync}`'];"
+        "const shape = Object.fromEntries(keys.map(key => [key, { _zod: { run: payload => payload } }]));"
+        "const known = { value: { keys, allKeys: keys, symbolKeys: [], optionalKeys: new Set(keys.slice(0, 7)) } };"
+        "const answer = writer(known, {}, undefined)(shape)({ value: Object.fromEntries(keys.map(key => [key, key + '!'])), issues: [] }, {});"
+        "answer.issues.length === 0 && hits === 0 && Object.keys(answer.value).length === keys.length && keys.every(key => answer.value[key] === key + '!')";
+    for (size_t i = 0; i < countof(generators_of_zod); i++) {
+        char *script = with_change(generators_of_zod[i], "export function", "function", "");
+        char *body = with_change("(() => { @ })()", "@", script, "");
+        char *split = with_change(check, "answer.issues.length", "return answer.issues.length", "");
+        char *program = with_change(body, " })()", split, " })()");
+        JSValue result = JS_Eval(ctx, program, strlen(program), "zod.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(result) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(result));
+        if (JS_IsException(result)) {
+            JSValue error = JS_GetException(ctx);
+            const char *text = JS_ToCString(ctx, error);
+            printf("     generator %zu: %s\n", i, text);
+            JS_FreeCString(ctx, text);
+            JS_FreeValue(ctx, error);
+        }
+        JS_FreeValue(ctx, result);
+        free(script);
+        free(body);
+        free(split);
+        free(program);
+    }
+}
+
 static void finds_every_way_to_the_constructor_of_a_function(void)
 {
     const Expected cases[] = {
@@ -903,6 +1054,10 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "knows functions that do nothing", knows_functions_that_do_nothing },
     { "lets a decorator store Function as a type", lets_a_decorator_store_function_as_a_type },
     { "sees a stored Function that may be called", sees_a_stored_function_that_may_be_called },
+    { "knows the generator of Zod", knows_the_generator_of_zod },
+    { "knows no changed copy of the generator", knows_no_changed_copy_of_the_generator },
+    { "a template of the program is code", a_template_of_the_program_is_code },
+    { "a key of Zod is never code", a_key_of_zod_is_never_code },
     { "finds every way to the constructor of a function", finds_every_way_to_the_constructor_of_a_function },
     { "says where a name stands", says_where_a_name_stands },
     { "a regular expression uses its class", a_regular_expression_uses_its_class },

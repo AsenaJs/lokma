@@ -8,6 +8,9 @@
 //! says: the parser is in every executable that names `Function`. If the text names a part that was left out, the call
 //! throws an error with the code `ERR_FEATURE_REMOVED` that names the part. The parts whose absence has no error stay in
 //! such an executable (`FOR_EVALUATED_TEXT` in `src/trim/services.rs`).
+//!
+//! Code from text that a library makes of its own pieces, as Zod does for a schema, is no code from outside. The reader knows
+//! such a library by the shape of its code, and only the ones in `src/quickjs/glue/uses_generators.h`.
 
 use bun_paths::Path;
 use bun_trim::{is_data_file, is_known_module};
