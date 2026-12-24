@@ -307,6 +307,32 @@ static const T2Code *code_of(const char *function)
     return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
 }
 
+/// A place that writes to many layouts asks the table right away. Its counter goes down with each write, and when it ends the place learns the
+/// layout that it sees. An object that takes nothing new and one that is a prototype have the layout of others and go the long way.
+static void a_write_to_another_layout_asks_the_table(void)
+{
+    js("globalThis.write = (o, v) => { 'use strict'; o.x = v }; globalThis.add = (o, v) => { 'use strict'; o.y = v; return o };"
+        "globalThis.kinds = [() => ({ x: 0 }), () => ({ a: 1, x: 0 }), () => ({ b: 1, x: 0 }), () => ({ b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7, x: 0 })]; globalThis.others = kinds.map(k => k());"
+        "for (let i = 0; i < 60; i++) for (const k of kinds) { write(others[i % 4], 'v' + i); add(k(), i) } undefined");
+    const T2Code *code = code_of("write");
+    CHECK(code != NULL && code->ic_count == 1);
+    js("write(others[0], 'zero'); write(others[1], 'one'); undefined");
+    uint8_t before = code->ics[0].patience;
+    JSShape *kept = code->ics[0].way.shape;
+    int other = kept == JS_VALUE_GET_OBJ(lk_decode(js("others[1]")))->shape ? 2 : 1;
+    char text[200];
+    snprintf(text, sizeof(text), "for (let i = 0; i < 300; i++) write(others[%d], 'text ' + i); others[%d].x === 'text 299'", other, other);
+    CHECK(holds(text));
+    CHECK(code->ics[0].way.shape != kept && code->ics[0].way.shape == JS_VALUE_GET_OBJ(lk_decode(js(other == 1 ? "others[1]" : "others[2]")))->shape);
+    CHECK(before > 0 && code->ics[0].patience > 0);
+    CHECK(holds("(() => { for (let i = 0; i < 400; i++) { const k = i * 7 % 4, o = add(kinds[k](), 'y' + i); if (o.y !== 'y' + i || o.x !== 0 || Object.keys(o).at(-1) !== 'y' || (k === 3 && o.h !== 7)) return false } return true })()"));
+    CHECK(holds("(() => { const refused = o => { try { add(o, 1); return false } catch (e) { return e instanceof TypeError && !('y' in o) } };"
+                "  for (let i = 0; i < 40; i++) for (const k of kinds) if (!refused(Object.preventExtensions(k())) || add(k(), i).y !== i) return false; return true })()"));
+    CHECK(holds("(() => { for (const k of kinds) { const p = k(), child = Object.create(p); add(p, 'below'); if (child.y !== 'below') return false; write(p, 'new'); if (child.x !== 'new') return false } return true })()"));
+    CHECK(holds("(() => { const gone = []; for (const k of kinds) { const o = k(); write(o, { o }); write(o, { o }); write(o, 'end'); gone.push(o.x) } return gone.join() === 'end,end,end,end' })()"));
+    js("for (const name of ['write', 'add', 'kinds', 'others']) delete globalThis[name]; 0");
+}
+
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
 static void a_literal_is_born_with_its_values(void)
 {
@@ -799,5 +825,6 @@ RUN_TESTS(
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
+    { "a write to another layout asks the table", a_write_to_another_layout_asks_the_table },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })

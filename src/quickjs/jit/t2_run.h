@@ -1065,10 +1065,38 @@ static no_inline int t2_far_length(JSContext *ctx, JSStackFrame *sf, const JSVal
     *to = v;
     return 0;
 }
+/// Writes to a layout that the place does not know. What the table says at its first place is done right here, but not when the place is about
+/// to learn a layout: t2_write_known() does that.
 static no_inline int t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *value, T2IC *ic, bool frees)
 {
     JSValue object = *at;
-    int r = t2_set_slow(ctx, sf, object, *value, ic, T2_WRITE);
+    int r;
+
+    if (likely(T2_TAG(object) == JS_TAG_OBJECT && ic->key && ic->patience > 1)) {
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        const void *key = t2_key(ic->key, T2_WRITE);
+        const T2Known *known = t2_known(ctx->rt, p->shape, key);
+        if (likely(t2_is_known(known, p->shape, key))) {
+            if (!known->holder) {
+                JSValue *to = (JSValue *)((char *)p->prop + known->offset), old = *to;
+                ic->patience--;
+                *to = *value;
+                JS_FreeValue(ctx, old);
+                if (frees)
+                    JS_FreeValue(ctx, object);
+                return 0;
+            }
+            if (likely(p->extensible && !p->is_prototype)) {
+                ic->patience--;
+                sf->cur_pc = (uint8_t *)ic->pc;
+                r = t2_add_known(ctx, p, (JSShape *)known->holder, *value);
+                if (frees)
+                    JS_FreeValue(ctx, object);
+                return r < 0;
+            }
+        }
+    }
+    r = t2_set_slow(ctx, sf, object, *value, ic, T2_WRITE);
     if (frees)
         JS_FreeValue(ctx, object);
     return r < 0;
