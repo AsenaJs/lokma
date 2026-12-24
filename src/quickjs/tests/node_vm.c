@@ -950,11 +950,13 @@ static void garbage(void)
 /// A promise whose `then` comes from an object that a script has made is no ordinary one, also as long as nobody has read that `then` and it is not made.
 static void a_then_that_waits_is_not_the_one_of_the_engine(void)
 {
-    js("globalThis.Asked = class { constructor() { this.then = this.then.bind(this) } then() {} }; for (let i = 0; i < 60; i++) new Asked(); undefined");
-    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), new Asked())"))));
-    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), Object.create(new Asked()))"))));
+    js("globalThis.Asked = class { constructor() { this.then = this.then.bind(this) } then() {} }; for (let i = 0; i < 60; i++) new Asked(); globalThis.asked = new Asked(); undefined");
+    CHECK(waits_if_translated("asked", "then"));
+    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), asked)"))));
+    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), Object.create(asked))"))));
     CHECK(node_vm_is_ordinary_promise(ctx, lk_decode(js("Promise.resolve(1)"))));
-    js("delete globalThis.Asked");
+    CHECK(waits_if_translated("asked", "then"));
+    js("delete globalThis.Asked; delete globalThis.asked");
 }
 
 RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },

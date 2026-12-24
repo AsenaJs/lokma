@@ -3716,6 +3716,7 @@ static void leaves_loads_unfinished_at_exit(void)
 static void an_export_that_a_program_has_bound_is_read_at_once(void)
 {
     js("globalThis.Held = class { constructor() { this.mine = this.mine.bind(this) } mine() {} }; for (let i = 0; i < 60; i++) new Held(); globalThis.held = new Held(); undefined");
+    CHECK(waits_if_translated("held", "mine"));
     JSAtom mine = JS_NewAtom(ctx, "mine");
     CHECK(!module_export_waits(ctx, lk_decode(js("held")), mine));
     JS_FreeAtom(ctx, mine);

@@ -11140,13 +11140,14 @@ done:
     return ret;
 }
 
-/// Somebody asks for a function that waits to be bound. When that comes as often as not, its method does not wait any more: made later it costs more than
-/// made at once, and each object would change its layout with every one of them.
-static void js_count_asked(JSFunctionBytecode *b)
+/// Somebody asks for a function that waits to be bound. When that comes too often, its method does not wait any more: made later it costs more than made at
+/// once, and each object changes its layout with every one of them. That takes the longer the more properties there are, so with few of them half of those
+/// that wait may be asked for, and a quarter where layouts are not kept.
+static void js_count_asked(JSFunctionBytecode *b, int prop_count)
 {
     if (b->bound_asked < UINT8_MAX)
         b->bound_asked++;
-    if (b->bound_asked >= JS_MOST_BOUND_ASKED && b->bound_asked * 2 >= b->bound_left)
+    if (b->bound_asked >= JS_MOST_BOUND_ASKED && b->bound_asked * (prop_count > JS_KEPT_SHAPE_PROPERTIES ? 4 : 2) >= b->bound_left)
         b->is_bound_at_once = true;
 }
 
@@ -11169,7 +11170,7 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     uint32_t idx = prs - get_shape_prop(p->shape);
 
     if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND) {
-        js_count_asked(((JSObject *)pr->u.init.opaque)->u.func.function_bytecode);
+        js_count_asked(((JSObject *)pr->u.init.opaque)->u.func.function_bytecode, p->shape->prop_count);
         return js_make_bound(ctx, p, idx);
     }
     if (js_shape_prepare_update(ctx, p, NULL))
