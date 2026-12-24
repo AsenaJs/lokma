@@ -492,8 +492,11 @@ static void counts_the_heap(void)
     strong_values[6] = lk_own(ctx, global);
     strong_count = 7;
     CHECK(holds("(globalThis.stats = jsc.heapStats()).objectTypeCounts.Map === 3 && stats.objectTypeCounts.Set === 1"));
-    CHECK(holds("stats.objectTypeCounts.Function > 100 && Object.keys(stats.objectTypeCounts)[0] === 'Function'"));
-    CHECK(holds("Object.values(stats.objectTypeCounts).reduce((a, b) => a + b) === stats.objectCount"));
+    CHECK(holds("stats.objectTypeCounts.Function > 100 && Object.keys(stats.objectTypeCounts).find(name => name !== 'string' && name !== 'Structure') === 'Function'"));
+    CHECK(holds("Object.entries(stats.objectTypeCounts).reduce((sum, [name, count]) => name === 'string' || name === 'Structure' ? sum : sum + count, 0) === stats.objectCount"));
+    CHECK(holds("stats.objectTypeCounts.Structure > 0"));
+    CHECK(holds("globalThis.held = Array.from({ length: 1000 }, (_, i) => 'held ' + i); jsc.heapStats().objectTypeCounts.string - stats.objectTypeCounts.string >= 1000"));
+    CHECK(holds("const before = jsc.heapStats().objectTypeCounts.string; globalThis.again = Array(1000).fill('held ' + 7); jsc.heapStats().objectTypeCounts.string - before < 10"));
     CHECK(holds("Object.values(stats.objectTypeCounts).every((count, i, all) => !i || count <= all[i - 1])"));
     CHECK(holds("const { Map, Set, string, symbol, BigInt } = stats.protectedObjectTypeCounts; Map === 2 && Set === 1 && string === 1 && symbol === 1 && BigInt === 1"));
     CHECK(holds("Object.keys(stats.protectedObjectTypeCounts)[0] === 'Map' && stats.protectedObjectCount === 7"));

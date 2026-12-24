@@ -225,13 +225,16 @@ static int native_modules_compare_counts(const void *left, const void *right)
     return order ? order : (a_length < b_length) - (a_length > b_length);
 }
 
-/// `counts` has one number per class, then those of strings, symbols and BigInts.
+/// `counts` has one number per class, then those of strings, symbols, BigInts and shapes, which JavaScriptCore calls Structure.
 static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *counts, uint32_t class_count)
 {
-    static const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt };
     LkValue result = lk_own(ctx, JS_NewObject(ctx));
     if (result == LK_EMPTY)
         return LK_EMPTY;
+    JSAtom shape = JS_NewAtom(ctx, "Structure");
+    if (shape == JS_ATOM_NULL)
+        return LK_EMPTY;
+    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape };
     NativeModulesTypeCount *types = calloc(class_count + countof(primitives), sizeof(*types));
     if (!types)
         abort();
@@ -259,6 +262,7 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
         JS_FreeCString(ctx, types[i].name);
     }
     free(types);
+    JS_FreeAtom(ctx, shape);
     return succeeded ? result : LK_EMPTY;
 }
 
@@ -283,23 +287,81 @@ static bool native_modules_is_global(JSRuntime *rt, JSValueConst value)
     return false;
 }
 
+typedef struct NativeModulesStrings {
+    const void **items;
+    size_t count;
+    size_t capacity;
+} NativeModulesStrings;
+
+static void native_modules_note_string(NativeModulesStrings *strings, JSValueConst value)
+{
+    int tag = JS_VALUE_GET_TAG(value);
+    if (tag != JS_TAG_STRING && tag != JS_TAG_STRING_ROPE)
+        return;
+    if (strings->count == strings->capacity) {
+        strings->capacity = strings->capacity ? strings->capacity * 2 : 4096;
+        strings->items = realloc(strings->items, strings->capacity * sizeof(*strings->items));
+        if (!strings->items)
+            abort();
+    }
+    strings->items[strings->count++] = JS_VALUE_GET_PTR(value);
+}
+
+/// The strings that the properties and the elements of `object` hold.
+static void native_modules_note_strings(NativeModulesStrings *strings, const JSObject *object)
+{
+    const JSShape *shape = object->shape;
+    const JSShapeProperty *property = get_shape_prop((JSShape *)shape);
+    for (int i = 0; i < shape->prop_count; i++) {
+        if (property[i].atom != JS_ATOM_NULL && (property[i].flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
+            native_modules_note_string(strings, object->prop[i].u.value);
+    }
+    if (object->fast_array && (object->class_id == JS_CLASS_ARRAY || object->class_id == JS_CLASS_ARGUMENTS)) {
+        for (uint32_t i = 0; i < object->u.array.count; i++)
+            native_modules_note_string(strings, object->u.array.u.values[i]);
+    }
+}
+
+static int native_modules_compare_addresses(const void *left, const void *right)
+{
+    uintptr_t a = (uintptr_t)*(const void *const *)left, b = (uintptr_t)*(const void *const *)right;
+    return (a > b) - (a < b);
+}
+
+/// The engine keeps no list of its strings. What objects hold is counted, each string once.
+static uint32_t native_modules_distinct_strings(NativeModulesStrings *strings)
+{
+    if (strings->count)
+        qsort(strings->items, strings->count, sizeof(*strings->items), native_modules_compare_addresses);
+    uint32_t distinct = 0;
+    for (size_t i = 0; i < strings->count; i++)
+        distinct += !i || strings->items[i] != strings->items[i - 1];
+    free(strings->items);
+    return distinct;
+}
+
 static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
 {
     *heap = (NativeModulesHeap){ .class_count = rt->class_count };
-    heap->counts = calloc(2 * ((size_t)rt->class_count + 3), sizeof(uint32_t));
+    heap->counts = calloc(2 * ((size_t)rt->class_count + 4), sizeof(uint32_t));
     if (!heap->counts)
         abort();
-    heap->protected_counts = heap->counts + rt->class_count + 3;
+    heap->protected_counts = heap->counts + rt->class_count + 4;
+    NativeModulesStrings strings = { 0 };
     struct list_head *el;
     list_for_each(el, &rt->gc_obj_list) {
         JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
         if (JS_GC_TYPE(header) == JS_GC_OBJ_TYPE_JS_CONTEXT)
             heap->globals++;
+        if (JS_GC_TYPE(header) == JS_GC_OBJ_TYPE_SHAPE)
+            heap->counts[rt->class_count + 3]++;
         if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
             continue;
         heap->objects++;
         heap->counts[((JSObject *)header)->class_id]++;
+        native_modules_note_strings(&strings, (JSObject *)header);
     }
+    heap->counts[rt->class_count] = native_modules_distinct_strings(&strings);
     LkValue *values = lk_strong_values(rt, &heap->protected_values);
     for (size_t i = 0; i < heap->protected_values; i++) {
         JSValueConst value = lk_decode(values[i]);
