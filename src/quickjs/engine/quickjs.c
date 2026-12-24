@@ -370,6 +370,7 @@ static void t2_forget(JSRuntime *rt, bool only_prototypes);
 static int js_make_all_bound(JSContext *ctx, JSObject *f);
 #define JS_MOST_BOUND_WALKS 3
 #define JS_MOST_BOUND_ASKED 4
+#define JS_MOST_RANGES ((1 << 24) - 1)
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -1068,8 +1069,7 @@ typedef struct JSFunctionBytecode {
     /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
     uint8_t is_bound_at_once : 1;
     /// How many properties were left waiting for one, and how many of these somebody has asked for.
-    /// And how often the machine code did not know the step from the layout that has the property already (t2_count_unknown).
-    uint8_t bound_left, bound_asked, bound_unknown;
+    uint8_t bound_left, bound_asked;
     int source_pos;
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
@@ -1090,7 +1090,10 @@ typedef struct JSFunctionBytecode {
     int col_num;
     int source_len;
     int pc2line_len;
-    int ranges_len;
+    /// At most JS_MOST_RANGES. An error behind them names no operand.
+    uint32_t ranges_len : 24;
+    /// How often a property was there already and the machine code did not know the step to the layout in which it waits (t2_count_unknown).
+    uint32_t bound_unknown : 8;
     uint8_t *pc2line_buf;
     const char *source;
     union {
@@ -43621,7 +43624,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     if (!b->pc2line_buf)
         b->pc2line_buf = fd->pc2line.buf;
     b->pc2line_len = fd->pc2line_len;
-    b->ranges_len = fd->pc2line.size - fd->pc2line_len;
+    b->ranges_len = min_int(fd->pc2line.size - fd->pc2line_len, JS_MOST_RANGES);
     b->text = fd->text;
     b->source = fd->source;
     b->source_len = fd->source_len;
@@ -46472,7 +46475,7 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
         b->pc2line_buf = buf;
         if (bc_get_buf(s, buf + b->pc2line_len, len))
             return -1;
-        b->ranges_len = len;
+        b->ranges_len = min_int(len, JS_MOST_RANGES);
     }
     return 0;
 }

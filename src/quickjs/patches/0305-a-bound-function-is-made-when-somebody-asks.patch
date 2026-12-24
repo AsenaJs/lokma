@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -356,16 +356,19 @@
+@@ -356,16 +356,20 @@
  #define JS_KEPT_SHAPE_PROPERTIES 48
  /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
  #ifndef JS_KEEPS_SHAPES
@@ -12,6 +12,7 @@
 +static int js_make_all_bound(JSContext *ctx, JSObject *f);
 +#define JS_MOST_BOUND_WALKS 3
 +#define JS_MOST_BOUND_ASKED 4
++#define JS_MOST_RANGES ((1 << 24) - 1)
  
  struct JSRuntime {
      JSMallocFunctions mf;
@@ -20,7 +21,7 @@
      const char *rt_info;
  
      int atom_hash_size; /* power of two */
-@@ -499,16 +502,19 @@
+@@ -499,16 +503,19 @@
      int shape_hash_count; /* number of hashed shapes */
      JSShape **shape_hash;
      struct list_head t2_codes;
@@ -40,7 +41,7 @@
      void (*forget_json)(JSRuntime *rt);
      void *user_opaque;
      void *libc_opaque;
-@@ -641,16 +647,18 @@
+@@ -641,16 +648,18 @@
  } JSBigIntBuf;
  
  typedef enum {
@@ -59,7 +60,7 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -1038,16 +1046,21 @@
+@@ -1038,16 +1047,20 @@
      uint8_t new_target_allowed : 1;
      uint8_t super_call_allowed : 1;
      uint8_t super_allowed : 1;
@@ -71,8 +72,7 @@
 +    /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
 +    uint8_t is_bound_at_once : 1;
 +    /// How many properties were left waiting for one, and how many of these somebody has asked for.
-+    /// And how often the machine code did not know the step from the layout that has the property already (t2_count_unknown).
-+    uint8_t bound_left, bound_asked, bound_unknown;
++    uint8_t bound_left, bound_asked;
      int source_pos;
      uint8_t *byte_code_buf; /* (self pointer) */
      int byte_code_len;
@@ -81,7 +81,29 @@
      JSClosureVar *closure_var; /* list of variables in the closure (self pointer) */
      uint16_t arg_count;
      uint16_t var_count;
-@@ -1387,16 +1400,18 @@
+@@ -1058,17 +1071,20 @@
+     int cpool_count;
+     JSContext *realm; /* function realm */
+     JSValue *cpool; /* constant pool (self pointer) */
+     JSAtom filename;
+     int line_num;
+     int col_num;
+     int source_len;
+     int pc2line_len;
+-    int ranges_len;
++    /// At most JS_MOST_RANGES. An error behind them names no operand.
++    uint32_t ranges_len : 24;
++    /// How often a property was there already and the machine code did not know the step to the layout in which it waits (t2_count_unknown).
++    uint32_t bound_unknown : 8;
+     uint8_t *pc2line_buf;
+     const char *source;
+     union {
+         JSSourceText *text;
+         JSString *program; /// The text of the file, from the host. Only with `has_place`.
+     };
+     struct T2Code *t2;
+     uint32_t t2_calls;
+@@ -1387,16 +1403,18 @@
      uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
      uint8_t is_constructor : 1; /* true if object is a constructor function */
      uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
@@ -100,7 +122,7 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -7963,25 +7978,38 @@
+@@ -7963,25 +7981,38 @@
      return (JSContext *)(pr->u.init.realm_and_id & ~7);
  }
  
@@ -141,7 +163,7 @@
      uint16_t magic;
      void *opaque;
      void (*opaque_finalize)(void *opaque);
-@@ -10640,16 +10668,18 @@
+@@ -10640,16 +10671,18 @@
          proto = JS_VALUE_GET_OBJ(proto_val);
      }
  
@@ -160,7 +182,7 @@
              JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
              return -1;
          }
-@@ -11045,25 +11075,181 @@
+@@ -11045,25 +11078,181 @@
  
  static JSAutoInitFunc *const js_autoinit_func_table[] = {
      js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
@@ -342,7 +364,7 @@
      if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
          JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
          JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
-@@ -12309,16 +12495,18 @@
+@@ -12309,16 +12498,18 @@
  static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
  {
      JSShape *sh;
@@ -361,7 +383,7 @@
      lpr = NULL;
      lpr_idx = 0;   /* prevent warning */
      while (h != 0) {
-@@ -13418,16 +13606,18 @@
+@@ -13418,16 +13609,18 @@
      JSProperty *pr;
      int mask, res;
  
@@ -380,6 +402,44 @@
          if ((prs->flags & JS_PROP_LENGTH) && (flags & JS_PROP_HAS_VALUE)) {
              uint32_t array_length;
              if (JS_ToArrayLengthFree(ctx, &array_length,
+@@ -43383,17 +43576,17 @@
+     b->filename = fd->filename;
+     b->line_num = fd->line_num;
+     b->col_num = fd->col_num;
+ 
+     b->pc2line_buf = js_realloc_rt(ctx->rt, fd->pc2line.buf, fd->pc2line.size);
+     if (!b->pc2line_buf)
+         b->pc2line_buf = fd->pc2line.buf;
+     b->pc2line_len = fd->pc2line_len;
+-    b->ranges_len = fd->pc2line.size - fd->pc2line_len;
++    b->ranges_len = min_int(fd->pc2line.size - fd->pc2line_len, JS_MOST_RANGES);
+     b->text = fd->text;
+     b->source = fd->source;
+     b->source_len = fd->source_len;
+ 
+     if (fd->scopes != fd->def_scope_array)
+         js_free(ctx, fd->scopes);
+ 
+     b->closure_var_count = fd->closure_var_count;
+@@ -46234,17 +46427,17 @@
+         if (len < 0 || len > s->buf_end - s->ptr)
+             return bc_read_error_end(s);
+         buf = js_realloc(ctx, b->pc2line_buf, b->pc2line_len + len);
+         if (!buf)
+             return -1;
+         b->pc2line_buf = buf;
+         if (bc_get_buf(s, buf + b->pc2line_len, len))
+             return -1;
+-        b->ranges_len = len;
++        b->ranges_len = min_int(len, JS_MOST_RANGES);
+     }
+     return 0;
+ }
+ 
+ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+ {
+     JSContext *ctx = s->ctx;
+     JSFunctionBytecode bc, *b;
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -412,16 +412,18 @@
