@@ -10,6 +10,8 @@
  *   describes them: with one of them the name stays. `-`: no program that is cut gets there, or the asker does without it.
  * - `loads`: a built-in module or function that native code loads by this name. It stays while the
  *   code that says the name stays.
+ * - `options`: a member of a class of ours has this name too, and native code reads the name only from objects that the
+ *   program writes for it, or from what native code has made.
  * - `mentions`: the text says the name of a built-in module and loads nothing.
  * - `given`: a function (`file:function`) that loads, or reads from `process`, `Bun` or the global
  *   object, by a name that it gets from JavaScript or from a table, which whoever cuts reads by
@@ -25,17 +27,18 @@ import { join, relative } from "node:path";
 const quickjs = join(import.meta.dir, "..");
 const src = join(quickjs, "..");
 const withSlashes = (path: string) => path.replaceAll("\\", "/");
-const kinds = ["always", "named", "loads", "mentions", "given"];
+const kinds = ["always", "named", "loads", "options", "mentions", "given"];
 
 const table = new Map<string, string>();
 const problems: string[] = [];
 for (const line of readFileSync(join(quickjs, "glue/asked.tsv"), "utf8").split("\n").slice(1)) {
   if (!line) continue;
   const [kind, name, by] = line.split("\t");
-  const needsWay = kind === "named" && /^[gp]:/.test(name ?? "");
+  const needsWay = kind === "named" && /^[gip]:/.test(name ?? "");
+  const canHaveWay = kind === "named" && /^w:/.test(name ?? "");
   const isWay = /^(-|[a-z]+:\S+( [a-z]+:\S+)*)$/.test(by ?? "");
   if (!kinds.includes(kind) || !name) problems.push(`asked.tsv: not a row: ${line}`);
-  else if (needsWay ? !isWay : by !== undefined)
+  else if (needsWay || (canHaveWay && by !== undefined) ? !isWay : by !== undefined)
     problems.push(`asked.tsv: ${name} ${needsWay ? "does not say what leads there" : "has a third column"}`);
   else if (table.has(name)) problems.push(`asked.tsv: twice: ${name}`);
   else table.set(name, kind);
@@ -264,11 +267,24 @@ function rustNames(argument: string, text: string, index: number) {
   }
 }
 
+/** Calls that get the object as an argument: `member_if_present(global, process, b"stdin")`. */
+for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" }).map(withSlashes)) {
+  if (!entry.endsWith(".rs") || entry.startsWith("aot/") || entry.startsWith("sema/")) continue;
+  const text = readFileSync(join(src, entry), "utf8").replace(/\/\/[^\n]*/g, "");
+  for (const read of text.matchAll(/\b\w+\(\s*&?(?:cx\.)?global(?:_this)?(?:\(\))?\s*,\s*&?(process|bun_object)\s*,\s*b?"([^"\\]+)"/g))
+    ask(holders.get(read[1])! + read[2], row, at({ path: entry, text }, read.index));
+}
+
+const membersOfClasses = new Set<string>();
 const modules = new Set<string>();
 const functions = new Set<string>();
 for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "utf8" }).map(withSlashes)) {
   const module = /^(node|bun|internal|thirdparty)\/(.+)\.[mc]?[tj]s$/.exec(entry);
   if (module) {
+    const text = readFileSync(join(src, "js", entry), "utf8");
+    const member = /^ +(?:static )?(?:async )?(?:get |set )?\*?([a-zA-Z_$][\w$]*)(?:<[^>]*>)?\([^\n;]*\{\s*$/gm;
+    for (const made of text.matchAll(/^(?:export )?(?:default )?(?:var|let|const)?[^\n]*\bclass\b[^\n]*\{\n([\s\S]*?)^\}/gm))
+      for (const [, name] of made[1].matchAll(member)) membersOfClasses.add(name);
     const rest = module[2].replaceAll(".", "/");
     modules.add(module[1] === "thirdparty" ? rest : `${module[1]}:${rest}`);
   } else if (entry.startsWith("builtins/")) {
@@ -278,6 +294,21 @@ for (const entry of readdirSync(join(src, "js"), { recursive: true, encoding: "u
       functions.add(made[1].replace(/^\$/, ""));
   }
 }
+
+/** Any property that native code reads by a text. The object can be of a class of ours, whose members a cut leaves out. */
+const reads = [
+  /\bJS_(?:Get|Has)PropertyStr\((?:[^;"()]|\((?:[^()"]|\([^()"]*\))*\))*?"([A-Za-z_$][\w$]*)"(?:\s*:\s*"([A-Za-z_$][\w$]*)")?/g,
+  /\.\s*(?:get|get_own|get_stringish|get_truthy|get_function|get_optional\w*|get_boolean\w*|get_array|get_object|get_if_property_exists\w*|get_own_truthy)(?:::<[^>]*>)?\(\s*&?\w+(?:\.\w+(?:\(\))?)*\s*,\s*b?"([A-Za-z_$][\w$]*)"/g,
+];
+const textOf = (entry: string) => readFileSync(join(src, entry), "utf8").replace(/\/\/[^\n]*/g, "");
+const rustFiles = readdirSync(src, { recursive: true, encoding: "utf8" })
+  .map(withSlashes)
+  .filter(entry => entry.endsWith(".rs") && !/^(aot|sema|react_compiler)\//.test(entry))
+  .map(path => ({ path, text: textOf(path) }));
+for (const file of [...cFiles, ...rustFiles])
+  for (const read of file.text.matchAll(reads[file.path.endsWith(".rs") ? 1 : 0]!))
+    for (const name of [read[1], read[2]])
+      if (name !== undefined && membersOfClasses.has(name)) ask(`w:${name}`, [...row, "options"], at(file, read.index));
 
 const loaders = new Map<string, number>([
   ["lk_builtin_module_id", 0],

@@ -77,3 +77,6 @@ made-requires-in-many-ways	c77.js	-	41	same	P2
 made-require-of-a-script	c78.cjs	-	41	same	P2
 warning-for-a-channel	c79.js	-	55	same	P1
 mark-with-a-detail-out-of-data	c80.js	-	80	same	P2
+open-stdin	c81.js	-	118	same	P2
+module-for-a-script	c82.cjs	-	-	same	P2
+util-of-a-binding	c83.js	-	-	same	P2

@@ -195,3 +195,59 @@ named	w:unicode
 named	w:values
 named	w:with
 named	w:writable
+named	w:namespace	w:importModuleDynamically
+named	w:identifier	w:importModuleDynamically
+named	p:process.stdin	p:process.openStdin
+named	i:util/types	p:process.binding
+named	w:status	w:importModuleDynamically
+named	w:error	w:importModuleDynamically
+named	w:resume	p:process.openStdin
+named	w:write	p:process.stderr
+named	w:close	p:process.send i:child_process i:cluster
+named	w:fd	i:cluster
+named	w:connect	p:Bun.sql p:Bun.SQL
+named	w:dispose	p:Bun.ModuleGraph
+options	w:address
+options	w:binaryType
+options	w:check
+options	w:chunk
+options	w:comment
+options	w:compact
+options	w:data
+options	w:delta
+options	w:depth
+options	w:endStream
+options	w:endpoint
+options	w:exit
+options	w:extensions
+options	w:flush
+options	w:format
+options	w:fragment
+options	w:glob
+options	w:headers
+options	w:id
+options	w:json
+options	w:method
+options	w:mock
+options	w:mode
+always	w:of
+options	w:pass
+options	w:path
+options	w:protocol
+options	w:reason
+options	w:redirect
+options	w:serialize
+options	w:server
+options	w:setup
+options	w:signal
+options	w:socket
+options	w:start
+options	w:stderr
+options	w:stdin
+options	w:stdio
+options	w:stdout
+options	w:target
+options	w:test
+options	w:timeout
+options	w:type
+options	w:url
