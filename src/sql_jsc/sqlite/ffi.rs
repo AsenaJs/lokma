@@ -107,8 +107,6 @@ pub(crate) const CONFIG_MULTITHREAD: c_int = 2;
 #[cfg(not(bun_asan))]
 pub(crate) const CONFIG_MALLOC: c_int = 4;
 pub(crate) const CONFIG_MEMSTATUS: c_int = 9;
-#[cfg(not(bun_asan))]
-pub(crate) const CONFIG_LOOKASIDE: c_int = 13;
 pub(crate) const STMTSTATUS_REPREPARE: c_int = 5;
 pub(crate) const STMTSTATUS_RUN: c_int = 6;
 pub(crate) const STMTSTATUS_MEMUSED: c_int = 99;
@@ -267,18 +265,6 @@ macro_rules! variadic {
 /// `sqlite3_config` for an option without arguments.
 pub(crate) unsafe fn config(op: c_int) -> c_int {
     unsafe { variadic!(sqlite3_config = lazy_sqlite3_config, (c_int), (op)) }
-}
-
-/// `sqlite3_config` for an option with two integers.
-#[cfg(not(bun_asan))]
-pub(crate) unsafe fn config_integers(op: c_int, first: c_int, second: c_int) -> c_int {
-    unsafe {
-        variadic!(
-            sqlite3_config = lazy_sqlite3_config,
-            (c_int),
-            (op, first, second)
-        )
-    }
 }
 
 /// `sqlite3_config` for an option with one integer.
