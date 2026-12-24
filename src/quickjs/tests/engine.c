@@ -838,6 +838,25 @@ static void plain_promises_share_the_shape_that_is_kept(void)
     CHECK(holds("new Mine(() => {}) instanceof Mine && Mine.resolve(1) instanceof Mine && Object.getPrototypeOf(Reflect.construct(Promise, [() => {}], Mine)) === Mine.prototype"));
     CHECK(holds("(() => { for (let i = 0; i < 1000; i++) { const p = new Promise(() => {}); for (let k = 0; k < i % 12; k++) p['k' + k] = k; if (Object.keys(p).length !== i % 12 || p.k3 !== (i % 12 > 3 ? 3 : undefined)) return false } return true })()"));
     CHECK(!ctx->promise_shape || ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+#ifndef FORCE_GC_AT_MALLOC
+    bool keeps_shapes = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    for (int i = 0; i < 400; i++) {
+        JSValue promise = js_promise_new_plain(ctx);
+        for (int k = 0; k < 10; k++) {
+            char name[8];
+            snprintf(name, sizeof(name), "k%d", k);
+            JS_DefinePropertyValueStr(ctx, promise, name, js_int32(k), JS_PROP_C_W_E);
+        }
+        JS_FreeValue(ctx, promise);
+    }
+    JSValue roomy = js_promise_new_plain(ctx);
+    CHECK(!ctx->promise_shape && JS_VALUE_GET_OBJ(roomy)->shape->prop_size > JS_PROPS_INSIDE_MAX);
+    JS_FreeValue(ctx, roomy);
+    js("(() => { for (let i = 0; i < 10000; i++) Promise.resolve(i) })()");
+    CHECK(ctx->promise_shape && ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+    rt->keeps_shapes = keeps_shapes;
+#endif
 
     JSContext *other = JS_NewContext(rt);
     JSValue global = JS_GetGlobalObject(other), theirs = JS_Eval(other, "Promise.resolve(3)", 18, "other", 0);

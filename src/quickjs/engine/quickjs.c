@@ -63696,15 +63696,15 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
     JS_MarkValue(rt, s->promise_result, mark_func);
 }
 
-/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it.
+/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
 static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
 {
     JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
     if (!JS_IsException(obj)) {
         JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
-        if (sh != ctx->promise_shape && sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX) {
+        if (sh != ctx->promise_shape) {
             js_free_shape_null(ctx->rt, ctx->promise_shape);
-            ctx->promise_shape = js_dup_shape(sh);
+            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
         }
     }
     return obj;
