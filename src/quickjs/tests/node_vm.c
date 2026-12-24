@@ -332,6 +332,9 @@ static void descriptors(void)
        "seen.length = 0");
     IS("failure(() => runInContext('missingName', asked)).name", "ReferenceError");
     IS("text([runInContext('typeof missingName', asked), seen.includes('has missingName'), seen.includes('get missingName')])", "[\"undefined\",true,false]");
+    js("var refusing = createContext(new Proxy({}, { getOwnPropertyDescriptor(t, k) { if (k !== 'trapped') return Reflect.getOwnPropertyDescriptor(t, k); Object.setPrototypeOf(outside, null); throw new Error('trap') } }));"
+       "var outside = runInContext('this', refusing); Object.setPrototypeOf(outside, new Proxy({}, { has: () => false, get: () => 5 }))");
+    IS("failure(() => runInContext('trapped', refusing)).message", "trap");
     IS("text(runInContext('var gone = 1; function f() {} [delete gone, delete f, typeof gone, typeof f]', createContext({})))", "[false,false,\"number\",\"function\"]");
     IS("var k = createContext({}); runInContext('var gone = 1', k); text(Object.getOwnPropertyDescriptor(k, 'gone'))", "{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true}");
     js("var h = createContext({}); var ofScript = runInContext('var kept = 1; function called() { return 1 } this', h)");
@@ -406,6 +409,7 @@ static void errors_of_scripts(void)
     IS("top(failure(() => runInThisContext('function foo(){\\n  null.x }\\nfoo()', { filename: 'z.js' })), 1)", "z.js:2");
     CHECK(holds("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 9).includes('hey.js:1')"));
     IS("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 2)", "y.js:1|throw new Error(1)");
+    CHECK(holds("['q.js', '123', '0', '4294967295', 'a'].every(url => failure(() => (0, eval)('throw new Error(1)\\n//# sourceURL=' + url)).stack.includes(url + ':1:16'))"));
     CHECK(holds("!/\\beval\\b/.test(top(failure(() => runInContext('eval(\"\\\\nnull.x\")', c, { filename: 'y.js' })), 2))"));
     IS("failure(() => runInContext('throw 1', c))", "1");
     CHECK(holds("var e = failure(() => runInContext('null.x', c, 'a.js')); var before = e.stack; c.e = e; failure(() => runInContext('throw e', c, 'b.js')) === e && e.stack === before"));
@@ -626,6 +630,10 @@ static void functions(void)
     IS("failure(() => compileFunction('if (1) {')).name", "SyntaxError");
     IS("top(failure(() => compileFunction('return 1', ['a', '%'])), 3)", ":1|(function (a, %) {|              ^");
     IS("top(failure(() => compileFunction('\\nthrow new Error(1)', [], { filename: 'f.js' })()), 2)", "Error: 1|    at <anonymous> (f.js:3:16)");
+    js("var shownBy = (text, options) => top(failure(() => runInContext('f()', Object.assign(createContext({}), { f: compileFunction(text, [], options) }))), 2)");
+    IS("shownBy('throw new Error(1)\\n// second')", "evalmachine.<anonymous>:2|throw new Error(1)");
+    IS("shownBy('let a;\\na.b.c\\n// third', { filename: 'n.js' })", "n.js:3|a.b.c");
+    IS("shownBy('throw new Error(1)\\n// second', { filename: 'n.js', lineOffset: 4 })", "n.js:5|throw new Error(1)");
     CHECK(holds("failure(() => compileFunction('%', [], { parsingContext: c })) instanceof SyntaxError === false"));
     IS("failure(() => compileFunction(1)).message", "The \"code\" argument must be of type string. Received type number (1)");
     IS("failure(() => compileFunction('1', 5)).message", "The \"params\" argument must be an instance of Array. Received type number (5)");

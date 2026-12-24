@@ -13980,10 +13980,11 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
             if (p->is_exotic || find_own_property1(p, prop))
                 break;
         }
-        if (unlikely(p->class_id == JS_CLASS_PROXY)
-            && JS_GetOwnProperty(ctx, NULL, ctx->global_obj, prop) == 0) {
+        if (unlikely(p->class_id == JS_CLASS_PROXY)) {
             JSValue proxy = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
-            int found = JS_HasProperty(ctx, proxy, prop);
+            int found = JS_GetOwnProperty(ctx, NULL, ctx->global_obj, prop);
+            if (!found)
+                found = JS_HasProperty(ctx, proxy, prop);
             JS_FreeValue(ctx, proxy);
             if (found < 0)
                 return JS_EXCEPTION;

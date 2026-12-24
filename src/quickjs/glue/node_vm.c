@@ -1214,12 +1214,13 @@ static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char 
         if (JS_IsException(program))
             return program;
         JSValue text = JS_NewStringLen(ctx, url.characters, url.length);
-        JSAtom name = JS_ValueToAtom(ctx, text);
-        JSValue shown = JS_NewSymbolFromAtom(ctx, name, JS_ATOM_TYPE_SYMBOL);
+        JSValue shown = JS_IsException(text) ? text : JS_NewSymbolInternal(ctx, JS_VALUE_GET_STRING(text), JS_ATOM_TYPE_SYMBOL);
+        if (JS_IsException(shown)) {
+            JS_FreeValue(ctx, program);
+            return shown;
+        }
         node_vm_adopt(ctx, JS_VALUE_GET_PTR(program), shown);
         JS_FreeValue(ctx, shown);
-        JS_FreeAtom(ctx, name);
-        JS_FreeValue(ctx, text);
     } else {
         program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
         JS_FreeValue(ctx, holder);
@@ -2722,9 +2723,10 @@ static LkValue node_vm_compile_wrapped(JSContext *ctx, const NodeVmOptions *opti
     size_t body_start = node_vm_bytes_of_units(bytes, length, wrapped->body);
     size_t function_start = node_vm_bytes_of_units(bytes, length, wrapped->start);
     size_t function_end = node_vm_bytes_of_units(bytes, length, wrapped->end);
-    JSValue holder = node_vm_new_code(ctx, options->importer, body, options->filename, first_line, 0);
+    int start_line = max_int(first_line, 1);
+    JSValue holder = node_vm_new_code(ctx, options->importer, body, options->filename, start_line, 0);
     NodeVmFailure failure = { 0 };
-    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, *name ? name : "file:///", max_int(first_line, 1), JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
+    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, *name ? name : "file:///", start_line, JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
     if (!JS_IsException(program)) {
         JSFunctionBytecode *function = node_vm_inner_function(JS_VALUE_GET_PTR(program), extension_count);
         if (!function || function->source_len != function_end - function_start) {
