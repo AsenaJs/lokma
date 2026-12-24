@@ -530,6 +530,8 @@ struct JSRuntime {
     } copied_shapes[16];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
+    /// How much the last collection of everything has let go of that was only learned: layouts that no object has, the tables of the JIT, the templates of JSON.
+    size_t forgotten;
 };
 
 typedef struct JSStackFrame {
@@ -1986,6 +1988,12 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
 
 static no_inline void js_collect_young(JSRuntime *rt);
 
+/// How far the heap may grow after a collection of everything: by half, and by twice of what that collection has made the program learn again. Else learning alone fills the room of a small heap, and each collection leads to the next one.
+static size_t js_room_after_collection(const JSRuntime *rt)
+{
+    return max_int64(rt->malloc_state.malloc_size >> 1, rt->forgotten * 2);
+}
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -2004,8 +2012,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, false);
         JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
-            (rt->malloc_state.malloc_size >> 1);
+        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, true);
     } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
@@ -9010,7 +9017,10 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+    size_t before = rt->malloc_state.malloc_size;
+
     js_drop_kept_shapes(rt);
+    rt->forgotten = before > rt->malloc_state.malloc_size ? before - rt->malloc_state.malloc_size : 0;
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);

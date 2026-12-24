@@ -266,6 +266,45 @@ static void a_growing_heap_is_collected_in_small_steps(void)
     CHECK(rt->young_threshold != SIZE_MAX);
 }
 
+#ifdef LOKMA_JIT
+static int full_collections;
+static void count_a_full_collection(JSRuntime *rt, bool is_after) { full_collections += is_after; }
+
+/// A collection of everything forgets the layouts of a class with a thousand names. Learning them again must not lead to the next collection: only the last object lives, so there is nothing to collect.
+static void what_is_learned_again_does_not_fill_the_room(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt);
+    collect();
+    JS_SetGCThreshold(rt, rt->malloc_state.malloc_size + rt->malloc_state.malloc_size / 2);
+    full_collections = 0;
+    JS_SetCollectionHook(rt, count_a_full_collection);
+    js("globalThis.Wide = new Function(`return class { constructor() { ${Array.from({ length: 1000 }, (_, i) => `this.r${i} = 1;`).join('')} } }`)(); for (let i = 0; i < 100; i++) globalThis.last = new Wide(); undefined");
+    JS_SetCollectionHook(rt, NULL);
+    CHECK(full_collections <= 10);
+    CHECK(holds("Object.keys(last).length === 1000 && last.r999 === 1"));
+    js("delete globalThis.last; delete globalThis.Wide");
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+#endif
+
+/// The room after a collection of everything that the engine has started by itself is half of the heap, or twice of what was forgotten if that is more.
+static void the_room_follows_what_was_forgotten(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt), near = 64u << 10;
+    collect();
+    JS_SetGCThreshold(rt, rt->malloc_state.malloc_size);
+    js("[{}]");
+    size_t room = JS_GetGCThreshold(rt) - rt->malloc_state.malloc_size, wanted = max_int64(rt->malloc_state.malloc_size / 2, rt->forgotten * 2);
+    CHECK(room < wanted + near && room + near > wanted);
+    rt->forgotten = (size_t)64 << 20;
+    CHECK(js_room_after_collection(rt) == (size_t)128 << 20);
+    rt->forgotten = 0;
+    CHECK(js_room_after_collection(rt) == rt->malloc_state.malloc_size / 2);
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "a shape that comes again stays", a_shape_that_comes_again_stays },
     { "an object holds its shape for others", an_object_holds_its_shape_for_others },
@@ -274,4 +313,8 @@ RUN_TESTS({ "prepare", prepare },
     { "prepare cycles", prepare_cycles },
     { "young garbage goes without a full collection", young_garbage_goes_without_a_full_collection },
     { "old objects go with the young that held them", old_objects_go_with_the_young_that_held_them },
-    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps })
+    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps },
+#ifdef LOKMA_JIT
+    { "what is learned again does not fill the room", what_is_learned_again_does_not_fill_the_room },
+#endif
+    { "the room follows what was forgotten", the_room_follows_what_was_forgotten })
