@@ -2696,7 +2696,7 @@ static no_inline small_code bool lre_takes(const uint8_t *op, uint32_t c, bool i
 }
 
 /// Behind the program: a bit for each of the first 256 letters, and for a loop where its set stands and what comes behind it. For the beginning of a match
-/// the second place says whether a letter above 255 can begin one.
+/// the second place says whether a letter above 255 can begin one, and the third whether none of the first 256 can.
 enum { LETTERS_SET = 32, LETTERS_BEHIND = 36 };
 
 /// What a step can take above 255: nothing, white space, all but that, ends of lines, all but those, or it is not known.
@@ -2844,11 +2844,13 @@ static no_inline small_code void lre_shorten(REParseState *s)
         return;
     uint8_t map[32] = { 0 };
     int found = lre_next_letters(s->byte_code.buf + RE_HEADER_LEN, 11, map, NEXT_MOST, s->is_unicode);
-    uint8_t all = found ? 255 : 0;
-    for (int i = 0; i < 32; i++)
+    uint8_t all = found ? 255 : 0, any = 0;
+    for (int i = 0; i < 32; i++) {
         all &= map[i];
+        any |= map[i];
+    }
     if (found < NEXT_END && all != 255)
-        lre_add_letters(s, 0, REOP_search, map, found != 0, 0);
+        lre_add_letters(s, 0, REOP_search, map, found != 0, !any);
 }
 
 /* 'buf' must be a zero terminated UTF-8 string of length buf_len.
@@ -3865,6 +3867,8 @@ int lre_exec(uint8_t **capture,
             if (bc[0] == REOP_search) {
                 const uint8_t *letters = bc + get_u32(bc + 1), *after = body + lre_op_size(body), *p = cptr;
                 bool one = s->cbuf_type == 0 && lre_takes_a_letter(body) && after[0] == REOP_save_end && get_u16(after + 1) == 0 && after[3] == REOP_match, tried = false;
+                if (s->cbuf_type == 0 && letters[LETTERS_BEHIND])
+                    return 0;
                 const uint8_t *begins = body;
                 while (*begins == REOP_save_start)
                     begins += lre_op_size(begins);

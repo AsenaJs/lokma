@@ -2151,6 +2151,14 @@ static void long_searches_can_be_stopped(void)
         CHECK(JS_IsUncatchableError(error));
         JS_FreeValue(ctx, error);
     }
+    static const char *const none[] = { "/[\\u4e00-\\u9fff]/.test(long)", "/\\p{Script=Han}+x/u.test(long)", "/(\\u0431)/i.test(long)", "/[\\u4e00-\\u9fff]|\\u20ac/.test(long)" };
+    for (size_t i = 0; i < countof(none); i++) {
+        ctx->interrupt_counter = 1000000;
+        stop_at = -1;
+        polls = 0;
+        JSValue all = JS_Eval(ctx, none[i], strlen(none[i]), "none.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(all) == JS_TAG_BOOL && !JS_VALUE_GET_BOOL(all) && polls == 0);
+    }
     JS_SetInterruptHandler(rt, NULL, NULL);
     js("delete globalThis.long; delete globalThis.wide");
 }
