@@ -2084,8 +2084,10 @@ static void a_text_is_read_with_too_little_memory(void)
         "return /(?<n>a+?)|[^b-d]{2,3}(?<=x)/u.exec('zaa').index + 5 + /(((x))*\\3)+/.test('a')",
         "const o = { a: { b: [() => 6] }, get g() { return super.x }, async *h() { yield* [1]; for await (const x of []) x } }; return o?.a?.['b']?.[0]?.() + (o.z?.y.x ?? 0)",
         "let r = 0; for (let i = 0; i < 2; i++) { if (i) { r += 1; continue } r += 2; switch (r) { case 0: r = 5; break; default: r += 3 } } do { if (r > 100) break; r++; r-- } while (0); return r",
+        "var a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z; return eval('1')",
+        "var a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,_; return eval('1')",
     };
-    static const int answers[] = { 1, 6, 6, 6, 6, 6, 6, 7, 6, 6 };
+    static const int answers[] = { 1, 6, 6, 6, 6, 6, 6, 7, 6, 6, 1, 1 };
     JSValue make = JS_Eval(ctx, "Function", 8, "make.js", JS_EVAL_TYPE_GLOBAL);
     for (size_t i = 0; i < countof(texts); i++) {
         JSValue text = JS_NewString(ctx, texts[i]);
@@ -2115,6 +2117,34 @@ static void a_text_is_read_with_too_little_memory(void)
         JS_FreeValue(ctx, text);
     }
     JS_FreeValue(ctx, make);
+}
+
+/// The same for the text of a direct `eval`, which is read when the function that holds it is called.
+static void an_eval_is_read_with_too_little_memory(void)
+{
+    JSValue function = JS_Eval(ctx, "(function () { let t = ''; for (let i = 0; i < 300; i++) t += 'var v' + i + ';'; return function (s) { return eval(t + '1') } })()", 130, "make.js", JS_EVAL_TYPE_GLOBAL);
+    int made = 0, refused = 0;
+    for (int room = 0; room < 400000 && made < 4; room += 64) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue answer = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(answer)) {
+            JSValue error = JS_GetException(ctx);
+            const char *said = JS_ToCString(ctx, error);
+            CHECK(JS_IsNull(error) || (said && (strstr(said, "memory") || !strcmp(said, "RangeError"))));
+            JS_FreeCString(ctx, said);
+            JS_FreeValue(ctx, error);
+            refused++;
+            made = 0;
+            continue;
+        }
+        CHECK(!JS_HasException(ctx));
+        CHECK(JS_VALUE_GET_TAG(answer) == JS_TAG_INT && JS_VALUE_GET_INT(answer) == 1);
+        JS_FreeValue(ctx, answer);
+        made++;
+    }
+    CHECK(made == 4 && refused > 20);
+    JS_FreeValue(ctx, function);
 }
 
 static int stop_at_once(JSContext *context, void *opaque)
@@ -2303,5 +2333,6 @@ RUN_TESTS({ "prepare", prepare },
     { "an array iterator keeps its step when length runs it", an_array_iterator_keeps_its_step_when_length_runs_it },
     { "lists are made of own elements", lists_are_made_of_own_elements },
     { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
+    { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
     { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })

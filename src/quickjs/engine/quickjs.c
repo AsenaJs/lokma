@@ -4540,8 +4540,10 @@ static JSAtom JS_NewAtomStr(JSContext *ctx, JSString *p)
             return __JS_AtomFromUInt32(n);
         }
     }
-    /* XXX: should generate an exception */
-    return __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
+    JSAtom atom = __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
+    if (atom == JS_ATOM_NULL && !JS_HasException(ctx))
+        JS_ThrowOutOfMemory(ctx);
+    return atom;
 }
 
 /* `str` may be pure ASCII or UTF-8 encoded */
@@ -28784,8 +28786,11 @@ static int add_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
     memset(vd, 0, sizeof(*vd));
     vd->var_name = JS_DupAtom(ctx, name);
     vd->func_pool_idx = -1;
-    if (update_var_htab(ctx, fd))
+    if (update_var_htab(ctx, fd)) {
+        JS_FreeAtom(ctx, vd->var_name);
+        fd->var_count--;
         goto fail;
+    }
     return fd->var_count - 1;
  fail:
     fd->has_compile_error = true;
@@ -40806,6 +40811,7 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
         }
     done_global_var:
         JS_FreeAtom(ctx, hf->var_name);
+        hf->var_name = JS_ATOM_NULL;
     }
 
     if (s->module) {
