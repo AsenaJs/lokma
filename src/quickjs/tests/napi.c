@@ -400,6 +400,25 @@ static void count_in_data(napi_env env, void *data, void *hint)
     ++*(int *)data;
 }
 
+static void an_external_that_dies_at_the_end_is_finalized_at_once(void)
+{
+    const napi_module module = { .nm_version = NAPI_VERSION_EXPERIMENTAL, .nm_modname = "ends" };
+    napi_env env = napi_env_new(ctx, &module, "");
+    for (int has_ended = 0; has_ended < 2; has_ended++) {
+        int ended = 0;
+        JSValue held = napi_external_new(ctx, env, &ended, count_in_data, NULL);
+        if (has_ended)
+            NapiEnv__runFinalizers(env);
+        size_t mark = lk_scope_open(runtime);
+        JS_FreeValue(ctx, held);
+        lk_settle(runtime, mark);
+        lk_scope_close(runtime, mark);
+        CHECK(ended == has_ended);
+        run_queued();
+        CHECK(ended == 1);
+    }
+}
+
 /// At the end of a worker Bun calls the finalizer of an external that is still held only for a module of the experimental version. The instance data
 /// is gone by then, and the finalizer of an ordinary addon counts on it.
 static void finalizes_the_externals_of_a_worker_that_ends(void)
@@ -466,5 +485,6 @@ RUN_TESTS(
     { "shares memory of the addon without a copy", shares_memory_of_the_addon_without_a_copy },
     { "makes strings over memory of the addon", makes_strings_over_memory_of_the_addon },
     { "no string outlives the instance data", no_string_outlives_the_instance_data },
+    { "an external that dies at the end is finalized at once", an_external_that_dies_at_the_end_is_finalized_at_once },
     { "finalizes the externals of a worker that ends", finalizes_the_externals_of_a_worker_that_ends },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })

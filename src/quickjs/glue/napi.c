@@ -591,13 +591,18 @@ static void napi_after_collection(JSRuntime *rt)
 }
 
 /// A finalizer whose object is gone runs on the event loop. One of a module of the experimental version can run before
-/// that, at the end of a collection: a program that has just let go of the object does not see it run at once.
+/// that, at the end of a collection: a program that has just let go of the object does not see it run at once. When the
+/// environment ends, nothing comes after that, and it runs at once.
 static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
 {
     if (!callback || env->is_dead)
         return;
     if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL) {
         Bun__napi_enqueue_finalizer(env, callback, data, hint);
+        return;
+    }
+    if (env->end != NAPI_NOT_ENDING) {
+        napi_env_finalize_in_collection(env, callback, data, hint);
         return;
     }
     NapiLate *late = malloc(sizeof(*late));
