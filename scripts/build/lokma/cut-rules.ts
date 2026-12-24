@@ -147,7 +147,12 @@ const bringsWord: [pattern: RegExp, word: string][] = [
 ];
 /**
  * A piece of a built-in module that needs another module, which `conditions.txt` guards, brings that module along: it has
- * the word `need:` and its name. These do not, since only the module that they need calls them.
+ * the word `need:` and its name. So no piece depends on a word that something beside it happens to have.
+ *
+ * These are left out on purpose. `codecDelivered` hands a result of native code to `internal:webstreams/codec`, and only a
+ * codec that this module has made gets one: where it is called, the module is there. The piece itself is in every program
+ * with web streams, and bringing the module would cost a small server almost 2 MB. An entry needs such a reason: only what
+ * the piece needs can lead to a call of it.
  */
 const calledByWhatTheyNeed: [module: string, start: string][] = [["internal:webstreams/entry", "codecDelivered"]];
 /** Static accessors that look like a value: whoever prints the class reads them. */
