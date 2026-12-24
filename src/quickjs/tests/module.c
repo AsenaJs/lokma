@@ -1134,6 +1134,25 @@ static void a_refused_require_leaves_what_waits_for_its_caller_to_whoever_import
     CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main,y,x'"));
 }
 
+static void an_import_of_an_await_does_not_wait_for_the_module_that_asked(void)
+{
+    reset();
+    file("/app/main.js", ESM, "export const x = 42; export const got = (await import('./chunk.js')).answer()");
+    file("/app/chunk.js", ESM, "import { x } from './main.js'; export const answer = () => x + 1");
+    load("/app/main.js");
+    CHECK(holds("ns.got === 43"));
+}
+
+static void the_marker_of_a_namespace_can_be_set(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from './main.js'; export const v = 1;"
+         " const read = () => [all.__esModule, '__esModule' in all, Object.getOwnPropertyNames(all).join()];"
+         " export const before = read(); all.__esModule = 1; export const set = read(); all.__esModule = false; export const unset = read();");
+    load("/app/main.js");
+    CHECK(holds("String(ns.before) === ',true,before,set,unset,v' && String(ns.set) === 'true,true,before,set,unset,v' && String(ns.unset) === String(ns.before)"));
+}
+
 static void loads_a_graph(void)
 {
     reset();
@@ -3527,6 +3546,8 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a prototype chain of process without an end", a_prototype_chain_of_process_without_an_end },
     { "a prototype of process that throws", a_prototype_of_process_that_throws },
     { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
+    { "an import of an await does not wait for the module that asked", an_import_of_an_await_does_not_wait_for_the_module_that_asked },
+    { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
