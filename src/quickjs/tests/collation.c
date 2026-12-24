@@ -1,6 +1,11 @@
 #include "harness.h"
 #include "../glue/collation.c"
 
+size_t Bun__intlLeftOut(uint8_t *out, size_t capacity)
+{
+    return 0;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -34,13 +39,25 @@ int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a
     return order_of(0, a_length, b_length);
 }
 
-/// Stands for a language with its own letters: `z` goes before every other unit.
-size_t Bun__intlCollationKey(uint8_t language, const uint16_t *text, size_t length, uint16_t *out, size_t capacity)
+/// Says what it was asked in `asked`. Without a tag the locale is the one of the root collation, `xx` cannot be opened, and
+/// every other one has the number 5, and what a keyword of its name says.
+bool Bun__intlResolveCollator(const CollationRequest *request, CollationResolved *out)
 {
-    if (length <= capacity)
-        for (size_t i = 0; i < length; i++)
-            out[i] = text[i] == 'z' ? 1 : text[i];
-    return length;
+    char line[512];
+    size_t length = 0;
+    for (size_t i = 0; i < request->length && length < 400; i++)
+        line[length++] = request->tags[i] ? request->tags[i] : ',';
+    snprintf(line + length, sizeof(line) - length, "|%s|%d|%d|%d", request->collation, request->is_search, request->is_numeric, request->case_first);
+    give("asked", lk_own(ctx, JS_NewString(ctx, line)));
+    if (!strncmp(line, "xx,", 3))
+        return false;
+    *out = (CollationResolved){
+        .locale = request->length ? 5 : COLLATION_IS_ROOT,
+        .is_numeric = request->is_numeric < 0 ? strstr(line, "-kn") != NULL : request->is_numeric,
+        .case_first = request->case_first < 0 ? 0 : request->case_first,
+        .ignores_punctuation = !strncmp(line, "th,", 3),
+    };
+    return true;
 }
 
 static void define_helpers(void)
@@ -76,10 +93,8 @@ static void passes_the_text_in_its_encoding(void)
 static void turns_options_into_settings(void)
 {
     CHECK(holds("used() === 0 && used(undefined, {}) === 0 && used('en-US') === 0 && used([], 5) === 0"));
-    CHECK(holds("used('de', { sensitivity: 'base' }) === 1"));
-    CHECK(holds("used('tr') === 0 && used('tr-TR', { sensitivity: 'base' }) === 1 && width === 16"));
-    CHECK(holds("'z'.localeCompare('a', 'tr') === -1 && 'z'.localeCompare('a') === 1 && 'z'.localeCompare('a', ['de', 'tr']) === 1"));
-    CHECK(holds("var z = 'z'.repeat(10000); z.localeCompare(z + 'a', 'tr') === -1"));
+    CHECK(holds("used('de') === 5 << 9 && used('de', { sensitivity: 'base' }) === (5 << 9 | 1) && width === 8"));
+    CHECK(holds("'\\u00e9'.localeCompare('a', 'tr') === 1 && width === 16 && settings === 5 << 9"));
     CHECK(holds("used(undefined, { sensitivity: 'accent' }) === 2"));
     CHECK(holds("used(undefined, { sensitivity: 'case' }) === 5"));
     CHECK(holds("used(undefined, { sensitivity: 'variant' }) === 0"));
@@ -91,26 +106,18 @@ static void turns_options_into_settings(void)
     CHECK(holds("used(undefined, { localeMatcher: 'lookup' }) === 0 && used(undefined, { collation: 'default' }) === 0"));
 }
 
-static void follows_the_locale(void)
+static void asks_for_the_locale(void)
 {
-    CHECK(holds("used('en-u-kn') === 8 && used('en-u-kn-true') === 8 && used('en-u-kn-yes') === 8 && used('en-u-attr-kn') === 8"));
-    CHECK(holds("used('en-u-kn-false') === 0 && used('en-u-kn-abc') === 0 && used('en-u-kn-true-foo') === 0"));
-    CHECK(holds("used('en-u-kf-upper') === 0x10 && used('en-u-kf-lower') === 0x20 && used('en-u-kf') === 0"));
-    CHECK(holds("used('en-u-kn', { numeric: false }) === 0 && used('en-u-kf-upper', { caseFirst: 'lower' }) === 0x20"));
-    CHECK(holds("used('EN-U-KN') === 8 && used('en-u-kn-kn-false') === 8 && used('en-t-abc-u-kn') === 8"));
-    CHECK(holds("used('en-u-ks-level1') === 0 && used('de-CH-u-kn-x-u-kf') === 8"));
-    CHECK(holds("used(['xx', 'en-u-kn']) === 8 && used(['de', 'en-u-kn']) === 0 && used('xx-u-kn') === 0 && used('und-u-kn') === 0"));
-    CHECK(holds("used('en-u-kn-abc-kn-true') === 0 && used('en-u-kn-true-foo-kn') === 0 && used('en-u-kf-abc-kf-upper') === 0 && used('en-u-kf-kf-upper') === 0"));
-    CHECK(holds("used('en-u-co-co-emoji') === 0 && used('en-u-co-abc-def-co-emoji') === 0 && used('en-u-co-abc-co-emoji') === 0"));
-    CHECK(holds("['eng', 'deu', 'spa', 'nob', 'zho', 'zul', 'adp', 'in', 'ji', 'mo'].every(l => used(l + '-u-kn') === 8) && ['cmn', 'arb', 'jw'].every(l => used(l + '-u-kn') === 0)"));
-    CHECK(holds("used('tha') === 0x40 && failure(() => used('deu-u-co-phonebk')).endsWith('\"phonebk\"')"));
-    CHECK(holds("used(['xx-u-kn', 'en']) === 0 && used('iw-u-kn') === 8"));
-    CHECK(holds("used('fr-CA') === 0x80 && used('FR-ca') === 0x80 && used('fra-CA') === 0x80 && used(['xx', 'fr-CA']) === 0x80"));
-    CHECK(holds("used('fr') === 0 && used('fr-Latn-CA') === 0 && used('fr-124') === 0 && used('en-CA') === 0 && used(['en', 'fr-CA']) === 0"));
-    CHECK(holds("used('th') === 0x40 && used('th', { ignorePunctuation: false }) === 0"));
-    CHECK(holds("used({ length: 1, 0: 'en-u-kn' }) === 8 && used({ length: 3, 2: 'en-u-kn' }) === 8 && used({ length: 0, 0: 'x' }) === 0"));
-    CHECK(holds("used(5) === 0 && used(true) === 0 && used({}) === 0"));
-    CHECK(holds("used([{ toString: () => 'en-u-kn' }]) === 8"));
+    CHECK(holds("globalThis.asks = (locales, options) => { globalThis.asked = 'nothing'; used(locales, options); return asked; }; true"));
+    CHECK(holds("asks() === 'nothing' && asks('en-US') === 'nothing' && asks(['EN-us', 'de']) === 'nothing' && asks(undefined, { numeric: true, usage: 'search' }) === 'nothing'"));
+    CHECK(holds("asks('DE-ch-U-KN') === 'de-ch-u-kn,||0|-1|-1' && asks(['de', 'en-US', 'fr']) === 'de,en-us,fr,||0|-1|-1'"));
+    CHECK(holds("asks('de', { collation: 'phonebk', numeric: false, caseFirst: 'upper' }) === 'de,|phonebk|0|0|2' && asks(undefined, { collation: 'eor', caseFirst: 'lower' }) === '|eor|0|-1|1'"));
+    CHECK(holds("asks('de', { usage: 'search', numeric: 1, caseFirst: 'false' }) === 'de,||1|1|0' && asks('de', { collation: 'a'.repeat(8) + '-' + 'b'.repeat(8) + '-' + 'c'.repeat(8) }) === 'de,||0|-1|-1'"));
+    CHECK(holds("used('de-u-kn') === (5 << 9 | 8) && used('de-u-kn', { numeric: false }) === 5 << 9 && used('de', { caseFirst: 'upper' }) === (5 << 9 | 0x10)"));
+    CHECK(holds("used('th') === (5 << 9 | 0x40) && used('th', { ignorePunctuation: false }) === 5 << 9 && used(undefined, { collation: 'eor', numeric: true }) === 8"));
+    CHECK(holds("failure(() => used('xx')) === 'TypeError: failed to open the collator of this locale'"));
+    CHECK(holds("asks({ length: 1, 0: 'de' }) === 'de,||0|-1|-1' && asks({ length: 3, 2: 'de' }) === 'de,||0|-1|-1' && used({ length: 0, 0: 'x' }) === 0"));
+    CHECK(holds("used(5) === 0 && used(true) === 0 && used({}) === 0 && asks([{ toString: () => 'de' }]) === 'de,||0|-1|-1'"));
 }
 
 static void takes_the_tags_that_bun_takes(void)
@@ -161,25 +168,11 @@ static void throws_as_bun_does(void)
     CHECK(holds("failure(() => 'a'.localeCompare({ toString() { throw new Error('that'); } }, 'x')) === 'Error: that'"));
 }
 
-static void refuses_a_collation_without_a_table(void)
-{
-    CHECK(holds("[['en', 'emoji'], ['en', 'eor'], ['de', 'phonebk'], ['es', 'trad'], ['zh', 'pinyin'], ['ko', 'searchjl']].every(([l, c]) => "
-                "failure(() => used(l, { collation: c })) === `RangeError: Lokma has no table for the collation \"${c}\"` && "
-                "failure(() => used(`${l}-u-co-${c}`)) === `RangeError: Lokma has no table for the collation \"${c}\"`)"));
-    CHECK(holds("used('en', { collation: 'phonebk' }) === 0 && used('en-u-co-phonebk') === 0 && used('de', { collation: 'PHONEBK' }) === 0"));
-    CHECK(holds("used('en-u-co-search') === 0 && used('en-u-co-standard') === 0 && used('en', { collation: 'abc-defgh' }) === 0"));
-    CHECK(holds("used('de-u-co-phonebk', { usage: 'search' }) === 0x100 && used('en', { usage: 'search', collation: 'emoji' }) === 0x100"));
-    CHECK(holds("failure(() => used('de-u-co-phonebk', { collation: 'eor' })).endsWith('\"eor\"')"));
-    CHECK(holds("failure(() => used('en-u-co-emoji', { collation: 'abc' })).endsWith('\"emoji\"')"));
-    CHECK(holds("failure(() => used('en-u-co-eor-co-emoji')).endsWith('\"eor\"')"));
-}
-
 RUN_TESTS(
     { "replaces the function", replaces_the_function },
     { "passes the text in its encoding", passes_the_text_in_its_encoding },
     { "turns options into settings", turns_options_into_settings },
-    { "follows the locale", follows_the_locale },
+    { "asks for the locale", asks_for_the_locale },
     { "takes the tags that bun takes", takes_the_tags_that_bun_takes },
     { "reads in the order of the standard", reads_in_the_order_of_the_standard },
-    { "throws as bun does", throws_as_bun_does },
-    { "refuses a collation without a table", refuses_a_collation_without_a_table })
+    { "throws as bun does", throws_as_bun_does })

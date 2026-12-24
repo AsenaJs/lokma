@@ -1642,10 +1642,7 @@ pub(crate) fn plan_bundle_trimming(
         file.output_kind == options::OutputKind::Sourcemap && !file.value.as_slice().is_empty()
     });
     let settings = trim_settings_of(flags, exec_argv, embeds_source_maps);
-    let used = match sealed.program() {
-        Some(program) => program.used_features(),
-        None => bun_trim::UsedFeatures::with_cause(bun_trim::UnseenCodeCause::ProgramNotCompiled),
-    };
+    let used = sealed.used_features();
     let template =
         target_executable(target, env, executable_path).map_err(CompileFailure::Executable)?;
     let plan = plan_trimming(

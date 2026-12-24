@@ -21,6 +21,8 @@
  * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
  * | `build:computed` | the program loads a module by a name that it computes |
  * | `build:texts` | the built-in modules of the runtime are texts |
+ * | `locale:de`, `locale:*` | the program can ask for this language, or for any (`src/lokma/cut/languages.rs`) |
+ * | `locale:any` | it asks for something that needs ICU |
  * | `build:serves` | an entry point exports something that `bun:main` may serve |
  */
 import { spawnSync } from "node:child_process";
@@ -157,6 +159,33 @@ const engineFunctionLists =
 
 const calledMembers = new Set(["inspect", "toLocaleString", "toString"]);
 
+/**
+ * What a folder of ICU's data is there for: an item of it stays when its language does and the program itself has one of
+ * these names. An item without a folder stays with its language.
+ */
+const dateNames = ["toLocaleString", "toLocaleDateString", "toLocaleTimeString", "DateTimeFormat"];
+const numberNames = ["toLocaleString", "NumberFormat", "DurationFormat"];
+const formatNames = [...new Set([...dateNames, ...numberNames, "RelativeTimeFormat", "PluralRules"])];
+/** Zone names have the names of regions and languages in them, and are capitalized like those of `DisplayNames`. */
+const displayNames = ["DisplayNames", "timeZoneName", "timeStyle"];
+const folderNames: Record<string, string[]> = {
+  brkitr: ["Segmenter", ...displayNames],
+  coll: ["localeCompare", "Collator", "getCollations", "supportedValuesOf"],
+  curr: [...formatNames, "DisplayNames", "getHourCycles"],
+  lang: displayNames,
+  rbnf: formatNames,
+  region: displayNames,
+  unit: numberNames,
+  zone: dateNames,
+};
+
+/** The names one of which an item of ICU's data needs, or `undefined` if it needs none. */
+export function namesForItem(item: string): string[] | undefined {
+  if (item.endsWith(".dict")) return ["Segmenter"];
+  const slash = item.indexOf("/");
+  return slash < 0 ? undefined : folderNames[item.slice(0, slash)];
+}
+
 const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
@@ -289,6 +318,7 @@ class RuleBuilder {
     this.#addQuestionsForClasses();
     this.#addNativeLoads(loads);
     this.#addAliases();
+    this.#addLanguages();
     if (!this.#hasBytecode()) this.#learn(this.#always(), "build:texts");
     this.#addStart();
     for (const [name, prefix, onlyMarked] of dispatchers) this.#addDispatcher(name, prefix, onlyMarked);
@@ -468,6 +498,50 @@ class RuleBuilder {
       this.#when(this.#always(), ["w:" + alias], node);
       this.#learn(node, "w:" + original);
     }
+  }
+
+  /**
+   * The package of ICU's data (`src/icu/sys/lokma_package.rs`). Its tables stay only for a program that asks for
+   * something that needs ICU: without them the code finds nothing. The table of a language stays with `locale:` and its
+   * code, and an item in a table only with what `namesForItem` says.
+   */
+  #addLanguages(): void {
+    const tables = ["lokma_icu_languages", "lokma_icu_shared", "lokma_icu_dictionary"].map(
+      label => this.#byLabel.get(label) ?? this.#fail(`the runtime has no ${label}`),
+    );
+    for (const node of tables) this.#guards.set(node, [this.#word("locale:any")]);
+    const [languages, shared] = tables as [number, number, number];
+    this.#flags[languages]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
+    for (const { offset, target } of this.#references[languages]!) {
+      const code = this.#bytesAt(languages, offset - 4, 4).toString("latin1").replace(/\0+$/, "");
+      this.#when(languages, ["locale:" + code, "locale:*"], target);
+      this.#addItems(target);
+    }
+    this.#addItems(shared);
+  }
+
+  /** A table of items: a count, then for each the offset to it, its length, the offset to its name and that length. */
+  #addItems(table: number): void {
+    this.#flags[table]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
+    for (const { offset, target } of this.#references[table]!) {
+      const record = this.#bytesAt(table, offset, 16);
+      const name = this.#bytesAt(table, offset + 8 + record.readInt32LE(8), record.readUInt32LE(12));
+      const names = namesForItem(name.toString("latin1"));
+      if (names === undefined) this.#edge(table, target);
+      else
+        this.#when(
+          table,
+          names.map(one => "q:" + one),
+          target,
+        );
+    }
+  }
+
+  #bytesAt(node: number, offset: number, length: number): Buffer {
+    const address = this.#graph.address[node]! + offset;
+    const section = this.#linked.at(address) ?? this.#fail(`${this.#label[node]} has no bytes`);
+    const start = address - section.address;
+    return section.bytes?.subarray(start, start + length) ?? this.#fail(`${this.#label[node]} has no bytes`);
   }
 
   /** `from` loads a built-in module or function by its name and takes `members` of what it exports. */

@@ -23,9 +23,8 @@ const LONG: usize = 2;
 const SHORT: usize = 4;
 const SUMMER_OFFSET: usize = 6;
 
-/// A zone of the table: its place, its identifier and its names.
+/// A zone of the table: its identifier and its names.
 struct Row {
-    index: usize,
     zone: &'static str,
     names: &'static str,
 }
@@ -45,7 +44,7 @@ fn row(name: &[u8]) -> Option<Row> {
         .ok()?;
     let (zone, line) = zones[index].split_once(';')?;
     let names = names.get(line.parse::<usize>().ok()?)?;
-    Some(Row { index, zone, names })
+    Some(Row { zone, names })
 }
 
 /// The identifiers of `Intl.supportedValuesOf("timeZone")`.
@@ -96,24 +95,14 @@ fn offset_text(offset: i32, is_long: bool) -> String {
 }
 
 /// The `timeZoneName` of a time, `ms` since 1970. The names are the ones of today: before 1970 only UTC has one.
-pub(crate) fn name_of(language: u8, zone: &ZoneAt, kind: u8, ms: f64) -> String {
+pub(crate) fn name_of(zone: &ZoneAt, kind: u8, ms: f64) -> String {
     let is_long = matches!(kind, NAME_LONG | NAME_LONG_OFFSET);
     if matches!(kind, NAME_SHORT | NAME_LONG)
         && let Some(row) = row(zone.name)
     {
         let has_no_history = row.names.split(';').nth(SHORT) == Some("UTC");
         let column = if is_long { LONG } else { SHORT };
-        let name = match &tables::language(language).zone_names {
-            None => field(row.names, column, zone),
-            Some(names) => names
-                .lines()
-                .get(row.index)
-                .and_then(|line| {
-                    line.split(';')
-                        .nth(column - LONG + usize::from(is_summer(row.names, zone)))
-                })
-                .unwrap_or(""),
-        };
+        let name = field(row.names, column, zone);
         if !name.is_empty() && (ms >= 0.0 || has_no_history) {
             return name.to_string();
         }

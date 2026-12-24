@@ -1,6 +1,11 @@
 #include "harness.h"
 #include "../glue/intl_format.c"
 
+size_t Bun__intlLeftOut(uint8_t *out, size_t capacity)
+{
+    return 0;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -14,7 +19,23 @@ static size_t answer(const char *text, uint8_t *out, size_t capacity)
     return length;
 }
 
-size_t Bun__intlFormatNumber(const IntlFormatNumber *o, const uint8_t *text, size_t length, uint8_t *out, size_t capacity)
+/// The number of the first tag is its first letter, and `xx` cannot be resolved. `asked` says what came.
+uint32_t Bun__intlResolveLocale(const IntlFormatRequest *request, uint8_t *hour_cycle)
+{
+    char line[512];
+    size_t length = 0;
+    for (size_t i = 0; i < request->length && length < 400; i++)
+        line[length++] = request->tags[i] ? request->tags[i] : ',';
+    snprintf(line + length, sizeof(line) - length, "|%s|%s|%d|%d|%d", request->numbering, request->calendar, request->keywords, request->hour_cycle, request->has_hour12);
+    give("asked", lk_own(ctx, JS_NewString(ctx, line)));
+    if (!strncmp(line, "xx,", 3))
+        return UINT32_MAX;
+    if (!request->has_hour12 && !*hour_cycle && strstr(line, "-hc-h24"))
+        *hour_cycle = INTL_FORMAT_H24;
+    return request->length ? request->tags[0] : 1;
+}
+
+size_t Bun__intlFormatNumber(const IntlFormatNumber *o, const uint8_t *text, size_t length, bool is_double, uint8_t *out, size_t capacity)
 {
     char line[512];
     snprintf(line, sizeof(line), "%.*s style=%d display=%d accounting=%d notation=%d compact=%d group=%d sign=%d mode=%d digits=%d strip=%d int=%d frac=%d-%d sig=%d-%d currency=%.3s increment=%d",
@@ -118,9 +139,7 @@ static void refuses_number_options(void)
     CHECK(holds("failure(() => number({roundingIncrement: 5, minimumFractionDigits: 1, maximumFractionDigits: 2})).startsWith('RangeError: maximumFractionDigits and minimumFractionDigits are different')"));
     CHECK(holds("failure(() => number({useGrouping: 'x'})).startsWith('RangeError: useGrouping')"));
     CHECK(holds("failure(() => number({useGrouping: 'auto\\0x'})).startsWith('RangeError: useGrouping')"));
-    CHECK(holds("failure(() => number({numberingSystem: 'arab'})) === 'RangeError: Lokma has no numbering system \"arab\"'"));
-    CHECK(holds("failure(() => (1).toLocaleString('en-u-nu-thai')) === 'RangeError: Lokma has no numbering system \"thai\"'"));
-    CHECK(holds("failure(() => (1).toLocaleString('en-u-nu-thai', {numberingSystem: 'latn'})) === 'nothing' && failure(() => number({numberingSystem: 'abcdef'})) === 'nothing'"));
+    CHECK(holds("failure(() => number({numberingSystem: 'x'})) === 'RangeError: numberingSystem is not a well-formed numbering system value'"));
     CHECK(holds("failure(() => (1).toLocaleString('x')) === 'RangeError: invalid language tag: x'"));
     CHECK(holds("failure(() => (1).toLocaleString('en', null)).startsWith('TypeError')"));
     CHECK(holds("failure(() => Number.prototype.toLocaleString.call('1')).startsWith('TypeError') && failure(() => BigInt.prototype.toLocaleString.call(1)).startsWith('TypeError')"));
@@ -149,11 +168,20 @@ static void refuses_date_options(void)
     CHECK(holds("failure(() => date({dateStyle: 'full', year: 'numeric'})) === 'TypeError: dateStyle and timeStyle may not be used with other DateTimeFormat options'"));
     CHECK(holds("failure(() => date({timeStyle: 'full'}, 'toLocaleDateString')) === 'TypeError: timeStyle is specified while formatting date is requested'"));
     CHECK(holds("failure(() => date({dateStyle: 'full'}, 'toLocaleTimeString')) === 'TypeError: dateStyle is specified while formatting time is requested'"));
-    CHECK(holds("failure(() => date({calendar: 'iso8601'})) === 'RangeError: Lokma has no calendar \"iso8601\"' && failure(() => date({calendar: 'gregory'})) === 'nothing'"));
     CHECK(holds("failure(() => date({calendar: 'gregorian'})) === 'RangeError: calendar is not a well-formed calendar value'"));
-    CHECK(holds("failure(() => date({timeZoneName: 'shortGeneric'})) === 'RangeError: Lokma has no generic time zone names'"));
+    CHECK(holds("date({timeZoneName: 'shortGeneric'}).includes('name=5') && date({timeZoneName: 'longGeneric'}).includes('name=6')"));
     CHECK(holds("failure(() => Date.prototype.toLocaleString.call({})).startsWith('TypeError')"));
     CHECK(holds("log(options => date(options)) === 'localeMatcher,calendar,numberingSystem,hour12,hourCycle,timeZone,weekday,era,year,month,day,dayPeriod,hour,minute,second,fractionalSecondDigits,timeZoneName,formatMatcher,dateStyle,timeStyle'"));
+}
+
+static void asks_for_the_locale(void)
+{
+    CHECK(holds("globalThis.asks = f => { globalThis.asked = 'nothing'; f(); return asked; }; true"));
+    CHECK(holds("asks(() => (1).toLocaleString()) === 'nothing' && asks(() => (1).toLocaleString('en-US')) === 'nothing' && asks(() => (1).toLocaleString(['en-us', 'de'])) === 'nothing'"));
+    CHECK(holds("asks(() => (1).toLocaleString('DE-de')) === 'de-de,|||1|0|0' && asks(() => (1).toLocaleString(['de', 'en-US'])) === 'de,en-us,|||1|0|0'"));
+    CHECK(holds("asks(() => number({numberingSystem: 'thai'})) === '|thai||1|0|0' && asks(() => date({calendar: 'iso8601', numberingSystem: 'arab'})) === '|arab|iso8601|2|0|0'"));
+    CHECK(holds("asks(() => date({hour12: true}, 'toLocaleString', 'fr')) === 'fr,|||2|2|1' && asks(() => date({hourCycle: 'h11'}, 'toLocaleString', 'fr')) === 'fr,|||2|1|0'"));
+    CHECK(holds("failure(() => (1).toLocaleString('xx')) === 'TypeError: failed to format with this locale' && failure(() => date({}, 'toLocaleString', 'xx')).startsWith('TypeError')"));
 }
 
 static void maps_the_case_of_some_languages(void)
@@ -189,6 +217,7 @@ RUN_TESTS(
     { "refuses number options", refuses_number_options },
     { "resolves date options", resolves_date_options },
     { "refuses date options", refuses_date_options },
+    { "asks for the locale", asks_for_the_locale },
     { "maps the case of some languages", maps_the_case_of_some_languages },
     { "names the time zone", names_the_time_zone },
     { "arrays pass the arguments on", arrays_pass_the_arguments_on })

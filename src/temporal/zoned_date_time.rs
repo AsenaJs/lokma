@@ -459,15 +459,12 @@ impl ZonedDateTime {
     pub(crate) fn to_locale_string<'a>(
         this: JsLocal<'a>,
         cx: &mut JsScope<'a>,
+        locales: JsLocal<'a>,
+        options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let zoned = Self::this(g, this, "toLocaleString")?.0.as_ref().clone();
-        let text = format!(
-            "{}, {}",
-            crate::plain_date::locale_date(&zoned.to_plain_date()),
-            crate::format::time(zoned.hour(), zoned.minute(), zoned.second()),
-        );
-        convert::string(g, &text)
+        Self::this(g, this, "toLocaleString")?;
+        crate::locale::to_locale_string(g, this.to_js(), locales.to_js(), options.to_js())
     }
 
     calendar_getters!();

@@ -222,11 +222,12 @@ impl PlainTime {
     pub(crate) fn to_locale_string<'a>(
         this: JsLocal<'a>,
         cx: &mut JsScope<'a>,
+        locales: JsLocal<'a>,
+        options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let time = Self::this(g, this, "toLocaleString")?.0;
-        let text = crate::format::time(time.hour(), time.minute(), time.second());
-        convert::string(g, &text)
+        Self::this(g, this, "toLocaleString")?;
+        crate::locale::to_locale_string(g, this.to_js(), locales.to_js(), options.to_js())
     }
 
     time_getters!();

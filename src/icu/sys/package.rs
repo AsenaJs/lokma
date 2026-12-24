@@ -1,5 +1,4 @@
-//! The linked package of data. With quickjs-ng there is none: what is needed is compiled in (`compiled_in_frame!`), and
-//! everything else is missing unless `ICU_DATA` names it. The rest of this is about JavaScriptCore's package. Its length is not known and `--trim` removes pages from it, so no slice covers more than one item.
+//! The linked package of data. Its length is not known and `--trim` removes pages from it, so no slice covers more than one item.
 
 #[cfg(not(bun_engine_quickjs))]
 use crate::common::memory::set_oom;
@@ -102,17 +101,8 @@ pub(crate) fn decompress(item: &'static [u8]) -> &'static [u8] {
     }
 }
 
-/// No package is linked.
 #[cfg(bun_engine_quickjs)]
-pub(crate) fn is_removed(_name: &[u8]) -> Option<bool> {
-    None
-}
-
-/// No package is linked.
-#[cfg(bun_engine_quickjs)]
-pub(crate) fn find(_name: &[u8]) -> Option<&'static [u8]> {
-    None
-}
+pub(crate) use super::lokma_package::{find, is_removed};
 
 /// Returns an item of a package in a file, or what it decompresses to.
 #[cfg(bun_engine_quickjs)]

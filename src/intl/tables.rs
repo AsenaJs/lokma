@@ -61,7 +61,7 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
     Some(text.lines().collect())
 }
 
-/// The words that `date.rs` and `number.rs` ask for. Each language finds them in its table once.
+/// The words that `date.rs` and `number.rs` ask for. They are looked up in its table once.
 pub(crate) const KEYS: [&str; 69] = [
     "date/eras/long",
     "date/eras/narrow",
@@ -157,7 +157,7 @@ pub(crate) const fn key(name: &str) -> Key {
     panic!("no such key")
 }
 
-/// What a language has of its own.
+/// The words and patterns of English.
 pub(crate) struct Language {
     /// 864 patterns of date fields, then 432 of time fields. `date.rs` has the order.
     pub(crate) dates: Table,
@@ -168,11 +168,8 @@ pub(crate) struct Language {
     /// `type;code`, a tab and the name, as `Intl.DisplayNames` says it, ordered by what is before the tab.
     pub(crate) names: Table,
     /// A key, a tab and a text: the symbols and patterns of numbers, the words and patterns of dates, relative times,
-    /// lists, durations, the rules of plurals and the letters that the language orders on its own.
+    /// lists, durations, the rules of plurals.
     pub(crate) words: Table,
-    /// `long name;long name in summer;short name;short name in summer` of the zone in the same line of `ZONES`. None for
-    /// English, whose names `ZONES` has itself.
-    pub(crate) zone_names: Option<Table>,
     /// How `formatRange` writes the dates and times of `date.rs`, which has the order.
     pub(crate) ranges: Table,
     /// The words of `KEYS`, in their order.
@@ -195,32 +192,21 @@ impl Language {
     }
 }
 
-macro_rules! language {
-    ($code:literal, $zone_names:expr) => {
-        Language {
-            dates: Table::new(include_bytes!(concat!("data/", $code, "-dates.zst"))),
-            currencies: Table::new(include_bytes!(concat!("data/", $code, "-currencies.zst"))),
-            names: Table::new(include_bytes!(concat!("data/", $code, "-names.zst"))),
-            words: Table::new(include_bytes!(concat!("data/", $code, "-words.zst"))),
-            zone_names: $zone_names,
-            ranges: Table::new(include_bytes!(concat!("data/", $code, "-ranges.zst"))),
-            known: OnceLock::new(),
-        }
+macro_rules! table {
+    ($name:literal) => {
+        Table::new(include_bytes!(concat!("data/en-", $name, ".zst")))
     };
 }
 
-pub(crate) const LANGUAGE_COUNT: usize = 2;
-
-/// English first, which stands in for a language that is not there. `intl_options_languages` of `intl_options.h` has the
-/// same order.
-pub(crate) static LANGUAGES: [Language; LANGUAGE_COUNT] = [
-    language!("en", None),
-    language!("tr", Some(Table::new(include_bytes!("data/tr-zones.zst")))),
-];
-
-pub(crate) fn language(index: u8) -> &'static Language {
-    LANGUAGES.get(usize::from(index)).unwrap_or(&LANGUAGES[0])
-}
+/// `src/icu` has all other languages.
+pub(crate) static ENGLISH: Language = Language {
+    dates: table!("dates"),
+    currencies: table!("currencies"),
+    names: table!("names"),
+    words: table!("words"),
+    ranges: table!("ranges"),
+    known: OnceLock::new(),
+};
 
 /// The names, `name;name in summer;long name;long name in summer;short name;short name in summer`, and for some zones the
 /// offset of summer time in seconds, and `zone;line of its names`, ordered by zone. An empty name stands for the offset, `=`

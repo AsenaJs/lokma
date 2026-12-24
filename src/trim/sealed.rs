@@ -41,6 +41,7 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::Ansi,
     Feature::EscapeHtml,
     Feature::Temporal,
+    Feature::IntlLanguages,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -209,6 +210,8 @@ pub enum ProgramUse<'a> {
     Everything(&'a [u8]),
     /// A word of the text of a file.
     Word(&'a [u8]),
+    /// A language other than English, or something of English that needs the data of ICU.
+    Languages,
 }
 
 /// What a value of `--keep` is to a build that trims.
@@ -218,6 +221,8 @@ pub enum KeptName<'a> {
     /// A global, or a property of `Bun`.
     Path(&'a [u8]),
     AllOfBun,
+    /// `locale:de`. A build that trims keeps all languages or none.
+    Languages,
     /// No list above has the name, so keeping it changes nothing.
     Unheard,
     /// A module that there is not, or a property that `Bun` does not have.
@@ -231,6 +236,9 @@ const WORDS_OF_A_CUT: [&[u8]; 6] = [b"w:", b"q:", b"x:", b"b:", b"task:", b"time
 /// Reads a value of `--keep`: a name as a program writes it, or `i:`, `m:`, `g:`, `n:` or `p:` in front of one.
 /// `is_builtin` says whether a name is that of a built-in module which the tables above do not list, such as `node:vm`.
 pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'_> {
+    if value.starts_with(b"locale:") {
+        return KeptName::Languages;
+    }
     if WORDS_OF_A_CUT.iter().any(|word| value.starts_with(word)) {
         return KeptName::WordOfACut;
     }
@@ -337,6 +345,7 @@ impl SealedProgram {
                     self.need(features);
                 }
             }
+            ProgramUse::Languages => self.need(&[Feature::IntlLanguages]),
         }
     }
 
@@ -346,6 +355,7 @@ impl SealedProgram {
             KeptName::Module(name) => self.add_module(name),
             KeptName::Path(path) => self.add_path(path),
             KeptName::AllOfBun => self.needed.union_with(&union_of(BUN_WITH_FEATURES)),
+            KeptName::Languages => self.need(&[Feature::IntlLanguages]),
             KeptName::Unheard | KeptName::NamesNothing | KeptName::WordOfACut => {}
         }
     }
@@ -429,6 +439,7 @@ impl SealedProgram {
         let unreached = self.unreached();
         let mut features = Feature::all_entered_from(EnteredFrom::Program);
         features.insert(Feature::Jit);
+        features.insert(Feature::IntlLanguages);
         features.subtract(&unreached);
         UsedFeatures {
             features: features
@@ -452,6 +463,7 @@ impl SealedProgram {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bun_removable_features::RuntimeRequirement;
 
     fn program(uses: &[ProgramUse<'_>]) -> SealedProgram {
         let mut program = SealedProgram::default();
@@ -608,6 +620,29 @@ mod tests {
         assert!(named.unread().is_empty());
         let other = program(&[ProgramUse::Word(b"images"), ProgramUse::Word(b"Sqlite")]);
         assert_eq!(other.unreached(), FeatureSet::from_features(CUTTABLE));
+    }
+
+    #[test]
+    fn languages_stay_when_one_is_asked_for_or_kept() {
+        let has_languages = |program: &SealedProgram| {
+            let used = program.used_features().features;
+            used.iter().any(|used| used.feature == Feature::IntlLanguages)
+        };
+        assert!(!has_languages(&program(&[ProgramUse::Path(b"Intl.NumberFormat")])));
+        assert!(has_languages(&program(&[ProgramUse::Languages])));
+        assert!(has_languages(&program(&[ProgramUse::Everything(b"why")])));
+        for value in ["locale:de", "locale:*"] {
+            let mut kept = SealedProgram::default();
+            kept.keep_name(&read(value));
+            assert!(has_languages(&kept), "{value}");
+        }
+    }
+
+    #[test]
+    fn languages_do_not_belong_to_the_whole_runtime() {
+        let whole = RuntimeRequirement::WholeRuntime;
+        assert!(whole.is_available_with(|feature| feature == Feature::IntlLanguages));
+        assert!(!whole.is_available_with(|feature| feature == Feature::Sql));
     }
 
     #[test]

@@ -93,6 +93,10 @@ pub fn left_out_line(parts: Option<&[&str]>, reads_bunfig: bool) -> String {
     }
 }
 
+/// The line of a build that keeps the parts of the runtime which the program does not reach, and leaves out the languages all
+/// the same: nothing that it can read asks for one.
+pub const NO_LANGUAGES_LINE: &str = "trim: left out the languages other than English, because nothing in the program asks for one; --keep=locale:de keeps them, for code that the build has not seen";
+
 /// The name of `Bun.build`, as the proof names what stands in its way.
 pub const BUN_BUILD: &str = "Bun.build";
 

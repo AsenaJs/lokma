@@ -39,6 +39,7 @@ import {
   versionScriptPaths,
 } from "./flags.ts";
 import type { Graph } from "./graph.ts";
+import { icuPackageObject } from "./lokma/icu-rule.ts";
 import { addCutTables, cutTablesOf } from "./lokma/link-inputs.ts";
 import { emitRust, windowsShimPath, type RustOutputs } from "./rust.ts";
 import { quote, slash } from "./shell.ts";
@@ -371,6 +372,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
       }),
     );
   }
+  if (cfg.engine === "quickjs") cObjects.push(icuPackageObject(n, cfg, cFlagsFull));
   for (const source of codegen.cSources ?? []) {
     cObjects.push(cc(n, cfg, source, { flags: flagsOfGeneratedC(cfg), orderOnlyInputs: [headersReady] }));
   }

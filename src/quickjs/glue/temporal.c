@@ -17,6 +17,13 @@ LkValue Bun__Temporal__nowPlainDateTimeISO(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__Temporal__nowPlainTimeISO(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__Temporal__nowZonedDateTimeISO(JSContext *ctx, LkCallFrame *frame);
 
+uint8_t Bun__Temporal__forFormat(LkValue value, struct IntlTemporal *out);
+
+void lk_temporal_use(void)
+{
+    atomic_store_explicit(&lk_temporal_reader, Bun__Temporal__forFormat, memory_order_relaxed);
+}
+
 static bool temporal_define_tag(JSContext *ctx, JSValueConst object, const char *tag)
 {
     JSValue name = JS_NewString(ctx, tag);
@@ -68,6 +75,7 @@ LkValue lk_temporal_object(JSContext *ctx)
         { "PlainYearMonth", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getPlainYearMonthConstructor },
         { "ZonedDateTime", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getZonedDateTimeConstructor },
     };
+    lk_temporal_use();
     JSValue temporal = JS_NewObject(ctx);
     if (JS_IsException(temporal))
         return LK_EMPTY;
@@ -96,6 +104,7 @@ static JSValue temporal_date_to_instant(JSContext *ctx, JSValueConst this_value,
     JS_FreeValue(ctx, string);
     if (JS_IsException(nanoseconds))
         return nanoseconds;
+    lk_temporal_use();
     LkRuntime *runtime = lk_runtime_of(JS_GetRuntime(ctx));
     size_t mark = lk_scope_open(runtime);
     LkValue constructor = getInstantConstructor(ctx);

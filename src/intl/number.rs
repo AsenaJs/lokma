@@ -62,7 +62,7 @@ pub const DIGITS_LESS_PRECISION: u8 = 3;
 
 /// What `SetNumberFormatUnitOptions` and `SetNumberFormatDigitOptions` resolve to. `intl_format.c` has the same struct.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NumberOptions {
     pub style: u8,
     pub currency_display: u8,
@@ -81,19 +81,19 @@ pub struct NumberOptions {
     pub maximum_significant: u8,
     pub currency: [u8; 3],
     pub rounding_increment: u16,
-    /// A position in the languages of `tables.rs`.
-    pub language: u8,
     pub unit_display: u8,
     /// One more than the position in `UNITS`, 0 for none.
     pub unit: u8,
     /// The same for the unit after `-per-`.
     pub per_unit: u8,
+    /// The number of the locale in `src/icu/lokma/locale.rs`. This crate does not read it.
+    pub locale: u32,
 }
 
 /// A symbol or a pattern of the language. A pattern has `{s}` for the sign, `{c}` for the currency, `{p}` for the sign of
 /// percent and `{n}` for the number.
-fn symbol(options: &NumberOptions, key: Key) -> &'static str {
-    tables::language(options.language).word(key)
+fn symbol(key: Key) -> &'static str {
+    tables::ENGLISH.word(key)
 }
 
 /// What stands before the word of a power of a thousand, and the word: the short ones, then the long ones.
@@ -305,7 +305,7 @@ fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> 
         GROUPING_MIN2 => width >= 5,
         _ => width >= 4,
     };
-    let group = if is_grouped { symbol(options, const { key("number/group") }) } else { "" };
+    let group = if is_grouped { symbol(const { key("number/group") }) } else { "" };
     for position in (0..width).rev() {
         out.extend("integer", digit(integer - 1 - position));
         if is_grouped && position > 0 && position % 3 == 0 {
@@ -317,7 +317,7 @@ fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> 
         fraction = 0;
     }
     if fraction > 0 {
-        out.push("decimal", symbol(options, const { key("number/decimal") }));
+        out.push("decimal", symbol(const { key("number/decimal") }));
         for place in 0..fraction {
             out.extend("fraction", digit(value.point + place));
         }
@@ -359,15 +359,15 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
     let is_zero = rounded.value.is_zero();
     let has_fraction = write_digits(out, &rounded, options);
     let is_one = exponent == 0
-        && (!has_fraction || symbol(options, const { key("number/pluralZeros") }) == "1")
+        && (!has_fraction || symbol(const { key("number/pluralZeros") }) == "1")
         && rounded.value.digits == [1]
         && rounded.value.point == 1;
     let digits_end = out.text.len();
     match options.notation {
         NOTATION_SCIENTIFIC | NOTATION_ENGINEERING => {
-            out.push("exponentSeparator", symbol(options, const { key("number/exponent") }));
+            out.push("exponentSeparator", symbol(const { key("number/exponent") }));
             if exponent < 0 {
-                out.push("exponentMinusSign", symbol(options, const { key("number/minus") }));
+                out.push("exponentMinusSign", symbol(const { key("number/minus") }));
             }
             out.push("exponentInteger", &exponent.unsigned_abs().to_string());
         }
@@ -375,7 +375,7 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
             let step = usize::try_from(exponent / 3 - 1).unwrap_or(0).min(3);
             let is_long = options.compact_long != 0
                 && (options.style != STYLE_CURRENCY || options.currency_display == CURRENCY_NAME);
-            let (space, word) = symbol(options, COMPACT[usize::from(is_long)][step])
+            let (space, word) = symbol(COMPACT[usize::from(is_long)][step])
                 .split_once('|')
                 .unwrap_or_default();
             out.push("literal", space);
@@ -395,19 +395,19 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
 
 /// The codes of `Intl.supportedValuesOf("currency")`.
 pub fn supported_currencies() -> impl Iterator<Item = &'static str> {
-    tables::language(0).currencies.lines().iter().filter_map(|line| line.split(';').next())
+    tables::ENGLISH.currencies.lines().iter().filter_map(|line| line.split(';').next())
 }
 
 /// The digits that ISO 4217 gives a currency.
 pub fn currency_digits(code: [u8; 3]) -> u8 {
-    currency(0, code)
+    currency(code)
         .and_then(|line| line.split(';').nth(1))
         .and_then(|digits| digits.parse().ok())
         .unwrap_or(2)
 }
 
-fn currency(language: u8, code: [u8; 3]) -> Option<&'static str> {
-    let lines = tables::language(language).currencies.lines();
+fn currency(code: [u8; 3]) -> Option<&'static str> {
+    let lines = tables::ENGLISH.currencies.lines();
     lines
         .binary_search_by(|line| line.as_bytes().get(..3).unwrap_or(&[]).cmp(&code))
         .ok()
@@ -415,9 +415,9 @@ fn currency(language: u8, code: [u8; 3]) -> Option<&'static str> {
 }
 
 /// The symbol of the currency, or its name, the singular one if `is_one`, and whether its accounting form is the usual one.
-fn currency_text(language: u8, code: [u8; 3], display: u8, is_one: bool) -> (String, bool) {
+fn currency_text(code: [u8; 3], display: u8, is_one: bool) -> (String, bool) {
     let code_text: String = code.iter().map(|&letter| char::from(letter)).collect();
-    let Some(line) = currency(language, code) else {
+    let Some(line) = currency(code) else {
         return (code_text, false);
     };
     let mut fields = line.split(';').skip(2);
@@ -542,7 +542,7 @@ pub fn number_parts(options: &NumberOptions, text: &[u8]) -> Parts {
 
 /// The pattern of the unit, for one or for others.
 fn unit_pattern(options: &NumberOptions, is_one: bool) -> Cow<'static, str> {
-    let words = &tables::language(options.language).words;
+    let words = &tables::ENGLISH.words;
     let width = ["short", "narrow", "long"][usize::from(options.unit_display.min(UNIT_LONG))];
     let unit = |place: u8| UNITS.get(usize::from(place).wrapping_sub(1)).copied().unwrap_or("");
     let chosen = |shapes: &'static str| match shapes.split_once('|') {
@@ -639,14 +639,14 @@ fn write_number(
         exponent,
     } = match &value {
         Value::NotANumber => {
-            number.push("nan", symbol(options, const { key("number/nan") }));
+            number.push("nan", symbol(const { key("number/nan") }));
             Finite {
                 digits_end: number.text.len(),
                 ..neither()
             }
         }
         Value::Infinite => {
-            number.push("infinity", symbol(options, const { key("number/infinity") }));
+            number.push("infinity", symbol(const { key("number/infinity") }));
             Finite {
                 digits_end: number.text.len(),
                 ..neither()
@@ -675,15 +675,15 @@ fn write_number(
             _ => false,
         };
     let sign = match (is_negative, is_positive) {
-        (true, _) => ("minusSign", symbol(options, const { key("number/minus") })),
-        (_, true) => ("plusSign", symbol(options, const { key("number/plus") })),
+        (true, _) => ("minusSign", symbol(const { key("number/minus") })),
+        (_, true) => ("plusSign", symbol(const { key("number/plus") })),
         _ => ("literal", ""),
     };
     let is_compact = options.notation == NOTATION_COMPACT;
     let is_compact_percent = is_compact && is_percent_unit(options);
     let percent = if options.style == STYLE_PERCENT || is_compact_percent {
         let kind = if is_compact { "unit" } else { "percentSign" };
-        (kind, symbol(options, const { key("number/percentSign") }))
+        (kind, symbol(const { key("number/percentSign") }))
     } else {
         ("literal", "")
     };
@@ -700,9 +700,9 @@ fn write_number(
     let pattern = match options.style {
         _ if is_compact && (options.style == STYLE_PERCENT || is_compact_percent) => {
             is_named = true;
-            symbol(options, const { key("number/compactPercent") })
+            symbol(const { key("number/compactPercent") })
         }
-        STYLE_PERCENT => symbol(options, const { key("number/percent") }),
+        STYLE_PERCENT => symbol(const { key("number/percent") }),
         STYLE_UNIT => {
             is_named = !is_percent_unit(options);
             unit = unit_pattern(options, is_one_name);
@@ -710,7 +710,6 @@ fn write_number(
         }
         STYLE_CURRENCY => {
             let (text, is_plain) = currency_text(
-                options.language,
                 options.currency,
                 options.currency_display,
                 is_one_name,
@@ -718,17 +717,17 @@ fn write_number(
             currency = text;
             if options.currency_display == CURRENCY_NAME {
                 is_named = true;
-                symbol(options, const { key("number/currencyName") })
+                symbol(const { key("number/currencyName") })
             } else if options.accounting != 0 && is_negative && !is_plain {
-                symbol(options, const { key("number/accounting") })
+                symbol(const { key("number/accounting") })
             } else {
-                symbol(options, const { key("number/currency") })
+                symbol(const { key("number/currency") })
             }
         }
         _ => "{s}{n}",
     };
     let approximately = if is_approximate {
-        symbol(options, const { key("number/approximately") })
+        symbol(const { key("number/approximately") })
     } else {
         ""
     };
@@ -776,7 +775,7 @@ pub fn format_range(options: &NumberOptions, start: &[u8], end: &[u8]) -> Ranged
         range.add(Source::Shared, |out| out.append(&whole));
         return range;
     }
-    let takes_end = symbol(options, const { key("number/rangeCategory") }) == "end";
+    let takes_end = symbol(const { key("number/rangeCategory") }) == "end";
     let plural = Some(takes_end && second.is_one);
     if first.is_one != plural.is_some_and(|is_one| is_one) {
         first = write(start, plural, false);
@@ -790,7 +789,7 @@ pub fn format_range(options: &NumberOptions, start: &[u8], end: &[u8]) -> Ranged
     let has_exponent = matches!(options.notation, NOTATION_SCIENTIFIC | NOTATION_ENGINEERING)
         && !first.identity.is_infinite;
     let is_spaced = has_exponent || (!is_collapsed && affix_length > 0);
-    let dash = symbol(options, const { key("number/range") });
+    let dash = symbol(const { key("number/range") });
     let separator = if is_spaced {
         Cow::Owned(format!(" {dash} "))
     } else {

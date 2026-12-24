@@ -1,9 +1,9 @@
 /// The global `Intl` of ECMA-402, made at its first access. `Collator`, `DateTimeFormat`, `NumberFormat`,
 /// `getCanonicalLocales` and `supportedValuesOf` are here: they read the options as `toLocale…String` and `localeCompare`
-/// do (`intl_format.c`, `collation.c`), and `src/intl` makes the texts. `src/js/internal/intl.ts` has the other classes.
+/// do (`intl_format.c`, `collation.c`), and `src/intl` and `src/icu/lokma` make the texts. `src/js/internal/intl.ts` has the other classes.
 ///
-/// The languages are those of `intl_options_languages`. `resolvedOptions` says `en-US` for every other one, and
-/// `supportedLocalesOf` leaves it out.
+/// The languages are those of ICU's data. `resolvedOptions` says `en-US` for one that is not there, and `supportedLocalesOf`
+/// leaves it out.
 
 #include "../builtins.h"
 #include "intl_options.h"
@@ -17,28 +17,41 @@ typedef enum IntlObjectKind {
 
 /// What an instance is, after its options were read.
 typedef struct IntlObject {
-    char locale[48];
     union {
         IntlFormatNumber number;
         struct {
             IntlFormatDate options;
             int64_t zone;
+            bool is_defaulted;
         } date;
-        uint32_t collation;
+        Collation collation;
     };
 } IntlObject;
 
 _Static_assert(INTL_OBJECT_KINDS == INTL_OPTIONS_CONSTRUCTORS, "intl_options.h keeps a constructor of each kind");
 
-size_t Bun__intlNumberParts(const IntlFormatNumber *options, const uint8_t *text, size_t length, uint8_t *out, size_t capacity);
+size_t Bun__intlNumberParts(const IntlFormatNumber *options, const uint8_t *text, size_t length, bool is_double, uint8_t *out, size_t capacity);
 size_t Bun__intlDateParts(const IntlFormatDate *options, double ms, int64_t zone, uint8_t *out, size_t capacity);
-void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out);
+bool Bun__intlResolvedDate(const IntlFormatDate *options, int64_t zone, IntlFormatDate *out);
+size_t Bun__intlLocaleText(uint32_t locale, uint8_t what, uint8_t *out, size_t capacity);
+size_t Bun__intlCanonicalTag(const uint8_t *tag, size_t length, uint8_t *out, size_t capacity);
+bool Bun__intlIsSupported(const uint8_t *tag, size_t length, bool is_collator);
 size_t Bun__intlZoneName(int64_t zone, uint8_t *out, size_t capacity);
-size_t Bun__intlSupported(bool currencies, uint8_t *out, size_t capacity);
-size_t Bun__intlDisplayName(uint8_t language, const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
+size_t Bun__intlSupported(uint8_t kind, uint8_t *out, size_t capacity);
+/// A text of JavaScript for `Bun__intlAsk`, in UTF-16.
+typedef struct IntlObjectText {
+    const uint16_t *units;
+    size_t length;
+} IntlObjectText;
 
-size_t Bun__intlNumberRange(const IntlFormatNumber *options, const uint8_t *start, size_t start_length, const uint8_t *end, size_t end_length, bool is_parts, uint8_t *out, size_t capacity);
+size_t Bun__intlAsk(uint8_t question, const IntlObjectText *texts, size_t count, uint16_t *out, size_t capacity);
+size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
+
+size_t Bun__intlNumberRange(const IntlFormatNumber *options, const uint8_t *start, size_t start_length, const uint8_t *end, size_t end_length, uint8_t doubles, bool is_parts, uint8_t *out, size_t capacity);
 size_t Bun__intlDateRange(const IntlFormatDate *options, double start, double end, int64_t zone, bool is_parts, uint8_t *out, size_t capacity);
+
+/// What `Bun__intlLocaleText` says of the locale of a format.
+typedef enum { INTL_OBJECT_TAG, INTL_OBJECT_NUMBERING, INTL_OBJECT_CALENDAR } IntlObjectLocaleText;
 
 static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
 
@@ -133,6 +146,16 @@ static bool intl_object_is_decimal(const char *text, size_t length)
     return text == end;
 }
 
+/// Whether a decimal literal that is 0 as a double has another digit than 0: `1e-400`. One with an exponent below -9999 counts
+/// as 0.
+static bool intl_object_is_tiny(const char *text)
+{
+    const char *exponent = strpbrk(text, "eE");
+    size_t length = exponent ? (size_t)(exponent - text) : strlen(text);
+    size_t zeros = strspn(text, "+-0.");
+    return zeros < length && (!exponent || strtol(exponent + 1, NULL, 10) > -10000);
+}
+
 /// `ToIntlMathematicalValue`: a Number, a `BigInt`, or the text of a decimal literal, which keeps all its digits. The
 /// text of a literal with another base gives a `BigInt`.
 static JSValue intl_object_mathematical_value(JSContext *ctx, JSValueConst value)
@@ -159,7 +182,7 @@ static JSValue intl_object_mathematical_value(JSContext *ctx, JSValueConst value
         return JS_EXCEPTION;
     }
     JSValue result;
-    if (number == 0 || isnan(number))
+    if (isnan(number) || (number == 0 && !(intl_object_is_decimal(text, length) && intl_object_is_tiny(text))))
         result = __JS_NewFloat64(number);
     else if (length > 1 && text[0] == '0' && (text[1] | 0x20) >= 'b' && (text[1] | 0x20) != 'e')
         result = JS_StringToBigInt(ctx, js_dup(trimmed));
@@ -189,12 +212,21 @@ static bool intl_object_time(JSContext *ctx, JSValueConst value, double *ms)
     return true;
 }
 
+static bool intl_object_make(JSContext *ctx);
+static LkValue intl_object_give(JSContext *ctx, JSValue value);
+
+#include "intl_temporal.h"
+
 /// What `format`, `compare` and `formatToParts` give. `compare` takes two arguments.
 static JSValue intl_object_apply(JSContext *ctx, const IntlObject *object, IntlObjectKind kind, int argc, JSValueConst *argv, bool is_parts)
 {
     JSValueConst first = argc > 0 ? argv[0] : JS_UNDEFINED;
     JSValue result = JS_EXCEPTION;
     if (kind == INTL_OBJECT_DATE_TIME_FORMAT) {
+        IntlTemporal temporal;
+        int temporal_kind = intl_temporal_kind(ctx, first, &temporal);
+        if (temporal_kind)
+            return intl_temporal_format(ctx, object, temporal_kind, &temporal, is_parts);
         double ms;
         if (!intl_object_time(ctx, first, &ms))
             return JS_EXCEPTION;
@@ -213,7 +245,7 @@ static JSValue intl_object_apply(JSContext *ctx, const IntlObject *object, IntlO
             size_t length;
             const char *digits = intl_format_digits(ctx, value, &length);
             if (digits) {
-                INTL_FORMAT_TEXT(result, Bun__intlNumberParts(&object->number, (const uint8_t *)digits, length, out, capacity));
+                INTL_FORMAT_TEXT(result, Bun__intlNumberParts(&object->number, (const uint8_t *)digits, length, intl_format_is_double(value), out, capacity));
                 JS_FreeCString(ctx, digits);
                 result = intl_object_parts(ctx, result, false);
             }
@@ -226,7 +258,7 @@ static JSValue intl_object_apply(JSContext *ctx, const IntlObject *object, IntlO
         return a;
     JSValue b = JS_ToString(ctx, argc > 1 ? argv[1] : JS_UNDEFINED);
     if (!JS_IsException(b))
-        result = collation_compare(ctx, object->collation, JS_VALUE_GET_STRING(a), JS_VALUE_GET_STRING(b));
+        result = collation_compare(ctx, object->collation.settings, JS_VALUE_GET_STRING(a), JS_VALUE_GET_STRING(b));
     JS_FreeValue(ctx, a);
     JS_FreeValue(ctx, b);
     return result;
@@ -327,7 +359,8 @@ static JSValue intl_object_number_range(JSContext *ctx, const IntlFormatNumber *
         if (!strcmp(digits[0], "NaN") || !strcmp(digits[1], "NaN"))
             JS_ThrowRangeError(ctx, "Passed numbers are out of range");
         else
-            INTL_FORMAT_TEXT(result, Bun__intlNumberRange(options, (const uint8_t *)digits[0], lengths[0], (const uint8_t *)digits[1], lengths[1], is_parts, out, capacity));
+            INTL_FORMAT_TEXT(result, Bun__intlNumberRange(options, (const uint8_t *)digits[0], lengths[0], (const uint8_t *)digits[1], lengths[1],
+                                         intl_format_is_double(values[0]) | intl_format_is_double(values[1]) << 1, is_parts, out, capacity));
     }
     for (int i = 0; i < 2; i++) {
         JS_FreeCString(ctx, digits[i]);
@@ -340,8 +373,12 @@ static JSValue intl_object_number_range(JSContext *ctx, const IntlFormatNumber *
 static JSValue intl_object_date_range(JSContext *ctx, const IntlObject *object, JSValueConst start, JSValueConst end, bool is_parts)
 {
     double times[2];
-    if (JS_ToFloat64(ctx, &times[0], start) || JS_ToFloat64(ctx, &times[1], end))
+    IntlTemporal temporal[2];
+    int kinds[2] = { intl_temporal_kind(ctx, start, &temporal[0]), intl_temporal_kind(ctx, end, &temporal[1]) };
+    if ((!kinds[0] && JS_ToFloat64(ctx, &times[0], start)) || (!kinds[1] && JS_ToFloat64(ctx, &times[1], end)))
         return JS_EXCEPTION;
+    if (kinds[0] || kinds[1])
+        return intl_temporal_range(ctx, object, kinds, temporal, is_parts);
     for (int i = 0; i < 2; i++) {
         if (!(fabs(times[i]) <= 8.64e15))
             return JS_ThrowRangeError(ctx, "Passed date is out of range");
@@ -380,6 +417,13 @@ static bool intl_object_add_number(JSContext *ctx, JSValueConst object, const ch
     return intl_object_add(ctx, object, name, JS_NewInt32(ctx, number));
 }
 
+static bool intl_object_add_locale_text(JSContext *ctx, JSValueConst out_object, const char *name, uint32_t locale, IntlObjectLocaleText what)
+{
+    JSValue text;
+    INTL_FORMAT_TEXT(text, Bun__intlLocaleText(locale, what, out, capacity));
+    return intl_object_add(ctx, out_object, name, text);
+}
+
 static bool intl_object_resolve_number(JSContext *ctx, JSValueConst out, const IntlFormatNumber *options)
 {
     static const char *const styles[] = { "decimal", "percent", "currency", "unit" };
@@ -392,7 +436,7 @@ static bool intl_object_resolve_number(JSContext *ctx, JSValueConst out, const I
     static const char *const unit_displays[] = { "short", "narrow", "long" };
 
     char currency[4] = { options->currency[0], options->currency[1], options->currency[2], 0 };
-    bool is_done = intl_object_add_text(ctx, out, "numberingSystem", "latn")
+    bool is_done = intl_object_add_locale_text(ctx, out, "numberingSystem", options->locale, INTL_OBJECT_NUMBERING)
         && intl_object_add_text(ctx, out, "style", styles[options->style]);
     if (is_done && options->style == INTL_FORMAT_STYLE_CURRENCY)
         is_done = intl_object_add_text(ctx, out, "currency", currency)
@@ -433,16 +477,20 @@ static bool intl_object_resolve_date(JSContext *ctx, JSValueConst out, const Int
     static const char *const texts[] = { NULL, "narrow", "short", "long" };
     static const char *const numbers[] = { NULL, "numeric", "2-digit" };
     static const char *const months[] = { NULL, "numeric", "2-digit", "narrow", "short", "long" };
-    static const char *const zone_names[] = { NULL, "short", "long", "shortOffset", "longOffset" };
+    static const char *const zone_names[] = { NULL, "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric" };
     static const char *const cycles[] = { NULL, "h11", "h12", "h23", "h24" };
     static const char *const styles[] = { NULL, "full", "long", "medium", "short" };
 
     IntlFormatDate fields;
-    Bun__intlResolvedDate(&object->date.options, &fields);
+    if (!Bun__intlResolvedDate(&object->date.options, object->date.zone, &fields)) {
+        intl_format_failed(ctx);
+        return false;
+    }
     JSValue zone;
     INTL_FORMAT_TEXT(zone, Bun__intlZoneName(object->date.zone, out, capacity));
-    bool is_done = intl_object_add_text(ctx, out, "calendar", "gregory")
-        && intl_object_add_text(ctx, out, "numberingSystem", "latn");
+    uint32_t locale = object->date.options.locale;
+    bool is_done = intl_object_add_locale_text(ctx, out, "calendar", locale, INTL_OBJECT_CALENDAR)
+        && intl_object_add_locale_text(ctx, out, "numberingSystem", locale, INTL_OBJECT_NUMBERING);
     if (!is_done) {
         JS_FreeValue(ctx, zone);
         return false;
@@ -473,8 +521,17 @@ static bool intl_object_resolve_date(JSContext *ctx, JSValueConst out, const Int
     return is_done;
 }
 
-static bool intl_object_resolve_collator(JSContext *ctx, JSValueConst out, uint32_t settings)
+/// The collation, `default` for the standard one of the language.
+static bool intl_object_add_collation(JSContext *ctx, JSValueConst out, uint32_t locale)
 {
+    if (!(locale & ~COLLATION_IS_ROOT))
+        return intl_object_add_text(ctx, out, "collation", "default");
+    return intl_object_add_locale_text(ctx, out, "collation", locale, INTL_OBJECT_NUMBERING);
+}
+
+static bool intl_object_resolve_collator(JSContext *ctx, JSValueConst out, const Collation *collation)
+{
+    uint32_t settings = collation->settings;
     const char *sensitivity = settings & COLLATION_CASE_LEVEL ? "case"
         : settings & COLLATION_PRIMARY                        ? "base"
         : settings & COLLATION_SECONDARY                      ? "accent"
@@ -483,7 +540,7 @@ static bool intl_object_resolve_collator(JSContext *ctx, JSValueConst out, uint3
     return intl_object_add_text(ctx, out, "usage", settings & COLLATION_SEARCH ? "search" : "sort")
         && intl_object_add_text(ctx, out, "sensitivity", sensitivity)
         && intl_object_add(ctx, out, "ignorePunctuation", JS_NewBool(ctx, settings & COLLATION_IGNORES_PUNCTUATION))
-        && intl_object_add_text(ctx, out, "collation", "default")
+        && intl_object_add_collation(ctx, out, collation->locale)
         && intl_object_add(ctx, out, "numeric", JS_NewBool(ctx, settings & COLLATION_NUMERIC))
         && intl_object_add_text(ctx, out, "caseFirst", case_first);
 }
@@ -496,11 +553,16 @@ static LkValue intl_object_resolved_options(JSContext *ctx, LkCallFrame *frame, 
         return LK_EMPTY;
     const IntlObject *object = instance->native;
     JSValue out = JS_NewObject(ctx);
-    bool is_done = !JS_IsException(out) && intl_object_add_text(ctx, out, "locale", object->locale);
+    bool is_done = !JS_IsException(out)
+        && intl_object_add_locale_text(ctx, out, "locale",
+            kind == INTL_OBJECT_COLLATOR            ? object->collation.locale
+                : kind == INTL_OBJECT_NUMBER_FORMAT ? object->number.locale
+                                                    : object->date.options.locale,
+            INTL_OBJECT_TAG);
     if (is_done)
         is_done = kind == INTL_OBJECT_NUMBER_FORMAT ? intl_object_resolve_number(ctx, out, &object->number)
             : kind == INTL_OBJECT_DATE_TIME_FORMAT  ? intl_object_resolve_date(ctx, out, object)
-                                                    : intl_object_resolve_collator(ctx, out, object->collation);
+                                                    : intl_object_resolve_collator(ctx, out, &object->collation);
     JS_FreeValue(ctx, wrapper);
     if (!is_done) {
         JS_FreeValue(ctx, out);
@@ -508,67 +570,6 @@ static LkValue intl_object_resolved_options(JSContext *ctx, LkCallFrame *frame, 
     }
     return lk_own(ctx, out);
 }
-
-/// Appends the keyword `-key` or `-key-type` of a resolved locale, with `-u` before the first one.
-static void intl_object_keyword(char locale[48], const char *key, const char *type)
-{
-    size_t length = strlen(locale);
-    snprintf(locale + length, 48 - length, "%s-%s%s%s", strstr(locale, "-u-") ? "" : "-u", key, *type ? "-" : "", type);
-}
-
-/// A request for a language with the region of its own locale gives that locale, one with another region or none the
-/// language alone. A request for a language that is not there gives `en-US`.
-static void intl_object_locale(char locale[48], bool is_found, int language, bool is_home)
-{
-    const char *name = intl_options_languages[is_found ? language : 0][0];
-    const char *region = intl_options_languages[is_found ? language : 0][1];
-    snprintf(locale, 48, !is_found || is_home ? "%s-%s" : "%s", name, region);
-}
-
-static bool intl_object_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options, IntlObject *object)
-{
-    IntlFormatLocale locale = { 0 };
-    if (!intl_format_read_number(ctx, locales, options, &object->number, &locale))
-        return false;
-    intl_object_locale(object->locale, locale.is_found, locale.language, locale.is_home);
-    if (!strcmp(locale.numbering, "latn"))
-        intl_object_keyword(object->locale, "nu", "latn");
-    return true;
-}
-
-static bool intl_object_read_date(JSContext *ctx, JSValueConst locales, JSValueConst options, IntlObject *object)
-{
-    static const char *const cycles[] = { NULL, "h11", "h12", "h23", "h24" };
-    IntlFormatLocale locale = { 0 };
-    if (!intl_format_read_date(ctx, locales, options, INTL_FORMAT_ANY, INTL_FORMAT_DATE, &object->date.options, &object->date.zone, &locale))
-        return false;
-    intl_object_locale(object->locale, locale.is_found, locale.language, locale.is_home);
-    if (!strcmp(locale.calendar, "gregory"))
-        intl_object_keyword(object->locale, "ca", "gregory");
-    if (locale.hour_cycle && !locale.has_hour12 && object->date.options.hour_cycle == locale.hour_cycle)
-        intl_object_keyword(object->locale, "hc", cycles[locale.hour_cycle]);
-    if (!strcmp(locale.numbering, "latn"))
-        intl_object_keyword(object->locale, "nu", "latn");
-    return true;
-}
-
-static bool intl_object_read_collator(JSContext *ctx, JSValueConst locales, JSValueConst options, IntlObject *object)
-{
-    CollationLocale locale;
-    if (!collation_read_locales(ctx, locales, &locale) || !collation_read_options(ctx, options, &locale, &object->collation))
-        return false;
-    int language = locale.is_found ? intl_options_language(locale.language) : -1;
-    intl_object_locale(object->locale, language >= 0, language, language == 0 && locale.is_home);
-    int case_first = object->collation & (COLLATION_UPPER_FIRST | COLLATION_LOWER_FIRST);
-    if (locale.case_first >= 0 && locale.case_first == case_first)
-        intl_object_keyword(object->locale, "kf", case_first == COLLATION_UPPER_FIRST ? "upper" : case_first ? "lower" : "false");
-    bool numeric = object->collation & COLLATION_NUMERIC;
-    if (locale.numeric >= 0 && locale.numeric == numeric)
-        intl_object_keyword(object->locale, "kn", numeric ? "" : "false");
-    return true;
-}
-
-static bool intl_object_make(JSContext *ctx);
 
 /// `new Intl.X(locales, options)`. A format that is called without `new` on an object of its class stays on it.
 static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObjectKind kind)
@@ -592,15 +593,18 @@ static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObj
             return LK_EMPTY;
     }
     JSValue instance = JS_EXCEPTION;
+    IntlFormatRead read = { 0 };
     IntlObject *object = calloc(1, sizeof(*object));
     if (!object)
         JS_ThrowOutOfMemory(ctx);
     else {
         JSValue locales = frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED;
         JSValue options = frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED;
-        bool is_read = kind == INTL_OBJECT_NUMBER_FORMAT ? intl_object_read_number(ctx, locales, options, object)
-            : kind == INTL_OBJECT_DATE_TIME_FORMAT       ? intl_object_read_date(ctx, locales, options, object)
-                                                         : intl_object_read_collator(ctx, locales, options, object);
+        bool is_read = kind == INTL_OBJECT_NUMBER_FORMAT ? intl_format_read_number(ctx, locales, options, &object->number)
+            : kind == INTL_OBJECT_DATE_TIME_FORMAT       ? intl_format_read_date(ctx, locales, options, INTL_FORMAT_ANY, INTL_FORMAT_DATE, &object->date.options, &object->date.zone, &read)
+                                                         : collation_read(ctx, locales, options, &object->collation);
+        if (is_read && kind == INTL_OBJECT_DATE_TIME_FORMAT)
+            object->date.is_defaulted = read.is_defaulted;
         if (is_read)
             instance = lk_instance_create(ctx, intl_object_class(ctx, kind), prototype, object);
         if (JS_IsException(instance))
@@ -656,7 +660,13 @@ INTL_OBJECT_METHOD(intl_object_number_options, intl_object_resolved_options, INT
 static const char intl_object_regions[] = " bu>MM dd>DE fx>FR tp>TL yd>YE zr>CD ";
 static const char intl_object_types[] =
     " ca:islamicc>islamic-civil ca:ethiopic-amete-alem>ethioaa ks:primary>level1 ks:tertiary>level3"
-    " ms:imperial>uksystem tz:cnckg>cnsha tz:eire>iedub tz:est>papty tz:gmt0>gmt tz:uct>utc tz:zulu>utc ";
+    " ms:imperial>uksystem tz:cnckg>cnsha tz:eire>iedub tz:est>papty tz:gmt0>gmt tz:uaozh>uaiev tz:uauzh>uaiev"
+    " tz:uct>utc tz:zulu>utc ";
+/// A language that has a successor together with its variant, or a sign language together with its region.
+static const char intl_object_combined[] =
+    " art-lojban>jbo hy-arevela>hy hy-arevmda>hyw zh-guoyu>cmn zh-hakka>hak zh-xiang>hsn sgn-br>bzs sgn-co>csn"
+    " sgn-de>gsg sgn-dk>dsl sgn-es>ssp sgn-fr>fsl sgn-gb>bfi sgn-gr>gss sgn-ie>isg sgn-it>ise sgn-jp>jsl"
+    " sgn-mx>mfs sgn-ni>ncs sgn-nl>dse sgn-no>nsl sgn-pt>psr sgn-se>swl sgn-us>ase sgn-za>sfs ";
 
 typedef struct IntlObjectSubtag {
     const char *start;
@@ -715,8 +725,7 @@ static void intl_object_write_keyword(DynBuf *out, const IntlObjectSubtag *keywo
         type = successor;
         length = successor_length;
     }
-    bool is_flag = keyword->start[0] == 'k' && strchr("bchkn", keyword->start[1]);
-    if ((length == 4 && !memcmp(type, "true", 4)) || (is_flag && length == 3 && !memcmp(type, "yes", 3)))
+    if ((length == 4 && !memcmp(type, "true", 4)) || (length == 3 && !memcmp(type, "yes", 3)))
         length = 0;
     intl_object_write(out, keyword->start, 2);
     if (length)
@@ -731,7 +740,7 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
     for (size_t i = 0; i <= length; i++)
         count += i == length || tag[i] == '-';
     IntlObjectSubtag *subtags = malloc(count * sizeof(*subtags));
-    IntlObjectExtension *extensions = malloc(count * sizeof(*extensions));
+    IntlObjectExtension *extensions = malloc((count + 2) * sizeof(*extensions));
     bool is_done = subtags && extensions;
     if (!is_done)
         goto end;
@@ -744,7 +753,18 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
     size_t i = 0;
     IntlObjectSubtag language = subtags[i++];
     size_t successor_length;
-    const char *successor = intl_object_successor(intl_options_language_aliases, "", language.start, language.length, &successor_length);
+    const char *successor = NULL;
+    if (count > 1) {
+        bool is_sign = language.length == 3 && !memcmp(language.start, "sgn", 3) && subtags[1].length == 2;
+        bool is_variant = subtags[1].length >= 5 && (count == 2 || subtags[2].length == 1);
+        if (is_sign || is_variant) {
+            size_t both = subtags[1].start + subtags[1].length - language.start;
+            successor = intl_object_successor(intl_object_combined, "", language.start, both, &successor_length);
+            i += successor != NULL;
+        }
+    }
+    if (!successor)
+        successor = intl_object_successor(intl_options_language_aliases, "", language.start, language.length, &successor_length);
     if (successor)
         language = (IntlObjectSubtag){ successor, successor_length };
     intl_object_write(out, language.start, language.length);
@@ -767,10 +787,12 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
     while (i < count && subtags[i].length > 1)
         i++;
     qsort(subtags + first_variant, i - first_variant, sizeof(*subtags), intl_object_compare_text);
-    for (size_t v = first_variant; v < i; v++)
+    bool is_posix = i - first_variant == 1 && subtags[first_variant].length == 5 && !memcmp(subtags[first_variant].start, "posix", 5);
+    for (size_t v = first_variant + is_posix; v < i; v++)
         intl_object_write(out, subtags[v].start, subtags[v].length);
 
     size_t extension_count = 0;
+    bool has_unicode = false;
     while (i < count && subtags[i].start[0] != 'x') {
         size_t first = i++;
         while (i < count && subtags[i].length > 1)
@@ -780,7 +802,10 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
             .text = { subtags[first].start, (size_t)(subtags[i - 1].start + subtags[i - 1].length - subtags[first].start) },
             .key = { subtags[first].start[0] },
         };
+        has_unicode |= subtags[first].start[0] == 'u';
     }
+    if (is_posix && !has_unicode)
+        extensions[extension_count++] = (IntlObjectExtension){ .text = { "u-va-posix", 10 }, .key = { 'u' } };
     qsort(extensions, extension_count, sizeof(*extensions), intl_object_compare_extension);
     for (size_t e = 0; e < extension_count; e++) {
         IntlObjectSubtag text = extensions[e].text;
@@ -805,6 +830,11 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
                 attributes[attribute_count++] = (IntlObjectSubtag){ start, size };
             start += size + 1;
         }
+        bool has_variant_type = false;
+        for (size_t k = 0; k < keyword_count; k++)
+            has_variant_type |= !strcmp(keywords[k].key, "va");
+        if (is_posix && !has_variant_type)
+            keywords[keyword_count++] = (IntlObjectExtension){ .text = { "va-posix", 8 }, .key = { 'v', 'a' } };
         qsort(attributes, attribute_count, sizeof(*attributes), intl_object_compare_text);
         for (size_t a = 0; a < attribute_count; a++)
             if (!a || intl_object_compare_text(&attributes[a], &attributes[a - 1]))
@@ -827,22 +857,53 @@ typedef struct IntlObjectList {
     JSValue array;
     uint32_t length;
     bool is_supported_only;
+    /// Whether what is supported are the locales of `Collator`, which are fewer.
+    bool is_collator;
     bool has_failed;
 } IntlObjectList;
 
-/// Adds the canonical form of a tag to the list, once.
-static void intl_object_list_tag(void *opaque, const IntlOptionsTag *tag)
+/// Whether the canonical form of a tag is one of the rare ones that only ICU knows: variants that ICU keeps in the private part,
+/// variants with a successor, and tags that are too long for it.
+static bool intl_object_is_rare(const char *tag, size_t length)
 {
-    IntlObjectList *list = opaque;
-    JSContext *ctx = list->ctx;
-    if (list->has_failed || (list->is_supported_only && intl_options_language(tag->language) < 0))
-        return;
+    return length > 100 || strstr(tag, "-lvariant") || strstr(tag, "-heploc") || strstr(tag, "-posix");
+}
+
+static JSValue intl_object_canonical_text(JSContext *ctx, const IntlOptionsTag *tag)
+{
+    if (intl_object_is_rare(tag->text, tag->length)) {
+        size_t capacity = 2 * tag->length + 64;
+        char *out = js_malloc(ctx, capacity);
+        size_t length = out ? Bun__intlCanonicalTag((const uint8_t *)tag->text, tag->length, (uint8_t *)out, capacity) : 0;
+        JSValue text = !out ? JS_EXCEPTION
+            : !length       ? JS_ThrowRangeError(ctx, "invalid language tag: %s", tag->text)
+            : length > capacity ? JS_UNDEFINED
+                                : JS_NewStringLen(ctx, out, length);
+        js_free(ctx, out);
+        if (!JS_IsUndefined(text))
+            return text;
+    }
     DynBuf buffer;
     js_dbuf_init(ctx, &buffer);
     JSValue text = intl_object_canonicalize(tag->text, tag->length, &buffer)
         ? JS_NewStringLen(ctx, (const char *)buffer.buf, buffer.size)
         : JS_ThrowOutOfMemory(ctx);
     dbuf_free(&buffer);
+    return text;
+}
+
+/// Adds the canonical form of a tag to the list, once.
+static void intl_object_list_tag(void *opaque, const IntlOptionsTag *tag)
+{
+    IntlObjectList *list = opaque;
+    JSContext *ctx = list->ctx;
+    if (list->has_failed)
+        return;
+    if (list->is_supported_only && !Bun__intlIsSupported((const uint8_t *)tag->text, tag->length, list->is_collator)) {
+        list->has_failed = intl_options_throw_left_out(ctx);
+        return;
+    }
+    JSValue text = intl_object_canonical_text(ctx, tag);
     bool is_there = false;
     for (uint32_t i = 0; !is_there && i < list->length && !JS_IsException(text); i++) {
         JSValue other = JS_GetPropertyUint32(ctx, list->array, i);
@@ -855,9 +916,9 @@ static void intl_object_list_tag(void *opaque, const IntlOptionsTag *tag)
         list->has_failed = true;
 }
 
-static LkValue intl_object_locale_list(JSContext *ctx, JSValueConst locales, bool is_supported_only)
+static LkValue intl_object_locale_list(JSContext *ctx, JSValueConst locales, bool is_supported_only, bool is_collator)
 {
-    IntlObjectList list = { .ctx = ctx, .array = JS_NewArray(ctx), .is_supported_only = is_supported_only };
+    IntlObjectList list = { .ctx = ctx, .array = JS_NewArray(ctx), .is_supported_only = is_supported_only, .is_collator = is_collator };
     if (JS_IsException(list.array))
         return LK_EMPTY;
     if (!intl_options_read_locales(ctx, locales, intl_object_list_tag, &list) || list.has_failed) {
@@ -869,13 +930,13 @@ static LkValue intl_object_locale_list(JSContext *ctx, JSValueConst locales, boo
 
 static LkValue intl_object_get_canonical_locales(JSContext *ctx, LkCallFrame *frame)
 {
-    return intl_object_locale_list(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, false);
+    return intl_object_locale_list(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, false, false);
 }
 
-static LkValue intl_object_supported_locales_of(JSContext *ctx, LkCallFrame *frame)
+static LkValue intl_object_supported_locales(JSContext *ctx, LkCallFrame *frame, bool is_collator)
 {
     static const char *const matchers[] = { "lookup", "best fit" };
-    LkValue list = intl_object_locale_list(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, true);
+    LkValue list = intl_object_locale_list(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, true, is_collator);
     JSValue options = frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED;
     if (list == LK_EMPTY || JS_IsUndefined(options))
         return list;
@@ -887,20 +948,32 @@ static LkValue intl_object_supported_locales_of(JSContext *ctx, LkCallFrame *fra
     return matcher == -2 ? LK_EMPTY : list;
 }
 
+static LkValue intl_object_supported_locales_of(JSContext *ctx, LkCallFrame *frame)
+{
+    return intl_object_supported_locales(ctx, frame, false);
+}
+
+static LkValue intl_object_supported_collators_of(JSContext *ctx, LkCallFrame *frame)
+{
+    return intl_object_supported_locales(ctx, frame, true);
+}
+
 static LkValue intl_object_supported_values_of(JSContext *ctx, LkCallFrame *frame)
 {
-    static const char latn[] = "latn", gregory[] = "gregory";
+    static const char *const kinds[] = { "timeZone", "currency", "calendar", "numberingSystem", "collation" };
     size_t length;
     const char *key = intl_options_to_utf8(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, &length);
     if (!key)
         return LK_EMPTY;
     JSValue result = JS_EXCEPTION;
-    bool is_currency = !strcmp(key, "currency");
+    size_t kind = 0;
+    while (kind < countof(kinds) && strcmp(key, kinds[kind]))
+        kind++;
     if (strlen(key) != length)
         JS_ThrowRangeError(ctx, "Unknown key for Intl.supportedValuesOf");
-    else if (is_currency || !strcmp(key, "timeZone")) {
+    else if (kind < countof(kinds)) {
         JSValue list;
-        INTL_FORMAT_TEXT(list, Bun__intlSupported(is_currency, out, capacity));
+        INTL_FORMAT_TEXT(list, Bun__intlSupported(kind, out, capacity));
         size_t size;
         const char *text = JS_IsException(list) ? NULL : JS_ToCStringLen(ctx, &size, list);
         JS_FreeValue(ctx, list);
@@ -908,11 +981,7 @@ static LkValue intl_object_supported_values_of(JSContext *ctx, LkCallFrame *fram
             result = intl_object_split(ctx, text, size, 0);
             JS_FreeCString(ctx, text);
         }
-    } else if (!strcmp(key, "calendar"))
-        result = intl_object_split(ctx, gregory, sizeof(gregory), 0);
-    else if (!strcmp(key, "numberingSystem"))
-        result = intl_object_split(ctx, latn, sizeof(latn), 0);
-    else if (!strcmp(key, "collation"))
+    }else if (!strcmp(key, "collation"))
         result = JS_NewArray(ctx);
     else if (!strcmp(key, "unit"))
         result = intl_object_split(ctx, intl_format_units + 1, strlen(intl_format_units + 1), ' ');
@@ -1006,7 +1075,8 @@ static bool intl_object_define_constructor(JSContext *ctx, JSValueConst intl, In
     IntlOptionsRealm *realm = intl_options_realm(ctx);
     JSValue prototype = JS_NewObject(ctx);
     JSValue constructor = lk_new_host_function(ctx, intl_object_names[kind], 0, entry->function, true);
-    JSValue supported = lk_new_host_function(ctx, "supportedLocalesOf", 1, intl_object_supported_locales_of, false);
+    JSValue supported = lk_new_host_function(ctx, "supportedLocalesOf", 1,
+        kind == INTL_OBJECT_COLLATOR ? intl_object_supported_collators_of : intl_object_supported_locales_of, false);
     bool is_done = !JS_IsException(prototype) && !JS_IsException(constructor) && !JS_IsException(supported)
         && JS_DefinePropertyValueStr(ctx, constructor, "supportedLocalesOf", js_dup(supported), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0
         && JS_DefinePropertyValue(ctx, constructor, JS_ATOM_prototype, js_dup(prototype), 0) >= 0
@@ -1024,22 +1094,57 @@ static bool intl_object_define_constructor(JSContext *ctx, JSValueConst intl, In
     return is_done;
 }
 
-/// `(language, key)`: the name under a key of `bun_intl::names` in a language, `undefined` if there is none.
+/// `(language, key)`: the English name under a key of `bun_intl::names`, `undefined` if there is none.
 static LkValue intl_object_display_name(JSContext *ctx, LkCallFrame *frame)
 {
-    size_t length, code_length;
-    const char *code = intl_options_to_utf8(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, &code_length);
-    if (!code)
-        return LK_EMPTY;
-    int language = intl_options_language(code);
-    JS_FreeCString(ctx, code);
+    size_t length;
     const char *key = intl_options_to_utf8(ctx, frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED, &length);
     if (!key)
         return LK_EMPTY;
     uint8_t name[512];
-    size_t size = Bun__intlDisplayName(language < 0 ? 0 : language, (const uint8_t *)key, length, name, sizeof(name));
+    size_t size = Bun__intlDisplayName((const uint8_t *)key, length, name, sizeof(name));
     JS_FreeCString(ctx, key);
     return size > sizeof(name) ? LK_UNDEFINED : intl_object_give(ctx, JS_NewStringLen(ctx, (const char *)name, size));
+}
+
+/// `(question, ...texts)`: what `src/icu/lokma/ask.rs` answers, a text, or `undefined` if ICU could not say it.
+static LkValue intl_object_ask(JSContext *ctx, LkCallFrame *frame)
+{
+    int32_t question;
+    size_t count = frame->argc > 1 ? frame->argc - 1 : 0;
+    if (JS_ToInt32(ctx, &question, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED))
+        return LK_EMPTY;
+    IntlObjectText *texts = js_mallocz(ctx, (count + 1) * sizeof(*texts));
+    JSValue result = texts ? JS_UNDEFINED : JS_EXCEPTION;
+    for (size_t i = 0; i < count && JS_IsUndefined(result); i++) {
+        texts[i].units = JS_ToCStringLenUTF16(ctx, &texts[i].length, lk_decode(frame->argv[i + 1]));
+        if (!texts[i].units)
+            result = JS_EXCEPTION;
+    }
+    if (JS_IsUndefined(result)) {
+        uint16_t small[256];
+        uint16_t *out = small;
+        size_t capacity = countof(small);
+        size_t needed = Bun__intlAsk(question, texts, count, out, capacity);
+        if (needed != SIZE_MAX && needed > capacity) {
+            capacity = needed;
+            out = js_malloc(ctx, capacity * sizeof(*out));
+            if (out)
+                needed = Bun__intlAsk(question, texts, count, out, capacity);
+        }
+        if (!out)
+            result = JS_EXCEPTION;
+        else if (needed != SIZE_MAX)
+            result = JS_NewStringUTF16(ctx, out, needed);
+        else if (intl_options_throw_left_out(ctx))
+            result = JS_EXCEPTION;
+        if (out != small)
+            js_free(ctx, out);
+    }
+    for (size_t i = 0; texts && i < count; i++)
+        JS_FreeCStringUTF16(ctx, texts[i].units);
+    js_free(ctx, texts);
+    return intl_object_give(ctx, result);
 }
 
 /// `(locale, tag)`: keeps the tag of an `Intl.Locale` where a list of locales of every realm finds it.
@@ -1086,8 +1191,9 @@ static bool intl_object_define_classes(JSContext *ctx, JSValueConst intl)
         js_dup(intl),
         lk_new_host_function(ctx, "displayName", 2, intl_object_display_name, false),
         lk_new_host_function(ctx, "brand", 2, intl_object_brand, false),
+        lk_new_host_function(ctx, "ask", 1, intl_object_ask, false),
     };
-    JSValue result = JS_IsException(arguments[1]) || JS_IsException(arguments[2])
+    JSValue result = JS_IsException(arguments[1]) || JS_IsException(arguments[2]) || JS_IsException(arguments[3])
         ? JS_EXCEPTION
         : JS_Call(ctx, lk_decode(module), JS_UNDEFINED, countof(arguments), vc(arguments));
     for (size_t i = 0; i < countof(arguments); i++)
@@ -1103,6 +1209,7 @@ static bool intl_object_make(JSContext *ctx)
     IntlOptionsRealm *realm = intl_options_realm(ctx);
     if (!realm->is_made) {
         realm->object = JS_UNDEFINED;
+        realm->duration_format = JS_UNDEFINED;
         for (int i = 0; i < INTL_OBJECT_KINDS; i++)
             realm->constructors[i] = JS_UNDEFINED;
         realm->fallback = JS_NewSymbol(ctx, "IntlLegacyConstructedSymbol", false);
@@ -1119,6 +1226,12 @@ static bool intl_object_make(JSContext *ctx)
     for (int i = 0; is_done && i < INTL_OBJECT_KINDS; i++)
         is_done = intl_object_define_constructor(ctx, intl, i);
     is_done = is_done && intl_object_define_classes(ctx, intl) && intl_object_define_tag(ctx, intl, "Intl");
+    if (is_done) {
+        JSValue duration_format = JS_GetPropertyStr(ctx, intl, "DurationFormat");
+        is_done = !JS_IsException(duration_format);
+        if (is_done)
+            realm->duration_format = duration_format;
+    }
     if (is_done)
         realm->object = intl;
     else

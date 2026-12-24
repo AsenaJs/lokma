@@ -587,7 +587,7 @@ enum { PROCESS_NODE_API_VERSION = 10 };
 #define PROCESS_STRINGIFY_VALUE(value) #value
 #define PROCESS_STRINGIFY(value) PROCESS_STRINGIFY_VALUE(value)
 
-/// Without `webkit`, `icu` and `unicode`: neither WebKit nor ICU is in the executable. `zig` is the commit that the
+/// Without `webkit`, which is not in the executable. `icu` is the version of its data and of `src/icu`. `zig` is the commit that the
 /// runtime was ported from. `jit` is there where the JIT is built, and `off` if LOKMA_JIT=0 or the system does not let it work.
 static LkValue process_versions(JSContext *ctx)
 {
@@ -617,6 +617,8 @@ static LkValue process_versions(JSContext *ctx)
         PROCESS_TEXT("v8", Bun__reported_node_v8_version),
         PROCESS_TEXT("uv", process_libuv_version),
         PROCESS_TEXT("napi", node_api),
+        PROCESS_TEXT("icu", "79.1"),
+        PROCESS_TEXT("unicode", "18.0"),
         PROCESS_TEXT("sqlite", Bun__sqlite3_version()),
         PROCESS_TEXT("typescript", Bun__typescript_version()),
         PROCESS_TEXT("modules", Bun__reported_node_abi_version),

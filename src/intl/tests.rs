@@ -3,7 +3,7 @@
 use crate::date::{DateOptions, date_parts, date_range, format_date, resolved};
 use crate::names::display_name;
 use crate::number::*;
-use crate::tables::{KEYS, LANGUAGES};
+use crate::tables::{ENGLISH, KEYS};
 use crate::zone::{NAME_LONG, NAME_LONG_OFFSET, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, date_string_zone_name};
 
 fn decimal() -> NumberOptions {
@@ -25,21 +25,20 @@ fn decimal() -> NumberOptions {
         maximum_significant: 0,
         currency: *b"\0\0\0",
         rounding_increment: 1,
-        language: 0,
+        locale: 0,
         unit_display: UNIT_SHORT,
         unit: 0,
         per_unit: 0,
     }
 }
 
-fn unit(name: &str, per: &str, unit_display: u8, language: u8) -> NumberOptions {
+fn unit(name: &str, per: &str, unit_display: u8) -> NumberOptions {
     let place = |name: &str| UNITS.iter().position(|&unit| unit == name).map_or(0, |at| at as u8 + 1);
     NumberOptions {
         style: STYLE_UNIT,
         unit: place(name),
         per_unit: place(per),
         unit_display,
-        language,
         ..decimal()
     }
 }
@@ -50,28 +49,21 @@ fn range(options: NumberOptions, start: &str, end: &str) -> String {
 
 #[test]
 fn units_and_compound_units() {
-    assert_eq!(number(unit("kilometer", "hour", UNIT_LONG, 0), "1"), "1 kilometer per hour");
-    assert_eq!(number(unit("kilometer", "hour", UNIT_NARROW, 0), "-2.5"), "-2.5km/h");
-    assert_eq!(number(unit("acre", "day", UNIT_SHORT, 0), "5"), "5 ac/d");
-    assert_eq!(number(unit("celsius", "", UNIT_SHORT, 1), "1"), "1 °C");
-    assert_eq!(number(unit("celsius", "", UNIT_SHORT, 1), "-2.5"), "-2,5°C");
-    assert_eq!(number(unit("percent", "", UNIT_LONG, 1), "-2.5"), "yüzde -2,5");
+    assert_eq!(number(unit("kilometer", "hour", UNIT_LONG), "1"), "1 kilometer per hour");
+    assert_eq!(number(unit("kilometer", "hour", UNIT_NARROW), "-2.5"), "-2.5km/h");
+    assert_eq!(number(unit("acre", "day", UNIT_SHORT), "5"), "5 ac/d");
 }
 
 #[test]
 fn a_unit_in_its_parts() {
     let parts = |options: NumberOptions, text: &str| number_parts(&options, text.as_bytes()).into_list();
     assert_eq!(
-        parts(unit("meter", "", UNIT_LONG, 0), "-2"),
+        parts(unit("meter", "", UNIT_LONG), "-2"),
         list("minusSign|-|integer|2|literal| |unit|meters|")
     );
-    assert_eq!(parts(unit("meter", "", UNIT_NARROW, 0), "2"), list("integer|2|unit|m|"));
+    assert_eq!(parts(unit("meter", "", UNIT_NARROW), "2"), list("integer|2|unit|m|"));
     assert_eq!(
-        parts(unit("percent", "", UNIT_LONG, 1), "-2"),
-        list("unit|yüzde|literal| |minusSign|-|integer|2|")
-    );
-    assert_eq!(
-        format_range(&unit("celsius", "", UNIT_LONG, 0), b"2", b"3").into_list(),
+        format_range(&unit("celsius", "", UNIT_LONG), b"2", b"3").into_list(),
         list("integer|2|startRange|literal|–|shared|integer|3|endRange|literal| |shared|unit|degrees Celsius|shared|")
     );
 }
@@ -87,9 +79,8 @@ fn ranges_of_numbers() {
         (dollars(), "-5", "-3", "-$5.00–3.00"),
         (compact(), "500", "1500", "500–1.5K"),
         (compact(), "1500", "500", "1.5K – 500"),
-        (unit("liter", "", UNIT_LONG, 0), "0", "1", "0–1 liters"),
-        (unit("liter", "", UNIT_LONG, 0), "1", "1", "~1 liter"),
-        (unit("celsius", "", UNIT_SHORT, 1), "0", "1", "0–1 °C"),
+        (unit("liter", "", UNIT_LONG), "0", "1", "0–1 liters"),
+        (unit("liter", "", UNIT_LONG), "1", "1", "~1 liter"),
     ] {
         assert_eq!(range(options, start, end), expected, "{start} {end}");
     }
@@ -460,17 +451,16 @@ fn the_space_after_a_currency_is_the_first_number_s() {
 
 #[test]
 fn a_compact_percent_unit_is_not_a_sign() {
-    let percent = |language| NumberOptions {
+    let percent = NumberOptions {
         notation: NOTATION_COMPACT,
         grouping: GROUPING_MIN2,
         digits: DIGITS_MORE_PRECISION,
         maximum_fraction: 0,
         minimum_significant: 1,
         maximum_significant: 2,
-        ..unit("percent", "", UNIT_SHORT, language)
+        ..unit("percent", "", UNIT_SHORT)
     };
-    assert_eq!(range(percent(0), "3", "5"), "3–5%");
-    assert_eq!(range(percent(1), "3", "5"), "%3–5");
+    assert_eq!(range(percent, "3", "5"), "3–5%");
 }
 
 #[test]
@@ -665,71 +655,17 @@ fn the_name_of_a_zone_next_to_what_stands_in_brackets() {
 
 #[test]
 fn english_names() {
-    assert_eq!(display_name(0, b"region;US"), Some("United States"));
-    assert_eq!(display_name(0, b"language;en-US"), Some("American English"));
-    assert_eq!(display_name(0, b"short/region;US"), Some("US"));
-    assert_eq!(display_name(0, b"calendar;islamic"), Some("Hijri Calendar"));
-    assert_eq!(display_name(0, b"region;QQ"), None);
-    assert_eq!(display_name(0, b"region"), None);
-}
-
-const TURKISH: u8 = 1;
-
-#[test]
-fn turkish_numbers() {
-    let turkish = NumberOptions { language: TURKISH, ..decimal() };
-    assert_eq!(number(turkish, "-1234567.891"), "-1.234.567,891");
-    assert_eq!(number(NumberOptions { style: STYLE_PERCENT, maximum_fraction: 0, ..turkish }, "-0.25"), "-%25");
-    let lira = NumberOptions {
-        style: STYLE_CURRENCY,
-        minimum_fraction: 2,
-        maximum_fraction: 2,
-        currency: *b"TRY",
-        ..turkish
-    };
-    assert_eq!(number(lira, "1234.5"), "₺1.234,50");
-    assert_eq!(number(NumberOptions { accounting: 1, ..lira }, "-5"), "-₺5,00");
-    let dollar = NumberOptions { currency: *b"USD", accounting: 1, ..lira };
-    assert_eq!(number(dollar, "-5"), "($5,00)");
-    let short = NumberOptions { language: TURKISH, ..compact() };
-    assert_eq!(number(short, "1500"), "1,5\u{a0}B");
-    assert_eq!(number(NumberOptions { compact_long: 1, ..short }, "2000000"), "2 milyon");
+    assert_eq!(display_name(b"region;US"), Some("United States"));
+    assert_eq!(display_name(b"language;en-US"), Some("American English"));
+    assert_eq!(display_name(b"short/region;US"), Some("US"));
+    assert_eq!(display_name(b"calendar;islamic"), Some("Hijri Calendar"));
+    assert_eq!(display_name(b"region;QQ"), None);
+    assert_eq!(display_name(b"region"), None);
 }
 
 #[test]
-fn turkish_dates_and_zones() {
-    let styled = DateOptions {
-        date_style: 1,
-        time_style: 3,
-        language: TURKISH,
-        ..DateOptions::default()
-    };
-    let istanbul = ZoneAt { name: b"Europe/Istanbul", offset: 10800, is_summer: false };
-    assert_eq!(format_date(&styled, 1_704_423_849_000.0, &istanbul), "5 Ocak 2024 Cuma 06:04:09");
-    let named = DateOptions {
-        hour: 1,
-        zone_name: NAME_LONG,
-        language: TURKISH,
-        ..DateOptions::default()
-    };
-    assert_eq!(format_date(&named, 1_704_423_849_000.0, &istanbul), "06 Türkiye Standart Saati");
-    let short = DateOptions { zone_name: NAME_SHORT, ..named };
-    assert_eq!(format_date(&short, 1_704_423_849_000.0, &istanbul), "06 TSİ");
-}
-
-#[test]
-fn turkish_letters_have_their_own_places() {
-    let key = |text: &str| crate::collation::key(TURKISH, &text.encode_utf16().collect::<Vec<u16>>());
-    assert_eq!(key("çı"), Some("c\u{ffff}h\u{ffff}".encode_utf16().collect()));
-    assert_eq!(key("I\u{307}I"), Some("IH\u{ffff}".encode_utf16().collect()));
-    assert_eq!(crate::collation::key(0, &[0x63]), None);
-}
-
-#[test]
-fn every_language_has_a_line_for_every_key() {
-    for (index, language) in LANGUAGES.iter().enumerate() {
-        for name in KEYS {
-            assert!(language.words.value(name.as_bytes()).is_some(), "language {index}: {name}");
-        }
+fn there_is_a_line_for_every_key() {
+    for name in KEYS {
+        assert!(ENGLISH.words.value(name.as_bytes()).is_some(), "{name}");
     }
 }

@@ -1,6 +1,6 @@
 /**
  * Writes the tables of `data/` from what the stock `bun` of the machine says. Run it with `bun src/intl/generate.ts`.
- * A language is an entry of `languages` here, of `LANGUAGES` in `tables.rs` and of `intl_options_languages`.
+ * It is English alone: `src/icu` formats every other language.
  * It needs `zdump` and the zone files of the system. `README.md` has the formats.
  */
 import { execFileSync } from "node:child_process";
@@ -37,16 +37,12 @@ function writeZones(lines: string[]) {
 
 const probe = new Date(Date.UTC(2024, 0, 5, 3, 4, 9, 7));
 
-/** What cannot be asked of the stock `bun`: the plural rules of CLDR and the letters that a language orders on their own. */
+/** What cannot be asked of the stock `bun`: the plural rules of CLDR. */
 type Language = {
   code: string;
   tag: string;
   plural: { cardinal: [string, string][]; ordinal: [string, string][] };
-  /** A letter, and the letters of the root order that it sorts like, followed by `\uffff` if it comes after all of them. */
-  collation: [string, string][];
 };
-
-const after = "\uffff";
 
 const languages: Language[] = [
   {
@@ -64,33 +60,6 @@ const languages: Language[] = [
         ["other", ""],
       ],
     },
-    collation: [],
-  },
-  {
-    code: "tr",
-    tag: "tr-TR",
-    plural: {
-      cardinal: [
-        ["one", "^0*1([.]0+)?(E0)?$"],
-        ["other", ""],
-      ],
-      ordinal: [["other", ""]],
-    },
-    collation: [
-      ["ç", "c" + after],
-      ["Ç", "C" + after],
-      ["ğ", "g" + after],
-      ["Ğ", "G" + after],
-      ["ı", "h" + after],
-      ["I", "H" + after],
-      ["İ", "I"],
-      ["ö", "o" + after],
-      ["Ö", "O" + after],
-      ["ş", "s" + after],
-      ["Ş", "S" + after],
-      ["ü", "u" + after],
-      ["Ü", "U" + after],
-    ],
   },
 ];
 
@@ -262,11 +231,11 @@ function mistakes(all: Sample[], isSummer: (sample: Sample) => boolean): number 
  * The line of a zone in the table. Some zone files call the winter "summer time", with a negative saving. Where the
  * offset tells the two names apart better than the flag does, the line carries the offset of summer time.
  */
-function zoneLine(zone: string, others: Map<string, string[]>): string {
+function zoneLine(zone: string): string {
   process.env.TZ = zone;
   const all = samples(zone);
-  const part = (timeZoneName: "short" | "long", time: number, tag = "en-US") =>
-    new Intl.DateTimeFormat(tag, { timeZone: zone, hour: "numeric", timeZoneName })
+  const part = (timeZoneName: "short" | "long", time: number) =>
+    new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", timeZoneName })
       .formatToParts(time)
       .find(found => found.type === "timeZoneName")!.value;
 
@@ -280,7 +249,6 @@ function zoneLine(zone: string, others: Map<string, string[]>): string {
     if (found < fewest) [isSummer, summerOffset, fewest] = [byOffset, String(offset), found];
   }
 
-  const times: (number | undefined)[] = [];
   const of = [false, true].map(summer => {
     const these = all.filter(sample => isSummer(sample) === summer);
     const name = usualName(these);
@@ -289,15 +257,8 @@ function zoneLine(zone: string, others: Map<string, string[]>): string {
     const at = named.findLast(sample => sample.time >= Date.UTC(2020, 0, 1) && sample.time < Date.UTC(2026, 0, 1));
     const long = at ? part("long", at.time) : name;
     const short = part("short", (at ?? named.at(-1)!).time);
-    times[Number(summer)] = (at ?? named.at(-1)!).time;
     return [name, ...[long, short].map(value => (offsetName.test(value) && value !== "GMT" ? "" : value))];
   });
-  const held = [times[0] ?? times[1]!, times[1] ?? times[0]!];
-  for (const [tag, lines] of others) {
-    const named = (width: "long" | "short") =>
-      held.map(time => part(width, time, tag)).map(value => (offsetName.test(value) && value !== "GMT" ? "" : value));
-    lines.push([...named("long"), ...named("short")].join(";"));
-  }
   const standard = of[0] ?? of[1]!;
   const summer = of[1] ?? standard;
   const columns = [zone, standard[0], summer[0], standard[1], summer[1], standard[2], summer[2]];
@@ -780,31 +741,8 @@ function durationWords(tag: string): [string, string][] {
   return found;
 }
 
-/**
- * The letters of `collation` in both forms, and every character that decomposes into one of them and further marks, with
- * what the root collator is given in their place.
- */
-function collationWords(letters: [string, string][]): [string, string][] {
-  if (!letters.length) return [];
-  const rules = letters
-    .map(([letter, like]) => [letter.normalize("NFD"), like] as const)
-    .sort((a, b) => b[0].length - a[0].length);
-  const found = new Map<string, string>();
-  for (let code = 0; code < 0x30000; code++) {
-    if (code >= 0xd800 && code < 0xe000) continue;
-    const text = String.fromCodePoint(code);
-    const whole = text.normalize("NFD");
-    const rule = rules.find(([start]) => whole.startsWith(start));
-    if (!rule) continue;
-    const value = rule[1] + whole.slice(rule[0].length);
-    found.set(text, value);
-    if (whole === rule[0]) found.set(whole, value);
-  }
-  return [...found].map(([text, value]) => [`collation/${text}`, value]);
-}
-
 function words(language: Language, names: Names): string[] {
-  const { tag, plural, collation } = language;
+  const { tag, plural } = language;
   const found = [
     ...numberWords(tag),
     ...unitWords(tag),
@@ -812,7 +750,6 @@ function words(language: Language, names: Names): string[] {
     ...relativeWords(tag),
     ...listWords(tag),
     ...durationWords(tag),
-    ...collationWords(collation),
   ];
   for (const [type, categories] of Object.entries(plural)) {
     found.push([`plural/${type}`, categories.map(([category]) => category).join("|")]);
@@ -848,7 +785,5 @@ for (const language of languages) {
 }
 const lower = (zone: string) => zone.toLowerCase();
 const zones = zoneNames("/usr/share/zoneinfo").sort((a, b) => (lower(a) < lower(b) ? -1 : 1));
-const others = new Map(languages.slice(1).map(({ tag }) => [tag, [] as string[]]));
 write("zone-list.zst", Intl.supportedValuesOf("timeZone"));
-writeZones(zones.map(zone => zoneLine(zone, others)));
-for (const { code, tag } of languages.slice(1)) write(`${code}-zones.zst`, others.get(tag)!);
+writeZones(zones.map(zone => zoneLine(zone)));

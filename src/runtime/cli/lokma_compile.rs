@@ -14,7 +14,10 @@ use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
 use bun_resolve_builtins::Alias;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
-use bun_trim::{KeptName, ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, read_kept};
+use bun_trim::{
+    KeptName, ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, UnseenCodeCause, UsedFeature, UsedFeatures,
+    read_kept,
+};
 use lokma_compile_defaults::{
     BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
 };
@@ -285,7 +288,7 @@ fn read_names_to_keep(trim: &TrimRequest) -> Vec<KeptName<'_>> {
                 );
                 Output::flush();
             }
-            KeptName::Module(_) | KeptName::Path(_) | KeptName::AllOfBun => {}
+            KeptName::Module(_) | KeptName::Path(_) | KeptName::AllOfBun | KeptName::Languages => {}
         }
         kept
     };
@@ -391,7 +394,7 @@ impl Maps {
 /// What the build knows about the parts that the program reaches.
 pub(crate) enum Sealed {
     /// The build asked for neither `--sealed` nor the proof.
-    No,
+    No { leaves_languages: bool },
     /// The build trims by itself, and the program keeps the command line, for `why`. `tools` leave all the same.
     /// `reads_bunfig`: the executable reads `bunfig.toml`.
     KeepsCommandLine {
@@ -408,6 +411,7 @@ pub(crate) enum Sealed {
         shown: Vec<String>,
         others: usize,
         reads_bunfig: bool,
+        leaves_languages: bool,
     },
 }
 
@@ -426,17 +430,35 @@ impl Sealed {
         } else if trim.seals_if_proven {
             prove(output_files, format, &kept, flags, exec_argv)
         } else {
-            Sealed::No
+            let may_leave = trim.removes_unused
+                && !trim.is_template
+                && trim.locales.is_none();
+            Sealed::No {
+                leaves_languages: may_leave
+                    && leaves_languages(&read_program(output_files, format, &kept, None)),
+            }
         };
         maps.forget(output_files);
         sealed
     }
 
-    pub(crate) fn program(&self) -> Option<&SealedProgram> {
-        match self {
-            Sealed::Promised(program) | Sealed::Proven(program) => Some(program),
-            Sealed::No | Sealed::KeepsCommandLine { .. } | Sealed::InTheWay { .. } => None,
+    /// What stays because the program can use it. Code that the build has not seen can use everything but the languages: they
+    /// leave with an error that names them, unless the program asks for one or runs scripts on disk.
+    pub(crate) fn used_features(&self) -> UsedFeatures {
+        let leaves_languages = match self {
+            Sealed::Promised(program) | Sealed::Proven(program) => return program.used_features(),
+            Sealed::No { leaves_languages } | Sealed::InTheWay { leaves_languages, .. } => *leaves_languages,
+            Sealed::KeepsCommandLine { .. } => false,
+        };
+        let mut used = UsedFeatures::with_cause(UnseenCodeCause::ProgramNotCompiled);
+        if !leaves_languages {
+            used.features.push(UsedFeature {
+                feature: Feature::IntlLanguages,
+                witness: None,
+                is_named: true,
+            });
         }
+        used
     }
 
     /// What is planned with in place of `asked`. A program that keeps the command line loses only its tools, as with
@@ -474,7 +496,7 @@ impl Sealed {
     /// The lines that the build prints about `plan`.
     pub(crate) fn lines(&self, plan: &TrimPlan) -> Vec<String> {
         match self {
-            Sealed::No => Vec::new(),
+            Sealed::No { .. } => Vec::new(),
             Sealed::KeepsCommandLine {
                 why,
                 tools,
@@ -495,10 +517,17 @@ impl Sealed {
                 shown,
                 others,
                 reads_bunfig,
-            } => vec![
-                lokma_compile_defaults::left_out_line(None, *reads_bunfig),
-                lokma_compile_defaults::in_the_way_line(shown, *others),
-            ],
+                leaves_languages,
+            } => {
+                let mut lines = vec![
+                    lokma_compile_defaults::left_out_line(None, *reads_bunfig),
+                    lokma_compile_defaults::in_the_way_line(shown, *others),
+                ];
+                if *leaves_languages {
+                    lines.push(lokma_compile_defaults::NO_LANGUAGES_LINE.to_string());
+                }
+                lines
+            }
         }
     }
 }
@@ -612,7 +641,13 @@ fn prove(
         shown,
         others,
         reads_bunfig: settings.autoloads_bunfig,
+        leaves_languages: leaves_languages(&program),
     }
+}
+
+/// Whether nothing in the program asks for a language other than English.
+fn leaves_languages(program: &SealedProgram) -> bool {
+    program.unreached().contains(Feature::IntlLanguages)
 }
 
 fn is_run(file: &OutputFile) -> bool {
@@ -639,6 +674,7 @@ fn read_program(
     mut proof: Option<&mut Proof<'_>>,
 ) -> SealedProgram {
     let mut program = SealedProgram::default();
+    let mut words = lokma_cut::Words::default();
     kept.iter().for_each(|name| program.keep_name(name));
     for (index, file) in output_files.iter().enumerate() {
         if file.loader == Loader::Html {
@@ -663,6 +699,7 @@ fn read_program(
         }
         for word in lokma_cut::identifiers(file.value.as_slice()) {
             program.add(ProgramUse::Word(word));
+            words.add(b"q:", word);
         }
         let written = output_files
             .get(file.bytecode_index as usize)
@@ -682,6 +719,7 @@ fn read_program(
         };
         let mut reading = Reading {
             program: &mut program,
+            words: &mut words,
             proof: proof.as_deref_mut(),
             file: index,
         };
@@ -696,11 +734,16 @@ fn read_program(
             }
         }
     }
+    if words.finish().map_or(true, |needs| needs.asks_for_languages()) {
+        program.add(ProgramUse::Languages);
+    }
     program
 }
 
 struct Reading<'a, 'p> {
     program: &'a mut SealedProgram,
+    /// Only what they say about languages counts.
+    words: &'a mut lokma_cut::Words,
     proof: Option<&'a mut Proof<'p>>,
     file: usize,
 }
@@ -740,11 +783,12 @@ unsafe extern "C" fn note_use(
         2 => (Some(ProgramUse::Module(name)), Some(Seen::Module(name))),
         3 => (Some(ProgramUse::AnyModule), Some(Seen::AnyModule)),
         4 => (None, Some(Seen::AnyImport)),
-        5 | 9 => (None, None),
+        5 | 9 | 10 => (None, None),
         7 => (None, Some(Seen::Call(name))),
         8 => (None, Some(Seen::RunsText(name))),
         _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),
     };
+    reading.words.note(kind, name);
     if let Some(used) = used {
         reading.program.add(used);
     }

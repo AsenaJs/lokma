@@ -79,3 +79,6 @@ feature Worker "worker threads"
 feature IntlLocale "Intl.Locale and Intl.supportedValuesOf"
 
 feature IntlPluralRules "Intl.PluralRules and Intl.RelativeTimeFormat"
+
+feature IntlLanguages "languages other than English"
+  entered-from startup
