@@ -506,6 +506,8 @@ struct JSRuntime {
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
+    /// What a frame says about the script that runs, a JSFrameRole.
+    int (*role_of_frame)(struct JSStackFrame *frame);
 };
 
 typedef struct JSStackFrame {
@@ -988,9 +990,21 @@ typedef enum JSFunctionKindEnum {
     JS_FUNC_ASYNC_GENERATOR = (JS_FUNC_GENERATOR | JS_FUNC_ASYNC),
 } JSFunctionKindEnum;
 
+/// A frame may run code of a script. It may have left: it only waits for the call whose value it returns. Or it runs code of the host, which has no file.
+typedef enum JSFrameRole {
+    JS_FRAME_OF_SCRIPT,
+    JS_FRAME_HAS_LEFT,
+    JS_FRAME_OF_HOST,
+} JSFrameRole;
+
+/// For JS_EvalInternal(): the code is the text that a script gave to `eval` or `Function`, so it belongs to the script that runs.
+#define JS_EVAL_FLAG_OF_SCRIPT (1 << 8)
+
 typedef struct JSSourceText {
     int ref_count;
     int len;
+    /// For the code of `eval` and `new Function` the script or module that made it, else JS_ATOM_NULL.
+    JSAtom script;
     char buf[];
 } JSSourceText;
 
@@ -9626,6 +9640,7 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
         return NULL;
     text->ref_count = 1;
     text->len = len;
+    text->script = JS_ATOM_NULL;
     if (buf)
         memcpy(text->buf, buf, len);
     text->buf[len] = '\0';
@@ -9634,8 +9649,10 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
 
 static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
 {
-    if (text && --text->ref_count == 0)
+    if (text && --text->ref_count == 0) {
+        JS_FreeAtomRT(rt, text->script);
         js_free_rt(rt, text);
+    }
 }
 
 /// The position of an instruction. What comes before the first position of a function has that one, as in JavaScriptCore.
@@ -36967,14 +36984,35 @@ static int js_link_module(JSContext *ctx, JSModuleDef *m)
 
 /* return JS_ATOM_NULL if the name cannot be found. Only works with
    not striped bytecode functions. */
+/// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
+static JSAtom js_script_of(const JSFunctionBytecode *b)
+{
+    return b->text && b->text->script != JS_ATOM_NULL ? b->text->script : b->filename;
+}
+
+/// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a frame that has called another one can
+/// have left.
+static inline JSAtom js_running_script(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+
+    for (JSStackFrame *sf = rt->current_stack_frame; sf; sf = sf->prev_frame) {
+        JSFunctionBytecode *b = JS_GetFunctionBytecode(sf->cur_func);
+        if (!b)
+            continue;
+        int role = rt->role_of_frame ? rt->role_of_frame(sf) : b->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+        if (role == JS_FRAME_HAS_LEFT && sf != rt->current_stack_frame)
+            continue;
+        return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(b));
+    }
+    return JS_ATOM_NULL;
+}
+
 JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
 {
     JSStackFrame *sf;
     JSFunctionBytecode *b;
     JSObject *p;
-    /* XXX: currently we just use the filename of the englobing
-       function. It does not work for eval(). Need to add a
-       ScriptOrModule info in JSFunctionBytecode */
     sf = ctx->rt->current_stack_frame;
     if (!sf)
         return JS_ATOM_NULL;
@@ -36989,7 +37027,7 @@ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
     if (!js_class_has_bytecode(p->class_id))
         return JS_ATOM_NULL;
     b = p->u.func.function_bytecode;
-    return JS_DupAtom(ctx, b->filename);
+    return JS_DupAtom(ctx, js_script_of(b));
 }
 
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
@@ -44344,6 +44382,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     fd = js_new_program_def(s);
     if (!fd)
         goto fail1;
+    if (flags & JS_EVAL_FLAG_OF_SCRIPT)
+        fd->text->script = js_running_script(ctx);
     fd->eval_type = eval_type;
     fd->has_this_binding = (eval_type != JS_EVAL_TYPE_DIRECT);
     fd->backtrace_barrier = ((flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0);
@@ -44485,7 +44525,7 @@ static JSValue js_eval_string(JSContext *ctx, JSValueConst this_obj,
     str = JS_ToCStringLen(ctx, &len, val);
     if (!str)
         return JS_EXCEPTION;
-    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags, scope_idx);
+    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags | JS_EVAL_FLAG_OF_SCRIPT, scope_idx);
     JS_FreeCString(ctx, str);
     return ret;
 }
