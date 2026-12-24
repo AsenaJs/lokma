@@ -912,6 +912,8 @@ typedef struct JSVarScope {
     int first;   /* index into fd->vars of the last variable in this scope */
     uint8_t has_using : 1; /* scope has using declarations */
     uint8_t is_await_using : 1; /* scope has await using declarations */
+    /// The scope holds the names of `catch ({ name })`.
+    uint8_t is_catch_pattern : 1;
     /// Whether a loop of the same function is around it, so that it can be entered again.
     uint8_t in_loop : 1;
     int using_label_catch; /* label for catch handler (-1 if none) */
@@ -12341,6 +12343,10 @@ retry:
         } else if (prs->flags & JS_PROP_LENGTH) {
             assert(p->class_id == JS_CLASS_ARRAY);
             assert(prop == JS_ATOM_length);
+            if (!(prs->flags & JS_PROP_WRITABLE)) {
+                JS_FreeValue(ctx, val);
+                return JS_ThrowTypeErrorOrFalse(ctx, flags, "Array length is not writable");
+            }
             return set_array_length(ctx, p, val, flags);
         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
             return set_accessor(ctx, prs->flags, pr->u.getset.setter, this_obj, val, flags);
@@ -19566,7 +19572,7 @@ static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
             int done;
             value = JS_IteratorNext(ctx, enumobj, method, 0, NULL, &done);
             if (JS_IsException(value))
-                goto exception;
+                goto step_exception;
             if (done) {
                 /* value is JS_UNDEFINED */
                 break;
@@ -19583,6 +19589,7 @@ static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
 
 exception:
     JS_IteratorClose(ctx, enumobj, true);
+step_exception:
     JS_FreeValue(ctx, enumobj);
     JS_FreeValue(ctx, method);
     return -1;
@@ -28283,6 +28290,7 @@ static int push_scope(JSParseState *s) {
         fd->scopes[scope].first = fd->scope_first;
         fd->scopes[scope].has_using = 0;
         fd->scopes[scope].is_await_using = 0;
+        fd->scopes[scope].is_catch_pattern = 0;
         fd->scopes[scope].in_loop = is_in_loop(fd);
         fd->scopes[scope].using_label_catch = -1;
         fd->scopes[scope].using_label_end = -1;
@@ -28522,7 +28530,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                           fd->vars[idx].var_kind == JS_VAR_FUNCTION_DECL)) {
                         goto redef_lex_error;
                     }
-                } else if (fd->vars[idx].var_kind == JS_VAR_CATCH && (fd->vars[idx].scope_level + 2) == fd->scope_level) {
+                } else if ((fd->vars[idx].var_kind == JS_VAR_CATCH || fd->scopes[fd->vars[idx].scope_level].is_catch_pattern) &&
+                           fd->vars[idx].scope_level == fd->scopes[fd->scopes[fd->scope_level].parent].parent) {
                     goto redef_lex_error;
                 }
             } else {
@@ -29677,7 +29686,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 continue;
             }
             /* allow "static" field name */
-            if (s->token.val == ';' || s->token.val == '=') {
+            if (s->token.val == ';' || s->token.val == '=' || s->token.val == '}') {
                 is_static = false;
                 name = JS_DupAtom(ctx, JS_ATOM_static);
                 prop_type = PROP_TYPE_IDENT;
@@ -30731,7 +30740,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
             label_lvalue = -1;
             depth_lvalue = 0;
             if (prop_type == PROP_TYPE_IDENT) {
-                if (next_token(s))
+                if (js_parse_expect(s, ':'))
                     goto prop_error;
                 if ((s->token.val == '[' || s->token.val == '{')
                     &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, false)) == ',' ||
@@ -34397,6 +34406,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                     if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
                         if (s->token.val == '[' || s->token.val == '{') {
                             /* XXX: TOK_LET is not completely correct */
+                            s->cur_func->scopes[s->cur_func->scope_level].is_catch_pattern = true;
                             if (js_parse_destructuring_element(s, TOK_LET, false, true, -1, true, false) < 0)
                                 goto fail;
                         } else {
@@ -38066,6 +38076,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
     fd->scopes[0].parent = -1;
     fd->scopes[0].has_using = 0;
     fd->scopes[0].is_await_using = 0;
+    fd->scopes[0].is_catch_pattern = 0;
     fd->scopes[0].in_loop = 0;
     fd->scopes[0].using_label_catch = -1;
     fd->scopes[0].using_label_end = -1;
@@ -38948,6 +38959,19 @@ static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
     }
 }
 
+/// The write to a constant fails, before its line with the error that reading it there gives. `op` reads and checks it, or is 0.
+static void put_constant_error(JSContext *ctx, DynBuf *bc, JSAtom name, int op, int idx)
+{
+    if (op) {
+        dbuf_putc(bc, op);
+        dbuf_put_u16(bc, idx);
+        dbuf_putc(bc, OP_drop);
+    }
+    dbuf_putc(bc, OP_throw_error);
+    dbuf_put_u32(bc, JS_DupAtom(ctx, name));
+    dbuf_putc(bc, JS_THROW_VAR_RO);
+}
+
 /// The same for the variable object of `fd`, a function around `s`.
 static void outer_var_object_test(JSContext *ctx, JSFunctionDef *s, JSFunctionDef *fd, int var_idx, JSAtom var_name, int op, DynBuf *bc,
                                   int *plabel_done)
@@ -38988,9 +39012,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
         if (vd->var_name == var_name) {
             if (op == OP_scope_put_var || op == OP_scope_make_ref) {
                 if (vd->is_const) {
-                    dbuf_putc(bc, OP_throw_error);
-                    dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
-                    dbuf_putc(bc, JS_THROW_VAR_RO);
+                    put_constant_error(ctx, bc, var_name, vd->is_lexical ? OP_get_loc_check : 0, idx);
                     goto done;
                 }
             }
@@ -39159,14 +39181,6 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
         for (idx = fd->scopes[scope_level].first; idx >= 0;) {
             vd = &fd->vars[idx];
             if (vd->var_name == var_name) {
-                if (op == OP_scope_put_var || op == OP_scope_make_ref) {
-                    if (vd->is_const) {
-                        dbuf_putc(bc, OP_throw_error);
-                        dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
-                        dbuf_putc(bc, JS_THROW_VAR_RO);
-                        goto done;
-                    }
-                }
                 var_idx = idx;
                 break;
             } else if (vd->var_name == JS_ATOM__with_ && !is_pseudo_var) {
@@ -39298,9 +39312,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
         has_idx:
             if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
                 s->closure_var[idx].is_const) {
-                dbuf_putc(bc, OP_throw_error);
-                dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
-                dbuf_putc(bc, JS_THROW_VAR_RO);
+                put_constant_error(ctx, bc, var_name, s->closure_var[idx].is_lexical ? OP_get_var_ref_check : 0, idx);
                 goto done;
             }
             switch (op) {
@@ -47813,13 +47825,13 @@ static JSValue js_object_fromEntries(JSContext *ctx, JSValueConst this_val,
         goto fail;
     next_method = JS_GetProperty(ctx, iter, JS_ATOM_next);
     if (JS_IsException(next_method))
-        goto fail;
+        goto step_fail;
 
     for(;;) {
         JSValue key, value, item;
         item = JS_IteratorNext(ctx, iter, next_method, 0, NULL, &done);
         if (JS_IsException(item))
-            goto fail;
+            goto step_fail;
         if (done)
             break;
 
@@ -47853,6 +47865,7 @@ static JSValue js_object_fromEntries(JSContext *ctx, JSValueConst this_val,
         /* close the iterator object, preserving pending exception */
         JS_IteratorClose(ctx, iter, true);
     }
+ step_fail:
     JS_FreeValue(ctx, next_method);
     JS_FreeValue(ctx, iter);
     JS_FreeValue(ctx, obj);
@@ -48590,7 +48603,7 @@ static JSValue iterator_to_array(JSContext *ctx, JSValueConst items)
     for (k = 0;; k++) {
         v = JS_IteratorNext(ctx, iter, next_method, 0, NULL, &done);
         if (JS_IsException(v))
-            goto exception_close;
+            goto exception;
         if (done)
             break;
         if (JS_DefinePropertyValueInt64(ctx, r, k, v,
@@ -49022,7 +49035,7 @@ static JSValue js_array_from(JSContext *ctx, JSValueConst this_val,
         for (k = 0;; k++) {
             v = JS_IteratorNext(ctx, stack[0], stack[1], 0, NULL, &done);
             if (JS_IsException(v))
-                goto exception_close;
+                goto exception;
             if (done)
                 break;
             if (mapping) {
@@ -52284,7 +52297,6 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                 goto inner_fail;
             if (*pdone) {
                 *pdone = false; // The outer iterator must continue.
-                JS_IteratorClose(ctx, it->inner, false);
                 JS_FreeValue(ctx, it->inner);
                 it->inner = JS_UNDEFINED;
                 goto flat_map_again;
@@ -54756,28 +54768,49 @@ static double js_math_round(double a)
     return u.d;
 }
 
+/// The sums are those of JavaScriptCore, so that the last digit is the same: two numbers go to the C library, three are
+/// scaled by the largest, more are scaled as they come.
 static JSValue js_math_hypot(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
-    double r, a;
+    double first[3] = { 0, 0, 0 }, number, most = 0, sum = 0, ratio;
+    bool has_infinity = false, has_nan = false;
     int i;
 
-    r = 0;
-    if (argc > 0) {
-        if (JS_ToFloat64(ctx, &r, argv[0]))
+    for (i = 0; i < argc; i++) {
+        if (JS_ToFloat64(ctx, &number, argv[i]))
             return JS_EXCEPTION;
-        if (argc == 1) {
-            r = fabs(r);
-        } else {
-            /* use the built-in function to minimize precision loss */
-            for (i = 1; i < argc; i++) {
-                if (JS_ToFloat64(ctx, &a, argv[i]))
-                    return JS_EXCEPTION;
-                r = hypot(r, a);
-            }
+        number = fabs(number);
+        if (i < 3)
+            first[i] = number;
+        if (isinf(number)) {
+            has_infinity = true;
+        } else if (isnan(number)) {
+            has_nan = true;
+        } else if (number > most) {
+            ratio = most / number;
+            sum = fma(sum, ratio * ratio, 1);
+            most = number;
+        } else if (most > 0) {
+            ratio = number / most;
+            sum = fma(ratio, ratio, sum);
         }
     }
-    return js_float64(r);
+    if (has_infinity)
+        return js_float64(INFINITY);
+    if (has_nan)
+        return js_float64(NAN);
+    if (most == 0)
+        return js_int32(0);
+    if (argc == 1)
+        return js_float64(first[0]);
+    if (argc == 2)
+        return js_float64(hypot(first[0], first[1]));
+    if (argc == 3) {
+        double x = first[0] / most, y = first[1] / most, z = first[2] / most;
+        return js_float64(most * sqrt(x * x + y * y + z * z));
+    }
+    return js_float64(sqrt(sum) * most);
 }
 
 static double js_math_f16round(double a)
@@ -55636,8 +55669,12 @@ static JSValue js_regexp_get_source(JSContext *ctx, JSValueConst this_val)
         c2 = -1;
         switch (c = string_get(p, i++)) {
         case '\\':
-            if (i < n)
-                c2 = string_get(p, i++);
+            if (i < n) {
+                c2 = string_get(p, i);
+                if (c2 == '\n' || c2 == '\r' || c2 == 0x2028 || c2 == 0x2029)
+                    continue;
+                i++;
+            }
             break;
         case ']':
             bra = 0;
@@ -55657,6 +55694,10 @@ static JSValue js_regexp_get_source(JSContext *ctx, JSValueConst this_val)
             c = '\\';
             c2 = 'r';
             break;
+        case 0x2028:
+        case 0x2029:
+            string_buffer_puts8(b, c == 0x2028 ? "\\u2028" : "\\u2029");
+            continue;
         case '/':
             if (!bra) {
                 c = '\\';
@@ -55822,30 +55863,21 @@ static JSValue js_regexp_escape(JSContext *ctx, JSValueConst this_val,
     string_buffer_init2(ctx, b, 0, p->is_wide_char);
     for (i = 0; i < p->len; i++) {
         c = p->is_wide_char ? (uint32_t)str16(p)[i] : (uint32_t)str8(p)[i];
-        if (c < 33) {
-            if (c >= 9 && c <= 13) {
-                string_buffer_putc8(b, '\\');
-                string_buffer_putc8(b, "tnvfr"[c - 9]);
-            } else {
-                goto hex2;
-            }
-        } else if (c < 128) {
-            if ((c >= '0' && c <= '9')
-             || (c >= 'A' && c <= 'Z')
-             || (c >= 'a' && c <= 'z')) {
-                if (i == 0)
-                    goto hex2;
-            } else if (strchr(",-=<>#&!%:;@~'`\"", c)) {
-                goto hex2;
-            } else if (c != '_') {
-                string_buffer_putc8(b, '\\');
-            }
-            string_buffer_putc8(b, c);
-        } else if (c < 256) {
-        hex2:
+        if (c >= 9 && c <= 13) {
+            string_buffer_putc8(b, '\\');
+            string_buffer_putc8(b, "tnvfr"[c - 9]);
+        } else if (c == ' ' || c == 0xA0 ||
+                   (c && c < 128 && strchr(",-=<>#&!%:;@~'`\"", c)) ||
+                   (i == 0 && ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))) {
             snprintf(s, sizeof(s), "\\x%02x", c);
             string_buffer_puts8(b, s);
-        } else if (is_surrogate(c) || lre_is_white_space(c) || c == 0xFEFF) {
+        } else if (c && c < 128 && strchr("^$\\.*+?()[]{}|/", c)) {
+            string_buffer_putc8(b, '\\');
+            string_buffer_putc8(b, c);
+        } else if (is_hi_surrogate(c) && i + 1 < p->len && is_lo_surrogate(str16(p)[i + 1])) {
+            string_buffer_putc16(b, c);
+            string_buffer_putc16(b, str16(p)[++i]);
+        } else if (is_surrogate(c) || (c >= 256 && lre_is_white_space(c)) || c == 0xFEFF) {
             snprintf(s, sizeof(s), "\\u%04x", c);
             string_buffer_puts8(b, s);
         } else {
@@ -59002,6 +59034,8 @@ static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc
         JS_FreeValue(ctx, trap_result_obj);
         if (res < 0)
             return -1;
+        if (result_desc.flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+            result_desc.flags |= JS_PROP_GETSET;
 
         if (target_desc_ret) {
             /* convert result_desc.flags to defineProperty flags */
@@ -59791,12 +59825,12 @@ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
             goto fail;
         next_method = JS_GetProperty(ctx, iter, JS_ATOM_next);
         if (JS_IsException(next_method))
-            goto fail;
+            goto step_fail;
 
         for(;;) {
             item = JS_IteratorNext(ctx, iter, next_method, 0, NULL, &done);
             if (JS_IsException(item))
-                goto fail;
+                goto step_fail;
             if (done)
                 break;
             if (is_set) {
@@ -59846,6 +59880,7 @@ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
         /* close the iterator object, preserving pending exception */
         JS_IteratorClose(ctx, iter, true);
     }
+ step_fail:
     JS_FreeValue(ctx, next_method);
     JS_FreeValue(ctx, iter);
     JS_FreeValue(ctx, adder);
@@ -67507,11 +67542,11 @@ static JSValue js_typed_array_from(JSContext *ctx, JSValueConst this_val,
             goto exception;
         stack[1] = JS_GetProperty(ctx, stack[0], JS_ATOM_next);
         if (JS_IsException(stack[1]))
-            goto exception_close;
+            goto exception;
         for (k = 0;; k++) {
             v = JS_IteratorNext(ctx, stack[0], stack[1], 0, NULL, &done);
             if (JS_IsException(v))
-                goto exception_close;
+                goto exception;
             if (done)
                 break;
             if (JS_DefinePropertyValueInt64(ctx, arr, k, v, JS_PROP_C_W_E | JS_PROP_THROW) < 0)
