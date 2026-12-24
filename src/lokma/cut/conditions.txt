@@ -45,6 +45,7 @@ never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalon
 never	^<?bun_runtime::(bake::|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
 never	^lokma_command_line_use$
+never	^bun_jsc::module_loader::unnamed_modules::error_if_unnamed\b
 never	^<bun_resolver::compiled_program::CompiledProgram>::|^<?bun_standalone_graph::compiled_program::(read|try_read|add_source_directories)\b|bun_jsc::compiled_program::use_image::\{closure
 build:options	^<?bun_jsc::hot_reloader::(?!HotReloader as)
 build:options i:bun:jsc	^bun_runtime::cli::run_command::start_profilers$|^<bun_jsc::virtual_machine::VirtualMachine>::write_profiles$|^lk_profiler_sample_from_start$

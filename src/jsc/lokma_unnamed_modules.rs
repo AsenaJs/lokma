@@ -6,6 +6,9 @@ use crate::{ErrCode, JSGlobalObject, JSValue};
 
 /// A name of run time finds a module that is nothing without its feature only if the program names it too, as in an
 /// executable that Bun compiled. With `compile.trim.remove` the module stays, and its functions throw.
+///
+/// A runtime that was cut does not count as trimmed and never comes here (`src/lokma/cut/conditions.txt`).
+#[inline(never)]
 pub(super) fn error_if_unnamed(
     global: &JSGlobalObject,
     module: &[u8],
