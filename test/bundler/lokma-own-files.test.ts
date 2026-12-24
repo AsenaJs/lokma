@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, tempDir } from "harness";
+import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 const TIMEOUT = 120_000;
@@ -61,6 +62,32 @@ console.log(await one(["./app.ts"], "./word.ts", {}, { allowCodeFromDisk: true }
         exitCode: 0,
         kept: files,
       });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an asset that is a link to the outfile is kept, and a folder beside an asset folder is not inside of it",
+    async () => {
+      using dir = tempDir("lokma-own-files-assets", {
+        "app.ts": `console.log("app");\n`,
+        "data.bin": "data",
+        "client/a.txt": "a",
+        "client2/x": "x",
+        "build.ts":
+          builder +
+          `console.log(await one(["./app.ts"], "./data.bin", { assets: ["./alias.bin"] }));
+console.log(await one(["./app.ts"], "./client2/x", { assets: ["./client"] }));
+`,
+      });
+      symlinkSync("data.bin", join(String(dir), "alias.bin"));
+      const { stdout, stderr, exitCode } = await run([bunExe(), "build.ts"], String(dir));
+      expect({ said: stdout.split("\n").filter(Boolean), stderr, exitCode }).toEqual({
+        said: [part("data.bin"), "built ./client2/x"],
+        stderr: "",
+        exitCode: 0,
+      });
+      expect(await Bun.file(join(String(dir), "data.bin")).text()).toBe("data");
     },
     TIMEOUT,
   );

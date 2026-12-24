@@ -39,7 +39,9 @@ pub(crate) fn looks_for_missing_modules(c: &LinkerContext) -> bool {
 /// The files that the modules and embedded files of `bundle` were read from.
 pub fn files_of(bundle: &crate::BundleV2<'_>) -> Vec<Box<[u8]>> {
     let sources = bundle.graph.input_files.items_source().iter();
-    let files = sources.map(|source| &source.path).filter(|path| path.is_file());
+    let files = sources
+        .map(|source| &source.path)
+        .filter(|path| path.is_file());
     files.map(|path| Box::from(path.text)).collect()
 }
 
@@ -67,17 +69,20 @@ pub fn is_one_of<'a>(outfile: &[u8], mut sources: impl Iterator<Item = &'a [u8]>
     })
 }
 
-/// Whether an executable at `outfile` would replace a file below one of `folders`.
-pub fn is_below_one_of<'a>(outfile: &[u8], mut folders: impl Iterator<Item = &'a [u8]>) -> bool {
+/// Whether an executable at `outfile` would replace one of `assets`, or a file below one that is a folder.
+pub fn is_at_or_below_one_of<'a>(
+    outfile: &[u8],
+    mut assets: impl Iterator<Item = &'a [u8]>,
+) -> bool {
     let is_regular_file = bun_sys::lstat(&bun_paths::Path::from(outfile))
         .is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
     let Some(replaced) = real_path(outfile).filter(|_| is_regular_file) else {
         return false;
     };
-    folders.any(|folder| {
-        real_path(folder)
-            .and_then(|folder| replaced.strip_prefix(folder.as_slice()).map(<[u8]>::to_vec))
-            .is_some_and(|below| below.starts_with(b"/"))
+    assets.any(|asset| {
+        let rest = real_path(asset)
+            .and_then(|asset| replaced.strip_prefix(asset.as_slice()).map(<[u8]>::to_vec));
+        rest.is_some_and(|rest| rest.first().is_none_or(|&byte| byte == bun_paths::SEP))
     })
 }
 

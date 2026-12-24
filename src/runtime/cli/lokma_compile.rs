@@ -155,7 +155,7 @@ pub(crate) fn refusal_to_replace(
         Err(failure) => failure,
         Ok(())
             if bun_bundler::lokma_keeps::is_one_of(outfile, sources)
-                || bun_bundler::lokma_keeps::is_below_one_of(outfile, assets) =>
+                || bun_bundler::lokma_keeps::is_at_or_below_one_of(outfile, assets) =>
         {
             let outfile = outfile.to_vec();
             CompileFailure::OverwritesSource { outfile }
