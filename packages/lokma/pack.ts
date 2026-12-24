@@ -1,11 +1,16 @@
 const { execFileSync } = require("node:child_process");
-const { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { dirname, join, resolve } = require("node:path");
 const { parseArgs } = require("node:util");
 
 const source: string = __dirname;
 const main = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+const versionFile: string = join(source, "..", "..", "src", "lokma", "version.json");
+if (existsSync(versionFile)) {
+  main.version = JSON.parse(readFileSync(versionFile, "utf8"));
+  for (const name of Object.keys(main.optionalDependencies)) main.optionalDependencies[name] = main.version;
+}
 
 const systems: Record<string, { os: string; cpu: string; libc?: string; title: string }> = {
   "linux-x64": { os: "linux", cpu: "x64", libc: "glibc", title: "Linux x64 (glibc)" },
@@ -81,7 +86,7 @@ try {
     add(join(source, "lib", "find.js"), "lib/find.js");
     add(join(source, "install.js"), "install.js");
     add(join(source, "README.md"), "README.md");
-    add(join(source, "package.json"), "package.json");
+    write("package.json", JSON.stringify(main, null, 2) + "\n");
   }
   const [program, ...start] = process.versions.bun
     ? [process.execPath, "pm", "pack", "--destination"]
