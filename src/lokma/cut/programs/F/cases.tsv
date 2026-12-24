@@ -87,3 +87,5 @@ worker-in-a-wrapper	t92.ts	-	-	same	-
 module-in-a-wrapper	t93.js	-	-	same	-
 function-in-a-wrapper	t94.js	-	-	same	-
 language-in-a-wrapper	t95.js	-	-	red:same	P3
+server-for-a-listener-by-spread-arguments	t96.js	hands-over.js	97	same	-
+server-and-an-answer-by-spread-arguments	t97.js	hands-over.js	97	same	-
