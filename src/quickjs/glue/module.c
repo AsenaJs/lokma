@@ -376,7 +376,8 @@ struct ModuleCached {
     bool is_unloaded;
     /// Of what a plugin has answered: its `contents` and the loader. The same answer has the same text.
     uint8_t loader;
-    bool is_wide;
+    /// The flags of the pointer to the `contents`: `LK_SLICE_UTF16`, `LK_SLICE_UTF8` or none for Latin-1.
+    uintptr_t encoding;
     size_t contents_size;
     uint8_t *contents;
 };
@@ -1869,11 +1870,11 @@ static void module_transpile_answer(JSContext *ctx, const BunString *key, const 
     }
     JSRuntime *rt = JS_GetRuntime(ctx);
     const void *bytes = (const void *)((uintptr_t)contents->ptr & LK_SLICE_POINTER);
-    bool is_wide = (uintptr_t)contents->ptr & LK_SLICE_UTF16;
-    size_t size = contents->len * (is_wide ? 2 : 1);
+    uintptr_t encoding = (uintptr_t)contents->ptr & (LK_SLICE_UTF16 | LK_SLICE_UTF8);
+    size_t size = contents->len * (encoding & LK_SLICE_UTF16 ? 2 : 1);
     uint8_t made_for = module_cache_made_for(bun_vm, key);
     ModuleCached *cached = *module_answered_slot(rt, atom);
-    if (cached && cached->loader == loader && cached->made_for == made_for && cached->is_wide == is_wide && cached->contents_size == size
+    if (cached && cached->loader == loader && cached->made_for == made_for && cached->encoding == encoding && cached->contents_size == size
         && !(cached->is_commonjs && module_wrapper_is_replaced(ctx)) && !memcmp(cached->contents, bytes, size)) {
         module_cached_give(cached, result);
         JS_FreeAtom(ctx, atom);
@@ -1894,7 +1895,7 @@ static void module_transpile_answer(JSContext *ctx, const BunString *key, const 
             .is_commonjs = value->is_commonjs_module,
             .ignores_marker = value->tag == MODULE_TAG_IGNORES_MARKER,
             .loader = loader,
-            .is_wide = is_wide,
+            .encoding = encoding,
             .contents_size = size,
             .contents = js_malloc_rt(rt, size),
         };
