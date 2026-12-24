@@ -25,11 +25,6 @@ static int define_accessor(JSContext *context, JSValueConst object, const LkLazy
 }
 
 /// Stands in for unit vm: every property is made at once. What is made when is the test of that unit.
-int lk_lazy_list_as_read(JSContext *context, JSValueConst object, const char *tag)
-{
-    return JS_DefinePropertyValue(context, object, JS_ATOM_Symbol_toStringTag, JS_NewString(context, tag), JS_PROP_CONFIGURABLE);
-}
-
 int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
 {
     for (uint32_t i = 0; i < count; i++) {

@@ -367,7 +367,6 @@ typedef struct VmSlot {
     const LkLazyProperty *property;
     JSValue value;
     JSValue setter;
-    uint16_t read_as;
 } VmSlot;
 
 /// The lazy properties of an object, which has the class `holder_class` for them.
@@ -377,8 +376,6 @@ typedef struct VmHolder {
     uint32_t count;
     uint16_t *index;
     uint32_t index_bits;
-    uint16_t reads;
-    bool lists_as_read;
 } VmHolder;
 
 static VmHolder *vm_holder(JSRuntime *rt, JSValueConst object)
@@ -441,12 +438,6 @@ static void vm_holder_append(VmHolder *holder, VmSlot slot)
         i = (i + 1) & mask;
     holder->slots[holder->count++] = slot;
     holder->index[i] = holder->count;
-}
-
-static void vm_slot_note_read(VmHolder *holder, VmSlot *slot)
-{
-    if (holder->lists_as_read && !slot->read_as)
-        slot->read_as = ++holder->reads;
 }
 
 static void vm_slot_replace(JSContext *ctx, VmSlot *slot, JSValue value)
@@ -550,10 +541,9 @@ static int vm_slot_read(JSContext *ctx, VmHolder *holder, JSValueConst object, V
                 slot->state = VM_SLOT_WAITING;
             return -1;
         }
-        if (is_wanted) {
+        if (is_wanted)
             vm_slot_replace(ctx, slot, made);
-            vm_slot_note_read(holder, slot);
-        } else
+        else
             JS_FreeValue(ctx, made);
     }
     if (slot->state != VM_SLOT_MADE)
@@ -606,7 +596,6 @@ static bool vm_slot_make_accessor(VmHolder *holder, VmSlot *slot)
     slot->value = getter;
     slot->setter = setter;
     slot->state = VM_SLOT_MADE;
-    vm_slot_note_read(holder, slot);
     return true;
 }
 
@@ -643,28 +632,9 @@ static int vm_lazy_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *lengt
     if (!list)
         return -1;
     uint32_t count = 0;
-    if (holder->lists_as_read) {
-        for (uint32_t i = 0; i < holder->count; i++)
-            vm_slot_note_read(holder, &holder->slots[i]);
-        VmSlot **by_reading = js_mallocz(ctx, sizeof(*by_reading) * (holder->reads + 1));
-        if (!by_reading) {
-            js_free(ctx, list);
-            return -1;
-        }
-        for (uint32_t i = 0; i < holder->count; i++)
-            by_reading[holder->slots[i].read_as] = &holder->slots[i];
-        for (int is_symbol = 0; is_symbol < 2; is_symbol++)
-            for (uint32_t i = 1; i <= holder->reads; i++) {
-                VmSlot *slot = by_reading[i];
-                if (slot && slot->state != VM_SLOT_GONE && (JS_AtomGetKind(ctx, slot->name) == JS_ATOM_KIND_SYMBOL) == is_symbol)
-                    list[count++].atom = JS_DupAtom(ctx, slot->name);
-            }
-        js_free(ctx, by_reading);
-    } else {
-        for (uint32_t i = 0; i < holder->count; i++)
-            if (holder->slots[i].state != VM_SLOT_GONE)
-                list[count++].atom = JS_DupAtom(ctx, holder->slots[i].name);
-    }
+    for (uint32_t i = 0; i < holder->count; i++)
+        if (holder->slots[i].state != VM_SLOT_GONE)
+            list[count++].atom = JS_DupAtom(ctx, holder->slots[i].name);
     *names = list;
     *length = count;
     return 0;
@@ -1021,26 +991,6 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
             .setter = JS_UNDEFINED,
         });
     }
-    return 0;
-}
-
-int lk_lazy_list_as_read(JSContext *ctx, JSValueConst object, const char *tag)
-{
-    VmHolder *holder = vm_holder(ctx->rt, object);
-    assert(holder);
-    if (vm_holder_reserve(ctx, holder, 1) < 0)
-        return -1;
-    JSValue value = JS_NewString(ctx, tag);
-    if (JS_IsException(value))
-        return -1;
-    holder->lists_as_read = true;
-    vm_holder_append(holder, (VmSlot){
-        .name = JS_DupAtom(ctx, JS_ATOM_Symbol_toStringTag),
-        .state = VM_SLOT_MADE,
-        .flags = JS_PROP_CONFIGURABLE,
-        .value = value,
-        .setter = JS_UNDEFINED,
-    });
     return 0;
 }
 

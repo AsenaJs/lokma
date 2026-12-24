@@ -712,8 +712,10 @@ LkValue createBunObject(JSContext *ctx)
 {
     JSValue object = JS_NewObject(ctx);
     LkValue bun = lk_own(ctx, object);
-    if (bun == LK_EMPTY || lk_lazy_define(ctx, object, bun_object_table, countof(bun_object_table)) < 0
-        || lk_lazy_list_as_read(ctx, object, "Bun") < 0)
+    if (bun == LK_EMPTY || lk_lazy_define(ctx, object, bun_object_table, countof(bun_object_table)) < 0)
+        return LK_EMPTY;
+    JSValue tag = JS_NewString(ctx, "Bun");
+    if (JS_IsException(tag) || JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, tag, JS_PROP_CONFIGURABLE) < 0)
         return LK_EMPTY;
     return bun;
 }
