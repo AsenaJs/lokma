@@ -45,6 +45,8 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
 /// Forgets the module of a mock whose factory has failed, and with it those that import it, itself or through others, and
 /// have not finished: the next import loads them again.
 void lk_module_forget_failed(JSContext *ctx, JSValueConst key);
+/// Drops what `require.cache` holds under a key: the next `require()` asks the loaded module again.
+void lk_module_forget_required(JSContext *ctx, JSValueConst key);
 
 /// Evicts the ES module `key` that waits for an answer that never comes, and what imports it and has not run. The loads
 /// that wait for them never end, and count as loading no more.
@@ -109,6 +111,9 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale);
 /// Whether the body of a linked module has yet to run and can run now. It would assign to what is written before.
 bool lk_module_has_to_run(JSModuleDef *definition);
 
+/// The object that an export of a lazy module is read from, while nothing has read it; `undefined` for any other.
+JSValue lk_module_unread_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);
+
 /// The value of an export, `JS_UNINITIALIZED` before its declaration has run. An export of a builtin that nobody has read
 /// is read now. The caller owns the value. False if there is no such export, if it is one of a mock that the module exports
 /// again, or with an exception.
@@ -141,6 +146,9 @@ void lk_module_mock_over_loading(JSContext *ctx, JSValueConst key);
 
 /// Whether the module is under no key any more, after `vi.resetModules()` or an eviction.
 bool lk_module_is_evicted(JSContext *ctx, JSModuleDef *definition);
+
+/// Whether the mock that is registered for `key` has been put over this export of the module.
+bool lk_module_mock_holds(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSAtom name);
 
 /// Whether the module was made from a mock, and reads its exports from what the factory has returned.
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);
@@ -250,7 +258,9 @@ JSValue lk_test_module(JSContext *ctx, JSValueConst filename);
 /// Says that `ctx` is the context of a `Bun.ModuleGraph`, the one of the context `identifier`. `enter` makes the graph's
 /// async context current and gives what `JS_SetAsyncContext` puts back, or `JS_UNINITIALIZED` if there is nothing to do.
 /// `import()` of the graph's code loads under it.
-void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx));
+/// `take_turn` queues `job` with these arguments and one more in a later turn of the event loop, NULL if every import loads at once.
+typedef void LkModuleTurn(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv);
+void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx), LkModuleTurn *take_turn);
 
 /// `graph.dispose()`: forgets the modules of the graph's context. It loads none from here on.
 void lk_module_dispose_graph(JSContext *ctx);

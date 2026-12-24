@@ -554,6 +554,17 @@ static bool module_mock_has(JSContext *ctx, JSValueConst object, JSAtom name)
     return JS_GetOwnProperty(ctx, NULL, object, name) > 0;
 }
 
+bool lk_module_mock_holds(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSAtom name)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    bool holds = instance && module_mock_of(instance)->patched == definition
+        && JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS]) && module_mock_has(ctx, instance->slots[MODULE_MOCK_ORIGINALS], name);
+    lk_scope_close(runtime, mark);
+    return holds;
+}
+
 /// Copies the exports of an object to `target`. A value that `without` holds for a name takes the place of the one in
 /// `source`, and one that is `without` itself leaves the name out.
 static bool module_mock_copy_exports(JSContext *ctx, JSValueConst target, JSValueConst source, JSValueConst without)
@@ -1715,12 +1726,42 @@ JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name)
     return answer;
 }
 
+static JSValue module_mock_read_source(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSAtom name = JS_ValueToAtom(ctx, data[1]);
+    JSValue value = name == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, data[0], name);
+    JS_FreeAtom(ctx, name);
+    if (JS_IsException(value) && !JS_IsUncatchableError(ctx->rt->current_exception)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    return value;
+}
+
+/// The original of an export of a lazy module that nothing has read yet is read when the mock ends, not before. A getter that
+/// throws gives `undefined`, as when a program reads the export.
+static bool module_mock_save_unread(JSContext *ctx, JSValueConst originals, JSAtom name, JSValueConst source)
+{
+    JSValueConst data[] = { source, JS_UNDEFINED };
+    JSValue key = JS_AtomToValue(ctx, name);
+    data[1] = key;
+    JSValue getter = JS_IsException(key) ? JS_EXCEPTION : JS_NewCFunctionData(ctx, module_mock_read_source, 0, 0, 2, data);
+    JS_FreeValue(ctx, key);
+    return !JS_IsException(getter) && JS_DefinePropertyGetSet(ctx, originals, name, getter, JS_UNDEFINED, JS_PROP_C_W_E) >= 0;
+}
+
 /// Notes in `ORIGINALS` what a patch is about to overwrite, unless an earlier one has.
 static bool module_mock_save_export(JSContext *ctx, LkInstance *instance, JSModuleDef *definition, JSAtom name)
 {
     JSValueConst originals = instance->slots[MODULE_MOCK_ORIGINALS];
     if (!JS_IsObject(originals) || module_mock_has(ctx, originals, name))
         return true;
+    JSValue source = lk_module_unread_export(ctx, definition, name);
+    if (JS_IsObject(source)) {
+        bool is_saved = module_mock_save_unread(ctx, originals, name, source);
+        JS_FreeValue(ctx, source);
+        return is_saved;
+    }
     JSValue value;
     if (!lk_module_read_export(ctx, definition, name, &value))
         return !JS_HasException(ctx);
@@ -1795,7 +1836,7 @@ static bool module_mock_restore_exports(JSContext *ctx, LkInstance *instance)
         return false;
     for (uint32_t i = 0; i < count; i++) {
         JSValue value = JS_GetProperty(ctx, originals, names[i].atom);
-        if (js_same_value(ctx, value, originals))
+        if (JS_IsException(value) || js_same_value(ctx, value, originals))
             JS_FreeValue(ctx, value);
         else
             lk_module_write_export(ctx, patched, names[i].atom, value);
@@ -1848,6 +1889,8 @@ static bool module_mock_end(JSContext *ctx, LkInstance *instance)
     bool keeps_module = is_original || (had_commonjs && !definition && !is_stale);
     bool keeps_required = had_commonjs && !module_mock_is_namespace(lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_COMMONJS])));
     lk_module_evict_graph(ctx, specifier, keeps_module, keeps_required, module_mock_table(ctx, MODULE_MOCK_WAITING));
+    if (is_original && !had_commonjs)
+        lk_module_forget_required(ctx, specifier);
     if (!JS_HasException(ctx))
         module_mock_rejoin(ctx, instance);
     return !JS_HasException(ctx);

@@ -1167,6 +1167,13 @@ static void names_functions(void)
     CHECK(name_property_is("Object.defineProperty(function () {}, Symbol.toStringTag, { get: () => 'T' })", "T"));
     CHECK(name_property_is("(function \\u015f() {})", "\xc5\x9f"));
     CHECK(name_property_is("(function () {}).bind(null)", ""));
+    CHECK(name_property_is("(() => { const arrow = () => {}; return arrow })()", ""));
+    CHECK(name_property_is("({ key: function () {} }).key", ""));
+    CHECK(name_property_is("(() => { const kept = function () {}; return Object.freeze(kept) })()", ""));
+    CHECK(name_property_is("({ method() {} }).method", "method"));
+    CHECK(name_property_is("(class { static fixed() {} }).fixed", "fixed"));
+    CHECK(name_property_is("(class { inner() {} }).prototype.inner", "inner"));
+    CHECK(name_property_is("(class Named {})", "Named"));
     CHECK(name_property_is("({ name: 'no' })", ""));
     CHECK(name_property_is("'f'", ""));
     CHECK(name_property_is("({ get [Symbol.toStringTag]() { throw new RangeError() } })", ""));

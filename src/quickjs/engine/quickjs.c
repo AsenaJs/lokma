@@ -470,6 +470,7 @@ struct JSRuntime {
     JSDynamicImportFunc *dynamic_import;
     void *dynamic_import_opaque;
     int deferred_evaluations;
+    JSModuleDef *importing_module;
     JSCollectionHook *collection_hook;
     JSFreeHook *free_hook;
     int counts_blocks;
@@ -667,6 +668,8 @@ struct JSContext {
     /// Nobody has written to `Promise.resolve`.
     uint8_t std_promise_resolve : 1;
     uint8_t holds_jobs : 1;
+    /// A `require` is evaluating: a module with a top-level `await` that nothing reaches finishes at once.
+    uint8_t evaluates_required : 1;
 
     JSShape *array_shape;   /* initial shape for Array objects */
     JSShape *arguments_shape;  /* shape for arguments objects */
@@ -9498,17 +9501,13 @@ static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_fu
     }
 }
 
-/// What a `finally` block keeps on the stack while it runs: the error, with its async context if that is another one. No script sees the pair.
+/// What a `finally` block keeps on the stack while it runs: the error with its async context, for the block may make another one current. No script sees the pair.
 static JSValue js_keep_thrown(JSContext *ctx, JSValue value)
 {
     JSRuntime *rt = ctx->rt;
     JSThrown *thrown;
     JSValue pair;
 
-    if (JS_VALUE_GET_TAG(rt->exception_async_context) == JS_VALUE_GET_TAG(rt->async_context) &&
-        (!JS_IsObject(rt->async_context) ||
-         JS_VALUE_GET_PTR(rt->exception_async_context) == JS_VALUE_GET_PTR(rt->async_context)))
-        return value;
     pair = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_THROWN);
     if (JS_IsException(pair))
         goto fail;
@@ -11705,8 +11704,10 @@ retry:
                     JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                     return -1;
                 }
-            } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
-                /* nothing to do: delay instantiation until actual value and/or attributes are read */
+            } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && pflags && p->class_id == JS_CLASS_MODULE_NS) {
+                if (JS_AutoInitProperty(ctx, p, prop, pr, prs))
+                    return -1;
+                goto retry;
             }
         }
         return true;
@@ -12561,6 +12562,17 @@ static int js_throw_not_extensible(JSContext *ctx, JSObject *p, JSAtom prop,
    */
 static bool js_is_module_ns(JSObject *p);
 
+static bool js_is_es_module_atom(JSRuntime *rt, JSAtom atom)
+{
+    static const char marker[] = "__esModule";
+
+    if (__JS_AtomIsTaggedInt(atom))
+        return false;
+    JSString *p = rt->atom_array[atom];
+    return p->atom_type == JS_ATOM_TYPE_STRING && !p->is_wide_char && p->len == sizeof(marker) - 1
+        && !memcmp(str8(p), marker, sizeof(marker) - 1);
+}
+
 /// Whether a write of `prop` that meets `p` on the way from `obj` is refused because `p` is a module namespace. Below a
 /// namespace JavaScriptCore writes an array index as if the namespace were not there.
 static bool js_namespace_refuses(JSContext *ctx, JSObject *p, JSValueConst obj, JSAtom prop)
@@ -12646,6 +12658,10 @@ retry:
         }
     }
 
+    if (unlikely(p->class_id == JS_CLASS_MODULE_NS && JS_VALUE_GET_OBJ(obj) == p && js_is_es_module_atom(ctx->rt, prop))) {
+        p->u.opaque = JS_ToBoolFree(ctx, val) > 0 ? p : NULL;
+        return true;
+    }
     for(;;) {
         if (p1->is_exotic) {
             if (unlikely(js_namespace_refuses(ctx, p1, obj, prop)))
@@ -13944,6 +13960,13 @@ static int JS_DefineGlobalFunction(JSContext *ctx, JSAtom prop,
     return 0;
 }
 
+static bool js_runs_a_builtin(JSContext *ctx)
+{
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *b = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    return b && b->is_builtin;
+}
+
 static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
                                bool throw_ref_error)
 {
@@ -13954,7 +13977,7 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
     /* no exotic behavior is possible in global_var_obj */
     p = JS_VALUE_GET_OBJ(ctx->global_var_obj);
     prs = find_own_property(&pr, p, prop);
-    if (prs) {
+    if (prs && !js_runs_a_builtin(ctx)) {
         /* XXX: should handle JS_PROP_TMASK properties */
         if (unlikely(JS_IsUninitialized(pr->u.value)))
             return JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
@@ -13967,6 +13990,23 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
     if (prs) {
         if (likely((prs->flags & JS_PROP_TMASK) == 0))
             return js_dup(pr->u.value);
+    } else {
+        while (p->shape->proto) {
+            p = p->shape->proto;
+            if (p->is_exotic || find_own_property1(p, prop))
+                break;
+        }
+        if (unlikely(p->class_id == JS_CLASS_PROXY)) {
+            JSValue proxy = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+            int found = JS_GetOwnProperty(ctx, NULL, ctx->global_obj, prop);
+            if (!found)
+                found = JS_HasProperty(ctx, proxy, prop);
+            JS_FreeValue(ctx, proxy);
+            if (found < 0)
+                return JS_EXCEPTION;
+            if (!found)
+                return throw_ref_error ? JS_ThrowReferenceErrorNotDefined(ctx, prop) : JS_UNDEFINED;
+        }
     }
     return JS_GetPropertyInternal(ctx, ctx->global_obj, prop,
                                  ctx->global_obj, throw_ref_error);
@@ -25440,6 +25480,7 @@ typedef struct JSParseState {
     /* current function code */
     JSFunctionDef *cur_func;
     bool is_module; /* parsing a module */
+    bool columns_at_callee_end;
     bool keeps_completion;
     bool allow_html_comments;
     JSCountedScript *counted;
@@ -29719,6 +29760,7 @@ static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *
         if (s->token.val == '[' || s->token.val == '*' || token_is_pseudo_keyword(s, JS_ATOM_get) ||
             token_is_pseudo_keyword(s, JS_ATOM_set) || token_is_pseudo_keyword(s, JS_ATOM_async))
             js_make_literal(s, fields);
+        int name_line = s->token.line_num, name_col = s->token.col_num;
         prop_type = js_parse_property_name(s, &name, true, true, false);
         if (prop_type < 0)
             goto fail;
@@ -29727,6 +29769,7 @@ static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *
 
         if (prop_type == PROP_TYPE_VAR) {
             /* shortcut for x: x */
+            emit_source_loc_at(s, name_line, name_col);
             emit_op(s, OP_scope_get_var);
             emit_atom(s, name);
             emit_u16(s, s->cur_func->scope_level);
@@ -31807,6 +31850,11 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     return -1;
                 }
             do_get_var:
+                if (s->columns_at_callee_end) {
+                    JSSourceLoc end = js_last_token_end(s);
+                    identifier_line_num = end.line_num;
+                    identifier_col_num = end.col_num;
+                }
                 emit_source_loc_at(s, identifier_line_num, identifier_col_num);
                 emit_op(s, OP_scope_get_var);
                 emit_u32(s, name);
@@ -31990,15 +32038,21 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error(s, "template literal cannot appear in an optional chain");
             }
             call_type = FUNC_CALL_TEMPLATE;
-            js_callee_pos(s, &line_num, &col_num);
+            if (!s->columns_at_callee_end)
+                js_callee_pos(s, &line_num, &col_num);
             goto parse_func_call2;
         } else if (s->token.val == '(' && accept_lparen) {
             int opcode, arg_count, drop_count;
 
             /* function call */
         parse_func_call:
-            if (!has_optional_chain)
+            if (s->columns_at_callee_end) {
+                JSSourceLoc end = js_last_token_end(s);
+                line_num = end.line_num;
+                col_num = end.col_num;
+            } else if (!has_optional_chain) {
                 js_callee_pos(s, &line_num, &col_num);
+            }
             if (next_token(s))
                 return -1;
 
@@ -36111,11 +36165,20 @@ static __exception int get_exported_names(JSContext *ctx,
 /* Unfortunately, the spec gives a different behavior from GetOwnProperty ! */
 static int js_module_ns_has(JSContext *ctx, JSValueConst obj, JSAtom atom)
 {
-    return (find_own_property1(JS_VALUE_GET_OBJ(obj), atom) != NULL);
+    return (find_own_property1(JS_VALUE_GET_OBJ(obj), atom) != NULL) || js_is_es_module_atom(ctx->rt, atom);
+}
+
+/// What a namespace has no export for: `__esModule` is true once a script or `require()` has set it, as in Bun.
+static JSValue js_module_ns_get(JSContext *ctx, JSValueConst obj, JSAtom atom, JSValueConst receiver)
+{
+    if (JS_VALUE_GET_OBJ(obj)->u.opaque && js_is_es_module_atom(ctx->rt, atom))
+        return JS_TRUE;
+    return JS_UNDEFINED;
 }
 
 static const JSClassExoticMethods js_module_ns_exotic_methods = {
     .has_property = js_module_ns_has,
+    .get_property = js_module_ns_get,
 };
 
 static int exported_names_cmp(const void *p1, const void *p2, void *opaque)
@@ -37418,8 +37481,8 @@ static int js_is_ready_for_sync_execution(JSContext *ctx, JSModuleDef *m,
     return true;
 }
 
-static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
-                                      ExecModuleList *exec_list)
+static int gather_available_ancestors_from(JSContext *ctx, JSModuleDef *module,
+                                           int first, ExecModuleList *exec_list)
 {
     int i;
 
@@ -37427,7 +37490,7 @@ static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
-    for(i = 0; i < module->async_parent_modules_count; i++) {
+    for(i = first; i < module->async_parent_modules_count; i++) {
         JSModuleDef *m = module->async_parent_modules[i];
         if (!find_in_exec_module_list(exec_list, m) &&
             !m->cycle_root->eval_has_exception) {
@@ -37442,13 +37505,19 @@ static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
                 }
                 exec_list->tab[exec_list->count++] = m;
                 if (!m->has_tla) {
-                    if (gather_available_ancestors(ctx, m, exec_list))
+                    if (gather_available_ancestors_from(ctx, m, 0, exec_list))
                         return -1;
                 }
             }
         }
     }
     return 0;
+}
+
+static int gather_available_ancestors(JSContext *ctx, JSModuleDef *module,
+                                      ExecModuleList *exec_list)
+{
+    return gather_available_ancestors_from(ctx, module, 0, exec_list);
 }
 
 static int exec_module_list_cmp(const void *p1, const void *p2, void *opaque)
@@ -37558,6 +37627,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
             js_execute_async_module(ctx, m);
         } else {
             JSValue error;
+            int parents = m->async_parent_modules_count;
             if (js_execute_sync_module(ctx, m, &error) < 0) {
                 JSValue m_obj = JS_NewModuleValue(ctx, m);
                 js_async_module_execution_rejected(ctx, JS_UNDEFINED,
@@ -37568,6 +37638,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
             } else {
                 m->async_evaluation = false;
                 js_set_module_evaluated(ctx, m);
+                if (m->async_parent_modules_count > parents) {
+                    if (gather_available_ancestors_from(ctx, m, parents, exec_list) < 0) {
+                        js_free(ctx, exec_list->tab);
+                        return JS_EXCEPTION;
+                    }
+                    rqsort(exec_list->tab + i + 1, exec_list->count - i - 1, sizeof(exec_list->tab[0]),
+                           exec_module_list_cmp, NULL);
+                }
             }
         }
     }
@@ -37589,14 +37667,10 @@ static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
     return 0;
 }
 
-static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+static void js_wait_for_async_module(JSContext *ctx, JSModuleDef *m, JSValue promise)
 {
-    JSValue promise, m_obj;
+    JSValue m_obj;
     JSValue resolve_funcs[2];
-    promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
-                                      &m->body);
-    if (JS_IsException(promise))
-        return -1;
     m_obj = JS_NewModuleValue(ctx, m);
     resolve_funcs[0] = JS_NewCFunctionData(ctx, js_async_module_execution_fulfilled, 0, 0, 1, vc(&m_obj));
     resolve_funcs[1] = JS_NewCFunctionData(ctx, js_async_module_execution_rejected, 1, 0, 1, vc(&m_obj));
@@ -37605,6 +37679,44 @@ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
     JS_FreeValue(ctx, resolve_funcs[0]);
     JS_FreeValue(ctx, resolve_funcs[1]);
     JS_FreeValue(ctx, promise);
+}
+
+static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+{
+    JSValue promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+                                              &m->body);
+    if (JS_IsException(promise))
+        return -1;
+    js_wait_for_async_module(ctx, m, promise);
+    return 0;
+}
+
+/// A module with a top-level `await` under `require`: done at once when no `await` suspended it.
+static int js_execute_required_module(JSContext *ctx, JSModuleDef *m, JSValue *pvalue)
+{
+    JSValue promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+                                              &m->body);
+    if (JS_IsException(promise)) {
+        *pvalue = JS_GetException(ctx);
+        return -1;
+    }
+    JSPromiseStateEnum state = JS_PromiseState(ctx, promise);
+    if (state == JS_PROMISE_PENDING) {
+        m->async_evaluation = true;
+        m->async_evaluation_timestamp = ctx->rt->module_async_evaluation_next_timestamp++;
+        js_wait_for_async_module(ctx, m, promise);
+        return 0;
+    }
+    JSValue result = JS_PromiseResult(ctx, promise);
+    js_promise_set_handled(ctx, promise);
+    JS_FreeValue(ctx, promise);
+    js_free_module_body(ctx, m);
+    if (state == JS_PROMISE_REJECTED) {
+        *pvalue = result;
+        return -1;
+    }
+    js_set_module_completion(ctx, m, result);
+    JS_FreeValue(ctx, result);
     return 0;
 }
 
@@ -37646,6 +37758,16 @@ static int js_execute_sync_module(JSContext *ctx, JSModuleDef *m,
     }
     *pvalue = JS_UNDEFINED;
     return 0;
+}
+
+/// Whether `m` is the module whose `import()` asked for this evaluation and its own body has begun. That body may
+/// wait for the answer, so what imports it does not wait for it.
+static bool js_is_running_importer(JSContext *ctx, const JSModuleDef *m)
+{
+    const JSModuleDef *importer = ctx->rt->importing_module;
+
+    return importer && importer->status == JS_MODULE_STATUS_EVALUATING_ASYNC && importer->cycle_root == m
+        && m->has_tla && !m->pending_async_dependencies;
 }
 
 /* spec: InnerModuleEvaluation. Return (index, JS_UNDEFINED) or (-1,
@@ -37720,7 +37842,7 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
                 goto fail;
             }
         }
-        if (m1->async_evaluation) {
+        if (m1->async_evaluation && !js_is_running_importer(ctx, m1)) {
             m->pending_async_dependencies++;
             if (js_resize_array(ctx, (void **)&m1->async_parent_modules, sizeof(m1->async_parent_modules[0]), &m1->async_parent_modules_size, m1->async_parent_modules_count + 1)) {
                 *pvalue = JS_GetException(ctx);
@@ -37741,6 +37863,10 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
         m->async_evaluation = true;
         m->async_evaluation_timestamp =
             ctx->rt->module_async_evaluation_next_timestamp++;
+    } else if (m->has_tla && ctx->evaluates_required) {
+        assert(!m->async_evaluation);
+        if (js_execute_required_module(ctx, m, pvalue) < 0)
+            return -1;
     } else if (m->has_tla) {
         assert(!m->async_evaluation);
         m->async_evaluation = true;
@@ -44164,6 +44290,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     skip_shebang(&s->buf_ptr, s->buf_end);
 
     eval_type = flags & JS_EVAL_TYPE_MASK;
+    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT;
     m = NULL;
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
         JSObject *p;
@@ -66025,8 +66152,6 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
                 if (!level)
                     break;
             }
-            if (level > 0)
-                return false;
         } else
         if (c == ')') {
             return false;
@@ -71173,10 +71298,18 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
     js_free_rt(rt, wr);
 }
 
+/// The registry holds a token without a reference if it is the target, or the target would never die.
+static bool js_finrec_token_is_target(const JSFinRecEntry *fre)
+{
+    return JS_VALUE_GET_TAG(fre->token) == JS_VALUE_GET_TAG(fre->target)
+        && JS_VALUE_GET_PTR(fre->token) == JS_VALUE_GET_PTR(fre->target);
+}
+
 static void js_finrec_free(JSRuntime *rt, JSFinRecEntry *fre)
 {
     JS_FreeValueRT(rt, fre->held_val);
-    JS_FreeValueRT(rt, fre->token);
+    if (!js_finrec_token_is_target(fre))
+        JS_FreeValueRT(rt, fre->token);
     JS_FreeValueRT(rt, fre->cb);
     JS_FreeContext(fre->ctx);
     js_free_rt(rt, fre);
@@ -71216,7 +71349,8 @@ static void js_finrec_mark(JSRuntime *rt, JSValueConst val,
         list_for_each(el, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             JS_MarkValue(rt, fre->held_val, mark_func);
-            JS_MarkValue(rt, fre->token, mark_func);
+            if (!js_finrec_token_is_target(fre))
+                JS_MarkValue(rt, fre->token, mark_func);
             JS_MarkValue(rt, fre->cb, mark_func);
             mark_func(rt, &fre->ctx->header);
         }
@@ -71279,7 +71413,9 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
     fre->ctx = JS_DupContext(frd->ctx);
     fre->target = target;
     fre->held_val = js_dup(held_val);
-    fre->token = js_dup(token);
+    fre->token = token;
+    if (!js_finrec_token_is_target(fre))
+        js_dup(token);
     list_add_tail(&fre->link, &frd->entries);
     wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
     wr->u.fin_rec_entry = fre;

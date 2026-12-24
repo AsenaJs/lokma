@@ -2,12 +2,12 @@
 
 const { accessSync, chmodSync, constants } = require("fs");
 const { dirname, join } = require("path");
-const { version } = require("../package.json");
+const { version, optionalDependencies } = require("../package.json");
 
-const packages = {
-  "linux x64": "@lokma/linux-x64",
-  "linux arm64": "@lokma/linux-arm64",
-  "darwin arm64": "@lokma/darwin-arm64",
+const systems = {
+  "linux x64": "linux-x64",
+  "linux arm64": "linux-arm64",
+  "darwin arm64": "darwin-arm64",
 };
 
 const present = `Lokma ${version} is there for Linux x64 and arm64 (glibc) and for macOS on Apple chips.`;
@@ -52,16 +52,25 @@ function mismatch(name, found) {
   );
 }
 
+function damaged(name) {
+  return (
+    `lokma: this copy of lokma is damaged, its package.json does not name ${name}@${version}.\n` +
+    `Install lokma again.`
+  );
+}
+
 function find() {
-  const name = packages[`${process.platform} ${process.arch}`];
-  if (!name) return { problem: unsupported() };
-  let manifest;
+  const system = systems[`${process.platform} ${process.arch}`];
+  if (!system) return { problem: unsupported() };
+  const name = `@asenajs/lokma-${system}`;
+  if (optionalDependencies?.[name] !== version) return { problem: damaged(name) };
+  let manifest, found;
   try {
     manifest = require.resolve(`${name}/package.json`);
+    found = require(manifest).version;
   } catch {
     return { problem: missing(name) };
   }
-  const found = require(manifest).version;
   if (found !== version) return { problem: mismatch(name, found) };
   const path = join(dirname(manifest), "bin", "lokma");
   try {

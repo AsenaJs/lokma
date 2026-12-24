@@ -204,6 +204,11 @@ fn compiled_program_graph() -> Option<&'static bun_standalone_graph::Graph> {
     standalone_module_graph().filter(|graph| graph.compiled_program.is_some())
 }
 
+/// The graph of an executable whose embedded files can be opened and found by `realpath`.
+fn openable_graph() -> Option<&'static bun_standalone_graph::Graph> {
+    standalone_module_graph().filter(|graph| graph.opens_embedded_files())
+}
+
 /// The graph, for a path under its own root: it is asked in front of the disk.
 #[inline]
 fn graph_before_disk(path: &[u8]) -> Option<&'static bun_standalone_graph::Graph> {
@@ -780,7 +785,7 @@ fn is_file_of_compiled_program(path: &[u8]) -> bool {
 }
 
 fn is_embedded_in_compiled_program(path: &[u8]) -> bool {
-    compiled_program_graph().is_some_and(|graph| graph.contains_file(path) || graph.find_dir(path))
+    openable_graph().is_some_and(|graph| graph.contains_file(path) || graph.find_dir(path))
 }
 
 /// For a path that the disk does not have: `Graph::source_path_kind`.
@@ -833,7 +838,7 @@ fn open_embedded_path(flags: i32, path: &[u8]) -> Option<Maybe<FD>> {
             0,
         ));
     }
-    let graph = compiled_program_graph()?;
+    let graph = openable_graph()?;
     if let Some(file) = graph.find_data(path) {
         let opened = open_embedded_file(file.utf8_contents(), flags, path);
         #[cfg(not(windows))]
@@ -5610,7 +5615,7 @@ impl NodeFS {
             named.slice_z(&mut self.sync_error_buf)
         };
         match sys::open(path, args.flags.as_int(), args.mode) {
-            Err(err) if is_missing_error(&err) && compiled_program_graph().is_some() => {
+            Err(err) if is_missing_error(&err) && openable_graph().is_some() => {
                 open_embedded_path(args.flags.as_int(), path.as_bytes())
                     .unwrap_or_else(|| Err(err.with_path(args.path.slice())))
             }

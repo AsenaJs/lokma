@@ -24,6 +24,7 @@ const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *ctx);
 const void *Bun__Bindgen__DomContextNative__createForModuleGraph(const void *realm);
 void Bun__Bindgen__DomContextNative__setModuleGraph(JSContext *ctx, const void *context, LkValue graph);
 void Bun__Bindgen__DomContextNative__ownGraphContext(JSContext *ctx, const void *context, const void *made);
+void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *task);
 void Bun__Bindgen__DomContextNative__stop(JSContext *ctx, const void *context);
 void Bun__Bindgen__DomContextNative__moduleGraphDestroyed(const void *context);
 void Bun__Bindgen__DomContextNative__deref(const void *context);
@@ -332,6 +333,15 @@ static JSValue module_graph_enter_own(JSContext *ctx)
     return JS_IsException(previous) ? JS_UNINITIALIZED : previous;
 }
 
+static JSValue module_graph_enter_realm(JSContext *ctx)
+{
+    JSValue previous = module_graph_make_current(ctx, JS_UNDEFINED);
+    if (!JS_IsException(previous))
+        return previous;
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return JS_UNINITIALIZED;
+}
+
 /// A graph that was given no `onError` is part of the program of the graph whose script made it.
 static JSValueConst module_graph_given_errors(JSContext *ctx, JSValueConst graph)
 {
@@ -491,6 +501,50 @@ static JSContext *module_graph_current_realm(JSContext *ctx)
     return graph ? graph->ctx : NULL;
 }
 
+typedef struct ModuleGraphTurn {
+    JSContext *ctx;
+    JSJobFunc *job;
+    JSValue async_context;
+    int argc;
+    JSValue argv[];
+} ModuleGraphTurn;
+
+static void module_graph_turn_free(void *data)
+{
+    ModuleGraphTurn *turn = data;
+    if (lk_thread_runtime) {
+        for (int i = 0; i < turn->argc; i++)
+            JS_FreeValue(turn->ctx, turn->argv[i]);
+        JS_FreeValue(turn->ctx, turn->async_context);
+        JS_FreeContext(turn->ctx);
+    }
+    free(turn);
+}
+
+static void module_graph_turn_run(JSContext *ctx, void *data)
+{
+    ModuleGraphTurn *turn = data;
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JSValue previous = JS_GetAsyncContext(rt);
+    JS_SetAsyncContext(rt, js_dup(turn->async_context));
+    if (JS_EnqueueJob(turn->ctx, turn->job, turn->argc, vc(turn->argv)) < 0)
+        abort();
+    JS_SetAsyncContext(rt, previous);
+}
+
+static void module_graph_take_turn(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv)
+{
+    ModuleGraphTurn *turn = malloc(sizeof(*turn) + (argc + 1) * sizeof(JSValue));
+    if (!turn)
+        abort();
+    *turn = (ModuleGraphTurn){ .ctx = JS_DupContext(ctx), .job = job, .async_context = JS_GetAsyncContext(JS_GetRuntime(ctx)), .argc = argc + 1 };
+    for (int i = 0; i < argc; i++)
+        turn->argv[i] = js_dup(argv[i]);
+    turn->argv[argc] = JS_TRUE;
+    Bun__Bindgen__DomContextNative__postTaskAfterYield(Bun__Bindgen__DomContextNative__ofRealm(lk_realm_default(ctx)),
+        lk_event_loop_task_create(module_graph_turn_run, module_graph_turn_free, turn));
+}
+
 /// The names of `globals` become lexical variables over those of the realm, of which there are none but what a script has
 /// declared. Without `globals` a graph shares them.
 static JSValue module_graph_scope(JSContext *ctx, JSValueConst globals)
@@ -524,6 +578,7 @@ static JSValue module_graph_create(JSContext *ctx, JSValueConst globals, JSValue
     const ModuleGraphRuntime *state = module_graph_runtime(ctx);
     lk_promise_set_module_graph_hooks(JS_GetRuntime(ctx), &module_graph_hooks);
     lk_module_set_current_realm(ctx, module_graph_current_realm);
+    lk_builtins_set_realm_entry(JS_GetRuntime(ctx), module_graph_enter_realm);
     JSValue scope = module_graph_scope(ctx, globals);
     if (JS_IsException(scope))
         return scope;
@@ -560,7 +615,7 @@ static JSValue module_graph_create(JSContext *ctx, JSValueConst globals, JSValue
     const ModuleGraph *made_by = module_graph_native(JS_GetRuntime(ctx), maker);
     if (made_by)
         Bun__Bindgen__DomContextNative__ownGraphContext(ctx, made_by->dom_context, graph->dom_context);
-    lk_module_set_graph(graph->ctx, Bun__Bindgen__DomContextNative__identifier(graph->dom_context), module_graph_enter_own);
+    lk_module_set_graph(graph->ctx, Bun__Bindgen__DomContextNative__identifier(graph->dom_context), module_graph_enter_own, module_graph_take_turn);
     return object;
 }
 
@@ -745,7 +800,7 @@ static bool module_graph_define_current(JSContext *ctx, JSValueConst constructor
 
 static bool module_graph_define_class(JSContext *ctx, ModuleGraphRealm *realm)
 {
-    JSValue prototype = JS_NewObject(ctx);
+    JSValue prototype = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], module_graph_runtime(ctx)->id);
     JSValue constructor = JS_NewCFunction2(ctx, (JSCFunction *)module_graph_construct, "ModuleGraph", 1, JS_CFUNC_constructor_or_func, 0);
     bool is_made = !JS_IsException(prototype) && !JS_IsException(constructor)
         && JS_SetPropertyFunctionList(ctx, prototype, module_graph_prototype_properties, countof(module_graph_prototype_properties)) >= 0
