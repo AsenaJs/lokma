@@ -84,6 +84,17 @@ mod linux {
         unsafe { libc::_exit(0) }
     }
 
+    /// Writes to the standard output, which is open as long as the program runs. `/dev/stdout` cannot be opened when it
+    /// is a socket.
+    fn say(line: std::fmt::Arguments<'_>) {
+        use std::io::Write as _;
+        let stream = unsafe { std::os::fd::BorrowedFd::borrow_raw(1) };
+        stream
+            .try_clone_to_owned()
+            .and_then(|stream| writeln!(std::fs::File::from(stream), "{line}"))
+            .expect("cannot write");
+    }
+
     fn run_for_javascript() {
         const MIB: usize = 1024 * 1024;
         let hard = stack_limit().rlim_max;
@@ -94,7 +105,9 @@ mod linux {
             (120 * MIB, None, 120 * MIB),
         ] {
             if hard < 120 * MIB as libc::rlim_t {
-                println!("main thread for JavaScript: left out, the hard limit is {hard}");
+                say(format_args!(
+                    "main thread for JavaScript: left out, the hard limit is {hard}"
+                ));
                 return;
             }
             let mut status = 0;
@@ -108,7 +121,7 @@ mod linux {
             }
             assert_eq!(status, 0, "limit of {soft} bytes, at most {most:?}");
         }
-        println!("main thread for JavaScript: ok");
+        say(format_args!("main thread for JavaScript: ok"));
     }
 
     pub(crate) fn run() {
@@ -129,10 +142,10 @@ mod linux {
             (libc::RLIM_INFINITY, 8 * MIB),
         ] {
             if limit > own.rlim_max {
-                println!(
+                say(format_args!(
                     "main thread: limit of {limit} bytes left out, the hard limit is {}",
                     own.rlim_max
-                );
+                ));
                 continue;
             }
             let mut status = 0;
@@ -148,7 +161,7 @@ mod linux {
             ran += 1;
         }
         assert_ne!(ran, 0, "no limit was run");
-        println!("main thread: ok");
+        say(format_args!("main thread: ok"));
     }
 }
 

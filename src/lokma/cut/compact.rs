@@ -4,6 +4,7 @@
 //! place, `.rodata` and the sections behind it follow, then the code, then the data that can be written, which keeps its
 //! addresses. Sections that are not loaded (symbols, comments, the tables themselves) and unwind tables stay behind.
 
+use bun_sort::SortByNumber as _;
 use core::ops::Range;
 
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
@@ -347,7 +348,7 @@ impl<'c> Layout<'c> {
                 }
             }
         }
-        wanted.sort_unstable();
+        wanted.sort_numbers();
         wanted.dedup();
         wanted
     }
