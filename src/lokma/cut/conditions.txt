@@ -44,7 +44,8 @@ build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^<?&?\[?bun_(js_print
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin	^mod:(loadAndResolvePluginsForServe|runSetupFunction)$
 build:bunfig build:options	^<?bun_install_types::NodeLinker::
 always	^bun_react_compiler::lokma_left_out::is_left_out$|^<bun_runtime::cli::content_mapper_process::KillSwitch>::send$
-never:a-tool-of-the-command-line-of-Bun	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
+q:reactCompiler	^lokma_react_compiler_use$|^<?&?\[?bun_react_compiler::
+never:a-tool-of-the-command-line-of-Bun	^<?&?\[?bun_(install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
 never:the-command-line-of-Bun	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
 never:the-development-server-or-the-test-runner	^<?bun_runtime::(bake::(?!dev_server::http::(is_allowed_host_header|has_domain_suffix|host_without_port)\b)|test_runner::(?!timers))
 never:the-tracing-of-Node	^Bun__preExecutionBootstrap$
@@ -95,7 +96,7 @@ g:MessageChannel g:MessagePort g:Worker g:BroadcastChannel g:postMessage g:struc
 never:the-recorder-of-the-order-of-bytecode	^bun_jsc::bytecode_order_recorder::write_at_exit$
 i:net i:dgram m:node:net m:node:dgram p:process.channel.handle	^mod:(serialize|parseHandle)$
 q:Glob q:glob q:globSync q:matchesGlob q:ignore p:Bun.*	^getGlobConstructor$
-w:localeCompare g:Intl	^lk_collation_use$|^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))
+w:localeCompare g:Intl q:reactCompiler	^lk_collation_use$|^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))
 p:console.table p:Bun.inspect m:node:console	^<bun_jsc::console_object::(TablePrinter|RowKey)>::|^<bun_core::string::String>::visible_width_exclude_ansi_colors$
 p:console.table p:Bun.inspect m:node:console p:Bun.TOML p:Bun.YAML p:Bun.JSONC p:Bun.JSON5 p:Bun.XML p:Bun.FileSystemRouter p:Bun.Transpiler p:Bun.build p:Bun.plugin build:transpiler build:resolver build:bunfig	^lokma_columns_use$
 q:asyncIterator p:console.*	^mod:asyncIterator$

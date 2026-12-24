@@ -360,7 +360,9 @@ for (const [condition, names] of [
   ["g:File m:node:buffer", ["lk_file_class_use", "createJSDOMFileConstructor"]],
   ["g:crypto m:node:crypto", ["lk_crypto_use", "CryptoObject__create"]],
   [conditionOf("bun_sourcemap::mapping::parse"), ["lokma_source_maps_use"]],
-  ["w:localeCompare g:Intl", ["lk_collation_use", "collation_locale_compare", "bun_icu::bun_collation::compare::<u8>"]],
+  ["q:reactCompiler", ["lokma_react_compiler_use", "bun_react_compiler::program::finish_program"]],
+  ["always", ["bun_react_compiler::lokma_left_out::is_left_out"]],
+  ["w:localeCompare g:Intl q:reactCompiler", ["lk_collation_use", "collation_locale_compare", "bun_icu::bun_collation::compare::<u8>"]],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {
