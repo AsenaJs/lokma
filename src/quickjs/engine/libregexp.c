@@ -884,11 +884,16 @@ static bool is_unicode_char(int c)
             (c == '_'));
 }
 
-/* XXX: memory error test */
+typedef struct {
+    REStringList *list;
+    bool lacks_room;
+} SeqPropState;
+
 static void seq_prop_cb(void *opaque, const uint32_t *seq, int seq_len)
 {
-    REStringList *sl = opaque;
-    re_string_add(sl, seq_len, seq);
+    SeqPropState *s = opaque;
+    if (!s->lacks_room && re_string_add(s->list, seq_len, seq))
+        s->lacks_room = true;
 }
 
 static int parse_unicode_property(REParseState *s, REStringList *cr,
@@ -968,10 +973,11 @@ static int parse_unicode_property(REParseState *s, REStringList *cr,
         }
         if (ret < 0 && !is_inv && allow_sequence_prop) {
             CharRange cr_tmp;
+            SeqPropState seq_state = { cr, false };
             cr_init(&cr_tmp, s->opaque, lre_realloc);
-            ret = unicode_sequence_prop(name, seq_prop_cb, cr, &cr_tmp);
+            ret = unicode_sequence_prop(name, seq_prop_cb, &seq_state, &cr_tmp);
             cr_free(&cr_tmp);
-            if (ret == -1) {
+            if (ret == -1 || seq_state.lacks_room) {
                 re_string_list_free(cr);
                 goto out_of_memory;
             }
@@ -1049,8 +1055,10 @@ static int parse_class_string_disjunction(REParseState *s, REStringList *cr,
         p++;
     }
     if (s->ignore_case) {
-        if (re_string_list_canonicalize(s, cr, true))
+        if (re_string_list_canonicalize(s, cr, true)) {
+            re_parse_out_of_memory(s);
             goto fail;
+        }
     }
     p++; /* skip the '}' */
     dbuf_free(&str);
@@ -1103,7 +1111,7 @@ static int get_class_atom(REParseState *s, REStringList *cr,
             if (!cr)
                 goto default_escape;
             if (cr_init_char_range(s, cr, c))
-                return -1;
+                return re_parse_out_of_memory(s);
             c += CLASS_RANGE_BASE;
             break;
         case 'c':
@@ -1426,7 +1434,7 @@ static int re_parse_class_set_operand(REParseState *s, REStringList *cr, const u
                 c1 = lre_canonicalize(c1, s->is_unicode);
             if (cr_union_interval(&cr->cr, c1, c1)) {
                 re_string_list_free(cr);
-                return -1;
+                return re_parse_out_of_memory(s);
             }
         }
     }
@@ -2059,8 +2067,9 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                     return re_parse_error(s, "duplicate group name");
                 }
                 /* group name with a trailing zero */
-                dbuf_put(&s->group_names, (uint8_t *)s->u.tmp_buf,
-                         strlen(s->u.tmp_buf) + 1);
+                if (dbuf_put(&s->group_names, (uint8_t *)s->u.tmp_buf,
+                             strlen(s->u.tmp_buf) + 1))
+                    goto out_of_memory;
                 s->has_named_captures = 1;
                 goto parse_capture;
             } else {
@@ -2070,7 +2079,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
             int capture_index;
             p++;
             /* capture without group name */
-            dbuf_putc(&s->group_names, 0);
+            if (dbuf_putc(&s->group_names, 0))
+                goto out_of_memory;
         parse_capture:
             if (s->capture_count >= CAPTURE_COUNT_MAX)
                 return re_parse_error(s, "too many captures");

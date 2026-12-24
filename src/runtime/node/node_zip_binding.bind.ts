@@ -1,7 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 import * as table from "../../codegen/builtins/lib.ts";
 
-export default b.module({ rustPath: "crate::node::node_zip_binding" });
+export default b.module({ rustPath: "crate::node::node_zip_binding", removable: "NodeZlibZip" });
 
 const bytes = b.bytes({ from: ["buffer"], shared: "copied" });
 const pinned = b.bytes({ from: ["buffer"], held: "pinned" });
