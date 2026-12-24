@@ -1737,7 +1737,7 @@ static void match_and_split_ask_when_somebody_listens(void)
 /// Stopped or without memory at each place in turn: the error, nothing left over, and `lastIndex` as the usual way leaves it.
 static void match_and_split_can_be_ended_anywhere(void)
 {
-    LkValue text = js("'a,'.repeat(200000)"), rx = js("/,/g"), few = js("'aa,bb,cc,dd,ee'"), none = js("undefined");
+    LkValue text = js("'a,'.repeat(200000)"), rx = js("/,/g"), none = js("undefined");
     JSObject *p = JS_VALUE_GET_OBJ(lk_decode(rx));
     JS_SetInterruptHandler(rt, count_polls, NULL);
     for (int split = 0; split < 2; split++) {
@@ -1752,22 +1752,32 @@ static void match_and_split_can_be_ended_anywhere(void)
         }
     }
     JS_SetInterruptHandler(rt, NULL, NULL);
-    for (int split = 0; split < 2; split++) {
-        int failed = 0;
-        for (size_t memory = 0; memory < 1200; memory += 8) {
+    static const struct { const char *rx, *text; bool splits; uint32_t count, step; } cases[] = {
+        { "/,/g", "'aa,bb,cc,dd,ee'", false, 4, 8 },
+        { "/,/g", "'aa,bb,cc,dd,ee'", true, 5, 8 },
+        { "/(,)(x)?/", "'aa,bb,xcc,dd,xee'", true, 13, 8 },
+        { "/\\w+/g", "'ab,cd;'.repeat(20)", false, 40, 48 },
+        { "/([,;])/u", "'\\u4e2db,\\ud83d\\ude00d;'.repeat(20)", true, 81, 48 },
+    };
+    for (int i = 0; i < countof(cases); i++) {
+        LkValue one = js(cases[i].rx), of = js(cases[i].text);
+        int failed = 0, made = 0;
+        for (size_t memory = 0; memory < 128 * cases[i].step; memory += cases[i].step) {
+            js_flush_block_caches(rt);
             JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + memory);
-            JSValue list = split ? js_regexp_split_plain(ctx, lk_decode(rx), lk_decode(few), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(rx), lk_decode(few));
+            JSValue list = cases[i].splits ? js_regexp_split_plain(ctx, lk_decode(one), lk_decode(of), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(one), lk_decode(of));
             JS_SetMemoryLimit(rt, 0);
             CHECK(JS_IsException(list) || JS_IsObject(list));
             if (JS_IsException(list)) {
                 failed++;
                 JS_FreeValue(ctx, JS_GetException(ctx));
             } else {
-                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == (split ? 5 : 4));
+                made++;
+                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == cases[i].count);
             }
             JS_FreeValue(ctx, list);
         }
-        CHECK(failed > 3 && failed < 150);
+        CHECK(failed > 3 && made > 3);
     }
 }
 
