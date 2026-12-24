@@ -70,8 +70,10 @@ const LISTENS: [&[u8]; 5] = [
 /// `q:tls` is there only because the program hands on options that the build cannot read.
 pub(crate) const TLS_OF_OPTIONS: &[u8] = b"build:tls-of-options";
 /// Options of the run that do something before the program starts, and the word of what they use: those that connect a
-/// client, and those whose values are JavaScript to read.
-const STARTS_WITH_OPTION: [(&[u8], &[u8], &[u8]); 6] = [
+/// client or change how one connects, and those whose values are JavaScript to read.
+const STARTS_WITH_OPTION: [(&[u8], &[u8], &[u8]); 8] = [
+    (b"--experimental-http2-fetch", b"q:", b"http2"),
+    (b"--experimental-http3-fetch", b"q:", b"http3"),
     (b"--define", b"build:", b"transpiler"),
     (b"-d", b"build:", b"transpiler"),
     (b"--drop", b"build:", b"transpiler"),
@@ -735,6 +737,7 @@ mod tests {
         let fetch = b"g:fetch".to_vec();
         assert!(words(b"--fetch-preconnect=http://a").contains(&fetch));
         assert!(words(b"--define A=1").contains(&b"build:transpiler".to_vec()));
+        assert!(words(b"--experimental-http2-fetch").contains(&b"q:http2".to_vec()));
         let smol = words(b"--smol");
         assert!(smol.contains(&b"build:options".to_vec()) && !smol.contains(&fetch));
     }
