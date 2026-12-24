@@ -35,6 +35,10 @@ const program = `
         process.exit(7);
       }
     },
+    "a loop of clones"(index) {
+      const value = [{ a: [1] }, new Map([[1, { a: 1 }]]), new Date(), { view: new Uint8Array(4) }][index];
+      for (;;) structuredClone(value);
+    },
   };
 
   async function end(name, flag, index) {
@@ -78,7 +82,7 @@ const program = `
   }
 `;
 
-describe.concurrent("process.exit() in a worker that is terminated", () => {
+describe.concurrent("a worker that is terminated, with process.exit() or in a native function, ends", () => {
   const names = [
     "after the request",
     "at the same time",
@@ -86,6 +90,7 @@ describe.concurrent("process.exit() in a worker that is terminated", () => {
     "during the start",
     "an error",
     "exit after an error",
+    "a loop of clones",
   ];
   test.each(names.flatMap(name => [[name, "main"] as const, [name, "nested"] as const]))(
     "%s, in a worker of the %s thread",
