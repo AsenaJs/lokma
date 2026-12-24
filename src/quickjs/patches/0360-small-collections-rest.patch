@@ -1,0 +1,89 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -506,6 +506,8 @@
+     void *user_opaque;
+     void *libc_opaque;
+     JSRuntimeFinalizerState *finalizers;
++    /// How many small collections are left out after one that found next to nothing, and how many of them are still to come, see js_judge_young().
++    uint8_t young_rest, young_rest_left;
+ };
+ 
+ typedef struct JSStackFrame {
+@@ -1926,6 +1928,7 @@
+ }
+ 
+ static no_inline void js_collect_young(JSRuntime *rt);
++static bool js_rest_from_young(JSRuntime *rt);
+ 
+ static void js_trigger_gc(JSRuntime *rt, size_t size)
+ {
+@@ -1950,7 +1953,8 @@
+         if (unlikely(rt->collection_hook))
+             rt->collection_hook(rt, true);
+     } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
+-        js_collect_young(rt);
++        if (!js_rest_from_young(rt))
++            js_collect_young(rt);
+     }
+ }
+ 
+@@ -8859,6 +8863,32 @@
+         gc_scan_incref_child2(rt, p);
+ }
+ 
++/// Small collections that find next to nothing: after one that found less than an eighth of what it looked at, the next one is left out, then three, then seven, until one finds more again.
++/// What dies in a ring meanwhile waits for the collection of everything, and that comes no later than without this.
++#define JS_REST_MOST 7
++#define JS_REST_LEAST_LOOKS 1000
++
++/// Whether this step goes by without a look. What was made since the last one counts as old then: the last object of the list is marked so, and a small collection goes back no further than to the first old one that it meets.
++static bool js_rest_from_young(JSRuntime *rt)
++{
++    if (likely(!rt->young_rest_left))
++        return false;
++    rt->young_rest_left--;
++    if (!list_empty(&rt->gc_obj_list))
++        JS_GC_AGE(list_entry(rt->gc_obj_list.prev, JSGCObjectHeader, link)) = JS_GC_OLD;
++    js_plan_young(rt);
++    return true;
++}
++
++static void js_judge_young(JSRuntime *rt, uint32_t looked, uint32_t found)
++{
++    if (looked >= JS_REST_LEAST_LOOKS && found < looked / 8)
++        rt->young_rest = min_int(rt->young_rest * 2 + 1, JS_REST_MOST);
++    else
++        rt->young_rest = 0;
++    rt->young_rest_left = rt->young_rest;
++}
++
+ /// Frees the cycles among the objects that were made lately, which are the end of `gc_obj_list`. The passes are those of
+ /// JS_RunGC(), but nobody asks older objects what they refer to: such a reference stays in the count, so what it leads to
+ /// counts as held from outside. `gc_age` is the number of small collections that an object has survived, up to JS_GC_OLD,
+@@ -8867,6 +8897,7 @@
+ {
+     struct list_head *el, *el1, *first, set, younger;
+     JSGCObjectHeader *p;
++    uint32_t looked = 0, found = 0;
+ 
+     init_list_head(&set);
+     init_list_head(&younger);
+@@ -8879,6 +8910,7 @@
+         JS_GC_IN_SET(p) = 1;
+         list_del(el);
+         list_add(el, &set);
++        looked++;
+     }
+ 
+     list_for_each_safe(el, el1, &set) {
+@@ -8901,7 +8933,9 @@
+     list_for_each(el, &rt->tmp_obj_list) {
+         p = list_entry(el, JSGCObjectHeader, link);
+         mark_children(rt, p, young_incref_child2);
+-    }
++        found++;
++    }
++    js_judge_young(rt, looked, found);
+ 
+     for (el = first; el != &rt->gc_obj_list; el = el1) {
+         el1 = el->next;

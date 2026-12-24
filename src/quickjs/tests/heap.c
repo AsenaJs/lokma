@@ -266,6 +266,27 @@ static void a_growing_heap_is_collected_in_small_steps(void)
     CHECK(rt->young_threshold != SIZE_MAX);
 }
 
+/// Small collections that find next to nothing are left out, more of them each time. One that finds garbage ends that, and what was not looked at meanwhile goes with a collection of everything.
+static void small_collections_rest_while_they_find_nothing(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt);
+    collect();
+    JS_SetGCThreshold(rt, (size_t)1 << 40);
+    CHECK(rt->young_rest == 0 && rt->young_rest_left == 0);
+    js("globalThis.kept = []; for (let i = 0; i < 200000; i++) kept.push({ i, to: kept[i >> 1] }); undefined");
+    CHECK(rt->young_rest == JS_REST_MOST);
+    js("watch(cycle()); globalThis.first = weak; while (!globalThis.enough) { for (let i = 0; i < 1000; i++) kept.push({ i }); globalThis.enough = kept.length > 230000 } undefined");
+    js("for (let i = 0; i < 100000; i++) cycle(i); undefined");
+    CHECK(rt->young_rest == 0);
+    CHECK(holds("kept.length === 231000 && kept[199999].to === kept[99999] && kept[199999].i === 199999"));
+    js("kept = null; undefined");
+    collect();
+    CHECK(holds("first.deref() === undefined"));
+    js("delete globalThis.kept; delete globalThis.first; delete globalThis.enough");
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "a shape that comes again stays", a_shape_that_comes_again_stays },
     { "an object holds its shape for others", an_object_holds_its_shape_for_others },
@@ -274,4 +295,5 @@ RUN_TESTS({ "prepare", prepare },
     { "prepare cycles", prepare_cycles },
     { "young garbage goes without a full collection", young_garbage_goes_without_a_full_collection },
     { "old objects go with the young that held them", old_objects_go_with_the_young_that_held_them },
-    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps })
+    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps },
+    { "small collections rest while they find nothing", small_collections_rest_while_they_find_nothing })
