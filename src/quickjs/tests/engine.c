@@ -520,6 +520,76 @@ static void then_is_asked_as_before(void)
     js("delete globalThis.told; delete globalThis.say; delete globalThis.settle; delete globalThis.next; delete globalThis.result");
 }
 
+static JSValue collect_now(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_RunGC(realm->rt);
+    return JS_UNDEFINED;
+}
+
+static JSValue stop_now(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_ThrowInternalError(realm, "stopped");
+    JS_SetUncatchableError(realm, realm->rt->current_exception);
+    return JS_EXCEPTION;
+}
+
+/// A promise whose `resolve` and `reject` are kept beside it dies when it is settled and nobody needs it. No collection runs in between.
+static void a_settled_promise_is_not_held_by_its_functions(void)
+{
+    static const struct { const char *way; const char *settle; } cases[] = {
+        { "new Kept", "q.resolve(1)" }, { "new Kept", "q.reject(1)" }, { "new Kept", "q.resolve({})" }, { "new Kept", "q.resolve(Promise.resolve(1))" },
+        { "new Kept", "q.resolve({ then(go) { go(1) } })" }, { "new Kept", "q.resolve({ get then() { throw 1 } })" }, { "new Kept", "q.resolve(q)" },
+        { "new Kept", "q.resolve(1); q.reject(2); q.resolve(3)" }, { "new Kept", "q.reject(1); q.resolve(q)" }, { "beside()", "q.resolve(1)" }, { "beside()", "q.reject(1)" },
+    };
+    JSValue function = JS_NewCFunction(ctx, collect_now, "collectNow", 0);
+    give("collectNow", lk_peek(function));
+    JS_FreeValue(ctx, function);
+    function = JS_NewCFunction(ctx, stop_now, "stopNow", 0);
+    give("stopNow", lk_peek(function));
+    JS_FreeValue(ctx, function);
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ });"
+       "globalThis.Kept = class extends Promise { static get [Symbol.species]() { return Promise } constructor() { let a, b; super((x, y) => { a = x; b = y }); this.resolve = a; this.reject = b } };"
+       "globalThis.beside = () => { const all = Promise.withResolvers(); all.promise.resolve = all.resolve; all.promise.reject = all.reject; return all.promise }; undefined");
+    collect();
+    jobs();
+    for (size_t i = 0; i < countof(cases); i++) {
+        char source[300];
+        snprintf(source, sizeof(source), "told = 0; (() => { let q = %s; registry.register(q, 0); Promise.prototype.then.call(q, () => {}, () => {}); %s })()", cases[i].way, cases[i].settle);
+        CHECK(js(source) != LK_EMPTY);
+        jobs();
+        CHECK(holds("told === 1"));
+    }
+    js("told = 0; globalThis.functions = []; (() => { const q = new Promise((...both) => { functions = both }); registry.register(q, 0) })()");
+    jobs();
+    CHECK(holds("told === 0"));
+    js("functions[0](1)");
+    jobs();
+    CHECK(holds("told === 1 && functions[0](2) === undefined && functions[1](3) === undefined"));
+    js("functions = null; told = 0; (() => { let only; const q = new Promise(a => { only = a }); registry.register(q, 0); q.only = only; only(1) })()");
+    jobs();
+    CHECK(holds("told === 1"));
+
+    js("told = 0; globalThis.seen = []; (() => { const q = new Kept; registry.register(q, 0); let { resolve, reject } = q; const waits = Promise.prototype.then.call(q, x => seen.push(x), x => seen.push(x)); globalThis.box = { q, resolve, reject } })()");
+    js("box.resolve({ get then() { box.resolve('again'); box.reject('again'); box = null; collectNow(); return undefined }, value: 5 }); collectNow()");
+    jobs();
+    CHECK(holds("told === 1 && seen.length === 1 && seen[0].value === 5"));
+
+    js("told = 0; globalThis.box = new Kept; registry.register(box, 0); undefined");
+    CHECK(js("box.resolve({ get then() { stopNow() } })") == LK_EMPTY && JS_IsUncatchableError(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    size_t mark = lk_scope_open(runtime);
+    CHECK(JS_PromiseState(ctx, lk_decode(js("box"))) == JS_PROMISE_PENDING);
+    lk_scope_close(runtime, mark);
+    js("box.resolve(1); box = null");
+    jobs();
+    CHECK(holds("told === 1"));
+    for (const char *name = "told\0registry\0Kept\0beside\0functions\0seen\0box\0collectNow\0stopNow\0"; *name; name += strlen(name) + 1) {
+        char source[60];
+        snprintf(source, sizeof(source), "delete globalThis.%s", name);
+        js(source);
+    }
+}
+
 static void a_waiting_function_needs_no_resolving_functions(void)
 {
     js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
@@ -2706,6 +2776,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
+    { "a settled promise is not held by its functions", a_settled_promise_is_not_held_by_its_functions },
     { "an await asks for no block", an_await_asks_for_no_block },
     { "an awaited value dies after its step", an_awaited_value_dies_after_its_step },
     { "a function waits again and again", a_function_waits_again_and_again },
