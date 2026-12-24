@@ -3447,6 +3447,17 @@ static void an_importer_remembers_that_a_plugin_threw(void)
         CHECK(holds("ns.top === 2 && calls === 2"));
         js("plugin = calls = reason = require = undefined");
     }
+    reset();
+    has_plugins = true;
+    file("/app/top.mjs", ESM, "import { a } from './leaf.mjs'; export const top = a");
+    file("/app/leaf.mjs", ESM, "export const a = 'file'");
+    require_from("/app/x.js");
+    js("calls = 0; plugin = key => { if (key !== '/app/leaf.mjs') return; if (++calls > 1) throw new Error('nested'); try { require('/app/top.mjs') } catch {} throw new Error('outer') }");
+    load("/app/top.mjs");
+    CHECK(holds("error.message === 'outer' && calls === 2"));
+    load("/app/top.mjs");
+    CHECK(holds("error.message === 'outer' && calls === 2"));
+    js("plugin = calls = require = undefined");
     has_plugins = false;
 }
 
