@@ -78,7 +78,25 @@ const CLIENT: &[Feature] = &[
     Feature::TlsSockets,
     Feature::BrotliDecoder,
 ];
-const SERVER: &[Feature] = &[Feature::Serve, Feature::Tls, Feature::TlsSockets];
+/// `tls.checkServerIdentity` makes ASCII of the name of a host.
+const CLIENT_WITH_NAMES_OF_HOSTS: &[Feature] = &[
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::S3Responses,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::BrotliDecoder,
+    Feature::NodeUrl,
+];
+/// Whoever has a `Request` can print it, and that reads its `headers`.
+const SERVER: &[Feature] = &[
+    Feature::Serve,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::Headers,
+];
 const CLONE: &[Feature] = &[Feature::StructuredClone];
 const TIMELINE: &[Feature] = &[Feature::PerformanceTimeline, Feature::StructuredClone];
 const TRANSPILES: &[Feature] = &[
@@ -274,9 +292,9 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("zlib", COMPRESSION),
     ("stream/web", COMPRESSION),
     ("net", CLIENT),
-    ("tls", CLIENT),
-    ("_tls_common", CLIENT),
-    ("_tls_wrap", CLIENT),
+    ("tls", CLIENT_WITH_NAMES_OF_HOSTS),
+    ("_tls_common", CLIENT_WITH_NAMES_OF_HOSTS),
+    ("_tls_wrap", CLIENT_WITH_NAMES_OF_HOSTS),
     (
         "perf_hooks",
         &[
@@ -302,7 +320,10 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("table", &[Feature::ConsoleTable]),
     ("Worker", WORKERS),
     ("structuredClone", CLONE),
-    ("postMessage", &[Feature::PostMessage, Feature::StructuredClone]),
+    (
+        "postMessage",
+        &[Feature::PostMessage, Feature::StructuredClone],
+    ),
     ("Utf8Stream", UTILITIES),
     ("ZipEntry", ZIP),
     ("ZipFile", ZIP),
@@ -329,6 +350,8 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("readableStreamToFormData", &[Feature::FormData]),
     ("Headers", &[Feature::Headers]),
     ("headers", &[Feature::Headers]),
+    ("Request", &[Feature::Headers]),
+    ("Response", &[Feature::Headers]),
     ("nodejs", OF_BUILTIN_CODE),
     ("inspect", OF_BUILTIN_CODE),
     ("setEncoding", OF_ANY_MODULE),
@@ -375,7 +398,8 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("Function", FOR_EVALUATED_TEXT),
 ];
 
-const USAGE_OF_PROCESS: &str = "availableMemory constrainedMemory cpuUsage memoryUsage resourceUsage threadCpuUsage uptime";
+const USAGE_OF_PROCESS: &str =
+    "availableMemory constrainedMemory cpuUsage memoryUsage resourceUsage threadCpuUsage uptime";
 
 const CONTROL_OF_PROCESS: &str = "chdir getegid geteuid getgid getgroups getuid initgroups setegid seteuid setgid \
 setgroups setuid umask";
@@ -433,7 +457,9 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
     let member = names.next();
     match (first, member) {
         (b"Bun", Some(member)) => features_of(PROPERTIES_OF_BUN, member).unwrap_or(NONE),
-        (b"process", Some(b"dlopen" | b"binding" | b"getBuiltinModule" | b"mainModule")) => SERVICES,
+        (b"process", Some(b"dlopen" | b"binding" | b"getBuiltinModule" | b"mainModule")) => {
+            SERVICES
+        }
         (b"process", Some(b"report")) => &[Feature::ProcessUsage, Feature::ProcessInformation],
         (b"process", Some(member)) if lists(PROPERTIES_OF_PROCESS, member) => PROCESSES,
         (b"process", Some(member)) if lists(USAGE_OF_PROCESS, member) => &[Feature::ProcessUsage],
@@ -444,6 +470,17 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
             &[Feature::ProcessInformation]
         }
         _ => features_of(GLOBALS, first).unwrap_or(NONE),
+    }
+}
+
+/// `path` is called, or handed to where nobody follows it. Whoever calls `fetch` can print the `Response`, and that reads its
+/// `headers`. A program that only asks whether there is a `fetch` has none.
+pub(crate) fn of_call(path: &[u8]) -> &'static [Feature] {
+    match path.strip_prefix(b"Bun.").unwrap_or(path) {
+        b"fetch" | b"fetch.call" | b"fetch.apply" | b"fetch.bind" | b"FetchSession" => {
+            &[Feature::Headers]
+        }
+        _ => NONE,
     }
 }
 
@@ -464,6 +501,18 @@ pub(crate) fn of_module(name: &[u8]) -> &'static [Feature] {
         None if lists(MODULES_WITHOUT_SERVICES, name) => NONE,
         None => SERVICES,
     }
+}
+
+/// What `--keep` of a module brings beside [`of_module`]: what a program that uses the module by its words has from them.
+pub(crate) fn of_kept_module(name: &[u8]) -> &'static [Feature] {
+    match name.strip_prefix(b"node:").unwrap_or(name) {
+        b"zlib" => ZIP,
+        _ => NONE,
+    }
+}
+
+pub(crate) fn has_word(word: &[u8]) -> bool {
+    features_of(WORDS, word).is_some()
 }
 
 pub(crate) fn of_word(word: &[u8]) -> &'static [Feature] {
@@ -525,6 +574,21 @@ mod tests {
         assert!(of_path(b"console.log").is_empty());
         assert!(of_path(b"Response").is_empty());
         assert!(of_word(b"table").contains(&Feature::ConsoleTable));
+        assert!(of_module(b"tls").contains(&Feature::NodeUrl));
+    }
+
+    #[test]
+    fn who_has_a_request_or_a_response_can_print_it() {
+        assert!(!of_path(b"fetch").contains(&Feature::Headers));
+        for features in [
+            of_call(b"fetch"),
+            of_call(b"Bun.fetch"),
+            of_path(b"Bun.serve"),
+            of_word(b"Request"),
+            of_word(b"Response"),
+        ] {
+            assert!(features.contains(&Feature::Headers));
+        }
     }
 
     #[test]
@@ -532,7 +596,12 @@ mod tests {
         for path in [&b"console.log"[..], b"Array.isArray", b"Bun.sleep", b"Math"] {
             assert!(!may_run_builtin_code(path));
         }
-        for path in [&b"console.table"[..], b"process.on", b"Bun.inspect", b"setTimeout"] {
+        for path in [
+            &b"console.table"[..],
+            b"process.on",
+            b"Bun.inspect",
+            b"setTimeout",
+        ] {
             assert!(may_run_builtin_code(path));
         }
     }
@@ -548,7 +617,13 @@ mod tests {
     #[test]
     fn a_module_that_is_not_known_keeps_all() {
         assert!(of_module(b"path").is_empty());
-        for name in [&b"http"[..], b"vm", b"bun:jsc", b"worker_threads", b"process"] {
+        for name in [
+            &b"http"[..],
+            b"vm",
+            b"bun:jsc",
+            b"worker_threads",
+            b"process",
+        ] {
             assert_eq!(of_module(name), SERVICES);
         }
         assert_eq!(of_whole(b"Bun"), SERVICES);

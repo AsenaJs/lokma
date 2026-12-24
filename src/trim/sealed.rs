@@ -243,6 +243,12 @@ const DATA_FILES: &[(&str, &[Feature])] = &[
     (".db", &[Feature::Sqlite]),
 ];
 
+/// What keeps the loader of modules on the disk. A database that is imported is made by code that it writes.
+const LOADS_FROM_DISK: &[u8] = b"Bun.Transpiler";
+
+/// Where the files of a program find each other. Another path or the name of a package is read from the disk.
+const FOLDERS_OF_THE_PROGRAM: [&[u8]; 3] = [b".", b"/$bunfs/root/", b"B:/~BUN/root/"];
+
 fn features_of_data_file(name: &[u8]) -> Option<&'static [Feature]> {
     DATA_FILES
         .iter()
@@ -264,6 +270,8 @@ pub fn is_known_module(name: &[u8]) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub enum ProgramUse<'a> {
     Path(&'a [u8]),
+    /// The path is called or constructed. It is reported as a [`ProgramUse::Path`] too.
+    Call(&'a [u8]),
     AllOf(&'a [u8]),
     Module(&'a [u8]),
     AnyModule,
@@ -302,6 +310,9 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
     if WORDS_OF_A_CUT.iter().any(|word| value.starts_with(word)) {
         return KeptName::WordOfACut;
     }
+    if value == b"build:transpiler" {
+        return KeptName::Path(LOADS_FROM_DISK);
+    }
     let after = |prefixes: &[&[u8]]| {
         prefixes
             .iter()
@@ -333,6 +344,7 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
     }
     match features_of(GLOBALS, name).is_some()
         || services::has_global(name)
+        || services::has_word(name)
         || lists(BUN_WITHOUT_FEATURES, name)
     {
         true => KeptName::Path(name),
@@ -403,6 +415,7 @@ impl SealedProgram {
     pub fn add(&mut self, used: ProgramUse<'_>) {
         match used {
             ProgramUse::Path(path) => self.add_path(path),
+            ProgramUse::Call(path) => self.need(services::of_call(path)),
             ProgramUse::AllOf(path) => self.add_all_of(path),
             ProgramUse::Module(name) => self.add_module(name),
             ProgramUse::AnyModule => self.keep(
@@ -427,8 +440,15 @@ impl SealedProgram {
     /// Keeps what a value of `--keep` stands for, as if the program used it.
     pub fn keep_name(&mut self, kept: &KeptName<'_>) {
         match *kept {
-            KeptName::Module(name) => self.add_module(name),
-            KeptName::Path(path) => self.add_path(path),
+            KeptName::Module(name) => {
+                self.add_module(name);
+                self.need(services::of_kept_module(name));
+            }
+            KeptName::Path(path) => {
+                self.add_path(path);
+                self.need(services::of_call(path));
+                self.need(services::of_word(path));
+            }
             KeptName::AllOfBun => {
                 self.needed.union_with(&all_of_bun());
                 self.reads_package_files = true;
@@ -468,6 +488,7 @@ impl SealedProgram {
 
     fn add_all_of(&mut self, path: &[u8]) {
         self.need(services::of_whole(path));
+        self.need(services::of_call(path));
         self.need(services::OF_BUILTIN_CODE);
         match path {
             b"" => self.keep_all("everything (globalThis is used as a whole)".into()),
@@ -487,11 +508,17 @@ impl SealedProgram {
         let name = name.strip_prefix(b"node:").unwrap_or(name);
         if let Some(features) = features_of_data_file(name) {
             self.need(features);
+            if features.contains(&Feature::Sqlite) {
+                self.add_path(LOADS_FROM_DISK);
+            }
             return;
         }
-        let is_file_of_the_program = [&b".js"[..], b".mjs", b".cjs"]
+        let is_file_of_the_program = FOLDERS_OF_THE_PROGRAM
             .iter()
-            .any(|&suffix| name.ends_with(suffix));
+            .any(|&folder| name.starts_with(folder))
+            && [&b".js"[..], b".mjs", b".cjs"]
+                .iter()
+                .any(|&suffix| name.ends_with(suffix));
         if is_file_of_the_program {
             return;
         }
@@ -725,13 +752,77 @@ mod tests {
         ]);
         let unreached = server.unreached();
         assert!(!unreached.contains(Feature::Serve));
-        for feature in [Feature::HttpClient, Feature::S3Client, Feature::Http3, Feature::Spawn] {
+        for feature in [
+            Feature::HttpClient,
+            Feature::S3Client,
+            Feature::Http3,
+            Feature::Spawn,
+        ] {
             assert!(unreached.contains(feature), "{}", feature.name());
         }
-        for used in [ProgramUse::Path(b"Bun"), ProgramUse::AllOf(b"Bun"), ProgramUse::Module(b"node:vm")] {
+        for used in [
+            ProgramUse::Path(b"Bun"),
+            ProgramUse::AllOf(b"Bun"),
+            ProgramUse::Module(b"node:vm"),
+        ] {
             let is_whole = !matches!(used, ProgramUse::Path(_));
             let unreached = program(&[used]).unreached();
-            assert_eq!(!unreached.contains(Feature::HttpClient), is_whole, "{used:?}");
+            assert_eq!(
+                !unreached.contains(Feature::HttpClient),
+                is_whole,
+                "{used:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_read_from_the_disk_keeps_its_loader() {
+        let has_loader =
+            |program: &SealedProgram| !program.unreached().contains(Feature::RuntimeTranspiler);
+        for name in [
+            &b"./t.db"[..],
+            b"/data/t.sqlite",
+            b"/plugins/a.js",
+            b"package/a.js",
+        ] {
+            assert!(has_loader(&program(&[ProgramUse::Module(name)])));
+        }
+        for name in [
+            &b"./chunk-1.js"[..],
+            b"/$bunfs/root/chunk-1.js",
+            b"./settings.json",
+            b"node:fs",
+        ] {
+            assert!(!has_loader(&program(&[ProgramUse::Module(name)])));
+        }
+        let mut kept = SealedProgram::default();
+        kept.keep_name(&read("build:transpiler"));
+        assert!(has_loader(&kept));
+    }
+
+    #[test]
+    fn a_call_of_fetch_gives_a_response_that_can_be_printed() {
+        let has_headers =
+            |uses: &[ProgramUse<'_>]| !program(uses).unreached().contains(Feature::Headers);
+        assert!(!has_headers(&[ProgramUse::Path(b"fetch")]));
+        assert!(has_headers(&[
+            ProgramUse::Path(b"fetch"),
+            ProgramUse::Call(b"fetch")
+        ]));
+        assert!(has_headers(&[ProgramUse::AllOf(b"fetch")]));
+    }
+
+    #[test]
+    fn a_kept_name_brings_what_its_word_does() {
+        for (value, feature) in [
+            ("TextDecoder", Feature::TextDecoder),
+            ("g:Headers", Feature::Headers),
+            ("structuredClone", Feature::StructuredClone),
+            ("zlib", Feature::NodeZlibZip),
+        ] {
+            let mut program = SealedProgram::default();
+            program.keep_name(&read(value));
+            assert!(!program.unreached().contains(feature), "{value}");
         }
     }
 
@@ -739,7 +830,8 @@ mod tests {
     fn what_reads_a_tsconfig_keeps_it() {
         let has_package_files = |used: ProgramUse<'_>| {
             let used = program(&[used]).used_features().features;
-            used.iter().any(|used| used.feature == Feature::PackageFiles)
+            used.iter()
+                .any(|used| used.feature == Feature::PackageFiles)
         };
         assert!(has_package_files(ProgramUse::Path(b"Bun.build")));
         assert!(has_package_files(ProgramUse::Path(b"Bun.Transpiler")));
@@ -761,9 +853,12 @@ mod tests {
     fn languages_stay_when_one_is_asked_for_or_kept() {
         let has_languages = |program: &SealedProgram| {
             let used = program.used_features().features;
-            used.iter().any(|used| used.feature == Feature::IntlLanguages)
+            used.iter()
+                .any(|used| used.feature == Feature::IntlLanguages)
         };
-        assert!(!has_languages(&program(&[ProgramUse::Path(b"Intl.NumberFormat")])));
+        assert!(!has_languages(&program(&[ProgramUse::Path(
+            b"Intl.NumberFormat"
+        )])));
         assert!(has_languages(&program(&[ProgramUse::Languages])));
         assert!(has_languages(&program(&[ProgramUse::Everything(b"why")])));
         for value in ["locale:de", "locale:*"] {
