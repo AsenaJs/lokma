@@ -1205,7 +1205,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   // defaults to dlopen so both APIs share Apple's libsqlite3 (one library,
   // one POSIX-lock inode map — howtocorrupt.html §2.2.1); Linux/Windows
   // link the bundled amalgamation.
-  const staticSqlite = partial.staticSqlite ?? !darwin;
+  const staticSqlite = partial.staticSqlite ?? (!darwin || engine === "quickjs");
 
   // Static libatomic: on by default. Arch/Manjaro don't ship libatomic.a —
   // those users pass --static-libatomic=off. Not auto-detected: the link
