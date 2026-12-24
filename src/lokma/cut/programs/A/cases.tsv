@@ -69,3 +69,6 @@ serve-with-a-wrong-ca	a67.ts	-	79	red:same	P2
 serve-that-rejects-nobody	a68.ts	-	79	red:same	P2
 quic-client-reads-a-certificate	a69.ts	quic.ts	78	red:same	P2
 quic-server	a70.ts	pair.ts	79	red:same	P2
+message-that-is-streamed	a71.ts	servers.ts	82	red:same	P1
+file-of-a-form-that-is-streamed	a72.ts	-	82	red:same	P1
+serve-with-a-version-of-tls	a73.ts	-	79	red:same	P2
