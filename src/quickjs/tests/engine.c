@@ -1720,6 +1720,23 @@ static void an_iterator_that_fails_is_not_closed(void)
     js("delete globalThis.closed; delete globalThis.users; delete globalThis.fails");
 }
 
+/// The arguments behind `new` belong to the innermost one that has none yet. What an inner `new` has made is constructed by the outer one and not called.
+static void a_new_inside_of_a_new_keeps_its_arguments(void)
+{
+    js("globalThis.said = []; globalThis.F = function F(...a) { said.push((new.target ? 'new ' : '') + 'F' + a); return function G(...b) { said.push((new.target ? 'new ' : '') + 'G' + b);"
+       " return function H(...c) { said.push((new.target ? 'new ' : '') + 'H' + c); }; }; }; F.g = F; globalThis.did = text => { said = []; (0, eval)(text); return said.join(' '); }; 0");
+    CHECK(holds("did('new (new F(1))(2)') === 'new F1 new G2' && did('new new F(1)(2)') === 'new F1 new G2' && did('new new F') === 'new F new G' && did('new new F(1)') === 'new F1 new G'"));
+    CHECK(holds("did('new new F(1)(2)(3)') === 'new F1 new G2 H3' && did('new new new F(1)(2)(3)') === 'new F1 new G2 new H3' && did('new F(1)(2)(3)') === 'new F1 G2 H3'"));
+    CHECK(holds("did('new new F(...[1, 2])(...[3, 4])(5)') === 'new F1,2 new G3,4 H5' && did('new new F(new new F(1)(2))(3)').startsWith('new F1 new G2 new F') && said.at(-1) === 'new G3'"));
+    CHECK(holds("did('new F.g(1)(2)') === 'new F1 G2' && did('new new F.g(1)(2)') === 'new F1 new G2' && did('new (F(1))(2)') === 'F1 new G2' && did('new (0, F)(1)(2)') === 'new F1 G2'"));
+    CHECK(holds("did('new new F(1)`x`(2)') === 'new F1 Gx new H2' && did('new F(1)`x`') === 'new F1 Gx' && did('new F`x`(1)') === 'Fx new G1'"));
+    CHECK(holds("did('({ __proto__: { x: F }, m() { new new super.x(1)(2) } }).m()') === 'new F1 new G2' && did('(class { static #x = F; static m() { new new this.#x(1)(2) } }).m()') === 'new F1 new G2'"));
+    CHECK(holds("['new F?.g(1)', 'new F?.(1)', 'new new F(1)?.g(2)', 'new new F(1)?.(2)'].every(text => { try { new Function(text) } catch (e) { return e instanceof SyntaxError"
+                " && e.message === 'Cannot call constructor in an optional chain.' } })"));
+    CHECK(holds("did('new F(1)?.(2)') === 'new F1 G2' && did('new new F(1)(2)?.(3)') === 'new F1 new G2 H3' && did('new (F?.g)(1)(2)') === 'new F1 G2'"));
+    js("delete globalThis.F; delete globalThis.said; delete globalThis.did; 0");
+}
+
 static void a_constant_is_not_there_before_its_line(void)
 {
     js("globalThis.kinds = (...works) => works.map(work => { try { work(); return 'none' } catch (error) { return error.name } }).join();");
@@ -1975,6 +1992,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
     { "an accessor comes through a proxy", accessors_come_through_a_proxy },
     { "an iterator that fails is not closed", an_iterator_that_fails_is_not_closed },
+    { "a new inside of a new keeps its arguments", a_new_inside_of_a_new_keeps_its_arguments },
     { "a constant is not there before its line", a_constant_is_not_there_before_its_line },
     { "a method can be named static", a_method_can_be_named_static },
     { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },

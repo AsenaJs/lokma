@@ -514,3 +514,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0202-nothing-left-of-a-detached-buffer.patch` | `maxByteLength` of a detached buffer is 0. Test: `engine.c` |
 | `0203-group-by-closes-its-iterator.patch` | `Object.groupBy` and `Map.groupBy` close the iterator when the function throws. Test: `engine.c` |
 | `0204-a-class-in-a-default-value.patch` | A class in a default value can have the name of a parameter that comes after it. Test: `engine.c` |
+| `0233-a-new-inside-of-a-new.patch` | `new new F(1)(2)` and `new (new F(1))(2)` construct what the inner `new` has made, with the second pair of arguments, and do not call it. An optional chain is refused as what `new` constructs. Test: `engine.c` |
