@@ -102,9 +102,9 @@ pub(crate) fn words_of_language(tag: &[u8]) -> Vec<Vec<u8>> {
     words.map(|language| [PREFIX, language.as_bytes()].concat()).collect()
 }
 
-/// The languages whose data a tag needs, each as its code with zeros behind it.
+/// The languages whose data a tag needs, each as its code with zeros behind it. `--trim-locales` takes `de_AT` like `de-AT`.
 pub fn codes_of_tag(tag: &[u8]) -> Vec<[u8; 4]> {
-    let words = words_of_language(tag);
+    let words = words_of_language(strings::split_any(tag, b"-_").next().unwrap_or(tag));
     let codes = words.iter().filter_map(|word| word.strip_prefix(PREFIX));
     let padded = codes.filter_map(|code| {
         let mut padded = [0; 4];
@@ -120,4 +120,19 @@ pub(crate) fn words_of_tag(tag: &[u8]) -> Vec<Vec<u8>> {
         alias_of(&language).unwrap_or(&language) == "en" && (rest.is_empty() || rest.eq_ignore_ascii_case(b"US"))
     });
     if is_english { Vec::new() } else { words_of_language(tag) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_has_the_code_of_its_language() {
+        for tag in ["de", "de-AT", "de_AT", "DE", "deu"] {
+            assert!(codes_of_tag(tag.as_bytes()).contains(b"de\0\0"), "{tag}");
+        }
+        for tag in ["", "d", "_de", "1de"] {
+            assert!(codes_of_tag(tag.as_bytes()).is_empty(), "{tag}");
+        }
+    }
 }
