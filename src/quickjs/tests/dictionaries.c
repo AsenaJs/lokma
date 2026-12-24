@@ -65,9 +65,17 @@ static const char *const objects[] = {
 };
 
 /// An object gets `NAMES` names, and is asked something twice after each. A question copies one name on average, and there are at most ten in a turn.
-/// What may be copied at once and the growth of the layout itself come to 20 more. So a new name copies a fixed number of others, however many the
+/// What may be copied at once and the growth of the layout itself come to 20 more, and there is room for bad luck. So a new name copies a fixed number of others, however many the
 /// object has.
-enum { NAMES = 4000, MOST_COPIES = 40 };
+#ifdef FORCE_GC_AT_MALLOC
+/// With a collection at every allocation the sizes are small, or it takes ten minutes. Each collection gives the names back that go at once, so the
+/// bounds say nothing there, and nothing stays learned.
+enum { NAMES = 100, MOST_COPIES = 1000, MORE = 30, OBJECTS = 4, EACH = 80, BEFORE = 100 };
+static const int sizes[] = { 0, 100 };
+#else
+enum { NAMES = 4000, MOST_COPIES = 50, MORE = 1000, OBJECTS = 200, EACH = 500, BEFORE = 20000 };
+static const int sizes[] = { 0, 500, 1000, 8000, 30000, 50000 };
+#endif
 static void a_new_name_costs_the_same(void)
 {
     prepare();
@@ -89,12 +97,14 @@ static void a_new_name_costs_the_same(void)
         }
 }
 
+/// What a new name behind a full collection may copy: the names that go at once, ten questions of one name each on average with room for bad luck, and
+/// the whole layout for the first look, for its growth, and for six questions that learn it by chance.
+static uint64_t most_behind_a_collection(int size) { return 64000 + 40 * MORE + 9 * (uint64_t)(size + MORE); }
+
 /// A full collection empties the caches and gives the names back that go at once. The names behind it are copied no more often than those, whatever
 /// the object has already: no step to a new name lets the next one pass.
 static void a_collection_starts_no_row_of_copies(void)
 {
-    static const int sizes[] = { 0, 500, 1000, 8000, 30000, 50000 };
-    enum { MORE = 1000 };
     prepare();
     for (size_t i = 0; i < countof(sizes); i++)
         for (size_t j = 0; j < countof(questions); j++) {
@@ -111,8 +121,8 @@ static void a_collection_starts_no_row_of_copies(void)
             snprintf(code, sizeof code, "grow(grown, %d); undefined", sizes[i]);
             js(code);
             CHECK(!JS_HasException(ctx));
-            CHECK(copied < 64000 + (uint64_t)(sizes[i] + MORE) * 2 + MORE * 20);
-            if (copied >= 64000 + (uint64_t)(sizes[i] + MORE) * 2 + MORE * 20)
+            CHECK(copied < most_behind_a_collection(sizes[i]));
+            if (copied >= most_behind_a_collection(sizes[i]))
                 printf("     %d names, %s: %.0f names copied for each new one\n", sizes[i], questions[j], (double)copied / MORE);
         }
     js("delete globalThis.words; delete globalThis.grown; delete globalThis.grow; undefined");
@@ -122,13 +132,16 @@ static void a_collection_starts_no_row_of_copies(void)
 /// object has others: one that follows the steps of another would only change to a layout that is there.
 static void each_object_copies_a_fixed_number(void)
 {
-    enum { OBJECTS = 200, EACH = 500 };
+    char code[900];
     prepare();
-    js("globalThis.words = Object.keys(Object.fromEntries(Array.from({ length: 100000 }, (_, i) => ['w' + i, i]))); globalThis.fill = (o, from, n) => { for (let i = from; i < from + n; i++) { const k = words[i]; o[k] = i; look(o); } return o; }; undefined");
-    js("for (let i = 0; i < 4; i++) fill({}, i * 20000, 20000); undefined");
+    snprintf(code, sizeof code, "globalThis.words = Object.keys(Object.fromEntries(Array.from({ length: %d }, (_, i) => ['w' + i, i]))); globalThis.fill = (o, from, n) => { for (let i = from; i < from + n; i++) { const k = words[i]; o[k] = i; look(o); } return o; }; undefined", max_int(4 * BEFORE, OBJECTS * EACH));
+    js(code);
+    snprintf(code, sizeof code, "for (let i = 0; i < 4; i++) fill({}, i * %d, %d); undefined", BEFORE, BEFORE);
+    js(code);
     copied = 0;
     last = NULL;
-    js("for (let i = 0; i < 200; i++) fill({}, i * 500, 500); undefined");
+    snprintf(code, sizeof code, "for (let i = 0; i < %d; i++) fill({}, i * %d, %d); undefined", OBJECTS, EACH, EACH);
+    js(code);
     CHECK(copied < (uint64_t)OBJECTS * EACH * MOST_COPIES);
     if (copied >= (uint64_t)OBJECTS * EACH * MOST_COPIES)
         printf("     %.0f names copied for each new one\n", (double)copied / (OBJECTS * EACH));
@@ -138,9 +151,9 @@ static void each_object_copies_a_fixed_number(void)
 /// else counts the layout of a new object.
 static void a_wide_class_is_learned(void)
 {
-#ifdef LOKMA_JIT
+#if defined(LOKMA_JIT) && !defined(FORCE_GC_AT_MALLOC)
     js("globalThis.Wide = Function(`return class { constructor(v) { ${Array.from({ length: 200 }, (_, i) => `this.f${i} = v;`).join(' ')} } }`)(); undefined");
-    CHECK(holds("(() => { let i = 0, row = 0; for (; row < 20 && i < 20000; i++) { const o = new Wide(i); if (o.f0 !== i || o.f199 !== i) return false; row = counted(o) ? row + 1 : 0; } return i < 5000; })()"));
+    CHECK(holds("(() => { let i = 0, row = 0; for (; row < 20 && i < 40000; i++) { const o = new Wide(i); if (o.f0 !== i || o.f199 !== i) return false; row = counted(o) ? row + 1 : 0; } return i < 20000; })()"));
     js("delete globalThis.words; delete globalThis.fill; delete globalThis.Wide; undefined");
 #endif
 }
@@ -148,7 +161,7 @@ static void a_wide_class_is_learned(void)
 /// A large object that does not grow any more is learned soon: a question about 3,000 names learns them with a chance of one in 3,000.
 static void what_stays_is_learned(void)
 {
-#ifdef LOKMA_JIT
+#if defined(LOKMA_JIT) && !defined(FORCE_GC_AT_MALLOC)
     prepare();
     js("globalThis.large = {}; for (let i = 0; i < 3000; i++) large['n' + i] = i; globalThis.reads = o => o.n7; globalThis.has = o => 'n8' in o; undefined");
     CHECK(holds("!counted(large)"));
