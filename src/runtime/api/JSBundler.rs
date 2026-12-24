@@ -369,6 +369,7 @@ pub(crate) mod js_bundler {
         name: &str,
     ) -> JsResult<()> {
         use bun_removable_features::{Removal, removal_of};
+        crate::removed_feature::throw_if_cut(global_this, part)?;
         if removal_of(feature) == Removal::Present {
             return Ok(());
         }
@@ -743,6 +744,7 @@ pub(crate) mod js_bundler {
                 let Some(compile_value) = config.get_truthy(global_this, "compile")? else {
                     return Ok(None);
                 };
+                crate::removed_feature::throw_if_cut(global_this, "compile of Bun.build")?;
 
                 if let Some(compile) = compile_value.get_boolean() {
                     if !compile {
@@ -1143,6 +1145,9 @@ pub(crate) mod js_bundler {
             }
 
             if let Some(react_compiler) = config.get_boolean_loose(global_this, "reactCompiler")? {
+                if react_compiler {
+                    crate::removed_feature::throw_if_cut(global_this, "the React Compiler")?;
+                }
                 this.react_compiler = if react_compiler {
                     bun_ast::runtime::ReactCompilerMode::Client
                 } else {
