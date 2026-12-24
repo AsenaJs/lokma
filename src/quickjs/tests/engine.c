@@ -1666,7 +1666,7 @@ static void match_and_split_find_what_the_usual_way_finds(void)
        "  const list = own => { const rx = new RegExp(source, flags); if (own) rx.own = 1; const got = text.split(rx, ...limit); return JSON.stringify([got, got.map(x => x === undefined), rx.lastIndex]); };"
        "  if (both(rx => text.match(rx)) && (at_end() ? list(false) === list(true) : both(rx => text.split(rx, ...limit)))) return true;"
        "  throw new Error([source, flags, JSON.stringify(text), limit].join(' ')); };"
-       "var sources = [',', ',\\s*', '(,)|(;)', '(?:)', 'x*', '$', '^', '\\b', '(?=b)', '(?<=a)', '.', '[^]', '(a)|b', '(?<n>a)?', '(,)(x)?', 'a|', '\\ud83d', '(?<!,)$', '(?=(b))'];"
+       "var sources = [',', ',\\\\s*', '(,)|(;)', '(?:)', 'x*', '$', '^', '\\\\b', '(?=b)', '(?<=a)', '.', '[^]', '(a)|b', '(?<n>a)?', '(,)(x)?', 'a|', '\\ud83d', '(?<!,)$', '(?=(b))'];"
        "var texts = ['', 'a', ',', 'ab', 'a,b;c , d', ',a,', 'aabbab', 'x\\nab\\n', '\\u20ac,b,\\u20ac', '\\ud83d\\ude00a\\ud83d\\ude00', '\\ud83d\\ud83d\\ude00,\\ude00', 'one,two,'.repeat(300), ('..' + 'a,b\\u20ac'.repeat(400)).slice(3)]; undefined");
 #ifdef FORCE_GC_AT_MALLOC
     js("sources = sources.filter((_, i) => i % 5 === 2); texts = texts.slice(3, 10); undefined");
