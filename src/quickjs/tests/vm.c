@@ -1340,6 +1340,10 @@ static void a_target_stays_until_the_turn_ends(void)
     CHECK(holds("typeof weak.deref() === 'object' && weak.deref() === weak.deref()"));
     JSC__VM__releaseWeakRefs(rt);
     CHECK(holds("weak.deref() === undefined"));
+    size_t blocks = rt->malloc_state.malloc_count, handles = runtime->length;
+    uint32_t depth = runtime->depth;
+    JSC__VM__releaseWeakRefs(rt);
+    CHECK(rt->malloc_state.malloc_count == blocks && runtime->length == handles && runtime->depth == depth);
     mark = lk_scope_open(runtime);
     js("var target = {}; weak = new WeakRef(target); 0");
     lk_scope_close(runtime, mark);

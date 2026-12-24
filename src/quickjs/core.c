@@ -44,6 +44,26 @@ LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
     return encoded;
 }
 
+LkLook lk_look(JSContext *ctx, JSValueConst object, JSAtom atom, JSValue *value)
+{
+    const JSObject *end = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
+    JSObject *p = JS_VALUE_GET_OBJ(object);
+    do {
+        if (unlikely(p->is_exotic))
+            return LK_LOOK_ASK;
+        JSProperty *property;
+        JSShapeProperty *found = find_own_property(&property, p, atom);
+        if (found) {
+            if (unlikely(found->flags & JS_PROP_TMASK))
+                return LK_LOOK_ASK;
+            *value = js_dup(property->u.value);
+            return LK_LOOK_FOUND;
+        }
+        p = p->shape->proto;
+    } while (p && p != end);
+    return LK_LOOK_ABSENT;
+}
+
 __attribute__((noinline)) LkValue lk_own_again(LkRuntime *runtime, LkValue v)
 {
     if (lk_is_heap(v)) {

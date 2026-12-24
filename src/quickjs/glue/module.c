@@ -2388,6 +2388,8 @@ static JSValue module_enter_file(JSContext *ctx, ModuleState *state)
 static void module_leave_file(JSContext *ctx, ModuleState *state, JSValue previous)
 {
     module_value_set(ctx, state, MODULE_FILE_CONTEXT, JS_GetAsyncContext(ctx->rt));
+    if (!JS_IsUndefined(state->values[MODULE_FILE_CONTEXT]))
+        lk_runtime(ctx)->has_file_context = true;
     JS_SetAsyncContext(ctx->rt, previous);
 }
 

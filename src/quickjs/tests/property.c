@@ -531,6 +531,43 @@ static void reads_unless_the_object_prototype_was_polluted(void)
     js("delete Object.prototype.polluted; delete Object.prototype.method; 0");
 }
 
+/// Bun asks for one option after the other, and what a script does at one of them holds for the next.
+static void reads_options_that_scripts_change(void)
+{
+    EncodedSlice first = latin1("first"), second = latin1("second"), third = latin1("third"), own = latin1("own");
+    LkValue deletes = js("({ get first() { delete this.second; return 1 }, second: 2 })");
+    CHECK(matches("value === 2", JSC__JSObject__getOption(deletes, ctx, &second)));
+    CHECK(matches("value === 1", JSC__JSObject__getOption(deletes, ctx, &first)));
+    CHECK(JSC__JSObject__getOption(deletes, ctx, &second) == LK_EMPTY && !JS_HasException(ctx));
+    LkValue grows = js("({ get first() { for (let i = 0; i < 40; i++) this['k' + i] = i; this.second = 'new';"
+                       " Object.setPrototypeOf(this, { third: 'far' }); return 1 }, second: 2 })");
+    CHECK(JSC__JSObject__getOption(grows, ctx, &third) == LK_EMPTY);
+    CHECK(matches("value === 1", JSC__JSObject__getOption(grows, ctx, &first)));
+    CHECK(matches("value === 'new'", JSC__JSObject__getOption(grows, ctx, &second)));
+    CHECK(matches("value === 'far'", JSC__JSObject__getOption(grows, ctx, &third)));
+    LkValue hides = js("({ __proto__: { method: 'far' }, method: undefined })");
+    CHECK(JSC__JSValue__fastGet(hides, ctx, builtin_method) == LK_UNDEFINED);
+    LkValue deep = js("({ __proto__: { __proto__: { __proto__: { __proto__: null, own: 'deep' } } } })");
+    CHECK(matches("value === 'deep'", JSC__JSObject__getOption(deep, ctx, &own)));
+    CHECK(JSC__JSObject__getOption(deep, ctx, &first) == LK_EMPTY && !JS_HasException(ctx));
+    LkValue above_a_proxy = js("globalThis.traps = []; ({ first: 'plain', __proto__: new Proxy({}, { get(t, k, r) { traps.push(k); return r.first + ' ' + k } }) })");
+    CHECK(matches("value === 'plain'", JSC__JSObject__getOption(above_a_proxy, ctx, &first)));
+    CHECK(holds("traps.length === 0"));
+    CHECK(matches("value === 'plain own'", JSC__JSObject__getOption(above_a_proxy, ctx, &own)));
+    CHECK(holds("traps.join() === 'own'"));
+    LkValue list = js("Object.assign(['zero'], { own: 'named' })");
+    EncodedSlice zero = latin1("0"), length = latin1("length");
+    CHECK(matches("value === 'named'", JSC__JSObject__getOption(list, ctx, &own)));
+    CHECK(matches("value === 'zero'", JSC__JSObject__getOption(list, ctx, &zero)));
+    CHECK(matches("value === 1", JSC__JSObject__getOption(list, ctx, &length)));
+    CHECK(matches("value === 'number'", JSC__JSObject__getOption(js("({ 0: 'number' })"), ctx, &zero)));
+    EncodedSlice prototype = latin1("prototype");
+    CHECK(matches("value.constructor.prototype === value", JSC__JSObject__getOption(js("(function made_at_the_first_read() {})"), ctx, &prototype)));
+    LkValue getter_of_a_prototype = js("({ __proto__: { get method() { return this.verb } }, verb: 'PUT' })");
+    CHECK(matches("value === 'PUT'", JSC__JSValue__fastGet(getter_of_a_prototype, ctx, builtin_method)));
+    js("delete globalThis.traps; 0");
+}
+
 static void reads_without_getters(void)
 {
     LkValue object = js("globalThis.ran = 0; globalThis.object = Object.create({ far: 1 }); object.data = 'd'; object[3] = 'three';"
@@ -1106,6 +1143,7 @@ int main(void)
         { "reads properties", reads_properties },
         { "reads builtin names", reads_builtin_names },
         { "reads unless the object prototype was polluted", reads_unless_the_object_prototype_was_polluted },
+        { "reads options that scripts change", reads_options_that_scripts_change },
         { "reads without getters", reads_without_getters },
         { "reads own properties", reads_own_properties },
         { "asks for the prototype and the iterator", asks_for_the_prototype_and_the_iterator },

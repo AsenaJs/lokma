@@ -35,6 +35,9 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
 #define T2_X_OWNS_B (1u << 29)
 #define T2_X_NUMBER_B (1u << 30)
 #define T2_X_VARIABLE (1u << 31)
+/// What a debug build expects at a place that a `return` leaves behind.
+#define T2_NO_MARK ((uintptr_t)1)
+#define T2_MARK_OF(value) ((uintptr_t)(value) + 2)
 
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
 
@@ -2162,6 +2165,17 @@ HELPER(is_empty)
     }
     return 0;
 }
+/// Before a debug build lets go of what a `return` leaves behind, it comes here. `pc` is T2_NO_MARK for a place above the mark of the handler, and
+/// for the mark itself T2_MARK_OF of what it holds: so no handler in between is passed over.
+HELPER(is_mark)
+{
+    bool is_mark = T2_TAG(*sp) == JS_TAG_CATCH_OFFSET;
+    if ((uintptr_t)pc == T2_NO_MARK ? is_mark : !is_mark || (uintptr_t)pc != T2_MARK_OF(JS_VALUE_GET_INT(*sp))) {
+        fprintf(stderr, "JIT: a return leaves another handler than it should\n");
+        abort();
+    }
+    return 0;
+}
 /// Every use of a lent value comes here first in a debug build: the variable must still hold it.
 HELPER(is_still_lent)
 {
@@ -2181,7 +2195,7 @@ enum {
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
     T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread,
 #ifndef NDEBUG
-    T2H_is_still_lent, T2H_is_empty,
+    T2H_is_still_lent, T2H_is_empty, T2H_is_mark,
 #endif
     T2H_COUNT
 };
@@ -2194,6 +2208,6 @@ static T2Helper *const t2_helpers[] = {
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
     t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 #ifndef NDEBUG
-    t2h_is_still_lent, t2h_is_empty,
+    t2h_is_still_lent, t2h_is_empty, t2h_is_mark,
 #endif
 };

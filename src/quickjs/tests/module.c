@@ -2399,8 +2399,10 @@ static void carries_the_async_context(void)
     file("/app/w.js", ESM, "export const seen = read(); await 1; enter('w')");
     file("/app/last.js", ESM, "import './w.js'; export const seen = read(); enter('last')");
     set_context("'caller'");
+    runtime->has_file_context = false;
     load("/app/main.js");
     CHECK(holds("ns.all === 'k,f,f,last' && read() === 'caller'"));
+    CHECK(runtime->has_file_context);
     require_from("/app/x.js");
     CHECK(holds("require('./k.cjs').seen === undefined"));
     lk_module_forget_file_context(ctx);

@@ -313,6 +313,48 @@ static void binds(void)
     CHECK(threw("RangeError"));
 }
 
+/// Few arguments and many, with and without a `this`, and each kind of function: all see the same as from a script.
+static void a_call_is_the_same_for_every_function(void)
+{
+    LkValue self = js("globalThis.self = {}");
+    LkValue arguments[] = { js("1"), js("'\\u015f'"), js("globalThis.third = { n: 3 }"), js("4.5"), js("null"), js("undefined") };
+    static const struct { const char *source; bool is_plain; } functions[] = {
+        { "function () { 'use strict'; return [this, [...arguments]] }", true },
+        { "function (...all) { return [this, all] }", true },
+        { "function (a, b) { 'use strict'; return [this, [...arguments], a, b] }", true },
+        { "(...all) => [undefined, all]", true },
+        { "{ m(...all) { return [this, all] } }.m", true },
+        { "class { constructor() {} }", true },
+        { "function () { 'use strict'; return [this, [...arguments]] }.bind('bound')", false },
+        { "new Proxy(function () { 'use strict'; return [this, [...arguments]] }, {})", false },
+        { "async function (...all) { return [this, all] }", false },
+        { "function* (...all) { yield [this, all] }", false },
+        { "Reflect.ownKeys", false },
+    };
+    js("globalThis.given = [1, '\\u015f', third, 4.5, null, undefined];"
+       "globalThis.same = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i])));"
+       "globalThis.outcome = run => { try { const x = run(); return x instanceof Promise ? 'promise' : typeof x?.next === 'function' ? x.next().value : x } catch (e) { return e.name + ': ' + e.message } }");
+    for (size_t i = 0; i < countof(functions); i++) {
+        char source[200];
+        snprintf(source, sizeof(source), "globalThis.called = (%s)", functions[i].source);
+        LkValue function = js(source);
+        CHECK(function != LK_EMPTY && lk_is_plain_function(function) == functions[i].is_plain);
+        for (int with_this = 0; with_this < 2; with_this++) {
+            for (uint32_t count = 0; count <= countof(arguments); count++) {
+                LkValue got = Bun__JSValue__call(ctx, function, with_this ? self : LK_EMPTY, count, arguments);
+                bool has_thrown = got == LK_EMPTY;
+                give("got", has_thrown ? lk_own(ctx, JS_GetException(ctx)) : got);
+                snprintf(source, sizeof(source), "same(outcome(() => { if (%s) throw got; return got }), outcome(() => Reflect.apply(called, %s, given.slice(0, %u))))",
+                    has_thrown ? "true" : "false", with_this ? "self" : "globalThis", count);
+                CHECK(holds(source));
+            }
+        }
+    }
+    jobs();
+    CHECK(!lk_is_plain_function(LK_EMPTY) && !lk_is_plain_function(LK_UNDEFINED) && !lk_is_plain_function(js("5")) && !lk_is_plain_function(js("'text'")) && !lk_is_plain_function(js("({})")));
+    js("for (const name of ['given', 'same', 'outcome', 'called', 'got', 'third', 'self']) delete globalThis[name]");
+}
+
 static void calls(void)
 {
     LkValue arguments[] = { js("1"), js("'\\u015f'"), js("({ n: 3 })"), js("4"), js("5"), js("6"), js("7"), js("8"), js("9"), js("10") };
@@ -1337,6 +1379,7 @@ RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated
     { "reads code without running anything", reads_code_without_running_anything },
     { "binds", binds },
     { "calls", calls },
+    { "a call is the same for every function", a_call_is_the_same_for_every_function },
     { "sees through proxies", sees_through_proxies },
     { "converts to numbers", converts_to_numbers },
     { "holds accessors", holds_accessors },

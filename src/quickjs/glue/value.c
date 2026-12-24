@@ -642,8 +642,12 @@ static void value_throw_not_a_function(JSContext *ctx, JSValueConst value)
     JS_Throw(ctx, error);
 }
 
+/// The usual call, a plain function with few arguments and a `this`, asks nothing that its callee asks again. Without a `this` the global
+/// object has to be held while the function runs.
 LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
 {
+    if (likely(this_value && args_len <= LK_FEW_ARGUMENTS && lk_is_plain_function(function)))
+        return lk_call_with_async_context(ctx, function, this_value, (uint32_t)args_len, args);
     if (args_len > JS_MAX_LOCAL_VARS) {
         JS_ThrowRangeError(ctx, "too many arguments");
         return LK_EMPTY;

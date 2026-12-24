@@ -370,6 +370,40 @@ static void a_live_constructor_has_a_realm(void)
     lk_context_destroy(other);
 }
 
+/// Whose prototype an instance gets: that of the class that is called, not that of the caller.
+static void what_new_makes_has_the_realm_of_its_class(void)
+{
+    static const BindgenClass *const types[] = { &bindgen_class_TestRefCountedNote, &bindgen_class_TestNote };
+    for (size_t i = 0; i < countof(types); i++) {
+        size_t mark = lk_scope_open(runtime);
+        JSContext *other = lk_context_create(rt, NULL);
+        give("Here", bindgen_constructor(ctx, types[i]));
+        give("There", bindgen_constructor(other, types[i]));
+        give("here", bindgen_prototype(ctx, types[i]));
+        give("there", bindgen_prototype(other, types[i]));
+        js("globalThis.of = Object.getPrototypeOf; globalThis.make = (type, target) => Reflect.construct(type, ['text', 1], target ?? type)");
+        CHECK(holds("here !== there && Here.prototype === here && There.prototype === there"));
+        CHECK(holds("of(new Here('text', 1)) === here && of(new There('text', 1)) === there"));
+        CHECK(holds("of(make(Here)) === here && of(make(There)) === there && of(make(Here, There)) === there && of(make(There, Here)) === here"));
+        CHECK(holds("(class extends There {}).prototype !== there && of(of(new (class extends There {})('text', 1))) === there"));
+        CHECK(holds("of(of(new (class extends Here {})('text', 1))) === here"));
+        CHECK(holds("of(make(There, Object.defineProperty((function () {}).bind(), 'prototype', { value: here }))) === here"));
+        CHECK(holds("of(make(There, Object.defineProperty((function () {}).bind(), 'prototype', { value: 1 }))) === here"));
+        give("evalThere", lk_own(ctx, JS_GetPropertyStr(other, other->global_obj, "eval")));
+        JS_SetPropertyStr(other, other->global_obj, "Here", lk_dup(bindgen_constructor(ctx, types[i])));
+        CHECK(holds("of(evalThere(\"new Here('text', 1)\")) === here"));
+        js("evalThere('delete globalThis.Here'); evalThere = undefined");
+        lk_scope_close(runtime, mark);
+        lk_context_destroy(other);
+        collect();
+        mark = lk_scope_open(runtime);
+        CHECK(holds("of(new There('text', 1)) === there && of(make(There)) === there && of(make(Here, There)) === there"));
+        js("Here = There = here = there = of = make = undefined");
+        lk_scope_close(runtime, mark);
+        collect();
+    }
+}
+
 static void a_member_of_a_changed_class(void)
 {
     size_t mark = lk_scope_open(runtime);
@@ -527,6 +561,7 @@ static int run_shard(int index)
         { "a property table in C", a_property_table_in_c },
         { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
         { "a live constructor has a realm", a_live_constructor_has_a_realm },
+        { "what new makes has the realm of its class", what_new_makes_has_the_realm_of_its_class },
         { "a member of a changed class", a_member_of_a_changed_class },
         { "running out of memory can be caught", running_out_of_memory_can_be_caught },
         { "every thread has the classes", every_thread_has_the_classes },

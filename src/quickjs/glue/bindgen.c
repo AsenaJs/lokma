@@ -1494,9 +1494,12 @@ LkValue bindgen_member(JSContext *ctx, LkValue object, uint32_t name)
 {
     JSAtom atom = bindgen_member_name(ctx, name);
     JSValueConst receiver = lk_decode(object);
+    JSValue result = JS_UNDEFINED;
+    LkLook look = lk_look(ctx, receiver, atom, &result);
+    if (likely(look != LK_LOOK_ASK))
+        return lk_own(ctx, result);
     JSObject *object_prototype = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
     JSValue holder = js_dup(receiver);
-    JSValue result = JS_UNDEFINED;
     while (true) {
         JSObject *p = JS_VALUE_GET_OBJ(holder);
         if (p->class_id == JS_CLASS_PROXY) {
@@ -2202,7 +2205,7 @@ static JSContext *bindgen_function_realm(JSContext *ctx, LkValue function)
 LkValue bindgen_prototype_for_new_target(JSContext *ctx, LkCallFrame *frame, const BindgenClass *type)
 {
     if (likely(frame->new_target == frame->callee))
-        return bindgen_prototype(ctx, type);
+        return BINDGEN_OWN_PROTOTYPE;
     JSContext *realm = bindgen_function_realm(ctx, frame->new_target);
     if (!realm) {
         if (type->flags & BINDGEN_WEB_IDL)
@@ -2237,12 +2240,13 @@ LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototy
     JSContext *realm = lk_realm_default(ctx);
     const BindgenClassInfo *info = bindgen_class_info(ctx->rt, type);
     BindgenRealmClass *made = bindgen_realm_class(realm, type);
+    bool is_own = prototype == LK_EMPTY || prototype == BINDGEN_OWN_PROTOTYPE;
     bool is_ref_counted = type->flags & BINDGEN_REF_COUNTED;
     size_t size = type->cell_size + (type->struct_size && !is_ref_counted ? *type->struct_size : 0);
     LkInstance *instance = js_mallocz(ctx, offsetof(LkInstance, class_info) + size);
-    JSValue object = (prototype == LK_EMPTY && made->shape)
+    JSValue object = (is_own && made->shape)
         ? JS_NewObjectFromShape(ctx, js_dup_shape(made->shape), info->base.id, NULL)
-        : JS_NewObjectProtoClass(ctx, prototype == LK_EMPTY ? made->prototype : lk_decode(prototype), info->base.id);
+        : JS_NewObjectProtoClass(ctx, is_own ? made->prototype : lk_decode(prototype), info->base.id);
     if (!instance || JS_IsException(object))
         abort();
     BindgenCell *cell = bindgen_cell_of(instance);

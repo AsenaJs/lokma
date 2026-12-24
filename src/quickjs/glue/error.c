@@ -2248,8 +2248,16 @@ bool JSC__JSValue__isAnyError(LkValue value)
     return error_exception_of(value) || JS_IsError(lk_decode(value));
 }
 
+/// Mostly asked of what a handler gave back. The class alone says that it is no error: the mark of a stop is an error too, and its cell is
+/// an exception.
 LkValue JSC__JSValue__toError_(LkValue value)
 {
+    const ErrorRuntime *state = lk_thread_runtime->states[LK_UNIT_ERROR].state;
+    if (likely(state && state->exception_class && lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT)) {
+        JSClassID kind = JS_VALUE_GET_OBJ(lk_decode(value))->class_id;
+        if (likely(kind != JS_CLASS_ERROR && kind != state->exception_class->id))
+            return LK_EMPTY;
+    }
     if (error_is_termination(lk_thread_runtime->rt, lk_decode(value)))
         return LK_EMPTY;
     if (error_exception_of(value))
