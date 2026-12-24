@@ -25,7 +25,7 @@ lokma --version
 | Macs with an Intel processor | not yet |
 | Linux with musl (Alpine) | not yet |
 
-The program itself comes as an optional dependency for your system (`@lokma/linux-x64`, `@lokma/linux-arm64`, `@lokma/darwin-arm64`). Do not leave optional dependencies out. Installing downloads nothing else.
+The program itself comes as an optional dependency for your system. Do not leave optional dependencies out. Installing downloads nothing else.
 
 **A start without Node.** `lokma` is at first a small script that Node runs, and it starts the program. An install script puts the program in its place, but newer versions of npm do not run install scripts unless you allow them:
 

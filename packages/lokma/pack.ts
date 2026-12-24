@@ -59,7 +59,7 @@ try {
   write("LICENSES.md", licenses.replaceAll("__LOKMA_COMMIT__", values.commit));
   if (values.system) {
     const { os, cpu, libc, title } = systems[values.system];
-    const name = `@lokma/${values.system}`;
+    const name: string = Object.keys(main.optionalDependencies).find(key => key.endsWith(values.system))!;
     add(values.binary, "bin/lokma", 0o755);
     write(
       "README.md",
