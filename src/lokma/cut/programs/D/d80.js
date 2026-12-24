@@ -1,1 +1,3 @@
-import { Database } from "bun:sqlite"; console.log(new Database(":memory:"));
+import { Database } from "bun:sqlite";
+const lines = Bun.inspect(new Database(":memory:")).split("\n");
+console.log(lines.filter(line => !line.includes("[Symbol(")).join("\n"));
