@@ -471,7 +471,7 @@ JSValue lk_widen(JSContext *ctx, JSValue text)
 
 LkValue lk_widened(JSContext *ctx, LkValue text)
 {
-    return lk_own(ctx, lk_widen(ctx, JS_DupValue(ctx, lk_peek(text))));
+    return lk_own(ctx, lk_widen(ctx, JS_DupValue(ctx, lk_decode(text))));
 }
 
 size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)
@@ -582,6 +582,19 @@ void lk_impl_ref(LkStringImpl *impl)
 }
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl);
+
+void BunString__wipe(const BunString *string)
+{
+    if (string->tag != LK_BUN_STRING_IMPL)
+        return;
+    const LkStringImpl *impl = string->impl.wtf;
+    uint32_t flags = atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed);
+    if (atomic_load_explicit(&impl->ref_count, memory_order_relaxed) != LK_IMPL_REF || (flags & (LK_IMPL_OWNERSHIP | LK_IMPL_ATOM)) != LK_IMPL_INTERNAL)
+        return;
+    void *characters = (void *)impl->characters;
+    memset(characters, 0, flags & LK_IMPL_8_BIT ? impl->length : (size_t)impl->length * 2);
+    __asm__ volatile("" : : "r"(characters) : "memory");
+}
 
 void lk_impl_deref(LkStringImpl *impl)
 {

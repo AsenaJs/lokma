@@ -1,8 +1,9 @@
 //! Strings from buffers and into buffers: `toString`, `write`, their `*Slice` and `*Write` forms,
 //! `slice` and `inspect`.
 
+use bun_core::EncodedSlice;
 use bun_core::string::WTF_STRING_MAX_LENGTH;
-use bun_jsc::{JSGlobalObject, JSValue, JsError, JsResult, StringJsc as _};
+use bun_jsc::{EncodedSliceJsc as _, JSGlobalObject, JSValue, JsError, JsResult, StringJsc as _};
 use bun_node_buffer::{adjust_slice_offset, inspect_bytes};
 
 use crate::node::Encoding;
@@ -40,6 +41,9 @@ pub(crate) fn bytes_to_value(
     }
     match chosen {
         Encoding::Buffer => copy_of(global, bytes),
+        Encoding::Latin1 if bytes.len() <= 64 * 1024 => {
+            Ok(EncodedSlice::latin1(bytes).to_js(global))
+        }
         Encoding::Latin1 | Encoding::Ascii | Encoding::Ucs2 | Encoding::Utf16le => {
             let string = encoding::to_bun_string(bytes, chosen);
             if string.is_dead() {
