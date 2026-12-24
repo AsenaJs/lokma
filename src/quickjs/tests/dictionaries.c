@@ -40,6 +40,7 @@ static void prepare(void)
 
 /// What a script asks a dictionary between two new names. `o` is the object, `k` the new name, `i` its number.
 static const char *const questions[] = {
+    "0",
     "o.first",
     "o.first = i",
     "o.first++",
@@ -92,7 +93,7 @@ static void a_new_name_costs_the_same(void)
 /// the object has already: no step to a new name lets the next one pass.
 static void a_collection_starts_no_row_of_copies(void)
 {
-    static const int sizes[] = { 1000, 8000, 30000, 50000 };
+    static const int sizes[] = { 0, 500, 1000, 8000, 30000, 50000 };
     enum { MORE = 1000 };
     prepare();
     for (size_t i = 0; i < countof(sizes); i++)
@@ -117,6 +118,33 @@ static void a_collection_starts_no_row_of_copies(void)
     js("delete globalThis.words; delete globalThis.grown; delete globalThis.grow; undefined");
 }
 
+/// The same when the names that go at once are used up: many objects with 500 names each, one after the other. The names are names already, and each
+/// object has others: one that follows the steps of another would only change to a layout that is there.
+static void each_object_copies_a_fixed_number(void)
+{
+    enum { OBJECTS = 200, EACH = 500 };
+    prepare();
+    js("globalThis.words = Object.keys(Object.fromEntries(Array.from({ length: 100000 }, (_, i) => ['w' + i, i]))); globalThis.fill = (o, from, n) => { for (let i = from; i < from + n; i++) { const k = words[i]; o[k] = i; look(o); } return o; }; undefined");
+    js("for (let i = 0; i < 4; i++) fill({}, i * 20000, 20000); undefined");
+    copied = 0;
+    last = NULL;
+    js("for (let i = 0; i < 200; i++) fill({}, i * 500, 500); undefined");
+    CHECK(copied < (uint64_t)OBJECTS * EACH * MOST_COPIES);
+    if (copied >= (uint64_t)OBJECTS * EACH * MOST_COPIES)
+        printf("     %.0f names copied for each new one\n", (double)copied / (OBJECTS * EACH));
+}
+
+/// Then a class with 200 fields is still learned, also when only one object of it lives at a time. The step to its last name is learned when somebody
+/// else counts the layout of a new object.
+static void a_wide_class_is_learned(void)
+{
+#ifdef LOKMA_JIT
+    js("globalThis.Wide = Function(`return class { constructor(v) { ${Array.from({ length: 200 }, (_, i) => `this.f${i} = v;`).join(' ')} } }`)(); undefined");
+    CHECK(holds("(() => { let i = 0, row = 0; for (; row < 20 && i < 20000; i++) { const o = new Wide(i); if (o.f0 !== i || o.f199 !== i) return false; row = counted(o) ? row + 1 : 0; } return i < 5000; })()"));
+    js("delete globalThis.words; delete globalThis.fill; delete globalThis.Wide; undefined");
+#endif
+}
+
 /// A large object that does not grow any more is learned soon: a question about 3,000 names learns them with a chance of one in 3,000.
 static void what_stays_is_learned(void)
 {
@@ -136,5 +164,7 @@ static void what_stays_is_learned(void)
 RUN_TESTS(
     { "a new name costs the same", a_new_name_costs_the_same },
     { "a collection starts no row of copies", a_collection_starts_no_row_of_copies },
+    { "each object copies a fixed number", each_object_copies_a_fixed_number },
+    { "a wide class is learned", a_wide_class_is_learned },
     { "what stays is learned", what_stays_is_learned }
 )

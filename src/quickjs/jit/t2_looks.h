@@ -191,7 +191,7 @@ static T2_SMALL bool t2_note_shape(T2Evaluation *e, JSObject *p)
             return true;
     if (e->shape_count == T2_MOST_LOOKED || (p->shape->prop_count > T2_LARGEST_SHAPE && p != JS_VALUE_GET_OBJ(e->ctx->global_obj) && p != JS_VALUE_GET_OBJ(e->ctx->global_var_obj)))
         return false;
-    if (!t2_may_count(e->ctx->rt, p->shape, 1)) {
+    if (!t2_may_count(e->ctx->rt, p->shape)) {
         e->is_refused = true;
         return false;
     }
