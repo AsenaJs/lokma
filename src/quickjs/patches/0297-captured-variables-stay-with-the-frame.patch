@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -501,24 +501,30 @@
+@@ -501,26 +501,32 @@
      uint32_t kept_shape_index;
      uint32_t seen_shapes[JS_KEPT_SHAPES];
      bool keeps_shapes;
@@ -13,6 +13,8 @@
 +    /// How many counts of captured variables the frames hold.
 +    int64_t var_refs_held;
 +#endif
+     /// What a frame says about the script that runs, a JSFrameRole.
+     int (*role_of_frame)(struct JSStackFrame *frame);
  };
  
  typedef struct JSStackFrame {
@@ -32,7 +34,7 @@
      bool is_constructor; /* true if invoked as a constructor (new) */
      /* only used in generators. Current stack pointer value. NULL if
         the function is running. */
-@@ -1353,16 +1359,18 @@
+@@ -1370,16 +1376,18 @@
      uint8_t free_mark : 1; /* only used when freeing objects with cycles */
      uint8_t is_exotic : 1; /* true if object has exotic property handlers */
      uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
@@ -51,7 +53,7 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -3366,16 +3374,17 @@
+@@ -3383,16 +3391,17 @@
              }
          }
          if (count != 0)
@@ -69,7 +71,7 @@
              JS_FreeAtomRT(rt, cl->class_name);
          }
      }
-@@ -7157,21 +7166,22 @@
+@@ -7174,21 +7183,22 @@
      const size_t at = sizeof(JSGCObjectHeader);
      JSObject born = { .extensible = true, .class_id = class_id };
      uint32_t word;
@@ -95,7 +97,7 @@
      js_trigger_gc(ctx->rt, size);
      p = js_malloc(ctx, size);
      if (unlikely(!p)) {
-@@ -7528,17 +7538,17 @@
+@@ -7545,17 +7555,17 @@
      JSObject *p;
      int i;
  
@@ -114,7 +116,7 @@
      p->u.array.u1.size = count;
      p->u.array.count = count;
      js_props_inside(p)->u.value = js_int32(count);
-@@ -7563,17 +7573,17 @@
+@@ -7580,17 +7590,17 @@
      JSObject *p;
  
  #ifndef NDEBUG
@@ -133,7 +135,7 @@
      p->u.opaque = NULL;
      _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "properties lie as values do");
      js_move_values(&js_props_inside(p)->u.value, values, count);
-@@ -8093,35 +8103,50 @@
+@@ -8110,35 +8120,50 @@
      case JS_GC_OBJ_TYPE_JS_OBJECT: /* generator / async generator */
          JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, (JSObject *)coro));
          break;
@@ -200,7 +202,7 @@
      JSObject *p = JS_VALUE_GET_OBJ(val);
      JSValue *at = p->u.array.u.values, *end = at + p->u.array.count;
  
-@@ -8185,17 +8210,18 @@
+@@ -8202,17 +8227,18 @@
          JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p1));
      }
      b = p->u.func.function_bytecode;
@@ -220,7 +222,7 @@
  static void js_bytecode_function_mark(JSRuntime *rt, JSValueConst val,
                                        JS_MarkFunc *mark_func)
  {
-@@ -9156,17 +9182,17 @@
+@@ -9173,17 +9199,17 @@
              s->c_func_count++;
              break;
          case JS_CLASS_BYTECODE_FUNCTION: /* u.func */
@@ -239,7 +241,7 @@
                              s->js_func_size += sizeof(*var_refs[i]) / ref_count;
                              /* handle non object closed values */
                              if (var_refs[i]->pvalue == &var_refs[i]->value) {
-@@ -20128,16 +20154,45 @@
+@@ -20148,16 +20174,45 @@
      var_ref->is_coro = false;
      var_ref->value = JS_UNDEFINED;
      var_ref->pvalue = &var_ref->value;
@@ -285,7 +287,7 @@
      JSVarRef *var_ref;
      JSValue *pvalue;
      int var_ref_idx;
-@@ -20159,80 +20214,82 @@
+@@ -20179,80 +20234,82 @@
          var_ref_idx = vd->var_ref_idx;
          var_ref = sf->var_refs[var_ref_idx];
          if (var_ref) {
@@ -396,7 +398,7 @@
              default:
                  abort();
              }
-@@ -20282,29 +20339,30 @@
+@@ -20302,29 +20359,30 @@
      JSValue func_obj;
      JSAtom name_atom;
  
@@ -437,7 +439,7 @@
          if (JS_IsException(func_obj)) {
              JS_FreeValue(ctx, bfunc);
              return JS_EXCEPTION;
-@@ -20440,22 +20498,25 @@
+@@ -20460,22 +20518,25 @@
      JS_FreeValue(ctx, bfunc);
      JS_FreeValue(ctx, proto);
      JS_FreeValue(ctx, ctor);
@@ -464,7 +466,7 @@
      var_ref->is_detached = true;
      var_ref->is_coro = false;
      if (coro)
-@@ -20466,21 +20527,33 @@
+@@ -20486,21 +20547,33 @@
  
  static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
  {
@@ -499,7 +501,7 @@
  
      var_ref_idx = b->vardefs[b->arg_count + var_idx].var_ref_idx;
      var_ref = sf->var_refs[var_ref_idx];
-@@ -23819,16 +23892,17 @@
+@@ -23839,16 +23912,17 @@
      done_generator:
          sf->cur_pc = pc;
          sf->cur_sp = sp;
@@ -517,7 +519,7 @@
      }
      rt->current_stack_frame = sf->prev_frame;
      return ret_val;
-@@ -24111,16 +24185,20 @@
+@@ -24131,16 +24205,20 @@
  {
      JSStackFrame *sf = &s->frame;
      int i;

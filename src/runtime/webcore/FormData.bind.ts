@@ -1,7 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 import { BlobOrBuildArtifact } from "./Blob.bind.ts";
 
-export default b.module({ rustPath: "crate::webcore::form_data" });
+export default b.module({ rustPath: "crate::webcore::form_data", removable: "FormData" });
 
 const from_ = ["string", "buffer"] as const;
 const boundary = b.bytes({ from: from_ }).nullable;
