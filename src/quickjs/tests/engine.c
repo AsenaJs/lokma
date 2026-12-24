@@ -226,6 +226,16 @@ static void errors_have_the_positions_of_bun(void)
     js("delete globalThis.columns");
 }
 
+static void a_token_can_be_the_target(void)
+{
+    js("globalThis.died = 0;"
+       "(() => { const registry = globalThis.tokens = new FinalizationRegistry(() => died++); for (let i = 0; i < 3; i++) { const o = {}; registry.register(o, i, o) } })()");
+    collect();
+    jobs();
+    CHECK(holds("died === 3"));
+    js("delete globalThis.died; delete globalThis.tokens");
+}
+
 static void a_computed_key_is_converted_before_its_value(void)
 {
     CHECK(holds("var order = []; ({ [{ toString() { order.push('key'); return 'k' } }]: order.push('value') }).k === 2 && order.join() === 'key,value'"));
@@ -2199,6 +2209,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
     { "powers have the digits of Bun", powers_have_the_digits_of_bun },
     { "errors have the positions of Bun", errors_have_the_positions_of_bun },
+    { "a token can be the target", a_token_can_be_the_target },
     { "a computed key is converted before its value", a_computed_key_is_converted_before_its_value },
     { "a default export is the completion value", a_default_export_is_the_completion_value },
     { "Promise has the members of Bun", promise_has_the_members_of_bun },
