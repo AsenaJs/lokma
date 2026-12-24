@@ -46,6 +46,10 @@ static const char conditions[] = {
     , 0
 };
 
+static const char captured_lists[] = {
+#embed "jit/captured.js"
+    , 0
+};
 static const char lent[] = {
 #embed "jit/lent.js"
     , 0
@@ -207,6 +211,11 @@ static void what_is_lent_stays(void)
     says_with_each_setting(lent, "lent.js", "nobody takes what is lent");
 }
 
+static void every_element_is_right(void)
+{
+    says_with_each_setting(captured_lists, "captured.js", "every element is right");
+}
+
 /// A live binding of a module has no value of its own: each read calls a function, whose result nobody else holds.
 static void a_live_binding_is_read_each_time(void)
 {
@@ -215,6 +224,7 @@ static void a_live_binding_is_read_each_time(void)
         { "() => bound.id", "number", 1 }, { "() => 'id' in bound", "true", 1 }, { "() => { if ('id' in bound) return 1; return 2; }", "1", 1 },
         { "() => bound === bound", "false", 2 }, { "() => typeof bound", "object", 1 }, { "() => (bound ? 1 : 2)", "1", 1 }, { "() => (bound == null ? 1 : 2)", "2", 1 },
         { "() => bound['i' + 'd'] > 0", "true", 1 }, { "() => bound instanceof Object", "true", 1 }, { "() => [bound, bound].length", "2", 2 }, { "() => { const mine = bound; return mine === mine; }", "true", 1 },
+        { "() => { let k = 'id'; return bound[k]; }", "number", 1 }, { "() => { let k = 'id'; if (bound[k] === null) return 1; return 2; }", "2", 1 }, { "() => { let k = 0; if (null !== bound[k]) return 1; return bound[k]; }", "1", 1 },
     };
     for (size_t i = 0; i < countof(uses) * countof(settings); i++) {
         const char *use = uses[i / countof(settings)].use, *expected = uses[i / countof(settings)].expected;
@@ -732,7 +742,14 @@ static const struct { const char *source, *operations; } becomes[] = {
     /// A captured variable that is only looked at is lent, any other gets a count.
     { "captured => k => k in captured", "ref_lend in return" },
     { "captured => k => captured === k", "ref_lend seq_ss return" },
-    { "captured => k => captured[k]", "ref_lend element return" },
+    { "captured => o => captured[o.x]", "ref get element return" },
+    /// An element of a captured list is read where it is, and only asked if nobody keeps it.
+    { "captured => k => captured[k]", "ref_element return" },
+    { "captured => k => { if (captured[k] === null) return k; return captured; }", "jnref_element_null return_dup ref return" },
+    { "captured => k => captured[k] === null", "ref_element is_tag return" },
+    { "captured => k => captured[k]()", "ref element call_method return" },
+    { "f => f(void 0, null, true, false)", "dup undefined null yes no call return" },
+    { "() => {}", "return_undefined" },
     { "captured => f => f(captured)", "ref dup call return" },
     { "captured => k => captured + k", "ref add_ss return" },
     { "captured => o => captured === o.x", "ref get seq_ss return" },
@@ -792,6 +809,7 @@ RUN_TESTS(
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
     { "what is lent stays", what_is_lent_stays },
+    { "every element is right", every_element_is_right },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },

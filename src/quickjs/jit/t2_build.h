@@ -343,8 +343,23 @@ static void t2_find_facts(T2Builder *t)
 #define STACK_AT(index) ((t->first_stack + (index)) * (int)sizeof(JSValue))
 #define VARIABLE_AT(slot) ((slot) * (int)sizeof(JSValue))
 
+/// The shortest piece for a constant that `op` would write or return.
+static uint64_t t2_constant_op(uint64_t op, int32_t value, int32_t tag)
+{
+    if (op == OP_WORD(return_imm))
+        return tag == JS_TAG_UNDEFINED ? OP_WORD(return_undefined) : op;
+    switch (tag) {
+    case JS_TAG_UNDEFINED: return OP_WORD(undefined);
+    case JS_TAG_NULL: return OP_WORD(null);
+    case JS_TAG_BOOL: return value ? OP_WORD(yes) : OP_WORD(no);
+    default: return op;
+    }
+}
+
 static uint32_t t2_emit(T2Builder *t, uint64_t op, int32_t a, int32_t b, int32_t d, uint32_t x, const void *p)
 {
+    if (op == OP_WORD(imm) || op == OP_WORD(return_imm))
+        op = t2_constant_op(op, a, b);
     uint32_t at = t->word_count;
     if (!t2_grow(t, (void **)&t->words, &t->word_size, at + T2_WORDS, sizeof(uint64_t)))
         return 0;
@@ -566,6 +581,7 @@ static bool t2_is_empty(T2Builder *t, int slot) { return slot < 64 && !t2_is_cap
 static bool t2_gives_value(uint64_t op)
 {
     switch (op) {
+    case T2O_undefined: case T2O_null: case T2O_no: case T2O_yes: case T2O_ref_element:
     case T2O_dup: case T2O_int: case T2O_imm: case T2O_constant: case T2O_string: case T2O_ref: case T2O_ref_check: case T2O_this: case T2O_get: case T2O_get_free:
     case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_object_from: case T2O_new_object: case T2O_not_bool:
     case T2O_is_true: case T2O_isnt_true: case T2O_is_nullish: case T2O_isnt_nullish: case T2O_is_tag: case T2O_isnt_tag: case T2O_is_text: case T2O_isnt_text:
@@ -886,6 +902,49 @@ static void t2_captured(T2Builder *t, int index, bool checks, const uint8_t *pc)
     }
 }
 
+/// `list[i]` with a captured list, whose `get_var_ref` ends at `next`, and `i` a variable of the function that no closure has: one piece, and if the value
+/// is only compared with `null` for a jump, this too. Says where to go on, or -1 if something else follows.
+static int t2_captured_element(T2Builder *t, int index, int next)
+{
+    int slot, read, asks = -1, target;
+    bool negated = false, when;
+    if (next >= t->length || t->starts[next] || (slot = t2_variable_of(t, t->code + next)) < 0 || t2_is_captured(t, slot))
+        return -1;
+    switch (t->code[next]) {
+    case OP_get_loc_check:
+        if (slot >= 64 || !(t->now.known >> slot & 1))
+            return -1;
+    case OP_get_loc: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
+    case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+        break;
+    default: return -1;
+    }
+    read = next + t2_size_of(t->code + next);
+    if (read >= t->length || t->starts[read] || t->code[read] != OP_get_array_el)
+        return -1;
+    int32_t distance = index * (int)sizeof(JSVarRef *);
+    int after = read + 1;
+    uint32_t size = (uint32_t)(read - next) << T2_X_KEY_SHIFT;
+    if (after < t->length && !t->starts[after]) {
+        if (t->code[after] == OP_is_null) {
+            asks = after + 1;
+        } else if (t->code[after] == OP_null && after + 1 < t->length && !t->starts[after + 1] && (t->code[after + 1] == OP_strict_eq || t->code[after + 1] == OP_strict_neq)) {
+            asks = after + 2;
+            negated = t->code[after + 1] == OP_strict_neq;
+        }
+    }
+    int jump = asks < 0 ? -1 : t2_jump_after(t, asks, -1, &target, &when);
+    if (jump >= 0) {
+        t2_own_all(t, t->depth);
+        t2_place_all(t);
+        t2_jump_if(t, OP_WORD(jref_element_null), OP_WORD(jnref_element_null), when != negated, VARIABLE_AT(slot), distance, t2_exit_at(t, t->depth) | size, t->code + after, target, jump);
+        return jump;
+    }
+    t2_emit(t, OP_WORD(ref_element), VARIABLE_AT(slot), distance, STACK_AT(t->depth), t2_exit_at(t, t->depth) | size, t->code + after);
+    t2_push_placed(t);
+    return after;
+}
+
 /// If `next` puts a value into a variable and the instruction behind it drops the copy that was kept for it, says where to go on, else -1.
 static int t2_only_put(T2Builder *t, int next)
 {
@@ -1023,8 +1082,14 @@ static int t2_instruction(T2Builder *t, int at)
         t2_put(t, slot);
         break;
     }
-    case OP_get_var_ref: case OP_get_var_ref_check: t2_captured(t, get_u16(pc + 1), op == OP_get_var_ref_check, pc + 3); break;
-    case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: t2_captured(t, op - OP_get_var_ref0, false, NULL); break;
+    case OP_get_var_ref: case OP_get_var_ref_check: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: {
+        bool is_short = op != OP_get_var_ref && op != OP_get_var_ref_check;
+        int index = is_short ? op - OP_get_var_ref0 : get_u16(pc + 1), after = t2_captured_element(t, index, next);
+        if (after >= 0)
+            return after;
+        t2_captured(t, index, op == OP_get_var_ref_check, is_short ? NULL : pc + 3);
+        break;
+    }
     case OP_put_var_ref: case OP_put_var_ref_check: case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3: {
         int index = op == OP_put_var_ref || op == OP_put_var_ref_check ? get_u16(pc + 1) : op - OP_put_var_ref0;
         t2_place(t, t->depth - 1);
