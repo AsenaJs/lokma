@@ -7,6 +7,7 @@ use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Fd, Global, Ordinal, Output, ZBox, strings};
 use bun_jsc::{JSGlobalObject, JSValue, JsResult};
+use bun_options_types::aot_options::CompiledOutput;
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
 use bun_resolve_builtins::Alias;
@@ -142,6 +143,14 @@ pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Ve
 /// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
 /// cuts what the program does not reach if it can prove that no code arrives.
 pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
+    let aot = &mut ctx.bundler_options.aot;
+    if let Some(aot) = aot.take_if(|aot| lacks_machine_code(aot.output)) {
+        ctx.bundler_options.trim = aot.trim;
+        ctx.bundler_options.keeps_entry_points = true;
+        if let Some(outfile) = args.option(b"--outfile") {
+            bun_bundler::lokma_keeps::keep_sources_from(outfile);
+        }
+    }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),
         ("--sealed", args.flag(b"--sealed")),
@@ -187,6 +196,13 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             }
         }
     }
+}
+
+/// `--aot` asks for an executable that holds machine code, and nothing makes it here: the executable is built as one
+/// without the flag, and the JIT translates the program while it runs. A program file without a runtime is machine code and
+/// nothing else, so that stays refused.
+fn lacks_machine_code(output: CompiledOutput) -> bool {
+    output == CompiledOutput::WithRuntime && !bun_aot::engine::has_compiler()
 }
 
 /// The values of `--keep`, each one name.
@@ -246,6 +262,9 @@ pub(crate) fn apply_api_defaults(
     let Some(compile) = compile else {
         return;
     };
+    if let Some(aot) = compile.aot.take_if(|aot| lacks_machine_code(aot.output)) {
+        compile.trim = aot.trim;
+    }
     let flags = Flags {
         compiles: true,
         keeps_all,
