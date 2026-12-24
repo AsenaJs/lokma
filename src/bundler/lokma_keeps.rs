@@ -1,44 +1,47 @@
 //! Bun refuses to write an executable over a file of its program only where it compiles ahead of time. Lokma builds `--aot`
-//! without that compiler, so the bundler of the command line asks here, from `check_overwritten_inputs` in
-//! `linker_context/generateChunksInParallel.rs`. The entry points are compared by `check_entry_points_are_kept`.
+//! without that compiler. The bundler of the command line notes the files of the program here, from
+//! `linker_context/generateChunksInParallel.rs`, and `build_command.rs` compares them once the path of the executable is
+//! final. The entry points are compared by `check_entry_points_are_kept`.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
+use crate::LinkerContext;
 use crate::mal_prelude::*;
-use crate::{EntryPoint, LinkerContext};
 
-static OUTFILE: OnceLock<Box<[u8]>> = OnceLock::new();
+static KEEPS_SOURCES: AtomicBool = AtomicBool::new(false);
+static SOURCES: OnceLock<Vec<Box<[u8]>>> = OnceLock::new();
 
-/// The build writes an executable to `outfile`, a path as it was written on the command line.
-pub fn keep_sources_from(outfile: &[u8]) {
-    let _ = OUTFILE.set(Box::from(outfile));
+/// The build of this process must not write its executable over a file of the program.
+pub fn keep_sources() {
+    KEEPS_SOURCES.store(true, Ordering::Relaxed);
 }
 
-/// Logs the reason if the executable would replace a file that the program was read from.
-pub(crate) fn check(c: &LinkerContext, log: &bun_ast::Log) -> crate::Result<()> {
-    let Some(outfile) = OUTFILE.get() else {
-        return Ok(());
-    };
-    let target = bun_paths::Path::resolve(&[bun_core::top_level_dir(), outfile]);
-    let sources = c.parse_graph().input_files.items_source();
-    let kinds = c.graph.files.items_entry_point_kind();
-    let is_replaced = c.graph.reachable_files.iter().any(|index| {
-        let index = index.get() as usize;
-        let path = &sources[index].path;
-        path.is_file()
-            && kinds[index] != EntryPoint::Kind::UserSpecified
-            && crate::overwrite::is_same_file(&target, path.text)
-    });
-    if !is_replaced {
-        return Ok(());
+/// Notes every file that the program was read from, if the build keeps them.
+pub(crate) fn note_sources(c: &LinkerContext) {
+    if !KEEPS_SOURCES.load(Ordering::Relaxed) || !c.options.compile_mode.is_executable() {
+        return;
     }
-    log.add_error_fmt(
-        None,
-        bun_ast::Loc::EMPTY,
-        format_args!(
-            "the executable would overwrite {}, which is part of the program. Choose another path with --outfile",
-            bstr::BStr::new(outfile),
-        ),
-    );
-    Err(crate::Error::BuildFailed)
+    let sources = c.parse_graph().input_files.items_source();
+    let reachable = c.graph.reachable_files.iter();
+    let paths = reachable.map(|index| &sources[index.get() as usize].path);
+    let files = paths.filter(|path| path.is_file());
+    let _ = SOURCES.set(files.map(|path| Box::from(path.text)).collect());
+}
+
+/// Whether an executable at `outfile` would replace a file that `note_sources` noted. A symlink at `outfile` is replaced
+/// itself, and of a file with several hard links the others stay, so the real paths are compared.
+pub fn is_source_replaced(outfile: &[u8]) -> bool {
+    let Some(sources) = SOURCES.get() else {
+        return false;
+    };
+    let path = bun_paths::Path::from(outfile);
+    let is_regular_file =
+        bun_sys::lstat(&path).is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
+    if !is_regular_file {
+        return false;
+    }
+    let mut buffer = bun_paths::path_buffer_pool::get();
+    bun_sys::realpath(&path, &mut buffer)
+        .is_ok_and(|replaced| sources.iter().any(|source| **source == *replaced))
 }

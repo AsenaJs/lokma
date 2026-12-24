@@ -53,7 +53,7 @@ Bytecode removes parsing, it does not speed up execution: the engine still inter
 
 **Given up** after a spike had produced machine code for quickjs-ng both ways, ahead of time and while running ([JIT.md](JIT.md)). In Bun the compiler makes the files small because with it the large engine can stay out. Here there is no large engine to leave out: it is 1.24 MB in hello. Sizes in MB [measured]:
 
-`--aot` and `compile.aot` are accepted all the same: the executable is built without machine code and the JIT translates the program while it runs. Unlike in Bun, such a build does not check types (`lokma check` does) and its executable can load code from disk.
+`--aot` and `compile.aot` are accepted all the same: the executable is built without machine code and the JIT translates the program while it runs. Unlike in Bun, such a build does not check types (`lokma check` does), `--explain`, `--compile-inspector` and the options for the machine code have no effect, and its executable can load code from disk. The executable holds the source text of its functions, so `--aot` stays refused together with `--obfuscate`, `--no-compile-function-source` and `--sourcemap=external`, which promise that it does not.
 
 | | Bun 1.5.0, `build --compile` | `compile` (ahead of time) | `compile --trim` | Lokma, cut as in [SMALL.md](SMALL.md) (spike) |
 |---|---|---|---|---|
