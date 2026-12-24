@@ -103,6 +103,7 @@ static void defers_requires(void)
     js("globalThis.cycle = { again: 1 }; natives.makeLazy(cycle, 'again');");
     CHECK(holds("cycle.again === 'again3' && natives.isLazy(cycle, 'again') && cycle.again === 'again4'"));
     CHECK(holds("Object.keys(cycle).join() === 'again' && (cycle.again = 5, cycle.again === 5) && !natives.isLazy(cycle, 'again')"));
+    CHECK(holds("[1, 2, 3].every(i => { const dies_unread = { a: i, b: [i] }; return natives.makeLazy(dies_unread, 'a'); })"));
     collect();
 }
 

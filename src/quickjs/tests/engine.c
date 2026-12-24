@@ -1885,6 +1885,33 @@ static void a_name_after_a_name_is_found(void)
     CHECK(holds("Array.from({ [Symbol.iterator]: null, length: 2, 0: 'a', 1: 'b' }).join() === 'a,b'"));
 }
 
+static bool is_fast(const char *list)
+{
+    JSValueConst value = lk_decode(js(list));
+    return JS_VALUE_GET_OBJ(value)->fast_array;
+}
+
+/// Taking away the last element of a list leaves it as it is inside, and so does all that shortens a list from its end. What the place of the element says then is what a
+/// hole says, also when a prototype has something there.
+static void a_list_that_gets_shorter_stays_fast(void)
+{
+    js("globalThis.a = [1, 2, 3, 4, 5]; globalThis.gone = a.splice(1, 2); 0");
+    CHECK(is_fast("a") && holds("a.join() === '1,4,5' && a.length === 3 && gone.join() === '2,3' && a.push(6) === 4 && a.indexOf(6) === 3"));
+    CHECK(is_fast("a") && holds("a.splice(3, 1)[0] === 6 && a.splice(0, 0, 7, 8).length === 0 && a.join() === '7,8,1,4,5' && a.splice(0, 5).length === 5 && a.length === 0 && a.push(1) === 1"));
+    js("a = [1, 2, 3]; 0");
+    CHECK(holds("delete a[2] && a.length === 3 && !(2 in a) && a[2] === undefined && Object.keys(a).join() === '0,1' && JSON.stringify(a) === '[1,2,null]'") && is_fast("a"));
+    CHECK(holds("(() => { let seen = 0; a.forEach(() => seen++); for (const x of a) seen += 10; return seen === 32 })()"));
+    CHECK(holds("(() => { Array.prototype[2] = 'below'; const seen = [a[2], 2 in a, a.at(-1), [...a][2], a.pop()].join(); delete Array.prototype[2]; return seen === 'below,true,below,below,below' && a.length === 2 })()"));
+    CHECK(holds("(() => { const l = [1, 2, 3]; delete l[2]; let set = 0; Object.defineProperty(Array.prototype, 2, { set(v) { set = v }, configurable: true }); l[2] = 9; delete Array.prototype[2];"
+                " return set === 9 && !(2 in l) && l.length === 3 })()"));
+    CHECK(holds("(() => { const l = [1, 2, 3]; delete l[2]; delete l[1]; l[1] = 'b'; l.push('d'); return l.length === 4 && !(2 in l) && l[3] === 'd' && l[1] === 'b' })()"));
+    CHECK(holds("(() => { 'use strict'; const l = Object.preventExtensions([1, 2]); delete l[1]; try { l[1] = 3 } catch (e) { return e instanceof TypeError && l.length === 2 && !(1 in l) } })()"));
+    CHECK(holds("(() => { 'use strict'; const l = Object.freeze([1, 2]); try { delete l[1] } catch (e) { return e instanceof TypeError && l[1] === 2 } })()"));
+    CHECK(holds("(() => { const l = [1, 2, 3]; Object.defineProperty(l, 'length', { writable: false }); try { l.splice(0, 1) } catch (e) { return e instanceof TypeError && l.length === 3 && l[0] === 2 && !(2 in l) } })()"));
+    CHECK(holds("(function () { delete arguments[1]; return arguments.length === 2 && !(1 in arguments) && arguments[0] === 1 })(1, 2)"));
+    js("delete globalThis.a; delete globalThis.gone; 0");
+}
+
 static void numbers_are_those_of_bun(void)
 {
     CHECK(holds("String(2 ** 172) === '5.986310706507379e+51' && String(2 ** -662) === '5.225680706521042e-200' && String(-(2 ** 305)) === '-6.518515124270356e+91' && String(2 ** -791) === '7.678447687145631e-239'"));
@@ -2222,6 +2249,7 @@ RUN_TESTS({ "prepare", prepare },
     { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },
     { "a regexp is text as in Bun", a_regexp_is_text_as_in_bun },
     { "a name after a name is found", a_name_after_a_name_is_found },
+    { "a list that gets shorter stays fast", a_list_that_gets_shorter_stays_fast },
     { "numbers are those of Bun", numbers_are_those_of_bun },
     { "a length that cannot be written is not read", a_length_that_cannot_be_written_is_not_read },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },

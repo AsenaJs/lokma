@@ -1,0 +1,441 @@
+--- a/quickjs-opcode.h
++++ b/quickjs-opcode.h
+@@ -294,16 +294,18 @@
+ def(get_field_opt_chain, 5, 1, 1, atom) /* emitted in phase 1, removed in phase 2 */
+ def(get_array_el_opt_chain, 1, 2, 1, none) /* emitted in phase 1, removed in phase 2 */
+ def( set_class_name, 5, 1, 1, u32) /* emitted in phase 1, removed in phase 2 */
+ 
+ def( dispose_scope, 3, 0, 0, u16) /* emitted in phase 1, removed in phase 2 */
+ 
+ def(     source_loc, 9, 0, 0, u32x2) /* emitted in phase 1, removed in phase 3 */
+ def(   source_range, 9, 0, 0, u32x2)
++def(    make_object, 3, 0, 1, npop)
++def(     name_field, 5, 0, 0, atom)
+ 
+ DEF(    push_minus1, 1, 0, 1, none_int)
+ DEF(         push_0, 1, 0, 1, none_int)
+ DEF(         push_1, 1, 0, 1, none_int)
+ DEF(         push_2, 1, 0, 1, none_int)
+ DEF(         push_3, 1, 0, 1, none_int)
+ DEF(         push_4, 1, 0, 1, none_int)
+ DEF(         push_5, 1, 0, 1, none_int)
+@@ -369,11 +371,14 @@
+ DEF(          call2, 1, 1, 1, npopx)
+ DEF(          call3, 1, 1, 1, npopx)
+ 
+ DEF(   is_undefined, 1, 1, 1, none)
+ DEF(        is_null, 1, 1, 1, none)
+ DEF(typeof_is_undefined, 1, 1, 1, none)
+ DEF( typeof_is_function, 1, 1, 1, none)
+ 
++DEF(    object_from, 3, 0, 1, npop)
++DEF(     field_name, 5, 0, 0, atom)
++
+ #undef DEF
+ #undef def
+ #endif  /* DEF */
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -7144,16 +7144,43 @@
+ {
+     const size_t at = sizeof(JSGCObjectHeader);
+     JSObject born = { .extensible = true, .class_id = class_id };
+     uint32_t word;
+     memcpy(&word, (uint8_t *)&born + at, sizeof(word));
+     memcpy((uint8_t *)p + at, &word, sizeof(word));
+ }
+ 
++/// An object whose class and shape the caller knows, with the properties right behind it. It takes a count of `sh` of its own. `head` has the
++/// flags and the class. What its class keeps in `u` and its properties are for the caller, before anything else asks for memory.
++static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head)
++{
++    const size_t at = sizeof(JSGCObjectHeader);
++    size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15);
++    uint32_t word;
++    JSObject *p;
++
++    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX);
++    JS_REF_COUNT_INC(sh);
++    js_trigger_gc(ctx->rt, size);
++    p = js_malloc(ctx, size);
++    if (unlikely(!p)) {
++        js_free_shape(ctx->rt, sh);
++        return NULL;
++    }
++    memcpy(&word, (uint8_t *)&head + at, sizeof(word));
++    memcpy((uint8_t *)p + at, &word, sizeof(word));
++    p->prop = js_props_inside(p);
++    p->first_weak_ref = NULL;
++    p->shape = sh;
++    JS_REF_COUNT(p) = 1;
++    add_gc_object(ctx->rt, &p->header, JS_GC_OBJ_TYPE_JS_OBJECT);
++    return p;
++}
++
+ /* 'props[]' is used to initialized the object properties. The number
+    of elements depends on the shape. */
+ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
+                                      JSProperty *props)
+ {
+     JSObject *p;
+     uint32_t prop_size = sh->prop_size;
+     int i;
+@@ -7462,52 +7489,108 @@
+         JS_FreeAtom(ctx, atoms[i]);
+     if (atoms != atoms_s)
+         js_free(ctx, atoms);
+     return ret;
+ }
+ 
+ JSValue JS_NewArray(JSContext *ctx)
+ {
+-    return JS_NewObjectFromShape(ctx, js_dup_shape(ctx->array_shape),
+-                                 JS_CLASS_ARRAY, NULL);
++    return JS_NewArrayFrom(ctx, 0, NULL);
+ }
+ 
+-// note: takes ownership of |values|, unlike js_create_array
+-JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values)
++/// Moves values into a block that nobody else has seen. Without a loop for two at once, because most have one to four.
++static inline __attribute__((always_inline)) void js_move_values(JSValue *to, const JSValue *from, int count)
+ {
++    #pragma clang loop unroll(disable) vectorize(disable)
++    for (const JSValue *end = from + count; from != end; from++, to++)
++        *to = *from;
++}
++
++static inline __attribute__((always_inline)) JSValue js_new_array_of_values(JSContext *ctx, int count, const JSValue *values)
++{
++    JSValue *arr = NULL;
+     JSObject *p;
+-    JSValue obj;
+     int i;
+ 
+-    obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->array_shape),
+-                                JS_CLASS_ARRAY, NULL);
+-    if (unlikely(JS_IsException(obj)))
+-        goto exception;
+     if (count > 0) {
+-        JSValue *arr = js_malloc(ctx, sizeof(JSValue) * (uint32_t)count);
+-        if (unlikely(!arr)) {
+-            JS_FreeValue(ctx, obj);
++        arr = js_malloc(ctx, sizeof(JSValue) * (uint32_t)count);
++        if (unlikely(!arr))
+             goto exception;
+-        }
+-        p = JS_VALUE_GET_OBJ(obj);
+-        p->u.array.u.values = arr;
+-        p->u.array.u1.size = count;
+-        p->u.array.count = count;
+-        p->prop[0].u.value = js_int32(count);
+-        for (i = 0; i < count; i++)
+-            arr[i] = values[i];
+     }
+-    return obj;
++    p = js_birth(ctx, ctx->array_shape, (JSObject){ .extensible = true, .is_exotic = true, .fast_array = true, .class_id = JS_CLASS_ARRAY });
++    if (unlikely(!p)) {
++        js_free(ctx, arr);
++        goto exception;
++    }
++    p->u.array.u.values = arr;
++    p->u.array.u1.size = count;
++    p->u.array.count = count;
++    js_props_inside(p)->u.value = js_int32(count);
++    js_move_values(arr, values, count);
++    return JS_MKPTR(JS_TAG_OBJECT, p);
+ exception:
+     for (i = 0; i < count; i++)
+         JS_FreeValue(ctx, values[i]);
+     return JS_EXCEPTION;
+ }
+ 
++// note: takes ownership of |values|, unlike js_create_array
++JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values)
++{
++    return js_new_array_of_values(ctx, count, values);
++}
++
++/// An object with the shape `sh`, whose properties are all values, and `values` in this order, which it takes over, also when it fails.
++static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSContext *ctx, JSShape *sh, const JSValue *values)
++{
++    int count = sh->prop_count;
++    JSObject *p;
++
++#ifndef NDEBUG
++    for (int i = 0; i < count; i++)
++        assert(!(get_shape_prop(sh)[i].flags & JS_PROP_TMASK));
++#endif
++    if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX))
++        return JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, (JSProperty *)values);
++    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT });
++    if (unlikely(!p)) {
++        for (int i = 0; i < count; i++)
++            JS_FreeValue(ctx, values[i]);
++        return JS_EXCEPTION;
++    }
++    p->u.opaque = NULL;
++    _Static_assert(sizeof(JSProperty) == sizeof(JSValue), "properties lie as values do");
++    js_move_values(&js_props_inside(p)->u.value, values, count);
++    return JS_MKPTR(JS_TAG_OBJECT, p);
++}
++
++/// The object of a literal: `count` values, which it takes over, and behind OP_object_from as many OP_field_name.
++static no_inline JSValue js_object_from(JSContext *ctx, const uint8_t *names, int count, const JSValue *values)
++{
++    JSShape *sh = ctx->object_shape;
++    JSValue object;
++    int i;
++
++    for (i = 0; i < count && sh; i++)
++        sh = find_hashed_shape_prop(ctx->rt, sh, get_u32(names + 5 * i + 1), JS_PROP_C_W_E);
++    if (likely(sh != NULL))
++        return js_new_object_of_values(ctx, sh, values);
++    object = JS_NewObject(ctx);
++    for (i = 0; i < count; i++) {
++        if (unlikely(JS_IsException(object))) {
++            JS_FreeValue(ctx, values[i]);
++        } else if (unlikely(JS_DefinePropertyValue(ctx, object, get_u32(names + 5 * i + 1), values[i], JS_PROP_C_W_E | JS_PROP_THROW) < 0)) {
++            JS_FreeValue(ctx, object);
++            object = JS_EXCEPTION;
++        }
++    }
++    return object;
++}
++
+ JSValue JS_NewObject(JSContext *ctx)
+ {
+     if (likely(ctx->object_shape))
+         return JS_NewObjectFromShape(ctx, js_dup_shape(ctx->object_shape), JS_CLASS_OBJECT, NULL);
+     return JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT);
+ }
+ 
+ static void js_function_set_properties(JSContext *ctx, JSValue func_obj,
+@@ -21156,16 +21239,31 @@
+                 ret_val = JS_NewArrayFrom(ctx, call_argc, call_argv);
+                 sp -= call_argc;
+                 if (unlikely(JS_IsException(ret_val)))
+                     goto exception;
+                 *sp++ = ret_val;
+             }
+             BREAK;
+ 
++        CASE(OP_object_from):
++            call_argc = get_u16(pc);
++            pc += 2;
++            sf->cur_pc = pc;
++            sp -= call_argc;
++            ret_val = js_object_from(ctx, pc, call_argc, sp);
++            if (unlikely(JS_IsException(ret_val)))
++                goto exception;
++            pc += 5 * call_argc;
++            *sp++ = ret_val;
++            BREAK;
++        CASE(OP_field_name):
++            pc += 4;
++            BREAK;
++
+         CASE(OP_apply):
+             {
+                 int magic;
+                 magic = get_u16(pc);
+                 sf->cur_pc = pc;
+ 
+                 ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
+                 if (unlikely(JS_IsException(ret_val)))
+@@ -25083,16 +25181,18 @@
+     struct JSFunctionDef *parent;
+     int parent_cpool_idx; /* index in the constant pool of the parent
+                              or -1 if none */
+     int parent_scope_level; /* scope level in parent at point of definition */
+     struct list_head child_list; /* list of JSFunctionDef.link */
+     struct list_head link;
+ 
+     int eval_type; /* only valid if is_eval = true */
++    /// How many values of object literals wait on the stack where the parser stands, see js_field_can_wait().
++    int waiting_fields;
+ 
+     bool is_eval : 1; /* true if eval code */
+     bool is_global_var : 1; /* true if variables are not defined locally:
+                            eval global, eval module or non strict eval */
+     bool is_func_expr : 1; /* true if function expression */
+     bool has_home_object : 1; /* true if the home object is available */
+     bool has_prototype : 1; /* true if a prototype field is necessary */
+     bool has_simple_parameter_list : 1;
+@@ -29403,56 +29503,113 @@
+         define_class_pos = fd->last_opcode_pos + 1 -
+             get_u32(fd->byte_code.buf + fd->last_opcode_pos + 1);
+         assert(fd->byte_code.buf[define_class_pos] == OP_define_class);
+         fd->byte_code.buf[define_class_pos] = OP_define_class_computed;
+         fd->last_opcode_pos = -1;
+     }
+ }
+ 
++/// The fields at the start of an object literal whose values wait on the stack.
++typedef struct JSLiteralFields {
++    JSAtom names[32];
++    int count;
++    /// The object is made, so what follows is defined on it.
++    bool is_made;
++} JSLiteralFields;
++
++/// Whether the next field can wait for its object. A number has its place in front of the names, and a name that comes twice only one. The
++/// fields of the literals around wait as well, and a deep literal must not fill the stack of its function with them.
++static bool js_field_can_wait(const JSParseState *s, const JSLiteralFields *fields, JSAtom name)
++{
++    if (fields->is_made || fields->count == countof(fields->names) || name == JS_ATOM_NULL || __JS_AtomIsTaggedInt(name)
++        || s->cur_func->waiting_fields >= 1000)
++        return false;
++    for (int i = 0; i < fields->count; i++)
++        if (fields->names[i] == name)
++            return false;
++    return true;
++}
++
++static void js_make_literal(JSParseState *s, JSLiteralFields *fields)
++{
++    if (fields->is_made)
++        return;
++    fields->is_made = true;
++    s->cur_func->waiting_fields -= fields->count;
++    if (!fields->count) {
++        emit_op(s, OP_object);
++        return;
++    }
++    emit_op(s, OP_make_object);
++    emit_u16(s, fields->count);
++    for (int i = 0; i < fields->count; i++) {
++        emit_op(s, OP_name_field);
++        emit_atom(s, fields->names[i]);
++    }
++}
++
++static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *fields);
++
+ static __exception int js_parse_object_literal(JSParseState *s)
+ {
++    JSLiteralFields fields = { .count = 0 };
++    int ret = js_parse_object_fields(s, &fields);
++
++    for (int i = 0; i < fields.count; i++)
++        JS_FreeAtom(s->ctx, fields.names[i]);
++    return ret;
++}
++
++static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *fields)
++{
+     JSAtom name = JS_ATOM_NULL;
+     const uint8_t *start_ptr;
+     int start_line, start_col, prop_type;
+     bool has_proto;
+ 
+     if (next_token(s))
+         goto fail;
+-    /* XXX: add an initial length that will be patched back */
+-    emit_op(s, OP_object);
+     has_proto = false;
+     while (s->token.val != '}') {
+         /* specific case for getter/setter */
+         start_ptr = s->token.ptr;
+         start_line = s->token.line_num;
+         start_col = s->token.col_num;
+ 
+         if (s->token.val == TOK_ELLIPSIS) {
++            js_make_literal(s, fields);
+             if (next_token(s))
+                 return -1;
+             if (js_parse_assign_expr(s))
+                 return -1;
+             emit_op(s, OP_null);  /* dummy excludeList */
+             emit_op(s, OP_copy_data_properties);
+             emit_u8(s, 2 | (1 << 2) | (0 << 5));
+             emit_op(s, OP_drop); /* pop excludeList */
+             emit_op(s, OP_drop); /* pop src object */
+             goto next;
+         }
+ 
++        if (s->token.val == '[' || s->token.val == '*' || token_is_pseudo_keyword(s, JS_ATOM_get) ||
++            token_is_pseudo_keyword(s, JS_ATOM_set) || token_is_pseudo_keyword(s, JS_ATOM_async))
++            js_make_literal(s, fields);
+         prop_type = js_parse_property_name(s, &name, true, true, false);
+         if (prop_type < 0)
+             goto fail;
++        if (s->token.val == '(' || (name == JS_ATOM___proto__ && prop_type != PROP_TYPE_VAR) || !js_field_can_wait(s, fields, name))
++            js_make_literal(s, fields);
+ 
+         if (prop_type == PROP_TYPE_VAR) {
+             /* shortcut for x: x */
+             emit_op(s, OP_scope_get_var);
+             emit_atom(s, name);
+             emit_u16(s, s->cur_func->scope_level);
++            if (!fields->is_made)
++                goto waits;
+             emit_op(s, OP_define_field);
+             emit_atom(s, name);
+         } else if (s->token.val == '(') {
+             bool is_getset = (prop_type == PROP_TYPE_GET ||
+                               prop_type == PROP_TYPE_SET);
+             JSParseFunctionEnum func_type;
+             JSFunctionKindEnum func_kind;
+             int op_flags;
+@@ -29500,28 +29657,35 @@
+                 if (has_proto) {
+                     js_parse_error(s, "duplicate __proto__ property name");
+                     goto fail;
+                 }
+                 emit_op(s, OP_set_proto);
+                 has_proto = true;
+             } else {
+                 set_object_name(s, name);
++                if (!fields->is_made) {
++                waits:
++                    fields->names[fields->count++] = name;
++                    s->cur_func->waiting_fields++;
++                    goto next;
++                }
+                 emit_op(s, OP_define_field);
+                 emit_atom(s, name);
+             }
+         }
+         JS_FreeAtom(s->ctx, name);
+     next:
+         name = JS_ATOM_NULL;
+         if (s->token.val != ',')
+             break;
+         if (next_token(s))
+             goto fail;
+     }
++    js_make_literal(s, fields);
+     if (js_parse_expect(s, '}'))
+         goto fail;
+     return 0;
+  fail:
+     JS_FreeAtom(s->ctx, name);
+     return -1;
+ }
+ 
+@@ -42121,16 +42285,25 @@
+                         label = cc.label;
+                         op = OP_if_true;
+                         goto has_label;
+                     }
+                 }
+             }
+             goto no_change;
+ 
++        case OP_make_object:
++            add_pc2line_info(s, bc_out.size, line_num, col_num);
++            dbuf_putc(&bc_out, OP_object_from);
++            dbuf_put(&bc_out, bc_buf + pos + 1, len - 1);
++            break;
++        case OP_name_field:
++            dbuf_putc(&bc_out, OP_field_name);
++            dbuf_put(&bc_out, bc_buf + pos + 1, len - 1);
++            break;
+         case OP_object:
+             if (code_match(&cc, pos_next, OP_null, OP_set_proto, -1)) {
+                 if (cc.line_num >= 0) line_num = cc.line_num;
+                 if (cc.col_num >= 0) col_num = cc.col_num;
+                 add_pc2line_info(s, bc_out.size, line_num, col_num);
+                 dbuf_putc(&bc_out, OP_special_object);
+                 dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_NULL_PROTO);
+                 pos_next = cc.pos;

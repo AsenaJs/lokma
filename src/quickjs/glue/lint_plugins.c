@@ -57,6 +57,7 @@ static bool lint_plugins_make_lazy(JSContext *ctx, JSValueConst object, JSAtom a
     property = &native->prop[shape - get_shape_prop(native->shape)];
     JSValue value = property->u.value;
     shape->flags = (shape->flags & ~JS_PROP_TMASK) | JS_PROP_AUTOINIT;
+    native->shape->has_other_kinds = 1;
     property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
     property->u.init.opaque = (void *)materialize;
     JS_FreeValue(ctx, value);

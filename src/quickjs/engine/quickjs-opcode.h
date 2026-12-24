@@ -299,6 +299,8 @@ def( dispose_scope, 3, 0, 0, u16) /* emitted in phase 1, removed in phase 2 */
 
 def(     source_loc, 9, 0, 0, u32x2) /* emitted in phase 1, removed in phase 3 */
 def(   source_range, 9, 0, 0, u32x2)
+def(    make_object, 3, 0, 1, npop)
+def(     name_field, 5, 0, 0, atom)
 
 DEF(    push_minus1, 1, 0, 1, none_int)
 DEF(         push_0, 1, 0, 1, none_int)
@@ -373,6 +375,9 @@ DEF(   is_undefined, 1, 1, 1, none)
 DEF(        is_null, 1, 1, 1, none)
 DEF(typeof_is_undefined, 1, 1, 1, none)
 DEF( typeof_is_function, 1, 1, 1, none)
+
+DEF(    object_from, 3, 0, 1, npop)
+DEF(     field_name, 5, 0, 0, atom)
 
 #undef DEF
 #undef def

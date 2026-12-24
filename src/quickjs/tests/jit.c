@@ -26,6 +26,11 @@ static const char corners[] = {
     , 0
 };
 
+static const char literals[] = {
+#embed "jit/literals.js"
+    , 0
+};
+
 static const char properties[] = {
 #embed "jit/properties.js"
     , 0
@@ -182,6 +187,11 @@ static void nothing_is_wrong_in_the_corners(void)
     says_with_each_setting(corners, "corners.js", "nothing wrong in the corners");
 }
 
+static void nothing_is_wrong_with_the_literals(void)
+{
+    says_with_each_setting(literals, "literals.js", "nothing wrong with the literals");
+}
+
 static void nothing_is_wrong_with_the_properties(void)
 {
     says_with_each_setting(properties, "properties.js", "nothing wrong with the properties");
@@ -297,10 +307,27 @@ static const T2Code *code_of(const char *function)
     return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
 }
 
-/// The first object of a literal tells its place the shape, the second one is born with it: its definitions find the name and only store.
+/// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
+static void a_literal_is_born_with_its_values(void)
+{
+    js("globalThis.point = (x, y, z) => ({ x, y, z }); globalThis.wide = v => ({ a: v, b: v, c: v, d: v, e: v, f: v, g: v, h: v, i: v }); undefined");
+    CHECK(holds("point(1, 2, 3).z === 3 && wide(4).i === 4"));
+    const T2Code *code = code_of("point");
+    CHECK(code != NULL && code->ic_count == 1 && code->ics[0].way.shape && code->ics[0].way.shape->prop_count == 3);
+    CHECK(holds("JSON.stringify(point(7, 8, 9)) === '{\"x\":7,\"y\":8,\"z\":9}' && JSON.stringify(wide(1)) === '{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1}'"));
+    code = code_of("point");
+    const JSObject *point = JS_VALUE_GET_OBJ(lk_decode(js("globalThis.made = point(1, 2, 3)")));
+    CHECK(point->shape == code->ics[0].way.shape && js_props_are_inside(point));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("({ x: 1, y: 2, z: 3 })")))->shape == point->shape);
+    CHECK(!js_props_are_inside(JS_VALUE_GET_OBJ(lk_decode(js("wide(1)")))));
+    js("delete globalThis.point; delete globalThis.wide; delete globalThis.made");
+}
+
+/// A literal that begins with something else than a simple field, here with a name that could be the start of a getter, is made first. The first
+/// object of it tells its place the shape, the second one is born with it: its definitions find the name and only store.
 static void a_literal_is_born_with_its_shape(void)
 {
-    js("globalThis.point = (x, y, z) => ({ x, y, z }); undefined");
+    js("globalThis.point = (x, y, z) => ({ get: x, y, z }); undefined");
     CHECK(holds("point(1, 2, 3).z === 3"));
     const T2Code *code = code_of("point");
     CHECK(code != NULL && code->ic_count == 4);
@@ -311,7 +338,7 @@ static void a_literal_is_born_with_its_shape(void)
     CHECK(holds("point(4, 5, 6).y === 5"));
     for (int i = 1; i < 4; i++)
         CHECK(code->ics[i].way.shape == ends && !code->ics[i].way.next_shape && code->ics[i].way.offset == (i - 1) * sizeof(JSProperty));
-    CHECK(holds("JSON.stringify(point(7, 8, 9)) === '{\"x\":7,\"y\":8,\"z\":9}'"));
+    CHECK(holds("JSON.stringify(point(7, 8, 9)) === '{\"get\":7,\"y\":8,\"z\":9}'"));
     CHECK(JS_VALUE_GET_OBJ(lk_decode(js("point(1, 2, 3)")))->shape == ends);
     js("delete globalThis.point");
 }
@@ -751,6 +778,7 @@ RUN_TESTS(
     { "without new code", without_new_code },
 #endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
+    { "nothing is wrong with the literals", nothing_is_wrong_with_the_literals },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
     { "nothing is wrong in the loops", nothing_is_wrong_in_the_loops },
     { "closures see the variables of Bun", closures_see_the_variables_of_bun },
@@ -761,6 +789,7 @@ RUN_TESTS(
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },
     { "the machine code asks the table", the_machine_code_asks_the_table },
+    { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
     { "the programs of every run", the_programs_of_every_run },

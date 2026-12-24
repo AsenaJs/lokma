@@ -567,7 +567,7 @@ static bool t2_gives_value(uint64_t op)
 {
     switch (op) {
     case T2O_dup: case T2O_int: case T2O_imm: case T2O_constant: case T2O_string: case T2O_ref: case T2O_ref_check: case T2O_this: case T2O_get: case T2O_get_free:
-    case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_new_object: case T2O_not_bool:
+    case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_object_from: case T2O_new_object: case T2O_not_bool:
     case T2O_is_true: case T2O_isnt_true: case T2O_is_nullish: case T2O_isnt_nullish: case T2O_is_tag: case T2O_isnt_tag: case T2O_is_text: case T2O_isnt_text:
     case T2O_is_type: case T2O_isnt_type: case T2O_seq_ss: case T2O_eq_ss: case T2O_lt_ss: case T2O_lte_ss: case T2O_gt_ss: case T2O_gte_ss:
     case T2O_add_ss: case T2O_add_si: case T2O_sub_ss: case T2O_sub_si: case T2O_mul_ss: case T2O_mul_si: case T2O_div_ss: case T2O_div_si:
@@ -1227,6 +1227,19 @@ static int t2_instruction(T2Builder *t, int at)
         t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), NULL);
         t2_push_placed(t);
         break;
+    case OP_object_from: {
+        int count = get_u16(pc + 1);
+        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 3);
+        for (int i = t->depth - count; i < t->depth; i++)
+            t2_place(t, i);
+        t->depth -= count;
+        if (!t->failed)
+            t->ics[t->ic_count - 1].way.offset = count;
+        t2_emit(t, OP_WORD(object_from), STACK_AT(t->depth), 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
+        t2_push_placed(t);
+        break;
+    }
+    case OP_field_name: break;
     case OP_for_of_next: {
         int32_t top = STACK_AT(t->depth);
         int target;
@@ -1365,7 +1378,7 @@ static int t2_instruction(T2Builder *t, int at)
 
 static bool t2_takes_cache(uint64_t op)
 {
-    return op == OP_WORD(literal) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
+    return op == OP_WORD(literal) || op == OP_WORD(object_from) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
         || op == OP_WORD(get_number) || op == OP_WORD(instanceof) || op == OP_WORD(jinstanceof) || op == OP_WORD(jninstanceof);
 }
 

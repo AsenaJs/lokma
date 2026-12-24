@@ -966,6 +966,11 @@ static void creates_objects_from_shapes(void)
     CHECK(shape != LK_EMPTY && JSC__Structure__slotCount(shape) == 2);
     CHECK(matches("value.a === undefined && value.b === undefined && Object.keys(value).join() === 'a,b'", JSC__JSFinalObject__createBlank(ctx, shape)));
     CHECK(JSC__JSFinalObject__shape(js("({ get a() { return 1 } })")) == LK_EMPTY);
+    LkValue turned_back = js("globalThis.turned = { turned1: 1, turned2: 2 }; Object.defineProperty(turned, 'turned1', { get() { return 0 } });"
+                             "Object.defineProperty(turned, 'turned1', { value: 3, writable: true, enumerable: true, configurable: true }); turned");
+    CHECK(JSC__JSFinalObject__shape(turned_back) != LK_EMPTY);
+    CHECK(matches("value.turned1 === 4 && value.turned2 === 5 && turned.turned1 === 3", js("({ turned1: 4, turned2: 5 })")));
+    js("delete globalThis.turned; 0");
     CHECK(JSC__JSFinalObject__shape(js("Object.freeze({ a: 1 })")) == LK_EMPTY);
     CHECK(JSC__JSFinalObject__shape(js("({ 1: 1 })")) == LK_EMPTY);
     CHECK(JSC__JSFinalObject__shape(js("const gone = { a: 1 }; delete gone.a; gone")) == LK_EMPTY);

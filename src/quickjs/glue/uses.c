@@ -1239,6 +1239,10 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_array_from:
         uses_push(walk, uses_array(walk, get_u16(at + 1)));
         return true;
+    case OP_object_from:
+        uses_take_arguments(walk, get_u16(at + 1), uses_other());
+        uses_push(walk, uses_object(reader));
+        return true;
     case OP_apply_eval:
         uses_runs_text(reader, "eval");
         uses_step_by_table(walk, shape, false);

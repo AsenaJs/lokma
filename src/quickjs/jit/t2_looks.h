@@ -87,7 +87,7 @@ static int t2_mode_of(int modes, int i) { return modes >> 2 * i & 3; }
 static T2_SMALL bool t2_may_only_look(const JSFunctionBytecode *b)
 {
     static const uint8_t looks[] = { OP_in, OP_instanceof, OP_call_method, OP_get_array_el, OP_get_field2 }, refused[] = {
-        OP_put_field, OP_put_array_el, OP_define_field, OP_put_private_field, OP_put_var, OP_object, OP_array_from, OP_regexp, OP_put_var_ref, OP_put_var_ref0, OP_put_var_ref1,
+        OP_put_field, OP_put_array_el, OP_define_field, OP_put_private_field, OP_put_var, OP_object, OP_object_from, OP_array_from, OP_regexp, OP_put_var_ref, OP_put_var_ref0, OP_put_var_ref1,
         OP_put_var_ref2, OP_put_var_ref3, OP_put_var_ref_check, OP_set_var_ref, OP_fclosure, OP_fclosure8, OP_for_of_start, OP_for_in_start, OP_catch, OP_gosub, OP_special_object,
         OP_rest, OP_push_this, OP_apply, OP_delete,
     };
