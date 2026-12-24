@@ -75,3 +75,5 @@ handle-socket	c75.js	parent-socket.js	93	red:same	P2
 module-by-a-made-require	c76.js	-	41	same	P2
 made-requires-in-many-ways	c77.js	-	41	same	P2
 made-require-of-a-script	c78.cjs	-	41	same	P2
+warning-for-a-channel	c79.js	-	55	same	P1
+mark-with-a-detail-out-of-data	c80.js	-	80	same	P2

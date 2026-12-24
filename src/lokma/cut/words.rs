@@ -122,6 +122,10 @@ impl Words {
         if !matches!(kind, 5 | 12) {
             return;
         }
+        let is_of_s3 = |scheme: &[u8]| scheme.eq_ignore_ascii_case(b"s3://");
+        if text.get(..5).is_some_and(is_of_s3) {
+            self.add(b"q:", b"s3");
+        }
         for name in identifiers(text).filter(|name| is_short(name)) {
             self.add(b"q:", name);
         }
@@ -823,6 +827,8 @@ mod tests {
         assert!(says(&of("var a=b?.tls", &[]), "q:tls"));
         assert!(says(&of("a", &[(TEXT, "h2")]), "q:h2"));
         assert!(says(&of("a", &[(TEXT, "s3://bucket/x")]), "q:s3"));
+        assert!(says(&of("a", &[(TEXT, "S3://bucket/x")]), "q:s3"));
+        assert!(!says(&of("a", &[(TEXT, "the S3 of a bucket")]), "q:s3"));
         assert!(says(&of("a", &[(KEY, "tls")]), "q:tls"));
         assert!(says(&of("function http2(){}", &[]), "q:http2"));
     }
