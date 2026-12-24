@@ -3712,7 +3712,18 @@ static void leaves_loads_unfinished_at_exit(void)
 #ifndef TEST_MODULE_MORE_TESTS
 #define TEST_MODULE_MORE_TESTS
 #endif
+/// An export whose function waits to be bound is a value of the program and not one that the host makes when somebody asks.
+static void an_export_that_a_program_has_bound_is_read_at_once(void)
+{
+    js("globalThis.Held = class { constructor() { this.mine = this.mine.bind(this) } mine() {} }; for (let i = 0; i < 60; i++) new Held(); globalThis.held = new Held(); undefined");
+    JSAtom mine = JS_NewAtom(ctx, "mine");
+    CHECK(!module_export_waits(ctx, lk_decode(js("held")), mine));
+    JS_FreeAtom(ctx, mine);
+    js("delete globalThis.Held; delete globalThis.held");
+}
+
 RUN_TESTS({ "loads a graph", loads_a_graph },
+    { "an export that a program has bound is read at once", an_export_that_a_program_has_bound_is_read_at_once },
     { "nothing runs before the jobs", nothing_runs_before_the_jobs },
     { "waits for the transpiler", waits_for_the_transpiler },
     { "an evicted module still arrives", an_evicted_module_still_arrives },

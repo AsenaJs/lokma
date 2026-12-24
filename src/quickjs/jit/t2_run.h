@@ -268,6 +268,11 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
     bool opens = t2_close_looks(rt, !only_prototypes);
 
     rt->t2_uses_prototypes = false;
+    if (!only_prototypes)
+        rt->t2_hides_lost -= min_int(rt->t2_hides_lost, T2_HIDES_FORGIVEN);
+    else if (rt->t2_hides)
+        rt->t2_hides_lost++;
+    rt->t2_hides = false;
     for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
         if (rt->t2_lookups[i].shape && (!only_prototypes || rt->t2_lookups[i].holder))
             t2_empty_known(rt, &rt->t2_lookups[i]);
@@ -314,8 +319,8 @@ static inline bool t2_wants_way(const T2IC *ic)
 }
 
 /// Puts what is new into the table. Where both places are taken the second one gives way, but only at each fourth time: a program that
-/// walks through ever new shapes or names shall not empty the table for all others.
-static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uint32_t offset, uint32_t atom)
+/// walks through ever new shapes or names shall not empty the table for all others. False if the table has not taken it.
+static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uint32_t offset, uint32_t atom)
 {
     T2Known *known = t2_known(rt, shape, key);
     uint32_t is_absent = atom & T2_ABSENT;
@@ -323,11 +328,11 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
     assert(key);
     atom &= ~T2_ABSENT;
     if (atom != JS_ATOM_NULL && rt->atom_array[atom]->len > T2_LONGEST_NAME)
-        return;
+        return false;
     if (known->shape) {
         known = t2_beside(rt, known);
         if (known->shape && ++rt->t2_misses % 4)
-            return;
+            return false;
     }
     JS_REF_COUNT_INC(shape);
     if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
@@ -338,6 +343,7 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
     if (holder)
         rt->t2_uses_prototypes = true;
     *known = (T2Known){ .shape = shape, .holder = holder, .key = key, .offset = offset, .atom = atom | is_absent };
+    return true;
 }
 
 /// The value that a way or an entry of the table leads to, for an object of the right shape.
@@ -513,13 +519,13 @@ static bool t2_leads_to(JSShape *old, JSShape *next, JSAtom atom, int flags)
         && get_shape_prop(next)[old->prop_count].flags == flags && next->proto == old->proto;
 }
 
-/// Keeps where a write leads: at its place if that knows nothing yet, else in the table. `ic` is NULL for a name in brackets.
-static void t2_keep_write(JSRuntime *rt, T2IC *ic, JSShape *shape, void *key, JSShape *next, uint32_t offset, JSAtom atom)
+/// Keeps where a write leads: at its place if that knows nothing yet, else in the table. `ic` is NULL for a name in brackets. False if it is not kept.
+static bool t2_keep_write(JSRuntime *rt, T2IC *ic, JSShape *shape, void *key, JSShape *next, uint32_t offset, JSAtom atom)
 {
-    if (ic && t2_wants_way(ic))
-        t2_place_way(rt, ic, shape, next ? shape->proto : NULL, next, offset);
-    else
-        t2_learn(rt, shape, key, next, offset, atom);
+    if (!ic || !t2_wants_way(ic))
+        return t2_learn(rt, shape, key, next, offset, atom);
+    t2_place_way(rt, ic, shape, next ? shape->proto : NULL, next, offset);
+    return true;
 }
 
 /// Writes a property as the table says. Returns 2 where it does not say it, or where the object takes nothing new or is a prototype,
@@ -542,18 +548,30 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
 }
 
 /// Whether nobody has a say in it when an object with these prototypes gets a new property: none of them has the name, or the first one that
-/// has it holds a plain value that can be written.
-static bool t2_may_hide(JSObject *prototype, JSAtom atom)
+/// has it holds a plain value that can be written. That one is hidden then.
+static bool t2_may_hide(JSObject *prototype, JSAtom atom, bool *hides)
 {
+    *hides = false;
     for (JSObject *p = prototype; p; p = p->shape->proto) {
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, p, atom);
-        if (prs)
+        if (prs) {
+            *hides = true;
             return (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE;
+        }
         if (!t2_passes_names(p))
             return false;
     }
     return true;
+}
+
+/// Whether the way of a name that hides one of a prototype is worth remembering. Only if add_property() makes a new layout for it and keeps that, because it
+/// has come this way before: then it costs nothing more to hold the old one. An object that exists once, or has very many names, grows in place. And not
+/// while prototypes change again and again: each change throws such ways away.
+static bool t2_remembers_hiding(JSRuntime *rt, const JSShape *shape, JSAtom atom, int flags)
+{
+    uint32_t hash = shape_hash(rt, shape->hash, atom, flags);
+    return rt->t2_hides_lost < T2_MOST_HIDES_LOST && shape->prop_count < JS_KEPT_SHAPE_PROPERTIES && rt->keeps_shapes && rt->seen_shapes[hash % JS_KEPT_SHAPES] == hash;
 }
 
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
@@ -564,6 +582,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
+    bool hides = false;
 
     if (T2_TAG(object) == JS_TAG_OBJECT && name) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
@@ -581,7 +600,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
             }
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
-                   && (kind == T2_DEFINE || t2_may_hide(p->shape->proto, atom))) {
+                   && (kind == T2_DEFINE || (t2_may_hide(p->shape->proto, atom, &hides) && (!hides || t2_remembers_hiding(rt, p->shape, atom, JS_PROP_C_W_E))))) {
             old = js_dup_shape(p->shape);
             js_dup(object);
         }
@@ -589,8 +608,8 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E))
-            t2_keep_write(rt, ic, old, key, next, 0, atom);
+        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && t2_keep_write(rt, ic, old, key, next, 0, atom))
+            rt->t2_hides |= hides;
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
     }
@@ -1431,7 +1450,7 @@ ask:
 /// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function
 /// whose name or length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one: false, and nothing has
 /// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there.
-static bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
+static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
 {
     enum { T2_WAITS = JS_PROP_C_W_E | JS_PROP_AUTOINIT };
     JSRuntime *rt = realm->rt;
@@ -1439,9 +1458,9 @@ static bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst objec
     JSShape *old = p->shape, *next;
     JSProperty *slot;
     uint32_t offset;
+    bool hides;
 
-    if (rt->binds_at_once || T2_TAG(func) != JS_TAG_OBJECT || !js_class_has_bytecode(f->class_id)
-        || (f->shape != realm->function_shape && !(js_is_settled(f, JS_ATOM_length) && js_is_settled(f, JS_ATOM_name)))
+    if ((f->shape != realm->function_shape && !(js_is_settled(f, JS_ATOM_length) && js_is_settled(f, JS_ATOM_name)))
         || f->u.func.function_bytecode->realm != realm || p->class_id != JS_CLASS_OBJECT || p->is_exotic || p->is_prototype
         || !old->is_hashed || __JS_AtomIsTaggedInt(atom))
         return false;
@@ -1464,17 +1483,18 @@ static bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst objec
                 goto no_memory;
             t2_learn(rt, old, key, next, offset, atom);
         } else {
-            if (!p->extensible || !t2_may_hide(p->shape->proto, atom))
+            if (!p->extensible || !t2_may_hide(p->shape->proto, atom, &hides))
                 return false;
-            js_dup_shape(old);
+            bool is_kept = t2_remembers_hiding(rt, old, atom, T2_WAITS);
+            if (is_kept)
+                js_dup_shape(old);
             slot = add_property(realm, p, atom, T2_WAITS);
-            if (!slot) {
+            if (slot && is_kept && p->shape != old && p->shape->is_hashed && t2_learn(rt, old, key, p->shape, (char *)slot - (char *)p->prop, atom))
+                rt->t2_hides |= hides;
+            if (is_kept)
                 js_free_shape(rt, old);
+            if (!slot)
                 goto no_memory;
-            }
-            if (p->shape != old && p->shape->is_hashed)
-                t2_learn(rt, old, key, p->shape, (char *)slot - (char *)p->prop, atom);
-            js_free_shape(rt, old);
             goto fill;
         }
     }
@@ -1517,6 +1537,23 @@ static bool t2_stores_next(const uint8_t *pc)
     return pc[-3] == OP_call_method && *pc == OP_put_field;
 }
 
+/// One more property waits for a function to be bound. The two counts are of the last 128 to 255.
+static void t2_count_left(JSFunctionBytecode *b)
+{
+    if (b->bound_left == UINT8_MAX) {
+        b->bound_left /= 2;
+        b->bound_asked /= 2;
+    }
+    b->bound_left++;
+}
+
+/// Whether a property may wait for this function to be bound. Asked in front of t2_bind_late(), so that a method that does not wait any more costs no call.
+static inline bool t2_can_wait(const JSRuntime *rt, JSValueConst func)
+{
+    return T2_TAG(func) == JS_TAG_OBJECT && js_class_has_bytecode(JS_VALUE_GET_OBJ(func)->class_id)
+        && !JS_VALUE_GET_OBJ(func)->u.func.function_bytecode->is_bound_at_once && !rt->binds_at_once;
+}
+
 /// The answer without a frame, or the usual way.
 static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
 {
@@ -1553,9 +1590,10 @@ static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSVal
         goto done;
     }
     case T2_BIND:
-        if (argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || !t2_stores_next(caller->cur_pc) || T2_TAG(argv[-3]) != JS_TAG_OBJECT
+        if (argc != 1 || !t2_can_wait(rt, this_obj) || T2_TAG(value) != JS_TAG_OBJECT || !t2_stores_next(caller->cur_pc) || T2_TAG(argv[-3]) != JS_TAG_OBJECT
             || JS_VALUE_GET_PTR(argv[-3]) != JS_VALUE_GET_PTR(value) || !t2_bind_late(f->u.cfunc.realm, this_obj, value, get_u32(caller->cur_pc + 1)))
             break;
+        t2_count_left(JS_VALUE_GET_OBJ(this_obj)->u.func.function_bytecode);
         T2_TAKES(ANSWER);
         JS_FreeValueRT(rt, value);
         JS_FreeValueRT(rt, argv[-1]);

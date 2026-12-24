@@ -337,6 +337,7 @@ static void a_new_property_may_hide_one_of_the_prototype(void)
     js("globalThis.put = (o, k) => { 'use strict'; try { o[k] = 5 } catch { return 'refused' } return Object.keys(o).join() }; globalThis.named = o => { 'use strict'; try { o.m = 5 } catch { return 'refused' } return Object.keys(o).join() }; undefined");
     for (size_t i = 0; i < countof(changes); i++) {
         char text[400];
+        rt->t2_hides_lost = 0;
         js("globalThis.below = { m: 1 }; globalThis.proto = Object.create(below); proto.m = 2; undefined");
         CHECK(holds("(() => { for (let i = 0; i < 40; i++) if (put(Object.create(proto), 'm') !== 'm' || named(Object.create(proto)) !== 'm') return false; return true })()"));
         const T2Known *known = kept_write_of_m();
@@ -353,6 +354,27 @@ static void a_new_property_may_hide_one_of_the_prototype(void)
     CHECK(holds("globalThis.proto = { m: 1 }, put(Object.preventExtensions(Object.create(proto)), 'm') === 'refused' && put(Object.create(proto), 'm') === 'm' && put(Object.preventExtensions(Object.create(proto)), 'm') === 'refused'"));
     CHECK(holds("(() => { const l = () => { const l = [1, 2]; l[Symbol.iterator] = function* () { yield 7 }; l.map = 3; return l }; for (let i = 0; i < 40; i++) l(); return [...l()].join() === '7' && [...[1, 2]].join() === '1,2' && l().map === 3 })()"));
     js("for (const name of ['put', 'named', 'proto', 'below']) delete globalThis[name]; 0");
+}
+
+/// An object that is the only one of its class, and one with very many names, have their layout for themselves and grow in place. Prototypes that change again and
+/// again end the remembering, and a full collection forgives some of that.
+static void what_hides_a_name_is_not_remembered_at_any_price(void)
+{
+    rt->t2_hides_lost = 0;
+    js("globalThis.hiding = n => { const names = Array.from({ length: n }, (_, i) => 'h' + n + '_' + i); return (0, eval)(`(class { constructor() { ${names.map(m => `this.${m} = 1;`).join(' ')} } ${names.map(m => `${m}() {}`).join(' ')} })`) }; undefined");
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_OBJ(lk_decode(js("globalThis.single = new (hiding(30))()")))->shape) == 1);
+    js("globalThis.Wide = hiding(90); for (let i = 0; i < 20; i++) globalThis.wide = new Wide(); undefined");
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_OBJ(lk_decode(js("wide")))->shape) == 1 && holds("Object.keys(wide).length === 90 && wide.h90_89 === 1 && Object.keys(new Wide()).at(-1) === 'h90_89'"));
+    js("globalThis.Few = hiding(3); for (let i = 0; i < 20; i++) globalThis.few = new Few(); globalThis.other = new Few(); undefined");
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("few")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("other")))->shape && rt->t2_hides);
+    js("for (let i = 0; i < 200; i++) { Few.prototype.count = i; new Few(); new Few(); delete Few.prototype.count } undefined");
+    CHECK(rt->t2_hides_lost == T2_MOST_HIDES_LOST && !rt->t2_hides);
+    JS_RunGC(rt);
+    CHECK(rt->t2_hides_lost == T2_MOST_HIDES_LOST - T2_HIDES_FORGIVEN);
+    js("for (let i = 0; i < 20; i++) few = new Few(); undefined");
+    CHECK(rt->t2_hides && holds("Object.keys(few).join() === 'h3_0,h3_1,h3_2' && few.h3_2 === 1"));
+    rt->t2_hides_lost = 0;
+    js("for (const name of ['hiding', 'single', 'Wide', 'wide', 'Few', 'few', 'other']) delete globalThis[name]; 0");
 }
 
 /// The kind of the property `name` in the object that `source` gives.
@@ -433,6 +455,25 @@ static void a_bound_function_is_made_when_somebody_asks(void)
     rt->binds_at_once = false;
     js("for (const name of ['Bound', 'one', 'two', 'three', 'four', 'five', 'six']) delete globalThis[name]; 0");
     JS_RunGC(rt);
+}
+
+/// A method whose bound functions are wanted does not wait any more, beside one that nobody asks for. One that is asked for now and then goes on waiting.
+static void a_method_that_is_asked_for_is_bound_at_once(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.makes = () => class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this) } m() { return this } k() {} }; globalThis.asks = o => o.m() === o;"
+        "globalThis.Asked = makes(); for (let i = 0; i < 60; i++) if (!asks(new Asked())) throw i; globalThis.one = new Asked(); globalThis.two = new Asked(); undefined");
+    CHECK(kind_of("one", "m") == JS_PROP_NORMAL && kind_of("one", "k") == JS_PROP_AUTOINIT && holds("asks(one) && asks(two) && one.m !== two.m"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    js("globalThis.Seldom = (0, eval)('(class { constructor() { this.m = this.m.bind(this) } m() { return this } })'); for (let i = 0; i < 700; i++) { const o = new Seldom(); if (i % 5 === 0 && !asks(o)) throw i } undefined");
+    CHECK(kind_of("new Seldom()", "m") == JS_PROP_AUTOINIT);
+    js("globalThis.kept = Array.from({ length: 300 }, () => new Seldom()); for (const o of kept) if (!asks(o)) throw 0; undefined");
+    CHECK(kind_of("new Seldom()", "m") == JS_PROP_NORMAL);
+    rt->t2_hides = false;
+    js("globalThis.long = 'n'.repeat(200); globalThis.puts = (o, k) => { o[k] = 1 }; globalThis.above = { [long]: 0 }; for (let i = 0; i < 60; i++) puts(Object.create(above), long); undefined");
+    CHECK(!rt->t2_hides);
+    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above']) delete globalThis[name]; 0");
 }
 
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
@@ -928,6 +969,8 @@ RUN_TESTS(
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
     { "a bound function is made when somebody asks", a_bound_function_is_made_when_somebody_asks },
+    { "a method that is asked for is bound at once", a_method_that_is_asked_for_is_bound_at_once },
     { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
+    { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })

@@ -1431,9 +1431,7 @@ static bool node_vm_is_ordinary_promise(JSContext *ctx, JSValueConst value)
         if (object == main_prototype)
             return true;
         int kind = found->flags & JS_PROP_TMASK;
-        if (kind == JS_PROP_AUTOINIT)
-            return js_autoinit_get_id(property) != JS_AUTOINIT_ID_BOUND;
-        return !kind && JS_IsCFunction(ctx, property->u.value, js_promise_then, 0);
+        return js_is_made_by_host(property, found->flags) || (!kind && JS_IsCFunction(ctx, property->u.value, js_promise_then, 0));
     }
     return false;
 }

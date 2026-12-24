@@ -2993,9 +2993,9 @@ static bool module_export_waits(JSContext *ctx, JSValueConst holder, JSAtom name
     JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(holder), name);
     if (!shape)
         return !lk_lazy_is_made(ctx, holder, name);
-    switch (shape->flags & JS_PROP_TMASK) {
-    case JS_PROP_AUTOINIT:
+    if (js_is_made_by_host(property, shape->flags))
         return true;
+    switch (shape->flags & JS_PROP_TMASK) {
     case JS_PROP_GETSET:
         return module_getter_is_ours(ctx, property->u.getset.getter);
     default:

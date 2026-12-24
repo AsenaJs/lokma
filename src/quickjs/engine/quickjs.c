@@ -353,6 +353,7 @@ typedef struct JSClass {
 
 #define JS_KEPT_SHAPES 1024
 #define JS_MOST_BOUND_WALKS 3
+#define JS_MOST_BOUND_ASKED 4
 /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
 #define JS_KEPT_SHAPE_PROPERTIES 48
 /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
@@ -499,6 +500,9 @@ struct JSRuntime {
     struct list_head t2_codes;
     uint32_t t2_misses;
     bool t2_uses_prototypes;
+    /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
+    bool t2_hides;
+    uint8_t t2_hides_lost;
     /// How often js_make_all_bound() has walked over the heap, and whether functions are bound at once since.
     uint8_t bound_walks;
     bool binds_at_once;
@@ -1018,6 +1022,10 @@ typedef struct JSFunctionBytecode {
     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
     uint8_t is_builtin : 1;
     uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
+    /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
+    uint8_t is_bound_at_once : 1;
+    /// How many properties were left waiting for one, and how many of these somebody has asked for.
+    uint8_t bound_left, bound_asked;
     int source_pos;
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
@@ -7922,6 +7930,13 @@ static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
     return pr->u.init.realm_and_id & 7;
 }
 
+/// Whether the value of a property is not made yet and the engine or its host will make it, so that it is one of theirs. One that waits for a function to
+/// be bound belongs to a script.
+static bool js_is_made_by_host(JSProperty *pr, int flags)
+{
+    return (flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) != JS_AUTOINIT_ID_BOUND;
+}
+
 static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
 {
     if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
@@ -11125,6 +11140,16 @@ done:
     return ret;
 }
 
+/// Somebody asks for a function that waits to be bound. When that comes as often as not, its method does not wait any more: made later it costs more than
+/// made at once, and each object would change its layout with every one of them.
+static void js_count_asked(JSFunctionBytecode *b)
+{
+    if (b->bound_asked < UINT8_MAX)
+        b->bound_asked++;
+    if (b->bound_asked >= JS_MOST_BOUND_ASKED && b->bound_asked * 2 >= b->bound_left)
+        b->is_bound_at_once = true;
+}
+
 /// Whether the name or the length of a function is a plain value that only a definition can change. Whoever defines it makes what waits for the
 /// function first (js_make_all_bound), a plain write asks nobody.
 static bool js_is_settled(JSObject *f, JSAtom atom)
@@ -11143,8 +11168,10 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     JSAutoInitFunc *func;
     uint32_t idx = prs - get_shape_prop(p->shape);
 
-    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND) {
+        js_count_asked(((JSObject *)pr->u.init.opaque)->u.func.function_bytecode);
         return js_make_bound(ctx, p, idx);
+    }
     if (js_shape_prepare_update(ctx, p, NULL))
         return -1;
     prs = &get_shape_prop(p->shape)[idx];

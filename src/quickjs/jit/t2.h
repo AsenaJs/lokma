@@ -52,6 +52,11 @@ typedef struct T2IC {
 } T2IC;
 #define T2_PATIENCE 100
 
+/// How often ways that hide a name of a prototype may be thrown away because a prototype has changed, until none is remembered any more, and how much of
+/// that a full collection forgives.
+#define T2_MOST_HIDES_LOST 32
+#define T2_HIDES_FORGIVEN 8
+
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
 /// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a
 /// getter. For a write and a definition `holder` is the shape that they lead to, or NULL if the property is there. For one that waits it is

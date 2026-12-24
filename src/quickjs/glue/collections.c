@@ -445,7 +445,7 @@ static bool collections_iterator_is_unchanged(JSContext *realm)
     entry = find_own_property(&property, JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY_ITERATOR]), JS_ATOM_next);
     if (!entry)
         return false;
-    if ((entry->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT)
+    if (js_is_made_by_host(property, entry->flags))
         return true;
     JSCFunctionType next = { .iterator_next = js_array_iterator_next };
     return (entry->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsCFunction(realm, property->u.value, next.generic, 0);

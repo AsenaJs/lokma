@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -347,25 +347,27 @@
+@@ -347,25 +347,28 @@
      JSClassFinalizer *finalizer;
      JSClassGCMark *gc_mark;
      JSClassCall *call;
@@ -10,6 +10,7 @@
  
  #define JS_KEPT_SHAPES 1024
 +#define JS_MOST_BOUND_WALKS 3
++#define JS_MOST_BOUND_ASKED 4
  /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
  #define JS_KEPT_SHAPE_PROPERTIES 48
  /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
@@ -28,15 +29,15 @@
      const char *rt_info;
  
      int atom_hash_size; /* power of two */
-@@ -492,16 +494,19 @@
-     /* Shape hash table */
-     int shape_hash_bits;
-     int shape_hash_size;
+@@ -495,16 +498,19 @@
      int shape_hash_count; /* number of hashed shapes */
      JSShape **shape_hash;
      struct list_head t2_codes;
      uint32_t t2_misses;
      bool t2_uses_prototypes;
+     /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
+     bool t2_hides;
+     uint8_t t2_hides_lost;
 +    /// How often js_make_all_bound() has walked over the heap, and whether functions are bound at once since.
 +    uint8_t bound_walks;
 +    bool binds_at_once;
@@ -48,7 +49,7 @@
      void (*forget_json)(JSRuntime *rt);
      void *user_opaque;
      void *libc_opaque;
-@@ -626,16 +631,18 @@
+@@ -629,16 +635,18 @@
  } JSBigIntBuf;
  
  typedef enum {
@@ -67,7 +68,28 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -1353,16 +1360,18 @@
+@@ -1009,16 +1017,20 @@
+     uint8_t new_target_allowed : 1;
+     uint8_t super_call_allowed : 1;
+     uint8_t super_allowed : 1;
+     uint8_t arguments_allowed : 1;
+     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
+     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
+     uint8_t is_builtin : 1;
+     uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
++    /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
++    uint8_t is_bound_at_once : 1;
++    /// How many properties were left waiting for one, and how many of these somebody has asked for.
++    uint8_t bound_left, bound_asked;
+     int source_pos;
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+     JSAtom func_name;
+     JSVarDef *vardefs; /* arguments + local variables (arg_count + var_count) (self pointer) */
+     JSClosureVar *closure_var; /* list of variables in the closure (self pointer) */
+     uint16_t arg_count;
+     uint16_t var_count;
+@@ -1356,16 +1368,18 @@
      uint8_t free_mark : 1; /* only used when freeing objects with cycles */
      uint8_t is_exotic : 1; /* true if object has exotic property handlers */
      uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
@@ -86,13 +108,22 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -7910,23 +7919,29 @@
+@@ -7911,25 +7925,38 @@
+     return (JSContext *)(pr->u.init.realm_and_id & ~7);
+ }
  
  static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
  {
      return pr->u.init.realm_and_id & 7;
  }
  
++/// Whether the value of a property is not made yet and the engine or its host will make it, so that it is one of theirs. One that waits for a function to
++/// be bound belongs to a script.
++static bool js_is_made_by_host(JSProperty *pr, int flags)
++{
++    return (flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) != JS_AUTOINIT_ID_BOUND;
++}
++
  static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
  {
 -    JS_FreeContext(js_autoinit_get_realm(pr));
@@ -118,7 +149,7 @@
      uint16_t magic;
      void *opaque;
      void (*opaque_finalize)(void *opaque);
-@@ -10566,16 +10581,18 @@
+@@ -10569,16 +10596,18 @@
          proto = JS_VALUE_GET_OBJ(proto_val);
      }
  
@@ -137,7 +168,7 @@
              JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
              return -1;
          }
-@@ -10971,25 +10988,168 @@
+@@ -10974,25 +11003,180 @@
  
  static JSAutoInitFunc *const js_autoinit_func_table[] = {
      js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
@@ -278,6 +309,16 @@
 +    return ret;
 +}
 +
++/// Somebody asks for a function that waits to be bound. When that comes as often as not, its method does not wait any more: made later it costs more than
++/// made at once, and each object would change its layout with every one of them.
++static void js_count_asked(JSFunctionBytecode *b)
++{
++    if (b->bound_asked < UINT8_MAX)
++        b->bound_asked++;
++    if (b->bound_asked >= JS_MOST_BOUND_ASKED && b->bound_asked * 2 >= b->bound_left)
++        b->is_bound_at_once = true;
++}
++
 +/// Whether the name or the length of a function is a plain value that only a definition can change. Whoever defines it makes what waits for the
 +/// function first (js_make_all_bound), a plain write asks nobody.
 +static bool js_is_settled(JSObject *f, JSAtom atom)
@@ -296,8 +337,10 @@
      JSAutoInitFunc *func;
      uint32_t idx = prs - get_shape_prop(p->shape);
  
-+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
++    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND) {
++        js_count_asked(((JSObject *)pr->u.init.opaque)->u.func.function_bytecode);
 +        return js_make_bound(ctx, p, idx);
++    }
      if (js_shape_prepare_update(ctx, p, NULL))
          return -1;
      prs = &get_shape_prop(p->shape)[idx];
@@ -306,7 +349,7 @@
      if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
          JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
          JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
-@@ -12235,16 +12395,18 @@
+@@ -12238,16 +12422,18 @@
  static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
  {
      JSShape *sh;
@@ -325,7 +368,7 @@
      lpr = NULL;
      lpr_idx = 0;   /* prevent warning */
      while (h != 0) {
-@@ -13344,16 +13506,18 @@
+@@ -13347,16 +13533,18 @@
      JSProperty *pr;
      int mask, res;
  
@@ -344,3 +387,24 @@
          if ((prs->flags & JS_PROP_LENGTH) && (flags & JS_PROP_HAS_VALUE)) {
              uint32_t array_length;
              if (JS_ToArrayLengthFree(ctx, &array_length,
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -412,16 +412,18 @@
+ #define JS_PROP_WRITABLE      (1 << 1)
+ #define JS_PROP_ENUMERABLE    (1 << 2)
+ #define JS_PROP_C_W_E         (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | JS_PROP_ENUMERABLE)
+ #define JS_PROP_LENGTH        (1 << 3) /* used internally in Arrays */
+ #define JS_PROP_TMASK         (3 << 4) /* mask for NORMAL, GETSET, VARREF, AUTOINIT */
+ #define JS_PROP_NORMAL         (0 << 4)
+ #define JS_PROP_GETSET         (1 << 4)
+ #define JS_PROP_VARREF         (2 << 4) /* used internally */
++/// The value is made when somebody asks for it first. That does not say whose it is: an ordinary object of a script can have such a property too, one
++/// that waits for a method to be bound. js_is_made_by_host() tells.
+ #define JS_PROP_AUTOINIT       (3 << 4) /* used internally */
+ 
+ /* flags for JS_DefineProperty */
+ #define JS_PROP_HAS_SHIFT        8
+ #define JS_PROP_HAS_CONFIGURABLE (1 << 8)
+ #define JS_PROP_HAS_WRITABLE     (1 << 9)
+ #define JS_PROP_HAS_ENUMERABLE   (1 << 10)
+ #define JS_PROP_HAS_GET          (1 << 11)

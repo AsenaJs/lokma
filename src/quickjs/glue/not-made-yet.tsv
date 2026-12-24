@@ -1,0 +1,13 @@
+file	function	what
+collation.c	collation_install	number
+error.c	error_peek_property	makes
+error.c	error_plain_name	makes
+intl_format.c	intl_format_replace	number
+json.c	json_install	number
+lint_plugins.c	lint_plugins_is_deferred	number
+lint_plugins.c	lint_plugins_make_lazy	leaves
+module.c	module_fill_reexports	number
+module.c	module_lazy_namespace	leaves
+property.c	property_direct	makes
+test_runner.c	test_runner_peek_own	makes
+value.c	value_own_data	makes
