@@ -81,6 +81,7 @@ impl CompileCommand {
             {
                 ctx.bundler_options.aot = None;
                 ctx.bundler_options.keeps_entry_points = true;
+                bun_bundler::lokma_keeps::keep_sources();
                 named_entry_points::load_script_as_code(ctx);
                 return BuildCommand::exec(ctx, None);
             }

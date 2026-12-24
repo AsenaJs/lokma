@@ -4468,6 +4468,12 @@ impl VirtualMachine {
         let is_special_source = source == MAIN_FILE_NAME || Macro::is_macro_path(source);
         let mut query_string: &[u8] = b"";
         let normalized_specifier = normalize_specifier_for_resolution(specifier, &mut query_string);
+        if let Some(module) =
+            bun_standalone_graph::lokma_entry_sources::module_built_from(normalized_specifier)
+        {
+            (ret.path, ret.query_string) = (module, query_string);
+            return Ok(());
+        }
         let top_level_dir = self.top_level_dir();
         let source_to_use: &[u8] = if !is_special_source {
             if is_a_file_path {

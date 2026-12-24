@@ -539,7 +539,7 @@ impl JSBundleCompletionTask {
         if !compile_options.autoload_package_json {
             flags |= StandaloneFlags::DISABLE_AUTOLOAD_PACKAGE_JSON;
         }
-        flags |= crate::cli::lokma_compile::packed_flags(compile_options.pack);
+        flags |= crate::cli::lokma_compile::flags_of_options(compile_options);
 
         let trim_plan = match bundle_trimming::plan_bundle_trimming(
             compile_options,

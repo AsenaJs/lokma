@@ -490,7 +490,13 @@ fn compiled_program() -> Option<&'static CompiledProgram> {
 }
 
 fn build_of_this_executable() -> Option<BuildRecord> {
-    let program = compiled_program()?;
+    let Some(program) = compiled_program() else {
+        return crate::cli::lokma_start::runs_only_compiled_code().then(|| BuildRecord {
+            omits_function_source: crate::cli::lokma_start::omits_source_text(),
+            admits_inspector: false,
+            loads_code_from_disk: false,
+        });
+    };
     let admitted = bun_jsc::compiled_program::admitted_code_of(program)?;
     Some(BuildRecord {
         omits_function_source: bun_jsc::compiled_program::omits_function_source(program),
@@ -558,7 +564,9 @@ pub(crate) fn refuse_code_the_compiler_did_not_see() {
 
 #[inline]
 pub(crate) fn may_refuse_options() -> bool {
-    is_trimmed() || compiled_program().is_some()
+    is_trimmed()
+        || compiled_program().is_some()
+        || crate::cli::lokma_start::runs_only_compiled_code()
 }
 
 #[cold]

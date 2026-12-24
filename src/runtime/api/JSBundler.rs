@@ -265,6 +265,7 @@ pub(crate) mod js_bundler {
         pub(crate) autoload_dotenv: bool,
         pub(crate) autoload_bunfig: bool,
         pub(crate) pack: bool,
+        pub(crate) aot_flags: bun_standalone_graph::StandaloneModuleGraph::Flags,
         pub(crate) autoload_tsconfig: bool,
         pub(crate) autoload_package_json: bool,
         /// `compile.jitPolicy`: the tier-up threshold scale the executable starts with (1 = normal JIT policy).
@@ -313,6 +314,7 @@ pub(crate) mod js_bundler {
                 autoload_dotenv: true,
                 autoload_bunfig: true,
                 pack: false,
+                aot_flags: Default::default(),
                 autoload_tsconfig: false,
                 autoload_package_json: false,
                 jit_policy: 1.0,

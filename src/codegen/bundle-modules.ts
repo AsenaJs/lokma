@@ -66,6 +66,7 @@ const guards = isQuickjs
 const features = removableFeatures();
 const featureOfId = (id: string, n: number) => {
   const specifier = n < nativeStartIndex ? specifierOf(id) : id;
+  if (specifier === "bun:internal-for-testing") return "InternalForTesting";
   return specifier === undefined ? undefined : guards?.ofModule(specifier)?.feature;
 };
 

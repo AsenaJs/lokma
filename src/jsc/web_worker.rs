@@ -1165,6 +1165,9 @@ pub(crate) enum Unresolved {
 
 /// The module of this executable that a Worker or `fork()` starts with `specifier`.
 pub fn find_module_in_executable(vm: &VirtualMachine, specifier: &[u8]) -> Option<&'static [u8]> {
+    if let Some(module) = bun_standalone_graph::lokma_entry_sources::module_built_from(specifier) {
+        return Some(module);
+    }
     // A program compiled ahead of time whose build ran below the embedded root: a relative specifier names what lay in
     // that folder, as under `bun run`, before it names what the root holds.
     let module = match vm.transpiler.get_if_made() {
@@ -1300,6 +1303,12 @@ fn resolve_entry_point_specifier<'s>(
         .and_then(|path| crate::compiled_program::find_entry_point_by_source_path(path.text))
     {
         return Ok(crate::compiled_program::module_key(entry));
+    }
+    let found = resolved_entry_point.path_const().map(|path| path.text);
+    if let Some(module) =
+        found.and_then(bun_standalone_graph::lokma_entry_sources::module_built_from)
+    {
+        return Ok(module);
     }
 
     Ok(resolved_entry_point

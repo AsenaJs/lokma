@@ -19,7 +19,7 @@ use lokma_compile_defaults::{
     BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
 };
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::api::js_bundler::js_bundler::CompileOptions;
 use crate::cli::command::Context;
@@ -27,6 +27,9 @@ use crate::cli::compile_command::{CompileFailure, RequestOrigin, exit_with_failu
 
 /// `--pack` of this process's build.
 static PACKS: AtomicBool = AtomicBool::new(false);
+
+/// The `flags_of_aot` of this process's build.
+static AOT_FLAGS: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
     static lokma_pack_starter: [u8; 0];
@@ -88,13 +91,34 @@ pub(crate) fn read_pack(
     Ok(true)
 }
 
-/// What the program has to know about being packed.
-pub(crate) fn flags_of_packing() -> StandaloneFlags {
-    packed_flags(PACKS.load(Ordering::Relaxed))
+/// What the program has to know about how this process's command line built it.
+pub(crate) fn flags_of_this_build() -> StandaloneFlags {
+    let of_aot = StandaloneFlags::from_bits_truncate(AOT_FLAGS.load(Ordering::Relaxed));
+    packed_flags(PACKS.load(Ordering::Relaxed)) | of_aot
+}
+
+/// What an executable that was asked for with `--aot` has to know about that request. As one that Bun compiles ahead of
+/// time, it loads no code from outside, unless the build said `--aot-allow-code-from-disk` or `--compile-inspector`, and
+/// the second says nothing in an executable without the source text of its functions.
+fn flags_of_aot(aot: &AotOptions) -> StandaloneFlags {
+    let omits_text = !aot.embeds_function_source;
+    let mut flags = StandaloneFlags::default();
+    if omits_text {
+        flags |= StandaloneFlags::OMITS_SOURCE_TEXT;
+    }
+    if !aot.loads_code_from_disk && (omits_text || !aot.admits_inspector) {
+        flags |= StandaloneFlags::RUNS_ONLY_COMPILED_CODE;
+    }
+    flags
+}
+
+/// What the program has to know about how `Bun.build` built it.
+pub(crate) fn flags_of_options(compile: &CompileOptions) -> StandaloneFlags {
+    packed_flags(compile.pack) | compile.aot_flags
 }
 
 /// The flags of a program that is packed, or none.
-pub(crate) fn packed_flags(is_packed: bool) -> StandaloneFlags {
+fn packed_flags(is_packed: bool) -> StandaloneFlags {
     match is_packed {
         true => StandaloneFlags::PACKED,
         false => StandaloneFlags::default(),
@@ -147,6 +171,7 @@ pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Ve
 pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
     let aot = &mut ctx.bundler_options.aot;
     if let Some(aot) = aot.take_if(|aot| does_without_machine_code(aot)) {
+        AOT_FLAGS.store(flags_of_aot(&aot).bits(), Ordering::Relaxed);
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
         bun_bundler::lokma_keeps::keep_sources();
@@ -199,13 +224,12 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
 }
 
 /// `--aot` asks for an executable that holds machine code, and nothing makes it here: the executable is built as one
-/// without the flag, and the JIT translates the program while it runs. Two requests stay refused, as only machine code can
-/// fulfil them: a program file without a runtime, and an executable without the source text of its functions
-/// (`--no-compile-function-source`, `--obfuscate`, and `--sourcemap=external`, which means that with `--aot`).
+/// without the flag, and the JIT translates the program while it runs. Without the source text of its functions
+/// (`--no-compile-function-source`) the executable holds the bytecode alone, and a source map that the build was asked to
+/// put into it, as in Bun. Two requests stay refused: a program file without a runtime, which is machine code and nothing
+/// else, and `--obfuscate` and `--sourcemap=external`, which with `--aot` leave out the names too.
 fn does_without_machine_code(aot: &AotOptions) -> bool {
-    aot.output == CompiledOutput::WithRuntime
-        && aot.embeds_function_source
-        && !bun_aot::engine::has_compiler()
+    aot.output == CompiledOutput::WithRuntime && !aot.obfuscates && !bun_aot::engine::has_compiler()
 }
 
 /// Ends the build if the executable would replace a file of its program that is not an entry point.
@@ -279,6 +303,7 @@ pub(crate) fn apply_api_defaults(
         return;
     };
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
+        compile.aot_flags = flags_of_aot(&aot);
         compile.trim = aot.trim;
     }
     let flags = Flags {
@@ -415,20 +440,32 @@ impl Sealed {
     }
 
     /// What is planned with in place of `asked`. A program that keeps the command line loses only its tools, as with
-    /// `trim: { allow: ["cli"], remove: ["test", "lint", "fmt", "check"] }` without those that it reaches.
-    pub(crate) fn request<'a>(&self, asked: &'a TrimRequest) -> Cow<'a, TrimRequest> {
-        let Sealed::KeepsCommandLine { tools, .. } = self else {
-            return Cow::Borrowed(asked);
-        };
-        let mut remove = Vec::new();
-        if tools.test_runner {
-            remove.push(TrimFeature::Test);
+    /// `trim: { allow: ["cli"], remove: ["test", "lint", "fmt", "check"] }` without those that it reaches. In a build
+    /// that trims by itself, a program that names `bun:internal-for-testing` keeps it, as with `trim: { allow: ["test"] }`.
+    pub(crate) fn request<'a>(
+        &self,
+        asked: &'a TrimRequest,
+        output_files: &[OutputFile],
+    ) -> Cow<'a, TrimRequest> {
+        let keeps_testing = asked.seals_if_proven && names_testing_module(output_files);
+        let (mut allow, mut remove) = (Vec::new(), Vec::new());
+        if let Sealed::KeepsCommandLine { tools, .. } = self {
+            allow.push(TrimFeature::Cli);
+            if tools.test_runner && !keeps_testing {
+                remove.push(TrimFeature::Test);
+            }
+            if tools.code_tools {
+                remove.extend([TrimFeature::Lint, TrimFeature::Fmt, TrimFeature::Check]);
+            }
         }
-        if tools.code_tools {
-            remove.extend([TrimFeature::Lint, TrimFeature::Fmt, TrimFeature::Check]);
+        if keeps_testing {
+            allow.push(TrimFeature::Test);
+        }
+        if allow.is_empty() {
+            return Cow::Borrowed(asked);
         }
         Cow::Owned(TrimRequest {
-            allow: vec![TrimFeature::Cli],
+            allow,
             remove,
             ..asked.clone()
         })
@@ -582,6 +619,15 @@ fn is_run(file: &OutputFile) -> bool {
     matches!(file.output_kind, OutputKind::EntryPoint | OutputKind::Chunk)
         && file.loader.is_javascript_like()
         && file.side != Some(options::Side::Client)
+}
+
+/// Whether a file that the executable runs has the name of `bun:internal-for-testing` or `internal/test/binding` in it.
+fn names_testing_module(output_files: &[OutputFile]) -> bool {
+    output_files.iter().filter(|file| is_run(file)).any(|file| {
+        let text = file.value.as_slice();
+        strings::contains(text, b"bun:internal-for-testing")
+            || strings::contains(text, b"internal/test/binding")
+    })
 }
 
 /// Reads from the bytecode of every file that the executable runs what the program uses. A file that the build wrote
