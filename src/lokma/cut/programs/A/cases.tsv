@@ -73,3 +73,4 @@ message-that-is-streamed	a71.ts	servers.ts	82	red:same	P1
 file-of-a-form-that-is-streamed	a72.ts	-	82	red:same	P1
 serve-with-a-version-of-tls	a73.ts	-	79	red:same	P2
 fetch-with-the-variable-for-http2	a74.ts	two.ts	74	same	P2
+http2-of-a-server-out-of-data	a80.ts	pair-only.ts	74	same	P2

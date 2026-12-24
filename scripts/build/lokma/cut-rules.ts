@@ -1006,6 +1006,7 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
   ["BunInfo", /^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b/],
   ["Bundler", /^Bun__Bindgen__JSBundler__build$/],
   ["FetchHttp3", /^<bun_http::h3_client::client_context::ClientContext>::connect$/],
+  ["ServeHttp2", /^uws_h2_create_app$/],
   ["Http3", /^<bun_uws_sys::h3::Endpoint>::listen$/],
   ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
 ];

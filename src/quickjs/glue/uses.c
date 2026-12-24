@@ -801,6 +801,12 @@ static bool uses_is_require(const UsesReader *reader, uint32_t path)
     return uses_atom_is(reader->ctx, name, "require") || uses_atom_is(reader->ctx, name, "getBuiltinModule") || uses_atom_is(reader->ctx, name, "_load");
 }
 
+/// `createRequire` of `node:module`, whose result is a `require`.
+static bool uses_makes_require(const UsesReader *reader, uint32_t path)
+{
+    return path >= USES_FIRST_NAMED && uses_atom_is(reader->ctx, reader->paths[path].name, "createRequire");
+}
+
 static bool uses_is_main_module(const UsesReader *reader, uint32_t path)
 {
     return path >= USES_FIRST_NAMED && uses_atom_is(reader->ctx, reader->paths[path].name, "mainModule")
@@ -963,6 +969,8 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
 
 static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue argument)
 {
+    if (function.kind == USES_PATH && uses_makes_require(reader, function.index))
+        return uses_path(USES_REQUIRE);
     if (function.kind == USES_PATH && uses_is_require(reader, function.index)) {
         UsesValue global = uses_global_of_module(reader, argument);
         if (global.kind == USES_PATH)
@@ -2610,12 +2618,16 @@ static void uses_let_go_of_exports(UsesReader *reader, const JSModuleDef *defini
         uses_let_go_of_reexport(reader, definition, definition->star_export_entries[i].req_module_idx);
 }
 
-/// What a module imports from "process" is the object that the global of that name holds, or one of its properties.
+/// What a module imports from "process" is the object that the global of that name holds, or one of its properties. `createRequire`
+/// of "module" is known too, as a member of the `module` of CommonJS.
 static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *definition)
 {
     for (int i = 0; i < definition->import_entries_count; i++) {
         const JSImportEntry *entry = &definition->import_entries[i];
         JSAtom module = definition->req_module_entries[entry->req_module_idx].module_name;
+        bool is_of_module = uses_atom_is(reader->ctx, module, "node:module") || uses_atom_is(reader->ctx, module, "module");
+        if (is_of_module && uses_atom_is(reader->ctx, entry->import_name, "createRequire"))
+            *reader->first->captured[entry->var_idx] = uses_member(reader, USES_MODULE, entry->import_name);
         if (!uses_names_process(reader->ctx, module))
             continue;
         UsesValue value = uses_process(reader);

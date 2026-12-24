@@ -71,3 +71,5 @@ channel-by-a-key	c70.js	parent-json.js	79	red:same	P2
 modules-by-keys	c71.js	-	41	red:same	P2
 modules-by-keys-of-json	c72.js	-	41	red:same	P2
 constants-of-a-binding	c73.js	-	-	red:same	P2
+handle-socket	c75.js	parent-socket.js	93	red:same	P2
+module-by-a-made-require	c76.js	-	41	same	P2

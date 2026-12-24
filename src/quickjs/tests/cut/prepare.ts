@@ -349,7 +349,7 @@ for (const [condition, names] of [
     "q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic",
     ["bun_http::h2_client::dispatch::is_malformed_response_field"],
   ],
-  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames", "lokma_http2_use"]],
+  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames", "lokma_http2_use", "uws_h2_create_app"]],
   [
     "q:perMessageDeflate n:WebSocket m:ws m:undici",
     ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],

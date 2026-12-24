@@ -243,6 +243,7 @@ extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
         Some(Feature::Bundler) => c"Bun.build",
         Some(Feature::S3Client) => c"Bun.s3",
         Some(Feature::Http3 | Feature::FetchHttp3) => c"q:http3",
+        Some(Feature::ServeHttp2) => c"q:http2",
         _ => c"",
     };
     value.as_ptr()
