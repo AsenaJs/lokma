@@ -20474,6 +20474,97 @@ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
     }
 }
 
+/// The function of a script that a value is, if it refers to captured variables. One whose making ran out of memory has none yet.
+static inline JSObject *js_closure_in(JSValueConst v)
+{
+    JSObject *p = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+    return p && js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode && p->u.func.var_refs ? p : NULL;
+}
+
+/// Takes off, or puts back, what a function counts of the variables that are marked.
+static inline void js_count_marked(const JSObject *p, int change)
+{
+    for (int i = 0; i < p->u.func.function_bytecode->closure_var_count; i++) {
+        JSVarRef *var_ref = p->u.func.var_refs[i];
+        if (var_ref && JS_GC_MARK(var_ref))
+            JS_REF_COUNT(var_ref) += change;
+    }
+}
+
+/// Whether nobody can reach the captured variables of `sf` when it has returned. Every count of them comes from
+/// functions that lie in the variables of this frame and nowhere else. `at` to `end` are the values that the frame counts, a function may lie in several
+/// of them. The counts tell the truth here: only functions made in the call can hold these variables, all that ran have ended, and what machine code
+/// lends without a count belongs to calls that still run. All counts are as before afterwards. While the engine lets go of something else the answer is
+/// no, because what dies then only dies when the frame is gone. With more than JS_MOST_ASKED functions or variables it is no as well, and the collector
+/// does it.
+static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *sf, const JSValue *at, const JSValue *end)
+{
+    enum { JS_MOST_ASKED = 96 };
+    JSObject *functions[JS_MOST_ASKED];
+    JSVarRef *variables[JS_MOST_ASKED];
+    int function_count = 0, variable_count = 0, i;
+    bool is_dead = true;
+
+    if (unlikely(rt->gc_phase != JS_GC_PHASE_NONE))
+        return false;
+    for (; at < end; at++) {
+        JSObject *p = js_closure_in(*at);
+        if (!p)
+            continue;
+        if (unlikely(function_count == JS_MOST_ASKED))
+            return false;
+        functions[function_count++] = p;
+    }
+    for (i = 0; i < sf->var_ref_count; i++) {
+        JSVarRef *var_ref = sf->var_refs[i];
+        if (!var_ref)
+            continue;
+        if (JS_REF_COUNT(var_ref) > function_count || unlikely(variable_count == JS_MOST_ASKED))
+            return false;
+        variables[variable_count++] = var_ref;
+    }
+    for (i = 0; i < variable_count; i++)
+        JS_GC_MARK(variables[i]) = 1;
+    for (i = 0; i < function_count; i++)
+        JS_REF_COUNT(functions[i])--;
+    for (i = 0; i < function_count; i++) {
+        if (JS_REF_COUNT(functions[i]) == 0 && !JS_GC_MARK(functions[i])) {
+            JS_GC_MARK(functions[i]) = 1;
+            js_count_marked(functions[i], -1);
+        }
+    }
+    for (i = 0; i < variable_count && is_dead; i++)
+        is_dead = JS_REF_COUNT(variables[i]) == 0;
+    for (i = 0; i < function_count; i++) {
+        JS_REF_COUNT(functions[i])++;
+        if (JS_GC_MARK(functions[i])) {
+            JS_GC_MARK(functions[i]) = 0;
+            js_count_marked(functions[i], 1);
+        }
+    }
+    for (i = 0; i < variable_count; i++)
+        JS_GC_MARK(variables[i]) = 0;
+    return is_dead;
+}
+
+/// Ends the frame of a call that has captured variables, and lets go of the values from `at` to `end`. If only functions made in the call refer to the
+/// variables and nobody else holds one of these functions, the functions die here by their counts, and the variables with them. A place is emptied
+/// before its value dies: the finalizer of an addon may run then and take hold of a function that still waits. Such a function finds `undefined` for what
+/// has died already.
+static no_inline void js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
+{
+    if (js_is_left_alone(rt, sf, at, end)) {
+        for (; at < end; at++) {
+            JSValue value = *at;
+            *at = JS_UNDEFINED;
+            JS_FreeValueRT(rt, value);
+        }
+    }
+    close_var_refs(rt, sf);
+    for (; at < end; at++)
+        JS_FreeValueRT(rt, *at);
+}
+
 static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
                               JSStackFrame *sf, int var_idx)
 {
@@ -23821,11 +23912,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     done:
         if (unlikely(sf->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
-            close_var_refs(rt, sf);
-        }
-        /* free the local variables and stack */
-        for(pval = local_buf; pval < sp; pval++) {
-            JS_FreeValue(ctx, *pval);
+            js_leave_with_closures(rt, sf, local_buf, sp);
+        } else {
+            /* free the local variables and stack */
+            for(pval = local_buf; pval < sp; pval++) {
+                JS_FreeValue(ctx, *pval);
+            }
         }
     }
     rt->current_stack_frame = sf->prev_frame;
