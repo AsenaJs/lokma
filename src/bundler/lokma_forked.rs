@@ -7,6 +7,7 @@ mod read;
 mod walk;
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
 
 use bun_core::strings;
 
@@ -39,6 +40,8 @@ fn is_in_packages(path: &[u8]) -> bool {
 #[derive(Default)]
 struct Named {
     files: Vec<Forked>,
+    /// The files of `files`.
+    listed: BTreeSet<Vec<u8>>,
     /// The module and the line of each call whose path cannot be read.
     unread: Vec<(Vec<u8>, usize)>,
 }
@@ -113,7 +116,7 @@ fn named_by(tree: &read::Tree<'_>, text: &[u8], named: &mut Named) {
             is_file(&file).then_some(file)
         });
         if let Some(file) = file
-            && !named.files.iter().any(|it| it.file == file)
+            && named.listed.insert(file.clone())
         {
             let module = tree.path.to_vec();
             named.files.push(Forked { file, module });
