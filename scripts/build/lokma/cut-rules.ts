@@ -149,12 +149,20 @@ const bringsWord: [pattern: RegExp, word: string][] = [
  * A piece of a built-in module that needs another module, which `conditions.txt` guards, brings that module along: it has
  * the word `need:` and its name. So no piece depends on a word that something beside it happens to have.
  *
- * These are left out on purpose. `codecDelivered` hands a result of native code to `internal:webstreams/codec`, and only a
- * codec that this module has made gets one: where it is called, the module is there. The piece itself is in every program
- * with web streams, and bringing the module would cost a small server almost 2 MB. An entry needs such a reason: only what
- * the piece needs can lead to a call of it.
+ * These are left out on purpose, each with the module that it does not bring. An entry needs a reason: nothing calls the
+ * module from there unless something else has brought it.
+ *
+ * - `codecDelivered` hands a result of native code to `internal:webstreams/codec`, and only a codec that this module has
+ *   made gets one. The piece itself is in every program with web streams, and the module would cost a small server almost
+ *   2 MB.
+ * - `createOnWarning` formats a warning with `internal:util/inspect` only if the channel `console.error` has a subscriber.
+ *   Only `node:diagnostics_channel` can give it one, and that module is a word of the line that guards the other. The piece
+ *   is in every program with a timer or `process.on`, and the module would cost each of them 1.5 MB.
  */
-const calledByWhatTheyNeed: [module: string, start: string][] = [["internal:webstreams/entry", "codecDelivered"]];
+const broughtByOthers: { piece: [module: string, start: string]; needs: string }[] = [
+  { piece: ["internal:webstreams/entry", "codecDelivered"], needs: "internal:webstreams/codec" },
+  { piece: ["createOnWarning", "(function("], needs: "internal:util/inspect" },
+];
 /** Static accessors that look like a value: whoever prints the class reads them. */
 const readByPrinting = new Set(["supportedEntryTypes"]);
 
@@ -641,8 +649,10 @@ class RuleBuilder {
         if (of !== "require") continue;
         take(id);
         const needed = this.#builtins.get(`module ${id}`)?.builtin.name;
-        const isCalledByIt = calledByWhatTheyNeed.some(([of, start]) => of === builtin.name && text.startsWith(start));
-        if (needed !== undefined && !isCalledByIt) this.#learn(node, "need:" + needed);
+        const isBrought = broughtByOthers.some(
+          ({ piece: [of, start], needs }) => of === builtin.name && text.startsWith(start) && needs === needed,
+        );
+        if (needed !== undefined && !isBrought) this.#learn(node, "need:" + needed);
       }
       for (const name of uses.own)
         for (const index of [...(declaring.get(name) ?? []), ...(setting.get(name) ?? [])]) {

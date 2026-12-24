@@ -220,7 +220,7 @@ impl Words {
         if has_read_code {
             self.add_code(&texts);
         }
-        let names_without_prefix = match self.loads_by_computed_name {
+        let mut names_without_prefix = match self.loads_by_computed_name {
             true => self.add_loadable(&texts),
             false => Vec::new(),
         };
@@ -238,6 +238,8 @@ impl Words {
             if texts.iter().any(|text| is_bun(text)) {
                 self.add_module(b"bun");
             }
+            let without_prefix = |name: &&Box<[u8]>| can_be_module(name) && !has_prefix(name) && !needs_command_line(name);
+            names_without_prefix.extend(names_in_objects.iter().filter(without_prefix).cloned());
         }
         self.runs_text |= self.loads_text_as_module(&texts);
         if self.runs_text && !has_read_code {
@@ -701,6 +703,15 @@ mod tests {
                 [Box::from(&b"http"[..]), Box::from(&b"child_process"[..])]
             );
         }
+    }
+
+    #[test]
+    fn a_key_without_a_prefix_is_told_as_a_text_is() {
+        let needs = needs(&[(ANY_MODULE, ""), (KEY, "zlib"), (TEXT, r#"{ "http": 1 }"#)]);
+        let mut told = needs.names_without_prefix;
+        told.retain(|name| !name.starts_with(b"{"));
+        assert_eq!(told, [Box::from(&b"http"[..]), Box::from(&b"zlib"[..])]);
+        assert!(!needs.words.iter().any(|word| word == b"i:zlib" || word == b"i:http"));
     }
 
     #[test]
