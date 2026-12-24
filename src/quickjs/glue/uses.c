@@ -2806,8 +2806,7 @@ static void uses_let_go_of_exports(UsesReader *reader, const JSModuleDef *defini
 }
 
 /// What a module imports from "process" is the object that the global of that name holds, or one of its properties. `createRequire`
-/// of "module" is known too, as a member of the `module` of CommonJS. No code puts the object of `import * as` into its
-/// variable, so it is entered here as a value that is not known.
+/// of "module" is known too, as a member of the `module` of CommonJS.
 static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *definition)
 {
     for (int i = 0; i < definition->import_entries_count; i++) {
@@ -2816,8 +2815,6 @@ static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *
         bool is_of_module = uses_atom_is(reader->ctx, module, "node:module") || uses_atom_is(reader->ctx, module, "module");
         if (is_of_module && uses_atom_is(reader->ctx, entry->import_name, "createRequire"))
             *reader->first->captured[entry->var_idx] = uses_member(reader, USES_MODULE, entry->import_name);
-        if (entry->import_name == JS_ATOM__star_)
-            *reader->first->captured[entry->var_idx] = uses_other();
         if (!uses_names_process(reader->ctx, module))
             continue;
         UsesValue value = uses_process(reader);
@@ -2854,6 +2851,32 @@ static void uses_note_names_of_module(UsesReader *reader, const JSModuleDef *def
         uses_note_key(reader, definition->import_entries[i].import_name);
 }
 
+static bool uses_give_up(UsesValue *values, int count)
+{
+    bool is_any = false;
+    for (int i = 0; i < count; i++) {
+        if (values[i].kind != USES_NOTHING)
+            continue;
+        values[i] = uses_other();
+        is_any = true;
+    }
+    return is_any;
+}
+
+/// Nothing new arrives any more. A place that has got no value until now has one that the reader did not see on its way, or
+/// none at all, and only a value that is known may say nothing. So each of them is unknown from here on, and gives true if
+/// there was one: what follows from it has to be read again.
+static bool uses_give_up_on_unseen(UsesReader *reader)
+{
+    bool is_any = false;
+    for (UsesFrame *frame = reader->first; frame; frame = frame->next) {
+        is_any |= uses_give_up(frame->locals, frame->code->arg_count + frame->code->var_count);
+        is_any |= uses_give_up(frame->own, frame->code->closure_var_count);
+        is_any |= uses_give_up(&frame->returned, 1);
+    }
+    return is_any;
+}
+
 /// Without a `definition` the code is a script. Reads until nothing new is found: a variable may get its value after the
 /// function that reads it.
 static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModuleDef *definition)
@@ -2878,7 +2901,7 @@ static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModu
         reader->here = (UsesPlace){ 0 };
         if (definition)
             uses_let_go_of_exports(reader, definition);
-    } while (reader->is_changed && !reader->lost);
+    } while ((reader->is_changed || uses_give_up_on_unseen(reader)) && !reader->lost);
 }
 
 bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)
