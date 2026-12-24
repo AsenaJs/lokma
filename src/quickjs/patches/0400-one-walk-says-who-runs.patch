@@ -1,6 +1,44 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1799,17 +1799,18 @@
+@@ -363,16 +363,18 @@
+ /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
+ #ifndef JS_KEEPS_SHAPES
+ #define JS_KEEPS_SHAPES false
+ #endif
+ 
+ static void t2_read_switches(void);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ 
++typedef struct JSWalk JSWalk;
++
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+     const char *rt_info;
+ 
+     int atom_hash_size; /* power of two */
+     int atom_count;
+@@ -516,17 +518,17 @@
+     void *user_opaque;
+     void *libc_opaque;
+     JSRuntimeFinalizerState *finalizers;
+ #ifndef NDEBUG
+     /// How many counts of captured variables the frames hold.
+     int64_t var_refs_held;
+ #endif
+     /// What a frame says about the script that runs, a JSFrameRole.
+-    int (*role_of_frame)(struct JSStackFrame *frame);
++    int (*role_of_frame)(const JSWalk *walk);
+     /// The shapes that were copied last because others share them, as they were behind the name that they were copied for, and the names in a row.
+     struct {
+         const JSShape *shape;
+         int prop_count;
+         int row;
+     } copied_shapes[16];
+     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
+     bool learns_step;
+@@ -1858,17 +1860,17 @@
  static JSValue JS_InstantiateFunctionListItem2(JSContext *ctx, JSObject *p,
                                                 JSAtom atom, void *opaque);
  static JSValue JS_NewObjectProtoList(JSContext *ctx, JSValueConst proto,
@@ -10,7 +48,6 @@
  
  static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd);
 -static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf);
-+typedef struct JSWalk JSWalk;
 +static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWalk *walk);
  static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const char *filename, int line_num, int col_num);
  static int _JS_AddIntrinsicCallSite(JSContext *ctx);
@@ -20,7 +57,7 @@
  static const JSClassExoticMethods js_arguments_exotic_methods;
  static const JSClassExoticMethods js_string_exotic_methods;
  static const JSClassExoticMethods js_proxy_exotic_methods;
-@@ -7634,16 +7635,59 @@
+@@ -7700,16 +7702,59 @@
      if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
          return NULL;
      p = JS_VALUE_GET_OBJ(val);
@@ -48,7 +85,7 @@
 +        return;
 +    walk->function = frame->cur_func;
 +    walk->code = JS_GetFunctionBytecode(frame->cur_func);
-+    walk->pc = frame->cur_pc;
++    walk->pc = walk->code ? frame->cur_pc : NULL;
 +    walk->is_constructor = frame->is_constructor;
 +}
 +
@@ -80,7 +117,7 @@
  
      if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
          return;
-@@ -9834,17 +9878,18 @@
+@@ -9919,17 +9964,18 @@
  }
  
  /* if filename != NULL, an additional level is added with the filename
@@ -100,7 +137,7 @@
      JSFunctionBytecode *b;
      bool backtrace_barrier, has_prepare, has_filter_func;
      bool is_async, in_async;
-@@ -9914,81 +9959,74 @@
+@@ -9999,81 +10045,74 @@
                  dbuf_printf(&dbuf, ":%d:%d", line_num, col_num);
              dbuf_putc(&dbuf, '\n');
          }
@@ -200,7 +237,7 @@
                  dbuf_putc(&dbuf, ')');
              } else if (b) {
                  // FIXME(bnoordhuis) Missing `sf->cur_pc = pc` in bytecode
-@@ -25598,31 +25636,27 @@
+@@ -25777,31 +25816,27 @@
      site->pc = found_pc;
      site->text = b->text->buf + found_start;
      site->text_len = found_len;
@@ -237,21 +274,45 @@
              size = short_opcode_info(b->byte_code_buf[pos]).size;
              if (pc < pos + size)
                  break;
-@@ -36964,37 +36998,23 @@
-            m->status == JS_MODULE_STATUS_EVALUATED);
-     return 0;
- }
- 
+@@ -37163,54 +37198,40 @@
  /* return JS_ATOM_NULL if the name cannot be found. Only works with
     not striped bytecode functions. */
+ /// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
+ static JSAtom js_script_of(const JSFunctionBytecode *b)
+ {
+     return b->text && b->text->script != JS_ATOM_NULL ? b->text->script : b->filename;
+ }
+ 
+-/// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a frame that has called another one can
++/// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a function that has called another one can
+ /// have left.
+ static inline JSAtom js_running_script(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
+ 
+-    for (JSStackFrame *sf = rt->current_stack_frame; sf; sf = sf->prev_frame) {
+-        JSFunctionBytecode *b = JS_GetFunctionBytecode(sf->cur_func);
+-        if (!b)
++    bool has_called = false;
++    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk), has_called = true) {
++        if (!walk.code)
+             continue;
+-        int role = rt->role_of_frame ? rt->role_of_frame(sf) : b->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+-        if (role == JS_FRAME_HAS_LEFT && sf != rt->current_stack_frame)
++        int role = rt->role_of_frame ? rt->role_of_frame(&walk) : walk.code->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
++        if (role == JS_FRAME_HAS_LEFT && has_called)
+             continue;
+-        return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(b));
++        return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(walk.code));
+     }
+     return JS_ATOM_NULL;
+ }
+ 
  JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
  {
 -    JSStackFrame *sf;
 -    JSFunctionBytecode *b;
 -    JSObject *p;
-     /* XXX: currently we just use the filename of the englobing
-        function. It does not work for eval(). Need to add a
-        ScriptOrModule info in JSFunctionBytecode */
 -    sf = ctx->rt->current_stack_frame;
 -    if (!sf)
 -        return JS_ATOM_NULL;
@@ -266,11 +327,11 @@
 -    if (!js_class_has_bytecode(p->class_id))
 -        return JS_ATOM_NULL;
 -    b = p->u.func.function_bytecode;
--    return JS_DupAtom(ctx, b->filename);
+-    return JS_DupAtom(ctx, js_script_of(b));
 +    JSWalk walk = js_walk_begin(ctx->rt);
 +    while (walk.frame && n_stack_levels-- > 0)
 +        js_walk_next(&walk);
-+    return walk.code ? JS_DupAtom(ctx, walk.code->filename) : JS_ATOM_NULL;
++    return walk.code ? JS_DupAtom(ctx, js_script_of(walk.code)) : JS_ATOM_NULL;
  }
  
  JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
@@ -279,7 +340,7 @@
  }
  
  JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m)
-@@ -37014,17 +37034,17 @@
+@@ -37230,17 +37251,17 @@
  static JSValue js_import_meta(JSContext *ctx)
  {
      JSRuntime *rt = ctx->rt;
@@ -298,7 +359,7 @@
      filename = JS_GetScriptOrModuleName(ctx, 0);
      if (filename == JS_ATOM_NULL)
          goto fail;
-@@ -37295,17 +37315,17 @@
+@@ -37511,17 +37532,17 @@
      args[0] = resolving_funcs[0];
      args[1] = resolving_funcs[1];
      args[2] = basename_val;
@@ -317,7 +378,7 @@
      }
  
      /* cannot run JS_LoadModuleInternal synchronously because it would
-@@ -71721,51 +71741,49 @@
+@@ -72420,51 +72441,49 @@
      csd->func = JS_UNDEFINED;
      csd->func_name = JS_UNDEFINED;
  

@@ -144,14 +144,10 @@ static void t2s_jump(T2Second *s, int op, int part, int target)
         s->jumps[s->jump_count++] = (T2SecondJump){ .at = s->size - 4, .part = part, .target = target };
 }
 
-/// What exists only in part has to be whole in front of each way out of the short way. Nothing is saved yet, so there is nothing to be made.
-static void t2s_make_real(T2Second *s) {}
-
 /// Writes a question about what has its turn. If it says no, the frame is as it was in front of that, and all that `covers` names is then done as in
 /// the first listing. There may be no jump among it. Gives the number for t2s_join().
 static int t2s_ask(T2Second *s, int kind, int operand)
 {
-    t2s_make_real(s);
     if (s->failed || !t2s_grow(s, (void **)&s->slow, &s->slow_size, s->slow_count + 1, sizeof(T2Slow)))
         return 0;
     s->slow[s->slow_count] = (T2Slow){ .question = s->size, .part = s->part, .at = s->at, .covers = s->covers };
@@ -255,7 +251,7 @@ static bool t2s_goes_in(T2Code *met, bool is_new)
 /// first listing of `b`, and `often` how often it ran in sixteen of those runs.
 static T2Code *t2s_noted(JSRuntime *rt, const JSFunctionBytecode *b, const uint8_t *after, uint32_t *often)
 {
-    const T2Note *note = rt->t2_watch && b->t2_own->watched ? t2_note_of(rt->t2_watch, after, false) : NULL;
+    const T2Note *note = rt->t2_watch && b->t2_own && b->t2_own->watched ? t2_note_of(rt->t2_watch, after, false) : NULL;
     if (!note || note->others * T2S_ONE_OTHER_IN > note->times)
         return NULL;
     *often = 16 * note->times / b->t2_own->watched;
@@ -302,7 +298,7 @@ static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, b
     JSFunctionBytecode *b = met->b;
     int depth = 0, function_at = s->level - argc - 1, variables_at = function_at + 1 + max_int(argc, b->arg_count), stack_at = variables_at + b->var_count;
 
-    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || !t2s_goes_in(met, is_new) || !t2s_is_short_enough(s, met, often))
+    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || b->is_builtin != s->b->is_builtin || !t2s_goes_in(met, is_new) || !t2s_is_short_enough(s, met, often))
         return false;
     int most = stack_at + b->stack_size + (met->takes_rest ? argc : 0);
     if (s->b->func_kind == JS_FUNC_ASYNC && most > s->b->stack_size + T2S_MORE_WHEN_WAITING)

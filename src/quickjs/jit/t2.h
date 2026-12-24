@@ -152,8 +152,10 @@ typedef struct T2Note {
     struct JSFunctionBytecode *met;
     uint32_t times, others;
 } T2Note;
-/// In place of the number of an entry (t2_entry_near()): the function waits in the middle of a watched run, which goes on when the function does.
+/// In place of the number of an entry (t2_entry_near()): the function waits in the middle of a watched run, which goes on when the function does. It is one
+/// less each time, and behind T2_WATCHED_LAST that is over: a function that waits in a loop for as long as the program runs is not watched for so long.
 #define T2_WATCHED_FRAME (UINT32_MAX - 1)
+#define T2_WATCHED_LAST (T2_WATCHED_FRAME - 64)
 enum { T2_NOTES = 512, T2_NOTE_TRIES = 4, T2_MOST_WATCHED = 2000 };
 typedef struct T2Watch {
     /// The realm of the run that is watched now, or NULL.
@@ -161,6 +163,8 @@ typedef struct T2Watch {
     int counter, left;
     /// Where the stack of the machine stood when the run began. Whoever stands higher has come back from it.
     uintptr_t begin;
+    /// The frame that it began with. When an async function goes out, the next one stands where it stood, so the place on the stack does not end its run.
+    const JSStackFrame *frame;
     T2Note notes[T2_NOTES + T2_NOTE_TRIES];
 } T2Watch;
 
@@ -184,6 +188,9 @@ static uint32_t t2_runs_before = T2_RUNS_BEFORE;
 static bool t2_makes_second = true;
 /// Before a function is judged so many of its runs are watched, one of every `t2_runs_apart`.
 static uint32_t t2_runs_watched = 8, t2_runs_apart = 16;
+/// So many runs of an async function lie between the last one that is watched and the judgement. What is called behind an `await` leaves its note only when
+/// that run goes on, and in a server a run of its own stands there for each request that waits.
+static uint32_t t2_runs_waited = 512;
 /// So many bytes of bytecode may a function have that another listing has already, for each time its call runs in one run of the caller. A copy is cold
 /// where the function itself is warm, and each byte is 35 to 40 of machine code: beyond this it costs more than the call.
 static int t2_most_copy = 90;
@@ -204,7 +211,8 @@ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name);
 static void t2_free_code(JSRuntime *rt, T2Code *code);
 static bool t2_can_have_second(const T2Code *code);
 static no_inline void t2_make_second(T2Code *code);
-static no_inline void t2_watch_on(T2Code *code);
+static no_inline void t2_watch_on(T2Code *code, const JSStackFrame *sf);
+static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s);
 static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.

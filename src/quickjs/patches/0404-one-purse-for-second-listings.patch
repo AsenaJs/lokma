@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -372,16 +372,20 @@
+@@ -382,16 +382,20 @@
      int atom_count;
      int atom_size;
      int atom_count_resize; /* resize hash table at this count */
@@ -13,11 +13,11 @@
 +    /// because there was no room.
 +    size_t t2_second_bytes;
 +    bool t2_has_room_again;
+     /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
+     /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
+     bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
      int atom_free_index; /* 0 = none */
  
      JSClassID js_class_id_alloc; /* counter for user defined classes */
      int class_count;    /* size of class_array */
      uint32_t prop_hash_seed; // of the property tables of shapes; 31 bits
-     // of strings, Map and Set; used from any context
-     uint64_t hash_key[WYHASH_KEY_WORDS];
-     uint64_t shape_hash_mul[2]; // odd numbers, as secret as hash_key

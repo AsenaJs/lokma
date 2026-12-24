@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1063,16 +1063,18 @@
+@@ -1113,16 +1113,18 @@
      /// The first listing of the function.
      JSFunctionBytecode *code;
      /// The last byte of the call in the first listing of `parent`.

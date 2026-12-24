@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1073,17 +1073,18 @@
+@@ -1123,17 +1123,18 @@
      /// The result goes where `this` or the function lies. Arguments lie behind the function, then come the variables, then the values of the part.
      uint16_t result_at, function_at, variables_at, stack_at;
      /// How deep the stack of the frame gets at most while the part runs, without the parts inside of it.
@@ -20,7 +20,7 @@
      uint32_t start, from;
      uint16_t last;
      uint8_t part;
-@@ -7726,17 +7727,17 @@
+@@ -7805,17 +7806,17 @@
  /// A function that stands in the listing of the frame, at the byte `position` of its own first listing.
  static void js_walk_to_part(JSWalk *walk, const JSFunctionBytecode *listing, int number, uint32_t position)
  {

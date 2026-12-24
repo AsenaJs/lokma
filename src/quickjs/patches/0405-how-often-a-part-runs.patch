@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1069,16 +1069,18 @@
+@@ -1119,16 +1119,18 @@
      /// The last byte of the call in the first listing of `parent`.
      uint32_t call_at;
      /// Where the part begins in the second listing.
