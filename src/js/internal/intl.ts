@@ -25,6 +25,7 @@ function defineIntl(intl, displayName, brand, ask) {
     preferences: 8,
     timeSeparator: 9,
     replaced: 10,
+    relativeFields: 11,
   };
   const englishTag = /^en(-US)?$/;
   const english = key => displayName("en", key);
@@ -297,6 +298,37 @@ function defineIntl(intl, displayName, brand, ask) {
     return parts;
   }
 
+  const numberFields = { __proto__: null, 0: "integer", 1: "fraction", 2: "decimal", 6: "group" };
+  const wholeNumber = 0xffffffff;
+
+  /** A relative time as parts, from where the fields of its number are. */
+  function fieldParts(text, found, unit) {
+    const value = at => found.charCodeAt(at) + found.charCodeAt(at + 1) * 65536;
+    const parts: any[] = [];
+    let last = -1;
+    for (let at = 0; at < text.length; at++) {
+      let field = -1;
+      let width = Infinity;
+      for (let i = 0; i < found.length; i += 6) {
+        const start = value(i);
+        const limit = value(i + 2);
+        const span = value(i + 4) === wholeNumber ? limit - start + 0.5 : limit - start;
+        if (at >= start && at < limit && span < width) {
+          field = i;
+          width = span;
+        }
+      }
+      if (field === last && parts.length > 0) {
+        parts[parts.length - 1].value += text[at];
+        continue;
+      }
+      last = field;
+      if (field < 0) parts.push({ type: "literal", value: text[at] });
+      else parts.push({ type: numberFields[value(field + 4)] ?? "literal", value: text[at], unit });
+    }
+    return parts;
+  }
+
   const numberingSystemType = /^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i;
 
   function readNumberingSystem(options) {
@@ -393,6 +425,12 @@ function defineIntl(intl, displayName, brand, ask) {
         const text = answered(
           ask(questions.relative, this.#id, `${styles.indexOf(style)}`, auto, unitNumber, exactText(number)),
         );
+        if (!hasEnglish) {
+          const found = answered(
+            ask(questions.relativeFields, this.#id, `${styles.indexOf(style)}`, auto, unitNumber, exactText(number)),
+          );
+          return fieldParts(text, found, name);
+        }
         const written = joinParts(parts);
         const at = text.indexOf(written);
         if (at < 0) return [{ type: "literal", value: text }];

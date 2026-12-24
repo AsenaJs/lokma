@@ -10,6 +10,7 @@ use crate::common::locid::Locale;
 use crate::common::memory::{try_push, try_to_vec};
 use crate::common::uenum::{Item, StringEnumeration};
 use crate::common::utypes::{U_UNSUPPORTED_ERROR, UErrorCode};
+use crate::i18n::formattedval_impl::FormattedValueStringBuilderImpl;
 use crate::i18n::formattedvalue::{ConstrainedFieldPosition, FormattedValue as _};
 use crate::i18n::listformatter::ListFormatter;
 use crate::i18n::number_fluent::{LocalizedNumberFormatter, UFormattedNumberData};
@@ -17,7 +18,9 @@ use crate::i18n::number_skeletons;
 use crate::i18n::numfmt::NumberFormat;
 use crate::i18n::plurrule::{PluralRules, UPLURAL_TYPE_CARDINAL, UPLURAL_TYPE_ORDINAL};
 use crate::i18n::reldatefmt::{Numeric, RelativeDateTimeFormatter, Style};
-use crate::i18n::unicode::uformattedvalue::UFIELD_CATEGORY_LIST;
+use crate::i18n::unicode::uformattedvalue::{
+    UFIELD_CATEGORY_LIST, UFIELD_CATEGORY_NUMBER, UFIELD_CATEGORY_RELATIVE_DATETIME,
+};
 use std::cell::RefCell;
 
 thread_local! {
@@ -122,8 +125,38 @@ pub fn list(id: u32, kind: u8, width: u8, elements: &[&[u16]]) -> Result<(Vec<u1
 
 /// `style` is `long`, `short` or `narrow` as 0 to 2, `unit` is a `URelativeDateTimeUnit`.
 pub fn relative(id: u32, style: u8, is_auto: bool, unit: i32, value: &[u8]) -> Result<Vec<u16>, Failed> {
+    run(|| try_to_vec(relative_value(id, style, is_auto, unit, value)?.string().chars()))
+}
+
+/// Where the number and the fields of the number are in that text, three values each: start, limit, field. The field of
+/// the whole number is `u32::MAX`.
+pub fn relative_fields(id: u32, style: u8, is_auto: bool, unit: i32, value: &[u8]) -> Result<Vec<u32>, Failed> {
     run(|| {
-        let format = TIMES.with_borrow_mut(|known| {
+        let formatted = relative_value(id, style, is_auto, unit, value)?;
+        let mut fields = Vec::new();
+        let mut position = ConstrainedFieldPosition::default();
+        while formatted.next_position(&mut position) {
+            let field = match position.category() {
+                UFIELD_CATEGORY_RELATIVE_DATETIME => u32::MAX,
+                UFIELD_CATEGORY_NUMBER => position.field() as u32,
+                _ => continue,
+            };
+            for value in [position.start() as u32, position.limit() as u32, field] {
+                try_push(&mut fields, value)?;
+            }
+        }
+        Ok(fields)
+    })
+}
+
+fn relative_value(
+    id: u32,
+    style: u8,
+    is_auto: bool,
+    unit: i32,
+    value: &[u8],
+) -> Result<FormattedValueStringBuilderImpl, UErrorCode> {
+    let format = TIMES.with_borrow_mut(|known| {
             if let Some(format) = known.get(&(id, style)) {
                 return Ok::<_, UErrorCode>(format);
             }
@@ -138,8 +171,5 @@ pub fn relative(id: u32, style: u8, is_auto: bool, unit: i32, value: &[u8]) -> R
         })?;
         let value = std::str::from_utf8(value).ok().and_then(|text| text.parse().ok());
         let numeric = if is_auto { Numeric::Auto } else { Numeric::Always };
-        let mut result = UFormattedNumberData::new();
-        format.format(value.ok_or(U_UNSUPPORTED_ERROR)?, unit, numeric, &mut result)?;
-        try_to_vec(result.text())
-    })
+        format.format_to_value(value.ok_or(U_UNSUPPORTED_ERROR)?, unit, numeric)
 }
