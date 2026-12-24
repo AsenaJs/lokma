@@ -60,6 +60,13 @@ struct Tracked {
     unique: u64,
 }
 
+impl Tracked {
+    /// Whether the pid still belongs to the process that was recorded.
+    fn is_same(&self) -> bool {
+        UniqueIds::of(self.pid).is_some_and(|ids| ids.own == self.unique)
+    }
+}
+
 struct Tracker {
     /// Every number that was seen, also of processes that have ended: their children are found by it.
     seen: Option<HashSet<u64>>,
@@ -175,16 +182,21 @@ impl Tracker {
     }
 
     /// Stops the known processes, looks for new ones and stops those, until none comes: a stopped process can not fork.
-    /// Then kills each whose number is still the recorded one. Another has got the pid of one that ended, and goes on.
+    /// Then kills each whose number is still the recorded one. Another has got the pid of one that ended: it gets no
+    /// signal, and if it came after the stop, it goes on.
     ///
     /// SAFETY of the call: the buffer has the length that is passed.
     fn kill_all(&mut self) {
         let mut stopped = 0;
         loop {
-            for tracked in &self.alive[stopped..] {
-                signal(tracked.pid, libc::SIGSTOP);
+            while let Some(tracked) = self.alive.get(stopped) {
+                if tracked.is_same() {
+                    signal(tracked.pid, libc::SIGSTOP);
+                    stopped += 1;
+                } else {
+                    self.alive.swap_remove(stopped);
+                }
             }
-            stopped = self.alive.len();
             if self.kqueue >= 0 {
                 let mut events = [const { core::mem::MaybeUninit::<libc::kevent>::uninit() }; 32];
                 while unsafe {
@@ -205,8 +217,7 @@ impl Tracker {
             }
         }
         for tracked in self.alive.drain(..) {
-            let is_same = UniqueIds::of(tracked.pid).is_some_and(|ids| ids.own == tracked.unique);
-            signal(tracked.pid, if is_same { libc::SIGKILL } else { libc::SIGCONT });
+            signal(tracked.pid, if tracked.is_same() { libc::SIGKILL } else { libc::SIGCONT });
         }
         self.seen = None;
         self.kqueue = -1;

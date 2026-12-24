@@ -616,7 +616,7 @@ export function resolveLlvmToolchain(
   }
 
   // ld64.lld: lld's Mach-O port. Only used when a non-darwin host
-  // cross-compiles FOR darwin, and with quickjs-ng (resolveConfig swaps it in as cfg.ld); the
+  // cross-compiles FOR darwin (resolveConfig swaps it in as cfg.ld); the
   // target isn't known here, so resolve it opportunistically — it ships in
   // the same LLVM install as ld.lld, and the lookup is a handful of stats.
   let ld64Lld: string | undefined;

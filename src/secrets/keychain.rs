@@ -125,8 +125,9 @@ impl Keychain {
         }
     }
 
+    /// `None` if there is no object. A null one is never wrapped: `CFRelease` ends the process for it.
     fn own(&self, object: Ref) -> Option<Owned<'_>> {
-        (!object.is_null()).then_some(Owned {
+        (!object.is_null()).then(|| Owned {
             keychain: self,
             object,
         })
@@ -239,11 +240,12 @@ impl Keychain {
         }
         let mut result = unsafe { (self.item_add)(query.object, core::ptr::null_mut()) };
         if result == status::DUPLICATE_ITEM {
-            let Some(change) = self.dictionary() else {
+            let (Some(existing), Some(change)) = (self.query(service, account), self.dictionary())
+            else {
                 return Err(Failure::new("Failed to create update dictionary"));
             };
             self.add(&change, self.value_data, data.object);
-            result = unsafe { (self.item_update)(query.object, change.object) };
+            result = unsafe { (self.item_update)(existing.object, change.object) };
         }
         self.check(result)
     }

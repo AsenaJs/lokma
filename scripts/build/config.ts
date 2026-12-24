@@ -887,7 +887,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   const freebsd = os === "freebsd";
   const arm64 = arch === "aarch64";
   // Darwin target on a non-darwin host (Linux CI box building macOS
-  // binaries), and on every host with quickjs-ng. Same host-clang + --target/-isysroot model as Android/FreeBSD,
+  // binaries). Same host-clang + --target/-isysroot model as Android/FreeBSD,
   // with ld64.lld doing the Mach-O link. See the cross block further down.
   const darwinCross = darwin && (host.os !== "darwin" || (partial.engine ?? "quickjs") === "quickjs");
 
