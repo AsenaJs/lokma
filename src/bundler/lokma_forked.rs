@@ -3,6 +3,8 @@
 //! outside of `node_modules`, import `child_process` or `cluster` and say `fork`: `lokma_forks` says which path each call
 //! names, and a path that leads to a file of code makes that file an entry point.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use bun_core::strings;
 
 use crate::bundle_v2::BundleV2;
@@ -12,6 +14,44 @@ use crate::mal_prelude::*;
 const EXTENSIONS: [&[u8]; 8] = [
     b".js", b".mjs", b".cjs", b".ts", b".mts", b".cts", b".jsx", b".tsx",
 ];
+
+/// How many of the files that were brought in the line of the build names.
+const NAMES_SHOWN: usize = 10;
+
+static IS_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// The build of this process was asked for with `--aot`: what its modules `fork()` is compiled in.
+pub fn compile_forked_files() {
+    IS_ASKED.store(true, Ordering::Relaxed);
+}
+
+fn is_in_packages(path: &[u8]) -> bool {
+    path.split(|&byte| byte == b'/')
+        .any(|folder| folder == b"node_modules")
+}
+
+/// Says which files are in the executable only because a module may `fork()` them.
+fn say(mut files: Vec<Vec<u8>>) {
+    if files.is_empty() {
+        return;
+    }
+    files.sort_unstable();
+    let shown = files.iter().take(NAMES_SHOWN).map(|file| {
+        let path = bun_paths::Path::relative(bun_core::top_level_dir(), file).to_vec();
+        match path.starts_with(b"../") {
+            true => path,
+            false => [b"./".as_slice(), &path].concat(),
+        }
+    });
+    let names = shown.collect::<Vec<_>>().join(b", ".as_slice());
+    let names = bstr::BStr::new(&names);
+    match files.len().saturating_sub(NAMES_SHOWN) {
+        0 => bun_core::Output::println(format_args!("fork: compiled in {names}")),
+        more => {
+            bun_core::Output::println(format_args!("fork: compiled in {names} and {more} more"))
+        }
+    }
+}
 
 fn is_file(path: &[u8]) -> bool {
     bun_sys::stat(&bun_paths::Path::from(path))
@@ -41,8 +81,7 @@ fn named_by(path: &[u8], text: &[u8], files: &mut Vec<Vec<u8>>) {
 /// The files of code that the modules of `bundle` may `fork()`, whether the build has them already or not.
 fn named_files(bundle: &BundleV2<'_>) -> Vec<Vec<u8>> {
     let mut files = Vec::new();
-    if !crate::lokma_keeps::keeps_sources()
-        || !bundle.transpiler.options.compile_mode.is_executable()
+    if !IS_ASKED.load(Ordering::Relaxed) || !bundle.transpiler.options.compile_mode.is_executable()
     {
         return files;
     }
@@ -59,7 +98,7 @@ fn named_files(bundle: &BundleV2<'_>) -> Vec<Vec<u8>> {
         });
         if starts_processes
             && source.path.is_file()
-            && !strings::contains(path, b"node_modules")
+            && !is_in_packages(path)
             && strings::contains(source.contents(), b"fork")
         {
             named_by(path, source.contents(), &mut files);
@@ -71,35 +110,29 @@ fn named_files(bundle: &BundleV2<'_>) -> Vec<Vec<u8>> {
 impl BundleV2<'_> {
     /// Makes entry points of the files that the modules of this build may `fork()`, until a round finds no new one.
     pub(crate) fn enqueue_forked_files(&mut self) -> Result<(), crate::Error> {
+        let mut brought = Vec::new();
         loop {
-            let mut has_new = false;
+            let before = brought.len();
             for file in named_files(self) {
                 match self.enqueue_unmatched_entry_point(&file)? {
-                    EntryPointModule::New => has_new = true,
-                    EntryPointModule::Existing(index) if self.is_only_resolved(index) => {
+                    EntryPointModule::New => brought.push(file),
+                    EntryPointModule::Existing(index) if !self.is_an_entry_point(index) => {
                         let slot = self.graph.entry_points.len() as u32;
                         self.set_existing_entry_point(slot, index);
+                        brought.push(file);
                     }
                     EntryPointModule::Existing(_) | EntryPointModule::None => {}
                 }
             }
-            if !has_new {
+            if brought.len() == before {
+                say(brought);
                 return Ok(());
             }
             self.wait_for_parse();
         }
     }
 
-    /// Whether the module is no entry point and `require.resolve()` names it. Its path leads to nothing in an executable
-    /// unless it is one.
-    fn is_only_resolved(&self, index: u32) -> bool {
-        let entry_points = &self.graph.entry_points;
-        !entry_points.iter().any(|it| it.get() == index)
-            && self.graph.ast.items_import_records().iter().any(|records| {
-                records.as_slice().iter().any(|record| {
-                    record.kind == bun_ast::ImportKind::RequireResolve
-                        && record.source_index.get() == index
-                })
-            })
+    fn is_an_entry_point(&self, index: u32) -> bool {
+        self.graph.entry_points.iter().any(|it| it.get() == index)
     }
 }

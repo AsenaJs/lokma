@@ -44,6 +44,9 @@ const BEFORE_EXPRESSION: [&[u8]; 14] = [
 struct Reader<'a> {
     source: &'a [u8],
     at: usize,
+    /// The first template that did not end. From there on a backtick begins none: trying each one again would read the rest
+    /// of the text once for each.
+    unended_from: usize,
 }
 
 fn is_word(byte: u8) -> bool {
@@ -107,9 +110,16 @@ impl<'a> Reader<'a> {
 
     fn template(&mut self, depth: u8) -> Option<(Kind, &'a [u8])> {
         let start = self.at;
+        if start >= self.unended_from {
+            return None;
+        }
         self.at += 1;
         let mut kind = Kind::Text;
-        while self.at < self.source.len() {
+        loop {
+            if self.at >= self.source.len() {
+                self.unended_from = self.unended_from.min(start);
+                break;
+            }
             match self.peek(0) {
                 b'\\' => {
                     kind = Kind::Opaque;
@@ -195,6 +205,7 @@ impl<'a> Reader<'a> {
         }
         let takes_expression = match previous {
             None => true,
+            Some((Kind::Punctuator, b"}")) => self.peek(1) != b'>',
             Some((Kind::Punctuator, text)) => !matches!(text, b")" | b"]" | b"<"),
             Some((Kind::Word, text)) => BEFORE_EXPRESSION.contains(&text),
             Some(_) => false,
@@ -213,7 +224,11 @@ impl<'a> Reader<'a> {
 }
 
 pub(crate) fn tokens(source: &[u8]) -> Vec<Token<'_>> {
-    let mut reader = Reader { source, at: 0 };
+    let mut reader = Reader {
+        source,
+        at: 0,
+        unended_from: usize::MAX,
+    };
     let mut tokens: Vec<Token<'_>> = Vec::new();
     loop {
         let begins_line = reader.skip();

@@ -179,6 +179,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
         bun_bundler::lokma_keeps::keep_sources();
+        bun_bundler::lokma_forked::compile_forked_files();
     }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),
@@ -337,6 +338,7 @@ pub(crate) fn apply_api_defaults(
     let Some(compile) = compile else {
         return;
     };
+    compile.asks_for_aot = compile.aot.is_some();
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
         compile.aot_flags = flags_of_aot(&aot);
         compile.trim = aot.trim;

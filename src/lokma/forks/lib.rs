@@ -1,10 +1,12 @@
 //! Which files the text of a module hands to `fork()`. An executable that was built with `--aot` runs only what the build
 //! has put into it, and Lokma has no compiler that follows the calls, so this reads the text: the path that is written at a
 //! call of `fork()`, or as `exec` for `cluster.setupPrimary()`, together with the `cwd` of the same call. A name is followed
-//! to its initializer in the module, and a parameter of a function once to what the calls of that function give it. What
+//! to its initializer in the module, and a parameter of a function once to what each call of that function gives it. What
 //! cannot be followed names nothing.
 
 mod tokens;
+
+use std::collections::BTreeMap;
 
 use tokens::{Kind, Token, tokens};
 
@@ -18,10 +20,23 @@ pub struct Named {
 /// How many names are followed from one use.
 const DEPTH: u8 = 4;
 
+/// How many paths one expression may stand for.
+const PATHS: usize = 64;
+
 type Range = (usize, usize);
 
+/// What an expression may stand for. Empty if it cannot be followed.
+type Paths = Vec<Vec<u8>>;
+
+fn add(paths: &mut Paths, more: impl IntoIterator<Item = Vec<u8>>) {
+    for path in more {
+        if paths.len() < PATHS && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+}
+
 struct Declaration<'a> {
-    name: &'a [u8],
     at: usize,
     scope: Range,
     value: Value<'a>,
@@ -34,10 +49,15 @@ enum Value<'a> {
     Unknown,
 }
 
+/// Under each name what declares it.
+type Declarations<'a> = BTreeMap<&'a [u8], Vec<Declaration<'a>>>;
+
 struct Module<'a> {
     tokens: Vec<Token<'a>>,
     partners: Vec<usize>,
-    declarations: Vec<Declaration<'a>>,
+    declarations: Declarations<'a>,
+    /// For each name the places where it stands before a `(` and is no property.
+    calls: BTreeMap<&'a [u8], Vec<usize>>,
 }
 
 /// The paths that the calls in `source` name.
@@ -45,15 +65,10 @@ pub fn forked(source: &[u8]) -> Vec<Named> {
     let module = Module::read(source);
     let mut found = Vec::new();
     for at in 0..module.tokens.len() {
-        let call = match module.word(at) {
-            Some(b"fork") => module.fork_at(at),
-            Some(b"setupPrimary" | b"setupMaster") => module.setup_at(at),
-            _ => None,
-        };
-        if let Some(named) = call
-            && !found.contains(&named)
-        {
-            found.push(named);
+        match module.word(at) {
+            Some(b"fork") => module.fork_at(at, &mut found),
+            Some(b"setupPrimary" | b"setupMaster") => module.setup_at(at, &mut found),
+            _ => {}
         }
     }
     found
@@ -82,9 +97,18 @@ impl<'a> Module<'a> {
         let mut module = Module {
             tokens,
             partners,
-            declarations: Vec::new(),
+            declarations: BTreeMap::new(),
+            calls: BTreeMap::new(),
         };
         module.declare();
+        for at in 0..module.tokens.len() {
+            if let Some(name) = module.word(at)
+                && module.is(at + 1, b"(")
+                && !(at > 0 && module.is(at - 1, b"."))
+            {
+                module.calls.entry(name).or_default().push(at);
+            }
+        }
         module
     }
 
@@ -169,7 +193,7 @@ impl<'a> Module<'a> {
     }
 
     fn declare(&mut self) {
-        let mut declarations = Vec::new();
+        let mut declarations = BTreeMap::new();
         let mut blocks: Vec<usize> = Vec::new();
         for at in 0..self.tokens.len() {
             if self.is(at, b"{") {
@@ -190,20 +214,14 @@ impl<'a> Module<'a> {
         self.declarations = declarations;
     }
 
-    fn declare_variables(
-        &self,
-        mut at: usize,
-        scope: Range,
-        declarations: &mut Vec<Declaration<'a>>,
-    ) {
+    fn declare_variables(&self, mut at: usize, scope: Range, declarations: &mut Declarations<'a>) {
         loop {
             let mut declare = |name, at, value| {
-                declarations.push(Declaration {
-                    name,
-                    at,
-                    scope,
-                    value,
-                });
+                let declaration = Declaration { at, scope, value };
+                declarations
+                    .entry(name)
+                    .or_insert_with(Vec::new)
+                    .push(declaration);
             };
             if let Some(name) = self.word(at) {
                 let mut equals = at + 1;
@@ -239,9 +257,14 @@ impl<'a> Module<'a> {
         }
     }
 
-    fn end_of_type(&self, mut at: usize) -> usize {
+    fn end_of_type(&self, start: usize) -> usize {
+        let mut at = start;
         let mut angles = 0usize;
         while at < self.tokens.len() {
+            let is_new_line = at > start && angles == 0 && self.tokens[at].begins_line;
+            if is_new_line && self.ends_line(at - 1, at) {
+                break;
+            }
             if angles == 0
                 && (self.is(at, b"=") || self.is(at, b",") || self.is(at, b";") || self.closes(at))
             {
@@ -278,16 +301,15 @@ impl<'a> Module<'a> {
         open: usize,
         function: &'a [u8],
         scope: Range,
-        declarations: &mut Vec<Declaration<'a>>,
+        declarations: &mut Declarations<'a>,
     ) {
         for (index, (start, end)) in self.parts(open).into_iter().enumerate() {
             let mut declare = |name, at, value| {
-                declarations.push(Declaration {
-                    name,
-                    at,
-                    scope,
-                    value,
-                });
+                let declaration = Declaration { at, scope, value };
+                declarations
+                    .entry(name)
+                    .or_insert_with(Vec::new)
+                    .push(declaration);
             };
             if let Some(name) = self.word(start) {
                 declare(name, start, Value::Parameter { function, index });
@@ -301,7 +323,7 @@ impl<'a> Module<'a> {
         }
     }
 
-    fn declare_arrow(&self, arrow: usize, declarations: &mut Vec<Declaration<'a>>) {
+    fn declare_arrow(&self, arrow: usize, declarations: &mut Declarations<'a>) {
         if arrow == 0 {
             return;
         }
@@ -320,8 +342,7 @@ impl<'a> Module<'a> {
             self.declare_parameters(open, self.bound_name(open), (open, end), declarations);
         } else if let Some(name) = self.word(arrow - 1) {
             let function = self.bound_name(arrow - 1);
-            declarations.push(Declaration {
-                name,
+            declarations.entry(name).or_default().push(Declaration {
                 at: arrow - 1,
                 scope: (arrow - 1, end),
                 value: Value::Parameter { function, index: 0 },
@@ -329,7 +350,7 @@ impl<'a> Module<'a> {
         }
     }
 
-    fn declare_function(&self, open: usize, declarations: &mut Vec<Declaration<'a>>) {
+    fn declare_function(&self, open: usize, declarations: &mut Declarations<'a>) {
         let close = self.partners[open];
         if close == usize::MAX || open == 0 {
             return;
@@ -358,9 +379,8 @@ impl<'a> Module<'a> {
 
     /// What `name` stands for at `at`: of the declarations around it the innermost, and of those the last one before.
     fn declaration(&self, name: &[u8], at: usize) -> Option<&Declaration<'a>> {
-        let around = self.declarations.iter().filter(|declaration| {
-            declaration.name == name && declaration.scope.0 <= at && at < declaration.scope.1
-        });
+        let around = self.declarations.get(name)?.iter();
+        let around = around.filter(|it| it.scope.0 <= at && at < it.scope.1);
         around.min_by_key(|declaration| {
             let width = declaration.scope.1 - declaration.scope.0;
             let is_later = declaration.at > at;
@@ -380,23 +400,32 @@ impl<'a> Module<'a> {
         Some(self.parts(open))
     }
 
-    fn fork_at(&self, at: usize) -> Option<Named> {
-        let arguments = self.call_at(at)?;
-        let path = self.path(*arguments.first()?, DEPTH, true)?;
-        let folder = arguments
+    fn fork_at(&self, at: usize, found: &mut Vec<Named>) {
+        let Some(arguments) = self.call_at(at) else {
+            return;
+        };
+        let Some(&first) = arguments.first() else {
+            return;
+        };
+        let paths = self.path(first, DEPTH, true);
+        let folders = arguments
             .iter()
             .skip(1)
             .filter_map(|&options| self.object(options, DEPTH))
             .find_map(|object| self.property(object, b"cwd", at));
-        Some(Named { path, folder })
+        name_all(paths, folders, found);
     }
 
-    fn setup_at(&self, at: usize) -> Option<Named> {
-        let arguments = self.call_at(at)?;
-        let object = self.object(*arguments.first()?, DEPTH)?;
-        let path = self.property(object, b"exec", at)?;
-        let folder = self.property(object, b"cwd", at);
-        Some(Named { path, folder })
+    fn setup_at(&self, at: usize, found: &mut Vec<Named>) {
+        let Some(arguments) = self.call_at(at) else {
+            return;
+        };
+        let first = arguments.first();
+        let Some(object) = first.and_then(|&argument| self.object(argument, DEPTH)) else {
+            return;
+        };
+        let paths = self.property(object, b"exec", at).unwrap_or_default();
+        name_all(paths, self.property(object, b"cwd", at), found);
     }
 
     /// The `{` of the object that the expression is or names.
@@ -416,36 +445,44 @@ impl<'a> Module<'a> {
         }
     }
 
-    /// The path that the property `key` of the object at `open` names.
-    fn property(&self, open: usize, key: &[u8], at: usize) -> Option<Vec<u8>> {
+    /// The paths that the property `key` of the object at `open` names, if the object has it.
+    fn property(&self, open: usize, key: &[u8], at: usize) -> Option<Paths> {
         self.parts(open).into_iter().find_map(|(start, end)| {
             let is_key = self.tokens[start].text == key
                 && matches!(self.tokens[start].kind, Kind::Word | Kind::Text);
             if !is_key {
                 None
             } else if end == start + 1 {
-                self.name(key, at, DEPTH, true)
+                Some(self.name(key, at, DEPTH, true))
             } else if self.is(start + 1, b":") {
-                self.path((start + 2, end), DEPTH, true)
+                Some(self.path((start + 2, end), DEPTH, true))
             } else {
                 None
             }
         })
     }
 
-    fn name(&self, name: &[u8], at: usize, depth: u8, follows_calls: bool) -> Option<Vec<u8>> {
+    fn name(&self, name: &[u8], at: usize, depth: u8, follows_calls: bool) -> Paths {
+        let mut paths = Vec::new();
         if depth == 0 {
-            return None;
+            return paths;
         }
-        match self.declaration(name, at)?.value {
-            Value::Initializer(range) => self.path(range, depth - 1, follows_calls),
-            Value::Parameter { function, index } if follows_calls && !function.is_empty() => (0
-                ..self.tokens.len())
-                .filter(|&at| self.word(at) == Some(function) && !(at > 0 && self.is(at - 1, b".")))
-                .filter_map(|at| self.call_at(at))
-                .find_map(|arguments| self.path(*arguments.get(index)?, depth - 1, false)),
-            _ => None,
+        match self
+            .declaration(name, at)
+            .map(|declaration| declaration.value)
+        {
+            Some(Value::Initializer(range)) => return self.path(range, depth - 1, follows_calls),
+            Some(Value::Parameter { function, index }) if follows_calls => {
+                let places = self.calls.get(function).into_iter().flatten();
+                for arguments in places.filter_map(|&place| self.call_at(place)) {
+                    if let Some(&argument) = arguments.get(index) {
+                        add(&mut paths, self.path(argument, depth - 1, false));
+                    }
+                }
+            }
+            _ => {}
         }
+        paths
     }
 
     fn is_import_meta(&self, at: usize, property: &[u8]) -> bool {
@@ -456,8 +493,8 @@ impl<'a> Module<'a> {
             && self.word(at + 4) == Some(property)
     }
 
-    /// The path that an expression stands for. The folder of the module is `.`.
-    fn path(&self, (start, mut end): Range, depth: u8, follows_calls: bool) -> Option<Vec<u8>> {
+    /// The paths that an expression may stand for. The folder of the module is `.`.
+    fn path(&self, (start, mut end): Range, depth: u8, follows_calls: bool) -> Paths {
         let mut at = start;
         while at < end {
             if matches!(self.word(at), Some(b"as" | b"satisfies")) && at > start {
@@ -480,69 +517,97 @@ impl<'a> Module<'a> {
             end -= 2;
         }
         if start >= end {
-            return None;
+            return Vec::new();
         }
         if end == start + 1 {
             let token = &self.tokens[start];
             return match token.kind {
-                Kind::Text => Some(token.text.to_vec()),
-                Kind::Word if token.text == b"__dirname" => Some(b".".to_vec()),
+                Kind::Text => vec![token.text.to_vec()],
+                Kind::Word if token.text == b"__dirname" => vec![b".".to_vec()],
                 Kind::Word => self.name(token.text, start, depth, follows_calls),
-                _ => None,
+                _ => Vec::new(),
             };
         }
         if end == start + 5
             && (self.is_import_meta(start, b"dirname") || self.is_import_meta(start, b"dir"))
         {
-            return Some(b".".to_vec());
+            return vec![b".".to_vec()];
         }
         self.call(start, end, depth, follows_calls)
     }
 
-    fn call(&self, start: usize, end: usize, depth: u8, follows_calls: bool) -> Option<Vec<u8>> {
+    fn call(&self, start: usize, end: usize, depth: u8, follows_calls: bool) -> Paths {
         let is_new = self.word(start) == Some(b"new");
         let mut at = start + usize::from(is_new);
         let mut callee = Vec::new();
-        loop {
-            callee.push(self.word(at)?);
+        while let Some(word) = self.word(at) {
+            callee.push(word);
             at += 1;
             if !self.is(at, b".") {
                 break;
             }
             at += 1;
         }
-        if !self.is(at, b"(") || self.after(at) != end {
-            return None;
+        if callee.is_empty() || !self.is(at, b"(") || self.after(at) != end {
+            return Vec::new();
         }
         let arguments = self.parts(at);
         let value = |range: Range| self.path(range, depth, follows_calls);
-        let first = *arguments.first()?;
+        let Some(&first) = arguments.first() else {
+            return Vec::new();
+        };
         if is_new {
             let is_beside_module = arguments.len() == 2
                 && arguments[1].1 == arguments[1].0 + 5
                 && self.is_import_meta(arguments[1].0, b"url");
-            return (callee == [&b"URL"[..]] && is_beside_module)
-                .then(|| value(first))
-                .flatten();
+            return match callee == [&b"URL"[..]] && is_beside_module {
+                true => value(first),
+                false => Vec::new(),
+            };
         }
         match callee.as_slice() {
             [b"import", b"meta", b"resolve"] | [b"require", b"resolve"] => value(first),
             [.., b"fileURLToPath" | b"pathToFileURL"] => value(first),
             [.., joins @ (b"join" | b"resolve")] => {
-                let mut joined: Vec<u8> = Vec::new();
-                for range in arguments {
-                    let part = value(range)?;
-                    let restarts = *joins == b"resolve".as_slice() && part.starts_with(b"/");
-                    if joined.is_empty() || restarts {
-                        joined = part;
-                        continue;
+                let restarts = *joins == b"resolve".as_slice();
+                let mut joined = value(first);
+                for &range in &arguments[1..] {
+                    let parts = value(range);
+                    let mut longer = Vec::new();
+                    for head in &joined {
+                        let after_head = parts.iter().map(|part| join(head, part, restarts));
+                        add(&mut longer, after_head);
                     }
-                    joined.push(b'/');
-                    joined.extend_from_slice(part.strip_prefix(b"/").unwrap_or(&part));
+                    joined = longer;
                 }
-                (!joined.is_empty()).then_some(joined)
+                joined
             }
-            _ => None,
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn join(head: &[u8], part: &[u8], restarts: bool) -> Vec<u8> {
+    if restarts && part.starts_with(b"/") {
+        return part.to_vec();
+    }
+    [head, b"/", part.strip_prefix(b"/").unwrap_or(part)].concat()
+}
+
+fn name_all(paths: Paths, folders: Option<Paths>, found: &mut Vec<Named>) {
+    let folders: Vec<Option<Vec<u8>>> = match folders {
+        Some(folders) if !folders.is_empty() => folders.into_iter().map(Some).collect(),
+        _ => vec![None],
+    };
+    for path in paths {
+        for folder in &folders {
+            let named = Named {
+                path: path.clone(),
+                folder: folder.clone(),
+            };
+            if !found.contains(&named) {
+                found.push(named);
+            }
         }
     }
 }

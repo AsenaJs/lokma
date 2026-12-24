@@ -20,11 +20,6 @@ pub fn keep_sources() {
     KEEPS_SOURCES.store(true, Ordering::Relaxed);
 }
 
-/// Whether this is a build that `keep_sources` was called for.
-pub(crate) fn keeps_sources() -> bool {
-    KEEPS_SOURCES.load(Ordering::Relaxed)
-}
-
 /// Notes every file that the program was read from, if a build of this process keeps them.
 pub(crate) fn note_sources(c: &LinkerContext) {
     if !KEEPS_SOURCES.load(Ordering::Relaxed) || !c.options.compile_mode.is_executable() {

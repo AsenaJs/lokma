@@ -467,7 +467,7 @@ impl JSBundleCompletionTask {
         };
 
         let full_outfile_path = executable_path(config, compile_options);
-        if !compile_options.aot_flags.is_empty()
+        if compile_options.asks_for_aot
             && let Some(refusal) = crate::cli::lokma_compile::refusal_to_replace(
                 &full_outfile_path,
                 config.entry_points.keys().iter().map(|path| &path[..]),

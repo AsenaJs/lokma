@@ -17,7 +17,7 @@ describe.concurrent("the files that fork() names in an executable", () => {
     ["build", "--compile", "--aot"],
     ["compile"],
   ])(
-    "are the ones that reach a call, not every string of the module (%s %s %s)",
+    "are the ones that reach a call, not every string of the module (%s)",
     async (...build: string[]) => {
       using dir = tempDir("lokma-forked-files", {
         "src/app.ts": `import { fork } from "node:child_process";
@@ -42,8 +42,45 @@ child.on("exit", code => console.log("exit", code, configs.length));
       });
       const bytes = Buffer.from(await Bun.file(executable).arrayBuffer());
       expect(marks.filter(mark => bytes.includes(mark))).toEqual([]);
+      const asked = build.includes("--aot");
+      expect(built.stdout.match(/^fork: .*$/gm)).toEqual(asked ? ["fork: compiled in ./child.ts"] : null);
+      if (!asked) return;
       expect(await run([executable], String(dir))).toEqual({
         stdout: "child ran\nexit 0 5\n",
+        stderr: "",
+        exitCode: 0,
+      });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a file that the program imports and forks is started as its own, also below a folder like node_modules_demo",
+    async () => {
+      using dir = tempDir("lokma-forked-imported", {
+        "node_modules_demo/app.ts": `import { fork } from "node:child_process";
+import { word } from "./worker.ts";
+if (process.env.IS_CHILD) process.exit(7);
+const child = fork(new URL("./worker.ts", import.meta.url), [], { env: { ...process.env, IS_CHILD: "1" } });
+child.on("exit", code => console.log(word, "exit", code));
+`,
+        "node_modules_demo/worker.ts": `export const word = "imported";
+if (process.env.IS_CHILD) {
+  console.log("worker");
+  process.disconnect();
+}
+`,
+      });
+      const source = join(String(dir), "node_modules_demo");
+      const executable = join(String(dir), "app");
+      const built = await run([bunExe(), "build", "--compile", "--aot", "./app.ts", "--outfile", executable], source);
+      expect({ exitCode: built.exitCode, errors: built.stderr.match(/^error.*$/gm) }).toEqual({
+        exitCode: 0,
+        errors: null,
+      });
+      expect(built.stdout.match(/^fork: .*$/gm)).toEqual(["fork: compiled in ./worker.ts"]);
+      expect(await run([executable], String(dir))).toEqual({
+        stdout: "worker\nimported exit 0\n",
         stderr: "",
         exitCode: 0,
       });
@@ -83,9 +120,9 @@ import { word } from "./word";
 console.log(word, typeof helper);
 `,
         "word.ts": `export const word = "app";\n`,
-        "build.ts": `const one = async (entry: string, outfile: string) => {
+        "build.ts": `const one = async (entry: string, outfile: string, aot: unknown = true) => {
   try {
-    await Bun.build({ entrypoints: [entry], compile: { outfile, aot: true } } as any);
+    await Bun.build({ entrypoints: [entry], compile: { outfile, aot } } as any);
     console.log("built", outfile);
   } catch (error) {
     console.log(error.errors.map(it => it.message.replaceAll(process.cwd() + "/", "")).join());
@@ -96,6 +133,7 @@ await one("./app.ts", "./dist/app");
 await one("./helper.ts", "./dist/helper");
 await one("./helper.ts", "./helper.ts");
 await one("./app.ts", "./word.ts");
+await one("./app.ts", "./word.ts", { allowCodeFromDisk: true });
 `,
       });
       const choose = "Choose another path with compile.outfile\n";
@@ -104,7 +142,7 @@ await one("./app.ts", "./word.ts");
         stdout:
           "built ./dist/helper\nbuilt ./dist/app\nbuilt ./dist/helper\n" +
           `the executable would overwrite helper.ts, which is an entry point. ${choose}` +
-          `the executable would overwrite word.ts, which is part of the program. ${choose}`,
+          `the executable would overwrite word.ts, which is part of the program. ${choose}`.repeat(2),
         exitCode: 0,
       });
       expect(await Bun.file(join(String(dir), "word.ts")).text()).toBe(`export const word = "app";\n`);

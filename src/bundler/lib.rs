@@ -168,7 +168,7 @@ pub mod bytecode_order;
 pub mod entry_point_globs;
 pub(crate) mod input_source_map;
 pub(crate) mod legal_comments;
-mod lokma_forked;
+pub mod lokma_forked;
 pub mod lokma_keeps;
 pub(crate) mod no_bundle;
 pub(crate) mod overwrite;

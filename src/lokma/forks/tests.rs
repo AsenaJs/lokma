@@ -158,3 +158,27 @@ fn text_that_is_no_code_does_not_hide_the_call() {
         assert_eq!(named(text), path("./kid.js"), "{text}");
     }
 }
+
+#[test]
+fn every_call_of_a_function_that_forks() {
+    let both = vec![("./a.js".to_owned(), None), ("./b.js".to_owned(), None)];
+    let text = r#"const start = file => fork(file); start("./a.js"); start("./b.js")"#;
+    assert_eq!(named(text), both);
+    let joined =
+        r#"function start(name) { fork(path.join(__dirname, name)) } start("a.js"); start("b.js")"#;
+    assert_eq!(named(joined), both);
+    let unknown = r#"const start = file => fork(file); start(name); start("./b.js")"#;
+    assert_eq!(named(unknown), path("./b.js"));
+    let folders = r#"const start = cwd => fork("w.js", { cwd }); start("a"); start("b")"#;
+    let expected = [below("w.js", "a"), below("w.js", "b")].concat();
+    assert_eq!(named(folders), expected);
+}
+
+#[test]
+fn a_template_that_never_ends_is_tried_once() {
+    let mut text = "fork(\"./kid.js\");\nif (a) /`/.test(b);\n".to_owned();
+    text.push_str(&"x(`a${b(`c${d}`)}e`);\n".repeat(20_000));
+    assert_eq!(named(&text), path("./kid.js"));
+    let open = "fork(\"./kid.js\");\n".to_owned() + &"`a${".repeat(20_000);
+    assert_eq!(named(&open), path("./kid.js"));
+}
