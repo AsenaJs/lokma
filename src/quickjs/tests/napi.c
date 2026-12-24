@@ -388,6 +388,47 @@ static void no_string_outlives_the_instance_data(void)
     CHECK(!strcmp(end_log, "ewbio"));
 }
 
+static void count_in_instance_data(napi_env env, void *data, void *hint)
+{
+    int *ended;
+    napi_get_instance_data(env, (void **)&ended);
+    ++*ended;
+}
+
+static void count_in_data(napi_env env, void *data, void *hint)
+{
+    ++*(int *)data;
+}
+
+/// At the end of a worker Bun calls the finalizer of an external that is still held only for a module of the experimental version. The instance data
+/// is gone by then, and the finalizer of an ordinary addon counts on it.
+static void finalizes_the_externals_of_a_worker_that_ends(void)
+{
+    static const struct { int version, ended; napi_finalize finalize; } modules[] = {
+        { NAPI_VERSION_OF_PLAIN_MODULE, 0, count_in_instance_data }, { NAPI_VERSION_EXPERIMENTAL, 1, count_in_data },
+    };
+    for (size_t i = 0; i < countof(modules); i++) {
+        const napi_module module = { .nm_version = modules[i].version, .nm_modname = "ends" };
+        napi_env env = napi_env_new(ctx, &module, "");
+        int ended = 0;
+        JSValue held = napi_external_new(ctx, env, &ended, modules[i].finalize, NULL);
+        napi_env_finalize_externals(env);
+        CHECK(ended == 0);
+        is_main_thread = false;
+        napi_env_finalize_externals(env);
+        CHECK(ended == modules[i].ended);
+        is_main_thread = true;
+        CHECK(napi_set_instance_data(env, &ended, NULL, NULL) == napi_ok);
+        size_t mark = lk_scope_open(runtime);
+        JS_FreeValue(ctx, held);
+        lk_settle(runtime, mark);
+        lk_scope_close(runtime, mark);
+        run_queued();
+        CHECK(ended == 1);
+        CHECK(napi_set_instance_data(env, NULL, NULL, NULL) == napi_ok);
+    }
+}
+
 static void runs_hooks_and_finalizers_at_the_end(void)
 {
     void *library = dlopen(NAPI_TEST_ADDON, RTLD_LAZY | RTLD_NOLOAD);
@@ -425,4 +466,5 @@ RUN_TESTS(
     { "shares memory of the addon without a copy", shares_memory_of_the_addon_without_a_copy },
     { "makes strings over memory of the addon", makes_strings_over_memory_of_the_addon },
     { "no string outlives the instance data", no_string_outlives_the_instance_data },
+    { "finalizes the externals of a worker that ends", finalizes_the_externals_of_a_worker_that_ends },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })

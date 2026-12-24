@@ -330,11 +330,6 @@ impl AbortSignal {
         }
     }
 
-    /// A timeout that has yet to fire: a JS object made later says all that this one says.
-    pub fn is_waiting_for_timeout(&self) -> bool {
-        !self.aborted() && (self.links.get()).is_some_and(|it| it.timeout.borrow().is_some())
-    }
-
     /// Its JS object, if it has one. That object is what holds `reason` and the stores of a timeout.
     pub fn existing_object(&self, global: &JSGlobalObject) -> Option<JSValue> {
         let heap = JsHeap::from_global(global);

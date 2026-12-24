@@ -951,11 +951,34 @@ static void napi_env_release(napi_env env)
     napi_env_deref(env);
 }
 
+bool Bun__isMainThreadVM(void);
+
+/// A worker's engine ends: the externals of a module of the experimental version that no collection reached get their finalizer now, as when Bun
+/// destroys a worker's heap. The worker takes no more work, so what a finalizer queues is refused. Those of any other module are queued there and
+/// never run: its finalizers may use the data of the environment, which is gone already.
+static void napi_env_finalize_externals(napi_env env)
+{
+    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL)
+        return;
+    while (!list_empty(&env->externals) && !Bun__isMainThreadVM()) {
+        NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
+        list_del(&external->link);
+        init_list_head(&external->link);
+        napi_finalize callback = external->callback;
+        external->callback = NULL;
+        napi_env_call_finalizer(env, callback, external->data, external->hint);
+        napi_discard_exception(env->ctx);
+    }
+}
+
 static void napi_state_release(JSRuntime *rt, void *opaque)
 {
     NapiState *state = opaque;
     if (!state->is_ready)
         return;
+    struct list_head *el;
+    list_for_each(el, &state->envs)
+        napi_env_finalize_externals(list_entry(el, struct NapiEnv, link));
     while (state->scope_count) {
         NapiScope scope = state->scopes[--state->scope_count];
         if (scope.has_escaped)
@@ -1215,8 +1238,6 @@ static void napi_env_finalize_waiting_strings(napi_env env)
     } while (found);
 }
 
-bool Bun__isMainThreadVM(void);
-
 void NapiEnv__runFinalizers(void *opaque)
 {
     napi_env env = opaque;
@@ -1233,15 +1254,6 @@ void NapiEnv__runFinalizers(void *opaque)
         void *hint = bound->hint;
         napi_bound_remove(bound);
         napi_env_call_finalizer(env, function, data, hint);
-        napi_discard_exception(env->ctx);
-    }
-    while (!Bun__isMainThreadVM() && !list_empty(&env->externals)) {
-        NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
-        list_del(&external->link);
-        init_list_head(&external->link);
-        napi_finalize callback = external->callback;
-        external->callback = NULL;
-        napi_env_call_finalizer(env, callback, external->data, external->hint);
         napi_discard_exception(env->ctx);
     }
     napi_env_finalize_waiting_strings(env);
