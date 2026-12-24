@@ -46,6 +46,9 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     if !has_node {
         words.push([b"p:", name].concat());
         words.push([b"p:", name, b".*"].concat());
+        if name == b"process" {
+            words.push([b"p:", crate::words::TAKES_HANDLES].concat());
+        }
         if identifiers(name).next() == Some(name) {
             words.extend([&b"g:"[..], b"n:"].map(|prefix| [prefix, name].concat()));
         }
@@ -196,6 +199,7 @@ mod tests {
             "p:Bun.serve",
             "p:Bun.*",
             "p:process.channel",
+            "p:process.channel.handle",
             "p:console.*",
             "i:fs",
             "i:*",
@@ -203,6 +207,7 @@ mod tests {
             "w:serve",
         ]);
         let keep = |name: &str| words_to_keep(&rules, name.as_bytes());
+        assert_eq!(keep("process"), Some(vec![b"p:process.channel.handle".to_vec()]));
         for name in [
             "fetch",
             "Bun",

@@ -29,3 +29,13 @@ Rules for a case: it ends by itself within ten seconds, needs no network but its
 **Addresses:** a program with `sql`, `Bun.SQL` or Redis sets an address of its own that leads to a server of the case or nowhere. Without one it goes to the default address and reaches the databases of whoever runs it.
 
 `F/exit-3/` and `F/exit-4/` are `signal-exit` 3.0.7 and 4.1.0 without their comments, each with its licence: how libraries listen to signals.
+
+## Sizes
+
+Every report of a linked build has the table of `sizes.py`: ten small programs, one for each thing that nearly every program uses, beside the build before.
+
+```sh
+python3 src/lokma/cut/programs/sizes.py <lokma binary> --before <the binary before, or its table> --tsv <table for the next>
+```
+
+It ends with 1 when one of them has grown by more than 50,000 bytes. `hello` alone does not show it: a rule that brought `node:util`'s printer to every program with a timer left `hello` as it was and cost the others 1.5 MB.

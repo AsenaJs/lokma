@@ -57,3 +57,14 @@ serve-option-56	t56.ts	-	82	same	P3
 serve-option-57	t57.ts	-	82	same	P3
 serve-option-58	t58.ts	-	82	same	P3
 serve-option-59	t59.ts	-	82	same	P3
+warning-of-the-program	t65.ts	told.ts	102	same	P2
+warning-with-an-object-as-detail	t66.ts	told.ts	102	same	P2
+warning-with-an-object-as-option	t67.ts	told.ts	102	same	P2
+warning-for-too-many-listeners	t68.ts	told.ts	102	same	P2
+warning-for-too-many-listeners-of-process	t69.ts	told.ts	102	same	P2
+rejection-that-nobody-handles	t70.ts	told.ts	102	same	P2
+rejection-with-an-object	t71.ts	told.ts	102	same	P2
+rejection-that-the-program-handles	t72.ts	told.ts	102	same	P2
+warning-for-a-timer	t73.ts	told.ts	102	same	P2
+warning-that-the-program-hears	t74.ts	told.ts	102	same	P2
+listeners-of-an-abort-signal	t75.ts	told.ts	102	same	P2

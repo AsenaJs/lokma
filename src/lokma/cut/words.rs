@@ -90,8 +90,10 @@ const OPENS_CHANNEL: [&[u8]; 3] = [
     b"p:process.connected",
     b"p:process.disconnect",
 ];
-/// What the reader reports for a listener that takes a socket or a server from the parent (`uses.c`).
-const TAKES_HANDLES: &[u8] = b"process.channel.handle";
+/// What the reader reports for a listener that takes a socket or a server from the parent (`uses.c`). A program that holds
+/// `process` as a whole can have such a listener. A built-in module that does has none, so `cut-rules.ts` does not take
+/// `p:process.*` for this word.
+pub(crate) const TAKES_HANDLES: &[u8] = b"process.channel.handle";
 /// The events that make a child process open the channel to its parent.
 const CHANNEL_EVENTS: [&[u8]; 3] = [b"message", b"disconnect", b"internalMessage"];
 
@@ -522,6 +524,9 @@ impl Words {
             _ if HOLDERS.contains(&path) => {
                 self.add(b"g:", path);
                 self.add(b"p:", &[path, b".*"].concat());
+                if path == b"process" {
+                    self.add(b"p:", TAKES_HANDLES);
+                }
             }
             _ => self.add_path(path, true),
         }
@@ -854,6 +859,9 @@ mod tests {
         let word = "p:process.channel.handle";
         assert!(says(&words(&[(PATH, "process.channel.handle")]), word));
         assert!(!says(&words(&[(PATH, "process.channel")]), word));
+        assert!(says(&words(&[(ALL_OF, "process")]), word));
+        assert!(says(&words(&[(ALL_OF, "")]), word));
+        assert!(!says(&words(&[(ALL_OF, "Bun")]), word));
         assert!(include_str!("conditions.txt").contains(word));
     }
 

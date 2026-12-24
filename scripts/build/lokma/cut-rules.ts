@@ -1024,8 +1024,13 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
 const containers =
   /^((core::option::Option|alloc::boxed::Box|alloc::rcs::(rc::Rc|arc::Arc)|bun_ptr::[a-z_:]+[A-Za-z]+|alloc::vec::Vec)<)+/;
 
-/** `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. */
+/**
+ * `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. Not for a word
+ * such as `p:process.channel.handle`, which names no member: `words.rs` gives it to a program that holds all of `process`,
+ * and a built-in module that does, as `node:worker_threads`, would bring `node:net` to every Worker.
+ */
 function allOf(word: string): string[] {
+  if (/^p:\w+\.\w+\./.test(word)) return [];
   const path = /^(p:\w+\.|g:|i:|n:)/.exec(word)?.[1];
   return path === undefined ? [] : [path + "*"];
 }

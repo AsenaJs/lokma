@@ -191,16 +191,17 @@ class Runner:
             given = [word.removeprefix(prefix) for word in shlex.split(case.flags) if word.startswith(prefix)]
             command = [self.bun, "--no-install", *given, "./" + case.program]
             if case.driver != "-":
-                command = [self.bun, "--no-install", "./" + case.driver, *self.started_by(source, case)]
+                command = [self.bun, "--no-install", "./" + case.driver, *self.started_by(source, case, given)]
             self.stock_answers[key] = self.limited(command, source, RUN_SECONDS, {"TMPDIR": str(folder / "tmp")})
         return self.stock_answers[key]
 
-    def started_by(self, source, case):
+    def started_by(self, source, case, given):
         """What the driver is given to start the source with. One that passes all its arguments on to `spawn` gets a
-        whole command. The others get the one path, and see by its ending that it is not a built program."""
+        whole command, with the options that the case gives the built program. The others get the one path, and see by its
+        ending that it is not a built program."""
         program = str(source / case.program)
         if "argv.slice(2)" in (source / case.driver).read_text(errors="replace"):
-            return [self.bun, "--no-install", "run", program]
+            return [self.bun, "--no-install", *given, "run", program]
         return [program]
 
     def answers(self, case, folder):

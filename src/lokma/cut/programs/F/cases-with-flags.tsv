@@ -2,3 +2,6 @@ name	program	driver	line	expected	finding	flags
 zlib-iter-packs	t34.ts	-	106	same	P3	--compile-exec-argv=--experimental-stream-iter
 zlib-iter-names	t35.ts	-	-	same	P2	--compile-exec-argv=--experimental-stream-iter
 preconnect	t36.ts	servers.ts	83	same	-	--compile-exec-argv=--fetch-preconnect=http://127.0.0.1:1
+rejection-as-a-warning	t70.ts	told.ts	102	same	P2	--compile-exec-argv=--unhandled-rejections=warn
+rejection-as-a-warning-with-an-object	t71.ts	told.ts	102	same	P2	--compile-exec-argv=--unhandled-rejections=warn
+warning-with-its-trace	t65.ts	told.ts	102	same	P2	--compile-exec-argv=--trace-warnings
