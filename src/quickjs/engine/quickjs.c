@@ -20481,59 +20481,69 @@ static inline JSObject *js_closure_in(JSValueConst v)
     return p && js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode && p->u.func.var_refs ? p : NULL;
 }
 
+/// Takes off, or puts back, what a function counts of the variables that are marked.
+static inline void js_count_marked(const JSObject *p, int change)
+{
+    for (int i = 0; i < p->u.func.function_bytecode->closure_var_count; i++) {
+        JSVarRef *var_ref = p->u.func.var_refs[i];
+        if (var_ref && JS_GC_MARK(var_ref))
+            JS_REF_COUNT(var_ref) += change;
+    }
+}
+
 /// Whether nobody can reach the captured variables of `sf` when it has returned. Every count of them comes from
 /// functions that lie in the variables of this frame and nowhere else. `at` to `end` are the values that the frame counts, a function may lie in several
 /// of them. The counts tell the truth here: only functions made in the call can hold these variables, all that ran have ended, and what machine code
 /// lends without a count belongs to calls that still run. All counts are as before afterwards. While the engine lets go of something else the answer is
-/// no, because what dies then only dies when the frame is gone.
-static no_inline bool js_is_left_alone(JSRuntime *rt, JSStackFrame *sf, const JSValue *at, const JSValue *end)
+/// no, because what dies then only dies when the frame is gone. With more than JS_MOST_ASKED functions or variables it is no as well, and the collector
+/// does it.
+static no_inline bool js_is_left_alone(const JSRuntime *rt, const JSStackFrame *sf, const JSValue *at, const JSValue *end)
 {
+    enum { JS_MOST_ASKED = 96 };
+    JSObject *functions[JS_MOST_ASKED];
+    JSVarRef *variables[JS_MOST_ASKED];
+    int function_count = 0, variable_count = 0, i;
     bool is_dead = true;
-    const JSValue *v;
-    int i, k;
 
-    while (at < end && !js_closure_in(*at))
-        at++;
-    if (at == end || rt->gc_phase != JS_GC_PHASE_NONE)
+    if (unlikely(rt->gc_phase != JS_GC_PHASE_NONE))
         return false;
-    for (i = 0; i < sf->var_ref_count; i++)
-        if (sf->var_refs[i])
-            JS_GC_MARK(sf->var_refs[i]) = 1;
-    for (v = at; v < end; v++) {
-        JSObject *p = js_closure_in(*v);
-        if (p)
-            JS_REF_COUNT_DEC(p);
-    }
-    for (v = at; v < end; v++) {
-        JSObject *p = js_closure_in(*v);
-        if (!p || JS_REF_COUNT(p) != 0 || JS_GC_MARK(p))
-            continue;
-        JS_GC_MARK(p) = 1;
-        for (k = 0; k < p->u.func.function_bytecode->closure_var_count; k++) {
-            JSVarRef *var_ref = p->u.func.var_refs[k];
-            if (var_ref && JS_GC_MARK(var_ref))
-                JS_REF_COUNT_DEC(var_ref);
-        }
-    }
-    for (i = 0; i < sf->var_ref_count && is_dead; i++)
-        is_dead = !sf->var_refs[i] || JS_REF_COUNT(sf->var_refs[i]) == 0;
-    for (v = at; v < end; v++) {
-        JSObject *p = js_closure_in(*v);
+    for (; at < end; at++) {
+        JSObject *p = js_closure_in(*at);
         if (!p)
             continue;
-        JS_REF_COUNT_INC(p);
-        if (!JS_GC_MARK(p))
+        if (unlikely(function_count == JS_MOST_ASKED))
+            return false;
+        functions[function_count++] = p;
+    }
+    for (i = 0; i < sf->var_ref_count; i++) {
+        JSVarRef *var_ref = sf->var_refs[i];
+        if (!var_ref)
             continue;
-        JS_GC_MARK(p) = 0;
-        for (k = 0; k < p->u.func.function_bytecode->closure_var_count; k++) {
-            JSVarRef *var_ref = p->u.func.var_refs[k];
-            if (var_ref && JS_GC_MARK(var_ref))
-                JS_REF_COUNT_INC(var_ref);
+        if (JS_REF_COUNT(var_ref) > function_count || unlikely(variable_count == JS_MOST_ASKED))
+            return false;
+        variables[variable_count++] = var_ref;
+    }
+    for (i = 0; i < variable_count; i++)
+        JS_GC_MARK(variables[i]) = 1;
+    for (i = 0; i < function_count; i++)
+        JS_REF_COUNT(functions[i])--;
+    for (i = 0; i < function_count; i++) {
+        if (JS_REF_COUNT(functions[i]) == 0 && !JS_GC_MARK(functions[i])) {
+            JS_GC_MARK(functions[i]) = 1;
+            js_count_marked(functions[i], -1);
         }
     }
-    for (i = 0; i < sf->var_ref_count; i++)
-        if (sf->var_refs[i])
-            JS_GC_MARK(sf->var_refs[i]) = 0;
+    for (i = 0; i < variable_count && is_dead; i++)
+        is_dead = JS_REF_COUNT(variables[i]) == 0;
+    for (i = 0; i < function_count; i++) {
+        JS_REF_COUNT(functions[i])++;
+        if (JS_GC_MARK(functions[i])) {
+            JS_GC_MARK(functions[i]) = 0;
+            js_count_marked(functions[i], 1);
+        }
+    }
+    for (i = 0; i < variable_count; i++)
+        JS_GC_MARK(variables[i]) = 0;
     return is_dead;
 }
 

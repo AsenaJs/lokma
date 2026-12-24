@@ -57,6 +57,7 @@ static const Case dying[] = {
     { "an error that is caught", "n => { const m = mark(); function a() { if (m) throw new Error(b.name); } function b() { return a; } try { a(); } catch (error) { return error.message === 'b'; } }" },
     { "functions in functions", "n => { const m = mark(); function a() { const k = mark(); function c() { return b() && k && d.name; } function d() { return c; } return c() === 'd'; } function b() { return a && m; } return a(); }" },
     { "a constructor", "n => { class A { constructor() { const m = mark(); const a = () => b, b = () => a && m; this.v = !!a()(); } } return new A().v; }" },
+    { "one that another call of the same function has made", "n => { const m = mark(); const make = (k, given) => { function a() { return b() + k; } function b() { return given ? 1 : 0; } return k ? make(0, a) : a() + given(); }; return make(n) === n + 1 && !!m; }" },
     { "a loop", "n => { const m = mark(); let s = 0; const a = i => i ? b(i) : 1, b = i => a(i - 1); for (let i = 0; i < 5; i++) s += a(i); return s === 5 && !!m; }" },
 };
 
@@ -90,6 +91,17 @@ static void what_nobody_holds_dies_at_the_return(void)
         JS_RunGC(rt);
         CHECK(alive == 0);
     }
+}
+
+/// More functions or variables than are asked for: the collector takes them, as before.
+static void too_many_wait(void)
+{
+    prepare();
+    js("globalThis.many = Function('mark', 'n', 'const m = mark(); ' + Array.from({ length: 120 }, (_, i) => `function f${i}() { return n > 0 ? f${(i + 1) % 120} : m; }`).join(' ') + ' return typeof f0();'); undefined");
+    CHECK(holds("(() => { for (let n = 1; n < 60; n++) if (many(mark, n) !== 'function') return false; return alive() <= 59; })()"));
+    js("delete globalThis.many; undefined");
+    JS_RunGC(rt);
+    CHECK(alive == 0);
 }
 
 static void what_is_held_lives(void)
@@ -155,6 +167,7 @@ static void no_memory_in_the_middle(void)
 RUN_TESTS(
     { "what nobody holds dies at the return", what_nobody_holds_dies_at_the_return },
     { "what is held lives", what_is_held_lives },
+    { "too many wait", too_many_wait },
     { "a ring beside one that lives waits", a_ring_beside_one_that_lives_waits },
     { "no memory in the middle", no_memory_in_the_middle }
 )
