@@ -35,7 +35,7 @@ async function said(files: Record<string, string>, steps: string) {
 
 describe.concurrent("an executable of Bun.build with aot never replaces a file of its own program", () => {
   test(
-    "an entry point, an imported file and an embedded file are kept",
+    "an entry point, an imported file, an embedded file and a file of an asset folder are kept",
     async () => {
       const files = {
         "app.ts": `import { word } from "./word";
@@ -44,19 +44,19 @@ console.log(word, data);
 `,
         "word.ts": `export const word = "app";\n`,
         "data.bin": "data",
-        "asset.txt": "asset",
+        "client/asset.txt": "asset",
       };
       const result = await said(
         files,
         `console.log(await one(["./app.ts"], "./app.ts"));
 console.log(await one(["./app.ts"], "./word.ts"));
 console.log(await one(["./app.ts"], "./data.bin"));
-console.log(await one(["./app.ts"], "./asset.txt", { assets: ["./asset.txt"] }));
+console.log(await one(["./app.ts"], "./client/asset.txt", { assets: ["./client"] }));
 console.log(await one(["./app.ts"], "./word.ts", {}, { allowCodeFromDisk: true }));
 `,
       );
       expect(result).toEqual({
-        said: [entry("app.ts"), part("word.ts"), part("data.bin"), part("asset.txt"), part("word.ts")],
+        said: [entry("app.ts"), part("word.ts"), part("data.bin"), part("client/asset.txt"), part("word.ts")],
         stderr: "",
         exitCode: 0,
         kept: files,

@@ -67,6 +67,20 @@ pub fn is_one_of<'a>(outfile: &[u8], mut sources: impl Iterator<Item = &'a [u8]>
     })
 }
 
+/// Whether an executable at `outfile` would replace a file below one of `folders`.
+pub fn is_below_one_of<'a>(outfile: &[u8], mut folders: impl Iterator<Item = &'a [u8]>) -> bool {
+    let is_regular_file = bun_sys::lstat(&bun_paths::Path::from(outfile))
+        .is_ok_and(|stat| bun_sys::S::ISREG(stat.st_mode as _));
+    let Some(replaced) = real_path(outfile).filter(|_| is_regular_file) else {
+        return false;
+    };
+    folders.any(|folder| {
+        real_path(folder)
+            .and_then(|folder| replaced.strip_prefix(folder.as_slice()).map(<[u8]>::to_vec))
+            .is_some_and(|below| below.starts_with(b"/"))
+    })
+}
+
 fn real_path(path: &[u8]) -> Option<Vec<u8>> {
     let mut buffer = bun_paths::path_buffer_pool::get();
     let found = bun_sys::realpath(&bun_paths::Path::from(path), &mut buffer).ok()?;

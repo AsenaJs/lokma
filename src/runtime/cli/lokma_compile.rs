@@ -131,8 +131,8 @@ pub(crate) fn note_own_files(config: &Config, bundle: &BundleV2<'_>) {
     }
 }
 
-/// The failure of a `Bun.build` whose executable at `outfile` would replace a file of its program. `output_files`: what
-/// the executable is made of, the files of `compile.assets` among them.
+/// The failure of a `Bun.build` whose executable at `outfile` would replace a file of its program: one that the build
+/// read, or one of a folder of `compile.assets`.
 pub(crate) fn refusal_to_replace(
     config: &Config,
     outfile: &[u8],
@@ -149,11 +149,14 @@ pub(crate) fn refusal_to_replace(
         written,
         entry_points.map(|file| &*file.src_path),
     );
-    let embedded = output_files.iter().map(|file| &*file.src_path);
-    let sources = read.iter().map(|path| &**path).chain(embedded);
+    let sources = read.iter().map(|path| &**path);
+    let assets = compile.assets.iter().map(|path| &**path);
     let failure = match checked {
         Err(failure) => failure,
-        Ok(()) if bun_bundler::lokma_keeps::is_one_of(outfile, sources) => {
+        Ok(())
+            if bun_bundler::lokma_keeps::is_one_of(outfile, sources)
+                || bun_bundler::lokma_keeps::is_below_one_of(outfile, assets) =>
+        {
             let outfile = outfile.to_vec();
             CompileFailure::OverwritesSource { outfile }
         }
