@@ -1545,6 +1545,26 @@ static no_inline int t2_far_literal(JSContext *ctx, JSValue *to, T2IC *ic)
     *to = v;
     return 0;
 }
+/// The object of a literal, which takes `values` over. The place keeps the shape that the names lead to.
+static no_inline int t2_far_object_from(JSContext *ctx, const JSValue *values, JSValue *to, T2IC *ic)
+{
+    JSShape *shape = ic->way.shape;
+    JSValue v;
+    if (likely(shape != NULL) && likely(shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))) {
+        v = js_new_object_of_values(ctx, shape, values);
+    } else {
+        v = js_object_from(ctx, ic->pc, ic->way.offset, values);
+        if (!shape && !JS_IsException(v)) {
+            shape = JS_VALUE_GET_OBJ(v)->shape;
+            if (shape->is_hashed && (uint32_t)shape->prop_count == ic->way.offset)
+                ic->way.shape = js_dup_shape(shape);
+        }
+    }
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    *to = v;
+    return 0;
+}
 static no_inline void t2_raise(JSContext *ctx, JSStackFrame *sf, JSValue v, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
@@ -1618,7 +1638,7 @@ HELPER(array_from)
     int n = get_u16(pc + 1);
     JSValue v;
     AFTER(2);
-    v = JS_NewArrayFrom(ctx, n, sp - n);
+    v = js_new_array_of_values(ctx, n, sp - n);
     if (FAILED(v)) {
         for (int i = 0; i < n; i++)
             sp[-1 - i] = JS_UNDEFINED;

@@ -1,0 +1,15 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12095,6 +12095,12 @@
+             uint32_t idx;
+             if (JS_AtomIsArrayIndex(ctx, &idx, atom) &&
+                 idx < p->u.array.count) {
++                if (p->class_id == JS_CLASS_ARRAY && idx == p->u.array.count - 1) {
++                    JSValue last = p->u.array.u.values[idx];
++                    p->u.array.count = idx;
++                    JS_FreeValue(ctx, last);
++                    return true;
++                }
+                 if (p->class_id == JS_CLASS_ARRAY ||
+                     p->class_id == JS_CLASS_ARGUMENTS ||
+                     p->class_id == JS_CLASS_MAPPED_ARGUMENTS) {

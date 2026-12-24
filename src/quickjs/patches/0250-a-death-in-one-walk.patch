@@ -1,0 +1,412 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1302,21 +1302,23 @@
+        JSShape.hash is not valid */
+     uint32_t is_hashed : 1;
+     // copy of JSRuntime.prop_hash_seed; a lookup has no runtime at hand
+     uint32_t prop_hash_seed : 31;
+     uint32_t hash; /* current hash value */
+     uint32_t prop_hash_mask;
+     int prop_size; /* allocated properties */
+     int prop_count; /* include deleted properties */
+-    int deleted_prop_count : 27;
++    uint32_t deleted_prop_count : 26;
+     /// The number of properties that the objects of this shape were born with room for, 0 if nobody asked for more than usual.
+     uint32_t room : 4;
+     /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
+     uint32_t answers_names : 1;
++    /// Some property is or was something else than a value: a getter, a captured variable, a value that is made when it is first read. Never taken back.
++    uint32_t has_other_kinds : 1;
+     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
+     JSObject *proto;
+     JSShape *next_shape;
+     /// An empty shape has no way back, its births are counted there.
+     union {
+         JSShape *prev_shape;
+         JSBirths births;
+     };
+@@ -2332,25 +2334,23 @@
+ {
+     JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
+ 
+     rt->malloc_state.malloc_count--;
+     rt->malloc_state.malloc_size -= arena_block_sizes[b->block_size_idx] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+     arena_give_back(rt, b);
+ }
+ 
+-void js_free_rt(JSRuntime *rt, void *ptr)
++/// Puts a block that is not NULL into the list of its size.
++static inline __attribute__((always_inline)) void js_free_block(JSRuntime *rt, void *ptr)
+ {
+-    JSMallocBlockHeader *b;
++    JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
+ 
+-    if (!ptr)
+-        return;
+     if (unlikely(rt->free_hook))
+         rt->free_hook(rt, ptr);
+-    b = container_of(ptr, JSMallocBlockHeader, user_data);
+     assert(b->block_size_idx != JS_NOT_A_BLOCK);
+     if (likely(b->u.block_idx != JS_ARENA_FREE_NIL)) {
+         int index = b->block_size_idx;
+         JSBlockCache *cache = &rt->arena_state.cache[index];
+         if (likely(cache->count < cache->limit)) {
+             *(void **)ptr = cache->head;
+             cache->head = ptr;
+             cache->count++;
+@@ -2359,16 +2359,22 @@
+             return;
+         }
+         js_free_to_arena(rt, ptr);
+         return;
+     }
+     js_free_slow(rt, ptr);
+ }
+ 
++void js_free_rt(JSRuntime *rt, void *ptr)
++{
++    if (ptr)
++        js_free_block(rt, ptr);
++}
++
+ /// Gives the blocks of the caches back to their arenas, so that empty arenas are freed.
+ static void js_flush_block_caches(JSRuntime *rt)
+ {
+     for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+         JSBlockCache *cache = &rt->arena_state.cache[i];
+         void *ptr = cache->head;
+         cache->head = NULL;
+         cache->count = 0;
+@@ -6632,16 +6638,17 @@
+     sh->prop_hash_mask = hash_size - 1;
+     memset(prop_hash_end(sh) - hash_size, 0, sizeof(prop_hash_end(sh)[0]) *
+            hash_size);
+     sh->prop_size = prop_size;
+     sh->prop_count = 0;
+     sh->deleted_prop_count = 0;
+     sh->room = 0;
+     sh->answers_names = 0;
++    sh->has_other_kinds = 0;
+     sh->is_hashed = false;
+     sh->prop_hash_seed = rt->prop_hash_seed;
+     sh->next_shape = NULL;
+     sh->prev_shape = NULL;
+     return sh;
+ }
+ 
+ /* create a new empty shape with prototype 'proto' */
+@@ -7011,16 +7018,17 @@
+         js_shape_hash_link(rt, sh);
+     }
+     /* Initialize the new shape property.
+        The object property at p->prop[sh->prop_count] is uninitialized */
+     prop = get_shape_prop(sh);
+     pr = &prop[sh->prop_count++];
+     pr->atom = JS_DupAtom(ctx, atom);
+     pr->flags = prop_flags;
++    sh->has_other_kinds |= (prop_flags & JS_PROP_TMASK) != 0;
+     /* add in hash table */
+     hash_mask = sh->prop_hash_mask;
+     h = hash_atom(atom, hash_mask, sh->prop_hash_seed);
+     pr->hash_next = prop_hash_end(sh)[-h - 1];
+     prop_hash_end(sh)[-h - 1] = sh->prop_count;
+     return 0;
+ }
+ 
+@@ -8008,21 +8016,20 @@
+             js_free_rt(rt, var_ref);
+         }
+     }
+ }
+ 
+ static void js_array_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(val);
+-    uint32_t i;
++    JSValue *at = p->u.array.u.values, *end = at + p->u.array.count;
+ 
+-    for(i = 0; i < p->u.array.count; i++) {
+-        JS_FreeValueRT(rt, p->u.array.u.values[i]);
+-    }
++    for (; at != end; at++)
++        JS_FreeValueRT(rt, *at);
+     js_free_rt(rt, p->u.array.u.values);
+ }
+ 
+ static void js_array_mark(JSRuntime *rt, JSValueConst val,
+                           JS_MarkFunc *mark_func)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(val);
+     uint32_t i;
+@@ -8153,19 +8160,72 @@
+ static void js_for_in_iterator_mark(JSRuntime *rt, JSValueConst val,
+                                 JS_MarkFunc *mark_func)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(val);
+     JSForInIterator *it = p->u.for_in_iterator;
+     JS_MarkValue(rt, it->obj, mark_func);
+ }
+ 
+-/// `is_listed` says whether the object stands in a list. The first one of those that die together was taken out of `gc_obj_list`
+-/// before: what its finalizer does must not find an object there whose count is zero.
+-static inline __attribute__((always_inline)) void free_object_from(JSRuntime *rt, JSObject *p, bool is_listed)
++/// Takes an object that dies out of its list. list_del() would write into it as well.
++static inline void js_leave_list(JSGCObjectHeader *h)
++{
++    struct list_head *before = h->link.prev, *after = h->link.next;
++
++    before->next = after;
++    after->prev = before;
++#ifndef NDEBUG
++    h->link.prev = h->link.next = NULL;
++#endif
++}
++
++/// Ends an object that is in no list and that nobody holds. Whoever has a weak reference to it is told before its block goes, so nobody reads
++/// it afterwards and its fields stay as they are. free_object() is for objects that a cycle still points to.
++static inline __attribute__((always_inline)) void js_end_object(JSRuntime *rt, JSObject *p)
++{
++    JSShape *sh = p->shape;
++    JSProperty *pr = p->prop, *end = pr + sh->prop_count;
++
++    assert(JS_REF_COUNT(p) == 0 && rt->gc_phase == JS_GC_PHASE_DECREF);
++    if (likely(!sh->has_other_kinds)) {
++#ifndef NDEBUG
++        for (int i = 0; i < sh->prop_count; i++)
++            assert(!(get_shape_prop(sh)[i].flags & JS_PROP_TMASK));
++#endif
++        for (; pr != end; pr++)
++            JS_FreeValueRT(rt, pr->u.value);
++    } else {
++        for (JSShapeProperty *prs = get_shape_prop(sh); pr != end; pr++, prs++) {
++            if (likely(!(prs->flags & JS_PROP_TMASK)))
++                JS_FreeValueRT(rt, pr->u.value);
++            else
++                free_property(rt, pr, prs->flags);
++        }
++    }
++    if (unlikely(!js_props_are_inside(p)))
++        js_free_rt(rt, p->prop);
++    js_free_shape(rt, sh);
++    if (unlikely(p->first_weak_ref))
++        reset_weak_ref(rt, &p->first_weak_ref);
++    if (p->class_id == JS_CLASS_ARRAY) {
++        js_array_finalizer(rt, JS_MKPTR(JS_TAG_OBJECT, p));
++    } else if (p->class_id != JS_CLASS_OBJECT) {
++        JSClassFinalizer *finalizer = rt->class_array[p->class_id].finalizer;
++        if (finalizer)
++            finalizer(rt, JS_MKPTR(JS_TAG_OBJECT, p));
++    }
++#ifndef NDEBUG
++    p->class_id = 0;
++    p->shape = NULL;
++    p->prop = NULL;
++#endif
++    js_free_block(rt, p);
++}
++
++static void free_object(JSRuntime *rt, JSObject *p)
+ {
+     int i;
+     JSClassFinalizer *finalizer;
+     JSShape *sh;
+     JSShapeProperty *pr;
+ 
+     p->free_mark = 1; /* used to tell the object is invalid when
+                          freeing cycles */
+@@ -8188,44 +8248,34 @@
+     /* fail safe */
+     p->shape = NULL;
+     p->prop = NULL;
+ 
+     if (unlikely(p->first_weak_ref)) {
+         reset_weak_ref(rt, &p->first_weak_ref);
+     }
+ 
+-    if (p->class_id == JS_CLASS_ARRAY) {
+-        js_array_finalizer(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+-    } else if (p->class_id != JS_CLASS_OBJECT) {
+-        finalizer = rt->class_array[p->class_id].finalizer;
+-        if (finalizer)
+-            (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+-    }
++    finalizer = rt->class_array[p->class_id].finalizer;
++    if (finalizer)
++        (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+ 
+     /* fail safe */
+     p->class_id = 0;
+     p->u.opaque = NULL;
+     p->u.func.var_refs = NULL;
+     p->u.func.home_object = NULL;
+ 
+-    if (is_listed)
+-        remove_gc_object(&p->header);
+-    if (is_listed && rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(p) != 0) {
++    remove_gc_object(&p->header);
++    if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(p) != 0) {
+         list_add_tail(&p->header.link, &rt->gc_zero_ref_count_list);
+     } else {
+         js_free_rt(rt, p);
+     }
+ }
+ 
+-static void free_object(JSRuntime *rt, JSObject *p)
+-{
+-    free_object_from(rt, p, true);
+-}
+-
+ static void free_gc_object(JSRuntime *rt, JSGCObjectHeader *gp)
+ {
+     switch(JS_GC_TYPE(gp)) {
+     case JS_GC_OBJ_TYPE_JS_OBJECT:
+         free_object(rt, (JSObject *)gp);
+         break;
+     case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE:
+         free_function_bytecode(rt, (JSFunctionBytecode *)gp);
+@@ -8242,23 +8292,41 @@
+ 
+     rt->gc_phase = JS_GC_PHASE_DECREF;
+     for(;;) {
+         el = rt->gc_zero_ref_count_list.next;
+         if (el == &rt->gc_zero_ref_count_list)
+             break;
+         p = list_entry(el, JSGCObjectHeader, link);
+         assert(JS_REF_COUNT(p) == 0);
+-        free_gc_object(rt, p);
++        if (likely(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_JS_OBJECT)) {
++            js_leave_list(p);
++            js_end_object(rt, (JSObject *)p);
++        } else {
++            free_gc_object(rt, p);
++        }
+     }
+     rt->gc_phase = JS_GC_PHASE_NONE;
+ }
+ 
++/// The first of several objects that die together. Those that go with it wait in the list.
++static no_inline void js_free_first(JSRuntime *rt, JSObject *p)
++{
++    assert(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_JS_OBJECT);
++    js_leave_list(&p->header);
++    rt->gc_phase = JS_GC_PHASE_DECREF;
++    js_end_object(rt, p);
++    if (list_empty(&rt->gc_zero_ref_count_list))
++        rt->gc_phase = JS_GC_PHASE_NONE;
++    else
++        free_zero_refcount(rt);
++}
++
+ /* called with the ref_count of 'v' reaches zero. */
+-static void js_free_value_rt(JSRuntime *rt, JSValue v)
++static no_inline void js_free_value_slow(JSRuntime *rt, JSValue v)
+ {
+     uint32_t tag = JS_VALUE_GET_TAG(v);
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_FREE
+     if (check_dump_flag(rt, JS_DUMP_FREE)) {
+         /* Prevent invalid object access during GC */
+         if ((rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES)
+         ||  (tag != JS_TAG_OBJECT && tag != JS_TAG_FUNCTION_BYTECODE)) {
+@@ -8289,24 +8357,17 @@
+     case JS_TAG_FUNCTION_BYTECODE:
+         {
+             JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
+             if (unlikely(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_ASYNC_FUNCTION)) {
+                 js_async_function_free0(rt, (JSAsyncFunctionData *)p);
+                 break;
+             }
+             if (likely(rt->gc_phase == JS_GC_PHASE_NONE) && likely(tag == JS_TAG_OBJECT)) {
+-                assert(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_JS_OBJECT);
+-                remove_gc_object(p);
+-                rt->gc_phase = JS_GC_PHASE_DECREF;
+-                free_object_from(rt, (JSObject *)p, false);
+-                if (list_empty(&rt->gc_zero_ref_count_list))
+-                    rt->gc_phase = JS_GC_PHASE_NONE;
+-                else
+-                    free_zero_refcount(rt);
++                js_free_first(rt, (JSObject *)p);
+             } else if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
+                 list_del(&p->link);
+                 list_add(&p->link, &rt->gc_zero_ref_count_list);
+                 if (rt->gc_phase == JS_GC_PHASE_NONE) {
+                     free_zero_refcount(rt);
+                 }
+             } else if (rt->collects_young && !JS_GC_IN_SET(p)) {
+                 list_del(&p->link);
+@@ -8338,16 +8399,39 @@
+         }
+         break;
+     default:
+         printf("js_free_value_rt: unknown tag=%d\n", tag);
+         abort();
+     }
+ }
+ 
++/// The last count of a value is gone.
++static no_inline void js_free_value_rt(JSRuntime *rt, JSValue v)
++{
++#ifndef ENABLE_DUMPS
++    if (likely(JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT)) {
++        JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
++        if (likely(rt->gc_phase == JS_GC_PHASE_NONE)) {
++            js_free_first(rt, (JSObject *)p);
++            return;
++        }
++        if (likely(rt->gc_phase == JS_GC_PHASE_DECREF)) {
++            js_leave_list(p);
++            list_add(&p->link, &rt->gc_zero_ref_count_list);
++            return;
++        }
++    } else if (likely(JS_VALUE_GET_TAG(v) == JS_TAG_STRING)) {
++        js_free_string0(rt, JS_VALUE_GET_STRING(v));
++        return;
++    }
++#endif
++    js_free_value_slow(rt, v);
++}
++
+ void JS_FreeValueRT(JSRuntime *rt, JSValue v)
+ {
+     if (JS_VALUE_HAS_REF_COUNT(v)) {
+         void *p = JS_VALUE_GET_PTR(v);
+         if (JS_REF_COUNT_DEC(p) <= 0) {
+             js_free_value_rt(rt, v);
+         }
+     }
+@@ -13085,16 +13169,17 @@
+ 
+ static int js_update_property_flags(JSContext *ctx, JSObject *p,
+                                     JSShapeProperty **pprs, int flags)
+ {
+     if (flags != (*pprs)->flags) {
+         if (js_shape_prepare_update(ctx, p, pprs))
+             return -1;
+         (*pprs)->flags = flags;
++        p->shape->has_other_kinds |= (flags & JS_PROP_TMASK) != 0;
+         if (unlikely(p->is_prototype))
+             js_lose_std_promise(ctx->rt, p, (*pprs)->atom);
+     }
+     return 0;
+ }
+ 
+ int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop)
+ {
+@@ -13188,16 +13273,17 @@
+                     if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
+                         free_var_ref(ctx->rt, pr->u.var_ref);
+                     } else {
+                         JS_FreeValue(ctx, pr->u.value);
+                     }
+                     prs->flags = (prs->flags &
+                                   (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE)) |
+                         JS_PROP_GETSET;
++                    p->shape->has_other_kinds = 1;
+                     pr->u.getset.getter = NULL;
+                     pr->u.getset.setter = NULL;
+                 } else {
+                     if (!(prs->flags & JS_PROP_CONFIGURABLE)) {
+                         if ((flags & JS_PROP_HAS_SET) &&
+                             new_setter != pr->u.getset.setter) {
+                             return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the setter of an unconfigurable property.");
+                         }

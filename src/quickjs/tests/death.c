@@ -174,10 +174,56 @@ static void every_kind_of_property_dies(void)
     CHECK(holds("var gone = (function* () { const o = { a: [1, { b: 2 }] }; yield o; })(); gone.next(); gone = null; true"));
 }
 
+static bool has_other_kinds(const char *source)
+{
+    return JS_VALUE_GET_OBJ(lk_decode(js(source)))->shape->has_other_kinds;
+}
+
+/// A shape says whether all of its properties are and always were values, and only then its objects die without a look at each kind. Each way in
+/// which a property becomes something else has to tell the shape, and the one that has been told passes it on.
+static void a_shape_knows_what_kinds_it_has(void)
+{
+    static const struct { const char *source; bool has; } objects[] = {
+        { "({ a: 1, b: [] })", false }, { "[1, 2]", false }, { "(() => 1)", false }, { "new (class { x = 1; #y = 2 })", false }, { "Object.freeze({ a: 1, b: 2 })", false },
+        { "(() => { const o = { a: 1, b: 2 }; delete o.a; return o })()", false }, { "Object.defineProperty({ a: 1 }, 'a', { enumerable: false })", false },
+        { "({ get a() { return 1 } })", true }, { "({ a: 1, set b(v) {} })", true }, { "Object.defineProperty({ a: 1 }, 'a', { get() {} })", true },
+        { "Object.defineProperty({ a: 1 }, 'b', { get() {} })", true }, { "(() => { const o = { get a() { return 1 } }; delete o.a; o.b = 1; return o })()", true },
+        { "Object.defineProperty(Object.defineProperty({ a: 1 }, 'a', { get() {}, configurable: true }), 'a', { value: 2 })", true },
+        { "(() => { const o = {}; for (let i = 0; i < 40; i++) o['k' + i] = i; o.__defineGetter__('k7', () => 1); for (let i = 0; i < 30; i++) delete o['k' + i]; return o })()", true },
+        { "Object.assign(Object.create({}, { a: { get() {}, enumerable: true } }), { b: 1 })", true }, { "(function f() {})", true },
+        { "Object.getOwnPropertyDescriptor({ get a() {} }, 'a')", false }, { "globalThis", true },
+    };
+    for (size_t i = 0; i < countof(objects); i++)
+        if (has_other_kinds(objects[i].source) != objects[i].has)
+            CHECK(!objects[i].source);
+    js("globalThis.f = function () {}; f.prototype; undefined");
+    CHECK(has_other_kinds("f"));
+    js("delete globalThis.f");
+}
+
+/// Whatever a property of another kind holds goes with its object, on both ways: the first that dies, and one that dies with another.
+static void other_kinds_let_go_of_what_they_hold(void)
+{
+    js("globalThis.kinds = i => { const big = { i }, o = { v: big, get a() { return big }, set a(v) { big.v = v } }; o.__defineGetter__('v', () => big); const p = Object.defineProperty({ held: o }, 'late', { get: () => o, configurable: true });"
+       "Object.defineProperty(p, 'late', { value: [big, o] }); return { first: p, f: function () { return big }, g: function* () { yield big }, date: new Date(i), map: new Map([[big, o]]) } }; undefined");
+    int64_t left[3];
+    static const char *const turns[] = { "for (let i = 0; i < 500; i++) kinds(i)", "for (let i = 0; i < 005; i++) kinds(i)", "for (let i = 0; i < 500; i++) kinds(i)" };
+    for (int i = 0; i < 3; i++) {
+        int64_t blocks = rt->malloc_state.malloc_count;
+        js(turns[i]);
+        collect();
+        left[i] = rt->malloc_state.malloc_count - blocks;
+    }
+    CHECK(left[1] == left[2]);
+    js("delete globalThis.kinds");
+}
+
 RUN_TESTS(
     { "the first one stands in no list", the_first_one_stands_in_no_list },
     { "a finalizer that collects", a_finalizer_that_collects },
     { "a collection leaves the waiting alone", a_collection_leaves_the_waiting_alone },
     { "the order of the dead", the_order_of_the_dead },
     { "a long chain needs no stack", a_long_chain_needs_no_stack },
-    { "every kind of property dies", every_kind_of_property_dies })
+    { "every kind of property dies", every_kind_of_property_dies },
+    { "a shape knows what kinds it has", a_shape_knows_what_kinds_it_has },
+    { "other kinds let go of what they hold", other_kinds_let_go_of_what_they_hold })

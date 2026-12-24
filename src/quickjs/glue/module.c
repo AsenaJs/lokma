@@ -1301,6 +1301,7 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
     if (js_shape_prepare_update(ctx, object, &shape) < 0)
         return -1;
     shape->flags |= JS_PROP_VARREF;
+    object->shape->has_other_kinds = 1;
     property->u.var_ref = entry->definition->export_entries[index].u.local.var_ref;
     JS_REF_COUNT_INC(property->u.var_ref);
     return module_fill_export(ctx, entry, index);
@@ -1327,6 +1328,7 @@ static JSValue module_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
         JSShapeProperty *shape = find_own_property(&property, object, exported->export_name);
         JSVarRef *variable = property->u.var_ref;
         shape->flags = (shape->flags & ~JS_PROP_TMASK) | JS_PROP_AUTOINIT;
+        object->shape->has_other_kinds = 1;
         property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
         property->u.init.opaque = (void *)module_namespace_read;
         free_var_ref(ctx->rt, variable);
