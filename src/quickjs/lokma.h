@@ -128,7 +128,7 @@ typedef struct LkRuntime {
     LkAfterCall *after_call;
     /// The last long string that native code asked for and what it got, until the outermost scope closes: a text that a
     /// program sends many times is copied once. `text_impl` is null if there is none.
-    JSString *text;
+    struct JSString *text;
     struct LkStringImpl *text_impl;
     /// What a collection that a program asks for does at its end. Null until an addon is loaded.
     void (*after_collection)(JSRuntime *rt);
