@@ -89,6 +89,56 @@ if (process.env.IS_CHILD) {
   );
 
   test(
+    "a path that hangs on the module does not look at cwd, and one without an extension is found",
+    async () => {
+      using dir = tempDir("lokma-forked-anchored", {
+        "app.mjs": `import { fork } from "node:child_process";
+import path from "node:path";
+if (process.env.IS_CHILD) process.exit(7);
+const env = { ...process.env, IS_CHILD: "1" };
+const ended = child => new Promise(done => child.on("exit", code => done(console.log("exit", code))));
+await ended(fork(path.join(import.meta.dirname, "kid.js"), [], { cwd: "sub", env }));
+await ended(fork("./server", [], { env }));
+`,
+        "kid.js": `console.log("kid");\nprocess.disconnect();\n`,
+        "sub/kid.js": `console.log("sub kid");\nprocess.disconnect();\n`,
+        "server.js": `console.log("server");\nprocess.disconnect();\n`,
+      });
+      const executable = join(String(dir), "app");
+      const built = await run([bunExe(), "build", "--compile", "--aot", "./app.mjs", "--outfile", executable], String(dir));
+      expect({ exitCode: built.exitCode, errors: built.stderr.match(/^error.*$/gm) }).toEqual({
+        exitCode: 0,
+        errors: null,
+      });
+      expect(built.stdout.match(/^fork: .*$/gm)).toEqual(["fork: compiled in ./kid.js, ./server.js"]);
+      expect(await run([executable], String(dir))).toEqual({
+        stdout: "kid\nexit 0\nserver\nexit 0\n",
+        stderr: "",
+        exitCode: 0,
+      });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a forked file that cannot be built says why it is in the build",
+    async () => {
+      using dir = tempDir("lokma-forked-broken", {
+        "app.ts": `import { fork } from "node:child_process";
+if (process.argv[2] === "go") fork("./bad.js");
+`,
+        "bad.js": `import "_nowhere";\n`,
+      });
+      const executable = join(String(dir), "app");
+      const built = await run([bunExe(), "build", "--compile", "--aot", "./app.ts", "--outfile", executable], String(dir));
+      expect(built.stderr).toContain("_nowhere");
+      expect(built.stderr).toContain("./bad.js is compiled in because ./app.ts forks it");
+      expect(built.exitCode).toBe(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a file that only a list names does not end the build",
     async () => {
       using dir = tempDir("lokma-forked-unbuildable", {

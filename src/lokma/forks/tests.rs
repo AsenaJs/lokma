@@ -1,6 +1,13 @@
-use super::{Named, forked};
+use super::{EXTENSIONS, Named, forked};
+
+const IMPORTS: &str =
+    "import { fork } from \"node:child_process\";\nimport cluster from \"node:cluster\";\n";
 
 fn named(source: &str) -> Vec<(String, Option<String>)> {
+    read(&format!("{IMPORTS}{source}"))
+}
+
+fn read(source: &str) -> Vec<(String, Option<String>)> {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     forked(source.as_bytes())
         .into_iter()
@@ -181,4 +188,142 @@ fn a_template_that_never_ends_is_tried_once() {
     assert_eq!(named(&text), path("./kid.js"));
     let open = "fork(\"./kid.js\");\n".to_owned() + &"`a${".repeat(20_000);
     assert_eq!(named(&open), path("./kid.js"));
+}
+
+#[test]
+fn what_hangs_on_the_module_does_not_look_at_cwd() {
+    for text in [
+        r#"fork(path.join(import.meta.dirname, "kid.js"), { cwd: "sub" })"#,
+        r#"fork(path.join(__dirname, "kid.js"), { cwd: "sub" })"#,
+        r#"fork(path.join(import.meta.dir, "kid.js"), { cwd: "sub" })"#,
+        r#"fork(path.resolve("kid.js"), { cwd: "sub" })"#,
+        r#"fork(new URL("./kid.js", import.meta.url).pathname, { cwd: dir })"#,
+        r#"fork(fileURLToPath(import.meta.resolve("./kid.js")), { cwd: "sub" })"#,
+        r#"fork(require.resolve("./kid.js"), { cwd: "sub" })"#,
+        "const here = __dirname;\nfork(join(here, \"kid.js\"), { cwd: \"sub\" })",
+    ] {
+        let found = named(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert!(
+            found[0].0.ends_with("kid.js") && found[0].1.is_none(),
+            "{text}: {found:?}"
+        );
+    }
+    assert_eq!(
+        named(r#"fork("/srv/kid.js", { cwd: "sub" })"#),
+        path("/srv/kid.js")
+    );
+    let relative = r#"fork(path.join("lib", "kid.js"), { cwd: "sub" })"#;
+    assert_eq!(named(relative), below("lib/kid.js", "sub"));
+}
+
+#[test]
+fn only_the_fork_of_child_process() {
+    for (text, expected) in [
+        (
+            "import { fork as start } from \"child_process\";\nstart(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "import * as cp from \"node:child_process\";\ncp.fork(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "import cp, { spawn } from \"node:child_process\";\ncp?.fork?.(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "const cp = require(\"child_process\");\ncp.fork(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "const { fork: run } = require(\"node:child_process\");\nrun(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "const run = require(\"child_process\").fork;\nrun(\"./kid.js\")",
+            "./kid.js",
+        ),
+        ("require(\"child_process\").fork(\"./kid.js\")", "./kid.js"),
+        (
+            "const { fork } = await import(\"node:child_process\");\nfork(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "import cp = require(\"child_process\");\ncp.fork(\"./kid.js\")",
+            "./kid.js",
+        ),
+        (
+            "import * as c from \"node:cluster\";\nc.setupMaster({ exec: \"./kid.js\" })",
+            "./kid.js",
+        ),
+        (
+            "const { setupPrimary } = require(\"cluster\");\nsetupPrimary({ exec: \"./kid.js\" })",
+            "./kid.js",
+        ),
+    ] {
+        assert_eq!(read(text), path(expected), "{text}");
+    }
+    for text in [
+        "import { spawn } from \"child_process\";\noctokit.fork(\"config.js\")",
+        "import * as cp from \"child_process\";\nthis.cp.fork(\"config.js\")",
+        "import { spawn } from \"child_process\";\nfork(\"config.js\")",
+        "import { fork } from \"./own\";\nfork(\"config.js\")",
+        "function fork(name) {}\nfork(\"config.js\")",
+        "import { fork } from \"child_process\";\n{ const fork = read; fork(\"config.js\") }",
+        "import { fork } from \"child_process\";\nfunction a() { function fork() {} fork(\"config.js\") }",
+        "import type { fork } from \"child_process\";\nfork(\"config.js\")",
+        "const cluster = require(\"cluster\");\ncluster.fork(\"config.js\")",
+        "const cp = require(\"child_process\");\ncp.setupPrimary({ exec: \"config.js\" })",
+    ] {
+        assert_eq!(read(text), Vec::new(), "{text}");
+    }
+}
+
+#[test]
+fn a_function_of_the_same_name_is_another_one() {
+    for text in [
+        r#"const start = f => fork(f); function other() { const start = x => read(x); start("secret.js") }"#,
+        r#"const start = f => fork(f); function other() { function start(x) {} start("secret.js") }"#,
+        r#"const start = f => fork(f); { class start {} start("secret.js") }"#,
+        r#"const start = f => fork(f); function other(start) { start("secret.js") }"#,
+        r#"const start = f => fork(f); class A { start(x) {} } a.start("secret.js")"#,
+    ] {
+        assert_eq!(named(text), Vec::new(), "{text}");
+    }
+    for text in [
+        r#"function start(f) { fork(f) } function other() { start("./kid.js") }"#,
+        r#"export default async function start(f) { fork(f) } start("./kid.js")"#,
+        r#"const start: (f: string) => void = f => fork(f); start("./kid.js")"#,
+        r#"const start = async function (f) { fork(f) }; start("./kid.js")"#,
+        r#"start("./kid.js"); function start(f) { fork(f) }"#,
+    ] {
+        assert_eq!(named(text), path("./kid.js"), "{text}");
+    }
+}
+
+#[test]
+fn each_call_gives_its_arguments_together() {
+    let both = [below("a.js", "x"), below("b.js", "y")].concat();
+    let arrow = r#"const s = (f, cwd) => fork(f, { cwd }); s("a.js", "x"); s("b.js", "y")"#;
+    assert_eq!(named(arrow), both);
+    let options = r#"function s(f, dir) { const o = { cwd: dir }; fork(f, o) } s("a.js", "x"); s("b.js", "y")"#;
+    assert_eq!(named(options), both);
+    let setup = r#"const s = (exec, cwd) => cluster.setupPrimary({ exec, cwd }); s("a.js", "x"); s("b.js", "y")"#;
+    assert_eq!(named(setup), both);
+    let optional = r#"const s = (f, cwd) => fork(f, { cwd }); s("a.js"); s("b.js", "y")"#;
+    assert_eq!(named(optional), [path("a.js"), below("b.js", "y")].concat());
+}
+
+#[test]
+fn a_path_without_an_extension() {
+    let found = forked(format!("{IMPORTS}fork(\"./server\", {{ cwd: \"sub\" }})").as_bytes());
+    let places: Vec<(Option<&[u8]>, Vec<u8>)> = found[0].places();
+    let sub: Option<&[u8]> = Some(b"sub");
+    assert_eq!(places.len(), 2 * EXTENSIONS.len());
+    assert_eq!(places[0], (sub, b"./server.tsx".to_vec()));
+    assert_eq!(places[1], (sub, b"./server.ts".to_vec()));
+    assert_eq!(places[EXTENSIONS.len()], (None, b"./server.tsx".to_vec()));
+    let written = forked(format!("{IMPORTS}fork(\"./server.js\")").as_bytes());
+    assert_eq!(written[0].places()[0], (None, b"./server.js".to_vec()));
 }
