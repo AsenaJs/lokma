@@ -1677,6 +1677,15 @@ static void module_cache_did_unload_all(JSRuntime *rt)
             cached->is_unloaded = true;
 }
 
+static bool module_has_own_main(JSContext *ctx, const ModuleState *state);
+
+/// The modules of a `new Bun.ModuleGraph()` are in no registry that stays.
+static void module_cache_did_load(JSContext *ctx, JSAtom key)
+{
+    if (module_has_own_main(ctx, module_state(ctx)))
+        module_cache_did_unload(JS_GetRuntime(ctx), key);
+}
+
 static void module_cache_evict(JSRuntime *rt, JSAtom key)
 {
     ModuleCached **slot = module_cache_slot(rt, key);
@@ -1729,11 +1738,13 @@ static bool module_cache_answer(JSContext *ctx, JSAtom key, const BunString *nam
     result->result.value.source_url = module_string_share(&cached->url);
     result->result.value.is_commonjs_module = cached->is_commonjs;
     result->result.value.tag = cached->ignores_marker ? MODULE_TAG_IGNORES_MARKER : 0;
+    module_cache_did_load(ctx, key);
     return true;
 }
 
 /// Keeps what the transpiler has answered. Not kept: what is no JavaScript, what comes with bytecode, and what was made
-/// from more than the file, as by a macro or `import.meta.glob`.
+/// from more than the file, as by a macro or `import.meta.glob`. What another load of the file has left here in the
+/// meantime stays, unless the file has changed since.
 static void module_cache_keep(JSContext *ctx, JSAtom key, const BunString *name, const ModuleSourceResult *result)
 {
     const void *bun_vm = lk_context(ctx)->bun_vm;
@@ -1744,9 +1755,13 @@ static void module_cache_keep(JSContext *ctx, JSAtom key, const BunString *name,
     if (!is_script || value->depends_on_more_than_source || value->bytecode.bytes || value->source_code.tag == LK_BUN_STRING_SLICE
         || value->source_url.tag == LK_BUN_STRING_SLICE || module_string_is_empty(&value->source_code))
         return;
+    if (module_cache_find(ctx, key, name)) {
+        module_cache_did_load(ctx, key);
+        return;
+    }
     JSRuntime *rt = JS_GetRuntime(ctx);
     module_cache_evict(rt, key);
-    ModuleCached *cached = js_mallocz(ctx, sizeof(*cached));
+    ModuleCached *cached = js_mallocz_rt(rt, sizeof(*cached));
     if (!cached)
         return;
     ModuleCached **slot = module_cache_slot(rt, key);
@@ -1759,6 +1774,7 @@ static void module_cache_keep(JSContext *ctx, JSAtom key, const BunString *name,
         .ignores_marker = value->tag == MODULE_TAG_IGNORES_MARKER,
     };
     *slot = cached;
+    module_cache_did_load(ctx, key);
 }
 
 static JSValue module_new_realm_object(JSContext *ctx, JSClassID id, JSValueConst prototype)

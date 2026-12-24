@@ -293,8 +293,6 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
     struct list_head *el;
     list_for_each(el, &rt->gc_obj_list) {
         JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if (JS_GC_TYPE(header) == JS_GC_OBJ_TYPE_JS_CONTEXT)
-            heap->globals++;
         if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
             continue;
         heap->objects++;
@@ -302,6 +300,9 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
     }
     list_for_each(el, &rt->context_list) {
         JSContext *realm = list_entry(el, JSContext, link);
+        if (lk_context_host(realm) != realm)
+            continue;
+        heap->globals++;
         if (JS_IsObject(realm->global_obj))
             heap->counts[JS_VALUE_GET_OBJ(realm->global_obj)->class_id]--;
     }
