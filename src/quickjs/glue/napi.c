@@ -120,6 +120,7 @@ struct NapiEnv {
     struct list_head pending_finalizers;
     struct list_head bound;
     struct list_head hooks;
+    struct list_head externals;
     uint64_t hook_counter;
     pthread_mutex_t functions_lock;
     void **functions;
@@ -175,6 +176,8 @@ typedef struct NapiExternal {
     void *data;
     napi_finalize callback;
     void *hint;
+    /// In `externals` of its environment, so that the end of a worker finds the finalizers that no collection ran.
+    struct list_head link;
 } NapiExternal;
 
 /// Memory of an addon behind an `ArrayBuffer`. `is_moved`: a transfer has copied it into memory of the engine, which
@@ -774,6 +777,7 @@ static void napi_external_finalize(void *native)
     if (!external)
         return;
     if (external->env) {
+        list_del(&external->link);
         napi_env_finalize_dead(external->env, external->callback, external->data, external->hint);
         napi_env_deref(external->env);
     }
@@ -792,8 +796,10 @@ static JSValue napi_external_new(JSContext *ctx, napi_env env, void *data, napi_
         free(external);
         return object;
     }
-    if (env)
+    if (env) {
         env->ref_count++;
+        list_add_tail(&external->link, &env->externals);
+    }
     return object;
 }
 
@@ -854,6 +860,7 @@ static napi_env napi_env_new(JSContext *ctx, const napi_module *module, const ch
     init_list_head(&env->pending_finalizers);
     init_list_head(&env->bound);
     init_list_head(&env->hooks);
+    init_list_head(&env->externals);
     pthread_mutex_init(&env->functions_lock, NULL);
     list_add_tail(&env->link, &state->envs);
     Bun__napi_register_cleanup_zig(env);
@@ -1075,6 +1082,8 @@ static void napi_env_drain_hooks(napi_env env)
     }
 }
 
+bool Bun__isMainThreadVM(void);
+
 void NapiEnv__runFinalizers(void *opaque)
 {
     napi_env env = opaque;
@@ -1088,6 +1097,15 @@ void NapiEnv__runFinalizers(void *opaque)
         void *hint = bound->hint;
         napi_bound_remove(bound);
         napi_env_call_finalizer(env, function, data, hint);
+        napi_discard_exception(env->ctx);
+    }
+    while (!Bun__isMainThreadVM() && !list_empty(&env->externals)) {
+        NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
+        list_del(&external->link);
+        init_list_head(&external->link);
+        napi_finalize callback = external->callback;
+        external->callback = NULL;
+        napi_env_call_finalizer(env, callback, external->data, external->hint);
         napi_discard_exception(env->ctx);
     }
     napi_env_call_finalizer(env, env->instance_finalizer, env->instance_data, env->instance_hint);
