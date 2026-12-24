@@ -180,6 +180,7 @@ static void installs(void)
 
 static void errors_have_the_properties_of_javascriptcore(void)
 {
+    IS("(() => { try {\nreturn { x: 1,\n    nowhere };\n } catch (e) { return [e.line, e.column].join() } })()", "3,5");
     IS("names(new Error('x'))", "message,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("names(new Error('x', { cause: 1 }))", "message,cause,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("names(new AggregateError([1], 'm', { cause: 3 }))", "message,cause,errors,originalLine,originalColumn,line,column,sourceURL,stack");

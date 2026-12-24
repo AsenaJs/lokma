@@ -29719,6 +29719,7 @@ static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *
         if (s->token.val == '[' || s->token.val == '*' || token_is_pseudo_keyword(s, JS_ATOM_get) ||
             token_is_pseudo_keyword(s, JS_ATOM_set) || token_is_pseudo_keyword(s, JS_ATOM_async))
             js_make_literal(s, fields);
+        int name_line = s->token.line_num, name_col = s->token.col_num;
         prop_type = js_parse_property_name(s, &name, true, true, false);
         if (prop_type < 0)
             goto fail;
@@ -29727,6 +29728,7 @@ static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *
 
         if (prop_type == PROP_TYPE_VAR) {
             /* shortcut for x: x */
+            emit_source_loc_at(s, name_line, name_col);
             emit_op(s, OP_scope_get_var);
             emit_atom(s, name);
             emit_u16(s, s->cur_func->scope_level);
