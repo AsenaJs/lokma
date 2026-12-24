@@ -16,8 +16,10 @@ static void mark_finalizer(JSRuntime *of, JSValueConst value)
 /// `mark()`: an object of the host that is counted for as long as it lives.
 static JSValue new_mark(JSContext *of, JSValueConst self, int argc, JSValueConst *argv)
 {
-    alive++;
-    return JS_NewObjectProtoClass(of, JS_NULL, mark_class);
+    JSValue made = JS_NewObjectProtoClass(of, JS_NULL, mark_class);
+
+    alive += !JS_IsException(made);
+    return made;
 }
 
 static JSValue say_alive(JSContext *of, JSValueConst self, int argc, JSValueConst *argv)
