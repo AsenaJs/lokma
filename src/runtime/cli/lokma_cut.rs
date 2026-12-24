@@ -285,7 +285,7 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
 
 /// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
 /// CommonJS bundle names `exports` once, so a second time means that something is exported.
-pub(super) fn may_serve(text: &[u8]) -> bool {
+fn may_serve(text: &[u8]) -> bool {
     let is_commonjs = strings::contains(&text[..text.len().min(64)], b"@bun-cjs");
     let (mut exports, mut export, mut named) = (0_usize, false, false);
     for word in identifiers(text) {

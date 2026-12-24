@@ -61,7 +61,9 @@ fn digits(id: u32, skeleton: &[u16], text: &[u8]) -> Result<UFormattedNumberData
 }
 
 /// The plural category of one number, or of the range from `start` to `end`.
+#[inline(never)]
 pub fn plural(id: u32, is_ordinal: bool, skeleton: &[u16], start: &[u8], end: Option<&[u8]>) -> Result<String, Failed> {
+    bun_removable_features::removable_definition!(IntlOther, plural);
     run(|| {
         let rules = rules(id, is_ordinal)?;
         let first = digits(id, skeleton, start)?;
@@ -76,7 +78,9 @@ pub fn plural(id: u32, is_ordinal: bool, skeleton: &[u16], start: &[u8], end: Op
     })
 }
 
+#[inline(never)]
 pub fn plural_categories(id: u32, is_ordinal: bool) -> Result<Vec<String>, Failed> {
+    bun_removable_features::removable_definition!(IntlOther, plural_categories);
     run(|| {
         let mut keywords = rules(id, is_ordinal)?.get_keywords();
         let mut result = Vec::new();
@@ -91,7 +95,9 @@ pub fn plural_categories(id: u32, is_ordinal: bool) -> Result<Vec<String>, Faile
 
 /// The list as one text, and where each element that is not empty starts in it. `kind` is `conjunction`,
 /// `disjunction` or `unit` as 0 to 2, `width` is `long`, `short` or `narrow`.
+#[inline(never)]
 pub fn list(id: u32, kind: u8, width: u8, elements: &[&[u16]]) -> Result<(Vec<u16>, Vec<u32>), Failed> {
+    bun_removable_features::removable_definition!(IntlOther, list);
     const STYLES: [[&[u8]; 3]; 3] = [
         [b"standard", b"standard-short", b"standard-narrow"],
         [b"or", b"or-short", b"or-narrow"],
@@ -120,7 +126,9 @@ pub fn list(id: u32, kind: u8, width: u8, elements: &[&[u16]]) -> Result<(Vec<u1
 }
 
 /// `style` is `long`, `short` or `narrow` as 0 to 2, `unit` is a `URelativeDateTimeUnit`.
+#[inline(never)]
 pub fn relative(id: u32, style: u8, is_auto: bool, unit: i32, value: &[u8]) -> Result<Vec<u16>, Failed> {
+    bun_removable_features::removable_definition!(IntlOther, relative);
     run(|| {
         let format = TIMES.with_borrow_mut(|known| {
             if let Some(format) = known.get(&(id, style)) {

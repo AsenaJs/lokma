@@ -708,7 +708,6 @@ fn read_program(
 ) -> SealedProgram {
     let mut program = SealedProgram::default();
     let mut words = lokma_cut::Words::default();
-    let mut serves = false;
     kept.iter().for_each(|name| program.keep_name(name));
     for (index, file) in output_files.iter().enumerate() {
         if file.loader == Loader::Html {
@@ -731,7 +730,6 @@ fn read_program(
         if !is_run(file) {
             continue;
         }
-        serves |= file.output_kind == OutputKind::EntryPoint && super::lokma_cut::may_serve(file.value.as_slice());
         for word in lokma_cut::identifiers(file.value.as_slice()) {
             program.add(ProgramUse::Word(word));
             words.add(b"q:", word);
@@ -769,12 +767,8 @@ fn read_program(
             }
         }
     }
-    let needs = words.finish_beside_command_line();
-    if needs.as_ref().map_or(true, |needs| needs.asks_for_languages()) {
+    if words.finish_beside_command_line().map_or(true, |needs| needs.asks_for_languages()) {
         program.add(ProgramUse::Languages);
-    }
-    if serves || needs.map_or(true, |needs| !needs.unread_options.is_empty()) {
-        program.add(ProgramUse::OptionsOfServer);
     }
     program
 }

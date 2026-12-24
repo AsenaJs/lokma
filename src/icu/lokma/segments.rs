@@ -13,7 +13,9 @@ const WORD_NONE_LIMIT: i32 = 100;
 
 /// The end of every segment of `text`, and whether the segment is a word. `granularity` is `grapheme`, `word` or
 /// `sentence` as 0 to 2.
+#[inline(never)]
 pub fn boundaries(id: u32, granularity: u8, text: &[u16]) -> Result<Vec<(u32, bool)>, Failed> {
+    bun_removable_features::removable_definition!(IntlSegmenter, boundaries);
     run(|| {
         let entry = locale::entry(id).ok_or(U_UNSUPPORTED_ERROR)?;
         let locale = Locale::new(Some(entry.icu));
