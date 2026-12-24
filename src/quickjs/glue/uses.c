@@ -12,6 +12,9 @@ typedef enum UsesKind {
     USES_METHOD,
     USES_FUNCTION,
     USES_OBJECT,
+    USES_LIST_ITEM,
+    USES_OBJECT_KEY,
+    USES_FOR_EACH,
     USES_OTHER,
     USES_PATH,
     USES_MIXED,
@@ -22,6 +25,8 @@ typedef enum UsesKind {
 /// What is known about a value: its kind, and the number of its text, list, method, function, object or path. `USES_PLAIN` is a
 /// symbol, a number or `undefined`, which as a key names nothing that can be cut, and as a language asks for none.
 /// `USES_LIST` is an array of constant texts, `USES_METHOD` a method that takes a language, of an object without a path.
+/// `USES_LIST_ITEM` is one of the texts of a list and `USES_OBJECT_KEY` one of the keys of an object, in a loop over it, with the
+/// number of the list or the object. `USES_FOR_EACH` is the method `forEach` of a list.
 /// The number 1 of `USES_OTHER` is a member under a name that is not known. `USES_MAKER` is the global `Function` among
 /// other values, an array that has it (the number 1), or a class that may be one of `uses_generators` (from 2 on, see
 /// `UsesCandidate`). To call it, or to hand it to somebody who may, is to use `Function`. The kinds are in the order in which knowledge
@@ -51,11 +56,13 @@ typedef struct UsesPath {
 } UsesPath;
 
 /// An object that the program writes out where it makes it. `is_open`: it can have members whose names stand nowhere.
-/// `has_accessor`: it has a member `get` or `set`, so a property that is defined with it can run a function.
+/// `has_accessor`: it has a member `get` or `set`, so a property that is defined with it can run a function. `names_events`:
+/// the program listens to `process` under each of its keys.
 typedef struct UsesObject {
     UsesPlace made_at;
     bool is_open;
     bool has_accessor;
+    bool names_events;
 } UsesObject;
 
 /// The options of a call of `path`, which may be left to one place several times.
@@ -75,6 +82,8 @@ typedef struct UsesList {
     uint32_t *texts;
     uint32_t count;
     bool is_gone;
+    /// The program listens to `process` under each of its texts.
+    bool names_events;
 } UsesList;
 
 typedef struct UsesLocale {
@@ -582,7 +591,7 @@ static void uses_let_go(UsesReader *reader, UsesValue value)
         uses_open(reader, reader->frames[value.index]);
     else if (value.kind == USES_METHOD)
         uses_note_locale(reader, uses_other());
-    else if (value.kind == USES_LIST)
+    else if (value.kind == USES_LIST || value.kind == USES_FOR_EACH)
         reader->lists[value.index].is_gone = true;
     else if (value.kind == USES_TEXT && uses_method_named(reader, reader->texts[value.index]) >= 0)
         reader->lets_method_name_go = true;
@@ -662,6 +671,9 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
         return b;
     if (b.kind == USES_NOTHING)
         return a;
+    bool is_name_a = a.kind == USES_LIST_ITEM || a.kind == USES_OBJECT_KEY, is_name_b = b.kind == USES_LIST_ITEM || b.kind == USES_OBJECT_KEY;
+    if ((is_name_a && b.kind == USES_PLAIN) || (is_name_b && a.kind == USES_PLAIN))
+        return is_name_a ? a : b;
     if (a.kind == USES_FUNCTION && b.kind == USES_PLAIN)
         return a;
     if (a.kind == USES_PLAIN && b.kind == USES_FUNCTION)
@@ -707,7 +719,7 @@ static UsesValue uses_object(UsesReader *reader)
         if (!reader->objects)
             abort();
     }
-    reader->objects[reader->object_count] = (UsesObject){ reader->here, false, false };
+    reader->objects[reader->object_count] = (UsesObject){ reader->here, false, false, false };
     uses_note_in_index(reader, &reader->object_index, reader->object_count, uses_numbers_of_object);
     return (UsesValue){ USES_OBJECT, reader->object_count++ };
 }
@@ -954,6 +966,8 @@ static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue functio
 /// hands none out.
 static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
 {
+    if (object.kind == USES_LIST && uses_atom_is(reader->ctx, name, "forEach"))
+        return (UsesValue){ USES_FOR_EACH, object.index };
     if (name == reader->atoms[USES_CALL] || name == reader->atoms[USES_APPLY] || name == reader->atoms[USES_BIND]) {
         if (uses_method_of(reader, object) >= 0)
             uses_note_locale(reader, uses_other());
@@ -1225,8 +1239,12 @@ static bool uses_listens_to_process(const UsesReader *reader, UsesValue function
 /// `process.channel.handle`, which no object has.
 static void uses_note_event(UsesReader *reader, UsesValue function, UsesValue event, UsesValue listener)
 {
-    if (!uses_listens_to_process(reader, function))
+    if (!uses_listens_to_process(reader, function) || event.kind == USES_NOTHING)
         return;
+    if (event.kind == USES_LIST_ITEM || event.kind == USES_OBJECT_KEY) {
+        *(event.kind == USES_LIST_ITEM ? &reader->lists[event.index].names_events : &reader->objects[event.index].names_events) = true;
+        return;
+    }
     if (event.kind != USES_TEXT) {
         reader->listens_to_any_event = true;
         return;
@@ -1242,6 +1260,13 @@ static void uses_note_event(UsesReader *reader, UsesValue function, UsesValue ev
         uses_member(reader, of_process.index, handle);
     JS_FreeAtom(reader->ctx, channel);
     JS_FreeAtom(reader->ctx, handle);
+}
+
+/// `list.forEach(name => ...)` with a function that is known and does not take the list itself, the third argument.
+static bool uses_goes_through_list(const UsesReader *reader, UsesValue function, UsesValue callback)
+{
+    const UsesFrame *called = callback.kind == USES_FUNCTION ? reader->frames[callback.index] : NULL;
+    return function.kind == USES_FOR_EACH && called && called->code->arg_count < 3 && !called->reads_all_arguments;
 }
 
 static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
@@ -1282,6 +1307,16 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
         bool is_global_object = value.kind == USES_PATH && value.index == USES_ROOT;
         if ((defines_variable && (i == 0 || i == 2)) || (function.kind == USES_NOTHING && (is_global_object || value.kind == USES_OBJECT)))
             continue;
+        if (i == 0 && uses_goes_through_list(reader, function, value)) {
+            UsesFrame *each = reader->frames[value.index];
+            if (each->code->arg_count > 0)
+                uses_assign(reader, &each->locals[0], (UsesValue){ USES_LIST_ITEM, function.index });
+            if (each->code->arg_count > 1)
+                uses_assign(reader, &each->locals[1], uses_plain());
+            continue;
+        }
+        if (i == 0)
+            uses_let_go(reader, function.kind == USES_FOR_EACH ? function : uses_plain());
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
         if (takes_options && i == place_of_options)
@@ -1363,7 +1398,7 @@ static UsesValue uses_array(UsesWalk *walk, int count)
 static void uses_call_method(UsesWalk *walk, UsesValue receiver, UsesValue function)
 {
     UsesReader *reader = walk->reader;
-    if (receiver.kind == USES_MAKER && function.kind == USES_PLAIN)
+    if (function.kind == USES_FOR_EACH || (receiver.kind == USES_MAKER && function.kind == USES_PLAIN))
         return;
     if (receiver.kind != USES_PATH) {
         uses_let_go(reader, receiver);
@@ -1841,15 +1876,24 @@ static bool uses_step(UsesWalk *walk, int position)
         if (value.kind != USES_OBJECT)
             uses_let_go(reader, value);
         return true;
+    case OP_for_in_start:
+        value = uses_pop(walk);
+        if (value.kind != USES_OBJECT)
+            uses_let_go(reader, value);
+        uses_push(walk, value.kind == USES_OBJECT ? (UsesValue){ USES_OBJECT_KEY, value.index } : value.kind == USES_NOTHING ? value : uses_other());
+        return true;
     case OP_for_in_next:
     case OP_for_of_next:
-        uses_push(walk, uses_other());
+        value = *uses_top(walk, operation == OP_for_in_next ? 0 : at[1] + 2);
+        uses_push(walk, value.kind == USES_LIST_ITEM || value.kind == USES_OBJECT_KEY || value.kind == USES_NOTHING ? value : uses_other());
         uses_push(walk, uses_other());
         return true;
     case OP_for_of_start:
     case OP_for_await_of_start:
-        uses_let_go(reader, uses_pop(walk));
-        uses_push(walk, uses_other());
+        value = uses_pop(walk);
+        if (value.kind != USES_LIST)
+            uses_let_go(reader, value);
+        uses_push(walk, value.kind == USES_LIST ? (UsesValue){ USES_LIST_ITEM, value.index } : value.kind == USES_NOTHING ? value : uses_other());
         uses_push(walk, uses_other());
         uses_push(walk, (UsesValue){ USES_CATCH, 0 });
         return true;
@@ -2103,6 +2147,24 @@ static void uses_note_escapes(UsesReader *reader)
     }
 }
 
+/// The program listens under each name of a list or an object. Its texts are reported with all others, so a list that nobody
+/// else can change says nothing new. One that something else can reach, or that code made from text can change, stands for
+/// any event, and so does an object in a program that has the name of a message as a key.
+static bool uses_listens_under_unknown_names(const UsesReader *reader)
+{
+    static const char *const names[] = { "message", "disconnect", "internalMessage" };
+    bool has_name = false;
+    for (uint32_t i = 0; i < reader->key_count; i++)
+        for (size_t j = 0; j < countof(names); j++)
+            has_name |= uses_atom_is(reader->ctx, reader->keys[i], names[j]);
+    bool is_unknown = false;
+    for (uint32_t i = 0; i < reader->list_count; i++)
+        is_unknown |= reader->lists[i].names_events && (reader->lists[i].is_gone || reader->text_run_count);
+    for (uint32_t i = 0; i < reader->object_count; i++)
+        is_unknown |= reader->objects[i].names_events && (reader->objects[i].is_open || reader->text_run_count || has_name);
+    return is_unknown;
+}
+
 /// A list that something else can reach, or that code made from text can change, stands for any language.
 static void uses_report_locales(UsesReader *reader, LkUseFunction *use, void *opaque)
 {
@@ -2245,7 +2307,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
     static const char any_event[] = "process.anyEvent";
-    if (reader->listens_to_any_event)
+    if (reader->listens_to_any_event || uses_listens_under_unknown_names(reader))
         use(opaque, LK_USE_PATH, any_event, sizeof(any_event) - 1, 0, 0);
     for (uint32_t i = 0; i < reader->key_count; i++)
         uses_report_atom(reader, reader->keys[i], LK_USE_KEY, (UsesPlace){ 0 }, use, opaque);

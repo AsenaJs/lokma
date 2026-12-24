@@ -1239,7 +1239,96 @@ static void a_listener_for_an_unknown_event_is_told(void)
     CHECK(!hears_any_event("process.emit(x)"));
 }
 
+static void a_loop_over_constant_names_hears_only_those(void)
+{
+    static const char *const known[] = {
+        "for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => x(s))",
+        "for (const s of ['SIGINT', 'SIGTERM']) { process.once(s, x); process.on(s, x) }",
+        "const all = ['SIGINT', 'SIGTERM']; for (const s of all) process.on(s, x); for (const s of all) process.off(s, x)",
+        "const all = ['SIGINT', 'SIGTERM']; export function listen() { for (const s of all) process.on(s, () => { x(s) }) }",
+        "let s; for (s of ['SIGINT', 'SIGTERM']) process.on(s, x)",
+        "['SIGINT', 'SIGTERM'].forEach(s => process.on(s, x))",
+        "const all = ['SIGINT', 'SIGTERM']; all.forEach(function (s, i) { process.on(s, () => x(i)) })",
+        "for (const s in { SIGINT: 2, SIGTERM: 15 }) process.on(s, x)",
+        "const all = { SIGINT: 2, SIGTERM: 15 }; for (const s in all) process.on(s, () => x(all[s]))",
+        "for (const s of ['message', 'exit']) process.on(s, x)",
+        "import p from 'node:process'; for (const s of ['SIGINT']) p.on(s, x)",
+        "for (const s of ['SIGINT']) { try { process.on(s, x) } catch { continue } if (y) break }",
+        "for (const s of []) process.on(s, x)",
+        "const all = ['SIGINT']; (0, eval)(y); for (const s of all) process.on(s, x)",
+        "async function f() { for (const s of ['SIGINT']) { await y; process.on(s, x) } } f()",
+    };
+    for (size_t i = 0; i < countof(known); i++) {
+        bool hears = hears_any_event(known[i]);
+        if (hears)
+            printf("     in: %s: %s\n", known[i], report);
+        CHECK(!hears);
+    }
+    hears_any_event(known[0]);
+    HAS("\"SIGINT");
+    HAS("\"SIGTERM");
+    hears_any_event(known[9]);
+    HAS("\"message");
+}
+
+static void a_loop_over_names_that_can_change_hears_any(void)
+{
+    static const char *const unknown[] = {
+        "const all = ['SIGINT']; all.push('SIGTERM'); for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; for (const s of all) process.on(s, x); all.push(y)",
+        "const all = ['SIGINT']; all[0] = y; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; all[1] = 'message'; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; all.length = 0; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; y(all); for (const s of all) process.on(s, x)",
+        "export const all = ['SIGINT']; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; export default all; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; export { all as names }; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT', ...y]; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT', y]; for (const s of all) process.on(s, x)",
+        "const all = ['mess' + y]; for (const s of all) process.on(s, x)",
+        "const all = y ? ['SIGINT'] : ['message']; for (const s of all) process.on(s, x)",
+        "let all = ['SIGINT']; if (y) all = z; for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT'].concat(y); for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; for (const s of all.map(y)) process.on(s, x)",
+        "const all = ['SIGINT']; y({ all }); for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; const same = all; same.push(y); for (const s of all) process.on(s, x)",
+        "const all = ['SIGINT']; eval(y); for (const s of all) process.on(s, x)",
+        "let s; for (s of ['SIGINT']) x(s); s = y; process.on(s, x)",
+        "for (const s of ['SIGINT']) { let t = s; if (y) t = z; process.on(t, x) }",
+        "for (const s of ['SIGINT']) process.on(s + y, x)",
+        "for (const s of ['egassem']) process.on(s.split('').reverse().join(''), x)",
+        "['SIGINT'].forEach((s, i, all) => { all[1] = y; process.on(s, x) })",
+        "['SIGINT'].forEach(function (s) { process.on(arguments[0], x) })",
+        "function listen(s) { process.on(s, x) } ['SIGINT'].forEach(listen); listen(y)",
+        "function listen(s) { process.on(s, x) } ['SIGINT'].forEach(listen); y(listen)",
+        "const all = ['SIGINT']; const each = all.forEach; y(each); all.forEach(s => process.on(s, x))",
+        "for (const s in { SIGINT: 2, message: 1 }) process.on(s, x)",
+        "const all = { SIGINT: 2 }; all[y] = 1; for (const s in all) process.on(s, x)",
+        "const all = { SIGINT: 2 }; y(all); for (const s in all) process.on(s, x)",
+        "const all = { SIGINT: 2, ...y }; for (const s in all) process.on(s, x)",
+        "const all = { __proto__: y, SIGINT: 2 }; for (const s in all) process.on(s, x)",
+        "for (const s of y) process.on(s, x)",
+        "for (const s in y) process.on(s, x)",
+        "export default s => process.on(s, x)",
+        "for (const s of JSON.parse(y)) process.on(s, x)",
+    };
+    for (size_t i = 0; i < countof(unknown); i++) {
+        bool hears = hears_any_event(unknown[i]);
+        if (!hears)
+            printf("     in: %s: %s\n", unknown[i], report);
+        CHECK(hears);
+    }
+    uses_of("for (const name of ['serve', 'x']) y(Bun[name])");
+    HAS("*Bun");
+    uses_of("for (const name in { serve: 1 }) y(Bun[name])");
+    HAS("*Bun");
+    uses_of("for (const name of ['fs']) require(name)");
+    CHECK(has("?"));
+}
+
 RUN_TESTS({ "a listener for an unknown event is told", a_listener_for_an_unknown_event_is_told },
+    { "a loop over constant names hears only those", a_loop_over_constant_names_hears_only_those },
+    { "a loop over names that can change hears any", a_loop_over_names_that_can_change_hears_any },
     { "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },
     { "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
     { "constant names are paths", constant_names_are_paths },

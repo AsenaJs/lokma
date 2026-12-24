@@ -74,3 +74,6 @@ server-for-a-listener-of-a-class	t79.js	hands-over.js	97	red:same	P2
 server-for-a-listener-of-the-message-alone	t80.js	hands-over.js	97	red:same	P2
 server-for-an-event-by-a-joined-name	t81.js	hands-over.js	97	red:same	P2
 variables-defined-on-the-global-object	t77.ts	-	-	same	-
+signals-in-three-loops	t82.ts	-	-	same	-
+message-as-a-key-in-a-loop	t83.ts	tells.ts	-	same	-
+message-in-for-each	t84.ts	tells.ts	-	same	-
