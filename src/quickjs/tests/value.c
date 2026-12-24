@@ -8,6 +8,13 @@ bool JSC__JSValue__isException(LkValue value, JSRuntime *asked)
     return value == exception_cell;
 }
 
+static JSClassID test_module_class;
+
+bool lk_module_is_module_class(JSRuntime *runtime_of_objects, JSClassID class_id)
+{
+    return class_id && class_id == test_module_class;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -1065,6 +1072,18 @@ static bool class_name_is(const char *source, const char *expected)
     return is_text(JSC__JSValue__getClassName(js(source), ctx), expected);
 }
 
+static void names_a_module_after_its_class(void)
+{
+    const LkClass *module = lk_class_register(rt, "Module", 0, NULL);
+    give("module", lk_own(ctx, lk_instance_create(ctx, module, ctx->class_proto[JS_CLASS_OBJECT], NULL)));
+    CHECK(class_name_is("module", "Object"));
+    test_module_class = module->id;
+    CHECK(class_name_is("module", "Module"));
+    CHECK(class_name_is("({})", "Object"));
+    test_module_class = 0;
+    js("delete globalThis.module");
+}
+
 static bool info_name_is(const char *source, const char *expected)
 {
     const uint8_t *characters;
@@ -1335,4 +1354,5 @@ RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated
     { "numbers the types", numbers_the_types },
     { "makes host functions", makes_host_functions },
     { "keeps a pointer in a function of Rust", keeps_a_pointer_in_a_function_of_rust },
-    { "a callback that is dropped leaves nothing", a_callback_that_is_dropped_leaves_nothing })
+    { "a callback that is dropped leaves nothing", a_callback_that_is_dropped_leaves_nothing },
+    { "names a module after its class", names_a_module_after_its_class })

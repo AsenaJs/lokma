@@ -58,6 +58,8 @@ typedef struct PromiseState {
     JSContext *realm_of_new_tick_queue;
     JSContext *reporting_realm;
     uint32_t running_jobs;
+    /// The jobs of a FinalizationRegistry that were queued after a drain had come to the first of them. The next drain takes them over.
+    struct list_head later_cleanups;
 } PromiseState;
 
 typedef struct PromiseRealm {
@@ -84,9 +86,19 @@ static void promise_rejections_clear(JSRuntime *rt, PromiseRejections *list)
     free(old.entries);
 }
 
+static void promise_requeue_cleanups(JSRuntime *rt, PromiseState *state)
+{
+    while (!list_empty(&state->later_cleanups)) {
+        struct list_head *el = state->later_cleanups.next;
+        list_del(el);
+        list_add_tail(el, &rt->job_list);
+    }
+}
+
 static void promise_state_release(JSRuntime *rt, void *opaque)
 {
     PromiseState *state = opaque;
+    promise_requeue_cleanups(rt, state);
     promise_rejections_clear(rt, &state->rejected);
     promise_rejections_clear(rt, &state->held);
     JSValue reported = state->reported;
@@ -158,6 +170,7 @@ static __attribute__((noinline)) PromiseState *promise_state_first(JSRuntime *rt
     state->ready = true;
     state->reported = JS_UNDEFINED;
     state->escaped = JS_UNINITIALIZED;
+    init_list_head(&state->later_cleanups);
     lk_register_internal_class(lk_runtime_of(rt), &state->handler_class, &(JSClassDef){
         .class_name = "Function",
         .finalizer = promise_handler_finalizer,
@@ -737,7 +750,7 @@ static void promise_was_handled(JSContext *ctx, PromiseState *state, JSValueCons
     }
     if (JS_IsUndefined(state->reported))
         return;
-    if (JS_VALUE_GET_BOOL(js_map_has(ctx, state->reported, 1, &promise, MAGIC_SET | MAGIC_WEAK)))
+    if (state->reporting_realm && JS_VALUE_GET_BOOL(js_map_has(ctx, state->reported, 1, &promise, MAGIC_SET | MAGIC_WEAK)))
         Bun__handleHandledPromise(state->reporting_realm, lk_peek(promise));
 }
 
@@ -777,6 +790,22 @@ static void promise_report_rejection(JSContext *ctx, PromiseState *state, const 
     if (JS_HasException(ctx) && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         promise_report(ctx, JS_GetException(ctx));
     lk_scope_close(runtime, mark);
+}
+
+void lk_promise_forget_realm(JSContext *ctx)
+{
+    PromiseState *state = promise_state(ctx->rt);
+    if (state->reporting_realm != ctx)
+        return;
+    state->reporting_realm = NULL;
+    JS_FreeContext(ctx);
+}
+
+void lk_promise_drop_later_cleanups(JSContext *ctx)
+{
+    PromiseState *state = promise_state(ctx->rt);
+    while (!list_empty(&state->later_cleanups))
+        lk_drop_job(ctx->rt, list_entry(state->later_cleanups.next, JSJobEntry, link));
 }
 
 void lk_report_rejections(JSContext *ctx)
@@ -1033,22 +1062,45 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state, JSJobEntry 
     return is_done;
 }
 
+static size_t promise_count_cleanups(const JSRuntime *rt)
+{
+    size_t count = 0;
+    struct list_head *el;
+    list_for_each(el, &rt->job_list)
+        count += list_entry(el, JSJobEntry, link)->job_func == js_finrec_job;
+    return count;
+}
+
 bool lk_run_jobs(JSRuntime *rt)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
     PromiseState *state = promise_state_here(rt);
+    if (unlikely(!list_empty(&state->later_cleanups)) && !state->running_jobs)
+        promise_requeue_cleanups(rt, state);
     if (JS_IsJobPending(rt) && JSC__VM__executionForbidden(rt))
         lk_drop_jobs(rt);
     bool is_done = JS_IsUninitialized(rt->current_exception);
     JSValueConst outer = rt->async_context_of_jobs;
     JSValue context = js_dup(rt->async_context);
     rt->async_context_of_jobs = context;
+    size_t cleanups = SIZE_MAX;
     while (is_done && JS_IsJobPending(rt)) {
         JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
-        if (unlikely(runtime->has_retired_realm) && promise_job_is_retired(runtime, job))
+        if (unlikely(runtime->has_retired_realm) && promise_job_is_retired(runtime, job)) {
             lk_drop_job(rt, job);
-        else
-            is_done = promise_run_job(runtime, state, job);
+            continue;
+        }
+        if (unlikely(job->job_func == js_finrec_job)) {
+            if (cleanups == SIZE_MAX)
+                cleanups = promise_count_cleanups(rt);
+            if (!cleanups) {
+                list_del(&job->link);
+                list_add_tail(&job->link, &state->later_cleanups);
+                continue;
+            }
+            cleanups--;
+        }
+        is_done = promise_run_job(runtime, state, job);
     }
     rt->async_context_of_jobs = outer;
     JS_FreeValueRT(rt, context);
@@ -1153,6 +1205,7 @@ void JSC__JSGlobalObject__queueMicrotaskJob(JSContext *ctx, LkValue function, Lk
 
 void lk_discard_jobs(JSContext *ctx)
 {
+    promise_requeue_cleanups(ctx->rt, promise_state(ctx->rt));
     lk_drop_jobs(ctx->rt);
     LkInstance *queue = promise_ticks(ctx);
     if (!queue)

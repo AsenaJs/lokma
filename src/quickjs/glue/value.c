@@ -2,6 +2,7 @@
 
 #include "../bindgen.h"
 #include "../module_live.h"
+#include "../module.h"
 #include "promise.h"
 
 typedef struct ValueSlice {
@@ -519,7 +520,7 @@ static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
         JSString *text = JS_VALUE_GET_STRING(name);
         is_object_name = text->len == 6 && !text->is_wide_char && !memcmp(str8(text), "Object", 6);
     }
-    if (is_object_name && value_is_napi_external(JS_GetRuntime(ctx), p)) {
+    if (is_object_name && (value_is_napi_external(JS_GetRuntime(ctx), p) || lk_module_is_module_class(JS_GetRuntime(ctx), p->class_id))) {
         JS_FreeValue(ctx, name);
         return JS_AtomToString(ctx, value_class_name(JS_GetRuntime(ctx), p));
     }

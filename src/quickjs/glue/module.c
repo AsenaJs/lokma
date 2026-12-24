@@ -6816,6 +6816,33 @@ static ModuleRequired module_ask_plugins_for_require(JSContext *ctx, ModuleState
     return MODULE_REQUIRED_ESM;
 }
 
+/// `import()` loads in a job, and in Bun its file is with the transpiler from the call on. A `require()` that is about to wait
+/// for a file of its own asks for the files of those that still wait: a macro in the one may be answered only by the other.
+/// Nothing is loaded and nothing runs.
+static void module_fetch_waiting_imports(JSContext *ctx)
+{
+    if (isBunTest || Bun__hasPlugins(ctx))
+        return;
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    struct list_head *el;
+    list_for_each(el, &JS_GetRuntime(ctx)->job_list) {
+        JSJobEntry *job = list_entry(el, JSJobEntry, link);
+        if (job->job_func != module_import_job || JS_VALUE_GET_INT(job->argv[5]) != JS_IMPORT_PHASE_EVALUATION)
+            continue;
+        ModuleState *state = module_state(job->ctx);
+        if (state->is_disposed || state->enter_graph)
+            continue;
+        JSAtom referrer = JS_ValueToAtom(job->ctx, job->argv[2]);
+        ModuleEntry *entry = referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(job->ctx, state, job->argv[3], job->argv[4], referrer, false);
+        if (entry && entry->status == MODULE_NEW)
+            module_entry_fetch(job->ctx, state, entry, referrer, false);
+        JS_FreeAtom(job->ctx, referrer);
+        module_swallow(job->ctx);
+    }
+    lk_scope_close(runtime, mark);
+}
+
 static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *state, JSValueConst target, JSValueConst key, JSValueConst referrer, JSValueConst type)
 {
     void *bun_vm = lk_context(ctx)->bun_vm;
@@ -6849,6 +6876,7 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
         } else {
             JSAtom cached_as = typed ? JS_ATOM_NULL : JS_ValueToAtom(ctx, key);
             if (cached_as == JS_ATOM_NULL || !module_cache_answer(ctx, cached_as, &name, &result)) {
+                module_fetch_waiting_imports(ctx);
                 Bun__transpileFile(bun_vm, ctx, &name, &importer, typed, &result, false, true, MODULE_LOADER_NONE, LK_EMPTY);
                 if (cached_as != JS_ATOM_NULL)
                     module_cache_keep(ctx, cached_as, &name, &result);
@@ -7821,6 +7849,22 @@ static const JSCFunctionListEntry module_prototype_fields[] = {
     JS_CGETSET_MAGIC_DEF2("path", module_get_field, module_set_field, MODULE_FIELD_PATH, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE),
     JS_CGETSET_MAGIC_DEF2("paths", module_get_field, module_set_field, MODULE_FIELD_PATHS, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE),
 };
+
+bool lk_module_is_require_cache(JSRuntime *rt, JSClassID class_id)
+{
+    return class_id == module_classes(rt)->require_cache;
+}
+
+bool lk_module_is_module_class(JSRuntime *rt, JSClassID class_id)
+{
+    return class_id == module_classes(rt)->object->id;
+}
+
+bool lk_module_is_field_getter(JSValueConst getter)
+{
+    return JS_IsObject(getter) && JS_VALUE_GET_OBJ(getter)->class_id == JS_CLASS_C_FUNCTION
+        && JS_VALUE_GET_OBJ(getter)->u.cfunc.c_function.getter_magic == module_get_field;
+}
 
 JSValue lk_module_prototype(JSContext *ctx)
 {

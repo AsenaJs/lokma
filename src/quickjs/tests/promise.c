@@ -709,6 +709,22 @@ static void another_realm_can_go_away(void)
     CHECK(noted("unhandled:shared/undefined/null handled:shared"));
 }
 
+static void a_realm_that_reported_can_be_let_go(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    CHECK(js("globalThis.late = Promise.reject('late'); 0") != LK_EMPTY);
+    lk_report_rejections(other);
+    int held = JS_REF_COUNT(other);
+    lk_promise_forget_realm(ctx);
+    CHECK(JS_REF_COUNT(other) == held);
+    lk_promise_forget_realm(other);
+    CHECK(JS_REF_COUNT(other) == held - 1);
+    CHECK(js("late.catch(() => {}); 0") != LK_EMPTY);
+    drain();
+    lk_context_destroy(other);
+    js("delete globalThis.late; taken()");
+}
+
 static void a_handled_promise_is_not_reported(void)
 {
     LkValue promise = JSC__JSPromise__create(ctx);
@@ -1287,6 +1303,32 @@ static void a_retired_realm_runs_no_jobs(void)
     lk_context_destroy(other);
 }
 
+static void a_cleanup_that_registers_again_waits(void)
+{
+    CHECK(js("var calls = 0, again = true, registry = new FinalizationRegistry(() => {"
+             "  calls++; if (again) registry.register({}, 0) });"
+             "registry.register({}, 0); registry.register({}, 0); 0") != LK_EMPTY);
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("calls === 2"));
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("calls === 4"));
+    lk_discard_jobs(ctx);
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("calls === 4"));
+    CHECK(js("var seen = 0, later = new FinalizationRegistry(async () => { seen++; await 0; if (seen < 50) later.register({}, 0) });"
+             "later.register({}, 0); 0") != LK_EMPTY);
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("seen === 1"));
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("seen === 2"));
+    CHECK(js("registry.register({}, 0); 0") != LK_EMPTY);
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("calls === 5 && seen === 3"));
+    lk_promise_drop_later_cleanups(ctx);
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("calls === 5 && seen === 3"));
+}
+
 RUN_TESTS({ "set up", set_up },
     { "creates settled promises", creates_settled_promises },
     { "settles once", settles_once },
@@ -1306,6 +1348,7 @@ RUN_TESTS({ "set up", set_up },
     { "a promise of then is derived", a_promise_of_then_is_derived },
     { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },
+    { "a realm that reported can be let go", a_realm_that_reported_can_be_let_go },
     { "a retired realm runs no jobs", a_retired_realm_runs_no_jobs },
     { "a handled promise is not reported", a_handled_promise_is_not_reported },
     { "a report can reject and throw", a_report_can_reject_and_throw },
@@ -1331,4 +1374,5 @@ RUN_TESTS({ "set up", set_up },
     { "no error belongs to a graph that nobody made", no_error_belongs_to_a_graph_that_nobody_made },
     { "runs and deletes tasks", runs_and_deletes_tasks },
     { "waiting functions can be dropped", waiting_functions_can_be_dropped },
+    { "a cleanup that registers again waits", a_cleanup_that_registers_again_waits },
     { "what is left at exit is let go", what_is_left_at_exit_is_let_go })

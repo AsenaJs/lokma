@@ -1078,6 +1078,11 @@ static void load(const char *specifier)
     jobs();
 }
 
+static JSValue asked_so_far(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_NewInt32(context, delivery_count);
+}
+
 static void require_from(const char *path)
 {
     JSValue name = JS_NewString(ctx, path);
@@ -2082,6 +2087,21 @@ static void children_that_a_program_holds_stay_a_list(void)
     js("a = undefined");
 }
 
+static void tells_the_inspector_what_a_module_is(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.n = 1");
+    require_from("/app/x.js");
+    js("require('./a.cjs'); var cache = require.cache");
+    JSClassID cache = JS_GetClassID(lk_decode(js("cache")));
+    JSClassID module = JS_GetClassID(lk_decode(js("cache['/app/a.cjs']")));
+    CHECK(lk_module_is_require_cache(rt, cache) && !lk_module_is_require_cache(rt, module));
+    CHECK(lk_module_is_module_class(rt, module) && !lk_module_is_module_class(rt, cache));
+    CHECK(lk_module_is_field_getter(lk_decode(js("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(cache['/app/a.cjs']), 'id').get"))));
+    CHECK(!lk_module_is_field_getter(lk_decode(js("Object.getOwnPropertyDescriptor(Map.prototype, 'size').get"))));
+    js("cache = undefined");
+}
+
 static void has_a_cache(void)
 {
     reset();
@@ -3017,6 +3037,36 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     CHECK(holds("log.join() === 'one,one,two'"));
 }
 
+static void asks_for_a_waiting_import_before_a_require_waits(void)
+{
+    for (int with_plugins = 0; with_plugins < 2; with_plugins++) {
+        reset();
+        has_plugins = with_plugins;
+        JSValue global = JS_GetGlobalObject(ctx);
+        JS_SetPropertyStr(ctx, global, "asked", JS_NewCFunction(ctx, asked_so_far, "asked", 0));
+        JS_FreeValue(ctx, global);
+        require_from("/app/x.js");
+        file_async("/app/a.js", ESM, "export const a = 1");
+        file("/app/b.cjs", CJS, "log.push(asked())");
+        file("/app/main.js", ESM, "const p = import('./a.js'); require('./b.cjs'); export const a = (await p).a");
+        load("/app/main.js");
+        CHECK(holds(with_plugins ? "log.join() === '0'" : "log.join() === '1'"));
+        CHECK(delivery_count == 1);
+        deliver(0);
+        jobs();
+        CHECK(holds("ns.a === 1"));
+    }
+    reset();
+    require_from("/app/x.js");
+    file_async("/app/a.js", ESM, "log.push('a'); export const a = 1");
+    file("/app/main.js", ESM, "const p = import('./a.js'); const first = require('./a.js'); export const same = (await p) && first.a + (await p).a");
+    load("/app/main.js");
+    while (delivery_count)
+        deliver(0);
+    jobs();
+    CHECK(holds("ns.same === 2 && log.join() === 'a'"));
+}
+
 static void leaves_loads_unfinished_at_exit(void)
 {
     reset();
@@ -3072,6 +3122,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "has the fields of a module", has_the_fields_of_a_module },
     { "children that a program holds stay a list", children_that_a_program_holds_stay_a_list },
     { "has a cache", has_a_cache },
+    { "tells the inspector what a module is", tells_the_inspector_what_a_module_is },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
     { "evicts the importers too", evicts_the_importers_too },
@@ -3115,6 +3166,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
     { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
     TEST_MODULE_MORE_TESTS
+    { "asks for a waiting import before a require waits", asks_for_a_waiting_import_before_a_require_waits },
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif
 #endif

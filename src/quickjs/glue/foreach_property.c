@@ -1,5 +1,6 @@
 #include "../lokma.h"
 #include "../module_live.h"
+#include "../module.h"
 
 /// Which properties of an object `console.log`, `Bun.inspect` and the snapshots of `bun:test` show, in which order, and
 /// what they show of an accessor.
@@ -222,7 +223,7 @@ static JSValue foreach_property_value(JSContext *ctx, JSValueConst object, const
         return js_dup(found->value);
     JSClassID class_id;
     bool is_native = (JS_GetAnyOpaque(found->getter, &class_id) && class_id == lk_runtime(ctx)->host_function_class)
-        || foreach_property_is_description(found->getter);
+        || foreach_property_is_description(found->getter) || lk_module_is_field_getter(found->getter);
     if (is_native || calls_getter) {
         if (JS_IsUndefined(found->getter))
             return JS_UNDEFINED;

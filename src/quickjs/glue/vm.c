@@ -2761,11 +2761,13 @@ static void vm_retire(JSContext *ctx)
 {
     lk_context_retire(ctx);
     lk_drop_jobs_of(ctx->rt, ctx);
+    lk_promise_forget_realm(ctx);
 }
 
 void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)
 {
     Lokma__WebView__retireForTestIsolation(ctx);
+    lk_promise_drop_later_cleanups(ctx);
     uint32_t serial = vm_realm(ctx)->serial;
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
