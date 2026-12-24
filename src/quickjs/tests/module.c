@@ -14,6 +14,7 @@ JSValue json_parse(JSContext *context, JSValueConst text)
 }
 
 bool isBunTest;
+static bool isolates, is_unchanged;
 
 JSValue lk_bake_resolve(JSContext *context, JSValueConst specifier, JSValueConst referrer, bool is_statement)
 {
@@ -326,6 +327,31 @@ bool lk_realm_is_for_eval(JSContext *realm)
 void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result)
 {
     give("evalResult", result);
+}
+
+bool Bun__VM__useIsolationSourceProviderCache(const void *bun_vm)
+{
+    return isolates;
+}
+
+bool Bun__VM__isSourceFileUnchanged(const void *bun_vm, const BunString *key)
+{
+    return is_unchanged;
+}
+
+bool Bun__VM__isTestEntryPoint(const void *bun_vm, const BunString *key)
+{
+    return false;
+}
+
+bool Bun__VM__hasGlobalsOfVitest(const void *bun_vm)
+{
+    return false;
+}
+
+bool Bun__VM__isMainModule(const void *bun_vm, const BunString *key)
+{
+    return false;
 }
 
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename)
@@ -984,7 +1010,7 @@ static void reset(void)
     file_count = 0;
     imported_by[0] = 0;
     extension_log[0] = 0;
-    has_plugins = holds_files = isBunTest = false;
+    has_plugins = holds_files = isBunTest = isolates = is_unchanged = false;
     held_count = 0;
     main_path = "/app/main.js";
     js("globalThis.log = []; globalThis.process = { env: { A: 'a' }, dlopen(module, file) { module.exports = { addon: file } } };"
@@ -2810,6 +2836,95 @@ static void a_file_of_the_executable_is_one_module(void)
     CHECK(holds("ns.same === 'true,false'"));
 }
 
+static bool is_kept_as(const char *path, const char *type)
+{
+    JSValue specifier = JS_NewString(ctx, path);
+    LkValue kept = lk_module_cached_type(ctx, specifier);
+    JS_FreeValue(ctx, specifier);
+    give("kept", kept);
+    give("expected", type ? lk_own(ctx, JS_NewString(ctx, type)) : LK_NULL);
+    return holds("kept === expected");
+}
+
+static void delete_from_registry(const char *path)
+{
+    JSC__JSGlobalObject__deleteModuleRegistryEntry(ctx, &(EncodedSlice){ (const unsigned char *)path, strlen(path) });
+}
+
+static void keeps_the_text_of_a_file_for_the_next_test_file(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file("/app/kept.js", ESM, "log.push('one')");
+    load("/app/kept.js");
+    CHECK(is_kept_as("/app/kept.js", "BunTranspiledModule"));
+    file("/app/kept.js", ESM, "log.push('two')");
+    lk_module_clear(ctx);
+    is_unchanged = false;
+    load("/app/kept.js");
+    CHECK(holds("log.join() === 'one,one'"));
+    delete_from_registry("/app/kept.js");
+    is_unchanged = true;
+    load("/app/kept.js");
+    CHECK(holds("log.join() === 'one,one,one'"));
+    delete_from_registry("/app/kept.js");
+    is_unchanged = false;
+    load("/app/kept.js");
+    CHECK(holds("log.join() === 'one,one,one,two'"));
+
+    file("/app/kept.cjs", CJS_IGNORES_MARKER, "log.push('three'); exports.__esModule = true; exports.default = 3");
+    load("/app/kept.cjs");
+    CHECK(is_kept_as("/app/kept.cjs", "Program"));
+    file("/app/kept.cjs", CJS, "log.push('four')");
+    lk_module_clear(ctx);
+    require_from("/app/x.js");
+    CHECK(holds("require('./kept.cjs').default === 3 && log.at(-1) === 'three'"));
+    lk_module_clear(ctx);
+    load("/app/kept.cjs");
+    CHECK(holds("ns.default.default === 3"));
+
+    file("/app/kept.json", JSON, "{}");
+    load("/app/kept.json");
+    CHECK(is_kept_as("/app/kept.json", NULL));
+}
+
+static void a_late_answer_does_not_replace_what_is_kept(void)
+{
+    reset();
+    isBunTest = isolates = is_unchanged = true;
+    file_async("/app/raced.js", ESM, "log.push('new')");
+    start("/app/raced.js");
+    delete_from_registry("/app/raced.js");
+    start("/app/raced.js");
+    CHECK(delivery_count == 2);
+    deliver(1);
+    file_async("/app/raced.js", ESM, "log.push('old')");
+    deliver(0);
+    lk_module_clear(ctx);
+    js("log = []");
+    load("/app/raced.js");
+    CHECK(delivery_count == 0);
+    CHECK(holds("log.join() === 'new'"));
+}
+
+static void looks_again_at_a_file_that_a_graph_has_loaded(void)
+{
+    reset();
+    isBunTest = isolates = true;
+    lk_module_set_graph(ctx, 5, NULL);
+    file("/app/graph.js", ESM, "log.push('one')");
+    load("/app/graph.js");
+    file("/app/graph.js", ESM, "log.push('two')");
+    lk_module_clear(ctx);
+    is_unchanged = true;
+    load("/app/graph.js");
+    lk_module_clear(ctx);
+    is_unchanged = false;
+    load("/app/graph.js");
+    lk_module_set_graph(ctx, 0, NULL);
+    CHECK(holds("log.join() === 'one,one,two'"));
+}
+
 static void leaves_loads_unfinished_at_exit(void)
 {
     reset();
@@ -2903,6 +3018,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
+    { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },
+    { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
+    { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif

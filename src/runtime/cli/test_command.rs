@@ -3648,6 +3648,7 @@ impl TestCommand {
 
                 if files.len() > 1 {
                     for (i, file_name) in files[0..files.len() - 1].iter().enumerate() {
+                        let _values_of_the_file = isolate.then(jsc::ValueScope::open);
                         let started = bun::time::milli_timestamp();
                         if let Err(err) = TestCommand::run(
                             reporter,

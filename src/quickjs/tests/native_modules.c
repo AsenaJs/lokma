@@ -498,6 +498,10 @@ static void counts_the_heap(void)
     CHECK(holds("const { Map, Set, string, symbol, BigInt } = stats.protectedObjectTypeCounts; Map === 2 && Set === 1 && string === 1 && symbol === 1 && BigInt === 1"));
     CHECK(holds("Object.keys(stats.protectedObjectTypeCounts)[0] === 'Map' && stats.protectedObjectCount === 7"));
     CHECK(holds("stats.globalObjectCount === 1 && stats.protectedGlobalObjectCount === 1"));
+    JSContext *shared = lk_context_share(ctx, JS_UNDEFINED);
+    CHECK(holds("(globalThis.stats = jsc.heapStats()).objectTypeCounts.GlobalObject === 1 && stats.globalObjectCount === 1"));
+    CHECK(holds("Object.values(stats.objectTypeCounts).reduce((a, b) => a + b) === stats.objectCount"));
+    lk_context_release(shared);
     CHECK(holds("stats.heapCapacity === 200 && stats.extraMemorySize === 5000000000 && stats.mimalloc.pages === 3 && !('mimallocDump' in stats)"));
     heap_capacity = 50;
     CHECK(holds("jsc.heapStats().heapCapacity === jsc.heapStats().heapSize"));
