@@ -90,6 +90,8 @@ const OPENS_CHANNEL: [&[u8]; 3] = [
     b"p:process.connected",
     b"p:process.disconnect",
 ];
+/// What the reader reports for a listener that takes a socket or a server from the parent (`uses.c`).
+const TAKES_HANDLES: &[u8] = b"process.channel.handle";
 /// The events that make a child process open the channel to its parent.
 const CHANNEL_EVENTS: [&[u8]; 3] = [b"message", b"disconnect", b"internalMessage"];
 
@@ -489,6 +491,9 @@ impl Words {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
             self.add_member(first, member);
         }
+        if path == TAKES_HANDLES {
+            self.add(b"p:", path);
+        }
     }
 
     /// Which parts of a language stay is decided by these names.
@@ -831,6 +836,14 @@ mod tests {
         assert!(!says(&of("a", &[(TEXT, "the S3 of a bucket")]), "q:s3"));
         assert!(says(&of("a", &[(KEY, "tls")]), "q:tls"));
         assert!(says(&of("function http2(){}", &[]), "q:http2"));
+    }
+
+    #[test]
+    fn a_listener_with_a_handle_brings_its_word() {
+        let word = "p:process.channel.handle";
+        assert!(says(&words(&[(PATH, "process.channel.handle")]), word));
+        assert!(!says(&words(&[(PATH, "process.channel")]), word));
+        assert!(include_str!("conditions.txt").contains(word));
     }
 
     #[test]

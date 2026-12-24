@@ -1,3 +1,3 @@
 const name = process.versions.bun ? "bun" : "node:os";
 const found = await import(name);
-console.log(found.hash("a"));
+console.log(found.color("red", "css"));

@@ -1,4 +1,4 @@
 name	program	driver	line	expected	finding	flags
-zlib-iter-packs	t34.ts	-	106	red:same	P3	--compile-exec-argv=--experimental-stream-iter
-zlib-iter-names	t35.ts	-	-	red:same	P2	--compile-exec-argv=--experimental-stream-iter
+zlib-iter-packs	t34.ts	-	106	same	P3	--compile-exec-argv=--experimental-stream-iter
+zlib-iter-names	t35.ts	-	-	same	P2	--compile-exec-argv=--experimental-stream-iter
 preconnect	t36.ts	servers.ts	83	same	-	--compile-exec-argv=--fetch-preconnect=http://127.0.0.1:1

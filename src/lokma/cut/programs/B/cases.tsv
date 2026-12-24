@@ -62,7 +62,7 @@ transpiler-with-a-context	b66.ts	-	77	same	P2
 view-of-a-running-browser	b70.ts	-	75	same	P2
 print-a-class-with-a-value	b71.ts	-	-	same	P2
 picture-of-a-page	b73.ts	browser.ts	97	same	P2
-worker-that-is-not-there	b72.ts	-	41	red:same	P2
+worker-that-is-not-there	b72.ts	-	41	same	P2
 bun-as-a-module	b74.ts	-	111	same	P2
 bun-or-another-module	b75.ts	-	111	same	P2
 member-of-bun-or-another	b76.ts	-	111	error	P3

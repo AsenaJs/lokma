@@ -1370,7 +1370,7 @@ extern "C" fn ByteRangeMapping__findExecutedLines(
     ignore_sourcemap: bool,
 ) -> JSValue {
     if bun_removable_features::is_removed(bun_removable_features::Feature::RuntimeTranspiler) {
-        return JSValue::UNDEFINED;
+        return JSValue::NULL;
     }
     let mut buf: Vec<u8> = Vec::new();
     ByteRangeMapping::add_instrumented_files(|path| {
