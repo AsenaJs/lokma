@@ -4,6 +4,7 @@ const js = { capability: "js", throws: true } as const;
 
 export const FetchSession = b.class({
   rustPath: "crate::webcore::fetch::FetchSession",
+  removable: "Fetch",
   refCounted: true,
   finalize: true,
   thisValue: "this_value",

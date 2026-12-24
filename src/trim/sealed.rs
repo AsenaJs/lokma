@@ -5,6 +5,7 @@
 use bun_removable_features::{EnteredFrom, Feature, FeatureSet};
 
 use crate::model::{UsedFeature, UsedFeatures, UsedLocales};
+use crate::services;
 
 /// The features that may leave a sealed program: their guards throw, and every name that leads to them is listed here.
 pub const CUTTABLE: &[Feature] = &[
@@ -42,6 +43,20 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::EscapeHtml,
     Feature::Temporal,
     Feature::IntlLanguages,
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::Serve,
+    Feature::ServeHttp2,
+    Feature::Http3,
+    Feature::Spawn,
+    Feature::Worker,
+    Feature::WorkerConstructor,
+    Feature::StructuredClone,
+    Feature::ConsoleTable,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -66,7 +81,10 @@ const GLOBALS: &[(&str, &[Feature])] = &[
 
 /// The methods of objects that lead to a feature of [`CUTTABLE`], as `Blob.prototype.image` does. The reader of the bytecode
 /// follows names from globals only, so the word counts wherever a file of the program says it.
-const METHOD_WORDS: &[(&str, &[Feature])] = &[("image", &[Feature::Image])];
+const METHOD_WORDS: &[(&str, &[Feature])] = &[
+    ("image", &[Feature::Image]),
+    ("toTemporalInstant", &[Feature::Temporal]),
+];
 
 /// The properties of `Bun` that lead to a feature of [`CUTTABLE`].
 const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
@@ -271,7 +289,10 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
     if as_name.is_none() && is_module {
         return KeptName::Module(name);
     }
-    match features_of(GLOBALS, name).is_some() || lists(BUN_WITHOUT_FEATURES, name) {
+    match features_of(GLOBALS, name).is_some()
+        || services::has_global(name)
+        || lists(BUN_WITHOUT_FEATURES, name)
+    {
         true => KeptName::Path(name),
         false => KeptName::Unheard,
     }
@@ -282,6 +303,7 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
 pub struct SealedProgram {
     needed: FeatureSet,
     unread: Vec<String>,
+    reads_package_files: bool,
 }
 
 fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
@@ -294,7 +316,13 @@ fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
 /// What a module that is only known at run time can lead to. It may be `bun`, and `node:vm` runs text that names `Bun`.
 fn any_module() -> FeatureSet {
     let mut features = union_of(MODULES);
-    features.union_with(&union_of(BUN_WITH_FEATURES));
+    features.union_with(&all_of_bun());
+    features
+}
+
+fn all_of_bun() -> FeatureSet {
+    let mut features = union_of(BUN_WITH_FEATURES);
+    features.union_with(&FeatureSet::from_features(services::SERVICES));
     features
 }
 
@@ -318,6 +346,7 @@ impl SealedProgram {
 
     fn keep(&mut self, features: &FeatureSet, reason: String) {
         self.needed.union_with(features);
+        self.reads_package_files = true;
         if !self.unread.contains(&reason) {
             self.unread.push(reason);
         }
@@ -344,6 +373,7 @@ impl SealedProgram {
                 if let Some(features) = features_of(METHOD_WORDS, word) {
                     self.need(features);
                 }
+                self.need(services::of_word(word));
             }
             ProgramUse::Languages => self.need(&[Feature::IntlLanguages]),
         }
@@ -354,13 +384,17 @@ impl SealedProgram {
         match *kept {
             KeptName::Module(name) => self.add_module(name),
             KeptName::Path(path) => self.add_path(path),
-            KeptName::AllOfBun => self.needed.union_with(&union_of(BUN_WITH_FEATURES)),
+            KeptName::AllOfBun => {
+                self.needed.union_with(&all_of_bun());
+                self.reads_package_files = true;
+            }
             KeptName::Languages => self.need(&[Feature::IntlLanguages]),
             KeptName::Unheard | KeptName::NamesNothing | KeptName::WordOfACut => {}
         }
     }
 
     fn add_path(&mut self, path: &[u8]) {
+        self.need(services::of_path(path));
         let mut names = bun_core::strings::split(path, b".");
         let first = names.next().unwrap_or_default();
         if first != b"Bun" {
@@ -372,6 +406,7 @@ impl SealedProgram {
         let Some(name) = names.next() else {
             return;
         };
+        self.reads_package_files |= services::reads_package_files(name);
         if let Some(features) = features_of(BUN_WITH_FEATURES, name) {
             self.need(features);
         } else if !lists(BUN_WITHOUT_FEATURES, name) {
@@ -379,15 +414,16 @@ impl SealedProgram {
                 "all of Bun (Bun.{} is not known)",
                 String::from_utf8_lossy(name)
             );
-            self.keep(&union_of(BUN_WITH_FEATURES), reason);
+            self.keep(&all_of_bun(), reason);
         }
     }
 
     fn add_all_of(&mut self, path: &[u8]) {
+        self.need(services::of_whole(path));
         match path {
             b"" => self.keep_all("everything (globalThis is used as a whole)".into()),
             b"Bun" => self.keep(
-                &union_of(BUN_WITH_FEATURES),
+                &all_of_bun(),
                 "all of Bun (used as a whole or with a computed name)".into(),
             ),
             b"process" => self.keep(
@@ -400,19 +436,27 @@ impl SealedProgram {
 
     fn add_module(&mut self, name: &[u8]) {
         let name = name.strip_prefix(b"node:").unwrap_or(name);
-        if let Some(features) = features_of(MODULES, name).or_else(|| features_of_data_file(name)) {
+        if let Some(features) = features_of_data_file(name) {
             self.need(features);
             return;
         }
         let is_file_of_the_program = [&b".js"[..], b".mjs", b".cjs"]
             .iter()
             .any(|&suffix| name.ends_with(suffix));
-        if is_file_of_the_program || lists(MODULES_WITHOUT_FEATURES, name) {
+        if is_file_of_the_program {
+            return;
+        }
+        self.need(services::of_module(name));
+        if let Some(features) = features_of(MODULES, name) {
+            self.need(features);
+            return;
+        }
+        if lists(MODULES_WITHOUT_FEATURES, name) {
             return;
         }
         if name == b"bun" {
             let reason = "all of Bun (the module \"bun\" is imported)".into();
-            self.keep(&union_of(BUN_WITH_FEATURES), reason);
+            self.keep(&all_of_bun(), reason);
             return;
         }
         let reason = format!(
@@ -441,6 +485,9 @@ impl SealedProgram {
         features.insert(Feature::Jit);
         features.insert(Feature::IntlLanguages);
         features.subtract(&unreached);
+        if self.reads_package_files {
+            features.insert(Feature::PackageFiles);
+        }
         UsedFeatures {
             features: features
                 .iter()
@@ -559,7 +606,7 @@ mod tests {
     fn a_program_that_uses_nothing_reaches_nothing() {
         let program = program(&[
             ProgramUse::Path(b"console.log"),
-            ProgramUse::Path(b"Bun.serve"),
+            ProgramUse::Path(b"Bun.inspect"),
         ]);
         assert_eq!(program.unreached(), FeatureSet::from_features(CUTTABLE));
         assert!(program.unread().is_empty());
@@ -607,9 +654,44 @@ mod tests {
             let program = program(&[used]);
             let mut expected = FeatureSet::from_features(CUTTABLE);
             expected.subtract(&reached.iter().copied().collect());
-            assert_eq!(program.unreached(), expected, "{used:?}");
+            let services = FeatureSet::from_features(services::SERVICES);
+            expected.subtract(&services);
+            let mut unreached = program.unreached();
+            unreached.subtract(&services);
+            assert_eq!(unreached, expected, "{used:?}");
             assert!(program.unread().is_empty(), "{used:?}");
         }
+    }
+
+    #[test]
+    fn a_program_without_a_client_has_none() {
+        let server = program(&[
+            ProgramUse::Path(b"Bun.serve"),
+            ProgramUse::Word(b"fetch"),
+            ProgramUse::Module(b"node:fs"),
+        ]);
+        let unreached = server.unreached();
+        assert!(!unreached.contains(Feature::Serve));
+        for feature in [Feature::HttpClient, Feature::S3Client, Feature::Http3, Feature::Spawn] {
+            assert!(unreached.contains(feature), "{}", feature.name());
+        }
+        for used in [ProgramUse::Path(b"Bun"), ProgramUse::AllOf(b"Bun"), ProgramUse::Module(b"node:vm")] {
+            let is_whole = !matches!(used, ProgramUse::Path(_));
+            let unreached = program(&[used]).unreached();
+            assert_eq!(!unreached.contains(Feature::HttpClient), is_whole, "{used:?}");
+        }
+    }
+
+    #[test]
+    fn what_reads_a_tsconfig_keeps_it() {
+        let has_package_files = |used: ProgramUse<'_>| {
+            let used = program(&[used]).used_features().features;
+            used.iter().any(|used| used.feature == Feature::PackageFiles)
+        };
+        assert!(has_package_files(ProgramUse::Path(b"Bun.build")));
+        assert!(has_package_files(ProgramUse::Path(b"Bun.Transpiler")));
+        assert!(has_package_files(ProgramUse::AllOf(b"Bun")));
+        assert!(!has_package_files(ProgramUse::Path(b"Bun.file")));
     }
 
     #[test]

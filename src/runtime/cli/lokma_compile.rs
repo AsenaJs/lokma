@@ -451,9 +451,10 @@ impl Sealed {
             Sealed::KeepsCommandLine { .. } => false,
         };
         let mut used = UsedFeatures::with_cause(UnseenCodeCause::ProgramNotCompiled);
-        if !leaves_languages {
+        let languages = (!leaves_languages).then_some(Feature::IntlLanguages);
+        for feature in languages.into_iter().chain([Feature::PackageFiles]) {
             used.features.push(UsedFeature {
-                feature: Feature::IntlLanguages,
+                feature,
                 witness: None,
                 is_named: true,
             });

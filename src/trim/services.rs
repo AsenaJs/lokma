@@ -1,0 +1,248 @@
+//! What leads to the parts of the runtime that talk to others: `fetch`, S3, `Bun.serve`, processes, Workers, and what
+//! runs beneath them. `sealed.rs` asks here for each thing that a program uses, beside its own tables. **In doubt, keep.**
+//!
+//! A name of run time or a text for `eval` may still meet a part that was cut. The guards of `fetch`, `Bun.serve`,
+//! `Bun.spawn`, `Bun.S3Client`, `structuredClone` and `Worker` throw an error that can be caught.
+
+use bun_removable_features::Feature;
+
+/// All features of the tables below. Each is in `CUTTABLE` as well.
+pub(crate) const SERVICES: &[Feature] = &[
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::Serve,
+    Feature::ServeHttp2,
+    Feature::Http3,
+    Feature::Spawn,
+    Feature::Worker,
+    Feature::WorkerConstructor,
+    Feature::StructuredClone,
+    Feature::ConsoleTable,
+];
+
+const NONE: &[Feature] = &[];
+const CLIENT: &[Feature] = &[
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::Tls,
+    Feature::TlsSockets,
+];
+const SERVER: &[Feature] = &[Feature::Serve, Feature::Tls, Feature::TlsSockets];
+const CLONE: &[Feature] = &[Feature::StructuredClone];
+/// A message from another process may hold a file of S3 or a `Blob`.
+const MESSAGES: &[Feature] = &[
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::StructuredClone,
+];
+const PROCESSES: &[Feature] = &[
+    Feature::Spawn,
+    Feature::Fetch,
+    Feature::HttpClient,
+    Feature::FetchHttp3,
+    Feature::S3Client,
+    Feature::Tls,
+    Feature::TlsSockets,
+    Feature::StructuredClone,
+];
+const WORKERS: &[Feature] = &[
+    Feature::Worker,
+    Feature::WorkerConstructor,
+    Feature::StructuredClone,
+];
+
+const GLOBALS: &[(&str, &[Feature])] = &[
+    ("fetch", CLIENT),
+    ("WebSocket", CLIENT),
+    ("EventSource", CLIENT),
+    ("Worker", WORKERS),
+];
+
+const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
+    ("$", PROCESSES),
+    ("Image", CLIENT),
+    ("RedisClient", CLIENT),
+    ("S3Client", CLIENT),
+    ("SQL", CLIENT),
+    ("Shell", PROCESSES),
+    ("Terminal", PROCESSES),
+    ("Transpiler", CLONE),
+    ("WebView", SERVICES),
+    ("FetchSession", CLIENT),
+    ("build", SERVICES),
+    ("connect", CLIENT),
+    ("cron", PROCESSES),
+    ("fetch", CLIENT),
+    ("file", CLIENT),
+    ("jest", SERVICES),
+    ("listen", CLIENT),
+    ("openInEditor", PROCESSES),
+    ("plugin", SERVICES),
+    ("postgres", CLIENT),
+    ("redis", CLIENT),
+    ("registerMacro", SERVICES),
+    ("s3", CLIENT),
+    ("serve", SERVER),
+    ("spawn", PROCESSES),
+    ("spawnSync", PROCESSES),
+    ("sql", CLIENT),
+    ("write", CLIENT),
+];
+
+/// The built-in modules that lead to none of [`SERVICES`]. Any other keeps them all.
+const MODULES_WITHOUT_SERVICES: &str = "_stream_duplex _stream_passthrough _stream_readable _stream_transform \
+_stream_wrap _stream_writable assert assert/strict async_hooks buffer constants crypto domain events fs fs/promises os \
+path path/posix path/win32 punycode querystring readline readline/promises sqlite bun:sqlite stream stream/consumers \
+stream/promises stream/web string_decoder sys timers timers/promises tty url util util/types zlib dns dns/promises \
+dgram bun:ffi";
+
+const MODULES: &[(&str, &[Feature])] = &[
+    ("child_process", PROCESSES),
+    ("net", CLIENT),
+    ("tls", CLIENT),
+    ("_tls_common", CLIENT),
+    ("_tls_wrap", CLIENT),
+    ("perf_hooks", CLONE),
+    ("console", &[Feature::ConsoleTable]),
+    ("isomorphic-fetch", CLIENT),
+    ("node-fetch", CLIENT),
+];
+
+/// Words of the text of a program, wherever they stand: names of methods and options, of the objects that a program can
+/// get hold of without a global, and of what the runtime reads from the default export of an entry point, which it serves.
+const WORDS: &[(&str, &[Feature])] = &[
+    ("fetch", &[Feature::Serve]),
+    ("routes", &[Feature::Serve]),
+    ("app", &[Feature::Serve]),
+    ("websocket", &[Feature::Serve]),
+    ("http2", &[Feature::ServeHttp2]),
+    ("h2", &[Feature::ServeHttp2]),
+    ("http3", &[Feature::Http3]),
+    ("h3", &[Feature::Http3]),
+    ("s3", CLIENT),
+    ("image", CLIENT),
+    ("table", &[Feature::ConsoleTable]),
+    ("Worker", WORKERS),
+    ("structuredClone", CLONE),
+    ("postMessage", CLONE),
+    ("MessageChannel", CLONE),
+    ("MessagePort", CLONE),
+    ("BroadcastChannel", CLONE),
+    ("Performance", CLONE),
+    ("PerformanceMark", CLONE),
+    ("mark", CLONE),
+    ("measure", CLONE),
+    ("eval", CLONE),
+    ("Function", CLONE),
+];
+
+/// The properties of `process` through which a message of another process comes or goes.
+const PROPERTIES_OF_PROCESS: &str = "addListener channel connected disconnect emit eventNames listenerCount listeners \
+on once prependListener prependOnceListener rawListeners send dlopen binding getBuiltinModule mainModule report";
+
+fn features_of(table: &[(&str, &'static [Feature])], name: &[u8]) -> Option<&'static [Feature]> {
+    table
+        .iter()
+        .find(|(known, _)| known.as_bytes() == name)
+        .map(|&(_, features)| features)
+}
+
+fn lists(names: &str, name: &[u8]) -> bool {
+    names.split(' ').any(|known| known.as_bytes() == name)
+}
+
+pub(crate) fn has_global(name: &[u8]) -> bool {
+    features_of(GLOBALS, name).is_some()
+}
+
+/// `path` is what the reader of the bytecode reports: a global, or one with the name of a member behind it.
+pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
+    let mut names = bun_core::strings::split(path, b".");
+    let first = names.next().unwrap_or_default();
+    let member = names.next();
+    match (first, member) {
+        (b"Bun", Some(member)) => features_of(PROPERTIES_OF_BUN, member).unwrap_or(NONE),
+        (b"process", Some(member)) if lists(PROPERTIES_OF_PROCESS, member) => MESSAGES,
+        _ => features_of(GLOBALS, first).unwrap_or(NONE),
+    }
+}
+
+/// An object that is used as a whole, or with a computed name.
+pub(crate) fn of_whole(path: &[u8]) -> &'static [Feature] {
+    match path {
+        b"" | b"Bun" | b"process" => SERVICES,
+        b"console" => &[Feature::ConsoleTable],
+        b"performance" => CLONE,
+        _ => of_path(path),
+    }
+}
+
+/// `name` is without `node:`, and no file of the program.
+pub(crate) fn of_module(name: &[u8]) -> &'static [Feature] {
+    match features_of(MODULES, name) {
+        Some(features) => features,
+        None if lists(MODULES_WITHOUT_SERVICES, name) => NONE,
+        None => SERVICES,
+    }
+}
+
+pub(crate) fn of_word(word: &[u8]) -> &'static [Feature] {
+    features_of(WORDS, word).unwrap_or(NONE)
+}
+
+/// Whether a program with this property of `Bun` can make the runtime read a `tsconfig.json` or a `package.json`, which it
+/// otherwise does only where the build asked for it.
+pub(crate) fn reads_package_files(property_of_bun: &[u8]) -> bool {
+    matches!(
+        property_of_bun,
+        b"Transpiler" | b"build" | b"plugin" | b"registerMacro"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tables_name_services_only() {
+        for table in [GLOBALS, PROPERTIES_OF_BUN, MODULES, WORDS] {
+            for (name, features) in table {
+                assert!(
+                    features.iter().all(|feature| SERVICES.contains(feature)),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_leads_to_what_it_needs() {
+        assert!(of_path(b"fetch").contains(&Feature::HttpClient));
+        assert!(of_path(b"Bun.serve").contains(&Feature::Serve));
+        assert!(!of_path(b"Bun.serve").contains(&Feature::HttpClient));
+        assert!(of_path(b"process.on").contains(&Feature::StructuredClone));
+        assert!(of_path(b"process.exit").is_empty());
+        assert!(of_path(b"console.log").is_empty());
+        assert!(of_path(b"Response").is_empty());
+        assert!(of_word(b"table").contains(&Feature::ConsoleTable));
+    }
+
+    #[test]
+    fn a_module_that_is_not_known_keeps_all() {
+        assert!(of_module(b"path").is_empty());
+        for name in [&b"http"[..], b"vm", b"bun:jsc", b"worker_threads", b"process"] {
+            assert_eq!(of_module(name), SERVICES);
+        }
+        assert_eq!(of_whole(b"Bun"), SERVICES);
+    }
+}

@@ -33,6 +33,7 @@ const request = { returns: b.any, ...js } as const;
 export const Worker = b.class({
   rustPath: "crate::webcore::WorkerRef",
   rustTarget: "crate::webcore::Worker",
+  removable: "Worker",
   extends: EventTarget,
   webIDL: true,
   thisValue: "this_value",
