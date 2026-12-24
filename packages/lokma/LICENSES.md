@@ -350,6 +350,16 @@ What the headers of Lokma's source name beyond the table of libraries.
 | the Unicode tables of the engine | Unicode Character Database | Unicode-3.0 |
 | `quickjs-c-atomics.h` of the engine | its author below | MIT |
 
+## Projects without a license file
+
+These three have no license file in their repository nor in their package. Lokma has code derived from them. Where each says its license:
+
+| Project | Version | License | Said in |
+|---|---|---|---|
+| `natural-compare` | 1.4.0 | MIT | `package.json` and `README.md` of <https://github.com/litejs/natural-compare-lite>; the `license` field of <https://registry.npmjs.org/natural-compare/1.4.0> |
+| `postcss-media-query-parser` | 0.2.3 | MIT | `package.json` and `README.md` of <https://github.com/dryoma/postcss-media-query-parser>; the `license` field of <https://registry.npmjs.org/postcss-media-query-parser/0.2.3> |
+| `@handlebars/parser` | 2.2.4 | ISC | `package.json` of <https://github.com/handlebars-lang/handlebars-parser>; the `license` field of <https://registry.npmjs.org/@handlebars/parser/2.2.4> |
+
 ## Additional credits
 
 The JavaScript transpiler, the CSS lexer and the module resolver of Bun are a port of evanw's [esbuild](https://github.com/evanw/esbuild) (MIT).

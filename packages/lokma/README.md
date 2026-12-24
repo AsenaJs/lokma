@@ -209,7 +209,7 @@ These come from the engine.
 
 - No `WebAssembly`.
 - No step-by-step debugging: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
-- Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS the JIT is in the program but off in 0.1; `LOKMA_JIT=1` turns it on.
+- Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS the JIT is in the program but off in 0.1; `LOKMA_JIT=40` turns it on.
 - A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters. Larger ones throw a `RangeError`.
 - A regular expression holds at most 254 groups. One with more throws `SyntaxError: Invalid regular expression: regular expression too large`.
 - Very deep tail recursion fills the stack.
