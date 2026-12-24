@@ -34,7 +34,10 @@ export function takenIn(declaration: string): { id: number; member: string | und
   return id === undefined ? undefined : { id: Number(id), member };
 }
 
-/** The words that stand where a global can stand: not behind a dot, not the name of a member, not a text. */
+/**
+ * The words that stand where a global can stand: not behind a dot, not the name of a member, not a text. `Function` counts
+ * where it is called, which makes code from text. `Function.prototype` and `instanceof Function` need no parser.
+ */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();
   for (const match of text.matchAll(/\{([^{}=]*)\}\s*=\s*\$natives\b/g))
@@ -42,7 +45,7 @@ export function globalsIn(text: string, words: string[]): Set<string> {
   for (const match of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) found.add(match[1]!);
   for (const name of takenFromGlobalThis(text)) found.add(name);
   for (const word of words) {
-    if (found.has(word)) continue;
+    if (found.has(word) || (word === "Function" && !/(?<![\w$.])Function\s*\(/.test(text))) continue;
     const pattern = new RegExp(`(?<![.\\w$])${word.replaceAll("$", "\\$")}(?!\\s*:)(?![\\w$])`, "g");
     for (const match of text.matchAll(pattern))
       if (
@@ -110,8 +113,43 @@ function isNameOfMethod(text: string, start: number, end: number): boolean {
 
 const holders = "process|Bun|console";
 
-/** `Bun.serve` for each way to read a member of `Bun`, `process` or `console`, and `Bun.*` where one is handed on. */
-export function pathsIn(text: string): Set<string> {
+const givenToName =
+  /(?<![\w$.])([A-Za-z_$][\w$]*)=(?:globalThis\.)?(Bun|process)\d*(?=[,;]|(?<=globalThis\.\w+)(?![\w$.]))/g;
+
+/**
+ * The other names that a built-in module has for `Bun` or `process`: `target` after `let target=process;`, `process2`, as
+ * the bundler calls a parameter `process`, and `processObject`, a parameter of what prints a warning.
+ */
+export function otherNamesIn(text: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const [, name, holder] of text.matchAll(givenToName)) if (name !== holder) found.set(name!, holder!);
+  for (const [name, holder] of text.matchAll(/(?<![\w$.])(Bun|process)(?:\d+|Object)(?![\w$])/g))
+    found.set(name, holder!);
+  return found;
+}
+
+/** Parameters without a default value, and the name of what has them. `if(process){` has the same form. */
+const parameters = /(?<![\w$.])(?!(?:if|for|while|switch|catch|with)\()([A-Za-z_$][\w$]*)\(([\w$,]*)\)(?=\{)/g;
+
+/**
+ * The functions of a built-in module whose first parameter is called `process` or `Bun`. What they read from it is in their
+ * own text, so to call one with the object is not to hand it on.
+ */
+export const takersIn = (text: string): string[] =>
+  [...text.matchAll(parameters)].flatMap(([, name, list]) =>
+    /^(?:process|Bun)(?:\d*|Object)(?:,|$)/.test(list!) ? [name!] : [],
+  );
+
+/**
+ * `Bun.serve` for each way to read a member of `Bun`, `process` or `console`, and `Bun.*` where one is handed on. A function
+ * that is called with another name of the object as its `this` belongs to the program, which uses what it reads. `names`
+ * are those of `otherNamesIn` for the whole module, `takers` those of `takersIn` for all of them.
+ */
+export function pathsIn(
+  text: string,
+  names: ReadonlyMap<string, string> = otherNamesIn(text),
+  takers: ReadonlySet<string> = new Set(),
+): Set<string> {
   const found = new Set<string>();
   for (const [, holder, member] of text.matchAll(new RegExp(`\\b(${holders})(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g")))
     found.add(`${holder}.${member}`);
@@ -119,13 +157,27 @@ export function pathsIn(text: string): Set<string> {
     new RegExp(`\\{([^{}=]*)\\}\\s*=\\s*(?:\\$natives\\.)?(${holders})\\b`, "g"),
   ))
     for (const word of inner!.match(identifiers) ?? []) found.add(`${holder}.${word}`);
-  for (const [, name, holder] of text.matchAll(/([A-Za-z_$][\w$]*)=globalThis\.(Bun|process)\b(?!\.)/g))
+  const code = text
+    .replace(parameters, "$1()")
+    .replace(givenToName, (all, name) => (names.has(name) ? "" : all))
+    .replace(/([A-Za-z_$][\w$]*)\((?:Bun|process)\d*(?=[,)])/g, (all, name) =>
+      takers.has(name) || name === "getPrototypeOf" ? `${name}(` : all,
+    );
+  for (const [, holder] of code.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
+    found.add(`${holder}.*`);
+  for (const [name, holder] of names) {
+    const written = name.replaceAll("$", "\\$");
     for (const [, member] of text.matchAll(
-      new RegExp(`(?<![\\w$.])${name!.replaceAll("$", "\\$")}(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g"),
+      new RegExp(`(?<![\\w$.])${written}(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g"),
     ))
       found.add(`${holder}.${member}`);
-  for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
-    found.add(`${holder}.*`);
+    for (const [, inner] of text.matchAll(new RegExp(`\\{([^{}=]*)\\}\\s*=\\s*${written}(?![\\w$])`, "g")))
+      for (const word of inner!.match(identifiers) ?? []) found.add(`${holder}.${word}`);
+    const isHandedOn = new RegExp(
+      `(?<![\\w$.])(?<!\\}=)(?<!\\b(?:let|var) )(?<!\\$call\\([\\w$]+,)${written}(?![\\w$]|\\??\\.[A-Za-z_$])`,
+    ).test(code);
+    if (isHandedOn) found.add(`${holder}.*`);
+  }
   if (/(?:(?<!\}\s*)=|\.\.\.|[:(])\s*(?:globalThis\.)?console\b(?!\s*(?:\??\.|[:\w\[-]))/.test(text))
     found.add("console.*");
   return found;

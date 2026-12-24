@@ -1,0 +1,59 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -38899,6 +38899,19 @@ static inline void capture_var(JSFunctio
+     }
+ }
+ 
++/// The write to a constant fails, before its line with the error that reading it there gives. `op` reads and checks it, or is 0.
++static void put_constant_error(JSContext *ctx, DynBuf *bc, JSAtom name, int op, int idx)
++{
++    if (op) {
++        dbuf_putc(bc, op);
++        dbuf_put_u16(bc, idx);
++        dbuf_putc(bc, OP_drop);
++    }
++    dbuf_putc(bc, OP_throw_error);
++    dbuf_put_u32(bc, JS_DupAtom(ctx, name));
++    dbuf_putc(bc, JS_THROW_VAR_RO);
++}
++
+ /// The same for the variable object of `fd`, a function around `s`.
+ static void outer_var_object_test(JSContext *ctx, JSFunctionDef *s, JSFunctionDef *fd, int var_idx, JSAtom var_name, int op, DynBuf *bc,
+                                   int *plabel_done)
+@@ -38939,9 +38952,7 @@ static int resolve_scope_var(JSContext *
+         if (vd->var_name == var_name) {
+             if (op == OP_scope_put_var || op == OP_scope_make_ref) {
+                 if (vd->is_const) {
+-                    dbuf_putc(bc, OP_throw_error);
+-                    dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+-                    dbuf_putc(bc, JS_THROW_VAR_RO);
++                    put_constant_error(ctx, bc, var_name, vd->is_lexical ? OP_get_loc_check : 0, idx);
+                     goto done;
+                 }
+             }
+@@ -39110,14 +39121,6 @@ static int resolve_scope_var(JSContext *
+         for (idx = fd->scopes[scope_level].first; idx >= 0;) {
+             vd = &fd->vars[idx];
+             if (vd->var_name == var_name) {
+-                if (op == OP_scope_put_var || op == OP_scope_make_ref) {
+-                    if (vd->is_const) {
+-                        dbuf_putc(bc, OP_throw_error);
+-                        dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+-                        dbuf_putc(bc, JS_THROW_VAR_RO);
+-                        goto done;
+-                    }
+-                }
+                 var_idx = idx;
+                 break;
+             } else if (vd->var_name == JS_ATOM__with_ && !is_pseudo_var) {
+@@ -39249,9 +39252,7 @@ static int resolve_scope_var(JSContext *
+         has_idx:
+             if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
+                 s->closure_var[idx].is_const) {
+-                dbuf_putc(bc, OP_throw_error);
+-                dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
+-                dbuf_putc(bc, JS_THROW_VAR_RO);
++                put_constant_error(ctx, bc, var_name, s->closure_var[idx].is_lexical ? OP_get_var_ref_check : 0, idx);
+                 goto done;
+             }
+             switch (op) {

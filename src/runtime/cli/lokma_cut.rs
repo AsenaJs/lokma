@@ -13,6 +13,7 @@ use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
+use bun_sort::SharedSort as _;
 use lokma_cut::{
     Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features, modules_in_doubt,
     words_to_keep,
@@ -154,7 +155,7 @@ fn describe(words: Words) -> Vec<u8> {
     match words.finish() {
         Ok(Needs { mut words, .. }) => {
             words.retain(|word| bun_core::strings::index_of_any(word, b"\r\n").is_none());
-            words.sort_unstable();
+            words.shared_sort_unstable();
             words.dedup();
             words.push(Vec::new());
             words.join(&b'\n')

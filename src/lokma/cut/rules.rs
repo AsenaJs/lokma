@@ -5,6 +5,7 @@ use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
 use crate::words::Parts;
 use crate::{Error, Tables};
+use bun_sort::{SharedSort as _, SortByNumber as _};
 
 /// The bits of a section, as `SectionFlag` in `scripts/build/lokma/cut-rules.ts` has them.
 pub(crate) mod flag {
@@ -393,7 +394,7 @@ impl Rules {
                 Ok((node as u32, reader.text()?))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        names.sort_unstable_by_key(|&(node, _)| node);
+        names.sort_by_number(|&(node, _)| node);
         let mut stub = || {
             let node = reader.node()?;
             reader.check(node, section_count)
@@ -589,7 +590,7 @@ impl Rules {
             open: Vec::new(),
         };
         let mut used: Vec<&[u8]> = words.into_iter().collect();
-        used.sort_unstable();
+        used.shared_sort_unstable();
         let parts = Parts::of(&used);
         for (number, word) in self.words.iter().enumerate() {
             let is_made = || {

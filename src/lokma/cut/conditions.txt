@@ -21,6 +21,7 @@ always	^bun_http::async_http::load_env$|^uws_(loop_flush_pending_writes|get_loop
 #
 # These lie in crates that a line below leaves out.
 always	^bun_js_printer::can_print|bun_js_printer::error::|PendingConnect>::drain_resolved|^<?bun_jsc::posix_signal_handle|as bun_jsc::JsClass>::from_js|^<?bun_http::header|^createProcessObject$|^sqlite3_libversion$
+always	^<bun_uws_sys::h3::Endpoint>::(stop|app|listener)$
 always	^(bssl::)?(RAND_|OPENSSL_|CRYPTO_|ERR_|BCM_|SHA[0-9]|HMAC|SSL_(library_init|load_error_strings)|EVP_cleanup|EVP_(sha|md[45]|Digest|blake))
 always	^(bun_resolver::(fs|fs_full|dir_info|options|data_url|esm_failure)::|<bun_resolver::(fs|fs_full|dir_info|options|data_url)::)
 always	^bun_js_printer::(write_json_string|write_pre_quoted_string_inner)::|^bun_js_parser::lexer::range_of_identifier$|^<?bun_bundler::HTMLScanner::Output(Buffer|Sink)\b
@@ -43,6 +44,8 @@ never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
 never	^<?bun_runtime::(bake::|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
+never	^lokma_command_line_use$
+p:process.stderr	^lk_stream_of_errors_use$
 never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$
 p:Bun.plugin	^module_mock|^lk_module_mock
 #
@@ -55,6 +58,7 @@ p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?
 p:Bun.Image q:image	^<?&?\[?bun_(webp|image|png|jpeg|resize)[a-z_]*::|^<?bun_runtime::image::
 p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::
 build:options build:bunfig build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.XML p:Bun.YAML p:Bun.TOML p:Bun.JSON5 p:Bun.JSONC q:s3 q:S3Client	^<?&?\[?bun_parsers::(xml|yaml|toml|json5)
+p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_ms|ms_to_dos_time)$
 p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:h3 q:http3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
@@ -63,18 +67,18 @@ n:WebSocket m:ws m:undici	^<?bun_runtime::webcore::websocket::|^<?&?\[?bun_http:
 p:Bun.spawn p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process m:node:cluster p:process.send p:Bun.Terminal p:Bun.cron p:Bun.openInEditor p:process.disconnect p:process.connected p:process.channel	^<?bun_runtime::api::(bun_subprocess|js_bun_spawn_bindings|subprocess)|^<?bun_runtime::ipc::|^<?&?\[?bun_spawn::
 g:structuredClone g:postMessage g:MessageChannel g:Worker g:BroadcastChannel m:node:worker_threads m:node:v8 i:bun:jsc q:ipc q:serialization q:detail	^<?bun_jsc::webcore::structured_clone
 q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici m:node:crypto	^X509|bssl::X509|^<?bun_runtime::api::bun_x509
-q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici	^us_(internal_)?ssl|^us_cert|^us_credential|^us_x509|^us_new_store|^us_bundled|^<?bun_runtime::api::bun_(secure_context|ssl_context_cache|x509)|uWS::TemplatedApp<true>|uWS::HttpContext<true>|uWS::HttpResponse<true>|^bun_runtime::socket::bundled_root_certs|bun_uws::ssl_wrapper|^SSL_|^X509|^ssl_|bssl::(ssl|SSL|tls|dtls|X509)
+q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici	^us_(internal_)?ssl|^us_cert|^us_credential|^us_x509|^us_new_store|^us_bundled|^<?bun_http::ssl_config::|^<?bun_runtime::api::bun_(secure_context|ssl_context_cache|x509)|uWS::TemplatedApp<true>|uWS::HttpContext<true>|uWS::HttpResponse<true>|^bun_runtime::socket::bundled_root_certs|bun_uws::ssl_wrapper|^SSL_|^X509|^ssl_|bssl::(ssl|SSL|tls|dtls|X509)
 g:fetch n:WebSocket p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client m:ws m:undici	^<?&?\[?bun_http::
 g:ReadableStream g:WritableStream g:TransformStream g:Response g:Request g:Blob g:File g:fetch g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream p:Bun.file p:Bun.stdin p:Bun.serve p:Bun.spawn p:Bun.readableStreamToText m:node:stream m:node:stream/web m:node:fs p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:Bun.write p:Bun.stdout p:Bun.stderr p:Bun.ArrayBufferSink p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles g:HTMLRewriter m:undici m:node:buffer	^streams_|^lk_streams|^ReadableStream__|^jsFunctionReadableStream|bun_runtime::webcore::(streams|readable_stream|byte_stream|file_reader|sink|file_sink)
 w:localeCompare g:Intl	^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))
 q:asyncIterator p:console.*	^mod:asyncIterator$
 g:Blob g:File g:Response g:Request p:Bun.file g:fetch m:node:fs p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:Bun.serve p:Bun.spawn p:Bun.write p:Bun.stdin p:Bun.stdout p:Bun.stderr p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles q:blob g:FormData g:HTMLRewriter n:WebSocket m:ws m:undici m:node:buffer	^<?bun_runtime::webcore::(blob|body|response|request)
-q:custom p:Bun.inspect m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel q:on q:once q:addListener q:prependListener q:nodejs q:styleText m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^Zig__GlobalObject__utilInspect|^mod:internal:util/inspect$
-p:process.nextTick p:process.on p:process.once p:process.emitWarning	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
+q:nodejs p:Bun.inspect q:styleText m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^Zig__GlobalObject__utilInspect|^mod:(internal:util/inspect|stylizeWithNoColor|getStylizeWithColor)$
+p:process.nextTick p:process.on p:process.once p:process.emitWarning g:setTimeout g:setInterval m:node:timers m:node:timers/promises q:addEventListener g:MessageChannel g:MessagePort g:Worker m:node:worker_threads m:node:crypto m:node:child_process p:Bun.redis p:Bun.RedisClient p:process.binding p:process.execve p:process.send q:ipc build:options	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.color	^<?&?\[?bun_css::
-q:perMessageDeflate n:WebSocket m:ws m:undici	^<?bun_websocket::deflate::
+q:perMessageDeflate n:WebSocket m:ws m:undici	^<?bun_websocket::deflate::|^lokma_compression_use$
 q:compress q:compression q:perMessageDeflate g:CompressionStream p:Bun.gzipSync p:Bun.deflateSync p:Bun.zstdCompress p:Bun.zstdCompressSync m:node:zlib n:WebSocket m:ws m:undici p:Bun.Archive p:Bun.Image q:image	^<?&?\[?bun_(brotli::encoder|zstd_encoder|deflate)::|^bun_zstd::compress|highway_zstd|bun::zstd::N_
 g:Response g:Request g:FormData g:fetch p:Bun.fetch p:Bun.FetchSession q:formData p:Bun.readableStreamToFormData m:undici	^<?bun_runtime::webcore::form_data
 g:TextDecoder g:TextDecoderStream g:HTMLRewriter p:Bun.Archive	^getTextDecoderConstructor$|^<?encoding_rs::
@@ -83,7 +87,6 @@ p:console.Console	^vm_console_constructor$
 g:Bun p:process.mainModule	^createBunObject$
 g:crypto m:node:crypto	^CryptoObject__create$
 g:File m:node:buffer	^createJSDOMFileConstructor$
-q:custom p:Bun.inspect q:styleText m:node:util q:nodejs m:node:assert m:node:child_process m:node:diagnostics_channel m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^mod:(stylizeWithNoColor|getStylizeWithColor)$
 m:node:net m:node:tls q:trace_events q:createTracing m:node:http m:node:https m:node:trace_events m:node:worker_threads m:node:inspector	^mod:(internal:|node:)trace_events
 g:Worker w:MessageChannel i:worker_threads m:node:v8 m:node:inspector	^mod:node:worker_threads
 g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)

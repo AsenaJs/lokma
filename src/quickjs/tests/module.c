@@ -647,11 +647,12 @@ static const char *compiled_from;
 
 static void (*changes_bytecode)(ModuleResolvedSource *value);
 
-/// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it.
+/// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it. Under `--isolate` a file
+/// comes as text, because what is kept from one test file to the next is no bytecode.
 static void give_bytecode(ModuleSourceResult *result)
 {
     ModuleResolvedSource *value = &result->result.value;
-    if (!result->success || (value->tag && value->tag != MODULE_TAG_IGNORES_MARKER))
+    if (isolates || !result->success || (value->tag && value->tag != MODULE_TAG_IGNORES_MARKER))
         return;
     BunString url = bun("/compiled/elsewhere.js");
     void *handle;
