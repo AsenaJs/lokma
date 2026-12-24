@@ -24,6 +24,7 @@ pub struct Words {
     /// Where it was first seen to, as file and line.
     any_language_place: Option<String>,
     keeps_every_language: bool,
+    of_command_line: Option<String>,
 }
 
 /// What a program uses of the runtime.
@@ -38,6 +39,8 @@ pub struct Needs {
     /// Every language stays because of the program and not because of `--keep`. With the place in the program where it
     /// asks for one that is only known at run time, or empty.
     pub language_from_program: Option<String>,
+    /// What the program uses of the command line of Bun, such as `Bun.build`. A runtime of its own cannot have that.
+    pub of_command_line: Option<String>,
 }
 
 impl Needs {
@@ -128,9 +131,8 @@ impl Words {
 
     /// A use that the reader of the bytecode reports. `kind` is an `LkUseKind` of `src/quickjs/uses.h`, in the order there.
     pub fn note(&mut self, kind: u32, name: &[u8]) {
-        if matches!(kind, 0 | 2 | 7) && NEEDS_COMMAND_LINE.contains(&name) {
-            let name = String::from_utf8_lossy(name);
-            self.keep_all(format!("it uses {name}, which needs the command line of Bun"));
+        if matches!(kind, 0 | 2 | 7) {
+            self.note_command_line(name);
         }
         match kind {
             0 => self.add_path(name, false),
@@ -144,9 +146,18 @@ impl Words {
                 self.add_global(b"Function", true);
                 self.evaluates_in_place |= name == b"eval";
             }
+            9 if matches!(name, b"fetch" | b"Bun.fetch") => {}
             9 => self.unread_options.push(name.into()),
             10 => self.add_language(name),
+            11 => {}
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
+        }
+    }
+
+    fn note_command_line(&mut self, name: &[u8]) {
+        if NEEDS_COMMAND_LINE.contains(&name) {
+            let name = || String::from_utf8_lossy(name).into_owned();
+            self.of_command_line.get_or_insert_with(name);
         }
     }
 
@@ -218,6 +229,7 @@ impl Words {
             names_without_prefix,
             unread_options: self.unread_options,
             language_from_program: from_program.then(|| self.any_language_place.unwrap_or_default()),
+            of_command_line: self.of_command_line,
         })
     }
 
@@ -317,7 +329,10 @@ impl Words {
             }
             for module in code_text::loads(text, has_require) {
                 match module {
-                    Some(name) => self.add_module(name),
+                    Some(name) => {
+                        self.note_command_line(name);
+                        self.add_module(name);
+                    }
                     None => self.loads_by_computed_name = true,
                 }
             }
@@ -327,7 +342,10 @@ impl Words {
             for text in texts {
                 for member in code_text::members(text, holder) {
                     match member {
-                        Some(name) => self.add_member(holder, name),
+                        Some(name) => {
+                            self.note_command_line(&[holder, b".", name].concat());
+                            self.add_member(holder, name);
+                        }
                         None => is_whole = true,
                     }
                 }
@@ -660,18 +678,24 @@ mod tests {
     }
 
     #[test]
-    fn what_needs_the_command_line_keeps_the_whole_runtime() {
-        let result = |kind, name: &str| {
-            let mut words = Words::default();
-            words.note(kind, name.as_bytes());
-            words.finish().map(|_| ())
-        };
-        for (kind, name) in [(PATH, "Bun.build"), (CALL, "Bun.build"), (MODULE, "bun:test")] {
-            let reason = result(kind, name).unwrap_err();
-            assert!(reason.contains(name), "{reason}");
+    fn what_needs_the_command_line_is_told() {
+        let of = |uses: &[(u32, &str)]| needs(uses).of_command_line;
+        let code = (TEXT, "return Bun.build");
+        for uses in [
+            &[(PATH, "Bun.build")][..],
+            &[(CALL, "Bun.build")],
+            &[(RUNS_TEXT, "Function"), code],
+        ] {
+            assert_eq!(of(uses).as_deref(), Some("Bun.build"));
         }
-        for (kind, name) in [(PATH, "Bun.buildings"), (TEXT, "bun:test"), (ALL_OF, "Bun")] {
-            assert!(result(kind, name).is_ok(), "{name}");
+        assert_eq!(of(&[(MODULE, "bun:test")]).as_deref(), Some("bun:test"));
+        for one in [
+            (PATH, "Bun.buildings"),
+            (TEXT, "bun:test"),
+            code,
+            (ALL_OF, "Bun"),
+        ] {
+            assert_eq!(of(&[one]), None, "{}", one.1);
         }
     }
 

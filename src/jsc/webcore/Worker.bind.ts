@@ -33,6 +33,7 @@ const request = { returns: b.any, ...js } as const;
 export const Worker = b.class({
   rustPath: "crate::webcore::WorkerRef",
   rustTarget: "crate::webcore::Worker",
+  removable: "Worker",
   extends: EventTarget,
   webIDL: true,
   thisValue: "this_value",
@@ -69,11 +70,12 @@ export const Worker = b.class({
 
 const toParent = { args: { message: b.any, options: b.any }, length: 1, ...js } as const;
 /** That of the global object. */
-export const postMessage = b.fn(toParent);
+export const postMessage = b.fn({ ...toParent, removable: "PostMessage" });
 /** The same, whatever script has done to the global object. */
 export const postMessageToParent = b.fn({
   ...toParent,
   name: "postMessage",
+  removable: "PostMessage",
   rustPath: "crate::webcore::worker_threads::post_message",
 });
 
