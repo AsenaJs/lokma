@@ -1,5 +1,6 @@
 //! The start of an executable whose runtime was cut for its program (`src/lokma/cut`).
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use bun_core::{Global, Output, WTFStringImplExt as _};
@@ -33,6 +34,47 @@ extern "C" fn lokma_transpiler_use() {
 pub(crate) fn has_transpiler() -> bool {
     lokma_transpiler_use();
     HAS_TRANSPILER.load(Ordering::Relaxed)
+}
+
+static HAS_FETCH: AtomicBool = AtomicBool::new(false);
+
+/// Says that the client of `fetch` is there, as `lokma_transpiler_use` does for the transpiler.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_fetch_use() {
+    HAS_FETCH.store(true, Ordering::Relaxed);
+}
+
+/// Ends a program that gets `--fetch-preconnect` from outside and has no client for it. The build keeps the client if the
+/// option is in the executable.
+pub(crate) fn refuse_preconnect_without_fetch() {
+    lokma_fetch_use();
+    if !HAS_FETCH.load(Ordering::Relaxed) {
+        Output::err_generic(
+            "--fetch-preconnect is set, and fetch was left out of this executable. Unset it, or build with --keep=g:fetch",
+            (),
+        );
+        Global::exit(1);
+    }
+}
+
+/// Says for `--inspect` and its kin what `lokma run` says. The start of a compiled program hands these options to nobody.
+pub(crate) fn refuse_debugger(asked: &bun_options_types::context::Debugger) {
+    use bun_jsc::debugger::{Debugger, Wait};
+    let bun_options_types::context::Debugger::Enable(enable) = asked else {
+        return;
+    };
+    let waits = enable.wait_for_connection;
+    let flag = match enable.set_breakpoint_on_first_line {
+        true => "--inspect-brk",
+        false if waits => "--inspect-wait",
+        false => "--inspect",
+    };
+    let debugger = Debugger {
+        wait_for_connection: Cell::new(if waits { Wait::Forever } else { Wait::Off }),
+        ..Default::default()
+    };
+    crate::lokma_absent::refuse_debugger(&debugger, flag);
 }
 
 /// To be called before the transpiler of the program is configured, which the resolver needs too.
