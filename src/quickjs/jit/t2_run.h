@@ -1531,12 +1531,18 @@ static void t2_count_unknown(JSFunctionBytecode *b)
         b->is_bound_at_once = true;
 }
 
-/// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function
-/// whose name or length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one: false, and nothing has
-/// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there. For the latter the
-/// layout is walked over and copied until the table knows it. When the table hardly ever knows it, because a collection empties it before a class has its
-/// next turn, the method does not wait any more (t2_count_unknown). Of a wide object the copies are so large that they bring the next collection, which empties the table,
-/// and the next object makes them again. So there a function is bound at once, and that counts as if somebody had asked for it.
+/// More properties than this wait in no object. Each that is asked for changes the layout, and that is a walk over all of them.
+#ifndef T2_MOST_THAT_WAIT
+#define T2_MOST_THAT_WAIT 256
+#endif
+
+/// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function whose name or
+/// length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one, or the name `constructor`, which
+/// the words of an error look at without reading it: false, and nothing has changed. The table remembers the way from a layout to the one with the property
+/// that waits, for a new one as for one that is there. For the latter the layout is walked over and copied until the table knows it. When the table hardly
+/// ever knows it, because a collection empties it before a class has its next turn, the method does not wait any more (t2_count_unknown). Of a wide object
+/// the copies are so large that they bring the next collection, which empties the table, and the next object makes them again. So there a function is bound
+/// at once, and that counts as if somebody had asked for it.
 static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
 {
     enum { T2_WAITS = JS_PROP_C_W_E | JS_PROP_AUTOINIT };
@@ -1549,7 +1555,7 @@ static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueC
 
     if ((f->shape != realm->function_shape && !(js_is_settled(f, JS_ATOM_length) && js_is_settled(f, JS_ATOM_name)))
         || f->u.func.function_bytecode->realm != realm || p->class_id != JS_CLASS_OBJECT || p->is_exotic || p->is_prototype
-        || !old->is_hashed || __JS_AtomIsTaggedInt(atom))
+        || !old->is_hashed || __JS_AtomIsTaggedInt(atom) || atom == JS_ATOM_constructor)
         return false;
     void *key = t2_key(rt->atom_array[atom], T2_BIND_LATE);
     const T2Known *known = t2_look(rt, old, key);
@@ -1578,6 +1584,10 @@ static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueC
         } else {
             if (!p->extensible || !t2_may_hide(p->shape->proto, atom, &hides))
                 return false;
+            if (old->prop_count >= T2_MOST_THAT_WAIT) {
+                js_count_asked(f->u.func.function_bytecode, old->prop_count);
+                return false;
+            }
             bool is_kept = t2_remembers_hiding(rt, old, atom, T2_WAITS);
             if (is_kept)
                 js_dup_shape(old);

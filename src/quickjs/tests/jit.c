@@ -475,6 +475,12 @@ static void a_method_that_is_asked_for_is_bound_at_once(void)
     js("globalThis.Wide = wide(60); globalThis.Narrow = wide(40); for (const Of of [Wide, Narrow]) for (let i = 0; i < 600; i++) { const o = new Of(); if (i % 3 === 0 && o.m0() !== o) throw i } undefined");
     CHECK(kind_of("new Wide()", "m0") == JS_PROP_NORMAL && kind_of("new Wide()", "m1") == JS_PROP_AUTOINIT);
     CHECK(kind_of("new Narrow()", "m0") == JS_PROP_AUTOINIT && kind_of("new Narrow()", "m1") == JS_PROP_AUTOINIT);
+    js("globalThis.Widest = wide(296); for (let i = 0; i < 60; i++) new Widest(); undefined");
+    CHECK(kind_of("new Widest()", "m0") == JS_PROP_AUTOINIT && kind_of("new Widest()", "m255") == JS_PROP_AUTOINIT && kind_of("new Widest()", "m256") == JS_PROP_NORMAL);
+    CHECK(kind_of("new Widest()", "m295") == JS_PROP_NORMAL && holds("(o => o.m0() === o && o.m255() === o && o.m256() === o && o.m295() === o)(new Widest())"));
+    js("globalThis.names = o => { o.constructor = (function Foo() {}).bind(o); o.other = Foo2.bind(o); return o }; globalThis.Foo2 = function () {}; for (let i = 0; i < 60; i++) globalThis.named = names({}); globalThis.words = () => { try { named() } catch (error) { return error.message } }; undefined");
+    CHECK(kind_of("named", "constructor") == JS_PROP_NORMAL && kind_of("named", "other") == JS_PROP_AUTOINIT);
+    CHECK(holds("(() => { const before = words(); named.constructor; return before === words() && before.includes('bound Foo') })()"));
     js("globalThis.over = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
     js("globalThis.WideOver = over(60); globalThis.NarrowOver = over(40); for (const Of of [WideOver, NarrowOver]) for (let i = 0; i < 200; i++) new Of(); undefined");
     CHECK(kind_of("new WideOver()", "m0") == JS_PROP_NORMAL && holds("(o => o.m59() === o && o.m0 !== new WideOver().m0)(new WideOver())"));
@@ -482,7 +488,7 @@ static void a_method_that_is_asked_for_is_bound_at_once(void)
     rt->t2_hides = false;
     js("globalThis.long = 'n'.repeat(200); globalThis.puts = (o, k) => { o[k] = 1 }; globalThis.above = { [long]: 0 }; for (let i = 0; i < 60; i++) puts(Object.create(above), long); undefined");
     CHECK(!rt->t2_hides);
-    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow', 'over', 'WideOver', 'NarrowOver']) delete globalThis[name]; 0");
+    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow', 'over', 'WideOver', 'NarrowOver', 'Widest', 'names', 'Foo2', 'named', 'words']) delete globalThis[name]; 0");
 }
 
 /// A collection empties the table. When there is one behind each object, no step is known when it comes again, so each object copies its layout for each field that
