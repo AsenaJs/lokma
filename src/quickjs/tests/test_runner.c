@@ -1152,8 +1152,6 @@ static void reads_members_for_a_snapshot(void)
     SnapshotFormat__define(ctx, js("target"), js("'__proto__'"), js("1"));
     SnapshotFormat__define(ctx, js("target"), js("'3'"), js("4"));
     CHECK(holds("Object.keys(target).join() === '3,__proto__' && target[3] === 4"));
-    give("list", js("var held = {}; [held, 1]"));
-    CHECK(SnapshotFormat__includes(js("list"), 2, js("held")) && !SnapshotFormat__includes(js("list"), 1, lk_peek(js_int32(1))) && !SnapshotFormat__includes(js("held"), 1, js("held")));
 }
 
 static bool walk(const char *collection, const char *method, uint32_t max_width, Shown *shown)

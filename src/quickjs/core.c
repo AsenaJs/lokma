@@ -1,4 +1,7 @@
 #define JS_PRIVATE_ON_NON_EXTENSIBLE true
+#if !defined(_WIN32)
+#include "local_time.h"
+#endif
 #include "engine/quickjs.c"
 #include "lokma.h"
 

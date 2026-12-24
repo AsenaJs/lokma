@@ -81,6 +81,35 @@ impl Zone {
         block.zone(rule)
     }
 
+    /// A zone from its parts: the offset and whether it is summer time, before the first change and after each one, and the
+    /// last line of a zone file. `None` if `rule` is no such line.
+    pub fn of_history(first: (i32, bool), changes: Vec<(i64, (i32, bool))>, rule: &[u8]) -> Option<Self> {
+        let rule = if rule.is_empty() { None } else { Some(Rule::parse(rule)?) };
+        Some(Self {
+            first: first.0,
+            first_summer: first.1,
+            summers: changes.iter().map(|&(_, (_, is_summer))| is_summer).collect(),
+            changes: changes.into_iter().map(|(from, (offset, _))| (from, offset)).collect(),
+            rule,
+        })
+    }
+
+    /// Whether the zone has never had another time than UTC.
+    pub fn is_utc(&self) -> bool {
+        let is_always_zero = |rule: &Rule| rule.standard == 0 && rule.summer.is_none();
+        self.first == 0 && self.changes.is_empty() && self.rule.as_ref().is_none_or(is_always_zero)
+    }
+
+    /// Whether the clocks of both have shown the same since 1970, and will. One of them can have as changes what the other
+    /// one has as its rule.
+    pub fn is_same_since_1970(&self, other: &Self) -> bool {
+        let is_same_at = |time: i64| {
+            self.offset_at(time) == other.offset_at(time) && self.is_summer_at(time) == other.is_summer_at(time)
+        };
+        let changes = || self.changes.iter().chain(&other.changes).map(|&(from, _)| from);
+        self.rule == other.rule && is_same_at(0) && changes().filter(|&from| from > 0).all(|from| is_same_at(from) && is_same_at(from - 1))
+    }
+
     /// A zone that is only a rule: a `TZ` string of POSIX. As for the C library, a name of summer time without dates has
     /// those of the United States. One that is always at UTC is `UTC`. `None` if `text` is no such rule.
     pub fn of_rule(text: &[u8]) -> Option<Self> {

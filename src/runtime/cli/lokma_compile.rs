@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::api::js_bundler::js_bundler::CompileOptions;
 use crate::cli::command::Context;
 use crate::cli::compile_command::{CompileFailure, RequestOrigin, exit_with_failure};
+use crate::cli::compile_options::{self, OptionError};
 
 /// `--pack` of this process's build.
 static PACKS: AtomicBool = AtomicBool::new(false);
@@ -170,10 +171,15 @@ pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Ve
 }
 
 /// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
-/// cuts what the program does not reach if it can prove that no code arrives.
+/// cuts what the program does not reach if it can prove that no code arrives. `--aot` is refused with a written
+/// `--bytecode`, but not with the one that `--sealed` implies.
 pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
     let aot = &mut ctx.bundler_options.aot;
     if let Some(aot) = aot.take_if(|aot| does_without_machine_code(aot)) {
+        let writes_bytecode = args.flag(b"--bytecode");
+        let bytecode = core::mem::replace(&mut ctx.bundler_options.bytecode, writes_bytecode);
+        compile_options::check_build_conflicts(&ctx, RequestOrigin::BuildFlag);
+        ctx.bundler_options.bytecode = bytecode;
         AOT_FLAGS.store(flags_of_aot(&aot).bits(), Ordering::Relaxed);
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
@@ -207,6 +213,15 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
     note_packing(args, options.compile, options.aot.is_some(), target);
+    if let Some(flag) = flags.asks_for_a_cut
+        && flags.compiles
+        && !flags.compiles_ahead_of_time
+        && target.is_this_bun()
+        && executable_path.is_none()
+        && !can_be_cut(target, None)
+    {
+        refuse_cut_without_tables(flag);
+    }
     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
         Err(refusal) => {
             Output::err_generic("{}", format_args!("{}", refusal.message()));
@@ -301,13 +316,18 @@ pub(crate) fn apply_api_defaults(
     compile: Option<&mut CompileOptions>,
     keeps_all: bool,
     says_bunfig: bool,
-) {
+    bytecode: bool,
+) -> Result<(), OptionError<'static>> {
     let Some(compile) = compile else {
-        return;
+        return Ok(());
     };
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
+        if bytecode {
+            return Err(OptionError::Bytecode);
+        }
         compile.aot_flags = flags_of_aot(&aot);
         compile.trim = aot.trim;
+        compile.bytecode_order.clear();
     }
     let flags = Flags {
         compiles: true,
@@ -327,6 +347,17 @@ pub(crate) fn apply_api_defaults(
     if !says_bunfig && (trims || compile.trim.sealed) {
         compile.autoload_bunfig = false;
     }
+    Ok(())
+}
+
+/// Ends a build that asks for a cut where Lokma was built without the tables for it, which are there on Linux x64 alone.
+/// A build that does not ask gets the whole runtime.
+fn refuse_cut_without_tables(flag: &str) -> ! {
+    Output::err_generic(
+        "{} is not there yet for this system: Lokma {} leaves out unused parts only on Linux x64. Without the flag the executable holds the whole runtime",
+        (flag, bun_core::lokma_name::VERSION),
+    );
+    Global::exit(1);
 }
 
 /// The request of a build that compiles and says nothing about what to cut.

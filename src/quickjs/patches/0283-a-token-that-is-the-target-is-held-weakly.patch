@@ -1,0 +1,45 @@
+diff --git a/quickjs.c b/quickjs.c
+index e87b5fc70f0..f3a9000b5b5 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -71191,10 +71191,18 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
+     js_free_rt(rt, wr);
+ }
+ 
++/// The registry holds a token without a reference if it is the target, or the target would never die.
++static bool js_finrec_token_is_target(const JSFinRecEntry *fre)
++{
++    return JS_VALUE_GET_TAG(fre->token) == JS_VALUE_GET_TAG(fre->target)
++        && JS_VALUE_GET_PTR(fre->token) == JS_VALUE_GET_PTR(fre->target);
++}
++
+ static void js_finrec_free(JSRuntime *rt, JSFinRecEntry *fre)
+ {
+     JS_FreeValueRT(rt, fre->held_val);
+-    JS_FreeValueRT(rt, fre->token);
++    if (!js_finrec_token_is_target(fre))
++        JS_FreeValueRT(rt, fre->token);
+     JS_FreeValueRT(rt, fre->cb);
+     JS_FreeContext(fre->ctx);
+     js_free_rt(rt, fre);
+@@ -71234,7 +71242,8 @@ static void js_finrec_mark(JSRuntime *rt, JSValueConst val,
+         list_for_each(el, &frd->entries) {
+             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
+             JS_MarkValue(rt, fre->held_val, mark_func);
+-            JS_MarkValue(rt, fre->token, mark_func);
++            if (!js_finrec_token_is_target(fre))
++                JS_MarkValue(rt, fre->token, mark_func);
+             JS_MarkValue(rt, fre->cb, mark_func);
+             mark_func(rt, &fre->ctx->header);
+         }
+@@ -71297,7 +71306,9 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
+     fre->ctx = JS_DupContext(frd->ctx);
+     fre->target = target;
+     fre->held_val = js_dup(held_val);
+-    fre->token = js_dup(token);
++    fre->token = token;
++    if (!js_finrec_token_is_target(fre))
++        js_dup(token);
+     list_add_tail(&fre->link, &frd->entries);
+     wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
+     wr->u.fin_rec_entry = fre;

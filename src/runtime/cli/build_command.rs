@@ -86,7 +86,10 @@ impl BuildCommand {
             super::compile_command::configure_library(ctx);
         }
 
-        let mut globstar = bun_glob::walk::Globstar::StopsAtSymlinks;
+        let mut globstar = match ctx.bundler_options.keeps_entry_points {
+            true => bun_glob::walk::Globstar::FollowsSymlinks,
+            false => bun_glob::walk::Globstar::StopsAtSymlinks,
+        };
         if ctx.bundler_options.compile && ctx.bundler_options.aot.is_some() {
             if !(user_requested_browser_target
                 && has_only_html_entry_points(&ctx.args.entry_points))

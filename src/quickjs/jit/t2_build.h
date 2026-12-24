@@ -1587,7 +1587,8 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 }
 
 /// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is
-/// there. LOKMA_JIT_LOG names a file that gets one line for each translated function. Read once for all threads.
+/// there. Without it the build decides (`T2_IS_ON`). LOKMA_JIT_LOG names a file that gets one line for each translated function. Read once
+/// for all threads.
 static void t2_read_switches_once(void)
 {
     t2_check_flags();
@@ -1595,7 +1596,7 @@ static void t2_read_switches_once(void)
     if (log)
         t2_log = fopen(log, "a");
     if (calls && !strcmp(calls, "all")) {
-        t2_translates_all = true;
+        t2_enabled = t2_translates_all = true;
         t2_calls_before = 1;
     } else if (calls) {
         t2_enabled = atoi(calls) != 0;

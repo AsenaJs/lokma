@@ -998,12 +998,15 @@ fn dest_writer(dest: Destination) -> &'static io::Writer {
 /// Single shared write path for pre-formatted bytes.
 #[inline(never)]
 fn write_bytes(dest: Destination, bytes: &[u8]) {
-    dest_writer(dest).write_all(bytes);
+    dest_writer(dest).write_all(&crate::lokma_name::in_help(bytes));
 }
 
 /// Single shared write path for what is still to be formatted.
 #[inline(never)]
 fn write_args(dest: Destination, args: fmt::Arguments<'_>) {
+    if crate::lokma_name::is_help() {
+        return write_bytes(dest, args.to_string().as_bytes());
+    }
     dest_writer(dest).print(args);
 }
 

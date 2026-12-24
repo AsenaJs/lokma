@@ -885,7 +885,7 @@ const uint8_t Bun__bindingsSortIntoDomains = 1;
 
 extern "C" void bun_initialize_process()
 {
-#if OS(DARWIN)
+#if OS(DARWIN) && !defined(LOKMA_QUICKJS)
     if (JSC::Bun__removableFeatureState.isTrimmed || JSC::Bun__removableFeatureState.removedRangeCount) [[unlikely]]
         Bun__prepareTrimmedExecutable();
 #endif

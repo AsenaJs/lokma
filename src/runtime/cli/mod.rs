@@ -163,6 +163,7 @@ pub(crate) mod format_command;
 pub(crate) mod left_out;
 #[path = "link_command.rs"]
 pub(crate) mod link_command;
+pub(crate) mod lokma_commands;
 pub(crate) mod lokma_cut;
 pub(crate) mod lokma_start;
 #[cfg(not(bun_no_code_tools))]
@@ -517,6 +518,7 @@ pub(crate) mod help_command {
     // runtime arg.
     #[inline(never)]
     pub(crate) fn print_with_reason(reason: Reason, show_all_flags: bool) {
+        let _help = bun_core::lokma_name::help_text();
         let mut rand = bun_core::rand::DefaultPrng::init(
             bun_core::time::milli_timestamp().max(0).unsigned_abs(),
         );
@@ -548,7 +550,7 @@ pub(crate) mod help_command {
                     pretty,
                     "<r><b><magenta>Bun<r> is a fast JavaScript runtime, package manager, bundler, and test runner. <d>({})<r>\n\n",
                     args,
-                    Global::package_json_version_with_revision
+                    bun_core::lokma_name::revision()
                 );
                 if show_all_flags {
                     pretty!("\n<b>Flags:<r>");
@@ -1384,6 +1386,7 @@ pub(crate) mod command {
     #[cold]
     #[inline(never)]
     fn exec_init() -> CmdResult {
+        let _help = bun_core::lokma_name::help_text();
         // InitCommand parses its own argv (no Context).
         let argv = argv_zslice();
         super::init_command::InitCommand::exec(&argv[2.min(argv.len())..])
@@ -1402,6 +1405,7 @@ pub(crate) mod command {
                 Global::exit(0);
             }
         }
+        super::lokma_commands::say_that_completions_are_missing();
         super::install_completions_command::InstallCompletionsCommand::exec()?;
         Global::exit(0);
     }
@@ -1745,6 +1749,7 @@ pub(crate) mod command {
     #[cold]
     #[inline(never)]
     fn bun_create(uninit: UninitContext<'_>) -> crate::Result<()> {
+        let _help = bun_core::lokma_name::help_text();
         use super::bunx_command::BunxCommand;
         use super::create_command::{CreateCommand, ExampleTag};
         use bun_core::ZStr;
@@ -1969,6 +1974,7 @@ To create a project with the official Next.js scaffolding tool, run
     #[cold]
     #[inline(never)]
     fn print_command_help(cmd: Tag, show_all_flags: bool) {
+        let _help = bun_core::lokma_name::help_text();
         // the output of --help uses the following syntax highlighting
         // template: <b>Usage<r>: <b><green>bun <command><r> <cyan>[flags]<r> <blue>[arguments]<r>
         // use [foo] for multiple arguments or flags for foo.
@@ -2147,6 +2153,9 @@ Learn more: <magenta>https://bun.com/docs/cli/bun-create<r>
 "
                 );
                 Output::flush();
+            }
+            Tag::UpgradeCommand if !bun_core::lokma_name::is_called_bun() => {
+                super::lokma_commands::print_help_of_upgrade();
             }
             Tag::UpgradeCommand => {
                 let (latest, switch_desc, switch_flag): (&str, &str, &str) =
@@ -2401,7 +2410,7 @@ pub(crate) use command as Command;
 pub(crate) fn print_version_and_exit() -> ! {
     // One `write_all` (the `\n` is baked into the constant) → one syscall.
     let w = Output::writer();
-    w.write_all(Global::package_json_version_nl.as_bytes());
+    w.write_all(bun_core::lokma_name::version_line().as_bytes());
     Output::flush();
     Global::exit(0);
 }
@@ -2409,7 +2418,7 @@ pub(crate) fn print_version_and_exit() -> ! {
 #[cold]
 pub(crate) fn print_revision_and_exit() -> ! {
     let w = Output::writer();
-    w.write_all(Global::package_json_version_with_revision.as_bytes());
+    w.write_all(bun_core::lokma_name::revision().as_bytes());
     w.write_all(b"\n");
     Output::flush();
     Global::exit(0);

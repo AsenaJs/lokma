@@ -4,7 +4,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_jsc::{JSGlobalObject, JSValue, JsClass, JsResult};
-use bun_sys::Fd;
 use temporal_rs::{Calendar, Instant, TimeZone, ZonedDateTime};
 use timezone_provider::CompiledNormalizer;
 use timezone_provider::provider::TimeZoneNormalizer;
@@ -23,12 +22,6 @@ fn name_in(path: &[u8]) -> Option<&[u8]> {
     Some(&path[at + folder.len()..])
 }
 
-fn name_of_link() -> Option<Vec<u8>> {
-    let mut buffer = bun_paths::path_buffer_pool::get();
-    let length = bun_sys::readlinkat(Fd::cwd(), bun_core::zstr!("/etc/localtime"), &mut buffer[..]).ok()?;
-    name_in(&buffer[..length]).map(<[u8]>::to_vec)
-}
-
 /// The zone of `TZ`, or without it the one that the system is set to. UTC if that is no zone.
 pub(crate) fn system_time_zone_name() -> String {
     let name = match bun_core::getenv_z(bun_core::zstr!("TZ")) {
@@ -36,7 +29,7 @@ pub(crate) fn system_time_zone_name() -> String {
             let value = value.strip_prefix(b":").unwrap_or(value);
             if value.starts_with(b"/") { name_in(value).map(<[u8]>::to_vec) } else { Some(value.to_vec()) }
         }
-        None => name_of_link(),
+        None => Some(bun_jsc::name_of_system_zone().to_vec()),
     };
     let known = |name: Vec<u8>| {
         let found = CompiledNormalizer.normalized(&name).ok()?;
