@@ -152,8 +152,10 @@ typedef struct T2Note {
     struct JSFunctionBytecode *met;
     uint32_t times, others;
 } T2Note;
-/// In place of the number of an entry (t2_entry_near()): the function waits in the middle of a watched run, which goes on when the function does.
+/// In place of the number of an entry (t2_entry_near()): the function waits in the middle of a watched run, which goes on when the function does. It is one
+/// less each time, and behind T2_WATCHED_LAST that is over: a function that waits in a loop for as long as the program runs is not watched for so long.
 #define T2_WATCHED_FRAME (UINT32_MAX - 1)
+#define T2_WATCHED_LAST (T2_WATCHED_FRAME - 64)
 enum { T2_NOTES = 512, T2_NOTE_TRIES = 4, T2_MOST_WATCHED = 2000 };
 typedef struct T2Watch {
     /// The realm of the run that is watched now, or NULL.
@@ -195,7 +197,7 @@ static int t2_most_copy = 90;
 /// For the machine code of all second listings of a runtime. Whoever is warm first takes from it and gives nothing back as long as he lives, so in a
 /// server that has been asked for one thing something must be left for the next.
 #ifndef T2_SECOND_ROOM
-#define T2_SECOND_ROOM (4096 << 10)
+#define T2_SECOND_ROOM (2048 << 10)
 #endif
 static size_t t2_second_room = T2_SECOND_ROOM;
 

@@ -1737,10 +1737,12 @@ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entere
             i = t2_entry_index(code, pc);
         if (i == code->entry_count)
             return NULL;
-        if (*entered == T2_WATCHED_FRAME)
+        if (*entered > T2_WATCHED_LAST && code->runs_left) {
+            --*entered;
             t2_watch_on(code, &container_of(entered, JSAsyncFunctionState, t2_near)->frame);
-        else
+        } else {
             *entered = i;
+        }
     }
     return (const uint64_t *)(code->base + code->entries[i].at);
 }
