@@ -12,7 +12,7 @@ standard output and exit code:
                 its output is not that of the stock `bun`; a limit is named by "was left out of this executable",
                 "--trim removed the feature it needs", "it isn't in this executable", `ERR_FEATURE_REMOVED` or
                 `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in what it prints of one that it caught
-    refused     the build ends because the program needs the command line of Bun
+    refused     the build ends because the program needs the command line of Bun; right only where the table says so
     differs     anything else
 
 A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects.
@@ -279,7 +279,7 @@ def judge(case, build, cut, stock):
                 error = first_error(line, b"")
         else:
             came = "differs"
-    if came not in ("same", "error", "differs", "refused"):
+    if came not in ("same", "error", "differs") and came != case.expected:
         result = "wrong"
     elif case.expected.startswith("red:"):
         result = "repaired" if came == case.expected.removeprefix("red:") else "still red"
