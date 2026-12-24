@@ -16,9 +16,12 @@ void *Bun__StackCheck__getMaxStack(void)
     return NULL;
 }
 
-enum { NONE = 0 };
+enum {
+    NONE = 0,
+    MOST_GROUPS = 65534,
+};
 
-static uint32_t offsets[1024];
+static uint32_t offsets[2 * (MOST_GROUPS + 1)];
 static uint32_t offsets_size;
 static uint8_t refusal;
 
@@ -140,8 +143,8 @@ static void says_why_it_refuses(void)
     CHECK(!compile8("a{2,1}", NONE) && refusal == REGEXP_REFUSAL_SYNTAX);
     CHECK(!compile8("\\p{Nope}", REGEXP_UNICODE) && refusal == REGEXP_REFUSAL_UNKNOWN_PROPERTY);
     CHECK(!compile8("\\p{Script=Nope}", REGEXP_UNICODE) && refusal == REGEXP_REFUSAL_UNKNOWN_PROPERTY);
-    static char many[4 * 300 + 1];
-    for (int i = 0; i < 300; i++)
+    static char many[3 * (MOST_GROUPS + 1) + 1];
+    for (int i = 0; i <= MOST_GROUPS; i++)
         memcpy(many + 3 * i, "(a)", 3);
     CHECK(!compile8(many, NONE) && refusal == REGEXP_REFUSAL_TOO_LARGE);
     size_t depth = 200000;
@@ -157,16 +160,30 @@ static void says_why_it_refuses(void)
 
 static void keeps_many_groups(void)
 {
-    static char pattern[3 * 100 + 1];
-    static char input[101];
-    for (int i = 0; i < 100; i++) {
-        memcpy(pattern + 3 * i, "(a)", 3);
-        input[i] = 'a';
+    static const int counts[] = { 100, 254, 255, 256, 300, MOST_GROUPS };
+    static char pattern[3 * MOST_GROUPS + 2];
+    static char input[MOST_GROUPS + 1];
+    static uint16_t wide[MOST_GROUPS + 1];
+    for (size_t c = 0; c < countof(counts); c++) {
+        int count = counts[c];
+        for (int i = 0; i < count; i++) {
+            memcpy(pattern + 3 * i, "(a)", 3);
+            input[i] = wide[i] = 'a';
+        }
+        pattern[3 * count] = input[count] = wide[count] = 0;
+        RegexpPattern *re = compile8(pattern, NONE);
+        CHECK(re && offsets_size == 2 * (uint32_t)(count + 1));
+        for (int width = 0; width < 2; width++) {
+            memset(offsets, 0, sizeof(offsets));
+            CHECK(width ? exec16(re, wide, 0) : exec8(re, input, 0));
+            CHECK(at(0, 0, count) && at(1, 0, 1) && at(count / 2, count / 2 - 1, count / 2) && at(count, count - 1, count));
+        }
+        Yarr__RegularExpression__deinit(re);
+        strcpy(pattern + 3 * (count - 1), "(b)?");
+        re = compile8(pattern, NONE);
+        CHECK(exec8(re, input, 0) && at(count - 1, count - 2, count - 1) && at(count, UINT32_MAX, UINT32_MAX));
+        Yarr__RegularExpression__deinit(re);
     }
-    RegexpPattern *re = compile8(pattern, NONE);
-    CHECK(re && offsets_size == 202);
-    CHECK(exec8(re, input, 0) && at(0, 0, 100) && at(100, 99, 100));
-    Yarr__RegularExpression__deinit(re);
 }
 
 static void gives_up_on_a_match_that_takes_too_long(void)
