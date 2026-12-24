@@ -1,16 +1,21 @@
 //! `lokma build --compile --sealed` with a runtime that was written anew for the program (`src/lokma/cut`).
 //!
-//! It happens only when `LOKMA_CUT` is set, which is for the people who work on it:
+//! On Linux x64 every such build does it, if its runtime has the tables of a cut. `--no-cut` turns it off for one build.
+//! Everywhere else `--sealed` only trims. The variable `LOKMA_CUT` is for the people who work on the cut:
 //!
 //! | `LOKMA_CUT` | The runtime of the program |
 //! |---|---|
+//! | `mark` | what the program can reach, as without the variable, but a build that cannot cut ends |
 //! | `linked` | every section in the order of the linker |
 //! | a number | every section, mixed by the number |
-//! | `mark` | what the program can reach |
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
+use super::lokma_compile::Maps;
 use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
+use bun_exe_format::builtins::Image;
+use bun_exe_format::identity::{find_file_identity, find_process_identity};
+use bun_hash::FxHashSet;
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
@@ -21,40 +26,103 @@ use lokma_cut::{
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
 /// has the old addresses. Ends the build when the runtime cannot be made.
-pub(crate) fn replace_runtime(options: &mut BundlerOptions, output_files: &[OutputFile]) {
-    let Some(setting) = bun_core::getenv_z(bun_core::zstr!("LOKMA_CUT")) else {
-        return;
-    };
-    if !options.trim.sealed {
+/// `maps` are used to name a place, and are gone from `output_files` afterwards if the build did not ask for them.
+pub(crate) fn replace_runtime(
+    options: &mut BundlerOptions,
+    output_files: &mut [OutputFile],
+    maps: Maps,
+) {
+    if options.trim.sealed && !super::lokma_compile::keeps_runtime_whole() {
+        make_and_take(options, output_files, maps);
+        maps.forget(output_files);
+    }
+}
+
+fn make_and_take(options: &mut BundlerOptions, output_files: &[OutputFile], maps: Maps) {
+    let variable = bun_core::getenv_z(bun_core::zstr!("LOKMA_CUT"));
+    if variable.is_none() && !is_cut_by_itself(options) {
         return;
     }
-    if let Some(path) = setting.strip_prefix(b"words=") {
+    if let Some(path) = variable.and_then(|setting| setting.strip_prefix(b"words=")) {
         let written = bun_sys::File::create(bun_sys::Fd::cwd(), path, true)
-            .and_then(|file| file.write_all(&describe(words_of(options, output_files))));
+            .and_then(|file| file.write_all(&describe(words_of(options, output_files, maps).0)));
         if let Err(reason) = written {
             Output::err_generic("cannot write the words: {}", (reason.to_string().as_str(),));
             Global::exit(1);
         }
         Global::exit(0);
     }
-    match make_runtime(setting, options, output_files) {
-        Ok(path) => {
+    match make_runtime(variable, options, output_files, maps) {
+        Ok(Some(path)) => {
             options.compile_executable_path = Some(path);
             options.trim = TrimRequest::default();
         }
+        Ok(None) => {}
         Err(reason) => {
-            Output::err_generic("cannot write the runtime anew: {}", (reason.as_str(),));
+            Output::err_generic(
+                "cannot cut the runtime for this program: {}. --no-cut builds it with the whole runtime",
+                (reason.as_str(),),
+            );
             Global::exit(1);
         }
     }
 }
 
-/// Gives the path of the new runtime. It lies in memory, and is gone when the build ends.
+/// Whether a build that sets no variable gets a runtime of its own. The flags that work on the table of the whole runtime
+/// go before it.
+fn is_cut_by_itself(options: &BundlerOptions) -> bool {
+    let is_platform_of_a_cut = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let has_runtime =
+        options.compile_executable_path.is_some() || options.compile_target.is_default();
+    if !is_platform_of_a_cut || !has_runtime {
+        return false;
+    }
+    let trim = &options.trim;
+    let flags = [
+        ("--trim-locales", trim.locales.is_some()),
+        (
+            "--trim-without",
+            !trim.remove.is_empty() || !trim.remove_internal.is_empty(),
+        ),
+        ("--trim-template", trim.is_template),
+    ];
+    let Some((flag, _)) = flags.into_iter().find(|&(_, is_set)| is_set) else {
+        return true;
+    };
+    bun_core::note!(
+        "{} works on the whole runtime, so the executable is only trimmed and gets no runtime of its own",
+        flag
+    );
+    Output::flush();
+    false
+}
+
+/// Whether `runtime` is the executable that runs this build, or a copy of it. The program is compiled for the engine of this
+/// one, and the built-in modules that are left are compiled anew.
+fn is_of_this_build(runtime: &[u8]) -> bool {
+    let mut read = |offset: usize, out: &mut [u8]| {
+        let bytes = runtime.get(offset..).and_then(|rest| rest.get(..out.len()));
+        bytes.map(|bytes| out.copy_from_slice(bytes)).is_some()
+    };
+    let mut image = Image {
+        len: runtime.len(),
+        read: &mut read,
+    };
+    matches!(
+        (find_file_identity(&mut image), find_process_identity()),
+        (Ok(its), Ok(ours)) if its == ours
+    )
+}
+
+/// Gives the path of the new runtime. It lies in memory, and is gone when the build ends. None: the build goes on with the
+/// whole one, which only a build without the variable does.
 fn make_runtime(
-    setting: &[u8],
+    variable: Option<&[u8]>,
     options: &BundlerOptions,
     output_files: &[OutputFile],
-) -> Result<Box<[u8]>, String> {
+    maps: Maps,
+) -> Result<Option<Box<[u8]>>, String> {
+    let setting = variable.unwrap_or(b"mark");
     let template = match &options.compile_executable_path {
         Some(path) => &path[..],
         None if options.compile_target.is_default() => bun_core::self_exe_path()
@@ -66,11 +134,21 @@ fn make_runtime(
     };
     let runtime = bun_sys::File::read_from(bun_sys::Fd::cwd(), template)
         .map_err(|error| error.to_string())?;
+    let length_of_tables = lokma_cut::length_of_tables(&runtime);
+    if length_of_tables == 0 && variable.is_none() {
+        return Ok(None);
+    }
+    if options.compile_executable_path.is_some() && !is_of_this_build(&runtime) {
+        return Err(format!(
+            "{} is the runtime of another build of lokma than the one that builds. Both have to be of one build",
+            bstr::BStr::new(template)
+        ));
+    }
     let (tables, rules) = Tables::read(&runtime).map_err(|error| error.to_string())?;
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let mut words = words_of(options, output_files);
+            let (mut words, computed_load) = words_of(options, output_files, maps);
             for name in &options.trim.keep {
                 words.keep(words_to_keep(&rules, name).ok_or_else(|| {
                     let name = bstr::BStr::new(name);
@@ -80,10 +158,27 @@ fn make_runtime(
             if options.compile_exec_argv.is_some() {
                 words.add_run_options(options.compile_exec_argv.as_deref().unwrap_or_default());
             }
-            let needs = words
-                .finish()
-                .map_err(|reason| format!("the program can use everything: {reason}"))?;
+            let needs = match words.finish() {
+                Ok(needs) => needs,
+                Err(reason) if variable.is_none() => {
+                    bun_core::note!(
+                        "the program can use every part of the runtime, so the executable is only trimmed: {}",
+                        reason
+                    );
+                    Output::flush();
+                    return Ok(None);
+                }
+                Err(reason) => return Err(format!("the program can use everything: {reason}")),
+            };
             if let Some(name) = &needs.of_command_line {
+                if variable.is_none() {
+                    bun_core::note!(
+                        "the program uses {}, which needs the command line of Bun, so the executable is only trimmed",
+                        name
+                    );
+                    Output::flush();
+                    return Ok(None);
+                }
                 return Err(format!(
                     "the program uses {name}, which needs the command line of Bun"
                 ));
@@ -127,14 +222,26 @@ fn make_runtime(
         }
     };
     let new = new.map_err(|error| error.to_string())?;
-    keep_in_memory(&new).map_err(|error| error.to_string())
+    let size = |bytes| bun_core::fmt::size(bytes, Default::default());
+    Output::println(format_args!(
+        "sealed: the runtime of this program has {} of {}. What the program does not name is left out, and an error says so if it is needed after all; --keep=<name> keeps a part, --no-cut keeps all; {}",
+        size(new.len()),
+        size(runtime.len() - length_of_tables),
+        match options.compile_autoload_bunfig {
+            true => lokma_compile_defaults::CUT_WITH_BUNFIG,
+            false => lokma_compile_defaults::NO_BUNFIG,
+        },
+    ));
+    keep_in_memory(&new)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 /// One line on stderr, if a function gets options that the program does not write out, and parts of the runtime are left out
 /// that such options can ask for.
 fn tell_unread_options(rules: &Rules, kept: &Kept, functions: &[Box<[u8]>]) {
     let is_server = functions.iter().any(|name| **name == *b"Bun.serve");
-    let of_servers: &[&[u8]] = &[b"q:http3", b"q:perMessageDeflate"];
+    let of_servers: &[&[u8]] = &[b"q:http2", b"q:http3", b"q:perMessageDeflate"];
     let words: Vec<&[u8]> = [&b"q:tls"[..]]
         .into_iter()
         .chain(of_servers.iter().copied().filter(|_| is_server))
@@ -235,7 +342,14 @@ fn tell_tls_of_options(functions: &[Box<[u8]>], bytes: Option<u64>) {
 
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
 /// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
-fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
+///
+/// Gives the line and column of the first load of a module by a computed name.
+fn add_file(
+    words: &mut Words,
+    file: &OutputFile,
+    output_files: &[OutputFile],
+    maps: Maps,
+) -> Option<(u32, u32)> {
     for loader in [file.input_loader, file.loader] {
         match loader {
             bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
@@ -249,7 +363,7 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
             _ => {}
         }
     }
-    if file.source_map_index != u32::MAX {
+    if file.source_map_index != u32::MAX && !maps.are_ours() {
         words.add(b"build:", b"sourcemap");
     }
     if file.loader == bun_ast::Loader::Html {
@@ -259,7 +373,7 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         && file.loader.is_javascript_like()
         && file.side != Some(Side::Client);
     if !is_run {
-        return;
+        return None;
     }
     if file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice()) {
         let served = [
@@ -276,7 +390,8 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         ];
         words.keep(served.map(<[u8]>::to_vec).into());
     }
-    for word in identifiers(file.value.as_slice()) {
+    let mut names = FxHashSet::default();
+    for word in identifiers(file.value.as_slice()).filter(|word| names.insert(*word)) {
         words.add(b"w:", word);
         words.add(b"q:", word);
     }

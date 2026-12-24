@@ -49,7 +49,9 @@ The proof doesn't see a `Function` that is taken from the `constructor` of a val
 bun build --compile --sealed ./server.ts
 ```
 
-With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`, and the program does not read `bunfig.toml` at the start unless you pass `--compile-autoload-bunfig`.
+With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`, and the program does not read `bunfig.toml` at the start unless you pass `--compile-autoload-bunfig`. Then a `preload` in that file can load any file from disk, which breaks the promise: `--sealed --no-cut` then leaves out no more than `--trim`.
+
+If the program would follow a setting of the `bunfig.toml` in the folder of the build or of an entry point, such as `preload`, `smol`, `port` of `[serve]`, `depth` of `[console]` or `noOrphans` of `[run]`, the build prints a warning that names it. At run time the program says nothing: the file in the folder that it is started in may belong to somebody else.
 
 The executable holds the text of your modules, as every compiled program does: `String(f)` gives the source of a function, which frameworks like Elysia read. `--aot --no-compile-function-source` leaves the text out.
 

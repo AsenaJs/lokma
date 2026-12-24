@@ -1,6 +1,8 @@
 //! What lets a part of the runtime stay: `scripts/build/lokma/cut-rules.ts` works it out for every program, and says there
 //! what the nodes and the words are.
 
+use std::collections::BTreeSet;
+
 use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
 use crate::words::Parts;
@@ -333,6 +335,12 @@ impl Rules {
             .map(|(name, _)| &name[..])
     }
 
+    /// Whether the program can load no code but its own: it was cut without the transpiler.
+    pub fn reads_no_code(&self, kept: &Kept) -> bool {
+        self.gone_features(kept)
+            .any(|name| name == b"RuntimeTranspiler")
+    }
+
     /// The sections come first, then the further nodes.
     pub fn node_count(&self) -> usize {
         self.node_count
@@ -341,6 +349,20 @@ impl Rules {
     /// Every word that a condition of the rules has: those that a program can add are among them.
     pub fn words(&self) -> impl Iterator<Item = &[u8]> {
         self.words.iter().map(|word| &word[..])
+    }
+
+    /// Those of the words of a program that say something here, each once, and the parts of names (`w:read*`). A large program
+    /// has a hundred times as many.
+    pub fn known_of(&self, words: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let mut known: BTreeSet<&[u8]> = self.words().collect();
+        let mut parts = BTreeSet::new();
+        let mut says_something = |word: &[u8]| {
+            let name = word.strip_prefix(b"w:");
+            let is_part = name.is_some_and(|name| name.starts_with(b"*") || name.ends_with(b"*"));
+            known.remove(word) || is_part && parts.insert(word.to_vec())
+        };
+        let words = words.iter().filter(|word| says_something(word));
+        words.cloned().collect()
     }
 }
 

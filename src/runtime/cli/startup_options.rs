@@ -6,7 +6,8 @@ use bun_core::{CodeGenerationFromStrings, Global, Output};
 use bun_options_types::context::ContextData;
 use bun_options_types::global_cache::GlobalCache;
 use bun_removable_features::{
-    Feature, Removal, RuntimeRequirement, is_removed, is_trimmed, removal_of,
+    Feature, Removal, RuntimeRequirement, can_run_uncompiled_code, is_cut, is_removed, is_trimmed,
+    removal_of,
 };
 use bun_resolver::StandaloneModuleGraph;
 use bun_resolver::compiled_program::CompiledProgram;
@@ -515,6 +516,16 @@ fn obstacle_in_this_executable(requirement: RuntimeRequirement) -> Option<Obstac
     )
 }
 
+/// For what a `bunfig.toml` loads. A program with a runtime of its own never has all of Bun, and a file that it loads gets an
+/// error for a part that is missing. So what runs the file is enough.
+fn obstacle_to_bunfig(requirement: RuntimeRequirement) -> Option<Obstacle> {
+    let is_enough = |requirement: RuntimeRequirement| match requirement {
+        RuntimeRequirement::RuntimeCode if is_cut() => can_run_uncompiled_code(),
+        _ => requirement.is_available(),
+    };
+    find_obstacle(requirement, build_of_this_executable(), is_enough)
+}
+
 #[inline]
 pub(crate) fn refuse_code_without_interpreter() {
     if is_removed(Feature::Interpreter) {
@@ -601,7 +612,7 @@ pub(crate) fn reject_unusable_bunfig_settings(ctx: &mut ContextData, named_file:
     if !is_trimmed() && is_removed(Feature::Install) {
         ctx.debug.global_cache = GlobalCache::disable;
     }
-    let obstacle_to_code = obstacle_in_this_executable(RuntimeRequirement::RuntimeCode);
+    let obstacle_to_code = obstacle_to_bunfig(RuntimeRequirement::RuntimeCode);
     // Somebody has named this file for this process, and hears that a part of it is lost.
     if let Some(file) = named_file.filter(|_| !ctx.preloads.is_empty())
         && obstacle_to_code == Some(Obstacle::RunsOnlyCompiledCode)
@@ -615,10 +626,7 @@ pub(crate) fn reject_unusable_bunfig_settings(ctx: &mut ContextData, named_file:
         bun_core::warn!("{}", BStr::new(&message));
     }
     ignore_code_of_bunfig(ctx, obstacle_to_code);
-    exit_if_unusable(find_unusable_bunfig_setting(
-        ctx,
-        obstacle_in_this_executable,
-    ));
+    exit_if_unusable(find_unusable_bunfig_setting(ctx, obstacle_to_bunfig));
 }
 
 // The file is the one that happens to lie in the working directory, and it may be there for `bun`.

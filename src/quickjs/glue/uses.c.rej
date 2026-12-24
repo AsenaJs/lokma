@@ -1,0 +1,12 @@
+diff a/src/quickjs/glue/uses.c b/src/quickjs/glue/uses.c	(rejected hunks)
+@@ -1374,6 +1460,10 @@
+         JS_FreeAtom(reader->ctx, reader->modules[i]);
+     free(reader->frames);
+     free(reader->paths);
++    free(reader->path_index.slots);
++    free(reader->text_index.slots);
++    free(reader->object_index.slots);
++    free(reader->frame_index.slots);
+     free(reader->texts);
+     free(reader->modules);
+     free(reader->module_places);

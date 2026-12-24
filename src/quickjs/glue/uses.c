@@ -123,8 +123,19 @@ struct UsesFrame {
     bool reads_all_arguments;
 };
 
+/// Finds an entry of a list by two numbers that say which it is. A slot holds the place in the list and one more, or 0.
+typedef struct UsesIndex {
+    uint32_t *slots;
+    uint32_t size;
+    uint32_t count;
+} UsesIndex;
+
 typedef struct UsesReader {
     JSContext *ctx;
+    UsesIndex path_index;
+    UsesIndex text_index;
+    UsesIndex object_index;
+    UsesIndex frame_index;
     UsesPath *paths;
     uint32_t path_count;
     uint32_t path_size;
@@ -194,6 +205,70 @@ static void *uses_allocate(size_t count, size_t size)
     return memory;
 }
 
+static uint32_t uses_slot(uint64_t one, uint64_t other)
+{
+    uint64_t mixed = (one ^ other * 0x9E3779B97F4A7C15) * 0xD6E8FEB86659FD93;
+    return (uint32_t)(mixed >> 32);
+}
+
+/// Notes the entry at `place`. Its two numbers come from `numbers_of`, as those of all others when the index grows.
+static void uses_note_in_index(UsesReader *reader, UsesIndex *index, uint32_t place, void (*numbers_of)(const UsesReader *, uint32_t, uint64_t[2]))
+{
+    uint64_t numbers[2];
+    if (index->count * 2 >= index->size) {
+        UsesIndex larger = { uses_allocate(index->size ? index->size * 2 : 256, sizeof(uint32_t)), index->size ? index->size * 2 : 256, 0 };
+        for (uint32_t i = 0; i < index->size; i++)
+            if (index->slots[i])
+                uses_note_in_index(reader, &larger, index->slots[i] - 1, numbers_of);
+        free(index->slots);
+        *index = larger;
+    }
+    numbers_of(reader, place, numbers);
+    uint32_t slot = uses_slot(numbers[0], numbers[1]) & (index->size - 1);
+    while (index->slots[slot])
+        slot = (slot + 1) & (index->size - 1);
+    index->slots[slot] = place + 1;
+    index->count++;
+}
+
+/// The place of the entry with these two numbers, or -1.
+static int64_t uses_find_in_index(const UsesReader *reader, const UsesIndex *index, uint64_t one, uint64_t other, void (*numbers_of)(const UsesReader *, uint32_t, uint64_t[2]))
+{
+    if (!index->size)
+        return -1;
+    for (uint32_t slot = uses_slot(one, other) & (index->size - 1); index->slots[slot]; slot = (slot + 1) & (index->size - 1)) {
+        uint64_t numbers[2];
+        numbers_of(reader, index->slots[slot] - 1, numbers);
+        if (numbers[0] == one && numbers[1] == other)
+            return index->slots[slot] - 1;
+    }
+    return -1;
+}
+
+static void uses_numbers_of_path(const UsesReader *reader, uint32_t place, uint64_t numbers[2])
+{
+    numbers[0] = place < USES_FIRST_NAMED ? UINT64_MAX : reader->paths[place].parent;
+    numbers[1] = reader->paths[place].name;
+}
+
+static void uses_numbers_of_text(const UsesReader *reader, uint32_t place, uint64_t numbers[2])
+{
+    numbers[0] = reader->texts[place];
+    numbers[1] = 0;
+}
+
+static void uses_numbers_of_object(const UsesReader *reader, uint32_t place, uint64_t numbers[2])
+{
+    numbers[0] = (uintptr_t)reader->objects[place].made_at.code;
+    numbers[1] = reader->objects[place].made_at.position;
+}
+
+static void uses_numbers_of_frame(const UsesReader *reader, uint32_t place, uint64_t numbers[2])
+{
+    numbers[0] = (uintptr_t)reader->frames[place]->code;
+    numbers[1] = (uintptr_t)reader->frames[place]->parent;
+}
+
 static uint32_t uses_add_atom(JSContext *ctx, JSAtom **list, uint32_t *count, uint32_t *size, JSAtom atom)
 {
     for (uint32_t i = 0; i < *count; i++)
@@ -253,6 +328,7 @@ static uint32_t uses_add_path(UsesReader *reader, uint32_t parent, JSAtom name, 
             abort();
     }
     reader->paths[reader->path_count] = (UsesPath){ .parent = parent, .name = JS_DupAtom(reader->ctx, name), .depth = depth, .read_at = reader->here };
+    uses_note_in_index(reader, &reader->path_index, reader->path_count, uses_numbers_of_path);
     return reader->path_count++;
 }
 
@@ -426,10 +502,9 @@ static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name)
         return uses_plain();
     if (name == JS_ATOM_default && uses_path_is(reader, uses_path(parent), USES_ROOT, "process"))
         return uses_path(parent);
-    uint32_t index = USES_FIRST_NAMED;
-    while (index < reader->path_count && (reader->paths[index].parent != parent || reader->paths[index].name != name))
-        index++;
-    if (index == reader->path_count) {
+    int64_t found = uses_find_in_index(reader, &reader->path_index, parent, name, uses_numbers_of_path);
+    uint32_t index = found < 0 ? reader->path_count : (uint32_t)found;
+    if (found < 0) {
         uint8_t depth = reader->paths[parent].depth + 1;
         if (depth > USES_DEEPEST_PATH) {
             reader->paths[parent].is_whole = true;
@@ -493,9 +568,9 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
 /// The object that the instruction at hand makes.
 static UsesValue uses_object(UsesReader *reader)
 {
-    for (uint32_t i = 0; i < reader->object_count; i++)
-        if (reader->objects[i].made_at.code == reader->here.code && reader->objects[i].made_at.position == reader->here.position)
-            return (UsesValue){ USES_OBJECT, i };
+    int64_t found = uses_find_in_index(reader, &reader->object_index, (uintptr_t)reader->here.code, reader->here.position, uses_numbers_of_object);
+    if (found >= 0)
+        return (UsesValue){ USES_OBJECT, (uint32_t)found };
     if (reader->object_count == reader->object_size) {
         reader->object_size = reader->object_size ? reader->object_size * 2 : 64;
         reader->objects = realloc(reader->objects, reader->object_size * sizeof(*reader->objects));
@@ -503,6 +578,7 @@ static UsesValue uses_object(UsesReader *reader)
             abort();
     }
     reader->objects[reader->object_count] = (UsesObject){ reader->here, false };
+    uses_note_in_index(reader, &reader->object_index, reader->object_count, uses_numbers_of_object);
     return (UsesValue){ USES_OBJECT, reader->object_count++ };
 }
 
@@ -555,7 +631,18 @@ static UsesValue uses_text(UsesReader *reader, JSAtom atom)
 {
     if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
         return uses_other();
-    return (UsesValue){ USES_TEXT, uses_add_atom(reader->ctx, &reader->texts, &reader->text_count, &reader->text_size, atom) };
+    int64_t found = uses_find_in_index(reader, &reader->text_index, atom, 0, uses_numbers_of_text);
+    if (found >= 0)
+        return (UsesValue){ USES_TEXT, (uint32_t)found };
+    if (reader->text_count == reader->text_size) {
+        reader->text_size = reader->text_size ? reader->text_size * 2 : 64;
+        reader->texts = realloc(reader->texts, reader->text_size * sizeof(*reader->texts));
+        if (!reader->texts)
+            abort();
+    }
+    reader->texts[reader->text_count] = JS_DupAtom(reader->ctx, atom);
+    uses_note_in_index(reader, &reader->text_index, reader->text_count, uses_numbers_of_text);
+    return (UsesValue){ USES_TEXT, reader->text_count++ };
 }
 
 static UsesValue uses_constant(UsesReader *reader, JSValueConst value)
@@ -911,10 +998,8 @@ static void uses_let_go_of_function(UsesReader *reader, UsesValue function)
 
 static UsesValue uses_function(UsesWalk *walk, JSValueConst code)
 {
-    for (UsesFrame *frame = walk->frame->next; frame; frame = frame->next)
-        if (frame->parent == walk->frame && frame->code == JS_VALUE_GET_PTR(code))
-            return (UsesValue){ USES_FUNCTION, frame->index };
-    return uses_other();
+    int64_t found = uses_find_in_index(walk->reader, &walk->reader->frame_index, (uintptr_t)JS_VALUE_GET_PTR(code), (uintptr_t)walk->frame, uses_numbers_of_frame);
+    return found < 0 ? uses_other() : (UsesValue){ USES_FUNCTION, (uint32_t)found };
 }
 
 static UsesValue *uses_local(UsesWalk *walk, int index, bool is_argument)
@@ -1469,6 +1554,7 @@ static UsesFrame *uses_add_frame(UsesReader *reader, UsesFrame *parent, JSFuncti
     }
     frame->index = reader->frame_count;
     reader->frames[reader->frame_count++] = frame;
+    uses_note_in_index(reader, &reader->frame_index, frame->index, uses_numbers_of_frame);
     for (int i = 0; i < code->closure_var_count; i++) {
         const JSClosureVar *variable = &code->closure_var[i];
         frame->captured[i] = &frame->own[i];

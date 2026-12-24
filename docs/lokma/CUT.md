@@ -1,0 +1,69 @@
+# What `--sealed` leaves out
+
+```sh
+lokma build --compile --sealed app.ts --outfile app
+```
+
+`--sealed` is a promise: the program loads no code from disk, and what it makes from text (`eval`, `new Function`) uses only what its own texts name. In return the build writes a runtime for this one program. It reads what the program uses from its bytecode and leaves out the rest, down to single functions.
+
+| Linux x64, measured on 24 December 2026, bytes | `--sealed --no-cut` | `--sealed` | Time of the build | Its memory |
+|---|---|---|---|---|
+| `console.log("hello")` | 20,091,480 | 2,951,696 | 0.09 s instead of 0.05 | 121 MB instead of 79 |
+| A small server with `Bun.serve` and `fetch` | 20,091,480 | 7,318,032 | 0.11 s instead of 0.04 | 126 MB instead of 82 |
+| The AsenaJS example | 21,111,448 | 9,124,368 | 0.24 s instead of 0.09 | 142 MB instead of 110 |
+
+Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
+
+## What goes
+
+- What the program does not name: the globals, the members of `Bun`, `process` and `console`, the built-in modules, and the native code behind them. `Bun.SQL`, `node:http` or a `Worker` cost nothing in a program that never says so.
+- Of what it names, the parts that nothing reaches. Built-in modules are cut function by function.
+- What no program in one file has: the command line, package manager, test runner, bundler, linter, debugger.
+- Loading code from disk: `import(path)`, `require(path)` and a `Worker` from a file that the build has not seen. JSON is data and still loads by its whole path.
+- The resolver and the transpiler, unless the program names `Bun.resolve`, `Bun.Transpiler`, `Bun.build` or `Bun.plugin`, or loads code that it makes from text.
+- Variants of functions for processors with AVX-512, in programs that name neither files nor network. They help with large data, and such a program has hardly any.
+- `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 9.8 MB instead of 3 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
+- The reader of `BUN_OPTIONS`. A program that is started with this variable says so and ends. `--no-install` in it is ignored.
+
+`NODE_COMPILE_CACHE` has no effect in such a program: it has its bytecode already. The profiler (`--cpu-prof`) needs `--keep=build:options`.
+
+## When something is missing
+
+A missing part says so, but for one case below. A program that asks for a missing part gets an error that it can catch:
+
+```txt
+TypeError: node:http was left out of this executable. To keep it, build with --keep=node:http
+```
+
+Where native code asks, the program ends with exit code 134 and a line that names the part:
+
+```txt
+lokma: tls was left out of this executable, because nothing in the program names it, and it is needed now (called from 0x64d9ad). To keep it, build with --keep=q:tls
+```
+
+`--keep` takes what the message says. It takes a list with commas and can be repeated: `--keep=node:http,Bun.serve,q:tls`. A value that names nothing ends the build.
+
+## What the build cannot see
+
+| In the program | What happens |
+|---|---|
+| `import(name)`, `require(name)` with a computed name | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build names the first such place in the source, says that code from disk needs `--keep=build:transpiler`, and which other modules could be meant |
+| Options of `Bun.serve`, `Bun.listen` or `Bun.connect` that come from a file or another function | The build says which parts are missing if the options ask for them: `tls`, `http2`, `http3`, `perMessageDeflate` |
+| A module that only the text of a Worker names: `new Worker('require("node:dns")', { eval: true })` | The build says nothing. The Worker gets the error above, `--keep=node:dns`. A Worker that is a file of its own has what it names |
+| `buffer["read" + kind]()` | Every member stays whose name begins with such a text |
+| `process.on(name, …)` in a child process, with the names from the keys of an object | The program ends with the line above, `--keep=p:Bun.spawn` |
+| A socket that the parent sends to a program without `node:net` in it | An error with `--keep=i:net` |
+| `object[a + b]()` where both parts are shorter than four letters | **Without the word:** `… is not a function` |
+
+## When the build does not cut
+
+| | |
+|---|---|
+| `--no-cut` | The whole runtime, trimmed as `--trim` does it, for this one build |
+| Another system than Linux x64, or a build for one | The same. The cut is only there for Linux x64 |
+| `--trim-locales`, `--trim-without`, `--trim-template` | The same, and the build says so |
+| A program whose bytecode cannot be followed | The same, and the build says why |
+| `Bun.build` with `compile` | The same. Only the command line cuts |
+| `--compile-executable-path` with the runtime of another build of `lokma` | The build ends: both have to be of one build |
+
+How it works, and how it was made: [SMALL.md](SMALL.md).

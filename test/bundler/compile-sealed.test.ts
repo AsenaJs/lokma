@@ -6,7 +6,7 @@ async function buildAndRun(source: string) {
   using dir = tempDir("compile-sealed", { "app.ts": source });
   const cwd = String(dir);
   await using build = Bun.spawn({
-    cmd: [bunExe(), "build", "--compile", "--sealed", "app.ts", "--outfile", "app"],
+    cmd: [bunExe(), "build", "--compile", "--sealed", "--no-cut", "app.ts", "--outfile", "app"],
     cwd,
     env: bunEnv,
     stdout: "pipe",
@@ -31,7 +31,7 @@ async function buildAndRun(source: string) {
   return { stdout, stderr, exitCode, leftOut: leftOut.split(", "), keptBecause };
 }
 
-describe.skipIf(!canTrim)("build --compile --sealed", () => {
+describe.skipIf(!canTrim)("build --compile --sealed --no-cut", () => {
   test("hello leaves out every part that it does not name", async () => {
     const result = await buildAndRun(`console.log("hello");`);
     expect(result.stdout).toBe("hello\n");

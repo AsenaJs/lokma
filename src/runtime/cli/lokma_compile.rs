@@ -70,6 +70,63 @@ fn note_packing(
     PACKS.store(true, Ordering::Relaxed);
 }
 
+/// The build decided by itself that the program does not read `bunfig.toml`.
+static LEAVES_BUNFIG_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Warns of a `bunfig.toml` that the program would follow, in the folder of the build and in those of the entry points.
+/// `loads_code`: the program can load files that the build has not seen.
+pub(crate) fn warn_of_unread_bunfig(output_files: &[OutputFile], loads_code: bool) {
+    if !LEAVES_BUNFIG_OUT.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(cwd) = bun_sys::getcwd_alloc() else {
+        return;
+    };
+    let entry_points = output_files
+        .iter()
+        .filter(|file| file.output_kind == OutputKind::EntryPoint)
+        .map(|file| bun_paths::dirname(&file.src_path[..]).unwrap_or_default());
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    for folder in core::iter::once(&b""[..]).chain(entry_points) {
+        let path = bun_paths::Path::resolve(&[cwd.as_bytes(), folder, b"bunfig.toml"]);
+        if seen.iter().any(|it| it == path.as_bytes()) {
+            continue;
+        }
+        seen.push(path.as_bytes().to_vec());
+        let settings = bun_bunfig::settings_for_program(&path, loads_code);
+        if settings.is_empty() {
+            continue;
+        }
+        let shown = bun_paths::Path::relative(cwd.as_bytes(), path.as_bytes());
+        bun_core::warn!(
+            "{}",
+            lokma_compile_defaults::unread_bunfig_warning(
+                &String::from_utf8_lossy(shown.as_bytes()),
+                &settings
+            )
+        );
+    }
+}
+
+/// `--no-cut` of this process's build.
+static KEEPS_RUNTIME_WHOLE: AtomicBool = AtomicBool::new(false);
+
+fn note_whole_runtime(args: &bun_clap::Args<bun_clap::Help>) {
+    if !args.flag(b"--no-cut") {
+        return;
+    }
+    if !args.flag(b"--sealed") {
+        Output::err_generic("--no-cut requires --sealed", ());
+        Global::exit(1);
+    }
+    KEEPS_RUNTIME_WHOLE.store(true, Ordering::Relaxed);
+}
+
+/// Whether the build said that no runtime is to be written anew for the program (`lokma_cut.rs`).
+pub(crate) fn keeps_runtime_whole() -> bool {
+    KEEPS_RUNTIME_WHOLE.load(Ordering::Relaxed)
+}
+
 /// Why this build cannot pack, for the command line and for `Bun.build`.
 fn cannot_pack(is_aot: bool, target: &CompileTarget, is_browser: bool) -> Option<&'static str> {
     if is_aot {
@@ -213,6 +270,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
     note_packing(args, options.compile, options.aot.is_some(), target);
+    note_whole_runtime(args);
     if let Some(flag) = flags.asks_for_a_cut
         && flags.compiles
         && !flags.compiles_ahead_of_time
@@ -230,12 +288,14 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         Ok(Choice::AsWritten) => {
             if options.trim.sealed && !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
+                LEAVES_BUNFIG_OUT.store(is_bunfig_left_to_us, Ordering::Relaxed);
             }
         }
         Ok(Choice::Trims) => {
             trim_by_default(&mut options.trim);
             if !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
+                LEAVES_BUNFIG_OUT.store(is_bunfig_left_to_us, Ordering::Relaxed);
             }
         }
     }
@@ -383,7 +443,7 @@ fn can_be_cut(target: &CompileTarget, executable_path: Option<&[u8]>) -> bool {
     .unwrap_or(false)
 }
 
-/// The source maps that the proof needs to name a place, when the build asked for none.
+/// The source maps that the proof and the cut (`lokma_cut.rs`) need to name a place, when the build asked for none.
 #[derive(Clone, Copy)]
 pub(crate) struct Maps {
     are_ours: bool,
@@ -392,9 +452,15 @@ pub(crate) struct Maps {
 impl Maps {
     /// `asked_for`: what the build asked for.
     pub(crate) fn of(trim: &TrimRequest, asked_for: options::SourceMapOption) -> Maps {
+        let names_places = trim.seals_if_proven || trim.sealed && !keeps_runtime_whole();
         Maps {
-            are_ours: trim.seals_if_proven && asked_for == options::SourceMapOption::None,
+            are_ours: names_places && asked_for == options::SourceMapOption::None,
         }
+    }
+
+    /// Whether the build asked for none, so that nothing of them may go into the program.
+    pub(crate) fn are_ours(self) -> bool {
+        self.are_ours
     }
 
     /// Makes the bundler write them, if they are ours.
@@ -407,7 +473,7 @@ impl Maps {
     }
 
     /// Leaves the build without them: nothing of them goes into the executable or beside it.
-    fn forget(self, output_files: &mut [OutputFile]) {
+    pub(crate) fn forget(self, output_files: &mut [OutputFile]) {
         if !self.are_ours {
             return;
         }
@@ -424,8 +490,12 @@ impl Maps {
 
 /// What the build knows about the parts that the program reaches.
 pub(crate) enum Sealed {
-    /// The build asked for neither `--sealed` nor the proof.
-    No { leaves_languages: bool },
+    /// The build asked for neither `--sealed` nor the proof, or for `--sealed` and a program that reads `bunfig.toml`, which
+    /// can load any file: `breaks_promise`.
+    No {
+        leaves_languages: bool,
+        breaks_promise: bool,
+    },
     /// The build trims by itself, and the program keeps the command line, for `why`. `tools` leave all the same.
     /// `reads_bunfig`: the executable reads `bunfig.toml`.
     KeepsCommandLine {
@@ -456,21 +526,29 @@ impl Sealed {
         exec_argv: &[u8],
     ) -> Sealed {
         let kept = read_names_to_keep(trim);
-        let sealed = if trim.sealed {
+        let reads_bunfig = !flags.contains(StandaloneFlags::DISABLE_AUTOLOAD_BUNFIG);
+        let sealed = if trim.sealed && !reads_bunfig {
             Sealed::Promised(read_program(output_files, format, &kept, None))
         } else if trim.seals_if_proven {
             prove(output_files, format, &kept, flags, exec_argv)
         } else {
-            let may_leave = trim.removes_unused
+            let may_leave = (trim.removes_unused || trim.sealed)
                 && !trim.is_template
                 && trim.locales.is_none();
             Sealed::No {
                 leaves_languages: may_leave
                     && leaves_languages(&read_program(output_files, format, &kept, None)),
+                breaks_promise: trim.sealed,
             }
         };
+        warn_of_unread_bunfig(output_files, sealed.loads_code());
         maps.forget(output_files);
         sealed
+    }
+
+    /// Whether the program can load a file that the build has not seen.
+    fn loads_code(&self) -> bool {
+        !matches!(self, Sealed::Promised(_) | Sealed::Proven(_))
     }
 
     /// What stays because the program can use it. Code that the build has not seen can use everything but the languages: they
@@ -478,7 +556,10 @@ impl Sealed {
     pub(crate) fn used_features(&self) -> UsedFeatures {
         let leaves_languages = match self {
             Sealed::Promised(program) | Sealed::Proven(program) => return program.used_features(),
-            Sealed::No { leaves_languages } | Sealed::InTheWay { leaves_languages, .. } => *leaves_languages,
+            Sealed::No {
+                leaves_languages, ..
+            }
+            | Sealed::InTheWay { leaves_languages, .. } => *leaves_languages,
             Sealed::KeepsCommandLine { .. } => false,
         };
         let mut used = UsedFeatures::with_cause(UnseenCodeCause::ProgramNotCompiled);
@@ -527,7 +608,17 @@ impl Sealed {
     /// The lines that the build prints about `plan`.
     pub(crate) fn lines(&self, plan: &TrimPlan) -> Vec<String> {
         match self {
-            Sealed::No { .. } => Vec::new(),
+            Sealed::No {
+                breaks_promise: false,
+                ..
+            } => Vec::new(),
+            Sealed::No {
+                leaves_languages, ..
+            } => {
+                let languages = leaves_languages.then_some(lokma_compile_defaults::NO_LANGUAGES_LINE);
+                let line = lokma_compile_defaults::SEALED_WITH_BUNFIG_LINE;
+                core::iter::once(line).chain(languages).map(str::to_string).collect()
+            }
             Sealed::KeepsCommandLine {
                 why,
                 tools,
@@ -537,7 +628,10 @@ impl Sealed {
                 *tools,
                 *reads_bunfig,
             )],
-            Sealed::Promised(program) => vec![promised_line(program, plan)],
+            Sealed::Promised(program) => vec![
+                promised_line(program, plan),
+                format!("sealed: {}", lokma_compile_defaults::NO_BUNFIG),
+            ],
             Sealed::Proven(program) => {
                 let parts = left_out(program, plan);
                 let mut line = lokma_compile_defaults::left_out_line(Some(&parts), false);
@@ -832,6 +926,25 @@ unsafe extern "C" fn note_use(
 fn read_uses(bytecode: &[u8], reading: &mut Reading<'_, '_>) -> bool {
     let reading = core::ptr::from_mut(reading).cast();
     unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, reading) }
+}
+
+/// `what` with the place in the source where it stands, or with the file of the program if no map leads there. `line` and
+/// `column` are those of the text of `output_files[file]`, counted from 1.
+pub(crate) fn with_place(
+    what: &str,
+    output_files: &[OutputFile],
+    file: usize,
+    line: u32,
+    column: u32,
+) -> String {
+    let obstacle = Obstacle {
+        what: what.to_owned(),
+        file,
+        line,
+        column,
+        module: None,
+    };
+    describe(&obstacle, output_files, &mut None)
 }
 
 /// The obstacle with its place in the file that it was written in. `map` keeps the source map of the last file that was
