@@ -121,6 +121,7 @@ struct NapiEnv {
     struct list_head late;
     struct list_head bound;
     struct list_head hooks;
+    struct list_head externals;
     uint64_t hook_counter;
     pthread_mutex_t functions_lock;
     void **functions;
@@ -176,6 +177,8 @@ typedef struct NapiExternal {
     void *data;
     napi_finalize callback;
     void *hint;
+    /// In `externals` of its environment, so that the end of a worker finds the finalizers that no collection ran.
+    struct list_head link;
 } NapiExternal;
 
 /// Memory of an addon behind an `ArrayBuffer`. `is_moved`: a transfer has copied it into memory of the engine, which
@@ -809,6 +812,7 @@ static void napi_external_finalize(void *native)
     if (!external)
         return;
     if (external->env) {
+        list_del(&external->link);
         napi_env_finalize_dead(external->env, external->callback, external->data, external->hint);
         napi_env_deref(external->env);
     }
@@ -827,8 +831,10 @@ static JSValue napi_external_new(JSContext *ctx, napi_env env, void *data, napi_
         free(external);
         return object;
     }
-    if (env)
+    if (env) {
         env->ref_count++;
+        list_add_tail(&external->link, &env->externals);
+    }
     return object;
 }
 
@@ -890,6 +896,7 @@ static napi_env napi_env_new(JSContext *ctx, const napi_module *module, const ch
     init_list_head(&env->late);
     init_list_head(&env->bound);
     init_list_head(&env->hooks);
+    init_list_head(&env->externals);
     pthread_mutex_init(&env->functions_lock, NULL);
     list_add_tail(&env->link, &state->envs);
     Bun__napi_register_cleanup_zig(env);
@@ -1169,6 +1176,8 @@ static void napi_strings_take_from_elsewhere(void)
     }
 }
 
+bool Bun__isMainThreadVM(void);
+
 void NapiEnv__runFinalizers(void *opaque)
 {
     napi_env env = opaque;
@@ -1184,6 +1193,15 @@ void NapiEnv__runFinalizers(void *opaque)
         void *hint = bound->hint;
         napi_bound_remove(bound);
         napi_env_call_finalizer(env, function, data, hint);
+        napi_discard_exception(env->ctx);
+    }
+    while (!Bun__isMainThreadVM() && !list_empty(&env->externals)) {
+        NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
+        list_del(&external->link);
+        init_list_head(&external->link);
+        napi_finalize callback = external->callback;
+        external->callback = NULL;
+        napi_env_call_finalizer(env, callback, external->data, external->hint);
         napi_discard_exception(env->ctx);
     }
     napi_env_call_finalizer(env, env->instance_finalizer, env->instance_data, env->instance_hint);
@@ -3885,6 +3903,30 @@ static int napi_has_exports(JSContext *ctx, JSValueConst object)
     return has;
 }
 
+int32_t Bun__addonNeedsGlibcOnMusl(const char *path, size_t path_length, uint8_t *soname, size_t soname_capacity);
+
+/// A glibc addon in a musl program crashes inside of the loader: it is refused before, as the C++ of Bun did.
+static bool napi_refuse_glibc_addon(JSContext *ctx, const char *path)
+{
+    char soname[64] = { 0 };
+    if (!Bun__addonNeedsGlibcOnMusl(path, strlen(path), (uint8_t *)soname, sizeof(soname)))
+        return false;
+    DynBuf message;
+    js_dbuf_init(ctx, &message);
+    dbuf_putstr(&message, path);
+    dbuf_putstr(&message, " is linked against glibc (DT_NEEDED ");
+    dbuf_putstr(&message, soname);
+    dbuf_putstr(&message, "), but this Bun build uses musl. glibc-targeted native addons cannot be loaded on Alpine/musl even with gcompat. "
+        "Use a glibc-based image (e.g. oven/bun:debian) or install a musl build of this addon.");
+    dbuf_putc(&message, '\0');
+    if (dbuf_error(&message))
+        JS_ThrowOutOfMemory(ctx);
+    else
+        napi_fail(ctx, "ERR_DLOPEN_FAILED", (const char *)message.buf);
+    dbuf_free(&message);
+    return true;
+}
+
 /// `process.dlopen(module, filename)`.
 LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
 {
@@ -3950,7 +3992,7 @@ LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
                 "'better-sqlite3' is not yet supported in Bun.\nIn the meantime, you could try bun:sqlite which has a similar API.");
         else if (length >= PATH_MAX)
             napi_fail(ctx, "ERR_DLOPEN_FAILED", "dlopen failed: File name too long");
-        else
+        else if (from_embedded || !napi_refuse_glibc_addon(ctx, text))
             result = napi_load(ctx, text, &embedded, from_embedded, object, lk_decode(exports));
     }
     if (text)
