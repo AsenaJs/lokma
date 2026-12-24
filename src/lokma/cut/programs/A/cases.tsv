@@ -65,7 +65,7 @@ json-with-comments	a63.ts	files.ts	-	red:same	P3
 json-as-raw	a64.ts	files.ts	-	red:error	P1
 json-as-url	a65.ts	files.ts	-	red:error	P1
 quic-connect	a66.ts	-	78	red:same	P2
-serve-with-a-wrong-ca	a67.ts	-	79	red:same	P2
+serve-with-a-wrong-ca	a67.ts	-	79	error	-
 serve-that-rejects-nobody	a68.ts	-	79	red:same	P2
 quic-client-reads-a-certificate	a69.ts	quic.ts	78	red:same	P2
 quic-server	a70.ts	pair.ts	79	red:same	P2
