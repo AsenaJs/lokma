@@ -51,7 +51,7 @@ static void names_an_ordinary_object_by_its_constructor(void)
     install();
     js("globalThis.Tree = class Tree {}, globalThis.trees = [new Tree, new Tree], globalThis.bare = Object.create(null)");
     js("globalThis.heap = read()");
-    CHECK(holds("heap.of('Tree').length === 2 && heap.of('Object').length > 2 && shot.nodeClassNames.filter(name => name === 'Object').length === 1"));
+    CHECK(holds("heap.of('Tree').length === 2 && heap.of('Object').length > 2 && shot.nodeClassNames.filter(name => name === 'Tree').length === 1"));
     CHECK(holds("(() => { const local = new Tree; local.leaf = new class Leaf {}; const { of, reason, reached } = read();"
                 " return local && of('Tree').length === 3 && of('Leaf').length === 1 && !reached.has(of('Leaf')[0]) })()"));
     CHECK(holds("delete globalThis.trees && delete globalThis.bare && delete globalThis.heap"));
