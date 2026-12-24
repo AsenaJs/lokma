@@ -27384,9 +27384,13 @@ static __exception int next_token(JSParseState *s)
             /* reject `10instanceof Number` */
             if (JS_VALUE_IS_NAN(ret) ||
                 lre_js_is_ident_next(utf8_decode(p, &p1))) {
+                bool is_nan = JS_VALUE_IS_NAN(ret);
                 JS_FreeValue(s->ctx, ret);
                 s->col_num = max_int(1, js_parse_column(s, s->mark));
-                js_parse_error(s, "invalid number literal");
+                if (is_nan && s->token.ptr[0] == '0' && (s->token.ptr[1] | 0x20) == 'x')
+                    js_parse_error(s, "No hexadecimal digits after '0x'");
+                else
+                    js_parse_error(s, "No identifiers allowed directly after numeric literal");
                 goto fail;
             }
             s->token.val = TOK_NUMBER;
@@ -29851,7 +29855,11 @@ static __exception int js_parse_object_fields(JSParseState *s, JSLiteralFields *
             goto fail;
     }
     js_make_literal(s, fields);
-    if (js_parse_expect(s, '}'))
+    if (s->token.val != '}') {
+        js_parse_error_unexpected(s, ". Expected '}' to end an object literal.");
+        goto fail;
+    }
+    if (next_token(s))
         goto fail;
     return 0;
  fail:
@@ -30626,6 +30634,8 @@ static __exception int js_parse_array_literal(JSParseState *s)
         if (s->token.val == ',') {
             if (next_token(s))
                 return -1;
+        } else if (s->token.val != ']') {
+            goto done;
         }
     }
     if (s->token.val == ']') {
@@ -30682,7 +30692,9 @@ static __exception int js_parse_array_literal(JSParseState *s)
         emit_op(s, OP_drop);    /* array length - array */
     }
 done:
-    return js_parse_expect(s, ']');
+    if (s->token.val != ']')
+        return js_parse_error_unexpected(s, ". Expected either a closing ']' or a ',' following an array element.");
+    return next_token(s);
 }
 
 /* check if scope chain contains a with statement */
@@ -30722,22 +30734,28 @@ static bool js_is_call(JSFunctionDef *fd)
     }
 }
 
+static const char *js_step_of_no_reference(JSParseState *s, int tok)
+{
+    bool is_postfix = s->token.val == tok && !s->got_lf;
+
+    if (tok == TOK_INC)
+        return is_postfix ? "Postfix ++ operator applied to value that is not a reference."
+                          : "Prefix ++ operator applied to value that is not a reference.";
+    return is_postfix ? "Postfix -- operator applied to value that is not a reference."
+                      : "Prefix -- operator applied to value that is not a reference.";
+}
+
 /// Puts an error in the place of the target of an assignment. What follows it is never reached, so any target will do.
 static int js_emit_not_a_reference(JSParseState *s, int tok)
 {
     const char *text = "Left side of assignment is not a reference.";
-    bool is_postfix = s->token.val == tok && !s->got_lf;
     JSAtom atom;
 
     if (tok == TOK_FOR)
         text = s->token.val == TOK_IN ? "Left side of for-in statement is not a reference."
                                       : "Left side of for-of statement is not a reference.";
-    else if (tok == TOK_INC)
-        text = is_postfix ? "Postfix ++ operator applied to value that is not a reference."
-                          : "Prefix ++ operator applied to value that is not a reference.";
-    else if (tok == TOK_DEC)
-        text = is_postfix ? "Postfix -- operator applied to value that is not a reference."
-                          : "Prefix -- operator applied to value that is not a reference.";
+    else if (tok == TOK_INC || tok == TOK_DEC)
+        text = js_step_of_no_reference(s, tok);
     atom = JS_NewAtom(s->ctx, text);
     if (atom == JS_ATOM_NULL)
         return -1;
@@ -30777,7 +30795,7 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
         scope = get_u16(fd->byte_code.buf + fd->last_opcode_pos + 5);
         if ((name == JS_ATOM_arguments || name == JS_ATOM_eval) &&
             fd->is_strict_mode) {
-            return js_parse_error(s, "invalid lvalue in strict mode");
+            return js_parse_error(s, "Cannot modify '%s' in strict mode.", name == JS_ATOM_eval ? "eval" : "arguments");
         }
         if (name == JS_ATOM_this || name == JS_ATOM_new_target)
             goto invalid_lvalue;
@@ -30805,11 +30823,11 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
     default:
     invalid_lvalue:
         if (tok == TOK_FOR) {
-            return js_parse_error(s, "invalid for-in/of left-hand side");
+            return js_parse_error(s, "Left side of assignment is not a reference.");
         } else if (tok == TOK_INC || tok == TOK_DEC) {
-            return js_parse_error(s, "invalid increment/decrement operand");
+            return js_parse_error(s, "%s", js_step_of_no_reference(s, tok));
         } else if (tok == '[' || tok == '{') {
-            return js_parse_error(s, "invalid destructuring target");
+            return js_parse_error(s, "Invalid destructuring assignment target.");
         } else {
             return js_parse_error(s, "invalid assignment left-hand side");
         }
@@ -48632,7 +48650,8 @@ static JSValue JS_SpeciesConstructor(JSContext *ctx, JSValueConst obj,
     if (JS_IsUndefined(species) || JS_IsNull(species))
         return js_dup(defaultConstructor);
     if (!JS_IsConstructor(ctx, species)) {
-        JS_ThrowTypeError(ctx, "|this|.constructor[Symbol.species] is not a constructor");
+        JS_ThrowTypeError(ctx, JS_IsUninitialized(defaultConstructor) ? "species is not a constructor"
+                                   : "|this|.constructor[Symbol.species] is not a constructor");
         JS_FreeValue(ctx, species);
         return JS_EXCEPTION;
     }
@@ -68428,12 +68447,12 @@ static JSValue js_typed_array___speciesCreate(JSContext *ctx,
     p = get_typed_array(ctx, obj);
     if (!p)
         return JS_EXCEPTION;
-    ctor = JS_SpeciesConstructor(ctx, obj, JS_UNDEFINED);
+    ctor = JS_SpeciesConstructor(ctx, obj, JS_UNINITIALIZED);
     if (JS_IsException(ctor))
         return ctor;
     argc--;
     argv++;
-    if (JS_IsUndefined(ctor)) {
+    if (JS_IsUninitialized(ctor)) {
         ret = js_typed_array_constructor(ctx, JS_UNDEFINED, argc, argv,
                                          p->class_id);
     } else {

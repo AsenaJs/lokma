@@ -2207,7 +2207,24 @@ static void a_list_without_room_for_its_length_is_none(void)
     }
 }
 
-RUN_TESTS({ "prepare", prepare },
+static void names_what_a_literal_lacks(void)
+{
+    js("globalThis.toldOf = text => { try { new Function(text); return 'no error' } catch (error) { return error.message } }");
+    js("globalThis.lackingComma = \". Expected either a closing ']' or a ',' following an array element.\"");
+    CHECK(holds("[0, 5, 31, 32, 33, 40, 1000].every(count => toldOf(`[${'7,'.repeat(count)}1 2]`) === `Unexpected number '2'${lackingComma}`)"));
+    CHECK(holds("toldOf('[...a, 1 2]') === `Unexpected number '2'${lackingComma}` && toldOf('[1,2)') === `Unexpected token ')'${lackingComma}`"));
+    CHECK(holds("[33, 40].every(count => new Function(`return [${'7,'.repeat(count)}]`)().length === count"
+                " && new Function(`return [${'7,'.repeat(count)},,]`)().length === count + 2)"));
+    CHECK(holds("toldOf('({ a: 1 b: 2 })') === \"Unexpected identifier 'b'. Expected '}' to end an object literal.\""));
+    CHECK(holds("['3in []', '3a', '1_'].every(text => toldOf(text) === 'No identifiers allowed directly after numeric literal')"));
+    CHECK(holds("toldOf('0x') === \"No hexadecimal digits after '0x'\" && toldOf('[1] = 1') === 'Invalid destructuring assignment target.'"));
+    CHECK(holds("toldOf('1++') === 'Postfix ++ operator applied to value that is not a reference.'"
+                " && toldOf('--1') === 'Prefix -- operator applied to value that is not a reference.'"));
+    CHECK(holds("toldOf('\"use strict\"; eval++') === \"Cannot modify 'eval' in strict mode.\""));
+}
+
+RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
+    { "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "a symbol key of nothing names no side", a_symbol_key_of_nothing_names_no_side },

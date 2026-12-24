@@ -526,7 +526,86 @@ static void a_shared_context_hears_of_elements_in_a_prototype(void)
     lk_context_destroy(host);
 }
 
+typedef struct NotedWork {
+    LkAfterCall after_call;
+    const char *message;
+} NotedWork;
+
+static int works_run;
+static int works_run_inside;
+
+static void run_noted(JSContext *context, LkAfterCall *self)
+{
+    const char *message = ((NotedWork *)self)->message;
+    works_run++;
+    set_value(context, &context->rt->async_context, JS_NewString(context, message ? message : "none"));
+    if (message)
+        JS_ThrowTypeError(context, "%s", message);
+}
+
+static LkValue leave_nothing(JSContext *context, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+/// Leaves work of its own, some of it from a scope inside, and calls a native function in between.
+static LkValue leave_work(JSContext *context, LkCallFrame *frame)
+{
+    static NotedWork works[4];
+    static const char *const messages[] = { NULL, "the first", "the second", "the third" };
+    works_run = works_run_inside = 0;
+    size_t inner = 0;
+    for (int i = 0; i < 4; i++) {
+        works[i] = (NotedWork){ .after_call.run = run_noted, .message = messages[i] };
+        if (i == 2)
+            inner = lk_scope_open(runtime);
+        CHECK(lk_after_call_add(runtime, &works[i].after_call));
+        if (i == 2)
+            lk_scope_close(runtime, inner);
+        JS_FreeValue(context, JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL));
+        works_run_inside += works_run;
+        CHECK(!JS_HasException(context));
+    }
+    if (frame->argc > 1) {
+        set_value(context, &context->rt->async_context, JS_NewString(context, "its own"));
+        JS_ThrowTypeError(context, "its own");
+        return LK_EMPTY;
+    }
+    return LK_UNDEFINED;
+}
+
+static bool is_text(JSValue value, const char *expected)
+{
+    const char *text = JS_ToCString(ctx, value);
+    bool is_same = text && !strcmp(text, expected);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, value);
+    return is_same;
+}
+
+static void work_after_a_call_belongs_to_that_call(void)
+{
+    JSValue outer = lk_new_host_function(ctx, "outer", 1, leave_work, false);
+    JSValue inner = lk_new_host_function(ctx, "inner", 0, leave_nothing, false);
+    JSValue between = js_dup(rt->async_context);
+    JSValueConst arguments[] = { inner, JS_TRUE };
+    for (int throws = 0; throws < 2; throws++) {
+        const char *expected = throws ? "its own" : "the first";
+        CHECK(JS_IsException(JS_Call(ctx, outer, JS_UNDEFINED, 1 + throws, arguments)));
+        CHECK(works_run_inside == 0 && works_run == 4 && !runtime->after_call);
+        CHECK(is_text(JS_GetExceptionAsyncContext(rt), expected));
+        JSValue error = JS_GetException(ctx);
+        CHECK(is_text(JS_GetPropertyStr(ctx, error, "message"), expected));
+        JS_FreeValue(ctx, error);
+    }
+    CHECK(JS_IsUndefined(JS_Call(ctx, inner, JS_UNDEFINED, 0, NULL)));
+    set_value(ctx, &rt->async_context, between);
+    JS_FreeValue(ctx, inner);
+    JS_FreeValue(ctx, outer);
+}
+
 RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
+    { "work after a call belongs to that call", work_after_a_call_belongs_to_that_call },
     { "a value lives as long as its scope", a_value_lives_as_long_as_its_scope },
     { "an escaped value outlives the inner scope", an_escaped_value_outlives_the_inner_scope },
     { "a host function is called", a_host_function_is_called },

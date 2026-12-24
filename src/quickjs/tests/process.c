@@ -1317,6 +1317,7 @@ static void warnings_are_written(void)
 
 static void ticks_go_to_the_queue_of_the_thread(void)
 {
+    CHECK(holds("!Object.hasOwn(process.nextTick, 'prototype')"));
     CHECK(holds("typeof process.nextTick === 'function' && process.nextTick === process.nextTick"));
     CHECK(lk_next_tick_queue(ctx) == js("process.nextTick.queue") && Bun__Process__nextTickQueue(ctx) == js("process.nextTick.queue"));
     JSContext *derived = lk_context_create(rt, the_vm);
