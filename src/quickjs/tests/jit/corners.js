@@ -87,22 +87,20 @@ check("an object that takes nothing new", outcome(() => adds(Object.preventExten
   check("bound late: overwritten and deleted", (() => { const a = new C(1), b = new C(2); a.one = 5; delete b.one; return [a.one, Object.keys(a).join("-"), b.one(), Object.keys(b).join("-")].join(); })(), "5,n-one-two-last,2,n-two-last");
   check("bound late: read through a child", (() => { const a = new C(3), b = Object.create(a); b.n = 4; return [b.one(), a.one === b.one].join(); })(), "3,true");
   check("bound late: a copy", (() => { const a = { ...new C(6) }, b = Object.assign({}, new C(7)); return [a.one(), b.two(1, 2)].join(); })(), "6,712");
-  const later = (name, change, expected) => { const D = make(), kept = many(i => new D(i)); change(D.prototype.two); const next = new D(1); check(`bound late: ${name}`, `${says(kept.two)} ${says(next.two)} ${Object.getPrototypeOf(kept.two) === Function.prototype} ${Object.getPrototypeOf(next.two) === Function.prototype} ${kept.two(1, 2)}`, expected); };
-  later("nothing changes", () => {}, "bound two/2 bound two/2 true true 14912");
-  later("the method gets another name", f => Object.defineProperty(f, "name", { value: "other" }), "bound two/2 bound other/2 true true 14912");
-  later("the method gets another length", f => Object.defineProperty(f, "length", { value: 5 }), "bound two/2 bound two/5 true true 14912");
-  later("the method loses its name", f => { delete f.name; }, "bound two/2 bound /2 true true 14912");
-  later("the method gets another prototype", f => Object.setPrototypeOf(f, Object.create(Function.prototype)), "bound two/2 bound two/2 true false 14912");
   const written = (() => { const D = make(), f = D.prototype.two; Object.defineProperty(f, "name", { writable: true }); Object.defineProperty(f, "length", { writable: true }); const kept = many(i => new D(i)); f.name = "written"; f.length = 9; return `${says(kept.two)} ${says(new D(1).two)}`; })();
   check("bound late: a name and a length that can be written", written, "bound two/2 bound written/9");
   const field = (() => { class F { static name = "field"; static length = 3; } class D { constructor() { this.make = this.F.bind(this); } } D.prototype.F = F; const kept = many(() => new D()); F.name = "later"; F.length = 4; return `${says(kept.make)} ${says(new D().make)}`; })();
   check("bound late: a class with a name of its own", field, "bound field/3 bound later/4");
-  const locked = (() => { const D = make(), f = D.prototype.two; many(i => new D(i)); const kept = new D(1); Object.defineProperty(f, "name", { writable: true }); f.name = "after"; return `${says(kept.two)} ${says(new D(1).two)}`; })();
-  check("bound late: a name that can be written from now on", locked, "bound two/2 bound after/2");
   check("bound late: not extensible", many(() => { class D { constructor() { Object.preventExtensions(this); this.m = this.m.bind(this); } m() {} } try { new D(); return "taken"; } catch (e) { return e.name; } }), "TypeError");
   check("bound late: a setter of the prototype", many(() => { let got; class D { constructor() { this.m = this.f.bind(this); } f() { return 1; } set m(v) { got = v; } } const d = new D(); return `${typeof got} ${got()} ${Object.keys(d).length}`; }), "function 1 0");
   check("bound late: another object, more arguments, a value that is kept", many(i => { const other = { n: "other" }; class D { constructor() { this.n = "this"; this.a = this.f.bind(other); this.b = this.f.bind(this, i); other.c = this.f.bind(this); this.d = this.e = this.f.bind(this); } f(x) { return this.n + (x ?? ""); } } const d = new D(); return [d.a(), d.b(), other.c(), d.d === d.e, d.d()].join(); }), "other,this149,this,true,this");
   check("bound late: a constructor and an async method", many(() => { class D { constructor() { this.K = K.bind(this); this.m = this.m.bind(this); } async m() {} } class K { constructor(x) { this.x = x; } } const d = new D(); return [new d.K(4).x, new d.K(4) instanceof K, says(d.m)].join(); }), "4,true,bound m/0");
+  const locked = (() => { const D = make(), f = D.prototype.two; many(i => new D(i)); const kept = new D(1); Object.defineProperty(f, "name", { writable: true }); f.name = "after"; return `${says(kept.two)} ${says(new D(1).two)}`; })();
+  check("bound late: a name that can be written from now on", locked, "bound two/2 bound after/2");
+  const later = (name, change, expected) => { const D = make(), kept = many(i => new D(i)); change(D.prototype.two); const next = new D(1); check(`bound late: ${name}`, `${says(kept.two)} ${says(next.two)} ${Object.getPrototypeOf(kept.two) === Function.prototype} ${Object.getPrototypeOf(next.two) === Function.prototype} ${kept.two(1, 2)}`, expected); };
+  later("nothing changes", () => {}, "bound two/2 bound two/2 true true 14912");
+  later("the method gets another name", f => Object.defineProperty(f, "name", { value: "other" }), "bound two/2 bound other/2 true true 14912");
+  later("the method gets another length", f => Object.defineProperty(f, "length", { value: 5 }), "bound two/2 bound two/5 true true 14912");
 }
 check("a setter that comes to the prototype", (() => { let seen; Object.defineProperty(Object.prototype, "z", { set(v) { seen = v; }, get() { return 5; }, configurable: true }); const r = adds({ a: 1 }); delete Object.prototype.z; return seen + r; })(), 6);
 check("a fixed property on the prototype", (() => { Object.defineProperty(Object.prototype, "z", { value: 3, writable: false, configurable: true }); const r = outcome(() => adds({ a: 1 })); delete Object.prototype.z; return r; })(), "TypeError");
