@@ -352,6 +352,7 @@ typedef struct JSClass {
 } JSClass;
 
 #define JS_KEPT_SHAPES 1024
+#define JS_MOST_BOUND_WALKS 3
 /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
 #define JS_KEPT_SHAPE_PROPERTIES 48
 /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
@@ -498,6 +499,9 @@ struct JSRuntime {
     struct list_head t2_codes;
     uint32_t t2_misses;
     bool t2_uses_prototypes;
+    /// How often js_make_all_bound() has walked over the heap, and whether functions are bound at once since.
+    uint8_t bound_walks;
+    bool binds_at_once;
     JSShape *kept_shapes[JS_KEPT_SHAPES];
     uint32_t kept_shape_index;
     uint32_t seen_shapes[JS_KEPT_SHAPES];
@@ -11058,13 +11062,17 @@ fail:
     return -1;
 }
 
+/// Whether a property waits for `f` to be bound, or for any function if `f` is NULL.
 static bool js_waits_for(JSObject *p, uint32_t idx, const JSObject *f)
 {
     JSProperty *pr = &p->prop[idx];
-    return (get_shape_prop(p->shape)[idx].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND && pr->u.init.opaque == f;
+    return (get_shape_prop(p->shape)[idx].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND
+        && (!f || pr->u.init.opaque == f);
 }
 
-/// The name, the length or the prototype of `f` is about to change. `bind` has read them already, so what waits for `f` is made now.
+/// The name, the length or the prototype of `f` is about to change. `bind` has read them already, so what waits for `f` is made now. That is a
+/// walk over the whole heap. The last of JS_MOST_BOUND_WALKS makes all that waits for any function, and from then on nothing waits any more in this
+/// runtime: a program that names its functions after it has bound them pays for a few walks and not for one with each name.
 static no_inline __attribute__((cold)) int js_make_all_bound(JSContext *ctx, JSObject *f)
 {
     JSRuntime *rt = ctx->rt;
@@ -11072,14 +11080,20 @@ static no_inline __attribute__((cold)) int js_make_all_bound(JSContext *ctx, JSO
     JSObject **found = NULL;
     size_t count = 0, size = 0;
     int ret = 0;
+    bool is_last = rt->bound_walks + 1 >= JS_MOST_BOUND_WALKS;
+    const JSObject *waited_for = is_last ? NULL : f;
 
+    if (rt->binds_at_once) {
+        f->is_bound_late = false;
+        return 0;
+    }
     list_for_each(el, &rt->gc_obj_list) {
         JSGCObjectHeader *h = list_entry(el, JSGCObjectHeader, link);
         JSObject *p = (JSObject *)h;
         if (JS_GC_TYPE(h) != JS_GC_OBJ_TYPE_JS_OBJECT || !p->shape->has_other_kinds)
             continue;
         for (int i = 0; i < p->shape->prop_count; i++) {
-            if (!js_waits_for(p, i, f))
+            if (!js_waits_for(p, i, waited_for))
                 continue;
             if (count == size) {
                 JSObject **more = js_realloc_rt(rt, found, sizeof(*found) * (size = size ? size * 2 : 16));
@@ -11097,10 +11111,13 @@ static no_inline __attribute__((cold)) int js_make_all_bound(JSContext *ctx, JSO
     }
     for (size_t k = 0; k < count && !ret; k++)
         for (int i = 0; i < found[k]->shape->prop_count && !ret; i++)
-            if (js_waits_for(found[k], i, f))
+            if (js_waits_for(found[k], i, waited_for))
                 ret = js_make_bound(ctx, found[k], i);
-    if (!ret)
+    if (!ret) {
         f->is_bound_late = false;
+        rt->bound_walks++;
+        rt->binds_at_once = is_last;
+    }
 done:
     for (size_t k = 0; k < count; k++)
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, found[k]));

@@ -400,7 +400,35 @@ static void a_bound_function_is_made_when_somebody_asks(void)
     }
     JS_FreeAtom(ctx, k);
     CHECK(refused > 0 && kind_of("five", "k") == JS_PROP_NORMAL && holds("five.k() === five"));
-    js("for (const name of ['Bound', 'one', 'two', 'three', 'four', 'five']) delete globalThis[name]; 0");
+    static const struct { const char *change, *now; } changes[] = {
+        { "Object.defineProperty(Bound.prototype.k, 'name', { value: 'named' })", "bound named/0" }, { "Object.defineProperty(Bound.prototype.k, 'length', { value: 4 })", "bound k/4" }, { "delete Bound.prototype.k.name", "bound /0" },
+        { "delete Bound.prototype.k.length", "bound k/0" }, { "Object.setPrototypeOf(Bound.prototype.k, Object.create(Function.prototype))", "bound k/0" }, { "Object.defineProperty(Bound.prototype.k, 'name', { get() { return 'asked' } })", "bound asked/0" },
+    };
+    for (size_t i = 0; i < countof(changes); i++) {
+        char text[600];
+        rt->bound_walks = 0;
+        rt->binds_at_once = false;
+        js("Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this) } m() {} k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.six = new Bound(); undefined");
+        CHECK(kind_of("six", "k") == JS_PROP_AUTOINIT && kind_of("six", "m") == JS_PROP_AUTOINIT);
+        js(changes[i].change);
+        CHECK(kind_of("six", "k") == JS_PROP_NORMAL && kind_of("six", "m") == JS_PROP_AUTOINIT && rt->bound_walks == 1);
+        snprintf(text, sizeof(text), "(() => { const now = new Bound().k; return six.k.name === 'bound k' && six.k.length === 0 && six.k() === six && `${now.name}/${now.length}` === '%s' && Object.getPrototypeOf(six.k) === Function.prototype })()", changes[i].now);
+        CHECK(holds(text));
+    }
+    rt->bound_walks = 0;
+    js("Bound = class { constructor() { this.a = this.a.bind(this); this.b = this.b.bind(this); this.c = this.c.bind(this); this.d = this.d.bind(this) } a() {} b() {} c() {} d() {} }; for (let i = 0; i < 60; i++) new Bound(); six = new Bound(); undefined");
+    for (int i = 0; i < JS_MOST_BOUND_WALKS; i++) {
+        char text[100];
+        CHECK(kind_of("six", "d") == JS_PROP_AUTOINIT && !rt->binds_at_once);
+        snprintf(text, sizeof(text), "Object.defineProperty(Bound.prototype.%c, 'name', { value: 'x' }); undefined", 'a' + i);
+        js(text);
+    }
+    CHECK(rt->binds_at_once && kind_of("six", "d") == JS_PROP_NORMAL && kind_of("new Bound()", "a") == JS_PROP_NORMAL);
+    js("Object.defineProperty(Bound.prototype.d, 'name', { value: 'y' }); undefined");
+    CHECK(rt->bound_walks == JS_MOST_BOUND_WALKS && holds("six.d.name === 'bound d' && new Bound().d.name === 'bound y'"));
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("for (const name of ['Bound', 'one', 'two', 'three', 'four', 'five', 'six']) delete globalThis[name]; 0");
     JS_RunGC(rt);
 }
 

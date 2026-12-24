@@ -1440,7 +1440,7 @@ static bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst objec
     JSProperty *slot;
     uint32_t offset;
 
-    if (T2_TAG(func) != JS_TAG_OBJECT || !js_class_has_bytecode(f->class_id)
+    if (rt->binds_at_once || T2_TAG(func) != JS_TAG_OBJECT || !js_class_has_bytecode(f->class_id)
         || (f->shape != realm->function_shape && !(js_is_settled(f, JS_ATOM_length) && js_is_settled(f, JS_ATOM_name)))
         || f->u.func.function_bytecode->realm != realm || p->class_id != JS_CLASS_OBJECT || p->is_exotic || p->is_prototype
         || !old->is_hashed || __JS_AtomIsTaggedInt(atom))

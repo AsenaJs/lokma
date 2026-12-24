@@ -1,6 +1,16 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -356,16 +356,17 @@
+@@ -347,25 +347,27 @@
+     JSClassFinalizer *finalizer;
+     JSClassGCMark *gc_mark;
+     JSClassCall *call;
+     /* pointers for exotic behavior, can be NULL if none are present */
+     const JSClassExoticMethods *exotic;
+ } JSClass;
+ 
+ #define JS_KEPT_SHAPES 1024
++#define JS_MOST_BOUND_WALKS 3
+ /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
  #define JS_KEPT_SHAPE_PROPERTIES 48
  /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
  #ifndef JS_KEEPS_SHAPES
@@ -18,7 +28,27 @@
      const char *rt_info;
  
      int atom_hash_size; /* power of two */
-@@ -626,16 +627,18 @@
+@@ -492,16 +494,19 @@
+     /* Shape hash table */
+     int shape_hash_bits;
+     int shape_hash_size;
+     int shape_hash_count; /* number of hashed shapes */
+     JSShape **shape_hash;
+     struct list_head t2_codes;
+     uint32_t t2_misses;
+     bool t2_uses_prototypes;
++    /// How often js_make_all_bound() has walked over the heap, and whether functions are bound at once since.
++    uint8_t bound_walks;
++    bool binds_at_once;
+     JSShape *kept_shapes[JS_KEPT_SHAPES];
+     uint32_t kept_shape_index;
+     uint32_t seen_shapes[JS_KEPT_SHAPES];
+     bool keeps_shapes;
+     struct JsonMemory *json_memory;
+     void (*forget_json)(JSRuntime *rt);
+     void *user_opaque;
+     void *libc_opaque;
+@@ -626,16 +631,18 @@
  } JSBigIntBuf;
  
  typedef enum {
@@ -37,7 +67,7 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -1353,16 +1356,18 @@
+@@ -1353,16 +1360,18 @@
      uint8_t free_mark : 1; /* only used when freeing objects with cycles */
      uint8_t is_exotic : 1; /* true if object has exotic property handlers */
      uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
@@ -56,7 +86,7 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -7910,23 +7915,29 @@
+@@ -7910,23 +7919,29 @@
  
  static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
  {
@@ -88,7 +118,7 @@
      uint16_t magic;
      void *opaque;
      void (*opaque_finalize)(void *opaque);
-@@ -10566,16 +10577,18 @@
+@@ -10566,16 +10581,18 @@
          proto = JS_VALUE_GET_OBJ(proto_val);
      }
  
@@ -107,7 +137,7 @@
              JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
              return -1;
          }
-@@ -10971,25 +10984,155 @@
+@@ -10971,25 +10988,168 @@
  
  static JSAutoInitFunc *const js_autoinit_func_table[] = {
      js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
@@ -185,13 +215,17 @@
 +    return -1;
 +}
 +
++/// Whether a property waits for `f` to be bound, or for any function if `f` is NULL.
 +static bool js_waits_for(JSObject *p, uint32_t idx, const JSObject *f)
 +{
 +    JSProperty *pr = &p->prop[idx];
-+    return (get_shape_prop(p->shape)[idx].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND && pr->u.init.opaque == f;
++    return (get_shape_prop(p->shape)[idx].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND
++        && (!f || pr->u.init.opaque == f);
 +}
 +
-+/// The name, the length or the prototype of `f` is about to change. `bind` has read them already, so what waits for `f` is made now.
++/// The name, the length or the prototype of `f` is about to change. `bind` has read them already, so what waits for `f` is made now. That is a
++/// walk over the whole heap. The last of JS_MOST_BOUND_WALKS makes all that waits for any function, and from then on nothing waits any more in this
++/// runtime: a program that names its functions after it has bound them pays for a few walks and not for one with each name.
 +static no_inline __attribute__((cold)) int js_make_all_bound(JSContext *ctx, JSObject *f)
 +{
 +    JSRuntime *rt = ctx->rt;
@@ -199,14 +233,20 @@
 +    JSObject **found = NULL;
 +    size_t count = 0, size = 0;
 +    int ret = 0;
++    bool is_last = rt->bound_walks + 1 >= JS_MOST_BOUND_WALKS;
++    const JSObject *waited_for = is_last ? NULL : f;
 +
++    if (rt->binds_at_once) {
++        f->is_bound_late = false;
++        return 0;
++    }
 +    list_for_each(el, &rt->gc_obj_list) {
 +        JSGCObjectHeader *h = list_entry(el, JSGCObjectHeader, link);
 +        JSObject *p = (JSObject *)h;
 +        if (JS_GC_TYPE(h) != JS_GC_OBJ_TYPE_JS_OBJECT || !p->shape->has_other_kinds)
 +            continue;
 +        for (int i = 0; i < p->shape->prop_count; i++) {
-+            if (!js_waits_for(p, i, f))
++            if (!js_waits_for(p, i, waited_for))
 +                continue;
 +            if (count == size) {
 +                JSObject **more = js_realloc_rt(rt, found, sizeof(*found) * (size = size ? size * 2 : 16));
@@ -224,10 +264,13 @@
 +    }
 +    for (size_t k = 0; k < count && !ret; k++)
 +        for (int i = 0; i < found[k]->shape->prop_count && !ret; i++)
-+            if (js_waits_for(found[k], i, f))
++            if (js_waits_for(found[k], i, waited_for))
 +                ret = js_make_bound(ctx, found[k], i);
-+    if (!ret)
++    if (!ret) {
 +        f->is_bound_late = false;
++        rt->bound_walks++;
++        rt->binds_at_once = is_last;
++    }
 +done:
 +    for (size_t k = 0; k < count; k++)
 +        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, found[k]));
@@ -263,7 +306,7 @@
      if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
          JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
          JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
-@@ -12235,16 +12378,18 @@
+@@ -12235,16 +12395,18 @@
  static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
  {
      JSShape *sh;
@@ -282,7 +325,7 @@
      lpr = NULL;
      lpr_idx = 0;   /* prevent warning */
      while (h != 0) {
-@@ -13344,16 +13489,18 @@
+@@ -13344,16 +13506,18 @@
      JSProperty *pr;
      int mask, res;
  
