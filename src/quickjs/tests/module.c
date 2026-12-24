@@ -936,6 +936,11 @@ JSValue lk_module_mock_pending_require(JSContext *realm, JSValue key)
     return key;
 }
 
+bool lk_module_mock_holds(JSContext *realm, JSValueConst key, JSModuleDef *definition, JSAtom name)
+{
+    return false;
+}
+
 bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueConst object, JSValueConst value)
 {
     return false;

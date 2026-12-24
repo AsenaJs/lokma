@@ -145,6 +145,9 @@ void lk_module_mock_over_loading(JSContext *ctx, JSValueConst key);
 /// Whether the module is under no key any more, after `vi.resetModules()` or an eviction.
 bool lk_module_is_evicted(JSContext *ctx, JSModuleDef *definition);
 
+/// Whether the mock that is registered for `key` has been put over this export of the module.
+bool lk_module_mock_holds(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSAtom name);
+
 /// Whether the module was made from a mock, and reads its exports from what the factory has returned.
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);
 

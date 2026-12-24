@@ -554,6 +554,17 @@ static bool module_mock_has(JSContext *ctx, JSValueConst object, JSAtom name)
     return JS_GetOwnProperty(ctx, NULL, object, name) > 0;
 }
 
+bool lk_module_mock_holds(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSAtom name)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    bool holds = instance && module_mock_of(instance)->patched == definition
+        && JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS]) && module_mock_has(ctx, instance->slots[MODULE_MOCK_ORIGINALS], name);
+    lk_scope_close(runtime, mark);
+    return holds;
+}
+
 /// Copies the exports of an object to `target`. A value that `without` holds for a name takes the place of the one in
 /// `source`, and one that is `without` itself leaves the name out.
 static bool module_mock_copy_exports(JSContext *ctx, JSValueConst target, JSValueConst source, JSValueConst without)

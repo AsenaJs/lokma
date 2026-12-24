@@ -1512,9 +1512,10 @@ static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
         break;
     }
     bool succeeded = !JS_IsException(object);
+    JSValue key = succeeded && module_state(ctx)->has_mock_modules ? JS_AtomToString(ctx, entry->key) : JS_UNDEFINED;
     for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
         JSAtom name = definition->export_entries[i].export_name;
-        if (name == JS_ATOM_default)
+        if (name == JS_ATOM_default || (JS_IsString(key) && lk_module_mock_holds(ctx, key, definition, name)))
             continue;
         JSValue current = module_sync_read(ctx, entry, i);
         if (JS_IsUninitialized(current))
@@ -1526,6 +1527,7 @@ static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
         JS_FreeValue(ctx, current);
         JS_FreeValue(ctx, next);
     }
+    JS_FreeValue(ctx, key);
     JS_FreeValue(ctx, object);
     return succeeded;
 }
