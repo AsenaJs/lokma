@@ -606,7 +606,9 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
             }
         }
     }
+    rt->learns_step = old != NULL;
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
+    rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
         if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next))) {
