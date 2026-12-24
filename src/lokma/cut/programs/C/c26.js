@@ -10,5 +10,5 @@ if (cluster.isPrimary) {
   });
   cluster.on("exit", (_, code) => console.log("exit", code));
 } else {
-  http.createServer().listen(0, () => process.send({ up: true }));
+  http.createServer().listen(0, "127.0.0.1", () => process.send({ up: true }));
 }

@@ -642,6 +642,11 @@ fn fetch_impl(
             if str.eq_ascii(b"http2") || str.eq_ascii(b"h2") {
                 Ok(Some(http::Protocol::Http2))
             } else if str.eq_ascii(b"http3") || str.eq_ascii(b"h3") {
+                let http3 = bun_removable_features::Feature::FetchHttp3;
+                if bun_removable_features::is_removed(http3) {
+                    let error = crate::removed_feature::throw_for_removed_feature(global_this, http3);
+                    return Err(error);
+                }
                 Ok(Some(http::Protocol::Http3))
             } else if str.eq_ascii(b"http1.1") || str.eq_ascii(b"h1") {
                 Ok(Some(http::Protocol::Http1_1))

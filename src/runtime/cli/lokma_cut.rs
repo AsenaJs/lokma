@@ -183,9 +183,12 @@ fn make_runtime(
                     "the program uses {name}, which needs the command line of Bun"
                 ));
             }
-            tell_modules_in_doubt(&rules, &tables, &needs);
             tell_every_language(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
+            if let Some(place) = computed_load {
+                let modules = modules_in_doubt(&rules, &tables, &needs);
+                tell_computed_load(output_files, place, rules.reads_no_code(&kept), modules);
+            }
             tell_unread_options(&rules, &kept, &needs.unread_options);
             tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
             super::lokma_compile::warn_of_unread_bunfig(output_files, !rules.reads_no_code(&kept));
@@ -261,22 +264,46 @@ fn tell_unread_options(rules: &Rules, kept: &Kept, functions: &[Box<[u8]>]) {
     Output::flush();
 }
 
-/// One line on stderr, if the program computes the name of a module and has texts that could be one.
-fn tell_modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) {
-    let (modules, others) = modules_in_doubt(rules, tables, needs);
-    if modules.is_empty() {
+/// Where a file of the program loads a module whose name the build cannot read.
+#[derive(Clone, Copy)]
+struct Place {
+    file: usize,
+    line: u32,
+    column: u32,
+}
+
+/// One line on stderr, if the program computes the name of a module, with the first place: what cannot be loaded there, and
+/// which modules of the runtime the texts of the program could mean.
+fn tell_computed_load(
+    output_files: &[OutputFile],
+    place: Place,
+    reads_no_code: bool,
+    (modules, others): (Vec<Vec<u8>>, usize),
+) {
+    if !reads_no_code && modules.is_empty() {
         return;
     }
-    let modules = bstr::join(",", modules);
-    let others = match others {
-        0 => String::new(),
-        count => format!(" (and {count} more)"),
-    };
-    bun_core::note!(
-        "the program loads a module by a computed name, and some of its texts could be the names of modules that are left out: loading one throws an error. To keep them, build with --keep={}{}",
-        bstr::BStr::new(&modules),
-        others
+    let mut line = super::lokma_compile::with_place(
+        "the program loads a module by a computed name",
+        output_files,
+        place.file,
+        place.line,
+        place.column,
     );
+    if reads_no_code {
+        line.push_str(". Only what is compiled in can be loaded there; to load code from disk, build with --keep=build:transpiler");
+    }
+    if !modules.is_empty() {
+        let others = match others {
+            0 => String::new(),
+            count => format!(" (and {count} more)"),
+        };
+        line.push_str(&format!(
+            ". Some of its texts could be the names of modules that are left out: loading one throws an error. To keep them, build with --keep={}{others}",
+            bstr::BStr::new(&bstr::join(",", modules)),
+        ));
+    }
+    bun_core::note!("{}", line);
     Output::flush();
 }
 
@@ -298,16 +325,27 @@ fn tell_every_language(rules: &Rules, tables: &Tables, needs: &Needs) {
     Output::flush();
 }
 
-fn words_of(options: &BundlerOptions, output_files: &[OutputFile]) -> Words {
+/// The words of the program, and the first place where it computes the name of a module.
+fn words_of(
+    options: &BundlerOptions,
+    output_files: &[OutputFile],
+    maps: Maps,
+) -> (Words, Option<Place>) {
     let mut words = Words::default();
+    let mut computed_load = None;
     if options.compile_autoload_bunfig {
         words.add(b"build:", b"bunfig");
         words.add(b"build:", b"transpiler");
     }
-    for file in output_files {
-        add_file(&mut words, file, output_files);
+    for (index, file) in output_files.iter().enumerate() {
+        let found = add_file(&mut words, file, output_files, maps);
+        computed_load = computed_load.or(found.map(|(line, column)| Place {
+            file: index,
+            line,
+            column,
+        }));
     }
-    words
+    (words, computed_load)
 }
 
 /// The words in lines, or behind a `!` the reason why they say nothing. A word with a line break would be read as several
@@ -394,15 +432,22 @@ fn add_file(
         words.add(b"w:", word);
         words.add(b"q:", word);
     }
+    let mut uses = Uses {
+        words,
+        file: &file.dest_path,
+        computed_load: None,
+    };
     let is_read = output_files
         .get(file.bytecode_index as usize)
-        .is_some_and(|bytecode| add_uses(words, &file.dest_path, bytecode.value.as_slice()));
+        .is_some_and(|bytecode| uses.read(bytecode.value.as_slice()));
+    let computed_load = uses.computed_load;
     if !is_read {
         words.keep_all(format!(
             "{} has no bytecode to read",
             bstr::BStr::new(&file.dest_path)
         ));
     }
+    computed_load
 }
 
 /// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
@@ -429,13 +474,16 @@ fn may_serve(text: &[u8]) -> bool {
 struct Uses<'a> {
     words: &'a mut Words,
     file: &'a [u8],
+    /// The first place in the text of the file. The reader does not report in that order.
+    computed_load: Option<(u32, u32)>,
 }
 
-/// The reader only borrows the bytes, and calls [`note_use`] before it returns.
-fn add_uses(words: &mut Words, file: &[u8], bytecode: &[u8]) -> bool {
-    let mut uses = Uses { words, file };
-    let uses = core::ptr::from_mut(&mut uses).cast();
-    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, uses) }
+impl Uses<'_> {
+    /// The reader only borrows the bytes, and calls [`note_use`] before it returns.
+    fn read(&mut self, bytecode: &[u8]) -> bool {
+        let uses = core::ptr::from_mut(self).cast();
+        unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, uses) }
+    }
 }
 
 unsafe extern "C" {
@@ -468,14 +516,22 @@ unsafe extern "C" fn note_use(
     name: *const u8,
     length: usize,
     line: u32,
-    _column: u32,
+    column: u32,
 ) {
+    const ANY_MODULE: u32 = 3;
+    const ANY_IMPORT: u32 = 4;
     let (uses, name) = unsafe {
         (
             &mut *uses.cast::<Uses<'_>>(),
             core::slice::from_raw_parts(name, length),
         )
     };
+    if matches!(kind, ANY_MODULE | ANY_IMPORT) {
+        uses.computed_load = [uses.computed_load, Some((line, column))]
+            .into_iter()
+            .flatten()
+            .min_by_key(|&(line, column)| (line == 0, line, column));
+    }
     uses.words.note(kind, name);
     if line > 0 {
         uses.words.note_place(kind, name, uses.file, line);

@@ -7,7 +7,7 @@ await withServer({}, port => {
   socket.onopen = () => [socket.send("one"), socket.send("y".repeat(3000))];
   socket.onmessage = event => {
     console.log(event.data.length);
-    if (--left === 0) socket.close(1000);
+    if (--left === 0) (console.log("extensions", socket.extensions), socket.close(1000));
   };
   socket.onclose = event => (console.log("closed", event.code), resolve());
   return promise;

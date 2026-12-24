@@ -1,4 +1,5 @@
 const server = Bun.serve({
+  hostname: "127.0.0.1",
   port: 0,
   development: { hmr: true, console: true },
   routes: { "/a": new Response("a"), "/b": { GET: () => new Response("b") } },

@@ -1369,6 +1369,9 @@ extern "C" fn ByteRangeMapping__findExecutedLines(
     source_url: &bun_core::String,
     ignore_sourcemap: bool,
 ) -> JSValue {
+    if bun_removable_features::is_removed(bun_removable_features::Feature::RuntimeTranspiler) {
+        return JSValue::UNDEFINED;
+    }
     let mut buf: Vec<u8> = Vec::new();
     ByteRangeMapping::add_instrumented_files(|path| {
         BunTest__shouldGenerateCodeCoverage(&bun_core::StringView::from_bytes(path))
