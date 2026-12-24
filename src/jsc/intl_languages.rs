@@ -10,7 +10,7 @@
 
 use bun_core::strings;
 use bun_icu::lokma::locale::{self, OWN};
-use bun_removable_features::{Feature, is_removed, removable_body};
+use bun_removable_features::removable_body;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
