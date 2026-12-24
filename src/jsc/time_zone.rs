@@ -25,9 +25,9 @@ const SYSTEM_ZONE: &[u8] = b"/etc/localtime";
 
 /// Other spellings of all files, and files that name no zone.
 const NOT_ZONES: [&[u8]; 5] = [b"posix", b"right", b"posixrules", b"localtime", b"factory"];
-/// These work without files too.
 /// What `TZ` may hold that the zone of the process is called `UTC` for, as ICU names its default zone.
 const SPELLINGS_OF_UTC: [&[u8]; 7] = [b"Etc/UTC", b"GMT", b"Etc/GMT", b"Zulu", b"Etc/Zulu", b"UCT", b"Etc/UCT"];
+/// These work without files too.
 const UTC_NAMES: [&[u8]; 6] = [b"utc", b"z", b"gmt", b"etc/utc", b"etc/gmt", b"zulu"];
 
 struct Known {
