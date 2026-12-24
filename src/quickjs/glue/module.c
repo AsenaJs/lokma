@@ -2708,7 +2708,7 @@ static void module_entry_use_source(JSContext *ctx, ModuleState *state, ModuleEn
         if (module_entry_compile(ctx, entry, &entry->source))
             entry->status = MODULE_READY;
         else
-            module_entry_forget(ctx, entry);
+            module_entry_fail(ctx, entry);
         return;
     }
     JSValue previous = is_synchronous ? JS_UNDEFINED : module_enter_file(ctx, state);
