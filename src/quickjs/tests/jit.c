@@ -326,6 +326,87 @@ static void a_getter_behind_a_key_is_in_the_table(void)
     js("delete globalThis.above; delete globalThis.below; delete globalThis.pick; delete globalThis.knows");
 }
 
+static JSShape *shape_of_many(int i)
+{
+    char text[32];
+    snprintf(text, sizeof text, "many[%d]", i);
+    return JS_VALUE_GET_OBJ(lk_decode(js(text)))->shape;
+}
+
+/// Three entries of the table whose first places are the same or lie side by side are all kept. And a read whose shape lost its first place to another one keeps
+/// this shape itself: from then on machine code finds both, and nobody asks C.
+static void entries_of_one_place_are_all_found(void)
+{
+    enum { MANY = 400 };
+    JSShape *shapes[MANY];
+    int first = -1, second = -1, other = -1, group[3], size = 0;
+
+    js("globalThis.many = Array.from({ length: 400 }, (_, i) => { const o = {}; o['k' + i] = i; o.x = i; return o }); globalThis.readX = o => o.x; undefined");
+    JSAtom x = JS_NewAtom(ctx, "x");
+    void *key = rt->atom_array[x];
+    for (int i = 0; i < MANY; i++)
+        shapes[i] = shape_of_many(i);
+    for (int i = 0; i < MANY && size < 3; i++) {
+        size = 0;
+        for (int j = i; j < MANY && size < 3; j++)
+            if ((t2_known(rt, shapes[i], key) - rt->t2_lookups) / 2 == (t2_known(rt, shapes[j], key) - rt->t2_lookups) / 2)
+                group[size++] = j;
+    }
+    CHECK(size == 3);
+    t2_forget(rt, false);
+    for (int i = 0; i < size; i++)
+        t2_learn(rt, shapes[group[i]], key, NULL, sizeof(JSProperty), x);
+    for (int i = 0; i < 4 * size; i++)
+        CHECK(t2_look(rt, shapes[group[i % size]], key) != NULL);
+    for (int i = 0; i < MANY && second < 0; i++)
+        for (int j = i + 1; j < MANY && second < 0; j++)
+            if (t2_known(rt, shapes[i], key) == t2_known(rt, shapes[j], key))
+                first = i, second = j;
+    CHECK(second > 0);
+    for (int i = 0; i < MANY && other < 0; i++)
+        if ((t2_known(rt, shapes[i], key) - rt->t2_lookups) / 4 != (t2_known(rt, shapes[first], key) - rt->t2_lookups) / 4)
+            other = i;
+    t2_forget(rt, false);
+    char text[200];
+    snprintf(text, sizeof text, "globalThis.turns = n => { let s = 0; for (let i = 0; i < n; i++) s += readX(many[%d]) + readX(many[%d]) + readX(many[%d]); return s }; undefined", other, first, second);
+    js(text);
+    snprintf(text, sizeof text, "turns(20) === %d", 20 * (first + second + other));
+    CHECK(holds(text));
+    uint32_t misses = rt->t2_misses;
+    snprintf(text, sizeof text, "turns(200) === %d", 200 * (first + second + other));
+    CHECK(holds(text));
+    CHECK(rt->t2_misses - misses < 40);
+    CHECK(holds("many.every((o, i) => readX(o) === i) && (many.forEach(o => { delete o.x }), many.every(o => readX(o) === undefined))"));
+    CHECK(holds("Object.prototype.x = 'above', many.every(o => readX(o) === 'above') && delete Object.prototype.x && many.every(o => readX(o) === undefined)"));
+    JS_FreeAtom(ctx, x);
+    js("delete globalThis.many; delete globalThis.readX; delete globalThis.turns");
+}
+
+static bool lies_in_order(const char *list, int index)
+{
+    return t2_element_in_order(lk_decode(js(list)), js_int32(index)) != NULL;
+}
+
+/// Closed lists and the texts of a tagged template have their elements as properties, in order, and are read by their place. What was made in another order, holes, getters
+/// and what lies behind the end are asked for by name as before.
+static void a_closed_list_is_read_where_its_elements_lie(void)
+{
+    js("globalThis.at = (l, i) => l[i]; globalThis.texts = (l => l)`a${1}b${2}c`; globalThis.frozen = Object.freeze([7, 'x', null]); globalThis.sealed = Object.seal([1, 2]);"
+        "globalThis.named = [1, 2]; named.name = 'n'; Object.freeze(named); globalThis.turned = []; for (const i of [2, 1, 0]) Object.defineProperty(turned, i, { value: i, enumerable: true });"
+        "globalThis.gap = Object.freeze([1, , 3]); globalThis.asked = [1, 2, 3]; Object.defineProperty(asked, 1, { get() { return this === asked } }); globalThis.fast = [1, 2]; globalThis.late = Object.assign(Object.defineProperty([1, 2], 0, { writable: false }), { after: 1 }); undefined");
+    CHECK(lies_in_order("texts", 0) && lies_in_order("texts", 2) && !lies_in_order("texts", 3) && lies_in_order("texts.raw", 2) && !lies_in_order("texts", -1));
+    CHECK(lies_in_order("frozen", 2) && !lies_in_order("frozen", 3) && lies_in_order("sealed", 1) && lies_in_order("named", 1) && !lies_in_order("named", 2));
+    CHECK(!lies_in_order("turned", 0) && !lies_in_order("turned", 2) && !lies_in_order("gap", 0) && !lies_in_order("gap", 1) && !lies_in_order("late", 1) && !lies_in_order("asked", 1) && !lies_in_order("fast", 0));
+    CHECK(!lies_in_order("[]", 0) && !lies_in_order("Object.freeze([])", 0) && !lies_in_order("Object.freeze({ length: 1, 0: 1 })", 0) && !lies_in_order("Object.freeze([1])", 2147483647));
+    CHECK(holds("for (let n = 0; n < 60; n++) if (at(texts, 1) !== 'b' || at(texts.raw, 2) !== 'c' || at(texts, 3) !== undefined || at(frozen, 1) !== 'x' || at(frozen, -1) !== undefined || at(sealed, 1) !== 2"
+                " || at(named, 1) !== 2 || at(named, 2) !== undefined || at(turned, 0) !== 0 || at(turned, 2) !== 2 || at(gap, 1) !== undefined || at(gap, 2) !== 3 || at(asked, 1) !== true || at(asked, 2) !== 3) throw n; true"));
+    CHECK(holds("Array.prototype[1] = 'below', Array.prototype[3] = 'end'; const seen = [at(gap, 1), at(texts, 3), at(frozen, 3), at(sealed, 1)].join(); delete Array.prototype[1]; delete Array.prototype[3]; seen === 'below,end,end,2'"));
+    CHECK(holds("(() => { const l = [1, 2, 3, 4], seen = []; for (let i = 0; i < 4; i++) { seen.push(at(l, i)); if (i === 1) Object.freeze(l); } return seen.join() === '1,2,3,4' })()"));
+    CHECK(holds("(() => { const l = Object.seal([1, 2, 3]); at(l, 1); l[1] = 'new'; return at(l, 1) === 'new' && at(l, 2) === 3 })()"));
+    CHECK(holds("(() => { const l = Object.preventExtensions([1, 2, 3]); Object.defineProperty(l, 0, { writable: false }); delete l[1]; return at(l, 0) === 1 && at(l, 1) === undefined && at(l, 2) === 3 })()"));
+    js("for (const name of ['at', 'texts', 'frozen', 'sealed', 'named', 'turned', 'gap', 'asked', 'fast', 'late']) delete globalThis[name]; 0");
+}
+
 static const T2Code *code_of(const char *function)
 {
     return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
@@ -869,6 +950,8 @@ RUN_TESTS(
     { "a return leaves a try", a_return_leaves_a_try },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a getter behind a key is in the table", a_getter_behind_a_key_is_in_the_table },
+    { "entries of one place are all found", entries_of_one_place_are_all_found },
+    { "a closed list is read where its elements lie", a_closed_list_is_read_where_its_elements_lie },
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },

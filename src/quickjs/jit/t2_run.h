@@ -219,29 +219,39 @@ static inline bool t2_is_known(const T2Known *known, const JSShape *shape, const
     return known->shape == shape && known->key == key;
 }
 
-/// The other place that an entry may have. Only C looks there: two entries of the same place would else chase each other away.
-static inline T2Known *t2_beside(const JSRuntime *rt, const T2Known *known)
+/// How many places an entry may have. Machine code looks at the first one only, C at all of them: entries with the same first place would else
+/// chase each other away.
+#define T2_PLACES 4
+
+/// The place number `i` that an entry may have whose first place is `known`.
+static inline T2Known *t2_beside(const JSRuntime *rt, const T2Known *known, int i)
 {
-    return &rt->t2_lookups[(known - rt->t2_lookups) ^ 1];
+    return &rt->t2_lookups[(known - rt->t2_lookups) ^ i];
 }
 
-/// What the table says, or NULL. An entry that lies at the second place changes with the first one at each fourth time, so that the
+/// What the table says in another than the first place, or NULL. Such an entry changes with the first one at each fourth time, so that the
 /// machine code finds what is asked for most.
-static const T2Known *t2_look(JSRuntime *rt, const JSShape *shape, const void *key)
+static no_inline const T2Known *t2_look_beside(JSRuntime *rt, T2Known *known, const JSShape *shape, const void *key)
 {
-    T2Known *known = t2_known(rt, shape, key), *beside;
+    T2Known *beside;
+    int i = 1;
 
-    if (likely(t2_is_known(known, shape, key)))
-        return known;
-    beside = t2_beside(rt, known);
-    if (!t2_is_known(beside, shape, key))
-        return NULL;
+    while (!t2_is_known(beside = t2_beside(rt, known, i), shape, key))
+        if (++i == T2_PLACES)
+            return NULL;
     if (++rt->t2_misses % 4)
         return beside;
     T2Known other = *known;
     *known = *beside;
     *beside = other;
     return known;
+}
+
+/// What the table says, or NULL.
+static inline const T2Known *t2_look(JSRuntime *rt, const JSShape *shape, const void *key)
+{
+    T2Known *known = t2_known(rt, shape, key);
+    return likely(t2_is_known(known, shape, key)) ? known : t2_look_beside(rt, known, shape, key);
 }
 
 static void t2_empty_known(JSRuntime *rt, T2Known *known)
@@ -314,22 +324,21 @@ static inline bool t2_wants_way(const T2IC *ic)
     return !ic->patience || (!ic->way.shape && !ic->way.next_shape);
 }
 
-/// Puts what is new into the table. Where both places are taken the second one gives way, but only at each fourth time: a program that
+/// Puts what is new into the table. Where all places are taken the last one gives way, but only at each fourth time: a program that
 /// walks through ever new shapes or names shall not empty the table for all others.
 static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uint32_t offset, uint32_t atom)
 {
-    T2Known *known = t2_known(rt, shape, key);
+    T2Known *first = t2_known(rt, shape, key), *known = first;
     uint32_t is_absent = atom & T2_ABSENT;
 
     assert(key);
     atom &= ~T2_ABSENT;
     if (atom != JS_ATOM_NULL && rt->atom_array[atom]->len > T2_LONGEST_NAME)
         return;
-    if (known->shape) {
-        known = t2_beside(rt, known);
-        if (known->shape && ++rt->t2_misses % 4)
-            return;
-    }
+    for (int i = 1; known->shape && i < T2_PLACES; i++)
+        known = t2_beside(rt, first, i);
+    if (known->shape && ++rt->t2_misses % 4)
+        return;
     JS_REF_COUNT_INC(shape);
     if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
         JS_REF_COUNT_INC(holder);
@@ -484,6 +493,9 @@ static JSValue t2_call_getter(JSContext *ctx, JSStackFrame *sf, JSValue object, 
     return call[0];
 }
 
+/// A read that machine code has not answered. Where the table knows the value in another than its first place, the place of the read takes this shape as
+/// its own and asks the table from then on for those that machine code finds there. Only at each fourth time: a place that sees more shapes than
+/// the table holds would else do nothing but change its own.
 static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, T2IC *ic)
 {
     int tag = T2_TAG(object);
@@ -494,9 +506,12 @@ static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueCo
         JSObject *p = JS_VALUE_GET_OBJ(object);
         JSProperty *pair = NULL;
         bool wants = t2_wants_way(ic);
+        uint32_t misses = ctx->rt->t2_misses;
         JSValue *found = t2_known_value(ctx->rt, p, ic->key, &way);
         if (!found)
             found = t2_find_other(ctx, p, ic->atom, ic->key, &way, !wants, &pair);
+        else if (ctx->rt->t2_misses != misses)
+            wants |= ctx->rt->t2_misses % 4 == 1;
         if (found) {
             if (wants)
                 t2_place_way(ctx->rt, ic, p->shape, way.holder, NULL, way.offset);
@@ -732,24 +747,42 @@ static inline bool t2_is_behind_end(JSContext *ctx, JSValueConst object, JSValue
         && p->shape->proto == above && ctx->std_array_prototype && above->u.array.count == 0;
 }
 
+/// Where an element lies in a list that has its elements as properties, as each closed list and the texts of a tagged template have. They are the
+/// last properties, one after the other: what else the list has, as `length` and `raw`, was there before. NULL if something else lies there, or a
+/// getter.
+static inline const JSValue *t2_element_in_order(JSValueConst object, JSValueConst key)
+{
+    if (T2_TAG(object) != JS_TAG_OBJECT || T2_TAG(key) != JS_TAG_INT)
+        return NULL;
+    const JSObject *p = JS_VALUE_GET_OBJ(object);
+    if (p->class_id != JS_CLASS_ARRAY || p->fast_array || T2_TAG(p->prop[0].u.value) != JS_TAG_INT)
+        return NULL;
+    uint32_t index = T2_INT(key), length = T2_INT(p->prop[0].u.value), count = p->shape->prop_count;
+    if (index >= length || length >= count)
+        return NULL;
+    const JSShapeProperty *pr = &get_shape_prop(p->shape)[count - length + index];
+    return pr->atom == __JS_AtomFromUInt32(index) && !(pr->flags & JS_PROP_TMASK) ? &p->prop[count - length + index].u.value : NULL;
+}
+
 static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, const uint8_t *pc)
 {
     if (t2_is_behind_end(ctx, object, key))
         return JS_UNDEFINED;
-    JSAtom atom = t2_name_of_key(ctx, key);
-    if (T2_TAG(object) == JS_TAG_OBJECT && atom != JS_ATOM_NULL) {
+    const JSValue *found = t2_element_in_order(object, key);
+    JSProperty *pair = NULL;
+    if (T2_TAG(object) == JS_TAG_OBJECT && t2_can_be_name(key)) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
-        JSProperty *pair = NULL;
         T2Way way;
-        JSValue *found = t2_known_value(ctx->rt, p, JS_VALUE_GET_PTR(key), &way);
-        if (!found)
+        found = t2_known_value(ctx->rt, p, JS_VALUE_GET_PTR(key), &way);
+        JSAtom atom = found ? JS_ATOM_NULL : t2_name_of_key(ctx, key);
+        if (atom != JS_ATOM_NULL)
             found = t2_find_other(ctx, p, atom, JS_VALUE_GET_PTR(key), &way, true, &pair);
-        if (found || (pair && pair->u.getset.getter)) {
-            JSValue v = found ? js_dup(*found) : t2_call_getter(ctx, sf, js_dup(object), pair, pc);
-            if (x & T2_X_OWNS_B)
-                JS_FreeValue(ctx, key);
-            return v;
-        }
+    }
+    if (found || (pair && pair->u.getset.getter)) {
+        JSValue v = found ? js_dup(*found) : t2_call_getter(ctx, sf, js_dup(object), pair, pc);
+        if (x & T2_X_OWNS_B)
+            JS_FreeValue(ctx, key);
+        return v;
     }
     sf->cur_pc = (uint8_t *)pc;
     return JS_GetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key));
