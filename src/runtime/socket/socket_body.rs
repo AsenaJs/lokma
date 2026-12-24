@@ -3666,6 +3666,7 @@ impl UpgradeOptions {
             };
             (ctx, config)
         } else if let Some(tls_js) = tls_js {
+            crate::removed_feature::PartOfOptions::Tls.throw_if_left_out(global)?;
             let config = if tls_js.is_boolean() {
                 vm.tls_config(Default::default(), role)
             } else {

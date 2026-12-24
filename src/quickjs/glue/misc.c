@@ -474,6 +474,22 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
     return LK_EMPTY;
 }
 
+/// Throws for a part that a cut left out and that has no feature: `part` is what the message calls it, `keep` the value of
+/// `--keep` that brings it back.
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep)
+{
+    char *message = NULL;
+    if (asprintf(&message, "%s was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=%s", part, keep) < 0) {
+        JS_ThrowOutOfMemory(ctx);
+        return LK_EMPTY;
+    }
+    JSValue error = lk_error_with_code(ctx, "ERR_FEATURE_REMOVED", message);
+    free(message);
+    if (!JS_IsException(error))
+        JS_Throw(ctx, error);
+    return LK_EMPTY;
+}
+
 bool Bun__throwIfModuleIsRemoved(JSContext *ctx, uint16_t feature, const uint8_t *specifier, size_t length, uint16_t code)
 {
     if (Bun__RemovableFeature__describe(feature).removal == MISC_REMOVAL_PRESENT)

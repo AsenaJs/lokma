@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crate::generated_bindgen::socket_config::{
     SocketHandler, SocketHandlerBinaryType, SocketOptions, SocketOptionsTLS,
 };
+use crate::removed_feature::PartOfOptions;
 use bun_core::Utf8Bytes;
 use bun_jsc::array_buffer::BinaryType;
 use bun_jsc::virtual_machine::{ErrorOrigin, VirtualMachine};
@@ -553,6 +554,7 @@ impl SocketConfig {
             let ssl: Option<SSLConfig> = match &generated.tls {
                 SocketOptionsTLS::None | SocketOptionsTLS::Boolean(false) => None,
                 SocketOptionsTLS::Boolean(true) => {
+                    PartOfOptions::Tls.throw_if_left_out(global)?;
                     Some(vm.tls_config(Default::default(), mode.tls_role()))
                 }
                 SocketOptionsTLS::Object(ssl) => {
@@ -561,6 +563,7 @@ impl SocketConfig {
                     if mode.is_server() {
                         parsed.or_none()
                     } else {
+                        PartOfOptions::Tls.throw_if_left_out(global)?;
                         Some(parsed.or_defaults(vm))
                     }
                 }

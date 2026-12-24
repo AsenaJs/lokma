@@ -6,6 +6,7 @@ use bun_jsc::{self as jsc, JSGlobalObject, JSValue, JsError, JsResult, SysErrorJ
 
 use crate::generated_bindgen::ssl_config as generated;
 use crate::node::fs as node_fs;
+use crate::removed_feature::PartOfOptions;
 use crate::webcore::Blob;
 use crate::webcore::blob::store::Data as StoreData;
 
@@ -202,6 +203,14 @@ impl ParsedTls {
             (bytes.slice() != b"auto").then(|| SensitiveCString::new(bytes.slice()))
         });
 
+        let gives_ca = match &generated.ca {
+            generated::TLSOptionsFile::None => false,
+            generated::TLSOptionsFile::Array(list) => !list.is_empty(),
+            _ => true,
+        };
+        if gives_ca {
+            PartOfOptions::Tls.throw_if_left_out(global)?;
+        }
         result.ca = certificates(global, &generated.ca)
             .map_err(|error| throw_read_error(global, "ca", &error))?;
         result.cert = handle_file_for_field(global, "cert", &generated.cert)?;
@@ -247,6 +256,10 @@ impl ParsedTls {
             || generated.request_cert
             || result.client_renegotiation_limit != 0
             || result.client_renegotiation_window != 0;
+
+        if any || role == TlsRole::Client && !matches!(&generated.ca, generated::TLSOptionsFile::None) {
+            PartOfOptions::Tls.throw_if_left_out(global)?;
+        }
 
         // `ca: []` trusts nothing. By itself it doesn't turn a server's TLS on.
         if matches!(&generated.ca, generated::TLSOptionsFile::Array(list) if list.is_empty())

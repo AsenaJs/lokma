@@ -17,6 +17,12 @@ extern "C" fn lokma_http2_use() {
     HAS_HTTP2.store(true, Ordering::Relaxed);
 }
 
+/// Whether HTTP/2 is there.
+pub fn has_http2() -> bool {
+    lokma_http2_use();
+    HAS_HTTP2.load(Ordering::Relaxed)
+}
+
 /// Whether the variable asks `fetch` to offer HTTP/2, and it is there.
 pub(crate) fn offers_http2_by_variable() -> bool {
     let is_asked = feature_flag::BUN_FEATURE_FLAG_EXPERIMENTAL_HTTP2_CLIENT
@@ -25,8 +31,7 @@ pub(crate) fn offers_http2_by_variable() -> bool {
     if !is_asked {
         return false;
     }
-    lokma_http2_use();
-    let is_there = HAS_HTTP2.load(Ordering::Relaxed);
+    let is_there = has_http2();
     if !is_there {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {

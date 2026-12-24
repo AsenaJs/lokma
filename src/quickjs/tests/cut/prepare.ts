@@ -354,6 +354,9 @@ for (const [condition, names] of [
     "q:perMessageDeflate n:WebSocket m:ws m:undici",
     ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
   ],
+  [conditionOf("us_internal_ssl_attach"), ["lokma_tls_use", "<bun_http::ssl_config::SSLConfig>::as_usockets", "SSL_new"]],
+  [conditionOf("<bun_brotli::encoder::Encoder>::compress"), ["lokma_packers_use", "bun_zstd::compress_append", "<bun_deflate::encoder::parser::Parser>::parse"]],
+  ["w:localeCompare g:Intl", ["lk_collation_use", "collation_locale_compare", "bun_icu::bun_collation::compare::<u8>"]],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {

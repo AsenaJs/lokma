@@ -516,6 +516,13 @@ static void names_the_option_that_keeps_a_feature(void)
     value_that_keeps = NULL;
 }
 
+static void names_a_part_that_has_no_feature(void)
+{
+    CHECK(Lokma__throwForPart(ctx, "TLS", "q:tls") == LK_EMPTY);
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown instanceof Error && thrown.code === 'ERR_FEATURE_REMOVED' && thrown.message === \"TLS was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=q:tls\""));
+}
+
 static void refuses_a_removed_module(void)
 {
     static const uint8_t specifier[] = "node:w\xc4\x9f";

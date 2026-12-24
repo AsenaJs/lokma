@@ -52,7 +52,7 @@ pub mod signals;
 #[path = "ThreadSafeStreamBuffer.rs"]
 pub mod thread_safe_stream_buffer;
 mod verbose;
-mod lokma_left_out;
+pub mod lokma_left_out;
 
 // ── crate-root re-exports ──
 pub use async_http::AsyncHTTP;

@@ -1,8 +1,10 @@
 //! What C asks before it answers for a part that a build can leave out.
 
 use super::throw_for_removed_feature;
-use bun_jsc::{JSGlobalObject, JsResult};
+use bun_jsc::{JSGlobalObject, JSValue, JsError, JsResult};
 use bun_removable_features::Feature;
+use core::ffi::{CStr, c_char};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 fn throws_for(global: &JSGlobalObject, feature: Feature) -> bool {
     let is_gone = bun_removable_features::is_removed(feature);
@@ -33,4 +35,76 @@ pub(crate) fn throw_if_cut(global: &JSGlobalObject, part: &str) -> JsResult<()> 
     Err(global.throw_type_error(format_args!(
         "{part} was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut"
     )))
+}
+
+unsafe extern "C" {
+    fn Lokma__throwForPart(global: &JSGlobalObject, part: *const c_char, keep: *const c_char)
+    -> JSValue;
+}
+
+static HAS_TLS: AtomicBool = AtomicBool::new(false);
+static HAS_PACKERS: AtomicBool = AtomicBool::new(false);
+
+/// Says that TLS is there. A cut leaves this function out together with it, and what stands in its place does nothing
+/// (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_tls_use() {
+    HAS_TLS.store(true, Ordering::Relaxed);
+}
+
+/// The same for what `compress` of `fetch` packs a body with.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_packers_use() {
+    HAS_PACKERS.store(true, Ordering::Relaxed);
+}
+
+/// A part that an option can ask for whose name or value comes out of data, so that the build does not see it.
+#[derive(Clone, Copy)]
+pub(crate) enum PartOfOptions {
+    /// `protocol: "h2"` of `fetch`.
+    FetchHttp2,
+    /// `tls`, and the options in it.
+    Tls,
+    /// `compress` of `fetch`.
+    Compress,
+}
+
+impl PartOfOptions {
+    fn is_there(self) -> bool {
+        match self {
+            Self::FetchHttp2 => bun_http::lokma_left_out::has_http2(),
+            Self::Tls => {
+                lokma_tls_use();
+                HAS_TLS.load(Ordering::Relaxed)
+            }
+            Self::Compress => {
+                lokma_packers_use();
+                HAS_PACKERS.load(Ordering::Relaxed)
+            }
+        }
+    }
+
+    /// What the error calls it, and the value of `--keep` that brings it back.
+    fn names(self) -> (&'static CStr, &'static CStr) {
+        match self {
+            Self::FetchHttp2 => (c"HTTP/2 in fetch()", c"q:h2"),
+            Self::Tls => (c"TLS", c"q:tls"),
+            Self::Compress => (c"compress of fetch()", c"q:compress"),
+        }
+    }
+
+    /// Throws an error that the program can catch if this part was left out. To be called where an option turns the part on,
+    /// before native code comes to it and ends the program.
+    ///
+    /// SAFETY: the two texts are static and end with a NUL.
+    pub(crate) fn throw_if_left_out(self, global: &JSGlobalObject) -> JsResult<()> {
+        if self.is_there() {
+            return Ok(());
+        }
+        let (part, keep) = self.names();
+        unsafe { Lokma__throwForPart(global, part.as_ptr(), keep.as_ptr()) };
+        Err(JsError::Thrown)
+    }
 }
