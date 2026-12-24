@@ -334,6 +334,60 @@ static void a_native_function_that_lets_go_of_a_string_gets_its_finalizer(void)
     }
 }
 
+static char end_log[16];
+
+static void log_end(napi_env env, void *data, void *hint)
+{
+    strcat(end_log, hint);
+}
+
+static void *let_go_of_text(void *impl)
+{
+    lk_impl_deref(impl);
+    return NULL;
+}
+
+static LkStringImpl *lent_impl(napi_env env, const char *name)
+{
+    static char text[] = "lent until the end";
+    size_t mark = lk_scope_open(runtime);
+    napi_value string = NULL;
+    CHECK(node_api_create_external_string_latin1(env, text, NAPI_AUTO_LENGTH, log_end, (void *)name, &string, NULL) == napi_ok);
+    LkStringImpl *impl = lk_impl_of(lk_decode((LkValue)(uintptr_t)string));
+    lk_scope_close(runtime, mark);
+    return impl;
+}
+
+static void log_end_and_let_go(napi_env env, void *data, void *hint)
+{
+    strcat(end_log, "w");
+    lk_impl_deref(hint);
+}
+
+static void no_string_outlives_the_instance_data(void)
+{
+    napi_env env = ZigGlobalObject__makeNapiEnvForFFI(ctx), other = ZigGlobalObject__makeNapiEnvForFFI(ctx);
+    LkStringImpl *elsewhere = lent_impl(env, "e"), *inside = lent_impl(env, "b"), *late = lent_impl(env, "!"), *others = lent_impl(other, "o");
+    size_t mark = lk_scope_open(runtime);
+    LkValue object = js("globalThis.wrapped = {}");
+    CHECK(napi_wrap(env, (napi_value)(uintptr_t)object, end_log, log_end_and_let_go, inside, NULL) == napi_ok);
+    lk_scope_close(runtime, mark);
+    CHECK(napi_set_instance_data(env, end_log, log_end, "i") == napi_ok);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, let_go_of_text, elsewhere) && !pthread_join(thread, NULL));
+    CHECK(!pthread_create(&thread, NULL, let_go_of_text, others) && !pthread_join(thread, NULL));
+    CHECK(!strcmp(end_log, "") && napi_waiting_strings);
+    NapiEnv__runFinalizers(env);
+    CHECK(!strcmp(end_log, "ewbi"));
+    lk_impl_deref(late);
+    run_queued();
+    CHECK(!strcmp(end_log, "ewbio") && !napi_waiting_strings);
+    CHECK(holds("delete globalThis.wrapped"));
+    collect();
+    run_queued();
+    CHECK(!strcmp(end_log, "ewbio"));
+}
+
 static void runs_hooks_and_finalizers_at_the_end(void)
 {
     void *library = dlopen(NAPI_TEST_ADDON, RTLD_LAZY | RTLD_NOLOAD);
@@ -370,4 +424,5 @@ RUN_TESTS(
     { "takes environments to the next realm", takes_environments_to_the_next_realm },
     { "shares memory of the addon without a copy", shares_memory_of_the_addon_without_a_copy },
     { "makes strings over memory of the addon", makes_strings_over_memory_of_the_addon },
+    { "no string outlives the instance data", no_string_outlives_the_instance_data },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })

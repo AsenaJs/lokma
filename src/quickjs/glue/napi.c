@@ -103,6 +103,15 @@ typedef struct NapiRef {
     NapiBound bound;
 } NapiRef;
 
+/// How far the end of an environment is. From `NAPI_ENDING` on the event loop runs no finalizer of a string any more: it
+/// waits for the last ones, which run before that of the instance data. A string that goes after them runs no code of the
+/// addon, as in the stock Bun.
+typedef enum NapiEnd {
+    NAPI_NOT_ENDING,
+    NAPI_ENDING,
+    NAPI_ENDED,
+} NapiEnd;
+
 struct NapiEnv {
     struct list_head link;
     JSContext *ctx;
@@ -132,6 +141,7 @@ struct NapiEnv {
     bool is_completing_for_stopped_context;
     bool is_in_collection;
     bool is_dead;
+    NapiEnd end;
 };
 
 typedef struct NapiScope {
@@ -1129,51 +1139,80 @@ typedef struct NapiString {
     napi_finalize callback;
     void *characters;
     void *hint;
-    struct NapiString *next_from_elsewhere;
+    struct NapiString *next_waiting;
 } NapiString;
 
-/// The strings that another thread has let go of last. They wait for the next one that their own thread lets go of, or
-/// for the end of an environment.
-static _Atomic(NapiString *) napi_strings_from_elsewhere;
+/// The strings that another thread has let go of last, and those of an environment that ends. They wait for the next one
+/// that their own thread lets go of, or for the last finalizers of their environment.
+static _Atomic(NapiString *) napi_waiting_strings;
+
+static void napi_string_free(NapiString *string)
+{
+    napi_env_deref(string->env);
+    free(string);
+}
 
 static void napi_string_finalize(JSContext *ctx, LkAfterCall *self)
 {
     NapiString *string = (NapiString *)self;
-    if (!string->env->is_dead)
+    if (!string->env->is_dead && string->env->end != NAPI_ENDED)
         napi_env_call_finalizer(string->env, string->callback, string->characters, string->hint);
-    napi_env_deref(string->env);
-    free(string);
+    napi_string_free(string);
 }
 
-static void napi_string_enqueue(NapiString *string)
+static void napi_string_wait(NapiString *string)
 {
-    if (!string->env->is_dead)
-        Bun__napi_enqueue_finalizer(string->env, string->callback, string->characters, string->hint);
-    napi_env_deref(string->env);
-    free(string);
-}
-
-static void napi_string_push_from_elsewhere(NapiString *string)
-{
-    string->next_from_elsewhere = atomic_load_explicit(&napi_strings_from_elsewhere, memory_order_relaxed);
-    while (!atomic_compare_exchange_weak_explicit(&napi_strings_from_elsewhere, &string->next_from_elsewhere, string,
+    string->next_waiting = atomic_load_explicit(&napi_waiting_strings, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&napi_waiting_strings, &string->next_waiting, string,
         memory_order_release, memory_order_relaxed))
         ;
 }
 
-static void napi_strings_take_from_elsewhere(void)
+static void napi_string_enqueue(NapiString *string)
 {
-    if (likely(!atomic_load_explicit(&napi_strings_from_elsewhere, memory_order_relaxed)))
+    if (!string->env->is_dead && string->env->end == NAPI_ENDING) {
+        napi_string_wait(string);
         return;
-    NapiString *string = atomic_exchange_explicit(&napi_strings_from_elsewhere, NULL, memory_order_acquire);
+    }
+    if (!string->env->is_dead && string->env->end == NAPI_NOT_ENDING)
+        Bun__napi_enqueue_finalizer(string->env, string->callback, string->characters, string->hint);
+    napi_string_free(string);
+}
+
+static void napi_strings_take_waiting(void)
+{
+    if (likely(!atomic_load_explicit(&napi_waiting_strings, memory_order_relaxed)))
+        return;
+    NapiString *string = atomic_exchange_explicit(&napi_waiting_strings, NULL, memory_order_acquire);
     while (string) {
-        NapiString *next = string->next_from_elsewhere;
+        NapiString *next = string->next_waiting;
         if (string->env->runtime == lk_thread_runtime)
             napi_string_enqueue(string);
         else
-            napi_string_push_from_elsewhere(string);
+            napi_string_wait(string);
         string = next;
     }
+}
+
+/// Runs the finalizers of the strings of `env` that wait, also of those that such a finalizer lets go of.
+static void napi_env_finalize_waiting_strings(napi_env env)
+{
+    bool found;
+    do {
+        found = false;
+        NapiString *string = atomic_exchange_explicit(&napi_waiting_strings, NULL, memory_order_acquire);
+        while (string) {
+            NapiString *next = string->next_waiting;
+            if (string->env == env) {
+                found = true;
+                napi_string_finalize(env->ctx, &string->after_call);
+                napi_discard_exception(env->ctx);
+            } else {
+                napi_string_wait(string);
+            }
+            string = next;
+        }
+    } while (found);
 }
 
 bool Bun__isMainThreadVM(void);
@@ -1183,9 +1222,10 @@ void NapiEnv__runFinalizers(void *opaque)
     napi_env env = opaque;
     if (!env->ctx)
         return;
-    napi_strings_take_from_elsewhere();
-    napi_env_finalize_late(env, NULL, NULL);
+    env->end = NAPI_ENDING;
     napi_discard_exception(env->ctx);
+    napi_env_finalize_waiting_strings(env);
+    napi_env_finalize_late(env, NULL, NULL);
     while (!list_empty(&env->bound)) {
         NapiBound *bound = list_entry(env->bound.prev, NapiBound, link);
         napi_finalize function = bound->function;
@@ -1204,9 +1244,12 @@ void NapiEnv__runFinalizers(void *opaque)
         napi_env_call_finalizer(env, callback, external->data, external->hint);
         napi_discard_exception(env->ctx);
     }
+    napi_env_finalize_waiting_strings(env);
     napi_env_call_finalizer(env, env->instance_finalizer, env->instance_data, env->instance_hint);
     env->instance_finalizer = NULL;
     env->instance_data = NULL;
+    env->end = NAPI_ENDED;
+    napi_env_finalize_waiting_strings(env);
     napi_discard_exception(env->ctx);
 }
 
@@ -1215,6 +1258,7 @@ void Bun__napi_cleanup_env_cpp(void *opaque)
     napi_env env = opaque;
     if (!env->ctx)
         return;
+    env->end = NAPI_ENDING;
     napi_discard_exception(env->ctx);
     napi_env_drain_hooks(env);
     napi_env_abort_thread_safe_functions(env);
@@ -2508,10 +2552,10 @@ static void napi_string_release(void *characters, void *opaque)
     NapiString *string = opaque;
     LkRuntime *runtime = lk_thread_runtime;
     if (runtime != string->env->runtime) {
-        napi_string_push_from_elsewhere(string);
+        napi_string_wait(string);
         return;
     }
-    napi_strings_take_from_elsewhere();
+    napi_strings_take_waiting();
     const JSStackFrame *frame = runtime->rt->current_stack_frame;
     bool is_in_addon = frame && JS_IsObject(frame->cur_func)
         && JS_VALUE_GET_OBJ(frame->cur_func)->class_id == napi_state_of(runtime->rt)->function_class;
