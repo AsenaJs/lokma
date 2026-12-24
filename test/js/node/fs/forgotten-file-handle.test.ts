@@ -105,10 +105,57 @@ describe.concurrent("a FileHandle that nobody closes", () => {
         JSON.stringify(rows);
         if (i % 50 === 0) await wait(0);
       }
+      for (let i = 0; i < 400 && errors.length === 0; i++) await wait(25);
       console.log(read, new Set(errors).size);
     `;
     expect(await run(program, 1024)).toEqual(fine("3000 1\n"));
   }, 20_000);
+
+  test.skipIf(isWindows)("does not fail a program that forgets many and ends", async () => {
+    const program = `
+      let read = 0;
+      for (let i = 0; i < 1000; i++) read += (await (await open(file)).stat()).size > 0;
+      console.log(read);
+    `;
+    expect(await run(program, 1024)).toEqual(fine("1000\n"));
+  });
+
+  test.skipIf(isWindows)("leaves many descriptors open for the program", async () => {
+    const program = `
+      const all = [];
+      for (let i = 0; i < 600; i++) all.push((await open(file)).fd);
+      console.log(all.filter(isOpen).length);
+    `;
+    expect(await run(program, 1024)).toEqual(fine("600\n"));
+  });
+
+  test("is not seen by fake timers", async () => {
+    using dir = tempDir("forgotten-file-handle", {
+      "fake.test.js": `
+        import { expect, test, vi } from "bun:test";
+        import { open } from "node:fs/promises";
+        test("counts no timer", async () => {
+          vi.useFakeTimers();
+          const { size } = await (await open(import.meta.path)).stat();
+          await new Promise(resolve => process.nextTick(resolve));
+          expect(size).toBeGreaterThan(0);
+          expect(vi.getTimerCount()).toBe(0);
+          vi.advanceTimersByTime(10_000);
+          vi.useRealTimers();
+        });
+      `,
+    });
+    await using process = Bun.spawn({
+      cmd: [bunExe(), "test", "fake.test.js"],
+      cwd: String(dir),
+      env: bunEnv,
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const [stderr, exitCode] = await Promise.all([process.stderr.text(), process.exited]);
+    expect(stderr).toContain("1 pass");
+    expect(exitCode).toBe(0);
+  });
 });
 
 test("a FileHandle that was closed says nothing, and its number belongs to the next file", async () => {

@@ -1,52 +1,82 @@
 /// When the file of a forgotten `FileHandle` is closed and `ERR_INVALID_STATE` thrown. A handle dies here with its last reference, in
 /// Bun and Node at a collection, which a short program does not reach. So what follows its death waits for the next collection.
-/// That can take long here: it also comes after one to two seconds, as the stock Bun collects once a program is idle, and
-/// when so many files wait that the limit of open files is near.
+/// That can take long here: it also comes after one to two seconds, as the stock Bun collects once a program is idle. When so
+/// many wait that two thirds of the limit of open files are used, the oldest are closed before, and only the error goes on waiting.
 type Forgotten = { fd: number; path: string | undefined };
-type Close = (handle: Forgotten) => void;
+type Report = (handle: Forgotten) => void;
+
+/// The native one: neither fake timers nor a program that has replaced the global see it.
+const setInterval = $newCppFunction("node/NodeTimers.cpp", "functionSetInterval", 2) as typeof globalThis.setInterval;
 
 const kTurn = 1000;
-const kMostWaiting = 8192;
-const kWaitingBeforeTheLimitIsRead = 64;
+const kMostOpen = 8192;
+const kOpenBeforeTheLimitIsRead = 16;
 
 let young: Forgotten[] = [];
 let old: Forgotten[] = [];
-let close: Close;
-let isClosing = false;
+let open: Forgotten[] = [];
+let report: Report;
+let isReporting = false;
 let isWatching = false;
-let most = 0;
+let mostOpen = 0;
 let timer: NodeJS.Timeout | undefined;
 let collections: FinalizationRegistry<undefined> | undefined;
 
-function closeOld() {
+/// The number stays for the text of the error, as a text: another file can have it by then, and `closeSync()` refuses a text.
+function markClosed(handle: Forgotten) {
+  handle.fd = `${handle.fd}` as unknown as number;
+}
+
+function isOpen(handle: Forgotten) {
+  return typeof handle.fd === "number";
+}
+
+function reportOld() {
   const gone = old;
   old = young;
   young = [];
-  isClosing = true;
+  isReporting = true;
   try {
-    for (let i = 0; i < gone.length; i++) close(gone[i]);
+    for (let i = 0; i < gone.length; i++) {
+      report(gone[i]);
+      markClosed(gone[i]);
+    }
   } finally {
-    isClosing = false;
+    isReporting = false;
   }
+}
+
+function closeOldest() {
+  const count = (open.length >> 3) + 1;
+  const { closeSync } = require("node:fs");
+  for (let i = 0; i < count; i++) {
+    const handle = open[i];
+    if (!isOpen(handle)) continue;
+    try {
+      closeSync(handle.fd);
+    } catch {}
+    markClosed(handle);
+  }
+  open = open.slice(count);
 }
 
 function onCollection() {
   isWatching = false;
-  closeOld();
-  closeOld();
-  clearTimeout(timer);
-  timer = undefined;
+  reportOld();
+  reportOld();
+  open = [];
+  stopTimer();
 }
 
 function onTimer() {
-  timer = undefined;
-  closeOld();
-  if (old.length) startTimer();
+  reportOld();
+  open = open.filter(isOpen);
+  if (old.length === 0) stopTimer();
 }
 
-function startTimer() {
-  timer = setTimeout(onTimer, kTurn);
-  timer.unref();
+function stopTimer() {
+  timer?.close();
+  timer = undefined;
 }
 
 /// A cycle that nothing holds: only a collection ends it.
@@ -57,7 +87,7 @@ function watchCollection() {
   (collections ??= new FinalizationRegistry(onCollection)).register(cycle, undefined);
 }
 
-function readMost() {
+function readMostOpen() {
   let limit: unknown;
   try {
     const report = process.report.getReport() as { userLimits?: { open_files?: { soft?: unknown } } };
@@ -65,17 +95,21 @@ function readMost() {
   } catch {
     limit = 1024;
   }
-  if (typeof limit !== "number") return kMostWaiting;
-  return Math.max(Math.min(limit / 4, kMostWaiting), kWaitingBeforeTheLimitIsRead);
+  if (typeof limit !== "number") return kMostOpen;
+  return Math.min((limit * 2) / 3, kMostOpen);
 }
 
-/// Whether `handle` waits. If not, its time has come. `closeHandle` is called for it then.
-export default function waits(handle: Forgotten, closeHandle: Close) {
-  if (isClosing) return false;
-  close = closeHandle;
-  if (young.length >= kWaitingBeforeTheLimitIsRead / 2 && young.length >= (most ||= readMost()) / 2) closeOld();
+/// Whether `handle` waits. If not, its time has come. `reportHandle` is called for it then, which closes it and throws.
+export default function waits(handle: Forgotten, reportHandle: Report) {
+  if (isReporting) return false;
+  report = reportHandle;
+  if (open.length >= kOpenBeforeTheLimitIsRead && open.length >= (mostOpen ||= readMostOpen())) closeOldest();
   young.push(handle);
+  open.push(handle);
   if (!isWatching) watchCollection();
-  if (timer === undefined) startTimer();
+  if (timer === undefined) {
+    timer = setInterval(onTimer, kTurn);
+    timer.unref();
+  }
   return true;
 }
