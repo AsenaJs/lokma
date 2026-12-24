@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::api::js_bundler::js_bundler::CompileOptions;
 use crate::cli::command::Context;
 use crate::cli::compile_command::{CompileFailure, RequestOrigin, exit_with_failure};
+use crate::cli::compile_options::{self, OptionError};
 
 /// `--pack` of this process's build.
 static PACKS: AtomicBool = AtomicBool::new(false);
@@ -174,6 +175,7 @@ pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Ve
 pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
     let aot = &mut ctx.bundler_options.aot;
     if let Some(aot) = aot.take_if(|aot| does_without_machine_code(aot)) {
+        compile_options::check_build_conflicts(&ctx, RequestOrigin::BuildFlag);
         AOT_FLAGS.store(flags_of_aot(&aot).bits(), Ordering::Relaxed);
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
@@ -301,11 +303,15 @@ pub(crate) fn apply_api_defaults(
     compile: Option<&mut CompileOptions>,
     keeps_all: bool,
     says_bunfig: bool,
-) {
+    bytecode: bool,
+) -> Result<(), OptionError<'static>> {
     let Some(compile) = compile else {
-        return;
+        return Ok(());
     };
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
+        if bytecode {
+            return Err(OptionError::Bytecode);
+        }
         compile.aot_flags = flags_of_aot(&aot);
         compile.trim = aot.trim;
     }
