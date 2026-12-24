@@ -889,7 +889,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   // Darwin target on a non-darwin host (Linux CI box building macOS
   // binaries). Same host-clang + --target/-isysroot model as Android/FreeBSD,
   // with ld64.lld doing the Mach-O link. See the cross block further down.
-  const darwinCross = darwin && host.os !== "darwin";
+  const darwinCross = darwin && (host.os !== "darwin" || (partial.engine ?? "quickjs") === "quickjs");
 
   const engine = partial.engine ?? "quickjs";
   if (engine !== "jsc" && engine !== "quickjs") {
@@ -1273,8 +1273,11 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     { hint: "The -hardened WebKit prebuilts are compiled without it, the others with it" },
   );
   if (engine === "quickjs") {
-    assert(linux || freebsd, "engine=quickjs requires os=linux or os=freebsd", {
-      hint: "The stubs for missing functions are found with options of lld for ELF",
+    assert(linux || freebsd || darwin, "engine=quickjs requires os=linux, os=freebsd or os=darwin", {
+      hint: "The stubs for missing functions are found with options of lld for ELF and Mach-O",
+    });
+    assert(!darwin || (partial.macosSdk ?? process.env.MACOS_SDK_PATH), "os=darwin needs --macos-sdk or MACOS_SDK_PATH", {
+      hint: "The path of an SDK that is installed, as `xcrun --show-sdk-path` prints it. This build downloads none",
     });
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
     for (const option of ["jit", "webAssembly", "shadowRealm", "hardened", "fuzzilli"] as const) {
@@ -1465,7 +1468,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   let osxDeploymentTarget: string | undefined;
   let osxSysroot: string | undefined;
   let osxInstalledSysroot: string | undefined;
-  if (darwin && host.os === "darwin") {
+  if (darwin && !darwinCross) {
     ({ osxDeploymentTarget, osxSysroot: osxInstalledSysroot } = detectMacosSdk(ci));
     osxSysroot = resolveNativeMacosSdkPath({
       installed: osxInstalledSysroot,

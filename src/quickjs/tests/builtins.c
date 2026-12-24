@@ -43,7 +43,7 @@ static const uint16_t natives_uses[] = { LK_BINDING_natives, LK_BINDING_makeErro
 
 const LkBuiltin lk_builtin_modules[] = {
     { "node:first", 0, TEXT("(function($require,$$data){\"use strict\";const second=$require(1);return{second,read:()=>second[$$data],shown:function(){},given:function(){},classed:function(){}}})"), first_uses, 2 },
-    { "internal:second", 1, TEXT("(function($$data,$lazy){\"use strict\";return{[$$data]:7,answer:$lazy(0),add:$lazy(1),self:this,Kept:class Kept{},async later(){},*few(){}}})"), second_uses, 2 },
+    { "internal:second", 1, TEXT("(function($$data,$lazy){\"use strict\";return{[$$data]:7,answer:$lazy(0),add:$lazy(1),self:this,Kept:class Kept{},async later(){},*few(){},shadowed(){return typeof escape}}})"), second_uses, 2 },
     { "node:gone", 2, TEXT("(function($throwTypeError){\"use strict\";$throwTypeError(\"no such luck\")})"), gone_uses, 1 },
     { "node:broken", 3, TEXT("(function(){\"use strict\";return $lazy(})"), NULL, 0 },
     { "internal:natives", 4, TEXT("(function($natives,$makeErrorWithCode,$builtin){\"use strict\";return{natives:$natives,host:$makeErrorWithCode(1),builtin:$builtin(0)}})"), natives_uses, 3 },
@@ -116,6 +116,13 @@ static void loads_a_module_once(void)
     CHECK(holds("first.second.self === globalThis"));
     CHECK(holds("first.second.add(20, 22) === 42 && first.second.add.name === 'add' && first.second.add.length === 2"));
     CHECK(holds("$require(0) === first"));
+}
+
+static void a_module_does_not_see_the_lexicals_of_a_script(void)
+{
+    js("let escape = 1");
+    give("second", lk_builtin_module(ctx, id_of("internal:second")));
+    CHECK(holds("typeof escape === 'number' && second.shadowed() === 'function'"));
 }
 
 static void loads_a_native_module(void)
@@ -496,6 +503,7 @@ RUN_TESTS(
     { "starts", starts },
     { "finds modules", finds_modules },
     { "loads a module once", loads_a_module_once },
+    { "a module does not see the lexicals of a script", a_module_does_not_see_the_lexicals_of_a_script },
     { "loads a native module", loads_a_native_module },
     { "reports a module that fails", reports_a_module_that_fails },
     { "reports rows that were left out", reports_rows_that_were_left_out },

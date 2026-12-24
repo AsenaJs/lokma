@@ -257,9 +257,14 @@ impl Mock {
         } else if engine::function_kind(value) == engine::SCRIPT_VISIBLE_FUNCTION {
             let mut name = engine::intrinsic_name(global, value)?;
             if name.to_bun_string(global)?.is_empty() {
-                let property = get(global, value, "name")?;
-                if property.is_string_literal() {
-                    name = property;
+                match get(global, value, "name") {
+                    Ok(property) if property.is_string_literal() => name = property,
+                    Ok(_) => {}
+                    Err(error) => {
+                        if !global.clear_exception_except_termination() {
+                            return Err(error);
+                        }
+                    }
                 }
             }
             self.define_length(global, value)?;

@@ -3123,9 +3123,10 @@ pub fn target_executable(
     env: &mut bun_dotenv::Loader,
     self_exe_path: Option<&[u8]>,
 ) -> Result<bun_core::ZBox, CompileError> {
+    crate::lokma_target::refuse_runtime_of_bun(target, self_exe_path)?;
     Ok(if let Some(path) = self_exe_path {
         bun_core::ZBox::from_vec_with_nul(path.to_vec())
-    } else if target.is_default() {
+    } else if target.is_this_bun() {
         match bun_core::self_exe_path() {
             Ok(p) => bun_core::ZBox::from_vec_with_nul(p.as_bytes().to_vec()),
             Err(e) => {

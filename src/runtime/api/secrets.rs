@@ -5,7 +5,11 @@ use core::ffi::CStr;
 use bun_core::{Utf8Bytes, strings};
 use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_jsc::{ErrorCode, JSGlobalObject, JSPromiseStrong, JSValue, JsResult};
-use bun_secrets::{Failure, Libsecret};
+use bun_secrets::Failure;
+#[cfg(not(target_os = "macos"))]
+use bun_secrets::Libsecret;
+#[cfg(target_os = "macos")]
+use bun_secrets::keychain::{Keychain, status};
 
 /// A NUL-terminated string that is cleared when it is dropped.
 struct Sensitive(Vec<u8>);
@@ -58,6 +62,9 @@ struct Request {
     service: Sensitive,
     account: Sensitive,
     password: Sensitive,
+    /// Only the Keychain knows this.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    is_open_to_all: bool,
 }
 
 enum Outcome {
@@ -73,6 +80,29 @@ struct SecretsJob {
 }
 
 impl SecretsJob {
+    #[cfg(target_os = "macos")]
+    fn ask(&self) -> Result<Outcome, Failure> {
+        let keychain = Keychain::system().ok_or_else(|| Failure {
+            message: b"Security framework not available".to_vec(),
+            code: 0,
+        })?;
+        let service = self.request.service.as_c_str();
+        let account = self.request.account.as_c_str();
+        match self.operation {
+            Operation::Get => keychain
+                .get(service, account, Sensitive::new)
+                .map(Outcome::Password),
+            Operation::Set => {
+                let password = self.request.password.as_c_str();
+                keychain
+                    .set(service, account, password, self.request.is_open_to_all)
+                    .map(|()| Outcome::Stored)
+            }
+            Operation::Delete => keychain.delete(service, account).map(Outcome::Deleted),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn ask(&self) -> Result<Outcome, Failure> {
         let libsecret = Libsecret::system().ok_or_else(bun_secrets::unavailable)?;
         let service = self.request.service.as_c_str();
@@ -120,7 +150,7 @@ impl bun_jsc::JobContext for SecretsJob {
             Ok(Outcome::Deleted(deleted)) => promise.resolve(global, JSValue::from(deleted)),
             Err(failure) => {
                 let message = bstr::BStr::new(&failure.message);
-                let code = ErrorCode::SECRETS_PLATFORM_ERROR;
+                let code = code_of(&failure);
                 let error = if failure.code != 0 {
                     code.fmt(global, format_args!("{message} (code: {})", failure.code))
                 } else {
@@ -129,6 +159,25 @@ impl bun_jsc::JobContext for SecretsJob {
                 promise.reject(global, Ok(error))
             }
         }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn code_of(_: &Failure) -> ErrorCode {
+    ErrorCode::SECRETS_PLATFORM_ERROR
+}
+
+/// As `Error::toJS` of `src/jsc/bindings/JSSecrets.cpp`.
+#[cfg(target_os = "macos")]
+fn code_of(failure: &Failure) -> ErrorCode {
+    match failure.code {
+        status::INTERACTION_NOT_ALLOWED => ErrorCode::SECRETS_INTERACTION_NOT_ALLOWED,
+        status::AUTH_FAILED => ErrorCode::SECRETS_AUTH_FAILED,
+        status::INTERACTION_REQUIRED => ErrorCode::SECRETS_INTERACTION_REQUIRED,
+        status::USER_CANCELED => ErrorCode::SECRETS_USER_CANCELED,
+        status::ITEM_NOT_FOUND => ErrorCode::SECRETS_NOT_FOUND,
+        status::NOT_AVAILABLE | status::READ_ONLY_ATTRIBUTE => ErrorCode::SECRETS_ACCESS_DENIED,
+        _ => ErrorCode::SECRETS_PLATFORM_ERROR,
     }
 }
 
@@ -176,6 +225,7 @@ fn read_options(
     };
 
     let mut password = Sensitive::new(b"");
+    let mut is_open_to_all = false;
     if operation == Operation::Set {
         match options.get_if_property_exists(global, b"value")? {
             Some(value) if value.is_string_literal() => password = Sensitive::of(value, global)?,
@@ -189,7 +239,9 @@ fn read_options(
                 ));
             }
         }
-        options.get_if_property_exists(global, b"allowUnrestrictedAccess")?;
+        is_open_to_all = options
+            .get_if_property_exists(global, b"allowUnrestrictedAccess")?
+            .is_some_and(JSValue::to_boolean);
         check_persist(global, options)?;
     }
 
@@ -197,6 +249,7 @@ fn read_options(
         service: Sensitive::of(service, global)?,
         account: Sensitive::of(name, global)?,
         password,
+        is_open_to_all,
     })
 }
 
@@ -221,6 +274,7 @@ fn read_request(
                 Some(&value) if positional == 3 => Sensitive::of(value, global)?,
                 _ => Sensitive::new(b""),
             },
+            is_open_to_all: false,
         }
     } else {
         read_options(global, operation, values.first().copied())?
