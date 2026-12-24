@@ -142,11 +142,12 @@ const rests = x => [rest(x), rest(), rest(x, 1), rest(x, 1, [2], 3), restOnly().
 let made = 0; class Fields { value = 5; brand; list = [1, this.value]; constructor(x) { this.x = x; made++; } } class More extends Fields { more = this.x + 1; #own = 2; constructor(x) { super(x); this.after = this.#own; } }
 class Asks { base = super.toString === Object.prototype.toString; who = new.target === undefined; } class Fails { early = 1; field = breaks(null); constructor() { this.never = 1; } }
 const fields = x => { const a = new Fields(x), b = new More(x), c = new Asks(); let said; try { new Fails(); } catch (e) { said = shows(e); } return JSON.stringify([a, b, c]) + said; };
+const receiver = function () { "use strict"; return this === undefined ? "none" : typeof this; }, asker = { asks(x) { "use strict"; return receiver() + receiver(x, x) + (this === asker) + [1].map(() => receiver() + (this === asker)); } };
 const selfNamed = function self(n) { return typeof self + (self === selfNamed) + n; }, asksTarget = function (n) { return new.target === undefined ? n : "new"; }, names = x => selfNamed(x) + asksTarget(x) + typeof new asksTarget(x);
 const tag = (strings, ...values) => strings.raw.join("_") + values.join(), tags = x => tag`a${x}b${x + 1}c` + tag`` + tag`${x}`;
 for (let round = 0; round < 40; round++) {
   const r = round % 5;
-  say(reads(r), ofMakers(r, round), viaObject(round === 30 ? 4 : r % 4), asksLate(r), rests(r), tags(r), fields(r), names(r));
+  say(reads(r), ofMakers(r, round), viaObject(round === 30 ? 4 : r % 4), asksLate(r), rests(r), tags(r), fields(r), names(r), asker.asks(r));
   say(asksForUnborn(unbornInside, r), asksForUnborn(writtenTooEarly, r), asksForUnborn2(r), loopsFirst(r), leavesLoop(r), throwsInLoop(r), closes.splice(0).join());
   say(counts(r), methods(r), tells(r % 2 ? { a: { b: r } } : {}), tells(r ? { a: null } : null), catchesText(r), cuts(r), literals(r), swapsTwice(r, "s"), nestsIn(r), picks(r), later1(r));
   calls.f = [x => x + 1, x => x + 1, undefined, String, Point, x => x + 1, (function (y) { return this + y; }).bind(3), new Proxy(add, {}), x => x + 2, null][round >> 2]; say(meets(r));
