@@ -738,9 +738,14 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
 }
 
-static no_inline __attribute__((cold)) void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+/// Whether a call has made a function that refers to one of its variables. Most calls that could have, have not.
+static inline bool t2_has_captured(const JSStackFrame *sf)
 {
-    close_var_refs(rt, sf);
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (int i = 0; i < sf->var_ref_count; i++)
+        if (sf->var_refs[i])
+            return true;
+    return false;
 }
 
 static no_inline __attribute__((cold)) void t2_copy_values(JSValue *dst, const JSValue *src, int n)
@@ -838,11 +843,13 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         JS_REF_COUNT_INC(p);
     ret = t2_go(code, code->start, fp, ctx, sf);
     if (likely(!JS_IsException(ret))) {
-        if (unlikely(b->var_ref_count != 0))
-            t2_close_var_refs(rt, sf);
-        #pragma clang loop unroll(disable) vectorize(disable)
-        for (i = borrowed ? arg_count : 0; i < held; i++)
-            JS_FreeValue(ctx, fp[i]);
+        if (unlikely(b->var_ref_count != 0) && t2_has_captured(sf)) {
+            js_leave_with_closures(rt, sf, fp + (borrowed ? arg_count : 0), fp + held);
+        } else {
+            #pragma clang loop unroll(disable) vectorize(disable)
+            for (i = borrowed ? arg_count : 0; i < held; i++)
+                JS_FreeValue(ctx, fp[i]);
+        }
         rt->current_stack_frame = sf->prev_frame;
     } else {
         ret = t2_call_unwind(caller_ctx, sf, flags, borrowed, given);
@@ -1204,17 +1211,12 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     rt = sf->t2_caller->rt;
     if (unlikely(JS_IsException(ret)))
         return t2_call_unwind(sf->t2_caller, sf, 0, false, sf->t2_argc);
-    if (!is_small) {
-        #pragma clang loop unroll(disable) vectorize(disable)
-        for (int i = 0; i < sf->var_ref_count; i++) {
-            if (unlikely(sf->var_refs[i] != NULL)) {
-                t2_close_var_refs(rt, sf);
-                break;
-            }
-        }
-    }
     at = sf->arg_buf;
     end = at + t2_code_of(sf)->t2->held;
+    if (!is_small && unlikely(t2_has_captured(sf))) {
+        js_leave_with_closures(rt, sf, at, end);
+        at = end;
+    }
     #pragma clang loop unroll(disable) vectorize(disable)
     for (; at < end; at++)
         JS_FreeValueRT(rt, *at);

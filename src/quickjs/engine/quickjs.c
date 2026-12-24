@@ -20474,6 +20474,87 @@ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
     }
 }
 
+/// The function of a script that a value is, if it refers to captured variables. One whose making ran out of memory has none yet.
+static inline JSObject *js_closure_in(JSValueConst v)
+{
+    JSObject *p = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+    return p && js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode && p->u.func.var_refs ? p : NULL;
+}
+
+/// Whether nobody can reach the captured variables of `sf` when it has returned. Every count of them comes from
+/// functions that lie in the variables of this frame and nowhere else. `at` to `end` are the values that the frame counts, a function may lie in several
+/// of them. The counts tell the truth here: only functions made in the call can hold these variables, all that ran have ended, and what machine code
+/// lends without a count belongs to calls that still run. All counts are as before afterwards. While the engine lets go of something else the answer is
+/// no, because what dies then only dies when the frame is gone.
+static no_inline bool js_is_left_alone(JSRuntime *rt, JSStackFrame *sf, const JSValue *at, const JSValue *end)
+{
+    bool is_dead = true;
+    const JSValue *v;
+    int i, k;
+
+    while (at < end && !js_closure_in(*at))
+        at++;
+    if (at == end || rt->gc_phase != JS_GC_PHASE_NONE)
+        return false;
+    for (i = 0; i < sf->var_ref_count; i++)
+        if (sf->var_refs[i])
+            JS_GC_MARK(sf->var_refs[i]) = 1;
+    for (v = at; v < end; v++) {
+        JSObject *p = js_closure_in(*v);
+        if (p)
+            JS_REF_COUNT_DEC(p);
+    }
+    for (v = at; v < end; v++) {
+        JSObject *p = js_closure_in(*v);
+        if (!p || JS_REF_COUNT(p) != 0 || JS_GC_MARK(p))
+            continue;
+        JS_GC_MARK(p) = 1;
+        for (k = 0; k < p->u.func.function_bytecode->closure_var_count; k++) {
+            JSVarRef *var_ref = p->u.func.var_refs[k];
+            if (var_ref && JS_GC_MARK(var_ref))
+                JS_REF_COUNT_DEC(var_ref);
+        }
+    }
+    for (i = 0; i < sf->var_ref_count && is_dead; i++)
+        is_dead = !sf->var_refs[i] || JS_REF_COUNT(sf->var_refs[i]) == 0;
+    for (v = at; v < end; v++) {
+        JSObject *p = js_closure_in(*v);
+        if (!p)
+            continue;
+        JS_REF_COUNT_INC(p);
+        if (!JS_GC_MARK(p))
+            continue;
+        JS_GC_MARK(p) = 0;
+        for (k = 0; k < p->u.func.function_bytecode->closure_var_count; k++) {
+            JSVarRef *var_ref = p->u.func.var_refs[k];
+            if (var_ref && JS_GC_MARK(var_ref))
+                JS_REF_COUNT_INC(var_ref);
+        }
+    }
+    for (i = 0; i < sf->var_ref_count; i++)
+        if (sf->var_refs[i])
+            JS_GC_MARK(sf->var_refs[i]) = 0;
+    return is_dead;
+}
+
+/// Ends the frame of a call that has captured variables, and lets go of the values from `at` to `end`. If only functions made in the call refer to the
+/// variables and nobody else holds one of these functions, the functions die here by their counts, and the variables with them. A place is emptied
+/// before its value dies: the finalizer of an addon may run then and take hold of a function that still waits. Such a function finds `undefined` for what
+/// has died already.
+static no_inline void js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end)
+{
+    if (js_is_left_alone(rt, sf, at, end)) {
+        for (; at < end; at++) {
+            JSValue value = *at;
+            *at = JS_UNDEFINED;
+            JS_FreeValueRT(rt, value);
+        }
+    }
+    close_var_refs(rt, sf);
+    for (; at < end; at++)
+        JS_FreeValueRT(rt, *at);
+}
+
 static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
                               JSStackFrame *sf, int var_idx)
 {
@@ -23821,11 +23902,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     done:
         if (unlikely(sf->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
-            close_var_refs(rt, sf);
-        }
-        /* free the local variables and stack */
-        for(pval = local_buf; pval < sp; pval++) {
-            JS_FreeValue(ctx, *pval);
+            js_leave_with_closures(rt, sf, local_buf, sp);
+        } else {
+            /* free the local variables and stack */
+            for(pval = local_buf; pval < sp; pval++) {
+                JS_FreeValue(ctx, *pval);
+            }
         }
     }
     rt->current_stack_frame = sf->prev_frame;
