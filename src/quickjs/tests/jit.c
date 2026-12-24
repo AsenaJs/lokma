@@ -873,6 +873,26 @@ static void a_function_of_the_runtime_stands_in_no_script(void)
     js("for (const name of ['reads', 'readsBoth', 'asks', 'asksBoth', 'asksToo']) delete globalThis[name]; 0");
 }
 
+/// A recursion gets as deep while its runs are watched as before and after that. The stack is so small here that most of its levels are watched.
+static void a_watched_run_needs_no_more_of_the_stack(void)
+{
+    static const char measures[] = "(() => { const down = (ends, n = 0) => { try { return ends() ? n : down(ends, n + 1); } catch { return n; } }; return Math.min(...[1, 2, 3, 4].map(() => down(() => false))); })()";
+    char source[400];
+    const size_t stack = rt->stack_size;
+    JS_SetMaxStackSize(rt, 1600 << 10);
+    translate_after(1);
+    t2_makes_second = false;
+    snprintf(source, sizeof(source), "globalThis.usualDepth = %s; 0", measures);
+    js(source);
+    t2_makes_second = true;
+    second_after(100);
+    snprintf(source, sizeof(source), "usualDepth > 200 && %s > usualDepth * 0.9", measures);
+    CHECK(holds(source));
+    JS_SetMaxStackSize(rt, stack);
+    second_after(T2_RUNS_BEFORE);
+    js("delete globalThis.usualDepth; 0");
+}
+
 static JSValue names_the_script(JSContext *caller, JSValueConst receiver, int argc, JSValueConst *argv)
 {
     JSAtom script = js_running_script(caller);
@@ -1088,6 +1108,7 @@ RUN_TESTS(
     { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
     { "a function of the runtime stands in no script", a_function_of_the_runtime_stands_in_no_script },
     { "the script that runs is that of the function", the_script_that_runs_is_that_of_the_function },
+    { "a watched run needs no more of the stack", a_watched_run_needs_no_more_of_the_stack },
     { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },

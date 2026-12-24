@@ -1698,22 +1698,23 @@ static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSVa
 #define T2_ENTRY_STACK 1024
 #define T2_C_STACK 4352
 
-/// The counter of interrupts is at its end, or the run is watched. A function that is judged already needs no notes.
-static no_inline __attribute__((cold)) int t2_call_rare(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, bool is_method)
+/// The counter of interrupts is at its end. If that is so only because the run is watched, the call leaves a note and goes in as always: a recursion needs
+/// no more of the stack while it is watched. A function that is judged already needs no notes.
+static no_inline __attribute__((cold)) bool t2_call_is_watched(JSContext *ctx, JSStackFrame *sf, JSValueConst function)
 {
-    if (t2_is_watched(ctx)) {
-        if (sf->t2_code->runs_left)
-            t2_take_note(ctx->rt, sf->cur_pc, argv[-1]);
-        ctx->interrupt_counter = 2;
-    }
-    return t2_call_other(ctx, argv, argc, is_method);
+    if (!t2_is_watched(ctx))
+        return false;
+    if (sf->t2_code->runs_left)
+        t2_take_note(ctx->rt, sf->cur_pc, function);
+    ctx->interrupt_counter = 2;
+    return true;
 }
 
 static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc, bool is_method)
 {
     sf->cur_pc = (uint8_t *)pc;
-    if (unlikely(ctx->interrupt_counter <= 1))
-        return t2_call_rare(ctx, sf, argv, argc, is_method);
+    if (unlikely(ctx->interrupt_counter <= 1) && !t2_call_is_watched(ctx, sf, argv[-1]))
+        return t2_call_other(ctx, argv, argc, is_method);
     if (likely(T2_TAG(argv[-1]) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
         if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
