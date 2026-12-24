@@ -19,8 +19,8 @@
               int cbuf_type, void *opaque)
  {
 +    const uint8_t *bc = bc_buf + RE_HEADER_LEN, *body = bc + 14;
-+    if (cbuf_type != 0 || bc[0] != REOP_split_goto_first || bc[11] != REOP_save_start || body[0] != REOP_char
-+        || body[3] != REOP_save_end || get_u16(body + 4) != 0 || body[6] != REOP_match || lre_get_capture_count(bc_buf) != 1 || (lre_get_flags(bc_buf) & LRE_FLAG_STICKY))
++    if (cbuf_type != 0 || (bc[0] != REOP_split_goto_first && bc[0] != REOP_search) || bc[11] != REOP_save_start || body[0] != REOP_char
++        || body[3] != REOP_save_end || get_u16(body + 4) != 0 || body[6] != REOP_match || lre_get_capture_count(bc_buf) != 1)
 +        return lre_exec_usual(capture, bc_buf, cbuf, cindex, clen, cbuf_type, opaque);
 +    uint32_t letter = get_u16(body + 1);
 +    const uint8_t *found = letter > 255 || cindex >= clen ? NULL : memchr(cbuf + cindex, (int)letter, clen - cindex);
