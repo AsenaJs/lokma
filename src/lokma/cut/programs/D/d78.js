@@ -1,1 +1,1 @@
-const s = Bun.serve({ port: 0, hostname: "127.0.0.1", development: true, fetch: () => new Response("own") }); const r = await fetch(new URL(process.argv[2], s.url)); console.log((await r.text()).slice(0, 3)); s.stop(true);
+const s = Bun.serve({ port: 0, hostname: "127.0.0.1", development: true, fetch: () => new Response("own") }); const r = await fetch(new URL(process.argv[2], s.url)); const t = await r.text(); console.log(t[0] === "{" ? "{" : t); s.stop(true);

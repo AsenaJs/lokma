@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use bun_core::{Global, Output};
+use bun_core::{Global, Output, WTFStringImplExt as _};
 use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSValue};
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 
@@ -77,7 +77,8 @@ pub(crate) fn refuse_to_be_bun_without_command_line() {
 
 /// Whether a part of the runtime is gone, which options may need: a cut runtime does not count as trimmed.
 pub(crate) fn is_cut() -> bool {
-    bun_removable_features::is_removed(bun_removable_features::Feature::Bundler)
+    !bun_removable_features::is_trimmed()
+        && bun_removable_features::is_removed(bun_removable_features::Feature::Bundler)
 }
 
 /// Says which of the `execArgv` of a Worker do nothing after a cut, which always leaves out `Bun__preExecutionBootstrap`.
@@ -98,6 +99,31 @@ pub(crate) fn warn_of_options_of_worker(options: &[bun_core::SharedString]) {
                 bstr::BStr::new(option)
             );
         }
+    }
+}
+
+/// Answers `GET /bun:info` of a server in development, whose part every cut leaves out: it needs the transpiler. It says so
+/// to whom Bun answers, and hands on the request of anybody else, as Bun does.
+pub(crate) fn answer_without_bun_info<const SSL: bool>(
+    listens_on_unix_socket: bool,
+    request: &bun_uws::Request,
+    response: &bun_uws_sys::NewAppResponse<SSL>,
+) {
+    let names_this_computer = |host: &[u8]| {
+        [&b"localhost"[..], b"127.", b"[::1]"]
+            .iter()
+            .any(|name| host.starts_with(name))
+    };
+    let is_for_us = listens_on_unix_socket
+        || (request.header(b"host").is_some_and(names_this_computer)
+            && (response.get_remote_socket_info()).is_some_and(|address| address.is_loopback()));
+    request.set_yield(!is_for_us);
+    if is_for_us {
+        response.write_status(b"501 Not Implemented");
+        response.end(
+            b"/bun:info was left out of this executable. To keep it, build with --no-cut\n",
+            false,
+        );
     }
 }
 
