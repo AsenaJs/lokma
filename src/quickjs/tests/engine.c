@@ -689,15 +689,17 @@ static void entries_are_found_by_a_living_token(void)
 /// The memory of a dead token is used again for the next objects. None of them is taken for it.
 static void a_dead_token_is_never_found_again(void)
 {
-    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = [];"
-       "for (let i = 0; i < 300; i++) { targets.push({}); registry.register(targets[i], i, i % 2 ? {} : Symbol(i)) }");
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = []; globalThis.tokens = [];"
+       "for (let i = 0; i < 300; i++) { const token = i % 2 ? {} : Symbol(i); targets.push({}); tokens.push(new WeakRef(token)); registry.register(targets[i], i, token) }");
     collect();
+    jobs();
+    CHECK(holds("told === 0 && tokens.every(token => !token.deref())"));
     CHECK(holds("Array.from({ length: 2000 }, (_, i) => i % 2 ? {} : Symbol(i)).every(next => !registry.unregister(next))"));
     js("targets.length = 100");
     collect();
     jobs();
     CHECK(holds("told === 200"));
-    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets");
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets; delete globalThis.tokens");
 }
 
 static void a_registry_that_dies_before_its_tokens(void)
