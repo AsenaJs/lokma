@@ -873,6 +873,12 @@ static void making_a_property_may_change_the_object(void)
     js("'use strict'; lazy.another = 1");
     CHECK(threw("TypeError"));
     CHECK(holds("lazy.second === 'unused' && Object.keys(lazy).join() === 'second'"));
+    js("lazy = {}; 0");
+    JSValue behind = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
+    CHECK(lk_lazy_define(ctx, behind, properties + 1, 1) == 0);
+    JS_FreeValue(ctx, behind);
+    CHECK(holds("(() => { 'use strict'; const p = new Proxy(lazy, { defineProperty: () => false }); try { p.second = 1 } catch (e) { return e instanceof TypeError && !Reflect.set(p, 'second', 1) } return false })()"));
+    CHECK(holds("Function('p', 'p.second = 1; return true')(new Proxy(lazy, { defineProperty: () => false })) && Reflect.set(new Proxy(lazy, {}), 'second', 5) && lazy.second === 5"));
     js("lazy = { __proto__: null }; 0");
     JSValue orphan = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
     CHECK(lk_lazy_define(ctx, orphan, properties + 1, 1) == 0);
