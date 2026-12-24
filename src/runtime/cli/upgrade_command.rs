@@ -468,6 +468,7 @@ impl UpgradeCommand {
 
     #[cold]
     pub(crate) fn exec(ctx: Command::Context) -> crate::Result<()> {
+        super::lokma_commands::say_how_to_update();
         let args = bun_core::argv();
         if args.len() > 2 {
             for arg in args.iter().skip(2) {
@@ -484,7 +485,6 @@ impl UpgradeCommand {
             }
         }
 
-        super::lokma_commands::say_how_to_update();
         let exit_code = Self::_exec(ctx).unwrap_or_else(|err| {
             bun_core::pretty_errorln!("<r><red>error<r><d>:<r> bun upgrade failed: {}", err.name());
             bun_core::note!(

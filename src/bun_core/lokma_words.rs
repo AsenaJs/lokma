@@ -7,8 +7,11 @@ pub const ISSUES: &str = "https://github.com/AsenaJs/lokma/issues";
 /// The address without a path is the front page of the documentation of Bun.
 const DOCS: &[u8] = b"https://bun.com/docs";
 
-/// Texts that are about Bun as a project. The spaces keep the columns.
+/// Texts that are about Bun as a project, and the folder that `create` names, which keeps its name. The spaces keep the
+/// columns.
 const LINES: &[(&[u8], &[u8])] = &[
+    (b"cd bun", b"cd bun"),
+    (b"cd Bun", b"cd Bun"),
     (
         b"Learn more about Bun:            ",
         b"Learn more about Lokma:          ",
@@ -138,6 +141,7 @@ mod tests {
             "https://bun.com/docs/cli/run and node_modules/bun/x",
             "~/.bun/bin/bun",
             "a bundle",
+            "\x1b[36mcd bun\x1b[0m\n",
         ] {
             assert_eq!(said(text), text);
         }

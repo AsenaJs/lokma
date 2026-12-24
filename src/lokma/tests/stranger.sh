@@ -41,15 +41,16 @@ check() {
 }
 
 lacks() {
-  local name=$1 pattern=$2
-  shift 2
-  local text
+  local name=$1 pattern=$2 needed=$3
+  shift 3
+  local text status
   text=$(start "$@" 2>&1 < /dev/null)
-  if [ -n "$text" ] && ! printf '%s\n' "$text" | grep -Eq -- "$pattern"; then
+  status=$?
+  if [ "$status" = 0 ] && printf '%s\n' "$text" | grep -Eq -- "$needed" && ! printf '%s\n' "$text" | grep -Eq -- "$pattern"; then
     echo "ok    $name"
   else
     failed=1
-    echo "FAIL  $name: nothing was printed, or /$pattern/ is in it"
+    echo "FAIL  $name: code $status, /$needed/ is missing, or /$pattern/ is in it"
     printf '%s\n' "$text" | grep -E -- "$pattern" | head -8 | sed 's/^/      /'
   fi
 }
@@ -61,6 +62,7 @@ check "the version of Bun under the name bun" 0 '^1\.[0-9]+\.[0-9]+' "$work/bun"
 check "process.versions" 0 "^$number 1\\." "$work/lokma" -p 'process.versions.lokma + " " + process.versions.bun'
 
 check "upgrade says how" 1 'npm install -g lokma@latest' "$work/lokma" upgrade
+check "upgrade with a package names update" 1 'lokma update' "$work/lokma" upgrade react
 check "upgrade --stable says how" 1 'npm install -g lokma@latest' "$work/lokma" upgrade --stable
 check "discord" 1 'AsenaJs/lokma/issues' "$work/lokma" discord
 check "completions" 1 'no completions' "$work/lokma" completions
@@ -73,18 +75,21 @@ check "--target of another system" 1 'compiles only for the system it runs on' "
 check "--target of another version" 1 'compiles only for the system it runs on' "$work/lokma" build --compile "--target=$own-v1.2.0" hello.ts --outfile other
 check "--target of the own system" 0 '.' "$work/lokma" build --compile "--target=$own" hello.ts --outfile own
 check "the program for the own system" 0 '^hello$' ./own
+BUN_COMPILE_TARGET_TARBALL_URL=./bun.tgz check "an address that is none" 1 'compiles only for the system it runs on' "$work/lokma" build --compile "--target=$other" hello.ts --outfile other
 check "Bun.build with a target" 0 'compiles only for the system it runs on' "$work/lokma" -e "const r = await Bun.build({ entrypoints: ['./hello.ts'], compile: { target: '$other', outfile: 'other' }, throw: false }).catch(e => ({ logs: [e, ...(e.errors ?? [])] })); console.log(r.logs.map(String).join('\n'))"
 if [ -n "$bun" ]; then
   check "a real Bun as the runtime" 1 'is Bun, not Lokma' "$work/lokma" build --compile "--compile-executable-path=$bun" hello.ts --outfile other
 fi
 
 for command in "" run test build install add x init create upgrade pm; do
-  lacks "help of '$command'" '(^|[ `(])(bun|bunx) |oven-sh|bun\.com/discord' "$work/lokma" $command --help
+  lacks "help of '$command'" '(^|[ `(])(bun|bunx) |oven-sh|bun\.com/discord' 'lokma' "$work/lokma" $command --help
 done
 
 printf '#!/bin/sh\necho a real node\n' > "$work/bin/node"
 printf '#!/bin/sh\necho another bun\n' > "$work/bin/bun"
 chmod +x "$work/bin/node" "$work/bin/bun"
+mkdir -p node_modules/.bin
+cp "$work/bin/bun" node_modules/.bin/bun
 cat > package.json <<'J'
 { "name": "stranger", "scripts": {
   "say": "bun -p 'typeof process.versions.lokma'",
@@ -120,9 +125,9 @@ fi
 
 cd "$work/empty" || exit 1
 check "init" any '.' "$work/lokma" init --yes
-if grep -Eq '`bun |^bun ' README.md 2> /dev/null; then
+if ! grep -q lokma README.md || grep -Eq '`bun |^bun ' README.md; then
   failed=1
-  echo "FAIL  README.md of init speaks of bun"
+  echo "FAIL  README.md of init is missing, or speaks of bun"
 else
   echo "ok    README.md of init"
 fi

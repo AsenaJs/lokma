@@ -1227,7 +1227,6 @@ fn configure_env_for_scripts_run(this: &mut PackageManager) {
     }
 
     package_manager_lifecycle::resolve_bin_dirs_in_path(this.env_mut());
-    crate::lokma_links::add_to_env(this.env_mut());
 }
 
 static ENSURE_TEMP_NODE_GYP_SCRIPT_ONCE: AtomicBool = AtomicBool::new(false);

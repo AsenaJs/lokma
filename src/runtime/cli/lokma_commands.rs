@@ -8,7 +8,7 @@ const UPDATE: &str = "npm install -g lokma@latest";
 /// `lokma upgrade`: the command of Bun would fetch Bun and put it in the place of Lokma.
 pub(crate) fn say_how_to_update() {
     pretty_errorln!(
-        "<r><red>error<r><d>:<r> Lokma {} does not update itself. To get the latest version, run:\n\n  <b><cyan>{}<r>\n",
+        "<r><red>error<r><d>:<r> Lokma {} does not update itself. To get the latest version, run:\n\n  <b><cyan>{}<r>\n\nThe packages of a project are updated by <b><cyan>lokma update<r>.\n",
         VERSION,
         UPDATE,
     );

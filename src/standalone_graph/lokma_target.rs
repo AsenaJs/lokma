@@ -6,7 +6,8 @@ use bun_options_types::compile_target::CompileTarget;
 use crate::StandaloneModuleGraph::CompileError;
 
 /// Refuses a runtime that isn't Lokma: the one of another system or version, which would have to be fetched, and a real Bun
-/// in `--compile-executable-path`. Who names an address in `BUN_COMPILE_TARGET_TARBALL_URL` gets what lies there.
+/// in `--compile-executable-path`. Who names an address in `BUN_COMPILE_TARGET_TARBALL_URL` gets what lies there; anything
+/// but `http://` and `https://` the download would pass over, and take Bun from npm.
 pub(crate) fn refuse_runtime_of_bun(
     target: &CompileTarget,
     executable_path: Option<&[u8]>,
@@ -15,7 +16,7 @@ pub(crate) fn refuse_runtime_of_bun(
         if target.is_this_bun()
             || bun_core::env_var::BUN_COMPILE_TARGET_TARBALL_URL
                 .get()
-                .is_some()
+                .is_some_and(|url| url.starts_with(b"http://") || url.starts_with(b"https://"))
         {
             return Ok(());
         }
