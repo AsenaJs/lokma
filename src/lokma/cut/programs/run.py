@@ -16,7 +16,9 @@ standard output and exit code:
     refused     the build ends because the program needs the command line of Bun; right only where the table says so
     differs     anything else
 
-A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects.
+A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects. So is a case
+in which the stock `bun` fails or prints nothing: it measures nothing. Where it ends with another code on purpose, the table
+says so, as in `same=3`.
 
 No program can reach a database of this computer: each runs in a network of its own (`LIMIT_NET=0`), has
 `DATABASE_URL` and `REDIS_URL` set to a port where nothing listens, and no other variable with an address of a
@@ -109,7 +111,7 @@ def read_cases(parts):
                     continue
                 if len(row) < 6:
                     sys.exit(f"{part}/{table}: a line with {len(row)} columns: {row}")
-                if row[4] not in EXPECTED:
+                if row[4].partition("=")[0] not in EXPECTED:
                     sys.exit(f"{part}/{table}: {row[0]} expects {row[4]}, not one of {', '.join(EXPECTED)}")
                 cases.append(Case(part, *row[:6], row[6] if len(row) > 6 else ""))
     return cases
@@ -264,6 +266,7 @@ def first_error(err, out):
 
 
 def judge(case, build, cut, stock):
+    expected, _, ends_with = case.expected.partition("=")
     if cut is None:
         came = "refused" if REFUSAL in build.err else "build failed"
         code, stock_code = str(build.code), "-"
@@ -277,6 +280,10 @@ def judge(case, build, cut, stock):
         error = first_error(cut.err, cut.out)
         if stock.no_end:
             came, error = "no end on the stock bun", first_error(stock.err, stock.out)
+        elif stock.code != int(ends_with or 0):
+            came, error = f"no measure: the stock bun ends with {stock.code}", first_error(stock.err, stock.out)
+        elif not stock.out.strip():
+            came, error = "no measure: the stock bun prints nothing", ""
         elif cut.no_end:
             came = "no end"
         elif said and (cut.code != 0 or cut.out != stock.out):
@@ -288,12 +295,12 @@ def judge(case, build, cut, stock):
             came = "same"
         else:
             came = "differs"
-    if came not in ("same", "error", "differs") and came != case.expected:
+    if came not in ("same", "error", "differs") and came != expected:
         result = "wrong"
-    elif case.expected.startswith("red:"):
-        result = "repaired" if came == case.expected.removeprefix("red:") else "still red"
+    elif expected.startswith("red:"):
+        result = "repaired" if came == expected.removeprefix("red:") else "still red"
     else:
-        result = "as expected" if came == case.expected else "wrong"
+        result = "as expected" if came == expected else "wrong"
     return Outcome(case, result, came, code, stock_code, error)
 
 

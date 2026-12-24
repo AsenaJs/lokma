@@ -46,6 +46,14 @@ socket-without-its-ca	t50.ts	servers.ts	82	same	-
 build-that-succeeds	t51.ts	-	43	same	-
 message-in-a-list-of-events	t60.ts	tells.ts	-	same	-
 message-pushed-to-a-list	t61.ts	tells.ts	-	same	-
-signal-exit-3	t62.ts	-	-	same	-
-signal-exit-4	t63.ts	-	-	same	-
+signal-exit-3	t62.ts	-	-	same=-15	-
+signal-exit-4	t63.ts	-	-	same=-15	-
 loop-over-signals	t64.ts	-	-	same	-
+serve-option-52	t52.ts	-	82	same	P3
+serve-option-53	t53.ts	-	82	same	P3
+serve-option-54	t54.ts	-	82	same	P3
+serve-option-55	t55.ts	-	82	same	P3
+serve-option-56	t56.ts	-	82	same	P3
+serve-option-57	t57.ts	-	82	same	P3
+serve-option-58	t58.ts	-	82	same	P3
+serve-option-59	t59.ts	-	82	same	P3

@@ -1,3 +1,4 @@
 import { onExit } from "./exit-4/index.mjs";
-onExit(code => console.log("ends with", code));
-process.exitCode = 3;
+onExit((code: number | null, signal: string | null) => console.log("ends with", code, signal));
+setTimeout(() => process.kill(process.pid, "SIGTERM"), 20);
+setTimeout(() => {}, 2000);

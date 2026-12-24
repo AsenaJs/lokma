@@ -19,7 +19,7 @@ One folder for each part of the table of conditions, `A/` to `E/`, and `F/` with
 | program | the file that is built, in the folder |
 | driver | `-`: the built program is started alone. Otherwise a script that the stock `bun` runs, with the path of the built program as its first argument |
 | line | the line of `conditions.txt` in 75d2a62484e that it is about, `-` for a way that no line decides |
-| expected | `same`: the same output and exit code as the program on the stock `bun`. `error`: the named error with its `--keep`, a known limit. `refused`: the build ends, because the program needs the command line of Bun. `red:same` and `red:error`: a fault of today, and what it becomes when it is repaired |
+| expected | `same`: the same output and exit code as the program on the stock `bun`. `error`: the named error with its `--keep`, a known limit. `refused`: the build ends, because the program needs the command line of Bun. `same=3`: the same, and the program ends with 3 on purpose, on the stock Bun as well (`same=-15`: signal 15 ends it). `red:same` and `red:error`: a fault of today, and what it becomes when it is repaired |
 | finding | `P1`, `P2`, `P3` or `-` |
 
 Rules for a case: it ends by itself within ten seconds, needs no network but its own server on a free port, no terminal and no browser, prints nothing that changes from run to run (times, ports, addresses), and a program that starts itself again counts and stops at three. No path of a computer in it, no name of a person, no code comment: the set goes into the public repository. Names of modules that must not exist begin with an underscore. Nothing compiled is kept here, the runner builds into `/tmp/lokma-read/` and deletes at once.
