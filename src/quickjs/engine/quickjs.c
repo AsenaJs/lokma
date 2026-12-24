@@ -13944,6 +13944,13 @@ static int JS_DefineGlobalFunction(JSContext *ctx, JSAtom prop,
     return 0;
 }
 
+static bool js_runs_a_builtin(JSContext *ctx)
+{
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *b = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    return b && b->is_builtin;
+}
+
 static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
                                bool throw_ref_error)
 {
@@ -13954,7 +13961,7 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
     /* no exotic behavior is possible in global_var_obj */
     p = JS_VALUE_GET_OBJ(ctx->global_var_obj);
     prs = find_own_property(&pr, p, prop);
-    if (prs) {
+    if (prs && !js_runs_a_builtin(ctx)) {
         /* XXX: should handle JS_PROP_TMASK properties */
         if (unlikely(JS_IsUninitialized(pr->u.value)))
             return JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);

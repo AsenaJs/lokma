@@ -532,3 +532,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0282-a-date-ends-in-an-open-parenthesis.patch` | `Date.parse` reads a date whose last parenthesis is not closed, as the stock Bun does. Test: `v8-date-parser.test.js` |
 | `0283-a-token-that-is-the-target-is-held-weakly.patch` | `register(target, value, target)` of a `FinalizationRegistry` does not keep its target alive. Test: `engine.c` |
 | `0284-a-name-in-compiled-text-is-where-it-ends.patch` | In `eval`, `new Function` and `node:vm` text the position of a name that is read is where it ends, and the `Proxy` of 0281 is asked behind an exotic global too. Test: `engine.c` |
+| `0285-a-builtin-does-not-see-the-lexicals-of-a-script.patch` | A built-in module that reads a global gets the global, not the `let` or `const` of that name of a script. Test: `builtins.c` |
