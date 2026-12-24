@@ -187,9 +187,10 @@ static uint32_t t2_runs_watched = 8, t2_runs_apart = 16;
 /// So many bytes of bytecode may a function have that another listing has already, for each time its call runs in one run of the caller. A copy is cold
 /// where the function itself is warm, and each byte is 35 to 40 of machine code: beyond this it costs more than the call.
 static int t2_most_copy = 90;
-/// For the machine code of all second listings of a runtime.
+/// For the machine code of all second listings of a runtime. Whoever is warm first takes from it and gives nothing back as long as he lives, so in a
+/// server that has been asked for one thing something must be left for the next.
 #ifndef T2_SECOND_ROOM
-#define T2_SECOND_ROOM (512 << 10)
+#define T2_SECOND_ROOM (2048 << 10)
 #endif
 static size_t t2_second_room = T2_SECOND_ROOM;
 
