@@ -53,6 +53,16 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
     expect([kept.stdout, kept.exitCode]).toEqual(["function\n", 0]);
   });
 
+  test("is never trimmed as well", async () => {
+    const [cut, trimmed] = await Promise.all([
+      buildAndRun(asksForSqlite, "--trim"),
+      buildAndRun(asksForSqlite, "--trim", "--no-cut"),
+    ]);
+    expect(cut.stdout).toContain("bun:sqlite was left out of this executable");
+    expect(trimmed.stdout).not.toContain("was left out of this executable");
+    expect([cut.exitCode, trimmed.exitCode]).toEqual([0, 0]);
+  });
+
   test("says that options which it cannot read may ask for more", async () => {
     const { build, stdout, exitCode } = await buildAndRun(`
       const options = JSON.parse('{"port":0}');
