@@ -772,7 +772,14 @@ static void a_function_is_judged_once(void)
 
 static int listings_made;
 
-static const JSFunctionBytecode *bytecode_of(const char *function) { return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode; }
+/// The code of a global function. Nobody holds the function because of that.
+static const JSFunctionBytecode *bytecode_of(const char *function)
+{
+    JSValue f = JS_Eval(ctx, function, strlen(function), "name.js", JS_EVAL_TYPE_GLOBAL);
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+    JS_FreeValue(ctx, f);
+    return b;
+}
 
 /// Second listings soon: the third run is watched, and the next one judged.
 static void second_after(uint32_t runs)
@@ -905,6 +912,7 @@ static void second_listings_have_one_purse(void)
 {
     second_after(3);
     translate_after(1);
+    JS_RunGC(rt);
     size_t before = rt->t2_second_bytes;
     js("'use strict'; globalThis.small = n => n + 1; globalThis.first = new Function('small', '\"use strict\"; return n => small(n) * 2')(small); for (let i = 0; i < 5; i++) first(i); 0");
     CHECK(bytecode_of("first")->second && rt->t2_second_bytes == before + bytecode_of("first")->second->t2_own->native_size);
@@ -915,7 +923,7 @@ static void second_listings_have_one_purse(void)
     js("first = undefined; 0");
     JS_RunGC(rt);
     CHECK(rt->t2_second_bytes == before && rt->t2_has_room_again);
-    js("globalThis.other = n => n; for (let i = 0; i < 5; i++) other(i); for (let i = 0; i < 9; i++) late(i); 0");
+    js("globalThis.other = n => ({ n }); for (let i = 0; i < 5; i++) other(i); for (let i = 0; i < 9; i++) late(i); 0");
     CHECK(bytecode_of("late")->second && !rt->t2_has_room_again && holds("late(4) === 15"));
     t2_second_room = T2_SECOND_ROOM;
 
@@ -924,7 +932,7 @@ static void second_listings_have_one_purse(void)
     js("for (let i = 0; i < 400; i++) { often(i); seldom(i % 200 === 199 ? -1 : i); } 0");
     CHECK(bytecode_of("often")->second && bytecode_of("seldom")->second && bytecode_of("seldom")->second->parts->count == 2);
     CHECK(holds("often(1) === 201 && seldom(-1) === -201 && seldom(1) === 2"));
-    js("globalThis.again = a => long(a); globalThis.turns = a => { let sum = 0; for (let i = 0; i < 8; i++) sum += long(a); return sum; }; for (let i = 0; i < 400; i++) { again(i); turns(i); } 0");
+    js("'use strict'; globalThis.again = a => long(a); globalThis.turns = a => { let sum = 0; for (let i = 0; i < 8; i++) sum += long(a); return sum; }; for (let i = 0; i < 400; i++) { again(i); turns(i); } 0");
     CHECK(bytecode_of("long")->t2_own->is_taken && !bytecode_of("again")->second && bytecode_of("turns")->second && holds("again(1) === 201 && turns(1) === 1608"));
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['small', 'first', 'late', 'other', 'long', 'often', 'seldom', 'again', 'turns']) delete globalThis[name]; 0");
@@ -964,7 +972,7 @@ static void calls_in_an_async_function_go_in(void)
     CHECK(holds("got.join() === '4,6,8,10,waits'"));
 
     js("'use strict'; globalThis.wide = n => { let a = n, b = a + 1, c = b + 1, d = c + 1, e = d + 1, f = e + 1, g = f + 1, h = g + 1, i = h + 1, j = i + 1, k = j + 1, l = k + 1, m = l + 1; return a + b + c + d + e + f + g + h + i + j + k + l + m; };"
-       "globalThis.goesOn = n => wide(n) + next(n); globalThis.mayWait = async n => { await wide(n) + next(n); }; for (let i = 0; i < 5; i++) { goesOn(i); mayWait(i); } 0");
+       "globalThis.goesOn = n => wide(n) + next(n); globalThis.mayWait = async n => { await (wide(n) + next(n)); }; for (let i = 0; i < 5; i++) { goesOn(i); mayWait(i); } 0");
     for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
     CHECK(bytecode_of("goesOn")->second->parts->count == 3 && bytecode_of("mayWait")->second->parts->count == 2);
     CHECK(bytecode_of("mayWait")->second->stack_size <= bytecode_of("mayWait")->stack_size + T2S_MORE_WHEN_WAITING);
@@ -1020,6 +1028,7 @@ static void an_unborn_variable_belongs_to_its_realm(void)
 /// All programs once more, each function with a second listing after a few calls. Two of the settings and fewer random programs: they had all of them above.
 static void nothing_is_wrong_in_place_of_a_call(void)
 {
+    JS_SetMaxStackSize(rt, 6 << 20);
     second_after(3);
     listings_made = 0;
     same_with_each_setting(inside, "inline.js", 0, 0);

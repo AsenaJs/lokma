@@ -1,7 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 import * as table from "../../codegen/builtins/lib.ts";
 
-export default b.module({ rustPath: "crate::node::node_util_binding" });
+export default b.module({ rustPath: "crate::node::node_util_binding", removable: "NodeUtil" });
 
 export const internalErrorName = b.fn({ args: { err: b.f64 }, returns: b.string });
 

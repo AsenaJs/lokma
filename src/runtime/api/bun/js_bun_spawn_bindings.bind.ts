@@ -8,6 +8,7 @@ const spawnSignature = {
   returns: b.any,
   capability: "js",
   throws: true,
+  removable: "Spawn",
 } as const;
 export const spawn = b.fn(spawnSignature);
 export const spawnSync = b.fn(spawnSignature);

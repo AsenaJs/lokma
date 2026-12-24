@@ -1,7 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 import { Subprocess } from "../api/bun/subprocess.bind.ts";
 
-export default b.module({ rustPath: "crate::node::node_cluster_binding" });
+export default b.module({ rustPath: "crate::node::node_cluster_binding", removable: "NodeCluster" });
 
 export const onInternalMessageChild = b.fn({
   args: { worker: b.any, callback: b.any },
