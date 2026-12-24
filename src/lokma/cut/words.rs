@@ -125,8 +125,7 @@ impl Words {
     pub fn note_place(&mut self, kind: u32, name: &[u8], file: &[u8], line: u32) {
         if kind == 10 && name.is_empty() {
             let file = String::from_utf8_lossy(file);
-            self.any_language_place
-                .get_or_insert_with(|| format!("{file}:{line}"));
+            self.any_language_place.get_or_insert_with(|| format!("{file}:{line}"));
         }
     }
 
@@ -227,8 +226,7 @@ impl Words {
             words: self.words,
             names_without_prefix,
             unread_options: self.unread_options,
-            language_from_program: from_program
-                .then(|| self.any_language_place.unwrap_or_default()),
+            language_from_program: from_program.then(|| self.any_language_place.unwrap_or_default()),
             of_command_line: self.of_command_line,
         })
     }
@@ -252,12 +250,7 @@ impl Words {
     /// language can need.
     fn add_languages(&mut self, texts: &[Box<[u8]>]) {
         let is_function = |name: &[u8]| languages::FUNCTIONS.contains(&name);
-        if self.runs_text
-            && texts
-                .iter()
-                .flat_map(|text| identifiers(text))
-                .any(is_function)
-        {
+        if self.runs_text && texts.iter().flat_map(|text| identifiers(text)).any(is_function) {
             self.take_any_language();
         }
         let names = |name: &[u8]| self.has_one_of(&[&[b"q:", name].concat()]);
@@ -271,11 +264,7 @@ impl Words {
         if takes_language && needs_english {
             self.words.push(languages::ENGLISH.to_vec());
         }
-        if self
-            .words
-            .iter()
-            .any(|word| word.starts_with(languages::PREFIX))
-        {
+        if self.words.iter().any(|word| word.starts_with(languages::PREFIX)) {
             self.words.push(languages::ANY.to_vec());
         }
     }
@@ -990,9 +979,7 @@ mod tests {
             words.add(b"q:", name.as_bytes());
         }
         let words = words.finish().unwrap().words;
-        let words = words
-            .into_iter()
-            .map(|word| String::from_utf8(word).unwrap());
+        let words = words.into_iter().map(|word| String::from_utf8(word).unwrap());
         let mut words: Vec<_> = words.filter(|word| word.starts_with("locale:")).collect();
         words.sort();
         words.dedup();
@@ -1016,10 +1003,7 @@ mod tests {
             ("zh-Hant-TW", &["locale:any", "locale:zh"]),
             ("yue", &["locale:any", "locale:yue", "locale:zh"]),
             ("hi", &["locale:any", "locale:en", "locale:hi"]),
-            (
-                "nn-NO",
-                &["locale:any", "locale:nb", "locale:nn", "locale:no"],
-            ),
+            ("nn-NO", &["locale:any", "locale:nb", "locale:nn", "locale:no"]),
             ("iw-IL", &["locale:any", "locale:he", "locale:iw"]),
             ("tl", &["locale:any", "locale:fil", "locale:tl"]),
             ("und", &["locale:any", "locale:und"]),
@@ -1049,10 +1033,7 @@ mod tests {
         let code = (TEXT, "return x.toLocaleDateString(l)");
         let any = ["locale:*", "locale:any"];
         assert_eq!(languages_of(&[(RUNS_TEXT, "eval"), code], &[]), any);
-        assert_eq!(
-            languages_of(&[(MODULE, "node:vm"), (TEXT, "Intl")], &[]),
-            any
-        );
+        assert_eq!(languages_of(&[(MODULE, "node:vm"), (TEXT, "Intl")], &[]), any);
         assert!(languages_of(&[(MODULE, "node:fs"), code], &[]).is_empty());
         assert!(languages_of(&[(RUNS_TEXT, "eval"), (TEXT, "return 1")], &[]).is_empty());
     }
