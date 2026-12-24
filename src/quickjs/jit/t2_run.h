@@ -541,6 +541,21 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
     return 0;
 }
 
+/// Whether nobody has a say in it when an object with these prototypes gets a new property: none of them has the name, or the first one that
+/// has it holds a plain value that can be written.
+static bool t2_may_hide(JSObject *prototype, JSAtom atom)
+{
+    for (JSObject *p = prototype; p; p = p->shape->proto) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, p, atom);
+        if (prs)
+            return (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE;
+        if (!t2_passes_names(p))
+            return false;
+    }
+    return true;
+}
+
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
 /// Keeps where it leads if the shape says so. Takes over `value`.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
@@ -551,11 +566,10 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     JSShape *old = NULL;
 
     if (T2_TAG(object) == JS_TAG_OBJECT && name) {
-        JSObject *p = JS_VALUE_GET_OBJ(object), *holder;
+        JSObject *p = JS_VALUE_GET_OBJ(object);
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, p, atom);
-        uint32_t offset, index;
-        bool is_absent;
+        uint32_t index;
         if (prs) {
             if (kind == T2_WRITE && (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE) {
                 if (unlikely(p->is_prototype) && js_is_iteration_name(atom))
@@ -567,7 +581,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
             }
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
-                   && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
+                   && (kind == T2_DEFINE || t2_may_hide(p->shape->proto, atom))) {
             old = js_dup_shape(p->shape);
             js_dup(object);
         }

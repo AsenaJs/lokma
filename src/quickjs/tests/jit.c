@@ -307,6 +307,54 @@ static const T2Code *code_of(const char *function)
     return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
 }
 
+/// What the table says for a write of `m` to an object that has nothing yet and `proto` as its prototype.
+static const T2Known *kept_write_of_m(void)
+{
+    JSAtom m = JS_NewAtom(ctx, "m");
+    const T2Known *known = t2_look(rt, JS_VALUE_GET_OBJ(lk_decode(js("Object.create(proto)")))->shape, t2_key(rt->atom_array[m], T2_WRITE));
+    JS_FreeAtom(ctx, m);
+    return known;
+}
+
+/// A new property that hides a plain value of a prototype is remembered as one that no prototype has, and forgotten when anything on the way
+/// gets a say in it.
+static void a_new_property_may_hide_one_of_the_prototype(void)
+{
+    static const struct { const char *change, *then; } changes[] = {
+        { "Object.defineProperty(proto, 'm', { writable: false })", "refused" },
+        { "Object.freeze(proto)", "refused" },
+        { "Object.defineProperty(proto, 'm', { get() { return 1 } })", "refused" },
+        { "Object.defineProperty(proto, 'm', { set(v) { this.seen = v } })", "seen" },
+        { "delete proto.m; Object.defineProperty(below, 'm', { set(v) { this.seen = v } })", "seen" },
+        { "delete proto.m; Object.defineProperty(below, 'm', { writable: false })", "refused" },
+        { "delete proto.m; Object.setPrototypeOf(proto, { set m(v) { this.seen = v } })", "seen" },
+        { "delete proto.m; Object.setPrototypeOf(proto, new Proxy({}, { set(t, k, v, o) { return Reflect.defineProperty(o, 'seen', { value: v, enumerable: true }) } }))", "seen" },
+        { "delete proto.m; delete below.m; Object.setPrototypeOf(below, Object.freeze({ m: 0 }))", "refused" },
+        { "delete proto.m", "m" },
+        { "delete proto.m; delete below.m", "m" },
+        { "proto.m = 'other'", "m" },
+    };
+    js("globalThis.put = (o, k) => { 'use strict'; try { o[k] = 5 } catch { return 'refused' } return Object.keys(o).join() }; globalThis.named = o => { 'use strict'; try { o.m = 5 } catch { return 'refused' } return Object.keys(o).join() }; undefined");
+    for (size_t i = 0; i < countof(changes); i++) {
+        char text[400];
+        js("globalThis.below = { m: 1 }; globalThis.proto = Object.create(below); proto.m = 2; undefined");
+        CHECK(holds("(() => { for (let i = 0; i < 40; i++) if (put(Object.create(proto), 'm') !== 'm' || named(Object.create(proto)) !== 'm') return false; return true })()"));
+        const T2Known *known = kept_write_of_m();
+        CHECK(known && known->holder && ((JSShape *)known->holder)->prop_count == 1);
+        js(changes[i].change);
+        CHECK(strcmp(changes[i].then, "m") == 0 || !kept_write_of_m());
+        snprintf(text, sizeof(text), "(() => { for (let i = 0; i < 40; i++) if (put(Object.create(proto), 'm') !== '%s' || named(Object.create(proto)) !== '%s') return false; return true })()", changes[i].then, changes[i].then);
+        CHECK(holds(text));
+    }
+    CHECK(holds("globalThis.proto = Object.create({ get m() {} }), named(Object.create(proto)) === 'refused' && named(Object.create(proto)) === 'refused'") && !kept_write_of_m());
+    CHECK(holds("(() => { const whole = v => ({ value: v + 1, writable: true, enumerable: true, configurable: true });"
+                "  for (const p of [{ set m(v) { Object.defineProperty(this, 'm', whole(v)) } }, new Proxy({}, { set: (t, k, v, o) => Reflect.defineProperty(o, k, whole(v)) })])"
+                "    for (let i = 0; i < 40; i++) { const one = Object.create(p), two = Object.create(p); if (put(one, 'm') !== 'm' || named(two) !== 'm' || one.m !== 6 || two.m !== 6) return false } return true })()"));
+    CHECK(holds("globalThis.proto = { m: 1 }, put(Object.preventExtensions(Object.create(proto)), 'm') === 'refused' && put(Object.create(proto), 'm') === 'm' && put(Object.preventExtensions(Object.create(proto)), 'm') === 'refused'"));
+    CHECK(holds("(() => { const l = () => { const l = [1, 2]; l[Symbol.iterator] = function* () { yield 7 }; l.map = 3; return l }; for (let i = 0; i < 40; i++) l(); return [...l()].join() === '7' && [...[1, 2]].join() === '1,2' && l().map === 3 })()"));
+    js("for (const name of ['put', 'named', 'proto', 'below']) delete globalThis[name]; 0");
+}
+
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
 static void a_literal_is_born_with_its_values(void)
 {
@@ -799,5 +847,6 @@ RUN_TESTS(
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
+    { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })
