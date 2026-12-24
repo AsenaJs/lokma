@@ -183,8 +183,15 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         WAY; \
     }
 
+/// `===` with a whole number, which is the same as nothing but a number. A value that has to be let go of is left to C. The empty instruction
+/// keeps the compiler from holding the tag in a register, which would cost the way of two whole numbers one instruction more.
+#undef T2_NO_NUMBER
+#define T2_NO_NUMBER(WAY) \
+    __asm__("" : : : "memory"); \
+    if (OWNED_A ? (unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED : T2_TAG(SA) != JS_TAG_FLOAT64) WAY;
+
 /// `name` jumps if the comparison holds, `n##name` if it does not hold: with NaN these are not each other's opposite.
-#define T2_COMPARE(name, opcode, SIGN, DECIDED) \
+#define T2_COMPARE(name, opcode, SIGN, DECIDED, NO_NUMBER) \
     T2_OP(j##name##_ss) { \
         if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { if (T2_INT(SA) SIGN T2_INT(SB)) JUMP; NEXT; } \
         DECIDED(if (same) JUMP; NEXT) \
@@ -199,11 +206,13 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
     } \
     T2_OP(j##name##_si) { \
         if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) SIGN B) JUMP; NEXT; } \
+        NO_NUMBER(NEXT) \
         int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
         if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT; \
     } \
     T2_OP(jn##name##_si) { \
         if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) SIGN B)) JUMP; NEXT; } \
+        NO_NUMBER(JUMP) \
         int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
         if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT; \
     } \
@@ -214,12 +223,24 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         if (unlikely(r < 0)) THROW; SD = js_bool(r); NEXT; \
     }
 
-T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED)
-T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED)
-T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED)
-T2_COMPARE(gte, OP_gte, >=, T2_NOT_DECIDED)
-T2_COMPARE(eq, OP_eq, ==, T2_NOT_DECIDED)
-T2_COMPARE(seq, OP_strict_eq, ==, T2_DECIDED)
+/// `x & 4` in front of a jump, which only asks whether the result is 0.
+T2_OP(jand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) & B) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT;
+}
+T2_OP(jnand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) & B)) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT;
+}
+
+T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(gte, OP_gte, >=, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(eq, OP_eq, ==, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(seq, OP_strict_eq, ==, T2_DECIDED, T2_NO_NUMBER)
 
 #define T2_TEST(name, CONDITION) \
     T2_OP(j##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); if (r) JUMP; NEXT; } \
@@ -246,7 +267,7 @@ T2_OP(loop) {
 /// ways, which would cost the first one two instructions.
 #undef T2_READ_AT
 #define T2_READ_AT(at, p) \
-    JSValue *at; \
+    const JSValue *at; \
     if (likely((p)->shape == ic->way.shape)) { \
         at = t2_found(&ic->way, p); \
     } else { \
@@ -413,7 +434,7 @@ T2_OP(set_element) {
             const void *writes = (char *)JS_VALUE_GET_PTR(SB) + T2_WRITE;
             const T2Known *known = t2_known(ctx->rt, p->shape, writes);
             if (likely(t2_is_known(known, p->shape, writes) && !known->holder)) {
-                JSValue *at = t2_found_at(NULL, known->offset, p), old = *at;
+                JSValue *at = (JSValue *)t2_found_at(NULL, known->offset, p), old = *at;
                 *at = SD;
                 FREE(old);
                 if (X & T2_X_OWNS_B) FREE(SB);

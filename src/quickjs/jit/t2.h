@@ -105,6 +105,8 @@ typedef struct T2Code {
     bool fits_small_frame;
     bool is_worth_looking;
     uint8_t look_modes;
+    /// How many answers in a row were none for the table in front. From T2_FRONT_TRIES on that one is not asked, until there is one again.
+    uint8_t look_behind;
     uint32_t look_hits;
     uint32_t look_misses;
     /// The one function object with this code that has answers. Where a second one comes, functions are made anew all the time.
@@ -120,6 +122,8 @@ typedef struct T2Code {
     uint32_t ic_count;
     uint32_t entry_count;
     uint32_t word_count;
+    /// Whether an answer of this function was ever kept. Else nobody looks for its answers when it stops being asked.
+    bool has_answers;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
