@@ -1065,6 +1065,7 @@ static void a_language_that_is_known_at_run_time_can_be_any(void)
         "class Mine extends Intl.NumberFormat {} export default Mine",
         "Reflect.construct(Intl.NumberFormat, ['de'])",
         "const s = Intl.NumberFormat.supportedLocalesOf; log(s)",
+        "function f() { return Intl.NumberFormat.supportedLocalesOf.apply(this, arguments) } f(y)",
         "export default x => x.Intl",
         "export default x => x['Intl']",
         "const names = ['toLocaleDateString']; export default (d, i) => d[names[i]]('de')",
@@ -1243,6 +1244,8 @@ static void a_listener_for_an_unknown_event_is_told(void)
     CHECK(hears_any_event("x(process.on)"));
     CHECK(hears_any_event("const on = (...a) => process.on(...a); on(y, m => m)"));
     CHECK(hears_any_event("process.on(...y)"));
+    CHECK(hears_any_event("function on() { process.on.apply(this, arguments) } on(y, x)"));
+    CHECK(hears_any_event("const call = (f, a) => f.apply(null, a); call(process.on, [y, x])"));
     CHECK(hears_any_event("function on() { process.once(...arguments) } on(y, x)"));
     CHECK(hears_any_event("import p from 'node:process'; p.addListener(...y)"));
     CHECK(hears_any_event("import { on } from 'node:process'; on(...y)"));
@@ -1262,6 +1265,63 @@ static void a_listener_for_an_unknown_event_is_told(void)
     CHECK(!hears_any_event("process.on('exit', x); process.on('message', x)"));
     CHECK(!hears_any_event("x.on(y, z)"));
     CHECK(!hears_any_event("process.emit(x)"));
+}
+
+/// Libraries put a function of their own around a call. Whatever a call says when it is written out with arguments that are
+/// not known, it says in each of these forms, or its holder stays as a whole.
+static void a_wrapper_hides_no_call(void)
+{
+    static const char *const calls[][3] = {
+        { "process.on", "process", "=process.anyEvent" },
+        { "process.once", "process", "=process.anyEvent" },
+        { "process.send", "process", "=process.send" },
+        { "process.binding", "process", "=process.binding" },
+        { "process.getBuiltinModule", "process", "?" },
+        { "require", "undefined", "?" },
+        { "Bun.serve", "Bun", "=Bun.serve" },
+        { "fetch", "globalThis", "=fetch" },
+        { "Function", "undefined", "=Function" },
+        { "eval", "undefined", "=eval" },
+        { "x.localeCompare", "x", "~" },
+        { "Intl.NumberFormat.supportedLocalesOf", "Intl.NumberFormat", "~" },
+    };
+    static const char *const forms[] = {
+        "@(...y)",
+        "@?.(...y)",
+        "@.apply(#, y)",
+        "@.call(#, ...y)",
+        "@.bind(#)(...y)",
+        "Reflect.apply(@, #, y)",
+        "const { apply } = Reflect; apply(@, #, y)",
+        "const f = (...a) => @(...a); f(y, z)",
+        "const f = (a, b) => @(a, b); f(y, z)",
+        "function f() { @(...arguments) } f(y, z)",
+        "function f() { return @.apply(this, arguments) } f(y, z)",
+        "const f = @; f(...y)",
+        "const t = { f: @ }; t.f(...y)",
+        "class T { static f = @ } T.f(y, z)",
+        "const [f] = [@]; f(y, z)",
+        "const f = y ? @ : z; f(y, z)",
+        "function g(f, ...a) { return f(...a) } g(@, y, z)",
+        "function g(f, a) { return f.apply(null, a) } g(@, [y, z])",
+        "for (const f of [@]) f(y, z)",
+        "x(@)",
+    };
+    for (size_t i = 0; i < countof(calls); i++)
+        for (size_t j = 0; j < countof(forms); j++) {
+            char text[256], whole[32];
+            size_t length = 0;
+            for (const char *at = forms[j]; *at; at++) {
+                const char letter[2] = { *at };
+                length += snprintf(text + length, sizeof(text) - length, "%s", *at == '@' ? calls[i][0] : *at == '#' ? calls[i][1] : letter);
+            }
+            uses_of(text);
+            snprintf(whole, sizeof(whole), "*%s", calls[i][1]);
+            bool is_told = has(calls[i][2]) || has(whole) || has("*");
+            if (!is_told)
+                printf("     in: %s: %s\n", text, report);
+            CHECK(is_told);
+        }
 }
 
 static void a_loop_over_constant_names_hears_only_those(void)
@@ -1383,6 +1443,7 @@ static void a_loop_over_names_that_can_change_hears_any(void)
 }
 
 RUN_TESTS({ "a listener for an unknown event is told", a_listener_for_an_unknown_event_is_told },
+    { "a wrapper hides no call", a_wrapper_hides_no_call },
     { "a loop over constant names hears only those", a_loop_over_constant_names_hears_only_those },
     { "a loop over names that can change hears any", a_loop_over_names_that_can_change_hears_any },
     { "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },

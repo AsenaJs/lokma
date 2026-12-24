@@ -974,6 +974,18 @@ static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue functio
         && (uses_path_is(reader, holder, USES_ROOT, "Object") || uses_path_is(reader, holder, USES_ROOT, "Reflect"));
 }
 
+/// `process.on` and its kin.
+static bool uses_listens_to_process(const UsesReader *reader, UsesValue function)
+{
+    static const char *const names[] = { "on", "once", "addListener", "prependListener", "prependOnceListener" };
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED || !uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "process"))
+        return false;
+    for (size_t i = 0; i < countof(names); i++)
+        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, names[i]))
+            return true;
+    return false;
+}
+
 /// The value under a constant name. The prototype of a function stands for the function: both lead to the same
 /// `constructor`. A method that takes a language and is called by `call`, `apply` or `bind` can get any, and so can
 /// whatever is read as `Intl` from an object that the reader does not know. An array of types that is asked whether it has one
@@ -983,8 +995,9 @@ static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
     if (object.kind == USES_LIST && uses_atom_is(reader->ctx, name, "forEach"))
         return (UsesValue){ USES_FOR_EACH, object.index };
     if (name == reader->atoms[USES_CALL] || name == reader->atoms[USES_APPLY] || name == reader->atoms[USES_BIND]) {
-        if (uses_method_of(reader, object) >= 0)
+        if (uses_method_of(reader, object) >= 0 || (object.kind == USES_PATH && uses_is_supported_locales_of(reader, object.index)))
             uses_note_locale(reader, uses_other());
+        reader->listens_to_any_event |= uses_listens_to_process(reader, object);
         if (uses_is_unknown_member(object)) {
             reader->calls_unknown_member = true;
             uses_note_first(&reader->unknown_member_at, reader->here);
@@ -1239,18 +1252,6 @@ static bool uses_stores_types(const UsesReader *reader, UsesValue function, int 
 /// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
 /// them. A list that is asked for as a language is read and not kept. A function about which nothing is known yet may
 /// become one that takes a language, and a list that has got away cannot come back.
-/// `process.on` and its kin.
-static bool uses_listens_to_process(const UsesReader *reader, UsesValue function)
-{
-    static const char *const names[] = { "on", "once", "addListener", "prependListener", "prependOnceListener" };
-    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED || !uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "process"))
-        return false;
-    for (size_t i = 0; i < countof(names); i++)
-        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, names[i]))
-            return true;
-    return false;
-}
-
 /// `process.on(name, …)` can listen for any event. `process.on("message", (message, handle) => …)`: the parent may send a
 /// socket or a server with the message. A listener that takes no second argument does not ask for it. Counts as a read of
 /// `process.channel.handle`, which no object has.

@@ -82,3 +82,8 @@ message-by-spread-arguments	t86.ts	tells.ts	-	red:same	P2
 message-by-handed-on-arguments	t87.ts	tells.ts	-	red:same	P2
 global-object-for-a-function-of-a-namespace	t88.ts	-	-	same	-
 message-out-of-a-namespace	t89.ts	tells.ts	-	same	-
+server-in-a-wrapper	t91.ts	-	-	same	-
+worker-in-a-wrapper	t92.ts	-	-	same	-
+module-in-a-wrapper	t93.js	-	-	same	-
+function-in-a-wrapper	t94.js	-	-	same	-
+language-in-a-wrapper	t95.js	-	-	red:same	P3
