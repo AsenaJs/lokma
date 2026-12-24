@@ -1621,6 +1621,10 @@ impl<const SSL: bool> NewServer<SSL> {
         // --- 7. Development-only routes ---
         if self.development.is_development() {
             app.route(Some(Method::GET), b"/bun:info", self, |this, req, resp| {
+                if crate::cli::lokma_start::is_cut() {
+                    let is_unix = this.config.get().address.is_unix();
+                    return crate::cli::lokma_start::answer_without_bun_info(is_unix, req, resp);
+                }
                 if is_removed(Feature::BunInfo) {
                     return req.set_yield(true);
                 }

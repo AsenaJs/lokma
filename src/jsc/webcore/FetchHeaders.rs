@@ -379,6 +379,14 @@ impl HeadersInit {
         init: JsLocal<'a, JSObject>,
         string_type: StringType,
     ) -> JsResult<Self> {
+        cx.in_own_scope(|cx| Self::convert_in_scope(cx, init, string_type))
+    }
+
+    fn convert_in_scope<'a>(
+        cx: &mut JsScope<'a>,
+        init: JsLocal<'a, JSObject>,
+        string_type: StringType,
+    ) -> JsResult<Self> {
         let mut pairs = ConvertedPairs::new();
         let mut push = |pair: Option<Pair>| {
             pairs.try_reserve(1).map_err(|_| AllocError)?;

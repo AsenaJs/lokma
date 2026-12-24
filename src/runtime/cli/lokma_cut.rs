@@ -15,8 +15,8 @@ use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
 use lokma_cut::{
-    Kept, Needs, Order, Rules, Tables, Words, bytes_of_languages, compact, cut, identifiers, mark_features,
-    modules_in_doubt, words_to_keep,
+    Kept, Needs, Order, Rules, Tables, Words, bytes_of_languages, compact, cut, identifiers,
+    mark_features, modules_in_doubt, words_to_keep,
 };
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
@@ -83,11 +83,19 @@ fn make_runtime(
             let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
+            if let Some(name) = &needs.of_command_line {
+                return Err(format!(
+                    "the program uses {name}, which needs the command line of Bun"
+                ));
+            }
             tell_modules_in_doubt(&rules, &tables, &needs);
             tell_every_language(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             tell_unread_options(&rules, &kept, &needs.unread_options);
-            tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
+            tell_tls_of_options(
+                &needs.unread_options,
+                needs.bytes_of_unread_tls(&rules, &tables),
+            );
             let texts = rules
                 .texts(&kept)
                 .map(|(name, text)| match rules.has_bytecode() {

@@ -873,7 +873,7 @@ fn read_program(
             }
         }
     }
-    if words.finish_beside_command_line().map_or(true, |needs| needs.asks_for_languages()) {
+    if words.finish().map_or(true, |needs| needs.asks_for_languages()) {
         program.add(ProgramUse::Languages);
     }
     program

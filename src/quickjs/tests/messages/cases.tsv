@@ -701,6 +701,7 @@ Uint8Array.of.call(1, 1)	TypeError: TypedArray.of requires |this| to be a constr
 Uint8Array.from.call(Array, [1])	TypeError: Receiver should be a typed array view
 Uint8Array.from.call(function () { return new Uint8Array(0) }, [1])	TypeError: TypedArray.from constructed typed array of insufficient length
 { class U extends Uint8Array { static get [Symbol.species]() { return function () { return new Uint8Array(0) } } }; new U(2).map(x => x) }	TypeError: TypedArray.prototype.slice constructed typed array of insufficient length
+{ class T extends Int32Array {}; const a = new T(2); a.constructor = { [Symbol.species]: 1 }; a.map(x => x) }	TypeError: species is not a constructor
 { class A extends Array { static get [Symbol.species]() { return 1 } }; new A(2).map(x => x) }	TypeError: Species construction did not get a valid constructor
 { class P extends Promise { static get [Symbol.species]() { return 1 } }; P.resolve().then() }	TypeError: |this|.constructor[Symbol.species] is not a constructor
 { class A extends Array { static get [Symbol.species]() { return {} } }; new A(2).map(x => x) }	TypeError: Species construction did not get a valid constructor

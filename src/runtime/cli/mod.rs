@@ -1975,6 +1975,9 @@ To create a project with the official Next.js scaffolding tool, run
     #[inline(never)]
     fn print_command_help(cmd: Tag, show_all_flags: bool) {
         let _help = bun_core::lokma_name::help_text();
+        if cmd == Tag::UpgradeCommand {
+            return super::lokma_commands::print_help_of_upgrade();
+        }
         // the output of --help uses the following syntax highlighting
         // template: <b>Usage<r>: <b><green>bun <command><r> <cyan>[flags]<r> <blue>[arguments]<r>
         // use [foo] for multiple arguments or flags for foo.
@@ -2153,9 +2156,6 @@ Learn more: <magenta>https://bun.com/docs/cli/bun-create<r>
 "
                 );
                 Output::flush();
-            }
-            Tag::UpgradeCommand if !bun_core::lokma_name::is_called_bun() => {
-                super::lokma_commands::print_help_of_upgrade();
             }
             Tag::UpgradeCommand => {
                 let (latest, switch_desc, switch_flag): (&str, &str, &str) =

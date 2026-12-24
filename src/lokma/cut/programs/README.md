@@ -1,0 +1,25 @@
+# The programs that prove the cut
+
+Each of these small programs tries one way into a part that `conditions.txt` can leave out. Run them after every change of a condition, and on every binary that is to be released:
+
+```sh
+. $LOKMA/tools/env.sh
+python3 src/lokma/cut/programs/run.py <lokma binary> --mark
+```
+
+One folder for each part of the table of conditions, `A/` to `E/`. In it the programs, as small as they are, and `cases.tsv` with one line for each case, separated by tabs:
+
+| Column | Content |
+|---|---|
+| name | short, only once in the part |
+| program | the file that is built, in the folder |
+| driver | `-`: the built program is started alone. Otherwise a script that the stock `bun` runs, with the path of the built program as its first argument |
+| line | the line of `conditions.txt` in 75d2a62484e that it is about, `-` for a way that no line decides |
+| expected | `same`: the same output and exit code as the program on the stock `bun`. `error`: the named error with its `--keep`, a known limit. `red`: a fault of today that is to be repaired |
+| finding | `P1`, `P2`, `P3` or `-` |
+
+Rules for a case: it ends by itself within ten seconds, needs no network but its own server on a free port, no terminal and no browser, prints nothing that changes from run to run (times, ports, addresses), and a program that starts itself again counts and stops at three. No path of a computer in it, no name of a person, no code comment: the set goes into the public repository. Names of modules that must not exist begin with an underscore. Nothing compiled is kept here, the runner builds into `/tmp/lokma-read/` and deletes at once.
+
+**The name of a file counts as words of the program**, because the bundle carries it as a comment: `ipc-listen.ts` kept the part for IPC and looked green. So programs and the files they import have names that say nothing: `c01.ts`, `c02.ts`. What a case is about stands in the column `name`.
+
+**Addresses:** a program with `sql`, `Bun.SQL` or Redis sets an address of its own that leads to a server of the case or nowhere. Without one it goes to the default address and reaches the databases of whoever runs it.

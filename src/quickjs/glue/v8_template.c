@@ -397,6 +397,10 @@ static JSValue v8_accessor_call(JSContext *caller, JSValueConst callee, JSValueC
     lk_pool_drain(runtime, pool);
     lk_settle(runtime, pool);
     runtime->depth--;
+    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(ctx, &stack_frame)) {
+        JS_FreeValue(ctx, result);
+        return JS_EXCEPTION;
+    }
     return result;
 }
 
@@ -694,6 +698,10 @@ static JSValue v8_function_call(JSContext *caller, JSValueConst callee, JSValueC
     lk_pool_drain(runtime, pool);
     lk_settle(runtime, pool);
     runtime->depth--;
+    if (unlikely(runtime->after_call != NULL) && !lk_after_call_run(ctx, &stack_frame)) {
+        JS_FreeValue(ctx, result);
+        return JS_EXCEPTION;
+    }
     return result;
 }
 

@@ -1,0 +1,7 @@
+name	program	driver	line	expected	finding	flags
+flags-smol	b60.ts	-	31	same	-	--compile-exec-argv=--smol
+flags-bunfig	b61.ts	-	40	same	-	--compile-autoload-bunfig
+flags-hot	b62.ts	-	49	error	-	--compile-exec-argv=--hot
+flags-sourcemap	b63.ts	-	62	same	-	--sourcemap
+flags-code-from-disk	b64.ts	-	39	same	-	--keep=build:transpiler
+flags-html-from-disk	b65.ts	-	45	red	P3	--keep=build:transpiler

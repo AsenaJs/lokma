@@ -22,6 +22,22 @@ static void is_empty_before_the_first_match(void)
     CHECK(holds("is('', '', '', '', '', '', '') && RegExp.$9 === '' && RegExp.multiline === false"));
 }
 
+static void counts_more_groups_than_a_byte_holds(void)
+{
+    setup();
+    js("globalThis.groups = (count, open, flags) => new RegExp(Array.from({ length: count }, (_, i) => `${open(i)}w${i};)`).join('|'), flags)");
+    CHECK(holds("(m => m.length === 301 && m[300] === 'w299;' && m[299] === undefined && m.groups.g299 === 'w299;')"
+                "(groups(300, i => `(?<g${i}>`, '').exec('w299;'))"));
+    CHECK(holds("new RegExp('(a)'.repeat(300) + '\\\\300').exec('a'.repeat(301)).length === 301"));
+    CHECK(holds("new RegExp('(a)'.repeat(300) + '\\\\300').exec('a'.repeat(300)) === null"));
+    CHECK(holds("(m => m.length === 16001 && m[16000] === 'w15999;' && m[1] === undefined)"
+                "(new RegExp(`(?:${groups(16000, () => '(', '').source})+x`).exec('w0;w15999;x'))"));
+    CHECK(holds("/(?:(?<y>\\d{4})-|(?<y>x))\\k<y>/.exec('2020-2020')[0] === '2020-2020'"));
+    CHECK(holds("'aBAb'.replace(/(b)(a)/gi, '$2$1') === 'aABb' && 'x-y'.split(/(-)/).join() === 'x,-,y'"));
+    CHECK(holds("/(?:(a)|b)*/.exec('ab').join() === 'ab,' && /(?<=(\\d))x\\1/.exec('1x1').index === 1"));
+    CHECK(holds("textOf(() => new RegExp('()'.repeat(70000))).startsWith('SyntaxError')"));
+}
+
 static void shows_the_last_successful_match(void)
 {
     setup();
@@ -93,6 +109,7 @@ static void each_realm_has_its_own(void)
 
 RUN_TESTS(
     { "is empty before the first match", is_empty_before_the_first_match },
+    { "counts more groups than a byte holds", counts_more_groups_than_a_byte_holds },
     { "shows the last successful match", shows_the_last_successful_match },
     { "follows the string methods", follows_the_string_methods },
     { "input and multiline can be assigned", input_and_multiline_can_be_assigned },

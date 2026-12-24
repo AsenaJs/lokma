@@ -304,11 +304,23 @@ impl<'c> Layout<'c> {
             let is_left_out = |address| {
                 let section = tables.section_at(address);
                 section.is_some_and(|section| {
-                    let is_code = *tables.outputs[tables.sections[section].output as usize] == *b".text";
+                    let is_code =
+                        *tables.outputs[tables.sections[section].output as usize] == *b".text";
                     is_code && !layout.stays(section)
                 })
             };
             layout.dynamic = DynamicTables::plan(image, is_left_out)?;
+            if let Some(tables) = &layout.dynamic {
+                let lies_behind = |section: &&SectionHeader| {
+                    section.is_loaded()
+                        && section.size > 0
+                        && (tables.old_end..data.address).contains(&section.address)
+                        && *section.name != *TRIM_TABLE
+                };
+                if image.sections.iter().any(|section| lies_behind(&section)) {
+                    return Err(Error::Damaged("something lies behind the dynamic tables"));
+                }
+            }
         }
         let wanted = layout.wanted_stubs(image, tables);
         let stubs = layout.collect_data(tables, &wanted);
@@ -460,7 +472,9 @@ impl<'c> Layout<'c> {
         let mut parts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
         let mut part_of = |data: &mut Vec<u8>, target| {
             let part = choice.rules.part_of(choice.kept, target);
-            *parts.entry(part).or_insert_with_key(|part| add_text(data, part))
+            *parts
+                .entry(part)
+                .or_insert_with_key(|part| add_text(data, part))
         };
         for &target in &wanted.addresses {
             let (throws, name) = match choice.rules.name_of(target) {
@@ -961,7 +975,9 @@ impl<'c> Layout<'c> {
             }
             let address = u64_at(file, at + 8)?;
             let mut found = places.iter().filter(|(place, _)| place.contains(&address));
-            let number = found.next().map_or(NO_SECTION_OF_ITS_OWN, |&(_, number)| number);
+            let number = found
+                .next()
+                .map_or(NO_SECTION_OF_ITS_OWN, |&(_, number)| number);
             put(file, at + 6, number.to_le_bytes());
         }
         Ok(())
@@ -1140,7 +1156,7 @@ pub(crate) mod tests {
             (".text", 1, 6, CODE, 0x1040, 0x40),
             (".data", 1, 3, WRITABLE, 0x1080, 0x10),
             (".comment", 1, 0, 0, 0x2000, 8),
-            (".shstrtab", elf::STRING_TABLE, 0, 0, 0x2010, 0x80),
+            (".shstrtab", elf::STRING_TABLE, 0, 0, 0x2010, 0x100),
         ];
         for &(name, kind, flags, address, offset, size) in extra.iter().chain(&others) {
             let header = SectionHeader {
@@ -1455,6 +1471,90 @@ pub(crate) mod tests {
         assert_eq!(u64_at(&result, 0x508), Ok(image.entry));
     }
 
+    /// [`runtime`] with all tables of the dynamic linker, that export both functions, and with `behind` after the last.
+    fn runtime_with_every_table(behind: &str) -> (Vec<u8>, Tables) {
+        const WRITABLE_HEADER: usize = 64 + 2 * elf::PROGRAM_HEADER_BYTES;
+        let at = |offset: u64, size: u64| (BASE + offset, offset, size);
+        let tables = [
+            (".dynsym", 11, at(0x200, 72)),
+            (".gnu.version", 0x6FFF_FFFF, at(0x248, 6)),
+            (".gnu.version_d", 0x6FFF_FFFD, at(0x250, 28)),
+            (".gnu.version_r", 0x6FFF_FFFE, at(0x270, 32)),
+            (".gnu.hash", 0x6FFF_FFF6, at(0x290, 0x20)),
+            (".hash", 5, at(0x2B0, 0x20)),
+            (".dynstr", 3, at(0x2D0, 6)),
+            (".rela.dyn", 4, at(0x2D8, 24)),
+            (".rela.plt", 4, at(0x2F0, 0)),
+            (behind, 1, at(0x2F0, 8)),
+            (".dynamic", 6, (WRITABLE + 0x10, 0x1090, 32)),
+        ];
+        let headers = tables
+            .map(|(name, kind, (address, offset, size))| (name, kind, 2, address, offset, size));
+        let (mut file, tables) = runtime_with(&headers);
+        for (index, name, value) in [(1, 1_u32, CODE), (2, 3, CODE + 0x20)] {
+            let at = 0x200 + index * SYMBOL_BYTES;
+            put(&mut file, at, name.to_le_bytes());
+            put(&mut file, at + 6, 6_u16.to_le_bytes());
+            put(&mut file, at + 8, value.to_le_bytes());
+        }
+        for (at, value) in [
+            (0x25C, 20_u32),
+            (0x264, 1),
+            (0x274, 1),
+            (0x278, 16),
+            (0x288, 1),
+            (0x294, 1),
+        ] {
+            put(&mut file, at, value.to_le_bytes());
+        }
+        file[0x2D0..0x2D6].copy_from_slice(b"\0a\0bb\0");
+        put(&mut file, 0x2D8, WRITABLE.to_le_bytes());
+        put(&mut file, 0x2E0, u64::from(RELATIVE).to_le_bytes());
+        put(&mut file, 0x2E8, CODE.to_le_bytes());
+        for (at, value) in [
+            (0x1090, 5),
+            (0x1098, BASE + 0x2D0),
+            (0x10A0, 10),
+            (0x10A8, 6),
+            (WRITABLE_HEADER + 32, 0x30),
+            (WRITABLE_HEADER + 40, 0x30),
+        ] {
+            put(&mut file, at, value.to_le_bytes());
+        }
+        (file, tables)
+    }
+
+    #[test]
+    fn a_name_that_leads_nowhere_leaves_every_table() {
+        let cut_with = |behind| {
+            let (file, tables) = runtime_with_every_table(behind);
+            let stubs = Stubs {
+                call: 2,
+                throw: 2,
+                nothing: 2,
+                data: 1,
+            };
+            let rules = Rules::of(
+                &[0, 0, flag::ROOT | flag::EXPLICIT, 0, flag::ROOT],
+                &[],
+                stubs,
+            );
+            let kept = rules.keep(&tables, []);
+            cut(&file, &tables, &rules, &kept, &[], Order::AsLinked)
+        };
+        let result = cut_with(".bun_trim").unwrap();
+        let image = Image::read(&result).unwrap();
+        let bytes_of = |name: &[u8]| image.bytes_of(image.section(name).unwrap()).unwrap();
+        assert_eq!(bytes_of(b".dynsym").len(), 2 * SYMBOL_BYTES);
+        assert_eq!(bytes_of(b".dynstr"), b"\0a\0");
+        assert_eq!(bytes_of(b".rela.dyn").len(), 24);
+        let dynamic = bytes_of(b".dynamic");
+        let names = image.section(b".dynstr").unwrap().address;
+        assert_eq!(u64_at(dynamic, 8), Ok(names));
+        assert_eq!(u64_at(dynamic, 24), Ok(3));
+        assert!(matches!(cut_with(".strange"), Err(Error::Damaged(_))));
+    }
+
     #[test]
     fn a_dynamic_table_in_a_part_that_moves_is_an_error() {
         for (name, size) in [
@@ -1474,7 +1574,11 @@ pub(crate) mod tests {
     #[test]
     fn a_symbol_stays_defined_when_its_section_has_an_old_number() {
         let (mut file, tables) = runtime_with_dynamic_tables();
-        put(&mut file, 0x200 + 4 * SYMBOL_BYTES + 6, 40_u16.to_le_bytes());
+        put(
+            &mut file,
+            0x200 + 4 * SYMBOL_BYTES + 6,
+            40_u16.to_le_bytes(),
+        );
         let result = compact(&file, &tables, Order::AsLinked).unwrap();
         let image = Image::read(&result).unwrap();
         let number = u16_at(&result, 0x200 + 4 * SYMBOL_BYTES + 6).unwrap();

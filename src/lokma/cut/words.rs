@@ -19,13 +19,12 @@ pub struct Words {
     loads_by_computed_name: bool,
     unread_options: Vec<Box<[u8]>>,
     reason_to_keep_all: Option<String>,
-    /// The first of its names that need the command line of Bun, as a reason to keep everything.
-    needs_command_line: Option<String>,
     /// The program can ask for any language.
     takes_any_language: bool,
     /// Where it was first seen to, as file and line.
     any_language_place: Option<String>,
     keeps_every_language: bool,
+    of_command_line: Option<String>,
 }
 
 /// What a program uses of the runtime.
@@ -40,6 +39,8 @@ pub struct Needs {
     /// Every language stays because of the program and not because of `--keep`. With the place in the program where it
     /// asks for one that is only known at run time, or empty.
     pub language_from_program: Option<String>,
+    /// What the program uses of the command line of Bun, such as `Bun.build`. A runtime of its own cannot have that.
+    pub of_command_line: Option<String>,
 }
 
 impl Needs {
@@ -124,16 +125,15 @@ impl Words {
     pub fn note_place(&mut self, kind: u32, name: &[u8], file: &[u8], line: u32) {
         if kind == 10 && name.is_empty() {
             let file = String::from_utf8_lossy(file);
-            self.any_language_place.get_or_insert_with(|| format!("{file}:{line}"));
+            self.any_language_place
+                .get_or_insert_with(|| format!("{file}:{line}"));
         }
     }
 
     /// A use that the reader of the bytecode reports. `kind` is an `LkUseKind` of `src/quickjs/uses.h`, in the order there.
     pub fn note(&mut self, kind: u32, name: &[u8]) {
-        if matches!(kind, 0 | 2 | 7) && NEEDS_COMMAND_LINE.contains(&name) {
-            let name = String::from_utf8_lossy(name);
-            let reason = format!("it uses {name}, which needs the command line of Bun");
-            self.needs_command_line.get_or_insert(reason);
+        if matches!(kind, 0 | 2 | 7) {
+            self.note_command_line(name);
         }
         match kind {
             0 => self.add_path(name, false),
@@ -153,12 +153,19 @@ impl Words {
         }
     }
 
+    fn note_command_line(&mut self, name: &[u8]) {
+        if NEEDS_COMMAND_LINE.contains(&name) {
+            let name = || String::from_utf8_lossy(name).into_owned();
+            self.of_command_line.get_or_insert_with(name);
+        }
+    }
+
     /// Every word of the program, or why it can use everything.
     ///
     /// Code that is made from text (`eval`, `Function`) can name what a text of the program says as code would
     /// (`code_text.rs`). A module whose name is only known at run time can be each one that a text names with its prefix.
     pub fn finish(mut self) -> Result<Needs, String> {
-        if let Some(reason) = self.reason_to_keep_all.take().or(self.needs_command_line.take()) {
+        if let Some(reason) = self.reason_to_keep_all.take() {
             return Err(reason);
         }
         let texts = core::mem::take(&mut self.texts);
@@ -220,15 +227,10 @@ impl Words {
             words: self.words,
             names_without_prefix,
             unread_options: self.unread_options,
-            language_from_program: from_program.then(|| self.any_language_place.unwrap_or_default()),
+            language_from_program: from_program
+                .then(|| self.any_language_place.unwrap_or_default()),
+            of_command_line: self.of_command_line,
         })
-    }
-
-    /// The same for a runtime that has the command line of Bun where the program needs it. What needs it asks for no language
-    /// by itself.
-    pub fn finish_beside_command_line(mut self) -> Result<Needs, String> {
-        self.needs_command_line = None;
-        self.finish()
     }
 
     fn add_language(&mut self, tag: &[u8]) {
@@ -250,7 +252,12 @@ impl Words {
     /// language can need.
     fn add_languages(&mut self, texts: &[Box<[u8]>]) {
         let is_function = |name: &[u8]| languages::FUNCTIONS.contains(&name);
-        if self.runs_text && texts.iter().flat_map(|text| identifiers(text)).any(is_function) {
+        if self.runs_text
+            && texts
+                .iter()
+                .flat_map(|text| identifiers(text))
+                .any(is_function)
+        {
             self.take_any_language();
         }
         let names = |name: &[u8]| self.has_one_of(&[&[b"q:", name].concat()]);
@@ -264,7 +271,11 @@ impl Words {
         if takes_language && needs_english {
             self.words.push(languages::ENGLISH.to_vec());
         }
-        if self.words.iter().any(|word| word.starts_with(languages::PREFIX)) {
+        if self
+            .words
+            .iter()
+            .any(|word| word.starts_with(languages::PREFIX))
+        {
             self.words.push(languages::ANY.to_vec());
         }
     }
@@ -327,7 +338,10 @@ impl Words {
             }
             for module in code_text::loads(text, has_require) {
                 match module {
-                    Some(name) => self.add_module(name),
+                    Some(name) => {
+                        self.note_command_line(name);
+                        self.add_module(name);
+                    }
                     None => self.loads_by_computed_name = true,
                 }
             }
@@ -337,7 +351,10 @@ impl Words {
             for text in texts {
                 for member in code_text::members(text, holder) {
                     match member {
-                        Some(name) => self.add_member(holder, name),
+                        Some(name) => {
+                            self.note_command_line(&[holder, b".", name].concat());
+                            self.add_member(holder, name);
+                        }
                         None => is_whole = true,
                     }
                 }
@@ -670,18 +687,24 @@ mod tests {
     }
 
     #[test]
-    fn what_needs_the_command_line_keeps_the_whole_runtime() {
-        let result = |kind, name: &str| {
-            let mut words = Words::default();
-            words.note(kind, name.as_bytes());
-            words.finish().map(|_| ())
-        };
-        for (kind, name) in [(PATH, "Bun.build"), (CALL, "Bun.build"), (MODULE, "bun:test")] {
-            let reason = result(kind, name).unwrap_err();
-            assert!(reason.contains(name), "{reason}");
+    fn what_needs_the_command_line_is_told() {
+        let of = |uses: &[(u32, &str)]| needs(uses).of_command_line;
+        let code = (TEXT, "return Bun.build");
+        for uses in [
+            &[(PATH, "Bun.build")][..],
+            &[(CALL, "Bun.build")],
+            &[(RUNS_TEXT, "Function"), code],
+        ] {
+            assert_eq!(of(uses).as_deref(), Some("Bun.build"));
         }
-        for (kind, name) in [(PATH, "Bun.buildings"), (TEXT, "bun:test"), (ALL_OF, "Bun")] {
-            assert!(result(kind, name).is_ok(), "{name}");
+        assert_eq!(of(&[(MODULE, "bun:test")]).as_deref(), Some("bun:test"));
+        for one in [
+            (PATH, "Bun.buildings"),
+            (TEXT, "bun:test"),
+            code,
+            (ALL_OF, "Bun"),
+        ] {
+            assert_eq!(of(&[one]), None, "{}", one.1);
         }
     }
 
@@ -967,7 +990,9 @@ mod tests {
             words.add(b"q:", name.as_bytes());
         }
         let words = words.finish().unwrap().words;
-        let words = words.into_iter().map(|word| String::from_utf8(word).unwrap());
+        let words = words
+            .into_iter()
+            .map(|word| String::from_utf8(word).unwrap());
         let mut words: Vec<_> = words.filter(|word| word.starts_with("locale:")).collect();
         words.sort();
         words.dedup();
@@ -991,7 +1016,10 @@ mod tests {
             ("zh-Hant-TW", &["locale:any", "locale:zh"]),
             ("yue", &["locale:any", "locale:yue", "locale:zh"]),
             ("hi", &["locale:any", "locale:en", "locale:hi"]),
-            ("nn-NO", &["locale:any", "locale:nb", "locale:nn", "locale:no"]),
+            (
+                "nn-NO",
+                &["locale:any", "locale:nb", "locale:nn", "locale:no"],
+            ),
             ("iw-IL", &["locale:any", "locale:he", "locale:iw"]),
             ("tl", &["locale:any", "locale:fil", "locale:tl"]),
             ("und", &["locale:any", "locale:und"]),
@@ -1021,7 +1049,10 @@ mod tests {
         let code = (TEXT, "return x.toLocaleDateString(l)");
         let any = ["locale:*", "locale:any"];
         assert_eq!(languages_of(&[(RUNS_TEXT, "eval"), code], &[]), any);
-        assert_eq!(languages_of(&[(MODULE, "node:vm"), (TEXT, "Intl")], &[]), any);
+        assert_eq!(
+            languages_of(&[(MODULE, "node:vm"), (TEXT, "Intl")], &[]),
+            any
+        );
         assert!(languages_of(&[(MODULE, "node:fs"), code], &[]).is_empty());
         assert!(languages_of(&[(RUNS_TEXT, "eval"), (TEXT, "return 1")], &[]).is_empty());
     }
@@ -1079,22 +1110,11 @@ mod tests {
 
     #[test]
     fn a_program_that_needs_the_command_line_asks_for_no_language_by_that() {
-        let words = |uses: &[(u32, &str)]| {
-            let mut words = Words::default();
-            for (kind, name) in uses {
-                words.note(*kind, name.as_bytes());
-            }
-            words
-        };
-        let asks = |uses: &[(u32, &str)]| {
-            let needs = words(uses).finish_beside_command_line();
-            needs.map_or(true, |needs| needs.asks_for_languages())
-        };
         for used in [(CALL, "Bun.build"), (PATH, "Bun.jest"), (MODULE, "bun:test")] {
-            assert!(words(&[used]).finish().is_err(), "{used:?}");
-            assert!(!asks(&[used]), "{used:?}");
-            assert!(asks(&[used, (LOCALE, "de")]), "{used:?}");
-            assert!(asks(&[used, (EVERYTHING, "a reason")]), "{used:?}");
+            let needs = needs(&[used]);
+            assert!(needs.of_command_line.is_some(), "{used:?}");
+            assert!(!needs.asks_for_languages(), "{used:?}");
+            assert!(!languages_of(&[used, (LOCALE, "de")], &[]).is_empty(), "{used:?}");
         }
     }
 

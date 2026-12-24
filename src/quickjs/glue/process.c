@@ -1275,6 +1275,24 @@ static LkValue process_stdin(JSContext *ctx)
     return process_call_builtin(ctx, "getStdinStream", 4, (LkValue[]){ self, descriptor, lk_bool(bun_stdio_tty[0]), LK_NUMBER | (uint32_t)type });
 }
 
+/// Like every function of src/js it has no `prototype` in the stock Bun.
+static LkValue process_next_tick(JSContext *ctx)
+{
+    LkValue made = Bun__Process__createNextTick(ctx);
+    JSValueConst function = lk_decode(made);
+    if (!JS_IsObject(function))
+        return made;
+    JSObject *object = JS_VALUE_GET_OBJ(function);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
+    if (!shape)
+        return made;
+    if (js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE)
+        || JS_DeleteProperty(ctx, function, JS_ATOM_prototype, 0) < 0)
+        return LK_EMPTY;
+    return made;
+}
+
 static LkValue process_pid(JSContext *ctx)
 {
     return LK_NUMBER | (uint32_t)getpid();
@@ -1681,7 +1699,7 @@ static const LkLazyProperty process_table[] = {
     PROCESS_VALUE("mainModule", process_main_module),
     PROCESS_VALUE("memoryUsage", process_memory_usage),
     PROCESS_VALUE("moduleLoadList", process_empty_array),
-    PROCESS_VALUE("nextTick", Bun__Process__createNextTick),
+    PROCESS_VALUE("nextTick", process_next_tick),
     PROCESS_FUNCTION("openStdin", 0, bindgen_Process_jsOpenStdin),
     PROCESS_VALUE("pid", process_pid),
     PROCESS_STRING("platform", process_platform),
@@ -1835,11 +1853,20 @@ LkValue createProcessObject(JSContext *ctx)
     return LK_EMPTY;
 }
 
+/// Making it runs no script, so what is pending, as in a thread that is being taken down, waits until it is there, with the
+/// async context that it was thrown in.
 LkValue Bun__Process__object(JSContext *ctx)
 {
+    bool is_pending = JS_HasException(ctx);
+    JSValue async_context = JS_GetExceptionAsyncContext(JS_GetRuntime(ctx));
+    JSValue pending = is_pending ? JS_GetException(ctx) : JS_UNDEFINED;
     LkValue process = process_self(ctx);
     if (process == LK_EMPTY)
         abort();
+    if (is_pending)
+        js_throw_from(ctx, pending, async_context);
+    else
+        JS_FreeValue(ctx, async_context);
     return process;
 }
 
@@ -1883,14 +1910,12 @@ bool Bun__Process__isLooselyEqual(JSContext *ctx, LkValue left, LkValue right)
     return JS_IsEqual(ctx, lk_decode(left), lk_decode(right)) > 0;
 }
 
-/// The numbers are those of `InternalFunction` in src/jsc/process.rs.
+/// The numbers are those of `InternalFunction` in src/jsc/process.rs. LK_EMPTY with an exception if it cannot be made: its
+/// first use runs script, and a thread that is being taken down runs none.
 LkValue Bun__Process__internalFunction(JSContext *ctx, uint8_t which)
 {
     static const char *const names[] = { "createOnWarning", "initializeNextTickQueue" };
-    LkValue function = lk_builtin_function(ctx, names[which]);
-    if (function == LK_EMPTY)
-        abort();
-    return function;
+    return lk_builtin_function(ctx, names[which]);
 }
 
 /// Only the realm that a thread runs its program in drains a queue of ticks.
