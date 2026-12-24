@@ -77,3 +77,4 @@ variables-defined-on-the-global-object	t77.ts	-	-	same	-
 signals-in-three-loops	t82.ts	-	-	same	-
 message-as-a-key-in-a-loop	t83.ts	tells.ts	-	same	-
 message-in-for-each	t84.ts	tells.ts	-	same	-
+message-by-an-iterator-of-its-own	t85.ts	tells.ts	-	red:same	P2

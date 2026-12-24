@@ -23,7 +23,8 @@ typedef enum UsesKind {
 } UsesKind;
 
 /// What is known about a value: its kind, and the number of its text, list, method, function, object or path. `USES_PLAIN` is a
-/// symbol, a number or `undefined`, which as a key names nothing that can be cut, and as a language asks for none.
+/// symbol, a number or `undefined`, which as a key names nothing that can be cut, and as a language asks for none. The
+/// number 1 is `Symbol.iterator`.
 /// `USES_LIST` is an array of constant texts, `USES_METHOD` a method that takes a language, of an object without a path.
 /// `USES_LIST_ITEM` is one of the texts of a list and `USES_OBJECT_KEY` one of the keys of an object, in a loop over it, with the
 /// number of the list or the object. `USES_FOR_EACH` is the method `forEach` of a list.
@@ -168,6 +169,8 @@ typedef struct UsesReader {
     uint32_t key_count;
     uint32_t key_size;
     bool listens_to_any_event;
+    /// The program may put something in the place of what goes through a list: `forEach`, or the iterator of a list.
+    bool replaces_iteration;
     UsesPath *paths;
     uint32_t path_count;
     uint32_t path_size;
@@ -593,6 +596,8 @@ static void uses_let_go(UsesReader *reader, UsesValue value)
         uses_note_locale(reader, uses_other());
     else if (value.kind == USES_LIST || value.kind == USES_FOR_EACH)
         reader->lists[value.index].is_gone = true;
+    else if (value.kind == USES_PLAIN || (value.kind == USES_TEXT && uses_atom_is(reader->ctx, reader->texts[value.index], "forEach")))
+        reader->replaces_iteration |= value.kind == USES_TEXT || value.index == 1;
     else if (value.kind == USES_TEXT && uses_method_named(reader, reader->texts[value.index]) >= 0)
         reader->lets_method_name_go = true;
 }
@@ -631,7 +636,7 @@ static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name)
     }
     reader->paths[index].is_read = true;
     if (name != JS_ATOM_for && name != JS_ATOM_constructor && uses_path_is(reader, uses_path(parent), USES_ROOT, "Symbol"))
-        return uses_plain();
+        return (UsesValue){ USES_PLAIN, uses_atom_is(reader->ctx, name, "iterator") };
     return uses_path(index);
 }
 
@@ -667,6 +672,8 @@ static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
 {
     if (a.kind == b.kind && a.index == b.index)
         return a;
+    if (a.kind == USES_PLAIN && b.kind == USES_PLAIN)
+        return a.index ? a : b;
     if (a.kind == USES_NOTHING)
         return b;
     if (b.kind == USES_NOTHING)
@@ -1050,6 +1057,7 @@ static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue 
         uses_note_field(walk->reader, object, name);
         return;
     }
+    walk->reader->replaces_iteration |= uses_atom_is(walk->reader->ctx, name, "forEach");
     if (object.kind != USES_PATH) {
         uses_let_go(walk->reader, object);
         return;
@@ -1663,6 +1671,8 @@ static bool uses_step(UsesWalk *walk, int position)
         key = uses_pop(walk);
         object = uses_pop(walk);
         uses_let_go(reader, value);
+        if (key.kind == USES_PLAIN)
+            uses_let_go(reader, key);
         if (key.kind == USES_TEXT)
             uses_write(walk, object, reader->texts[key.index], value);
         else if (key.kind != USES_NOTHING && (key.kind != USES_PLAIN || object.kind == USES_LIST))
@@ -1862,6 +1872,8 @@ static bool uses_step(UsesWalk *walk, int position)
             uses_step_by_table(walk, shape, false);
         return true;
     case OP_define_method_computed:
+        if (uses_top(walk, 1)->kind == USES_PLAIN)
+            *uses_top(walk, 1) = uses_plain();
         if (!uses_define(walk, 2))
             uses_step_by_table(walk, shape, false);
         else
@@ -2149,7 +2161,8 @@ static void uses_note_escapes(UsesReader *reader)
 
 /// The program listens under each name of a list or an object. Its texts are reported with all others, so a list that nobody
 /// else can change says nothing new. One that something else can reach, or that code made from text can change, stands for
-/// any event, and so does an object in a program that has the name of a message as a key.
+/// any event, and so does an object in a program that has the name of a message as a key. Nothing is known about any of them
+/// in a program that hands on the prototype of all lists or all objects, or replaces what goes through a list.
 static bool uses_listens_under_unknown_names(const UsesReader *reader)
 {
     static const char *const names[] = { "message", "disconnect", "internalMessage" };
@@ -2157,11 +2170,17 @@ static bool uses_listens_under_unknown_names(const UsesReader *reader)
     for (uint32_t i = 0; i < reader->key_count; i++)
         for (size_t j = 0; j < countof(names); j++)
             has_name |= uses_atom_is(reader->ctx, reader->keys[i], names[j]);
+    bool is_changed = reader->replaces_iteration || reader->text_run_count;
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        UsesValue holder = uses_path(reader->paths[i].parent);
+        is_changed |= reader->paths[i].is_whole && reader->paths[i].name == reader->atoms[USES_PROTOTYPE]
+            && (uses_path_is(reader, holder, USES_ROOT, "Array") || uses_path_is(reader, holder, USES_ROOT, "Object"));
+    }
     bool is_unknown = false;
     for (uint32_t i = 0; i < reader->list_count; i++)
-        is_unknown |= reader->lists[i].names_events && (reader->lists[i].is_gone || reader->text_run_count);
+        is_unknown |= reader->lists[i].names_events && (reader->lists[i].is_gone || is_changed);
     for (uint32_t i = 0; i < reader->object_count; i++)
-        is_unknown |= reader->objects[i].names_events && (reader->objects[i].is_open || reader->text_run_count || has_name);
+        is_unknown |= reader->objects[i].names_events && (reader->objects[i].is_open || is_changed || has_name);
     return is_unknown;
 }
 
