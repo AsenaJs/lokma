@@ -82,6 +82,9 @@ try {
       ) + "\n",
     );
   } else {
+    if (!readFileSync(join(source, "bin", "lokma"), "utf8").startsWith("#!")) {
+      throw new Error("bin/lokma is not the start file: an install in this folder has put a program in its place");
+    }
     add(join(source, "bin", "lokma"), "bin/lokma", 0o755);
     add(join(source, "lib", "find.js"), "lib/find.js");
     add(join(source, "install.js"), "install.js");

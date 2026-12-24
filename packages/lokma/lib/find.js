@@ -45,15 +45,25 @@ function missing(name) {
   );
 }
 
+function mismatch(name, found) {
+  return (
+    `lokma: ${name} is version ${found}, but lokma is version ${version}.\n` +
+    `Install lokma again, so that both have the same version.`
+  );
+}
+
 function find() {
   const name = packages[`${process.platform} ${process.arch}`];
   if (!name) return { problem: unsupported() };
-  let path;
+  let manifest;
   try {
-    path = join(dirname(require.resolve(`${name}/package.json`)), "bin", "lokma");
+    manifest = require.resolve(`${name}/package.json`);
   } catch {
     return { problem: missing(name) };
   }
+  const found = require(manifest).version;
+  if (found !== version) return { problem: mismatch(name, found) };
+  const path = join(dirname(manifest), "bin", "lokma");
   try {
     accessSync(path, constants.X_OK);
   } catch {

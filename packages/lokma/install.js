@@ -2,11 +2,11 @@
 
 const { spawnSync } = require("child_process");
 const { linkSync, renameSync, unlinkSync } = require("fs");
-const { join } = require("path");
+const { basename, dirname, join } = require("path");
 const { find } = require("./lib/find");
 
 function install() {
-  if (process.platform === "win32") return;
+  if (process.platform === "win32" || basename(dirname(__dirname)) !== "node_modules") return;
   if (!/^(npm|bun)[/]/.test(process.env.npm_config_user_agent || "")) return;
   const { path } = find();
   if (!path || spawnSync(path, ["--version"], { stdio: "ignore" }).status !== 0) return;

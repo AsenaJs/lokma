@@ -33,7 +33,7 @@ The program itself comes as an optional dependency for your system (`@lokma/linu
 npm install -g --allow-scripts=lokma lokma
 ```
 
-Without it everything works, but each start takes 20 to 30 ms longer. With Node older than 22.15 (or 23.0 to 23.10), a Node process of about 55 MB also waits beside your program, and a signal to the whole process group (`timeout`, systemd) reaches the program twice. For a server, allow the script. In a project installed with Bun, add `lokma` to `trustedDependencies`.
+Without it the program runs as well, but each start takes 20 to 30 ms longer. With Node older than 22.15 (or 23.0 to 23.10), a Node process of about 55 MB also waits beside your program and passes signals on, not perfectly: a signal to the whole process group (`timeout`, systemd) reaches the program twice, and from a terminal `kill -INT` to that Node process alone does not reach it. For a server, allow the script. In a project installed with Bun, add `lokma` to `trustedDependencies`.
 
 ## Five examples
 
