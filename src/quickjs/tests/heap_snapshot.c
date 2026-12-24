@@ -46,6 +46,17 @@ static void install(void)
     js(reader);
 }
 
+static void names_an_ordinary_object_by_its_constructor(void)
+{
+    install();
+    js("globalThis.Tree = class Tree {}, globalThis.trees = [new Tree, new Tree], globalThis.bare = Object.create(null)");
+    js("globalThis.heap = read()");
+    CHECK(holds("heap.of('Tree').length === 2 && heap.of('Object').length > 2 && shot.nodeClassNames.filter(name => name === 'Tree').length === 1"));
+    CHECK(holds("(() => { const local = new Tree; local.leaf = new class Leaf {}; const { of, reason, reached } = read();"
+                " return local && of('Tree').length === 3 && of('Leaf').length === 1 && !reached.has(of('Leaf')[0]) })()"));
+    CHECK(holds("delete globalThis.trees && delete globalThis.bare && delete globalThis.heap"));
+}
+
 static void has_the_form_of_javascriptcore(void)
 {
     install();
@@ -128,6 +139,7 @@ static void gives_the_native_object(void)
 }
 
 RUN_TESTS({ "has the form of JavaScriptCore", has_the_form_of_javascriptcore },
+    { "names an ordinary object by its constructor", names_an_ordinary_object_by_its_constructor },
     { "counts every snapshot", counts_every_snapshot },
     { "follows what holds a cell", follows_what_holds_a_cell },
     { "tells the roots apart", tells_the_roots_apart },

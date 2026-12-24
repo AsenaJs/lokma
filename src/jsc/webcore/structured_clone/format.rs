@@ -177,6 +177,10 @@ impl Tagged {
             return Self::int32(int);
         }
         if let Some(double) = value.get_double() {
+            let int = double as i32;
+            if f64::from(int).to_bits() == double.to_bits() {
+                return Self::int32(int);
+            }
             return Self::new(tag::DOUBLE, double.to_bits(), 8);
         }
         let tag = if let Some(boolean) = value.get_boolean() {

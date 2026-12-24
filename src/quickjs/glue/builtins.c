@@ -938,12 +938,14 @@ static const BuiltinsHostFunction builtins_host_functions[] = {
 #undef X
 };
 
+/// `$makeErrorWithCode` has no name, so that its frame in a stack is `at unknown`, as in Bun.
 static JSValue builtins_host_function(JSContext *ctx, LkBinding binding)
 {
     const BuiltinsHostFunction *host = &builtins_host_functions[binding - LK_ENGINE_BINDING_COUNT];
     if (!host->function)
         return JS_ThrowTypeError(ctx, "a host function was left out of this executable");
-    return lk_new_host_function(ctx, host->name, host->length, host->function, false);
+    const char *name = binding == LK_BINDING_makeErrorWithCode ? "" : host->name;
+    return lk_new_host_function(ctx, name, host->length, host->function, false);
 }
 
 static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)

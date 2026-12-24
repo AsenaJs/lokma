@@ -9,6 +9,7 @@ LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
 typedef struct HeapSnapshotNode {
     JSGCObjectHeader *cell;
     int inner_references;
+    int stack_references;
     bool is_strong;
     /// Of a realm's global object: the number of the realm's context.
     uint32_t context;
@@ -80,6 +81,32 @@ static void heap_snapshot_add_edge(JSRuntime *rt, JSGCObjectHeader *cell)
     }
     heap->edges[heap->edge_count++] = (HeapSnapshotEdge){ heap->from, to };
     heap->nodes[to].inner_references++;
+}
+
+static void heap_snapshot_count_on_stack(HeapSnapshot *heap, const JSValue *values, int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (JS_VALUE_GET_TAG(values[i]) != JS_TAG_OBJECT)
+            continue;
+        uint32_t at = *heap_snapshot_place(heap, JS_VALUE_GET_PTR(values[i]));
+        if (at)
+            heap->nodes[at].stack_references++;
+    }
+}
+
+/// The arguments and variables of the functions that run. JavaScriptCore's snapshot does not list what the stack alone holds
+/// as a root.
+static void heap_snapshot_walk_stack(JSRuntime *rt, HeapSnapshot *heap)
+{
+    for (const JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
+        if (!JS_IsObject(frame->cur_func) || !js_class_has_bytecode(JS_VALUE_GET_OBJ(frame->cur_func)->class_id))
+            continue;
+        const JSFunctionBytecode *code = JS_VALUE_GET_OBJ(frame->cur_func)->u.func.function_bytecode;
+        if (frame->arg_buf)
+            heap_snapshot_count_on_stack(heap, frame->arg_buf, frame->arg_count);
+        if (frame->var_buf)
+            heap_snapshot_count_on_stack(heap, frame->var_buf, code->var_count);
+    }
 }
 
 static int heap_snapshot_compare_strings(const void *left, const void *right)
@@ -155,12 +182,13 @@ static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
     for (heap->from = 1; heap->from < heap->count; heap->from++)
         mark_children(rt, heap->nodes[heap->from].cell, heap_snapshot_add_edge);
     state->current = NULL;
+    heap_snapshot_walk_stack(rt, heap);
+    heap_snapshot_walk_strings(rt, heap);
     list_for_each(el, &rt->context_list) {
         JSContext *realm = list_entry(el, JSContext, link);
         if (lk_context(realm) && lk_context_host(realm) == realm && JS_IsObject(realm->global_obj))
             heap->nodes[*heap_snapshot_place(heap, JS_VALUE_GET_PTR(realm->global_obj))].context = *heap_snapshot_place(heap, &realm->header);
     }
-    heap_snapshot_walk_strings(rt, heap);
     size_t strong_count;
     LkValue *values = lk_strong_values(rt, &strong_count);
     for (size_t i = 0; i < strong_count; i++)
@@ -212,14 +240,78 @@ enum {
     HEAP_SNAPSHOT_KINDS = JS_GC_OBJ_TYPE_JS_CONTEXT + 1,
 };
 
-/// The classes that share a name share the number of the first. The kinds of cells that are no object come before them,
-/// with `<root>` at the place of the objects.
-static uint32_t heap_snapshot_class(JSRuntime *rt, const JSGCObjectHeader *cell)
+/// The names of constructors that no class has.
+typedef struct HeapSnapshotNames {
+    JSAtom *atoms;
+    uint32_t count;
+    uint32_t capacity;
+    uint32_t last;
+} HeapSnapshotNames;
+
+/// The name of the constructor that the prototypes of an object name, read without running anything.
+static JSAtom heap_snapshot_constructor(JSContext *ctx, const JSObject *object)
 {
+    const JSObject *prototype = object->shape->proto;
+    for (int depth = 0; prototype && depth < 32; depth++, prototype = prototype->shape->proto) {
+        JSProperty *property;
+        JSShapeProperty *shape = find_own_property(&property, (JSObject *)prototype, JS_ATOM_constructor);
+        if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(property->u.value))
+            continue;
+        shape = find_own_property(&property, JS_VALUE_GET_OBJ(property->u.value), JS_ATOM_name);
+        if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_STRING
+            || JS_IsEmptyString(property->u.value))
+            continue;
+        return JS_ValueToAtom(ctx, property->u.value);
+    }
+    return JS_ATOM_NULL;
+}
+
+static uint32_t heap_snapshot_named(JSContext *ctx, HeapSnapshotNames *names, JSAtom name)
+{
+    JSRuntime *rt = ctx->rt;
+    uint32_t known = names->count;
+    if (names->last < known && names->atoms[names->last] == name)
+        known = names->last;
+    for (uint32_t i = 0; known == names->count && i < names->count; i++)
+        if (names->atoms[i] == name)
+            known = i;
+    if (known < names->count) {
+        JS_FreeAtom(ctx, name);
+        names->last = known;
+        return HEAP_SNAPSHOT_KINDS + rt->class_count + 1 + known;
+    }
+    for (int i = 0; i < rt->class_count; i++) {
+        if (rt->class_array[i].class_name != name)
+            continue;
+        JS_FreeAtom(ctx, name);
+        return HEAP_SNAPSHOT_KINDS + i;
+    }
+    if (names->count == names->capacity) {
+        names->capacity = names->capacity ? names->capacity * 2 : 64;
+        names->atoms = realloc(names->atoms, names->capacity * sizeof(*names->atoms));
+        if (!names->atoms)
+            abort();
+    }
+    names->last = names->count;
+    names->atoms[names->count] = name;
+    return HEAP_SNAPSHOT_KINDS + rt->class_count + 1 + names->count++;
+}
+
+/// The classes that share a name share the number of the first. The kinds of cells that are no object come before them,
+/// with `<root>` at the place of the objects, and the names of constructors after them: an ordinary object goes by its own.
+static uint32_t heap_snapshot_class(JSContext *ctx, HeapSnapshotNames *names, const JSGCObjectHeader *cell)
+{
+    JSRuntime *rt = ctx->rt;
     if (JS_GC_TYPE(cell) != JS_GC_OBJ_TYPE_JS_OBJECT)
         return JS_GC_TYPE(cell);
-    uint32_t id = ((const JSObject *)cell)->class_id, first = 0;
-    while (rt->class_array[first].class_name != rt->class_array[id].class_name)
+    const JSObject *object = (const JSObject *)cell;
+    if (object->class_id == JS_CLASS_OBJECT) {
+        JSAtom name = heap_snapshot_constructor(ctx, object);
+        if (name != JS_ATOM_NULL)
+            return heap_snapshot_named(ctx, names, name);
+    }
+    uint32_t first = 0;
+    while (rt->class_array[first].class_name != rt->class_array[object->class_id].class_name)
         first++;
     return HEAP_SNAPSHOT_KINDS + first;
 }
@@ -294,7 +386,7 @@ enum {
 /// Whether something outside of the heap holds the cell.
 static bool heap_snapshot_is_held(const HeapSnapshotNode *node)
 {
-    return JS_REF_COUNT(node->cell) > node->inner_references;
+    return JS_REF_COUNT(node->cell) > node->inner_references + (node->is_strong ? 0 : node->stack_references);
 }
 
 static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSValueConst snapshot)
@@ -313,7 +405,8 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
     size_t node_count = (size_t)heap->count + heap->string_count;
     HeapSnapshotList nodes = heap_snapshot_list(node_count * 7), labels = heap_snapshot_list(heap->count + HEAP_SNAPSHOT_LABEL_COUNT);
     HeapSnapshotList roots = heap_snapshot_list(heap->count * (size_t)3), edges = heap_snapshot_list((heap->edge_count + heap->count + heap->string_edge_count) * 4);
-    HeapSnapshotList classes = heap_snapshot_list(HEAP_SNAPSHOT_KINDS + class_count + 2), edge_types = heap_snapshot_list(2), edge_names = heap_snapshot_list(heap->string_edge_count);
+    HeapSnapshotNames constructors = { 0 };
+    HeapSnapshotList edge_types = heap_snapshot_list(2), edge_names = heap_snapshot_list(heap->string_edge_count);
     for (int i = 0; i < HEAP_SNAPSHOT_LABEL_COUNT; i++)
         heap_snapshot_push(&labels, JS_NewString(ctx, reasons[i]));
     for (int i = 0; i < 5; i++)
@@ -322,14 +415,15 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
     heap_snapshot_push(&nodes, heap_snapshot_address(ctx, NULL));
     for (uint32_t i = 1; i < heap->count; i++) {
         const HeapSnapshotNode *node = &heap->nodes[i];
-        uint32_t class_index = node->context ? HEAP_SNAPSHOT_KINDS + class_count : heap_snapshot_class(rt, node->cell);
+        uint32_t class_index = node->context ? HEAP_SNAPSHOT_KINDS + class_count : heap_snapshot_class(ctx, &constructors, node->cell);
         bool is_protected = node->context && heap_snapshot_is_held(&heap->nodes[node->context]);
         JSValueConst label = heap_snapshot_label(ctx, node->cell);
         bool is_object = class_index >= HEAP_SNAPSHOT_KINDS;
+        bool is_plain = is_object && ((const JSObject *)node->cell)->class_id == JS_CLASS_OBJECT;
         heap_snapshot_push(&nodes, js_int32(i));
         heap_snapshot_push(&nodes, JS_NewInt64(ctx, heap_snapshot_size(node->cell)));
         heap_snapshot_push(&nodes, js_int32(class_index));
-        heap_snapshot_push(&nodes, js_int32(!is_object ? HEAP_SNAPSHOT_IS_INTERNAL : class_index - HEAP_SNAPSHOT_KINDS != JS_CLASS_OBJECT ? HEAP_SNAPSHOT_IS_OBJECT_SUBTYPE : 0));
+        heap_snapshot_push(&nodes, js_int32(!is_object ? HEAP_SNAPSHOT_IS_INTERNAL : !is_plain ? HEAP_SNAPSHOT_IS_OBJECT_SUBTYPE : 0));
         heap_snapshot_push(&nodes, js_int32(JS_IsUndefined(label) ? HEAP_SNAPSHOT_LABEL_NONE : labels.count));
         heap_snapshot_push(&nodes, heap_snapshot_address(ctx, node->cell));
         heap_snapshot_push(&nodes, heap_snapshot_address(ctx, heap_snapshot_native(lk_runtime(ctx), node->cell)));
@@ -351,12 +445,13 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
         heap_snapshot_push(&edges, js_int32(0));
         heap_snapshot_push(&edges, js_int32(0));
     }
+    HeapSnapshotList classes = heap_snapshot_list(HEAP_SNAPSHOT_KINDS + (size_t)class_count + constructors.count + 2);
     for (uint32_t i = 0; i < heap->string_edge_count; i++) {
         const HeapSnapshotString *property = &heap->strings[i];
         if (!i || property->string != heap->strings[i - 1].string) {
             heap_snapshot_push(&nodes, js_int32(property->to));
             heap_snapshot_push(&nodes, js_int32(sizeof(JSString)));
-            heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_KINDS + class_count + 1));
+            heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_KINDS + class_count + 1 + constructors.count));
             heap_snapshot_push(&nodes, js_int32(0));
             heap_snapshot_push(&nodes, js_int32(HEAP_SNAPSHOT_LABEL_NONE));
             heap_snapshot_push(&nodes, heap_snapshot_address(ctx, property->string));
@@ -373,6 +468,11 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
     for (uint32_t i = 0; i < class_count; i++)
         heap_snapshot_push(&classes, JS_AtomToString(ctx, rt->class_array[i].class_name));
     heap_snapshot_push(&classes, JS_NewString(ctx, "GlobalObject"));
+    for (uint32_t i = 0; i < constructors.count; i++) {
+        heap_snapshot_push(&classes, JS_AtomToString(ctx, constructors.atoms[i]));
+        JS_FreeAtom(ctx, constructors.atoms[i]);
+    }
+    free(constructors.atoms);
     heap_snapshot_push(&classes, JS_NewString(ctx, "string"));
     heap_snapshot_push(&edge_types, JS_NewString(ctx, "Internal"));
     heap_snapshot_push(&edge_types, JS_NewString(ctx, "Property"));
@@ -389,8 +489,8 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
 /// The heap in the form of JavaScriptCore's `GCDebugging` snapshot: `nodes` has <number, size, class, flags, label, cell,
 /// native object>, `edges` <from, to, type, data>, `roots` <number, reason, 0>. A cell is a root when it has more
 /// references than the heap holds, as for the collector: a `Strong`, a field of native code or a running function has the
-/// others. The global object of a realm that native code holds is a protected value, as in JavaScriptCore. The numbers
-/// count for one snapshot. The only edges with a name go from an object to a string that one of its properties holds.
+/// others. The global object of a realm that native code holds is a protected value, as in JavaScriptCore. The numbers count
+/// for one snapshot. The only edges with a name go from an object to a string that one of its properties holds.
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
 {
     Bun__Feature__heap_snapshot += 1;

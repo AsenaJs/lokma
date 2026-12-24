@@ -5157,7 +5157,10 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
     if (load->is_done) {
         JS_Throw(ctx, js_dup(load->error));
     } else {
+        bool was_requiring = ctx->evaluates_required;
+        ctx->evaluates_required = true;
         JSValue promise = module_load_evaluate(ctx, load);
+        ctx->evaluates_required = was_requiring;
         JSPromiseStateEnum outcome = JS_IsException(promise) ? JS_PROMISE_REJECTED : JS_PromiseState(ctx, promise);
         if (!JS_IsException(promise))
             js_promise_set_handled(ctx, promise);

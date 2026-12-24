@@ -890,6 +890,8 @@ static LkValue bindgen_atom_string(JSContext *ctx, LkValue v)
     v = bindgen_loose_string(ctx, v);
     if (v == LK_EMPTY)
         return v;
+    if (unlikely(JS_VALUE_GET_STRING(lk_decode(v))->kind == JS_STRING_KIND_EXTERNAL))
+        lk_name_shared_text(ctx, lk_decode(v));
     JSAtom atom = __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(lk_dup(v)), JS_ATOM_TYPE_STRING);
     if (atom == JS_ATOM_NULL) {
         bindgen_throw_out_of_memory(ctx);
@@ -924,10 +926,9 @@ static LkValue bindgen_accept_string(JSContext *ctx, LkValue v, const BindgenCon
 
 static LkStringImpl *bindgen_string_impl(JSContext *ctx, LkValue string)
 {
-    LkStringView view;
-    if (string == LK_EMPTY || !lk_view(ctx, lk_decode(string), &view))
+    if (string == LK_EMPTY)
         return NULL;
-    LkStringImpl *impl = lk_impl_create(view.characters, view.length, view.is_16_bit);
+    LkStringImpl *impl = lk_impl_of(lk_decode(string));
     if (!impl)
         bindgen_throw_out_of_memory(ctx);
     return impl;
@@ -2424,6 +2425,21 @@ void Bun__Bindgen__notifyInitialized(JSContext *ctx, LkValue object, size_t extr
 static bool bindgen_is_over_heap_limit(JSRuntime *rt)
 {
     return rt->malloc_state.malloc_limit && rt->malloc_state.malloc_size > rt->malloc_state.malloc_limit;
+}
+
+size_t Bun__Bindgen__openScope(JSContext *ctx)
+{
+    return lk_scope_open(lk_runtime(ctx));
+}
+
+/// Leaves the exception of a finalizer pending.
+void Bun__Bindgen__closeScope(JSContext *ctx, size_t mark)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    lk_settle(runtime, mark);
+    lk_scope_close(runtime, mark);
+    if (runtime->after_call)
+        lk_after_call_run(ctx);
 }
 
 bool Bun__Bindgen__mayHaveToStop(JSContext *ctx)

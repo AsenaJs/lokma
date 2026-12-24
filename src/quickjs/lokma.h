@@ -99,6 +99,13 @@ typedef struct LkStateSlot {
     const LkStateOps *ops;
 } LkStateSlot;
 
+/// Work that native code leaves for the moment when the native function that runs has returned: its caller gets what the
+/// work throws.
+typedef struct LkAfterCall {
+    struct LkAfterCall *next;
+    void (*run)(JSContext *ctx, struct LkAfterCall *self);
+} LkAfterCall;
+
 typedef struct LkRuntime {
     JSRuntime *rt;
     void *bun_vm;
@@ -117,6 +124,13 @@ typedef struct LkRuntime {
     LkInstance *dead;
     LkInstance *ending;
     LkClass *classes;
+    LkAfterCall *after_call;
+    /// The last long string that native code asked for and what it got, until the outermost scope closes: a text that a
+    /// program sends many times is copied once. `text_impl` is null if there is none.
+    JSString *text;
+    struct LkStringImpl *text_impl;
+    /// What a collection that a program asks for does at its end. Null until an addon is loaded.
+    void (*after_collection)(JSRuntime *rt);
     /// Set for good by lk_context_retire(): until then nobody asks whether the realm of a job is retired.
     bool has_retired_realm;
     LkStateSlot states[LK_UNIT_COUNT];
@@ -413,6 +427,17 @@ void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), voi
 JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
     void (*release)(JSRuntime *rt, void *characters, void *opaque), void *opaque);
 
+/// The same for characters that native code can hold on to as well: `lk_impl_of` gives it the string without a copy.
+/// `release` runs once, when neither the engine nor native code has the string any more, on the thread that drops it.
+JSValue lk_new_shared_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+    void (*release)(void *characters, void *opaque), void *opaque);
+
+/// Leaves `work` for the return of the native function that runs. False if none does or a collection runs: then nobody
+/// would run it. JS thread only.
+bool lk_after_call_add(LkRuntime *runtime, LkAfterCall *work);
+/// Runs what waits, in the order in which it was added. False if one threw, or if an exception was pending before.
+bool lk_after_call_run(JSContext *ctx);
+
 const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
 JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);
 LkInstance *lk_instance_of(JSValueConst v, const LkClass *class_info);
@@ -434,7 +459,29 @@ size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
 
+typedef void StringReleaseExternal(void *context, void *characters, size_t length);
+
+typedef struct StringImplOwner {
+    LkStringImpl impl;
+    union {
+        LkStringImpl *base;
+        struct {
+            void *context;
+            StringReleaseExternal *release;
+        } external;
+        size_t pinned_at;
+    } owner;
+} StringImplOwner;
+
 LkStringImpl *lk_impl_create(const void *characters, size_t length, bool is_16_bit);
+/// The string of native code for `text`, which is a string and no rope: a copy, unless it is one of `lk_new_shared_string`.
+/// Null without memory.
+LkStringImpl *lk_impl_of(JSValueConst text);
+/// Whether `impl` has its characters from `lk_new_shared_string`: they belong to the thread that made it.
+bool lk_impl_is_shared(const LkStringImpl *impl);
+/// Lets the name that native code gets for `text` hold the characters of `lk_new_shared_string`, if `text` is such a string and
+/// no name has its characters yet. Without it a name has a copy. A unit `string` export.
+void lk_name_shared_text(JSContext *ctx, JSValueConst text);
 void lk_impl_ref(LkStringImpl *impl);
 void lk_impl_deref(LkStringImpl *impl);
 JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
