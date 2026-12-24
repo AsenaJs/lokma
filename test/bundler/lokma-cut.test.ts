@@ -127,7 +127,7 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
       "app.ts": `console.log("ENTRY");`,
       "preload.ts": `import { word } from "./word"; const text: string = word; console.log(text);`,
       "word.ts": `export const word = "PRELOAD" as const;`,
-      "bunfig.toml": `preload = ["./preload.ts"]\nlogLevel = "error"\n[console]\ndepth = 5\n[define]\nUNUSED = "1"\n`,
+      "bunfig.toml": `preload = ["./preload.ts"]\nlogLevel = "error"\n[console]\ndepth = 5\n[define]\nUNUSED = "1"\n[install]\nlinker = "isolated"\npublicHoistPattern = ["a*"]\n`,
     };
     const unread = "bunfig.toml is not read at the start, --compile-autoload-bunfig reads it";
 
