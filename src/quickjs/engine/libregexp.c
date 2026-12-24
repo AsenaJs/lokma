@@ -3123,13 +3123,9 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
                 pc += 4;
                 if (val2 >= (uint32_t)s->capture_count)
                     return LRE_RET_BYTECODE_ERROR;
-                CHECK_STACK_SPACE(2 * (val2 - val + 1));
-                while (val <= val2) {
-                    idx = 2 * val;
-                    SAVE_CAPTURE(idx, NULL);
-                    idx = 2 * val + 1;
-                    SAVE_CAPTURE(idx, NULL);
-                    val++;
+                for (idx = 2 * val; idx <= 2 * val2 + 1; idx++) {
+                    if (capture[idx])
+                        SAVE_CAPTURE(idx, NULL);
                 }
             }
             break;
