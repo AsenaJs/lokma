@@ -1,5 +1,11 @@
 #include "harness.h"
 #include "../glue/collation.c"
+
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep)
+{
+    (void)JS_ThrowTypeError(ctx, "%s %s", part, keep);
+    return LK_EMPTY;
+}
 #include "../glue/intl_format.c"
 #include "../glue/intl_object.c"
 

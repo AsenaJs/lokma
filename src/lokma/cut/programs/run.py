@@ -13,6 +13,7 @@ standard output and exit code:
                 its output is not that of the stock `bun`; a limit is named by "was left out of this executable",
                 "--trim removed the feature it needs", "it isn't in this executable", `ERR_FEATURE_REMOVED` or
                 `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in what it prints of one that it caught
+    ends        the same, but the program could not catch it: native code came to the part and ended it with 134
     refused     the build ends because the program needs the command line of Bun; right only where the table says so
     differs     anything else
 
@@ -60,7 +61,8 @@ ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY
 FOLDER_PREFIX = "lokma-cut-"
 REFUSAL = "which needs the command line of Bun"
 MINIFIED = {("B", "module-by-computed-name"): "same", ("D", "inspect"): "differs"}
-EXPECTED = ("same", "error", "refused", "red:same", "red:error")
+EXPECTED = ("same", "error", "ends", "refused", "red:same", "red:error")
+ENDED_BY_CUT = 134
 AT_ONCE = 4
 RUN_SECONDS = 10
 BUILD_SECONDS = 60
@@ -288,7 +290,7 @@ def judge(case, build, cut, stock):
         elif cut.no_end:
             came = "no end"
         elif said and (cut.code != 0 or cut.out != stock.out):
-            came = "error"
+            came = "ends" if cut.code == ENDED_BY_CUT else "error"
             if not any(limit in error for limit in said):
                 line = next(line for line in text.splitlines() if any(limit in line for limit in said))
                 error = first_error(line, b"")
@@ -296,7 +298,7 @@ def judge(case, build, cut, stock):
             came = "same"
         else:
             came = "differs"
-    if came not in ("same", "error", "differs") and came != expected:
+    if came not in ("same", "error", "ends", "differs") and came != expected:
         result = "wrong"
     elif expected.startswith("red:"):
         result = "repaired" if came == expected.removeprefix("red:") else "still red"
