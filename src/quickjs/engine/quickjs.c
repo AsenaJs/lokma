@@ -30646,13 +30646,13 @@ static int js_parse_check_duplicate_parameter(JSParseState *s, JSAtom name)
 {
     /* Check for duplicate parameter names */
     JSFunctionDef *fd = s->cur_func;
-    int i;
+    int i, level = fd->has_parameter_expressions ? ARG_SCOPE_INDEX : 0;
     for (i = 0; i < fd->arg_count; i++) {
         if (fd->args[i].var_name == name)
             goto duplicate;
     }
     for (i = 0; i < fd->var_count; i++) {
-        if (fd->vars[i].var_name == name)
+        if (fd->vars[i].var_name == name && fd->vars[i].scope_level == level)
             goto duplicate;
     }
     return 0;
@@ -47429,28 +47429,28 @@ static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
         args[1] = js_int64(idx);
         k = JS_Call(ctx, cb, ctx->global_obj, 2, args);
         if (JS_IsException(k))
-            goto exception;
+            goto exception_close;
 
         k = js_dup(k);
         prop = JS_GetPropertyValue(ctx, groups, k);
         if (JS_IsException(prop))
-            goto exception;
+            goto exception_close;
 
         if (JS_IsUndefined(prop)) {
             prop = JS_NewArray(ctx);
             if (JS_IsException(prop))
-                goto exception;
+                goto exception_close;
             k = js_dup(k);
             prop = js_dup(prop);
             if (JS_SetPropertyValue(ctx, groups, k, prop,
                                     JS_PROP_C_W_E|JS_PROP_THROW) < 0) {
-                goto exception;
+                goto exception_close;
             }
         }
 
         res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
         if (JS_IsException(res))
-            goto exception;
+            goto exception_close;
         // res is an int64
 
         JS_FreeValue(ctx, prop);
@@ -47465,6 +47465,8 @@ static JSValue js_object_groupBy(JSContext *ctx, JSValueConst this_val,
     JS_FreeValue(ctx, next);
     return groups;
 
+exception_close:
+    JS_IteratorClose(ctx, iter, true);
 exception:
     JS_FreeValue(ctx, prop);
     JS_FreeValue(ctx, k);
@@ -60412,27 +60414,27 @@ static JSValue js_map_groupBy(JSContext *ctx, JSValueConst this_val,
         args[1] = js_int64(idx);
         k = JS_Call(ctx, cb, ctx->global_obj, 2, args);
         if (JS_IsException(k))
-            goto exception;
+            goto exception_close;
 
         prop = js_map_get(ctx, groups, 1, vc(&k), 0);
         if (JS_IsException(prop))
-            goto exception;
+            goto exception_close;
 
         if (JS_IsUndefined(prop)) {
             prop = JS_NewArray(ctx);
             if (JS_IsException(prop))
-                goto exception;
+                goto exception_close;
             args[0] = k;
             args[1] = prop;
             res = js_map_set(ctx, groups, 2, args, 0);
             if (JS_IsException(res))
-                goto exception;
+                goto exception_close;
             JS_FreeValue(ctx, res);
         }
 
         res = js_array_push(ctx, prop, 1, vc(&v), /*unshift*/0);
         if (JS_IsException(res))
-            goto exception;
+            goto exception_close;
         // res is an int64
 
         JS_FreeValue(ctx, prop);
@@ -60447,6 +60449,8 @@ static JSValue js_map_groupBy(JSContext *ctx, JSValueConst this_val,
     JS_FreeValue(ctx, next);
     return groups;
 
+exception_close:
+    JS_IteratorClose(ctx, iter, true);
 exception:
     JS_FreeValue(ctx, prop);
     JS_FreeValue(ctx, k);

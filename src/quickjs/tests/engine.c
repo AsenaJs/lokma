@@ -1712,6 +1712,8 @@ static void an_iterator_that_fails_is_not_closed(void)
                 "  try { use({ [Symbol.iterator]: () => ({ next: () => ({ value: 1, done: false }), return() { closed++; return {} } }) }) } catch { return closed === 1 } })"));
     CHECK(holds("(() => { closed = 0; const inner = () => { let i = 0; return { [Symbol.iterator]() { return this }, next: () => ({ value: i, done: i++ > 1 }), return() { closed++; return {} } } };"
                 "  return [1, 2].values().flatMap(inner).toArray().join() === '0,1,0,1' && closed === 0 && [1].values().flatMap(inner).take(1).toArray().join() === '0' && closed === 1 })()"));
+    CHECK(holds("[Object, Map].every(owner => { closed = 0; try { owner.groupBy({ [Symbol.iterator]: () => ({ next: () => ({ value: 1, done: false }), return() { closed++; return {} } }) }, () => { throw 5 }) }"
+                "  catch (error) { return error === 5 && closed === 1 } })"));
     js("delete globalThis.closed; delete globalThis.users; delete globalThis.fails");
 }
 
@@ -1741,6 +1743,8 @@ static void patterns_and_fields_are_parsed_as_in_bun(void)
                 " 'try {} catch ([b = class { m() {} }, a]) { const a = 1 }', 'function f({ a = class b {} }) { let a }'].every(text => !parses(text))"));
     CHECK(holds("['try {} catch ({ a }) { { let a } }', 'try {} catch ({ a }) { for (let a of []) { let a } }', 'try {} catch { let a }', 'try {} catch ({ a = class b {} }) { let b; { let a } }'].every(parses)"));
     CHECK(holds("Object.keys(new (class { static\n})).join() === 'static' && Object.keys(new (class { static; get\n})).join() === 'static,get' && Object.keys(class { static static }).join() === 'static'"));
+    CHECK(holds("['function f(a = class b {}, b) {}', 'function f(a = class b {}, { b }) {}', '(a = class b {}, b = 1) => {}'].every(parses)"));
+    CHECK(holds("['function f({ b }, b) {}', 'function f(b, { b }) {}', 'function f(b = class b {}, b) {}', '(b, a = class b {}, b) => {}'].every(text => !parses(text))"));
     js("delete globalThis.parses");
 }
 

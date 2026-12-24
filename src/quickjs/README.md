@@ -499,3 +499,5 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0200-a-name-right-after-a-name.patch` | In `(?<a>(?<b>…))` the inner group is counted when a `\k<…>` looks ahead for its group. Test: `engine.c` |
 | `0201-array-from-without-an-iterator.patch` | `Array.from` takes an object whose `Symbol.iterator` is `null` as a list. Test: `engine.c` |
 | `0202-nothing-left-of-a-detached-buffer.patch` | `maxByteLength` of a detached buffer is 0. Test: `engine.c` |
+| `0203-group-by-closes-its-iterator.patch` | `Object.groupBy` and `Map.groupBy` close the iterator when the function throws. Test: `engine.c` |
+| `0204-a-class-in-a-default-value.patch` | A class in a default value can have the name of a parameter that comes after it. Test: `engine.c` |
