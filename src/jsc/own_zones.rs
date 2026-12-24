@@ -1,6 +1,9 @@
 //! Time zones for a system that has no file for them, as in a small container without `/usr/share/zoneinfo`. The files of
 //! the system go first, what is here only answers for a zone that they do not have. The histories are in `bun_intl::history`.
 //!
+//! `set_time_zone_from_env` in `src/runtime/cli/run_command.rs` sets the zone at the start. A compiled program goes by the `TZ` of
+//! its environment and not by one in `.env`, as in the stock Bun.
+//!
 //! An executable whose runtime was cut for its program (`src/lokma/cut`) has them only if the program can ask for a local
 //! time. One that asks all the same says so once on stderr.
 

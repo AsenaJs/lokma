@@ -4,7 +4,7 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, of th
 
 ## Tables
 
-`data/` has zstd frames of text, opened at first use, and `zones.txt`, which is not packed: every program that prints a date needs it, and few of these need the reader of zstd. `generate.ts` writes them from what the stock `bun` of a machine says (`bun src/intl/generate.ts`, with `zdump` and the zone files of the system). The words and patterns in them are those of CLDR, as ICU 79 gives them ([Unicode License v3](https://www.unicode.org/license.txt)).
+`data/` has zstd frames of text, opened at first use, and two tables of zones that are not packed, `zones.txt` and `zone-histories.bin`: every program that prints a date needs them, and few of these need the reader of zstd. `generate.ts` writes them from what the stock `bun` of a machine says (`bun src/intl/generate.ts`, with `zdump` and the zone files of the system). The words and patterns in them are those of CLDR, as ICU 79 gives them ([Unicode License v3](https://www.unicode.org/license.txt)).
 
 English has these:
 
@@ -18,7 +18,7 @@ English has these:
 
 For all languages: `zone-list.zst`, a zone of `Intl.supportedValuesOf("timeZone")`, and `zones.txt`: first the names, `name;summer;long name;summer;short name;summer[;offset]`, each set once, with `=` for a long name that is the same as the first one, then an empty line, then `zone;line of its names`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset.
 
-`zone-histories.zst` has when the clocks of each zone changed, for a system without zone files (`src/jsc/own_zones.rs`). `generate-histories.ts` makes it from `tzdata.zi` of the [IANA time zone database](https://www.iana.org/time-zones), which is in the public domain. Its first line has the version, now 2026f. `history.rs` describes the format. `zones.txt` has to be made first: the table goes by its lines.
+`zone-histories.bin` has when the clocks of each zone changed, for a system without zone files (`src/jsc/own_zones.rs`). `generate-histories.ts` makes it from `tzdata.zi` of the [IANA time zone database](https://www.iana.org/time-zones), which is in the public domain. Its first line has the version, now 2026f. `history.rs` describes the format. `zones.txt` has to be made first: the table goes by its lines.
 
 ## What differs from the stock `bun`
 

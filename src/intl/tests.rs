@@ -4,7 +4,7 @@ use crate::date::{DateOptions, date_parts, date_range, format_date, resolved};
 use crate::names::display_name;
 use crate::number::*;
 use crate::history::{name_of, zone_named};
-use crate::tables::{ENGLISH, KEYS, unpack, zones};
+use crate::tables::{ENGLISH, KEYS, zones};
 use crate::zone::{NAME_LONG, NAME_LONG_OFFSET, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, date_string_zone_name};
 use bun_time_zone::Zone;
 
@@ -731,6 +731,6 @@ fn the_name_of_a_copied_zone_file() {
 
 #[test]
 fn the_histories_say_their_version() {
-    let table = unpack(include_bytes!("data/zone-histories.zst")).unwrap();
+    let table = include_bytes!("data/zone-histories.bin");
     assert!(table.starts_with(b"tzdata 2026f\n"));
 }

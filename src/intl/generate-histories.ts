@@ -1,5 +1,5 @@
 /**
- * Writes `data/zone-histories.zst`, the history of every zone of `data/zones.txt`, for a system without zone files.
+ * Writes `data/zone-histories.bin`, the history of every zone of `data/zones.txt`, for a system without zone files.
  *
  * `bun src/intl/generate-histories.ts [tzdata.zi]`, without an argument from the text of the system. It needs `zic`, which
  * turns that text into zone files. The first line of the table has the version of tzdata. To be run anew with a new version
@@ -89,35 +89,83 @@ const sorted = [...found].sort(
 );
 const places = new Map(sorted.map(([key], place) => [key, place]));
 const rules = [...new Set(sorted.map(([, history]) => history.rule))];
-if (rules.length > 256 || sorted.length > 1 << 15) throw new Error("too many for the format");
+if (sorted.length > 1 << 15) throw new Error("too many for the format");
 
-const heads: number[] = [];
-const kinds: number[] = [];
-const times: number[] = [];
-for (const [, { first, changes, rule }] of sorted) {
-  const code = ({ offset, summer }: Kind) => signed(offset) * 2 + summer;
-  const known = [...new Set([first, ...changes.map(change => change.kind)].map(code))];
-  heads.push(...number(changes.length), rules.indexOf(rule), known.length, ...known.flatMap(number));
-  let last = start;
-  let offset = first.offset;
-  for (const { time, kind } of changes) {
-    kinds.push(known.indexOf(code(kind)));
-    const clock = time + offset;
-    const passed = clock - last;
-    times.push(...number(passed % quarter === 0 ? (passed / quarter) * 2 : passed * 2 + 1));
-    last = clock;
-    offset = kind.offset;
+type Change = { clock: number; shift: number };
+/** All changes of all histories, one history after the other, and where each change stands in there. */
+const all: Change[] = [];
+const seen = new Map<string, number[]>();
+const keyOf = ({ clock, shift }: Change) => `${clock} ${shift}`;
+
+/** A kind of change: by how much the offset grows, and whether it is summer time after it. */
+const codeOf = (before: Kind, after: Kind) => signed(after.offset - before.offset) * 2 + after.summer;
+const changesOf = ({ first, changes }: History): Change[] =>
+  changes.map(({ time, kind }, at) => {
+    const before = at ? changes[at - 1].kind : first;
+    return { clock: time + before.offset, shift: codeOf(before, kind) };
+  });
+
+/** The longest run of changes before this place that is the same as the changes from `at` on. */
+function longest(changes: Change[], at: number): { length: number; from: number } {
+  let best = { length: 0, from: 0 };
+  for (const from of seen.get(keyOf(changes[at])) ?? []) {
+    let length = 1;
+    while (
+      at + length < changes.length &&
+      from + length < all.length &&
+      keyOf(all[from + length]) === keyOf(changes[at + length])
+    )
+      length++;
+    if (length >= best.length) best = { length, from };
   }
+  return best;
 }
+
+type Step = { copied: number; back: number } | { shift: number; passed: number };
+const steps = sorted.map(([, history]) => {
+  const changes = changesOf(history);
+  const found: Step[] = [];
+  let last = start;
+  for (let at = 0; at < changes.length; ) {
+    const { length, from } = longest(changes, at);
+    if (length >= 2) {
+      found.push({ copied: length, back: all.length + at - from });
+      at += length;
+    } else {
+      found.push({ shift: changes[at].shift, passed: changes[at].clock - last });
+      at++;
+    }
+    last = changes[at - 1].clock;
+  }
+  for (const change of changes) {
+    const places = seen.get(keyOf(change)) ?? [];
+    seen.set(keyOf(change), [...places, all.length]);
+    all.push(change);
+  }
+  return found;
+});
+
+const uses = new Map<number, number>();
+for (const step of steps.flat()) if ("shift" in step) uses.set(step.shift, (uses.get(step.shift) ?? 0) + 1);
+const shifts = [...uses].sort(([a, usesA], [b, usesB]) => usesB - usesA || a - b).map(([shift]) => shift);
+const body = [shifts.length, ...shifts].flatMap(number);
+sorted.forEach(([, { first, changes, rule }], place) => {
+  body.push(...number(changes.length), ...number(rules.indexOf(rule)), ...number(signed(first.offset) * 2 + first.summer));
+  for (const step of steps[place]) {
+    if ("copied" in step) body.push(...number(step.copied * 2 + 1), ...number(step.back));
+    else {
+      const { passed } = step;
+      body.push(...number(shifts.indexOf(step.shift) * 2));
+      body.push(...number(passed % quarter === 0 ? (passed / quarter) * 2 : passed * 2 + 1));
+    }
+  }
+});
 const lines = keys.map((key, line) => places.get(key)! | (ownNames.has(names[line]) ? 1 << 15 : 0));
 const table = Buffer.concat([
   Buffer.from(`tzdata ${version}\n${rules.join("\n")}\n\n`, "latin1"),
   Buffer.from(lines.map(line => line & 255)),
   Buffer.from(lines.map(line => line >> 8)),
-  Buffer.from(heads),
-  Buffer.from(kinds),
-  Buffer.from(times),
+  Buffer.from(body),
 ]);
-const frame = Bun.zstdCompressSync(table, { level: 22 });
-await Bun.write(join(data, "zone-histories.zst"), frame);
-console.log(`tzdata ${version}, ${names.length} zones, ${sorted.length} histories, ${table.length} bytes, packed ${frame.length}`);
+await Bun.write(join(data, "zone-histories.bin"), table);
+console.log(`tzdata ${version}, ${names.length} zones, ${sorted.length} histories, ${table.length} bytes`);
