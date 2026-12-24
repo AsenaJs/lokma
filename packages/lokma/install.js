@@ -16,6 +16,7 @@ function install() {
     linkSync(path, next);
     renameSync(next, start);
   } catch {
+  } finally {
     try {
       unlinkSync(next);
     } catch {}
