@@ -190,7 +190,8 @@ class Runner:
         if key not in self.stock_answers:
             source = self.fresh_copy(case, folder)
             prefix = "--compile-exec-argv="
-            given = [word.removeprefix(prefix) for word in shlex.split(case.flags) if word.startswith(prefix)]
+            options = [word.removeprefix(prefix) for word in shlex.split(case.flags) if word.startswith(prefix)]
+            given = [word for option in options for word in shlex.split(option)]
             command = [self.bun, "--no-install", *given, "./" + case.program]
             if case.driver != "-":
                 command = [self.bun, "--no-install", "./" + case.driver, *self.started_by(source, case, given)]
