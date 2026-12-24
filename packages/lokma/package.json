@@ -1,0 +1,44 @@
+{
+  "name": "lokma",
+  "version": "0.1.0",
+  "description": "Very small executables from JavaScript and TypeScript projects. Bun's source tree with quickjs-ng in place of JavaScriptCore.",
+  "keywords": [
+    "lokma",
+    "javascript",
+    "typescript",
+    "runtime",
+    "quickjs",
+    "quickjs-ng",
+    "bundler",
+    "compile",
+    "executable"
+  ],
+  "homepage": "https://github.com/AsenaJs/lokma#readme",
+  "bugs": "https://github.com/AsenaJs/lokma/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AsenaJs/lokma.git",
+    "directory": "packages/lokma"
+  },
+  "license": "MIT",
+  "bin": {
+    "lokma": "bin/lokma"
+  },
+  "files": [
+    "bin/lokma",
+    "lib/find.js",
+    "install.js",
+    "LICENSES.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "postinstall": "node install.js"
+  },
+  "optionalDependencies": {
+    "@lokma/darwin-arm64": "0.1.0",
+    "@lokma/linux-arm64": "0.1.0",
+    "@lokma/linux-x64": "0.1.0"
+  }
+}
