@@ -1903,11 +1903,12 @@ static void a_prototype_of_process_that_throws(void)
 static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
 {
     reset();
-    file("/app/main.js", ESM, "import * as all from 'lazy'; import { eager } from 'lazy'; export { all, eager }; export const has = 'later' in all, names = Object.keys(all).join(), start = log.join(); export const read = () => all.later");
+    file("/app/main.js", ESM, "import * as all from 'lazy'; import { eager } from 'lazy'; export { all, eager }; export const has = 'later' in all, names = Reflect.ownKeys(all).filter(key => typeof key === 'string').join(), start = log.join(); export const read = () => all.later");
     file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
     load("/app/main.js");
     CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
     CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
+    CHECK(holds("Object.keys(ns.all).join() === ns.names && log.join() === 'eager,later'"));
     CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
     CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
     CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && Object.isFrozen(ns.all) === false) && ns.all.later === 2"));
