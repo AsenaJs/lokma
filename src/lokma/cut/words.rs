@@ -13,6 +13,8 @@ pub struct Words {
     /// Each global by its name, and whether more happens with it than a look at its constants.
     globals: BTreeMap<Vec<u8>, bool>,
     texts: Vec<Box<[u8]>>,
+    /// The keys of the objects and classes that the program writes out. It can read them, and use one as a name.
+    keys: Vec<Box<[u8]>>,
     runs_text: bool,
     /// The text runs in the place of the program where it is evaluated, which has a `require`.
     evaluates_in_place: bool,
@@ -152,6 +154,7 @@ impl Words {
             }
             9 => self.unread_options.push(name.into()),
             10 => self.add_language(name),
+            12 => self.keys.push(name.into()),
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
         }
     }
@@ -182,12 +185,18 @@ impl Words {
             true => self.add_loadable(&texts),
             false => Vec::new(),
         };
+        let names_in_objects = self.names_in_objects(&texts);
+        if self.loads_by_computed_name {
+            for name in names_in_objects.iter().filter(|name| has_prefix(name)) {
+                self.add_module(name);
+            }
+        }
         self.runs_text |= self.loads_text_as_module(&texts);
         if self.runs_text && !has_read_code {
             self.add_code(&texts);
         }
         if (self.runs_text || self.loads_by_computed_name)
-            && texts.iter().any(|text| is_add_on(text))
+            && texts.iter().chain(&names_in_objects).any(|text| is_add_on(text))
         {
             self.add(b"p:", b"process.dlopen");
         }
@@ -212,7 +221,10 @@ impl Words {
                 self.add(b"g:", name);
             }
         }
-        if self.has_one_of(&LISTENS) && self.names_a_channel_event(&texts) {
+        let is_event = |name: &Box<[u8]>| CHANNEL_EVENTS.contains(&&name[..]);
+        if self.has_one_of(&LISTENS)
+            && (self.names_a_channel_event(&texts) || names_in_objects.iter().any(is_event))
+        {
             self.add(b"p:", b"process.channel");
         }
         if self.has_one_of(&OPENS_CHANNEL) {
@@ -311,6 +323,15 @@ impl Words {
     }
 
     /// A text is the name of such an event, or code that is made from text quotes one.
+    /// The keys of the program's objects and classes, and those in its texts that look like JSON.
+    fn names_in_objects(&mut self, texts: &[Box<[u8]>]) -> Vec<Box<[u8]>> {
+        let is_json = |text: &&Box<[u8]>| matches!(text.trim_ascii_start().first(), Some(b'{' | b'['));
+        let in_json = texts.iter().filter(is_json).flat_map(|text| code_text::quoted_names(text));
+        let mut names: Vec<Box<[u8]>> = in_json.map(Box::from).collect();
+        names.append(&mut self.keys);
+        names
+    }
+
     fn names_a_channel_event(&self, texts: &[Box<[u8]>]) -> bool {
         let is_event = |name: &[u8]| CHANNEL_EVENTS.contains(&name);
         let mut quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
@@ -526,6 +547,7 @@ mod tests {
     const ANY_MODULE: u32 = 3;
     const ANY_IMPORT: u32 = 4;
     const TEXT: u32 = 5;
+    const KEY: u32 = 12;
     const EVERYTHING: u32 = 6;
     const CALL: u32 = 7;
     const RUNS_TEXT: u32 = 8;
@@ -712,6 +734,23 @@ mod tests {
         assert!(!says(&uses("process.on"), send));
         let listens = words(&[(PATH, "process.on"), (TEXT, "message")]);
         assert!(says(&listens, channel) && says(&listens, send));
+    }
+
+    #[test]
+    fn a_key_of_an_object_is_a_name_like_a_text() {
+        let channel = "p:process.channel";
+        let on = (PATH, "process.on");
+        assert!(says(&words(&[on, (KEY, "message")]), channel));
+        assert!(says(&words(&[on, (TEXT, r#" {"message": 1}"#)]), channel));
+        assert!(!says(&words(&[on, (KEY, "messages")]), channel));
+        assert!(!says(&words(&[on, (TEXT, r#"no "message""#)]), channel));
+        assert!(!says(&words(&[(KEY, "message")]), channel));
+        let any = (ANY_IMPORT, "");
+        assert!(says(&words(&[any, (KEY, "node:os")]), "i:os"));
+        assert!(says(&words(&[any, (TEXT, r#"["node:os"]"#)]), "i:os"));
+        assert!(!says(&words(&[(KEY, "node:os")]), "i:os"));
+        assert!(!says(&words(&[any, (KEY, "os")]), "i:os"));
+        assert!(says(&words(&[any, (KEY, "./a.node")]), "p:process.dlopen"));
     }
 
     #[test]

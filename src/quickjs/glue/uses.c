@@ -136,6 +136,10 @@ typedef struct UsesReader {
     UsesIndex text_index;
     UsesIndex object_index;
     UsesIndex frame_index;
+    UsesIndex key_index;
+    JSAtom *keys;
+    uint32_t key_count;
+    uint32_t key_size;
     UsesPath *paths;
     uint32_t path_count;
     uint32_t path_size;
@@ -257,6 +261,12 @@ static void uses_numbers_of_text(const UsesReader *reader, uint32_t place, uint6
     numbers[1] = 0;
 }
 
+static void uses_numbers_of_key(const UsesReader *reader, uint32_t place, uint64_t numbers[2])
+{
+    numbers[0] = reader->keys[place];
+    numbers[1] = 0;
+}
+
 static void uses_numbers_of_object(const UsesReader *reader, uint32_t place, uint64_t numbers[2])
 {
     numbers[0] = (uintptr_t)reader->objects[place].made_at.code;
@@ -282,6 +292,20 @@ static uint32_t uses_add_atom(JSContext *ctx, JSAtom **list, uint32_t *count, ui
     }
     (*list)[*count] = JS_DupAtom(ctx, atom);
     return (*count)++;
+}
+
+static void uses_note_key(UsesReader *reader, JSAtom key)
+{
+    if (uses_find_in_index(reader, &reader->key_index, key, 0, uses_numbers_of_key) >= 0)
+        return;
+    if (reader->key_count == reader->key_size) {
+        reader->key_size = reader->key_size ? reader->key_size * 2 : 64;
+        reader->keys = realloc(reader->keys, reader->key_size * sizeof(*reader->keys));
+        if (!reader->keys)
+            abort();
+    }
+    reader->keys[reader->key_count] = JS_DupAtom(reader->ctx, key);
+    uses_note_in_index(reader, &reader->key_index, reader->key_count++, uses_numbers_of_key);
 }
 
 static void uses_note_first(UsesPlace *place, UsesPlace here)
@@ -1224,6 +1248,7 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_push(walk, uses_field(reader, object, get_u32(at + 1)));
         return true;
     case OP_put_field:
+        uses_note_key(reader, get_u32(at + 1));
         value = uses_pop(walk);
         uses_write(walk, uses_pop(walk), get_u32(at + 1), value);
         return true;
@@ -1371,6 +1396,9 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_take_arguments(walk, get_u16(at + 1), uses_other());
         uses_push(walk, uses_object(reader));
         return true;
+    case OP_field_name:
+        uses_note_key(reader, get_u32(at + 1));
+        return true;
     case OP_apply_eval:
         uses_runs_text(reader, "eval");
         uses_step_by_table(walk, shape, false);
@@ -1410,6 +1438,7 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
     case OP_define_field:
     case OP_define_method:
+        uses_note_key(reader, get_u32(at + 1));
         if (!uses_define(walk, 1))
             uses_step_by_table(walk, shape, false);
         return true;
@@ -1775,6 +1804,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
     uses_report_locales(reader, use, opaque);
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
+    for (uint32_t i = 0; i < reader->key_count; i++)
+        uses_report_atom(reader, reader->keys[i], LK_USE_KEY, (UsesPlace){ 0 }, use, opaque);
     for (UsesFrame *frame = reader->first; frame; frame = frame->next)
         for (int i = 0; i < frame->code->cpool_count; i++)
             if (JS_IsArray(frame->code->cpool[i]))
@@ -1795,6 +1826,8 @@ static void uses_free(UsesReader *reader)
         JS_FreeAtom(reader->ctx, reader->paths[i].name);
     for (uint32_t i = 0; i < reader->text_count; i++)
         JS_FreeAtom(reader->ctx, reader->texts[i]);
+    for (uint32_t i = 0; i < reader->key_count; i++)
+        JS_FreeAtom(reader->ctx, reader->keys[i]);
     for (uint32_t i = 0; i < reader->module_count; i++)
         JS_FreeAtom(reader->ctx, reader->modules[i]);
     for (int i = 0; i < USES_ATOM_COUNT; i++)
@@ -1805,6 +1838,8 @@ static void uses_free(UsesReader *reader)
     free(reader->locales);
     free(reader->frames);
     free(reader->paths);
+    free(reader->keys);
+    free(reader->key_index.slots);
     free(reader->path_index.slots);
     free(reader->text_index.slots);
     free(reader->object_index.slots);

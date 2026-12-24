@@ -909,7 +909,7 @@ unsafe extern "C" fn note_use(
         2 => (Some(ProgramUse::Module(name)), Some(Seen::Module(name))),
         3 => (Some(ProgramUse::AnyModule), Some(Seen::AnyModule)),
         4 => (None, Some(Seen::AnyImport)),
-        5 | 9 | 10 => (None, None),
+        5 | 9 | 10 | 12 => (None, None),
         7 => (None, Some(Seen::Call(name))),
         8 => (None, Some(Seen::RunsText(name))),
         _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),

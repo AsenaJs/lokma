@@ -18,7 +18,7 @@ static char places[1 << 16];
 
 static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~', [LK_USE_KEY] = '%' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
@@ -745,7 +745,25 @@ static void a_listener_for_messages_may_take_a_handle(void)
     CHECK(!takes_a_handle("x.on('message', (message, server) => server)"));
 }
 
-RUN_TESTS({ "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
+static bool writes_the_key(const char *text, const char *key)
+{
+    uses_of(text);
+    return strstr(report, key) != NULL;
+}
+
+static void the_keys_of_objects_and_classes_are_told(void)
+{
+    CHECK(writes_the_key("for (const k in { 'node:os': 1 }) x(k)", "%node:os;"));
+    CHECK(writes_the_key("export const h = { message(m) {}, get exit() {} }", "%message;"));
+    CHECK(writes_the_key("const h = {}; h.message = x; y(h)", "%message;"));
+    CHECK(writes_the_key("export class H { message() {} }", "%message;"));
+    CHECK(writes_the_key("export class H { static message = 1 }", "%message;"));
+    CHECK(!writes_the_key("console.log(x.message)", "%message;"));
+    CHECK(!writes_the_key("const { message } = x; y(message)", "%message;"));
+}
+
+RUN_TESTS({ "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },
+    { "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
     { "constant names are paths", constant_names_are_paths },
     { "a local name is not a global", a_local_name_is_not_a_global },
     { "follows variables", follows_variables },

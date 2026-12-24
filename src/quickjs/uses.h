@@ -38,6 +38,9 @@ typedef enum LkUseKind {
     /// A language is asked for, by `toLocale…String`, `localeCompare` or a part of `Intl`. `name` is the tag as the program
     /// has it, or empty if it is only known at run time.
     LK_USE_LOCALE,
+    /// `name` is the key of a member that the program writes into an object or a class: `{ "node:os": 1 }`, `{ message() {} }`,
+    /// `handlers.message = f`. A program can read the keys of an object and use one where another has a text.
+    LK_USE_KEY = 12,
 } LkUseKind;
 
 /// `line` and `column` count from 1 and name the first place of the use in the compiled text. Both are 0 where the reader
