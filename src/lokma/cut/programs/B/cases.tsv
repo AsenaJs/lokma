@@ -58,3 +58,6 @@ vm	b57.ts	-	64	same	-
 worker-from-text	b58.ts	-	64	same	-
 foreign-function	b59.ts	-	64	same	-
 info-with-bun-handed-on	b69.ts	-	33	red:error	P2
+transpiler-with-a-context	b66.ts	-	77	red:same	P2
+view-of-a-running-browser	b70.ts	-	75	red:same	P2
+print-a-class-with-a-value	b71.ts	-	-	red:same	P2
