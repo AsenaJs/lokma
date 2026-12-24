@@ -25,6 +25,9 @@ use lokma_cut::{
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
 /// has the old addresses. Ends the build when the runtime cannot be made.
+///
+/// To be called before the trimming is planned (`plan_bundle_trimming`). So no executable is cut and trimmed at once, and
+/// `is_trimmed()` is false in every one that is cut: what stands behind it is a `never` part of `conditions.txt`.
 /// `maps` are used to name a place, and are gone from `output_files` afterwards if the build did not ask for them.
 pub(crate) fn replace_runtime(
     options: &mut BundlerOptions,
