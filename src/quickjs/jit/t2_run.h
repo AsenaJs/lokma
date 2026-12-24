@@ -340,6 +340,19 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
     *known = (T2Known){ .shape = shape, .holder = holder, .key = key, .offset = offset, .atom = atom | is_absent };
 }
 
+/// Whether it is known that an empty object with the layout `empty` can take the layout `from` as it is when it gets all its properties. A spread defines
+/// them, `Object.assign` writes them and so has asked the prototypes: two kinds. Like a write that adds a property the entry goes when a prototype changes.
+static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
+{
+    return rt->t2_lookups && t2_look(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE));
+}
+
+static no_inline __attribute__((minsize)) void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
+{
+    if (rt->t2_lookups && from->is_hashed && empty->is_hashed)
+        t2_learn(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE), empty, 0, JS_ATOM_NULL);
+}
+
 /// The value that a way or an entry of the table leads to, for an object of the right shape.
 static inline JSValue *t2_found_at(JSObject *holder, uint32_t offset, JSObject *p)
 {
@@ -562,6 +575,10 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                     js_check_std_array_iterator(ctx, p, atom);
                 else
                     t2_keep_write(rt, ic, p->shape, key, NULL, (char *)pr - (char *)p->prop, atom);
+                set_value(ctx, &pr->u.value, value);
+                return 0;
+            }
+            if (kind == T2_DEFINE && !p->is_exotic && !p->is_prototype && (prs->flags & (JS_PROP_TMASK | JS_PROP_C_W_E | JS_PROP_LENGTH)) == JS_PROP_C_W_E) {
                 set_value(ctx, &pr->u.value, value);
                 return 0;
             }

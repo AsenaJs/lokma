@@ -361,6 +361,8 @@ typedef struct JSClass {
 
 static void t2_read_switches(void);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
+static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
+static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -7546,6 +7548,31 @@ exception:
     for (i = 0; i < count; i++)
         JS_FreeValue(ctx, values[i]);
     return JS_EXCEPTION;
+}
+
+/// Whether a name can be the number of an element, which has an order of its own. A wide text can be one as well: `toLocaleLowerCase("tr")` makes it.
+static inline bool js_may_be_number(JSString *name)
+{
+    return name->len > 0 && (uint32_t)(name->is_wide_char ? str16(name)[0] : str8(name)[0]) - '0' <= 9;
+}
+
+/// A list around elements that lie in memory of their own already, which has room for `room`. It takes that memory, also when it fails.
+static no_inline __attribute__((minsize)) JSValue js_new_array_around(JSContext *ctx, int count, int room, JSValue *elements)
+{
+    JSValue list = JS_NewArray(ctx);
+
+    if (JS_IsException(list)) {
+        for (int i = 0; i < count; i++)
+            JS_FreeValue(ctx, elements[i]);
+        js_free(ctx, elements);
+        return list;
+    }
+    JSObject *p = JS_VALUE_GET_OBJ(list);
+    p->u.array.u.values = elements;
+    p->u.array.u1.size = room;
+    p->u.array.count = count;
+    p->prop[0].u.value = js_int32(count);
+    return list;
 }
 
 // note: takes ownership of |values|, unlike js_create_array
@@ -20008,7 +20035,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             bool plain_order = true;
             bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
                               t->shape->proto == sh->proto && sh->is_hashed && count > 0);
-            for (i = 0; i < count; i++) {
+            bool is_known = exact_cwe && t2_copies_whole(rt, sh, t->shape, setprop);
+            for (i = 0; !is_known && i < count; i++) {
                 JSAtom atom = prs[i].atom;
                 if (atom == JS_ATOM_NULL) {
                     exact_cwe = false;
@@ -20020,7 +20048,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                 }
                 JSString *as = rt->atom_array[atom];
                 if (as->atom_type != JS_ATOM_TYPE_STRING ||
-                    (as->len > 0 && !as->is_wide_char && str8(as)[0] >= '0' && str8(as)[0] <= '9')) {
+                    js_may_be_number(as)) {
                     plain_order = false;
                     break;
                 }
@@ -20033,10 +20061,12 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     exact_cwe = false;
             }
             if (likely(plain_order)) {
-                for (i = 0; setprop && exact_cwe && i < count; i++)
+                for (i = 0; setprop && exact_cwe && !is_known && i < count; i++)
                     if (js_chain_knows(sh->proto, prs[i].atom))
                         goto general;
                 if (exact_cwe) {
+                    if (!is_known)
+                        t2_learn_copy(rt, sh, t->shape, setprop);
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
                         if (unlikely(!new_prop))
@@ -20504,6 +20534,8 @@ typedef struct T2Code { const char *start; bool uses_arguments; bool small_frame
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
+static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) {}
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
@@ -47993,6 +48025,61 @@ static int js_init_host_names(JSContext *ctx, JSObject *p)
     return 0;
 }
 
+/// The names, values or pairs of a plain object that can be listed, in one walk over its layout. No script runs on the way, so nothing can change.
+/// `JS_UNINITIALIZED` if it is no plain object, if a name could be the number of an element, which has an order of its own, or if a value has a getter
+/// or is not made yet: then what was listed so far is let go of, and nobody has seen it.
+static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext *ctx, const JSObject *p, int kind)
+{
+    const JSShape *sh = p->shape;
+    const JSShapeProperty *prs = get_shape_prop((JSShape *)sh);
+    JSValue *list = NULL, failed = JS_UNINITIALIZED;
+    int count = 0;
+
+    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic)
+        return failed;
+    if (sh->prop_count > 0) {
+        list = js_malloc(ctx, sizeof(JSValue) * (size_t)sh->prop_count);
+        if (unlikely(!list))
+            return JS_EXCEPTION;
+    }
+    for (int i = 0; i < sh->prop_count; i++) {
+        JSAtom atom = prs[i].atom;
+        if (atom == JS_ATOM_NULL || !(prs[i].flags & JS_PROP_ENUMERABLE))
+            continue;
+        if (__JS_AtomIsTaggedInt(atom))
+            goto fail;
+        JSString *name = ctx->rt->atom_array[atom];
+        if (name->atom_type != JS_ATOM_TYPE_STRING)
+            continue;
+        if (js_may_be_number(name))
+            goto fail;
+        JSValue made = JS_MKPTR(JS_TAG_STRING, name);
+        if (kind != JS_ITERATOR_KIND_KEY) {
+            if ((prs[i].flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+                goto fail;
+            if (kind == JS_ITERATOR_KIND_VALUE) {
+                made = p->prop[i].u.value;
+            } else {
+                JSValue pair[2] = { js_dup(made), js_dup(p->prop[i].u.value) };
+                made = JS_NewArrayFrom(ctx, 2, pair);
+                if (JS_IsException(made)) {
+                    failed = made;
+                    goto fail;
+                }
+                list[count++] = made;
+                continue;
+            }
+        }
+        list[count++] = js_dup(made);
+    }
+    return js_new_array_around(ctx, count, sh->prop_count, list);
+fail:
+    while (count--)
+        JS_FreeValue(ctx, list[count]);
+    js_free(ctx, list);
+    return failed;
+}
+
 static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
                                        int flags, int kind)
 {
@@ -48010,6 +48097,14 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
     if (p->class_id == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
+    }
+    if (flags == (JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK)) {
+        r = js_list_plain_object(ctx, p, kind);
+        if (!JS_IsUninitialized(r)) {
+            JS_FreeValue(ctx, obj);
+            return r;
+        }
+        r = JS_UNDEFINED;
     }
     if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
         goto exception;
