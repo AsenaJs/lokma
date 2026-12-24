@@ -1068,7 +1068,8 @@ typedef struct JSFunctionBytecode {
     /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
     uint8_t is_bound_at_once : 1;
     /// How many properties were left waiting for one, and how many of these somebody has asked for.
-    uint8_t bound_left, bound_asked;
+    /// And how often the machine code did not know the step from the layout that has the property already (t2_count_unknown).
+    uint8_t bound_left, bound_asked, bound_unknown;
     int source_pos;
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;

@@ -59,7 +59,7 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -1038,16 +1046,20 @@
+@@ -1038,16 +1046,21 @@
      uint8_t new_target_allowed : 1;
      uint8_t super_call_allowed : 1;
      uint8_t super_allowed : 1;
@@ -71,7 +71,8 @@
 +    /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
 +    uint8_t is_bound_at_once : 1;
 +    /// How many properties were left waiting for one, and how many of these somebody has asked for.
-+    uint8_t bound_left, bound_asked;
++    /// And how often the machine code did not know the step from the layout that has the property already (t2_count_unknown).
++    uint8_t bound_left, bound_asked, bound_unknown;
      int source_pos;
      uint8_t *byte_code_buf; /* (self pointer) */
      int byte_code_len;
@@ -80,7 +81,7 @@
      JSClosureVar *closure_var; /* list of variables in the closure (self pointer) */
      uint16_t arg_count;
      uint16_t var_count;
-@@ -1387,16 +1399,18 @@
+@@ -1387,16 +1400,18 @@
      uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
      uint8_t is_constructor : 1; /* true if object is a constructor function */
      uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
@@ -99,7 +100,7 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -7963,25 +7977,38 @@
+@@ -7963,25 +7978,38 @@
      return (JSContext *)(pr->u.init.realm_and_id & ~7);
  }
  
@@ -140,7 +141,7 @@
      uint16_t magic;
      void *opaque;
      void (*opaque_finalize)(void *opaque);
-@@ -10640,16 +10667,18 @@
+@@ -10640,16 +10668,18 @@
          proto = JS_VALUE_GET_OBJ(proto_val);
      }
  
@@ -159,7 +160,7 @@
              JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
              return -1;
          }
-@@ -11045,25 +11074,181 @@
+@@ -11045,25 +11075,181 @@
  
  static JSAutoInitFunc *const js_autoinit_func_table[] = {
      js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
@@ -341,7 +342,7 @@
      if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
          JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
          JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
-@@ -12309,16 +12494,18 @@
+@@ -12309,16 +12495,18 @@
  static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
  {
      JSShape *sh;
@@ -360,7 +361,7 @@
      lpr = NULL;
      lpr_idx = 0;   /* prevent warning */
      while (h != 0) {
-@@ -13418,16 +13605,18 @@
+@@ -13418,16 +13606,18 @@
      JSProperty *pr;
      int mask, res;
  

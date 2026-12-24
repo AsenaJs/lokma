@@ -485,6 +485,28 @@ static void a_method_that_is_asked_for_is_bound_at_once(void)
     js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow', 'over', 'WideOver', 'NarrowOver']) delete globalThis[name]; 0");
 }
 
+/// A collection empties the table. When there is one behind each object, no step is known when it comes again, so each object copies its layout for each field that
+/// is bound over, and a method that meets this at most of its objects does not wait any more. One that many classes share, and that each of them makes known once,
+/// goes on waiting.
+static void a_method_whose_steps_are_never_known_is_bound_at_once(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.over = (many, of) => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = of ?? (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
+    js("globalThis.Often = over(10); globalThis.Seldom = over(10); undefined");
+    for (int i = 0; i < 90; i++) {
+        js("new Often(); undefined");
+        JS_RunGC(rt);
+    }
+    js("for (let i = 0; i < 90; i++) new Seldom(); undefined");
+    CHECK(kind_of("new Often()", "m0") == JS_PROP_NORMAL && kind_of("new Often()", "m9") == JS_PROP_NORMAL && holds("(o => o.m7() === o)(new Often())"));
+    CHECK(kind_of("new Seldom()", "m0") == JS_PROP_AUTOINIT && kind_of("new Seldom()", "m9") == JS_PROP_AUTOINIT);
+    js("globalThis.shared = (0, eval)('(class { m0() { return this } m1() { return this } })').prototype; globalThis.many = Array.from({ length: 40 }, () => over(2, shared)); for (const Of of many) for (let i = 0; i < 40; i++) new Of(); undefined");
+    CHECK(kind_of("new many[0]()", "m0") == JS_PROP_AUTOINIT && kind_of("new many[39]()", "m1") == JS_PROP_AUTOINIT && holds("(o => o.m1() === o)(new many[7]())"));
+    js("for (const name of ['over', 'many', 'shared', 'Often', 'Seldom']) delete globalThis[name]; 0");
+    JS_RunGC(rt);
+}
+
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
 static void a_literal_is_born_with_its_values(void)
 {
@@ -987,6 +1009,7 @@ RUN_TESTS(
     { "a class earns its room", a_class_earns_its_room },
     { "a bound function is made when somebody asks", a_bound_function_is_made_when_somebody_asks },
     { "a method that is asked for is bound at once", a_method_that_is_asked_for_is_bound_at_once },
+    { "a method whose steps are never known is bound at once", a_method_whose_steps_are_never_known_is_bound_at_once },
     { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
     { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },

@@ -1520,11 +1520,23 @@ ask:
     return likely(argc >= f->u.cfunc.length) ? t2_enter_c_method(ctx, caller, argv, argc) : t2_call_other(ctx, argv, argc, true);
 }
 
+/// The machine code did not know the step to the layout in which a property that is there waits, so the layout was copied. Each class costs a method that once,
+/// and once more after a collection. When it happens at three of four objects, over many of them, waiting costs more than it saves.
+static void t2_count_unknown(JSFunctionBytecode *b)
+{
+    enum { T2_MOST_UNKNOWN = 64 };
+    if (b->bound_unknown < UINT8_MAX)
+        b->bound_unknown++;
+    if (b->bound_unknown >= T2_MOST_UNKNOWN && b->bound_unknown * 4 >= b->bound_left * 3)
+        b->is_bound_at_once = true;
+}
+
 /// `object.name = func.bind(object)` with nothing else bound: the property only takes over `func` and waits until somebody reads it. A function
 /// whose name or length is no plain value or can be written, a setter or a locked property in the way, an object that is not a plain one: false, and nothing has
 /// changed. The table remembers the way from a layout to the one with the property that waits, for a new one as for one that is there. For the latter the
-/// layout is copied until the table knows it. Of a wide object these copies are so large that they bring the next collection, which empties the table, and
-/// the next object makes them again. So there a function is bound at once, and that counts as if somebody had asked for it.
+/// layout is walked over and copied until the table knows it. When the table hardly ever knows it, because more classes take turns than it has room for, the
+/// method does not wait any more (t2_count_unknown). Of a wide object the copies are so large that they bring the next collection, which empties the table,
+/// and the next object makes them again. So there a function is bound at once, and that counts as if somebody had asked for it.
 static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueConst object, JSAtom atom)
 {
     enum { T2_WAITS = JS_PROP_C_W_E | JS_PROP_AUTOINIT };
@@ -1556,6 +1568,7 @@ static no_inline bool t2_bind_late(JSContext *realm, JSValueConst func, JSValueC
                 js_count_asked(f->u.func.function_bytecode, old->prop_count);
                 return false;
             }
+            t2_count_unknown(f->u.func.function_bytecode);
             offset = (char *)slot - (char *)p->prop;
             next = js_shape_with_flags(realm, old, prs - get_shape_prop(old), T2_WAITS);
             if (!next)
@@ -1622,6 +1635,7 @@ static void t2_count_left(JSFunctionBytecode *b)
 {
     if (b->bound_left == UINT8_MAX) {
         b->bound_left /= 2;
+        b->bound_unknown /= 2;
         b->bound_asked /= 2;
     }
     b->bound_left++;
