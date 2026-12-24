@@ -1111,6 +1111,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
     /// `configure_defines`, so `$TZ` set in one is honored.
     /// A `TZ` that names no zone, such as `EST5`, means UTC, as in the stock Bun: the C library would
     /// read it as an offset. A path to a zone file and a `<+03>-3` rule stay with the C library.
+    /// A compiled program goes by the `TZ` of its environment and not by one in `.env`, as in the stock Bun.
     fn set_time_zone_from_env(vm: &VirtualMachine) {
         let Some(tz) = vm.env_loader().get(b"TZ") else {
             return;
@@ -1208,7 +1209,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             crate::run_main::fail_with_build_error(vm);
         }
 
-        if runs_compiled_code {
+        if runs_compiled_code || bun_core::getenv_z(bun_core::zstr!("TZ")).is_some() {
             Self::set_time_zone_from_env(vm);
         }
 
