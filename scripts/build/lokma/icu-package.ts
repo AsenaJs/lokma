@@ -3,7 +3,8 @@
  * quickjs-ng from ICU's package inside the bun that runs it, and writes `icu_items.bin` and `icu_items.S`.
  * `src/icu/sys/lokma_package.rs` reads what they hold. The data are ICU 79.1's, of Unicode, Inc., under the Unicode License v3
  * (https://www.unicode.org/license.txt), which `LICENSE.md` names. Nothing is downloaded. `macho` writes the assembly for
- * macOS, where all of it lies in one section. A bun for macOS has no such package, so that build runs on Linux.
+ * macOS, where all of it lies in one section. A bun for macOS has no such package: there LOKMA_ICU_FROM names the
+ * file of a bun for Linux, which is only read.
  *
  * Every item is a zstd frame of its own, with the last bytes of the package's dictionary as raw content, and has its own
  * section. A table lists the items of a language, one more the items that all share, and one the languages. A reference
@@ -38,10 +39,11 @@ if (output === undefined || (format !== undefined && format !== "macho")) {
   throw new Error("usage: bun scripts/build/lokma/icu-package.ts <output folder> [macho]");
 }
 const isMachO = format === "macho";
+const from = process.env.LOKMA_ICU_FROM || process.execPath;
 
 function otherIcu(found: string): Error {
   return new Error(
-    `${process.execPath}: ${found}. The build takes ICU's data from the bun that runs it, and needs those of ICU ` +
+    `${from}: ${found}. The build takes ICU's data from the bun that runs it, and needs those of ICU ` +
       `${icuVersion} as bun ${bunVersion} has them: run the build with bun ${bunVersion} (this is ${Bun.version}).`,
   );
 }
@@ -218,7 +220,7 @@ function assembly(items: Packed[], dictionaryOffset: number): string {
   ].join("\n");
 }
 
-const { items, dictionary } = unpackedItems(readFileSync(process.execPath));
+const { items, dictionary } = unpackedItems(readFileSync(from));
 const hash = hashOf(items);
 if (hash !== itemsHash) throw otherIcu(`ICU's data hash to ${hash}`);
 

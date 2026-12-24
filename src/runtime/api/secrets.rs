@@ -175,6 +175,7 @@ fn code_of(failure: &Failure) -> ErrorCode {
         status::AUTH_FAILED => ErrorCode::SECRETS_AUTH_FAILED,
         status::INTERACTION_REQUIRED => ErrorCode::SECRETS_INTERACTION_REQUIRED,
         status::USER_CANCELED => ErrorCode::SECRETS_USER_CANCELED,
+        status::ITEM_NOT_FOUND => ErrorCode::SECRETS_NOT_FOUND,
         status::NOT_AVAILABLE | status::READ_ONLY_ATTRIBUTE => ErrorCode::SECRETS_ACCESS_DENIED,
         _ => ErrorCode::SECRETS_PLATFORM_ERROR,
     }

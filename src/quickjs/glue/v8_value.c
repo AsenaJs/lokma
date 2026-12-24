@@ -754,7 +754,10 @@ V8_EXPORT V8Local _ZN2v85Array3NewEPNS_7IsolateEPNS_5LocalINS_5ValueEEEm(V8Isola
 #ifdef __APPLE__
 /// `std::function<v8::MaybeLocal<v8::Value>()>` of libc++. The call is the seventh virtual function of its target.
 typedef struct V8StdFunction {
-    void *data[3];
+    union {
+        long double alignment;
+        void *data[3];
+    } room;
     V8Local (***target)(void *target);
 } V8StdFunction;
 

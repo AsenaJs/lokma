@@ -39,6 +39,7 @@ import {
   versionScriptPaths,
 } from "./flags.ts";
 import type { Graph } from "./graph.ts";
+import { givenRust } from "./lokma/given-rust.ts";
 import { icuPackageObject } from "./lokma/icu-rule.ts";
 import { addCutTables, cutTablesOf } from "./lokma/link-inputs.ts";
 import { emitRust, windowsShimPath, type RustOutputs } from "./rust.ts";
@@ -190,7 +191,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   const rustArgon2Dep = resolveDep(n, cfg, rustArgon2, depsByName);
   assert(rustArgon2Dep !== null, "rust-argon2 resolveDep returned null — should never be skipped");
   depsByName.set(rustArgon2.name, rustArgon2Dep);
-  const rust = emitRust(n, cfg, {
+  const rust = givenRust(n) ?? emitRust(n, cfg, {
     codegenOrderOnly: codegen.rustInputs,
     rustSources: sources.rust,
     vendorStamps: [...lolhtmlDep.outputs, ...rustArgon2Dep.outputs],
