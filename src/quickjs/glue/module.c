@@ -4231,20 +4231,39 @@ static bool module_default_is_named(const JSModuleDef *definition, JSAtom name)
     return false;
 }
 
+/// The import entry whose binding `exported` passes on: `import { x } from "y"; export { x }` is an indirect export.
+static const JSImportEntry *module_import_passed_on(const JSModuleDef *definition, const JSExportEntry *exported)
+{
+    for (int i = 0; exported->export_type == JS_EXPORT_TYPE_LOCAL && i < definition->import_entries_count; i++) {
+        const JSImportEntry *imported = &definition->import_entries[i];
+        if (imported->var_idx == exported->u.local.var_idx && imported->import_name != JS_ATOM__star_)
+            return imported;
+    }
+    return NULL;
+}
+
 static JSValue module_describe_link_error(JSContext *ctx, JSModuleDef *definition)
 {
-    for (int i = 0; i < definition->import_entries_count + definition->export_entries_count; i++) {
-        JSAtom name;
+    for (int i = 0; i < definition->export_entries_count + definition->import_entries_count; i++) {
+        JSAtom name, asked = JS_ATOM_NULL;
         int request;
-        if (i < definition->import_entries_count) {
-            name = definition->import_entries[i].import_name;
-            request = definition->import_entries[i].req_module_idx;
-        } else {
-            JSExportEntry *exported = &definition->export_entries[i - definition->import_entries_count];
-            if (exported->export_type != JS_EXPORT_TYPE_INDIRECT)
+        bool is_passed_on = i < definition->export_entries_count;
+        if (is_passed_on) {
+            JSExportEntry *exported = &definition->export_entries[i];
+            const JSImportEntry *imported = module_import_passed_on(definition, exported);
+            if (imported) {
+                name = imported->import_name;
+                request = imported->req_module_idx;
+            } else if (exported->export_type == JS_EXPORT_TYPE_INDIRECT) {
+                name = exported->local_name;
+                request = exported->u.req_module_idx;
+            } else {
                 continue;
-            name = exported->local_name;
-            request = exported->u.req_module_idx;
+            }
+            asked = exported->export_name;
+        } else {
+            name = definition->import_entries[i - definition->export_entries_count].import_name;
+            request = definition->import_entries[i - definition->export_entries_count].req_module_idx;
         }
         if (name == JS_ATOM__star_)
             continue;
@@ -4254,8 +4273,8 @@ static JSValue module_describe_link_error(JSContext *ctx, JSModuleDef *definitio
         JSResolveResultEnum outcome = js_resolve_export(ctx, &found_in, &found, from, name);
         if (outcome == JS_RESOLVE_RES_FOUND)
             continue;
-        bool is_passed_on = i >= definition->import_entries_count;
-        JSAtom asked = is_passed_on ? definition->export_entries[i - definition->import_entries_count].export_name : name;
+        if (!is_passed_on)
+            asked = name;
         const char *file = JS_AtomToCString(ctx, is_passed_on ? definition->req_module_entries[request].module_name : from->module_name);
         const char *missing = JS_AtomToCString(ctx, outcome == JS_RESOLVE_RES_AMBIGUOUS ? name : asked);
         JSValue error = JS_UNDEFINED;

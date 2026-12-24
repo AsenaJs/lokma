@@ -2533,6 +2533,7 @@ static void requires_es_modules(void)
     file("/app/data.json", JSON, "{ \"q\": 1 }");
     require_from("/app/x.js");
     CHECK(holds("ns = require('./e.js'), ns.e === 2 && ns.default === 'd' && ns.__esModule === true && Object.keys(ns).join() === 'default,e'"));
+    CHECK(holds("Object.getOwnPropertyNames(ns).join() === 'default,e' && '__esModule' in ns"));
     js("kept = ns");
     load("/app/e.js");
     CHECK(holds("ns === kept && require('./e.js') === ns && log.length === 1"));
