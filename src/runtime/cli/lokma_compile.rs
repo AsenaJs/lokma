@@ -428,7 +428,7 @@ impl Sealed {
     ) -> Sealed {
         let kept = read_names_to_keep(trim);
         let sealed = if trim.sealed {
-            Sealed::Promised(read_program(output_files, format, &kept, None))
+            Sealed::Promised(read_program(output_files, format, &kept, Reader::Plain))
         } else if trim.seals_if_proven {
             prove(output_files, format, &kept, flags, exec_argv)
         } else {
@@ -440,6 +440,9 @@ impl Sealed {
 
     /// A build that was told to trim leaves out at least what one without a flag does. It keeps no command line, prints no line
     /// of its own, and `--trim-locales` says which languages stay.
+    ///
+    /// With `--aot` no file arrives that the build has not seen. Text that the program evaluates and names that it computes
+    /// find the parts that its code names, as in Bun: a call of another one throws an error that says how to keep it.
     fn as_asked(
         output_files: &[OutputFile],
         format: options::Format,
@@ -453,6 +456,12 @@ impl Sealed {
         }
         if trim.locales.is_some() {
             kept.push(KeptName::Languages);
+        }
+        let settings = crate::cli::compile_command::trim_settings_of(flags, exec_argv, false);
+        let goes_by_name = flags.contains(StandaloneFlags::RUNS_ONLY_COMPILED_CODE)
+            && !settings.exec_argv.iter().any(|option| loads_code(&option.requirement));
+        if goes_by_name {
+            return Sealed::AskedAndProven(read_program(output_files, format, &kept, Reader::ByName));
         }
         let (obstacles, program) = read_proof(output_files, format, &kept, flags, exec_argv);
         match obstacles.is_empty() {
@@ -484,13 +493,16 @@ impl Sealed {
 
     /// What is planned with in place of `asked`. A program that keeps the command line loses only its tools, as with
     /// `trim: { allow: ["cli"], remove: ["test", "lint", "fmt", "check"] }` without those that it reaches. In a build
-    /// that trims by itself, a program that names `bun:internal-for-testing` keeps it, as with `trim: { allow: ["test"] }`.
+    /// that trims by itself or has `--aot`, a program that names `bun:internal-for-testing` keeps it, as with
+    /// `trim: { allow: ["test"] }`.
     pub(crate) fn request<'a>(
         &self,
         asked: &'a TrimRequest,
         output_files: &[OutputFile],
+        flags: StandaloneFlags,
     ) -> Cow<'a, TrimRequest> {
-        let keeps_testing = asked.seals_if_proven && names_testing_module(output_files);
+        let is_asked_by_name = asked.removes_unused && flags.contains(StandaloneFlags::RUNS_ONLY_COMPILED_CODE);
+        let keeps_testing = (asked.seals_if_proven || is_asked_by_name) && names_testing_module(output_files);
         let (mut allow, mut remove) = (Vec::new(), Vec::new());
         if let Sealed::KeepsCommandLine { tools, .. } = self {
             allow.push(TrimFeature::Cli);
@@ -610,6 +622,13 @@ fn kept_for(
     Some(KeptFor::BuildsAtRunTime(describe(build, output_files, map)))
 }
 
+fn loads_code(requirement: &RuntimeRequirement) -> bool {
+    matches!(
+        requirement,
+        RuntimeRequirement::WholeRuntime | RuntimeRequirement::RuntimeCode
+    )
+}
+
 /// The program, and what stands in the way of the proof that no code arrives which the build has not seen.
 fn read_proof(
     output_files: &[OutputFile],
@@ -627,15 +646,10 @@ fn read_proof(
     if settings.autoloads_bunfig {
         proof.obstruct("bunfig.toml at the start, which may load files".to_string());
     }
-    if settings.exec_argv.iter().any(|option| {
-        matches!(
-            option.requirement,
-            RuntimeRequirement::WholeRuntime | RuntimeRequirement::RuntimeCode
-        )
-    }) {
+    if settings.exec_argv.iter().any(|option| loads_code(&option.requirement)) {
         proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
     }
-    let program = read_program(output_files, format, kept, Some(&mut proof));
+    let program = read_program(output_files, format, kept, Reader::Proves(&mut proof));
     (proof.into_obstacles(), program)
 }
 
@@ -698,14 +712,27 @@ fn names_testing_module(output_files: &[OutputFile]) -> bool {
     })
 }
 
+/// What the uses of a program are read for.
+enum Reader<'r, 'p> {
+    Plain,
+    /// A module whose name is computed counts as none.
+    ByName,
+    Proves(&'r mut Proof<'p>),
+}
+
 /// Reads from the bytecode of every file that the executable runs what the program uses. A file that the build wrote
 /// without bytecode is compiled for this alone.
 fn read_program(
     output_files: &[OutputFile],
     format: options::Format,
     kept: &[KeptName<'_>],
-    mut proof: Option<&mut Proof<'_>>,
+    reader: Reader<'_, '_>,
 ) -> SealedProgram {
+    let goes_by_name = matches!(reader, Reader::ByName);
+    let mut proof = match reader {
+        Reader::Proves(proof) => Some(proof),
+        Reader::Plain | Reader::ByName => None,
+    };
     let mut program = SealedProgram::default();
     let mut words = lokma_cut::Words::default();
     kept.iter().for_each(|name| program.keep_name(name));
@@ -754,6 +781,7 @@ fn read_program(
             program: &mut program,
             words: &mut words,
             proof: proof.as_deref_mut(),
+            goes_by_name,
             file: index,
         };
         if !bytecode.is_some_and(|bytecode| read_uses(bytecode, &mut reading)) {
@@ -778,6 +806,7 @@ struct Reading<'a, 'p> {
     /// Only what they say about languages counts.
     words: &'a mut lokma_cut::Words,
     proof: Option<&'a mut Proof<'p>>,
+    goes_by_name: bool,
     file: usize,
 }
 
@@ -814,7 +843,10 @@ unsafe extern "C" fn note_use(
         0 => (Some(ProgramUse::Path(name)), Some(Seen::Path(name))),
         1 => (Some(ProgramUse::AllOf(name)), Some(Seen::AllOf(name))),
         2 => (Some(ProgramUse::Module(name)), Some(Seen::Module(name))),
-        3 => (Some(ProgramUse::AnyModule), Some(Seen::AnyModule)),
+        3 => (
+            (!reading.goes_by_name).then_some(ProgramUse::AnyModule),
+            Some(Seen::AnyModule),
+        ),
         4 => (None, Some(Seen::AnyImport)),
         5 | 9 | 10 => (None, None),
         7 => (None, Some(Seen::Call(name))),

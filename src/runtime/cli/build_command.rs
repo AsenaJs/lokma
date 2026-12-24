@@ -1652,7 +1652,7 @@ pub(crate) fn plan_bundle_trimming(
     let plan = plan_trimming(
         &used,
         &settings,
-        &sealed.request(trim, output_files),
+        &sealed.request(trim, output_files, flags),
         &template,
     )?;
     if let Some(plan) = &plan {
