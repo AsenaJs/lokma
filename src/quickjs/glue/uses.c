@@ -896,13 +896,38 @@ static UsesArguments uses_arguments(UsesWalk *walk, int count)
 /// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
 /// them. A list that is asked for as a language is read and not kept. A function about which nothing is known yet may
 /// become one that takes a language, and a list that has got away cannot come back.
+/// `process.on("message", (message, handle) => …)`: the parent may send a socket or a server with the message. A listener
+/// that takes no second argument does not ask for it. Counts as a read of `process.channel.handle`, which no object has.
+static void uses_note_handle_of_message(UsesReader *reader, UsesValue function, UsesValue event, UsesValue listener)
+{
+    static const char *const names[] = { "on", "once", "addListener", "prependListener", "prependOnceListener" };
+    if (function.kind != USES_PATH || function.index < USES_FIRST_NAMED || event.kind != USES_TEXT)
+        return;
+    const UsesPath *path = &reader->paths[function.index];
+    uint32_t holder = path->parent;
+    bool listens = false;
+    for (size_t i = 0; i < countof(names); i++)
+        listens = listens || uses_atom_is(reader->ctx, path->name, names[i]);
+    if (!listens || !uses_path_is(reader, uses_path(holder), USES_ROOT, "process") || !uses_atom_is(reader->ctx, reader->texts[event.index], "message"))
+        return;
+    const UsesFrame *called = listener.kind == USES_FUNCTION ? reader->frames[listener.index] : NULL;
+    if (called && called->code->arg_count < 2 && !called->reads_all_arguments)
+        return;
+    JSAtom channel = JS_NewAtom(reader->ctx, "channel"), handle = JS_NewAtom(reader->ctx, "handle");
+    UsesValue of_process = uses_member(reader, holder, channel);
+    if (of_process.kind == USES_PATH)
+        uses_member(reader, of_process.index, handle);
+    JS_FreeAtom(reader->ctx, channel);
+    JS_FreeAtom(reader->ctx, handle);
+}
+
 static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
 {
     UsesReader *reader = walk->reader;
     UsesFrame *called = function.kind == USES_FUNCTION ? reader->frames[function.index] : NULL;
     bool takes_options = uses_takes_options(reader, function);
     uses_note_borrowed_options(reader, function);
-    UsesValue value = uses_plain();
+    UsesValue value = uses_plain(), second = uses_plain();
     int language = -1;
     int method = uses_method_of(reader, function);
     if (method >= 0)
@@ -911,6 +936,10 @@ static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
         language = 0;
     for (int i = count - 1; i >= 0; i--) {
         value = uses_pop(walk);
+        if (i == 1)
+            second = value;
+        else if (i == 0 && count > 1)
+            uses_note_handle_of_message(reader, function, value, second);
         if (called && i < called->code->arg_count)
             uses_assign(reader, &called->locals[i], value);
         if (takes_options && i == 0)

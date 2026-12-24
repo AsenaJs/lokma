@@ -727,7 +727,26 @@ static void says_where_options_cannot_be_read(void)
     CHECK(strstr(places, "~Bun.serve:3;") != NULL);
 }
 
-RUN_TESTS({ "constant names are paths", constant_names_are_paths },
+static bool takes_a_handle(const char *text)
+{
+    uses_of(text);
+    return strstr(report, "=process.channel.handle;") != NULL;
+}
+
+static void a_listener_for_messages_may_take_a_handle(void)
+{
+    CHECK(takes_a_handle("process.on('message', (message, server) => server)"));
+    CHECK(takes_a_handle("import p from 'node:process'; p.once('message', function (m, s) {})"));
+    CHECK(takes_a_handle("process.addListener('message', (...all) => all)"));
+    CHECK(takes_a_handle("process.on('message', x)"));
+    CHECK(!takes_a_handle("process.on('message', message => message)"));
+    CHECK(!takes_a_handle("process.on('message', () => {})"));
+    CHECK(!takes_a_handle("process.on('exit', (code, x) => x)"));
+    CHECK(!takes_a_handle("x.on('message', (message, server) => server)"));
+}
+
+RUN_TESTS({ "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
+    { "constant names are paths", constant_names_are_paths },
     { "a local name is not a global", a_local_name_is_not_a_global },
     { "follows variables", follows_variables },
     { "looking at an object does not use it", looking_at_an_object_does_not_use_it },

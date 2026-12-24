@@ -30,7 +30,7 @@ Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 
 ## When something is missing
 
-A missing part says so, but for one case below. A program that asks for a missing part gets an error that it can catch:
+A missing part says so. A program that asks for a missing part gets an error that it can catch:
 
 ```txt
 TypeError: node:http was left out of this executable. To keep it, build with --keep=node:http
@@ -53,8 +53,8 @@ lokma: tls was left out of this executable, because nothing in the program names
 | A module that only the text of a Worker names: `new Worker('require("node:dns")', { eval: true })` | The build says nothing. The Worker gets the error above, `--keep=node:dns`. A Worker that is a file of its own has what it names |
 | `buffer["read" + kind]()` | Every member stays whose name begins with such a text |
 | `process.on(name, …)` in a child process, with the names from the keys of an object | The program ends with the line above, `--keep=p:Bun.spawn` |
-| A socket that the parent sends to a program without `node:net` in it | An error with `--keep=i:net` |
-| `object[a + b]()` where both parts are shorter than four letters | **Without the word:** `… is not a function` |
+| A socket or a server that the parent sends with a message, to a listener that takes only the message: `process.on("message", message => …)` | The child ends with an error, `--keep=i:net`. One that takes it, `(message, server) => …`, has the part |
+| `object[a + b]()` where both parts are shorter than four letters | The error above, `--keep=w:<name>` |
 
 ## When the build does not cut
 

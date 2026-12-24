@@ -91,7 +91,7 @@ p:Bun.cron	^<?bun_runtime::api::cron_os::
 p:Bun.serve build:serves build:options	^<?bun_runtime::server::file_response_stream::
 g:MessageChannel g:MessagePort g:Worker g:BroadcastChannel g:postMessage g:structuredClone m:node:worker_threads i:worker_threads m:node:v8 m:node:inspector m:undici i:bun:jsc q:ipc q:serialization q:detail	^<?bun_jsc::webcore::(message_pipe|message_port|envelope)::
 never:the-recorder-of-the-order-of-bytecode	^bun_jsc::bytecode_order_recorder::write_at_exit$
-i:net i:dgram m:node:net m:node:dgram	^mod:(serialize|parseHandle)$
+i:net i:dgram m:node:net m:node:dgram p:process.channel.handle	^mod:(serialize|parseHandle)$
 q:Glob q:glob q:globSync q:matchesGlob q:ignore p:Bun.*	^getGlobConstructor$
 w:localeCompare g:Intl	^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(rulebased|coll|ucol))
 p:console.table p:Bun.inspect m:node:console	^<bun_jsc::console_object::(TablePrinter|RowKey)>::|^<bun_core::string::String>::visible_width_exclude_ansi_colors$
