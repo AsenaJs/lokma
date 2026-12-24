@@ -62,3 +62,4 @@ transpiler-with-a-context	b66.ts	-	77	red:same	P2
 view-of-a-running-browser	b70.ts	-	75	red:same	P2
 print-a-class-with-a-value	b71.ts	-	-	red:same	P2
 picture-of-a-page	b73.ts	browser.ts	97	red:same	P2
+worker-that-is-not-there	b72.ts	-	41	red:same	P2

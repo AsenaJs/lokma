@@ -6,3 +6,5 @@ flags-sourcemap	b63.ts	-	62	same	-	--sourcemap
 flags-code-from-disk	b64.ts	-	39	same	-	--keep=build:transpiler
 flags-html-from-disk	b65.ts	-	45	red:same	P3	--keep=build:transpiler
 worker-preload	b11.ts	-	39	same	-	./b67.ts ./b68.ts
+settings-beside-a-program	b74.ts	settings.ts	43	red:same	P2	--compile-autoload-bunfig
+settings-beside-one-that-resolves	b75.ts	settings.ts	41	red:same	P2	--compile-autoload-bunfig
