@@ -118,8 +118,10 @@ struct NapiEnv {
     const void *vm_handle;
     struct list_head refs;
     struct list_head pending_finalizers;
+    struct list_head late;
     struct list_head bound;
     struct list_head hooks;
+    struct list_head externals;
     uint64_t hook_counter;
     pthread_mutex_t functions_lock;
     void **functions;
@@ -175,6 +177,8 @@ typedef struct NapiExternal {
     void *data;
     napi_finalize callback;
     void *hint;
+    /// In `externals` of its environment, so that the end of a worker finds the finalizers that no collection ran.
+    struct list_head link;
 } NapiExternal;
 
 /// Memory of an addon behind an `ArrayBuffer`. `is_moved`: a transfer has copied it into memory of the engine, which
@@ -551,15 +555,49 @@ static void napi_env_finalize_in_collection(napi_env env, napi_finalize callback
     napi_env_deref(env);
 }
 
-/// A finalizer whose object is gone: at once for a module of the experimental version, on the event loop for the others.
+typedef struct NapiLate {
+    struct list_head link;
+    napi_finalize callback;
+    void *data;
+    void *hint;
+} NapiLate;
+
+static void napi_env_finalize_late(napi_env env, void *data, void *hint)
+{
+    while (!list_empty(&env->late)) {
+        NapiLate *late = list_entry(env->late.next, NapiLate, link);
+        NapiLate it = *late;
+        list_del(&late->link);
+        free(late);
+        napi_env_finalize_in_collection(env, it.callback, it.data, it.hint);
+    }
+}
+
+static void napi_after_collection(JSRuntime *rt)
+{
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &napi_state_of(rt)->envs)
+        napi_env_finalize_late(list_entry(el, struct NapiEnv, link), NULL, NULL);
+}
+
+/// A finalizer whose object is gone runs on the event loop. One of a module of the experimental version can run before
+/// that, at the end of a collection: a program that has just let go of the object does not see it run at once.
 static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
 {
     if (!callback || env->is_dead)
         return;
-    if (env->module.nm_version == NAPI_VERSION_EXPERIMENTAL)
-        napi_env_finalize_in_collection(env, callback, data, hint);
-    else
+    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL) {
         Bun__napi_enqueue_finalizer(env, callback, data, hint);
+        return;
+    }
+    NapiLate *late = malloc(sizeof(*late));
+    if (!late)
+        abort();
+    *late = (NapiLate){ .callback = callback, .data = data, .hint = hint };
+    if (list_empty(&env->late))
+        Bun__napi_enqueue_finalizer(env, napi_env_finalize_late, env, NULL);
+    list_add_tail(&late->link, &env->late);
+    env->runtime->after_collection = napi_after_collection;
 }
 
 static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
@@ -774,6 +812,7 @@ static void napi_external_finalize(void *native)
     if (!external)
         return;
     if (external->env) {
+        list_del(&external->link);
         napi_env_finalize_dead(external->env, external->callback, external->data, external->hint);
         napi_env_deref(external->env);
     }
@@ -792,8 +831,10 @@ static JSValue napi_external_new(JSContext *ctx, napi_env env, void *data, napi_
         free(external);
         return object;
     }
-    if (env)
+    if (env) {
         env->ref_count++;
+        list_add_tail(&external->link, &env->externals);
+    }
     return object;
 }
 
@@ -852,8 +893,10 @@ static napi_env napi_env_new(JSContext *ctx, const napi_module *module, const ch
     env->vm_handle = Bun__VmHandle__retain(env->runtime->bun_vm);
     init_list_head(&env->refs);
     init_list_head(&env->pending_finalizers);
+    init_list_head(&env->late);
     init_list_head(&env->bound);
     init_list_head(&env->hooks);
+    init_list_head(&env->externals);
     pthread_mutex_init(&env->functions_lock, NULL);
     list_add_tail(&env->link, &state->envs);
     Bun__napi_register_cleanup_zig(env);
@@ -871,6 +914,11 @@ napi_env lk_napi_env_for_v8(JSContext *ctx)
 
 static void napi_env_release_hooks(napi_env env)
 {
+    while (!list_empty(&env->late)) {
+        NapiLate *late = list_entry(env->late.next, NapiLate, link);
+        list_del(&late->link);
+        free(late);
+    }
     while (!list_empty(&env->hooks)) {
         NapiHook *hook = list_entry(env->hooks.next, NapiHook, link);
         list_del(&hook->link);
@@ -1075,11 +1123,68 @@ static void napi_env_drain_hooks(napi_env env)
     }
 }
 
+typedef struct NapiString {
+    LkAfterCall after_call;
+    napi_env env;
+    napi_finalize callback;
+    void *characters;
+    void *hint;
+    struct NapiString *next_from_elsewhere;
+} NapiString;
+
+/// The strings that another thread has let go of last. They wait for the next one that their own thread lets go of, or
+/// for the end of an environment.
+static _Atomic(NapiString *) napi_strings_from_elsewhere;
+
+static void napi_string_finalize(JSContext *ctx, LkAfterCall *self)
+{
+    NapiString *string = (NapiString *)self;
+    if (!string->env->is_dead)
+        napi_env_call_finalizer(string->env, string->callback, string->characters, string->hint);
+    napi_env_deref(string->env);
+    free(string);
+}
+
+static void napi_string_enqueue(NapiString *string)
+{
+    if (!string->env->is_dead)
+        Bun__napi_enqueue_finalizer(string->env, string->callback, string->characters, string->hint);
+    napi_env_deref(string->env);
+    free(string);
+}
+
+static void napi_string_push_from_elsewhere(NapiString *string)
+{
+    string->next_from_elsewhere = atomic_load_explicit(&napi_strings_from_elsewhere, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&napi_strings_from_elsewhere, &string->next_from_elsewhere, string,
+        memory_order_release, memory_order_relaxed))
+        ;
+}
+
+static void napi_strings_take_from_elsewhere(void)
+{
+    if (likely(!atomic_load_explicit(&napi_strings_from_elsewhere, memory_order_relaxed)))
+        return;
+    NapiString *string = atomic_exchange_explicit(&napi_strings_from_elsewhere, NULL, memory_order_acquire);
+    while (string) {
+        NapiString *next = string->next_from_elsewhere;
+        if (string->env->runtime == lk_thread_runtime)
+            napi_string_enqueue(string);
+        else
+            napi_string_push_from_elsewhere(string);
+        string = next;
+    }
+}
+
+bool Bun__isMainThreadVM(void);
+
 void NapiEnv__runFinalizers(void *opaque)
 {
     napi_env env = opaque;
     if (!env->ctx)
         return;
+    napi_strings_take_from_elsewhere();
+    napi_env_finalize_late(env, NULL, NULL);
     napi_discard_exception(env->ctx);
     while (!list_empty(&env->bound)) {
         NapiBound *bound = list_entry(env->bound.prev, NapiBound, link);
@@ -1088,6 +1193,15 @@ void NapiEnv__runFinalizers(void *opaque)
         void *hint = bound->hint;
         napi_bound_remove(bound);
         napi_env_call_finalizer(env, function, data, hint);
+        napi_discard_exception(env->ctx);
+    }
+    while (!Bun__isMainThreadVM() && !list_empty(&env->externals)) {
+        NapiExternal *external = list_entry(env->externals.next, NapiExternal, link);
+        list_del(&external->link);
+        init_list_head(&external->link);
+        napi_finalize callback = external->callback;
+        external->callback = NULL;
+        napi_env_call_finalizer(env, callback, external->data, external->hint);
         napi_discard_exception(env->ctx);
     }
     napi_env_call_finalizer(env, env->instance_finalizer, env->instance_data, env->instance_hint);
@@ -2387,21 +2501,22 @@ napi_status napi_get_value_string_utf16(napi_env env, napi_value value, char16_t
     return napi_get_string(env, value, buffer, size, written, NAPI_ENCODING_UTF16LE);
 }
 
-typedef struct NapiString {
-    napi_env env;
-    napi_finalize callback;
-    void *hint;
-} NapiString;
-
-/// The engine frees an external string in the middle of whatever lets go of it, so the finalizer waits for the event
-/// loop.
-static void napi_string_release(JSRuntime *rt, void *characters, void *opaque)
+/// A string is freed in the middle of whatever lets go of it. If that is a native function, the finalizer runs when the
+/// function has returned, and its caller gets what the finalizer throws, as in Bun. Otherwise it waits for the event loop.
+static void napi_string_release(void *characters, void *opaque)
 {
     NapiString *string = opaque;
-    if (string->callback && !string->env->is_dead)
-        Bun__napi_enqueue_finalizer(string->env, string->callback, characters, string->hint);
-    napi_env_deref(string->env);
-    free(string);
+    LkRuntime *runtime = lk_thread_runtime;
+    if (runtime != string->env->runtime) {
+        napi_string_push_from_elsewhere(string);
+        return;
+    }
+    napi_strings_take_from_elsewhere();
+    const JSStackFrame *frame = runtime->rt->current_stack_frame;
+    bool is_in_addon = frame && JS_IsObject(frame->cur_func)
+        && JS_VALUE_GET_OBJ(frame->cur_func)->class_id == napi_state_of(runtime->rt)->function_class;
+    if (!string->callback || string->env->is_dead || is_in_addon || !lk_after_call_add(runtime, &string->after_call))
+        napi_string_enqueue(string);
 }
 
 /// The addon keeps its memory if this fails. A string of at most one character is a copy, and the addon gets its memory
@@ -2430,8 +2545,10 @@ static napi_status napi_create_external_string(napi_env env, void *characters, s
         NapiString *string = malloc(sizeof(*string));
         if (!string)
             return napi_set_last_error(env, napi_generic_failure);
-        *string = (NapiString){ .env = env, .callback = callback, .hint = hint };
-        text = lk_new_external_string(env->ctx, characters, length, is_16_bit, napi_string_release, string);
+        *string = (NapiString){
+            .after_call.run = napi_string_finalize, .env = env, .callback = callback, .characters = characters, .hint = hint,
+        };
+        text = lk_new_shared_string(env->ctx, characters, length, is_16_bit, napi_string_release, string);
         if (JS_IsException(text))
             free(string);
         else
@@ -3786,6 +3903,30 @@ static int napi_has_exports(JSContext *ctx, JSValueConst object)
     return has;
 }
 
+int32_t Bun__addonNeedsGlibcOnMusl(const char *path, size_t path_length, uint8_t *soname, size_t soname_capacity);
+
+/// A glibc addon in a musl program crashes inside of the loader: it is refused before, as the C++ of Bun did.
+static bool napi_refuse_glibc_addon(JSContext *ctx, const char *path)
+{
+    char soname[64] = { 0 };
+    if (!Bun__addonNeedsGlibcOnMusl(path, strlen(path), (uint8_t *)soname, sizeof(soname)))
+        return false;
+    DynBuf message;
+    js_dbuf_init(ctx, &message);
+    dbuf_putstr(&message, path);
+    dbuf_putstr(&message, " is linked against glibc (DT_NEEDED ");
+    dbuf_putstr(&message, soname);
+    dbuf_putstr(&message, "), but this Bun build uses musl. glibc-targeted native addons cannot be loaded on Alpine/musl even with gcompat. "
+        "Use a glibc-based image (e.g. oven/bun:debian) or install a musl build of this addon.");
+    dbuf_putc(&message, '\0');
+    if (dbuf_error(&message))
+        JS_ThrowOutOfMemory(ctx);
+    else
+        napi_fail(ctx, "ERR_DLOPEN_FAILED", (const char *)message.buf);
+    dbuf_free(&message);
+    return true;
+}
+
 /// `process.dlopen(module, filename)`.
 LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
 {
@@ -3851,7 +3992,7 @@ LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
                 "'better-sqlite3' is not yet supported in Bun.\nIn the meantime, you could try bun:sqlite which has a similar API.");
         else if (length >= PATH_MAX)
             napi_fail(ctx, "ERR_DLOPEN_FAILED", "dlopen failed: File name too long");
-        else
+        else if (from_embedded || !napi_refuse_glibc_addon(ctx, text))
             result = napi_load(ctx, text, &embedded, from_embedded, object, lk_decode(exports));
     }
     if (text)

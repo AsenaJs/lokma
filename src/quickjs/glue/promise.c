@@ -231,6 +231,15 @@ static void promise_report(JSContext *ctx, JSValue error)
     lk_scope_close(runtime, mark);
 }
 
+/// Reports what is pending together with the async context that it was thrown in.
+static void promise_report_pending(JSContext *ctx)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    promise_report(ctx, js_dup(lk_decode(JSGlobalObject__tryTakeException(ctx))));
+    lk_scope_close(runtime, mark);
+}
+
 static JSPromiseData *promise_data(LkValue promise)
 {
     return js_promise_of(lk_decode(promise));
@@ -794,7 +803,7 @@ static void promise_report_rejection(JSContext *ctx, PromiseState *state, const 
     JS_SetAsyncContext(ctx->rt, async_context == LK_UNDEFINED ? js_dup(outer) : lk_dup(async_context));
     Bun__handleRejectedPromise(ctx, lk_peek(entry->promise), lk_peek(entry->owner));
     if (JS_HasException(ctx) && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
-        promise_report(ctx, JS_GetException(ctx));
+        promise_report_pending(ctx);
     lk_scope_close(runtime, mark);
 }
 
@@ -935,7 +944,7 @@ static void promise_run_ticks(JSContext *ctx)
         JS_FreeValue(ctx, result);
         if (!JS_IsException(result) || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
             break;
-        promise_report(ctx, JS_GetException(ctx));
+        promise_report_pending(ctx);
         JS_SetAsyncContext(ctx->rt, js_dup(between_ticks));
     }
     JS_FreeValue(ctx, between_ticks);
@@ -1127,7 +1136,7 @@ static bool promise_checkpoint_ended(JSContext *ctx, uint8_t *result)
         *result = PROMISE_STOPPED;
         return true;
     }
-    promise_report(ctx, JS_GetException(ctx));
+    promise_report_pending(ctx);
     *result = PROMISE_DRAINED;
     return true;
 }

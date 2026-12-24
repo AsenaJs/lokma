@@ -10,6 +10,7 @@ typedef struct BuiltinsRuntime {
     const LkClass *tuple;
     const JSClassExoticMethods *proxy_before;
     JSClassExoticMethods proxy;
+    JSValue (*enter_realm)(JSContext *ctx);
 } BuiltinsRuntime;
 
 /// Of the process: the runtimes of its workers count here too.
@@ -937,12 +938,14 @@ static const BuiltinsHostFunction builtins_host_functions[] = {
 #undef X
 };
 
+/// `$makeErrorWithCode` has no name, so that its frame in a stack is `at unknown`, as in Bun.
 static JSValue builtins_host_function(JSContext *ctx, LkBinding binding)
 {
     const BuiltinsHostFunction *host = &builtins_host_functions[binding - LK_ENGINE_BINDING_COUNT];
     if (!host->function)
         return JS_ThrowTypeError(ctx, "a host function was left out of this executable");
-    return lk_new_host_function(ctx, host->name, host->length, host->function, false);
+    const char *name = binding == LK_BINDING_makeErrorWithCode ? "" : host->name;
+    return lk_new_host_function(ctx, name, host->length, host->function, false);
 }
 
 static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)
@@ -1047,15 +1050,32 @@ static JSValue builtins_native_module(JSContext *ctx, const LkNativeModule *nati
     return builtins_make(ctx, native->create);
 }
 
+void lk_builtins_set_realm_entry(JSRuntime *rt, JSValue (*enter)(JSContext *ctx))
+{
+    builtins_runtime(rt)->enter_realm = enter;
+}
+
+/// A built-in module is the realm's, whichever script is the first to load it: what its top level makes, such as the agent
+/// of `node:http`, does not belong to the `Bun.ModuleGraph` that needed it first.
+static JSValue builtins_make_module(JSContext *ctx, uint32_t id)
+{
+    JSValue (*enter)(JSContext *) = builtins_runtime(ctx->rt)->enter_realm;
+    JSValue previous = enter ? enter(ctx) : JS_UNINITIALIZED;
+    JSValue made = id < lk_builtin_module_count
+        ? builtins_evaluate(ctx, &lk_builtin_modules[id], lk_builtin_modules[id].name, true)
+        : builtins_native_module(ctx, &lk_native_modules[id - lk_builtin_module_count]);
+    if (!JS_IsUninitialized(previous))
+        JS_SetAsyncContext(ctx->rt, previous);
+    return made;
+}
+
 static JSValue builtins_module(JSContext *ctx, uint32_t id)
 {
     BuiltinsContext *state = builtins_context(ctx);
     if (id >= state->module_count)
         return JS_ThrowInternalError(ctx, "there is no built-in module %u", id);
     if (JS_IsUninitialized(state->modules[id])) {
-        JSValue made = id < lk_builtin_module_count
-            ? builtins_evaluate(ctx, &lk_builtin_modules[id], lk_builtin_modules[id].name, true)
-            : builtins_native_module(ctx, &lk_native_modules[id - lk_builtin_module_count]);
+        JSValue made = builtins_make_module(ctx, id);
         if (JS_IsException(made))
             return made;
         JSValue before = state->modules[id];

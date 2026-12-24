@@ -429,6 +429,12 @@ static JSValue run_inside(JSContext *context, JSValueConst this_value, int argc,
     return result;
 }
 
+static JSValue run_enter(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_SetAsyncContext(rt, js_dup(argv[0]));
+    return JS_UNDEFINED;
+}
+
 static void an_error_keeps_its_async_context(void)
 {
     static const struct {
@@ -448,16 +454,20 @@ static void an_error_keeps_its_async_context(void)
         { "{ using d = { [Symbol.dispose]() { throw 2 } }; inside(frame, () => { throw 1 }) }", false },
         { "try { inside(frame, () => { throw 1 }) } catch (e) { throw e }", false },
         { "try { throw 1 } finally { inside(frame, () => 1) }", false },
+        { "enter(frame); try { throw 1 } finally { enter(undefined) }", true },
+        { "try { throw 1 } finally { enter(frame) }", false },
         { "try { inside(frame, () => { throw 1 }) } finally { null.x }", false },
         { "let kept; try { inside(frame, () => { throw 1 }) } catch (e) { kept = e } throw kept", false },
     };
     JSValue frame = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, ctx->global_obj, "frame", js_dup(frame));
     JS_SetPropertyStr(ctx, ctx->global_obj, "inside", JS_NewCFunction(ctx, run_inside, "inside", 2));
+    JS_SetPropertyStr(ctx, ctx->global_obj, "enter", JS_NewCFunction(ctx, run_enter, "enter", 1));
     js("globalThis.other = {}");
     for (size_t i = 0; i < countof(programs); i++) {
         JSValue result = JS_Eval(ctx, programs[i].text, strlen(programs[i].text), "thrown.js", JS_EVAL_TYPE_GLOBAL);
         CHECK(JS_IsException(result));
+        JS_SetAsyncContext(rt, JS_UNDEFINED);
         JSValue context = JS_GetExceptionAsyncContext(rt);
         CHECK(JS_IsStrictEqual(ctx, context, programs[i].is_inside ? frame : JS_UNDEFINED));
         JS_FreeValue(ctx, context);
@@ -470,7 +480,7 @@ static void an_error_keeps_its_async_context(void)
     CHECK(holds("(() => { for (;;) { try { inside(frame, () => { throw 7 }) } finally { break } } return 8 })() === 8"));
     CHECK(holds("[...(function* () { try { inside(frame, () => { throw 7 }) } finally { yield 9; return 1 } })()][0] === 9"));
     JS_FreeValue(ctx, frame);
-    js("delete globalThis.frame; delete globalThis.inside; delete globalThis.other");
+    js("delete globalThis.frame; delete globalThis.enter; delete globalThis.inside; delete globalThis.other");
 }
 
 static JSJobEntry *reaction_of(const char *promise)
@@ -2187,7 +2197,24 @@ static void a_list_without_room_for_its_length_is_none(void)
     }
 }
 
-RUN_TESTS({ "prepare", prepare },
+static void names_what_a_literal_lacks(void)
+{
+    js("globalThis.toldOf = text => { try { new Function(text); return 'no error' } catch (error) { return error.message } }");
+    js("globalThis.lackingComma = \". Expected either a closing ']' or a ',' following an array element.\"");
+    CHECK(holds("[0, 5, 31, 32, 33, 40, 1000].every(count => toldOf(`[${'7,'.repeat(count)}1 2]`) === `Unexpected number '2'${lackingComma}`)"));
+    CHECK(holds("toldOf('[...a, 1 2]') === `Unexpected number '2'${lackingComma}` && toldOf('[1,2)') === `Unexpected token ')'${lackingComma}`"));
+    CHECK(holds("[33, 40].every(count => new Function(`return [${'7,'.repeat(count)}]`)().length === count"
+                " && new Function(`return [${'7,'.repeat(count)},,]`)().length === count + 2)"));
+    CHECK(holds("toldOf('({ a: 1 b: 2 })') === \"Unexpected identifier 'b'. Expected '}' to end an object literal.\""));
+    CHECK(holds("['3in []', '3a', '1_'].every(text => toldOf(text) === 'No identifiers allowed directly after numeric literal')"));
+    CHECK(holds("toldOf('0x') === \"No hexadecimal digits after '0x'\" && toldOf('[1] = 1') === 'Invalid destructuring assignment target.'"));
+    CHECK(holds("toldOf('1++') === 'Postfix ++ operator applied to value that is not a reference.'"
+                " && toldOf('--1') === 'Prefix -- operator applied to value that is not a reference.'"));
+    CHECK(holds("toldOf('\"use strict\"; eval++') === \"Cannot modify 'eval' in strict mode.\""));
+}
+
+RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
+    { "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "a symbol key of nothing names no side", a_symbol_key_of_nothing_names_no_side },

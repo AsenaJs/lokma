@@ -1,3 +1,4 @@
+#include "../module_live.h"
 #include "../lokma.h"
 #include "../bindgen.h"
 #include "../builtins.h"
@@ -551,7 +552,7 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
         (uintptr_t)shape, (uintptr_t)shape, (unsigned)object->class_id);
     if (object->class_id == JS_CLASS_PROXY)
         native_modules_write(text, "ProxyObject");
-    else if (object->class_id == JS_CLASS_MODULE_NS)
+    else if (object->class_id == JS_CLASS_MODULE_NS || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
         native_modules_write(text, "ModuleNamespaceObject");
     else
         native_modules_write_atom(ctx, text, ctx->rt->class_array[object->class_id].class_name);
