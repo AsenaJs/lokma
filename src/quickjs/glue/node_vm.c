@@ -1126,6 +1126,8 @@ static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, c
     JSFunctionDef *function = js_new_program_def(s);
     if (!function)
         return JS_EXCEPTION;
+    if (flags & JS_EVAL_FLAG_OF_SCRIPT)
+        function->text->script = js_running_script(ctx);
     function->eval_type = type;
     function->has_this_binding = !caller;
     function->backtrace_barrier = (flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0;
@@ -1157,7 +1159,7 @@ fail:
     return JS_EXCEPTION;
 }
 
-/// Compiles a source whose functions refer to `code`. A comment `//# sourceURL=` gives them their file.
+/// Compiles a source whose functions refer to `code`. A comment `//# sourceURL=` gives them the name of their file, `import()` still starts from the real one.
 static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, JSValueConst code, NodeVmFailure *failure)
 {
     JSValue program = node_vm_parse(ctx, input, length, filename, line, flags, scope, failure);
@@ -1166,20 +1168,26 @@ static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length,
     JSFunctionBytecode *function = JS_VALUE_GET_PTR(program);
     LkStringView url = node_vm_directive(input, length, "sourceURL=");
     JSAtom name = url.length ? JS_NewAtomLen(ctx, url.characters, url.length) : JS_ATOM_NULL;
-    if (name != JS_ATOM_NULL)
+    if (name != JS_ATOM_NULL) {
+        if (function->text->script == JS_ATOM_NULL)
+            function->text->script = JS_DupAtom(ctx, function->filename);
         node_vm_rename(ctx, function, name);
+    }
     JS_FreeAtom(ctx, name);
     node_vm_adopt(ctx, function, code);
     return program;
 }
 
-/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called.
+/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called. One that only returns the value of a call has left, as for js_running_script().
 static JSFunctionBytecode *node_vm_calling_function(JSRuntime *rt)
 {
-    JSWalk walk = js_walk_begin(rt);
-    while (walk.frame && !walk.code)
-        js_walk_next(&walk);
-    return walk.code;
+    bool has_called = false;
+    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk), has_called = true) {
+        bool has_left = walk.code && has_called && rt->role_of_frame && rt->role_of_frame(&walk) == JS_FRAME_HAS_LEFT;
+        if (walk.code && !has_left)
+            return walk.code;
+    }
+    return NULL;
 }
 
 /// What `eval` and `new Function` compile can `import()` like the code that calls them. If that is neither of `node:vm` nor of
@@ -2442,7 +2450,10 @@ static JSValue node_vm_script_evaluate(JSContext *ctx, JSContext *target, LkInst
     JSValue program = JS_ReadObject(target, native->bytecode, native->bytecode_length, JS_READ_OBJ_BYTECODE);
     if (JS_IsException(program))
         return program;
-    node_vm_adopt(target, JS_VALUE_GET_PTR(program), script->slots[NODE_VM_SCRIPT_CODE]);
+    JSFunctionBytecode *copy = JS_VALUE_GET_PTR(program), *original = JS_VALUE_GET_PTR(own);
+    if (copy->text && original->text)
+        copy->text->script = JS_DupAtom(ctx, original->text->script);
+    node_vm_adopt(target, copy, script->slots[NODE_VM_SCRIPT_CODE]);
     return JS_EvalFunction(target, program);
 }
 

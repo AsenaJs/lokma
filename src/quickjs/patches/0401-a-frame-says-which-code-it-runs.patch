@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -525,16 +525,19 @@
+@@ -553,16 +553,19 @@
      JSValue *cur_sp;
      // GC object that owns the frame of a generator or async function, else NULL
      struct JSGCObjectHeader *cur_gc_obj;
@@ -20,7 +20,7 @@
      JS_GC_OBJ_TYPE_JS_OBJECT,
      JS_GC_OBJ_TYPE_FUNCTION_BYTECODE,
      JS_GC_OBJ_TYPE_SHAPE,
-@@ -1033,17 +1036,20 @@
+@@ -1078,17 +1081,20 @@
      int pc2line_len;
      int ranges_len;
      uint8_t *pc2line_buf;
@@ -41,7 +41,7 @@
      JSValue func_obj;
      JSValue this_val;
      int argc;
-@@ -20533,32 +20539,38 @@
+@@ -20695,32 +20701,38 @@
  #ifdef LOKMA_JIT
  #include "../jit/t2.h"
  #else
@@ -81,7 +81,7 @@
      JSCFunctionType func;
      JSObject *p;
      JSStackFrame sf_s, *sf = &sf_s, *prev_sf;
-@@ -20793,17 +20805,17 @@
+@@ -20957,17 +20969,17 @@
  
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
          return JS_EXCEPTION;
@@ -100,7 +100,7 @@
              sp = sf->cur_sp;
              sf->cur_sp = NULL;
              pc = sf->cur_pc;
-@@ -20812,17 +20824,17 @@
+@@ -20976,17 +20988,17 @@
              goto restart;
          }
          if (flags & JS_CALL_FLAG_GENERATOR) {
@@ -119,7 +119,7 @@
              sp = sf->cur_sp;
              sf->cur_sp = NULL; /* cur_sp is NULL if the function is running */
              pc = sf->cur_pc;
-@@ -20900,16 +20912,17 @@
+@@ -21064,16 +21076,17 @@
  
      stack_buf = var_buf + b->var_count;
      sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size + T2_ROOM);
@@ -137,7 +137,7 @@
      rt->current_stack_frame = sf;
      ctx = b->realm; /* set the current realm */
  
-@@ -20919,26 +20932,27 @@
+@@ -21083,26 +21096,27 @@
  #endif
  
      goto restart;
@@ -168,7 +168,7 @@
                  sp = stack_buf;
                  goto done;
              }
-@@ -24114,16 +24128,17 @@
+@@ -24290,16 +24304,17 @@
      sf->cur_func = js_dup(func_obj);
      s->this_val = js_dup(this_obj);
      s->argc = argc;
@@ -186,7 +186,7 @@
      for(i = 0; i < b->var_ref_count; i++)
          sf->var_refs[i] = NULL;
      for(i = 0; i < argc; i++)
-@@ -24206,36 +24221,38 @@
+@@ -24386,36 +24401,38 @@
      JSValue func_obj;
  
      if (js_check_stack_overflow(ctx->rt, 0))
@@ -229,7 +229,7 @@
                                         s->argc, vc(sf->arg_buf), JS_CALL_FLAG_T2_FRAME);
              }
          }
-@@ -43281,18 +43298,18 @@
+@@ -43498,18 +43515,18 @@
      js_free_function_def(ctx, fd);
      return JS_EXCEPTION;
  }

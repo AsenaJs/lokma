@@ -1,0 +1,117 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -727,16 +727,18 @@
+     double date_now;
+     bool has_date_now;
+     JSValue array_iterator_next;
+     JSShape *object_shape;
+     JSShape *function_shape;
+     JSShape *regexp_proto_shape;
+     uint8_t regexp_places[11];
+     uint8_t regexp_looks;
++    /// What promises that no script has a class of its own for are born with. Made with the first one.
++    JSShape *promise_shape;
+ };
+ 
+ typedef union JSFloat64Union {
+     double d;
+     uint64_t u64;
+     uint32_t u32[2];
+ } JSFloat64Union;
+ 
+@@ -3738,16 +3740,18 @@
+     if (ctx->regexp_shape)
+         mark_func(rt, &ctx->regexp_shape->header);
+ 
+     if (ctx->regexp_result_shape)
+         mark_func(rt, &ctx->regexp_result_shape->header);
+ 
+     if (ctx->regexp_proto_shape)
+         mark_func(rt, &ctx->regexp_proto_shape->header);
++    if (ctx->promise_shape)
++        mark_func(rt, &ctx->promise_shape->header);
+ }
+ 
+ void JS_FreeContext(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
+     int i;
+ 
+     if (JS_REF_COUNT_DEC(ctx) > 0)
+@@ -3824,16 +3828,17 @@
+ 
+     js_free_shape_null(ctx->rt, ctx->array_shape);
+     js_free_shape_null(ctx->rt, ctx->object_shape);
+     js_free_shape_null(ctx->rt, ctx->function_shape);
+     js_free_shape_null(ctx->rt, ctx->arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
++    js_free_shape_null(ctx->rt, ctx->promise_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
+ 
+     list_del(&ctx->link);
+     remove_gc_object(&ctx->header);
+     js_free_rt(ctx->rt, ctx);
+ }
+ 
+ JSRuntime *JS_GetRuntime(JSContext *ctx)
+@@ -63656,24 +63661,57 @@
+         do {
+             js_mark_job(rt, rd, mark_func);
+             rd = list_entry(rd->link.next, JSJobEntry, link);
+         } while (rd != first);
+     }
+     JS_MarkValue(rt, s->promise_result, mark_func);
+ }
+ 
++/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
++static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
++{
++    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
++    if (!JS_IsException(obj)) {
++        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
++        if (sh != ctx->promise_shape) {
++            js_free_shape_null(ctx->rt, ctx->promise_shape);
++            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
++        }
++    }
++    return obj;
++}
++
++/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
++static inline JSValue js_promise_birth(JSContext *ctx)
++{
++    JSShape *sh = ctx->promise_shape;
++    JSObject *p;
++
++    if (unlikely(!sh || sh->births.left <= 1))
++        return js_promise_born_slowly(ctx);
++    sh->births.left--;
++    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE });
++    if (unlikely(!p))
++        return JS_EXCEPTION;
++    p->u.promise = (JSPromiseData){ .promise_result = JS_UNDEFINED };
++    return JS_MKPTR(JS_TAG_OBJECT, p);
++}
++
+ // resolving_funcs[0] is resolve, resolving_funcs[1] is reject
+ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
+                                JSValue *resolving_funcs)
+ {
+     JSValue obj;
+     JSRuntime *rt;
+ 
+-    obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
++    if (JS_IsUndefined(new_target) || (JS_IsObject(new_target) && JS_VALUE_GET_PTR(new_target) == JS_VALUE_GET_PTR(ctx->promise_ctor)))
++        obj = js_promise_birth(ctx);
++    else
++        obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+     if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
+         JS_FreeValue(ctx, obj);
+         return JS_EXCEPTION;
+     }
+     rt = ctx->rt;
+     if (rt->promise_hook) {
