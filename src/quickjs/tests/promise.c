@@ -1075,6 +1075,9 @@ static void a_drain_sees_each_thing_that_waits(void)
     js("nextTick(() => queueMicrotask(() => note('job of a tick')))");
     CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && noted("job of a tick") && promise_has_nothing(ctx));
 
+    js("globalThis.Ring = class { f = () => this }; for (let i = 0; i < 40; i++) new Ring; delete globalThis.Ring");
+    CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_DRAINED && rt->self_held_count == 0 && promise_has_nothing(ctx));
+
     js("throw 1");
     CHECK(!promise_has_nothing(ctx) && drain() == PROMISE_EXCEPTION_PENDING);
     JS_FreeValue(ctx, JS_GetException(ctx));
@@ -1143,6 +1146,24 @@ static int stop_when_asked(JSContext *asked, void *opaque)
 }
 
 /// A plain function is called without a look for a frame. What asks for the stack, for a stop and for the number of calls is still asked.
+static void a_drain_lets_go_of_what_only_holds_itself(void)
+{
+    static const char make[] =
+        "globalThis.Ring = globalThis.Ring ?? class { f = () => this; n = 1 };"
+        "globalThis.rings = (() => { const made = []; for (let i = 0; i < 40; i++) made.push(new WeakRef(new Ring)); return made })();"
+        "globalThis.one = new Ring; true";
+    static const char gone[] = "rings.every(w => w.deref() === undefined) && one.f() === one && one.n === 1";
+    drain();
+    CHECK(holds(make));
+    CHECK(drain() == 0 && holds(gone));
+    CHECK(holds(make));
+    js("queueMicrotask(() => note('ran'))");
+    CHECK(drain() == 0 && noted("ran") && holds(gone));
+    CHECK(holds(make));
+    CHECK(holds("checkpoint(); one.f() === one"));
+    js("delete globalThis.Ring; delete globalThis.rings; delete globalThis.one");
+}
+
 static void a_plain_function_is_called_at_once(void)
 {
     LkValue arguments[] = { js("1"), js("2"), js("3"), js("4"), js("5"), js("6") };
@@ -1500,6 +1521,7 @@ RUN_TESTS({ "set up", set_up },
     { "a stopped vm runs nothing", a_stopped_vm_runs_nothing },
     { "frames carry the context", frames_carry_the_context },
     { "a drain sees each thing that waits", a_drain_sees_each_thing_that_waits },
+    { "a drain lets go of what only holds itself", a_drain_lets_go_of_what_only_holds_itself },
     { "a plain function is called at once", a_plain_function_is_called_at_once },
     { "an unwrapped callback is owned", an_unwrapped_callback_is_owned },
     { "enters and leaves", enters_and_leaves },
