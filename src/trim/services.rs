@@ -35,10 +35,16 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::LibdeflateCompressor,
     Feature::LegacyEncodings,
     Feature::Macros,
+    Feature::RuntimeTranspiler,
+    Feature::Ipc,
+    Feature::NodeHttp,
+    Feature::PerformanceTimeline,
+    Feature::Inspector,
+    Feature::CodeCoverage,
 ];
 
 const NONE: &[Feature] = &[];
-/// `fetch` sends and reads compressed bodies, and takes `s3:` URLs.
+/// `fetch` reads compressed bodies and takes `s3:` URLs. It compresses what it sends only with the option `compress`.
 const CLIENT: &[Feature] = &[
     Feature::Fetch,
     Feature::HttpClient,
@@ -47,19 +53,23 @@ const CLIENT: &[Feature] = &[
     Feature::S3Responses,
     Feature::Tls,
     Feature::TlsSockets,
-    Feature::BrotliEncoder,
     Feature::BrotliDecoder,
-    Feature::ZstdCompressor,
-    Feature::LibdeflateCompressor,
 ];
 const SERVER: &[Feature] = &[Feature::Serve, Feature::Tls, Feature::TlsSockets];
 const CLONE: &[Feature] = &[Feature::StructuredClone];
-const TRANSPILES: &[Feature] = &[Feature::StructuredClone, Feature::Macros];
+const TIMELINE: &[Feature] = &[Feature::PerformanceTimeline, Feature::StructuredClone];
+const TRANSPILES: &[Feature] = &[
+    Feature::RuntimeTranspiler,
+    Feature::StructuredClone,
+    Feature::Macros,
+];
 /// A message from another process may hold a file of S3 or a `Blob`, so it comes with what [`CLIENT`] has.
 const PROCESSES: &[Feature] = &[
     Feature::Spawn,
     Feature::ChildProcess,
     Feature::Terminal,
+    Feature::Ipc,
+    Feature::NodeHttp,
     Feature::StructuredClone,
     Feature::Fetch,
     Feature::HttpClient,
@@ -68,10 +78,7 @@ const PROCESSES: &[Feature] = &[
     Feature::S3Responses,
     Feature::Tls,
     Feature::TlsSockets,
-    Feature::BrotliEncoder,
     Feature::BrotliDecoder,
-    Feature::ZstdCompressor,
-    Feature::LibdeflateCompressor,
 ];
 const ADDONS: &[Feature] = &[Feature::NativeAddons];
 const CHANNELS: &[Feature] = &[Feature::MessageChannel, Feature::StructuredClone];
@@ -80,6 +87,8 @@ const WORKERS: &[Feature] = &[
     Feature::WorkerConstructor,
     Feature::MessageChannel,
     Feature::StructuredClone,
+    Feature::RuntimeTranspiler,
+    Feature::Macros,
 ];
 const COMPRESSION: &[Feature] = &[
     Feature::CompressionStreams,
@@ -104,6 +113,7 @@ const FOR_EVALUATED_TEXT: &[Feature] = &[
     Feature::MessageChannel,
     Feature::LegacyEncodings,
     Feature::Terminal,
+    Feature::PerformanceTimeline,
 ];
 
 const GLOBALS: &[(&str, &[Feature])] = &[
@@ -167,7 +177,7 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("tls", CLIENT),
     ("_tls_common", CLIENT),
     ("_tls_wrap", CLIENT),
-    ("perf_hooks", CLONE),
+    ("perf_hooks", TIMELINE),
     ("console", &[Feature::ConsoleTable]),
     ("isomorphic-fetch", CLIENT),
     ("node-fetch", CLIENT),
@@ -200,10 +210,29 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("textStream", ENCODINGS),
     ("transcode", ENCODINGS),
     ("terminal", &[Feature::Terminal]),
-    ("Performance", CLONE),
-    ("PerformanceMark", CLONE),
-    ("mark", CLONE),
-    ("measure", CLONE),
+    ("Performance", TIMELINE),
+    ("PerformanceEntry", TIMELINE),
+    ("PerformanceMark", TIMELINE),
+    ("PerformanceMeasure", TIMELINE),
+    ("PerformanceObserver", TIMELINE),
+    ("PerformanceObserverEntryList", TIMELINE),
+    ("PerformanceResourceTiming", TIMELINE),
+    ("PerformanceServerTiming", TIMELINE),
+    ("PerformanceTiming", TIMELINE),
+    ("clearMarks", TIMELINE),
+    ("clearMeasures", TIMELINE),
+    ("clearResourceTimings", TIMELINE),
+    ("getEntries", TIMELINE),
+    ("getEntriesByName", TIMELINE),
+    ("getEntriesByType", TIMELINE),
+    ("mark", TIMELINE),
+    ("markResourceTiming", TIMELINE),
+    ("measure", TIMELINE),
+    ("onresourcetimingbufferfull", TIMELINE),
+    ("setResourceTimingBufferSize", TIMELINE),
+    ("timing", TIMELINE),
+    ("compress", COMPRESSION),
+    ("compression", COMPRESSION),
     ("eval", FOR_EVALUATED_TEXT),
     ("Function", FOR_EVALUATED_TEXT),
 ];
@@ -245,7 +274,7 @@ pub(crate) fn of_whole(path: &[u8]) -> &'static [Feature] {
     match path {
         b"" | b"Bun" | b"process" => SERVICES,
         b"console" => &[Feature::ConsoleTable],
-        b"performance" => CLONE,
+        b"performance" => TIMELINE,
         _ => of_path(path),
     }
 }

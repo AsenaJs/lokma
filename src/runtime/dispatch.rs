@@ -559,16 +559,9 @@ pub(crate) fn run_task(
             bun_jsc::mark_binding();
             payload!(task, JSCDeferredWorkTask).run(global)?;
         }
-        task_tag::RuntimeTranspilerStore => in_features!(
-            [RuntimeTranspiler],
-            (
-                el: &EventLoop = el,
-                global: &JSGlobalObject = global,
-                vm: &VirtualMachine = vm,
-            ) {
-                vm.transpiler_store.run_from_js_thread(el, global, vm);
-            }
-        ),
+        task_tag::RuntimeTranspilerStore => {
+            vm.transpiler_store.run_from_js_thread(el, global, vm);
+        }
         task_tag::MacroInvocation => task_arm!(task, [Macros], |invocation: MacroInvocation| {
             invocation.run(VirtualMachine::get())
         }),
@@ -1538,9 +1531,7 @@ unsafe fn __bun_release_task_unrun(task: bun_event_loop::Task) {
             unreachable!("posix-only tag");
         }
         task_tag::FlushPendingFileSinkTask => release_in!([FileSink, Spawn, Shell], FileSink),
-        task_tag::RuntimeTranspilerStore => {
-            release_in!([RuntimeTranspiler], RuntimeTranspilerStore)
-        }
+        task_tag::RuntimeTranspilerStore => release!(RuntimeTranspilerStore),
         task_tag::S3HttpDownloadStreamingTask => {
             release_in!([S3Client], S3HttpDownloadStreamingTask)
         }

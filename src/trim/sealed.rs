@@ -70,6 +70,12 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::LibdeflateCompressor,
     Feature::LegacyEncodings,
     Feature::Macros,
+    Feature::RuntimeTranspiler,
+    Feature::Ipc,
+    Feature::NodeHttp,
+    Feature::PerformanceTimeline,
+    Feature::Inspector,
+    Feature::CodeCoverage,
 ];
 
 const BUNDLER: &[Feature] = &[
