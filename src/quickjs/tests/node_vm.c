@@ -237,6 +237,31 @@ static void scripts_are_counted_while_blocks_are(void)
     CHECK(script && script->range_count == 2 && script->ranges[1].count == 1);
 }
 
+static bool is_compiled(const char *source, bool without_state)
+{
+    JSValue function = JS_Eval(ctx, source, strlen(source), "file.js", JS_EVAL_TYPE_GLOBAL);
+    LkStateSlot *slot = &lk_runtime_of(rt)->states[LK_UNIT_NODEVM];
+    LkStateSlot kept = *slot;
+    if (without_state)
+        *slot = (LkStateSlot){ 0 };
+    bool is = JS_IsFunction(ctx, function) && lk_is_compiled_text(ctx, JS_GetFunctionBytecode(function));
+    CHECK(!without_state || !slot->state);
+    *slot = kept;
+    JS_FreeValue(ctx, function);
+    return is;
+}
+
+static void compiled_text_is_told_from_files(void)
+{
+    CHECK(is_compiled("(0, eval)('(function () {})')", true));
+    CHECK(is_compiled("new Function('return 1')", true));
+    CHECK(!is_compiled("(function () {})", true));
+    CHECK(is_compiled("(0, eval)('(function () {})')", false));
+    CHECK(is_compiled("new Function('return 1')", false));
+    CHECK(is_compiled("new Script('(function () {})').runInThisContext()", false));
+    CHECK(!is_compiled("(function () {})", false));
+}
+
 static void names(void)
 {
     js("var sandbox = { a: 1, Math: 'mine' }; sandbox.peek = name => sandbox[name]; var c = createContext(sandbox)");
@@ -914,7 +939,7 @@ static void garbage(void)
     JS_FreeValue(ctx, buffer_prototype);
 }
 
-RUN_TESTS({ "setup", setup }, { "names", names },
+RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },

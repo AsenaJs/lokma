@@ -430,10 +430,11 @@ static JSContext *node_vm_context_of(JSRuntime *rt, JSValueConst object)
 
 static LkInstance *node_vm_code_of(JSRuntime *rt, const JSFunctionBytecode *function)
 {
-    if (!function || !function->cpool_count)
+    const NodeVmRuntime *state = lk_runtime_of(rt)->states[LK_UNIT_NODEVM].state;
+    if (!state || !state->is_ready || !function || !function->cpool_count)
         return NULL;
     JSValueConst last = function->cpool[function->cpool_count - 1];
-    return JS_IsObject(last) ? lk_instance_of(last, node_vm_runtime(rt)->code_class) : NULL;
+    return JS_IsObject(last) ? lk_instance_of(last, state->code_class) : NULL;
 }
 
 static LkValue node_vm_text(JSContext *ctx, const char *text)
