@@ -427,6 +427,10 @@ static void string_pin_atom(LkStringImpl *atom)
 {
     if (string_is_static(atom))
         return;
+    if (string_ownership(atom) == LK_IMPL_EXTERNAL) {
+        string_pin(atom);
+        return;
+    }
     LkRuntime *runtime = lk_thread_runtime;
     StringImplOwner *owner = (StringImplOwner *)atom;
     size_t at = owner->owner.pinned_at;
@@ -439,6 +443,30 @@ static void string_pin_atom(LkStringImpl *atom)
     }
     owner->owner.pinned_at = runtime->length;
     string_pin(atom);
+}
+
+void lk_name_shared_text(JSContext *ctx, JSValueConst text)
+{
+    LkStringView view = string_view_of_engine(JS_VALUE_GET_STRING(text));
+    if (!view.length || (view.is_16_bit && string_bits_of(view) <= 0xff))
+        return;
+    if ((string_atoms.count + 1) * 4 > string_atoms.capacity * 3 && !string_atom_grow())
+        return;
+    uint32_t hash = string_hash_view(view);
+    size_t at = string_atom_probe(view, hash);
+    if (string_atoms.slots[at])
+        return;
+    LkStringImpl *impl = lk_impl_of(text);
+    if (!impl)
+        return;
+    if (!lk_impl_is_shared(impl)) {
+        lk_impl_deref(impl);
+        return;
+    }
+    atomic_fetch_or_explicit(&impl->hash_and_flags, hash << LK_IMPL_HASH_SHIFT | LK_IMPL_ATOM, memory_order_relaxed);
+    string_atoms.slots[at] = impl;
+    string_atoms.count++;
+    string_pin(impl);
 }
 
 static JSString *string_flat(JSValueConst value)

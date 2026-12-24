@@ -890,6 +890,8 @@ static LkValue bindgen_atom_string(JSContext *ctx, LkValue v)
     v = bindgen_loose_string(ctx, v);
     if (v == LK_EMPTY)
         return v;
+    if (unlikely(JS_VALUE_GET_STRING(lk_decode(v))->kind == JS_STRING_KIND_EXTERNAL))
+        lk_name_shared_text(ctx, lk_decode(v));
     JSAtom atom = __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(lk_dup(v)), JS_ATOM_TYPE_STRING);
     if (atom == JS_ATOM_NULL) {
         bindgen_throw_out_of_memory(ctx);

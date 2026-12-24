@@ -110,6 +110,16 @@ static void lk_settle(LkRuntime *runtime, size_t mark)
     runtime->settling = false;
 }
 
+static no_inline void lk_forget_text(LkRuntime *runtime)
+{
+    LkStringImpl *impl = runtime->text_impl;
+    if (!impl)
+        return;
+    runtime->text_impl = NULL;
+    JS_FreeValueRT(runtime->rt, JS_MKPTR(JS_TAG_STRING, runtime->text));
+    lk_impl_deref(impl);
+}
+
 size_t lk_scope_open(LkRuntime *runtime)
 {
     runtime->depth++;
@@ -122,6 +132,8 @@ void lk_scope_close(LkRuntime *runtime, size_t mark)
         lk_pool_drain(runtime, mark);
     if (runtime->depth == 1 && unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
+    if (unlikely(runtime->text_impl != NULL) && runtime->depth == 1)
+        lk_forget_text(runtime);
     runtime->depth--;
 }
 
@@ -696,6 +708,12 @@ no_inline JSValue lk_new_external_string(JSContext *ctx, void *characters, size_
     return JS_MKPTR(JS_TAG_STRING, string);
 }
 
+/// The sizes in bytes between which the last text that native code asked for is kept.
+enum {
+    LK_LONG_TEXT = 64 << 10,
+    LK_LONGEST_KEPT_TEXT = 16 << 20,
+};
+
 /// Characters of somebody else that the engine and native code have together. One string of the engine is one reference,
 /// and so is one string of native code.
 typedef struct LkSharedText {
@@ -762,7 +780,23 @@ LkStringImpl *lk_impl_of(JSValueConst text)
         if (external->release == lk_shared_string_release)
             return lk_impl_of_shared(string, external);
     }
-    return lk_impl_create(strv(string), string->len, string->is_wide_char);
+    size_t bytes = (size_t)string->len << string->is_wide_char;
+    LkRuntime *runtime = lk_thread_runtime;
+    if (likely(bytes < LK_LONG_TEXT) || bytes > LK_LONGEST_KEPT_TEXT || !runtime || !runtime->depth)
+        return lk_impl_create(strv(string), string->len, string->is_wide_char);
+    if (runtime->text_impl && runtime->text == string) {
+        lk_impl_ref(runtime->text_impl);
+        return runtime->text_impl;
+    }
+    LkStringImpl *impl = lk_impl_create(strv(string), string->len, string->is_wide_char);
+    if (!impl)
+        return NULL;
+    lk_forget_text(runtime);
+    lk_impl_ref(impl);
+    runtime->text = string;
+    js_dup(text);
+    runtime->text_impl = impl;
+    return impl;
 }
 
 /// Memory of somebody else that has become a shared buffer. The first record of an address counts the references for all

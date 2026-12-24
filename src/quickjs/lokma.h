@@ -125,6 +125,10 @@ typedef struct LkRuntime {
     LkInstance *ending;
     LkClass *classes;
     LkAfterCall *after_call;
+    /// The last long string that native code asked for and what it got, until the outermost scope closes: a text that a
+    /// program sends many times is copied once. `text_impl` is null if there is none.
+    JSString *text;
+    struct LkStringImpl *text_impl;
     /// What a collection that a program asks for does at its end. Null until an addon is loaded.
     void (*after_collection)(JSRuntime *rt);
     /// Set for good by lk_context_retire(): until then nobody asks whether the realm of a job is retired.
@@ -475,6 +479,9 @@ LkStringImpl *lk_impl_create(const void *characters, size_t length, bool is_16_b
 LkStringImpl *lk_impl_of(JSValueConst text);
 /// Whether `impl` has its characters from `lk_new_shared_string`: they belong to the thread that made it.
 bool lk_impl_is_shared(const LkStringImpl *impl);
+/// Lets the name that native code gets for `text` hold the characters of `lk_new_shared_string`, if `text` is such a string and
+/// no name has its characters yet. Without it a name has a copy. A unit `string` export.
+void lk_name_shared_text(JSContext *ctx, JSValueConst text);
 void lk_impl_ref(LkStringImpl *impl);
 void lk_impl_deref(LkStringImpl *impl);
 JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
