@@ -129,12 +129,16 @@ Hello, world!
 On Linux x64 `hello` is about 20 MB, because the parts of the runtime that the program cannot reach are left out:
 
 - When the program can get code that the build has not seen (`eval`, an `import()` of a computed name), those parts stay, and the file is larger.
-- `Intl` keeps English only, unless the program asks for another language. `--keep=locale:de` keeps German, for example.
+- `Intl` has all languages. A compiled program carries English only when nothing in it names a language. When something does (`toLocaleString("de-DE")`, or a language that comes from a variable), it carries all of them and is about 9 MB larger. `--keep=locale:de` keeps them for code that the build has not seen.
 - `--no-trim` keeps everything.
+
+Parts are left out on Linux x64 only. On Linux arm64 and macOS a compiled program is as large as the whole runtime, and `--sealed` and `--trim` end with a message there.
+
+A script that begins with `#!/usr/bin/env bun` needs a `bun` in `PATH` when the shell starts it directly. The package does not bring one, so that it never takes the place of a Bun that you have. `lokma run`, `lokma x` and the scripts of `package.json` find Lokma under the names `bun` and `bunx`.
 
 ## What it is good at
 
-Measured on Linux x64 against Bun 1.5.0, with development builds of Lokma of 23 and 24 December 2026. The files of this release can differ somewhat.
+Measured on Linux x64, 24 December 2026, against Bun 1.5.0, with development builds of Lokma and its JIT. The files of this release can differ somewhat.
 
 **Size of one file**
 
@@ -144,27 +148,60 @@ Measured on Linux x64 against Bun 1.5.0, with development builds of Lokma of 23 
 | Bun, `bun build --compile` | 161 MB |
 | Bun, `bun compile --trim` | 19.4 MB |
 
-On Linux arm64 and macOS nothing is left out yet, so a compiled program there is as large as the whole runtime.
-
 **Memory**, an [AsenaJS](https://github.com/AsenaJs) server with validation and a database, on one processor:
 
 | | Lokma | Bun |
 |---|---|---|
-| idle | 35 MB | 49 MB |
-| under load | 36 to 47 MB | 74 to 98 MB |
+| idle | 34 MB | 64 MB |
+| under load | 36 to 46 MB | 106 to 109 MB |
 
-Measured before the JIT of Lokma, which adds about 2 MB.
+**The price is speed.** The same server, requests a second:
 
-**The price is speed.** The same server, requests answered in the same time, measured before the JIT of Lokma and before later work on its speed:
+| | Lokma | Bun | |
+|---|---|---|---|
+| plain text | 186,800 | 197,300 | 95 % |
+| query string | 136,900 | 152,500 | 90 % |
+| a whole API request | 110,600 | 131,400 | 84 % |
+| validation with zod | 81,100 | 125,400 | 65 % |
+| one row from the database | 64,600 | 88,500 | 73 % |
+| one row through an ORM (Drizzle) | 18,600 | 42,700 | 44 % |
 
-| | Lokma compared with Bun |
-|---|---|
-| plain text | 84 % |
-| a whole API request | 55 % |
-| validation with zod | 34 % |
-| one row through an ORM (drizzle) | 13 % |
+The query string and the two database rows are good to about 3 points.
 
-The more JavaScript a request runs, the larger the distance. A program that mostly waits for network and disk notices little of it. One that computes a lot notices much.
+**The other half:** where almost all of the time is spent in JavaScript itself, Lokma is 7 to 9 times slower:
+
+| one round of | Lokma | Bun |
+|---|---|---|
+| TypeScript's type checker | 32.1 ms | 4.5 ms |
+| a large zod schema | 7.5 ms | 0.8 ms |
+| a graphql query | 1.45 ms | 0.18 ms |
+
+A program that mostly waits for network and disk notices little of it. One that computes a lot notices much.
+
+## Experimental: 3 MB
+
+A second way of leaving parts out is being built. It is **not the default**, it works on **Linux x64 only**, and it is switched on by a variable:
+
+```console
+$ LOKMA_CUT=mark lokma build --compile --sealed hello.ts --outfile hello
+$ ./hello
+Hello, world!
+```
+
+This `hello` is 3 MB. The price of being this strict: **a program can end with a message that a part is missing**. This one hides a name from the build:
+
+```ts
+// hidden.ts
+console.log(eval(["Bun.gz", "ipSync('lokma lokma lokma').length"].join("")));
+```
+
+```console
+$ LOKMA_CUT=mark lokma build --compile --sealed hidden.ts --outfile hidden
+$ ./hidden
+TypeError: Bun.gzipSync was left out of this executable. To keep it, build with --keep=p:Bun.gzipSync
+```
+
+With that `--keep` it runs. It becomes the default when it is proved that programs do not meet such a message.
 
 ## Known limits
 
@@ -172,7 +209,7 @@ These come from the engine. They are accepted, and are not faults.
 
 - No `WebAssembly`.
 - No step-by-step debugging: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
-- Work for the processor is slower than in Bun: about 2 times for sorting, 40 times and more for tight loops over typed arrays. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS 0.1 runs without the JIT.
+- Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS 0.1 runs without the JIT.
 - A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters. Larger ones throw a `RangeError`.
 - Very deep tail recursion fills the stack.
 
