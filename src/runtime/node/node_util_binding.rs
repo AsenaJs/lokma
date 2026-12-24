@@ -146,6 +146,7 @@ pub(crate) fn module_to_fork_in_executable(
     };
     let can_run_script_on_disk = program_file.is_some()
         || (graph.compiled_program.is_none()
+            && !crate::cli::lokma_start::runs_only_compiled_code()
             && !is_removed(Feature::Tools)
             && !cfg!(bun_locked_environment));
     let mut is_on_disk = false;
