@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::node_util_types" });
+export default b.module({ rustPath: "crate::node_util_types", removable: "NodeSmallModules" });
 
 const value = { value: b.any };
 const test = (host: string) => b.fn({ args: value, returns: b.bool, export: host });

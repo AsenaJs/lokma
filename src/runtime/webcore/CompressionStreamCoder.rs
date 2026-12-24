@@ -217,6 +217,13 @@ impl CompressionStreamCoder {
                 }
                 Backend::BrotliDecode(Box::default())
             }
+            (Format::Zstd, Direction::Compress { .. })
+                if bun_removable_features::is_removed(
+                    bun_removable_features::Feature::ZstdCompressor,
+                ) =>
+            {
+                return Err(CodecError::Message("zstd compression isn't in this executable"));
+            }
             (Format::Zstd, Direction::Compress { level }) => Backend::ZstdEncode(Box::new(
                 bun_zstd::Encoder::new(level.unwrap_or(bun_zstd::DEFAULT_LEVEL)),
             )),
