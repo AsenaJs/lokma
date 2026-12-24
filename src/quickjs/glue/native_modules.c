@@ -225,7 +225,8 @@ static int native_modules_compare_counts(const void *left, const void *right)
     return order ? order : (a_length < b_length) - (a_length > b_length);
 }
 
-/// `counts` has one number per class, then those of strings, symbols, BigInts and shapes, which JavaScriptCore calls Structure.
+/// `counts` has one number per class, then those of strings, symbols, BigInts, shapes, which JavaScriptCore calls Structure,
+/// and module records.
 static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *counts, uint32_t class_count)
 {
     LkValue result = lk_own(ctx, JS_NewObject(ctx));
@@ -234,7 +235,12 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     JSAtom shape = JS_NewAtom(ctx, "Structure");
     if (shape == JS_ATOM_NULL)
         return LK_EMPTY;
-    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape };
+    JSAtom record = JS_NewAtom(ctx, "ModuleRecord");
+    if (record == JS_ATOM_NULL) {
+        JS_FreeAtom(ctx, shape);
+        return LK_EMPTY;
+    }
+    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape, record };
     NativeModulesTypeCount *types = calloc(class_count + countof(primitives), sizeof(*types));
     if (!types)
         abort();
@@ -263,6 +269,7 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     }
     free(types);
     JS_FreeAtom(ctx, shape);
+    JS_FreeAtom(ctx, record);
     return succeeded ? result : LK_EMPTY;
 }
 
@@ -352,10 +359,10 @@ static uint32_t native_modules_distinct_strings(NativeModulesStrings *strings)
 static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
 {
     *heap = (NativeModulesHeap){ .class_count = rt->class_count };
-    heap->counts = calloc(2 * ((size_t)rt->class_count + 4), sizeof(uint32_t));
+    heap->counts = calloc(2 * ((size_t)rt->class_count + 5), sizeof(uint32_t));
     if (!heap->counts)
         abort();
-    heap->protected_counts = heap->counts + rt->class_count + 4;
+    heap->protected_counts = heap->counts + rt->class_count + 5;
     NativeModulesStrings strings = { 0 };
     struct list_head *el;
     list_for_each(el, &rt->gc_obj_list) {
@@ -374,6 +381,11 @@ static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
         if (lk_context_host(realm) != realm)
             continue;
         heap->globals++;
+        struct list_head *module;
+        list_for_each(module, &realm->loaded_modules) {
+            heap->objects++;
+            heap->counts[rt->class_count + 4]++;
+        }
         if (JS_IsObject(realm->global_obj))
             heap->counts[JS_VALUE_GET_OBJ(realm->global_obj)->class_id]--;
     }

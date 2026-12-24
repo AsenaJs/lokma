@@ -37,6 +37,10 @@ bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst
 /// Whether `mock` is the one that stands for this key.
 bool lk_module_mock_is_current(JSContext *ctx, JSValueConst key, JSValueConst mock);
 
+/// The key that a `require()` of `key` loads: that of the original while the mock has an asynchronous factory that nobody
+/// has called, so that what it gets is not kept as the module. Takes `key`.
+JSValue lk_module_mock_pending_require(JSContext *ctx, JSValue key);
+
 /// Whether a mock stands for this key.
 bool lk_module_mock_is_registered(JSContext *ctx, JSValueConst key);
 

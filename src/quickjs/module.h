@@ -82,8 +82,8 @@ uint32_t lk_module_loaded_by(JSContext *ctx, JSValueConst key);
 bool lk_module_has_unevaluated_importer(JSContext *ctx, JSValueConst key, JSValueConst caller);
 
 /// Forgets the module under a key, but not what imports it: those keep what they have, and whoever asks next gets a new
-/// one. Gives what was in `require.cache` under the key, which the caller owns.
-JSValue lk_module_leave(JSContext *ctx, JSValueConst key);
+/// one. Gives what was in `require.cache` under the key, which the caller owns. `comes_back`: `lk_module_rejoin` follows.
+JSValue lk_module_leave(JSContext *ctx, JSValueConst key, bool comes_back);
 
 /// Puts back what `lk_module_leave` took: the ES module, if there was one, and what it gave. False if the ES module is
 /// linked to one that is gone meanwhile: then nothing is put back.
@@ -124,9 +124,22 @@ JSValue lk_module_commonjs_object(JSContext *ctx, JSValueConst key, JSValueConst
 /// one goes with it.
 void lk_module_restore(JSContext *ctx, JSModuleDef *definition);
 
+/// The mock that loads of `key` wait for is no longer registered. Its factory may never settle, so the next one who asks
+/// for the module asks anew, and those who wait get what that one gets. `JS_UNDEFINED` stands for every key.
+void lk_module_mock_gone(JSContext *ctx, JSValueConst key);
+
 /// `change` is 1 when a factory of a mock begins to run and -1 when it ends. Only while one runs does an import look for
 /// a module that waits for the factory that asks for it.
 void lk_module_count_factory(JSContext *ctx, int change);
+
+/// A factory has failed. Imports that it has left behind are asked of the mocks from now on.
+void lk_module_note_failed_factory(JSContext *ctx);
+
+/// A mock is registered for `key`: a module that is still loading under it is for those who wait, and goes after them.
+void lk_module_mock_over_loading(JSContext *ctx, JSValueConst key);
+
+/// Whether the module is under no key any more, after `vi.resetModules()` or an eviction.
+bool lk_module_is_evicted(JSContext *ctx, JSModuleDef *definition);
 
 /// Whether the module was made from a mock, and reads its exports from what the factory has returned.
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);

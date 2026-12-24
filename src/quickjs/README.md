@@ -256,6 +256,10 @@ The engine writes to an ordinary property without asking the class of the object
 - The end of a mock keeps the `require.cache` entry of a CommonJS module: the file does not run again.
 - A test file that replaces or removes the mock of a preload writes into the module that the preload's mock has made. At the end of the file that module is put back under its key and reads from the preload's mock again, so that what the preload has loaded follows the mocks of later files as well. What the file has linked to a module that stood there meanwhile goes.
 - After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
+- A module that was set aside stays the original until `vi.resetModules()`, a package also across it: who asks for the original gets that instance. A spy gets an instance of its own.
+- A load that waits for a factory whose mock is gone goes on waiting. The next one who asks for the module asks anew, and both get what that one gets.
+- A module whose mock was gone when its factory returned, or that was still loading when a mock came, is for those who wait for it. It and what imports it go once they have run.
+- A factory that runs behind the original gets the namespace of the linked module for it, and `jest.requireActual()` of a CommonJS module its `module.exports`, without a load.
 - `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
 
 ## Node-API

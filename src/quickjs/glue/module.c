@@ -213,7 +213,15 @@ struct ModuleEntry {
     bool threw_in_require;
     bool can_retry;
     bool has_failed;
+    /// A mock has set it aside and brings it back: what imports it is not built on something that is gone.
+    bool is_aside;
     bool is_mock;
+    /// Its mock was gone when the factory returned, or a mock came while it was loading: it goes once those who wait for
+    /// it have run.
+    bool is_left;
+    /// The load waits for what the factory of a mock returns, and whether that mock is no longer registered.
+    bool awaits_factory;
+    bool mock_is_gone;
     bool is_of_preload;
     /// What it imports was resolved for a factory of a mock.
     bool is_of_factory;
@@ -221,6 +229,8 @@ struct ModuleEntry {
     bool keeps_completion;
     /// What `BUN_JSC_verboseDiskCache` has still to say of this module: a `MODULE_CACHE_*`.
     uint8_t cache_line;
+    /// How often a load that waited for a factory was asked again: an answer to an earlier question is too late.
+    uint32_t question;
     JSModuleDef *definition;
     /// What a mock has left out, for those who export it again, and the exports of a mock for those who import it itself.
     JSModuleDef *left_out;
@@ -301,8 +311,11 @@ typedef enum ModuleValue {
 typedef struct ModuleState {
     bool is_ready;
     bool has_mock_modules;
+    bool has_left_mocks;
     bool must_restore_loaded;
     uint32_t factories;
+    /// A factory has failed: what it has asked for may be resolved only now, and is still its own.
+    bool has_failed_factory;
     uint32_t walks;
     /// The number of the test file that runs, 0 while none has begun.
     uint32_t test_file;
@@ -3317,7 +3330,7 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
     else
         module_entry_forget(ctx, entry);
     if (succeeded && is_left)
-        module_entry_evict(ctx, state, entry);
+        entry->is_left = state->has_left_mocks = true;
 }
 
 static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
@@ -3369,7 +3382,10 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
     JS_ToInt64(ctx, &address, data[0]);
     ModuleEntry *entry = (ModuleEntry *)(uintptr_t)address;
     bool is_mock = magic & 2;
-    if (entry->status == MODULE_FETCHING && !entry->has_arrived) {
+    uint32_t question = 0;
+    JS_ToUint32(ctx, &question, data[1]);
+    if (question == entry->question && entry->status == MODULE_FETCHING && !entry->has_arrived) {
+        entry->awaits_factory = entry->mock_is_gone = false;
         if (magic & 1) {
             JS_Throw(ctx, js_dup(argv[0]));
             module_entry_forget(ctx, entry);
@@ -3484,16 +3500,18 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
         return true;
     }
     entry->status = MODULE_FETCHING;
-    JSValue address = JS_NewInt64(ctx, (uintptr_t)entry);
+    entry->awaits_factory = is_mock;
+    JSValue data[] = { JS_NewInt64(ctx, (uintptr_t)entry), JS_NewUint32(ctx, entry->question) };
     JSValue handlers[] = {
-        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 2 : 0, 1, vc(&address)),
-        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 3 : 1, 1, vc(&address)),
+        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 2 : 0, 2, vc(data)),
+        JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 3 : 1, 2, vc(data)),
     };
     if (!module_react(ctx, answer, handlers))
         module_entry_forget(ctx, entry);
     JS_FreeValue(ctx, handlers[0]);
     JS_FreeValue(ctx, handlers[1]);
-    JS_FreeValue(ctx, address);
+    JS_FreeValue(ctx, data[0]);
+    JS_FreeValue(ctx, data[1]);
     JS_FreeValue(ctx, answer);
     return true;
 }
@@ -3660,7 +3678,7 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
     }
     JS_FreeValue(ctx, query);
     JS_FreeValue(ctx, text);
-    if (module_state(ctx)->factories && !JS_HasException(ctx)) {
+    if ((module_state(ctx)->factories || module_state(ctx)->has_failed_factory) && !JS_HasException(ctx)) {
         JSValue asking = is_statement && referrer != JS_ATOM_NULL ? JS_AtomToString(ctx, referrer) : JS_UNDEFINED;
         resolved = lk_module_mock_redirect(ctx, resolved, asking);
         JS_FreeValue(ctx, asking);
@@ -3758,7 +3776,7 @@ static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entr
 /// is the module that the factory mocks.
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
-    if (!entry->definition || module_is_synthetic(entry->definition) || module_is_original_of_a_mock(ctx, entry->key)
+    if (!entry->definition || module_is_synthetic(entry->definition)
         || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_unfinished_cycle(entry->definition))
         || !module_seen_add(ctx, seen, entry->definition))
         return false;
@@ -3896,9 +3914,13 @@ static bool module_load_visit(JSContext *ctx, ModuleLoad *load, ModuleEntry *ent
 
 static bool module_entry_has_live_load(ModuleState *state, const ModuleEntry *entry);
 
+static void module_evict_left_mocks(JSContext *ctx, ModuleState *state);
+
 static void module_load_settle(JSContext *ctx, ModuleLoad *load, bool succeeded, JSValue value)
 {
     load->is_done = true;
+    if (!succeeded && module_state(ctx)->has_left_mocks)
+        module_evict_left_mocks(ctx, module_state(ctx));
     if (!succeeded)
         for (int i = 0; i < load->stack_count; i++)
             if (load->stack[i].entry->threw_in_require && !module_entry_has_live_load(module_state(ctx), load->stack[i].entry))
@@ -4090,6 +4112,11 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
         if (module_load_holds(ctx, load, &step)) {
             load->holds_mocks = true;
             continue;
+        }
+        if (entry->status == MODULE_FETCHING && entry->mock_is_gone) {
+            entry->awaits_factory = entry->mock_is_gone = false;
+            entry->question++;
+            entry->status = MODULE_NEW;
         }
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
@@ -4724,6 +4751,36 @@ static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
 }
 
 /// `settled` is the phase of the import, or `MODULE_LOAD_REJECTED`.
+static bool module_entry_is_evaluated(ModuleEntry *entry);
+
+/// Forgets the modules that are no longer what their key stands for and have run by now, and what has got them.
+static void module_evict_left_mocks(JSContext *ctx, ModuleState *state)
+{
+    struct list_head *el;
+    for (;;) {
+        ModuleEntry *left = NULL;
+        list_for_each(el, &state->entries) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (entry->is_left && entry->status == MODULE_READY && (!entry->definition || entry->is_mock || module_entry_is_evaluated(entry))) {
+                left = entry;
+                break;
+            }
+        }
+        if (!left)
+            break;
+        left->is_left = false;
+        JSValue name = JS_AtomToString(ctx, left->key);
+        JSValue still_loading = JS_NewObjectProto(ctx, JS_NULL);
+        if (!JS_IsException(name) && !JS_IsException(still_loading))
+            lk_module_evict_graph(ctx, name, false, false, still_loading);
+        JS_FreeValue(ctx, still_loading);
+        JS_FreeValue(ctx, name);
+    }
+    state->has_left_mocks = false;
+    list_for_each(el, &state->entries)
+        state->has_left_mocks |= list_entry(el, ModuleEntry, link)->is_left;
+}
+
 static JSValue module_load_evaluated(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int settled, JSValueConst *data)
 {
     bool is_rejected = settled == MODULE_LOAD_REJECTED;
@@ -4738,6 +4795,8 @@ static JSValue module_load_evaluated(JSContext *ctx, JSValueConst this_value, in
     }
     if (!isBunTest && module_state(ctx)->has_mock_modules)
         lk_module_mock_evict_loaded(ctx);
+    if (module_state(ctx)->has_left_mocks)
+        module_evict_left_mocks(ctx, module_state(ctx));
     JS_FreeValue(ctx, JS_Call(ctx, data[is_rejected ? 1 : 0], JS_UNDEFINED, 1, vc(&value)));
     JS_FreeValue(ctx, value);
     return JS_UNDEFINED;
@@ -4794,7 +4853,7 @@ static ModuleLoad *module_load_create(JSContext *ctx, ModuleState *state, Module
     load->root = root;
     load->is_synchronous = is_synchronous;
     load->resolve[0] = load->resolve[1] = load->error = JS_UNDEFINED;
-    load->context = state->factories ? JS_GetAsyncContext(ctx->rt) : JS_UNDEFINED;
+    load->context = state->factories || state->has_failed_factory ? JS_GetAsyncContext(ctx->rt) : JS_UNDEFINED;
     list_add_tail(&load->link, &state->loads);
     if (module_load_push(ctx, load, root, NULL, false))
         return load;
@@ -4901,6 +4960,12 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
         JS_FreeValue(ctx, promise);
     }
     module_load_release(JS_GetRuntime(ctx), load);
+    if (state->has_left_mocks) {
+        JSValue error = JS_IsException(result) ? JS_GetException(ctx) : JS_UNDEFINED;
+        module_evict_left_mocks(ctx, state);
+        if (JS_IsException(result))
+            JS_Throw(ctx, error);
+    }
     return result;
 }
 
@@ -5419,11 +5484,21 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
     JSAtom atom = JS_ValueToAtom(ctx, key);
-    ModuleEntry **gone = js_malloc(ctx, sizeof(*gone) * (state->entry_count + 1) * 2);
-    int count = 0;
     struct list_head *el, *next;
+    int forgotten = 0;
+    list_for_each(el, &state->evicted) {
+        const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        forgotten += entry->key == atom && entry->is_mock;
+    }
+    ModuleEntry **gone = js_malloc(ctx, sizeof(*gone) * ((state->entry_count + 1) * 2 + forgotten));
+    int count = 0;
     if (atom != JS_ATOM_NULL && gone) {
         bool has_entry = false;
+        list_for_each(el, &state->evicted) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (!keeps_module && entry->key == atom && entry->is_mock)
+                gone[count++] = entry;
+        }
         list_for_each_safe(el, next, &state->entries) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             if (entry->key != atom)
@@ -5600,13 +5675,21 @@ void lk_module_keep_loaded(JSContext *ctx)
     module_keep_required(ctx, state);
 }
 
-JSValue lk_module_leave(JSContext *ctx, JSValueConst key)
+JSValue lk_module_leave(JSContext *ctx, JSValueConst key, bool comes_back)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
     JSValueConst map = module_require_map(ctx, state);
     JSValue required = module_map_has(ctx, map, key) ? module_map_get(ctx, map, key) : JS_UNDEFINED;
     module_map_delete(ctx, map, key);
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (entry->key == atom)
+            entry->is_aside = comes_back;
+    }
+    JS_FreeAtom(ctx, atom);
     lk_module_evict(ctx, key);
     return required;
 }
@@ -5699,6 +5782,11 @@ JSValue lk_module_commonjs_object(JSContext *ctx, JSValueConst key, JSValueConst
     return module_object_for_key(ctx, key, js_dup(exports), true, JS_UNDEFINED);
 }
 
+void lk_module_note_failed_factory(JSContext *ctx)
+{
+    module_state(module_file_ctx(ctx))->has_failed_factory = true;
+}
+
 void lk_module_count_factory(JSContext *ctx, int change)
 {
     ctx = module_file_ctx(ctx);
@@ -5711,7 +5799,7 @@ static void module_entry_bring_back(JSContext *ctx, ModuleState *state, ModuleEn
     while ((successor = module_entry_find(state, entry->key, entry->type)))
         module_entry_evict(ctx, state, successor);
     list_del(&entry->link);
-    entry->is_evicted = false;
+    entry->is_evicted = entry->is_aside = false;
     module_entry_index(state, entry);
 }
 
@@ -5735,7 +5823,7 @@ static bool module_entry_imports_evicted(const ModuleEntry *entry)
         return false;
     for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
         const ModuleEntry *dependency = entry->dependencies[i];
-        if (dependency && dependency->is_evicted && !dependency->is_of_preload)
+        if (dependency && dependency->is_evicted && !dependency->is_of_preload && !dependency->is_aside)
             return true;
     }
     return false;
@@ -6177,6 +6265,39 @@ bool lk_module_re_exports(JSContext *ctx, JSValueConst namespace, JSValueConst k
     js_free(ctx, seen.definitions);
     JS_FreeAtom(ctx, atom);
     return re_exports;
+}
+
+void lk_module_mock_gone(JSContext *ctx, JSValueConst key)
+{
+    ModuleState *state = module_state(module_file_ctx(ctx));
+    JSAtom atom = JS_IsUndefined(key) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, key);
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if ((JS_IsUndefined(key) || entry->key == atom) && entry->awaits_factory)
+            entry->mock_is_gone = true;
+    }
+    JS_FreeAtom(ctx, atom);
+}
+
+void lk_module_mock_over_loading(JSContext *ctx, JSValueConst key)
+{
+    ModuleState *state = module_state(module_file_ctx(ctx));
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (entry->key == atom && !entry->is_mock && !entry->is_of_preload && entry->status != MODULE_NEW && entry->status != MODULE_FAILED
+            && !(entry->definition && module_entry_is_evaluated(entry)))
+            entry->is_left = state->has_left_mocks = true;
+    }
+    JS_FreeAtom(ctx, atom);
+}
+
+bool lk_module_is_evicted(JSContext *ctx, JSModuleDef *definition)
+{
+    const ModuleEntry *entry = module_entry_of_definition(module_state(module_file_ctx(ctx)), definition);
+    return !entry || entry->is_evicted;
 }
 
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition)
@@ -6663,11 +6784,18 @@ static JSValue module_exports_of_existing(JSContext *ctx, JSValue existing, JSVa
 static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst key, JSValueConst object, bool is_mock);
 
 
+static bool module_is_original_of_a_mock(JSContext *ctx, JSAtom key);
+
 static JSValue module_require_builtin(JSContext *ctx, JSValueConst id)
 {
     if (isBunTest) {
         JSValue mocked = lk_module_mock_require(ctx, id);
         if (!JS_IsUninitialized(mocked)) {
+            JSAtom name = JS_ValueToAtom(ctx, id);
+            bool is_original = name != JS_ATOM_NULL && module_is_original_of_a_mock(ctx, name);
+            JS_FreeAtom(ctx, name);
+            if (is_original)
+                return mocked;
             JSValue exports = JS_IsException(mocked) ? mocked : module_exports_of_answer(ctx, id, mocked, true);
             JS_FreeValue(ctx, mocked);
             return exports;
@@ -7083,6 +7211,8 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
         id = lk_module_mock_redirect(ctx, id, JS_UNDEFINED);
     if (isBunTest && !JS_IsException(id))
         id = lk_module_mock_package_import(ctx, id, parent_filename, false);
+    if (isBunTest)
+        id = lk_module_mock_pending_require(ctx, id);
     LkStringView view;
     JSValue exports = JS_EXCEPTION;
     if (!JS_IsException(id) && lk_view(ctx, id, &view)) {
