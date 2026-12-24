@@ -20074,6 +20074,36 @@ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueCons
     return 0;
 }
 
+/// Puts the shape of an object into the table under the hash of its names, so that its copies can share it. If an equal one is there already the object
+/// takes that. Whoever has read `p->shape` before has to read it again.
+static void js_shape_comes_back(JSRuntime *rt, JSObject *p)
+{
+    JSShape *sh = p->shape, *other;
+    const JSShapeProperty *mine = get_shape_prop(sh);
+    uint32_t h = shape_initial_hash(sh->proto);
+    int i;
+
+    assert(!sh->is_hashed && sh->deleted_prop_count == 0);
+    for (i = 0; i < sh->prop_count; i++)
+        h = shape_hash(rt, h, mine[i].atom, mine[i].flags);
+    for (other = rt->shape_hash[get_shape_hash(h, rt->shape_hash_bits)]; other; other = other->shape_hash_next) {
+        const JSShapeProperty *theirs = get_shape_prop(other);
+        if (other->hash != h || other->proto != sh->proto || other->answers_names != sh->answers_names || other->room != sh->room
+            || other->prop_size != sh->prop_size || other->prop_count != sh->prop_count)
+            continue;
+        for (i = 0; i < sh->prop_count && theirs[i].atom == mine[i].atom && theirs[i].flags == mine[i].flags; i++)
+            ;
+        if (i == sh->prop_count) {
+            p->shape = js_dup_shape(other);
+            js_free_shape(rt, sh);
+            return;
+        }
+    }
+    sh->hash = h;
+    sh->is_hashed = true;
+    js_shape_hash_link(rt, sh);
+}
+
 static __exception int JS_CopyDataProperties(JSContext *ctx,
                                              JSValue target,
                                              JSValue source,
@@ -20116,12 +20146,9 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             JSShapeProperty *prs = get_shape_prop(sh);
             JSRuntime *rt = ctx->rt;
             bool plain_order = true;
-            if (!sh->is_hashed && count > JS_SHAPE_PROPERTIES_FOR_EACH) {
-                sh->is_hashed = true;
-                js_shape_hash_link(rt, sh);
-            }
             bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
-                              t->shape->proto == sh->proto && sh->is_hashed && count > 0);
+                              t->shape->proto == sh->proto && count > 0 &&
+                              (sh->is_hashed || (count > JS_SHAPE_PROPERTIES_FOR_EACH)));
             for (i = 0; i < count; i++) {
                 JSAtom atom = prs[i].atom;
                 if (atom == JS_ATOM_NULL) {
@@ -20151,6 +20178,10 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     if (js_chain_knows(sh->proto, prs[i].atom))
                         goto general;
                 if (exact_cwe) {
+                    if (unlikely(!sh->is_hashed)) {
+                        js_shape_comes_back(rt, p);
+                        sh = p->shape;
+                    }
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
                         if (unlikely(!new_prop))
