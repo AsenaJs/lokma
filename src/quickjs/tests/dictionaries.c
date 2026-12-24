@@ -63,9 +63,10 @@ static const char *const objects[] = {
     "globalThis",
 };
 
-/// An object gets `NAMES` names, and is asked something twice after each. A question pays for 16 names, and there are at most ten in a turn. So a new
-/// name copies a fixed number of others, however many the object has.
-enum { NAMES = 4000, MOST_COPIES = 160 };
+/// An object gets `NAMES` names, and is asked something twice after each. A question copies one name on average, and there are at most ten in a turn.
+/// What may be copied at once and the growth of the layout itself come to 20 more. So a new name copies a fixed number of others, however many the
+/// object has.
+enum { NAMES = 4000, MOST_COPIES = 40 };
 static void a_new_name_costs_the_same(void)
 {
     prepare();
@@ -87,14 +88,14 @@ static void a_new_name_costs_the_same(void)
         }
 }
 
-/// A large object that does not grow any more is learned soon: after so many questions as its copy costs.
+/// A large object that does not grow any more is learned soon: a question about 3,000 names learns them with a chance of one in 3,000.
 static void what_stays_is_learned(void)
 {
 #ifdef LOKMA_JIT
     prepare();
     js("globalThis.large = {}; for (let i = 0; i < 3000; i++) large['n' + i] = i; globalThis.reads = o => o.n7; globalThis.has = o => 'n8' in o; undefined");
     CHECK(holds("!counted(large)"));
-    CHECK(holds("(() => { let s = 0, i = 0; while (!counted(large) && i < 100000) { s += reads(large) + has(large); i++; } return i > 0 && i <= 3000 / 16 + 1; })()"));
+    CHECK(holds("(() => { let s = 0, i = 0; while (!counted(large) && i < 100000) { s += reads(large) + has(large); i++; } return i > 0 && i < 30000; })()"));
     CHECK(holds("(() => { large.one = 1; return reads(large) === 7 && large.one === 1; })()"));
     js("globalThis.Wide = Function(`return class { constructor(v) { ${Array.from({ length: 200 }, (_, i) => `this.f${i} = v;`).join(' ')} } }`)(); globalThis.made = []; undefined");
     CHECK(holds("(() => { for (let i = 0; i < 100; i++) made.push(new Wide(i)); return made.every((o, i) => o.f0 === i && o.f199 === i && Object.keys(o).length === 200); })()"));

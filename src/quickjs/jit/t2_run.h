@@ -299,8 +299,9 @@ static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
 #define T2_NAMES_FREE 64
 #endif
 
-/// Whether a place, the table or an answer may count a layout. A counted layout is copied when its object gets one more name, and then it is
-/// counted anew: an object that is used as a dictionary would be copied for each name. So a large layout that nobody counts yet has its price.
+/// Whether a place, the table or an answer may count a layout, asked right before it does. A counted layout is copied when its object gets one more
+/// name, and then it is counted anew: an object that is used as a dictionary would be copied for each name. So a large layout that nobody counts
+/// yet is only counted now and then.
 static inline bool t2_may_count(JSRuntime *rt, const JSShape *shape, uint32_t copies)
 {
     return likely(shape->prop_count <= T2_NAMES_FREE) || JS_REF_COUNT(shape) != 1 || t2_can_pay(rt, copies * shape->prop_count);
@@ -337,8 +338,6 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
     uint32_t is_absent = atom & T2_ABSENT;
 
     assert(key);
-    if (!t2_may_count(rt, shape, 1))
-        return;
     atom &= ~T2_ABSENT;
     if (atom != JS_ATOM_NULL && rt->atom_array[atom]->len > T2_LONGEST_NAME)
         return;
@@ -347,6 +346,8 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
         if (known->shape && ++rt->t2_misses % 4)
             return;
     }
+    if (!t2_may_count(rt, shape, 1))
+        return;
     JS_REF_COUNT_INC(shape);
     if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
         JS_REF_COUNT_INC(holder);

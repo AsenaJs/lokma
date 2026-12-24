@@ -517,29 +517,29 @@ answered:
 typedef struct T2LookState {
     T2Looks *looks;
     bool is_closed;
-    /// The names of large layouts that places were allowed to count since the last full collection, less what questions have paid off.
-    uint32_t owed;
+    /// The names of large layouts that were counted since the last full collection, up to T2_NAMES_AT_ONCE.
+    uint32_t counted_names;
+    uint32_t dice;
 } T2LookState;
 static T2LookState *t2_look_state(JSRuntime *rt) { return (T2LookState *)&rt->t2_lookups[T2_LOOKUPS]; }
 
-/// So many names of large layouts may be copied between two full collections without anybody having paid for them. That is enough for a program
-/// whose large objects stay as they are, and takes a fraction of a millisecond.
-#ifndef T2_NAMES_OWED
-#define T2_NAMES_OWED 64000
+/// Large layouts of so many names together are counted at once between two full collections. That is enough for a program whose large objects stay as
+/// they are, and to copy them takes a fraction of a millisecond.
+#ifndef T2_NAMES_AT_ONCE
+#define T2_NAMES_AT_ONCE 64000
 #endif
-/// So many names are paid off by a question that goes the long way because of a refusal. Copying them takes about as long as the question.
-enum { T2_NAMES_PAID = 16 };
-
-/// Whether the copy of so many names can be afforded, and then it is written down. Otherwise the question that asks for it pays a part off.
+/// Whether a question may cost the copy of so many names. When those that go at once are used up, it may with a chance of one in their number. So a
+/// question copies one name on average, whatever the sizes are, and the old layouts that the caches hold until the next collection take no more
+/// memory than the questions had names. An object that stays as it is is learned after some time, whatever else is asked.
 static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names)
 {
     T2LookState *state = t2_look_state(rt);
-    if (!state->owed || (uint64_t)state->owed + names <= T2_NAMES_OWED) {
-        state->owed += names;
+    if ((uint64_t)state->counted_names + names <= T2_NAMES_AT_ONCE) {
+        state->counted_names += names;
         return true;
     }
-    state->owed -= min_uint32(state->owed, T2_NAMES_PAID);
-    return false;
+    state->dice = state->dice * 1664525 + 1013904223;
+    return (uint64_t)state->dice * names >> 32 == 0;
 }
 
 /// Takes the answer at `place` out of the table. It has left the table before anything of it is let go, because that can run a script.
@@ -585,7 +585,7 @@ static T2_SMALL bool t2_close_looks(JSRuntime *rt, bool gives_back)
         return false;
     state->is_closed = true;
     if (gives_back)
-        state->owed = 0;
+        state->counted_names = 0;
     if (state->looks) {
         for (uint32_t slot = 0; slot < T2_LOOK_SLOTS; slot++)
             while (state->looks->slots[slot])
