@@ -1363,6 +1363,8 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
     js_free_rt(rt, code);
 }
 
+#include "t2_looks.h"
+
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 {
     JSRuntime *rt = ctx->rt;
@@ -1377,7 +1379,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!t2_native_enabled)
         return;
 #endif
-    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS)))
+    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS + sizeof(T2LookState))))
         return;
     t->level = js_malloc_rt(rt, sizeof(uint16_t) * n);
     t->catch_at = js_malloc_rt(rt, sizeof(int32_t) * n);
@@ -1437,6 +1439,9 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
         .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
+    code->fits_small_frame = code->small_frame;
+    code->only_looks = t2_may_only_look(b);
+    code->small_frame &= !code->only_looks;
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);

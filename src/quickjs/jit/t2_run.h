@@ -252,12 +252,17 @@ static void t2_empty_known(JSRuntime *rt, T2Known *known)
         js_free_shape_null(rt, old.holder);
 }
 
+static bool t2_close_looks(JSRuntime *rt, bool gives_back);
+static void t2_open_looks(JSRuntime *rt);
+static no_inline bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret);
+
 /// Empties the caches before a full collection, or those that depend on a prototype when one changes. Emptying can free a prototype,
 /// and with it any function. So each one is held for as long as its caches are looked at, and the list is taken apart and put
 /// together again.
 static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 {
     struct list_head done;
+    bool opens = t2_close_looks(rt, !only_prototypes);
 
     rt->t2_uses_prototypes = false;
     for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
@@ -280,6 +285,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     }
     list_move_all(&done, &rt->t2_codes);
+    if (opens)
+        t2_open_looks(rt);
 }
 
 /// Makes a way the one that its place knows without the table. `holder` is set for whatever depends on a prototype, also for a
@@ -1353,6 +1360,24 @@ done:
     return t2_leave_call(rt, argv, true, ret);
 }
 
+/// A call of a function that may only look: the answer that is known, or the usual way.
+static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
+    JSValue ret;
+
+    if (t2_ask(ctx, p, argc, argv, &ret)) {
+        T2_TAKES(LOOKED);
+        #pragma clang loop unroll(disable) vectorize(disable)
+        for (int i = 0; i < argc; i++)
+            JS_FreeValueRT(ctx->rt, argv[i]);
+        return t2_leave_call(ctx->rt, argv, is_method, ret);
+    }
+    if (!p->u.func.function_bytecode->t2->fits_small_frame)
+        return t2_enter_large(ctx, caller, argv, argc, is_method);
+    return is_method ? t2_enter_method(ctx, caller, argv, argc) : t2_enter_function(ctx, caller, argv, argc);
+}
+
 /// What the entry itself needs of the stack beside the places of a frame, and what a C function gets for its arguments at most.
 #define T2_ENTRY_STACK 1024
 #define T2_C_STACK 4352
@@ -1367,7 +1392,7 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
             if (likely(code != NULL) && likely(argc <= (int)code->head.arg_count) && likely(!js_check_stack_overflow(ctx->rt, (size_t)code->frame_bytes + T2_ENTRY_STACK))) {
                 ctx->interrupt_counter--;
                 if (unlikely(!code->small_frame))
-                    return t2_enter_large(ctx, sf, argv, argc, is_method);
+                    return code->only_looks ? t2_enter_looking(ctx, sf, argv, argc, is_method) : t2_enter_large(ctx, sf, argv, argc, is_method);
                 return is_method ? t2_enter_method(ctx, sf, argv, argc) : t2_enter_function(ctx, sf, argv, argc);
             }
         } else if (p->class_id == JS_CLASS_C_FUNCTION && likely(p->u.cfunc.cproto <= JS_CFUNC_generic_magic) && likely(argc >= p->u.cfunc.length) && likely(!js_check_stack_overflow(ctx->rt, T2_C_STACK))) {
