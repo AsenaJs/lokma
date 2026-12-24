@@ -1,8 +1,6 @@
 
-/// `String.prototype.localeCompare` with the arguments of ECMA-402, on the collator of `src/icu/bun_collation.rs`. It has
-/// CLDR's root collation only, which is the order of `en-US` and of every language without a table of its own. A language
-/// of `intl_options_languages` with letters of its own has them rewritten by `bun_intl::collation` before they are
-/// compared.
+/// `String.prototype.localeCompare` with the arguments of ECMA-402, on the collators of `src/icu/bun_collation.rs`. English has
+/// CLDR's root collation, which is built in. Every other language is opened by `src/icu/lokma/collation.rs`.
 
 #include "intl_options.h"
 
@@ -15,111 +13,70 @@ enum {
     COLLATION_UPPER_FIRST = 0x10,
     COLLATION_LOWER_FIRST = 0x20,
     COLLATION_IGNORES_PUNCTUATION = 0x40,
-    COLLATION_BACKWARDS_ACCENTS = 0x80,
     COLLATION_SEARCH = 0x100,
-    /// Above the bits of the collator: the position of the language in `intl_options_languages`.
-    COLLATION_LANGUAGE = 9,
+    /// From this bit on it is the number of the locale, or 0 for the root collation.
+    COLLATION_LOCALE = 9,
 };
 
 int32_t Bun__collatorCompareUTF8(uint32_t settings, const uint8_t *a, size_t a_length, const uint8_t *b, size_t b_length);
 int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a_length, const uint16_t *b, size_t b_length);
-size_t Bun__intlCollationKey(uint8_t language, const uint16_t *text, size_t length, uint16_t *out, size_t capacity);
 
-/// What the first of the requested locales that there is a collator for says about it.
-typedef struct CollationLocale {
-    bool is_found;
-    bool is_american;
-    bool is_french_canadian;
-    char language[4];
-    bool is_home;
-    /// `kn`: -1 if it is not said.
-    int numeric;
-    /// `kf`: `COLLATION_UPPER_FIRST`, `COLLATION_LOWER_FIRST`, 0 for "false", -1 if it is not said.
-    int case_first;
-    /// `co`: empty if it is not said.
-    char collation[9];
-} CollationLocale;
+/// What `CollatorRequest` in `src/jsc/intl_format.rs` is, field by field. -1 is "not said".
+typedef struct CollationRequest {
+    const uint8_t *tags;
+    size_t length;
+    const char *collation;
+    bool is_search;
+    int8_t is_numeric;
+    /// 0 for "false", 1 for "lower", 2 for "upper".
+    int8_t case_first;
+} CollationRequest;
 
-/// The languages that the stock Bun has a collator for.
-static const char collation_languages[] =
-    " af am ar as az be bg bn bo br bs ca ceb chr cs cy da de dsb dz ee el en eo es et fa ff fi fil fo fr fy ga gl gu ha haw"
-    " he hi hr hsb hu hy id ig is it ja ka kk kl km kn ko kok ku ky lb lij lkt ln lo lt lv mk ml mn mr ms mt my nb ne nl nn"
-    " no nso om or pa pl ps pt ro ru sa se si sk sl smn sq sr st sv sw ta te th tk tn to tr ug uk ur uz vi wae wo xh yi yo"
-    " zh zu blo ";
+/// What `lokma::collation::Resolved` is, field by field.
+typedef struct CollationResolved {
+    uint32_t locale;
+    bool is_numeric;
+    int8_t case_first;
+    bool ignores_punctuation;
+} CollationResolved;
 
-/// The collations that are not the standard one of their language, so that each needs a table of its own.
-static const char *const collation_tailored[][2] = {
-    { "ar", "compat" }, { "bn", "trad" }, { "de", "phonebk" }, { "es", "trad" }, { "fi", "trad" }, { "ja", "unihan" },
-    { "kn", "trad" }, { "ko", "searchjl" }, { "ko", "unihan" }, { "ln", "phonetic" }, { "si", "dict" }, { "sv", "trad" },
-    { "vi", "trad" }, { "zh", "pinyin" }, { "zh", "stroke" }, { "zh", "unihan" }, { "zh", "zhuyin" },
-};
+bool Bun__intlResolveCollator(const CollationRequest *request, CollationResolved *out);
 
-/// Keeps what a tag says if it is the first one that there is a collator for.
-static void collation_add_tag(void *opaque, const IntlOptionsTag *tag)
-{
-    CollationLocale *chosen = opaque;
-    char spaced[6];
-    snprintf(spaced, sizeof(spaced), " %s ", tag->language);
-    if (chosen->is_found || !tag->language[0] || !strstr(collation_languages, spaced))
-        return;
-    *chosen = (CollationLocale){ .is_found = true, .is_american = tag->is_american, .numeric = -1, .case_first = -1 };
-    memcpy(chosen->language, tag->language, sizeof(chosen->language));
-    int known = intl_options_language(tag->language);
-    chosen->is_home = known >= 0 && intl_options_is_home(known, tag);
-    const char *numeric = tag->kn.type;
-    if (tag->kn.is_there && (!*numeric || !strcmp(numeric, "true") || !strcmp(numeric, "yes")))
-        chosen->numeric = 1;
-    else if (tag->kn.is_there && !strcmp(numeric, "false"))
-        chosen->numeric = 0;
-    if (!strcmp(tag->kf.type, "upper"))
-        chosen->case_first = COLLATION_UPPER_FIRST;
-    else if (!strcmp(tag->kf.type, "lower"))
-        chosen->case_first = COLLATION_LOWER_FIRST;
-    else if (!strcmp(tag->kf.type, "false"))
-        chosen->case_first = 0;
-    if (strlen(tag->co.type) < sizeof(chosen->collation) && !strchr(tag->co.type, '-'))
-        strcpy(chosen->collation, tag->co.type);
-    chosen->is_french_canadian = !strcmp(tag->language, "fr") && !tag->has_script && tag->is_canadian;
-}
+/// Set in the number of a locale that has the root collation.
+#define COLLATION_IS_ROOT (1u << 31)
 
-/// The first locale of the list that there is. Without one it is `en`.
-static bool collation_read_locales(JSContext *ctx, JSValueConst locales, CollationLocale *chosen)
-{
-    *chosen = (CollationLocale){ .language = "en", .numeric = -1, .case_first = -1 };
-    return intl_options_read_locales(ctx, locales, collation_add_tag, chosen);
-}
+/// A collator: the bits of its settings, and the number of its locale for `resolvedOptions`.
+typedef struct Collation {
+    uint32_t settings;
+    uint32_t locale;
+} Collation;
 
-/// Whether the stock Bun has the collation `name` for `language`, one that is not the standard one.
-static bool collation_exists(const char *language, const char *name)
-{
-    if (!strcmp(name, "emoji") || !strcmp(name, "eor"))
-        return true;
-    for (size_t i = 0; i < countof(collation_tailored); i++)
-        if (!strcmp(language, collation_tailored[i][0]) && !strcmp(name, collation_tailored[i][1]))
-            return true;
-    return false;
-}
-
-/// The options of `Intl.Collator`, read in the order of the standard, on top of what the locale says. Throws for a
-/// collation that needs a table which is not there.
-static bool collation_read_options(JSContext *ctx, JSValueConst options_value, const CollationLocale *locale, uint32_t *settings)
+/// `new Intl.Collator(locales, options)`: the options are read in the order of the standard.
+static bool collation_read(JSContext *ctx, JSValueConst locales, JSValueConst options_value, Collation *out)
 {
     static const char *const usages[] = { "sort", "search" };
     static const char *const matchers[] = { "lookup", "best fit" };
     static const char *const case_firsts[] = { "upper", "lower", "false" };
     static const char *const sensitivities[] = { "base", "accent", "case", "variant" };
-    static const uint32_t case_first_settings[] = { COLLATION_UPPER_FIRST, COLLATION_LOWER_FIRST, 0 };
+    static const int8_t case_first_numbers[] = { 2, 1, 0 };
     static const uint32_t sensitivity_settings[] = { COLLATION_PRIMARY, COLLATION_SECONDARY, COLLATION_PRIMARY | COLLATION_CASE_LEVEL, 0 };
 
+    *out = (Collation){ 0 };
+    bool is_english = intl_options_has_english_default();
+    if (JS_IsUndefined(locales) && JS_IsUndefined(options_value) && is_english)
+        return true;
     int usage = -1, numeric = -1, case_first = -1, sensitivity = -1, ignores_punctuation = -1;
-    char requested[9] = "";
-    if (!JS_IsUndefined(options_value)) {
+    char requested[24] = "";
+    IntlOptionsTags list = { 0 };
+    js_dbuf_init(ctx, &list.tags);
+    bool is_read = intl_options_read_locales(ctx, locales, intl_options_keep_tag, &list);
+    if (is_read && !JS_IsUndefined(options_value)) {
         JSValue options = JS_ToObject(ctx, options_value);
-        if (JS_IsException(options))
-            return false;
-        bool is_read = false;
+        is_read = false;
         const char *collation = NULL;
         do {
+            if (JS_IsException(options))
+                break;
             usage = intl_options_choice(ctx, options, "usage", usages, countof(usages), "usage must be either \"sort\" or \"search\"");
             if (usage == -2)
                 break;
@@ -151,35 +108,39 @@ static bool collation_read_options(JSContext *ctx, JSValueConst options_value, c
         } while (0);
         JS_FreeCString(ctx, collation);
         JS_FreeValue(ctx, options);
-        if (!is_read)
-            return false;
     }
-
-    *settings = 0;
-    if (usage == 1)
-        *settings |= COLLATION_SEARCH;
-    else {
-        const char *name = collation_exists(locale->language, requested) ? requested : locale->collation;
-        if (collation_exists(locale->language, name)) {
-            JS_ThrowRangeError(ctx, "Lokma has no table for the collation \"%s\"", name);
-            return false;
-        }
+    if (is_read && dbuf_error(&list.tags)) {
+        JS_ThrowOutOfMemory(ctx);
+        is_read = false;
     }
-    if (sensitivity >= 0)
-        *settings |= sensitivity_settings[sensitivity];
-    if (numeric >= 0 ? numeric : locale->numeric > 0)
-        *settings |= COLLATION_NUMERIC;
-    if (case_first >= 0)
-        *settings |= case_first_settings[case_first];
-    else if (locale->case_first > 0)
-        *settings |= locale->case_first;
-    if (ignores_punctuation >= 0 ? ignores_punctuation : !strcmp(locale->language, "th"))
-        *settings |= COLLATION_IGNORES_PUNCTUATION;
-    if (locale->is_french_canadian)
-        *settings |= COLLATION_BACKWARDS_ACCENTS;
-    int language = intl_options_language(locale->language);
-    if (language > 0)
-        *settings |= (uint32_t)language << COLLATION_LANGUAGE;
+    CollationResolved resolved = {
+        .locale = COLLATION_IS_ROOT,
+        .is_numeric = numeric > 0,
+        .case_first = case_first < 0 ? 0 : case_first_numbers[case_first],
+    };
+    if (is_read && (list.tags.size || *requested || !is_english)) {
+        CollationRequest request = {
+            .tags = list.tags.buf,
+            .length = list.tags.size,
+            .collation = requested,
+            .is_search = usage == 1,
+            .is_numeric = numeric,
+            .case_first = case_first < 0 ? -1 : case_first_numbers[case_first],
+        };
+        is_read = Bun__intlResolveCollator(&request, &resolved);
+        if (!is_read && !intl_options_throw_left_out(ctx))
+            JS_ThrowTypeError(ctx, "failed to open the collator of this locale");
+    }
+    dbuf_free(&list.tags);
+    if (!is_read)
+        return false;
+    out->locale = resolved.locale;
+    out->settings = (usage == 1 ? COLLATION_SEARCH : 0) | (sensitivity >= 0 ? sensitivity_settings[sensitivity] : 0)
+        | (resolved.is_numeric ? COLLATION_NUMERIC : 0)
+        | (resolved.case_first == 2 ? COLLATION_UPPER_FIRST : resolved.case_first == 1 ? COLLATION_LOWER_FIRST : 0)
+        | ((ignores_punctuation >= 0 ? ignores_punctuation : resolved.ignores_punctuation) ? COLLATION_IGNORES_PUNCTUATION : 0);
+    if (!(resolved.locale & COLLATION_IS_ROOT))
+        out->settings |= resolved.locale << COLLATION_LOCALE;
     return true;
 }
 
@@ -206,54 +167,15 @@ static const uint16_t *collation_utf16(JSContext *ctx, JSString *text, uint16_t 
     return *copy;
 }
 
-/// What `bun_intl::collation::key` writes for `text`, which the caller frees. NULL if the language has the root order,
-/// and with an exception, which `*is_failed` says.
-static uint16_t *collation_key(JSContext *ctx, uint8_t language, const uint16_t *text, size_t length, size_t *key_length, bool *is_failed)
-{
-    size_t capacity = length + 16;
-    uint16_t *key = js_malloc(ctx, capacity * sizeof(*key));
-    size_t needed = key ? Bun__intlCollationKey(language, text, length, key, capacity) : 0;
-    if (key && needed != SIZE_MAX && needed > capacity) {
-        js_free(ctx, key);
-        capacity = needed;
-        key = js_malloc(ctx, capacity * sizeof(*key));
-        if (key)
-            needed = Bun__intlCollationKey(language, text, length, key, capacity);
-    }
-    *is_failed = !key;
-    if (key && needed == SIZE_MAX) {
-        js_free(ctx, key);
-        return NULL;
-    }
-    *key_length = needed;
-    return key;
-}
-
 static JSValue collation_compare(JSContext *ctx, uint32_t settings, JSString *a, JSString *b)
 {
-    uint8_t language = settings >> COLLATION_LANGUAGE;
-    settings &= (1u << COLLATION_LANGUAGE) - 1;
-    if (!language && collation_is_ascii(a) && collation_is_ascii(b))
+    if (collation_is_ascii(a) && collation_is_ascii(b))
         return js_int32(Bun__collatorCompareUTF8(settings, str8(a), a->len, str8(b), b->len));
     uint16_t *a_copy;
     uint16_t *b_copy = NULL;
     const uint16_t *a_units = collation_utf16(ctx, a, &a_copy);
     const uint16_t *b_units = a_units ? collation_utf16(ctx, b, &b_copy) : NULL;
-    size_t a_length = a->len, b_length = b->len;
-    uint16_t *a_key = NULL;
-    uint16_t *b_key = NULL;
-    bool is_failed = !b_units;
-    if (language && !is_failed) {
-        a_key = collation_key(ctx, language, a_units, a_length, &a_length, &is_failed);
-        if (a_key) {
-            a_units = a_key;
-            b_key = collation_key(ctx, language, b_units, b_length, &b_length, &is_failed);
-            b_units = b_key;
-        }
-    }
-    JSValue result = is_failed ? JS_EXCEPTION : js_int32(Bun__collatorCompareUTF16(settings, a_units, a_length, b_units, b_length));
-    js_free(ctx, a_key);
-    js_free(ctx, b_key);
+    JSValue result = b_units ? js_int32(Bun__collatorCompareUTF16(settings, a_units, a->len, b_units, b->len)) : JS_EXCEPTION;
     js_free(ctx, a_copy);
     js_free(ctx, b_copy);
     return result;
@@ -271,11 +193,9 @@ static JSValue collation_locale_compare(JSContext *ctx, JSValueConst this_val, i
     if (!JS_IsException(b)) {
         JSValueConst locales = argc > 1 ? argv[1] : JS_UNDEFINED;
         JSValueConst options = argc > 2 ? argv[2] : JS_UNDEFINED;
-        uint32_t settings = 0;
-        CollationLocale locale;
-        if ((JS_IsUndefined(locales) && JS_IsUndefined(options))
-            || (collation_read_locales(ctx, locales, &locale) && collation_read_options(ctx, options, &locale, &settings)))
-            result = collation_compare(ctx, settings, JS_VALUE_GET_STRING(a), JS_VALUE_GET_STRING(b));
+        Collation collation;
+        if (collation_read(ctx, locales, options, &collation))
+            result = collation_compare(ctx, collation.settings, JS_VALUE_GET_STRING(a), JS_VALUE_GET_STRING(b));
         JS_FreeValue(ctx, b);
     }
     JS_FreeValue(ctx, a);

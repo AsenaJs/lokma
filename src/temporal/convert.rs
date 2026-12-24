@@ -87,7 +87,7 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
     })
 }
 
-fn checked(g: &JSGlobalObject, value: JSValue) -> JsResult<JSValue> {
+pub(crate) fn checked(g: &JSGlobalObject, value: JSValue) -> JsResult<JSValue> {
     if value.is_empty() {
         debug_assert!(g.has_exception());
         return Err(JsError::Thrown);

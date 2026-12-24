@@ -245,6 +245,20 @@ for (const name of [
   "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
+for (const name of [
+  "lokma_icu_use",
+  "bun_jsc::intl_format::languages::with_icu::<bun_jsc::intl_format::Bun__intlResolveLocale::{closure#1}, ()>",
+  "bun_icu::lokma::collation::collator::<<bun_icu::bun_collation>::collator::{closure#0}>",
+  "bun_icu::sys::lokma_package::unpacked",
+  "bun_icu::sys::lokma_package::unpack",
+])
+  assert.equal(conditionOf(name), "locale:any", name);
+for (const name of [
+  "bun_jsc::intl_format::Bun__intlResolveLocale",
+  "bun_icu::sys::lokma_package::take_removed",
+  "bun_icu::lokma::locale::tag",
+])
+  assert.equal(conditionOf(name), "always", name);
 const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";
 assert.equal(
   conditionOf("<bun_bundler::transpiler::Transpiler>::print"),

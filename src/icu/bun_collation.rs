@@ -19,8 +19,10 @@ const NUMERIC: u32 = 8;
 const UPPER_FIRST: u32 = 0x10;
 const LOWER_FIRST: u32 = 0x20;
 const IGNORES_PUNCTUATION: u32 = 0x40;
-const BACKWARDS_ACCENTS: u32 = 0x80;
 const SEARCH: u32 = 0x100;
+/// From this bit on it is the number of a locale (`lokma/locale.rs`), or 0 for the root collation.
+#[cfg(bun_engine_quickjs)]
+const LOCALE: u32 = 9;
 
 static COLLATORS: [OnceLock<RuleBasedCollator>; 2 * SEARCH as usize] =
     [const { OnceLock::new() }; 2 * SEARCH as usize];
@@ -32,6 +34,11 @@ fn open(settings: u32) -> Result<RuleBasedCollator, UErrorCode> {
         ucol_res::root_search()?
     };
     let mut collator = RuleBasedCollator::new(Arc::clone(tailoring));
+    set_attributes(&mut collator, settings)?;
+    Ok(collator)
+}
+
+fn set_attributes(collator: &mut RuleBasedCollator, settings: u32) -> Result<(), UErrorCode> {
     collator.set_attribute(UCOL_NORMALIZATION_MODE, UCOL_ON)?;
     for (bit, attribute, value) in [
         (PRIMARY, UCOL_STRENGTH, UCOL_PRIMARY),
@@ -41,18 +48,27 @@ fn open(settings: u32) -> Result<RuleBasedCollator, UErrorCode> {
         (UPPER_FIRST, UCOL_CASE_FIRST, UCOL_UPPER_FIRST),
         (LOWER_FIRST, UCOL_CASE_FIRST, UCOL_LOWER_FIRST),
         (IGNORES_PUNCTUATION, UCOL_ALTERNATE_HANDLING, UCOL_SHIFTED),
-        (BACKWARDS_ACCENTS, UCOL_FRENCH_COLLATION, UCOL_ON),
     ] {
         if settings & bit != 0 {
             collator.set_attribute(attribute, value)?;
         }
     }
-    Ok(collator)
+    Ok(())
 }
 
 /// The collator of `settings`, which is made at its first use and never freed. The tables are compiled in, so only refused
 /// memory can keep it from being made, and then the next call asks again.
 fn collator(settings: u32) -> Option<&'static RuleBasedCollator> {
+    #[cfg(bun_engine_quickjs)]
+    if settings >> LOCALE != 0 {
+        return bun_removable_features::removable_body_behind_value!(IntlLanguages, {
+            crate::lokma::collation::collator(settings, LOCALE, |collator| {
+                collator.set_attribute(UCOL_CASE_FIRST, UCOL_OFF)?;
+                collator.set_attribute(UCOL_ALTERNATE_HANDLING, UCOL_NON_IGNORABLE)?;
+                set_attributes(collator, settings)
+            })
+        });
+    }
     let cell = COLLATORS.get(settings as usize % COLLATORS.len())?;
     if let Some(collator) = cell.get() {
         return Some(collator);

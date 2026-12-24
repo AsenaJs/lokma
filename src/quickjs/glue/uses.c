@@ -7,6 +7,8 @@ typedef enum UsesKind {
     USES_NOTHING,
     USES_TEXT,
     USES_PLAIN,
+    USES_LIST,
+    USES_METHOD,
     USES_FUNCTION,
     USES_OBJECT,
     USES_OTHER,
@@ -15,9 +17,11 @@ typedef enum UsesKind {
     USES_CATCH,
 } UsesKind;
 
-/// What is known about a value: its kind, and the number of its text, function, path or object. `USES_PLAIN` is a symbol, a number
-/// or `undefined`, which as a key names nothing that can be cut. The kinds are in the order in which knowledge gets lost,
-/// so a variable changes a few times at most.
+/// What is known about a value: its kind, and the number of its text, list, method, function, object or path. `USES_PLAIN` is a
+/// symbol, a number or `undefined`, which as a key names nothing that can be cut, and as a language asks for none.
+/// `USES_LIST` is an array of constant texts, `USES_METHOD` a method that takes a language, of an object without a path.
+/// The number 1 of `USES_OTHER` is a member under a name that is not known. The kinds are in the order in which knowledge
+/// gets lost, so a variable changes a few times at most.
 typedef struct UsesValue {
     uint8_t kind;
     uint32_t index;
@@ -59,6 +63,43 @@ typedef struct UsesText {
     const char *how;
     UsesPlace at;
 } UsesText;
+
+typedef struct UsesList {
+    UsesPlace made_at;
+    uint32_t *texts;
+    uint32_t count;
+    bool is_gone;
+} UsesList;
+
+typedef struct UsesLocale {
+    UsesValue value;
+    UsesPlace at;
+} UsesLocale;
+
+/// The methods that take a language, then the other names that the reader asks for. `localeCompare` takes it second.
+enum {
+    USES_TO_LOCALE_STRING,
+    USES_TO_LOCALE_DATE_STRING,
+    USES_TO_LOCALE_TIME_STRING,
+    USES_LOCALE_COMPARE,
+    USES_METHOD_COUNT,
+    USES_INTL = USES_METHOD_COUNT,
+    USES_CALL,
+    USES_APPLY,
+    USES_BIND,
+    USES_PROTOTYPE,
+    USES_NAME,
+    USES_LENGTH,
+    USES_SUPPORTED_LOCALES_OF,
+    USES_SUPPORTED_VALUES_OF,
+    USES_GET_CANONICAL_LOCALES,
+    USES_ATOM_COUNT,
+};
+
+static const char *const uses_atom_texts[USES_ATOM_COUNT] = {
+    "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "localeCompare", "Intl", "call", "apply", "bind",
+    "prototype", "name", "length", "supportedLocalesOf", "supportedValuesOf", "getCanonicalLocales",
+};
 
 enum {
     USES_ROOT,
@@ -117,6 +158,16 @@ typedef struct UsesReader {
     UsesText *texts_run;
     uint32_t text_run_count;
     uint32_t text_run_size;
+    JSAtom atoms[USES_ATOM_COUNT];
+    UsesList *lists;
+    uint32_t list_count;
+    uint32_t list_size;
+    UsesLocale *locales;
+    uint32_t locale_count;
+    uint32_t locale_size;
+    bool lets_method_name_go;
+    bool calls_unknown_member;
+    UsesPlace unknown_member_at;
 } UsesReader;
 
 typedef struct UsesState {
@@ -233,6 +284,77 @@ static UsesValue uses_plain(void)
     return (UsesValue){ USES_PLAIN, 0 };
 }
 
+static UsesValue uses_unknown_member(void)
+{
+    return (UsesValue){ USES_OTHER, 1 };
+}
+
+static bool uses_is_unknown_member(UsesValue value)
+{
+    return value.kind == USES_OTHER && value.index == 1;
+}
+
+/// -1 if `name` is none of the methods that take a language.
+static int uses_method_named(const UsesReader *reader, JSAtom name)
+{
+    for (int i = 0; i < USES_METHOD_COUNT; i++)
+        if (reader->atoms[i] == name)
+            return i;
+    return -1;
+}
+
+static int uses_method_of(const UsesReader *reader, UsesValue value)
+{
+    if (value.kind == USES_METHOD)
+        return value.index;
+    if (value.kind == USES_PATH && value.index >= USES_FIRST_NAMED)
+        return uses_method_named(reader, reader->paths[value.index].name);
+    return -1;
+}
+
+/// The global `Intl`.
+static bool uses_is_intl(const UsesReader *reader, uint32_t path)
+{
+    return path >= USES_FIRST_NAMED && reader->paths[path].parent == USES_ROOT && reader->paths[path].name == reader->atoms[USES_INTL];
+}
+
+/// A member of `Intl` that takes a language as its first argument: every one but two functions of `Intl` itself.
+static bool uses_takes_locales(const UsesReader *reader, uint32_t path)
+{
+    if (path < USES_FIRST_NAMED || !uses_is_intl(reader, reader->paths[path].parent))
+        return false;
+    JSAtom name = reader->paths[path].name;
+    return name != reader->atoms[USES_SUPPORTED_VALUES_OF] && name != reader->atoms[USES_GET_CANONICAL_LOCALES];
+}
+
+static bool uses_is_supported_locales_of(const UsesReader *reader, uint32_t path)
+{
+    return path >= USES_FIRST_NAMED && reader->paths[path].name == reader->atoms[USES_SUPPORTED_LOCALES_OF]
+        && uses_takes_locales(reader, reader->paths[path].parent);
+}
+
+/// What is asked for as a language. Without an argument, or with a value that is no text and no object, none is.
+static void uses_note_locale(UsesReader *reader, UsesValue value)
+{
+    if (value.kind == USES_NOTHING || value.kind == USES_PLAIN)
+        return;
+    if (value.kind == USES_TEXT && reader->texts[value.index] == JS_ATOM_empty_string)
+        return;
+    if (value.kind != USES_TEXT && value.kind != USES_LIST)
+        value = uses_other();
+    value.index = value.kind == USES_OTHER ? 0 : value.index;
+    for (uint32_t i = 0; i < reader->locale_count; i++)
+        if (reader->locales[i].value.kind == value.kind && reader->locales[i].value.index == value.index)
+            return;
+    if (reader->locale_count == reader->locale_size) {
+        reader->locale_size = reader->locale_size ? reader->locale_size * 2 : 8;
+        reader->locales = realloc(reader->locales, reader->locale_size * sizeof(*reader->locales));
+        if (!reader->locales)
+            abort();
+    }
+    reader->locales[reader->locale_count++] = (UsesLocale){ value, reader->here };
+}
+
 static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b);
 static bool uses_is_require(const UsesReader *reader, uint32_t path);
 
@@ -275,6 +397,12 @@ static void uses_let_go(UsesReader *reader, UsesValue value)
     }
     else if (value.kind == USES_FUNCTION)
         uses_open(reader, reader->frames[value.index]);
+    else if (value.kind == USES_METHOD)
+        uses_note_locale(reader, uses_other());
+    else if (value.kind == USES_LIST)
+        reader->lists[value.index].is_gone = true;
+    else if (value.kind == USES_TEXT && uses_method_named(reader, reader->texts[value.index]) >= 0)
+        reader->lets_method_name_go = true;
 }
 
 static bool uses_path_is(const UsesReader *reader, UsesValue value, uint32_t parent, const char *name)
@@ -570,11 +698,25 @@ static bool uses_is_get_prototype_of(const UsesReader *reader, UsesValue functio
 }
 
 /// The value under a constant name. The prototype of a function stands for the function: both lead to the same
-/// `constructor`.
+/// `constructor`. A method that takes a language and is called by `call`, `apply` or `bind` can get any, and so can
+/// whatever is read as `Intl` from an object that the reader does not know.
 static UsesValue uses_field(UsesReader *reader, UsesValue object, JSAtom name)
 {
+    if (name == reader->atoms[USES_CALL] || name == reader->atoms[USES_APPLY] || name == reader->atoms[USES_BIND]) {
+        if (uses_method_of(reader, object) >= 0)
+            uses_note_locale(reader, uses_other());
+        if (uses_is_unknown_member(object)) {
+            reader->calls_unknown_member = true;
+            uses_note_first(&reader->unknown_member_at, reader->here);
+        }
+    }
     if (object.kind == USES_PATH)
         return uses_member(reader, object.index, name);
+    if (name == reader->atoms[USES_INTL] && object.kind != USES_NOTHING)
+        uses_note_locale(reader, uses_other());
+    int method = uses_method_named(reader, name);
+    if (method >= 0)
+        return object.kind == USES_NOTHING ? object : (UsesValue){ USES_METHOD, method };
     if (object.kind == USES_FUNCTION && name == JS_ATOM___proto__)
         return object;
     return uses_other();
@@ -608,11 +750,15 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
     }
     if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
         uses_let_go(walk->reader, object);
-    if (object.kind != USES_PATH || key.kind == USES_NOTHING || key.kind == USES_PLAIN)
+    if (key.kind == USES_NOTHING || key.kind == USES_PLAIN)
         return;
-    if (key.kind == USES_TEXT)
-        *value = uses_member(walk->reader, object.index, walk->reader->texts[key.index]);
-    else
+    if (key.kind == USES_TEXT) {
+        if (object.kind != USES_FUNCTION)
+            *value = uses_field(walk->reader, object, walk->reader->texts[key.index]);
+        return;
+    }
+    *value = uses_unknown_member();
+    if (object.kind == USES_PATH)
         uses_let_go(walk->reader, object);
 }
 
@@ -630,28 +776,99 @@ static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue 
         walk->reader->paths[member.index].is_written = true;
 }
 
-/// Takes `count` arguments off the stack and gives the first. A function that is known by itself gets them, any other may
-/// do anything with them.
-static UsesValue uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
+typedef struct UsesArguments {
+    int count;
+    UsesValue first;
+    UsesValue second;
+} UsesArguments;
+
+/// What stands on the stack below `count` arguments, and the first two of them. The arguments stay.
+static UsesArguments uses_arguments(UsesWalk *walk, int count)
+{
+    UsesArguments arguments = { count, uses_plain(), uses_plain() };
+    if (count > 0)
+        arguments.first = *uses_top(walk, count - 1);
+    if (count > 1)
+        arguments.second = *uses_top(walk, count - 2);
+    return arguments;
+}
+
+/// Takes `count` arguments off the stack. A function that is known by itself gets them, any other may do anything with
+/// them. A list that is asked for as a language is read and not kept. A function about which nothing is known yet may
+/// become one that takes a language, and a list that has got away cannot come back.
+static void uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
 {
     UsesReader *reader = walk->reader;
     UsesFrame *called = function.kind == USES_FUNCTION ? reader->frames[function.index] : NULL;
     bool takes_options = uses_takes_options(reader, function);
-    UsesValue first = uses_plain();
+    UsesValue value = uses_plain();
+    int language = -1;
+    int method = uses_method_of(reader, function);
+    if (method >= 0)
+        language = method == USES_LOCALE_COMPARE;
+    else if (function.kind == USES_PATH && (uses_takes_locales(reader, function.index) || uses_is_supported_locales_of(reader, function.index)))
+        language = 0;
     for (int i = count - 1; i >= 0; i--) {
-        first = uses_pop(walk);
+        value = uses_pop(walk);
         if (called && i < called->code->arg_count)
-            uses_assign(reader, &called->locals[i], first);
+            uses_assign(reader, &called->locals[i], value);
         if (takes_options && i == 0)
-            uses_note_options(reader, function, first);
-        if (takes_options && i == 0 && first.kind == USES_OBJECT)
+            uses_note_options(reader, function, value);
+        if (takes_options && i == 0 && value.kind == USES_OBJECT)
             continue;
-        if (!called || called->reads_all_arguments)
-            uses_let_go(reader, first);
+        bool is_read_only = value.kind == USES_LIST && (i == language || (function.kind == USES_NOTHING && i < 2));
+        if ((!called || called->reads_all_arguments) && !is_read_only)
+            uses_let_go(reader, value);
     }
     for (int i = count; called && i < called->code->arg_count; i++)
         uses_assign(reader, &called->locals[i], uses_plain());
-    return first;
+}
+
+/// `function` is called, with a spread argument list if `is_spread`.
+static void uses_ask_for_locales(UsesReader *reader, UsesValue function, UsesArguments arguments, bool is_spread)
+{
+    if (uses_is_unknown_member(function) && (arguments.count || is_spread)) {
+        reader->calls_unknown_member = true;
+        uses_note_first(&reader->unknown_member_at, reader->here);
+    }
+    int method = uses_method_of(reader, function);
+    if (method < 0 && !(function.kind == USES_PATH && (uses_takes_locales(reader, function.index) || uses_is_supported_locales_of(reader, function.index))))
+        return;
+    uses_note_locale(reader, is_spread ? uses_other() : method == USES_LOCALE_COMPARE ? arguments.second : arguments.first);
+}
+
+/// The array of `count` values. One of constant texts can be asked for as a language.
+static UsesValue uses_array(UsesWalk *walk, int count)
+{
+    UsesReader *reader = walk->reader;
+    uint32_t *texts = uses_allocate(count, sizeof(*texts));
+    bool is_list = true;
+    for (int i = 0; i < count; i++) {
+        UsesValue value = *uses_top(walk, count - 1 - i);
+        is_list &= value.kind == USES_TEXT;
+        texts[i] = value.index;
+    }
+    uses_take_arguments(walk, count, uses_other());
+    if (!is_list) {
+        free(texts);
+        return uses_other();
+    }
+    uint32_t index = 0;
+    while (index < reader->list_count && (reader->lists[index].made_at.code != reader->here.code || reader->lists[index].made_at.position != reader->here.position))
+        index++;
+    if (index == reader->list_count) {
+        if (reader->list_count == reader->list_size) {
+            reader->list_size = reader->list_size ? reader->list_size * 2 : 8;
+            reader->lists = realloc(reader->lists, reader->list_size * sizeof(*reader->lists));
+            if (!reader->lists)
+                abort();
+        }
+        reader->lists[reader->list_count++] = (UsesList){ .made_at = reader->here };
+    }
+    free(reader->lists[index].texts);
+    reader->lists[index].texts = texts;
+    reader->lists[index].count = count;
+    return (UsesValue){ USES_LIST, index };
 }
 
 /// The object that a method is called on goes to the method. The runtime's own methods do not hand it on, except `valueOf`,
@@ -769,6 +986,7 @@ static bool uses_step(UsesWalk *walk, int position)
     reader->here = (UsesPlace){ code, position };
     const JSOpCode *shape = &short_opcode_info(operation);
     UsesValue value, object, key;
+    UsesArguments arguments;
 
     switch (operation) {
     case OP_drop: uses_pop(walk); return true;
@@ -898,8 +1116,19 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_let_go(reader, value);
         if (key.kind == USES_TEXT)
             uses_write(walk, object, reader->texts[key.index], value);
-        else if (key.kind != USES_NOTHING && key.kind != USES_PLAIN)
+        else if (key.kind != USES_NOTHING && (key.kind != USES_PLAIN || object.kind == USES_LIST))
             uses_let_go(reader, object);
+        return true;
+    case OP_get_super_value:
+        key = uses_pop(walk);
+        uses_let_go(reader, uses_pop(walk));
+        uses_let_go(reader, uses_pop(walk));
+        if (key.kind == USES_TEXT && uses_method_named(reader, reader->texts[key.index]) >= 0) {
+            uses_push(walk, (UsesValue){ USES_METHOD, uses_method_named(reader, reader->texts[key.index]) });
+            return true;
+        }
+        uses_let_go(reader, key);
+        uses_push(walk, uses_other());
         return true;
     case OP_in:
         object = uses_pop(walk);
@@ -973,45 +1202,42 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_set_var_ref0 ... OP_set_var_ref3: uses_assign(reader, uses_captured(walk, operation - OP_set_var_ref0), *uses_top(walk, 0)); return true;
 
     case OP_call0 ... OP_call3:
-        value = uses_take_arguments(walk, operation - OP_call0, *uses_top(walk, operation - OP_call0));
-        key = uses_pop(walk);
-        uses_call(reader, key, value);
-        uses_push(walk, uses_result(reader, key, value));
-        return true;
     case OP_call:
     case OP_tail_call:
-        value = uses_take_arguments(walk, get_u16(at + 1), *uses_top(walk, get_u16(at + 1)));
-        key = uses_pop(walk);
-        uses_call(reader, key, value);
-        if (operation == OP_tail_call) {
-            uses_let_go(reader, uses_result(reader, key, value));
-            return false;
-        }
-        uses_push(walk, uses_result(reader, key, value));
-        return true;
     case OP_call_method:
-    case OP_tail_call_method:
-        value = uses_take_arguments(walk, get_u16(at + 1), *uses_top(walk, get_u16(at + 1)));
-        key = uses_pop(walk);
-        uses_call_method(walk, uses_pop(walk), key);
-        uses_call(reader, key, value);
-        if (operation == OP_tail_call_method) {
-            uses_let_go(reader, uses_result(reader, key, value));
+    case OP_tail_call_method: {
+        bool is_method = operation == OP_call_method || operation == OP_tail_call_method;
+        int count = operation >= OP_call0 && operation <= OP_call3 ? operation - OP_call0 : get_u16(at + 1);
+        arguments = uses_arguments(walk, count);
+        key = *uses_top(walk, count);
+        uses_take_arguments(walk, count, key);
+        uses_pop(walk);
+        if (is_method)
+            uses_call_method(walk, uses_pop(walk), key);
+        uses_call(reader, key, arguments.first);
+        uses_ask_for_locales(reader, key, arguments, false);
+        if (operation == OP_tail_call || operation == OP_tail_call_method) {
+            uses_let_go(reader, uses_result(reader, key, arguments.first));
             return false;
         }
-        uses_push(walk, uses_result(reader, key, value));
+        uses_push(walk, uses_result(reader, key, arguments.first));
         return true;
-    case OP_call_constructor:
-        value = uses_take_arguments(walk, get_u16(at + 1), uses_other());
+    }
+    case OP_call_constructor: {
+        int count = get_u16(at + 1);
+        arguments = uses_arguments(walk, count);
+        key = *uses_top(walk, count + 1);
+        uses_take_arguments(walk, count, key.kind == USES_PATH || key.kind == USES_NOTHING ? key : uses_other());
         uses_let_go_of_function(reader, uses_pop(walk));
         key = uses_pop(walk);
         uses_let_go_of_function(reader, key);
-        uses_call(reader, key, value);
-        uses_push(walk, uses_result(reader, key, value));
+        uses_call(reader, key, arguments.first);
+        uses_ask_for_locales(reader, key, arguments, false);
+        uses_push(walk, uses_result(reader, key, arguments.first));
         return true;
+    }
     case OP_array_from:
-        uses_take_arguments(walk, get_u16(at + 1), uses_other());
-        uses_push(walk, uses_other());
+        uses_push(walk, uses_array(walk, get_u16(at + 1)));
         return true;
     case OP_apply_eval:
         uses_runs_text(reader, "eval");
@@ -1032,6 +1258,7 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_let_go_of_function(reader, value);
         uses_call_method(walk, object, value);
         uses_call(reader, value, uses_other());
+        uses_ask_for_locales(reader, value, (UsesArguments){ 0 }, true);
         uses_push(walk, uses_other());
         return true;
     case OP_import:
@@ -1296,6 +1523,62 @@ static void uses_report_texts(UsesReader *reader, JSValueConst value, int depth,
     }
 }
 
+/// `Intl` or one of its parts is handed on, or a method that takes a language is: whoever gets it can ask for any. So can
+/// a call of a member whose name is not known, where the program has such a name as a text that got away.
+static void uses_note_escapes(UsesReader *reader)
+{
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        const UsesPath *path = &reader->paths[i];
+        if (!path->is_whole)
+            continue;
+        if (uses_is_intl(reader, i) || uses_takes_locales(reader, i) || uses_is_supported_locales_of(reader, i)
+            || uses_method_named(reader, path->name) >= 0) {
+            reader->here = path->whole_at;
+            uses_note_locale(reader, uses_other());
+        }
+    }
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++) {
+        uint32_t parent = reader->paths[i].parent;
+        JSAtom name = reader->paths[i].name;
+        if (parent >= USES_FIRST_NAMED && uses_takes_locales(reader, parent) && name != reader->atoms[USES_PROTOTYPE]
+            && name != reader->atoms[USES_NAME] && name != reader->atoms[USES_LENGTH] && name != reader->atoms[USES_SUPPORTED_LOCALES_OF]) {
+            reader->here = reader->paths[i].read_at;
+            uses_note_locale(reader, uses_other());
+        }
+    }
+    if (reader->calls_unknown_member && reader->lets_method_name_go) {
+        reader->here = reader->unknown_member_at;
+        uses_note_locale(reader, uses_other());
+    }
+}
+
+/// A list that something else can reach, or that code made from text can change, stands for any language.
+static void uses_report_locales(UsesReader *reader, LkUseFunction *use, void *opaque)
+{
+    bool is_unknown = false;
+    UsesPlace unknown_at = { 0 };
+    for (uint32_t i = 0; i < reader->locale_count; i++) {
+        UsesValue value = reader->locales[i].value;
+        UsesPlace at = reader->locales[i].at;
+        if (value.kind == USES_TEXT) {
+            uses_report_atom(reader, reader->texts[value.index], LK_USE_LOCALE, at, use, opaque);
+            continue;
+        }
+        const UsesList *list = value.kind == USES_LIST ? &reader->lists[value.index] : NULL;
+        if (!list || list->is_gone || reader->text_run_count) {
+            if (!is_unknown)
+                unknown_at = at;
+            is_unknown = true;
+            continue;
+        }
+        for (uint32_t j = 0; j < list->count; j++)
+            if (reader->texts[list->texts[j]] != JS_ATOM_empty_string)
+                uses_report_atom(reader, reader->texts[list->texts[j]], LK_USE_LOCALE, at, use, opaque);
+    }
+    if (is_unknown)
+        uses_report_at(reader, unknown_at, LK_USE_LOCALE, "", 0, use, opaque);
+}
+
 static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
 {
     if (reader->lost)
@@ -1306,6 +1589,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             holder->is_whole = true;
             uses_note_first(&holder->whole_at, reader->paths[i].called_at);
         }
+    uses_note_escapes(reader);
     for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
         if (reader->paths[i].is_whole) {
             reader->uses_any_module = true;
@@ -1348,6 +1632,7 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, options->at, LK_USE_UNREAD_OPTIONS, (const char *)text.buf, text.size, use, opaque);
         dbuf_free(&text);
     }
+    uses_report_locales(reader, use, opaque);
     for (uint32_t i = 0; i < reader->text_count; i++)
         uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
     for (UsesFrame *frame = reader->first; frame; frame = frame->next)
@@ -1372,6 +1657,12 @@ static void uses_free(UsesReader *reader)
         JS_FreeAtom(reader->ctx, reader->texts[i]);
     for (uint32_t i = 0; i < reader->module_count; i++)
         JS_FreeAtom(reader->ctx, reader->modules[i]);
+    for (int i = 0; i < USES_ATOM_COUNT; i++)
+        JS_FreeAtom(reader->ctx, reader->atoms[i]);
+    for (uint32_t i = 0; i < reader->list_count; i++)
+        free(reader->lists[i].texts);
+    free(reader->lists);
+    free(reader->locales);
     free(reader->frames);
     free(reader->paths);
     free(reader->texts);
@@ -1443,6 +1734,8 @@ static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *
 /// function that reads it.
 static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModuleDef *definition)
 {
+    for (int i = 0; i < USES_ATOM_COUNT; i++)
+        reader->atoms[i] = JS_NewAtom(reader->ctx, uses_atom_texts[i]);
     uses_add_path(reader, USES_ROOT, JS_ATOM_empty_string, 0);
     uses_add_named_root(reader, "import.meta");
     uses_add_named_root(reader, "require");

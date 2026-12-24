@@ -7,5 +7,7 @@ pub(crate) mod host;
 mod host_unix;
 #[cfg(windows)]
 mod host_windows;
+#[cfg(bun_engine_quickjs)]
+pub(crate) mod lokma_package;
 pub(crate) mod package;
 pub(crate) mod ptr;

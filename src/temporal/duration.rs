@@ -328,11 +328,12 @@ impl Duration {
     pub(crate) fn to_locale_string<'a>(
         this: JsLocal<'a>,
         cx: &mut JsScope<'a>,
+        locales: JsLocal<'a>,
+        options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "toLocaleString")?.get();
-        let text = lib(g, duration.as_temporal_string(ToStringRoundingOptions::default()))?;
-        convert::string(g, &text)
+        Self::this(g, this, "toLocaleString")?;
+        crate::locale::to_locale_string(g, this.to_js(), locales.to_js(), options.to_js())
     }
 
     getters! {

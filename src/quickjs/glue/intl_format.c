@@ -2,8 +2,7 @@
 /// dates, `toLocaleUpperCase` and `toLocaleLowerCase`, and the name of the time zone in `Date.prototype.toString`. This
 /// file reads the arguments, `src/intl` makes the texts.
 ///
-/// The languages are those of `intl_options_languages`, and `en-US` stands in for one that is not there, as the standard
-/// lets it. An option that is not built throws.
+/// English is made by `src/intl`, every other language by `src/icu`. `en-US` stands in for one that ICU does not have.
 
 #include "intl_options.h"
 
@@ -26,10 +25,10 @@ typedef struct IntlFormatNumber {
     uint8_t maximum_significant;
     uint8_t currency[3];
     uint16_t rounding_increment;
-    uint8_t language;
     uint8_t unit_display;
     uint8_t unit;
     uint8_t per_unit;
+    uint32_t locale;
 } IntlFormatNumber;
 
 enum { INTL_FORMAT_STYLE_DECIMAL, INTL_FORMAT_STYLE_PERCENT, INTL_FORMAT_STYLE_CURRENCY, INTL_FORMAT_STYLE_UNIT };
@@ -53,15 +52,22 @@ typedef struct IntlFormatDate {
     uint8_t hour_cycle;
     uint8_t date_style;
     uint8_t time_style;
-    uint8_t language;
+    uint8_t hour12;
+    uint32_t locale;
 } IntlFormatDate;
 
 enum { INTL_FORMAT_H11 = 1, INTL_FORMAT_H12, INTL_FORMAT_H23, INTL_FORMAT_H24 };
 
+/// A value of `hour12`: the hour cycle replaces the letters of the pattern that the language has.
+enum { INTL_FORMAT_HOUR12_OVER_LOCALE = 2 };
+
+/// A value of `era`: one `G` is asked of the pattern generator, which leaves the width that the pattern of the language has.
+enum { INTL_FORMAT_ERA_OF_PATTERN = 4 };
+
 /// Which fields `toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` need, and which they add.
 typedef enum { INTL_FORMAT_ANY = 3, INTL_FORMAT_DATE = 1, INTL_FORMAT_TIME = 2 } IntlFormatParts;
 
-size_t Bun__intlFormatNumber(const IntlFormatNumber *options, const uint8_t *text, size_t length, uint8_t *out, size_t capacity);
+size_t Bun__intlFormatNumber(const IntlFormatNumber *options, const uint8_t *text, size_t length, bool is_double, uint8_t *out, size_t capacity);
 uint8_t Bun__intlCurrencyDigits(const uint8_t *code);
 int64_t Bun__intlZone(const uint8_t *name, size_t length);
 int64_t Bun__intlZoneOfProcess(void);
@@ -70,18 +76,6 @@ size_t Bun__intlDateZoneName(double ms, uint8_t *out, size_t capacity);
 int32_t Bun__mapCaseUTF16(uint32_t language, bool to_upper, const uint16_t *text, int32_t length, uint16_t *out, int32_t capacity);
 
 static const char *const intl_format_matchers[] = { "lookup", "best fit" };
-
-/// The numbering systems that the stock Bun has beside `latn`.
-static const char intl_format_numbering_systems[] =
-    " adlm ahom arab arabext bali beng bhks brah cakm cham deva diak fullwide gara gong gonm gujr gukh guru hanidec hmng"
-    " hmnp java kali kawi khmr knda krai lana lanatham laoo lepc limb mathbold mathdbl mathmono mathsanb mathsans mlym"
-    " modi mong mroo mtei mymr mymrepka mymrpao mymrshan mymrtlng nagm newa nkoo olck onao orya osma outlined rohg saur"
-    " segment shrd sind sinh sora sund sunu takr talu tamldec telu thai tibt tirh tnsa tols vaii wara wcho ";
-
-/// The calendars that the stock Bun has beside `gregory`.
-static const char intl_format_calendars[] =
-    " buddhist chinese coptic dangi ethioaa ethiopic ethiopic-amete-alem hebrew indian islamic islamic-civil"
-    " islamic-rgsa islamic-tbla islamic-umalqura islamicc iso8601 japanese persian roc ";
 
 /// The units that ECMA-402 has, each of them also as a part of `…-per-…`.
 static const char intl_format_units[] =
@@ -101,33 +95,63 @@ static bool intl_format_listed(const char *list, const char *word, size_t length
     return false;
 }
 
-/// What the first requested locale of the language that there is says in its keywords.
+/// The locales that a call asks for, and after `intl_format_resolve` the one that it gets.
 typedef struct IntlFormatLocale {
-    bool is_found;
-    /// A position in `intl_options_languages`, and whether the region is the one of its own locale.
-    int language;
-    bool is_home;
+    IntlOptionsTags list;
     bool has_hour12;
-    int hour_cycle;
-    char numbering[24];
-    char calendar[24];
+    /// 1 to 4 for `h11` to `h24`, or 0.
+    uint8_t hour_cycle;
+    /// The number of `src/icu/lokma/locale.rs`.
+    uint32_t id;
 } IntlFormatLocale;
 
-static void intl_format_add_tag(void *opaque, const IntlOptionsTag *tag)
+/// Which keywords of a locale count.
+typedef enum { INTL_FORMAT_KEYWORDS_NONE, INTL_FORMAT_KEYWORDS_NUMBERS, INTL_FORMAT_KEYWORDS_DATES } IntlFormatKeywords;
+
+/// What `LocaleRequest` in `src/jsc/intl_format.rs` is, field by field.
+typedef struct IntlFormatRequest {
+    const uint8_t *tags;
+    size_t length;
+    const char *numbering;
+    const char *calendar;
+    uint8_t keywords;
+    uint8_t hour_cycle;
+    bool has_hour12;
+} IntlFormatRequest;
+
+uint32_t Bun__intlResolveLocale(const IntlFormatRequest *request, uint8_t *hour_cycle);
+
+/// Throws that ICU could not do what it was asked for.
+static JSValue intl_format_failed(JSContext *ctx)
 {
-    static const char *const hour_cycles[] = { "h11", "h12", "h23", "h24" };
-    IntlFormatLocale *locale = opaque;
-    int language = intl_options_language(tag->language);
-    if (locale->is_found || language < 0)
-        return;
-    locale->is_found = true;
-    locale->language = language;
-    locale->is_home = intl_options_is_home(language, tag);
-    strcpy(locale->numbering, tag->nu.type);
-    strcpy(locale->calendar, tag->ca.type);
-    for (size_t i = 0; i < countof(hour_cycles); i++)
-        if (!strcmp(tag->hc.type, hour_cycles[i]))
-            locale->hour_cycle = INTL_FORMAT_H11 + (int)i;
+    if (intl_options_throw_left_out(ctx))
+        return JS_EXCEPTION;
+    return JS_ThrowTypeError(ctx, "failed to format with this locale");
+}
+
+/// `ResolveLocale` with the options `numberingSystem` and `calendar`, which are empty if they are not there.
+static bool intl_format_resolve(JSContext *ctx, IntlFormatLocale *locale, IntlFormatKeywords keywords, const char *numbering, const char *calendar)
+{
+    if (dbuf_error(&locale->list.tags)) {
+        JS_ThrowOutOfMemory(ctx);
+        return false;
+    }
+    if (!locale->list.tags.size && !*numbering && !*calendar && intl_options_has_english_default())
+        return true;
+    IntlFormatRequest request = {
+        .tags = locale->list.tags.buf,
+        .length = locale->list.tags.size,
+        .numbering = numbering,
+        .calendar = calendar,
+        .keywords = keywords,
+        .hour_cycle = locale->hour_cycle,
+        .has_hour12 = locale->has_hour12,
+    };
+    locale->id = Bun__intlResolveLocale(&request, &locale->hour_cycle);
+    if (locale->id != UINT32_MAX)
+        return true;
+    intl_format_failed(ctx);
+    return false;
 }
 
 /// The option `name` as a type of a keyword, into `out`. Empty if there is none or one too long to be known. False with
@@ -147,16 +171,6 @@ static bool intl_format_type_option(JSContext *ctx, JSValueConst options, const 
         strcpy(out, text);
     JS_FreeCString(ctx, text);
     return is_type;
-}
-
-/// Throws if `option`, or without a known one the keyword, names something of `list`, which is not built.
-static bool intl_format_refuse(JSContext *ctx, const char *what, const char *list, const char *built, const char *option, const char *keyword)
-{
-    const char *wanted = !strcmp(option, built) || intl_format_listed(list, option, strlen(option)) ? option : keyword;
-    if (!intl_format_listed(list, wanted, strlen(wanted)))
-        return true;
-    JS_ThrowRangeError(ctx, "Lokma has no %s \"%s\"", what, wanted);
-    return false;
 }
 
 /// `GetNumberOption` on a value that was read. -1 with an exception, `fallback` for `undefined`.
@@ -436,7 +450,7 @@ static bool intl_format_digit_options(JSContext *ctx, JSValueConst options, Intl
 }
 
 /// The options of `Intl.NumberFormat` that come after the locale, in the order of the standard.
-static bool intl_format_number_fields(JSContext *ctx, JSValueConst options, const IntlFormatLocale *locale, IntlFormatNumber *out)
+static bool intl_format_number_fields(JSContext *ctx, JSValueConst options, IntlFormatLocale *locale, IntlFormatNumber *out)
 {
     static const char *const notations[] = { "standard", "scientific", "engineering", "compact" };
     static const char *const compacts[] = { "short", "long" };
@@ -446,8 +460,9 @@ static bool intl_format_number_fields(JSContext *ctx, JSValueConst options, cons
         return false;
     char numbering[24];
     if (!intl_format_type_option(ctx, options, "numberingSystem", "numberingSystem is not a well-formed numbering system value", numbering)
-        || !intl_format_refuse(ctx, "numbering system", intl_format_numbering_systems, "latn", numbering, locale->numbering))
+        || !intl_format_resolve(ctx, locale, INTL_FORMAT_KEYWORDS_NUMBERS, numbering, ""))
         return false;
+    out->locale = locale->id;
     int style;
     if (!intl_format_unit_options(ctx, options, out, &style))
         return false;
@@ -483,38 +498,48 @@ static bool intl_format_number_fields(JSContext *ctx, JSValueConst options, cons
     return true;
 }
 
-/// What `new Intl.NumberFormat(locales, options)` resolves. `locale` starts empty.
-static bool intl_format_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options_value, IntlFormatNumber *out,
-    IntlFormatLocale *locale)
+/// What `new Intl.NumberFormat(locales, options)` resolves.
+static bool intl_format_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options_value, IntlFormatNumber *out)
 {
-    if (!intl_options_read_locales(ctx, locales, intl_format_add_tag, locale))
-        return false;
-    JSValue options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
-    if (JS_IsException(options))
-        return false;
-    *out = (IntlFormatNumber){ .language = locale->language };
-    bool is_read = intl_format_number_fields(ctx, options, locale, out);
+    IntlFormatLocale locale = { 0 };
+    js_dbuf_init(ctx, &locale.list.tags);
+    JSValue options = JS_EXCEPTION;
+    if (intl_options_read_locales(ctx, locales, intl_options_keep_tag, &locale.list))
+        options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
+    *out = (IntlFormatNumber){ 0 };
+    bool is_read = !JS_IsException(options) && intl_format_number_fields(ctx, options, &locale, out);
     JS_FreeValue(ctx, options);
+    dbuf_free(&locale.list.tags);
     return is_read;
 }
 
-/// The texts of `bun_intl` are UTF-8. `write` is called again with more room if the first one is too small.
+/// The texts are UTF-8. `call` is made again with more room if the first one is too small, and gives `SIZE_MAX` if ICU could
+/// not do it.
 #define INTL_FORMAT_TEXT(result, call)                                     \
     do {                                                                   \
         uint8_t small[192];                                                \
         uint8_t *out = small;                                              \
         size_t capacity = sizeof(small);                                   \
         size_t needed = call;                                              \
-        if (needed > capacity) {                                           \
+        if (needed != SIZE_MAX && needed > capacity) {                     \
             out = js_malloc(ctx, needed);                                  \
             capacity = needed;                                             \
             if (out)                                                       \
                 needed = call;                                             \
         }                                                                  \
-        result = out ? JS_NewStringLen(ctx, (char *)out, needed) : JS_EXCEPTION; \
+        result = !out ? JS_EXCEPTION                                       \
+            : needed == SIZE_MAX ? intl_format_failed(ctx)                 \
+                                 : JS_NewStringLen(ctx, (char *)out, needed); \
         if (out != small)                                                  \
             js_free(ctx, out);                                             \
     } while (0)
+
+/// Whether a value that is formatted as a number is a Number, and not a `BigInt` or a text.
+static bool intl_format_is_double(JSValueConst value)
+{
+    int tag = JS_VALUE_GET_NORM_TAG(value);
+    return tag == JS_TAG_INT || tag == JS_TAG_FLOAT64;
+}
 
 /// `ToString` of `value`, with `-0` for negative zero.
 static const char *intl_format_digits(JSContext *ctx, JSValueConst value, size_t *length)
@@ -541,7 +566,7 @@ static JSValue intl_format_number(JSContext *ctx, const IntlFormatNumber *option
     if (!digits)
         return JS_EXCEPTION;
     JSValue result;
-    INTL_FORMAT_TEXT(result, Bun__intlFormatNumber(options, (const uint8_t *)digits, length, out, capacity));
+    INTL_FORMAT_TEXT(result, Bun__intlFormatNumber(options, (const uint8_t *)digits, length, intl_format_is_double(value), out, capacity));
     JS_FreeCString(ctx, digits);
     return result;
 }
@@ -551,9 +576,8 @@ static JSValue intl_format_locale_number(JSContext *ctx, JSValue value, int argc
     if (JS_IsException(value))
         return JS_EXCEPTION;
     IntlFormatNumber options;
-    IntlFormatLocale locale = { 0 };
     JSValue result = JS_EXCEPTION;
-    if (intl_format_read_number(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, &options, &locale))
+    if (intl_format_read_number(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, &options))
         result = intl_format_number(ctx, &options, value);
     JS_FreeValue(ctx, value);
     return result;
@@ -570,7 +594,8 @@ static JSValue intl_format_bigint_to_locale_string(JSContext *ctx, JSValueConst 
 }
 
 /// The options of `Intl.DateTimeFormat` after the locale, in the order of the standard. `*zone` is the handle.
-static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, IntlFormatLocale *locale, IntlFormatDate *out, int64_t *zone)
+static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, IntlFormatLocale *locale, IntlFormatDate *out, int64_t *zone,
+    const char *own_zone)
 {
     static const char *const hour_cycles[] = { "h11", "h12", "h23", "h24" };
     static const char *const texts[] = { "narrow", "short", "long" };
@@ -593,19 +618,30 @@ static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, IntlFo
     if (hour_cycle == -2)
         return false;
     locale->has_hour12 = hour12 >= 0;
-    if (!intl_format_refuse(ctx, "calendar", intl_format_calendars, "gregory", calendar, locale->calendar)
-        || !intl_format_refuse(ctx, "numbering system", intl_format_numbering_systems, "latn", numbering, locale->numbering))
+    locale->hour_cycle = hour12 >= 0 ? (hour12 ? INTL_FORMAT_H12 : INTL_FORMAT_H23) : hour_cycle + 1;
+    if (!intl_format_resolve(ctx, locale, INTL_FORMAT_KEYWORDS_DATES, numbering, calendar))
         return false;
-    out->hour_cycle = hour12 >= 0 ? (hour12 ? INTL_FORMAT_H12 : INTL_FORMAT_H23)
-        : hour_cycle >= 0         ? INTL_FORMAT_H11 + hour_cycle
-                                  : locale->hour_cycle;
+    out->locale = locale->id;
+    out->hour12 = locale->has_hour12;
+    out->hour_cycle = locale->hour_cycle;
 
     const char *name;
     size_t length;
     int found = intl_options_text(ctx, options, "timeZone", &name, &length);
     if (found < 0)
         return false;
-    if (found) {
+    if (own_zone) {
+        if (found) {
+            JS_FreeCString(ctx, name);
+            JS_ThrowTypeError(ctx, "ZonedDateTime.toLocaleString does not accept a timeZone option; the ZonedDateTime's time zone is used");
+            return false;
+        }
+        *zone = Bun__intlZone((const uint8_t *)own_zone, strlen(own_zone));
+        if (*zone < 0) {
+            JS_ThrowRangeError(ctx, "invalid time zone: %s", own_zone);
+            return false;
+        }
+    } else if (found) {
         *zone = Bun__intlZone((const uint8_t *)name, length);
         if (*zone < 0)
             JS_ThrowRangeError(ctx, "invalid time zone: %s", name);
@@ -646,19 +682,27 @@ static bool intl_format_date_fields(JSContext *ctx, JSValueConst options, IntlFo
     return true;
 }
 
+/// What only some callers of `intl_format_read_date` say or ask: the zone that a `ZonedDateTime` brings, and whether
+/// the year, the month and the day were added.
+typedef struct IntlFormatRead {
+    const char *own_zone;
+    bool is_defaulted;
+} IntlFormatRead;
+
 /// What `CreateDateTimeFormat` resolves. `required` says which fields a call needs, `defaults` which ones it adds if
-/// there is none of them. `locale` starts empty.
+/// there is none of them.
 static bool intl_format_read_date(JSContext *ctx, JSValueConst locales, JSValueConst options_value, IntlFormatParts required,
-    IntlFormatParts defaults, IntlFormatDate *out, int64_t *zone, IntlFormatLocale *locale)
+    IntlFormatParts defaults, IntlFormatDate *out, int64_t *zone, IntlFormatRead *read)
 {
-    if (!intl_options_read_locales(ctx, locales, intl_format_add_tag, locale))
-        return false;
-    JSValue options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
-    if (JS_IsException(options))
-        return false;
-    *out = (IntlFormatDate){ .language = locale->language };
-    bool is_read = intl_format_date_fields(ctx, options, locale, out, zone);
+    IntlFormatLocale locale = { 0 };
+    js_dbuf_init(ctx, &locale.list.tags);
+    JSValue options = JS_EXCEPTION;
+    if (intl_options_read_locales(ctx, locales, intl_options_keep_tag, &locale.list))
+        options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
+    *out = (IntlFormatDate){ 0 };
+    bool is_read = !JS_IsException(options) && intl_format_date_fields(ctx, options, &locale, out, zone, read ? read->own_zone : NULL);
     JS_FreeValue(ctx, options);
+    dbuf_free(&locale.list.tags);
     if (!is_read)
         return false;
 
@@ -679,12 +723,10 @@ static bool intl_format_read_date(JSContext *ctx, JSValueConst locales, JSValueC
         }
         return true;
     }
-    if (out->zone_name > 4) {
-        JS_ThrowRangeError(ctx, "Lokma has no generic time zone names");
-        return false;
-    }
     if ((required & INTL_FORMAT_DATE && has_date) || (required & INTL_FORMAT_TIME && has_time))
         return true;
+    if (read)
+        read->is_defaulted = defaults & INTL_FORMAT_DATE;
     if (defaults & INTL_FORMAT_DATE)
         out->year = out->month = out->day = 1;
     if (defaults & INTL_FORMAT_TIME)
@@ -709,8 +751,7 @@ static JSValue intl_format_date_to_locale_string(JSContext *ctx, JSValueConst th
         return js_new_string8(ctx, "Invalid Date");
     IntlFormatDate options;
     int64_t zone;
-    IntlFormatLocale locale = { 0 };
-    if (!intl_format_read_date(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, magic, magic, &options, &zone, &locale))
+    if (!intl_format_read_date(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, argc > 1 ? argv[1] : JS_UNDEFINED, magic, magic, &options, &zone, NULL))
         return JS_EXCEPTION;
     return intl_format_date(ctx, &options, ms, zone);
 }

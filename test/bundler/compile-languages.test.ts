@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test";
+import { bunEnv, bunExe, tempDir } from "harness";
+import { statSync } from "node:fs";
+import { canTrim } from "./compile-trim-features";
+
+const german = "1.234,5";
+const refused = "was left out of this executable";
+const plain = `console.log("hello");`;
+const english = `console.log((1234.5).toLocaleString("en-US"), "a".localeCompare("b"));`;
+const named = `console.log((1234.5).toLocaleString("de-DE"));`;
+const fromOutside = `console.log((1234.5).toLocaleString(process.argv[2]));`;
+const loadsPlugin = `await import(process.argv[2]);`;
+
+async function run(cmd: string[], cwd: string) {
+  await using child = Bun.spawn({ cmd, cwd, env: bunEnv, stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+  return { stdout, stderr, exitCode };
+}
+
+async function buildAndRun(source: string, flags: string[], args: string[] = []) {
+  using dir = tempDir("compile-languages", {
+    "app.ts": source,
+    "plugin.js": `try { console.log((1234.5).toLocaleString("de-DE")); } catch (error) { console.log(error.message); }`,
+  });
+  const cwd = String(dir);
+  const build = await run([bunExe(), "build", "--compile", ...flags, "app.ts", "--outfile", "app"], cwd);
+  expect(build.stderr).not.toContain("error:");
+  expect(build.exitCode).toBe(0);
+  const program = await run([`${cwd}/app`, ...args], cwd);
+  return { ...program, build: build.stdout, size: statSync(`${cwd}/app`).size };
+}
+
+describe.skipIf(!canTrim)("languages in a compiled program", () => {
+  const ways = [[], ["--sealed"], ["--trim"]];
+
+  test.each(ways.map(flags => [flags.join(" ") || "no flag", flags] as const))(
+    "%s: only a program that asks for a language carries them",
+    async (_, flags) => {
+      const [none, onlyEnglish, one] = await Promise.all([
+        buildAndRun(plain, flags),
+        buildAndRun(english, flags),
+        buildAndRun(named, flags),
+      ]);
+      expect(none.stdout).toBe("hello\n");
+      expect(onlyEnglish.stdout).toBe("1,234.5 -1\n");
+      expect(one.stdout).toBe(german + "\n");
+      expect(one.size - none.size).toBeGreaterThan(100_000);
+      expect(one.size - onlyEnglish.size).toBeGreaterThan(100_000);
+    },
+  );
+
+  test("a language from outside keeps all", async () => {
+    const result = await buildAndRun(fromOutside, [], ["de-DE"]);
+    expect(result.stdout).toBe(german + "\n");
+  });
+
+  test("--no-trim keeps all", async () => {
+    const [none, whole] = await Promise.all([buildAndRun(plain, []), buildAndRun(plain, ["--no-trim"])]);
+    expect(whole.size - none.size).toBeGreaterThan(8_000_000);
+  });
+
+  test("a file that the build has not seen gets an error, or the language with --keep", async () => {
+    const [without, kept] = await Promise.all([
+      buildAndRun(loadsPlugin, [], ["./plugin.js"]),
+      buildAndRun(loadsPlugin, ["--keep=locale:de"], ["./plugin.js"]),
+    ]);
+    expect(without.build).toContain("trim: left out the languages other than English");
+    expect(without.stdout).toContain(refused);
+    expect(without.stdout).toContain("--keep=locale:de");
+    expect(without.exitCode).toBe(0);
+    expect(kept.stdout).toBe(german + "\n");
+  });
+});

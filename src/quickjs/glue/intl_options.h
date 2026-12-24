@@ -3,7 +3,9 @@
 #ifndef LOKMA_INTL_OPTIONS_H
 #define LOKMA_INTL_OPTIONS_H
 
-/// Other codes of these languages, as the stock Bun reads them.
+#include <locale.h>
+
+/// Other codes of the languages, as the stock Bun reads them.
 static const char intl_options_language_aliases[] =
     " iw>he in>id ji>yi mo>ro adp>dz aar>aa afr>af amh>am ara>ar asm>as aze>az bel>be ben>bn bod>bo bos>bs bre>br bul>bg"
     " cat>ca ces>cs cym>cy dan>da deu>de dzo>dz ell>el eng>en epo>eo est>et ewe>ee fao>fo fas>fa fin>fi fra>fr fry>fy"
@@ -12,10 +14,6 @@ static const char intl_options_language_aliases[] =
     " mol>ro mon>mn msa>ms mya>my nep>ne nld>nl nno>nn nob>nb nor>no ori>or orm>om pan>pa pol>pl por>pt pus>ps ron>ro"
     " rus>ru san>sa sin>si slk>sk slv>sl sme>se sot>st spa>es sqi>sq srp>sr swa>sw swe>sv tam>ta tel>te tha>th ton>to"
     " tsn>tn tuk>tk tur>tr uig>ug ukr>uk urd>ur uzb>uz vie>vi wol>wo xho>xh yid>yi yor>yo zho>zh zul>zu ";
-
-/// The languages that there are, with the region of the locale that a list has for them, in the order of `LANGUAGES` in
-/// `src/intl/tables.rs`. English is first: it stands in for every language that is not there.
-static const char intl_options_languages[][2][3] = { { "en", "US" }, { "tr", "TR" } };
 
 enum { INTL_OPTIONS_CONSTRUCTORS = 3 };
 
@@ -26,6 +24,8 @@ typedef struct IntlOptionsRealm {
     JSValue constructors[INTL_OPTIONS_CONSTRUCTORS];
     /// `%Intl%.[[FallbackSymbol]]`: where a format called without `new` on an object of its own class stays.
     JSValue fallback;
+    /// Our `Intl.DurationFormat`, for `toLocaleString` of a `Temporal.Duration`.
+    JSValue duration_format;
 } IntlOptionsRealm;
 
 /// What `Intl` keeps for all realms of a runtime.
@@ -34,6 +34,19 @@ typedef struct IntlOptionsRuntime {
     /// The private name under which an `Intl.Locale` has its tag, so that each realm knows the ones of all.
     JSAtom locale_tag;
 } IntlOptionsRuntime;
+
+size_t Bun__intlLeftOut(uint8_t *out, size_t capacity);
+
+/// Throws the error of a language that was asked for and was left out of the executable, if that is what happened.
+static bool intl_options_throw_left_out(JSContext *ctx)
+{
+    uint8_t language[16];
+    int length = Bun__intlLeftOut(language, sizeof(language));
+    if (!length)
+        return false;
+    JS_ThrowRangeError(ctx, "the language \"%.*s\" was left out of this executable, because nothing in the program names it. To keep it, build with --keep=locale:%.*s", length, (const char *)language, length, (const char *)language);
+    return true;
+}
 
 static void intl_options_runtime_release(JSRuntime *rt, void *state)
 {
@@ -61,6 +74,7 @@ static void intl_options_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
         JS_MarkValue(rt, realm->constructors[i], mark);
     JS_MarkValue(rt, realm->fallback, mark);
     JS_MarkValue(rt, realm->object, mark);
+    JS_MarkValue(rt, realm->duration_format, mark);
 }
 
 static void intl_options_release(JSRuntime *rt, void *state)
@@ -73,6 +87,7 @@ static void intl_options_release(JSRuntime *rt, void *state)
         JS_FreeValueRT(rt, realm->constructors[i]);
     JS_FreeValueRT(rt, realm->fallback);
     JS_FreeValueRT(rt, realm->object);
+    JS_FreeValueRT(rt, realm->duration_format);
 }
 
 static const LkStateOps intl_options_realm_ops = {
@@ -86,13 +101,6 @@ static IntlOptionsRealm *intl_options_realm(JSContext *ctx)
     return lk_state(ctx, LK_UNIT_INTL, &intl_options_realm_ops);
 }
 
-/// A keyword of the extension "u". Only the first of a key counts, also when its type is not known.
-typedef struct IntlOptionsKeyword {
-    bool is_there;
-    /// Empty for a key without a type, "-" for one that is too long to be known.
-    char type[24];
-} IntlOptionsKeyword;
-
 /// What a tag of the list says.
 typedef struct IntlOptionsTag {
     /// Its code of two or three letters, the current one, or empty.
@@ -100,12 +108,6 @@ typedef struct IntlOptionsTag {
     /// The whole tag in lower case, as long as the visit lasts.
     const char *text;
     size_t length;
-    bool has_script;
-    bool is_canadian;
-    bool is_american;
-    /// The region in lower case, or empty.
-    char region[4];
-    IntlOptionsKeyword kn, kf, co, nu, ca, hc;
 } IntlOptionsTag;
 
 typedef struct IntlOptionsSubtags {
@@ -148,11 +150,6 @@ static bool intl_options_is_alphanumeric(const IntlOptionsSubtags *s, size_t at_
     return true;
 }
 
-static bool intl_options_is(const IntlOptionsSubtags *s, const char *text)
-{
-    return s->length == strlen(text) && !memcmp(s->start, text, s->length);
-}
-
 static bool intl_options_is_language(const IntlOptionsSubtags *s)
 {
     return intl_options_is_alpha(s, 2, 3) || intl_options_is_alpha(s, 5, 8);
@@ -164,22 +161,12 @@ static bool intl_options_is_variant(const IntlOptionsSubtags *s)
 }
 
 /// Reads the script, the region and the variants after a language. `false` for a variant that is there twice.
-static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian, bool *is_american, char *region)
+static bool intl_options_parse_language_rest(IntlOptionsSubtags *s)
 {
-    if (intl_options_is_alpha(s, 4, 4)) {
-        if (has_script)
-            *has_script = true;
+    if (intl_options_is_alpha(s, 4, 4))
         intl_options_advance(s);
-    }
-    if (intl_options_is_alpha(s, 2, 2) || (s->length == 3 && is_digit(s->start[0]) && is_digit(s->start[1]) && is_digit(s->start[2]))) {
-        if (is_canadian)
-            *is_canadian = intl_options_is(s, "ca");
-        if (is_american)
-            *is_american = intl_options_is(s, "us");
-        if (region)
-            memcpy(region, s->start, s->length);
+    if (intl_options_is_alpha(s, 2, 2) || (s->length == 3 && is_digit(s->start[0]) && is_digit(s->start[1]) && is_digit(s->start[2])))
         intl_options_advance(s);
-    }
     IntlOptionsSubtags first = *s;
     while (intl_options_is_variant(s)) {
         for (IntlOptionsSubtags seen = first; seen.start != s->start; intl_options_advance(&seen))
@@ -190,29 +177,8 @@ static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_sc
     return true;
 }
 
-static void intl_options_keyword(IntlOptionsTag *tag, const char *key, const IntlOptionsSubtags *type, size_t count)
-{
-    static const char keys[][3] = { "kn", "kf", "co", "nu", "ca", "hc" };
-    IntlOptionsKeyword *keywords[] = { &tag->kn, &tag->kf, &tag->co, &tag->nu, &tag->ca, &tag->hc };
-    for (size_t i = 0; i < countof(keys); i++) {
-        if (memcmp(key, keys[i], 2) || keywords[i]->is_there)
-            continue;
-        keywords[i]->is_there = true;
-        if (!count)
-            return;
-        const char *end = type->start;
-        for (IntlOptionsSubtags s = *type; count; count--, intl_options_advance(&s))
-            end = s.start + s.length;
-        size_t length = end - type->start;
-        if (length >= sizeof(keywords[i]->type))
-            strcpy(keywords[i]->type, "-");
-        else
-            memcpy(keywords[i]->type, type->start, length);
-    }
-}
-
 /// The extension "u": attributes, then keywords of a key and its types.
-static bool intl_options_parse_unicode_extension(IntlOptionsSubtags *s, IntlOptionsTag *locale)
+static bool intl_options_parse_unicode_extension(IntlOptionsSubtags *s)
 {
     size_t subtags = 0;
     for (; intl_options_is_alphanumeric(s, 3, 8); subtags++)
@@ -220,14 +186,9 @@ static bool intl_options_parse_unicode_extension(IntlOptionsSubtags *s, IntlOpti
     while (s->length == 2) {
         if (!intl_options_is_alphanumeric(s, 2, 2) || is_digit(s->start[1]))
             return false;
-        const char *key = s->start;
         intl_options_advance(s);
-        IntlOptionsSubtags type = *s;
-        size_t count = 0;
-        for (; intl_options_is_alphanumeric(s, 3, 8); count++)
+        while (intl_options_is_alphanumeric(s, 3, 8))
             intl_options_advance(s);
-        if (locale)
-            intl_options_keyword(locale, key, &type, count);
         subtags++;
     }
     return subtags > 0;
@@ -239,7 +200,7 @@ static bool intl_options_parse_transformed_extension(IntlOptionsSubtags *s)
     bool has_language = intl_options_is_language(s);
     if (has_language) {
         intl_options_advance(s);
-        if (!intl_options_parse_language_rest(s, NULL, NULL, NULL, NULL))
+        if (!intl_options_parse_language_rest(s))
             return false;
     }
     size_t fields = 0;
@@ -265,7 +226,7 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
     if (s.length <= 3)
         memcpy(locale->language, s.start, s.length);
     intl_options_advance(&s);
-    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian, &locale->is_american, locale->region))
+    if (!intl_options_parse_language_rest(&s))
         return false;
     uint64_t singletons = 0;
     while (s.length == 1 && intl_options_is_alphanumeric(&s, 1, 1)) {
@@ -284,7 +245,7 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
             return false;
         singletons |= bit;
         if (singleton == 'u') {
-            if (!intl_options_parse_unicode_extension(&s, locale))
+            if (!intl_options_parse_unicode_extension(&s))
                 return false;
         } else if (singleton == 't') {
             if (!intl_options_parse_transformed_extension(&s))
@@ -306,22 +267,6 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
         locale->language[2] = 0;
     }
     return true;
-}
-
-/// The position of a language in `intl_options_languages`, -1 if it is not there.
-static int intl_options_language(const char *language)
-{
-    for (size_t i = 0; i < countof(intl_options_languages); i++)
-        if (!strcmp(language, intl_options_languages[i][0]))
-            return (int)i;
-    return -1;
-}
-
-/// Whether the region of a tag is the one that the language's own locale has.
-static bool intl_options_is_home(int language, const IntlOptionsTag *tag)
-{
-    const char *home = intl_options_languages[language][1];
-    return tag->region[0] == (home[0] | 0x20) && tag->region[1] == (home[1] | 0x20) && !tag->region[2];
 }
 
 /// `ToString`, then the UTF-8 of it. `JS_ToCStringLen` alone would read the `message` of an error whose `toString` throws.
@@ -414,6 +359,40 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
     }
     JS_FreeValue(ctx, list);
     return is_done;
+}
+
+/// Whether a call that names no locale gets `en-US`: unless native code of the program has set another one with `setlocale`.
+/// The encoding behind the dot does not count, so `C.UTF-8` is `C`.
+static bool intl_options_has_english_default(void)
+{
+    static const char *const names[] = { "", "C", "POSIX", "en_US" };
+    const char *name = setlocale(LC_CTYPE, NULL);
+    size_t length = name ? strcspn(name, ".") : 0;
+    for (size_t i = 0; i < countof(names); i++) {
+        if (strlen(names[i]) == length && !memcmp(names[i], name ? name : "", length))
+            return true;
+    }
+    return false;
+}
+
+/// The tags of a list of locales in lower case, each followed by a NUL. It stays empty if the first one is `en-US` and a call
+/// gets that anyway.
+typedef struct IntlOptionsTags {
+    DynBuf tags;
+    bool is_american;
+} IntlOptionsTags;
+
+static void intl_options_keep_tag(void *opaque, const IntlOptionsTag *tag)
+{
+    IntlOptionsTags *list = opaque;
+    if (list->is_american)
+        return;
+    if (!list->tags.size && tag->length == 5 && !memcmp(tag->text, "en-us", 5) && intl_options_has_english_default()) {
+        list->is_american = true;
+        return;
+    }
+    dbuf_put(&list->tags, (const uint8_t *)tag->text, tag->length);
+    dbuf_putc(&list->tags, 0);
 }
 
 /// `GetOption` for a text. Returns 1 and the text, which the caller frees, 0 if there is none, -1 with an exception.

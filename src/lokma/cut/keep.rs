@@ -3,7 +3,7 @@
 
 use crate::rules::{Kept, Rules};
 use crate::words::{Parts, identifiers, without_node};
-use crate::{Needs, Tables};
+use crate::{Needs, Tables, languages};
 use bun_sort::SharedSort as _;
 
 /// How many modules the line names.
@@ -20,8 +20,13 @@ const PREFIXES: [&[u8]; 13] = [
 /// member whose name begins so. `None` if nothing that can
 /// be left out has that name. It is the whole value that has to be a module, a global or a member, and behind `node:` only
 /// a module.
+///
+/// `locale:de` and `locale:de-AT` keep every part of German, `locale:*` every language with all that ICU has.
 pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
+    if let Some(tag) = name.strip_prefix(languages::PREFIX) {
+        return languages_to_keep(rules, tag);
+    }
     if PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
         let word = name.to_vec();
         let parts = Parts::of(&[name]);
@@ -53,6 +58,34 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
         .flat_map(|part| [&b"w:"[..], b"q:"].map(|prefix| [prefix, part].concat()));
     words.extend(parts.filter(knows));
     Some(words)
+}
+
+/// The words for a value of `--keep` behind `locale:`.
+fn languages_to_keep(rules: &Rules, tag: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
+    let (mut words, parts) = match tag {
+        b"*" => (vec![languages::EVERY.to_vec()], &languages::PARTS[..]),
+        _ => (
+            languages::words_of_language(tag),
+            &languages::PARTS[..languages::PARTS.len() - 1],
+        ),
+    };
+    words.retain(knows);
+    if words.is_empty() {
+        return None;
+    }
+    words.extend(parts.iter().map(|name| [b"q:", *name].concat()));
+    Some(words)
+}
+
+/// The bytes that stay only because the program uses a language beside English as our tables have it.
+pub fn bytes_of_languages(rules: &Rules, tables: &Tables, needs: &Needs) -> u64 {
+    let weight = |all: bool| {
+        let words = needs.words.iter().map(|word| &word[..]);
+        let words = words.filter(|word| all || !word.starts_with(languages::PREFIX));
+        weight_of(tables, &rules.keep(tables, words))
+    };
+    weight(true).saturating_sub(weight(false))
 }
 
 /// The modules that a computed name could have meant and that `needs` does not keep as a whole, the largest first, each as
@@ -197,6 +230,31 @@ mod tests {
     }
 
     #[test]
+    fn a_language_is_kept_by_its_tag() {
+        let rules = Rules::of_words(&["locale:*", "locale:de", "locale:nb", "locale:no", "locale:en"]);
+        let keep = |name: &str| {
+            let words = words_to_keep(&rules, name.as_bytes())?;
+            let words = words.into_iter().map(|word| String::from_utf8(word).unwrap());
+            Some(words.filter(|word| word.starts_with("locale:")).collect::<Vec<_>>())
+        };
+        for name in ["locale:de", "locale:de-AT", "locale:deu", "locale:DE"] {
+            assert_eq!(keep(name).unwrap(), ["locale:de"], "{name}");
+        }
+        assert_eq!(keep("locale:en").unwrap(), ["locale:en"]);
+        assert_eq!(keep("locale:nb").unwrap(), ["locale:nb", "locale:no"]);
+        assert_eq!(keep("locale:*").unwrap(), ["locale:*"]);
+        for name in ["locale:", "locale:zz", "locale:d", "locale:de_AT"] {
+            assert_eq!(keep(name), None, "{name}");
+        }
+        let has_segmenter = |name: &str| {
+            let words = words_to_keep(&rules, name.as_bytes()).unwrap();
+            words.contains(&b"q:Segmenter".to_vec())
+        };
+        assert!(has_segmenter("locale:*"));
+        assert!(!has_segmenter("locale:de"));
+    }
+
+    #[test]
     fn a_module_is_in_doubt_until_it_is_kept() {
         let (tables, bytes) = rules();
         let rules = Rules::decode(&bytes, 8).unwrap();
@@ -204,6 +262,7 @@ mod tests {
             words: Vec::new(),
             names_without_prefix: [&b"fs"[..], b"path", b"fs"].map(Box::from).to_vec(),
             unread_options: Vec::new(),
+            language_from_program: None,
         };
         assert_eq!(
             modules_in_doubt(&rules, &tables, &needs),
@@ -223,6 +282,7 @@ mod tests {
                 .into(),
             names_without_prefix: [Box::from(&b"fs"[..])].into(),
             unread_options: Vec::new(),
+            language_from_program: None,
         };
         assert_eq!(
             modules_in_doubt(&rules, &tables, &needs),

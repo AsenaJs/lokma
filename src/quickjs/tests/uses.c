@@ -18,7 +18,7 @@ static char places[1 << 16];
 
 static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
@@ -502,6 +502,156 @@ static void finds_every_way_to_the_constructor_of_a_function(void)
     }
 }
 
+/// The languages that the reader reports, each as `~tag;` in the order of the report.
+static const char *languages(void)
+{
+    static char found[1024];
+    found[0] = 0;
+    for (const char *start = report; *start;) {
+        const char *end = strchr(start, ';');
+        if (!end)
+            break;
+        if (*start == '~')
+            strncat(found, start, end + 1 - start);
+        start = end + 1;
+    }
+    return found;
+}
+
+typedef struct Asked {
+    const char *program;
+    const char *languages;
+} Asked;
+
+static bool has_the_languages(const char *wanted)
+{
+    const char *found = languages();
+    if (strlen(found) != strlen(wanted))
+        return false;
+    for (const char *start = wanted; *start;) {
+        const char *end = strchr(start, ';');
+        char entry[64];
+        snprintf(entry, sizeof(entry), "%.*s", (int)(end - start), start);
+        if (!has(entry))
+            return false;
+        start = end + 1;
+    }
+    return true;
+}
+
+static void expect_languages(const Asked *cases, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        uses_of(cases[i].program);
+        bool is_same = has_the_languages(cases[i].languages);
+        CHECK(is_same);
+        if (!is_same)
+            printf("     %s gives %s and not %s\n", cases[i].program, languages(), cases[i].languages);
+    }
+}
+
+#define EXPECT_LANGUAGES(cases) expect_languages(cases, countof(cases))
+
+static void a_program_without_a_language_asks_for_none(void)
+{
+    const Asked cases[] = {
+        { "const a = 1", "" },
+        { "export default x => x.toLocaleString() + x.toLocaleDateString(undefined, { month: 'long' }) + x.toLocaleTimeString(void 0)", "" },
+        { "export default (a, b) => a.localeCompare(b) + a.localeCompare(b, undefined, { numeric: true })", "" },
+        { "export default x => new Intl.NumberFormat().format(x) + new Intl.DateTimeFormat(undefined, { year: 'numeric' }).format(x) + Intl.Collator().compare(x, x)", "" },
+        { "export default () => Intl.DateTimeFormat().resolvedOptions().timeZone", "" },
+        { "export default x => x.toLocaleUpperCase('tr') + x.toLocaleLowerCase(x)", "" },
+        { "export default x => typeof x.toLocaleString === 'function' && !!Intl.NumberFormat && x instanceof Intl.Collator", "" },
+        { "export default () => Intl.supportedValuesOf('timeZone').concat(Intl.getCanonicalLocales('de'))", "" },
+        { "export default x => x.toLocaleString([]) + x.toLocaleString(1) + x.toString('de')", "" },
+    };
+    EXPECT_LANGUAGES(cases);
+}
+
+static void a_fixed_tag_is_named(void)
+{
+    const Asked cases[] = {
+        { "export default x => x.toLocaleString('de-DE')", "~de-DE;" },
+        { "export default x => x.toLocaleDateString('fr', { month: 'long' }) + x.toLocaleTimeString('ar-EG')", "~fr;~ar-EG;" },
+        { "export default (a, b) => a.localeCompare(b, 'sv')", "~sv;" },
+        { "export default x => x?.toLocaleString('de') + x.y?.toLocaleString?.('fr') + x['toLocaleString']('it')", "~de;~fr;~it;" },
+        { "export default x => x.toLocaleString(['de', 'fr'])", "~de;~fr;" },
+        { "const langs = ['de', 'fr']; export default x => new Intl.NumberFormat(langs).format(x)", "~de;~fr;" },
+        { "const lang = 'nl'; export default x => x.toLocaleString(lang)", "~nl;" },
+        { "export default x => new Intl.DateTimeFormat('ja-JP').format(x) + Intl.NumberFormat('th').format(x)", "~ja-JP;~th;" },
+        { "const { NumberFormat } = Intl; const C = Intl.Collator; export default () => [new NumberFormat('pl'), new C('cs')]", "~pl;~cs;" },
+        { "export default x => new globalThis.Intl.PluralRules('cy').select(x) + Intl.NumberFormat.supportedLocalesOf(['ko'])", "~cy;~ko;" },
+        { "function show(f, x) { return f(x) } show(x => x.toLocaleString('da'), 1)", "~da;" },
+        { "const F = Intl.ListFormat; function make(C) { return new C('es') } make(F)", "~es;" },
+        { "const key = 'toLocaleString'; export default x => x[key]('el')", "~el;" },
+        { "class Day extends Date { show() { return super.toLocaleDateString('he') } } export default Day", "~he;" },
+        { "export default x => Date.prototype.toLocaleString === x", "" },
+        { "export default (a, b) => a.localeCompare(b, ['de'])", "~de;" },
+        { "export default function f(x) { const l = ['de']; for (let i = 0; i < 2; i++) x.toLocaleString(l) }", "~de;" },
+        { "function show(x) { return x.toLocaleString(list) } const list = ['de', 'it']; export default show", "~de;~it;" },
+        { "export default () => new C(['pt']); var C = Intl.Collator", "~pt;" },
+        { "function show(x) { return new F(['fi']).format(x) } const F = Intl.NumberFormat; export default show", "~fi;" },
+    };
+    EXPECT_LANGUAGES(cases);
+    uses_of_wrapped("exports.show = (x, n) => x.toLocaleString('sk') + new Intl.Collator('hu').compare(x, n)");
+    CHECK(has_the_languages("~sk;~hu;"));
+    uses_of("const a = 1;\nexport default x => x.toLocaleString('de')");
+    CHECK(strstr(places, "~de:2;") != NULL);
+}
+
+static void a_language_that_is_known_at_run_time_can_be_any(void)
+{
+    const char *const programs[] = {
+        "export default (x, l) => x.toLocaleString(l)",
+        "export default x => x.toLocaleString(process.env.LANG)",
+        "export default (x, c) => x.toLocaleString(c ? 'de' : 'fr')",
+        "export default (a, b, l) => a.localeCompare(b, l)",
+        "export default x => x.toLocaleString(['de', x])",
+        "export default x => x.toLocaleString([...x])",
+        "const l = ['de']; l.push(globalThis.x); export default x => x.toLocaleString(l)",
+        "const l = ['de']; l[0] = globalThis.x; export default x => x.toLocaleString(l)",
+        "const l = ['de']; export default x => (log(l), x.toLocaleString(l))",
+        "export const l = ['de']; export default x => x.toLocaleString(l)",
+        "const l = ['de']; eval('l.pop()'); export default x => x.toLocaleString(l)",
+        "export default x => x.toLocaleString",
+        "export default x => log(x.toLocaleString)",
+        "export default x => { const f = x.toLocaleString; return f.call(x, 'de') }",
+        "export default x => Date.prototype.toLocaleString.call(x, 'de')",
+        "export default x => x.toLocaleString.bind(x)",
+        "export default x => Reflect.apply(x.localeCompare, x, ['a', 'de'])",
+        "export default x => ({ format: x.toLocaleDateString })",
+        "export default x => x.toLocaleString(...x)",
+        "export default x => new Intl.NumberFormat(...x)",
+        "export default x => new Intl.NumberFormat(x)",
+        "export default x => Intl.DateTimeFormat(x.locale)",
+        "export default x => Intl.Collator.apply(null, x)",
+        "export default x => Intl.Collator.call(null, x)",
+        "export default Intl",
+        "export default () => Intl.NumberFormat",
+        "log(Intl.DateTimeFormat)",
+        "export default k => Intl[k]",
+        "class Mine extends Intl.NumberFormat {} export default Mine",
+        "Reflect.construct(Intl.NumberFormat, ['de'])",
+        "const s = Intl.NumberFormat.supportedLocalesOf; log(s)",
+        "export default x => x.Intl",
+        "export default x => x['Intl']",
+        "const names = ['toLocaleDateString']; export default (d, i) => d[names[i]]('de')",
+        "export default (d, c) => d[c ? 'toLocaleDateString' : 'toLocaleTimeString']('de')",
+        "export default (d, c) => d[c ? 'toLocaleDateString' : 'toString'].call(d, 'de')",
+    };
+    for (size_t i = 0; i < countof(programs); i++) {
+        uses_of(programs[i]);
+        if (!has("~"))
+            printf("     in: %s\n", programs[i]);
+        HAS("~");
+    }
+    const Asked cases[] = {
+        { "export default (handlers, k, x) => handlers[k](x)", "" },
+        { "export default x => ['toLocaleString', 'valueOf'].includes(x)", "" },
+    };
+    EXPECT_LANGUAGES(cases);
+}
+
 static void says_where_a_name_stands(void)
 {
     uses_of("const a = 1;\nconst b = 2;\nBun.plugin({})");
@@ -603,4 +753,7 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "says where a name stands", says_where_a_name_stands },
     { "a regular expression uses its class", a_regular_expression_uses_its_class },
     { "sees options that are written out", sees_options_that_are_written_out },
-    { "says where options cannot be read", says_where_options_cannot_be_read })
+    { "says where options cannot be read", says_where_options_cannot_be_read },
+    { "a program without a language asks for none", a_program_without_a_language_asks_for_none },
+    { "a fixed tag is named", a_fixed_tag_is_named },
+    { "a language that is known at run time can be any", a_language_that_is_known_at_run_time_can_be_any })

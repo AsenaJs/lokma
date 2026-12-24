@@ -48,6 +48,12 @@ bool lk_realm_is_main(JSContext *ctx);
 LkValue lk_shadow_realm_constructor(JSContext *ctx);
 /// Unit `temporal`. `globalThis.Temporal` of this realm.
 LkValue lk_temporal_object(JSContext *ctx);
+struct IntlTemporal;
+/// Reads an object of `Temporal` for `Intl` (`src/temporal/locale.rs`, `glue/intl_temporal.h`).
+typedef uint8_t LkTemporalReader(LkValue value, struct IntlTemporal *out);
+extern LkTemporalReader *_Atomic lk_temporal_reader;
+/// Tells `Intl` that there can be objects of `Temporal` now. Whatever makes the first one calls it.
+void lk_temporal_use(void);
 /// Unit `temporal`. Gives `Date.prototype` of this realm its `toTemporalInstant`.
 bool lk_temporal_define_date(JSContext *ctx);
 

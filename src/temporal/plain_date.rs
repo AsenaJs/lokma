@@ -32,11 +32,6 @@ pub(crate) fn same_calendar(
     Ok(())
 }
 
-pub(crate) fn locale_date(date: &temporal_rs::PlainDate) -> String {
-    let iso = date.with_calendar(Calendar::default());
-    crate::format::date(iso.year(), iso.month(), iso.day())
-}
-
 impl PlainDate {
     receiver!("PlainDate");
     value_of!("PlainDate");
@@ -237,10 +232,12 @@ impl PlainDate {
     pub(crate) fn to_locale_string<'a>(
         this: JsLocal<'a>,
         cx: &mut JsScope<'a>,
+        locales: JsLocal<'a>,
+        options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let date = Self::this(g, this, "toLocaleString")?.0.clone();
-        convert::string(g, &locale_date(&date))
+        Self::this(g, this, "toLocaleString")?;
+        crate::locale::to_locale_string(g, this.to_js(), locales.to_js(), options.to_js())
     }
 
     pub(crate) fn to_plain_month_day<'a>(

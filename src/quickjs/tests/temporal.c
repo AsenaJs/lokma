@@ -16,6 +16,16 @@ int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty
     return 0;
 }
 
+struct IntlTemporal {
+    double ms;
+};
+LkTemporalReader *_Atomic lk_temporal_reader;
+
+uint8_t Bun__Temporal__forFormat(LkValue value, struct IntlTemporal *out)
+{
+    return 0;
+}
+
 static LkValue class_named(JSContext *context, const char *name)
 {
     char source[128];
@@ -48,6 +58,16 @@ NOW(nowPlainDateISO)
 NOW(nowPlainDateTimeISO)
 NOW(nowPlainTimeISO)
 NOW(nowZonedDateTimeISO)
+
+static void intl_is_told_before_there_is_an_object(void)
+{
+    lk_temporal_reader = NULL;
+    CHECK(holds("new Date(0).toTemporalInstant().class === 'Instant'"));
+    CHECK(lk_temporal_reader == Bun__Temporal__forFormat);
+    lk_temporal_reader = NULL;
+    CHECK(lk_temporal_object(ctx) != LK_EMPTY);
+    CHECK(lk_temporal_reader == Bun__Temporal__forFormat);
+}
 
 static void the_namespace_has_its_classes(void)
 {
@@ -98,4 +118,5 @@ RUN_TESTS(
     { "the namespace has its classes", the_namespace_has_its_classes },
     { "a date becomes an instant", a_date_becomes_an_instant },
     { "a property is read through the prototype", a_property_is_read_through_the_prototype },
-    { "values are converted as the engine does it", values_are_converted_as_the_engine_does_it })
+    { "values are converted as the engine does it", values_are_converted_as_the_engine_does_it },
+    { "Intl is told before there is an object", intl_is_told_before_there_is_an_object })

@@ -15,7 +15,7 @@ use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
 use lokma_cut::{
-    Kept, Needs, Order, Rules, Tables, Words, compact, cut, identifiers, mark_features,
+    Kept, Needs, Order, Rules, Tables, Words, bytes_of_languages, compact, cut, identifiers, mark_features,
     modules_in_doubt, words_to_keep,
 };
 
@@ -84,6 +84,7 @@ fn make_runtime(
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
             tell_modules_in_doubt(&rules, &tables, &needs);
+            tell_every_language(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             tell_unread_options(&rules, &kept, &needs.unread_options);
             tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
@@ -166,6 +167,24 @@ fn tell_modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) {
     Output::flush();
 }
 
+/// One line on stderr, if the program brings every language with it.
+fn tell_every_language(rules: &Rules, tables: &Tables, needs: &Needs) {
+    let Some(place) = &needs.language_from_program else {
+        return;
+    };
+    let bytes = bytes_of_languages(rules, tables, needs);
+    let place = match place.is_empty() {
+        true => String::new(),
+        false => format!(" ({place})"),
+    };
+    bun_core::note!(
+        "the program takes a language from a value that is only known when it runs{}, so all languages are in it: {} bytes",
+        place,
+        bytes
+    );
+    Output::flush();
+}
+
 fn words_of(options: &BundlerOptions, output_files: &[OutputFile]) -> Words {
     let mut words = Words::default();
     if options.compile_autoload_bunfig {
@@ -190,6 +209,20 @@ fn describe(words: Words) -> Vec<u8> {
         }
         Err(reason) => format!("!{reason}\n").into_bytes(),
     }
+}
+
+/// One line on stderr, if TLS stays only because options that the program does not write out can ask for it.
+fn tell_tls_of_options(functions: &[Box<[u8]>], bytes: Option<u64>) {
+    let (Some(function), Some(bytes)) = (functions.first(), bytes) else {
+        return;
+    };
+    bun_core::note!(
+        "TLS stays in the program ({}), because {} gets options that are not written out where it is called, and they can ask for it. Write them out there, as in {}, to leave it out",
+        bun_core::fmt::size(bytes as usize, Default::default()),
+        bstr::BStr::new(function),
+        format_args!("{}({{ port, … }})", bstr::BStr::new(function))
+    );
+    Output::flush();
 }
 
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
@@ -241,27 +274,13 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     }
     let is_read = output_files
         .get(file.bytecode_index as usize)
-        .is_some_and(|bytecode| add_uses(words, bytecode.value.as_slice()));
+        .is_some_and(|bytecode| add_uses(words, &file.dest_path, bytecode.value.as_slice()));
     if !is_read {
         words.keep_all(format!(
             "{} has no bytecode to read",
             bstr::BStr::new(&file.dest_path)
         ));
     }
-}
-
-/// One line on stderr, if TLS stays only because options that the program does not write out can ask for it.
-fn tell_tls_of_options(functions: &[Box<[u8]>], bytes: Option<u64>) {
-    let (Some(function), Some(bytes)) = (functions.first(), bytes) else {
-        return;
-    };
-    bun_core::note!(
-        "TLS stays in the program ({}), because {} gets options that are not written out where it is called, and they can ask for it. Write them out there, as in {}, to leave it out",
-        bun_core::fmt::size(bytes as usize, Default::default()),
-        bstr::BStr::new(function),
-        format_args!("{}({{ port, … }})", bstr::BStr::new(function))
-    );
-    Output::flush();
 }
 
 /// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
@@ -284,10 +303,17 @@ fn may_serve(text: &[u8]) -> bool {
     }
 }
 
+/// What [`note_use`] writes to: the words, and the file whose uses are read.
+struct Uses<'a> {
+    words: &'a mut Words,
+    file: &'a [u8],
+}
+
 /// The reader only borrows the bytes, and calls [`note_use`] before it returns.
-fn add_uses(words: &mut Words, bytecode: &[u8]) -> bool {
-    let words = core::ptr::from_mut(words).cast();
-    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, words) }
+fn add_uses(words: &mut Words, file: &[u8], bytecode: &[u8]) -> bool {
+    let mut uses = Uses { words, file };
+    let uses = core::ptr::from_mut(&mut uses).cast();
+    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, uses) }
 }
 
 unsafe extern "C" {
@@ -312,23 +338,26 @@ unsafe extern "C" {
 ///
 /// # Safety
 ///
-/// `words` is the [`Words`] given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the length of the
+/// `uses` is the [`Uses`] given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the length of the
 /// call, as the reader promises.
 unsafe extern "C" fn note_use(
-    words: *mut core::ffi::c_void,
+    uses: *mut core::ffi::c_void,
     kind: u32,
     name: *const u8,
     length: usize,
-    _line: u32,
+    line: u32,
     _column: u32,
 ) {
-    let (words, name) = unsafe {
+    let (uses, name) = unsafe {
         (
-            &mut *words.cast::<Words>(),
+            &mut *uses.cast::<Uses<'_>>(),
             core::slice::from_raw_parts(name, length),
         )
     };
-    words.note(kind, name);
+    uses.words.note(kind, name);
+    if line > 0 {
+        uses.words.note_place(kind, name, uses.file, line);
+    }
 }
 
 /// The bytecode of what is left of a built-in module.

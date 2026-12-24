@@ -3,10 +3,19 @@
 //! A zone is a handle. Below `OFFSET_ZONES` it is an identifier of `time_zone`, from there on it is a fixed offset in
 //! minutes, `-23:59` being the first.
 
+#[path = "intl_languages.rs"]
+mod languages;
+
 use crate::time_zone;
+use bun_core::strings;
+use bun_icu::lokma::locale::{Keywords, OWN, Request};
+use bun_icu::lokma::number::Value;
+use bun_icu::lokma::text::Formatted;
+use bun_icu::lokma::{self, Failed};
 use bun_intl::date::DateOptions;
 use bun_intl::number::NumberOptions;
 use bun_intl::zone::ZoneAt;
+use std::ffi::{CStr, c_char};
 use std::slice;
 
 const NO_ZONE: i64 = -1;
@@ -51,6 +60,67 @@ fn with_zone<R>(handle: i64, ms: f64, f: impl FnOnce(&ZoneAt) -> R) -> R {
     })
 }
 
+/// Whether `bun_intl` has what these options ask for. Its tables are English, on the Gregorian calendar.
+fn is_own(locale: u32) -> bool {
+    (locale == 0 || locale & OWN != 0) && !languages::reads_files()
+}
+
+/// A text of a number for ICU, in the place that `doubles` has a bit for.
+fn value(text: &[u8], doubles: u8, place: u8) -> Value<'_> {
+    Value {
+        text,
+        is_double: doubles >> place & 1 != 0,
+    }
+}
+
+/// ICU refuses to round to steps where a number has too many digits.
+fn is_own_number(options: &NumberOptions) -> bool {
+    is_own(options.locale) && options.rounding_increment <= 1
+}
+
+fn is_own_date(options: &DateOptions) -> bool {
+    is_own(options.locale) && options.zone_name <= LAST_OWN_ZONE_NAME
+}
+
+/// `shortGeneric` and `longGeneric` are after it.
+const LAST_OWN_ZONE_NAME: u8 = 4;
+
+/// What `give` answers for a text that ICU could not make.
+const FAILED: usize = usize::MAX;
+
+/// The identifier of a zone for ICU: its name, or `GMT+03:30`.
+fn icu_zone(zone: &ZoneAt) -> Vec<u8> {
+    if let Some(name) = bun_intl::zone::canonical_name(zone.name) {
+        return name.as_bytes().to_vec();
+    }
+    if !zone.name.is_empty() && !strings::contains_char(zone.name, b'/') {
+        return zone.name.to_ascii_uppercase();
+    }
+    let minutes = zone.offset.unsigned_abs() / 60;
+    let sign = if zone.offset < 0 { '-' } else { '+' };
+    format!("GMT{sign}{:02}:{:02}", minutes / 60, minutes % 60).into_bytes()
+}
+
+/// `give` for a text of ICU, or for its parts.
+///
+/// # Safety
+/// As for `give`.
+unsafe fn give_formatted(
+    result: Result<Formatted, Failed>,
+    parts: Option<bool>,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let Ok(result) = result else {
+        return FAILED;
+    };
+    let text = match parts {
+        Some(has_source) => result.into_list(has_source),
+        None => result.into_text(),
+    };
+    unsafe { give(&text, out, capacity) }
+}
+
 /// Copies `text` to `out` if it fits, and returns its length.
 ///
 /// # Safety
@@ -76,10 +146,18 @@ unsafe extern "C" fn Bun__intlNumberParts(
     options: &NumberOptions,
     text: *const u8,
     length: usize,
+    is_double: bool,
     out: *mut u8,
     capacity: usize,
 ) -> usize {
     let text = unsafe { slice::from_raw_parts(text, length) };
+    if !is_own_number(options) {
+        let language = languages::language_of_locale(options.locale);
+        let Some(result) = languages::ask_icu(language, || lokma::number::format(options, value(text, is_double.into(), 0), true)) else {
+            return FAILED;
+        };
+        return unsafe { give_formatted(result, Some(false), out, capacity) };
+    }
     let result = bun_intl::number::number_parts(options, text).into_list();
     unsafe { give(&result, out, capacity) }
 }
@@ -96,12 +174,21 @@ unsafe extern "C" fn Bun__intlDateParts(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    if !is_own_date(options) {
+        let language = languages::language_of_locale(options.locale);
+        let format = || with_zone(zone, ms, |zone| lokma::date::format(options, ms, &icu_zone(zone), true));
+        let Some(result) = languages::ask_icu(language, format) else {
+            return FAILED;
+        };
+        return unsafe { give_formatted(result, Some(false), out, capacity) };
+    }
     let result = with_zone(zone, ms, |zone| {
         bun_intl::date::date_parts(options, ms, zone).into_list()
     });
     unsafe { give(&result, out, capacity) }
 }
 
+/// `doubles` has bit 0 for a start and bit 1 for an end that comes from a Number, and not from a `BigInt` or a String.
 /// What `formatRange` writes, or with `is_parts` its parts: type, text and source of each, each followed by a NUL.
 ///
 /// # Safety
@@ -113,6 +200,7 @@ unsafe extern "C" fn Bun__intlNumberRange(
     start_length: usize,
     end: *const u8,
     end_length: usize,
+    doubles: u8,
     is_parts: bool,
     out: *mut u8,
     capacity: usize,
@@ -123,6 +211,13 @@ unsafe extern "C" fn Bun__intlNumberRange(
             slice::from_raw_parts(end, end_length),
         )
     };
+    if !is_own_number(options) {
+        let language = languages::language_of_locale(options.locale);
+        let Some(result) = languages::ask_icu(language, || lokma::number::range(options, value(start, doubles, 0), value(end, doubles, 1), is_parts)) else {
+            return FAILED;
+        };
+        return unsafe { give_formatted(result, is_parts.then_some(true), out, capacity) };
+    }
     let range = bun_intl::number::format_range(options, start, end);
     let result = if is_parts { range.into_list() } else { range.into_text() };
     unsafe { give(&result, out, capacity) }
@@ -142,6 +237,19 @@ unsafe extern "C" fn Bun__intlDateRange(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    let language = languages::language_of_locale(options.locale);
+    let is_before_gregorian = start.min(end) < lokma::date::GREGORIAN_CHANGE;
+    if !is_own_date(options) || is_before_gregorian && languages::has_data(language) {
+        let format = || {
+            with_zone(zone, start, |zone| {
+                lokma::date::range(options, start, end, &icu_zone(zone), is_parts)
+            })
+        };
+        let Some(result) = languages::ask_icu(language, format) else {
+            return FAILED;
+        };
+        return unsafe { give_formatted(result, is_parts.then_some(true), out, capacity) };
+    }
     let range = with_zone(zone, start, |first| {
         with_zone(zone, end, |second| {
             bun_intl::date::date_range(options, (start, first), (end, second))
@@ -151,10 +259,113 @@ unsafe extern "C" fn Bun__intlDateRange(
     unsafe { give(&result, out, capacity) }
 }
 
-/// The fields that `resolvedOptions` of a date format says.
+/// The fields that `resolvedOptions` of a date format says. False if ICU could not make the format.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__intlResolvedDate(options: &DateOptions, out: &mut DateOptions) {
-    *out = bun_intl::date::resolved(options);
+extern "C" fn Bun__intlResolvedDate(options: &DateOptions, zone: i64, out: &mut DateOptions) -> bool {
+    if is_own_date(options) {
+        *out = bun_intl::date::resolved(options);
+        return true;
+    }
+    let language = languages::language_of_locale(options.locale);
+    let resolve = || with_zone(zone, 0.0, |zone| lokma::date::resolved(options, &icu_zone(zone)));
+    match languages::ask_icu(language, resolve) {
+        Some(Ok(resolved)) => {
+            *out = resolved;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The fields that the date style of a format shows, for a `Temporal` type that has only a part of them. False if ICU
+/// could not make the format.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__intlStyleFields(options: &DateOptions, zone: i64, out: &mut DateOptions) -> bool {
+    if is_own_date(options) {
+        *out = bun_intl::date::shown_fields(options);
+        return true;
+    }
+    let language = languages::language_of_locale(options.locale);
+    let fields = || with_zone(zone, 0.0, |zone| lokma::date::shown_fields(options, &icu_zone(zone)));
+    match languages::ask_icu(language, fields) {
+        Some(Ok(fields)) => {
+            *out = fields;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What a list of locales is asked for: `lokma::locale::Request`. The texts end with a NUL.
+#[repr(C)]
+struct LocaleRequest {
+    /// Tags, each followed by a NUL.
+    tags: *const u8,
+    length: usize,
+    numbering: *const c_char,
+    calendar: *const c_char,
+    /// 0 none, 1 those of numbers, 2 those of dates.
+    keywords: u8,
+    hour_cycle: u8,
+    has_hour12: bool,
+}
+
+/// The number of the locale that a request gets, with the hour cycle that a keyword or an option says in `hour_cycle`.
+/// `u32::MAX` if ICU could not say it.
+///
+/// # Safety
+/// The texts of `request` are what `LocaleRequest` says.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlResolveLocale(request: &LocaleRequest, hour_cycle: &mut u8) -> u32 {
+    let (tags, numbering, calendar) = unsafe {
+        (
+            if request.length == 0 { &[][..] } else { slice::from_raw_parts(request.tags, request.length) },
+            CStr::from_ptr(request.numbering).to_bytes(),
+            CStr::from_ptr(request.calendar).to_bytes(),
+        )
+    };
+    let tag = languages::first_tag(tags);
+    if !tag.is_empty() && languages::is_english(tag) && numbering.is_empty() && calendar.is_empty() && !languages::reads_files() {
+        *hour_cycle = request.hour_cycle;
+        return lokma::locale::english(tag != b"en");
+    }
+    let keywords = match request.keywords {
+        0 => Keywords::None,
+        1 => Keywords::Numbers,
+        _ => Keywords::Dates,
+    };
+    let language = languages::language_asked(tags);
+    let resolve = || {
+        lokma::locale::resolve(Request {
+            tags,
+            keywords,
+            numbering,
+            calendar,
+            hour_cycle: request.hour_cycle,
+            has_hour12: request.has_hour12,
+        })
+    };
+    match languages::ask_icu(&language, resolve) {
+        Some(Ok((id, cycle))) if languages::has_locale(id) => {
+            *hour_cycle = cycle;
+            id
+        }
+        _ => u32::MAX,
+    }
+}
+
+/// What `resolvedOptions` says of a locale: its tag (0), its digits or for a collator its collation (1), or its calendar (2).
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlLocaleText(id: u32, what: u8, out: *mut u8, capacity: usize) -> usize {
+    let text = match what {
+        0 => lokma::locale::tag(id),
+        1 => lokma::locale::numbering(id),
+        _ => lokma::locale::calendar(id),
+    };
+    unsafe { give(text, out, capacity) }
 }
 
 /// The identifier of a zone as `resolvedOptions` says it: `+03:30` for a fixed offset.
@@ -181,62 +392,129 @@ unsafe extern "C" fn Bun__intlZoneName(handle: i64, out: *mut u8, capacity: usiz
     unsafe { give(&name, out, capacity) }
 }
 
-/// The zones (`currencies` false) or the currencies that there are, each followed by a NUL.
+/// The zones (0), the currencies (1), the calendars (2), the numbering systems (3) or the collations (4) that there are, each followed by a
+/// NUL.
 ///
 /// # Safety
 /// `out` has room for `capacity` bytes.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn Bun__intlSupported(currencies: bool, out: *mut u8, capacity: usize) -> usize {
-    let result = if currencies {
-        nul_list(bun_intl::number::supported_currencies())
-    } else {
-        nul_list(bun_intl::zone::supported_names().iter().copied())
+unsafe extern "C" fn Bun__intlSupported(kind: u8, out: *mut u8, capacity: usize) -> usize {
+    let result = match kind {
+        0 if !languages::reads_files() => nul_list(bun_intl::zone::supported_names().iter().copied()),
+        1 => nul_list(bun_intl::number::supported_currencies()),
+        _ => {
+            let names = languages::ask_icu(b"en", || match kind {
+                0 => lokma::info::zones(),
+                2 => lokma::locale::supported_calendars(),
+                3 => lokma::locale::supported_numbering_systems(),
+                _ => lokma::collation::supported_collations(),
+            });
+            match names {
+                Some(Ok(names)) => nul_list(names.iter().map(String::as_str)),
+                _ => return FAILED,
+            }
+        }
     };
     unsafe { give(&result, out, capacity) }
 }
 
-/// The name under this key of `bun_intl::names` in a language, `usize::MAX` if there is none.
+/// The canonical form of a tag, of no bytes if ICU refuses it. `FAILED` if ICU was left out.
+///
+/// # Safety
+/// `tag` has `length` bytes and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlCanonicalTag(tag: *const u8, length: usize, out: *mut u8, capacity: usize) -> usize {
+    let tag = unsafe { slice::from_raw_parts(tag, length) };
+    if !languages::has_icu() {
+        return FAILED;
+    }
+    let canonical = languages::with_icu(|| lokma::locale::canonical_tag(tag));
+    unsafe { give(&canonical, out, capacity) }
+}
+
+/// Whether there is a locale for `tag`, or for a shorter one that it begins with, or with `is_collator` a collator.
+///
+/// # Safety
+/// `tag` has `length` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlIsSupported(tag: *const u8, length: usize, is_collator: bool) -> bool {
+    let tag = unsafe { slice::from_raw_parts(tag, length) };
+    if languages::is_english(tag) {
+        return true;
+    }
+    let is_supported = || {
+        if is_collator { lokma::collation::is_supported(tag) } else { lokma::locale::is_supported(tag) }
+    };
+    languages::ask_icu(languages::language_of(tag), is_supported) == Some(true)
+}
+
+/// The name under this key of `bun_intl::names`, `usize::MAX` if there is none.
 ///
 /// # Safety
 /// `key` has `length` bytes and `out` has room for `capacity`.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlDisplayName(
-    language: u8,
     key: *const u8,
     length: usize,
     out: *mut u8,
     capacity: usize,
 ) -> usize {
     let key = unsafe { slice::from_raw_parts(key, length) };
-    bun_intl::names::display_name(language, key)
+    bun_intl::names::display_name(key)
         .map_or(usize::MAX, |name| unsafe { give(name, out, capacity) })
 }
 
-/// What the root collator compares in the place of `text` for a language with its own order of letters, or `usize::MAX`
-/// if the language has the root order. Returns the number of units, and writes them if they fit.
+/// What `collation.c` asks for: `lokma::collation::Request`. The collation ends with a NUL.
+#[repr(C)]
+struct CollatorRequest {
+    tags: *const u8,
+    length: usize,
+    collation: *const c_char,
+    is_search: bool,
+    is_numeric: i8,
+    case_first: i8,
+}
+
+/// Which collator a list of locales and the options of `Intl.Collator` get. False if ICU could not say it.
 ///
 /// # Safety
-/// `text` has `length` units, or `length` is 0, and `out` has room for `capacity`.
+/// The texts of `request` are what `CollatorRequest` says.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn Bun__intlCollationKey(
-    language: u8,
-    text: *const u16,
-    length: usize,
-    out: *mut u16,
-    capacity: usize,
-) -> usize {
-    let text = if length == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(text, length) }
+unsafe extern "C" fn Bun__intlResolveCollator(request: &CollatorRequest, out: &mut lokma::collation::Resolved) -> bool {
+    let (tags, collation) = unsafe {
+        (
+            if request.length == 0 { &[][..] } else { slice::from_raw_parts(request.tags, request.length) },
+            CStr::from_ptr(request.collation).to_bytes(),
+        )
     };
-    let Some(key) = bun_intl::collation::key(language, text) else {
-        return usize::MAX;
-    };
-    if key.len() <= capacity {
-        unsafe { std::ptr::copy_nonoverlapping(key.as_ptr(), out, key.len()) };
+    let tag = languages::first_tag(tags);
+    let has_default = tag.is_empty() && collation.is_empty();
+    if languages::is_english(tag) && !has_default && !matches!(collation, b"emoji" | b"eor") && !languages::reads_files() {
+        *out = lokma::collation::Resolved {
+            locale: lokma::locale::english_collator(tag != b"en"),
+            is_numeric: request.is_numeric > 0,
+            case_first: request.case_first.max(0),
+            ignores_punctuation: false,
+        };
+        return true;
     }
-    key.len()
+    let language = languages::language_asked(tags);
+    let resolve = || {
+        lokma::collation::resolve(&lokma::collation::Request {
+            tags,
+            collation,
+            is_search: request.is_search,
+            is_numeric: request.is_numeric,
+            case_first: request.case_first,
+        })
+    };
+    match languages::ask_icu(&language, resolve) {
+        Some(Ok(resolved)) if languages::has_locale(resolved.locale) => {
+            *out = resolved;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The handle of the zone with this name, -1 if there is none.
@@ -268,10 +546,18 @@ unsafe extern "C" fn Bun__intlFormatNumber(
     options: &NumberOptions,
     text: *const u8,
     length: usize,
+    is_double: bool,
     out: *mut u8,
     capacity: usize,
 ) -> usize {
     let text = unsafe { slice::from_raw_parts(text, length) };
+    if !is_own_number(options) {
+        let language = languages::language_of_locale(options.locale);
+        let Some(result) = languages::ask_icu(language, || lokma::number::format(options, value(text, is_double.into(), 0), false)) else {
+            return FAILED;
+        };
+        return unsafe { give_formatted(result, None, out, capacity) };
+    }
     let result = bun_intl::number::format_number(options, text);
     unsafe { give(&result, out, capacity) }
 }
@@ -296,6 +582,14 @@ unsafe extern "C" fn Bun__intlFormatDate(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    if !is_own_date(options) {
+        let language = languages::language_of_locale(options.locale);
+        let format = || with_zone(zone, ms, |zone| lokma::date::format(options, ms, &icu_zone(zone), false));
+        let Some(result) = languages::ask_icu(language, format) else {
+            return FAILED;
+        };
+        return unsafe { give_formatted(result, None, out, capacity) };
+    }
     let result = with_zone(zone, ms, |zone| {
         bun_intl::date::format_date(options, ms, zone)
     });
@@ -312,4 +606,54 @@ unsafe extern "C" fn Bun__intlDateZoneName(ms: f64, out: *mut u8, capacity: usiz
         bun_intl::zone::date_string_zone_name(zone)
     });
     unsafe { give(&name, out, capacity) }
+}
+
+/// A text of JavaScript in UTF-16. `intl_object.c` has the same struct.
+#[repr(C)]
+struct AskedText {
+    units: *const u16,
+    length: usize,
+}
+
+/// What `lokma::ask` answers to a question of `src/js/internal/intl.ts`, `usize::MAX` if there is no answer. Returns the
+/// number of units, and writes them if they fit.
+///
+/// # Safety
+/// `texts` has `count` texts, each of its length, and `out` has room for `capacity` units.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlAsk(
+    question: u8,
+    texts: *const AskedText,
+    count: usize,
+    out: *mut u16,
+    capacity: usize,
+) -> usize {
+    let texts: Vec<&[u16]> = unsafe { slice::from_raw_parts(texts, count) }
+        .iter()
+        .map(|text| unsafe { slice::from_raw_parts(text.units, text.length) })
+        .collect();
+    if question == lokma::ask::REPLACED {
+        let is_replaced = languages::has_icu() && languages::with_icu(|| lokma::ask::ask(question, &texts)).is_some();
+        return if is_replaced { 0 } else { FAILED };
+    }
+    let first = texts.first().map_or_else(Vec::new, |text| String::from_utf16_lossy(text).into_bytes());
+    let number = core::str::from_utf8(&first).ok().and_then(|text| text.parse().ok());
+    let language = match number {
+        Some(id) => languages::language_of_locale(id).into(),
+        None => languages::language_asked(&first),
+    };
+    let Some(Some(answer)) = languages::ask_icu(&language, || lokma::ask::ask(question, &texts)) else {
+        return FAILED;
+    };
+    if question == lokma::ask::RESOLVE {
+        let digits = answer.iter().map_while(|&unit| char::from_digit(u32::from(unit).wrapping_sub(0x30), 10));
+        let id = digits.collect::<String>().parse().unwrap_or(0);
+        if !languages::has_locale(id) {
+            return FAILED;
+        }
+    }
+    if answer.len() <= capacity {
+        unsafe { std::ptr::copy_nonoverlapping(answer.as_ptr(), out, answer.len()) };
+    }
+    answer.len()
 }

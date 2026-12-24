@@ -43,6 +43,7 @@ pub extern "C" fn Bun__JSValue__temporalType(value: JSValue) -> TemporalType {
 
 unsafe extern "C" {
     safe fn Bun__Temporal__isDisabled() -> bool;
+    safe fn lk_temporal_use();
 }
 
 /// The object of a date or a time of TOML. `kind` is a `bun_ast::E::TomlDateTimeKind`.
@@ -53,6 +54,7 @@ fn from_literal(g: &JSGlobalObject, text: &[u8], kind: u8) -> JsResult<JSValue> 
             format_args!("Date/time values require Temporal, which is disabled in this process"),
         ));
     }
+    lk_temporal_use();
     let invalid = || range_error(g, format_args!("'{}' is not a valid date or time", lossy(text)));
     Ok(match kind {
         1 => Instant::new(temporal_rs::Instant::from_utf8(text).map_err(|_| invalid())?).to_js(g),

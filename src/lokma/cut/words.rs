@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bun_core::strings;
 
-use crate::code_text;
+use crate::{code_text, languages};
 
 /// The words of a program, gathered use by use.
 #[derive(Default)]
@@ -19,6 +19,11 @@ pub struct Words {
     loads_by_computed_name: bool,
     unread_options: Vec<Box<[u8]>>,
     reason_to_keep_all: Option<String>,
+    /// The program can ask for any language.
+    takes_any_language: bool,
+    /// Where it was first seen to, as file and line.
+    any_language_place: Option<String>,
+    keeps_every_language: bool,
 }
 
 /// What a program uses of the runtime.
@@ -30,6 +35,16 @@ pub struct Needs {
     pub names_without_prefix: Vec<Box<[u8]>>,
     /// The functions, such as `Bun.serve`, that get options which the program does not write out.
     pub unread_options: Vec<Box<[u8]>>,
+    /// Every language stays because of the program and not because of `--keep`. With the place in the program where it
+    /// asks for one that is only known at run time, or empty.
+    pub language_from_program: Option<String>,
+}
+
+impl Needs {
+    /// Whether the program can ask for something that needs the data of ICU.
+    pub fn asks_for_languages(&self) -> bool {
+        self.words.iter().any(|word| word == languages::ANY)
+    }
 }
 
 /// The names of the global object. The reader follows them to the object and does not report them, so the words in the text of
@@ -80,6 +95,7 @@ impl Words {
                 self.add_module(module);
                 continue;
             }
+            self.keeps_every_language |= word == languages::EVERY;
             let global = word.strip_prefix(b"g:").or(word.strip_prefix(b"n:"));
             self.runs_text |= global.is_some_and(|name| RUN_TEXT.contains(&name));
             self.words.push(word);
@@ -102,6 +118,14 @@ impl Words {
         self.reason_to_keep_all.get_or_insert(reason);
     }
 
+    /// Where the reader saw a use, for one that the build tells of.
+    pub fn note_place(&mut self, kind: u32, name: &[u8], file: &[u8], line: u32) {
+        if kind == 10 && name.is_empty() {
+            let file = String::from_utf8_lossy(file);
+            self.any_language_place.get_or_insert_with(|| format!("{file}:{line}"));
+        }
+    }
+
     /// A use that the reader of the bytecode reports. `kind` is an `LkUseKind` of `src/quickjs/uses.h`, in the order there.
     pub fn note(&mut self, kind: u32, name: &[u8]) {
         if matches!(kind, 0 | 2 | 7) && NEEDS_COMMAND_LINE.contains(&name) {
@@ -121,6 +145,7 @@ impl Words {
                 self.evaluates_in_place |= name == b"eval";
             }
             9 => self.unread_options.push(name.into()),
+            10 => self.add_language(name),
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
         }
     }
@@ -162,6 +187,7 @@ impl Words {
         if self.runs_text {
             self.add_global(b"RegExp", false);
         }
+        self.add_languages(&texts);
         for (name, is_made) in core::mem::take(&mut self.globals) {
             self.add(b"g:", &name);
             if is_made {
@@ -186,11 +212,51 @@ impl Words {
         if self.has_one_of(&[b"i:http"]) && self.has_one_of(&[b"q:WebSocket"]) {
             self.add(b"n:", b"WebSocket");
         }
+        let from_program = self.takes_any_language && !self.keeps_every_language;
         Ok(Needs {
             words: self.words,
             names_without_prefix,
             unread_options: self.unread_options,
+            language_from_program: from_program.then(|| self.any_language_place.unwrap_or_default()),
         })
+    }
+
+    fn add_language(&mut self, tag: &[u8]) {
+        if tag.is_empty() {
+            self.take_any_language();
+        } else {
+            self.words.extend(languages::words_of_tag(tag));
+        }
+    }
+
+    fn take_any_language(&mut self) {
+        self.takes_any_language = true;
+        self.words.push(languages::EVERY.to_vec());
+    }
+
+    /// What follows for languages from the words and texts of the whole program. Code that is made from text can ask for
+    /// any if a text names a function that takes one, and the list of all orders of letters is read from every language.
+    /// Some options need ICU in English too, and so does the segmentation of words, whose dictionaries a text of any
+    /// language can need.
+    fn add_languages(&mut self, texts: &[Box<[u8]>]) {
+        let is_function = |name: &[u8]| languages::FUNCTIONS.contains(&name);
+        if self.runs_text && texts.iter().flat_map(|text| identifiers(text)).any(is_function) {
+            self.take_any_language();
+        }
+        let names = |name: &[u8]| self.has_one_of(&[&[b"q:", name].concat()]);
+        let takes_language = languages::FUNCTIONS.iter().any(|name| names(name));
+        let needs_english = languages::ENGLISH_NEEDS_ICU.iter().any(|name| names(name))
+            || names(b"Segmenter") && (names(b"word") || names(b"isWordLike"));
+        let lists_collations = names(b"supportedValuesOf") && names(b"collation");
+        if takes_language && lists_collations {
+            self.take_any_language();
+        }
+        if takes_language && needs_english {
+            self.words.push(languages::ENGLISH.to_vec());
+        }
+        if self.words.iter().any(|word| word.starts_with(languages::PREFIX)) {
+            self.words.push(languages::ANY.to_vec());
+        }
     }
 
     /// Adds each module that a text names with its prefix, and gives the texts that could be names of modules without one.
@@ -324,6 +390,13 @@ impl Words {
         }
     }
 
+    /// Which parts of a language stay is decided by these names.
+    fn add_parts_of_intl(&mut self) {
+        for name in languages::PARTS {
+            self.add(b"q:", name);
+        }
+    }
+
     fn add_all_of(&mut self, path: &[u8]) {
         match path {
             b"" => {
@@ -332,6 +405,11 @@ impl Words {
                 for holder in HOLDERS {
                     self.add_all_of(holder);
                 }
+                self.add_parts_of_intl();
+            }
+            b"Intl" => {
+                self.add_path(path, true);
+                self.add_parts_of_intl();
             }
             _ if HOLDERS.contains(&path) => {
                 self.add(b"g:", path);
@@ -431,6 +509,7 @@ mod tests {
     const EVERYTHING: u32 = 6;
     const CALL: u32 = 7;
     const RUNS_TEXT: u32 = 8;
+    const LOCALE: u32 = 10;
 
     /// Stands for the kernel of `bun_highway`, which this crate's test binary does not have. `bun_highway` passes a slice.
     #[unsafe(no_mangle)]
@@ -867,6 +946,125 @@ mod tests {
         ]);
         assert!(says(&words, "g:fetch"));
         assert!(!says(&words, "g:the"));
+    }
+
+    fn languages_of(uses: &[(u32, &str)], names: &[&str]) -> Vec<String> {
+        let mut words = Words::default();
+        for &(kind, name) in uses {
+            words.note(kind, name.as_bytes());
+        }
+        for name in names {
+            words.add(b"q:", name.as_bytes());
+        }
+        let words = words.finish().unwrap().words;
+        let words = words.into_iter().map(|word| String::from_utf8(word).unwrap());
+        let mut words: Vec<_> = words.filter(|word| word.starts_with("locale:")).collect();
+        words.sort();
+        words.dedup();
+        words
+    }
+
+    #[test]
+    fn languages_are_asked_for_by_a_tag_and_not_by_english() {
+        let asks = |tag| needs(&[(LOCALE, tag)]).asks_for_languages();
+        assert!(asks("de-DE") && asks("en-GB") && asks(""));
+        assert!(!asks("en-US") && !asks("en"));
+        assert!(!needs(&[(PATH, "console.log")]).asks_for_languages());
+    }
+
+    #[test]
+    fn a_tag_names_its_language_and_those_that_come_with_it() {
+        for (tag, expected) in [
+            ("de-DE", &["locale:any", "locale:de"][..]),
+            ("DE", &["locale:any", "locale:de"]),
+            ("de-u-co-phonebk", &["locale:any", "locale:de"]),
+            ("zh-Hant-TW", &["locale:any", "locale:zh"]),
+            ("yue", &["locale:any", "locale:yue", "locale:zh"]),
+            ("hi", &["locale:any", "locale:en", "locale:hi"]),
+            ("nn-NO", &["locale:any", "locale:nb", "locale:nn", "locale:no"]),
+            ("iw-IL", &["locale:any", "locale:he", "locale:iw"]),
+            ("tl", &["locale:any", "locale:fil", "locale:tl"]),
+            ("und", &["locale:any", "locale:und"]),
+            ("en-GB", &["locale:any", "locale:en"]),
+            ("en-US-u-ca-buddhist", &["locale:any", "locale:en"]),
+            ("en-u-nu-thai", &["locale:any", "locale:en"]),
+            ("en", &[]),
+            ("en-US", &[]),
+            ("en-us", &[]),
+            ("eng", &[]),
+            ("", &["locale:*", "locale:any"]),
+            ("x-mine", &[]),
+            ("12", &[]),
+        ] {
+            assert_eq!(languages_of(&[(LOCALE, tag)], &[]), expected, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_names_no_language_has_no_word_for_one() {
+        let uses = [(PATH, "Intl"), (CALL, "Intl.NumberFormat"), (TEXT, "de-DE")];
+        assert!(languages_of(&uses, &["Intl", "NumberFormat", "toLocaleString"]).is_empty());
+    }
+
+    #[test]
+    fn code_in_a_text_can_ask_for_any_language() {
+        let code = (TEXT, "return x.toLocaleDateString(l)");
+        let any = ["locale:*", "locale:any"];
+        assert_eq!(languages_of(&[(RUNS_TEXT, "eval"), code], &[]), any);
+        assert_eq!(languages_of(&[(MODULE, "node:vm"), (TEXT, "Intl")], &[]), any);
+        assert!(languages_of(&[(MODULE, "node:fs"), code], &[]).is_empty());
+        assert!(languages_of(&[(RUNS_TEXT, "eval"), (TEXT, "return 1")], &[]).is_empty());
+    }
+
+    #[test]
+    fn some_options_need_icu_in_english() {
+        let english = ["locale:any", "locale:en"];
+        for names in [
+            &["calendar", "toLocaleDateString"][..],
+            &["numberingSystem", "Intl"],
+            &["roundingIncrement", "toLocaleString"],
+            &["shortGeneric", "Intl"],
+            &["longGeneric", "toLocaleTimeString"],
+            &["Segmenter", "word", "Intl"],
+        ] {
+            assert_eq!(languages_of(&[], names), english, "{names:?}");
+        }
+        let collations = ["supportedValuesOf", "collation", "Intl"];
+        assert_eq!(languages_of(&[], &collations), ["locale:*", "locale:any"]);
+        for names in [
+            &["calendar"][..],
+            &["toLocaleString", "toLocaleDateString"],
+            &["Segmenter", "Intl"],
+            &["word", "Intl"],
+        ] {
+            assert!(languages_of(&[], names).is_empty(), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_holds_intl_names_all_its_parts() {
+        for uses in [(ALL_OF, "Intl"), (ALL_OF, "")] {
+            let words = words(&[uses]);
+            for word in ["q:Collator", "q:Segmenter", "q:DisplayNames"] {
+                assert!(says(&words, word), "{word}");
+            }
+        }
+        assert!(!says(&words(&[(PATH, "Intl")]), "q:Collator"));
+    }
+
+    #[test]
+    fn the_build_tells_of_a_program_that_asks_for_any_language() {
+        let needs = |tag: &str, kept: &[&str]| {
+            let mut words = Words::default();
+            words.note(LOCALE, tag.as_bytes());
+            words.note_place(LOCALE, tag.as_bytes(), b"app.js", 7);
+            words.keep(kept.iter().map(|word| word.as_bytes().to_vec()).collect());
+            words.finish().unwrap().language_from_program
+        };
+        assert_eq!(needs("", &[]).as_deref(), Some("app.js:7"));
+        assert_eq!(needs("", &["locale:*"]), None);
+        assert_eq!(needs("de", &[]), None);
+        assert_eq!(needs("de", &["locale:*"]), None);
     }
 
     #[test]

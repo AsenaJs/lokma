@@ -3,11 +3,11 @@
 
 mod convert;
 mod duration;
-mod format;
 mod from;
 pub(crate) mod generated_bindgen;
 pub mod hooks;
 mod instant;
+pub mod locale;
 mod namespace;
 mod plain_date;
 mod plain_date_time;

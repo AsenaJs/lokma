@@ -35,6 +35,9 @@ typedef enum LkUseKind {
     /// `name` (`Bun.serve`) gets options that the program does not write out in that file: a member of them can have a name
     /// that no text of the program has.
     LK_USE_UNREAD_OPTIONS,
+    /// A language is asked for, by `toLocale…String`, `localeCompare` or a part of `Intl`. `name` is the tag as the program
+    /// has it, or empty if it is only known at run time.
+    LK_USE_LOCALE,
 } LkUseKind;
 
 /// `line` and `column` count from 1 and name the first place of the use in the compiled text. Both are 0 where the reader
