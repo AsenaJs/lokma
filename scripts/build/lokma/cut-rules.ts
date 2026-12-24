@@ -145,6 +145,11 @@ const bindgenAccessors = [1, 2];
 const bringsWord: [pattern: RegExp, word: string][] = [
   [/^<bun_runtime::webview::chrome_socket::ChromeSocket>::connect$/, "n:WebSocket"],
 ];
+/**
+ * A piece of a built-in module that needs another module, which `conditions.txt` guards, brings that module along: it has
+ * the word `need:` and its name. These do not, since only the module that they need calls them.
+ */
+const calledByWhatTheyNeed: [module: string, start: string][] = [["internal:webstreams/entry", "codecDelivered"]];
 /** Static accessors that look like a value: whoever prints the class reads them. */
 const readByPrinting = new Set(["supportedEntryTypes"]);
 
@@ -629,7 +634,11 @@ class RuleBuilder {
       };
       for (const { of, id } of uses.numbered) {
         this.#edge(node, this.#numbered(of, id));
-        if (of === "require") take(id);
+        if (of !== "require") continue;
+        take(id);
+        const needed = this.#builtins.get(`module ${id}`)?.builtin.name;
+        const isCalledByIt = calledByWhatTheyNeed.some(([of, start]) => of === builtin.name && text.startsWith(start));
+        if (needed !== undefined && !isCalledByIt) this.#learn(node, "need:" + needed);
       }
       for (const name of uses.own)
         for (const index of [...(declaring.get(name) ?? []), ...(setting.get(name) ?? [])]) {
@@ -891,7 +900,10 @@ class RuleBuilder {
       const word = words.find(word => !word.startsWith("build:")) ?? words[0] ?? name;
       if (word !== undefined) this.#wordsToKeep.set(node, this.#word(word));
     };
-    for (const { node, builtin } of this.#builtins.values()) add(node, [conditionOf("mod:" + builtin.name)]);
+    for (const { node, builtin } of this.#builtins.values()) {
+      add(node, [conditionOf("mod:" + builtin.name)]);
+      this.#guards.get(node)?.push(this.#word("need:" + builtin.name));
+    }
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
       const object = this.#graph.object[node]!.replace(/^.*[/]obj[/]/, "");
