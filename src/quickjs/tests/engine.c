@@ -2050,6 +2050,105 @@ static void lists_are_made_of_own_elements(void)
                 "delete Array.prototype[0]; return made === '[2,2,1]' && first === 'true,1,2' })()"));
 }
 
+/// The first place where the same expression matches with `y` is where a search has to find it. A set in a loop as `(?:x|[])` is no loop over one set.
+static void a_search_finds_the_first_place(void)
+{
+    js("var slow = source => source.replace(/(\\\\[dwsDWS]|\\[[^\\]]*\\]|(?<![\\\\\\]\\[(?a-z{,])[a-zA-Z,.])(?=[*+])/g, '(?:$1|[])');"
+       "var same = (source, flags, text) => {"
+       "  const fast = new RegExp(source, flags), sticky = new RegExp(slow(source), flags + 'y'); const found = fast.exec(text), seen = [RegExp.lastMatch, RegExp.leftContext];"
+       "  let first = null; for (let at = 0; at <= text.length && !first; at++) { if (/[uv]/.test(flags) && at && text.codePointAt(at - 1) > 65535) continue; sticky.lastIndex = at; first = sticky.exec(text); }"
+       "  if (JSON.stringify([found, found?.index]) === JSON.stringify([first, first?.index]) && (!found || seen[0] === found[0] && seen[1].length === found.index)) return true;"
+       "  throw new Error([source, slow(source), flags, JSON.stringify(text), JSON.stringify([found, found?.index]), JSON.stringify([first, first?.index])].join(' ')); };"
+       "var sources = ['a', 'a|b', '(?:let|const|\"[^\"]*\")', '\\\\d+', '[a-z]+[0-9]', '[^,]*,', '([^,]*),([a-z ]+)$', 'a*b', 'a*a', '\\\\w+\\\\b', '\\\\w+\\\\s', '\\\\s+$', '^\\\\s+|\\\\s+$', '.*,', '.*$', '.+\\\\n', '^b', '$', 'x*', '\\\\b[a-z]', '(?=b)', '(?!a)[a-z]',"
+       "  '(?<=a)b', '(?<=[a-z]+)1', '(?<!a)[b-z]+', '(a+)+b', '(?:a+,){2,3}', '[a-z]{2,5}1', '[a-z]*?1', '[a-z]+?,', '([a-z]*,)*', '(?:[a-z]*)*1', '\\\\u017f', 'k', '[k-s]+', '\\\\u212a', '[a-k]+K', '[a-j]+K', '\\\\xe9+', '[\\\\xe0-\\\\xff]', '\\\\xb5', '\\\\ud83d', '\\\\ude00', '[^a]', '[^]+', '[]', '(?:)', '(b)\\\\1', '(?<n>a+)b\\\\k<n>', '\\\\S+\\\\s', '[^\\\\s]+[ ]', '[a\\\\n]+$', '[a\\\\n]+^b', '[a ]+\\\\b'];"
+       "var texts = ['', 'a', 'b', 'aab', 'one, two1', 'xx \"let\" const', 'a,aa,aaa,b', '  ab  ', 'a\\nb\\n', 'aa\\n\\nbb', 'kKsS', '\\u212a\\u017fks', '\\xe9\\xc9\\xb5\\xff', '\\u039c\\u0178a', '\\u20acaab1', '\\ud83d\\ude00a', '\\ude00\\ud83d', 'a \\u2028b', 'ab '.repeat(6) + '1']; undefined");
+#ifdef FORCE_GC_AT_MALLOC
+    js("sources = sources.filter((_, i) => i % 7 === 3); undefined");
+#endif
+    CHECK(holds("sources.every(source => ['', 'i', 'ms', 'iu', 'v'].every(flags => texts.every(text => same(source, flags, text))))"));
+    CHECK(holds("['\\\\p{Lu}+', '\\\\u{1f600}+a', '[\\\\u{1f600}-\\\\u{1f64f}]', '[^\\\\u{1f600}]+'].every(source => ['u', 'iu', 'v', 'iv'].every(flags => texts.every(text => same(source, flags, text))))"));
+    CHECK(holds("(() => { const rx = /a|\\ud83d\\ude00/gu, text = '\\ud83d\\ude00xa'; rx.lastIndex = 1; const got = rx.exec(text); return got.index === 0 && got[0].length === 2; })()"));
+    CHECK(holds("['\\n', '\\r', '\\u2028', '\\u2029'].every(end => { const found = new RegExp('[' + end + ']*$', 'm').exec(end.repeat(3) + 'b'); return found.index === 0 && found[0].length === 2; })"));
+    js("delete globalThis.same; delete globalThis.slow; delete globalThis.sources; delete globalThis.texts");
+}
+
+static int program_begins_with(const char *expression)
+{
+    LkValue rx = js(expression);
+    return str8(JS_VALUE_GET_OBJ(lk_decode(rx))->u.regexp.bytecode)[9];
+}
+
+/// How many maps of letters stand behind the program. Each has 41 bytes, that of the first letters is the last.
+static int maps_of(const char *expression)
+{
+    LkValue rx = js(expression);
+    const uint8_t *code = str8(JS_VALUE_GET_OBJ(lk_decode(rx))->u.regexp.bytecode);
+    uint32_t length = code[5] | code[6] << 8, maps = 0;
+    while (length > 41 * maps + 41 && code[9 + length - 41 * maps - 41] == 47)
+        maps++;
+    return maps;
+}
+
+/// Which expressions are searched by their first letter, and which loops leave no places to come back to.
+static void which_expressions_are_shortened(void)
+{
+    enum { USUAL = 14, SEARCH = 45 };
+    static const struct { const char *expression; int begins; bool eats; } cases[] = {
+        { "/ab/i", SEARCH, false }, { "/a|b/", SEARCH, false }, { "/(?=a)b/", SEARCH, false }, { "/(?<=a)b/", SEARCH, false }, { "/a*b/", SEARCH, true }, { "/a*/", USUAL, true }, { "/(?:)/", USUAL, false }, { "/$/", USUAL, false },
+        { "/[^]/", USUAL, false }, { "/[^,]*,/", USUAL, true }, { "/(a)\\1/", SEARCH, false }, { "/a*?b/", SEARCH, false }, { "/[a-z]*z/", SEARCH, false }, { "/[a-y]*z/", SEARCH, true }, { "/[a-y]*Z/i", SEARCH, true }, { "/[a-z]*Z/i", SEARCH, false },
+        { "/\\w*\\b/", USUAL, false }, { "/a*$/", USUAL, true }, { "/[a\\n]*$/", USUAL, true }, { "/[a\\n]*$/m", USUAL, false }, { "/[a\\u2028]*$/m", USUAL, false }, { "/[a\\u2029]*$/m", USUAL, false }, { "/[a\\r]*$/m", USUAL, false }, { "/b[a-z]*(?=1)/", SEARCH, false }, { "/(?:a*b?)*c/", SEARCH, false }, { "/(?<=a*)c/", SEARCH, false }, { "/a+,/", SEARCH, true }, { "/\\S+\\s/", SEARCH, true }, { "/.*$/m", USUAL, true },
+        { "/[a-y]*Z/iu", SEARCH, true }, { "/[a-j]+K/iu", SEARCH, true }, { "/[a-k]+\\u212a/iu", SEARCH, false },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        CHECK(program_begins_with(cases[i].expression) == cases[i].begins);
+        CHECK(maps_of(cases[i].expression) == (cases[i].begins == SEARCH) + cases[i].eats);
+    }
+}
+
+/// The numbers of groups have two bytes: the walk over the program must not step into the middle of a reference, and a match has to know the last group.
+static void expressions_with_many_groups_are_shortened(void)
+{
+    static const int counts[] = { 1, 2, 254, 255, 256, 257, 300, 1000 };
+    js("var many = (n, middle, flags) => new RegExp('(x)?'.repeat(n - 1) + '(b)' + middle, flags); undefined");
+    for (size_t i = 0; i < countof(counts); i++) {
+        char expression[200];
+        int n = counts[i];
+        snprintf(expression, sizeof(expression), "(() => { const m = many(%d, '\\\\%d[a-y]*z').exec('..bbaaz'); return m.index === 2 && m[0] === 'bbaaz' && m[%d] === 'b' && m.length === %d; })()", n, n, n, n + 1);
+        CHECK(holds(expression));
+        snprintf(expression, sizeof(expression), "many(%d, '\\\\%d[a-y]*z')", n, n);
+        CHECK(maps_of(expression) == (n < 40 ? 2 : 1));
+        snprintf(expression, sizeof(expression), "(() => { const m = many(%d, '(?:(c)|a)*[^,]*,').exec('bcaz,'); return m[0] === 'bcaz,' && m[%d] === 'b' && m[%d] === undefined; })()", n, n, n + 1);
+        CHECK(holds(expression));
+    }
+    CHECK(maps_of("/(?<n>a)|(?<n>b)\\k<n>[c-y]*z/") == 2 && maps_of("/(a)\\1[b-y]*z/i") == 2 && maps_of("/(?<=\\1(a))[b-y]*z/") == 2);
+    js("delete globalThis.many");
+}
+
+/// Skipped and eaten letters count like steps: a long text is asked about at least as often as one letter in ten thousand.
+static void long_searches_can_be_stopped(void)
+{
+    static const char *const calls[] = { "/c|d/.test(long)", "/content-type/i.test(long)", "/[^,]*,/y.test(long)", "/[ab]+c/y.test(long)", "/c|d/.test(wide)", "/[ab]*c/y.test(wide)", "/[AB]*c/iy.test(long)" };
+    js("var long = 'ab'.repeat(200000), wide = long + '\\u20ac'; undefined");
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (size_t i = 0; i < countof(calls); i++) {
+        ctx->interrupt_counter = 1000000;
+        stop_at = -1;
+        polls = 0;
+        JSValue all = JS_Eval(ctx, calls[i], strlen(calls[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(all) == JS_TAG_BOOL && !JS_VALUE_GET_BOOL(all) && polls >= 39);
+        ctx->interrupt_counter = 1000000;
+        stop_at = 3;
+        polls = 0;
+        JSValue stopped = JS_Eval(ctx, calls[i], strlen(calls[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(stopped) && polls == 3);
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    js("delete globalThis.long; delete globalThis.wide");
+}
+
 static int refuses_to_end_extensions(JSContext *context, JSValueConst object)
 {
     return false;
@@ -2349,6 +2448,10 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a class can refuse to end extensions", a_class_can_refuse_to_end_extensions },
     { "an array iterator keeps its step when length runs it", an_array_iterator_keeps_its_step_when_length_runs_it },
     { "lists are made of own elements", lists_are_made_of_own_elements },
+    { "a search finds the first place", a_search_finds_the_first_place },
+    { "which expressions are shortened", which_expressions_are_shortened },
+    { "expressions with many groups are shortened", expressions_with_many_groups_are_shortened },
+    { "long searches can be stopped", long_searches_can_be_stopped },
     { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
