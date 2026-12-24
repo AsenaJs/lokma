@@ -314,6 +314,7 @@ pub(crate) fn apply_api_defaults(
         }
         compile.aot_flags = flags_of_aot(&aot);
         compile.trim = aot.trim;
+        compile.bytecode_order.clear();
     }
     let flags = Flags {
         compiles: true,
