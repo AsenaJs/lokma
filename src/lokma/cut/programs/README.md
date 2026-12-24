@@ -27,3 +27,5 @@ Rules for a case: it ends by itself within ten seconds, needs no network but its
 **The name of a file counts as words of the program**, because the bundle carries it as a comment: `ipc-listen.ts` kept the part for IPC and looked green. So programs and the files they import have names that say nothing: `c01.ts`, `c02.ts`. What a case is about stands in the column `name`.
 
 **Addresses:** a program with `sql`, `Bun.SQL` or Redis sets an address of its own that leads to a server of the case or nowhere. Without one it goes to the default address and reaches the databases of whoever runs it.
+
+`F/exit-3/` and `F/exit-4/` are `signal-exit` 3.0.7 and 4.1.0 without their comments, each with its licence: how libraries listen to signals.

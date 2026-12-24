@@ -44,3 +44,8 @@ serve-session	t48.ts	-	82	same	P3
 many-handshakes	t49.ts	certs.ts	82	same	-
 socket-without-its-ca	t50.ts	servers.ts	82	same	-
 build-that-succeeds	t51.ts	-	43	same	-
+message-in-a-list-of-events	t60.ts	tells.ts	-	same	-
+message-pushed-to-a-list	t61.ts	tells.ts	-	same	-
+signal-exit-3	t62.ts	-	-	same	-
+signal-exit-4	t63.ts	-	-	same	-
+loop-over-signals	t64.ts	-	-	same	-
