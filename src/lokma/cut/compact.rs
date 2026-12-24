@@ -304,8 +304,7 @@ impl<'c> Layout<'c> {
             let is_left_out = |address| {
                 let section = tables.section_at(address);
                 section.is_some_and(|section| {
-                    let is_code =
-                        *tables.outputs[tables.sections[section].output as usize] == *b".text";
+                    let is_code = *tables.outputs[tables.sections[section].output as usize] == *b".text";
                     is_code && !layout.stays(section)
                 })
             };
@@ -472,9 +471,7 @@ impl<'c> Layout<'c> {
         let mut parts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
         let mut part_of = |data: &mut Vec<u8>, target| {
             let part = choice.rules.part_of(choice.kept, target);
-            *parts
-                .entry(part)
-                .or_insert_with_key(|part| add_text(data, part))
+            *parts.entry(part).or_insert_with_key(|part| add_text(data, part))
         };
         for &target in &wanted.addresses {
             let (throws, name) = match choice.rules.name_of(target) {
@@ -975,9 +972,7 @@ impl<'c> Layout<'c> {
             }
             let address = u64_at(file, at + 8)?;
             let mut found = places.iter().filter(|(place, _)| place.contains(&address));
-            let number = found
-                .next()
-                .map_or(NO_SECTION_OF_ITS_OWN, |&(_, number)| number);
+            let number = found.next().map_or(NO_SECTION_OF_ITS_OWN, |&(_, number)| number);
             put(file, at + 6, number.to_le_bytes());
         }
         Ok(())
@@ -1574,11 +1569,7 @@ pub(crate) mod tests {
     #[test]
     fn a_symbol_stays_defined_when_its_section_has_an_old_number() {
         let (mut file, tables) = runtime_with_dynamic_tables();
-        put(
-            &mut file,
-            0x200 + 4 * SYMBOL_BYTES + 6,
-            40_u16.to_le_bytes(),
-        );
+        put(&mut file, 0x200 + 4 * SYMBOL_BYTES + 6, 40_u16.to_le_bytes());
         let result = compact(&file, &tables, Order::AsLinked).unwrap();
         let image = Image::read(&result).unwrap();
         let number = u16_at(&result, 0x200 + 4 * SYMBOL_BYTES + 6).unwrap();
