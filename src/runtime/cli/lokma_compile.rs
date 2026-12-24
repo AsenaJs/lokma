@@ -239,14 +239,23 @@ fn does_without_machine_code(aot: &AotOptions) -> bool {
 /// Ends the build if the executable would replace a file of its program that is not an entry point.
 pub(crate) fn exit_if_source_is_replaced(
     outfile: &[u8],
+    output_files: &[OutputFile],
     log: &bun_ast::Log,
     target: &CompileTarget,
 ) {
-    if bun_bundler::lokma_keeps::is_source_replaced(outfile) {
+    if bun_bundler::lokma_keeps::is_source_replaced(outfile, entry_sources(output_files)) {
         let outfile = outfile.to_vec();
         let failure = CompileFailure::OverwritesSource { outfile };
         exit_with_failure(log, RequestOrigin::BuildFlag, target, &failure);
     }
+}
+
+/// The files that the entry points among `output_files` were read from.
+fn entry_sources(output_files: &[OutputFile]) -> impl Iterator<Item = &[u8]> {
+    let entry_points = output_files
+        .iter()
+        .filter(|file| file.output_kind == options::OutputKind::EntryPoint);
+    entry_points.map(|file| &*file.src_path)
 }
 
 /// Why `Bun.build` must not write its executable to `outfile`, if it would replace a file of the program.
@@ -256,14 +265,11 @@ pub(crate) fn refusal_to_replace<'a>(
     output_files: &'a [OutputFile],
     target: &CompileTarget,
 ) -> Option<Vec<u8>> {
-    let entry_points = output_files
-        .iter()
-        .filter(|file| file.output_kind == options::OutputKind::EntryPoint);
-    let sources = entry_points.map(|file| &*file.src_path);
+    let sources = entry_sources(output_files);
     let checked = crate::cli::compile_command::check_entry_points_are_kept(outfile, written, sources);
     let failure = match checked {
         Err(failure) => failure,
-        Ok(()) if bun_bundler::lokma_keeps::is_source_replaced(outfile) => {
+        Ok(()) if bun_bundler::lokma_keeps::is_source_replaced(outfile, entry_sources(output_files)) => {
             let outfile = outfile.to_vec();
             CompileFailure::OverwritesSource { outfile }
         }

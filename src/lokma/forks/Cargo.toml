@@ -1,0 +1,10 @@
+[package]
+name = "lokma_forks"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true

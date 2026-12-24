@@ -146,6 +146,7 @@ members = [
   "src/zstd/encoder",
   "src/lokma/compile_defaults",
   "src/lokma/cut",
+  "src/lokma/forks",
   "src/lokma/marks",
   "src/options_types",
   "src/output",
