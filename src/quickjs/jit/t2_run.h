@@ -130,6 +130,19 @@ static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *f
     return 0;
 }
 
+/// Whether `x & b` is not 0 when `x` is no whole number, or -1 if there is an exception.
+static no_inline int t2_and_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc)
+{
+    JSValue pair[2];
+
+    sf->cur_pc = (uint8_t *)pc;
+    pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
+    pair[1] = js_int32(b);
+    if (t2_operator(ctx, pair + 2, OP_and))
+        return -1;
+    return JS_VALUE_GET_INT(pair[0]) != 0;
+}
+
 /// A test counts here which way a call took, and how often `===` was left to C.
 #ifndef T2_TAKES
 #define T2_TAKES(way)
@@ -743,10 +756,24 @@ static no_inline __attribute__((cold)) void t2_close_var_refs(JSRuntime *rt, JSS
     close_var_refs(rt, sf);
 }
 
+typedef uint64_t T2Half __attribute__((may_alias));
+
+/// A value goes in two halves, as the machine code writes and reads it. One read of 16 bytes behind two writes of 8 has to wait until both
+/// have reached the cache, about 20 cycles, and so does the read of a tag behind one write of 16, about 8. The empty assembly keeps the
+/// compiler from making one move of the two.
+static inline __attribute__((always_inline)) void t2_move_value(JSValue *to, const JSValue *from)
+{
+    T2Half halves[2] = { ((const T2Half *)from)[0], ((const T2Half *)from)[1] };
+    __asm__("" : "+r"(halves[0]));
+    ((T2Half *)to)[0] = halves[0];
+    ((T2Half *)to)[1] = halves[1];
+}
+_Static_assert(sizeof(JSValue) == 2 * sizeof(T2Half), "a value has two halves");
+
 static no_inline __attribute__((cold)) void t2_copy_values(JSValue *dst, const JSValue *src, int n)
 {
     for (int i = 0; i < n; i++)
-        dst[i] = src[i];
+        t2_move_value(&dst[i], &src[i]);
 }
 
 static no_inline __attribute__((cold)) void t2_dup_values(JSValue *dst, const JSValue *src, int n)
@@ -795,11 +822,11 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     given = min_int(argc, arg_count);
     if (likely(moves || borrowed)) {
         if (given > 0) {
-            fp[0] = argv[0];
+            t2_move_value(&fp[0], &argv[0]);
             if (given > 1) {
-                fp[1] = argv[1];
+                t2_move_value(&fp[1], &argv[1]);
                 if (given > 2) {
-                    fp[2] = argv[2];
+                    t2_move_value(&fp[2], &argv[2]);
                     if (unlikely(given > 3))
                         t2_copy_values(fp + 3, argv + 3, given - 3);
                 }
@@ -869,11 +896,11 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
     bool borrowed = code->pure_args;
     if (likely(borrowed)) {
         if (given > 0) {
-            fp[0] = argv[0];
+            t2_move_value(&fp[0], &argv[0]);
             if (given > 1) {
-                fp[1] = argv[1];
+                t2_move_value(&fp[1], &argv[1]);
                 if (given > 2) {
-                    fp[2] = argv[2];
+                    t2_move_value(&fp[2], &argv[2]);
                     if (unlikely(given > 3))
                         t2_copy_values(fp + 3, argv + 3, given - 3);
                 }
@@ -1105,7 +1132,6 @@ static no_inline int t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const 
     return r < 0;
 }
 typedef long long T2Pair __attribute__((vector_size(16), aligned(8), may_alias));
-#define T2_COPY(to, from) (*(T2Pair *)(to) = *(const T2Pair *)(from))
 #define T2_NOTHING ((T2Pair){ 0, JS_TAG_UNDEFINED })
 _Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 && sizeof(T2FrameHead) == sizeof(T2Pair)
         && offsetof(JSStackFrame, arg_count) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, arg_count)
@@ -1167,9 +1193,9 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
 
     assert(caller_ctx->rt->current_stack_frame == caller);
     if (argc > 0) {
-        T2_COPY(fp, argv);
+        t2_move_value(fp, argv);
         if (argc > 1) {
-            T2_COPY(fp + 1, argv + 1);
+            t2_move_value(fp + 1, argv + 1);
             if (unlikely(argc > 2))
                 t2_copy_values(fp + 2, argv + 2, argc - 2);
         }
@@ -1178,12 +1204,12 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     for (; at < end; at++)
         *(T2Pair *)at = T2_NOTHING;
     sf->prev_frame = caller;
-    T2_COPY(&sf->cur_func, &argv[-1]);
+    sf->cur_func = JS_MKPTR(JS_TAG_OBJECT, p);
     sf->arg_buf = fp;
     sf->var_buf = (JSValue *)((char *)fp + code->var_at);
     sf->var_refs = NULL;
     sf->cur_pc = NULL;
-    T2_COPY(&sf->var_ref_count, &code->head);
+    *(T2Pair *)&sf->var_ref_count = *(const T2Pair *)&code->head;
     if (!is_small) {
         sf->var_refs = (JSVarRef **)((char *)fp + code->refs_at);
         #pragma clang loop unroll(disable) vectorize(disable)
@@ -1192,9 +1218,10 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     }
     sf->cur_gc_obj = NULL;
     sf->closure_refs = p->u.func.var_refs;
-    *(T2Pair *)&sf->t2_this = T2_NOTHING;
     if (is_method)
-        T2_COPY(&sf->t2_this, &argv[-2]);
+        t2_move_value((JSValue *)&sf->t2_this, &argv[-2]);
+    else
+        *(T2Pair *)&sf->t2_this = T2_NOTHING;
     *(T2Pair *)&sf->t2_new_target = T2_NOTHING;
     sf->t2_caller = caller_ctx;
     sf->t2_argc = argc;
@@ -1251,7 +1278,7 @@ static inline __attribute__((always_inline)) int t2_enter_c(JSContext *ctx, JSSt
     assert(rt->current_stack_frame == caller);
     T2_TAKES(ENGINE);
     sf.prev_frame = caller;
-    T2_COPY(&sf.cur_func, &argv[-1]);
+    sf.cur_func = JS_MKPTR(JS_TAG_OBJECT, p);
     sf.arg_buf = argv;
     sf.arg_count = argc;
     sf.is_strict_mode = false;
