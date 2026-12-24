@@ -19,8 +19,8 @@ use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
 use lokma_cut::{
-    Kept, Needs, Order, Rules, Tables, Words, bytes_of_languages, compact, cut, identifiers, mark_features,
-    modules_in_doubt, words_to_keep,
+    Kept, Needs, Order, Rules, Tables, Words, asks_for_test_runner, bytes_of_languages, compact, cut, identifiers,
+    mark_features, modules_in_doubt, words_to_keep,
 };
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
@@ -157,6 +157,10 @@ fn make_runtime(
                 }
             }
             for name in &options.trim.keep {
+                if asks_for_test_runner(name) {
+                    let name = bstr::BStr::new(name);
+                    return Err(format!("--keep={name} asks for the test runner, which needs the command line of Bun"));
+                }
                 words.keep(words_to_keep(&rules, name).ok_or_else(|| {
                     let name = bstr::BStr::new(name);
                     format!("--keep={name} names nothing that can be left out")

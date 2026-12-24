@@ -63,6 +63,14 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(words)
 }
 
+/// Whether a value of `--keep` asks for the test runner. It needs the command line of Bun, which no runtime of a program has,
+/// so only a build with the whole runtime can keep it.
+pub fn asks_for_test_runner(name: &[u8]) -> bool {
+    let is_module = |name: &[u8]| matches!(name, b"bun:test" | b"bun:test/vitest" | b"node:test" | b"test");
+    let module = [&b"i:"[..], b"m:"].iter().find_map(|prefix| name.strip_prefix(*prefix));
+    is_module(module.unwrap_or(name)) || matches!(name, b"Bun.jest" | b"p:Bun.jest")
+}
+
 /// The words for a value of `--keep` behind `locale:`.
 fn languages_to_keep(rules: &Rules, tag: &[u8]) -> Option<Vec<Vec<u8>>> {
     let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
@@ -166,6 +174,16 @@ mod tests {
         }
         assert_eq!(keep("fetch").unwrap(), ["g:fetch"]);
         assert_eq!(keep("x:read").unwrap(), ["x:read"]);
+    }
+
+    #[test]
+    fn the_test_runner_is_known_by_each_of_its_names() {
+        for name in ["bun:test", "i:bun:test", "bun:test/vitest", "node:test", "m:node:test", "i:test", "Bun.jest", "p:Bun.jest"] {
+            assert!(asks_for_test_runner(name.as_bytes()), "{name}");
+        }
+        for name in ["w:test", "q:test", "bun:ffi", "Bun.build", "node:tty", "tests"] {
+            assert!(!asks_for_test_runner(name.as_bytes()), "{name}");
+        }
     }
 
     #[test]

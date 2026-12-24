@@ -89,7 +89,7 @@ pub(crate) fn refuse_to_be_bun_without_command_line() {
     lokma_command_line_use();
     if !HAS_COMMAND_LINE.load(Ordering::Relaxed) {
         Output::err_generic(
-            "BUN_BE_BUN is set, and the command line was left out of this executable. Unset it, or build with --no-trim",
+            "BUN_BE_BUN is set, and the command line was left out of this executable. Unset it, or build with --no-trim and without --sealed",
             (),
         );
         Global::exit(1);
@@ -116,7 +116,7 @@ pub(crate) fn warn_of_options_of_worker(options: &[bun_core::SharedString]) {
             && !option.starts_with(b"--trace-env-native-stack")
         {
             bun_core::warn!(
-                "{} is ignored by this executable, because the part that reads it was left out. To keep it, build with --no-trim",
+                "{} is ignored by this executable, because the part that reads it was left out. To keep it, build with --no-trim and without --sealed",
                 bstr::BStr::new(option)
             );
         }

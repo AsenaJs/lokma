@@ -77,3 +77,4 @@ react-compiler-out-of-data	b86.ts	-	47	error	P3
 worker-that-ends-while-it-builds	b85.ts	-	46	same	P3
 react-compiler-out-of-data-without-a-component	b88.ts	-	46	same	P2
 each-missing-module-says-its-way	b89.ts	-	-	same	P3
+test-of-node-by-import	b91.ts	-	45	refused	P2

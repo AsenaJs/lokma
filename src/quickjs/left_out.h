@@ -16,8 +16,8 @@ static inline JSValue lk_throw_left_out(JSContext *ctx, const char *name, int le
 /// The same for a built-in module. The internal ones cannot be named by a program, and no cut executable has the test runner.
 static inline JSValue lk_throw_module_left_out(JSContext *ctx, const char *name)
 {
-    if (!strncmp(name, "bun:test", 8))
-        return JS_ThrowTypeError(ctx, "%s was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut", name);
+    if (!strncmp(name, "bun:test", 8) || !strcmp(name, "node:test"))
+        return JS_ThrowTypeError(ctx, "%s was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=%s", name, name);
     return lk_throw_left_out(ctx, name, (int)strlen(name), strncmp(name, "internal:", 9) ? name : NULL);
 }
 

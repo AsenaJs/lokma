@@ -80,7 +80,7 @@ const STARTS_WITH_OPTION: [(&[u8], &[u8], &[u8]); 5] = [
     (b"--redis-preconnect", b"p:", b"Bun.redis"),
 ];
 /// The paths and modules that need the command line of Bun, which no runtime of a program has.
-const NEEDS_COMMAND_LINE: [&[u8]; 4] = [b"Bun.build", b"Bun.jest", b"bun:test", b"bun:test/vitest"];
+const NEEDS_COMMAND_LINE: [&[u8]; 5] = [b"Bun.build", b"Bun.jest", b"bun:test", b"bun:test/vitest", b"node:test"];
 /// What else opens the channel to the parent. Messages can arrive then, in the form that the parent has chosen, and
 /// `conditions.txt` has all of that with `p:process.send`.
 const OPENS_CHANNEL: [&[u8]; 3] = [
@@ -809,10 +809,13 @@ mod tests {
         ] {
             assert_eq!(of(uses).as_deref(), Some("Bun.build"));
         }
-        assert_eq!(of(&[(MODULE, "bun:test")]).as_deref(), Some("bun:test"));
+        for module in ["bun:test", "bun:test/vitest", "node:test"] {
+            assert_eq!(of(&[(MODULE, module)]).as_deref(), Some(module));
+        }
         for one in [
             (PATH, "Bun.buildings"),
             (TEXT, "bun:test"),
+            (MODULE, "node:tty"),
             code,
             (ALL_OF, "Bun"),
         ] {

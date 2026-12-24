@@ -26,7 +26,7 @@ for (const name of names)
     await import(name);
     good++;
   } catch (error: any) {
-    const way = name.startsWith("bun" + ":te" + "st") ? "--no-cut" : `--keep=${name}`;
+    const way = `${/:te(?=st)/.test(name) ? "--no-cut " : ""}--keep=${name}`;
     if (error.message.endsWith(` To keep it, build with ${way}`)) good++;
     else console.log(name, error.message);
   }
