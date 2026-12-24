@@ -18,18 +18,26 @@ extern "C" fn lokma_options_use() {
 
 /// Ends a program that finds options in `BUN_OPTIONS`, `count` words of them, and has no parser for them. The build keeps
 /// the parser for `--compile-exec-argv`, whose options are in the executable.
-pub(crate) fn refuse_options_that_nobody_reads(count: usize) {
+///
+/// `--no-install` alone is no reason to end: a program that is compiled installs nothing. Gives how many words are left
+/// without a reader for that reason. They stand in front of the arguments of the program.
+pub(crate) fn refuse_options_that_nobody_reads(count: usize) -> usize {
     if count == 0 {
-        return;
+        return 0;
     }
     lokma_options_use();
-    if !READS_OPTIONS.load(Ordering::Relaxed) {
+    if READS_OPTIONS.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let mut options = bun_core::argv().iter().skip(1).take(count);
+    if !options.all(|option| option == &b"--no-install"[..]) {
         Output::err_generic(
             "BUN_OPTIONS is set, and the part that reads it was left out of this executable. Unset it, or build with --keep=build:options",
             (),
         );
         Global::exit(1);
     }
+    count
 }
 
 static HAS_COMMAND_LINE: AtomicBool = AtomicBool::new(false);

@@ -997,8 +997,10 @@ static JSValue builtins_code(JSContext *ctx, const LkBuiltin *builtin, const cha
 
 static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file, bool is_module)
 {
-    if (!builtin->text)
-        return is_module ? lk_throw_module_left_out(ctx, builtin->name) : lk_throw_left_out(ctx, builtin->name, (int)strlen(builtin->name), NULL);
+    if (!builtin->length) {
+        bool is_public = is_module && strncmp(builtin->name, "internal:", 9);
+        return is_public ? lk_throw_module_left_out(ctx, builtin->name) : lk_throw_left_out(ctx, builtin->name, (int)strlen(builtin->name), builtin->text);
+    }
     JSValue code = builtins_code(ctx, builtin, file);
     if (JS_IsException(code))
         return code;

@@ -54,6 +54,7 @@ const uint32_t lk_builtin_module_count = countof(lk_builtin_modules);
 const LkBuiltin lk_builtin_functions[] = {
     { "createFIFO", 0, TEXT("(function(){\"use strict\";return{createFIFO(a,b){return this}}.createFIFO})"), NULL, 0 },
     { "leftOutFunction", 0, 0, NULL, NULL, 0 },
+    { "conditionalFunction", 0, 0, "g:URL", NULL, 0 },
 };
 const uint32_t lk_builtin_function_count = countof(lk_builtin_functions);
 
@@ -169,6 +170,9 @@ static void reports_rows_that_were_left_out(void)
     CHECK(lk_builtin_function(ctx, "leftOutFunction") == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'leftOutFunction was left out of this executable'"));
+    CHECK(lk_builtin_function(ctx, "conditionalFunction") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message === 'conditionalFunction was left out of this executable. To keep it, build with --keep=g:URL'"));
 }
 
 static void gives_what_other_units_define(void)

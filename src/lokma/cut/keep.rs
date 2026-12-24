@@ -10,8 +10,9 @@ use bun_sort::SharedSort as _;
 const MOST_MODULES: usize = 10;
 
 /// The kinds of words (`scripts/build/lokma/cut-rules.ts`).
-const PREFIXES: [&[u8]; 12] = [
-    b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:", b"task:", b"timer:", b"build:",
+const PREFIXES: [&[u8]; 13] = [
+    b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:", b"task:", b"timer:", b"poll:",
+    b"build:",
 ];
 
 /// The words for a value of `--keep`: a word of the conditions as it stands there (`p:Bun.serve`), or a name as a program

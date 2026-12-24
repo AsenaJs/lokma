@@ -76,6 +76,8 @@ export interface Rules {
   conditions: Condition[];
   /** A node that stays only when one of the words is known, whatever refers to it. Without a word it never stays. */
   guards: Map<number, number[]>;
+  /** The word among those of a guard that an error names: the first of its line in `conditions.txt` that a program can have. */
+  wordsToKeep: Map<number, number>;
   /** For a function that a program can name, what an error says of it: `nameInError` of it. */
   names: Map<number, string>;
   builtins: BuiltinRule[];
@@ -225,6 +227,7 @@ class RuleBuilder {
   readonly #learns = new Map<number, Set<number>>();
   readonly #conditions: Condition[] = [];
   readonly #guards = new Map<number, number[]>();
+  readonly #wordsToKeep = new Map<number, number>();
   readonly #names = new Map<number, { name: string; prefix: string }>();
   readonly #builtins = new Map<string, BuiltinRule>();
   /** Functions of the built-in modules that take `process` or `Bun` as a parameter of that name. */
@@ -273,6 +276,7 @@ class RuleBuilder {
       }
     }
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
+    this.#checkClassesByNumber();
     this.#addQuestionsForClasses();
     this.#addNativeLoads(loads);
     this.#addAliases();
@@ -285,6 +289,20 @@ class RuleBuilder {
 
   get graph(): SectionGraph {
     return this.#graph;
+  }
+
+  /**
+   * Rust asks for the constructor of a class by the number of the class, which no linker sees. `get_constructor` therefore
+   * refers to the class as well (`src/codegen/bindgen-emit.ts`), and so the class stays with whoever asks for it.
+   */
+  #checkClassesByNumber(): void {
+    const asked = this.#byLabel.get("Bun__Bindgen__constructorForClass");
+    if (asked === undefined) this.#fail("the runtime has no function `Bun__Bindgen__constructorForClass`");
+    this.#references.forEach((references, node) => {
+      const questions = references.filter(({ target }) => target === asked).length;
+      const classes = references.filter(({ target }) => this.#label[target]!.startsWith("bindgen_class_")).length;
+      if (questions > classes) this.#fail(`${this.#label[node]} asks for a class by its number and does not refer to it`);
+    });
   }
 
   #isCode(node: number): boolean {
@@ -743,6 +761,8 @@ class RuleBuilder {
         node,
         [...known].map(word => this.#word(word)),
       );
+      const word = words.find(word => !word.startsWith("build:")) ?? words[0];
+      if (word !== undefined) this.#wordsToKeep.set(node, this.#word(word));
     };
     for (const { node, builtin } of this.#builtins.values()) add(node, [conditionOf("mod:" + builtin.name)]);
     for (let node = 0; node < this.#graph.count; node++) {
@@ -799,10 +819,13 @@ class RuleBuilder {
       learns: new Map([...this.#learns].map(([node, words]) => [node, new Set(renumber(words))])),
       conditions: this.#conditions.map(condition => ({ ...condition, words: renumber(condition.words) })),
       guards: new Map([...this.#guards].map(([node, words]) => [node, renumber(words)])),
+      wordsToKeep: new Map([...this.#wordsToKeep].map(([node, word]) => [node, renumbered.get(word)!])),
       names: new Map(
         [...this.#names].map(([node, { name, prefix }]) => {
           const guard = this.#guards.get(node)?.map(number => words[number]!);
-          return [node, nameInError(name, prefix, guard)];
+          const error = nameInError(name, prefix, guard);
+          const word = this.#wordsToKeep.get(node);
+          return [node, error.includes("\t") || word === undefined ? error : `${error}\t${words[word]}`];
         }),
       ),
       builtins: [...this.#builtins.values()],

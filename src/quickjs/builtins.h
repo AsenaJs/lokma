@@ -185,7 +185,8 @@ typedef struct LkCallFrame LkCallFrame;
 
 /// A module or a function of src/js. `text` is a function expression in 8-bit ASCII with a NUL behind it, or with
 /// `is_bytecode` the `length` bytes that src/quickjs/builtins/compile.c made of one. Called with the values of `uses`, the
-/// function returns what the module exports, or the function. The id is the index in the table.
+/// function returns what the module exports, or the function. The id is the index in the table. `length` is zero for one
+/// that a cut (`src/lokma/cut`) left out: `text` is what `--keep` takes for it then, or NULL.
 typedef struct LkBuiltin {
     const char *name;
     uint32_t id;

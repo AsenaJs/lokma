@@ -70,7 +70,13 @@ The graph has 117,648 sections and 371,406 references, all resolved. An edge cou
 | A sealed program loads no code: parser, bundler, package manager, debugger, command line out | 5 lines |
 | A namespace of native code counts under a condition, such as `p:Bun.SQL m:bun:sqlite` for `bun_sql*` and SQLite | 35 lines |
 
-What is cut leaves a stub: a function that a program can name throws an error that can be caught, native code stops with a message, a drop does nothing.
+What is cut leaves a stub: a function that a program can name throws an error that can be caught, native code stops with a message, a drop does nothing. Both say which part is missing and how to keep it, also when a condition was too narrow:
+
+```txt
+lokma: tls was left out of this executable, because nothing in the program names it, and it is needed now (called from 0x64d9ad). To keep it, build with --keep=q:tls
+```
+
+The word is the first of the line in `conditions.txt` that a program can have. All functions of one line share one stub of ten bytes and one text.
 
 ### What the build cannot see, and `--keep`
 

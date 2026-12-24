@@ -62,6 +62,7 @@ p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_m
 p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:h3 q:http3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
+q:h2 q:http2 m:node:http2 q:h3 q:http3 m:node:quic	^bun_http::h2_client::dispatch::(is_malformed_response_field|trim_response_value)$
 q:h2 q:http2 m:node:http2	^<?bun_http::h2_client|^<?bun_runtime::api::h2|uWS::Http2
 n:WebSocket m:ws m:undici	^<?bun_runtime::webcore::websocket::|^<?&?\[?bun_http::websocket_client|^bindgen_WebSocket_constructWebSocket\b
 p:Bun.spawn p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process m:node:cluster p:process.send p:Bun.Terminal p:Bun.cron p:Bun.openInEditor p:process.disconnect p:process.connected p:process.channel	^<?bun_runtime::api::(bun_subprocess|js_bun_spawn_bindings|subprocess)|^<?bun_runtime::ipc::|^<?&?\[?bun_spawn::
@@ -79,7 +80,7 @@ g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStrea
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.color	^<?&?\[?bun_css::
 q:perMessageDeflate n:WebSocket m:ws m:undici	^<?bun_websocket::deflate::|^lokma_compression_use$
-q:compress q:compression q:perMessageDeflate g:CompressionStream p:Bun.gzipSync p:Bun.deflateSync p:Bun.zstdCompress p:Bun.zstdCompressSync m:node:zlib n:WebSocket m:ws m:undici p:Bun.Archive p:Bun.Image q:image	^<?&?\[?bun_(brotli::encoder|zstd_encoder|deflate)::|^bun_zstd::compress|highway_zstd|bun::zstd::N_
+q:compress q:compression q:perMessageDeflate g:CompressionStream p:Bun.gzipSync p:Bun.deflateSync p:Bun.zstdCompress p:Bun.zstdCompressSync m:node:zlib n:WebSocket m:ws m:undici p:Bun.Archive p:Bun.Image q:image	^<?&?\[?bun_(brotli::encoder|zstd_encoder|deflate::encoder)::|^bun_zstd::compress|highway_zstd|bun::zstd::N_
 g:Response g:Request g:FormData g:fetch p:Bun.fetch p:Bun.FetchSession q:formData p:Bun.readableStreamToFormData m:undici	^<?bun_runtime::webcore::form_data
 g:TextDecoder g:TextDecoderStream g:HTMLRewriter p:Bun.Archive	^getTextDecoderConstructor$|^<?encoding_rs::
 p:Bun.serve p:Bun.listen p:Bun.connect p:Bun.udpSocket p:Bun.spawn p:Bun.stdin p:process.stdin g:fetch n:WebSocket m:node:net m:node:dgram p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:process.send p:Bun.dns m:node:cluster m:node:dns m:node:tls m:ws m:undici	^us_internal_dispatch_ready_poll$|uws_dispatch|^us_dispatch|^uws_

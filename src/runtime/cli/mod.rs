@@ -1217,7 +1217,8 @@ pub(crate) mod command {
             // standalone executable silently drops `BUN_OPTIONS` flags.
             let original_argv_len = bun::argv().len();
             let bun_options_argc = bun::bun_options_argc();
-            super::lokma_start::refuse_options_that_nobody_reads(bun_options_argc);
+            let ignored = super::lokma_start::refuse_options_that_nobody_reads(bun_options_argc);
+            let bun_options_argc = bun_options_argc - ignored;
             if !graph.compile_exec_argv.is_empty() || bun_options_argc > 0 {
                 let mut argv_list: Vec<&'static bun_core::ZStr> = bun::argv().to_vec();
                 if !graph.compile_exec_argv.is_empty() {
@@ -1260,7 +1261,7 @@ pub(crate) mod command {
             }
 
             // If no compile_exec_argv, skip executable name if present
-            offset_for_passthrough = 1.min(bun::argv().len());
+            offset_for_passthrough = (1 + ignored).min(bun::argv().len());
 
             break 'brk write_context_no_parse(uninit);
         };

@@ -307,6 +307,12 @@ for (const [condition, names] of [
     ],
   ],
   ["p:Bun.Archive", ["<bun_runtime::api::archive::Archive>::write_to_blob"]],
+  ["always", ["<bun_deflate::lanes::Lanes>::decode", "bun_deflate::format::offset_slot"]],
+  [
+    "q:h2 q:http2 m:node:http2 q:h3 q:http3 m:node:quic",
+    ["bun_http::h2_client::dispatch::is_malformed_response_field"],
+  ],
+  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames"]],
   [
     "q:perMessageDeflate n:WebSocket m:ws m:undici",
     ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
@@ -319,6 +325,7 @@ for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util
   for (const word of ["q:on", "q:once", "q:custom"]) assert.ok(!words.includes(word), `${word} of ${name}`);
 }
 
+assert.ok(conditionOf("<bun_deflate::encoder::parser::Parser>::parse")?.startsWith("q:compress "));
 for (const name of ["<bun_http::ssl_config::Builder>::build", "<bun_http::ssl_config::SSLConfig>::as_usockets"])
   for (const word of ["q:tls", "m:node:tls", "m:node:https", "g:fetch"])
     assert.ok(conditionOf(name)?.split(" ").includes(word), `${word} of ${name}`);

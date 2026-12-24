@@ -22,7 +22,7 @@ import { Demangler } from "../trim/report.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { tablesOf } from "./link-inputs.ts";
 
-const tablesVersion = 3;
+const tablesVersion = 4;
 const magic = "LOKMACUT";
 const trailerBytes = 32;
 const compressionLevel = 19;
@@ -617,7 +617,9 @@ function encodeRules(rules: Rules): Buffer {
   }
   out.number(rules.guards.size);
   for (const [node, words] of rules.guards) {
+    const word = rules.wordsToKeep.get(node);
     out.number(node);
+    out.number(word === undefined ? 0 : word + 1);
     list(words);
   }
   out.number(rules.names.size);
