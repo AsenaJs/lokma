@@ -209,6 +209,8 @@ struct ModuleEntry {
     bool has_failed;
     bool is_mock;
     bool is_of_preload;
+    /// What it imports was resolved for a factory of a mock.
+    bool is_of_factory;
     /// `bun -p` prints the value of its last statement.
     bool keeps_completion;
     JSModuleDef *definition;
@@ -3683,6 +3685,8 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
         return true;
     int count = entry->definition->req_module_entries_count;
     const JSReqModuleEntry *requests = entry->definition->req_module_entries;
+    if (count && !entry->dependencies[0] && JS_IsObject(load->context))
+        entry->is_of_factory = true;
     for (int i = 0; i < count; i++)
         if (requests[i].phase != JS_IMPORT_PHASE_SOURCE && !module_entry_dependency(ctx, state, entry, i))
             return false;
@@ -3694,11 +3698,36 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
 
 static JSValue module_finish_job(JSContext *ctx, int argc, JSValueConst *argv);
 
+/// The module that the load of a factory goes on with when one that it has waited for is there. Only now it shows what that
+/// imports: if it waits for the factory, what the factory has loaded gets a second one in its place. A module in between that
+/// others have loaded keeps what it has.
+static ModuleEntry *module_load_arrived(JSContext *ctx, ModuleState *state, ModuleLoad *load, ModuleEntry *entry)
+{
+    ModuleEntry *own = entry == load->root || !JS_IsObject(load->context) ? entry : module_entry_for_caller(ctx, state, entry, false);
+    if (!own || own == entry)
+        return own;
+    bool is_replaced = false;
+    for (int i = 0; i < load->visited_count; i++) {
+        ModuleEntry *importer = load->visited[i];
+        for (int j = 0; importer->is_of_factory && j < importer->definition->req_module_entries_count; j++) {
+            if (importer->dependencies[j] == entry) {
+                importer->dependencies[j] = own;
+                is_replaced = true;
+            }
+        }
+    }
+    return is_replaced ? own : entry;
+}
+
 static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
     while (!load->is_done && (load->stack_count || module_load_take_turn(ctx, load))) {
         ModuleStep step = load->stack[--load->stack_count];
-        ModuleEntry *entry = step.entry;
+        ModuleEntry *entry = step.is_wakeup && step.entry->status == MODULE_READY ? module_load_arrived(ctx, state, load, step.entry) : step.entry;
+        if (!entry) {
+            module_load_fail(ctx, load);
+            continue;
+        }
         if (entry->status == MODULE_FAILED && entry->can_retry && !step.is_wakeup) {
             entry->can_retry = false;
             entry->status = MODULE_NEW;

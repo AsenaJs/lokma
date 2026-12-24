@@ -409,6 +409,38 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
     end();
 }
 
+static void a_factory_imports_what_another_load_is_fetching(void)
+{
+    begin();
+    file("/app/rate.js", ESM, "export const rate = 'real'");
+    file("/app/shared.js", ESM, "import { rate } from './rate.js'; export const shared = () => rate");
+    file("/app/chain.js", ESM, "import { shared } from './shared.js'; export { shared }");
+    file("/app/uses.js", ESM, "import { shared } from './shared.js'; export const look = () => shared()");
+    find_file("/app/shared.js")->is_async = true;
+    CHECK(run("vi.mock('./rate.js', async () => ({ rate: 'mock', seen: (await import('./chain.js')).shared() }));"
+              "import('./uses.js').then(uses => { globalThis.user = uses.look() }); import('./rate.js').then(mock => { globalThis.inner = [mock.rate, mock.seen].join() })"));
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(delivery_count == 1);
+    if (delivery_count)
+        deliver(0);
+    CHECK(holds("globalThis.inner === 'mock,real' && globalThis.user === 'mock'"));
+    end();
+    begin();
+    file("/app/shared.js", ESM, "log.push('shared')");
+    file("/app/page.js", ESM, "import './shared.js'");
+    file("/app/helper.js", ESM, "import './shared.js'");
+    file("/app/mocked.js", ESM, "");
+    find_file("/app/shared.js")->is_async = true;
+    CHECK(run("vi.mock('./mocked.js', async () => (await import('./helper.js'), { value: 'mock' }));"
+              "import('./page.js'); import('./mocked.js').then(mock => { globalThis.inner = mock.value })"));
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(delivery_count == 0);
+    CHECK(holds("globalThis.inner === 'mock' && log.splice(0).join() === 'shared'"));
+    end();
+}
+
 static void require_keeps_the_default_of_the_original(void)
 {
     begin();
@@ -1808,6 +1840,7 @@ RUN_TESTS(
     { "gives the original", gives_the_original },
     { "require keeps the default of the original", require_keeps_the_default_of_the_original },
     { "the original runs ahead of a factory that names it", the_original_runs_ahead_of_a_factory_that_names_it },
+    { "a factory imports what another load is fetching", a_factory_imports_what_another_load_is_fetching },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },
     { "a disposable mock ends", a_disposable_mock_ends },
