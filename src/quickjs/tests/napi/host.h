@@ -194,15 +194,15 @@ uint8_t Bun__codeGenerationFromStrings(void)
     return code_generation;
 }
 
+bool Bun__VM__allowAddons(void *bun_vm)
+{
+    return addons_are_allowed;
+}
+
 bool Lokma__throwsWithoutNativeAddons(JSContext *ctx)
 {
     (void)ctx;
     return false;
-}
-
-bool Bun__VM__allowAddons(void *bun_vm)
-{
-    return addons_are_allowed;
 }
 
 BunString Bun__resolveEmbeddedNodeFile(const BunString *path)

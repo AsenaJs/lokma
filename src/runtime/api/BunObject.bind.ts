@@ -5,6 +5,7 @@ export default b.module({ rustPath: "crate::api::bun_object" });
 const stringOrBuffer = b.bytes({ from: ["string", "buffer"] });
 
 export const allocUnsafe = b.fn({
+  removable: "AllocUnsafe",
   args: { size: b.u32.validateInteger() },
   returns: b.bufferSource,
   capability: "heap",
@@ -70,6 +71,7 @@ const zlib = (
 export const deflateSync = zlib("deflate_sync", ZlibCompressionOptions, "BunDeflate");
 
 export const gc = b.fn({
+  removable: "BunUtilities",
   args: {
     force: b.bool.loose.default(false),
   },
@@ -82,6 +84,7 @@ export const gunzipSync = zlib("gunzip_sync", ZlibDecompressionOptions, "Compres
 export const gzipSync = zlib("gzip_sync", ZlibCompressionOptions, "BunDeflate");
 
 export const indexOfLine = b.fn({
+  removable: "BunUtilities",
   args: {
     buffer: b.bytes({ from: ["buffer"] }),
     offset: b.f64.loose.allowBigInt.default(0),
@@ -125,6 +128,7 @@ export const MMapOptions = b.dictionary(
 );
 
 export const mmap = b.fn({
+  removable: "Mmap",
   args: {
     path: b.string.utf8,
     options: MMapOptions.nullable.default({}),
@@ -170,12 +174,19 @@ export const shellEscape = b.fn({
   throws: true,
 });
 
-export const shrink = b.fn({ capability: "js" });
+export const shrink = b.fn({ capability: "js", removable: "BunUtilities" });
 
 /** A promise that resolves after that many milliseconds, or at the time of a `Date`. */
-export const sleep = b.fn({ args: { duration: b.any }, returns: b.any, capability: "js", throws: true });
+export const sleep = b.fn({
+  args: { duration: b.any },
+  returns: b.any,
+  capability: "js",
+  throws: true,
+  removable: "BunUtilities",
+});
 
 export const sleepSync = b.fn({
+  removable: "BunUtilities",
   args: { milliseconds: b.f64 },
   capability: "heap",
   throws: true,
@@ -215,6 +226,7 @@ export const WhichOptions = b.dictionary(
 );
 
 export const which = b.fn({
+  removable: "BunUtilities",
   args: {
     command: b.string.loose.utf8.nullable.default(""),
     options: WhichOptions.nullable.default({}),

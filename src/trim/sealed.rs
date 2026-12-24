@@ -76,6 +76,15 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::PerformanceTimeline,
     Feature::Inspector,
     Feature::CodeCoverage,
+    Feature::Dialogs,
+    Feature::Password,
+    Feature::PostMessage,
+    Feature::Mmap,
+    Feature::AllocUnsafe,
+    Feature::BunUtilities,
+    Feature::NodeCluster,
+    Feature::NodeUrl,
+    Feature::NodeZlibZip,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -323,6 +332,7 @@ pub struct SealedProgram {
     needed: FeatureSet,
     unread: Vec<String>,
     reads_package_files: bool,
+    served_export: services::ServedExport,
 }
 
 fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
@@ -393,6 +403,8 @@ impl SealedProgram {
                     self.need(features);
                 }
                 self.need(services::of_word(word));
+                let served = self.served_export.add_word(word);
+                self.need(served);
             }
             ProgramUse::Languages => self.need(&[Feature::IntlLanguages]),
         }
@@ -687,6 +699,7 @@ mod tests {
         let server = program(&[
             ProgramUse::Path(b"Bun.serve"),
             ProgramUse::Word(b"fetch"),
+            ProgramUse::Word(b"default"),
             ProgramUse::Module(b"node:fs"),
         ]);
         let unreached = server.unreached();

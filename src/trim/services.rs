@@ -41,6 +41,15 @@ pub(crate) const SERVICES: &[Feature] = &[
     Feature::PerformanceTimeline,
     Feature::Inspector,
     Feature::CodeCoverage,
+    Feature::Dialogs,
+    Feature::Password,
+    Feature::PostMessage,
+    Feature::Mmap,
+    Feature::AllocUnsafe,
+    Feature::BunUtilities,
+    Feature::NodeCluster,
+    Feature::NodeUrl,
+    Feature::NodeZlibZip,
 ];
 
 const NONE: &[Feature] = &[];
@@ -69,6 +78,7 @@ const PROCESSES: &[Feature] = &[
     Feature::ChildProcess,
     Feature::Terminal,
     Feature::Ipc,
+    Feature::NodeCluster,
     Feature::NodeHttp,
     Feature::StructuredClone,
     Feature::Fetch,
@@ -86,6 +96,7 @@ const WORKERS: &[Feature] = &[
     Feature::Worker,
     Feature::WorkerConstructor,
     Feature::MessageChannel,
+    Feature::PostMessage,
     Feature::StructuredClone,
     Feature::RuntimeTranspiler,
     Feature::Macros,
@@ -106,6 +117,9 @@ const ARCHIVE: &[Feature] = &[
     Feature::CompressionStreams,
     Feature::LegacyEncodings,
 ];
+const UTILITIES: &[Feature] = &[Feature::BunUtilities];
+const DIALOGS: &[Feature] = &[Feature::Dialogs];
+const ZIP: &[Feature] = &[Feature::NodeZlibZip];
 const ENCODINGS: &[Feature] = &[Feature::LegacyEncodings];
 /// The guards of these end the program, so a text for `eval` must not meet them.
 const FOR_EVALUATED_TEXT: &[Feature] = &[
@@ -121,6 +135,9 @@ const GLOBALS: &[(&str, &[Feature])] = &[
     ("WebSocket", CLIENT),
     ("EventSource", CLIENT),
     ("Worker", WORKERS),
+    ("alert", DIALOGS),
+    ("confirm", DIALOGS),
+    ("prompt", DIALOGS),
 ];
 
 const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
@@ -159,18 +176,32 @@ const PROPERTIES_OF_BUN: &[(&str, &[Feature])] = &[
     ("spawnSync", PROCESSES),
     ("sql", CLIENT),
     ("write", CLIENT),
+    ("allocUnsafe", &[Feature::AllocUnsafe]),
+    ("mmap", &[Feature::Mmap]),
+    ("password", &[Feature::Password]),
+    ("concatArrayBuffers", UTILITIES),
+    ("gc", UTILITIES),
+    ("indexOfLine", UTILITIES),
+    ("nanoseconds", UTILITIES),
+    ("peek", UTILITIES),
+    ("shrink", UTILITIES),
+    ("sleep", UTILITIES),
+    ("sleepSync", UTILITIES),
+    ("stripANSI", UTILITIES),
+    ("which", UTILITIES),
 ];
 
 /// The built-in modules that lead to none of [`SERVICES`]. Any other keeps them all.
 const MODULES_WITHOUT_SERVICES: &str = "_stream_duplex _stream_passthrough _stream_readable _stream_transform \
 _stream_wrap _stream_writable assert assert/strict async_hooks buffer constants crypto domain events fs fs/promises os \
 path path/posix path/win32 punycode querystring readline readline/promises sqlite bun:sqlite stream stream/consumers \
-stream/promises string_decoder sys timers timers/promises tty url util util/types dns dns/promises \
+stream/promises string_decoder sys timers timers/promises tty util util/types dns dns/promises \
 dgram";
 
 const MODULES: &[(&str, &[Feature])] = &[
     ("bun:ffi", ADDONS),
     ("child_process", PROCESSES),
+    ("url", &[Feature::NodeUrl]),
     ("zlib", COMPRESSION),
     ("stream/web", COMPRESSION),
     ("net", CLIENT),
@@ -178,18 +209,14 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("_tls_common", CLIENT),
     ("_tls_wrap", CLIENT),
     ("perf_hooks", TIMELINE),
-    ("console", &[Feature::ConsoleTable]),
+    ("console", &[Feature::ConsoleTable, Feature::BunUtilities]),
     ("isomorphic-fetch", CLIENT),
     ("node-fetch", CLIENT),
 ];
 
 /// Words of the text of a program, wherever they stand: names of methods and options, of the objects that a program can
-/// get hold of without a global, and of what the runtime reads from the default export of an entry point, which it serves.
+/// get hold of without a global.
 const WORDS: &[(&str, &[Feature])] = &[
-    ("fetch", &[Feature::Serve]),
-    ("routes", &[Feature::Serve]),
-    ("app", &[Feature::Serve]),
-    ("websocket", &[Feature::Serve]),
     ("http2", &[Feature::ServeHttp2]),
     ("h2", &[Feature::ServeHttp2]),
     ("http3", &[Feature::Http3]),
@@ -199,7 +226,16 @@ const WORDS: &[(&str, &[Feature])] = &[
     ("table", &[Feature::ConsoleTable]),
     ("Worker", WORKERS),
     ("structuredClone", CLONE),
-    ("postMessage", CLONE),
+    ("postMessage", &[Feature::PostMessage, Feature::StructuredClone]),
+    ("Utf8Stream", UTILITIES),
+    ("ZipEntry", ZIP),
+    ("ZipFile", ZIP),
+    ("ZipBuffer", ZIP),
+    ("createZipArchive", ZIP),
+    ("createZipArchiveSync", ZIP),
+    ("zipFiles", ZIP),
+    ("getMaxZipContentSize", ZIP),
+    ("setMaxZipContentSize", ZIP),
     ("MessageChannel", CHANNELS),
     ("MessagePort", CHANNELS),
     ("BroadcastChannel", CHANNELS),
@@ -273,7 +309,7 @@ pub(crate) fn of_path(path: &[u8]) -> &'static [Feature] {
 pub(crate) fn of_whole(path: &[u8]) -> &'static [Feature] {
     match path {
         b"" | b"Bun" | b"process" => SERVICES,
-        b"console" => &[Feature::ConsoleTable],
+        b"console" => &[Feature::ConsoleTable, Feature::BunUtilities],
         b"performance" => TIMELINE,
         _ => of_path(path),
     }
@@ -290,6 +326,26 @@ pub(crate) fn of_module(name: &[u8]) -> &'static [Feature] {
 
 pub(crate) fn of_word(word: &[u8]) -> &'static [Feature] {
     features_of(WORDS, word).unwrap_or(NONE)
+}
+
+/// The runtime serves the default export of an entry point that looks like the options of `Bun.serve`. Such a program has
+/// a word of the first kind and one of the second, and leads to `Bun.serve`.
+#[derive(Default)]
+pub(crate) struct ServedExport {
+    exports: bool,
+    has_options: bool,
+}
+
+impl ServedExport {
+    pub(crate) fn add_word(&mut self, word: &[u8]) -> &'static [Feature] {
+        self.exports |= matches!(word, b"default" | b"exports");
+        self.has_options |= matches!(word, b"fetch" | b"routes" | b"app" | b"websocket" | b"dir");
+        if self.exports && self.has_options {
+            SERVER
+        } else {
+            NONE
+        }
+    }
 }
 
 /// Whether a program with this property of `Bun` can make the runtime read a `tsconfig.json` or a `package.json`, which it
@@ -327,6 +383,14 @@ mod tests {
         assert!(of_path(b"console.log").is_empty());
         assert!(of_path(b"Response").is_empty());
         assert!(of_word(b"table").contains(&Feature::ConsoleTable));
+    }
+
+    #[test]
+    fn an_export_that_is_served_needs_both_words() {
+        let mut export = ServedExport::default();
+        assert!(export.add_word(b"fetch").is_empty());
+        assert!(export.add_word(b"other").is_empty());
+        assert_eq!(export.add_word(b"default"), SERVER);
     }
 
     #[test]
