@@ -208,6 +208,8 @@ struct ModuleEntry {
     ModuleStatus status;
     bool has_arrived;
     bool is_evicted;
+    /// For lk_module_let_go_of_old().
+    bool goes;
     bool is_lazy;
     bool is_prepared;
     bool threw_in_require;
@@ -241,6 +243,8 @@ struct ModuleEntry {
     JSValue promise;
     JSValue error;
     JSValue module;
+    /// Answers of plugins that have not come yet and files that are held back: both know the address of the entry.
+    uint32_t addresses_out;
     ModuleLoad **waiting;
     int waiting_count;
     int waiting_size;
@@ -308,8 +312,18 @@ typedef enum ModuleValue {
     MODULE_VALUE_COUNT,
 } ModuleValue;
 
+/// The `import.meta` of a module that is gone, for the code of it that is left. `name` is the name of that code.
+typedef struct ModuleOldMeta {
+    JSAtom name;
+    JSValue meta;
+} ModuleOldMeta;
+
 typedef struct ModuleState {
     bool is_ready;
+    /// Set for good by lk_module_linked(): a mock has asked for a module and may bring it back.
+    bool keeps_old;
+    /// Set for good by lk_module_let_go_of_old() when it has freed a module.
+    bool has_let_go;
     bool has_mock_modules;
     bool has_left_mocks;
     bool must_restore_loaded;
@@ -334,6 +348,9 @@ typedef struct ModuleState {
     JSValue (*enter_graph)(JSContext *ctx);
     const LkModuleObserver *observer;
     JSModuleDef *placeholder;
+    ModuleOldMeta *old_metas;
+    int old_meta_count;
+    int old_meta_size;
     JSValue values[MODULE_VALUE_COUNT];
 } ModuleState;
 
@@ -656,6 +673,9 @@ static void module_entry_free(JSRuntime *rt, ModuleEntry *entry)
     JS_FreeAtomRT(rt, entry->type);
     js_free_rt(rt, entry->dependencies);
     js_free_rt(rt, entry->waiting);
+#ifndef NDEBUG
+    memset(entry, 0x5a, sizeof(*entry));
+#endif
     js_free_rt(rt, entry);
 }
 
@@ -698,6 +718,8 @@ static void module_state_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
         JS_MarkValue(rt, load->error, mark);
         JS_MarkValue(rt, load->context, mark);
     }
+    for (int i = 0; i < state->old_meta_count; i++)
+        JS_MarkValue(rt, state->old_metas[i].meta, mark);
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         JS_MarkValue(rt, state->values[i], mark);
 }
@@ -731,6 +753,8 @@ static void module_state_release(JSRuntime *rt, void *opaque)
         module_value_clear(rt, &load->error);
         module_value_clear(rt, &load->context);
     }
+    for (int i = 0; i < state->old_meta_count; i++)
+        module_value_clear(rt, &state->old_metas[i].meta);
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         module_value_clear(rt, &state->values[i]);
 }
@@ -753,6 +777,9 @@ static void module_state_destroy(JSRuntime *rt, void *opaque)
             module_entry_free(rt, entry);
         }
     }
+    for (int i = 0; i < state->old_meta_count; i++)
+        JS_FreeAtomRT(rt, state->old_metas[i].name);
+    js_free_rt(rt, state->old_metas);
     free(state->table);
 }
 
@@ -2580,6 +2607,8 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
         return false;
     set_value(ctx, &definition->meta_obj, meta);
     entry->definition = definition;
+    if (entry->is_evicted && !isBunTest)
+        module_rename(ctx, module_state(ctx), definition);
     return true;
 }
 
@@ -2737,6 +2766,7 @@ void Bun__HeldCommonJSFile__destroy(ModuleHeldFile *file)
 void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
 {
     ModuleEntry *entry = file->entry;
+    entry->addresses_out--;
     if (entry->status != MODULE_FETCHING || entry->has_arrived)
         return;
     module_source_free(&entry->source);
@@ -2979,6 +3009,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
             if (!file)
                 abort();
             *file = (ModuleHeldFile){ .entry = entry, .ctx = ctx, .source = source };
+            entry->addresses_out++;
             Bun__holdCommonJSFile(bun_vm, file);
         } else {
             entry->source = source;
@@ -3390,6 +3421,7 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
     bool is_mock = magic & 2;
     uint32_t question = 0;
     JS_ToUint32(ctx, &question, data[1]);
+    entry->addresses_out--;
     if (question == entry->question && entry->status == MODULE_FETCHING && !entry->has_arrived) {
         entry->awaits_factory = entry->mock_is_gone = false;
         if (magic & 1) {
@@ -3512,7 +3544,9 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
         JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 2 : 0, 2, vc(data)),
         JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 3 : 1, 2, vc(data)),
     };
-    if (!module_react(ctx, answer, handlers))
+    if (module_react(ctx, answer, handlers))
+        entry->addresses_out++;
+    else
         module_entry_forget(ctx, entry);
     JS_FreeValue(ctx, handlers[0]);
     JS_FreeValue(ctx, handlers[1]);
@@ -5320,6 +5354,8 @@ JSValue lk_module_import_from(JSContext *ctx, JSValueConst specifier, JSValueCon
     return promise;
 }
 
+static JSValue module_old_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque);
+
 void lk_module_install(JSContext *ctx)
 {
     JSRuntime *rt = JS_GetRuntime(ctx);
@@ -5328,6 +5364,7 @@ void lk_module_install(JSContext *ctx)
         abort();
     JS_SetModuleLoaderFunc(rt, module_normalize_to_placeholder, module_load_placeholder, NULL);
     JS_SetImportCallFunc(rt, module_import_call, NULL);
+    JS_SetImportMetaFunc(rt, module_old_import_meta, NULL);
     JS_SetDynamicCodeHooks(rt, &(JSDynamicCodeHooks){ .ensure_can_compile = module_ensure_can_compile }, NULL);
 }
 
@@ -5338,6 +5375,221 @@ void lk_module_clear(JSContext *ctx)
         module_entry_evict(ctx, state, list_entry(state->entries.next, ModuleEntry, link));
     if (!JS_IsUndefined(state->values[MODULE_REQUIRE_MAP]))
         JS_FreeValue(ctx, js_map_clear(ctx, state->values[MODULE_REQUIRE_MAP], 0, NULL, 0));
+}
+
+/// Kept in `dfs_index`, which only means something while modules are linked or run.
+enum { MODULE_GOES = INT_MIN };
+
+static bool module_add_old_meta(JSContext *ctx, ModuleState *state, JSAtom name, JSValueConst meta)
+{
+    if (js_resize_array(ctx, (void **)&state->old_metas, sizeof(*state->old_metas), &state->old_meta_size, state->old_meta_count + 1))
+        return false;
+    state->old_metas[state->old_meta_count++] = (ModuleOldMeta){ JS_DupAtom(ctx, name), js_dup(meta) };
+    return true;
+}
+
+/// A name that only the table holds is that of no code any more.
+static void module_drop_old_metas(JSContext *ctx, ModuleState *state)
+{
+    int kept = 0;
+    for (int i = 0; i < state->old_meta_count; i++) {
+        ModuleOldMeta old = state->old_metas[i];
+        if (JS_REF_COUNT(ctx->rt->atom_array[old.name]) > 1) {
+            state->old_metas[kept++] = old;
+            continue;
+        }
+        state->old_metas[i].meta = JS_UNDEFINED;
+        JS_FreeAtom(ctx, old.name);
+        JS_FreeValue(ctx, old.meta);
+    }
+    state->old_meta_count = kept;
+}
+
+/// `import.meta` in the code of a module that is gone. The engine finds that of the others by their name. Without a row nobody has kept the
+/// object or written to it, so a new one is the same to a script.
+static JSValue module_old_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque)
+{
+    const JSFunctionBytecode *code = is_before_body ? NULL : JS_GetFunctionBytecode(function);
+    ModuleState *state = module_state(ctx);
+    if (!code || !state->has_let_go)
+        return JS_UNDEFINED;
+    const char *name = JS_AtomToCString(ctx, code->filename);
+    if (!name)
+        return JS_EXCEPTION;
+    size_t length = strlen(name), shown = lk_module_key_length(name, length);
+    bool is_gone = shown < length && !js_find_loaded_module_by_name(ctx, code->filename);
+    JSValue key = is_gone ? JS_NewStringLen(ctx, name, shown) : JS_UNDEFINED;
+    JS_FreeCString(ctx, name);
+    if (!is_gone)
+        return key;
+    for (int i = 0; i < state->old_meta_count; i++) {
+        if (state->old_metas[i].name == code->filename) {
+            JS_FreeValue(ctx, key);
+            return js_dup(state->old_metas[i].meta);
+        }
+    }
+    JSValue meta = JS_IsException(key) ? key : lk_module_import_meta(ctx, key);
+    JS_FreeValue(ctx, key);
+    if (!JS_IsException(meta) && !module_add_old_meta(ctx, state, code->filename, meta)) {
+        JS_FreeValue(ctx, meta);
+        return JS_EXCEPTION;
+    }
+    return meta;
+}
+
+static bool module_entry_may_go(const ModuleEntry *entry)
+{
+    const JSModuleDef *definition = entry->definition;
+    if (entry->status == MODULE_FETCHING || entry->status == MODULE_RUNNING || entry->waiting_count || entry->addresses_out)
+        return false;
+    if (!definition)
+        return true;
+    if (definition->status == JS_MODULE_STATUS_LINKING || definition->status == JS_MODULE_STATUS_EVALUATING || definition->status == JS_MODULE_STATUS_EVALUATING_ASYNC)
+        return false;
+    if (definition->body || JS_REF_COUNT(definition) > 1)
+        return false;
+    return !entry->is_lazy || !JS_IsObject(definition->module_ns) || JS_REF_COUNT(JS_VALUE_GET_PTR(definition->module_ns)) == 1;
+}
+
+static void module_definition_stays(JSModuleDef *definition, bool *has_changed)
+{
+    if (!definition || definition->dfs_index != MODULE_GOES)
+        return;
+    definition->dfs_index = 0;
+    *has_changed = true;
+}
+
+/// Whoever is reached from a module that stays, stays.
+static void module_mark_what_goes(JSContext *ctx, ModuleState *state)
+{
+    struct list_head *el;
+    list_for_each(el, &ctx->loaded_modules)
+        list_entry(el, JSModuleDef, link)->dfs_index = 0;
+    list_for_each(el, &state->evicted) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        entry->goes = module_entry_may_go(entry);
+        if (entry->goes && entry->definition)
+            entry->definition->dfs_index = MODULE_GOES;
+    }
+    bool has_changed = true;
+    while (has_changed) {
+        has_changed = false;
+        list_for_each(el, &state->evicted) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            JSModuleDef *definition = entry->definition;
+            if (entry->goes && definition && definition->dfs_index != MODULE_GOES) {
+                entry->goes = false;
+                has_changed = true;
+            }
+            if (entry->goes || !definition || !entry->dependencies)
+                continue;
+            for (int i = 0; i < definition->req_module_entries_count; i++) {
+                ModuleEntry *dependency = entry->dependencies[i];
+                if (dependency && dependency->goes) {
+                    dependency->goes = false;
+                    has_changed = true;
+                    module_definition_stays(dependency->definition, &has_changed);
+                }
+            }
+        }
+        list_for_each(el, &ctx->loaded_modules) {
+            JSModuleDef *definition = list_entry(el, JSModuleDef, link);
+            if (definition->dfs_index == MODULE_GOES)
+                continue;
+            for (int i = 0; i < definition->req_module_entries_count; i++)
+                module_definition_stays(definition->req_module_entries[i].module, &has_changed);
+            for (int i = 0; i < definition->async_parent_modules_count; i++)
+                module_definition_stays(definition->async_parent_modules[i], &has_changed);
+            module_definition_stays(definition->cycle_root, &has_changed);
+        }
+    }
+}
+
+/// `export * as name from` makes a property that points to the other module until somebody reads it. Reads those of a namespace that a
+/// script holds. The namespaces that come of it can have such properties too.
+static bool module_fill_reexports(JSContext *ctx, const JSModuleDef *definition, bool *has_changed)
+{
+    if (!JS_IsObject(definition->module_ns) || JS_REF_COUNT(JS_VALUE_GET_PTR(definition->module_ns)) == 1)
+        return true;
+    JSObject *namespace = JS_VALUE_GET_OBJ(definition->module_ns);
+    for (int i = 0; i < namespace->shape->prop_count; i++) {
+        JSShapeProperty *shape = &get_shape_prop(namespace->shape)[i];
+        JSProperty *property = &namespace->prop[i];
+        if (shape->atom == JS_ATOM_NULL || (shape->flags & JS_PROP_TMASK) != JS_PROP_AUTOINIT || js_autoinit_get_id(property) != JS_AUTOINIT_ID_MODULE_NS)
+            continue;
+        if (JS_AutoInitProperty(ctx, namespace, shape->atom, property, shape) < 0)
+            return false;
+        *has_changed = true;
+    }
+    return true;
+}
+
+/// Before anything is marked: a namespace that a script gets hold of here can be that of a lazy module, which stays then.
+static bool module_fill_old_namespaces(JSContext *ctx, ModuleState *state)
+{
+    struct list_head *el;
+    bool has_changed = true;
+    while (has_changed) {
+        has_changed = false;
+        list_for_each(el, &state->evicted) {
+            const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (entry->definition && !module_fill_reexports(ctx, entry->definition, &has_changed))
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool module_keep_old_metas(JSContext *ctx, ModuleState *state)
+{
+    struct list_head *el;
+    list_for_each(el, &state->evicted) {
+        const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->goes || !entry->definition || !JS_IsObject(entry->definition->meta_obj))
+            continue;
+        const JSObject *meta = JS_VALUE_GET_OBJ(entry->definition->meta_obj);
+        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || !meta->extensible;
+        if (is_known && !module_add_old_meta(ctx, state, entry->definition->module_name, entry->definition->meta_obj))
+            return false;
+    }
+    return true;
+}
+
+/// Frees the modules that a reload has taken out of the registry, and what we know of them. A closure that is left holds its variables,
+/// its code and its realm by itself. Does nothing while a module is loaded or runs, the next reload does it for both then, and nothing at
+/// all in the test runner and once there are mocks, which bring modules back.
+void lk_module_let_go_of_old(JSContext *ctx)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    ModuleState *state = module_state(ctx);
+    module_drop_old_metas(ctx, state);
+    if (isBunTest || state->keeps_old || state->has_mock_modules || state->has_left_mocks || state->factories)
+        return;
+    if (state->running || rt->current_stack_frame || rt->deferred_evaluations || !list_empty(&state->loads) || !list_empty(&state->arrivals) || !list_empty(&state->ready_loads))
+        return;
+    bool is_ready = module_fill_old_namespaces(ctx, state);
+    if (is_ready) {
+        module_mark_what_goes(ctx, state);
+        is_ready = module_keep_old_metas(ctx, state);
+    }
+    if (!is_ready) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &state->evicted) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->goes)
+            continue;
+        list_del(&entry->link);
+        state->has_let_go = true;
+        module_value_clear(rt, &entry->promise);
+        module_value_clear(rt, &entry->error);
+        module_value_clear(rt, &entry->module);
+        if (entry->definition)
+            js_free_module_def(ctx, entry->definition);
+        module_entry_free(rt, entry);
+    }
 }
 
 static bool module_evict_atom(JSContext *ctx, ModuleState *state, JSAtom key)
@@ -5728,6 +5980,7 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
+    state->keeps_old = true;
     JSAtom atom = JS_ValueToAtom(ctx, key);
     ModuleEntry *found = NULL;
     int count = 0;

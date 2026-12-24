@@ -81,6 +81,7 @@ bool intl_format_install(JSContext *ctx);
 
 void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
+void lk_module_let_go_of_old(JSContext *ctx);
 
 JSValue lk_module_require_map(JSContext *ctx);
 bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname);
@@ -2801,6 +2802,7 @@ void JSC__JSGlobalObject__reload(JSContext *ctx)
     lk_module_clear(ctx);
     if (JS_HasException(ctx))
         return;
+    lk_module_let_go_of_old(ctx);
     if (++vm_realm(ctx)->reloads % 2 == 0)
         vm_collect(ctx->rt);
 }

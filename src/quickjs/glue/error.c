@@ -982,7 +982,10 @@ static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *cod
     if (query == view.length)
         return text;
     struct list_head *el;
-    bool is_module = false;
+    JSValue name = JS_AtomToString(ctx, code->filename);
+    LkStringView marked;
+    bool is_module = !JS_IsException(name) && lk_view(ctx, name, &marked) && marked.length > view.length;
+    JS_FreeValue(ctx, name);
     list_for_each(el, &code->realm->loaded_modules)
         is_module |= list_entry(el, JSModuleDef, link)->module_name == code->filename;
     if (!is_module)

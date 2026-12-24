@@ -416,6 +416,11 @@ void lk_module_clear(JSContext *ctx)
         JS_ThrowTypeError(ctx, "no");
 }
 
+void lk_module_let_go_of_old(JSContext *ctx)
+{
+    note("let go;");
+}
+
 typedef struct Natives {
     JSValue object;
 } Natives;
@@ -1566,7 +1571,7 @@ static void reloading_forgets_modules(void)
     make_cycle();
     JSC__JSGlobalObject__reload(ctx);
     JSC__JSGlobalObject__reload(ctx);
-    CHECK(noted("clear modules;clear modules;"));
+    CHECK(noted("clear modules;let go;clear modules;let go;"));
     CHECK(holds("weak.deref() === undefined"));
     clearing_fails = true;
     JSC__JSGlobalObject__reload(ctx);
