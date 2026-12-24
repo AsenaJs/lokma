@@ -38,6 +38,8 @@ bun build --compile --sealed ./server.ts
 
 With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`, and the program does not read `bunfig.toml` at the start unless you pass `--compile-autoload-bunfig`.
 
+The executable holds the text of your modules, as every compiled program does: `String(f)` gives the source of a function, which frameworks like Elysia read. `--aot --no-compile-function-source` leaves the text out.
+
 The build prints one line: what it left out, and what it kept because of an access that it could not read.
 
 ```txt

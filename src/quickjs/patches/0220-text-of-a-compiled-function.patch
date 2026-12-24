@@ -1,0 +1,266 @@
+--- a/builtin-array-fromasync.h
++++ b/builtin-array-fromasync.h
+@@ -5,7 +5,7 @@
+ const uint32_t qjsc_builtin_array_fromasync_size = 870;
+ 
+ const uint8_t qjsc_builtin_array_fromasync[870] = {
+- 0x21, 0x64, 0x96, 0xe7, 0x65, 0x0c, 0x01, 0x28,
++ 0x22, 0x64, 0x96, 0xe7, 0x65, 0x0c, 0x01, 0x28,
+  0x53, 0x79, 0x6d, 0x62, 0x6f, 0x6c, 0xb7, 0x61,
+  0x73, 0x79, 0x6e, 0x63, 0x49, 0x74, 0x65, 0x72,
+  0x61, 0x74, 0x6f, 0x72, 0x01, 0x2a, 0x4f, 0x62,
+--- a/builtin-iterator-zip-keyed.h
++++ b/builtin-iterator-zip-keyed.h
+@@ -5,7 +5,7 @@
+ const uint32_t qjsc_builtin_iterator_zip_keyed_size = 2424;
+ 
+ const uint8_t qjsc_builtin_iterator_zip_keyed[2424] = {
+- 0x21, 0x61, 0xf7, 0xa2, 0x71, 0x2a, 0x01, 0x1c,
++ 0x22, 0x61, 0xf7, 0xa2, 0x71, 0x2a, 0x01, 0x1c,
+  0x49, 0x74, 0x65, 0x72, 0x61, 0x74, 0x6f, 0x72,
+  0x48, 0x65, 0x6c, 0x70, 0x65, 0x72, 0x01, 0x24,
+  0x68, 0x61, 0x73, 0x4f, 0x77, 0x6e, 0x45, 0x6e,
+--- a/builtin-iterator-zip.h
++++ b/builtin-iterator-zip.h
+@@ -5,7 +5,7 @@
+ const uint32_t qjsc_builtin_iterator_zip_size = 2488;
+ 
+ const uint8_t qjsc_builtin_iterator_zip[2488] = {
+- 0x21, 0x94, 0x3a, 0x32, 0xc7, 0x29, 0x01, 0x1c,
++ 0x22, 0x94, 0x3a, 0x32, 0xc7, 0x29, 0x01, 0x1c,
+  0x49, 0x74, 0x65, 0x72, 0x61, 0x74, 0x6f, 0x72,
+  0x48, 0x65, 0x6c, 0x70, 0x65, 0x72, 0x01, 0x1e,
+  0x53, 0x79, 0x6d, 0x62, 0x6f, 0x6c, 0xb7, 0x69,
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1007,6 +1007,8 @@
+     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
+     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
+     uint8_t is_builtin : 1;
++    uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
++    int source_pos;
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+     JSAtom func_name;
+@@ -1029,7 +1031,10 @@
+     int ranges_len;
+     uint8_t *pc2line_buf;
+     const char *source;
+-    JSSourceText *text;
++    union {
++        JSSourceText *text;
++        JSString *program; /// The text of the file, from the host. Only with `has_place`.
++    };
+     struct T2Code *t2;
+     uint32_t t2_calls;
+     uint32_t t2_loops;
+@@ -8814,7 +8819,7 @@
+         hp->js_func_code_size += b->byte_code_len;
+     }
+     memory_used_count++;
+-    if (b->text)
++    if (b->text && !b->has_place)
+         js_func_size += (b->text->len + 1) / b->text->ref_count;
+     if (b->pc2line_len) {
+         memory_used_count++;
+@@ -42705,7 +42710,10 @@
+     JS_FreeAtomRT(rt, b->func_name);
+     JS_FreeAtomRT(rt, b->filename);
+     js_free_rt(rt, b->pc2line_buf);
+-    js_free_source_text(rt, b->text);
++    if (b->has_place)
++        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, b->program));
++    else
++        js_free_source_text(rt, b->text);
+ 
+     remove_gc_object(&b->header);
+     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
+@@ -44135,7 +44143,7 @@
+     BC_TAG_BLOCK_COUNTER,
+ } BCTagEnum;
+ 
+-#define BC_VERSION 33
++#define BC_VERSION 34
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+@@ -44145,7 +44153,9 @@
+     bool allow_reference;
+     bool allow_source;
+     bool allow_debug;
++    bool gives_places;
+     JSSourceText *text;
++    const char *place;
+     uint32_t first_atom;
+     uint32_t *atom_to_idx;
+     int atom_to_idx_size;
+@@ -44416,6 +44426,31 @@
+ 
+ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj);
+ 
++static no_inline int js_count_units(const char *p, const char *end)
++{
++    int count = 0;
++
++    for (; p < end; p++)
++        count += ((uint8_t)*p & 0xC0) != 0x80 ? 1 + ((uint8_t)*p >= 0xF0) : 0;
++    return count;
++}
++
++/// The length of the function and how far it starts behind the function that was written before it, in UTF-16 units of the text.
++static no_inline void js_write_source_place(BCWriterState *s, const JSFunctionBytecode *b)
++{
++    int distance;
++
++    if (!s->text) {
++        s->text = b->text;
++        s->place = b->text->buf;
++    }
++    assert(b->text == s->text);
++    distance = js_count_units(s->place, b->source) - js_count_units(b->source, s->place);
++    s->place = b->source;
++    dbuf_put_leb128(&s->dbuf, js_count_units(b->source, b->source + b->source_len) + 2);
++    dbuf_put_sleb128(&s->dbuf, distance);
++}
++
+ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
+ {
+     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
+@@ -44499,7 +44534,9 @@
+         bc_put_leb128(s, b->col_num);
+         bc_put_leb128(s, b->pc2line_len);
+         dbuf_put(&s->dbuf, b->pc2line_buf, b->pc2line_len);
+-        if (s->allow_source && b->text) {
++        if (s->gives_places && b->source) {
++            js_write_source_place(s, b);
++        } else if (s->allow_source && b->text && !b->has_place) {
+             bc_put_leb128(s, b->text == s->text ? 1 : 2);
+             if (b->text != s->text) {
+                 s->text = b->text;
+@@ -44942,6 +44979,7 @@
+     s->allow_reference = ((flags & JS_WRITE_OBJ_REFERENCE) != 0);
+     s->allow_source = ((flags & JS_WRITE_OBJ_STRIP_SOURCE) == 0);
+     s->allow_debug = ((flags & JS_WRITE_OBJ_STRIP_DEBUG) == 0);
++    s->gives_places = ((flags & JS_WRITE_OBJ_SOURCE_PLACES) != 0);
+     /* XXX: could use a different version when bytecode is included */
+     if (s->allow_bytecode)
+         s->first_atom = JS_ATOM_END;
+@@ -45001,6 +45039,8 @@
+     bool is_rom_data;
+     bool is_builtin;
+     JSSourceText *text;
++    JSString *program;
++    uint32_t source_pos;
+     /* object references */
+     JSObject **objects;
+     int objects_count;
+@@ -45375,11 +45415,28 @@
+     JSSourceText *text;
+     uint8_t *buf;
+     int kind, len, offset;
++    uint32_t distance;
+ 
+     if (bc_get_leb128_int(s, &kind))
+         return -1;
+     if (kind == 0)
+         return 0;
++    if (kind > 2) {
++        len = kind - 2;
++        if (bc_get_leb128(s, &distance))
++            return -1;
++        s->source_pos += (distance >> 1) ^ -(distance & 1);
++        if (!s->program)
++            return 0;
++        if (s->source_pos > s->program->len || len > s->program->len - s->source_pos)
++            return bc_read_error_end(s);
++        b->program = s->program;
++        JS_REF_COUNT_INC(b->program);
++        b->has_place = true;
++        b->source_pos = s->source_pos;
++        b->source_len = len;
++        return 0;
++    }
+     if (kind == 2) {
+         if (bc_get_leb128_int(s, &len))
+             return -1;
+@@ -45396,7 +45453,7 @@
+         if (bc_get_buf(s, text->buf, len))
+             return -1;
+     }
+-    if (kind > 2 || !s->text)
++    if (kind < 0 || !s->text)
+         return bc_read_error_end(s);
+     b->text = s->text;
+     b->text->ref_count++;
+@@ -46319,8 +46376,9 @@
+     js_free(s->ctx, s->objects);
+ }
+ 
+-JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+-                       int flags, JSSABTab *psab_tab)
++static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
++                              size_t buf_len, int flags, JSSABTab *psab_tab,
++                              JSString *program)
+ {
+     BCReaderState ss, *s = &ss;
+     JSValue obj;
+@@ -46333,6 +46391,7 @@
+     s->buf_start = buf;
+     s->buf_end = buf + buf_len;
+     s->ptr = buf;
++    s->program = program;
+     s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
+     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
+     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
+@@ -46358,6 +46417,20 @@
+     return obj;
+ }
+ 
++JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
++                       int flags, JSSABTab *psab_tab)
++{
++    return js_read_object(ctx, buf, buf_len, flags, psab_tab, NULL);
++}
++
++JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
++                       int flags, JSValueConst text)
++{
++    return js_read_object(ctx, buf, buf_len, flags, NULL,
++                          JS_VALUE_GET_TAG(text) == JS_TAG_STRING ?
++                          JS_VALUE_GET_STRING(text) : NULL);
++}
++
+ JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                       int flags)
+ {
+@@ -48610,6 +48683,9 @@
+         JSShapeProperty *prs;
+         if (b->source && !b->is_builtin)
+             return JS_NewStringLen(ctx, b->source, b->source_len);
++        if (b->has_place)
++            return js_sub_string(ctx, b->program, b->source_pos,
++                                 b->source_pos + b->source_len);
+         prs = find_own_property(&pr, p, JS_ATOM_name);
+         if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+             JS_IsString(pr->u.value))
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1459,6 +1459,8 @@
+ #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to encode arbitrary object graph */
+ #define JS_WRITE_OBJ_STRIP_SOURCE  (1 << 4) /* do not write source code information */
+ #define JS_WRITE_OBJ_STRIP_DEBUG   (1 << 5) /* do not write debug information */
++/// Write where the text of each function lies in the text of the file, and not the text. For `JS_ReadProgram`.
++#define JS_WRITE_OBJ_SOURCE_PLACES (1 << 6)
+ JS_EXTERN uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj, int flags);
+ JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
+                                    int flags, JSSABTab *psab_tab);
+@@ -1472,6 +1474,9 @@
+ JS_EXTERN JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags);
+ JS_EXTERN JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                                  int flags, JSSABTab *psab_tab);
++/// Like `JS_ReadObject` for bytecode with `JS_WRITE_OBJ_SOURCE_PLACES`. `text` is the text of the file as a flat string: a function cuts its
++/// own out of it when `toString()` asks. Anything but a string: the functions have no text.
++JS_EXTERN JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSValueConst text);
+ /* instantiate and evaluate a bytecode function. Only used when
+    reading a script or module with JS_ReadObject() */
+ JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);

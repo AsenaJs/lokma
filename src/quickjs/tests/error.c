@@ -1433,6 +1433,51 @@ static void an_uncaught_error_shows_where_it_was_made_and_thrown(void)
     js("kept = cellValue = undefined");
 }
 
+/// Where `bun test`, and a timer nobody catches for, say that an error comes from: the end of what is thrown. The numbers are those of the stock Bun.
+static void a_throw_is_at_the_end_of_its_value(void)
+{
+    static const struct {
+        const char *text;
+        int line, column;
+    } throws[] = {
+        { "throw new Error('here')", 1, 32 },
+        { "throw new Error", 1, 24 },
+        { "throw (new Error('here'))", 1, 34 },
+        { "throw new Error('a').stack && new Error('b') ;", 1, 53 },
+        { "const error = new Error('kept'); throw error;", 1, 53 },
+        { "const error = new Error('kept'); throw 1 ? error : null", 1, 64 },
+        { "const error = new Error('kept'); throw 0 ? null : error", 1, 64 },
+        { "const error = new Error('kept'); throw null ?? error", 1, 61 },
+        { "throw new Error('x' +\n  'y'\n );", 3, 3 },
+        { "throw Object.assign(new Error('x'), { a: 1 })", 1, 54 },
+        { "try { throw new Error('x') } finally { Math.max(1) }", 1, 35 },
+        { "try { throw new Error('x') } catch (e) { throw e }", 1, 57 },
+        { "if (1) throw new Error('x')\n else Math.max(2)", 1, 36 },
+        { "for (;;) switch (1) { case 1: throw new Error('x') }", 1, 59 },
+        { "throw { message: 1 }", 1, 29 },
+        { "throw 5", 1, 16 },
+        { "throw `a\nb`\n", 2, 3 },
+        { "throw {\n a: 1\n}\n", 3, 2 },
+        { "throw 5 // c\n", 1, 16 },
+        { "throw /* é */ 'é€' ;", 1, 27 },
+        { "throw 'é'\n\n", 1, 18 },
+        { "try { throw (() => { throw 1 })() } catch (e) { throw [e\n, 2] }", 2, 5 },
+        { "throw new\n Error\n(1)\n/* a\n b */", 3, 4 },
+    };
+    for (size_t i = 0; i < countof(throws); i++) {
+        char source[256];
+        snprintf(source, sizeof(source), "(() => {%s})()", throws[i].text);
+        Holder *holder = zig_thrown("test.js", source);
+        const ErrorZigFrame *frame = &holder->frames[0];
+        CHECK(holder->exception.stack.frames_length && frame->position.line == throws[i].line - 1 && frame->position.column == throws[i].column - 1);
+        if (frame->position.column != throws[i].column - 1)
+            printf("     column %d of %s\n", frame->position.column, source);
+        drop(holder);
+    }
+    CHECK(holds("(() => { try { const e = new Error('x');\n throw e } catch (e) { return e.stack.includes(':1:') && e.line === 1 } })()"));
+    js("cellValue = undefined");
+}
+
 static void the_frames_of_a_throw_can_be_read_alone(void)
 {
     run("test.js", "(function thrower() { throw 5 })()");
@@ -1858,6 +1903,7 @@ RUN_TESTS(
     { "frames are read from the text of a stack", frames_are_read_from_the_text_of_a_stack },
     { "describes what is no error", describes_what_is_no_error },
     { "an uncaught error shows where it was made and thrown", an_uncaught_error_shows_where_it_was_made_and_thrown },
+    { "a throw is at the end of its value", a_throw_is_at_the_end_of_its_value },
     { "the frames of a throw can be read alone", the_frames_of_a_throw_can_be_read_alone },
     { "a throw that was swallowed is forgotten", a_throw_that_was_swallowed_is_forgotten },
     { "a throw in another realm is forgotten too", a_throw_in_another_realm_is_forgotten_too },

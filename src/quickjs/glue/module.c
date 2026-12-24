@@ -1016,10 +1016,10 @@ JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, 
 }
 
 /// The same for the bytecode of a module. It takes the name `key`, whatever it was compiled as.
-static JSModuleDef *module_read_bytecode(JSContext *ctx, const ModuleBytecode *bytecode, JSAtom key)
+static JSModuleDef *module_read_bytecode(JSContext *ctx, const ModuleSource *source, JSAtom key)
 {
     JSModuleDef *placeholder = module_placeholder(ctx, module_state(ctx));
-    JSModuleDef *definition = placeholder ? lk_compiled_module(ctx, bytecode->bytes, bytecode->length) : NULL;
+    JSModuleDef *definition = placeholder ? lk_compiled_module(ctx, source->bytecode.bytes, source->bytecode.length, &source->code) : NULL;
     if (!definition)
         return NULL;
     list_del(&definition->link);
@@ -2249,8 +2249,8 @@ static bool module_call_wrapper(JSContext *ctx, JSValueConst module, JSValueCons
     return !JS_IsException(result);
 }
 
-/// Runs `bytecode` if there is any, else `code`.
-static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueConst module, JSValueConst code, const ModuleBytecode *bytecode, JSValueConst name, JSValueConst filename, JSValueConst dirname)
+/// Runs the bytecode of `source` if there is any, else `code`.
+static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueConst module, JSValueConst code, const ModuleSource *source, JSValueConst name, JSValueConst filename, JSValueConst dirname)
 {
     void *bun_vm = lk_context(ctx)->bun_vm;
     ModuleObject *native = module_native(module_instance(ctx, module));
@@ -2259,8 +2259,9 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
         Bun__VM__noteCommonJSEvaluation(bun_vm, lk_peek(filename));
     bool is_eval_entry = Bun__VM__specifierIsEvalEntryPoint(bun_vm, lk_peek(filename));
     JSValue function = JS_UNDEFINED;
+    const ModuleBytecode *bytecode = source ? &source->bytecode : NULL;
     if (bytecode && bytecode->bytes)
-        function = lk_compiled_script(ctx, bytecode->bytes, bytecode->length, name);
+        function = lk_compiled_script(ctx, bytecode->bytes, bytecode->length, name, &source->code);
     else if (!is_eval_entry)
         function = module_evaluate_text(ctx, code, name);
     if (JS_IsException(function))
@@ -2301,6 +2302,9 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
     if (bytecode.bytes && (!JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) || Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_peek(instance->slots[MODULE_SLOT_FILENAME]))))
         module_bytecode_free(&bytecode);
     JSValue code = bytecode.bytes ? JS_UNDEFINED : module_wrapped(ctx, state, lk_from_bun(ctx, &source->code));
+    ModuleSource compiled = { .bytecode = bytecode };
+    if (bytecode.bytes)
+        compiled.code = module_string_move(&source->code);
     JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
     JSValue url = module_string_is_empty(&source->url) ? js_dup(filename) : lk_from_bun(ctx, &source->url);
     bool succeeded = !JS_IsException(code) && !JS_IsException(url);
@@ -2319,10 +2323,10 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
     if (succeeded) {
         JSValue dirname = js_dup(instance->slots[MODULE_SLOT_DIRNAME]);
         module_source_free(source);
-        succeeded = module_object_evaluate(ctx, state, module, code, &bytecode, url, filename, dirname);
+        succeeded = module_object_evaluate(ctx, state, module, code, &compiled, url, filename, dirname);
         JS_FreeValue(ctx, dirname);
     }
-    module_bytecode_free(&bytecode);
+    module_source_free(&compiled);
     JS_FreeValue(ctx, url);
     JS_FreeValue(ctx, filename);
     JS_FreeValue(ctx, code);
@@ -2541,7 +2545,7 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     entry->keeps_completion = lk_realm_is_for_eval(ctx) && Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_AtomToString(ctx, entry->key)));
     bool from_bytecode = source->bytecode.bytes && !entry->keeps_completion;
     if (from_bytecode) {
-        definition = module_read_bytecode(ctx, &source->bytecode, entry->key);
+        definition = module_read_bytecode(ctx, source, entry->key);
         module_source_free(source);
     } else {
         definition = module_compile_text(ctx, entry, source);

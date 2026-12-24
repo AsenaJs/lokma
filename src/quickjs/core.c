@@ -616,7 +616,7 @@ static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const 
         abort();
 }
 
-JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+no_inline JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
     void (*release)(JSRuntime *rt, void *characters, void *opaque), void *opaque)
 {
     if (length > JS_STRING_LEN_MAX)

@@ -1,0 +1,11 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -29760,7 +29760,7 @@
+         }
+         is_static = false;
+         if (s->token.val == TOK_STATIC) {
+-            int next = peek_token(s, true);
++            int next = peek_token(s, false);
+             if (!(next == ';' || next == '}' || next == '(' || next == '='))
+                 is_static = true;
+         }
