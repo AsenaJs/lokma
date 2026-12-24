@@ -3419,7 +3419,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
 {
     reset();
     isBunTest = isolates = true;
-    lk_module_set_graph(ctx, 5, NULL);
+    lk_module_set_graph(ctx, 5, NULL, NULL);
     file("/app/graph.js", ESM, "log.push('one')");
     load("/app/graph.js");
     file("/app/graph.js", ESM, "log.push('two')");
@@ -3429,7 +3429,7 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     lk_module_clear(ctx);
     is_unchanged = false;
     load("/app/graph.js");
-    lk_module_set_graph(ctx, 0, NULL);
+    lk_module_set_graph(ctx, 0, NULL, NULL);
     CHECK(holds("log.join() === 'one,one,two'"));
 }
 

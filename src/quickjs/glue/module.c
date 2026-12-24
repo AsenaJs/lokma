@@ -196,6 +196,8 @@ enum { MODULE_CACHE_SILENT, MODULE_CACHE_MISS, MODULE_CACHE_HIT };
 
 enum { MODULE_LOAD_REJECTED = JS_IMPORT_PHASE_SOURCE + 1 };
 
+enum { MODULE_IMPORT_ARGUMENTS = 7 };
+
 struct ModuleEntry {
     struct list_head link;
     struct list_head arrival;
@@ -346,6 +348,7 @@ typedef struct ModuleState {
     uint32_t graph;
     bool is_disposed;
     JSValue (*enter_graph)(JSContext *ctx);
+    LkModuleTurn *take_turn;
     const LkModuleObserver *observer;
     JSModuleDef *placeholder;
     ModuleOldMeta *old_metas;
@@ -2732,6 +2735,10 @@ static JSValue module_arrival_job(JSContext *ctx, int argc, JSValueConst *argv)
             entry->has_failed = false;
             entry->status = MODULE_FAILED;
             entry->can_retry = true;
+        } else if (state->is_disposed) {
+            module_throw_disposed(ctx);
+            module_entry_forget(ctx, entry);
+            module_source_free(&entry->source);
         } else {
             module_entry_use_source(ctx, state, entry, false);
         }
@@ -5139,6 +5146,13 @@ static void module_leave_graph(JSContext *ctx, JSValue previous)
         JS_SetAsyncContext(JS_GetRuntime(ctx), previous);
 }
 
+/// Whether an `import()` of a graph waits for a later turn of the event loop: a file that is not loaded is never there at once,
+/// so a graph that imports one after the other does not keep the host from its events.
+static bool module_import_waits(JSContext *ctx, const ModuleState *state, const ModuleEntry *entry)
+{
+    return state->take_turn && module_has_own_main(ctx, state) && entry->status == MODULE_NEW && !module_key_is_builtin(ctx, entry->key);
+}
+
 /// Loads what an `import()` asked for. The engine cannot do that while the code that asks is running.
 static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
 {
@@ -5156,6 +5170,13 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
         module_throw_no_source(ctx, argv[3], referrer, false);
     else if (referrer != JS_ATOM_NULL)
         entry = module_entry_resolve(ctx, state, argv[3], argv[4], referrer, false);
+    if (entry && argc == MODULE_IMPORT_ARGUMENTS && module_import_waits(ctx, state, entry)) {
+        state->take_turn(ctx, module_import_job, argc, argv);
+        module_leave_graph(ctx, previous);
+        JS_FreeAtom(ctx, referrer);
+        lk_scope_close(runtime, mark);
+        return JS_UNDEFINED;
+    }
     if (entry && JS_IsObject(argv[6]))
         module_name_watched_import(ctx, argv[6], entry->key);
     if (!entry || !module_load_into(ctx, state, entry, phase, js_dup(argv[0]), js_dup(reject))) {
@@ -5203,8 +5224,8 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
     bool is_started = !JS_IsException(finish) && !JS_IsException(observed);
     JSValue watched = is_started && isBunTest ? module_watch_import(ctx, settlers) : JS_UNDEFINED;
     if (is_started) {
-        JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes, js_int32(phase), watched };
-        is_started = JS_EnqueueJob(ctx, module_import_job, countof(arguments), arguments) >= 0;
+        JSValueConst arguments[MODULE_IMPORT_ARGUMENTS] = { settlers[0], settlers[1], referrer, specifier, attributes, js_int32(phase), watched };
+        is_started = JS_EnqueueJob(ctx, module_import_job, MODULE_IMPORT_ARGUMENTS, arguments) >= 0;
     }
     if (is_started && JS_IsObject(watched) && Bun__Mock__didStartDynamicImport(ctx, lk_peek(watched), LK_UNDEFINED) == LK_EMPTY)
         JS_FreeValue(ctx, JS_GetException(ctx));
@@ -5225,11 +5246,15 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
     return is_started ? 0 : -1;
 }
 
-/// The host's part of `import()`. A module of a disposed graph imports nothing any more.
+/// The host's part of `import()`. A module of a disposed graph imports nothing any more: the host that calls one of its functions
+/// is told so, and what the graph itself still runs waits for good, or a loop that tries again would never end.
 static int module_import_call(JSContext *ctx, JSValueConst function, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     ModuleState *state = module_state(ctx);
     if (state->is_disposed) {
+        JSContext *(*current)(JSContext *) = module_classes(JS_GetRuntime(ctx))->current_realm;
+        if (current && current(ctx) == ctx)
+            return 0;
         module_throw_disposed(ctx);
         return -1;
     }
@@ -5239,11 +5264,12 @@ static int module_import_call(JSContext *ctx, JSValueConst function, JSValueCons
     return result;
 }
 
-void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx))
+void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx), LkModuleTurn *take_turn)
 {
     ModuleState *state = module_state(ctx);
     state->graph = identifier;
     state->enter_graph = enter;
+    state->take_turn = take_turn;
 }
 
 /// Whether the module that was asked for has begun to run: its CommonJS code, or the body of the ES module. What its
@@ -5284,6 +5310,24 @@ static void module_fail_loads_of_disposed(JSContext *ctx, ModuleState *state)
     }
 }
 
+/// What is linked but has not run never does: a deferred namespace says so whoever reads it.
+static void module_forbid_evaluation(JSContext *ctx, ModuleState *state)
+{
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        JSModuleDef *definition = list_entry(el, ModuleEntry, link)->definition;
+        if (!definition || definition->status != JS_MODULE_STATUS_LINKED || module_is_synthetic(definition))
+            continue;
+        module_throw_disposed(ctx);
+        JSValue previous = definition->eval_exception;
+        definition->eval_exception = JS_GetException(ctx);
+        definition->eval_has_exception = true;
+        definition->status = JS_MODULE_STATUS_EVALUATED;
+        definition->cycle_root = definition;
+        JS_FreeValue(ctx, previous);
+    }
+}
+
 void lk_module_dispose_graph(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
@@ -5292,6 +5336,7 @@ void lk_module_dispose_graph(JSContext *ctx)
         LkRuntime *runtime = lk_runtime(ctx);
         size_t mark = lk_scope_open(runtime);
         module_fail_loads_of_disposed(ctx, state);
+        module_forbid_evaluation(ctx, state);
         lk_scope_close(runtime, mark);
     }
     lk_module_clear(ctx);
