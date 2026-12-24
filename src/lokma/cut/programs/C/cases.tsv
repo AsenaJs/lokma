@@ -63,3 +63,4 @@ readline-file	c62.js	-	117	same	-
 readline-stdin	c63.js	lines.js	117	same	-
 readline-cursor	c64.js	-	117	same	-
 data-linked	c65.js	linked.js	-	red:same	P2
+environment-data	c66.js	-	-	red:same	P1
