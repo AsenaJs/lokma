@@ -1556,11 +1556,23 @@ static JSValue json_lines_end(JsonParser *s, size_t threshold, bool ok)
     return values;
 }
 
-/// The bytes of UTF-8 that `count` units were decoded from, counting three for U+FFFD.
-static size_t json_utf8_length(const uint16_t *units, size_t count)
+/// The ASCII bytes at the start of `bytes`.
+static size_t json_ascii_prefix(const uint8_t *bytes, size_t length)
 {
-    size_t length = 0;
-    for (size_t i = 0; i < count; i++)
+    size_t i = 0;
+    while (length - i >= 8 && !(json_load64(bytes + i) & JSON_BYTES(0x80)))
+        i += 8;
+    while (i < length && bytes[i] < 0x80)
+        i++;
+    return i;
+}
+
+/// The bytes of UTF-8 that `count` units were decoded from, counting three for U+FFFD. The first `ascii` units are one
+/// byte each.
+static size_t json_utf8_length(const uint16_t *units, size_t count, size_t ascii)
+{
+    size_t length = count < ascii ? count : ascii;
+    for (size_t i = length; i < count; i++)
         length += units[i] < 0x80 ? 1 : units[i] < 0x800 || is_surrogate(units[i]) ? 2 : 3;
     return length;
 }
@@ -1600,26 +1612,27 @@ static bool json_read_byte_lines(JsonParser *s, const uint8_t *source, size_t si
         if (!bytes)
             return false;
         memcpy(bytes, source + offset, length);
-        size_t ascii = 0;
-        while (ascii < length && bytes[ascii] < 0x80)
-            ascii++;
+        size_t ascii = json_ascii_prefix(bytes, length);
         uint16_t *units = NULL;
         const uint8_t *text = bytes;
         size_t count = length;
         if (ascii < length) {
-            count = lk_utf8_decode(bytes, length, NULL, 0);
+            count = ascii + lk_utf8_decode(bytes + ascii, length - ascii, NULL, 0);
             units = js_malloc(s->ctx, count * sizeof(*units));
-            if (units)
-                lk_utf8_decode(bytes, length, units, count);
+            if (units) {
+                for (size_t i = 0; i < ascii; i++)
+                    units[i] = bytes[i];
+                lk_utf8_decode(bytes + ascii, length - ascii, units + ascii, count - ascii);
+            }
             text = (const uint8_t *)units;
         }
         bool ok = text && json_read_lines(s, text, count, units != NULL, lines);
         more = ok && !lines->failed && length < size - offset;
         if (ok && lines->read)
-            read = counted + (units ? json_utf8_length(units, lines->read) : lines->read);
+            read = counted + (units ? json_utf8_length(units, lines->read, ascii) : lines->read);
         if (more) {
             size_t consumed = units ? json_lines_place(bytes, length, units, lines->next) : lines->next;
-            counted += units ? json_utf8_length(units, lines->next) : lines->next;
+            counted += units ? json_utf8_length(units, lines->next, ascii) : lines->next;
             offset += consumed;
             left = length - consumed;
         }
