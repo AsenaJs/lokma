@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bunEnv, bunExe, tempDir } from "harness";
+import { bunEnv, bunExe, isDebug, tempDir } from "harness";
 
 const program = `
   import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
@@ -34,6 +34,27 @@ const program = `
       } catch {
         process.exit(7);
       }
+    },
+    "in finally"(index) {
+      for (let i = 0; i < index * 2000; i++) globalThis.kept = { i };
+      try {
+        throw new Error("not caught");
+      } finally {
+        process.exit(7);
+        for (;;) Atomics.add(workerData.flag, 0, 1);
+      }
+    },
+    "in a callback of a native function"(index) {
+      for (let i = 0; i < index * 2000; i++) globalThis.kept = { i };
+      [2, 1].sort(() => process.exit(7));
+    },
+    "in a listener of exit"(index) {
+      process.on("exit", () => {
+        process.exit(8);
+        for (;;) Atomics.add(workerData.flag, 0, 1);
+      });
+      for (let i = 0; i < index * 2000; i++) globalThis.kept = { i };
+      process.exit(7);
     },
     "a loop of clones"(index) {
       const value = [{ a: [1] }, new Map([[1, { a: 1 }]]), new Date(), { view: new Uint8Array(4) }][index];
@@ -90,6 +111,9 @@ describe.concurrent("a worker that is terminated, with process.exit() or in a na
     "during the start",
     "an error",
     "exit after an error",
+    "in finally",
+    "in a callback of a native function",
+    "in a listener of exit",
     "a loop of clones",
   ];
   test.each(names.flatMap(name => [[name, "main"] as const, [name, "nested"] as const]))(
@@ -97,7 +121,7 @@ describe.concurrent("a worker that is terminated, with process.exit() or in a na
     async (name, place) => {
       using dir = tempDir("process-exit-terminated", { "main.mjs": program });
       await using child = Bun.spawn({
-        cmd: [bunExe(), "main.mjs", name, "8", place],
+        cmd: [bunExe(), "main.mjs", name, isDebug ? "8" : "40", place],
         cwd: String(dir),
         env: bunEnv,
         stdout: "pipe",
@@ -111,4 +135,35 @@ describe.concurrent("a worker that is terminated, with process.exit() or in a na
     },
     60_000,
   );
+});
+
+test.each(["main", "worker"])("a replaced process.reallyExit() is called, and process.exit() returns, in the %s thread", async place => {
+  using dir = tempDir("process-exit-replaced", {
+    "main.mjs": `
+      import { Worker, isMainThread } from "node:worker_threads";
+      import { writeSync } from "node:fs";
+      if (isMainThread && process.argv[2] === "worker") {
+        new Worker(new URL(import.meta.url)).on("exit", code => writeSync(1, "ended " + code + "\\n"));
+      } else {
+        const { reallyExit } = process;
+        process.reallyExit = code => void writeSync(1, "asked for " + code + "\\n");
+        process.exit(3);
+        writeSync(1, "behind\\n");
+        process.reallyExit = reallyExit;
+        process.exit(4);
+        writeSync(1, "never\\n");
+      }
+    `,
+  });
+  await using child = Bun.spawn({
+    cmd: [bunExe(), "main.mjs", place],
+    cwd: String(dir),
+    env: bunEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+  expect(stderr).toBe("");
+  expect(stdout).toBe("asked for 3\nbehind\n" + (place === "worker" ? "ended 4\n" : ""));
+  expect(exitCode).toBe(place === "worker" ? 0 : 4);
 });
