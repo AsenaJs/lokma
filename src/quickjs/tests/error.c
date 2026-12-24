@@ -254,54 +254,54 @@ static void a_thrown_error_keeps_the_stack_it_was_made_with(void)
 
 static void columns_count_from_one_on_every_line(void)
 {
-    IS("eval('new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:5");
-    IS("eval('\\nnew Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:5");
-    IS("eval('/*\u00e9*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:10");
-    IS("eval('\\n/*\u00e9\u20ac*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
-    IS("eval('\\n/*\U0001f600*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
-    IS("eval('(`\u20ac\\n\u20ac`, \"\u0131\", ((a, b) => new Error(1))())').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:25");
+    IS("eval('new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:10");
+    IS("eval('\\nnew Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:10");
+    IS("eval('/*\u00e9*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:15");
+    IS("eval('\\n/*\u00e9\u20ac*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:16");
+    IS("eval('\\n/*\U0001f600*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:16");
+    IS("eval('(`\u20ac\\n\u20ac`, \"\u0131\", ((a, b) => new Error(1))())').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:30");
     IS("(() => { try { new Function('/*\u00e9*/ a b') } catch (e) { return e.stack.match(/<parse> \\(<input>:(\\d+)/)[1] } })()", "3");
-    IS("eval('  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:7");
-    IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:7");
+    IS("eval('  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:12");
+    IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:12");
 }
 
-static void a_call_is_where_its_name_is(void)
+static void a_call_is_where_its_callee_ends(void)
 {
     static const struct {
         const char *source;
         const char *place;
     } calls[] = {
-        { "fail(1)", "1:1" },
-        { "fail(same(1))", "1:1" },
-        { "same(fail(same(1)))", "1:6" },
-        { "box.fail(same(1))", "1:5" },
-        { "box . fail (same(1))", "1:7" },
+        { "fail(1)", "1:5" },
+        { "fail(same(1))", "1:5" },
+        { "same(fail(same(1)))", "1:10" },
+        { "box.fail(same(1))", "1:9" },
+        { "box . fail (same(1))", "1:11" },
         { "box['fail'](same(1))", "1:12" },
-        { "box?.fail(same(1))", "1:6" },
+        { "box?.fail(same(1))", "1:10" },
         { "box.fail?.(same(1))", "1:11" },
-        { "fail(...[same(1)])", "1:1" },
-        { "fail`a${same(1)}`", "1:1" },
-        { "new fail(same(1))", "1:5" },
-        { "new box.fail(same(1))", "1:9" },
+        { "fail(...[same(1)])", "1:5" },
+        { "fail`a${same(1)}`", "1:5" },
+        { "new fail(same(1))", "1:9" },
+        { "new box.fail(same(1))", "1:13" },
         { "new fail", "1:1" },
         { "(fail)(same(1))", "1:7" },
-        { "fail(\n  same(1),\n  same(2)\n)", "1:1" },
-        { "box\n  .fail(\n    same(1))", "2:4" },
-        { "/*é😀*/box.über(same(1))", "1:12" },
+        { "fail(\n  same(1),\n  same(2)\n)", "1:5" },
+        { "box\n  .fail(\n    same(1))", "2:8" },
+        { "/*é😀*/box.über(same(1))", "1:16" },
         { "box.none.deeper", "1:9" },
         { "box.none.deeper(same(1))", "1:9" },
         { "same(1);box.none[same(1)]", "1:17" },
         { "1+box.none.deeper", "1:11" },
         { "same(box.none.deeper)+1", "1:14" },
-        { "fail\n(1)", "1:1" },
-        { "  fail\n  (same(1))", "1:3" },
-        { "fail /* gap */ (1)", "1:1" },
-        { "f\\u0061il(1)", "1:1" },
-        { "  box.fail`a\n b`", "1:7" },
-        { "  box.fail`a\n ${same(1)}`", "1:7" },
+        { "fail\n(1)", "1:5" },
+        { "  fail\n  (same(1))", "1:7" },
+        { "fail /* gap */ (1)", "1:5" },
+        { "f\\u0061il(1)", "1:10" },
+        { "  box.fail`a\n b`", "1:11" },
+        { "  box.fail`a\n ${same(1)}`", "1:11" },
         { "  (fail)`a\n b`", "1:9" },
-        { "x = 1, fail\n  `a`", "1:8" },
-        { "new box\n .fail(same(1))", "2:3" },
+        { "x = 1, fail\n  `a`", "2:3" },
+        { "new box\n .fail(same(1))", "2:7" },
     };
     js("globalThis.fail = (0, eval)('(function fail() { throw new Error(1) })\\n//# sourceURL=fail.js'); globalThis.same = x => x;"
        "globalThis.box = { fail, 'über': fail }; globalThis.x = 0;"
@@ -310,7 +310,7 @@ static void a_call_is_where_its_name_is(void)
         give("source", lk_own(ctx, JS_NewString(ctx, calls[i].source)));
         IS("place(source)", calls[i].place);
     }
-    IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:34");
+    IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:36");
 }
 
 static void frames_are_named_as_in_node(void)
@@ -1867,7 +1867,7 @@ RUN_TESTS(
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
-    { "a call is where its name is", a_call_is_where_its_name_is },
+    { "a call is where its name is", a_call_is_where_its_callee_ends },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },

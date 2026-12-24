@@ -1000,6 +1000,11 @@ static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
     if (!code || code->filename == JS_ATOM_NULL || frame->is_implicit)
         return js_empty_string(ctx->rt);
+    JSValueConst last = code->cpool_count ? code->cpool[code->cpool_count - 1] : JS_UNDEFINED;
+    if (JS_VALUE_GET_TAG(last) == JS_TAG_SYMBOL) {
+        JSAtom url = js_symbol_to_atom(ctx, last);
+        return JS_AtomToString(ctx, url);
+    }
     JSValue text = error_shown_file(ctx, JS_AtomToString(ctx, code->filename));
     if (JS_IsException(text)) {
         error_drop_pending(ctx);

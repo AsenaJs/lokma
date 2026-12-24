@@ -25440,6 +25440,7 @@ typedef struct JSParseState {
     /* current function code */
     JSFunctionDef *cur_func;
     bool is_module; /* parsing a module */
+    bool columns_at_callee_end;
     bool keeps_completion;
     bool allow_html_comments;
     JSCountedScript *counted;
@@ -31990,15 +31991,21 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error(s, "template literal cannot appear in an optional chain");
             }
             call_type = FUNC_CALL_TEMPLATE;
-            js_callee_pos(s, &line_num, &col_num);
+            if (!s->columns_at_callee_end)
+                js_callee_pos(s, &line_num, &col_num);
             goto parse_func_call2;
         } else if (s->token.val == '(' && accept_lparen) {
             int opcode, arg_count, drop_count;
 
             /* function call */
         parse_func_call:
-            if (!has_optional_chain)
+            if (s->columns_at_callee_end) {
+                JSSourceLoc end = js_last_token_end(s);
+                line_num = end.line_num;
+                col_num = end.col_num;
+            } else if (!has_optional_chain) {
                 js_callee_pos(s, &line_num, &col_num);
+            }
             if (next_token(s))
                 return -1;
 
@@ -44164,6 +44171,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     skip_shebang(&s->buf_ptr, s->buf_end);
 
     eval_type = flags & JS_EVAL_TYPE_MASK;
+    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT;
     m = NULL;
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
         JSObject *p;

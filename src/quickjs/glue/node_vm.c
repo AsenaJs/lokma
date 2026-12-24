@@ -1120,6 +1120,7 @@ static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, c
     int type = flags & JS_EVAL_TYPE_MASK;
     js_parse_init(ctx, s, input, length, filename, line);
     skip_shebang(&s->buf_ptr, s->buf_end);
+    s->columns_at_callee_end = true;
     JSFunctionBytecode *caller = type == JS_EVAL_TYPE_DIRECT ? JS_GetFunctionBytecode(ctx->rt->current_stack_frame->cur_func) : NULL;
     JSFunctionDef *function = js_new_program_def(s);
     if (!function)
@@ -1201,12 +1202,27 @@ static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char 
     JSValue holder = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_code_for_eval(ctx) : JS_UNDEFINED;
     if (JS_IsException(holder))
         return holder;
-    if (JS_IsUndefined(holder))
-        return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
-    JSValue program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
-    JS_FreeValue(ctx, holder);
-    if (JS_IsException(program))
-        return program;
+    JSValue program;
+    if (JS_IsUndefined(holder)) {
+        LkStringView url = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_directive(input, length, "sourceURL=") : (LkStringView){ NULL, 0, false };
+        if (!url.length)
+            return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
+        program = node_vm_parse(ctx, input, length, filename, line, flags, scope, NULL);
+        if (JS_IsException(program))
+            return program;
+        JSValue text = JS_NewStringLen(ctx, url.characters, url.length);
+        JSAtom name = JS_ValueToAtom(ctx, text);
+        JSValue shown = JS_NewSymbolFromAtom(ctx, name, JS_ATOM_TYPE_SYMBOL);
+        node_vm_adopt(ctx, JS_VALUE_GET_PTR(program), shown);
+        JS_FreeValue(ctx, shown);
+        JS_FreeAtom(ctx, name);
+        JS_FreeValue(ctx, text);
+    } else {
+        program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
+        JS_FreeValue(ctx, holder);
+        if (JS_IsException(program))
+            return program;
+    }
     JSStackFrame *frame = type == JS_EVAL_TYPE_DIRECT ? ctx->rt->current_stack_frame : NULL;
     JSVarRef **variables = frame ? JS_VALUE_GET_OBJ(frame->cur_func)->u.func.var_refs : NULL;
     return JS_EvalFunctionInternal(ctx, program, this_value, variables, frame);

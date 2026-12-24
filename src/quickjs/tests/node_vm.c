@@ -595,7 +595,7 @@ static void functions(void)
     IS("failure(() => compileFunction('', ['a){}, function(b'])).name", "SyntaxError");
     IS("failure(() => compileFunction('if (1) {')).name", "SyntaxError");
     IS("top(failure(() => compileFunction('return 1', ['a', '%'])), 3)", ":1|(function (a, %) {|              ^");
-    IS("top(failure(() => compileFunction('\\nthrow new Error(1)', [], { filename: 'f.js' })()), 2)", "Error: 1|    at <anonymous> (f.js:2:11)");
+    IS("top(failure(() => compileFunction('\\nthrow new Error(1)', [], { filename: 'f.js' })()), 2)", "Error: 1|    at <anonymous> (f.js:2:16)");
     CHECK(holds("failure(() => compileFunction('%', [], { parsingContext: c })) instanceof SyntaxError === false"));
     IS("failure(() => compileFunction(1)).message", "The \"code\" argument must be of type string. Received type number (1)");
     IS("failure(() => compileFunction('1', 5)).message", "The \"params\" argument must be an instance of Array. Received type number (5)");
