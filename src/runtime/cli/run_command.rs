@@ -940,7 +940,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             }
         }
 
-        if crate::cli::run_compiled::is_requested(ctx) {
+        if cfg!(not(bun_engine_quickjs)) && crate::cli::run_compiled::is_requested(ctx) {
             let BootMain::File { path, .. } = main else {
                 Output::err_generic(
                     "--aot does not apply to bun bake. It compiles a JavaScript or TypeScript file",
