@@ -170,6 +170,13 @@ impl Needs {
         self.bytes_of(&handles, crate::words::HANDLES_OF_CHILDREN, rules, tables)
     }
 
+    /// Whether the program would have more with `word`.
+    pub fn lack(&self, word: &[u8], rules: &Rules, tables: &Tables) -> bool {
+        let words = self.words.iter().map(|word| &word[..]);
+        let with = words.clone().chain([word]);
+        weight_of(tables, &rules.keep(tables, with)) > weight_of(tables, &rules.keep(tables, words))
+    }
+
     /// The bytes that stay for `word` alone. `None` without `reason`, the word that says why it is there.
     fn bytes_of(&self, word: &[u8], reason: &[u8], rules: &Rules, tables: &Tables) -> Option<u64> {
         let bytes = self.words.iter().any(|word| word == reason).then(|| {

@@ -628,16 +628,6 @@ impl Rules {
         Some(&self.words[self.words_to_keep[index].1 as usize])
     }
 
-    /// Whether something that stays refers to a part that is left out and that `word` would keep, as the errors name it.
-    pub fn leaves_out(&self, kept: &Kept, word: &[u8]) -> bool {
-        let mut nodes = self.words_to_keep.iter();
-        nodes.any(|&(node, own)| {
-            *self.words[own as usize] == *word
-                && kept.reasons[node as usize].is_some()
-                && !kept.has_node(node as usize)
-        })
-    }
-
     /// What the error says for a section that is left out and is needed after all (`lokma_cut_call` in
     /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it, if a word keeps the
     /// section. A word that begins with `no:` is only the name of a part that nothing keeps.
@@ -1178,12 +1168,6 @@ pub(crate) mod tests {
         assert_eq!(part(1), "fetch\tg:fetch");
         assert_eq!(part(3), "");
         assert_eq!(part(9), "a tool");
-        assert!(!rules.leaves_out(&nothing, b"x:read"));
-        let fetches = rules.keep(&tables, [&b"g:fetch"[..]]);
-        assert!(rules.leaves_out(&fetches, b"x:read"));
-        assert!(!rules.leaves_out(&fetches, b"g:fetch"));
-        let all = rules.keep(&tables, [&b"g:fetch"[..], b"x:read"]);
-        assert!(!rules.leaves_out(&all, b"x:read"));
     }
 
     #[test]

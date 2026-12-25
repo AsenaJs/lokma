@@ -423,12 +423,12 @@ impl AnyRoute {
                     return Ok(Some(AnyRoute::Directory(route)));
                 };
 
+                crate::removed_feature::throw_if_cut(global, "style of a route of Bun.serve")?;
                 if init_ctx.may_start_development_server && is_removed(Feature::Bundler) {
                     return Err(global.throw_invalid_arguments(format_args!(
                         "style: the bundler and the dev server were removed by --trim because your code never calls Bun.build or imports an HTML file"
                     )));
                 }
-                crate::removed_feature::throw_if_cut(global, "style of a route of Bun.serve")?;
                 let style: FrameworkRouter::Style =
                     FrameworkRouter::Style::from_js(style_js, global)?;
                 // Style impls Drop; `?` drops it on the error path.

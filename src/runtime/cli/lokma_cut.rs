@@ -19,7 +19,7 @@ use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use bun_sort::SharedSort as _;
 use lokma_cut::{
-    DEFAULT_EXPORT, Kept, Needs, Order, Rules, Tables, Words, asks_for_test_runner, bytes_of_languages, compact, cut, identifiers,
+    DEFAULT_EXPORT, Needs, Order, Rules, Tables, Words, asks_for_test_runner, bytes_of_languages, compact, cut, identifiers,
     mark_features, modules_in_doubt, words_to_keep,
 };
 
@@ -213,7 +213,7 @@ fn make_runtime(
                 let modules = modules_in_doubt(&rules, &tables, &needs);
                 tell_computed_load(output_files, place, rules.reads_no_code(&kept), modules);
             }
-            tell_unread_options(&rules, &kept, &needs.unread_options);
+            tell_unread_options(&needs, &rules, &tables);
             tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
             tell_handles_of_children(needs.bytes_of_handles_of_children(&rules, &tables));
             super::lokma_compile::warn_of_unread_bunfig(output_files, !rules.reads_no_code(&kept));
@@ -265,15 +265,19 @@ fn make_runtime(
 
 /// One line on stderr, if a function gets options that the program does not write out, and parts of the runtime are left out
 /// that such options can ask for.
-fn tell_unread_options(rules: &Rules, kept: &Kept, functions: &[Box<[u8]>]) {
+fn tell_unread_options(needs: &Needs, rules: &Rules, tables: &Tables) {
+    let functions = &needs.unread_options;
+    if functions.is_empty() {
+        return;
+    }
     let is_server = functions.iter().any(|name| **name == *b"Bun.serve");
     let of_servers: &[&[u8]] = &[b"q:http2", b"q:http3", b"q:perMessageDeflate"];
     let words: Vec<&[u8]> = [&b"q:tls"[..]]
         .into_iter()
         .chain(of_servers.iter().copied().filter(|_| is_server))
-        .filter(|word| rules.leaves_out(kept, word))
+        .filter(|word| needs.lack(word, rules, tables))
         .collect();
-    if functions.is_empty() || words.is_empty() {
+    if words.is_empty() {
         return;
     }
     let mut functions: Vec<&[u8]> = functions.iter().map(|name| &name[..]).collect();

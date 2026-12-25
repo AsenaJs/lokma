@@ -1260,7 +1260,7 @@ pub mod webcore_types;
 pub mod WebCore {
     pub use crate::webcore_types::Blob;
 }
-mod lokma_clone;
+pub mod lokma_clone;
 mod lokma_preloads;
 mod lokma_server;
 pub mod webcore;
