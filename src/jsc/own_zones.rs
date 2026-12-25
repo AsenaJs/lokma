@@ -35,11 +35,11 @@ fn with_zones<T>(f: impl FnOnce() -> T) -> T {
 }
 
 #[cold]
-fn say_left_out(name: &str) {
+fn say_left_out(what: core::fmt::Arguments<'_>) {
     static IS_SAID: AtomicBool = AtomicBool::new(false);
     if !IS_SAID.swap(true, Ordering::Relaxed) {
         bun_core::output::File::stderr().write_fmt(format_args!(
-            "lokma: the time zones were left out of this executable, because nothing in the program names Date, and the system has no file for {name}. To keep them, build with --keep=Date\n"
+            "lokma: the time zones were left out of this executable, because nothing in the program names Date, and {what}. To keep them, build with --keep=Date\n"
         ));
     }
 }
@@ -49,7 +49,7 @@ fn say_left_out(name: &str) {
 pub fn zone_without_file(name: &[u8]) -> Option<Zone> {
     let name = bun_intl::zone::canonical_name(name)?;
     if !has_zones() {
-        say_left_out(name);
+        say_left_out(format_args!("the system has no file for {name}"));
         return None;
     }
     with_zones(|| bun_intl::history::zone_named(name.as_bytes()))
@@ -61,7 +61,11 @@ pub(crate) fn name_by_history(zone: &Zone) -> Option<&'static str> {
     if zone.is_utc() {
         return Some("UTC");
     }
-    has_zones().then(|| with_zones(|| bun_intl::history::name_of(zone)))?
+    if !has_zones() {
+        say_left_out(format_args!("the file of the system does not name its zone"));
+        return None;
+    }
+    with_zones(|| bun_intl::history::name_of(zone))
 }
 
 /// The zone that a path in `TZ` names, if there is no such file. `None` for any other `TZ`.
