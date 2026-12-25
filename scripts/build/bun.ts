@@ -42,6 +42,7 @@ import type { Graph } from "./graph.ts";
 import { givenRust } from "./lokma/given-rust.ts";
 import { icuPackageObject } from "./lokma/icu-rule.ts";
 import { addCutTables, cutTablesOf } from "./lokma/link-inputs.ts";
+import { emitSealedPrograms, sealedProgramsStamp } from "./lokma/sealed-step.ts";
 import { emitRust, windowsShimPath, type RustOutputs } from "./rust.ts";
 import { quote, slash } from "./shell.ts";
 import { emitShims, machoPostlinkCommand, machoPostlinkImplicitInputs } from "./shims.ts";
@@ -600,6 +601,7 @@ export function emitPostLink(
     ...emitBinaryVerify(n, cfg, exe, exeName, strippedExe),
     ...emitStrippedVerify(n, cfg, strippedExe),
     ...emitDuplicateSymbolCheck(n, cfg, exeName, linkInputs, strippedExe),
+    ...emitSealedPrograms(n, cfg, exeName, strippedExe ?? exe),
   ]);
 
   return { strippedExe, dsym };
@@ -640,9 +642,12 @@ function binaryVerifyTools(cfg: Config): { nm: string; readobj: string; objdump:
  * that relinks it) runs them, without making them inputs of anything.
  */
 export function postLinkChecks(cfg: Config, exeName: string): string[] {
-  return [smokeTestStamp(cfg, exeName), binaryVerifyStamp(cfg, exeName), duplicateSymbolsStamp(cfg, exeName)].filter(
-    (p): p is string => p !== undefined,
-  );
+  return [
+    smokeTestStamp(cfg, exeName),
+    binaryVerifyStamp(cfg, exeName),
+    duplicateSymbolsStamp(cfg, exeName),
+    sealedProgramsStamp(cfg, exeName),
+  ].filter((p): p is string => p !== undefined);
 }
 
 const verifyBinaryPath = resolve(import.meta.dirname, "verify-binary.ts");

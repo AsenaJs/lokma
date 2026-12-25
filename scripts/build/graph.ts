@@ -30,6 +30,7 @@ const ruleVars = {
   rc: [],
   shim_verify: ["spec"],
   smoke_test: [],
+  sealed_programs: [],
   strip: ["stripflags"],
   stripped_verify: ["spec"],
   // codegen.ts
