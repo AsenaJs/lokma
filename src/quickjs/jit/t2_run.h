@@ -306,6 +306,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 }
 
 static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
+static bool t2_is_counted(JSRuntime *rt, const JSShape *shape);
+static void t2_counts(JSRuntime *rt, const JSShape *shape);
 
 /// The largest layout that is copied for nothing.
 #ifndef T2_NAMES_FREE
@@ -313,11 +315,20 @@ static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
 #endif
 
 /// A counted layout is copied when its object gets one more name, and then it is counted anew: an object that is used as a dictionary would be
-/// copied for each name. So a large layout that nobody counts yet is only counted now and then.
-static inline bool t2_has_price(const JSShape *shape) { return shape->prop_count > T2_NAMES_FREE && JS_REF_COUNT(shape) == 1; }
+/// copied for each name. So a large layout that no cache counts yet is only counted now and then. That other objects share it does not make it free:
+/// a cache keeps it when they have all gone on.
+static inline bool t2_has_price(JSRuntime *rt, const JSShape *shape) { return shape->prop_count > T2_NAMES_FREE && !t2_is_counted(rt, shape); }
 
 /// Whether a place, the table or an answer may count a layout, asked right before it does.
-static inline bool t2_may_count(JSRuntime *rt, const JSShape *shape) { return likely(!t2_has_price(shape)) || t2_can_pay(rt, shape->prop_count); }
+static inline bool t2_may_count(JSRuntime *rt, const JSShape *shape)
+{
+    if (likely(!t2_has_price(rt, shape)))
+        return true;
+    if (!t2_can_pay(rt, shape->prop_count))
+        return false;
+    t2_counts(rt, shape);
+    return true;
+}
 
 /// Makes a way the one that its place knows without the table. `holder` is set for whatever depends on a prototype, also for a
 /// property that is added because no prototype has it. With `shape` and `next` it is the step to a new name, and t2_write_named has asked for both.
@@ -601,18 +612,25 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
-            pays = t2_has_price(p->shape);
+            pays = t2_has_price(rt, p->shape);
             if (!pays || t2_can_pay(rt, 2 * p->shape->prop_count)) {
                 old = js_dup_shape(p->shape);
                 js_dup(object);
             }
         }
     }
+    rt->learns_step = old != NULL;
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
+    rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next)))
+        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next))) {
+            if (pays) {
+                t2_counts(rt, old);
+                t2_counts(rt, next);
+            }
             t2_keep_write(rt, ic, old, key, next, 0, atom);
+        }
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
     }
