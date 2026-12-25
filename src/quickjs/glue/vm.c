@@ -2762,6 +2762,27 @@ JSContext *lk_realm_lasting(JSContext *ctx)
     return vm->lasting_realm;
 }
 
+static _Atomic bool vm_has_profiler;
+
+/// Says that the profiler is there. A cut leaves this function out together with it, and what stands in its place does
+/// nothing (`scripts/build/lokma/cut-rules.ts`).
+__attribute__((noinline)) void lk_profiler_use(void)
+{
+    atomic_store_explicit(&vm_has_profiler, true, memory_order_relaxed);
+}
+
+/// `BUN_JSC_useSamplingProfiler` is for whoever starts the program. Without a profiler it says so once, and the program runs.
+static void vm_sample_from_start(JSContext *ctx)
+{
+    lk_profiler_use();
+    if (atomic_load_explicit(&vm_has_profiler, memory_order_relaxed)) {
+        lk_profiler_sample_from_start(ctx, vm_option_samples_directory, vm_option_sample_interval_us);
+        return;
+    }
+    vm_option_samples = false;
+    fputs("warn: BUN_JSC_useSamplingProfiler is ignored by this executable, because the profiler was left out. To keep it, build with --keep=bun:jsc\n", stderr);
+}
+
 JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool eval_mode, uint8_t worker_kind)
 {
     JSRuntime *rt = lk_runtime_create(Bun__getVM());
@@ -2775,7 +2796,7 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     lk_atomics_install(rt);
     JSContext *ctx = vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1, true);
     if (vm_option_samples)
-        lk_profiler_sample_from_start(ctx, vm_option_samples_directory, vm_option_sample_interval_us);
+        vm_sample_from_start(ctx);
     return ctx;
 }
 
