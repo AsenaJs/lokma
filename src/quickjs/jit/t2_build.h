@@ -48,6 +48,14 @@ typedef struct T2Value {
 enum { T2_IS_START = 1, T2_ONE_JUMP = 2, T2_MANY_JUMPS = 254 };
 #define T2_NO_PLACE UINT32_MAX
 
+/// An end behind the function, for jumps that take the answer of their question along: it puts `value` on the stack and goes on at `target`.
+typedef struct T2End {
+    int target;
+    uint32_t place;
+    bool value;
+} T2End;
+enum { T2_MOST_ENDS = 64 };
+
 /// What holds at an instruction on every way that leads there, a bit for each of the first 64 arguments and variables. Both are facts about the
 /// bytecode, so they hold too where the interpreter has run the part before.
 typedef struct T2Facts {
@@ -70,6 +78,8 @@ typedef struct T2Builder {
     uint8_t *starts;
     /// Where the jump that t2_jump_after() has found last leads in the bytecode.
     int was_target;
+    T2End ends[T2_MOST_ENDS];
+    int end_count;
     uint32_t *places;
     T2Facts *facts;
     uint8_t *checked;
@@ -526,9 +536,25 @@ static int t2_way_of_truth(const T2Builder *t, int at, bool truth)
     return -1;
 }
 
+/// `a || b` and `a && b` whose value is wanted: if the first half is `true` or `false` and decides, its value is known at the jump, and nobody has
+/// to write, copy and ask it before. All jumps with the same target and value share one end. Gives the number of the end, counted from the length
+/// of the function on, so that it can stand for a target, or -1 if there are too many.
+static int t2_end_with(T2Builder *t, int target, bool value)
+{
+    int i = 0;
+    while (i < t->end_count && (t->ends[i].target != target || t->ends[i].value != value))
+        i++;
+    if (i == T2_MOST_ENDS)
+        return -1;
+    if (i == t->end_count)
+        t->ends[t->end_count++] = (T2End){ .target = target, .value = value };
+    return t->length + i;
+}
+
 /// If the next instructions turn a truth value around and jump on it, says where to and when. Returns where to go on. The first half of
-/// `a || b` and `a && b` is such a jump too, if the value that it keeps is only asked once more: then it goes where that question leads.
-static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when)
+/// `a || b` and `a && b` is such a jump too. If the value that it keeps is only asked once more, it goes where that question leads. If it is
+/// surely `true` or `false`, which `is_bool` says of the one that is there now, it goes to an end that knows it.
+static int t2_jump_after(T2Builder *t, int next, int at, bool is_bool, int *target, bool *when)
 {
     bool turned = false, keeps;
     for (;; next++) {
@@ -537,6 +563,7 @@ static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when
         if (t->code[next] != OP_lnot)
             break;
         turned = !turned;
+        is_bool = true;
     }
     keeps = t->code[next] == OP_dup;
     if (keeps && (++next >= t->length || t->starts[next]))
@@ -550,9 +577,14 @@ static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when
     next += t2_size_of(t->code + next);
     t->was_target = *target;
     if (keeps) {
-        *target = t2_way_of_truth(t, *target, *when);
-        if (*target < 0 || t->code[next] != OP_drop || t->starts[next] >= T2_ONE_JUMP)
+        int way = t2_way_of_truth(t, *target, *when);
+        if (t->code[next] != OP_drop || t->starts[next] >= T2_ONE_JUMP)
             return -1;
+        if (way < 0 && is_bool && *target > next)
+            t->was_target = way = t2_end_with(t, *target, *when);
+        if (way < 0)
+            return -1;
+        *target = way;
         next++;
     }
     *when ^= turned;
@@ -690,7 +722,7 @@ static int t2_question(T2Builder *t, int current, int next, uint64_t jumps, uint
     bool owns, when;
     int32_t a = t2_operand(t, at, &owns);
     uint32_t x = owns ? T2_X_OWNS_A : 0;
-    int after = t2_jump_after(t, next, current, &target, &when);
+    int after = t2_jump_after(t, next, current, next != current, &target, &when);
     t->depth--;
     t2_own_all(t, t->depth);
     if (after >= 0) {
@@ -710,7 +742,7 @@ static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool neg
     bool owns_a, owns_b = false, when;
     int32_t a = t2_operand(t, at, &owns_a), b;
     T2Value *right = &t->stack[at + 1];
-    int after = t2_jump_after(t, next, -1, &target, &when);
+    int after = t2_jump_after(t, next, -1, true, &target, &when);
     bool is_number = after >= 0 && right->kind == T2_IMMEDIATE && right->tag == JS_TAG_INT;
     b = is_number ? right->value : t2_operand(t, at + 1, &owns_b);
     uint32_t flags = (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0) | (is_number ? T2_X_NUMBER_B : 0);
@@ -904,7 +936,7 @@ static int t2_question_of_two(T2Builder *t, int next, const uint64_t ops[3], con
 {
     int at = t->depth - 2, target;
     bool owns_a, owns_b, when;
-    int after = t2_jump_after(t, next, -1, &target, &when);
+    int after = t2_jump_after(t, next, -1, true, &target, &when);
     int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
     uint32_t owns = (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0);
     t->depth = at;
@@ -1055,7 +1087,7 @@ static int t2_instruction(T2Builder *t, int at)
             t2_put(t, t2_variable_of(t, t->code + next));
             return after;
         }
-        if (t2_jump_after(t, at, at, &target, &when) >= 0)
+        if (t2_jump_after(t, at, at, false, &target, &when) >= 0)
             return t2_question(t, at, at, OP_WORD(jtrue), OP_WORD(jntrue), 0, 0, NULL);
         if (v.kind == T2_IN_PLACE) {
             t2_emit(t, OP_WORD(dup), STACK_AT(t->depth - 1), 0, STACK_AT(t->depth), 0, NULL);
@@ -1073,7 +1105,22 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_mul: t2_binary(t, OP_WORD(mul_ss), OP_WORD(mul_si), pc); break;
     case OP_div: t2_binary(t, OP_WORD(div_ss), OP_WORD(div_si), pc); break;
     case OP_mod: t2_binary(t, OP_WORD(mod_ss), OP_WORD(mod_si), pc); break;
-    case OP_and: t2_binary(t, OP_WORD(and_ss), OP_WORD(and_si), pc); break;
+    case OP_and: {
+        int left = t->depth - 2, target, after = -1;
+        T2Value right = t->stack[left + 1];
+        bool owns, when;
+        if (right.kind == T2_IMMEDIATE && right.tag == JS_TAG_INT)
+            after = t2_jump_after(t, next, -1, false, &target, &when);
+        if (after >= 0) {
+            int32_t a = t2_operand(t, left, &owns);
+            t->depth = left;
+            t2_place_all(t);
+            t2_jump_if(t, OP_WORD(jand_si), OP_WORD(jnand_si), when, a, right.value, t2_exit_at(t, left) | (owns ? T2_X_OWNS_A : 0), pc + 1, target, after);
+            return after;
+        }
+        t2_binary(t, OP_WORD(and_ss), OP_WORD(and_si), pc);
+        break;
+    }
     case OP_or: t2_binary(t, OP_WORD(or_ss), OP_WORD(or_si), pc); break;
     case OP_xor: t2_binary(t, OP_WORD(xor_ss), OP_WORD(xor_si), pc); break;
     case OP_shl: t2_binary(t, OP_WORD(shl_ss), OP_WORD(shl_si), pc); break;
@@ -1130,7 +1177,7 @@ static int t2_instruction(T2Builder *t, int at)
             *v = (T2Value){ .kind = T2_IMMEDIATE, .tag = JS_TAG_BOOL, .value = !v->value };
             break;
         }
-        if (t2_jump_after(t, at, at, &target, &when) >= 0)
+        if (t2_jump_after(t, at, at, false, &target, &when) >= 0)
             return t2_question(t, at, at, OP_WORD(jtrue), OP_WORD(jntrue), 0, 0, NULL);
         return t2_question(t, at, next, 0, 0, OP_WORD(isnt_true), 0, NULL);
     }
@@ -1244,7 +1291,7 @@ static int t2_instruction(T2Builder *t, int at)
         int32_t top = STACK_AT(t->depth);
         int target;
         bool when;
-        int after = t2_jump_after(t, next, -1, &target, &when);
+        int after = t2_jump_after(t, next, -1, false, &target, &when);
         if (after >= 0) {
             t2_place_all(t);
             uint32_t x = t2_exit_at(t, t->depth);
@@ -1461,6 +1508,12 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         falls = !t2_ends_block(t->code[last]);
         at = next;
     }
+    for (int i = 0; i < t->end_count; i++) {
+        T2End *end = &t->ends[i];
+        end->place = t->word_count;
+        t2_emit(t, OP_WORD(imm), end->value, JS_TAG_BOOL, STACK_AT(t->level[end->target] - 1), 0, NULL);
+        t2_emit_jump(t, OP_WORD(goto), 0, 0, 0, NULL, end->target);
+    }
     if (t->failed || !t->word_count)
         goto done;
     t2_emit(t, OP_WORD(leave), STACK_AT(0), 0, 0, 0, t->code);
@@ -1485,7 +1538,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         goto done;
     }
     for (uint32_t i = 0; i < t->jump_count; i++) {
-        uint32_t from = t->jumps[i][0], to = t->places[t->jumps[i][1]];
+        uint32_t from = t->jumps[i][0], target = t->jumps[i][1], to = target < (uint32_t)n ? t->places[target] : t->ends[target - n].place;
         assert(to != T2_NO_PLACE);
         t->words[from + 2] = (t->words[from + 2] & ~0xffffffffull) | (uint32_t)(int32_t)(((int64_t)to - from) * 8);
     }
