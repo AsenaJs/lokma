@@ -139,6 +139,16 @@ pub(crate) fn refuse_ipc_without_channel(global: &JSGlobalObject) -> JsResult<()
     )))
 }
 
+/// Whether the `tls` of a server of `node:http` has a `secureContext`, as `SecureContext::ctx_from_options` asks, which is gone
+/// with TLS. Throws if there is one and TLS is not.
+pub(crate) fn has_secure_context(global: &JSGlobalObject, tls: JSValue) -> JsResult<bool> {
+    if !tls.is_object() || tls.get_truthy(global, "secureContext")?.is_none() {
+        return Ok(false);
+    }
+    PartOfOptions::Tls.throw_if_left_out(global)?;
+    Ok(true)
+}
+
 /// A part that an option can ask for whose name or value comes out of data, so that the build does not see it.
 #[derive(Clone, Copy)]
 pub(crate) enum PartOfOptions {

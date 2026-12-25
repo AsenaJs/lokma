@@ -23,6 +23,6 @@ installer-from-outside	b93.ts	installs.ts	-	error	P3	--compile-exec-argv=--no-wa
 result-of-a-check-from-outside	b93.ts	checked.ts	33	same	P3	--compile-exec-argv=--no-warnings
 preload-in-the-options	b93.ts	-	41	refused	P2	--compile-exec-argv=--preload=./b67.ts
 installer-in-the-options	b93.ts	-	-	refused	P3	--compile-exec-argv=--install=force
-browser-in-a-named-bunfig	b93.ts	styled.ts	109	red:same	P2	--compile-exec-argv=--config=b.toml
-build-by-a-file-from-disk	c02.js	macros.ts	49	red:error	P2	--keep=build:transpiler
+browser-in-a-named-bunfig	b93.ts	styled.ts	109	same	P2	--compile-exec-argv=--config=b.toml
+build-by-a-file-from-disk	c02.js	macros.ts	49	error	P2	--keep=build:transpiler
 build-that-is-kept	b93.ts	-	49	refused	P2	--keep=Bun.build

@@ -1261,7 +1261,6 @@ impl ServerConfig {
             .get_truthy(global, "tls")?
             .filter(|tls| !tls.is_falsey())
         {
-            crate::removed_feature::PartOfOptions::Tls.throw_if_left_out(global)?;
             if tls.js_type().is_array() {
                 let mut value_iter = tls.array_iterator(global)?;
                 while let Some(item) = value_iter.next()? {
@@ -1283,6 +1282,7 @@ impl ServerConfig {
                     server_names.push(ssl_config);
                 }
             } else if args.is_node_http_server
+                && crate::removed_feature::has_secure_context(global, tls)?
                 && let Some(ctx) = SecureContext::ctx_from_options(global, tls)?
             {
                 // Only node:http passes a `secureContext`, so no other server reads the key.
