@@ -5,6 +5,8 @@ use bun_exe_format::image::{AddressRange, ExecutableFormat};
 use bun_options_types::trim::TrimRequest;
 use bun_removable_features::{Feature, FeatureSet, Removal, RuntimeRequirement, TrimFeature};
 
+use crate::languages::KeptLanguages;
+
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct WitnessIndex(pub u32);
 
@@ -367,6 +369,8 @@ pub struct TrimPlan {
     pub(crate) icu_packages: Vec<PlannedIcuPackage>,
     pub(crate) keeps_table: bool,
     pub(crate) unrequested: UnrequestedCut,
+    /// All of them without it.
+    pub(crate) kept_languages: Option<KeptLanguages>,
 }
 
 /// What the same executable loses if nobody asks to trim it. `apply` only counts its bytes.
@@ -387,7 +391,12 @@ impl TrimPlan {
             icu_packages: Vec::new(),
             keeps_table: false,
             unrequested: UnrequestedCut::Nothing,
+            kept_languages: None,
         }
+    }
+
+    pub fn keep_languages_only(&mut self, kept: KeptLanguages) {
+        self.kept_languages = Some(kept);
     }
 
     pub fn set_unrequested_cut(&mut self, unrequested: UnrequestedCut) {
@@ -407,7 +416,7 @@ impl TrimPlan {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.decision.unused.is_empty() && self.icu_packages.is_empty()
+        self.decision.unused.is_empty() && self.icu_packages.is_empty() && self.kept_languages.is_none()
     }
 }
 

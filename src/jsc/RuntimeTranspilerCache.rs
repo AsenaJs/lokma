@@ -593,9 +593,9 @@ impl RuntimeTranspilerCache {
             static CACHE_DIR: OnceCell<Option<Path>> = const { OnceCell::new() };
         }
         const SUFFIX: &[u8] = if bun_core::env::IS_DEBUG {
-            b".debug.pile"
+            b".lokma.debug.pile"
         } else {
-            b".pile"
+            b".lokma.pile"
         };
 
         if IS_DISABLED.load(Ordering::Relaxed) {

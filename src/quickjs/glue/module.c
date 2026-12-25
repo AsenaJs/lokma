@@ -111,6 +111,7 @@ void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *ctx, cons
 bool Bun__isESModuleByExtensionOrPackageType(JSContext *ctx, const BunString *path);
 void *Bun__transpileFile(void *bun_vm, JSContext *ctx, const BunString *specifier, const BunString *referrer, const BunString *type, ModuleSourceResult *result, bool allow_promise, bool is_commonjs_require, uint8_t force_loader, LkValue module_loader);
 bool Bun__transpileVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *referrer, const EncodedSlice *source, uint8_t loader, ModuleSourceResult *result);
+bool Lokma__throwIfTestModuleIsUnnamed(JSContext *ctx);
 bool Bun__fetchBuiltinModule(void *bun_vm, JSContext *ctx, const BunString *specifier, bool is_commonjs_require, ModuleSourceResult *result);
 uint8_t Bun__getDefaultLoader(JSContext *ctx, const BunString *specifier, const BunString *type);
 void ResolvedSource__freeBytecode(uint8_t *bytecode);
@@ -7906,7 +7907,7 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
             else if (module_has_suffix(&view, path_length, ".node"))
                 exports = module_require_addon(ctx, state, id, path_length, parent);
             else if (module_is_text(&view, "bun:test"))
-                exports = lk_test_module(ctx, parent_filename);
+                exports = Lokma__throwIfTestModuleIsUnnamed(ctx) ? JS_EXCEPTION : lk_test_module(ctx, parent_filename);
             else
                 exports = module_require_new(ctx, state, id, parent, parent_filename, options);
         }
