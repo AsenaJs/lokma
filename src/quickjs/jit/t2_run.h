@@ -130,6 +130,19 @@ static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *f
     return 0;
 }
 
+/// Whether `x & b` is not 0 when `x` is no whole number, or -1 if there is an exception.
+static no_inline int t2_and_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc)
+{
+    JSValue pair[2];
+
+    sf->cur_pc = (uint8_t *)pc;
+    pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
+    pair[1] = js_int32(b);
+    if (t2_operator(ctx, pair + 2, OP_and))
+        return -1;
+    return JS_VALUE_GET_INT(pair[0]) != 0;
+}
+
 /// A test counts here which way a call took, and how often `===` was left to C.
 #ifndef T2_TAKES
 #define T2_TAKES(way)
