@@ -809,6 +809,21 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
 }
 
+static no_inline void t2_close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+{
+    close_var_refs(rt, sf);
+    js_assert_var_refs_closed(sf);
+}
+
+/// Ends a call that can have declared functions which still wait (js_leave_with_closures), with `ret` for a result.
+static no_inline JSValue t2_leave_waiting(JSRuntime *rt, JSStackFrame *sf, JSValue *at, JSValue *end, JSValue ret)
+{
+    if (likely(!js_leave_with_closures(rt, sf, at, end)))
+        return ret;
+    JS_FreeValueRT(rt, ret);
+    return JS_EXCEPTION;
+}
+
 typedef uint64_t T2Half __attribute__((may_alias));
 
 /// A value goes in two halves, as the machine code writes and reads it. One read of 16 bytes behind two writes of 8 has to wait until both
@@ -899,7 +914,6 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     sf->var_buf = fp + arg_count;
     sf->var_refs = (JSVarRef **)(fp + held + room);
     sf->var_ref_count = b->var_ref_count;
-    sf->can_wait = b->can_wait;
     if (unlikely(b->var_ref_count != 0)) {
         #pragma clang loop unroll(disable) vectorize(disable)
         for (i = 0; i < b->var_ref_count; i++)
@@ -919,16 +933,18 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         JS_REF_COUNT_INC(p);
     ret = t2_go(code, code->start, fp, ctx, sf);
     if (likely(!JS_IsException(ret))) {
-        if (unlikely(b->var_ref_count != 0) && js_has_captured(sf)) {
-            if (unlikely(js_leave_with_closures(rt, sf, fp + (borrowed ? arg_count : 0), fp + held))) {
-                JS_FreeValue(ctx, ret);
-                ret = JS_EXCEPTION;
+        i = borrowed ? arg_count : 0;
+        if (unlikely(b->var_ref_count != 0)) {
+            if (unlikely(b->can_wait)) {
+                ret = t2_leave_waiting(rt, sf, fp + i, fp + held, ret);
+                i = held;
+            } else {
+                t2_close_var_refs(rt, sf);
             }
-        } else {
-            #pragma clang loop unroll(disable) vectorize(disable)
-            for (i = borrowed ? arg_count : 0; i < held; i++)
-                JS_FreeValue(ctx, fp[i]);
         }
+        #pragma clang loop unroll(disable) vectorize(disable)
+        for (; i < held; i++)
+            JS_FreeValue(ctx, fp[i]);
         rt->current_stack_frame = sf->prev_frame;
     } else {
         ret = t2_call_unwind(caller_ctx, sf, flags, borrowed, given);
@@ -1220,7 +1236,7 @@ static bool t2_is_never_written(const JSFunctionBytecode *b, int index);
 static no_inline JSValue t2_make_called(JSContext *ctx, JSValueConst mark)
 {
     JSStackFrame *sf = ctx->rt->current_stack_frame;
-    const JSFunctionBytecode *b = t2_code_of(sf);
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
 
     if (!js_is_late(mark))
         return JS_ThrowReferenceErrorUninitialized(ctx, JS_ATOM_NULL);
@@ -1330,15 +1346,22 @@ static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *c
     rt = sf->t2_caller->rt;
     if (unlikely(JS_IsException(ret)))
         return t2_call_unwind(sf->t2_caller, sf, 0, false, sf->t2_argc);
+    if (!is_small) {
+        #pragma clang loop unroll(disable) vectorize(disable)
+        for (int i = 0; i < sf->var_ref_count; i++) {
+            if (unlikely(sf->var_refs[i] != NULL)) {
+                if (likely(!sf->can_wait)) {
+                    t2_close_var_refs(rt, sf);
+                    break;
+                }
+                ret = t2_leave_waiting(rt, sf, sf->arg_buf, sf->arg_buf + t2_code_of(sf)->t2->held, ret);
+                rt->current_stack_frame = sf->prev_frame;
+                return ret;
+            }
+        }
+    }
     at = sf->arg_buf;
     end = at + t2_code_of(sf)->t2->held;
-    if (!is_small && unlikely(js_has_captured(sf))) {
-        if (unlikely(js_leave_with_closures(rt, sf, at, end))) {
-            JS_FreeValueRT(rt, ret);
-            ret = JS_EXCEPTION;
-        }
-        at = end;
-    }
     #pragma clang loop unroll(disable) vectorize(disable)
     for (; at < end; at++)
         JS_FreeValueRT(rt, *at);

@@ -170,7 +170,24 @@ static void no_memory_for_a_function(void)
     JS_FreeValue(ctx, global);
 }
 
-/// The bytecode is written and read again, and still knows which functions wait and that their variables may be written to.
+/// How many functions stand among the constants of `value`, at any depth, or -1 if one of them does not know the function around it.
+static int functions_inside(JSValueConst value)
+{
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_FUNCTION_BYTECODE)
+        return 0;
+    JSFunctionBytecode *b = JS_VALUE_GET_PTR(value);
+    int count = 0;
+    for (int i = 0; i < b->cpool_count; i++) {
+        int inside = functions_inside(b->cpool[i]);
+        if (inside < 0 || (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE && ((JSFunctionBytecode *)JS_VALUE_GET_PTR(b->cpool[i]))->maker != b))
+            return -1;
+        count += inside + (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE);
+    }
+    return count;
+}
+
+/// The bytecode is written and read again, and still knows which functions wait, that their variables may be written to, and which function is around
+/// which.
 static void after_writing_and_reading(void)
 {
     static char code[4096];
@@ -182,11 +199,14 @@ static void after_writing_and_reading(void)
         JSValue compiled = JS_Eval(ctx, code, strlen(code), "written.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
         size_t size;
         uint8_t *bytes = JS_WriteObject(ctx, &size, compiled, JS_WRITE_OBJ_BYTECODE);
+        int count = functions_inside(compiled);
+        CHECK(count > 0);
         JS_FreeValue(ctx, compiled);
         CHECK(bytes != NULL);
         JSValue read = JS_ReadObject(ctx, bytes, size, JS_READ_OBJ_BYTECODE);
         js_free(ctx, bytes);
         CHECK(!JS_IsException(read));
+        CHECK(functions_inside(read) == count);
         JS_FreeValue(ctx, JS_EvalFunction(ctx, read));
         bool is_right = holds("right");
         CHECK(is_right);

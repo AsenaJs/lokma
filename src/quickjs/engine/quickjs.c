@@ -546,7 +546,7 @@ typedef struct JSStackFrame {
     uint32_t arg_count;
     bool is_strict_mode;
     bool is_constructor; /* true if invoked as a constructor (new) */
-    /// As in the bytecode. Not set in a coroutine.
+    /// As in the bytecode, for a call from machine code to machine code.
     bool can_wait;
     /* only used in generators. Current stack pointer value. NULL if
        the function is running. */
@@ -1094,8 +1094,7 @@ typedef struct JSFunctionBytecode {
     struct T2Code *t2;
     uint32_t t2_calls;
     uint32_t t2_loops;
-    /// The function around this one, as long as it is there. Not counted. For code out of an `eval` it can be another one that is gone, so it is only
-    /// followed from a captured variable of the kind JS_VAR_LATE: where an `eval` is in sight there is none.
+    /// The function around this one, which has it among its constants, as long as it is there. Not counted. NULL for code out of an `eval`.
     struct JSFunctionBytecode *maker;
 } JSFunctionBytecode;
 
@@ -20403,13 +20402,6 @@ static inline JSVarRef **js_var_refs_inside(JSObject *p)
     return (JSVarRef **)((uint8_t *)p + JS_PROPS_AT + 2 * sizeof(JSProperty));
 }
 
-/// The code of the function whose frame makes another one. Code out of an `eval` can be made below a function of the engine, which has none.
-static inline JSFunctionBytecode *js_maker_of(const JSStackFrame *sf)
-{
-    return JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT && js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id)
-        ? JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode : NULL;
-}
-
 static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
                            JSFunctionBytecode *b,
                            JSVarRef **cur_var_refs,
@@ -20425,8 +20417,6 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
     p->u.func.var_refs = NULL;
     if (b->closure_var_count) {
         JSFunctionBytecode *outer = sf ? JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode : NULL;
-        if (unlikely(!b->maker) && sf)
-            b->maker = js_maker_of(sf);
         if (p->var_refs_inside) {
             var_refs = js_var_refs_inside(p);
             memset(var_refs, 0, sizeof(var_refs[0]) * b->closure_var_count);
@@ -20767,16 +20757,6 @@ static inline void js_assert_var_refs_closed(const JSStackFrame *sf)
 #endif
 }
 
-/// Whether a call has made a function that refers to one of its variables. Most calls that could have, have not.
-static inline bool js_has_captured(const JSStackFrame *sf)
-{
-    #pragma clang loop unroll(disable) vectorize(disable)
-    for (int i = 0; i < sf->var_ref_count; i++)
-        if (sf->var_refs[i])
-            return true;
-    return false;
-}
-
 /// The function of a script that a value is, if it refers to captured variables. One whose making ran out of memory has none yet.
 static inline JSObject *js_closure_in(JSValueConst v)
 {
@@ -20868,7 +20848,7 @@ static no_inline int js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSV
     int ret = 0;
 
     #pragma clang loop unroll(disable) vectorize(disable)
-    for (int i = 0; sf->can_wait && i < sf->var_ref_count && !waits; i++)
+    for (int i = 0; i < sf->var_ref_count && !waits; i++)
         waits = js_is_waited_for(sf->var_refs[i]);
     if (waits && js_is_left_alone(rt, sf, at, end)) {
         for (JSValue *v = at; v < end; v++) {
@@ -21277,7 +21257,6 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     stack_buf = var_buf + b->var_count;
     sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size + T2_ROOM);
     sf->var_ref_count = b->var_ref_count;
-    sf->can_wait = b->can_wait;
     for(i = 0; i < b->var_ref_count; i++)
         sf->var_refs[i] = NULL;
     /* ordinary C-stack frame: not owned by a coroutine GC object */
@@ -24247,17 +24226,22 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         sf->cur_sp = sp;
     } else {
     done:
-        if (unlikely(sf->var_ref_count != 0) && js_has_captured(sf)) {
+        if (unlikely(sf->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
-            if (unlikely(js_leave_with_closures(rt, sf, local_buf, sp))) {
-                JS_FreeValue(ctx, ret_val);
-                ret_val = JS_EXCEPTION;
+            if (unlikely(b->can_wait)) {
+                if (unlikely(js_leave_with_closures(rt, sf, local_buf, sp))) {
+                    JS_FreeValue(ctx, ret_val);
+                    ret_val = JS_EXCEPTION;
+                }
+                sp = local_buf;
+            } else {
+                close_var_refs(rt, sf);
+                js_assert_var_refs_closed(sf);
             }
-        } else {
-            /* free the local variables and stack */
-            for(pval = local_buf; pval < sp; pval++) {
-                JS_FreeValue(ctx, *pval);
-            }
+        }
+        /* free the local variables and stack */
+        for(pval = local_buf; pval < sp; pval++) {
+            JS_FreeValue(ctx, *pval);
         }
     }
     rt->current_stack_frame = sf->prev_frame;
@@ -43555,6 +43539,13 @@ static void js_let_functions_wait(JSFunctionDef *fd)
     }
 }
 
+/// `constant` is one of `maker`: if it is a function, that one makes it.
+static inline void js_note_maker(JSValueConst constant, JSFunctionBytecode *maker)
+{
+    if (JS_VALUE_GET_TAG(constant) == JS_TAG_FUNCTION_BYTECODE)
+        ((JSFunctionBytecode *)JS_VALUE_GET_PTR(constant))->maker = maker;
+}
+
 static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 {
     JSValue func_obj;
@@ -43708,6 +43699,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     if (b->cpool_count) {
         b->cpool = (void *)((uint8_t*)b + cpool_offset);
         memcpy(b->cpool, fd->cpool, b->cpool_count * sizeof(*b->cpool));
+        for (int i = 0; i < b->cpool_count; i++)
+            js_note_maker(b->cpool[i], b);
     }
     js_free(ctx, fd->cpool);
     fd->cpool = NULL;
@@ -46765,6 +46758,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
             if (JS_IsException(val))
                 goto fail;
             b->cpool[i] = val;
+            js_note_maker(val, b);
         }
         bc_read_trace(s, "}\n");
     }
