@@ -554,37 +554,38 @@ static bool t2_comes_again(JSRuntime *rt, const JSShape *shape, const void *key)
 /// else: to learn a single step in the middle costs each object that is made the same way a comparison to get there and a copy to go on. So what is
 /// known grows at its end only. When the steps that go at once are used up each object teaches one there, which costs it one copy more than to go on
 /// alone, and T2_STEPS_A_TURN if the last one wanted the same name. That ends early if others have come to the same layout, because objects that grow in
-/// turn would copy it for each name. A chain that would fill half of the table does not get longer.
+/// turn would copy it for each name. For the same reason a step that costs nothing is not kept if others have the next layout already and no cache has
+/// counted it: they grow in turn, and the first of them would copy it at its next name. A chain that would fill half of the table does not get longer.
 #define T2_STEPS_A_TURN 16
-static bool t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays)
+static int t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays)
 {
     T2LookState *state = t2_look_state(rt);
     bool again;
 
     if (likely(shape->prop_count < T2_NAMES_FREE))
-        return true;
+        return T2_PAID_STEP;
     if (pays && JS_REF_COUNT(shape) == 1)
-        return false;
+        return T2_NO_STEP;
     again = t2_comes_again(rt, shape, key);
     if (pays && !(again && shape->prop_count < T2_LOOKUPS / 2))
-        return t2_can_pay(rt, 2 * shape->prop_count);
+        return t2_can_pay(rt, 2 * shape->prop_count) ? T2_PAID_STEP : T2_NO_STEP;
     if (state->end == shape) {
         if (state->steps_left && state->end_counts == JS_REF_COUNT(shape)) {
             state->steps_left--;
-            return true;
+            return T2_FREE_STEP;
         }
         state->end = NULL;
-        return t2_can_pay(rt, shape->prop_count + 1);
+        return t2_can_pay(rt, shape->prop_count + 1) ? T2_PAID_STEP : T2_NO_STEP;
     }
     if (t2_can_pay(rt, shape->prop_count + 1))
-        return true;
+        return T2_PAID_STEP;
     state->steps_left = again ? T2_STEPS_A_TURN - 1 : 0;
-    return shape->prop_count < T2_LOOKUPS / 2;
+    return shape->prop_count < T2_LOOKUPS / 2 ? T2_FREE_STEP : T2_NO_STEP;
 }
 static void t2_has_stepped(JSRuntime *rt, const JSShape *shape)
 {
     t2_look_state(rt)->end = shape;
-    t2_look_state(rt)->end_counts = JS_REF_COUNT(shape);
+    t2_look_state(rt)->end_counts = shape ? JS_REF_COUNT(shape) : 0;
 }
 
 /// Large layouts of so many names together are counted at once between two full collections. That is enough for a program whose large objects stay as

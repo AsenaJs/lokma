@@ -87,6 +87,38 @@ static void changed_rows_do_not_share_a_place(void)
     CHECK(longest_place() < LONGEST && table_is_right());
 }
 
+/// Whether a shape stands in the table under the hash of its prototype, its names and their flags. Others may have the hash of an earlier time.
+static bool has_its_own_hash(const JSShape *sh)
+{
+    uint32_t h = shape_initial_hash(sh->proto);
+    for (int i = 0; i < sh->prop_count; i++)
+        h = shape_hash(rt, h, get_shape_prop(sh)[i].atom, get_shape_prop(sh)[i].flags);
+    return sh->is_hashed && sh->hash == h;
+}
+
+/// Rows of one shape that all lost the same names, so that all left the table with one hash, and got one name each that no other has. No two of them are equal, so
+/// each comes back with a shape of its own. It is exactly half of the names: then the shape has been made smaller and has no gaps, and one with gaps does
+/// not come back. Under the hash of the time when they left all of them would stand in one place.
+static void different_rows_do_not_share_a_place(void)
+{
+    begin();
+    js("globalThis.model = make(400); globalThis.rows = Array.from({ length: ROWS }, (_, i) => { const row = { ...model }; for (let k = 0; k < 200; k++) delete row['s' + k]; row['own' + i] = i; return row; }); globalThis.made = rows.map(row => ({ ...row })); undefined");
+    CHECK(!JS_HasException(ctx));
+    int longest = longest_place(), wrong = 0;
+    for (int i = 0; i < ROWS; i++) {
+        char code[40];
+        snprintf(code, sizeof code, "rows[%d]", i);
+        wrong += !has_its_own_hash(shape_of(code));
+    }
+    CHECK(longest < LONGEST && wrong == 0 && table_is_right());
+    if (longest >= LONGEST || wrong)
+        printf("     %d shapes in one place, %d under another hash than their own\n", longest, wrong);
+    CHECK(shape_of("rows[0]") != shape_of("rows[1]") && shape_of("rows[0]") == shape_of("made[0]"));
+    CHECK(holds("rows.every((row, i) => { const names = Object.keys(made[i]); return names.length === 201 && names[0] === 's200' && names[200] === 'own' + i && made[i]['own' + i] === i && row.s399 === 399; })"));
+    js("for (const k of ['rows', 'made', 'model']) delete globalThis[k]; undefined");
+    CHECK(longest_place() < LONGEST && table_is_right());
+}
+
 /// Rows that went on alone with the same names share one shape again once each has been copied, and are still objects of their own.
 static void equal_ones_share_again(void)
 {
@@ -121,6 +153,7 @@ static void where_the_shape_is_looked_at(void)
 
 RUN_TESTS(
     { "changed rows do not share a place", changed_rows_do_not_share_a_place },
+    { "different rows do not share a place", different_rows_do_not_share_a_place },
     { "equal ones share again", equal_ones_share_again },
     { "where the shape is looked at", where_the_shape_is_looked_at }
 )

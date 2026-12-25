@@ -21,9 +21,9 @@ static JSValue look(JSContext *of, JSValueConst self, int argc, JSValueConst *ar
 /// Objects that get the same names in turn. As long as they have few properties each new name may copy the others, behind that none does.
 #ifdef FORCE_GC_AT_MALLOC
 /// With a collection at every allocation there are few names, or it takes ten minutes.
-enum { NAMES = 300, ROWS = 10, COLUMNS = 300, TURNS = 10 };
+enum { NAMES = 300, ROWS = 10, COLUMNS = 300, TURNS = 10, WORDS = 200, SETS = 2 };
 #else
-enum { NAMES = 6000, ROWS = 200, COLUMNS = 1100, TURNS = 100 };
+enum { NAMES = 6000, ROWS = 200, COLUMNS = 1100, TURNS = 100, WORDS = 600, SETS = 8 };
 #endif
 static void a_new_name_copies_no_others(void)
 {
@@ -81,6 +81,36 @@ static void several_names_in_each_turn_copy_no_others(void)
     t2_enabled = false;
 #endif
     js("delete globalThis.all; delete globalThis.put; undefined");
+}
+
+/// Two objects that get the same new names in one loop, as who sums and counts by word does, with other words in each round. The second one always wants
+/// what the first one has just got. The caches do not learn that for nothing, or the first one copies what they have counted at each of its next names.
+static void who_sums_and_counts_copies_no_others(void)
+{
+    static char code[1024];
+    for (int jit = 0; jit < 2; jit++) {
+#ifdef LOKMA_JIT
+        t2_enabled = jit;
+        t2_calls_before = 1;
+#endif
+        snprintf(code, sizeof code,
+                 "globalThis.sets = Array.from({ length: %d }, (_, s) => Array.from({ length: %d }, (_, i) => 'w' + s + '_' + i));"
+                 "globalThis.run = (words, sum, count, looks) => { for (const k of words) { sum[k] = (sum[k] ?? 0) + 2; count[k] = (count[k] ?? 0) + 1; if (looks) look(sum); } return Object.keys(sum).join() === words.join() && words.every(k => sum[k] === 2 && count[k] === 1); };"
+                 "globalThis.right = [1, 2, 3].every(() => sets.every(words => run(words, {}, {}, false))); undefined",
+                 SETS, WORDS);
+        js(code);
+        copied = 0;
+        last = NULL;
+        js("right &&= sets.every(words => run(words, {}, {}, true)); undefined");
+        CHECK(copied < SETS * 40000);
+        if (copied >= SETS * 40000)
+            printf("     sum and count: %llu names copied\n", (unsigned long long)copied);
+        CHECK(holds("right"));
+    }
+#ifdef LOKMA_JIT
+    t2_enabled = false;
+#endif
+    js("for (const k of ['sets', 'run', 'right']) delete globalThis[k]; undefined");
 }
 
 static JSShape *shape_of(const char *name)
@@ -309,6 +339,7 @@ static void a_large_one_is_an_object_like_others(void)
 RUN_TESTS(
     { "a new name copies no others", a_new_name_copies_no_others },
     { "several names in each turn copy no others", several_names_in_each_turn_copy_no_others },
+    { "who sums and counts copies no others", who_sums_and_counts_copies_no_others },
     { "rows share", rows_share },
     { "a wide row leaves the known steps seldom", a_wide_row_leaves_the_known_steps_seldom },
     { "copies share", copies_share },

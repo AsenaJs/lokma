@@ -293,7 +293,9 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 }
 
 static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
-static bool t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays);
+/// What t2_may_step says to a step. One that costs nothing is only kept if it leads to a layout that is new or that a cache has counted.
+enum { T2_NO_STEP, T2_FREE_STEP, T2_PAID_STEP };
+static int t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays);
 static void t2_has_stepped(JSRuntime *rt, const JSShape *shape);
 static bool t2_is_counted(JSRuntime *rt, const JSShape *shape);
 static void t2_counts(JSRuntime *rt, const JSShape *shape);
@@ -578,7 +580,7 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
 /// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes, and t2_may_step is asked once for both.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
 {
-    int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, ret;
+    int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, step = T2_NO_STEP, ret;
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
@@ -603,7 +605,8 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
             pays = t2_has_price(rt, p->shape);
-            if (t2_may_step(rt, p->shape, key, pays)) {
+            step = t2_may_step(rt, p->shape, key, pays);
+            if (step != T2_NO_STEP) {
                 old = js_dup_shape(p->shape);
                 js_dup(object);
             }
@@ -614,14 +617,15 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E)) {
+        bool is_others = step == T2_FREE_STEP && JS_REF_COUNT(next) != 1 && !t2_is_counted(rt, next);
+        if (ret >= 0 && !is_others && t2_leads_to(old, next, atom, JS_PROP_C_W_E)) {
             if (pays)
                 t2_counts(rt, old);
             if (t2_has_price(rt, next))
                 t2_counts(rt, next);
             t2_keep_write(rt, ic, old, key, next, 0, atom);
         }
-        t2_has_stepped(rt, next);
+        t2_has_stepped(rt, is_others ? NULL : next);
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
     }
