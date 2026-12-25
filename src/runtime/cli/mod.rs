@@ -1204,6 +1204,7 @@ pub(crate) mod command {
         graph: &'static bun_standalone_graph::Graph,
         uninit: UninitContext<'_>,
     ) -> CmdResult {
+        super::lokma_start::end_refused_fork(graph);
         #[cfg(bun_hardened)]
         if bun_resolver::StandaloneModuleGraph::compiled_program(graph).is_some() {
             bun_jsc::compiled_program::deny_write_execute_memory();

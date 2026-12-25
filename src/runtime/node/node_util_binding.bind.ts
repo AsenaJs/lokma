@@ -28,8 +28,6 @@ export const ForkInExecutable = b.dictionary(
 export const moduleToForkInExecutable = b.fn({
   args: { path: b.string.utf8, cwd: b.string.utf8.optional, hasBeBun: b.bool },
   returns: ForkInExecutable.optional,
-  capability: "js",
-  throws: true,
 });
 
 export const extractedSplitNewLinesFastPathStringsOnly = b.fn({

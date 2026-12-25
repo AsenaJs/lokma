@@ -3,15 +3,14 @@ use std::borrow::Cow;
 use bun_bundler::options::bundle_options_defaults::MODULE_EXTENSION_ORDER;
 use bun_core::strings::EncodingNonAscii;
 use bun_core::{String as BunString, StringView, strings};
-use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal};
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{JSValue, JsResult, bun_string_jsc};
+use bun_jsc::{JSValue, bun_string_jsc};
 use bun_paths::Path;
 use bun_removable_features::{Feature, is_removed};
 use bun_resolver::StandaloneModuleGraph as _;
 use bun_resolver::compiled_program::{FILE_IN_PLACE_OF_EXECUTABLE, ProgramFileStart};
 use bun_resolver::resolver::rewritten_file_extensions;
-use bun_standalone_graph::lokma_own_sources::Fork;
 use bun_sys::UV_E;
 
 use crate::cli::run_compiled::PROGRAM_FILE_FLAG;
@@ -98,11 +97,10 @@ fn exists_with_script_extension(path: &[u8]) -> bool {
 }
 
 pub(crate) fn module_to_fork_in_executable(
-    cx: &mut JsScope<'_>,
     path: &[u8],
     cwd: Option<&[u8]>,
     has_be_bun: bool,
-) -> JsResult<Option<ForkInExecutable>> {
+) -> Option<ForkInExecutable> {
     const FILE_AS_BUN: ForkInExecutable = ForkInExecutable {
         own_module: None,
         script_on_disk: None,
@@ -115,18 +113,16 @@ pub(crate) fn module_to_fork_in_executable(
     if program_file.is_none() {
         // With BUN_BE_BUN=1 an executable is `bun`, which takes the path of a file.
         if has_be_bun {
-            return Ok(None);
+            return None;
         }
         if is_bun {
-            return Ok(Some(FILE_AS_BUN));
+            return Some(FILE_AS_BUN);
         }
     }
     let vm = VirtualMachine::get();
-    let Some(graph) = vm.standalone_module_graph else {
-        return Ok(None);
-    };
+    let graph = vm.standalone_module_graph?;
     if crate::cli::run_compiled::runs_compiled_code() {
-        return Ok(None);
+        return None;
     }
     let from_directory_of_child = cwd
         .filter(|_| !bun_paths::is_absolute(path))
@@ -183,45 +179,36 @@ pub(crate) fn module_to_fork_in_executable(
             let specifier = [b"./", &absolute[start..]].concat();
             bun_jsc::web_worker::find_module_in_executable(vm, &specifier)
         });
-    let start_own_module = |module: &[u8]| {
+    if let Some(module) = module {
         let flag =
             program_file.map(|file| [PROGRAM_FILE_FLAG, b"=", file.path.as_bytes()].concat());
         let words = flag.into_iter().chain([[b"--bun-fork=", module].concat()]);
-        Some(ForkInExecutable {
+        return Some(ForkInExecutable {
             own_module: Some(words.map(|word| BunString::clone_utf8(&word)).collect()),
             script_on_disk: None,
             needs_be_bun: is_bun,
-        })
-    };
-    if let Some(module) = module {
-        return Ok(start_own_module(module));
+        });
     }
     if is_on_disk {
         let script = as_relative_specifier(bun_paths::without_trailing_sep(given_path));
-        return Ok(Some(ForkInExecutable {
+        return Some(ForkInExecutable {
             own_module: None,
             script_on_disk: Some(BunString::clone_utf8(&script)),
             needs_be_bun: program_file.is_none() || is_bun,
-        }));
+        });
     }
     // `process.execPath` is `bun` already.
     if program_file.is_some() && !is_bun {
-        return Ok(None);
+        return None;
     }
-    let is_absolute = from_directory_of_child.is_none() && bun_paths::is_absolute(path);
-    let fork = crate::cli::lokma_start::fork_of_unfound_path(
-        cx.global(),
+    crate::cli::lokma_start::fork_of_unfound_path(
         graph,
         path,
         given_path,
-        is_absolute,
+        from_directory_of_child.is_none() && bun_paths::is_absolute(path),
         can_run_script_on_disk,
-    )?;
-    Ok(match fork {
-        Fork::ProgramAgain => None,
-        Fork::Module(module) => start_own_module(module),
-        Fork::AsBun | Fork::Refused => Some(FILE_AS_BUN),
-    })
+        is_bun,
+    )
 }
 
 /// `extractedSplitNewLines` for ASCII/Latin1 strings.
