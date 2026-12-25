@@ -338,11 +338,6 @@ impl Rules {
             .any(|name| name == b"RuntimeTranspiler")
     }
 
-    /// Whether the program finds no file on the disk by a specifier: it was cut without the resolver.
-    pub fn resolves_no_file(&self, kept: &Kept) -> bool {
-        self.gone_features(kept).any(|name| name == b"FileResolution")
-    }
-
     /// The sections come first, then the further nodes.
     pub fn node_count(&self) -> usize {
         self.node_count
