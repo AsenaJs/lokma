@@ -81,7 +81,15 @@ check "process.versions" 0 "^$number 1\\." "$work/lokma" -p 'process.versions.lo
 check "upgrade says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade
 never "upgrade names no install command" 'npm (install|i) ' 'does not update itself' "$work/lokma" upgrade
 never "upgrade --help names no install command" 'npm (install|i) ' 'does not update itself' "$work/lokma" upgrade --help
-check "upgrade with a package names update" 1 'lokma update' "$work/lokma" upgrade react
+check "upgrade with a package names update" 1 'Use `lokma update react` instead' "$work/lokma" upgrade react
+check "upgrade with a package speaks of Lokma" 1 'updates Lokma itself, and does not take package names' "$work/lokma" upgrade react
+check "upgrade keeps the name of a package" 1 'Use `lokma update --dev bun` instead' "$work/lokma" upgrade --dev bun
+check "upgrade with an empty argument" 1 'Use `lokma update ` instead' "$work/lokma" upgrade ""
+check "upgrade with a file" 1 'Use `lokma update ./hello.ts` instead' "$work/lokma" upgrade ./hello.ts
+check "upgrade --canary says where new versions are" 1 'not published at npm yet' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade --canary
+check "upgrade with BUN_OPTIONS" 1 'not published at npm yet' env BUN_OPTIONS=--no-install HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade
+check "a flag in front of upgrade" 1 'not published at npm yet' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade
+check "a flag in front of upgrade with a package" 1 'Use `lokma update react` instead' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade react
 check "upgrade --stable says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade --stable
 check "discord" 1 'AsenaJs/lokma/issues' "$work/lokma" discord
 check "completions" 1 'no completions' "$work/lokma" completions
@@ -101,6 +109,9 @@ check "its --revision with BUN_BE_BUN=1" 0 "^${bun_version//./\\.}([-+]|\$)" env
 check "its upgrade with BUN_BE_BUN=1 fetches nothing" 1 'does not update itself' env BUN_BE_BUN=1 HTTPS_PROXY=http://127.0.0.1:9 ./whole upgrade
 check "its upgrade --help with BUN_BE_BUN=1" 0 'does not update itself' env BUN_BE_BUN=1 ./whole upgrade --help
 check "upgrade --help under the name bun" 0 'does not update itself' "$work/bun" upgrade --help
+check "its upgrade of a package with BUN_BE_BUN=1 names update" 1 'Use `bun update bun-types --dev` instead' env BUN_BE_BUN=1 ./whole upgrade bun-types --dev
+check "upgrade of a package under the name bun names update" 1 'Use `bun update bun-types --dev` instead' "$work/bun" upgrade bun-types --dev
+check "it speaks of Bun there" 1 'updates Bun itself, and does not take package names' "$work/bun" upgrade bun-types
 check "upgrade under the name bun fetches nothing" 1 'does not update itself' env HTTPS_PROXY=http://127.0.0.1:9 "$work/bun" upgrade
 BUN_COMPILE_TARGET_TARBALL_URL=./bun.tgz check "an address that is none" 1 'compiles only for the system it runs on' "$work/lokma" build --compile "--target=$other" hello.ts --outfile other
 check "Bun.build with a target" 0 'compiles only for the system it runs on' "$work/lokma" -e "const r = await Bun.build({ entrypoints: ['./hello.ts'], compile: { target: '$other', outfile: 'other' }, throw: false }).catch(e => ({ logs: [e, ...(e.errors ?? [])] })); console.log(r.logs.map(String).join('\n'))"
