@@ -200,6 +200,7 @@ fn make_runtime(
                 let modules = modules_in_doubt(&rules, &tables, &needs);
                 tell_computed_load(output_files, place, rules.reads_no_code(&kept), modules);
             }
+            tell_idle_autoload(options, rules.resolves_no_file(&kept));
             tell_unread_options(&rules, &kept, &needs.unread_options);
             tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
             super::lokma_compile::warn_of_unread_bunfig(output_files, !rules.reads_no_code(&kept));
@@ -271,6 +272,26 @@ fn tell_unread_options(rules: &Rules, kept: &Kept, functions: &[Box<[u8]>]) {
         bstr::BStr::new(&bstr::join(" and ", functions)),
         bstr::BStr::new(&bstr::join(", ", names)),
         bstr::BStr::new(&bstr::join(",", words))
+    );
+    Output::flush();
+}
+
+/// The two files are read for the resolver, which looks up what a program loads from the disk while it runs. Without it
+/// nobody reads them.
+fn tell_idle_autoload(options: &BundlerOptions, resolves_no_file: bool) {
+    let asked = [
+        ("--compile-autoload-tsconfig", options.compile_autoload_tsconfig),
+        ("--compile-autoload-package-json", options.compile_autoload_package_json),
+    ];
+    let asked: Vec<&str> = asked.into_iter().filter(|&(_, is_set)| is_set).map(|(name, _)| name).collect();
+    if asked.is_empty() || !resolves_no_file {
+        return;
+    }
+    let does = if asked.len() == 1 { "does" } else { "do" };
+    bun_core::note!(
+        "{} {} nothing for this program: it finds no file on the disk while it runs, because what would do that was left out. To keep it, build with --keep=build:transpiler",
+        asked.join(" and "),
+        does
     );
     Output::flush();
 }
