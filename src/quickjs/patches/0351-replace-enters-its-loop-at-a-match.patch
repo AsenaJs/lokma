@@ -133,7 +133,7 @@
                          is_sure = walks || !is_wide || *(const uint16_t *)p < 256;
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -6258,16 +6258,18 @@
+@@ -6280,16 +6280,18 @@
      r = JS_VALUE_GET_STRING_ROPE(rope);
  
      /* check whether it is already linearized */
@@ -152,7 +152,7 @@
      if (JS_REF_COUNT(r) > 1) {
          /* update the rope so that it won't need to be linearized again */
          JS_FreeValue(ctx, r->left);
-@@ -54620,26 +54622,33 @@
+@@ -54675,26 +54677,33 @@
  exception:
      string_buffer_free(b);
      return JS_EXCEPTION;
@@ -186,13 +186,13 @@
      StringBuffer b_s, *b = &b_s;
      int pos, functionalReplace, endOfLastMatch;
      bool is_first;
-@@ -57594,75 +57603,92 @@
-             return false;
-         if (i == 2 ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
-                    : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
-             return false;
-     }
-     return true;
+@@ -57668,75 +57677,92 @@
+ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+ {
+     if (!js_regexp_matches_plainly(ctx, p))
+         return false;
+     int place = ctx->regexp_places[REGEXP_REPLACE];
+     return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
  }
  
 -/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.

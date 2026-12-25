@@ -506,6 +506,8 @@ struct JSRuntime {
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
+    /// What a frame says about the script that runs, a JSFrameRole.
+    int (*role_of_frame)(struct JSStackFrame *frame);
 };
 
 typedef struct JSStackFrame {
@@ -730,6 +732,8 @@ struct JSContext {
     JSShape *regexp_proto_shape;
     uint8_t regexp_places[11];
     uint8_t regexp_looks;
+    /// What promises that no script has a class of its own for are born with. Made with the first one.
+    JSShape *promise_shape;
 };
 
 typedef union JSFloat64Union {
@@ -742,6 +746,7 @@ typedef enum {
     JS_WEAK_REF_KIND_MAP,
     JS_WEAK_REF_KIND_WEAK_REF,
     JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY,
+    JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN,
     JS_WEAK_REF_KIND_HOST,
 } JSWeakRefKindEnum;
 
@@ -752,6 +757,8 @@ typedef struct JSWeakRefRecord {
         struct JSMapRecord *map_record;
         struct JSWeakRefData *weak_ref_data;
         struct JSFinRecEntry *fin_rec_entry;
+        /// JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN: the record lies in it.
+        struct JSFinRecToken *fin_rec_token;
         /// JS_WEAK_REF_KIND_HOST: the record is memory of the host, in the list of its target exactly while this is true. The death
         /// of the target makes it false, or the host does with js_unwatch_target().
         bool *is_watching;
@@ -988,9 +995,21 @@ typedef enum JSFunctionKindEnum {
     JS_FUNC_ASYNC_GENERATOR = (JS_FUNC_GENERATOR | JS_FUNC_ASYNC),
 } JSFunctionKindEnum;
 
+/// A frame may run code of a script. It may have left: it only waits for the call whose value it returns. Or it runs code of the host, which has no file.
+typedef enum JSFrameRole {
+    JS_FRAME_OF_SCRIPT,
+    JS_FRAME_HAS_LEFT,
+    JS_FRAME_OF_HOST,
+} JSFrameRole;
+
+/// For JS_EvalInternal(): the code is the text that a script gave to `eval` or `Function`, so it belongs to the script that runs.
+#define JS_EVAL_FLAG_OF_SCRIPT (1 << 8)
+
 typedef struct JSSourceText {
     int ref_count;
     int len;
+    /// For the code of `eval` and `new Function` the script or module that made it, else JS_ATOM_NULL.
+    JSAtom script;
     char buf[];
 } JSSourceText;
 
@@ -3726,6 +3745,8 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->regexp_proto_shape)
         mark_func(rt, &ctx->regexp_proto_shape->header);
+    if (ctx->promise_shape)
+        mark_func(rt, &ctx->promise_shape->header);
 }
 
 void JS_FreeContext(JSContext *ctx)
@@ -3812,6 +3833,7 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->promise_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
 
     list_del(&ctx->link);
@@ -9628,6 +9650,7 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
         return NULL;
     text->ref_count = 1;
     text->len = len;
+    text->script = JS_ATOM_NULL;
     if (buf)
         memcpy(text->buf, buf, len);
     text->buf[len] = '\0';
@@ -9636,8 +9659,10 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
 
 static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
 {
-    if (text && --text->ref_count == 0)
+    if (text && --text->ref_count == 0) {
+        JS_FreeAtomRT(rt, text->script);
         js_free_rt(rt, text);
+    }
 }
 
 /// The position of an instruction. What comes before the first position of a function has that one, as in JavaScriptCore.
@@ -23834,11 +23859,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     return ret_val;
 }
 
-/// The interpreter holds nothing that it runs: whoever calls it from C comes here.
+/// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
+/// host, needs no interpreter: it would only ask for an interrupt and go to the class.
 static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
 {
-    JSValue held = js_dup(func_obj);
-    JSValue ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    JSValue held = js_dup(func_obj), ret;
+    JSClassCall *call = NULL;
+    if (JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func_obj)->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        call = ctx->rt->class_array[JS_VALUE_GET_OBJ(func_obj)->class_id].call;
+    if (likely(call != NULL) && likely(--ctx->interrupt_counter > 0))
+        ret = call(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    else
+        ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
     JS_FreeValue(ctx, held);
     return ret;
 }
@@ -36969,14 +37001,35 @@ static int js_link_module(JSContext *ctx, JSModuleDef *m)
 
 /* return JS_ATOM_NULL if the name cannot be found. Only works with
    not striped bytecode functions. */
+/// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
+static JSAtom js_script_of(const JSFunctionBytecode *b)
+{
+    return b->text && b->text->script != JS_ATOM_NULL ? b->text->script : b->filename;
+}
+
+/// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a frame that has called another one can
+/// have left.
+static inline JSAtom js_running_script(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+
+    for (JSStackFrame *sf = rt->current_stack_frame; sf; sf = sf->prev_frame) {
+        JSFunctionBytecode *b = JS_GetFunctionBytecode(sf->cur_func);
+        if (!b)
+            continue;
+        int role = rt->role_of_frame ? rt->role_of_frame(sf) : b->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+        if (role == JS_FRAME_HAS_LEFT && sf != rt->current_stack_frame)
+            continue;
+        return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(b));
+    }
+    return JS_ATOM_NULL;
+}
+
 JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
 {
     JSStackFrame *sf;
     JSFunctionBytecode *b;
     JSObject *p;
-    /* XXX: currently we just use the filename of the englobing
-       function. It does not work for eval(). Need to add a
-       ScriptOrModule info in JSFunctionBytecode */
     sf = ctx->rt->current_stack_frame;
     if (!sf)
         return JS_ATOM_NULL;
@@ -36991,7 +37044,7 @@ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
     if (!js_class_has_bytecode(p->class_id))
         return JS_ATOM_NULL;
     b = p->u.func.function_bytecode;
-    return JS_DupAtom(ctx, b->filename);
+    return JS_DupAtom(ctx, js_script_of(b));
 }
 
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
@@ -44346,6 +44399,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     fd = js_new_program_def(s);
     if (!fd)
         goto fail1;
+    if (flags & JS_EVAL_FLAG_OF_SCRIPT)
+        fd->text->script = js_running_script(ctx);
     fd->eval_type = eval_type;
     fd->has_this_binding = (eval_type != JS_EVAL_TYPE_DIRECT);
     fd->backtrace_barrier = ((flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0);
@@ -44487,7 +44542,7 @@ static JSValue js_eval_string(JSContext *ctx, JSValueConst this_obj,
     str = JS_ToCStringLen(ctx, &len, val);
     if (!str)
         return JS_EXCEPTION;
-    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags, scope_idx);
+    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags | JS_EVAL_FLAG_OF_SCRIPT, scope_idx);
     JS_FreeCString(ctx, str);
     return ret;
 }
@@ -56348,7 +56403,7 @@ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
         goto fail;
     }
     prop.u.value = js_int32(0); // lastIndex
-    if (ctx->regexp_shape && JS_IsUndefined(ctor)) {
+    if (ctx->regexp_shape && (JS_IsUndefined(ctor) || (JS_IsObject(ctor) && JS_VALUE_GET_PTR(ctor) == JS_VALUE_GET_PTR(ctx->regexp_ctor)))) {
         obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->regexp_shape),
                                     JS_CLASS_REGEXP, &prop);
         if (JS_IsException(obj))
@@ -57152,6 +57207,7 @@ static JSValue JS_RegExpExec(JSContext *ctx, JSValueConst r, JSValueConst s)
 
 enum { REGEXP_NOWHERE = -1, REGEXP_THROWN = -2, REGEXP_ASK = -3 };
 static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start);
+static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text);
 
 static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv)
@@ -57208,6 +57264,12 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(S))
         goto exception;
 
+    A = js_regexp_match_plain(ctx, rx, S);
+    if (!JS_IsUninitialized(A)) {
+        JS_FreeValue(ctx, S);
+        return A;
+    }
+    A = JS_UNDEFINED;
     flags = JS_GetProperty(ctx, rx, JS_ATOM_flags);
     if (JS_IsException(flags))
         goto exception;
@@ -57525,15 +57587,17 @@ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
 static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
                                         int argc, JSValueConst *argv);
 
-/// What `replace` reads of `RegExp.prototype`: two methods, the getter of `flags` and the eight getters which that one asks.
+/// What a method that reads `flags` and matches reads of `RegExp.prototype`: `exec`, the getter of `flags` and the eight getters which that one
+/// asks. The last one is only for `replace`, which answers before it has been looked up, and may be missing: it is made when somebody first asks for it.
 static const struct { JSAtom name; int flag; } js_regexp_asked[] = {
-    { JS_ATOM_Symbol_replace, 0 }, { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
+    { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
     { JS_ATOM_hasIndices, LRE_FLAG_INDICES }, { JS_ATOM_global, LRE_FLAG_GLOBAL }, { JS_ATOM_ignoreCase, LRE_FLAG_IGNORECASE },
     { JS_ATOM_multiline, LRE_FLAG_MULTILINE }, { JS_ATOM_dotAll, LRE_FLAG_DOTALL }, { JS_ATOM_unicode, LRE_FLAG_UNICODE },
-    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY },
+    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY }, { JS_ATOM_Symbol_replace, 0 },
 };
+enum { REGEXP_EXEC, REGEXP_FLAGS, REGEXP_REPLACE = countof(js_regexp_asked) - 1, REGEXP_MISSING = UINT8_MAX };
 
-/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it.
+/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it. That changes the layout.
 static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
 {
     if (ctx->regexp_looks >= 16 || proto->is_exotic)
@@ -57544,9 +57608,10 @@ static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
     for (int i = 0; i < countof(js_regexp_asked); i++) {
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, proto, js_regexp_asked[i].name);
-        if (!prs || (prs->flags & JS_PROP_TMASK) != (i < 2 ? 0 : JS_PROP_GETSET) || pr - proto->prop > UINT8_MAX)
+        bool found = prs && (prs->flags & JS_PROP_TMASK) == (i == REGEXP_EXEC || i == REGEXP_REPLACE ? JS_PROP_NORMAL : JS_PROP_GETSET) && pr - proto->prop < REGEXP_MISSING;
+        if (!found && i != REGEXP_REPLACE)
             return false;
-        ctx->regexp_places[i] = pr - proto->prop;
+        ctx->regexp_places[i] = found ? pr - proto->prop : REGEXP_MISSING;
     }
     ctx->regexp_proto_shape = js_dup_shape(proto->shape);
     return true;
@@ -57584,9 +57649,9 @@ static no_inline void js_regexp_throw(JSContext *ctx, int rc)
         JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
 }
 
-/// Whether `replace` with this expression runs nothing but the engine. The layouts say that every property is where it was
-/// and of the same kind, but nothing about values: those are compared at each call.
-static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+/// Whether reading `flags` of this expression and matching with it run nothing but the engine. The layouts say that every property is where
+/// it was and of the same kind, but nothing about values: those are compared at each call.
+static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
 {
     if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
         return false;
@@ -57595,17 +57660,26 @@ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
         return false;
     const JSProperty *at = proto->prop;
     const uint8_t *places = ctx->regexp_places;
-    if (!js_is_own_method(ctx, at[places[0]].u.value, js_regexp_Symbol_replace) || !js_is_own_method(ctx, at[places[1]].u.value, js_regexp_exec))
+    if (!js_is_own_method(ctx, at[places[REGEXP_EXEC]].u.value, js_regexp_exec))
         return false;
-    for (int i = 2; i < countof(js_regexp_asked); i++) {
+    for (int i = REGEXP_FLAGS; i < REGEXP_REPLACE; i++) {
         JSObject *getter = at[places[i]].u.getset.getter;
         if (!js_is_own_builtin(ctx, getter))
             return false;
-        if (i == 2 ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
-                   : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
+        if (i == REGEXP_FLAGS ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
+                              : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
             return false;
     }
     return true;
+}
+
+/// The same for `replace`, whose method nobody has looked up yet.
+static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+{
+    if (!js_regexp_matches_plainly(ctx, p))
+        return false;
+    int place = ctx->regexp_places[REGEXP_REPLACE];
+    return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
 }
 
 /// Whether there is a `$` in a replacement. Most are a few letters long.
@@ -57996,6 +58070,144 @@ exception:
     return JS_EXCEPTION;
 }
 
+/// Puts a piece of the text at the end of a new list that nobody else has.
+static int js_regexp_add_piece(JSContext *ctx, JSValue list, JSString *string, int start, int end)
+{
+    JSValue piece = js_sub_string(ctx, string, start, end);
+    return JS_IsException(piece) ? -1 : add_fast_array_element(ctx, JS_VALUE_GET_OBJ(list), piece, JS_PROP_THROW);
+}
+
+/// All matches of an expression with `g`, when no script can see how they are found. Otherwise `JS_UNINITIALIZED`, and nothing has happened.
+/// `lastIndex` and what `RegExp` remembers go the way of `exec`, also when it is stopped or there is no memory.
+static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (p->class_id != JS_CLASS_REGEXP)
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code);
+    if (!(flags & LRE_FLAG_GLOBAL) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_matches_plainly(ctx, p)
+        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, rc;
+    int64_t from = 0;
+    p->prop[0].u.value = js_int32(0);
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list))
+        return list;
+    for (;;) {
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+        if (rc != 1)
+            break;
+        found = true;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        p->prop[0].u.value = js_int32(end);
+        if (js_poll_interrupts(ctx) || js_regexp_add_piece(ctx, list, string, start, end) < 0)
+            goto fail;
+        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        p->prop[0].u.value = js_int32(from);
+    }
+    if (unlikely(rc < 0)) {
+        js_regexp_throw(ctx, rc);
+        goto fail;
+    }
+    p->prop[0].u.value = js_int32(0);
+    if (found)
+        return list;
+    JS_FreeValue(ctx, list);
+    return JS_NULL;
+fail:
+    js_regexp_rewind(ctx, rx);
+    JS_FreeValue(ctx, list);
+    return JS_EXCEPTION;
+}
+
+/// Whether `split` may work with the expression itself in place of a second one with `y`: nobody hears that the second one is made.
+static bool js_regexp_splits_plainly(JSContext *ctx, JSObject *p)
+{
+    JSProperty *pr;
+    if (!js_regexp_matches_plainly(ctx, p) || !js_regexp_has_plain_match(p))
+        return false;
+    JSShapeProperty *prs = find_own_property(&pr, p->shape->proto, JS_ATOM_constructor);
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT
+        || JS_VALUE_GET_PTR(pr->u.value) != JS_VALUE_GET_PTR(ctx->regexp_ctor))
+        return false;
+    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->regexp_ctor), JS_ATOM_Symbol_species);
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && js_is_own_builtin(ctx, pr->u.getset.getter)
+        && pr->u.getset.getter->u.cfunc.cproto == JS_CFUNC_getter && pr->u.getset.getter->u.cfunc.c_function.getter == js_get_this;
+}
+
+/// `split` with one search for each piece in place of one try at each letter, when no script can see it. Otherwise `JS_UNINITIALIZED`, and
+/// nothing has happened. An empty match at the end of the last piece or of the text is passed over. `RegExp` remembers it: Bun does that too, while
+/// the way by letters never tries at the end of the text. Only an empty text is tried there.
+static JSValue js_regexp_split_plain(JSContext *ctx, JSValueConst rx, JSValueConst text, JSValueConst limit)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (!js_regexp_splits_plainly(ctx, p) || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || !(JS_IsUndefined(limit) || JS_IsNumber(limit)))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code), groups = lre_get_capture_count(code);
+    if ((flags & LRE_FLAG_STICKY) || lre_get_alloc_count(code) > countof(capture))
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS);
+    uint32_t most = UINT32_MAX, count = 0;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, length = string->len, copied = 0, rc;
+    int64_t from = 0;
+    if (!JS_IsUndefined(limit) && JS_ToUint32(ctx, &most, limit) < 0)
+        return JS_EXCEPTION;
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list) || most == 0)
+        return list;
+    while (from < length || length == 0) {
+        rc = lre_exec(capture, code, characters, from, length, shift, ctx);
+        if (unlikely(rc < 0)) {
+            js_regexp_throw(ctx, rc);
+            goto fail;
+        }
+        if (rc == 0)
+            break;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        if (js_poll_interrupts(ctx))
+            goto fail;
+        if (length == 0)
+            return list;
+        if (start == length)
+            break;
+        if (end == copied) {
+            from = string_advance_index(string, start, by_code_points);
+            continue;
+        }
+        if (js_regexp_add_piece(ctx, list, string, copied, start) < 0)
+            goto fail;
+        if (++count == most)
+            return list;
+        for (int i = 1; i < groups; i++) {
+            uint8_t **group = capture + 2 * i;
+            if ((group[0] && group[1] ? js_regexp_add_piece(ctx, list, string, (group[0] - characters) >> shift, (group[1] - characters) >> shift)
+                                      : add_fast_array_element(ctx, JS_VALUE_GET_OBJ(list), JS_UNDEFINED, JS_PROP_THROW)) < 0)
+                goto fail;
+            if (++count == most)
+                return list;
+        }
+        from = copied = end;
+    }
+    if (js_regexp_add_piece(ctx, list, string, copied, length) < 0)
+        goto fail;
+    return list;
+fail:
+    JS_FreeValue(ctx, list);
+    return JS_EXCEPTION;
+}
+
 static JSValue js_regexp_Symbol_split(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv)
 {
@@ -58019,6 +58231,12 @@ static JSValue js_regexp_Symbol_split(JSContext *ctx, JSValueConst this_val,
     str = JS_ToString(ctx, argv[0]);
     if (JS_IsException(str))
         goto exception;
+    A = js_regexp_split_plain(ctx, rx, str, argv[1]);
+    if (!JS_IsUninitialized(A)) {
+        JS_FreeValue(ctx, str);
+        return A;
+    }
+    A = JS_UNDEFINED;
     ctor = JS_SpeciesConstructor(ctx, rx, ctx->regexp_ctor);
     if (JS_IsException(ctor))
         goto exception;
@@ -63354,13 +63572,31 @@ static inline void js_async_queue(JSContext *ctx, JSAsyncFunctionData *s, JSValu
 
 /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
 /// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
-static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
+static no_inline void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
 {
     JSRuntime *rt = ctx->rt;
     JSValue few[4], *dying = few;
     int count = 0, room = countof(few);
     JSJobEntry *rd = first, *next;
 
+    if (likely(first->link.next == &first->link) && !js_async_handler_of(first)) {
+        JSValue unused = first->argv[is_reject ? 2 : 4];
+        JSContext *owner;
+        if (is_reject)
+            first->argv[2] = first->argv[4];
+        first->argv[3] = js_bool(is_reject);
+        first->argv[4] = js_dup(value);
+        owner = js_job_context(ctx, first->argv[2]);
+        first->ctx = owner;
+        if (likely(!owner->holds_jobs)) {
+            JS_DupContext(owner);
+            list_add_tail(&first->link, &rt->job_list);
+        } else {
+            list_add_tail(&first->link, &owner->held_jobs);
+        }
+        JS_FreeValueRT(rt, unused);
+        return;
+    }
     do {
         JSAsyncFunctionData *waiting = js_async_handler_of(rd);
         JSValue unused;
@@ -63409,32 +63645,37 @@ static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst val
         js_free_rt(rt, dying);
 }
 
+/// What is asked only now and then: the hook of a host, and who is told of a rejection.
+static no_inline void js_promise_tell_of_end(JSContext *ctx, JSValueConst promise, bool is_reject)
+{
+    JSRuntime *rt = ctx->rt;
+    if (!is_reject && rt->promise_hook)
+        rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise, JS_UNDEFINED, rt->promise_hook_opaque);
+    call_promise_rejection_tracker(ctx, promise, false);
+}
+
 static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
                                       JSValueConst value, bool is_reject)
 {
     JSPromiseData *s = js_promise_of(promise);
+    JSAsyncFunctionData *waiting;
+    JSJobEntry *first;
+
     if (!s || s->promise_state != JS_PROMISE_PENDING)
         return; /* should never happen */
-    set_value(ctx, &s->promise_result, js_dup(value));
+    assert(!JS_VALUE_HAS_REF_COUNT(s->promise_result));
+    s->promise_result = js_dup(value);
     s->promise_state = JS_PROMISE_FULFILLED + is_reject;
-
-    promise_trace(ctx, "fulfill_or_reject_promise: is_reject=%d\n", is_reject);
-
-    if (s->promise_state == JS_PROMISE_FULFILLED) {
-        JSRuntime *rt = ctx->rt;
-        if (rt->promise_hook) {
-            rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise,
-                             JS_UNDEFINED, rt->promise_hook_opaque);
-        }
-    }
-
-    call_promise_rejection_tracker(ctx, promise, false);
-
-    JSJobEntry *first = js_promise_first(s);
-    if (first) {
-        s->reactions = 0;
+    if (unlikely(is_reject || ctx->rt->promise_hook))
+        js_promise_tell_of_end(ctx, promise, is_reject);
+    first = js_promise_first(s);
+    if (!first)
+        return;
+    s->reactions = 0;
+    if (likely(first->link.next == &first->link) && (waiting = js_async_handler_of(first)))
+        js_async_queue(ctx, waiting, js_dup(value), is_reject);
+    else
         js_promise_react(ctx, first, value, is_reject);
-    }
 }
 
 static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
@@ -63644,6 +63885,36 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
     JS_MarkValue(rt, s->promise_result, mark_func);
 }
 
+/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
+static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
+{
+    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
+    if (!JS_IsException(obj)) {
+        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
+        if (sh != ctx->promise_shape) {
+            js_free_shape_null(ctx->rt, ctx->promise_shape);
+            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
+        }
+    }
+    return obj;
+}
+
+/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
+static inline JSValue js_promise_birth(JSContext *ctx)
+{
+    JSShape *sh = ctx->promise_shape;
+    JSObject *p;
+
+    if (unlikely(!sh || sh->births.left <= 1))
+        return js_promise_born_slowly(ctx);
+    sh->births.left--;
+    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE });
+    if (unlikely(!p))
+        return JS_EXCEPTION;
+    p->u.promise = (JSPromiseData){ .promise_result = JS_UNDEFINED };
+    return JS_MKPTR(JS_TAG_OBJECT, p);
+}
+
 // resolving_funcs[0] is resolve, resolving_funcs[1] is reject
 static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
                                JSValue *resolving_funcs)
@@ -63651,7 +63922,10 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
     JSValue obj;
     JSRuntime *rt;
 
-    obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
+    if (JS_IsUndefined(new_target) || (JS_IsObject(new_target) && JS_VALUE_GET_PTR(new_target) == JS_VALUE_GET_PTR(ctx->promise_ctor)))
+        obj = js_promise_birth(ctx);
+    else
+        obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
@@ -71322,10 +71596,21 @@ typedef struct JSFinRecEntry {
     struct list_head link;
     JSValueConst target;
     JSValue held_val;
-    JSValue token;
+    /// By which it can be unregistered, NULL without a token or when the token is dead. `token_link` is in its list then.
+    struct JSFinRecToken *token;
+    struct list_head token_link;
     JSValue cb;
     JSContext *ctx;
 } JSFinRecEntry;
+
+/// The entries of a registry that have the same unregister token, in the order in which they came. It stands in the list of weak references of
+/// the token and nobody holds the token for it. So it is found by way of the token and goes when the token dies or the last entry does.
+typedef struct JSFinRecToken {
+    JSWeakRefRecord weak;
+    struct JSFinalizationRegistryData *registry;
+    JSValueConst value;
+    struct list_head entries;
+} JSFinRecToken;
 
 typedef struct JSFinalizationRegistryData {
     struct list_head entries;
@@ -71349,18 +71634,70 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
     js_free_rt(rt, wr);
 }
 
-/// The registry holds a token without a reference if it is the target, or the target would never die.
-static bool js_finrec_token_is_target(const JSFinRecEntry *fre)
+/// Where the entries of `frd` with this token hang in the list of its weak references, or NULL.
+static JSWeakRefRecord **js_finrec_find_token(const JSFinalizationRegistryData *frd, JSValueConst token)
 {
-    return JS_VALUE_GET_TAG(fre->token) == JS_VALUE_GET_TAG(fre->target)
-        && JS_VALUE_GET_PTR(fre->token) == JS_VALUE_GET_PTR(fre->target);
+    for (JSWeakRefRecord **pwr = get_first_weak_ref(token); *pwr; pwr = &(*pwr)->next_weak_ref)
+        if ((*pwr)->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN && (*pwr)->u.fin_rec_token->registry == frd)
+            return pwr;
+    return NULL;
+}
+
+/// Gives the entry its token. The record goes to the front of the list, so that the next one with this token finds it at once. False without memory.
+static bool js_finrec_set_token(JSContext *ctx, JSFinalizationRegistryData *frd, JSFinRecEntry *fre, JSValueConst token)
+{
+    JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
+    JSFinRecToken *shared;
+
+    if (pwr) {
+        shared = (*pwr)->u.fin_rec_token;
+        *pwr = shared->weak.next_weak_ref;
+    } else {
+        shared = js_malloc(ctx, sizeof(*shared));
+        if (!shared)
+            return false;
+        shared->weak.kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN;
+        shared->weak.u.fin_rec_token = shared;
+        shared->registry = frd;
+        shared->value = token;
+        init_list_head(&shared->entries);
+    }
+    insert_weakref_record(token, &shared->weak);
+    fre->token = shared;
+    list_add_tail(&fre->token_link, &shared->entries);
+    return true;
+}
+
+static void js_finrec_drop_token(JSRuntime *rt, JSFinRecEntry *fre)
+{
+    JSFinRecToken *shared = fre->token;
+
+    if (!shared)
+        return;
+    fre->token = NULL;
+    list_del(&fre->token_link);
+    if (!list_empty(&shared->entries))
+        return;
+    JSWeakRefRecord **pwr = js_finrec_find_token(shared->registry, shared->value);
+    assert(pwr && *pwr == &shared->weak);
+    *pwr = shared->weak.next_weak_ref;
+    js_free_rt(rt, shared);
+}
+
+/// The token is dead: nobody can ask for its entries any more.
+static void js_finrec_forget_token(JSRuntime *rt, JSFinRecToken *shared)
+{
+    struct list_head *el;
+
+    list_for_each(el, &shared->entries)
+        list_entry(el, JSFinRecEntry, token_link)->token = NULL;
+    js_free_rt(rt, shared);
 }
 
 static void js_finrec_free(JSRuntime *rt, JSFinRecEntry *fre)
 {
+    assert(!fre->token);
     JS_FreeValueRT(rt, fre->held_val);
-    if (!js_finrec_token_is_target(fre))
-        JS_FreeValueRT(rt, fre->token);
     JS_FreeValueRT(rt, fre->cb);
     JS_FreeContext(fre->ctx);
     js_free_rt(rt, fre);
@@ -71372,10 +71709,11 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
     if (frd) {
         struct list_head *el, *el1;
         /* first pass to remove the weak ref entries and avoid having them modified
-           by freeing a token / held value. */
+           by freeing a held value. */
         list_for_each_safe(el, el1, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             delete_finrec_weakref(rt, fre);
+            js_finrec_drop_token(rt, fre);
         }
         /* second pass to actually free all objects. */
         list_for_each_safe(el, el1, &frd->entries) {
@@ -71400,8 +71738,6 @@ static void js_finrec_mark(JSRuntime *rt, JSValueConst val,
         list_for_each(el, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             JS_MarkValue(rt, fre->held_val, mark_func);
-            if (!js_finrec_token_is_target(fre))
-                JS_MarkValue(rt, fre->token, mark_func);
             JS_MarkValue(rt, fre->cb, mark_func);
             mark_func(rt, &fre->ctx->header);
         }
@@ -71460,13 +71796,16 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
         js_free(ctx, fre);
         return JS_EXCEPTION;
     }
+    fre->token = NULL;
+    if (!JS_IsUndefined(token) && !js_finrec_set_token(ctx, frd, fre, token)) {
+        js_free(ctx, wr);
+        js_free(ctx, fre);
+        return JS_EXCEPTION;
+    }
     fre->cb = js_dup(frd->cb);
     fre->ctx = JS_DupContext(frd->ctx);
     fre->target = target;
     fre->held_val = js_dup(held_val);
-    fre->token = token;
-    if (!js_finrec_token_is_target(fre))
-        js_dup(token);
     list_add_tail(&fre->link, &frd->entries);
     wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
     wr->u.fin_rec_entry = fre;
@@ -71487,22 +71826,27 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
 
     struct list_head *el, *el1;
     struct list_head removed;
-    bool found;
+    JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
+    JSFinRecToken *shared;
+
+    if (!pwr)
+        return JS_FALSE;
+    shared = (*pwr)->u.fin_rec_token;
+    *pwr = shared->weak.next_weak_ref;
 
     // First pass: unlink the matching entries and drop their weak
     // references. Freeing a held value can free the target of another
     // entry of this registry, which would otherwise unlink and free that
     // entry while we iterate.
     init_list_head(&removed);
-    list_for_each_safe(el, el1, &frd->entries) {
-        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
-        if (js_same_value(ctx, fre->token, token)) {
-            list_del(&fre->link);
-            delete_finrec_weakref(ctx->rt, fre);
-            list_add_tail(&fre->link, &removed);
-        }
+    list_for_each(el, &shared->entries) {
+        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, token_link);
+        fre->token = NULL;
+        list_del(&fre->link);
+        delete_finrec_weakref(ctx->rt, fre);
+        list_add_tail(&fre->link, &removed);
     }
-    found = !list_empty(&removed);
+    js_free_rt(ctx->rt, shared);
     // Second pass: free them. Nothing else can reach 'removed'.
     list_for_each_safe(el, el1, &removed) {
         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
@@ -71510,7 +71854,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
         js_finrec_free(ctx->rt, fre);
     }
 
-    return js_bool(found);
+    return JS_TRUE;
 }
 
 static const JSCFunctionListEntry js_finrec_proto_funcs[] = {
@@ -71601,6 +71945,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
             *pwr = wr->next_weak_ref;
             continue;
         }
+        if (wr->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN) {
+            *pwr = wr->next_weak_ref;
+            js_finrec_forget_token(rt, wr->u.fin_rec_token);
+            continue;
+        }
         pwr = &wr->next_weak_ref;
         switch(wr->kind) {
         case JS_WEAK_REF_KIND_MAP:
@@ -71619,6 +71968,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
         case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY:
             fre = wr->u.fin_rec_entry;
             list_del(&fre->link);
+            js_finrec_drop_token(rt, fre);
             break;
         default:
             abort();
