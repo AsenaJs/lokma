@@ -70,7 +70,8 @@ extern "C" fn lokma_source_maps_use() {
     HAS_SOURCE_MAPS.store(true, Ordering::Relaxed);
 }
 
-/// The same for the channel to the parent process.
+/// The same for the channel to the parent process, all of it: a program that starts children has a half, and would end at a
+/// message with a server or in the form of `structuredClone`.
 #[unsafe(no_mangle)]
 #[inline(never)]
 extern "C" fn lokma_channel_use() {
@@ -89,6 +90,13 @@ extern "C" fn lokma_preloads_use() {
 extern "C" fn Lokma__hasPreloads() -> bool {
     lokma_preloads_use();
     HAS_PRELOADS.load(Ordering::Relaxed)
+}
+
+/// Whether the channel can be opened before the program has a listener, as for a worker of a cluster. A program that has none
+/// runs without it, as after `--trim`.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__hasChannel() -> bool {
+    PartOfOptions::Channel.is_there()
 }
 
 /// Whether the listener that was added has to throw, because the build did not see that the program listens to its parent.

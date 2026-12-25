@@ -93,3 +93,5 @@ message-by-another-step-of-the-iterator	t98.ts	tells.ts	82	error	P3
 address-with-a-host-that-is-not-ascii	t99.ts	-	89	red:same	P2
 server-from-a-child	u01.ts	starts.js	97	red:same	P2
 message-with-a-server-from-a-child	u02.ts	starts.js	97	red:same	P2
+hello-in-a-cluster	u03.ts	manages.js	-	red:same	P1
+half-a-channel-in-a-cluster	u04.ts	manages.js	-	red:same	P2
