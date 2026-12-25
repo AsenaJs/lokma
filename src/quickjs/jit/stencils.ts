@@ -229,8 +229,8 @@ async function compile(target: Target, list: string): Promise<Compiled> {
   }
 }
 
-/** The names after `T2_HOLE_`, in the order of `T2_IS_A` and those after it in `t2_native.h`. */
-const OPERANDS = ["A", "B", "D", "X", "P", "NEXT", "JUMP", "CALL"].map(name => `T2_HOLE_${name}`);
+/** The names after `T2_HOLE_`, in the order of `T2_IS_A` and those after it in `t2_native.h`. No operation names the constants, they are found. */
+const OPERANDS = ["A", "B", "D", "X", "P", "NEXT", "JUMP", "CALL", "CONSTANT", "SIDE"].map(name => `T2_HOLE_${name}`);
 const IS_NUMBER = 4;
 const IS_NEXT = 5;
 const IS_CONSTANT = 8;

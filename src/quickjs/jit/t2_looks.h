@@ -757,14 +757,53 @@ static T2_SMALL void t2_stop_looking(JSRuntime *rt, T2Code *code)
     }
 }
 
-/// Counts answers that were missed. False if the function has missed too many.
+/// What the places that ask a function have answered and not told it yet (T2Question.hits). A place tells now what is more than it needs to show that it is
+/// worth its memory (t2_learn_answer). The code that has places stands in front in the list of all code. `walked` counts the places.
+static T2_SMALL uint32_t t2_ask_places(JSRuntime *rt, T2Code *code, uint32_t *walked)
+{
+    enum { ENOUGH = 100 };
+    struct list_head *el;
+    uint32_t left = 0;
+
+    list_for_each(el, &rt->t2_codes) {
+        const T2Code *asks = list_entry(el, T2Code, link);
+        if (!asks->question_count)
+            break;
+        for (uint32_t i = 0; i < asks->question_count; i++, ++*walked) {
+            T2Question *q = &t2_questions_of(asks)[i];
+            if (!q->func || q->func->u.func.function_bytecode->t2 != code)
+                continue;
+            uint32_t told = q->hits > ENOUGH ? q->hits - ENOUGH : 0;
+            code->look_hits += told;
+            q->hits -= told;
+            left += q->hits;
+        }
+    }
+    return left;
+}
+
+/// Counts answers that were missed. False if the function has missed too many: more than a fourth of what it has given, and some more. What its places have
+/// given counts too, and they are asked when it matters, but not at each miss: the next time after so many more that a miss walks past few places. An
+/// account that has become large is halved on both sides. So it says how things have been lately, and no side runs over.
 static T2_SMALL bool t2_miss(JSRuntime *rt, T2Code *code, uint32_t count)
 {
+    enum { WAIT = 64, PLACES_FOR_A_MISS = 4, LARGE = 1 << 24 };
+
     code->look_misses += count;
-    if (code->look_misses <= code->look_hits / 4 + T2_LOOK_CREDIT)
-        return true;
-    t2_stop_looking(rt, code);
-    return false;
+    if (code->look_misses > code->look_hits / 4 + T2_LOOK_CREDIT && (int32_t)(code->look_misses - code->asks_places_at) >= 0) {
+        uint32_t walked = 0, left = t2_ask_places(rt, code, &walked);
+        if (code->look_misses > (code->look_hits + left) / 4 + T2_LOOK_CREDIT) {
+            t2_stop_looking(rt, code);
+            return false;
+        }
+        code->asks_places_at = code->look_misses + WAIT + walked / PLACES_FOR_A_MISS;
+    }
+    if (code->look_hits > LARGE) {
+        code->look_hits /= 2;
+        code->look_misses /= 2;
+        code->asks_places_at /= 2;
+    }
+    return true;
 }
 
 #ifndef NDEBUG

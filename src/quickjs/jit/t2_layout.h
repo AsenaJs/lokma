@@ -46,6 +46,18 @@
     X(offsetof(JSStackFrame, var_refs)) \
     X(offsetof(JSStackFrame, t2_this)) \
     X(offsetof(T2IC, way)) \
+    X(offsetof(T2Question, stamp)) \
+    X(offsetof(T2Question, func)) \
+    X(offsetof(T2Question, second)) \
+    X(offsetof(T2Question, ref)) \
+    X(offsetof(T2Question, seen_bits)) \
+    X(offsetof(T2Question, seen_tag)) \
+    X(offsetof(T2Question, second_at)) \
+    X(offsetof(T2Question, hits)) \
+    X(offsetof(T2Question, waits)) \
+    X(offsetof(T2Question, nothing)) \
+    X(offsetof(T2Question, kinds)) \
+    X(T2_KINDS) \
     X(offsetof(T2Way, shape)) \
     X(offsetof(T2Way, holder)) \
     X(offsetof(T2Way, next_shape)) \
@@ -59,6 +71,7 @@
     X(T2_LOOKUPS) \
     X(offsetof(JSContext, rt)) \
     X(offsetof(JSRuntime, t2_lookups)) \
+    X(offsetof(JSRuntime, t2_changed)) \
     X(offsetof(JSShape, proto)) \
     X(offsetof(JSShape, prop_size)) \
     X(offsetof(JSShape, prop_count)) \

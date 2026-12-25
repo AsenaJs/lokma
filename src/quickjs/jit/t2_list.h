@@ -107,6 +107,7 @@
     X(call_method) \
     X(prototype_of) \
     X(has_own) \
+    X(ask) \
     X(construct) \
     X(return) \
     X(return_dup) \

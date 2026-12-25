@@ -2,7 +2,8 @@
 /// One slot, so that every question meets every answer, and every function that only looks stays with the table, however little that brings.
 #define T2_LOOK_SLOTS 1
 #define T2_WORTH 0
-#define T2_LOOK_CREDIT 1000000000
+static unsigned look_credit = 1000000000;
+#define T2_LOOK_CREDIT look_credit
 #endif
 #include "harness.h"
 
@@ -174,6 +175,52 @@ static void what_stops_looking_lets_go(void)
     CHECK(t2_look_state(rt)->looks->bytes == 0);
 }
 
+/// What machine code answers at a place counts for the function, which is asked no more once it has missed too much. One place is asked what it knows,
+/// another one a new kind now and then, and nothing changes: then the first one tells nobody by itself. The same with many places that are each asked a
+/// little. A function that is only asked for new kinds is let go of. And of an account that has become large both sides are halved, because one that
+/// runs over says that there was no answer: here the next hundred answers would do that. Runs before anybody makes an object that looks like nothing, because then no place learns any more.
+static void what_places_answer_counts(void)
+{
+    static const char source[] =
+        "globalThis.world = (() => { const key = Symbol('kind'), kind = i => new (class { static [key] = i; })(), T = class { static [key] = 1; }, known = [kind(2), kind(3), kind(4)], fresh = Array.from({ length: 600 }, (_, i) => kind(i + 5));"
+        "  const is = (value, type) => { if (!value || typeof value !== 'object') return false; if (value instanceof type) return true; if (!Object.prototype.hasOwnProperty.call(type, key)) return false;"
+        "    let c = Object.getPrototypeOf(value).constructor; while (c) { if (key in c && c[key] === type[key]) return true; c = Object.getPrototypeOf(c); } return false; };"
+        "  const busy = n => { let count = 0; for (let i = 0; i < n; i++) { const value = known[i % 3]; if (is(value, T)) count++; } return count; }, other = value => { if (is(value, T)) return 1; return 0; };"
+        "  const places = Array.from({ length: 40 }, () => new Function('is', 'T', 'return v => { if (is(v, T)) return 1; return 0; }')(is, T)), many = n => places.reduce((sum, ask) => { for (let i = 0; i < n; i++) sum += ask(known[1]); return sum; }, 0);"
+        "  let next = 1000; const plain = n => { let last; for (let i = 0; i < n; i++) last = is(known[0], T); return last ? 1 : 0; }, newest = n => { let sum = 0; for (let i = 0; i < n; i++) sum += other(kind(next++)); return sum; };"
+        "  return { is, kind, many, plain, newest, start: () => busy(30) + known.reduce((sum, value) => sum + other(value) + other(value), 0), news(n, between) { let sum = 0; for (const value of fresh.slice(0, n)) sum += busy(between) + other(value); return sum; } }; })(); undefined";
+    static const struct { const char *asks; bool stays; } cases[] = { { "world.news(600, 60)", true }, { "world.many(90) + world.news(400, 0)", true }, { "world.news(600, 0)", false } };
+    size_t threshold = JS_GetGCThreshold(rt);
+
+    CHECK(!rt->t2_sees_nothing);
+    look_credit = 250;
+    translate_after(1);
+    JS_SetGCThreshold(rt, -1);
+    for (size_t i = 0; i < countof(cases); i++) {
+        char code[100];
+        js(source);
+        CHECK(holds("world.start() === 0"));
+        JSValue world = JS_GetPropertyStr(ctx, ctx->global_obj, "world"), is = JS_GetPropertyStr(ctx, world, "is");
+        T2Code *asked = JS_VALUE_GET_OBJ(is)->u.func.function_bytecode->t2;
+        CHECK(asked->only_looks);
+        uint64_t placed = t2_place_hits;
+        snprintf(code, sizeof code, "%s === 0", cases[i].asks);
+        CHECK(holds(code) && asked->only_looks == cases[i].stays);
+        CHECK(!cases[i].stays || (asked->look_misses > T2_LOOK_CREDIT + 100 && t2_place_hits > placed + 3000));
+        if (cases[i].stays) {
+            asked->look_hits = UINT32_MAX - 10;
+            asked->look_misses = 1u << 20;
+            CHECK(holds("world.newest(1) + world.plain(100) + world.newest(100) === 0") && asked->only_looks);
+            CHECK(asked->look_hits < 1u << 31 && asked->look_misses < 1u << 20);
+        }
+        JS_FreeValue(ctx, is);
+        JS_FreeValue(ctx, world);
+        js("delete globalThis.world; undefined");
+    }
+    JS_SetGCThreshold(rt, threshold);
+    look_credit = 1000000000;
+}
+
 /// Ever new classes push out the answers about the old ones, and the table stays as small as it may be.
 static void the_table_stays_small(void)
 {
@@ -227,6 +274,7 @@ static void an_answer_tells_that_it_needs_prototypes(void)
 RUN_TESTS(
 #ifdef LOKMA_JIT
     { "an answer counts like a call", an_answer_counts_like_a_call },
+    { "what places answer counts", what_places_answer_counts },
     { "answers know what no shape tells", answers_know_what_no_shape_tells },
     { "an answer holds nothing that would die", an_answer_holds_nothing_that_would_die },
     { "what stops looking lets go", what_stops_looking_lets_go },

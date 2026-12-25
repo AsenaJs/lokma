@@ -383,8 +383,11 @@ struct JSRuntime {
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
     struct T2Known *t2_lookups;
-    /// Grows by 8 whenever something changes that a remembered answer rests on.
+    /// Grows by 8 whenever something changes that a remembered answer rests on. Machine code reads it, so it lies in front of the fields that only
+    /// some builds have.
     uint64_t t2_changed;
+    /// The runtime has an object that looks like nothing (JS_SetIsHTMLDDA).
+    bool t2_sees_nothing;
     int atom_free_index; /* 0 = none */
 
     JSClassID js_class_id_alloc; /* counter for user defined classes */
@@ -14595,6 +14598,8 @@ void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj)
         return;
     p = JS_VALUE_GET_OBJ(obj);
     p->is_HTMLDDA = true;
+    ctx->rt->t2_sees_nothing = true;
+    ctx->rt->t2_changed += 8;
 }
 
 static inline bool JS_IsHTMLDDA(JSContext *ctx, JSValueConst obj)
@@ -20741,7 +20746,7 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
 static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
-static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
+static void t2_translate(JSContext *ctx, JSFunctionBytecode *b, JSVarRef *const *refs) {}
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
 static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
 static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
@@ -21029,7 +21034,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             if (s->throw_flag)
                 goto exception;
             if (T2_IS_BUILT && !b->t2 && ++b->t2_calls == t2_calls_before)
-                t2_translate(ctx, b);
+                t2_translate(ctx, b, var_refs);
             goto enter;
         } else {
             goto not_a_function;
@@ -21052,7 +21057,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             ? t2_call_copy(caller_ctx, p, this_obj, argc, (JSValue *)argv)
             : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
     if (T2_IS_BUILT && unlikely(++b->t2_calls == t2_calls_before)) {
-        t2_translate(caller_ctx, b);
+        t2_translate(caller_ctx, b, p->u.func.var_refs);
         if (b->t2)
             return (!(flags & JS_CALL_FLAG_CONSTRUCTOR) && b->t2->small_frame)
                 ? t2_call_copy(caller_ctx, p, this_obj, argc, (JSValue *)argv)
@@ -21119,7 +21124,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
  turned:
     if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
-        t2_translate(ctx, b);
+        t2_translate(ctx, b, var_refs);
  enter:
     if (T2_IS_BUILT && b->t2 && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
         const void *code = t2_entry(b->t2, pc - b->byte_code_buf);
@@ -22184,7 +22189,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     goto exception;
                 if (T2_IS_BUILT && pc < from) {
                     if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
-                        t2_translate(ctx, b);
+                        t2_translate(ctx, b, var_refs);
                     if (b->t2)
                         goto enter;
                 }
@@ -22198,7 +22203,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     goto exception;
                 if (T2_IS_BUILT && pc < from) {
                     if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
-                        t2_translate(ctx, b);
+                        t2_translate(ctx, b, var_refs);
                     if (b->t2)
                         goto enter;
                 }
@@ -22212,7 +22217,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     goto exception;
                 if (T2_IS_BUILT && pc < from) {
                     if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
-                        t2_translate(ctx, b);
+                        t2_translate(ctx, b, var_refs);
                     if (b->t2)
                         goto enter;
                 }

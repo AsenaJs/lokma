@@ -68,6 +68,8 @@ typedef struct T2Facts {
 typedef struct T2Builder {
     JSContext *ctx;
     JSFunctionBytecode *b;
+    /// The captured variables of the function that is called right now, or NULL. Another one with the same code may have others.
+    JSVarRef *const *refs;
     const uint8_t *code;
     int length;
     int first_stack;
@@ -92,6 +94,8 @@ typedef struct T2Builder {
     uint32_t jump_count, jump_size;
     T2IC *ics;
     uint32_t ic_count, ic_size;
+    T2Question *questions;
+    uint32_t question_count, question_size;
     T2Value *stack;
     int depth;
     bool failed, uses_arguments, writes_arg;
@@ -366,13 +370,18 @@ static uint32_t t2_emit(T2Builder *t, uint64_t op, int32_t a, int32_t b, int32_t
     return at;
 }
 
-static void t2_emit_jump(T2Builder *t, uint64_t op, int32_t a, int32_t b, uint32_t x, const void *p, int target)
+/// The operation at `word` jumps to `target`. The second jump of one that has two (SIDE in t2_ops.h) is at `word + 1`.
+static void t2_add_jump(T2Builder *t, uint32_t word, int target)
 {
-    uint32_t at = t2_emit(t, op, a, b, 0, x, p);
     if (!t2_grow(t, (void **)&t->jumps, &t->jump_size, t->jump_count + 1, sizeof(t->jumps[0])))
         return;
-    t->jumps[t->jump_count][0] = at;
+    t->jumps[t->jump_count][0] = word;
     t->jumps[t->jump_count++][1] = target;
+}
+
+static void t2_emit_jump(T2Builder *t, uint64_t op, int32_t a, int32_t b, uint32_t x, const void *p, int target)
+{
+    t2_add_jump(t, t2_emit(t, op, a, b, 0, x, p), target);
 }
 
 /// The number of a cache plus one: the address is filled in at the end, when the list no longer moves.
@@ -770,6 +779,66 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
     t->depth = at;
     t2_push_placed(t);
+}
+
+/// Whether an operation has read a captured variable, with a count of its own, into the place `to` of the stack.
+static bool t2_reads_captured(const uint64_t *word, int32_t to)
+{
+    return (word[0] == OP_WORD(ref) || word[0] == OP_WORD(ref_check)) && (int32_t)word[2] == to;
+}
+
+/// The same read once more, now that all below it is in its place.
+static void t2_read_again(T2Builder *t, const uint64_t *word)
+{
+    t2_emit(t, word[0], 0, word[1] >> 32, STACK_AT(t->depth), word[0] == OP_WORD(ref_check) ? t2_exit_at(t, t->depth) : 0, (const void *)(uintptr_t)word[3]);
+    t2_push_placed(t);
+}
+
+/// `if (is(value, Class))` gets an operation in front that may know the answer (`ask`), if the last three values on the stack are `is`, from a captured
+/// variable whose function may be asked, a variable, which may be a captured one too, and `Class` from a captured variable. Reading them has done
+/// nothing else, so it comes behind `ask`, and from there on everything is as it would be without it. `next` is behind the call. Where the
+/// answer no leads need not be the start of a block yet.
+static void t2_ask_first(T2Builder *t, int next, const uint8_t *cur_pc)
+{
+    int at = t->depth - 3, target, after;
+    T2Value value = t->stack[at + 1];
+    bool is_named = value.kind == T2_NAMED, when;
+    uint32_t count = is_named ? 2 : 3;
+    uint64_t reads[3 * T2_WORDS], *second = reads + (count - 1) * T2_WORDS;
+
+    if (t->failed || !t->refs || t->word_count < t->block_word + count * T2_WORDS)
+        return;
+    memcpy(reads, t->words + t->word_count - count * T2_WORDS, count * T2_WORDS * sizeof(uint64_t));
+    if (!t2_reads_captured(reads, STACK_AT(at)) || !t2_reads_captured(second, STACK_AT(at + 2)) || (!is_named && !t2_reads_captured(reads + T2_WORDS, STACK_AT(at + 1))))
+        return;
+    after = t2_jump_after(t, next, -1, false, &target, &when);
+    if (after < 0 || target < after || !t2_may_be_asked(*t->refs[(reads[1] >> 32) / sizeof(JSVarRef *)]->pvalue) || !t2_grow(t, (void **)&t->questions, &t->question_size, t->question_count + 1, sizeof(T2Question)))
+        return;
+    T2Question *q = &t->questions[t->question_count++];
+    *q = (T2Question){ .pc = cur_pc - t->code, .func_at = reads[1] >> 32, .second_at = second[1] >> 32 };
+    t2_start_question(q);
+    t->word_count -= count * T2_WORDS;
+    t->depth = at;
+    t2_place_all(t);
+    int32_t a = is_named ? VARIABLE_AT(value.value) : STACK_AT(at + 1);
+    if (!is_named)
+        t2_emit(t, OP_WORD(ref_lend), 0, reads[T2_WORDS + 1] >> 32, a, 0, NULL);
+#ifndef NDEBUG
+    t2_emit(t, OP_WORD(helper), a, T2H_is_asked, 0, at, cur_pc);
+#endif
+    uint32_t word = t2_emit(t, OP_WORD(ask), a, reads[1] >> 32, 0, 0, (const void *)(uintptr_t)t->question_count);
+    t2_add_jump(t, word, when ? target : after);
+    t2_add_jump(t, word + 1, when ? after : target);
+    t2_count_jump(t, target, 1);
+    if (!t->starts[after])
+        t->facts[after] = t->now;
+    t->starts[after] |= T2_IS_START;
+    t2_read_again(t, reads);
+    if (is_named)
+        t2_push(t, value);
+    else
+        t2_read_again(t, reads + T2_WORDS);
+    t2_read_again(t, second);
 }
 
 /// The stack need not be empty when a function returns.
@@ -1257,7 +1326,8 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_in: return QUESTION_OF_TWO(in, pc + 1);
     case OP_instanceof: return QUESTION_OF_TWO(instanceof, t2_new_ic(t, JS_ATOM_NULL, pc + 1));
 
-    case OP_call0: case OP_call1: case OP_call2: case OP_call3: t2_call_op(t, OP_WORD(call), op - OP_call0, 1, pc + 1); break;
+    case OP_call2: t2_ask_first(t, next, pc + 1);
+    case OP_call0: case OP_call1: case OP_call3: t2_call_op(t, OP_WORD(call), op - OP_call0, 1, pc + 1); break;
     case OP_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); break;
     case OP_call_method: t2_call_op(t, t2_method_op(t, get_u16(pc + 1)), get_u16(pc + 1), 2, pc + 3); break;
     case OP_call_constructor: t2_call_op(t, OP_WORD(construct), get_u16(pc + 1), 2, pc + 1); break;
@@ -1423,9 +1493,10 @@ static int t2_instruction(T2Builder *t, int at)
     return next;
 }
 
+/// Whether the last word of an operation is the address of its own place, and not of one that holds what it needs.
 static bool t2_takes_cache(uint64_t op)
 {
-    return op == OP_WORD(literal) || op == OP_WORD(object_from) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
+    return op == OP_WORD(ask) || op == OP_WORD(literal) || op == OP_WORD(object_from) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
         || op == OP_WORD(get_number) || op == OP_WORD(instanceof) || op == OP_WORD(jinstanceof) || op == OP_WORD(jninstanceof);
 }
 
@@ -1437,6 +1508,8 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
 {
     for (uint32_t i = 0; i < code->ic_count; i++)
         t2_empty_way(rt, &code->ics[i].way);
+    for (uint32_t i = 0; i < code->question_count; i++)
+        t2_empty_question(rt, &t2_questions_of(code)[i]);
     list_del(&code->link);
 #ifdef T2_NATIVE
     t2_native_freed(code->block);
@@ -1448,11 +1521,12 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
 }
 
 #include "t2_looks.h"
+#include "t2_questions.h"
 
-static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
+static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b, JSVarRef *const *refs)
 {
     JSRuntime *rt = ctx->rt;
-    T2Builder builder = { .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1 }, *t = &builder;
+    T2Builder builder = { .ctx = ctx, .b = b, .refs = refs, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1 }, *t = &builder;
     int n = t->length, entries = 0, at;
     T2Code *code = NULL;
     uint64_t began = unlikely(t2_log) ? js__hrtime_ns() : 0;
@@ -1526,7 +1600,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!code)
         goto done;
     uint32_t refs_at = (b->arg_count + b->var_count + b->stack_size + T2_ROOM) * sizeof(JSValue);
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
+    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .question_count = t->question_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
         .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
     code->fits_small_frame = code->small_frame;
@@ -1538,9 +1612,9 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         goto done;
     }
     for (uint32_t i = 0; i < t->jump_count; i++) {
-        uint32_t from = t->jumps[i][0], target = t->jumps[i][1], to = target < (uint32_t)n ? t->places[target] : t->ends[target - n].place;
+        uint32_t which = t->jumps[i][0] % T2_WORDS, from = t->jumps[i][0] - which, target = t->jumps[i][1], to = target < (uint32_t)n ? t->places[target] : t->ends[target - n].place;
         assert(to != T2_NO_PLACE);
-        t->words[from + 2] = (t->words[from + 2] & ~0xffffffffull) | (uint32_t)(int32_t)(((int64_t)to - from) * 8);
+        t->words[from + 2] = (t->words[from + 2] & ~(0xffffffffull << 32 * which)) | (uint64_t)(uint32_t)(int32_t)(((int64_t)to - from) * 8) << 32 * which;
     }
     T2IC *ics = t->ics;
 #ifdef T2_NATIVE
@@ -1550,16 +1624,27 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     ics = t2_caches_of(block);
     if (t->ic_count)
         memcpy(ics, t->ics, sizeof(T2IC) * t->ic_count);
+#else
+    if (t->question_count && !t2_grow(t, (void **)&t->ics, &t->ic_size, (t2_ics_size(t->ic_count) + sizeof(T2Question) * t->question_count) / sizeof(T2IC) + 1, sizeof(T2IC))) {
+        js_free_rt(rt, code->entries);
+        js_free_rt(rt, code);
+        goto done;
+    }
+    ics = t->ics;
 #endif
+    code->ics = ics;
+    if (t->question_count)
+        memcpy(t2_questions_of(code), t->questions, sizeof(T2Question) * t->question_count);
     for (uint32_t i = 0; i < t->word_count; i += T2_WORDS)
-        if (t2_takes_cache(t->words[i]))
+        if (t->words[i] == OP_WORD(ask))
+            t->words[i + 3] = (uint64_t)(uintptr_t)&t2_questions_of(code)[t->words[i + 3] - 1];
+        else if (t2_takes_cache(t->words[i]))
             t->words[i + 3] = (uint64_t)(uintptr_t)&ics[t->words[i + 3] - 1];
     for (at = 0; at < n; at += t2_size_of(t->code + at))
         if (t->starts[at] && t->level[at] != 0xffff && code->entry_count < (uint32_t)entries) {
             assert(t->places[at] != T2_NO_PLACE);
             code->entries[code->entry_count++] = (T2Entry){ at, t->places[at] * 8 };
         }
-    code->ics = ics;
 #ifdef T2_NATIVE
     if (!t2_assemble(t, code, t->words, block)) {
     no_room:
@@ -1575,7 +1660,10 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     code->start = (const char *)code->words;
     t->ics = NULL;
 #endif
-    list_add_tail(&code->link, &rt->t2_codes);
+    if (code->question_count)
+        list_add(&code->link, &rt->t2_codes);
+    else
+        list_add_tail(&code->link, &rt->t2_codes);
     b->t2 = code;
     if (unlikely(t2_log)) {
         char name[128];
@@ -1594,6 +1682,7 @@ done:
     js_free_rt(rt, t->words);
     js_free_rt(rt, t->jumps);
     js_free_rt(rt, t->ics);
+    js_free_rt(rt, t->questions);
 }
 
 /// The place of the entry for a position in the bytecode, `entry_count` if no block starts there.
@@ -1636,7 +1725,7 @@ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entere
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 {
     if (unlikely(t2_translates_all))
-        t2_translate(ctx, b);
+        t2_translate(ctx, b, NULL);
 }
 
 /// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is

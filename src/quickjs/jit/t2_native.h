@@ -32,7 +32,7 @@ typedef struct T2Stencil {
     uint16_t hole_count;
 } T2Stencil;
 
-enum { T2_IS_A, T2_IS_B, T2_IS_D, T2_IS_X, T2_IS_P, T2_IS_NEXT, T2_IS_JUMP, T2_IS_HELPER, T2_IS_CONSTANT, T2_IS_ADDRESS = 16 };
+enum { T2_IS_A, T2_IS_B, T2_IS_D, T2_IS_X, T2_IS_P, T2_IS_NEXT, T2_IS_JUMP, T2_IS_HELPER, T2_IS_CONSTANT, T2_IS_SIDE, T2_IS_ADDRESS = 16 };
 
 /// `page` is the size of the ranges that `t2_memory_write` and `t2_memory_run` change, `handle` belongs to the system.
 typedef struct T2Memory {
@@ -344,6 +344,7 @@ static void t2_fill(const T2Region *region, uint8_t *start, const uint32_t *at, 
         case T2_IS_P: value = place; break;
         case T2_IS_NEXT: value = (uintptr_t)(start + at[1]); break;
         case T2_IS_JUMP: value = (uintptr_t)(start + at[(int32_t)word[2] / (8 * T2_WORDS)]); break;
+        case T2_IS_SIDE: value = (uintptr_t)(start + at[(int32_t)(word[2] >> 32) / (8 * T2_WORDS)]); break;
         case T2_IS_HELPER: value = t2_callee(region, T2_ADDRESS_COUNT + (word[1] >> 32)); break;
         case T2_IS_CONSTANT: value = (uintptr_t)region->memory.data; break;
         default: value = t2_callee(region, hole->what - T2_IS_ADDRESS); break;
@@ -352,7 +353,7 @@ static void t2_fill(const T2Region *region, uint8_t *start, const uint32_t *at, 
     }
 }
 
-/// Memory for the code of `words`, for the caches, and behind them for what the operations point to.
+/// Memory for the code of `words`, for the caches, behind them for the places that ask, and then for what the operations point to.
 static T2Block *t2_block_for(const T2Builder *t, const uint64_t *words)
 {
     size_t size = 0, places = 0;
@@ -360,7 +361,7 @@ static T2Block *t2_block_for(const T2Builder *t, const uint64_t *words)
         size += t2_stencil_of(words + i)->size;
         places += words[i] == T2O_constant ? 2 : words[i + 3] && !t2_takes_cache(words[i]);
     }
-    return t2_take_block(size, ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15) + places * sizeof(uint64_t));
+    return t2_take_block(size, t2_ics_size(t->ic_count) + sizeof(T2Question) * t->question_count + places * sizeof(uint64_t));
 }
 static T2IC *t2_caches_of(T2Block *block) { return (T2IC *)(block + 1); }
 
@@ -371,7 +372,7 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
     T2Region *region = &t2_region;
     uint32_t count = t->word_count / T2_WORDS, size = 0, places = 0;
     uint32_t *at = js_malloc_rt(t->ctx->rt, sizeof(uint32_t) * (count + 1));
-    uint64_t *place = (uint64_t *)((char *)t2_caches_of(block) + ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15));
+    uint64_t *place = (uint64_t *)((char *)t2_caches_of(block) + t2_ics_size(t->ic_count) + sizeof(T2Question) * t->question_count);
     uint8_t *start = region->memory.code + block->code;
 
     if (!at)

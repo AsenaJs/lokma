@@ -10,11 +10,13 @@
 #undef D
 #undef X
 #undef IC
+#undef PLACE
 #undef VALUE
 #undef PTR
 #undef NO_IP
 #undef NEXT
 #undef JUMP
+#undef SIDE
 #undef T2_CONTINUE
 #undef CALL_HELPER
 #undef FAR
@@ -34,12 +36,15 @@
 #define D ((int32_t)(uint32_t)(uintptr_t)T2_HOLE_D)
 #define X ((uint32_t)(uintptr_t)T2_HOLE_X)
 #define IC ((T2IC *)T2_HOLE_P)
+#define PLACE ((T2Question *)T2_HOLE_P)
 #define VALUE ((JSValue *)T2_HOLE_P)
 #define PTR (*(void *const *)T2_HOLE_P)
 /// Machine code has no list of operations to point into. Whatever is in the register stays there.
 #define NO_IP ({ const uint64_t *none_; __asm__("" : "=r"(none_)); none_; })
 #define NEXT __attribute__((musttail)) return T2_HOLE_NEXT(NO_IP, fp, ctx, sf)
 #define JUMP __attribute__((musttail)) return T2_HOLE_JUMP(NO_IP, fp, ctx, sf)
+/// The other jump of an operation that has two. Its distance is `X`, so nothing can be thrown there.
+#define SIDE __attribute__((musttail)) return T2_HOLE_SIDE(NO_IP, fp, ctx, sf)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to))(NO_IP, fp, ctx, sf)
 #define CALL_HELPER T2_HOLE_CALL(ctx, sf, &SA, PTR)
 /// A function of the runtime as the stencils see it: nothing is known about it but its arguments.
@@ -59,6 +64,7 @@
 #define X (((const uint32_t *)ip)[5])
 #define PTR ((void *)(uintptr_t)ip[3])
 #define IC ((T2IC *)PTR)
+#define PLACE ((T2Question *)PTR)
 #define VALUE ((JSValue *)PTR)
 #define SA S(A)
 #define SB S(B)
@@ -68,6 +74,7 @@
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + B))
 #define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
 #define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
+#define SIDE do { ip = (const uint64_t *)((const char *)ip + (int32_t)X); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
 #define CALL_HELPER t2_helpers[B](ctx, sf, &SA, PTR)
 #define FAR(name) name
@@ -478,6 +485,40 @@ T2_OP(has_own) {
         }
     }
     if (unlikely(FAR(t2_far_call_method)(ctx, sf, &SA, B, PTR))) THROW;
+    NEXT;
+}
+/// Stands in front of `if (is(value, Class))`, where `is` only looks. If the place knows the answer (T2Question), it jumps, with JUMP for yes and SIDE for
+/// no. If it does not, everything goes on as if it was not there: the three values are read, the function is called, its answer is asked. Here no value
+/// is written or counted. Each comparison has a jump of its own, so the answer is never written either.
+T2_OP(ask) {
+    T2Question *q = PLACE;
+    const JSValue value = SA;
+    if ((likely(T2_TAG(value) == JS_TAG_OBJECT) || t2_is_null_or_undefined(value)) && likely(t2_place_holds(q, ctx->rt, sf->closure_refs, REF))) {
+        _Static_assert(T2_KINDS == 4, "each kind has its line here");
+        q->hits++;
+        if (likely(T2_TAG(value) == JS_TAG_OBJECT)) {
+            uint64_t kind = t2_kind_of(JS_VALUE_GET_OBJ(value));
+            if (kind == q->kinds[0][0]) SIDE;
+            if (kind == q->kinds[0][1]) JUMP;
+            if (kind == q->kinds[1][0]) SIDE;
+            if (kind == q->kinds[1][1]) JUMP;
+            if (kind == q->kinds[2][0]) SIDE;
+            if (kind == q->kinds[2][1]) JUMP;
+            if (kind == q->kinds[3][0]) SIDE;
+            if (kind == q->kinds[3][1]) JUMP;
+        } else {
+            uint8_t said = q->nothing[T2_TAG(value) - JS_TAG_NULL];
+            if (said == 1) SIDE;
+            if (said == 2) JUMP;
+        }
+    }
+    if (likely(q->waits)) {
+        q->waits--;
+    } else {
+        int answer = FAR(t2_far_learn)(ctx, sf, &SA, q);
+        if (answer == 0) SIDE;
+        if (answer > 0) JUMP;
+    }
     NEXT;
 }
 T2_OP(construct) { if (unlikely(FAR(t2_far_construct)(ctx, sf, &SA, B, PTR))) THROW; NEXT; }

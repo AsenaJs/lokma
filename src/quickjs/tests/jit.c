@@ -46,6 +46,11 @@ static const char conditions[] = {
     , 0
 };
 
+static const char questions[] = {
+#embed "jit/questions.js"
+    , 0
+};
+
 static const char lent[] = {
 #embed "jit/lent.js"
     , 0
@@ -200,6 +205,11 @@ static void nothing_is_wrong_with_the_properties(void)
 static void no_condition_goes_wrong(void)
 {
     says_with_each_setting(conditions, "conditions.js", "every condition is right");
+}
+
+static void every_question_is_right(void)
+{
+    says_with_each_setting(questions, "questions.js", "every question is right");
 }
 
 static void what_is_lent_stays(void)
@@ -767,7 +777,7 @@ static void functions_become_these_operations(void)
             function = inner;
         }
         t2_enabled = true;
-        t2_translate(ctx, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode);
+        t2_translate(ctx, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode, NULL);
         t2_enabled = false;
         bool is_right = !strcmp(operations, becomes[i].operations);
         CHECK(is_right);
@@ -799,6 +809,7 @@ RUN_TESTS(
     { "closures see the variables of Bun", closures_see_the_variables_of_bun },
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
+    { "every question is right", every_question_is_right },
     { "what is lent stays", what_is_lent_stays },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },

@@ -232,6 +232,20 @@ static inline bool t2_is_known(const T2Known *known, const JSShape *shape, const
     return known->shape == shape && known->key == key;
 }
 
+/// The class of an object in front of the 48 bits of the address of its prototype.
+static inline __attribute__((always_inline)) uint64_t t2_kind_of(const JSObject *p) { return (uint64_t)p->class_id << 48 | (uintptr_t)p->shape->proto; }
+static inline __attribute__((always_inline)) bool t2_is_null_or_undefined(JSValueConst v) { return (uint32_t)T2_TAG(v) - JS_TAG_NULL <= JS_TAG_UNDEFINED - JS_TAG_NULL; }
+
+/// Whether what a place knows holds now. Machine code asks here too, so nobody else says what makes an answer true.
+static inline __attribute__((always_inline)) bool t2_place_holds(const T2Question *q, const JSRuntime *rt, JSVarRef *const *refs, const JSVarRef *func_ref)
+{
+    const JSValue *func = func_ref->pvalue, *second = (*(JSVarRef *const *)((const char *)refs + q->second_at))->pvalue, *seen = q->ref->pvalue;
+
+    return likely(rt->t2_changed == q->stamp) && likely(JS_VALUE_GET_PTR(*func) == q->func) && likely(T2_TAG(*func) == JS_TAG_OBJECT)
+        && likely(JS_VALUE_GET_PTR(*second) == q->second) && likely(T2_TAG(*second) == JS_TAG_OBJECT)
+        && likely(*(const uint64_t *)&seen->u == q->seen_bits) && likely((int32_t)T2_TAG(*seen) == q->seen_tag);
+}
+
 /// The other place that an entry may have. Only C looks there: two entries of the same place would else chase each other away.
 static inline T2Known *t2_beside(const JSRuntime *rt, const T2Known *known)
 {
@@ -268,6 +282,11 @@ static void t2_empty_known(JSRuntime *rt, T2Known *known)
         js_free_shape_null(rt, old.holder);
 }
 
+static bool t2_may_be_asked(JSValueConst func);
+static void t2_start_question(T2Question *q);
+static void t2_empty_question(JSRuntime *rt, T2Question *q);
+static inline size_t t2_ics_size(uint32_t count) { return (sizeof(T2IC) * count + 15) & ~(size_t)15; }
+static inline T2Question *t2_questions_of(const T2Code *code) { return (T2Question *)((char *)code->ics + t2_ics_size(code->ic_count)); }
 static bool t2_close_looks(JSRuntime *rt, bool gives_back);
 static void t2_open_looks(JSRuntime *rt);
 static bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret);
@@ -299,6 +318,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
                 t2_empty_way(rt, &ic->way);
             }
         }
+        for (uint32_t i = 0; !only_prototypes && i < code->question_count; i++)
+            t2_empty_question(rt, &t2_questions_of(code)[i]);
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     }
     list_move_all(&done, &rt->t2_codes);
@@ -1589,6 +1610,7 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
 }
 static no_inline int t2_far_call(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc) { return t2_call_at(ctx, sf, argv, argc, pc, false); }
 static no_inline int t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc) { return t2_call_at(ctx, sf, argv, argc, pc, true); }
+static no_inline int t2_far_learn(JSContext *ctx, JSStackFrame *sf, const JSValue *value, T2Question *q);
 static no_inline int t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
 {
     JSValue v;
@@ -2377,6 +2399,14 @@ HELPER(is_mark)
     }
     return 0;
 }
+/// What a place knows must be what the function says: a debug build asks both, in front of the operation.
+static void t2_check_question(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const uint8_t *pc);
+HELPER(is_asked)
+{
+    t2_check_question(ctx, sf, sp, pc);
+    return 0;
+}
+
 /// Every use of a lent value comes here first in a debug build: the variable must still hold it.
 HELPER(is_still_lent)
 {
@@ -2396,7 +2426,7 @@ enum {
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
     T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread,
 #ifndef NDEBUG
-    T2H_is_still_lent, T2H_is_empty, T2H_is_mark,
+    T2H_is_still_lent, T2H_is_empty, T2H_is_mark, T2H_is_asked,
 #endif
     T2H_COUNT
 };
@@ -2409,6 +2439,7 @@ static T2Helper *const t2_helpers[] = {
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
     t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 #ifndef NDEBUG
-    t2h_is_still_lent, t2h_is_empty, t2h_is_mark,
+    t2h_is_still_lent, t2h_is_empty, t2h_is_mark, t2h_is_asked,
 #endif
 };
+_Static_assert(countof(t2_helpers) == T2H_COUNT, "each helper has a number and a place in the list");

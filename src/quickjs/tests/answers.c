@@ -398,6 +398,98 @@ static void what_is_let_go_is_not_given(void)
         JS_RunGC(rt);
     }
 }
+
+/// The one place of `world.ask` that asks, or NULL.
+static T2Question *the_place(void)
+{
+    const T2Code *code = JS_VALUE_GET_OBJ(lk_decode(js("world.ask")))->u.func.function_bytecode->t2;
+    return code && code->question_count == 1 ? &t2_questions_of(code)[0] : NULL;
+}
+
+/// A place that never knows an answer would be right all the same, because it calls the function then. So it is counted how often it answers itself.
+static void a_place_answers_itself(void)
+{
+    translate_after(8);
+    js("globalThis.world = (() => { class A {} class B extends A {} class C {} class D {} var is = (value, type) => value instanceof type, Class = A;"
+       "  const values = [new B(), new C(), undefined, new D(), null, new A(), Object.create(null)], first = value => is(value, Class), ask = value => { if (is(value, Class)) return 1; return 0; };"
+       "  const many = (f, ...values) => { let n = 0; for (let i = 0; i < 100; i++) for (const value of values) n += f(value); return n; }; many(first, values[0], values[1]);"
+       "  return { A, B, C, D, values, ask, many, set is(f) { is = f; }, set Class(c) { Class = c; } }; })(); undefined");
+    CHECK(holds("world.many(world.ask, world.values[0]) === 100"));
+    T2Question *q = the_place();
+    CHECK(q && q->func && q->stamp == rt->t2_changed && q->hits >= 85);
+    if (!q)
+        return;
+    CHECK(holds("world.values.slice(0, 6).map(value => world.many(world.ask, value)).join() === '100,0,0,0,0,100'"));
+    uint64_t answered = t2_place_hits;
+    CHECK(holds("world.many(world.ask, ...world.values.slice(0, 6)) === 200") && t2_place_hits == answered + 600 && !q->fruitless && !q->waits);
+    CHECK(holds("world.many(world.ask, ...world.values, 5, 'text') === 200") && t2_place_hits >= answered + 1100);
+
+    JS_RunGC(rt);
+    CHECK(!q->func && !q->second && q->stamp == T2_NO_STAMP && !q->kinds[0][0] && !q->kinds[0][1]);
+    CHECK(holds("world.many(world.ask, world.values[1]) === 0") && q->func && q->hits >= 85 && q->kinds[0][0] && !q->kinds[0][1]);
+
+    uint64_t stamp = q->stamp;
+    CHECK(holds("Object.setPrototypeOf(world.C.prototype, world.A.prototype); world.many(world.ask, world.values[1]) === 100"));
+    CHECK(q->stamp > stamp && q->hits >= 85 && !q->kinds[0][0] && q->kinds[0][1]);
+    CHECK(holds("world.Class = world.D; world.many(world.ask, world.values[1]) === 0 && world.many(world.ask, world.values[3]) === 100") && q->hits >= 85);
+    CHECK(holds("world.is = (value, type) => 'text'; world.many(world.ask, world.values[1]) === 100") && q->hits >= 85);
+    CHECK(holds("world.is = (value, type) => value instanceof type; world.many(world.ask, world.values[1]) === 0 && world.many(world.ask, world.values[3]) === 100"));
+
+    js("delete globalThis.world");
+    translate_after(1);
+}
+
+/// A place that learns nothing hardly tries any more, so that it costs little, and learns all the same when there is something to learn. In a second
+/// listing the small functions here would stand in place of their calls, and nobody would ask the place.
+static void a_place_waits(void)
+{
+    translate_after(8);
+    js("globalThis.world = (() => { const kinds = Array.from({ length: 9 }, () => class {}), values = kinds.map(Kind => new Kind()), one = (value, type) => value instanceof type, other = (value, type) => value instanceof type;"
+       "  var is = one, Class = kinds[0]; const first = value => is(value, Class), ask = value => { if (is(value, Class)) return 1; return 0; };"
+       "  const many = (f, ...values) => { let n = 0; for (let i = 0; i < 100; i++) for (const value of values) n += f(value); return n; }; many(first, values[0], values[1]);"
+       "  return { values, ask, many, turns: () => { let n = 0; for (let i = 0; i < 100; i++) { is = i & 1 ? one : other; n += ask(values[0]); } is = one; return n; } }; })(); undefined");
+    CHECK(holds("world.many(world.ask, world.values[0]) === 100"));
+    T2Question *q = the_place();
+    CHECK(q && q->func && !q->fruitless && !q->waits);
+    if (!q)
+        goto done;
+    CHECK(holds("world.many(world.ask, 0.5) === 0") && q->fruitless == 7 && q->waits == 27);
+    uint64_t answered = t2_place_hits;
+    CHECK(holds("world.many(world.ask, world.values[1]) === 0") && t2_place_hits == answered + 72 && !q->fruitless && !q->waits);
+
+    CHECK(holds("world.values.map(value => world.many(world.ask, value)).join() === '100,0,0,0,0,0,0,0,0'"));
+    for (int i = 0; i < T2_KINDS; i++)
+        CHECK(q->kinds[i][0]);
+    CHECK(holds("world.many(world.ask, ...world.values) === 100") && q->fruitless > 7);
+
+    JS_RunGC(rt);
+    CHECK(!q->func);
+    CHECK(holds("world.many(world.ask, world.values[0]) === 100") && !q->fruitless);
+    CHECK(holds("world.turns() === 100") && q->fruitless >= 6);
+done:
+    js("delete globalThis.world");
+    translate_after(1);
+}
+
+/// An object that looks like nothing has the kind of others that do not. So a runtime with one teaches its places nothing.
+static void nothing_has_no_kind(void)
+{
+    JSValue nothing = JS_NewObject(ctx);
+    bool before = rt->t2_sees_nothing;
+
+    translate_after(8);
+    js("globalThis.world = (() => { class A {} var is = (value, type) => typeof value === 'object' && value instanceof type, Class = Object; const first = value => is(value, Class);"
+       "  const ask = value => { if (is(value, Class)) return 1; return 0; }, many = (f, value) => { let n = 0; for (let i = 0; i < 100; i++) n += f(value); return n; };"
+       "  many(first, {}); many(first, 5); return { ask, many }; })(); undefined");
+    CHECK(holds("world.many(world.ask, {}) === 100") && the_place() && the_place()->hits >= 85);
+    JS_SetIsHTMLDDA(ctx, nothing);
+    JS_SetPropertyStr(ctx, ctx->global_obj, "nothing", nothing);
+    CHECK(holds("world.many(world.ask, nothing) === 0 && world.many(world.ask, {}) === 100 && world.many(world.ask, nothing) === 0"));
+    CHECK(the_place() && the_place()->hits == 0);
+    js("delete globalThis.nothing; delete globalThis.world");
+    rt->t2_sees_nothing = before;
+    translate_after(1);
+}
 #endif
 
 #ifdef LOKMA_JIT
@@ -512,5 +604,8 @@ RUN_TESTS(
     { "warm writes meet a second watch", warm_writes_meet_a_second_watch },
     { "a large one is watched where it stands", a_large_one_is_watched_where_it_stands },
     { "a copy takes no watched layout", a_copy_takes_no_watched_layout },
+    { "a place answers itself", a_place_answers_itself },
+    { "a place waits", a_place_waits },
+    { "nothing has no kind", nothing_has_no_kind },
 #endif
     )

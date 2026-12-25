@@ -9,6 +9,7 @@
 extern char T2_HOLE_A[], T2_HOLE_B[], T2_HOLE_D[], T2_HOLE_X[], T2_HOLE_P[];
 extern T2_CC JSValue T2_HOLE_NEXT(T2_PARAMS);
 extern T2_CC JSValue T2_HOLE_JUMP(T2_PARAMS);
+extern T2_CC JSValue T2_HOLE_SIDE(T2_PARAMS);
 extern int T2_HOLE_CALL(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_t *pc);
 #define T2_STENCILS 0
 #include "t2_ops.h"
