@@ -530,8 +530,9 @@ struct JSRuntime {
     } copied_shapes[16];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
-    /// How much the last collection of everything has let go of that was only learned: layouts that no object has, the tables of the JIT, the templates of JSON.
+    /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
     size_t forgotten;
+    bool forgets;
 };
 
 typedef struct JSStackFrame {
@@ -1988,10 +1989,17 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
 
 static no_inline void js_collect_young(JSRuntime *rt);
 
-/// How far the heap may grow after a collection of everything: by half, and by twice of what that collection has made the program learn again. Else learning alone fills the room of a small heap, and each collection leads to the next one.
+/// The most room that forgotten layouts can ask for.
+#define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
+
+/// How far the heap may grow after a collection of everything: by half, and by twice the size of the layouts that this collection has made the program learn again. Else learning alone fills the room of a small heap, and each collection leads to the next one.
 static size_t js_room_after_collection(const JSRuntime *rt)
 {
-    return max_int64(rt->malloc_state.malloc_size >> 1, rt->forgotten * 2);
+    size_t half = rt->malloc_state.malloc_size >> 1, layouts = rt->forgotten * 2;
+
+    if (layouts > JS_MOST_ROOM_FOR_LAYOUTS)
+        layouts = JS_MOST_ROOM_FOR_LAYOUTS;
+    return half > layouts ? half : layouts;
 }
 
 static void js_trigger_gc(JSRuntime *rt, size_t size)
@@ -6860,17 +6868,23 @@ static JSShape *js_dup_shape(JSShape *sh)
     return sh;
 }
 
+/// What dies with the prototype of a layout is not counted as forgotten, however deep that goes: a body can hang there that nobody makes again.
 static void js_free_shape0(JSRuntime *rt, JSShape *sh)
 {
     uint32_t i;
     JSShapeProperty *pr;
+    bool forgets = rt->forgets;
 
     assert(JS_REF_COUNT(sh) == 0);
     js_shape_leave_links(sh);
     if (sh->is_hashed)
         js_shape_hash_unlink(rt, sh);
+    if (unlikely(forgets))
+        rt->forgotten += get_shape_size(sh->prop_hash_mask + 1, sh->prop_size);
     if (sh->proto != NULL) {
+        rt->forgets = false;
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+        rt->forgets = forgets;
     }
     pr = get_shape_prop(sh);
     for(i = 0; i < sh->prop_count; i++) {
@@ -9017,10 +9031,10 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
-    size_t before = rt->malloc_state.malloc_size;
-
+    rt->forgotten = 0;
+    rt->forgets = true;
     js_drop_kept_shapes(rt);
-    rt->forgotten = before > rt->malloc_state.malloc_size ? before - rt->malloc_state.malloc_size : 0;
+    rt->forgets = false;
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);

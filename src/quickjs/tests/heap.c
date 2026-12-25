@@ -288,21 +288,39 @@ static void what_is_learned_again_does_not_fill_the_room(void)
 }
 #endif
 
-/// The room after a collection of everything that the engine has started by itself is half of the heap, or twice of what was forgotten if that is more.
-static void the_room_follows_what_was_forgotten(void)
+/// The room after a collection of everything is half of the heap, or twice of the forgotten layouts if that is more, and these ask for 4 MB at most.
+static void the_room_follows_the_forgotten_layouts(void)
 {
-    size_t threshold = JS_GetGCThreshold(rt), near = 64u << 10;
+    size_t forgotten, half;
     collect();
-    JS_SetGCThreshold(rt, rt->malloc_state.malloc_size);
-    js("[{}]");
-    size_t room = JS_GetGCThreshold(rt) - rt->malloc_state.malloc_size, wanted = max_int64(rt->malloc_state.malloc_size / 2, rt->forgotten * 2);
-    CHECK(room < wanted + near && room + near > wanted);
-    rt->forgotten = (size_t)64 << 20;
-    CHECK(js_room_after_collection(rt) == (size_t)128 << 20);
+    forgotten = rt->forgotten;
+    half = rt->malloc_state.malloc_size / 2;
+    CHECK(half < (size_t)3 << 20);
     rt->forgotten = 0;
-    CHECK(js_room_after_collection(rt) == rt->malloc_state.malloc_size / 2);
-    JS_SetGCThreshold(rt, threshold);
+    CHECK(js_room_after_collection(rt) == half);
+    rt->forgotten = (size_t)3 << 19;
+    CHECK(js_room_after_collection(rt) == (size_t)3 << 20);
+    rt->forgotten = (size_t)64 << 20;
+    CHECK(js_room_after_collection(rt) == (size_t)4 << 20);
+    rt->forgotten = forgotten;
+}
+
+/// A learned layout holds its prototype, and that holds a body. The body dies with the layout and counts for nothing.
+static void what_hangs_on_a_prototype_is_not_forgotten(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt), before;
     collect();
+    JS_SetGCThreshold(rt, (size_t)1 << 40);
+    before = rt->malloc_state.malloc_size;
+    js("{ const read = scope => scope.user + scope.route.length + scope.n; let sum = 0; for (let i = 0; i < 200; i++) { const scope = Object.create({ user: i, route: '/r', n: 1, body: new Array(10000).fill(i) }); scope.local = i; for (let k = 0; k < 3; k++) sum += read(scope); } globalThis.sum = sum; }");
+#ifdef LOKMA_JIT
+    CHECK(rt->malloc_state.malloc_size > before + ((size_t)2 << 20));
+#endif
+    collect();
+    CHECK(rt->forgotten < (size_t)1 << 20);
+    CHECK(rt->malloc_state.malloc_size < before + ((size_t)1 << 20));
+    js("delete globalThis.sum");
+    JS_SetGCThreshold(rt, threshold);
 }
 
 RUN_TESTS({ "prepare", prepare },
@@ -317,4 +335,5 @@ RUN_TESTS({ "prepare", prepare },
 #ifdef LOKMA_JIT
     { "what is learned again does not fill the room", what_is_learned_again_does_not_fill_the_room },
 #endif
-    { "the room follows what was forgotten", the_room_follows_what_was_forgotten })
+    { "the room follows the forgotten layouts", the_room_follows_the_forgotten_layouts },
+    { "what hangs on a prototype is not forgotten", what_hangs_on_a_prototype_is_not_forgotten })
