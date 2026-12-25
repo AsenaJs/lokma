@@ -85,6 +85,27 @@ extern "C" fn lokma_preloads_use() {
     HAS_PRELOADS.store(true, Ordering::Relaxed);
 }
 
+static HAS_BUNDLER: AtomicBool = AtomicBool::new(false);
+
+/// The same for all that `Bun.build` can come to. A program that names it is not cut, so only one that has all of `Bun` has it.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_bundler_use() {
+    HAS_BUNDLER.store(true, Ordering::Relaxed);
+}
+
+/// Throws in place of `Bun.build` if a file from the disk, or a text, asks for it in a program that has the transpiler and not
+/// the rest. Without this the thread of the bundler would end the program.
+pub(crate) fn refuse_build_without_bundler(global: &JSGlobalObject) -> JsResult<()> {
+    lokma_bundler_use();
+    if HAS_BUNDLER.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    Err(global.throw_type_error(format_args!(
+        "Bun.build was left out of this executable. To keep it, build with --keep=Bun.build"
+    )))
+}
+
 /// Whether a Worker can have a `preload`. Its options can come out of data, and then the build does not see the name.
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__hasPreloads() -> bool {

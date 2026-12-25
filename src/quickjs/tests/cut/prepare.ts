@@ -261,6 +261,7 @@ for (const name of [
   "bun_bundler::lokma_defines::are_read",
   "bun_http::lokma_left_out::has_http2",
   "bun_jsc::lokma_clone::has_clone",
+  "bun_runtime::lokma_removed_parts::refuse_build_without_bundler",
   "bun_runtime::lokma_removed_parts::refuse_ipc_without_channel",
   "bun_jsc::lokma_preloads::are_there",
   "bun_jsc::lokma_preloads::left_out",

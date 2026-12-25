@@ -94,6 +94,11 @@ pub fn asks_for_test_runner(name: &[u8]) -> bool {
     is_module(module.unwrap_or(name)) || matches!(name, b"Bun.jest" | b"p:Bun.jest")
 }
 
+/// Whether a value of `--keep` asks for `Bun.build`. A program that names it is not cut either (`NEEDS_COMMAND_LINE`).
+pub fn asks_for_bundler(name: &[u8]) -> bool {
+    matches!(name, b"Bun.build" | b"p:Bun.build")
+}
+
 /// The words for a value of `--keep` behind `locale:`.
 fn languages_to_keep(rules: &Rules, tag: &[u8]) -> Option<Vec<Vec<u8>>> {
     let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
