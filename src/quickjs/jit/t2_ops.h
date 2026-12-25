@@ -92,7 +92,7 @@ T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_
 T2_OP(ref) { SD = js_dup(*REF->pvalue); NEXT; }
 /// The value of a captured variable without a count of its own, for an operation that only looks at it and comes before anything that could
 /// change the variable. A variable that may be unborn is never lent: reading it can run a script (js_read_uninitialized).
-T2_OP(ref_lend) { T2_COPY(&SD, REF->pvalue); NEXT; }
+T2_OP(ref_lend) { SD = *REF->pvalue; NEXT; }
 T2_OP(ref_check) {
     JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
