@@ -520,6 +520,76 @@ static void then_is_asked_as_before(void)
     js("delete globalThis.told; delete globalThis.say; delete globalThis.settle; delete globalThis.next; delete globalThis.result");
 }
 
+static JSValue collect_now(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_RunGC(realm->rt);
+    return JS_UNDEFINED;
+}
+
+static JSValue stop_now(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_ThrowInternalError(realm, "stopped");
+    JS_SetUncatchableError(realm, realm->rt->current_exception);
+    return JS_EXCEPTION;
+}
+
+/// A promise whose `resolve` and `reject` are kept beside it dies when it is settled and nobody needs it. No collection runs in between.
+static void a_settled_promise_is_not_held_by_its_functions(void)
+{
+    static const struct { const char *way; const char *settle; } cases[] = {
+        { "new Kept", "q.resolve(1)" }, { "new Kept", "q.reject(1)" }, { "new Kept", "q.resolve({})" }, { "new Kept", "q.resolve(Promise.resolve(1))" },
+        { "new Kept", "q.resolve({ then(go) { go(1) } })" }, { "new Kept", "q.resolve({ get then() { throw 1 } })" }, { "new Kept", "q.resolve(q)" },
+        { "new Kept", "q.resolve(1); q.reject(2); q.resolve(3)" }, { "new Kept", "q.reject(1); q.resolve(q)" }, { "beside()", "q.resolve(1)" }, { "beside()", "q.reject(1)" },
+    };
+    JSValue function = JS_NewCFunction(ctx, collect_now, "collectNow", 0);
+    give("collectNow", lk_peek(function));
+    JS_FreeValue(ctx, function);
+    function = JS_NewCFunction(ctx, stop_now, "stopNow", 0);
+    give("stopNow", lk_peek(function));
+    JS_FreeValue(ctx, function);
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ });"
+       "globalThis.Kept = class extends Promise { static get [Symbol.species]() { return Promise } constructor() { let a, b; super((x, y) => { a = x; b = y }); this.resolve = a; this.reject = b } };"
+       "globalThis.beside = () => { const all = Promise.withResolvers(); all.promise.resolve = all.resolve; all.promise.reject = all.reject; return all.promise }; undefined");
+    collect();
+    jobs();
+    for (size_t i = 0; i < countof(cases); i++) {
+        char source[300];
+        snprintf(source, sizeof(source), "told = 0; (() => { let q = %s; registry.register(q, 0); Promise.prototype.then.call(q, () => {}, () => {}); %s })()", cases[i].way, cases[i].settle);
+        CHECK(js(source) != LK_EMPTY);
+        jobs();
+        CHECK(holds("told === 1"));
+    }
+    js("told = 0; globalThis.functions = []; (() => { const q = new Promise((...both) => { functions = both }); registry.register(q, 0) })()");
+    jobs();
+    CHECK(holds("told === 0"));
+    js("functions[0](1)");
+    jobs();
+    CHECK(holds("told === 1 && functions[0](2) === undefined && functions[1](3) === undefined"));
+    js("functions = null; told = 0; (() => { let only; const q = new Promise(a => { only = a }); registry.register(q, 0); q.only = only; only(1) })()");
+    jobs();
+    CHECK(holds("told === 1"));
+
+    js("told = 0; globalThis.seen = []; (() => { const q = new Kept; registry.register(q, 0); let { resolve, reject } = q; const waits = Promise.prototype.then.call(q, x => seen.push(x), x => seen.push(x)); globalThis.box = { q, resolve, reject } })()");
+    js("box.resolve({ get then() { box.resolve('again'); box.reject('again'); box = null; collectNow(); return undefined }, value: 5 }); collectNow()");
+    jobs();
+    CHECK(holds("told === 1 && seen.length === 1 && seen[0].value === 5"));
+
+    js("told = 0; globalThis.box = new Kept; registry.register(box, 0); undefined");
+    CHECK(js("box.resolve({ get then() { stopNow() } })") == LK_EMPTY && JS_IsUncatchableError(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    size_t mark = lk_scope_open(runtime);
+    CHECK(JS_PromiseState(ctx, lk_decode(js("box"))) == JS_PROMISE_PENDING);
+    lk_scope_close(runtime, mark);
+    js("box.resolve(1); box = null");
+    jobs();
+    CHECK(holds("told === 1"));
+    for (const char *name = "told\0registry\0Kept\0beside\0functions\0seen\0box\0collectNow\0stopNow\0"; *name; name += strlen(name) + 1) {
+        char source[60];
+        snprintf(source, sizeof(source), "delete globalThis.%s", name);
+        js(source);
+    }
+}
+
 static void a_waiting_function_needs_no_resolving_functions(void)
 {
     js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
@@ -620,6 +690,146 @@ static void an_awaited_value_dies_after_its_step(void)
     js("delete globalThis.told; delete globalThis.registry");
 }
 
+/// Nobody holds the unregister token of an entry for it, whatever the token has to do with the target. So the target dies, and the registry is
+/// told, as without a token.
+static void a_registry_does_not_hold_its_tokens(void)
+{
+    static const char *const forms[] = {
+        "registry.register(target, i)",
+        "registry.register(target, i, target)",
+        "registry.register(target, i, {})",
+        "registry.register(target, i, { target })",
+        "const token = { target }; target.token = token; registry.register(target, i, token)",
+        "const token = {}; token.deep = [new Map([[1, () => target]])]; registry.register(target, i, token)",
+        "registry.register(target, i, Symbol('token'))",
+        "target.token = Symbol('token'); registry.register(target, i, target.token)",
+        "ownTokens.push({}); registry.register(target, i, ownTokens.at(-1))",
+        "ownTokens.push(Symbol('token')); registry.register(target, i, ownTokens.at(-1))",
+        "registry.register(target, i, ownTokens)",
+        "registry.register(target, i, registry)",
+        "target.self = target; registry.register(target, i, target)",
+        "registry.register(target, i, target); registry.unregister(target); registry.register(target, i, target)",
+        "other.register(target, 0, target); registry.register(target, i, target); other.unregister(target)",
+        "other.register(target, 0, {}); registry.register(target, i, target)",
+    };
+    for (size_t i = 0; i < countof(forms); i++) {
+        char source[600];
+        snprintf(source, sizeof(source), "globalThis.told = []; globalThis.ownTokens = []; globalThis.registry = new FinalizationRegistry(i => told.push(i)); globalThis.other = new FinalizationRegistry(() => {});"
+            "globalThis.weak = Array.from({ length: 50 }, (_, i) => { const target = {}; %s; return new WeakRef(target) }); undefined", forms[i]);
+        CHECK(js(source) != LK_EMPTY);
+        collect();
+        jobs();
+        bool is_right = holds("told.sort((a, b) => a - b).join() === Array.from({ length: 50 }, (_, i) => i).join() && weak.every(w => !w.deref())");
+        CHECK(is_right);
+        if (!is_right)
+            printf("     with %s\n", forms[i]);
+    }
+    js("delete globalThis.told; delete globalThis.ownTokens; delete globalThis.registry; delete globalThis.other; delete globalThis.weak");
+}
+
+static void entries_are_found_by_a_living_token(void)
+{
+    js("globalThis.told = []; globalThis.registry = new FinalizationRegistry(name => told.push(name)); globalThis.other = new FinalizationRegistry(name => told.push('other ' + name));"
+       "globalThis.token = {}; globalThis.sign = Symbol(); globalThis.targets = Array.from({ length: 100 }, () => ({})); undefined");
+    CHECK(holds("!registry.unregister(token) && !registry.unregister(sign)"));
+    js("targets.forEach((target, i) => { registry.register(target, i, i % 3 ? token : sign); other.register(target, i, token) }); targets.length = 50");
+    collect();
+    jobs();
+    CHECK(holds("told.length === 100 && told.filter(name => typeof name === 'number').sort((a, b) => a - b).join() === Array.from({ length: 50 }, (_, i) => i + 50).join()"));
+    CHECK(holds("told = [], registry.unregister(token) && !registry.unregister(token) && registry.unregister(sign) && !registry.unregister(sign)"));
+    js("targets.length = 0");
+    collect();
+    jobs();
+    CHECK(holds("told.length === 50 && told.every(name => String(name).startsWith('other'))"));
+    CHECK(holds("!other.unregister(token) && !other.unregister({})"));
+
+    js("told = []; targets = [{}, {}]; registry.register(targets[0], 'first', targets[1]); registry.register(targets[1], 'second', targets[0])");
+    CHECK(holds("registry.unregister(targets[1]) && !registry.unregister(targets[1])"));
+    js("targets.shift()");
+    collect();
+    jobs();
+    CHECK(holds("told.length === 0"));
+    js("targets.length = 0");
+    collect();
+    jobs();
+    CHECK(holds("told.join() === 'second'"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.other; delete globalThis.token; delete globalThis.sign; delete globalThis.targets");
+}
+
+/// The memory of a dead token is used again for the next objects. None of them is taken for it.
+static void a_dead_token_is_never_found_again(void)
+{
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = []; globalThis.tokens = [];"
+       "for (let i = 0; i < 300; i++) { const token = i % 2 ? {} : Symbol(i); targets.push({}); tokens.push(new WeakRef(token)); registry.register(targets[i], i, token) }");
+    collect();
+    jobs();
+    CHECK(holds("told === 0 && tokens.every(token => !token.deref())"));
+    CHECK(holds("Array.from({ length: 2000 }, (_, i) => i % 2 ? {} : Symbol(i)).every(next => !registry.unregister(next))"));
+    js("targets.length = 100");
+    collect();
+    jobs();
+    CHECK(holds("told === 200"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets; delete globalThis.tokens");
+}
+
+static void a_registry_that_dies_before_its_tokens(void)
+{
+    js("globalThis.told = []; globalThis.token = {}; globalThis.targets = [{}, {}, {}];"
+       "(() => { const gone = new FinalizationRegistry(() => told.push('never')); targets.forEach(target => { gone.register(target, 0, token); gone.register(target, 0, target) }) })()");
+    collect();
+    js("globalThis.registry = new FinalizationRegistry(name => told.push(name)); targets.forEach((target, i) => registry.register(target, i, token))");
+    CHECK(holds("registry.unregister(token) && targets.every(target => !registry.unregister(target))"));
+    js("targets.forEach((target, i) => registry.register(target, i, target)); delete globalThis.token; targets.length = 0");
+    collect();
+    jobs();
+    CHECK(holds("told.sort().join() === '0,1,2'"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets");
+}
+
+static void a_cleanup_uses_the_token_again(void)
+{
+    js("globalThis.told = []; globalThis.token = {};"
+       "globalThis.registry = new FinalizationRegistry(name => { told.push(name, registry.unregister(token)); if (told.length < 8) for (const next of ['x', 'y']) registry.register({}, next, token) });"
+       "registry.register({}, 'first', token); undefined");
+    for (int i = 0; i < 4; i++) {
+        collect();
+        jobs();
+    }
+    CHECK(holds("told.length >= 8 && told[0] === 'first' && told[1] === false"));
+    CHECK(holds("!registry.unregister(token)"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.token");
+}
+
+/// Without memory an entry is made whole or not at all.
+static void an_entry_without_memory(void)
+{
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.token = {}; globalThis.target = {};"
+       "globalThis.enter = (() => { const { register } = registry; return () => register.call(registry, target, 1, token) })(); enter(); registry.unregister(token)");
+    LkValue enter = js("enter");
+    int made = 0;
+    for (int room = 0; room < 400; room += 8) {
+        js_flush_block_caches(rt);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue result = JS_Call(ctx, lk_decode(enter), JS_UNDEFINED, 0, NULL);
+        JS_SetMemoryLimit(rt, 0);
+        bool is_made = !JS_IsException(result);
+        if (!is_made)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        made += is_made;
+        CHECK(holds(is_made ? "registry.unregister(token)" : "!registry.unregister(token)"));
+    }
+    CHECK(made > 0 && made < 50);
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.token; delete globalThis.target; delete globalThis.enter");
+}
+
+/// Entries that are there when the realm ends: a target and a token that live, are the same, or hold each other.
+static void entries_that_are_left_at_the_end(void)
+{
+    js("globalThis.leftRegistry = new FinalizationRegistry(() => {}); globalThis.left = [{}, {}, {}, Symbol()]; left[1].x = left[2]; left[2].x = left[1];"
+       "for (const target of left) for (const token of left) leftRegistry.register(target, 0, token)");
+    CHECK(holds("left.length === 4"));
+}
+
 /// One place for all that a function waits for: values, promises, rejections, one after the other and mixed with `then()` of others. The order is that of the stock Bun.
 static void a_function_waits_again_and_again(void)
 {
@@ -685,6 +895,95 @@ static void a_promise_is_complete_from_the_start(void)
     CHECK(holds("(() => { const all = []; for (let i = 0; i < 300; i++) { const p = new Promise(() => {}); all.push(p, p.then(() => {}), Promise.withResolvers().promise) } return all.length === 900 })()"));
     collect();
     CHECK(holds("(() => { try { Promise.prototype.then.call({}) } catch (e) { return e instanceof TypeError } })()"));
+}
+
+/// Promises of the class itself are born from a shape that their realm keeps. Nobody can tell them from others.
+static void plain_promises_share_the_shape_that_is_kept(void)
+{
+    js("globalThis.born = [new Promise(() => {}), Promise.resolve(1), Promise.reject(2), (async () => {})(), Promise.withResolvers().promise, Promise.resolve().then(() => {}), Promise.all([])]; born[2].catch(() => {}); undefined");
+    CHECK(ctx->promise_shape && ctx->promise_shape->is_hashed && ctx->promise_shape->prop_count == 0);
+    CHECK(ctx->promise_shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]));
+    CHECK(holds("born.every(p => p instanceof Promise && Object.getPrototypeOf(p) === Promise.prototype && Object.isExtensible(p) && Reflect.ownKeys(p).length === 0 && String(p) === '[object Promise]')"));
+    js("born[0].a = 1; Object.freeze(born[1]); Object.setPrototypeOf(born[3], null); undefined");
+    CHECK(ctx->promise_shape->prop_count == 0 && holds("Reflect.ownKeys(new Promise(() => {})).length === 0 && Object.isExtensible(Promise.resolve(1)) && Promise.resolve(1) instanceof Promise"));
+    js("globalThis.Mine = class extends Promise {}; undefined");
+    CHECK(holds("new Mine(() => {}) instanceof Mine && Mine.resolve(1) instanceof Mine && Object.getPrototypeOf(Reflect.construct(Promise, [() => {}], Mine)) === Mine.prototype"));
+    CHECK(holds("(() => { for (let i = 0; i < 1000; i++) { const p = new Promise(() => {}); for (let k = 0; k < i % 12; k++) p['k' + k] = k; if (Object.keys(p).length !== i % 12 || p.k3 !== (i % 12 > 3 ? 3 : undefined)) return false } return true })()"));
+    CHECK(!ctx->promise_shape || ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+#ifndef FORCE_GC_AT_MALLOC
+    bool keeps_shapes = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    for (int i = 0; i < 400; i++) {
+        JSValue promise = js_promise_new_plain(ctx);
+        for (int k = 0; k < 10; k++) {
+            char name[8];
+            snprintf(name, sizeof(name), "k%d", k);
+            JS_DefinePropertyValueStr(ctx, promise, name, js_int32(k), JS_PROP_C_W_E);
+        }
+        JS_FreeValue(ctx, promise);
+    }
+    JSValue roomy = js_promise_new_plain(ctx);
+    CHECK(!ctx->promise_shape && JS_VALUE_GET_OBJ(roomy)->shape->prop_size > JS_PROPS_INSIDE_MAX);
+    JS_FreeValue(ctx, roomy);
+    js("(() => { for (let i = 0; i < 10000; i++) Promise.resolve(i) })()");
+    CHECK(ctx->promise_shape && ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+    rt->keeps_shapes = keeps_shapes;
+#endif
+
+    JSContext *other = JS_NewContext(rt);
+    JSValue global = JS_GetGlobalObject(other), theirs = JS_Eval(other, "Promise.resolve(3)", 18, "other", 0);
+    CHECK(other->promise_shape && other->promise_shape != ctx->promise_shape);
+    give("theirs", lk_own(ctx, theirs));
+    CHECK(holds("!(theirs instanceof Promise) && !(Object.getPrototypeOf(theirs) === Promise.prototype)"));
+    JS_FreeValue(other, global);
+    JS_FreeContext(other);
+    CHECK(holds("typeof theirs.then === 'function'"));
+    js("theirs = born = undefined");
+    collect();
+
+    js_free_shape_null(rt, ctx->promise_shape);
+    ctx->promise_shape = NULL;
+    int failures = 0;
+    for (size_t limit = 1; limit < 40; limit++) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + limit * 16);
+        JSValue promise = js_promise_new_plain(ctx);
+        JS_SetMemoryLimit(rt, 0);
+        failures += JS_IsException(promise);
+        if (JS_IsException(promise))
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, promise);
+    }
+    CHECK(failures > 0);
+    CHECK(holds("Promise.resolve(1) instanceof Promise"));
+    js("delete globalThis.Mine; delete globalThis.born; delete globalThis.theirs");
+}
+
+/// One that waits, two, a function and a reaction in both orders, and a handler that dies because the outcome does not need it.
+static void whoever_waits_goes_on_in_order(void)
+{
+    js("globalThis.seen = []; globalThis.registry = new FinalizationRegistry(what => seen.push(what));"
+       "globalThis.each = (outcome, ...kinds) => { const { promise, resolve, reject } = Promise.withResolvers();"
+       "  for (const [i, kind] of kinds.entries()) kind === 'await' ? (async () => { try { seen.push(i + ':' + await promise) } catch (e) { seen.push(i + '!' + e) } })()"
+       "    : promise.then(v => seen.push(i + ':' + v), e => seen.push(i + '!' + e)); outcome === 'yes' ? resolve('v') : reject('e') }; undefined");
+    static const char *const waits[] = { "'await'", "'then'", "'await', 'then'", "'then', 'await'", "'await', 'await', 'await'", "'then', 'then', 'then'", "'then', 'await', 'then', 'await'" };
+    for (size_t i = 0; i < countof(waits); i++) {
+        for (int is_rejected = 0; is_rejected < 2; is_rejected++) {
+            char source[200];
+            snprintf(source, sizeof(source), "seen.length = 0; each('%s', %s)", is_rejected ? "no" : "yes", waits[i]);
+            js(source);
+            jobs();
+            snprintf(source, sizeof(source), "seen.join() === [%s].map((_, i) => i + '%s').join()", waits[i], is_rejected ? "!e" : ":v");
+            CHECK(holds(source));
+        }
+    }
+    js("seen.length = 0; (() => { const { promise, resolve } = Promise.withResolvers(); let unused = () => {}; registry.register(unused, 'gone'); promise.then(v => seen.push(v), unused); unused = null; resolve('v') })(); undefined");
+    jobs();
+    CHECK(holds("seen.join() === 'v,gone'"));
+    js("seen.length = 0; (() => { const { promise, resolve } = Promise.withResolvers(); (async () => { seen.push((await promise).name) })(); resolve({ name: 'held' }) })(); undefined");
+    collect();
+    jobs();
+    CHECK(holds("seen.join() === 'held'"));
+    js("delete globalThis.seen; delete globalThis.registry; delete globalThis.each");
 }
 
 /// The job of `return promise` in an async function asks for one block, the reaction: no resolving functions, no second promise.
@@ -1427,6 +1726,196 @@ static void replace_knows_the_realm_of_a_function(void)
     CHECK(replaces_plainly("'aXb'", "/X/g", "'-'") && !replaces_plainly("'aXb'", "new There('X', 'g')", "'-'"));
     js("delete globalThis.mine; delete globalThis.There");
     lk_context_destroy(other);
+}
+
+static bool matches_alone(const char *expression, const char *text)
+{
+    LkValue rx = js(expression), string = js(text);
+    JSValue list = js_regexp_match_plain(ctx, lk_decode(rx), lk_decode(string));
+    bool taken = !JS_IsUninitialized(list);
+    JS_FreeValue(ctx, list);
+    return taken;
+}
+
+static bool splits_alone(const char *expression, const char *text, const char *limit)
+{
+    LkValue rx = js(expression), string = js(text), most = js(limit);
+    JSValue list = js_regexp_split_plain(ctx, lk_decode(rx), lk_decode(string), lk_decode(most));
+    bool taken = !JS_IsUninitialized(list);
+    JS_FreeValue(ctx, list);
+    return taken;
+}
+
+/// `match` with `g` and `split` beside the usual way, which a property on the expression asks for: the list, `lastIndex`, and what `RegExp` remembers.
+static void match_and_split_find_what_the_usual_way_finds(void)
+{
+    js("var same = (source, flags, text, ...limit) => {"
+       "  const seen = () => [RegExp.lastMatch, RegExp.$1, RegExp.$2, RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp.input];"
+       "  const run = (own, work) => { const rx = new RegExp(source, flags); if (own) rx.own = 1; rx.lastIndex = 3; /q/.exec('q'); const got = work(rx); return JSON.stringify([got, got && got.map(x => x === undefined), rx.lastIndex, seen()]); };"
+       "  const both = work => run(false, work) === run(true, work);"
+       "  const at_end = () => { new RegExp(source, flags); run(false, rx => text.split(rx, ...limit)); return text !== '' && RegExp.leftContext === text && RegExp.lastMatch === ''; };"
+       "  const list = own => { const rx = new RegExp(source, flags); if (own) rx.own = 1; const got = text.split(rx, ...limit); return JSON.stringify([got, got.map(x => x === undefined), rx.lastIndex]); };"
+       "  if (both(rx => text.match(rx)) && (at_end() ? list(false) === list(true) : both(rx => text.split(rx, ...limit)))) return true;"
+       "  throw new Error([source, flags, JSON.stringify(text), limit].join(' ')); };"
+       "var sources = [',', ',\\\\s*', '(,)|(;)', '(?:)', 'x*', '$', '^', '\\\\b', '(?=b)', '(?<=a)', '.', '[^]', '(a)|b', '(?<n>a)?', '(,)(x)?', 'a|', '\\ud83d', '(?<!,)$', '(?=(b))'];"
+       "var texts = ['', 'a', ',', 'ab', 'a,b;c , d', ',a,', 'aabbab', 'x\\nab\\n', '\\u20ac,b,\\u20ac', '\\ud83d\\ude00a\\ud83d\\ude00', '\\ud83d\\ud83d\\ude00,\\ude00', 'one,two,'.repeat(300), ('..' + 'a,b\\u20ac'.repeat(400)).slice(3)]; undefined");
+#ifdef FORCE_GC_AT_MALLOC
+    js("sources = sources.filter((_, i) => i % 5 === 2); texts = texts.slice(3, 10); undefined");
+#endif
+    CHECK(holds("sources.every(source => ['', 'g', 'gi', 'gm', 'gs', 'gu', 'u', 'gv', 'd', 'gd', 'y', 'gy', 'gyu'].every(flags => texts.every(text => same(source, flags, text))))"));
+    CHECK(holds("sources.every(source => ['', 'u'].every(flags => texts.slice(0, 11).every(text => [-1, 0, 1, 2, 3, 4, 2 ** 32, 2 ** 32 + 2, 1.5, '2', null, undefined, { valueOf: () => 2 }].every(limit => same(source, flags, text, limit)))))"));
+    CHECK(holds("var rope = 'a,b'.repeat(3000); rope += rope; same(',', 'g', rope) && same('b', 'g', { toString: () => 'abab', match: String.prototype.match, split: String.prototype.split })"));
+    js("delete globalThis.same; delete globalThis.sources; delete globalThis.texts; delete globalThis.rope");
+}
+
+/// `RegExp` remembers a match at the end of the text although it ends no piece. The answers are those of the stock Bun.
+static void split_remembers_the_match_at_the_end(void)
+{
+    static const struct { const char *call, *last; } cases[] = {
+        { "'ab'.split(/$/)", "|ab|" }, { "'ab'.split(/$/, 1)", "|ab|" }, { "'ab'.split(/$/, 0)", "q||" }, { "'ab'.split(/b|$/)", "b|a|" }, { "'aba'.split(/b|$/)", "|aba|" },
+        { "'aba'.split(/b|$/, 1)", "b|a|a" }, { "'aba'.split(/b|$/, 2)", "|aba|" }, { "'ab'.split(/x*/)", "|a|b" }, { "'ab cd'.split(/\\b/)", "|ab cd|" }, { "'a,b'.split(/(,)|$/, 2)", ",|a|b" },
+        { "'a,b'.split(/(,)|$/, 3)", "|a,b|" }, { "''.split(/$/)", "||" }, { "''.split(/x/)", "q||" }, { "'ab'.split(/^/)", "||ab" }, { "'ab'.split(/a|(?<=b)/)", "|ab|" },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        give("last", lk_own(ctx, JS_NewString(ctx, cases[i].last)));
+        js("/q/.exec('q')");
+        js(cases[i].call);
+        CHECK(holds("[RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext].join('|') === last"));
+    }
+    js("delete globalThis.last");
+}
+
+/// Everything that a script could hear goes the usual way, and what is put back is plain again.
+static void match_and_split_ask_when_somebody_listens(void)
+{
+    CHECK(holds("'a,b'.split(/,/).length === 2 && 'aa'.match(/a/g).length === 2"));
+    CHECK(matches_alone("/b/g", "'ab'") && matches_alone("/b/gy", "'ab'") && splits_alone("/b/", "'ab'", "undefined") && splits_alone("/b/g", "'ab'", "3") && splits_alone("/b/", "''", "0"));
+    CHECK(!matches_alone("/b/", "'ab'") && !splits_alone("/b/y", "'ab'", "undefined") && splits_alone("/b/", "'ab'", "1.5") && !splits_alone("/b/", "'ab'", "'1'") && !splits_alone("/b/", "'ab'", "({})"));
+    CHECK(matches_alone("new RegExp('b', 'g')", "'ab'") && matches_alone("RegExp(/b/g)", "'ab'") && splits_alone("Reflect.construct(RegExp, ['b'])", "'ab'", "undefined") && !splits_alone("Reflect.construct(RegExp, ['b'], class extends RegExp {})", "'ab'", "undefined"));
+    CHECK(holds("(() => { const made = Object.getOwnPropertyDescriptors(new RegExp('b', 'g')), born = Object.getOwnPropertyDescriptors(/b/g); return JSON.stringify(made) === JSON.stringify(born) && Object.getPrototypeOf(new RegExp('b')) === RegExp.prototype; })()"));
+    static const char *const others[] = {
+        "Object.freeze(/b/g)", "var r = /b/g; r.exec = () => null; r", "var r = /b/g; r.constructor = Array; r", "new (class extends RegExp {})('b', 'g')", "Object.setPrototypeOf(/b/g, {})", "/(b)()()()()()()()/g",
+    };
+    for (size_t i = 0; i < countof(others); i++)
+        CHECK(!matches_alone(others[i], "'ab'") && !splits_alone(others[i], "'ab'", "undefined"));
+    CHECK(!matches_alone("var r = /b/g; r.lastIndex = 1.5; r", "'ab'") && splits_alone("var r = /b/g; r.lastIndex = 1.5; r", "'ab'", "undefined"));
+    js("var called = 0, keep; undefined");
+    static const struct { const char *owner, *name; bool match; } heard[] = {
+        { "RegExp.prototype", "'exec'", true }, { "RegExp.prototype", "'flags'", true }, { "RegExp.prototype", "'global'", true }, { "RegExp.prototype", "'sticky'", true }, { "RegExp.prototype", "'unicodeSets'", true },
+        { "RegExp.prototype", "'constructor'", false }, { "RegExp.prototype", "Symbol.match", false }, { "RegExp", "Symbol.species", false },
+    };
+    for (size_t i = 0; i < countof(heard); i++) {
+        ctx->regexp_looks = 0;
+        give("owner", js(heard[i].owner));
+        give("key", js(heard[i].name));
+        js("keep = Object.getOwnPropertyDescriptor(owner, key); called = 0;"
+           "Object.defineProperty(owner, key, { configurable: true, get() { called++; return keep.get ? keep.get.call(this) : keep.value; } }); undefined");
+        CHECK(!splits_alone("/,/", "'a,b'", "undefined") && matches_alone("/,/g", "'a,b'") == !heard[i].match);
+        CHECK(holds("called = 0; 'a,b'.split(/,/).join() === 'a,b' && called > 0"));
+        js("Object.defineProperty(owner, key, keep); undefined");
+        CHECK(splits_alone("/,/", "'a,b'", "undefined") && matches_alone("/,/g", "'a,b'"));
+    }
+    CHECK(holds("RegExp.prototype.constructor = Array; (() => { try { 'a,b'.split(/,/); } catch (error) { return error instanceof TypeError; } })()"));
+    CHECK(!splits_alone("/,/", "'a,b'", "undefined"));
+    js("RegExp.prototype.constructor = RegExp; undefined");
+    ctx->regexp_looks = 0;
+    CHECK(splits_alone("/,/", "'a,b'", "undefined"));
+    CHECK(holds("var seen = []; 'a,b'.split(/,/, { valueOf() { seen.push(1); return 1; } }).length === 1 && seen.length === 1"));
+    CHECK(holds("Object.defineProperty(Array.prototype, 1, { configurable: true, set() { called = -1; } }); called = 0; var got = 'aaa'.match(/a/g).length + 'a,b'.split(/,/).length; delete Array.prototype[1]; got === 5 && called === 0"));
+    js("delete globalThis.called; delete globalThis.keep; delete globalThis.owner; delete globalThis.key; delete globalThis.r; delete globalThis.seen; delete globalThis.got");
+}
+
+/// Stopped or without memory at each place in turn: the error, nothing left over, and `lastIndex` as the usual way leaves it.
+static void match_and_split_can_be_ended_anywhere(void)
+{
+    LkValue text = js("'a,'.repeat(200000)"), rx = js("/,/g"), none = js("undefined");
+    JSObject *p = JS_VALUE_GET_OBJ(lk_decode(rx));
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (int split = 0; split < 2; split++) {
+        for (stop_at = 1; stop_at < 4; stop_at++) {
+            polls = 0;
+            p->prop[0].u.value = js_int32(7);
+            ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+            JSValue list = split ? js_regexp_split_plain(ctx, lk_decode(rx), lk_decode(text), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(rx), lk_decode(text));
+            CHECK(JS_IsException(list) && polls == stop_at && ctx->legacy_start < 150000);
+            CHECK(JS_VALUE_GET_INT(p->prop[0].u.value) == (split ? 7 : 0));
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    static const struct { const char *rx, *text; bool splits; uint32_t count, step; } cases[] = {
+        { "/,/g", "'aa,bb,cc,dd,ee'", false, 4, 8 },
+        { "/,/g", "'aa,bb,cc,dd,ee'", true, 5, 8 },
+        { "/(,)(x)?/", "'aa,bb,xcc,dd,xee'", true, 13, 8 },
+        { "/\\w+/g", "'ab,cd;'.repeat(20)", false, 40, 48 },
+        { "/([,;])/u", "'\\u4e2db,\\ud83d\\ude00d;'.repeat(20)", true, 81, 48 },
+    };
+    for (int i = 0; i < countof(cases); i++) {
+        LkValue one = js(cases[i].rx), of = js(cases[i].text);
+        int failed = 0, made = 0;
+        for (size_t memory = 0; memory < 128 * cases[i].step; memory += cases[i].step) {
+            js_flush_block_caches(rt);
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + memory);
+            JSValue list = cases[i].splits ? js_regexp_split_plain(ctx, lk_decode(one), lk_decode(of), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(one), lk_decode(of));
+            JS_SetMemoryLimit(rt, 0);
+            CHECK(JS_IsException(list) || JS_IsObject(list));
+            if (JS_IsException(list)) {
+                failed++;
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else {
+                made++;
+                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == cases[i].count);
+            }
+            JS_FreeValue(ctx, list);
+        }
+        CHECK(failed > 3 && made > 3);
+    }
+}
+
+static bool in(JSContext *realm, const char *source)
+{
+    JSValue v = JS_Eval(realm, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL);
+    bool yes = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(v);
+    if (JS_IsException(v))
+        JS_FreeValue(realm, JS_GetException(realm));
+    JS_FreeValue(realm, v);
+    return yes;
+}
+
+/// 0: something is asked the usual way. 1: matching is plain, but `replace` is not there yet or not the one of the engine. 2: both are plain.
+static int how_plain(JSContext *realm)
+{
+    JSValue rx = JS_Eval(realm, "/a/g", 4, "other.js", JS_EVAL_TYPE_GLOBAL);
+    int how = js_regexp_matches_plainly(realm, JS_VALUE_GET_OBJ(rx)) + js_regexp_is_untouched(realm, JS_VALUE_GET_OBJ(rx));
+    JS_FreeValue(realm, rx);
+    return how;
+}
+
+/// `exec` and `Symbol.replace` are made when somebody first asks for them, in any order. Each time the layout changes and the places are looked for anew.
+static void matching_does_not_wait_for_replace(void)
+{
+    static const struct { const char *before; int how; const char *first; int then; const char *second; int last; } orders[] = {
+        { "true", 0, "/a/.exec('a').length === 1", 1, "'aa'.replace(/a/g, 'b') === 'bb'", 2 },
+        { "typeof RegExp.prototype[Symbol.replace] === 'function'", 0, "/a/.exec('a').length === 1", 2, "true", 2 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "'aa'.match(/a/g).length === 2 && 'a,a'.split(/,/).length === 2 && /a/.test('a') && /a/.toString() === '/a/'", 2, "'aa'.search(/a/) === 0", 2 },
+        { "/a/.exec('a').length === 1 && delete RegExp.prototype[Symbol.replace]", 1, "'aa/a/g'.replace(/a/g, 'b') === 'aab'", 1, "RegExp.prototype[Symbol.replace] = () => 'mine'; 'aa'.replace(/a/g, 'b') === 'mine'", 1 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "var own = RegExp.prototype[Symbol.replace], n = 0; Object.defineProperty(RegExp.prototype, Symbol.replace, { get() { n++; return own }, configurable: true }); 'aa'.replace(/a/g, 'b') === 'bb' && n === 1", 1,
+          "Object.defineProperty(RegExp.prototype, Symbol.replace, { value: own, writable: true, configurable: true }); 'aa'.replace(/a/g, 'b') === 'bb' && n === 1", 2 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "var exec = RegExp.prototype.exec; RegExp.prototype.exec = function (text) { return exec.call(this, text) }; 'aa'.replace(/a/g, 'b') === 'bb'", 0,
+          "RegExp.prototype.exec = exec; 'aa'.replace(/a/g, 'b') === 'bb'", 2 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "RegExp.prototype[Symbol.replace] = RegExp.prototype[Symbol.split]; 'aa'.replace(/a/g, 1).length === 1", 1, "delete RegExp.prototype.exec", 0 },
+    };
+    for (size_t i = 0; i < countof(orders); i++) {
+        JSContext *other = JS_NewContext(rt);
+        CHECK(in(other, orders[i].before));
+        CHECK(how_plain(other) == orders[i].how);
+        CHECK(in(other, orders[i].first));
+        CHECK(how_plain(other) == orders[i].then);
+        CHECK(in(other, orders[i].second));
+        CHECK(how_plain(other) == orders[i].last);
+        CHECK(other->regexp_looks < 16);
+        JS_FreeContext(other);
+    }
 }
 
 /// The short ways for flat texts against the long ones, which a wrapped text and wrapped arguments take.
@@ -2401,6 +2890,13 @@ static void names_what_a_literal_lacks(void)
 RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
+    { "a registry does not hold its tokens", a_registry_does_not_hold_its_tokens },
+    { "entries are found by a living token", entries_are_found_by_a_living_token },
+    { "a dead token is never found again", a_dead_token_is_never_found_again },
+    { "a registry that dies before its tokens", a_registry_that_dies_before_its_tokens },
+    { "a cleanup uses the token again", a_cleanup_uses_the_token_again },
+    { "an entry without memory", an_entry_without_memory },
+    { "entries that are left at the end", entries_that_are_left_at_the_end },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "a symbol key of nothing names no side", a_symbol_key_of_nothing_names_no_side },
     { "no function is given out without its parts", no_function_is_given_out_without_its_parts },
@@ -2425,12 +2921,15 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
+    { "a settled promise is not held by its functions", a_settled_promise_is_not_held_by_its_functions },
     { "an await asks for no block", an_await_asks_for_no_block },
     { "an awaited value dies after its step", an_awaited_value_dies_after_its_step },
     { "a function waits again and again", a_function_waits_again_and_again },
     { "a reaction is the job that it becomes", a_reaction_is_the_job_that_it_becomes },
     { "a handler that dies is told last", a_handler_that_dies_is_told_last },
     { "a promise is complete from the start", a_promise_is_complete_from_the_start },
+    { "plain promises share the shape that is kept", plain_promises_share_the_shape_that_is_kept },
+    { "whoever waits goes on in order", whoever_waits_goes_on_in_order },
     { "a plain promise is followed directly", a_plain_promise_is_followed_directly },
     { "a promise that cannot be followed rejects", a_promise_that_cannot_be_followed_rejects },
     { "a promise is counted as it lies", a_promise_is_counted_as_it_lies },
@@ -2476,6 +2975,11 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
     { "replace fails as the usual way", replace_fails_as_the_usual_way },
     { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
+    { "matching does not wait for replace", matching_does_not_wait_for_replace },
+    { "match and split find what the usual way finds", match_and_split_find_what_the_usual_way_finds },
+    { "split remembers the match at the end", split_remembers_the_match_at_the_end },
+    { "match and split ask when somebody listens", match_and_split_ask_when_somebody_listens },
+    { "match and split can be ended anywhere", match_and_split_can_be_ended_anywhere },
     { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
     { "one text is joined to itself", one_text_is_joined_to_itself },
     { "a few digits are a number", a_few_digits_are_a_number },

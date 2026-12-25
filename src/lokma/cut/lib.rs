@@ -28,6 +28,7 @@ pub use compact::{Order, compact, cut};
 pub use error::Error;
 pub use features::mark_features;
 pub use keep::{bytes_of_languages, modules_in_doubt, words_to_keep};
+pub use languages::codes_of_tag;
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};

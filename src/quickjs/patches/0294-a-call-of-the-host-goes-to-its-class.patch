@@ -1,0 +1,34 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -23852,21 +23852,28 @@
+         for(pval = local_buf; pval < sp; pval++) {
+             JS_FreeValue(ctx, *pval);
+         }
+     }
+     rt->current_stack_frame = sf->prev_frame;
+     return ret_val;
+ }
+ 
+-/// The interpreter holds nothing that it runs: whoever calls it from C comes here.
++/// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
++/// host, needs no interpreter: it would only ask for an interrupt and go to the class.
+ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
+ {
+-    JSValue held = js_dup(func_obj);
+-    JSValue ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
++    JSValue held = js_dup(func_obj), ret;
++    JSClassCall *call = NULL;
++    if (JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func_obj)->class_id != JS_CLASS_BYTECODE_FUNCTION)
++        call = ctx->rt->class_array[JS_VALUE_GET_OBJ(func_obj)->class_id].call;
++    if (likely(call != NULL) && likely(--ctx->interrupt_counter > 0))
++        ret = call(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
++    else
++        ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+     JS_FreeValue(ctx, held);
+     return ret;
+ }
+ 
+ /// JS_Call for those who call again and again.
+ ///
+ /// The function is held while it runs: a script can let go of the last reference to it in the middle. t2_call_copy() and t2_call() count it, and
+ /// so do js_call_held() and the two constructors below. They are the only ways into a function where neither the stack of the caller nor the

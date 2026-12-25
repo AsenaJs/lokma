@@ -30,3 +30,6 @@ pub(crate) fn throw_for_removed_feature(global: &JSGlobalObject, feature: Featur
     Bun__throwForRemovedFeature(global, feature.index());
     JsError::Thrown
 }
+
+#[path = "lokma_removed_parts.rs"]
+mod parts;
