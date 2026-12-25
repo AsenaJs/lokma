@@ -175,6 +175,7 @@ pub enum Fork<'a> {
     Module(&'a [u8]),
     /// The child runs the path as `bun` runs a file.
     AsBun,
+    /// Nothing can run the path: the child says so and ends.
     Refused,
 }
 
@@ -194,6 +195,26 @@ pub fn choose(
         _ if runs_from_disk || is_without_record => Fork::AsBun,
         _ => Fork::Refused,
     }
+}
+
+/// The word that `fork()` starts the executable with for a path that nothing can run. The path follows it.
+pub const REFUSED_FORK: &[u8] = b"--bun-fork-refused=";
+
+/// The path of the `fork()` that started this process only to end. `words`: of the command line, the name of the
+/// executable first. `option_words`: how many of those after it came from `BUN_OPTIONS`. Without a channel to a parent
+/// the word is an argument of the program like any other.
+pub fn refused_fork<'a>(
+    words: impl IntoIterator<Item = &'a [u8]>,
+    option_words: usize,
+    has_channel: bool,
+) -> Option<&'a [u8]> {
+    if !has_channel {
+        return None;
+    }
+    words
+        .into_iter()
+        .nth(1 + option_words)?
+        .strip_prefix(REFUSED_FORK)
 }
 
 #[cfg(test)]
@@ -326,6 +347,30 @@ mod tests {
         assert_eq!(choice(Some(Source::Program), false, false), Fork::Refused);
         assert_eq!(choice(worker(), false, true), Fork::AsBun);
         assert_eq!(choice(worker(), false, false), Fork::Module(WORKER));
+    }
+
+    #[test]
+    fn reads_the_word_of_a_refused_fork() {
+        let words = |words: &[&'static str]| -> Vec<&'static [u8]> {
+            words.iter().map(|word| word.as_bytes()).collect()
+        };
+        let plain = words(&["app", "--bun-fork-refused=./a b=c.js", "one"]);
+        let path: &[u8] = b"./a b=c.js";
+        assert_eq!(refused_fork(plain, 0, true), Some(path));
+        let after_options = words(&["app", "--smol", "--bun-fork-refused=./a b=c.js"]);
+        assert_eq!(refused_fork(after_options.clone(), 1, true), Some(path));
+        assert_eq!(refused_fork(after_options, 0, true), None);
+    }
+
+    #[test]
+    fn the_word_is_an_argument_like_any_other_elsewhere() {
+        let word: &[u8] = b"--bun-fork-refused=a.js";
+        let app: &[u8] = b"app";
+        assert_eq!(refused_fork([app, word], 0, false), None);
+        assert_eq!(refused_fork([app, b"one", word], 0, true), None);
+        assert_eq!(refused_fork([word], 0, true), None);
+        assert_eq!(refused_fork([app, b"--bun-fork=a.js"], 0, true), None);
+        assert_eq!(refused_fork([app, word], 5, true), None);
     }
 
     #[test]
