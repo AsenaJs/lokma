@@ -106,6 +106,7 @@ p:Bun.inspect q:nodejs q:setServers q:styleText m:node:util m:node:assert m:node
 p:process.nextTick p:process.on p:process.once p:process.emitWarning g:setTimeout g:setInterval m:node:timers m:node:timers/promises q:addEventListener g:MessageChannel g:MessagePort g:Worker m:node:worker_threads m:node:crypto m:node:child_process p:Bun.redis p:Bun.RedisClient p:process.binding p:process.execve p:process.send q:ipc build:options	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
+build:options build:bunfig build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.color	^<bun_css::targets::Browsers\b
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.color	^<?&?\[?bun_css::
 q:perMessageDeflate n:WebSocket m:ws m:undici	^<?bun_websocket::deflate::|^lokma_compression_use$
 q:compress q:compression q:perMessageDeflate g:CompressionStream p:Bun.gzipSync p:Bun.deflateSync p:Bun.zstdCompress p:Bun.zstdCompressSync m:node:zlib m:node:zlib/iter n:WebSocket m:ws m:undici p:Bun.Archive p:Bun.Image q:image	^lokma_packers_use$|^<?&?\[?bun_(brotli::encoder|zstd_encoder|deflate::encoder)::|^bun_zstd::compress|highway_zstd|bun::zstd::N_
