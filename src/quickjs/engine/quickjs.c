@@ -6263,6 +6263,8 @@ static JSValue js_linearize_string_rope(JSContext *ctx, JSValueConst rope)
         ret = js_dup(r->left);
         return ret;
     }
+    if (JS_VALUE_GET_TAG(r->left) == JS_TAG_STRING && JS_VALUE_GET_STRING(r->left)->len == 0 && JS_VALUE_GET_TAG(r->right) == JS_TAG_STRING)
+        return js_dup(r->right);
     if (string_buffer_init2(ctx, b, r->len, r->is_wide_char))
         goto fail;
     if (string_buffer_concat_value(b, rope))

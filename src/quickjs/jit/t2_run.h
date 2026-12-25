@@ -116,7 +116,7 @@ static no_inline int t2_operator(JSContext *ctx, JSValue *sp, int opcode)
     }
 }
 
-/// Two texts of which neither is empty. Short ones of 8 bits become a new text. If nobody but its place holds the first one, it may grow where it
+/// Two texts of which the second is not empty, and the first only if the second is long. Short ones of 8 bits become a new text. If nobody but its place holds the first one, it may grow where it
 /// lies: `JS_ConcatString2` decides that, and does the rest of the short ones.
 static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x)
 {
@@ -148,13 +148,14 @@ static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValu
     return 0;
 }
 
-/// Two texts are most of what `t2_binary_slow` is asked for. If one of them is empty, the other one is the answer.
+/// Two texts are most of what `t2_binary_slow` is asked for. If one of them is empty, the other one is the answer. But a template begins with an empty text, and more
+/// comes behind its first part: a long one becomes a rope, or each step would copy it.
 static no_inline int t2_join(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x)
 {
     JSValue kept = *a, gone = *b;
     bool owns_kept = x & T2_X_OWNS_A, owns_gone = x & T2_X_OWNS_B;
     if (JS_VALUE_GET_STRING(gone)->len != 0) {
-        if (JS_VALUE_GET_STRING(kept)->len != 0)
+        if (JS_VALUE_GET_STRING(kept)->len != 0 || JS_VALUE_GET_STRING(gone)->len > JS_STRING_ROPE_SHORT_LEN)
             return t2_join_long(ctx, a, b, d, x);
         kept = *b, gone = *a;
         owns_kept = x & T2_X_OWNS_B, owns_gone = x & T2_X_OWNS_A;

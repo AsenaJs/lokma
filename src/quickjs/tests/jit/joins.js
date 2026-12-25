@@ -62,6 +62,14 @@ const other = { valueOf: () => "v", toString: () => "t" };
 const mixed = (a, b) => a + b;
 for (let i = 0; i < 100; i++) mixed("a", "b");
 for (const [a, b, expected] of [["", 1, "1"], [1, "", "1"], ["a", null, "anull"], [undefined, "", "undefined"], ["", other, "v"], [other, "", "v"], [1, 2, 3], ["", true, "true"], [1n, "", "1"]]) if (mixed(a, b) !== expected) wrong.push(`${typeof a} and ${typeof b}: ${String(mixed(a, b))}`);
+const behind = (t, item) => `${t}${item}`, around = (t, item) => `<${t}, ${item}>`, alone = t => `${t}`;
+for (const [first, item] of [["", "twelve"], ["", "\u0436\u4e2d"], ["\u0436", "twelve"], ["x".repeat(500), "abc"], ["x".repeat(8180), "abc"], ["x".repeat(600), "\u4e2d"]]) {
+  let t = first;
+  const steps = [first], held = [];
+  for (let i = 0; i < 400; i++) { t = behind(t, item); steps.push(item); if (i % 40 === 3) held.push([t, steps.join("")], [around(t, item), ["<", ...steps, ", ", item, ">"].join("")], [alone(t), steps.join("")]); }
+  check(`a template built up from ${first.length}`, t, steps.join(""));
+  for (const [i, [made, expected]] of held.entries()) check(`a template built up from ${first.length}, kept ${i}`, made, expected);
+}
 let refused = 0;
 for (const pair of [["", Symbol("s")], [Symbol("s"), ""], ["", { valueOf() { throw new Error("no"); } }]]) try { mixed(...pair); } catch { refused++; }
 if (refused !== 3) wrong.push("what cannot be a text");
