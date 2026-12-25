@@ -123,3 +123,4 @@ g:Worker w:MessageChannel i:worker_threads m:node:v8 m:node:inspector	^mod:node:
 g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:readLines q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)
 q:watch p:Bun.serve m:node:fs/watch q:watchFile	^mod:internal:fs/watch$
 m:node:cluster p:process.channel.handle	^lokma_channel_use$
+p:Bun.build	^lokma_bundler_use$
