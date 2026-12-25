@@ -370,7 +370,7 @@ fn words_of(
         words.add(b"build:", b"resolver");
     }
     for (index, file) in output_files.iter().enumerate() {
-        let found = add_file(&mut words, file, output_files, maps);
+        let found = add_file(&mut words, file, output_files, maps, options.compile_autoload_bunfig);
         computed_load = computed_load.or(found.map(|(line, column)| Place {
             file: index,
             line,
@@ -430,6 +430,7 @@ fn add_file(
     file: &OutputFile,
     output_files: &[OutputFile],
     maps: Maps,
+    reads_bunfig: bool,
 ) -> Option<(u32, u32)> {
     for loader in [file.input_loader, file.loader] {
         match loader {
@@ -456,7 +457,7 @@ fn add_file(
     if !is_run {
         return None;
     }
-    let serves = file.output_kind == OutputKind::EntryPoint && may_serve(file);
+    let serves = file.output_kind == OutputKind::EntryPoint && may_serve(file, reads_bunfig);
     if serves {
         words.keep(lokma_cut::served());
         if is_commonjs(file.value.as_slice()) {
@@ -494,13 +495,14 @@ fn is_commonjs(text: &[u8]) -> bool {
 /// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`.
 ///
 /// A file in the format of CommonJS may always: its object is in `require.cache`, in `require.main` and in `module`, and any code
-/// can write to it there under a name that no text has.
-fn may_serve(file: &OutputFile) -> bool {
+/// can write to it there under a name that no text has. In any format it is there for a `preload` out of a `bunfig.toml`, which
+/// can load the entry point before `bun:main` does.
+fn may_serve(file: &OutputFile, reads_bunfig: bool) -> bool {
     let text = file.value.as_slice();
     if is_commonjs(text) {
         return true;
     }
-    if bun_bundler::lokma_entries::exports_nothing(&file.src_path) {
+    if !reads_bunfig && bun_bundler::lokma_entries::exports_nothing(&file.src_path) {
         return false;
     }
     let (mut export, mut named) = (false, false);

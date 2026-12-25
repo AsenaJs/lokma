@@ -12,3 +12,4 @@ server-by-the-main-module	a93.cjs	ask-up.ts	-	red:same	P1	--format=cjs
 server-by-the-cache-of-modules	a94.cjs	ask-up.ts	-	red:same	P1	--format=cjs
 server-by-arguments-in-bytecode	a86.cjs	ask-up.ts	-	red:same	P1	--bytecode
 server-by-arguments-under-a-define	a97.cjs	ask-given.ts	-	same	P2	--define=GIVEN=arguments '--compile-exec-argv=--define GIVEN=arguments'
+server-by-a-preload	a98.cjs	ask-preloaded.ts	-	same	P2	--compile-autoload-bunfig
