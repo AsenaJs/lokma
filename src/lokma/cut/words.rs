@@ -481,6 +481,9 @@ impl Words {
         if is_add_on(name) {
             self.add(b"p:", b"process.dlopen");
         }
+        if name.starts_with(b"file:") {
+            self.add(b"p:", RESOLVES_ADDRESSES[0]);
+        }
         let name = without_node(name);
         self.runs_text |= matches!(name, b"vm" | b"worker_threads");
         self.loads_by_computed_name |= name == b"module";
@@ -849,7 +852,8 @@ mod tests {
         for used in [(PATH, "import.meta.resolve"), (CALL, "import.meta.resolveSync"), (ALL_OF, "import.meta")] {
             assert!(says(&words(&[used]), word), "{used:?}");
         }
-        assert!(!says(&words(&[(PATH, "import.meta"), (PATH, "import.meta.dir")]), word));
+        assert!(says(&words(&[(MODULE, "file://b\u{fc}cher.example/x")]), word));
+        assert!(!says(&words(&[(PATH, "import.meta"), (PATH, "import.meta.dir"), (MODULE, "node:fs")]), word));
     }
 
     #[test]

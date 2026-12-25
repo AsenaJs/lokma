@@ -3061,6 +3061,9 @@ fn __bun_fetch_builtin_module(
     // ── `macro:` namespace ──────────────────────────────────────────────
     if spec.starts_with(b"macro:") {
         use bun_bundler::entry_points::MacroEntryPoint;
+        if jsc_vm.macro_entry_points.get().is_empty() {
+            return None;
+        }
         let id = MacroEntryPoint::generate_id_from_specifier(spec);
         if let Some(entry) = jsc_vm.macro_entry_points.get().get(&id) {
             return Some(ResolvedSource {
