@@ -827,6 +827,95 @@ static void a_promise_is_complete_from_the_start(void)
     CHECK(holds("(() => { try { Promise.prototype.then.call({}) } catch (e) { return e instanceof TypeError } })()"));
 }
 
+/// Promises of the class itself are born from a shape that their realm keeps. Nobody can tell them from others.
+static void plain_promises_share_the_shape_that_is_kept(void)
+{
+    js("globalThis.born = [new Promise(() => {}), Promise.resolve(1), Promise.reject(2), (async () => {})(), Promise.withResolvers().promise, Promise.resolve().then(() => {}), Promise.all([])]; born[2].catch(() => {}); undefined");
+    CHECK(ctx->promise_shape && ctx->promise_shape->is_hashed && ctx->promise_shape->prop_count == 0);
+    CHECK(ctx->promise_shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]));
+    CHECK(holds("born.every(p => p instanceof Promise && Object.getPrototypeOf(p) === Promise.prototype && Object.isExtensible(p) && Reflect.ownKeys(p).length === 0 && String(p) === '[object Promise]')"));
+    js("born[0].a = 1; Object.freeze(born[1]); Object.setPrototypeOf(born[3], null); undefined");
+    CHECK(ctx->promise_shape->prop_count == 0 && holds("Reflect.ownKeys(new Promise(() => {})).length === 0 && Object.isExtensible(Promise.resolve(1)) && Promise.resolve(1) instanceof Promise"));
+    js("globalThis.Mine = class extends Promise {}; undefined");
+    CHECK(holds("new Mine(() => {}) instanceof Mine && Mine.resolve(1) instanceof Mine && Object.getPrototypeOf(Reflect.construct(Promise, [() => {}], Mine)) === Mine.prototype"));
+    CHECK(holds("(() => { for (let i = 0; i < 1000; i++) { const p = new Promise(() => {}); for (let k = 0; k < i % 12; k++) p['k' + k] = k; if (Object.keys(p).length !== i % 12 || p.k3 !== (i % 12 > 3 ? 3 : undefined)) return false } return true })()"));
+    CHECK(!ctx->promise_shape || ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+#ifndef FORCE_GC_AT_MALLOC
+    bool keeps_shapes = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    for (int i = 0; i < 400; i++) {
+        JSValue promise = js_promise_new_plain(ctx);
+        for (int k = 0; k < 10; k++) {
+            char name[8];
+            snprintf(name, sizeof(name), "k%d", k);
+            JS_DefinePropertyValueStr(ctx, promise, name, js_int32(k), JS_PROP_C_W_E);
+        }
+        JS_FreeValue(ctx, promise);
+    }
+    JSValue roomy = js_promise_new_plain(ctx);
+    CHECK(!ctx->promise_shape && JS_VALUE_GET_OBJ(roomy)->shape->prop_size > JS_PROPS_INSIDE_MAX);
+    JS_FreeValue(ctx, roomy);
+    js("(() => { for (let i = 0; i < 10000; i++) Promise.resolve(i) })()");
+    CHECK(ctx->promise_shape && ctx->promise_shape->prop_size <= JS_PROPS_INSIDE_MAX);
+    rt->keeps_shapes = keeps_shapes;
+#endif
+
+    JSContext *other = JS_NewContext(rt);
+    JSValue global = JS_GetGlobalObject(other), theirs = JS_Eval(other, "Promise.resolve(3)", 18, "other", 0);
+    CHECK(other->promise_shape && other->promise_shape != ctx->promise_shape);
+    give("theirs", lk_own(ctx, theirs));
+    CHECK(holds("!(theirs instanceof Promise) && !(Object.getPrototypeOf(theirs) === Promise.prototype)"));
+    JS_FreeValue(other, global);
+    JS_FreeContext(other);
+    CHECK(holds("typeof theirs.then === 'function'"));
+    js("theirs = born = undefined");
+    collect();
+
+    js_free_shape_null(rt, ctx->promise_shape);
+    ctx->promise_shape = NULL;
+    int failures = 0;
+    for (size_t limit = 1; limit < 40; limit++) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + limit * 16);
+        JSValue promise = js_promise_new_plain(ctx);
+        JS_SetMemoryLimit(rt, 0);
+        failures += JS_IsException(promise);
+        if (JS_IsException(promise))
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, promise);
+    }
+    CHECK(failures > 0);
+    CHECK(holds("Promise.resolve(1) instanceof Promise"));
+    js("delete globalThis.Mine; delete globalThis.born; delete globalThis.theirs");
+}
+
+/// One that waits, two, a function and a reaction in both orders, and a handler that dies because the outcome does not need it.
+static void whoever_waits_goes_on_in_order(void)
+{
+    js("globalThis.seen = []; globalThis.registry = new FinalizationRegistry(what => seen.push(what));"
+       "globalThis.each = (outcome, ...kinds) => { const { promise, resolve, reject } = Promise.withResolvers();"
+       "  for (const [i, kind] of kinds.entries()) kind === 'await' ? (async () => { try { seen.push(i + ':' + await promise) } catch (e) { seen.push(i + '!' + e) } })()"
+       "    : promise.then(v => seen.push(i + ':' + v), e => seen.push(i + '!' + e)); outcome === 'yes' ? resolve('v') : reject('e') }; undefined");
+    static const char *const waits[] = { "'await'", "'then'", "'await', 'then'", "'then', 'await'", "'await', 'await', 'await'", "'then', 'then', 'then'", "'then', 'await', 'then', 'await'" };
+    for (size_t i = 0; i < countof(waits); i++) {
+        for (int is_rejected = 0; is_rejected < 2; is_rejected++) {
+            char source[200];
+            snprintf(source, sizeof(source), "seen.length = 0; each('%s', %s)", is_rejected ? "no" : "yes", waits[i]);
+            js(source);
+            jobs();
+            snprintf(source, sizeof(source), "seen.join() === [%s].map((_, i) => i + '%s').join()", waits[i], is_rejected ? "!e" : ":v");
+            CHECK(holds(source));
+        }
+    }
+    js("seen.length = 0; (() => { const { promise, resolve } = Promise.withResolvers(); let unused = () => {}; registry.register(unused, 'gone'); promise.then(v => seen.push(v), unused); unused = null; resolve('v') })(); undefined");
+    jobs();
+    CHECK(holds("seen.join() === 'v,gone'"));
+    js("seen.length = 0; (() => { const { promise, resolve } = Promise.withResolvers(); (async () => { seen.push((await promise).name) })(); resolve({ name: 'held' }) })(); undefined");
+    collect();
+    jobs();
+    CHECK(holds("seen.join() === 'held'"));
+    js("delete globalThis.seen; delete globalThis.registry; delete globalThis.each");
+}
+
 /// The job of `return promise` in an async function asks for one block, the reaction: no resolving functions, no second promise.
 static void a_plain_promise_is_followed_directly(void)
 {
@@ -2433,6 +2522,8 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a reaction is the job that it becomes", a_reaction_is_the_job_that_it_becomes },
     { "a handler that dies is told last", a_handler_that_dies_is_told_last },
     { "a promise is complete from the start", a_promise_is_complete_from_the_start },
+    { "plain promises share the shape that is kept", plain_promises_share_the_shape_that_is_kept },
+    { "whoever waits goes on in order", whoever_waits_goes_on_in_order },
     { "a plain promise is followed directly", a_plain_promise_is_followed_directly },
     { "a promise that cannot be followed rejects", a_promise_that_cannot_be_followed_rejects },
     { "a promise is counted as it lies", a_promise_is_counted_as_it_lies },
