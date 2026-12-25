@@ -292,10 +292,26 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
         t2_open_looks(rt);
 }
 
+static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
+
+/// The largest layout that is copied for nothing.
+#ifndef T2_NAMES_FREE
+#define T2_NAMES_FREE 64
+#endif
+
+/// A counted layout is copied when its object gets one more name, and then it is counted anew: an object that is used as a dictionary would be
+/// copied for each name. So a large layout that nobody counts yet is only counted now and then.
+static inline bool t2_has_price(const JSShape *shape) { return shape->prop_count > T2_NAMES_FREE && JS_REF_COUNT(shape) == 1; }
+
+/// Whether a place, the table or an answer may count a layout, asked right before it does.
+static inline bool t2_may_count(JSRuntime *rt, const JSShape *shape) { return likely(!t2_has_price(shape)) || t2_can_pay(rt, shape->prop_count); }
+
 /// Makes a way the one that its place knows without the table. `holder` is set for whatever depends on a prototype, also for a
-/// property that is added because no prototype has it.
+/// property that is added because no prototype has it. With `shape` and `next` it is the step to a new name, and t2_write_named has asked for both.
 static void t2_place_way(JSRuntime *rt, T2IC *ic, JSShape *shape, JSObject *holder, JSShape *next, uint32_t offset)
 {
+    if (!(shape && next) && !t2_may_count(rt, shape ? shape : next))
+        return;
     if (shape)
         JS_REF_COUNT_INC(shape);
     if (next)
@@ -329,6 +345,8 @@ static void t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
         if (known->shape && ++rt->t2_misses % 4)
             return;
     }
+    if (!(holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE)) && !t2_may_count(rt, shape))
+        return;
     JS_REF_COUNT_INC(shape);
     if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
         JS_REF_COUNT_INC(holder);
@@ -542,13 +560,15 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
 }
 
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
-/// Keeps where it leads if the shape says so. Takes over `value`.
+/// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes. It asks once: for both if nobody counts the
+/// one before it, else the copy is made anyway or the next shape is there, and that one is asked for by itself.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
 {
     int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, ret;
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
+    bool pays = false;
 
     if (T2_TAG(object) == JS_TAG_OBJECT && name) {
         JSObject *p = JS_VALUE_GET_OBJ(object), *holder;
@@ -568,14 +588,17 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
-            old = js_dup_shape(p->shape);
-            js_dup(object);
+            pays = t2_has_price(p->shape);
+            if (!pays || t2_can_pay(rt, 2 * p->shape->prop_count)) {
+                old = js_dup_shape(p->shape);
+                js_dup(object);
+            }
         }
     }
     ret = kind == T2_WRITE ? JS_SetPropertyInternal2(ctx, object, atom, value, object, flags) : JS_DefinePropertyValue(ctx, object, atom, value, flags);
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E))
+        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next)))
             t2_keep_write(rt, ic, old, key, next, 0, atom);
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
@@ -631,6 +654,8 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, global, ic->atom);
         if (prs && !(prs->flags & JS_PROP_TMASK)) {
+            if (!t2_may_count(ctx->rt, global->shape) || !t2_may_count(ctx->rt, vars->shape))
+                return js_dup(pr->u.value);
             t2_empty_way(ctx->rt, &ic->way);
             ic->way = (T2Way){ .shape = js_dup_shape(global->shape), .next_shape = js_dup_shape(vars->shape), .offset = (char *)pr - (char *)global->prop };
             return js_dup(pr->u.value);
@@ -640,6 +665,8 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
             if (em && em->get_own_value_slot) {
                 JSValue *slot = em->get_own_value_slot(ctx, ctx->global_obj, ic->atom);
                 if (slot) {
+                    if (!t2_may_count(ctx->rt, global->shape) || !t2_may_count(ctx->rt, vars->shape))
+                        return js_dup(*slot);
                     t2_empty_way(ctx->rt, &ic->way);
                     ctx->rt->t2_uses_prototypes = true;
                     ic->way = (T2Way){ .shape = js_dup_shape(global->shape), .holder = (JSObject *)slot, .next_shape = js_dup_shape(vars->shape) };
