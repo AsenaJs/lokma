@@ -22,6 +22,7 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
     } while (0)
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_PROTOTYPE, is_prototype = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_EXTENSIBLE, extensible = 1);
+    T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_FAST, fast_array = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_HTMLDDA, is_HTMLDDA = 1);
     T2_CHECK_FLAG(JSString, uint32_t, 0, T2_LENGTH, len = T2_LENGTH);
     T2_CHECK_FLAG(JSString, uint32_t, T2_NAME_AT, T2_NAME, atom_type = 3);

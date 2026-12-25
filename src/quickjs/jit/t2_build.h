@@ -827,6 +827,34 @@ static void t2_ask_for_code(T2Builder *t, int at)
     t2_emit_jump(t, OP_WORD(jncode), STACK_AT(part->function_at), 0, 0, part->code, t2_target_of(t->code, at));
 }
 
+/// A step of a loop of the engine. All values are in their places while it runs, so each turn finds what the one before has found.
+static void t2_step_of_loop(T2Builder *t, const uint8_t *pc)
+{
+    const JSPart *part = t2k_part(t->b, pc + 1);
+    const int32_t behind = STACK_AT(t->depth);
+    int depth;
+
+    t2_place_all(t);
+    if (pc[1] == T2K_put)
+        t->depth--;
+    if (pc[1] == T2K_put && part->loop == T2_LOOP_REDUCE)
+        t2_emit(t, OP_WORD(put), STACK_AT(t->depth), 0, STACK_AT(part->function_at + 1), 0, NULL);
+    else if (pc[1] == T2K_put)
+        t2_emit(t, OP_WORD(append_turn), behind, 0, 0, t2_exit_at(t, t->depth), pc);
+    else if (t2k_jumps(pc + 1)) {
+        const int gives_position = part->loop == T2_LOOP_MAP ? 2 : 3, argc = part->argc;
+        const bool is_usual = pc[1] == T2K_next && (argc == gives_position || argc == gives_position - 1);
+        t2_emit_jump(t, pc[1] == T2K_is_loop ? OP_WORD(jno_loop) : !is_usual ? OP_WORD(jloop_step) : part->loop == T2_LOOP_MAP ? OP_WORD(jnext_map) : OP_WORD(jnext_reduce), behind, 0, t2_exit_at(t, t->depth), pc, t2_target_of(t->code, pc - t->code));
+        if (is_usual && argc == gives_position)
+            t2_emit(t, OP_WORD(turn), 0, STACK_AT(part->function_at - 2), STACK_AT(part->function_at + argc), 0, NULL);
+    } else
+        t2_emit(t, OP_WORD(loop_step), behind, 0, 0, t2_exit_at(t, t->depth), pc);
+    depth = t2k_depth(t->b, pc + 1, t->depth);
+    if (pc[1] == T2K_end)
+        t->depth = depth - 1;
+    while (t->depth < depth)
+        t2_push_placed(t);
+}
 static void t2_enter_part(T2Builder *t, const JSPart *part)
 {
     while (t->depth < part->stack_at) {
@@ -1375,6 +1403,7 @@ static int t2_instruction(T2Builder *t, int at)
         case T2K_enter: t2_enter_part(t, t2k_part(b, pc + 1)); break;
         case T2K_leave: t2_leave_part(t, t2k_part(b, pc + 1)); break;
         case T2K_captured: case T2K_captured_check: t2_captured_of(t, pc); break;
+        case T2K_is_loop: case T2K_begin: case T2K_next: case T2K_put: case T2K_end: t2_step_of_loop(t, pc); break;
         case T2K_home_object:
             t2_emit(t, OP_WORD(home_of), STACK_AT(t2k_part(b, pc + 1)->function_at), 0, STACK_AT(t->depth), 0, NULL);
             t2_push_placed(t);
@@ -1528,11 +1557,22 @@ static bool t2_takes_cache(uint64_t op)
 #include "t2_native.h"
 #endif
 
+/// Whether a loop of the engine stands in a second listing.
+static bool t2_has_loop(const JSFunctionBytecode *b)
+{
+    for (int i = 1; b->parts && i < b->parts->count; i++)
+        if (b->parts->list[i].loop)
+            return true;
+    return false;
+}
+
 static void t2_free_code(JSRuntime *rt, T2Code *code)
 {
     if (code->b->parts) {
         bool was_full = rt->t2_second_bytes >= t2_second_room;
         rt->t2_second_bytes -= code->native_size;
+        if (t2_has_loop(code->b))
+            rt->t2_loop_bytes -= code->native_size;
         rt->t2_has_room_again |= was_full && rt->t2_second_bytes < t2_second_room;
     }
     for (uint32_t i = 0; i < code->ic_count; i++)
@@ -1686,6 +1726,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     b->t2 = b->t2_own = code;
     if (b->parts)
         rt->t2_second_bytes += code->native_size;
+    if (t2_has_loop(b))
+        rt->t2_loop_bytes += code->native_size;
     if (unlikely(t2_log)) {
         char name[128];
         fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began));

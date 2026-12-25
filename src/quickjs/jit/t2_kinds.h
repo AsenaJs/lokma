@@ -16,13 +16,20 @@
 /// captured, captured_check: the value of a variable that the function of the part has captured. It is read through the function, which lies on the
 ///     stack as long as the part runs, so nobody has to know in between whose captured variables count. The second one asks whether it has a value yet.
 /// home_object: the object that the function of the part was defined on, or `undefined`. The initializer of a class's fields asks for it.
+/// is_loop, begin, next, put, end: a loop of the engine's own functions with its callback inside (t2_loops.h). `next` names the part of the callback, the
+///     others that of the loop.
 #define T2_KINDS(K) \
     K(0, is_code, level, true) \
     K(1, enter, part->stack_at, false) \
     K(2, leave, part->result_at + 1, false) \
     K(3, captured, level + 1, false) \
     K(4, captured_check, level + 1, false) \
-    K(5, home_object, level + 1, false)
+    K(5, home_object, level + 1, false) \
+    K(32, is_loop, level, true) \
+    K(33, begin, part->function_at + 4, false) \
+    K(34, next, part->function_at + 1 + part->argc, true) \
+    K(35, put, part->function_at + 4, false) \
+    K(36, end, part->function_at, false)
 
 #define T2K_NUMBER(number, name, depth, jumps) T2K_##name = number,
 enum { T2_KINDS(T2K_NUMBER) T2K_COUNT };
@@ -105,6 +112,8 @@ static bool t2k_home_object(JSContext *ctx, JSValue *stack, JSValue **sp, const 
     return true;
 }
 
+#include "t2_loops.h"
+
 static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps)
 {
     static T2KindRuns *const runs[] = {
@@ -115,6 +124,14 @@ static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp
     const JSFunctionBytecode *listing = js_code_of(sf);
     assert(*kind < countof(runs));
     return runs[*kind](ctx, sf->var_buf + listing->var_count, sp, t2k_part(listing, kind), kind, jumps);
+}
+
+/// The same for machine code, which knows by itself how deep the stack is afterwards. -1 after an exception, 1 if the step jumps.
+static no_inline int t2_loop_step(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_t *pc)
+{
+    bool jumps = false;
+    sf->cur_pc = (uint8_t *)pc + 8;
+    return t2_run_kind(ctx, sf, &sp, pc + 1, &jumps) ? jumps : -1;
 }
 
 #endif

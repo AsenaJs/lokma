@@ -119,6 +119,70 @@ T2_OP(home_of) {
     if (home) { JS_REF_COUNT_INC(home); SD = JS_MKPTR(JS_TAG_OBJECT, home); } else { SD = JS_UNDEFINED; }
     NEXT;
 }
+/// A step of a loop of the engine, done as the interpreter does it. `SA` lies behind the last value on the stack.
+T2_OP(loop_step) { if (unlikely(FAR(t2_loop_step)(ctx, sf, &SA, PTR) < 0)) THROW; NEXT; }
+T2_OP(jloop_step) {
+    int way = FAR(t2_loop_step)(ctx, sf, &SA, PTR);
+    if (unlikely(way < 0)) THROW;
+    if (way) JUMP;
+    NEXT;
+}
+#define LOOP_STEP do { int way_ = FAR(t2_loop_step)(ctx, sf, &SA, PTR); if (unlikely(way_ < 0)) THROW; if (way_) JUMP; NEXT; } while (0)
+/// The next turn of `map`, whose callback names one argument or two. An element that does not lie in the list goes the way of `jloop_step`.
+T2_OP(jnext_map) {
+    JSValue *at = &SA;
+    const int32_t k = T2_INT(at[-2]);
+    if (unlikely(k >= T2_INT(at[-1]))) JUMP;
+    const JSObject *p = JS_VALUE_GET_OBJ(at[-5]);
+    if (likely((uint32_t)k < p->u.array.count)) {
+        at[1] = js_dup(p->u.array.u.values[k]);
+        at[0] = JS_UNDEFINED;
+        at[-2] = JS_MKVAL(JS_TAG_INT, k + 1);
+        NEXT;
+    }
+    LOOP_STEP;
+}
+/// The same of `reduce`, two arguments or three. What it has so far goes over to the callback.
+T2_OP(jnext_reduce) {
+    JSValue *at = &SA;
+    const int32_t k = T2_INT(at[-2]);
+    if (unlikely(k >= T2_INT(at[-1]))) JUMP;
+    const JSObject *p = JS_VALUE_GET_OBJ(at[-5]);
+    if (likely((uint32_t)k < p->u.array.count)) {
+        at[2] = js_dup(p->u.array.u.values[k]);
+        at[1] = at[-3];
+        at[0] = JS_UNDEFINED;
+        at[-3] = JS_UNDEFINED;
+        at[-2] = JS_MKVAL(JS_TAG_INT, k + 1);
+        NEXT;
+    }
+    LOOP_STEP;
+}
+/// Whether a loop begins here. Most of what is no loop is no list, or one with holes, and that is seen without a call.
+T2_OP(jno_loop) {
+    JSValue *at = &SA;
+    if (T2_TAG(at[-2]) != JS_TAG_OBJECT) JUMP;
+    const JSObject *p = JS_VALUE_GET_OBJ(at[-2]);
+    if (p->class_id != JS_CLASS_ARRAY || !(T2_FLAGS_OF(p) & T2_IS_FAST)) JUMP;
+    LOOP_STEP;
+}
+#undef LOOP_STEP
+/// The position of the turn that runs. `SB` is that of the next one.
+T2_OP(turn) { SD = JS_MKVAL(JS_TAG_INT, T2_INT(SB) - 1); NEXT; }
+/// Puts what the callback of `map` gave behind the other answers.
+T2_OP(append_turn) {
+    JSValue *at = &SA;
+    JSObject *r = JS_VALUE_GET_OBJ(at[-4]);
+    const uint32_t k = (uint32_t)T2_INT(at[-3]) - 1;
+    if (likely(r->class_id == JS_CLASS_ARRAY && (T2_FLAGS_OF(r) & (T2_IS_EXTENSIBLE | T2_IS_FAST)) == (T2_IS_EXTENSIBLE | T2_IS_FAST) && r->u.array.count == k && k < r->u.array.u1.size)
+        && likely(T2_TAG(r->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(r->prop[0].u.value) > k)) {
+        r->u.array.u.values[k] = at[-1];
+        r->u.array.count = k + 1;
+        NEXT;
+    }
+    if (unlikely(FAR(t2_loop_step)(ctx, sf, at, PTR) < 0)) THROW;
+    NEXT;
+}
 T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
 T2_OP(ref_put_check) {
     JSValue *at = REF->pvalue, old = *at;

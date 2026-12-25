@@ -22,6 +22,11 @@ enum {
     /// So many bytes may go in for a call that runs in every second run of the caller or more often, and fewer, in proportion, for one that runs less.
     T2S_MOST_INNER = 600,
     T2S_LEAST_INNER = 24,
+    /// A callback that is written into the call of a loop runs there and nowhere else, so what a request touches does not grow. The machine code that it
+    /// had of its own stays, though: for the memory it is a copy.
+    T2S_MOST_CALLBACK = 1800,
+    /// Long callbacks could take all the room of the second listings, and the functions beside them would get none. So those with a loop share a quarter.
+    T2S_LOOPS_PART = 4,
     /// For a function whose answers are remembered (t2_looks.h). A longer one is better asked.
     T2S_MOST_LOOKING = 60,
     T2S_MOST_LISTING = 16000,
@@ -266,7 +271,7 @@ static T2Code *t2s_met(const T2Second *s, uint32_t *often)
     } else {
         for (int i = 1; i < b->second->parts->count && !met; i++) {
             const JSPart *part = &b->second->parts->list[i];
-            if (!part->parent && part->call_at == last) {
+            if (part->code && !part->loop && !part->parent && part->call_at == last) {
                 met = part->code->t2_own;
                 *often = part->often;
             }
@@ -302,13 +307,14 @@ static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, b
     if (s->part_count >= T2S_MOST_PARTS || most > T2S_MOST_STACK || s->b->var_count + stack_at > UINT8_MAX)
         return false;
     for (int i = s->part; i >= 0; i = i ? s->parts[i].parent : -1)
-        if (s->parts[i].code == b || depth++ == T2S_MOST_DEPTH)
+        if (s->parts[i].code && (s->parts[i].code == b || depth++ == T2S_MOST_DEPTH))
             return false;
     *part = (JSPart){ .code = b, .is_method = is_method, .argc = argc, .result_at = function_at - is_method, .function_at = function_at, .variables_at = variables_at, .stack_at = stack_at, .most = most, .often = min_int(often, UINT16_MAX) };
     return true;
 }
 
 static void t2s_all_of(T2Second *s, int part);
+static void t2s_copy(T2Second *s, const uint8_t *pc, bool is_last);
 
 /// The function that runs returns the value on top of the stack.
 static void t2s_return(T2Second *s, bool is_last)
@@ -350,8 +356,164 @@ static int t2s_calls(T2Second *s, const uint8_t *pc)
     return s->covers;
 }
 
+/// A captured variable of a callback that has no function object: a variable or an argument of the function that the listing is made for, or one that
+/// this one has captured itself.
+static void t2s_captured_of_callback(T2Second *s, int index, bool is_checked)
+{
+    const JSClosureVar *variable = &s->parts[s->part].code->closure_var[index];
+    if (variable->closure_type == JS_CLOSURE_LOCAL)
+        t2s_op16(s, is_checked ? OP_get_loc_check : OP_get_loc, variable->var_idx);
+    else if (variable->closure_type == JS_CLOSURE_ARG)
+        t2s_op16(s, OP_get_arg, variable->var_idx);
+    else
+        t2s_op16(s, is_checked ? OP_get_var_ref_check : OP_get_var_ref, variable->var_idx);
+}
+
+/// Whether a function that is written into the call of a loop can run without being made. It stands at this one place only, so its length counts once.
+static bool t2s_is_callback(const T2Second *s, const JSFunctionBytecode *b)
+{
+    if (b->func_kind != JS_FUNC_NORMAL || b->var_ref_count || b->backtrace_barrier || b->realm != s->b->realm || !b->is_strict_mode || !s->b->is_strict_mode || b->byte_code_len > T2S_MOST_CALLBACK)
+        return false;
+    for (int at = 0; at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at)) {
+        const uint8_t *pc = b->byte_code_buf + at;
+        if (!t2s_may_go(b, pc) || *pc == OP_rest || (*pc == OP_special_object && pc[1] != OP_SPECIAL_OBJECT_NEW_TARGET))
+            return false;
+    }
+    for (int i = 0; i < b->closure_var_count; i++)
+        if (b->closure_var[i].closure_type > JS_CLOSURE_GLOBAL_REF)
+            return false;
+    return true;
+}
+
+/// The operation in front of `at`.
+static const uint8_t *t2s_before(const JSFunctionBytecode *b, int at)
+{
+    int here = 0, size;
+    while (here < at && here + (size = t2_size_of(b->byte_code_buf + here)) < at)
+        here += size;
+    return here < at ? b->byte_code_buf + here : NULL;
+}
+
+static bool t2s_is_jumped_into(const JSFunctionBytecode *b, int from, int to)
+{
+    for (int at = 0; at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at)) {
+        int target = t2_target_of(b->byte_code_buf, at);
+        if (target > from && target < to)
+            return true;
+    }
+    return false;
+}
+
+/// What only puts a value down, so that nothing can be seen of it when it comes in front of the callback or not at all.
+static bool t2s_is_first_value(const uint8_t *pc)
+{
+    switch (*pc) {
+    case OP_push_i32: case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3: case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7: case OP_push_i8: case OP_push_i16:
+    case OP_push_atom_value: case OP_push_empty_string: case OP_undefined: case OP_null: case OP_push_false: case OP_push_true: case OP_object:
+        return true;
+    case OP_array_from: return get_u16(pc + 1) == 0;
+    default: return false;
+    }
+}
+
+typedef struct T2Loop {
+    JSFunctionBytecode *callback;
+    /// Where the first value of `reduce` stands, 0 if there is none, and where the call ends.
+    int kind, value_at, end;
+} T2Loop;
+
+/// Whether `list.map(function)` or `list.reduce(function, value)` begins at `at`, where the function would be made.
+static bool t2s_loop_at(const T2Second *s, const JSFunctionBytecode *b, int at, T2Loop *loop)
+{
+    const uint8_t *code = b->byte_code_buf, *pc = code + at, *before;
+    if ((*pc != OP_fclosure && *pc != OP_fclosure8) || !(before = t2s_before(b, at)) || *before != OP_get_field2)
+        return false;
+    const JSAtom name = get_u32(before + 1);
+    *loop = (T2Loop){ .kind = name == JS_ATOM_map ? T2_LOOP_MAP : name == JS_ATOM_reduce ? T2_LOOP_REDUCE : T2_LOOP_NONE };
+    if (loop->kind == T2_LOOP_NONE)
+        return false;
+    JSValueConst callback = b->cpool[*pc == OP_fclosure8 ? pc[1] : get_u32(pc + 1)];
+    int call = at + t2_size_of(pc);
+    if (JS_VALUE_GET_TAG(callback) != JS_TAG_FUNCTION_BYTECODE)
+        return false;
+    if (loop->kind == T2_LOOP_REDUCE) {
+        if (call >= b->byte_code_len || !t2s_is_first_value(code + call))
+            return false;
+        loop->value_at = call;
+        call += t2_size_of(code + call);
+    }
+    if (call >= b->byte_code_len || (code[call] != OP_call_method && code[call] != OP_tail_call_method) || get_u16(code + call + 1) != (loop->kind == T2_LOOP_REDUCE ? 2 : 1))
+        return false;
+    loop->callback = JS_VALUE_GET_PTR(callback);
+    loop->end = call + t2_size_of(code + call);
+    return t2s_is_callback(s, loop->callback) && !t2s_is_jumped_into(b, at, loop->end);
+}
+
+/// Whether listings with loops may still take room.
+static bool t2s_loops_have_room(const JSRuntime *rt) { return rt->t2_loop_bytes < t2_second_room / T2S_LOOPS_PART; }
+
+/// What a step of the loop itself comes from: no operation of a script, but the function of the engine.
+static void t2s_of_engine(T2Second *s, int part)
+{
+    s->part = part;
+    s->at = 0;
+    s->covers = 1;
+}
+
+/// Layer 4: a loop of the engine with its callback inside. The question comes before the callback would be made, so a no has nothing to take back.
+/// If the watched runs have met a function of a script there, that is no loop of the engine, and layer 1 may put it in.
+static int t2s_loops(T2Second *s, const uint8_t *pc)
+{
+    T2Loop loop;
+    uint32_t often;
+    if (s->part || !t2s_loops_have_room(s->ctx->rt) || !t2s_loop_at(s, s->b, s->at, &loop) || t2s_noted(s->ctx->rt, s->b, s->b->byte_code_buf + loop.end, &often))
+        return 0;
+    JSFunctionBytecode *b = loop.callback;
+    const int level = s->level, gives = loop.kind == T2_LOOP_REDUCE ? 4 : 3, variables_at = level + 4 + b->arg_count, stack_at = variables_at + b->var_count, most = stack_at + b->stack_size;
+    if (s->part_count + 1 >= T2S_MOST_PARTS || most > T2S_MOST_STACK || s->b->var_count + stack_at > UINT8_MAX || (s->b->func_kind == JS_FUNC_ASYNC && most > s->b->stack_size + T2S_MORE_WHEN_WAITING))
+        return 0;
+
+    s->covers = loop.end - s->at;
+    const T2Second now = *s;
+    const uint8_t *code = s->b->byte_code_buf;
+    int engine = t2s_part_begin(s, (JSPart){ .loop = loop.kind, .is_method = true, .argc = gives, .result_at = level - 2, .function_at = level - 1, .variables_at = level, .stack_at = level + 3, .most = level + 3, .often = 16 });
+    int slow = t2s_ask(s, T2K_is_loop, engine);
+    if (loop.value_at) {
+        s->at = loop.value_at;
+        s->covers = t2_size_of(code + s->at);
+        t2s_copy(s, code + s->at, false);
+    }
+    t2s_of_engine(s, engine);
+    t2s_kind(s, T2K_begin, engine);
+    int inner = t2s_part_begin(s, (JSPart){ .code = b, .loop = loop.kind, .argc = min_int(b->arg_count, gives), .result_at = level + 3, .function_at = level + 3, .variables_at = variables_at, .stack_at = stack_at, .most = most, .often = 64 });
+    const uint32_t again = s->size;
+    t2s_kind(s, T2K_next, inner);
+    t2s_all_of(s, inner);
+    t2s_of_engine(s, engine);
+    t2s_kind(s, T2K_put, engine);
+    t2s_op32(s, OP_goto, again - (s->size + 1));
+    if (!s->failed)
+        put_u32(s->code + again + 2, s->size - (again + 2));
+    t2s_kind(s, T2K_end, engine);
+    s->part = now.part;
+    s->at = now.at;
+    s->covers = now.covers;
+    s->level = now.level;
+    t2s_join(s, slow);
+    return s->covers;
+}
+
+static bool t2s_has_loop(const T2Second *s, const JSFunctionBytecode *b)
+{
+    T2Loop loop;
+    for (int at = 0; t2s_loops_have_room(s->ctx->rt) && at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at))
+        if (t2s_loop_at(s, b, at, &loop))
+            return true;
+    return false;
+}
+
 typedef int T2Layer(T2Second *s, const uint8_t *pc);
-static T2Layer *const t2s_layers[] = { t2s_calls };
+static T2Layer *const t2s_layers[] = { t2s_calls, t2s_loops };
 
 /// The number of a constant of the function that runs. Those of the caller keep theirs.
 static uint32_t t2s_constant(T2Second *s, uint32_t number)
@@ -371,6 +533,13 @@ static void t2s_copy_inner(T2Second *s, const uint8_t *pc)
     enum { GET, PUT, SET };
     static const uint8_t forms[] = { OP_get_loc, OP_put_loc, OP_set_loc };
     const JSPart *part = &s->parts[s->part];
+    if (part->loop) {
+        switch (*pc) {
+        case OP_get_var_ref: t2s_captured_of_callback(s, get_u16(pc + 1), false); return;
+        case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: t2s_captured_of_callback(s, *pc - OP_get_var_ref0, false); return;
+        case OP_get_var_ref_check: t2s_captured_of_callback(s, get_u16(pc + 1), true); return;
+        }
+    }
     int op = *pc, form, variable, arguments = s->b->var_count + part->function_at + 1, variables = s->b->var_count + part->variables_at;
 
     switch (op) {
@@ -574,8 +743,11 @@ static JSFunctionBytecode *t2s_finish(T2Second *s)
     memcpy(parts->ranges, s->ranges, sizeof(JSPartRange) * s->range_count);
     for (uint32_t i = 1; i < s->part_count; i++) {
         most = max_int(most, s->parts[i].most);
+        if (!s->parts[i].code)
+            continue;
         JS_REF_COUNT_INC(s->parts[i].code);
-        s->parts[i].code->t2_own->is_taken = true;
+        if (s->parts[i].code->t2_own)
+            s->parts[i].code->t2_own->is_taken = true;
     }
     memcpy(second, s->b, sizeof(*second));
     second->t2 = second->t2_own = NULL;
@@ -630,7 +802,7 @@ static no_inline __attribute__((cold)) void t2_make_second(T2Code *code)
 
     if (!t2_can_have_second(code))
         return;
-    if (t2s_look_through(rt, b, false) && t2s_grow(s, (void **)&s->parts, &s->part_size, 1, sizeof(JSPart)) && t2s_grow(s, (void **)&s->constants, &s->constant_size, b->cpool_count, sizeof(JSValue))) {
+    if ((t2s_look_through(rt, b, false) || t2s_has_loop(s, b)) && t2s_grow(s, (void **)&s->parts, &s->part_size, 1, sizeof(JSPart)) && t2s_grow(s, (void **)&s->constants, &s->constant_size, b->cpool_count, sizeof(JSValue))) {
         s->parts[s->part_count++] = (JSPart){ .code = b };
         if (b->cpool_count)
             memcpy(s->constants, b->cpool, sizeof(JSValue) * b->cpool_count);
