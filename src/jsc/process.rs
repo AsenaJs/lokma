@@ -1407,10 +1407,10 @@ fn channel_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> JsResult<(
     if !Bun__GlobalObject__hasIPC(global) {
         return Ok(());
     }
+    if is_added && Lokma__throwIfChannelIsLeftOut(global) {
+        return Err(JsError::Thrown);
+    }
     if is_added && count == 1 {
-        if Lokma__throwIfChannelIsLeftOut(global) {
-            return Err(JsError::Thrown);
-        }
         bun_removable_features::removable_body!(Ipc, ReturnDefault, {
             Bun__ensureProcessIPCInitialized(global);
         });
