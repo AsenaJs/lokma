@@ -34,14 +34,16 @@ pub(crate) fn count(
 }
 
 /// Writes the record, which has to be the last thing before the text of `--compile-exec-argv`, and gives the flag that
-/// says so. `modules`: the name of each module of the graph and the file that it was made from.
+/// says so. `modules`: the name of each module of the graph and the file that it was made from. An executable that can
+/// load code from disk gets the record of `lokma_own_sources.rs` there, with `own_sources` as its `count` gave them.
 pub(crate) fn append<'f>(
     string_builder: &mut bun_core::StringBuilder,
     modules: impl Iterator<Item = (StringPointer, &'f OutputFile)>,
+    own_sources: &[Box<[u8]>],
     flags: Flags,
 ) -> Flags {
     if !flags.contains(Flags::RUNS_ONLY_COMPILED_CODE) {
-        return Flags::default();
+        return crate::lokma_own_sources::append(string_builder, modules, own_sources, flags);
     }
     let mut record = Vec::new();
     for (name, output_file) in modules.filter(|(_, output_file)| is_entry_point(output_file)) {
@@ -58,9 +60,9 @@ pub(crate) fn append<'f>(
     Flags::HAS_ENTRY_SOURCES
 }
 
-/// A part of the payload of `graph`. Only for what `append` wrote and names: it lies outside of the bytecode, which the
-/// engine may write to, so a shared slice of it is sound.
-fn part(
+/// A part of the payload of `graph`. Only for what `append` here or in `lokma_own_sources.rs` wrote and names: it lies
+/// outside of the bytecode, which the engine may write to, so a shared slice of it is sound.
+pub(crate) fn part(
     graph: &'static StandaloneModuleGraph,
     offset: usize,
     length: usize,
