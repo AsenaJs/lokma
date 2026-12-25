@@ -72,7 +72,8 @@ fn loader_of_name(name: &[u8]) -> Option<Loader> {
 }
 
 /// Puts blanks in the place of the comments of JSONC and of the commas behind a last member, so that what is left is JSON.
-/// False if there is more that only the parser of JSONC takes: text in single quotes, or no value at all.
+/// False if there is more that only the parser of JSONC takes: text in single quotes, or no value at all. A comment that does
+/// not end stays, so that the engine says where the error in the file is.
 fn blank_comments(text: &mut [u8]) -> bool {
     let mut comma = None;
     let mut has_value = false;
@@ -84,7 +85,7 @@ fn blank_comments(text: &mut [u8]) -> bool {
             [b'/', b'/', ..] => Some(strings::index_of_any(rest, b"\r\n").unwrap_or(rest.len())),
             [b'/', b'*', ..] => match strings::index_of(&rest[2..], b"*/") {
                 Some(end) => Some(end + 4),
-                None => return false,
+                None => return true,
             },
             _ => None,
         };
@@ -142,7 +143,7 @@ mod tests {
             ("[1,,]", Some("[1,,]")),
             ("[[],]", Some("[[] ]")),
             ("{'a':1}", None),
-            ("[1]/*", None),
+            ("[1]/*", Some("[1]/*")),
             (" // one", None),
             ("", None),
         ] {
