@@ -21,7 +21,7 @@ const names: string[] = JSON.parse(
   ),
 );
 for (const name of names)
-  if (!name.startsWith("bun" + ":te" + "st"))
+  if (!/:te(?=st)/.test(name))
     try {
       await import(name);
     } catch (error: any) {

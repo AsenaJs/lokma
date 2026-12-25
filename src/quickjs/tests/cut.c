@@ -71,6 +71,18 @@ static void what_was_left_out_throws_with_its_name(void)
     CHECK(thrown.value == LK_EMPTY && thrown.tag == JS_TAG_EXCEPTION);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'Bun.serve was left out of this executable. To keep it, build with --no-cut'"));
+    static const char *const runners[] = { "bun:test", "bun:test\tbun:test", "bun:test/vitest", "node:test" };
+    static const char *const messages[] = {
+        "thrown.message === 'bun:test was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=bun:test'",
+        "thrown.message === 'bun:test was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=bun:test'",
+        "thrown.message === 'bun:test/vitest was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=bun:test/vitest'",
+        "thrown.message === 'node:test was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=node:test'",
+    };
+    for (size_t i = 0; i < countof(runners); i++) {
+        CHECK(lokma_cut_throw(ctx, NULL, runners[i]).value == LK_EMPTY);
+        CHECK(threw("TypeError"));
+        CHECK(holds(messages[i]));
+    }
     CHECK(lokma_cut_throw(ctx, NULL, "Bun.serve\tp:Bun.serve").value == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'Bun.serve was left out of this executable. To keep it, build with --keep=p:Bun.serve'"));
