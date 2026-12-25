@@ -225,8 +225,8 @@ unsafe extern "C" {
     safe static FEATURES: RemovableFeatureState;
 }
 
-/// For the error about a feature that a cut left out: the value of `--keep` that brings it back, or an empty text if none
-/// does. Null for a feature that is there or that something else removed. `u16::MAX` stands for code from disk.
+/// For the error about a feature that a cut left out: the value of `--keep` that brings it back, with the option that it
+/// takes beside it, or an empty text if none does. Null for a feature that is there or that something else removed. `u16::MAX` stands for code from disk.
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
     let feature = match feature {
@@ -244,6 +244,7 @@ extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
         Some(Feature::S3Client) => c"Bun.s3",
         Some(Feature::Http3 | Feature::FetchHttp3) => c"q:http3",
         Some(Feature::ServeHttp2) => c"q:http2",
+        Some(Feature::Test) => c"bun:test --no-cut",
         _ => c"",
     };
     value.as_ptr()

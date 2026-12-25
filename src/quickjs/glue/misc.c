@@ -446,7 +446,7 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature)
     const char *keep = Lokma__valueThatKeeps(feature);
     if (keep) {
         length = asprintf(&message, "%.*s was left out of this executable because the program doesn't ask for it by name.%s%s",
-            text_length, described.text, *keep ? " To keep it, build with --keep=" : "", keep);
+            text_length, described.text, *keep ? " To keep it, build with --keep=" : " To keep it, build with --no-trim and without --sealed.", keep);
     } else if (described.removal == MISC_REMOVAL_REQUESTED) {
         length = asprintf(&message, "%.*s isn't in this executable: it was built with compile.trim.remove in Bun.build().",
             text_length, described.text);

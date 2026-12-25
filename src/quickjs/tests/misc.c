@@ -512,7 +512,7 @@ static void names_the_option_that_keeps_a_feature(void)
     value_that_keeps = "";
     CHECK(Bun__throwForRemovedFeature(ctx, 133) == LK_EMPTY);
     give("thrown", lk_own(ctx, JS_GetException(ctx)));
-    CHECK(holds("thrown.message.endsWith('ask for it by name.')"));
+    CHECK(holds("thrown.message.endsWith('ask for it by name. To keep it, build with --no-trim and without --sealed.')"));
     value_that_keeps = NULL;
 }
 
