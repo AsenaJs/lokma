@@ -74,7 +74,7 @@ p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::
 build:options build:bunfig build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.XML p:Bun.YAML p:Bun.TOML p:Bun.JSON5 p:Bun.JSONC q:s3 q:S3Client	^<?&?\[?bun_parsers::(xml|yaml|toml|json5)
 p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_ms|ms_to_dos_time)$
 p:Bun.Archive	^<?bun_runtime::api::archive
-g:HTMLRewriter p:Bun.build	^<?lol_html::|^<?bun_runtime::api::html_rewriter
+g:HTMLRewriter p:Bun.build build:transpiler p:Bun.Transpiler p:Bun.plugin	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:http2 q:h2 q:http3 q:h3 m:node:quic	^<bun_uws_sys::h3::Request>::|^uws_h3_re[qs]_
 q:http3 q:h3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
 q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic	^bun_http::h2_client::dispatch::(is_malformed_response_field|trim_response_value)$
@@ -123,4 +123,4 @@ g:Worker w:MessageChannel i:worker_threads m:node:v8 m:node:inspector	^mod:node:
 g:Worker m:node:worker_threads p:process.stdin m:node:readline i:readline i:readline/promises i:repl q:readLines q:clearLine q:clearScreenDown q:cursorTo q:moveCursor	^mod:(node:readline|internal:readline/|internal:repl/)
 q:watch p:Bun.serve m:node:fs/watch q:watchFile	^mod:internal:fs/watch$
 m:node:cluster p:process.channel.handle	^lokma_channel_use$
-p:Bun.build	^lokma_bundler_use$
+p:Bun.*	^lokma_bundler_use$
