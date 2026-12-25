@@ -114,3 +114,4 @@ date-of-toml-without-files-of-zones	u20.js	places.js	64	red:same	P2
 ipc-by-a-name-from-data	u21.js	told.js	83	red:error	P3
 child-of-the-module-that-tells	u22.js	told.js	83	same	P2
 name-of-a-zone-that-its-file-does-not-say	u23.js	copied-zone.js	64	red:same	P2
+ipc-by-a-name-from-data-beside-serialization	u24.js	told.js	97	red:error	P3

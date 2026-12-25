@@ -106,6 +106,18 @@ extern "C" fn Lokma__throwIfChannelIsLeftOut(global: &JSGlobalObject) -> bool {
     PartOfOptions::Channel.throw_if_left_out(global).is_err()
 }
 
+/// Throws if `Bun.spawn` gets an `ipc` whose name comes out of data, so that the build has not seen it. Without the
+/// structured clone the first message of the child would end the program, and without the reader of handles the first server
+/// or socket.
+pub(crate) fn refuse_ipc_without_channel(global: &JSGlobalObject) -> JsResult<()> {
+    if PartOfOptions::Channel.is_there() && bun_jsc::lokma_clone::has_clone() {
+        return Ok(());
+    }
+    Err(global.throw_type_error(format_args!(
+        "ipc of Bun.spawn was left out of this executable. To keep it, build with --keep=q:ipc"
+    )))
+}
+
 /// A part that an option can ask for whose name or value comes out of data, so that the build does not see it.
 #[derive(Clone, Copy)]
 pub(crate) enum PartOfOptions {

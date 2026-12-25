@@ -465,7 +465,7 @@ fn spawn_maybe_sync(
             if flavor == Flavor::Async {
                 if let Some(val) = args.get_truthy(cx.global(), "ipc")? {
                     if val.is_cell() && val.is_callable() {
-                        bun_jsc::lokma_clone::refuse_ipc_without_clone(cx.global())?;
+                        crate::removed_feature::refuse_ipc_without_channel(cx.global())?;
                         maybe_ipc_mode = Some('ipc_mode: {
                             if let Some(mode_val) = args.get_truthy(cx.global(), "serialization")? {
                                 if mode_val.is_string() {
