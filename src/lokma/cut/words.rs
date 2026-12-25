@@ -297,6 +297,9 @@ impl Words {
         if self.has_one_of(&[b"p:process.send"]) || hears_children {
             self.add(b"p:", TAKES_HANDLES);
         }
+        if self.has_one_of(&[b"w:upgradeTLS"]) {
+            self.add(b"q:", b"tls");
+        }
         if !self.unread_options.is_empty() && !self.has_one_of(&[b"q:tls"]) {
             self.add(b"q:", b"tls");
             self.words.push(TLS_OF_OPTIONS.to_vec());
@@ -813,6 +816,17 @@ mod tests {
         assert!(words(b"--experimental-http2-fetch").contains(&b"q:http2".to_vec()));
         let smol = words(b"--smol");
         assert!(smol.contains(&b"build:options".to_vec()) && !smol.contains(&fetch));
+    }
+
+    #[test]
+    fn a_socket_that_is_upgraded_needs_tls_whatever_its_options_say() {
+        let has_tls = |code: &[u8]| {
+            let mut words = Words::default();
+            words.add_names(code);
+            words.finish().unwrap().words.contains(&b"q:tls".to_vec())
+        };
+        assert!(has_tls(b"socket.upgradeTLS({ ...options })"));
+        assert!(!has_tls(b"socket.upgrade({ ...options })"));
     }
 
     #[test]

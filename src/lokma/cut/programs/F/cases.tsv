@@ -16,7 +16,7 @@ https-agent	t14.ts	servers.ts	82	same	-
 names-of-a-server	t16.ts	certs.ts	82	same	-
 listen-options-from-data	t17.ts	out-listen.ts	82	same	-
 connect-options-from-data	t17.ts	out-connect.ts	82	same	-
-upgrade-options-from-data	t18.ts	out-connect.ts	82	error	-
+upgrade-options-from-data	t18.ts	out-connect.ts	82	red:same	-
 plain-net-sockets	t19.ts	-	82	same	-
 plain-sockets-asked-for-tls	t20.ts	-	82	same	-
 bodies-of-fetch	t21.ts	feeds.ts	83	same	-
@@ -95,3 +95,4 @@ server-from-a-child	u01.ts	starts.js	97	red:same	P2
 message-with-a-server-from-a-child	u02.ts	starts.js	97	red:same	P2
 hello-in-a-cluster	u03.ts	manages.js	-	red:same	P1
 half-a-channel-in-a-cluster	u04.ts	manages.js	-	red:same	P2
+wrong-arguments-for-a-stream	u05.ts	-	88	red:same	P3
