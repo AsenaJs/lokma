@@ -131,10 +131,12 @@ static void t2_take_note(JSRuntime *rt, const uint8_t *pc, JSValueConst function
     }
 }
 
-/// A function that could get a second listing has run often. The run that begins now is watched, `begin` says where its stack does. If one around it is
-/// watched, that one goes on, and its calls leave notes for both.
+/// A function that could get a second listing has run often. The run that begins now is watched, `begin` is the frame of whoever says so. If one around it is
+/// watched, that one goes on, and its calls leave notes for both. The mark lies `SLACK` bytes higher than `begin`: on arm64 a frame begins below the registers
+/// that it saves, so what the run calls next can stand a little higher than who began it. Its caller is further away, a `JSStackFrame` lies between them.
 static bool t2_begin_watched_run(T2Code *code, const JSStackFrame *sf, uintptr_t begin)
 {
+    enum { SLACK = 128 };
     JSContext *ctx = code->b->realm;
     JSRuntime *rt = ctx->rt;
     T2Watch *w = rt->t2_watch;
@@ -147,7 +149,7 @@ static bool t2_begin_watched_run(T2Code *code, const JSStackFrame *sf, uintptr_t
         w->ctx = ctx;
         w->counter = ctx->interrupt_counter;
         w->left = T2_MOST_WATCHED;
-        w->begin = begin;
+        w->begin = begin + SLACK;
         w->frame = sf;
         ctx->interrupt_counter = 1;
     }
@@ -157,8 +159,7 @@ static bool t2_begin_watched_run(T2Code *code, const JSStackFrame *sf, uintptr_t
 /// The function has waited in the middle of a watched run and goes on now. async_func_go_on() still takes one from the counter behind this.
 static no_inline __attribute__((cold)) void t2_watch_on(T2Code *code, const JSStackFrame *sf)
 {
-    enum { FRAMES_BETWEEN = 128 };
-    if (t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0) + FRAMES_BETWEEN))
+    if (t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0)))
         code->b->realm->interrupt_counter = 2;
 }
 
