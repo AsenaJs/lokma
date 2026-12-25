@@ -24547,6 +24547,10 @@ static JSValue js_async_function_resolve_call(JSContext *ctx,
     return js_async_step(ctx, s, argc > 0 ? js_dup(argv[0]) : JS_UNDEFINED) ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
+/// What goes wrong in an async function rejects its promise. But a call at the end of the stack throws as every other one does, so the stack has to be asked for
+/// before there is a promise: as much as the way to the first instruction needs, and a small call from there.
+#define JS_ASYNC_STACK 8192
+
 /// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
 static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
                                        JSValueConst this_obj,
@@ -24556,6 +24560,8 @@ static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
     JSValue promise;
     JSAsyncFunctionData *s;
 
+    if (js_check_stack_overflow(ctx->rt, JS_ASYNC_STACK))
+        return JS_ThrowStackOverflow(ctx);
     s = js_mallocz(ctx, sizeof(*s));
     if (!s)
         return JS_EXCEPTION;

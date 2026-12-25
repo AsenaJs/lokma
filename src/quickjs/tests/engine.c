@@ -420,6 +420,38 @@ static void a_text_that_nests_too_deep_is_a_range_error(void)
     js("delete globalThis.nested; delete globalThis.wide; delete globalThis.outcome");
 }
 
+/// An async function that is called at the end of the stack throws, as every other call does. It gives back no promise that is rejected already: nobody would
+/// hold it. The end comes 16 bytes later each time, so that it falls on every step of such a call.
+static void an_async_call_without_stack_throws(void)
+{
+    static const char *const kinds[] = {
+        "const f = async () => 1; return () => f();", "const o = { async f(a, b) { return a; } }; return () => o.f(1);", "const f = async () => { await 1; return 2; }; return () => f();",
+        "const f = (async (a = 1) => a).bind(null); return () => f.call(null);", "const small = () => 1, f = async (a = small()) => a + small(); return () => f();", "async function *g() { yield 1; } return () => { g(); };",
+    };
+#ifdef FORCE_GC_AT_MALLOC
+    const int step = 1024;
+#else
+    const int step = 16;
+#endif
+    js("globalThis.fall = f => { const down = () => { globalThis.last = f(); down(); }; try { down(); } catch (error) { return error instanceof RangeError; } }; undefined");
+    for (size_t k = 0; k < countof(kinds); k++) {
+        int thrown = 0, rejected = 0, falls = 0;
+        give("source", lk_own(ctx, JS_NewString(ctx, kinds[k])));
+        js("globalThis.kind = new Function(source)(); undefined");
+        for (int more = 0; more < 4096; more += step, falls++) {
+            JS_SetMaxStackSize(rt, (128 << 10) + more);
+            thrown += holds("fall(kind)");
+            rejected += JS_PromiseState(ctx, lk_decode(js("last"))) == JS_PROMISE_REJECTED;
+        }
+        JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
+        CHECK(thrown == falls);
+        CHECK(rejected == 0);
+    }
+    CHECK(JS_PromiseState(ctx, lk_decode(js("(async () => { const deep = () => deep() + 1; deep(); })()"))) == JS_PROMISE_REJECTED);
+    CHECK(JS_PromiseState(ctx, lk_decode(js("(async function *() { const deep = () => deep() + 1; deep(); })().next()"))) == JS_PROMISE_REJECTED);
+    js("delete globalThis.fall; delete globalThis.last; delete globalThis.kind; delete globalThis.source");
+}
+
 static void precompiled_builtins_can_be_read(void)
 {
     CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
@@ -2277,6 +2309,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
     { "a text that nests too deep is a range error", a_text_that_nests_too_deep_is_a_range_error },
+    { "an async call without stack throws", an_async_call_without_stack_throws },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
