@@ -427,6 +427,7 @@ static void an_async_call_without_stack_throws(void)
     static const char *const kinds[] = {
         "const f = async () => 1; return () => f();", "const o = { async f(a, b) { return a; } }; return () => o.f(1);", "const f = async () => { await 1; return 2; }; return () => f();",
         "const f = (async (a = 1) => a).bind(null); return () => f.call(null);", "const small = () => 1, f = async (a = small()) => a + small(); return () => f();", "async function *g() { yield 1; } return () => { g(); };",
+        "const g = async () => 1, f = async () => { await g(); }; return () => f();", "const g = async () => 1, small = () => g(), f = async () => small(); return () => f();",
     };
 #ifdef FORCE_GC_AT_MALLOC
     const int step = 1024;
@@ -441,6 +442,7 @@ static void an_async_call_without_stack_throws(void)
         for (int more = 0; more < 4096; more += step, falls++) {
             JS_SetMaxStackSize(rt, (128 << 10) + more);
             thrown += holds("fall(kind)");
+            jobs();
             rejected += JS_PromiseState(ctx, lk_decode(js("last"))) == JS_PROMISE_REJECTED;
         }
         JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
