@@ -690,7 +690,7 @@ impl Loader {
         env_files: &[Box<[u8]>],
         skips_default_files: bool,
     ) -> crate::Result<bool> {
-        let exists = |name: &&ZStr| bun_sys::exists_at(bun_sys::Fd::cwd(), name);
+        let exists = |name: &&ZStr| bun_sys::lstatat(bun_sys::Fd::cwd(), name).is_ok();
         let mut found = DirEntryKeys(Vec::new());
         // No file is loaded from a directory that can't be listed.
         if !skips_default_files

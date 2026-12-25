@@ -81,3 +81,4 @@ test-of-node-by-import	b91.ts	-	45	refused	P2
 build-with-compile-in-another-option	b92.ts	-	49	error	P2
 samples-from-outside	b93.ts	samples.ts	56	red:same	P2
 import-of-a-macro-by-a-name-from-data	b95.mjs	-	43	red:same	P2
+env-file-that-leads-to-itself	b93.ts	loops.ts	-	red:same	P2
