@@ -202,6 +202,7 @@ fn make_runtime(
             }
             tell_unread_options(&rules, &kept, &needs.unread_options);
             tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
+            tell_handles_of_children(needs.bytes_of_handles_of_children(&rules, &tables));
             super::lokma_compile::warn_of_unread_bunfig(output_files, !rules.reads_no_code(&kept));
             let texts = rules
                 .texts(&kept)
@@ -387,6 +388,18 @@ fn tell_tls_of_options(functions: &[Box<[u8]>], bytes: Option<u64>) {
         bun_core::fmt::size(bytes as usize, Default::default()),
         bstr::BStr::new(function),
         format_args!("{}({{ port, … }})", bstr::BStr::new(function))
+    );
+    Output::flush();
+}
+
+/// One line on stderr, if sockets stay only because the program gives `Bun.spawn` an `ipc`.
+fn tell_handles_of_children(bytes: Option<u64>) {
+    let Some(bytes) = bytes else {
+        return;
+    };
+    bun_core::note!(
+        "sockets and servers stay in the program ({}), because it gives Bun.spawn an `ipc`: a child can send one with its message",
+        bun_core::fmt::size(bytes as usize, Default::default())
     );
     Output::flush();
 }

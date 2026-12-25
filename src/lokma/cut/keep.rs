@@ -137,10 +137,21 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
 impl Needs {
     /// The bytes that TLS takes in a program that has it only for options which the build cannot read. `None` for any other.
     pub fn bytes_of_unread_tls(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
-        let is_for_options = |word: &Vec<u8>| word == crate::words::TLS_OF_OPTIONS;
-        let bytes = self.words.iter().any(is_for_options).then(|| {
+        self.bytes_of(b"q:tls", crate::words::TLS_OF_OPTIONS, rules, tables)
+    }
+
+    /// The bytes of what reads a socket or a server that a child sends, in a program that has it only for the `ipc` of
+    /// `Bun.spawn`. `None` for any other.
+    pub fn bytes_of_handles_of_children(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
+        let handles = [b"p:", crate::words::TAKES_HANDLES].concat();
+        self.bytes_of(&handles, crate::words::HANDLES_OF_CHILDREN, rules, tables)
+    }
+
+    /// The bytes that stay for `word` alone. `None` without `reason`, the word that says why it is there.
+    fn bytes_of(&self, word: &[u8], reason: &[u8], rules: &Rules, tables: &Tables) -> Option<u64> {
+        let bytes = self.words.iter().any(|word| word == reason).then(|| {
             let words = self.words.iter().map(|word| &word[..]);
-            let without = words.clone().filter(|word| *word != b"q:tls");
+            let without = words.clone().filter(|other| *other != word);
             let weight = weight_of(tables, &rules.keep(tables, words));
             weight.saturating_sub(weight_of(tables, &rules.keep(tables, without)))
         });

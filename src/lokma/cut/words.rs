@@ -69,6 +69,8 @@ const LISTENS: [&[u8]; 5] = [
 ];
 /// `q:tls` is there only because the program hands on options that the build cannot read.
 pub(crate) const TLS_OF_OPTIONS: &[u8] = b"build:tls-of-options";
+/// The reader of handles is there only because the program gives `Bun.spawn` an `ipc`.
+pub(crate) const HANDLES_OF_CHILDREN: &[u8] = b"build:handles-of-children";
 /// What the reader calls a default export that the file does not write out. Only that of the entry point is served, so whoever
 /// knows which file that is says `Bun.serve` in its place.
 pub const DEFAULT_EXPORT: &[u8] = b"export default";
@@ -294,8 +296,11 @@ impl Words {
             self.add(b"p:", b"process.send");
         }
         let hears_children = self.has_one_of(&[b"p:Bun.spawn", b"p:Bun.*"]) && self.has_one_of(&[b"q:ipc"]);
-        if self.has_one_of(&[b"p:process.send"]) || hears_children {
+        if self.has_one_of(&[b"p:process.send"]) {
             self.add(b"p:", TAKES_HANDLES);
+        } else if hears_children {
+            self.add(b"p:", TAKES_HANDLES);
+            self.words.push(HANDLES_OF_CHILDREN.to_vec());
         }
         if self.has_one_of(&[b"w:upgradeTLS"]) {
             self.add(b"q:", b"tls");
@@ -844,6 +849,14 @@ mod tests {
         assert!(reads(ALL_OF, b"Bun", b"ipc"));
         assert!(!reads(PATH, b"Bun.spawn", b"cmd"));
         assert!(!reads(PATH, b"Bun.spawnSync", b"ipc"));
+        let gives_reason = |paths: &[&[u8]]| {
+            let mut words = Words::default();
+            words.add_short_names(KEY, b"ipc");
+            paths.iter().for_each(|path| words.note(PATH, path));
+            words.finish().unwrap().words.contains(&HANDLES_OF_CHILDREN.to_vec())
+        };
+        assert!(gives_reason(&[b"Bun.spawn"]));
+        assert!(!gives_reason(&[b"Bun.spawn", b"process.send"]));
     }
 
     #[test]
