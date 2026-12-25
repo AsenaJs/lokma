@@ -358,6 +358,8 @@ for (const [condition, names] of [
   [conditionOf("<bun_brotli::encoder::Encoder>::compress"), ["lokma_packers_use", "bun_zstd::compress_append", "<bun_deflate::encoder::parser::Parser>::parse"]],
   ["m:node:cluster p:process.channel.handle", ["lokma_channel_use"]],
   [conditionOf("lk_profiler_sample_from_start"), ["lk_profiler_use"]],
+  ["build:options", ["bun_runtime::cli::compile_options::exit_with_error", "<bun_runtime::cli::compile_options::OptionError>::write_message"]],
+  [conditionOf("<bun_bundler::transpiler::Transpiler>::init"), ["bun_bundler::transpiler::Transpiler>"]],
   [conditionOf("bun_http::http_thread::init"), ["lokma_fetch_use"]],
   [conditionOf("bun_runtime::jsc_hooks::begin_preloads"), ["lokma_preloads_use"]],
   ["g:Bun p:process.mainModule", ["lk_bun_object_use", "createBunObject"]],
