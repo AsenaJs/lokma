@@ -546,6 +546,8 @@ typedef struct JSStackFrame {
     uint32_t arg_count;
     bool is_strict_mode;
     bool is_constructor; /* true if invoked as a constructor (new) */
+    /// As in the bytecode. Not set in a coroutine.
+    bool can_wait;
     /* only used in generators. Current stack pointer value. NULL if
        the function is running. */
     JSValue *cur_sp;
@@ -1059,6 +1061,8 @@ typedef struct JSFunctionBytecode {
     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
     uint8_t is_builtin : 1;
+    /// One of the captured variables is that of a declared function, which is made when somebody asks for it.
+    uint8_t can_wait : 1;
     uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
     int source_pos;
     uint8_t *byte_code_buf; /* (self pointer) */
@@ -20864,7 +20868,7 @@ static no_inline int js_leave_with_closures(JSRuntime *rt, JSStackFrame *sf, JSV
     int ret = 0;
 
     #pragma clang loop unroll(disable) vectorize(disable)
-    for (int i = 0; i < sf->var_ref_count && !waits; i++)
+    for (int i = 0; sf->can_wait && i < sf->var_ref_count && !waits; i++)
         waits = js_is_waited_for(sf->var_refs[i]);
     if (waits && js_is_left_alone(rt, sf, at, end)) {
         for (JSValue *v = at; v < end; v++) {
@@ -21273,6 +21277,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     stack_buf = var_buf + b->var_count;
     sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size + T2_ROOM);
     sf->var_ref_count = b->var_ref_count;
+    sf->can_wait = b->can_wait;
     for(i = 0; i < b->var_ref_count; i++)
         sf->var_refs[i] = NULL;
     /* ordinary C-stack frame: not owned by a coroutine GC object */
@@ -43693,6 +43698,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
         b->arg_count = fd->arg_count;
         b->defined_arg_count = fd->defined_arg_count;
         b->var_ref_count = fd->var_ref_count;
+        for (int i = 0; i < fd->var_count; i++)
+            b->can_wait |= fd->vars[i].var_kind == JS_VAR_LATE && fd->vars[i].is_captured;
         js_free(ctx, fd->args);
         js_free(ctx, fd->vars);
         js_free(ctx, fd->vars_htab);
@@ -46698,6 +46705,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
             vd->is_lexical = bc_get_flags(v8, &idx, 1);
             vd->is_captured = bc_get_flags(v8, &idx, 1);
             vd->is_written = 1;
+            b->can_wait |= vd->var_kind == JS_VAR_LATE && vd->is_captured;
             if (vd->is_captured) {
                 if (bc_get_leb128_u16(s, &vd->var_ref_idx))
                     goto fail;

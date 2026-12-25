@@ -60,7 +60,26 @@
   0x02, 0x76, 0x01, 0x02, 0x73, 0x01, 0x08, 0x69,
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -966,18 +966,22 @@ typedef enum {
+@@ -541,16 +541,18 @@ typedef struct JSStackFrame {
+     /// leaves the block of the variable, so the next closure finds it. Not in a coroutine, which its captured variables keep alive.
+     struct JSVarRef **var_refs;
+     uint8_t *cur_pc; /* only used in bytecode functions : PC of the
+                         instruction after the call */
+     uint16_t var_ref_count; /* number of var refs */
+     uint32_t arg_count;
+     bool is_strict_mode;
+     bool is_constructor; /* true if invoked as a constructor (new) */
++    /// As in the bytecode. Not set in a coroutine.
++    bool can_wait;
+     /* only used in generators. Current stack pointer value. NULL if
+        the function is running. */
+     JSValue *cur_sp;
+     // GC object that owns the frame of a generator or async function, else NULL
+     struct JSGCObjectHeader *cur_gc_obj;
+     struct JSVarRef **closure_refs;
+     JSValueConst t2_this;
+     JSValueConst t2_new_target;
+@@ -966,18 +968,22 @@ typedef enum {
      JS_VAR_PRIVATE_METHOD,
      JS_VAR_PRIVATE_GETTER,
      JS_VAR_PRIVATE_SETTER, /* must come after JS_VAR_PRIVATE_GETTER */
@@ -83,7 +102,7 @@
      int scope_level;
      /* during compilation:
          - if scope_level = 0: scope in which the variable is defined
-@@ -988,16 +992,18 @@ typedef struct JSVarDef {
+@@ -988,16 +994,18 @@ typedef struct JSVarDef {
         variable in the same or enclosing lexical scope
      */
      int scope_next;
@@ -102,7 +121,26 @@
         JS_VAR_FUNCTION_DECL/JS_VAR_NEW_FUNCTION_DECL or scope level of
         the definition of the 'var' variables (they have scope_level =
         0) */
-@@ -1079,16 +1085,19 @@ typedef struct JSFunctionBytecode {
+@@ -1048,16 +1056,18 @@ typedef struct JSFunctionBytecode {
+     uint8_t func_kind : 2;
+     uint8_t new_target_allowed : 1;
+     uint8_t super_call_allowed : 1;
+     uint8_t super_allowed : 1;
+     uint8_t arguments_allowed : 1;
+     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
+     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
+     uint8_t is_builtin : 1;
++    /// One of the captured variables is that of a declared function, which is made when somebody asks for it.
++    uint8_t can_wait : 1;
+     uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
+     int source_pos;
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+     JSAtom func_name;
+     JSVarDef *vardefs; /* arguments + local variables (arg_count + var_count) (self pointer) */
+     JSClosureVar *closure_var; /* list of variables in the closure (self pointer) */
+     uint16_t arg_count;
+@@ -1079,16 +1089,19 @@ typedef struct JSFunctionBytecode {
      const char *source;
      union {
          JSSourceText *text;
@@ -122,7 +160,7 @@
      int argc;
      JSValue argv[];
  } JSBoundFunction;
-@@ -10456,19 +10465,49 @@ static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
+@@ -10456,19 +10469,49 @@ static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
  
  static const JSValue js_live_binding = JS_UNINITIALIZED;
  
@@ -172,7 +210,7 @@
  static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
  {
      JSRuntime *rt = ctx->rt;
-@@ -11566,17 +11605,17 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+@@ -11566,17 +11609,17 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
              kind = JS_AtomGetKind(ctx, atom);
              if ((!(flags & JS_GPN_ENUM_ONLY) || is_enumerable) &&
                  ((flags >> kind) & 1) != 0) {
@@ -191,7 +229,7 @@
                      num_keys_count++;
                  } else if (kind == JS_ATOM_KIND_STRING) {
                      str_keys_count++;
-@@ -11782,17 +11821,17 @@ retry:
+@@ -11782,17 +11825,17 @@ retry:
          } else {
              if (pflags) {
                  *pflags = prs->flags & JS_PROP_C_W_E;
@@ -210,7 +248,7 @@
                      return -1;
                  goto retry;
              }
-@@ -20355,31 +20394,40 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
+@@ -20355,31 +20398,40 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
  /// Up to so many captured variables of a function stand in its own block, behind the two properties that it is born with.
  #define JS_VAR_REFS_INSIDE_MAX 40
  
@@ -251,7 +289,7 @@
              if (!var_refs)
                  goto fail;
          }
-@@ -20637,16 +20685,65 @@ static inline void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+@@ -20637,16 +20689,65 @@ static inline void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
      var_ref->is_detached = true;
      var_ref->is_coro = false;
      if (coro)
@@ -317,7 +355,7 @@
      for (i = 0; i < sf->var_ref_count; i++) {
          var_ref = sf->var_refs[i];
          if (var_ref) {
-@@ -20661,16 +20758,135 @@ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+@@ -20661,16 +20762,135 @@ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
  static inline void js_assert_var_refs_closed(const JSStackFrame *sf)
  {
  #ifndef NDEBUG
@@ -427,7 +465,7 @@
 +    int ret = 0;
 +
 +    #pragma clang loop unroll(disable) vectorize(disable)
-+    for (int i = 0; i < sf->var_ref_count && !waits; i++)
++    for (int i = 0; sf->can_wait && i < sf->var_ref_count && !waits; i++)
 +        waits = js_is_waited_for(sf->var_refs[i]);
 +    if (waits && js_is_left_alone(rt, sf, at, end)) {
 +        for (JSValue *v = at; v < end; v++) {
@@ -453,7 +491,25 @@
  
      var_ref_idx = b->vardefs[b->arg_count + var_idx].var_ref_idx;
      var_ref = sf->var_refs[var_ref_idx];
-@@ -21446,16 +21662,21 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -21052,16 +21272,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+     sf->arg_buf = arg_buf;
+ 
+     for(i = 0; i < b->var_count; i++)
+         var_buf[i] = JS_UNDEFINED;
+ 
+     stack_buf = var_buf + b->var_count;
+     sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size + T2_ROOM);
+     sf->var_ref_count = b->var_ref_count;
++    sf->can_wait = b->can_wait;
+     for(i = 0; i < b->var_ref_count; i++)
+         sf->var_refs[i] = NULL;
+     /* ordinary C-stack frame: not owned by a coroutine GC object */
+     sf->cur_gc_obj = NULL;
+     sp = stack_buf;
+     pc = b->byte_code_buf;
+     /* sf->cur_pc must we set to pc before any recursive calls to JS_CallInternal. */
+     sf->cur_pc = NULL;
+@@ -21446,16 +21667,21 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  sp[-3] = sp[-1];
                  sp[-2] = tmp1;
                  sp[-1] = tmp2;
@@ -475,7 +531,7 @@
              }
              BREAK;
          CASE(OP_call0):
-@@ -22006,17 +22227,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -22006,17 +22232,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  sp++;
              }
              BREAK;
@@ -494,7 +550,7 @@
              }
              BREAK;
          CASE(OP_put_var_ref_check_init):
-@@ -22041,30 +22262,34 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -22041,30 +22267,34 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              }
              BREAK;
          CASE(OP_get_loc_check):
@@ -533,7 +589,7 @@
                  sp--;
              }
              BREAK;
-@@ -24012,24 +24237,27 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -24012,24 +24242,27 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         case. Hence the label 'done' should never be reached in a
         generator function. */
      if (b->func_kind != JS_FUNC_NORMAL) {
@@ -568,7 +624,7 @@
  
  /// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
  /// host, needs no interpreter: it would only ask for an interrupt and go to the class.
-@@ -39953,16 +40181,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -39953,16 +40186,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
              dbuf_putc(bc, OP_throw_error);
              dbuf_put_u32(bc, JS_DupAtom(ctx, var_name));
              dbuf_putc(bc, JS_THROW_VAR_RO);
@@ -587,7 +643,7 @@
                  dbuf_putc(bc, OP_object);
                  dbuf_putc(bc, OP_get_loc);
                  dbuf_put_u16(bc, var_idx);
-@@ -40177,16 +40407,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -40177,16 +40412,18 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                  dbuf_putc(bc, OP_get_var_ref);
                  dbuf_put_u16(bc, idx);
                  var_object_test(ctx, s, var_name, op, bc, &label_done, is_with);
@@ -606,7 +662,7 @@
                                    var_name, false, false, JS_VAR_NORMAL);
          } else {
              capture_var(fd, &fd->vars[var_idx]);
-@@ -41005,17 +41237,17 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+@@ -41005,17 +41242,17 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
              dbuf_putc(bc, OP_put_arg);
              dbuf_put_u16(bc, i);
          }
@@ -625,7 +681,7 @@
      /* the module global variables must be initialized before
         evaluating the module so that the exported functions are
         visible if there are cyclic module references */
-@@ -42485,17 +42717,17 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -42485,17 +42722,17 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                      break;
                  }
              }
@@ -644,7 +700,7 @@
                  }
              }
              goto no_change;
-@@ -43287,16 +43519,42 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
+@@ -43287,16 +43524,42 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
          }
      }
      return 0;
@@ -687,7 +743,7 @@
      int stack_size, scope, idx;
      int function_size, byte_code_offset, cpool_offset;
      int closure_var_offset, vardefs_offset;
-@@ -43342,16 +43600,17 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -43342,16 +43605,17 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
  #endif // QJS_DISABLE_PARSER
  
      /* add the module global variables in the closure */
@@ -705,7 +761,26 @@
          fd1 = list_entry(el, JSFunctionDef, link);
          cpool_idx = fd1->parent_cpool_idx;
          if (cpool_idx < 0) {
-@@ -43520,18 +43779,21 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+@@ -43429,16 +43693,18 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+         if (fd->arg_count > 0)
+             memcpy(b->vardefs, fd->args, fd->arg_count * sizeof(fd->args[0]));
+         if (fd->var_count > 0)
+             memcpy(b->vardefs + fd->arg_count, fd->vars, fd->var_count * sizeof(fd->vars[0]));
+         b->var_count = fd->var_count;
+         b->arg_count = fd->arg_count;
+         b->defined_arg_count = fd->defined_arg_count;
+         b->var_ref_count = fd->var_ref_count;
++        for (int i = 0; i < fd->var_count; i++)
++            b->can_wait |= fd->vars[i].var_kind == JS_VAR_LATE && fd->vars[i].is_captured;
+         js_free(ctx, fd->args);
+         js_free(ctx, fd->vars);
+         js_free(ctx, fd->vars_htab);
+     }
+     b->cpool_count = fd->cpool_count;
+     if (b->cpool_count) {
+         b->cpool = (void *)((uint8_t*)b + cpool_offset);
+         memcpy(b->cpool, fd->cpool, b->cpool_count * sizeof(*b->cpool));
+@@ -43520,18 +43786,21 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
      if (b->byte_code_buf)
          free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
  
@@ -728,7 +803,7 @@
      if (b->realm)
          JS_FreeContext(b->realm);
  
-@@ -44969,17 +45231,17 @@ typedef enum BCTagEnum {
+@@ -44969,17 +45238,17 @@ typedef enum BCTagEnum {
      BC_TAG_OBJECT_VALUE,
      BC_TAG_OBJECT_REFERENCE,
      BC_TAG_MAP,
@@ -747,7 +822,7 @@
      bool allow_sab;
      bool allow_reference;
      bool allow_source;
-@@ -46430,16 +46692,17 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+@@ -46430,16 +46699,18 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
              vd->scope_next--;
              if (bc_get_u8(s, &v8))
                  goto fail;
@@ -757,6 +832,7 @@
              vd->is_lexical = bc_get_flags(v8, &idx, 1);
              vd->is_captured = bc_get_flags(v8, &idx, 1);
 +            vd->is_written = 1;
++            b->can_wait |= vd->var_kind == JS_VAR_LATE && vd->is_captured;
              if (vd->is_captured) {
                  if (bc_get_leb128_u16(s, &vd->var_ref_idx))
                      goto fail;

@@ -899,6 +899,7 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     sf->var_buf = fp + arg_count;
     sf->var_refs = (JSVarRef **)(fp + held + room);
     sf->var_ref_count = b->var_ref_count;
+    sf->can_wait = b->can_wait;
     if (unlikely(b->var_ref_count != 0)) {
         #pragma clang loop unroll(disable) vectorize(disable)
         for (i = 0; i < b->var_ref_count; i++)
@@ -1195,6 +1196,7 @@ _Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 
         && offsetof(JSStackFrame, arg_count) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, arg_count)
         && offsetof(JSStackFrame, is_strict_mode) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_strict_mode)
         && offsetof(JSStackFrame, is_constructor) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_constructor)
+        && offsetof(JSStackFrame, can_wait) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, can_wait)
         && offsetof(JSStackFrame, cur_sp) - offsetof(JSStackFrame, var_ref_count) == sizeof(T2FrameHead), "a frame lies as T2FrameHead says");
 
 /// The ways into a function from machine code. On the stack of `caller` lie the object, if it is a method, the function and `argc`
