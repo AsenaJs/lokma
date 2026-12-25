@@ -41,7 +41,7 @@ The crates `cssparser`, `dtoa-short` and `selectors`, the CSS parser in `src/css
 
 `libstdc++` and `libgcc` in the Linux programs are under the GPL 3 with the GCC Runtime Library Exception.
 
-**SQLite** is in the public domain.
+**SQLite** is in the public domain, and so is `tzdata` of the IANA time zone database, from which the histories of time zones in `src/intl` are made (for a system without zone files).
 
 **ICU** (its data, and code derived from it) is under the Unicode license, which is below.
 
@@ -348,6 +348,7 @@ What the headers of Lokma's source name beyond the table of libraries.
 | `node:tty` (names of terminals) | `dircolors` of GNU | the notice below |
 | `stable-sort.h` of the engine | WebKit, and CPython's `listsort` | BSD-2-Clause, PSF-2.0 |
 | the Unicode tables of the engine | Unicode Character Database | Unicode-3.0 |
+| `src/intl/data/zone-histories.bin` | `tzdata` of the IANA time zone database | public domain |
 | `quickjs-c-atomics.h` of the engine | its author below | MIT |
 
 ## Projects without a license file
