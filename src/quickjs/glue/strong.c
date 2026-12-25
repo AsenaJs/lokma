@@ -267,6 +267,7 @@ static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
     if (!record || !reference)
         abort();
     weak->map.is_weak = true;
+    weak->map.is_reached = true;
     weak->map.hash_table = &weak->record;
     weak->map.hash_size = 1;
     weak->map.record_count = 1;
@@ -279,6 +280,7 @@ static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
     weak->record = record;
     reference->kind = JS_WEAK_REF_KIND_MAP;
     reference->u.map_record = record;
+    record->weak = reference;
     insert_weakref_record(target, reference);
 }
 

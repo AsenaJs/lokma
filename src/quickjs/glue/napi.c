@@ -687,6 +687,7 @@ static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst targ
     watch->notice = lk_instance_of(notice, state->notice_class);
     watch->collected = collected;
     watch->map.is_weak = true;
+    watch->map.is_reached = true;
     watch->map.hash_table = &watch->record;
     watch->map.hash_size = 1;
     watch->map.record_count = 1;
@@ -699,6 +700,7 @@ static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst targ
     watch->record = record;
     reference->kind = JS_WEAK_REF_KIND_MAP;
     reference->u.map_record = record;
+    record->weak = reference;
     insert_weakref_record(target, reference);
 }
 
