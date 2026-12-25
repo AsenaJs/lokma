@@ -85,3 +85,4 @@ server-by-eval	a88.cjs	ask-up.ts	-	same	P2
 server-by-a-cycle	a89.cjs	ask-up.ts	-	same	P2
 server-by-an-import-of-the-entry-point	a91.cjs	ask-up.ts	-	same	P2
 nothing-exported	a95.cjs	-	-	same	P2
+server-by-spread-arguments	a96.cjs	ask-up.ts	-	same	P2

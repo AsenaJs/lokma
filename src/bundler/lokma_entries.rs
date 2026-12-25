@@ -16,12 +16,13 @@ pub fn exports_nothing(path: &[u8]) -> bool {
     WITHOUT_EXPORTS.lock().iter().any(|known| **known == *path)
 }
 
+/// The last build of a path counts.
 pub(crate) fn note(c: &LinkerContext, source_index: u32) {
-    if hands_out_nothing(c, source_index) {
-        let path = &c.parse_graph().input_files.items_source()[source_index as usize].path;
-        if path.is_file() {
-            WITHOUT_EXPORTS.lock().push(path.text.into());
-        }
+    let path = &c.parse_graph().input_files.items_source()[source_index as usize].path;
+    let mut known = WITHOUT_EXPORTS.lock();
+    known.retain(|other| **other != *path.text);
+    if path.is_file() && hands_out_nothing(c, source_index) {
+        known.push(path.text.into());
     }
 }
 
