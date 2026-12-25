@@ -1658,6 +1658,196 @@ static void replace_knows_the_realm_of_a_function(void)
     lk_context_destroy(other);
 }
 
+static bool matches_alone(const char *expression, const char *text)
+{
+    LkValue rx = js(expression), string = js(text);
+    JSValue list = js_regexp_match_plain(ctx, lk_decode(rx), lk_decode(string));
+    bool taken = !JS_IsUninitialized(list);
+    JS_FreeValue(ctx, list);
+    return taken;
+}
+
+static bool splits_alone(const char *expression, const char *text, const char *limit)
+{
+    LkValue rx = js(expression), string = js(text), most = js(limit);
+    JSValue list = js_regexp_split_plain(ctx, lk_decode(rx), lk_decode(string), lk_decode(most));
+    bool taken = !JS_IsUninitialized(list);
+    JS_FreeValue(ctx, list);
+    return taken;
+}
+
+/// `match` with `g` and `split` beside the usual way, which a property on the expression asks for: the list, `lastIndex`, and what `RegExp` remembers.
+static void match_and_split_find_what_the_usual_way_finds(void)
+{
+    js("var same = (source, flags, text, ...limit) => {"
+       "  const seen = () => [RegExp.lastMatch, RegExp.$1, RegExp.$2, RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp.input];"
+       "  const run = (own, work) => { const rx = new RegExp(source, flags); if (own) rx.own = 1; rx.lastIndex = 3; /q/.exec('q'); const got = work(rx); return JSON.stringify([got, got && got.map(x => x === undefined), rx.lastIndex, seen()]); };"
+       "  const both = work => run(false, work) === run(true, work);"
+       "  const at_end = () => { new RegExp(source, flags); run(false, rx => text.split(rx, ...limit)); return text !== '' && RegExp.leftContext === text && RegExp.lastMatch === ''; };"
+       "  const list = own => { const rx = new RegExp(source, flags); if (own) rx.own = 1; const got = text.split(rx, ...limit); return JSON.stringify([got, got.map(x => x === undefined), rx.lastIndex]); };"
+       "  if (both(rx => text.match(rx)) && (at_end() ? list(false) === list(true) : both(rx => text.split(rx, ...limit)))) return true;"
+       "  throw new Error([source, flags, JSON.stringify(text), limit].join(' ')); };"
+       "var sources = [',', ',\\\\s*', '(,)|(;)', '(?:)', 'x*', '$', '^', '\\\\b', '(?=b)', '(?<=a)', '.', '[^]', '(a)|b', '(?<n>a)?', '(,)(x)?', 'a|', '\\ud83d', '(?<!,)$', '(?=(b))'];"
+       "var texts = ['', 'a', ',', 'ab', 'a,b;c , d', ',a,', 'aabbab', 'x\\nab\\n', '\\u20ac,b,\\u20ac', '\\ud83d\\ude00a\\ud83d\\ude00', '\\ud83d\\ud83d\\ude00,\\ude00', 'one,two,'.repeat(300), ('..' + 'a,b\\u20ac'.repeat(400)).slice(3)]; undefined");
+#ifdef FORCE_GC_AT_MALLOC
+    js("sources = sources.filter((_, i) => i % 5 === 2); texts = texts.slice(3, 10); undefined");
+#endif
+    CHECK(holds("sources.every(source => ['', 'g', 'gi', 'gm', 'gs', 'gu', 'u', 'gv', 'd', 'gd', 'y', 'gy', 'gyu'].every(flags => texts.every(text => same(source, flags, text))))"));
+    CHECK(holds("sources.every(source => ['', 'u'].every(flags => texts.slice(0, 11).every(text => [-1, 0, 1, 2, 3, 4, 2 ** 32, 2 ** 32 + 2, 1.5, '2', null, undefined, { valueOf: () => 2 }].every(limit => same(source, flags, text, limit)))))"));
+    CHECK(holds("var rope = 'a,b'.repeat(3000); rope += rope; same(',', 'g', rope) && same('b', 'g', { toString: () => 'abab', match: String.prototype.match, split: String.prototype.split })"));
+    js("delete globalThis.same; delete globalThis.sources; delete globalThis.texts; delete globalThis.rope");
+}
+
+/// `RegExp` remembers a match at the end of the text although it ends no piece. The answers are those of the stock Bun.
+static void split_remembers_the_match_at_the_end(void)
+{
+    static const struct { const char *call, *last; } cases[] = {
+        { "'ab'.split(/$/)", "|ab|" }, { "'ab'.split(/$/, 1)", "|ab|" }, { "'ab'.split(/$/, 0)", "q||" }, { "'ab'.split(/b|$/)", "b|a|" }, { "'aba'.split(/b|$/)", "|aba|" },
+        { "'aba'.split(/b|$/, 1)", "b|a|a" }, { "'aba'.split(/b|$/, 2)", "|aba|" }, { "'ab'.split(/x*/)", "|a|b" }, { "'ab cd'.split(/\\b/)", "|ab cd|" }, { "'a,b'.split(/(,)|$/, 2)", ",|a|b" },
+        { "'a,b'.split(/(,)|$/, 3)", "|a,b|" }, { "''.split(/$/)", "||" }, { "''.split(/x/)", "q||" }, { "'ab'.split(/^/)", "||ab" }, { "'ab'.split(/a|(?<=b)/)", "|ab|" },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        give("last", lk_own(ctx, JS_NewString(ctx, cases[i].last)));
+        js("/q/.exec('q')");
+        js(cases[i].call);
+        CHECK(holds("[RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext].join('|') === last"));
+    }
+    js("delete globalThis.last");
+}
+
+/// Everything that a script could hear goes the usual way, and what is put back is plain again.
+static void match_and_split_ask_when_somebody_listens(void)
+{
+    CHECK(holds("'a,b'.split(/,/).length === 2 && 'aa'.match(/a/g).length === 2"));
+    CHECK(matches_alone("/b/g", "'ab'") && matches_alone("/b/gy", "'ab'") && splits_alone("/b/", "'ab'", "undefined") && splits_alone("/b/g", "'ab'", "3") && splits_alone("/b/", "''", "0"));
+    CHECK(!matches_alone("/b/", "'ab'") && !splits_alone("/b/y", "'ab'", "undefined") && splits_alone("/b/", "'ab'", "1.5") && !splits_alone("/b/", "'ab'", "'1'") && !splits_alone("/b/", "'ab'", "({})"));
+    CHECK(matches_alone("new RegExp('b', 'g')", "'ab'") && matches_alone("RegExp(/b/g)", "'ab'") && splits_alone("Reflect.construct(RegExp, ['b'])", "'ab'", "undefined") && !splits_alone("Reflect.construct(RegExp, ['b'], class extends RegExp {})", "'ab'", "undefined"));
+    CHECK(holds("(() => { const made = Object.getOwnPropertyDescriptors(new RegExp('b', 'g')), born = Object.getOwnPropertyDescriptors(/b/g); return JSON.stringify(made) === JSON.stringify(born) && Object.getPrototypeOf(new RegExp('b')) === RegExp.prototype; })()"));
+    static const char *const others[] = {
+        "Object.freeze(/b/g)", "var r = /b/g; r.exec = () => null; r", "var r = /b/g; r.constructor = Array; r", "new (class extends RegExp {})('b', 'g')", "Object.setPrototypeOf(/b/g, {})", "/(b)()()()()()()()/g",
+    };
+    for (size_t i = 0; i < countof(others); i++)
+        CHECK(!matches_alone(others[i], "'ab'") && !splits_alone(others[i], "'ab'", "undefined"));
+    CHECK(!matches_alone("var r = /b/g; r.lastIndex = 1.5; r", "'ab'") && splits_alone("var r = /b/g; r.lastIndex = 1.5; r", "'ab'", "undefined"));
+    js("var called = 0, keep; undefined");
+    static const struct { const char *owner, *name; bool match; } heard[] = {
+        { "RegExp.prototype", "'exec'", true }, { "RegExp.prototype", "'flags'", true }, { "RegExp.prototype", "'global'", true }, { "RegExp.prototype", "'sticky'", true }, { "RegExp.prototype", "'unicodeSets'", true },
+        { "RegExp.prototype", "'constructor'", false }, { "RegExp.prototype", "Symbol.match", false }, { "RegExp", "Symbol.species", false },
+    };
+    for (size_t i = 0; i < countof(heard); i++) {
+        ctx->regexp_looks = 0;
+        give("owner", js(heard[i].owner));
+        give("key", js(heard[i].name));
+        js("keep = Object.getOwnPropertyDescriptor(owner, key); called = 0;"
+           "Object.defineProperty(owner, key, { configurable: true, get() { called++; return keep.get ? keep.get.call(this) : keep.value; } }); undefined");
+        CHECK(!splits_alone("/,/", "'a,b'", "undefined") && matches_alone("/,/g", "'a,b'") == !heard[i].match);
+        CHECK(holds("called = 0; 'a,b'.split(/,/).join() === 'a,b' && called > 0"));
+        js("Object.defineProperty(owner, key, keep); undefined");
+        CHECK(splits_alone("/,/", "'a,b'", "undefined") && matches_alone("/,/g", "'a,b'"));
+    }
+    CHECK(holds("RegExp.prototype.constructor = Array; (() => { try { 'a,b'.split(/,/); } catch (error) { return error instanceof TypeError; } })()"));
+    CHECK(!splits_alone("/,/", "'a,b'", "undefined"));
+    js("RegExp.prototype.constructor = RegExp; undefined");
+    ctx->regexp_looks = 0;
+    CHECK(splits_alone("/,/", "'a,b'", "undefined"));
+    CHECK(holds("var seen = []; 'a,b'.split(/,/, { valueOf() { seen.push(1); return 1; } }).length === 1 && seen.length === 1"));
+    CHECK(holds("Object.defineProperty(Array.prototype, 1, { configurable: true, set() { called = -1; } }); called = 0; var got = 'aaa'.match(/a/g).length + 'a,b'.split(/,/).length; delete Array.prototype[1]; got === 5 && called === 0"));
+    js("delete globalThis.called; delete globalThis.keep; delete globalThis.owner; delete globalThis.key; delete globalThis.r; delete globalThis.seen; delete globalThis.got");
+}
+
+/// Stopped or without memory at each place in turn: the error, nothing left over, and `lastIndex` as the usual way leaves it.
+static void match_and_split_can_be_ended_anywhere(void)
+{
+    LkValue text = js("'a,'.repeat(200000)"), rx = js("/,/g"), none = js("undefined");
+    JSObject *p = JS_VALUE_GET_OBJ(lk_decode(rx));
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (int split = 0; split < 2; split++) {
+        for (stop_at = 1; stop_at < 4; stop_at++) {
+            polls = 0;
+            p->prop[0].u.value = js_int32(7);
+            ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+            JSValue list = split ? js_regexp_split_plain(ctx, lk_decode(rx), lk_decode(text), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(rx), lk_decode(text));
+            CHECK(JS_IsException(list) && polls == stop_at && ctx->legacy_start < 150000);
+            CHECK(JS_VALUE_GET_INT(p->prop[0].u.value) == (split ? 7 : 0));
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    static const struct { const char *rx, *text; bool splits; uint32_t count, step; } cases[] = {
+        { "/,/g", "'aa,bb,cc,dd,ee'", false, 4, 8 },
+        { "/,/g", "'aa,bb,cc,dd,ee'", true, 5, 8 },
+        { "/(,)(x)?/", "'aa,bb,xcc,dd,xee'", true, 13, 8 },
+        { "/\\w+/g", "'ab,cd;'.repeat(20)", false, 40, 48 },
+        { "/([,;])/u", "'\\u4e2db,\\ud83d\\ude00d;'.repeat(20)", true, 81, 48 },
+    };
+    for (int i = 0; i < countof(cases); i++) {
+        LkValue one = js(cases[i].rx), of = js(cases[i].text);
+        int failed = 0, made = 0;
+        for (size_t memory = 0; memory < 128 * cases[i].step; memory += cases[i].step) {
+            js_flush_block_caches(rt);
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + memory);
+            JSValue list = cases[i].splits ? js_regexp_split_plain(ctx, lk_decode(one), lk_decode(of), lk_decode(none)) : js_regexp_match_plain(ctx, lk_decode(one), lk_decode(of));
+            JS_SetMemoryLimit(rt, 0);
+            CHECK(JS_IsException(list) || JS_IsObject(list));
+            if (JS_IsException(list)) {
+                failed++;
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else {
+                made++;
+                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == cases[i].count);
+            }
+            JS_FreeValue(ctx, list);
+        }
+        CHECK(failed > 3 && made > 3);
+    }
+}
+
+static bool in(JSContext *realm, const char *source)
+{
+    JSValue v = JS_Eval(realm, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL);
+    bool yes = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(v);
+    if (JS_IsException(v))
+        JS_FreeValue(realm, JS_GetException(realm));
+    JS_FreeValue(realm, v);
+    return yes;
+}
+
+/// 0: something is asked the usual way. 1: matching is plain, but `replace` is not there yet or not the one of the engine. 2: both are plain.
+static int how_plain(JSContext *realm)
+{
+    JSValue rx = JS_Eval(realm, "/a/g", 4, "other.js", JS_EVAL_TYPE_GLOBAL);
+    int how = js_regexp_matches_plainly(realm, JS_VALUE_GET_OBJ(rx)) + js_regexp_is_untouched(realm, JS_VALUE_GET_OBJ(rx));
+    JS_FreeValue(realm, rx);
+    return how;
+}
+
+/// `exec` and `Symbol.replace` are made when somebody first asks for them, in any order. Each time the layout changes and the places are looked for anew.
+static void matching_does_not_wait_for_replace(void)
+{
+    static const struct { const char *before; int how; const char *first; int then; const char *second; int last; } orders[] = {
+        { "true", 0, "/a/.exec('a').length === 1", 1, "'aa'.replace(/a/g, 'b') === 'bb'", 2 },
+        { "typeof RegExp.prototype[Symbol.replace] === 'function'", 0, "/a/.exec('a').length === 1", 2, "true", 2 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "'aa'.match(/a/g).length === 2 && 'a,a'.split(/,/).length === 2 && /a/.test('a') && /a/.toString() === '/a/'", 2, "'aa'.search(/a/) === 0", 2 },
+        { "/a/.exec('a').length === 1 && delete RegExp.prototype[Symbol.replace]", 1, "'aa/a/g'.replace(/a/g, 'b') === 'aab'", 1, "RegExp.prototype[Symbol.replace] = () => 'mine'; 'aa'.replace(/a/g, 'b') === 'mine'", 1 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "var own = RegExp.prototype[Symbol.replace], n = 0; Object.defineProperty(RegExp.prototype, Symbol.replace, { get() { n++; return own }, configurable: true }); 'aa'.replace(/a/g, 'b') === 'bb' && n === 1", 1,
+          "Object.defineProperty(RegExp.prototype, Symbol.replace, { value: own, writable: true, configurable: true }); 'aa'.replace(/a/g, 'b') === 'bb' && n === 1", 2 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "var exec = RegExp.prototype.exec; RegExp.prototype.exec = function (text) { return exec.call(this, text) }; 'aa'.replace(/a/g, 'b') === 'bb'", 0,
+          "RegExp.prototype.exec = exec; 'aa'.replace(/a/g, 'b') === 'bb'", 2 },
+        { "'aa'.replace(/a/g, 'b') === 'bb'", 2, "RegExp.prototype[Symbol.replace] = RegExp.prototype[Symbol.split]; 'aa'.replace(/a/g, 1).length === 1", 1, "delete RegExp.prototype.exec", 0 },
+    };
+    for (size_t i = 0; i < countof(orders); i++) {
+        JSContext *other = JS_NewContext(rt);
+        CHECK(in(other, orders[i].before));
+        CHECK(how_plain(other) == orders[i].how);
+        CHECK(in(other, orders[i].first));
+        CHECK(how_plain(other) == orders[i].then);
+        CHECK(in(other, orders[i].second));
+        CHECK(how_plain(other) == orders[i].last);
+        CHECK(other->regexp_looks < 16);
+        JS_FreeContext(other);
+    }
+}
+
 /// The short ways for flat texts against the long ones, which a wrapped text and wrapped arguments take.
 static void flat_texts_are_searched_as_all_others(void)
 {
@@ -2569,6 +2759,11 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
     { "replace fails as the usual way", replace_fails_as_the_usual_way },
     { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
+    { "matching does not wait for replace", matching_does_not_wait_for_replace },
+    { "match and split find what the usual way finds", match_and_split_find_what_the_usual_way_finds },
+    { "split remembers the match at the end", split_remembers_the_match_at_the_end },
+    { "match and split ask when somebody listens", match_and_split_ask_when_somebody_listens },
+    { "match and split can be ended anywhere", match_and_split_can_be_ended_anywhere },
     { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
     { "one text is joined to itself", one_text_is_joined_to_itself },
     { "a few digits are a number", a_few_digits_are_a_number },
