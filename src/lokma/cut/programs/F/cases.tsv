@@ -97,3 +97,4 @@ hello-in-a-cluster	u03.ts	manages.js	-	red:same	P1
 half-a-channel-in-a-cluster	u04.ts	manages.js	-	red:same	P2
 wrong-arguments-for-a-stream	u05.ts	-	88	red:same	P3
 second-listener-that-the-build-does-not-see	u06.ts	tells.ts	-	error	P2
+no-handle-for-a-child	u07.ts	-	97	red:same	P3
