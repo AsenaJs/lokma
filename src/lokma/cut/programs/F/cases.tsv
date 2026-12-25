@@ -104,3 +104,4 @@ child-with-ipc-undefined	u10.ts	starts.js	97	same	-
 child-with-a-pipe-named-ipc	u11.ts	starts.js	97	same	-
 server-from-a-child-by-a-pipe-of-its-own	u12.ts	starts.js	97	red:same	P2
 add-on-from-a-host-that-is-not-ascii	u13.js	-	89	red:same	P2
+certificate-for-half-a-channel	u14.js	certifies.js	-	red:same	P2
