@@ -31,6 +31,55 @@ static void what_nobody_asks_for_is_not_made(void)
     CHECK(holds("(() => { const before = blocks(); for (let i = 0; i < 50; i++) many(i); return blocks() === before; })()"));
 }
 
+/// Many functions that lead to each other, and one that is let out, so all of them are made when the call returns. Whether each refers to the one above
+/// it, to the one below, to one anywhere, or one in the middle to hundreds that nobody else refers to: every one is there and works.
+static void one_that_is_let_out_takes_all_along(void)
+{
+    static const char *const kinds[] = { "(i, n) => i ? [i - 1] : []", "(i, n) => i < n - 1 ? [i + 1] : [0]", "(i, n) => i === n - 1 ? Array.from({ length: n - 1 }, (_, k) => k) : [(i + 1) % n]",
+        "(i, n) => i === n - 1 ? [n - 2] : i === n - 2 ? Array.from({ length: n - 2 }, (_, k) => k) : []", "(i, n) => [(i * 7919 + 13) % n]", "(i, n) => [i * 2 + 1, i * 2 + 2, i >> 1].filter(k => k < n && k !== i)", "(i, n) => i % 300 ? [i - 1] : Array.from({ length: 300 }, (_, k) => i - 1 - k * 2).filter(k => k >= 0)" };
+    js("globalThis.family = (n, to) => new Function('v', Array.from({ length: n }, (_, i) => `function f${i}(w) { return w ? [${to(i, n).map(k => 'f' + k).join()}] : v + ${i}; }`).join(' ') + ` return f${n - 1};`);"
+       "globalThis.reached = (f, n) => { const seen = new Set([f]), left = [f]; while (left.length) for (const g of left.pop()(1)) if (!seen.has(g)) { seen.add(g); left.push(g); } return seen; }; undefined");
+    for (size_t i = 0; i < countof(kinds); i++)
+        for (int n = 2; n <= 700; n = n * 3 + 1) {
+            char code[700];
+            snprintf(code, sizeof code, "(() => { const to = %s, make = family(%d, to), one = make(1000), two = make(2000), all = [...reached(one, %d)], others = [...reached(two, %d)];"
+                     "const want = new Set([%d]); for (const k of want) for (const m of to(k, %d)) want.add(m);"
+                     "return all.length === want.size && others.length === want.size && all.every((f, k) => f !== others[k] && f(0) + 1000 === others[k](0) && f.name === 'f' + (f(0) - 1000) && want.has(f(0) - 1000)); })()", kinds[i], n, n, n, n - 1, n);
+            CHECK(holds(code));
+        }
+    js("delete globalThis.family; delete globalThis.reached; undefined");
+}
+
+#ifndef FORCE_GC_AT_MALLOC
+/// The seconds of the processor for a call that lets out the last of 8,000 functions, the least of five.
+static double call_of(const char *to)
+{
+    char code[500];
+    double least = 1e9;
+    snprintf(code, sizeof code, "globalThis.make = new Function('v', Array.from({ length: 8000 }, (_, i) => { const k = (%s); return `function f${i}(w) { return ${k >= 0 && k < 8000 ? `w ? f${k}(w - 1) : v` : 'v'}; }`; }).join(' ') + ' return f%d;'); make(1); undefined", to, to[2] == '-' ? 7999 : 0);
+    js(code);
+    for (int i = 0; i < 5; i++) {
+        clock_t from = clock();
+        js("make(1); undefined");
+        least = fmin(least, (double)(clock() - from) / CLOCKS_PER_SEC);
+    }
+    js("delete globalThis.make; undefined");
+    return least;
+}
+#endif
+
+/// Helpers first and the one that is let out last: each function refers to the one above it. That costs as much for each as the other way round. A second
+/// way through all variables for each function would take seventy times as long with so many, so the bound is far from both.
+static void a_chain_upwards_costs_one_way(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    double upwards = call_of("i - 1"), downwards = call_of("i + 1");
+    CHECK(upwards < 12 * downwards);
+    if (upwards >= 12 * downwards)
+        printf("     8,000 functions: %.1f ms upwards, %.1f downwards\n", upwards * 1000, downwards * 1000);
+#endif
+}
+
 /// What a script sees of functions that are made when they are asked for. Each is asked many times, so that it is translated.
 static const char *const programs[] = {
     "n => { function f() { return n; } return f() === n && f === f && typeof f === 'function' && f.name === 'f' && f.length === 0; }",
@@ -149,6 +198,8 @@ static void after_writing_and_reading(void)
 RUN_TESTS(
     { "what nobody asks for is not made", what_nobody_asks_for_is_not_made },
     { "what waits when nobody is left is not made", what_waits_when_nobody_is_left_is_not_made },
+    { "one that is let out takes all along", one_that_is_let_out_takes_all_along },
+    { "a chain upwards costs one way", a_chain_upwards_costs_one_way },
     { "a script sees no difference", a_script_sees_no_difference },
     { "no memory for a function", no_memory_for_a_function },
     { "after writing and reading", after_writing_and_reading }

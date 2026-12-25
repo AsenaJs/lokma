@@ -20696,23 +20696,43 @@ static inline bool js_is_waited_for(const JSVarRef *var_ref)
     return var_ref && !var_ref->is_detached && JS_REF_COUNT(var_ref) > 1 && js_is_late(*var_ref->pvalue);
 }
 
-/// Makes the functions that somebody can still ask for when the frame has gone. Each one can take more variables along, so it goes on until none is
-/// left. Without memory the variable stays without a value, as before a `let`, and the call has to end with the exception.
+/// Makes the functions that somebody can still ask for when the frame has gone. Each one can take more variables along. Those behind it are found on the
+/// way on, and those in front of it are noted: where each function refers to the one above it a second way for each would cost the square of their
+/// number. If more are noted than there is room for, there is one more way. Without memory the variable stays without a value, as before a `let`, and the
+/// call has to end with the exception.
 static no_inline int js_make_survivors(JSStackFrame *sf)
 {
+    enum { JS_MOST_NOTED = 128 };
+    uint16_t noted[JS_MOST_NOTED];
     bool again;
     int ret = 0;
 
     do {
         again = false;
         for (int i = 0; i < sf->var_ref_count; i++) {
-            JSVarRef *var_ref = sf->var_refs[i];
-            if (js_is_waited_for(var_ref)) {
-                if (js_make_late(sf, var_ref->pvalue)) {
-                    *var_ref->pvalue = JS_UNINITIALIZED;
-                    ret = -1;
+            int count = 0, at = i;
+            for (;;) {
+                JSVarRef *var_ref = sf->var_refs[at];
+                if (js_is_waited_for(var_ref)) {
+                    if (js_make_late(sf, var_ref->pvalue)) {
+                        *var_ref->pvalue = JS_UNINITIALIZED;
+                        ret = -1;
+                    } else {
+                        const JSObject *made = JS_VALUE_GET_OBJ(*var_ref->pvalue);
+                        for (int j = 0; j < made->u.func.function_bytecode->closure_var_count; j++) {
+                            const JSVarRef *other = made->u.func.var_refs[j];
+                            if (!js_is_waited_for(other) || other->stack_frame != sf || other->var_ref_idx > i)
+                                continue;
+                            if (count < JS_MOST_NOTED)
+                                noted[count++] = other->var_ref_idx;
+                            else
+                                again = true;
+                        }
+                    }
                 }
-                again = true;
+                if (!count)
+                    break;
+                at = noted[--count];
             }
         }
     } while (again);
