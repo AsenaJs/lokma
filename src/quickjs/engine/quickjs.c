@@ -396,6 +396,8 @@ struct JSRuntime {
     struct list_head self_held;
     uint32_t self_held_count, self_held_new;
     bool asks_self_held;
+    /// How many looks from memory came out short since the last one in full, see js_ask_self_held().
+    uint8_t self_held_short;
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
     /// The size of the heap at which the young objects are looked at, SIZE_MAX before the first full collection.
@@ -1040,6 +1042,8 @@ typedef struct JSFunctionBytecode {
     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
     uint8_t is_builtin : 1;
     uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
+    /// Which captured variable held the object that has a function of this text as a property, see js_find_self_holders().
+    uint16_t self_at;
     int source_pos;
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
@@ -72032,14 +72036,12 @@ static inline void js_unwatch_target(JSValueConst target, JSWeakRefRecord *wr)
     *wr->u.is_watching = false;
 }
 
-/// An object some of whose own functions hold it. `own` is how many of its references are theirs.
+/// An object some of whose own functions hold it. `own` is how many of its references are theirs as far as is known: as many as can be
+/// until they have been counted.
 typedef struct JSSelfHeld {
     struct list_head link;
     JSWeakRefRecord weak;
     JSObject *object;
-    /// Only to compare: the layout when `own` was counted, and how many properties it had. One that nobody shares grows in place.
-    const JSShape *shape;
-    int prop_count;
     uint16_t own;
     uint8_t rounds;
     bool is_watching;
@@ -72050,40 +72052,106 @@ typedef struct JSSelfHolder {
     int found;
 } JSSelfHolder;
 
-/// The captured variables that contain `p` and that functions hold which are the value of an own property of `p`, and of nothing else.
-/// Returns how many there are, or -1 if there are more than `most`.
-static int js_find_self_holders(JSObject *p, JSSelfHolder *holders, int most)
+typedef struct JSSelfHolders {
+    int count;
+    JSSelfHolder list[64];
+} JSSelfHolders;
+
+enum { JS_SELF_HOLDERS = countof(((JSSelfHolders *)NULL)->list), JS_SELF_LAST_ROUND = 32, JS_SELF_SHORT_LOOKS = 17 };
+
+/// What `self_at` of a function's bytecode says. Up to JS_SELF_AT_SELDOM it is the number of looks that found nothing. From there to
+/// JS_SELF_AT_AGAIN it counts the looks that are left out, then there is one again. From JS_SELF_AT_FIRST on it is the place of the one
+/// variable that held the object, and JS_SELF_AT_MANY stands for a text that has held it at several places.
+enum {
+    JS_SELF_AT_SELDOM = 15,
+    JS_SELF_AT_AGAIN = 31,
+    JS_SELF_AT_FIRST = 32,
+    JS_SELF_AT_MANY = UINT16_MAX,
+};
+
+static inline bool js_holds_object(const JSVarRef *variable, const JSObject *p)
+{
+    return variable && JS_IsObject(*variable->pvalue) && JS_VALUE_GET_OBJ(*variable->pvalue) == p;
+}
+
+static uint16_t js_learn_self_at(int at, int places, int place)
+{
+    if (places == 0) {
+        if (at < JS_SELF_AT_SELDOM)
+            return at + 1;
+        return at == JS_SELF_AT_AGAIN ? JS_SELF_AT_SELDOM : at;
+    }
+    if (places > 1 || JS_SELF_AT_FIRST + place >= JS_SELF_AT_MANY)
+        return JS_SELF_AT_MANY;
+    if (at < JS_SELF_AT_FIRST || at == JS_SELF_AT_FIRST + place)
+        return JS_SELF_AT_FIRST + place;
+    return JS_SELF_AT_MANY;
+}
+
+/// Adds one function that holds `variable`. One that has a single reference cannot be in the list yet. Returns false if the list is full.
+static inline bool js_add_self_holder(JSSelfHolders *holders, JSVarRef *variable)
+{
+    if (JS_REF_COUNT(variable) > 1) {
+        for (int i = holders->count; i-- > 0;) {
+            if (holders->list[i].variable == variable) {
+                holders->list[i].found++;
+                return true;
+            }
+        }
+    }
+    if (holders->count == JS_SELF_HOLDERS)
+        return false;
+    holders->list[holders->count++] = (JSSelfHolder){ variable, 1 };
+    return true;
+}
+
+static no_inline bool js_add_self_holders(JSObject *p, JSObject *f, JSSelfHolders *holders, bool in_full)
+{
+    JSFunctionBytecode *b = f->u.func.function_bytecode;
+    int places = 0, place = 0;
+
+    if (!in_full && b->self_at >= JS_SELF_AT_SELDOM && b->self_at < JS_SELF_AT_AGAIN) {
+        b->self_at++;
+        return true;
+    }
+    for (int k = 0; k < b->closure_var_count; k++) {
+        if (!js_holds_object(f->u.func.var_refs[k], p))
+            continue;
+        if (!js_add_self_holder(holders, f->u.func.var_refs[k]))
+            return false;
+        places++;
+        place = k;
+    }
+    b->self_at = js_learn_self_at(b->self_at, places, place);
+    return true;
+}
+
+/// Finds the captured variables that contain `p` and that functions hold which are the value of an own property of `p`, and of nothing
+/// else. With `is_one_enough` it ends at the first function that has one. Returns how many there are, 0 also if they are too many.
+/// Unless it looks `in_full` it trusts what the text of a function has done before, and may miss some. An object with a holder that was
+/// missed has more references than were found, so it is taken for one that somebody else holds, never for a dead one.
+static int js_find_self_holders(JSObject *p, JSSelfHolders *holders, bool is_one_enough, bool in_full)
 {
     JSShape *sh = p->shape;
     JSShapeProperty *prs = get_shape_prop(sh);
-    int count = 0;
 
+    holders->count = 0;
     for (int i = 0; i < sh->prop_count; i++) {
         if ((prs[i].flags & JS_PROP_TMASK) || !JS_IsObject(p->prop[i].u.value))
             continue;
         JSObject *f = JS_VALUE_GET_OBJ(p->prop[i].u.value);
         if (!js_class_has_bytecode(f->class_id) || JS_REF_COUNT(f) != 1 || !f->u.func.var_refs)
             continue;
-        for (int k = 0; k < f->u.func.function_bytecode->closure_var_count; k++) {
-            JSVarRef *variable = f->u.func.var_refs[k];
-            if (!variable || !JS_IsObject(*variable->pvalue) || JS_VALUE_GET_OBJ(*variable->pvalue) != p)
-                continue;
-            int at = count;
-            while (at > 0 && holders[at - 1].variable != variable)
-                at--;
-            if (at > 0) {
-                holders[at - 1].found++;
-            } else {
-                if (count == most)
-                    return -1;
-                holders[count++] = (JSSelfHolder){ variable, 1 };
-            }
-        }
+        int self_at = f->u.func.function_bytecode->self_at;
+        bool is_known = !in_full && self_at >= JS_SELF_AT_FIRST && self_at != JS_SELF_AT_MANY
+            && js_holds_object(f->u.func.var_refs[self_at - JS_SELF_AT_FIRST], p);
+        if (is_known ? !js_add_self_holder(holders, f->u.func.var_refs[self_at - JS_SELF_AT_FIRST]) : !js_add_self_holders(p, f, holders, in_full))
+            return 0;
+        if (is_one_enough && holders->count)
+            break;
     }
-    return count;
+    return holders->count;
 }
-
-enum { JS_SELF_HOLDERS = 64 };
 
 static void js_drop_self_held(JSRuntime *rt, JSSelfHeld *entry)
 {
@@ -72094,37 +72162,31 @@ static void js_drop_self_held(JSRuntime *rt, JSSelfHeld *entry)
     js_free_rt(rt, entry);
 }
 
-/// The fields of an object have been set by its class. If functions among them hold the object it is asked later whether anybody else does.
+/// The fields of an object have been set by its class. If a function among them holds the object it is asked later whether anybody else does.
 static no_inline void js_watch_self_held(JSContext *ctx, JSValueConst value)
 {
     JSRuntime *rt = ctx->rt;
-    JSSelfHolder holders[JS_SELF_HOLDERS];
+    JSSelfHolders holders;
     JSObject *p = JS_VALUE_GET_OBJ(value);
-    int own;
 
-    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || p->is_exotic)
-        return;
-    own = js_find_self_holders(p, holders, JS_SELF_HOLDERS);
-    if (own <= 0)
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || p->is_exotic || rt->asks_self_held)
         return;
     if (!list_empty(&rt->self_held)) {
         JSSelfHeld *last = list_entry(rt->self_held.prev, JSSelfHeld, link);
         if (last->is_watching && last->object == p) {
-            last->own = own;
-            last->shape = p->shape;
-            last->prop_count = p->shape->prop_count;
+            last->own = JS_SELF_HOLDERS;
             return;
         }
     }
+    if (!js_find_self_holders(p, &holders, true, false))
+        return;
     if (rt->self_held_count >= JS_SELF_HELD_MOST)
         js_drop_self_held(rt, list_entry(rt->self_held.next, JSSelfHeld, link));
     JSSelfHeld *entry = js_malloc_rt(rt, sizeof(*entry));
     if (!entry)
         return;
     entry->object = p;
-    entry->shape = p->shape;
-    entry->prop_count = p->shape->prop_count;
-    entry->own = own;
+    entry->own = JS_SELF_HOLDERS;
     entry->rounds = 0;
     js_watch_target(value, &entry->weak, &entry->is_watching);
     list_add_tail(&entry->link, &rt->self_held);
@@ -72132,71 +72194,63 @@ static no_inline void js_watch_self_held(JSContext *ctx, JSValueConst value)
     rt->self_held_new++;
 }
 
-/// Whether every reference to `p` is a closed variable that only own functions of `p` hold. Then nothing outside reaches any of them, and
-/// with `lets_go` the variables are emptied, so that the last count of `p` is the one of the caller.
-static bool js_is_self_held(JSObject *p, bool lets_go)
+/// Whether functions outside hold none of the variables, and no frame has one of them open.
+static bool js_are_holders_alone(const JSSelfHolders *holders)
 {
-    JSSelfHolder holders[JS_SELF_HOLDERS];
-    int count = js_find_self_holders(p, holders, JS_SELF_HOLDERS);
-
-    if (lets_go) {
-        for (int i = 0; i < count; i++) {
-            holders[i].variable->value = JS_UNDEFINED;
-            JS_REF_COUNT_DEC(p);
-        }
-        return true;
-    }
-    if (count <= 0 || count != JS_REF_COUNT(p))
-        return false;
-    for (int i = 0; i < count; i++)
-        if (!holders[i].variable->is_detached || holders[i].found != JS_REF_COUNT(holders[i].variable))
+    for (int i = 0; i < holders->count; i++)
+        if (!holders->list[i].variable->is_detached || holders->list[i].found != JS_REF_COUNT(holders->list[i].variable))
             return false;
     return true;
 }
 
-/// Frees the objects that only their own functions hold. Machine code reads captured variables without a count of its own, so no script may
-/// run meanwhile. An object is asked in the first eight rounds after its birth, in the 16th and in the 32nd. Then the collector has it.
-/// Those that look dead wait until the list has been read, and each is asked right before its death: the finalizer of another one may have
-/// taken it.
+/// Frees the objects that only their own functions hold: every reference to such a one is a closed variable that nobody outside reaches.
+/// Machine code reads captured variables without a count of its own, so no script may run meanwhile. An object is asked in the first eight
+/// rounds after its birth, in the 16th and in the 32nd. Then the collector has it. Where the memory of the texts finds fewer holders than
+/// there are references, mostly somebody else has the object. One in 17 of these is looked at in full, so that a text learns that has begun
+/// to hold its objects elsewhere, and the 16th and the 32nd round ask those again that were missed before.
+/// Each is asked right before its death, because the finalizer of another one may have taken it. No entry comes or goes meanwhile but the
+/// one that is asked: js_watch_self_held() stands back.
 static no_inline void js_ask_self_held(JSRuntime *rt)
 {
-    struct list_head *el, *el1, waiting;
+    struct list_head *el, *el1;
+    JSSelfHolders holders;
 
     rt->self_held_new = 0;
     if (rt->current_stack_frame || rt->gc_phase != JS_GC_PHASE_NONE || rt->asks_self_held)
         return;
     rt->asks_self_held = true;
-    init_list_head(&waiting);
     list_for_each_safe(el, el1, &rt->self_held) {
         JSSelfHeld *entry = list_entry(el, JSSelfHeld, link);
+        JSObject *p = entry->object;
         int rounds = ++entry->rounds;
         if (!entry->is_watching) {
             js_drop_self_held(rt, entry);
             continue;
         }
-        if (rounds > 8 && rounds != 16 && rounds != 32)
+        if (rounds > 8 && rounds != 16 && rounds != JS_SELF_LAST_ROUND)
             continue;
-        if (rounds == 1 && (entry->shape != entry->object->shape || entry->prop_count != entry->object->shape->prop_count)) {
-            JSSelfHolder holders[JS_SELF_HOLDERS];
-            entry->own = max_int(0, js_find_self_holders(entry->object, holders, JS_SELF_HOLDERS));
+        if (rounds > 8)
+            entry->own = JS_SELF_HOLDERS;
+        if (JS_REF_COUNT(p) <= entry->own) {
+            entry->own = js_find_self_holders(p, &holders, false, false);
+            if (JS_REF_COUNT(p) > entry->own && ++rt->self_held_short == JS_SELF_SHORT_LOOKS) {
+                rt->self_held_short = 0;
+                entry->own = js_find_self_holders(p, &holders, false, true);
+            }
         }
-        if (JS_REF_COUNT(entry->object) > entry->own) {
-            if (rounds == 32)
+        if (JS_REF_COUNT(p) > entry->own) {
+            if (rounds == JS_SELF_LAST_ROUND)
                 js_drop_self_held(rt, entry);
             continue;
         }
-        list_del(&entry->link);
-        list_add_tail(&entry->link, &waiting);
-    }
-    while (!list_empty(&waiting)) {
-        JSSelfHeld *entry = list_entry(waiting.next, JSSelfHeld, link);
-        JSObject *p = entry->object;
-        bool is_dead = entry->is_watching && js_is_self_held(p, false);
         js_drop_self_held(rt, entry);
-        if (!is_dead)
+        if (!js_are_holders_alone(&holders))
             continue;
         JS_REF_COUNT_INC(p);
-        js_is_self_held(p, true);
+        for (int i = 0; i < holders.count; i++) {
+            holders.list[i].variable->value = JS_UNDEFINED;
+            JS_REF_COUNT_DEC(p);
+        }
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p));
     }
     rt->asks_self_held = false;
