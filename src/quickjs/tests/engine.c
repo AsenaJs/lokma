@@ -620,6 +620,146 @@ static void an_awaited_value_dies_after_its_step(void)
     js("delete globalThis.told; delete globalThis.registry");
 }
 
+/// Nobody holds the unregister token of an entry for it, whatever the token has to do with the target. So the target dies, and the registry is
+/// told, as without a token.
+static void a_registry_does_not_hold_its_tokens(void)
+{
+    static const char *const forms[] = {
+        "registry.register(target, i)",
+        "registry.register(target, i, target)",
+        "registry.register(target, i, {})",
+        "registry.register(target, i, { target })",
+        "const token = { target }; target.token = token; registry.register(target, i, token)",
+        "const token = {}; token.deep = [new Map([[1, () => target]])]; registry.register(target, i, token)",
+        "registry.register(target, i, Symbol('token'))",
+        "target.token = Symbol('token'); registry.register(target, i, target.token)",
+        "ownTokens.push({}); registry.register(target, i, ownTokens.at(-1))",
+        "ownTokens.push(Symbol('token')); registry.register(target, i, ownTokens.at(-1))",
+        "registry.register(target, i, ownTokens)",
+        "registry.register(target, i, registry)",
+        "target.self = target; registry.register(target, i, target)",
+        "registry.register(target, i, target); registry.unregister(target); registry.register(target, i, target)",
+        "other.register(target, 0, target); registry.register(target, i, target); other.unregister(target)",
+        "other.register(target, 0, {}); registry.register(target, i, target)",
+    };
+    for (size_t i = 0; i < countof(forms); i++) {
+        char source[600];
+        snprintf(source, sizeof(source), "globalThis.told = []; globalThis.ownTokens = []; globalThis.registry = new FinalizationRegistry(i => told.push(i)); globalThis.other = new FinalizationRegistry(() => {});"
+            "globalThis.weak = Array.from({ length: 50 }, (_, i) => { const target = {}; %s; return new WeakRef(target) }); undefined", forms[i]);
+        CHECK(js(source) != LK_EMPTY);
+        collect();
+        jobs();
+        bool is_right = holds("told.sort((a, b) => a - b).join() === Array.from({ length: 50 }, (_, i) => i).join() && weak.every(w => !w.deref())");
+        CHECK(is_right);
+        if (!is_right)
+            printf("     with %s\n", forms[i]);
+    }
+    js("delete globalThis.told; delete globalThis.ownTokens; delete globalThis.registry; delete globalThis.other; delete globalThis.weak");
+}
+
+static void entries_are_found_by_a_living_token(void)
+{
+    js("globalThis.told = []; globalThis.registry = new FinalizationRegistry(name => told.push(name)); globalThis.other = new FinalizationRegistry(name => told.push('other ' + name));"
+       "globalThis.token = {}; globalThis.sign = Symbol(); globalThis.targets = Array.from({ length: 100 }, () => ({})); undefined");
+    CHECK(holds("!registry.unregister(token) && !registry.unregister(sign)"));
+    js("targets.forEach((target, i) => { registry.register(target, i, i % 3 ? token : sign); other.register(target, i, token) }); targets.length = 50");
+    collect();
+    jobs();
+    CHECK(holds("told.length === 100 && told.filter(name => typeof name === 'number').sort((a, b) => a - b).join() === Array.from({ length: 50 }, (_, i) => i + 50).join()"));
+    CHECK(holds("told = [], registry.unregister(token) && !registry.unregister(token) && registry.unregister(sign) && !registry.unregister(sign)"));
+    js("targets.length = 0");
+    collect();
+    jobs();
+    CHECK(holds("told.length === 50 && told.every(name => String(name).startsWith('other'))"));
+    CHECK(holds("!other.unregister(token) && !other.unregister({})"));
+
+    js("told = []; targets = [{}, {}]; registry.register(targets[0], 'first', targets[1]); registry.register(targets[1], 'second', targets[0])");
+    CHECK(holds("registry.unregister(targets[1]) && !registry.unregister(targets[1])"));
+    js("targets.shift()");
+    collect();
+    jobs();
+    CHECK(holds("told.length === 0"));
+    js("targets.length = 0");
+    collect();
+    jobs();
+    CHECK(holds("told.join() === 'second'"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.other; delete globalThis.token; delete globalThis.sign; delete globalThis.targets");
+}
+
+/// The memory of a dead token is used again for the next objects. None of them is taken for it.
+static void a_dead_token_is_never_found_again(void)
+{
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.targets = []; globalThis.tokens = [];"
+       "for (let i = 0; i < 300; i++) { const token = i % 2 ? {} : Symbol(i); targets.push({}); tokens.push(new WeakRef(token)); registry.register(targets[i], i, token) }");
+    collect();
+    jobs();
+    CHECK(holds("told === 0 && tokens.every(token => !token.deref())"));
+    CHECK(holds("Array.from({ length: 2000 }, (_, i) => i % 2 ? {} : Symbol(i)).every(next => !registry.unregister(next))"));
+    js("targets.length = 100");
+    collect();
+    jobs();
+    CHECK(holds("told === 200"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets; delete globalThis.tokens");
+}
+
+static void a_registry_that_dies_before_its_tokens(void)
+{
+    js("globalThis.told = []; globalThis.token = {}; globalThis.targets = [{}, {}, {}];"
+       "(() => { const gone = new FinalizationRegistry(() => told.push('never')); targets.forEach(target => { gone.register(target, 0, token); gone.register(target, 0, target) }) })()");
+    collect();
+    js("globalThis.registry = new FinalizationRegistry(name => told.push(name)); targets.forEach((target, i) => registry.register(target, i, token))");
+    CHECK(holds("registry.unregister(token) && targets.every(target => !registry.unregister(target))"));
+    js("targets.forEach((target, i) => registry.register(target, i, target)); delete globalThis.token; targets.length = 0");
+    collect();
+    jobs();
+    CHECK(holds("told.sort().join() === '0,1,2'"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.targets");
+}
+
+static void a_cleanup_uses_the_token_again(void)
+{
+    js("globalThis.told = []; globalThis.token = {};"
+       "globalThis.registry = new FinalizationRegistry(name => { told.push(name, registry.unregister(token)); if (told.length < 8) for (const next of ['x', 'y']) registry.register({}, next, token) });"
+       "registry.register({}, 'first', token); undefined");
+    for (int i = 0; i < 4; i++) {
+        collect();
+        jobs();
+    }
+    CHECK(holds("told.length >= 8 && told[0] === 'first' && told[1] === false"));
+    CHECK(holds("!registry.unregister(token)"));
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.token");
+}
+
+/// Without memory an entry is made whole or not at all.
+static void an_entry_without_memory(void)
+{
+    js("globalThis.told = 0; globalThis.registry = new FinalizationRegistry(() => { told++ }); globalThis.token = {}; globalThis.target = {};"
+       "globalThis.enter = (() => { const { register } = registry; return () => register.call(registry, target, 1, token) })(); enter(); registry.unregister(token)");
+    LkValue enter = js("enter");
+    int made = 0;
+    for (int room = 0; room < 400; room += 8) {
+        js_flush_block_caches(rt);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue result = JS_Call(ctx, lk_decode(enter), JS_UNDEFINED, 0, NULL);
+        JS_SetMemoryLimit(rt, 0);
+        bool is_made = !JS_IsException(result);
+        if (!is_made)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        made += is_made;
+        CHECK(holds(is_made ? "registry.unregister(token)" : "!registry.unregister(token)"));
+    }
+    CHECK(made > 0 && made < 50);
+    js("delete globalThis.told; delete globalThis.registry; delete globalThis.token; delete globalThis.target; delete globalThis.enter");
+}
+
+/// Entries that are there when the realm ends: a target and a token that live, are the same, or hold each other.
+static void entries_that_are_left_at_the_end(void)
+{
+    js("globalThis.leftRegistry = new FinalizationRegistry(() => {}); globalThis.left = [{}, {}, {}, Symbol()]; left[1].x = left[2]; left[2].x = left[1];"
+       "for (const target of left) for (const token of left) leftRegistry.register(target, 0, token)");
+    CHECK(holds("left.length === 4"));
+}
+
 /// One place for all that a function waits for: values, promises, rejections, one after the other and mixed with `then()` of others. The order is that of the stock Bun.
 static void a_function_waits_again_and_again(void)
 {
@@ -2256,6 +2396,13 @@ static void names_what_a_literal_lacks(void)
 RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
+    { "a registry does not hold its tokens", a_registry_does_not_hold_its_tokens },
+    { "entries are found by a living token", entries_are_found_by_a_living_token },
+    { "a dead token is never found again", a_dead_token_is_never_found_again },
+    { "a registry that dies before its tokens", a_registry_that_dies_before_its_tokens },
+    { "a cleanup uses the token again", a_cleanup_uses_the_token_again },
+    { "an entry without memory", an_entry_without_memory },
+    { "entries that are left at the end", entries_that_are_left_at_the_end },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "a symbol key of nothing names no side", a_symbol_key_of_nothing_names_no_side },
     { "no function is given out without its parts", no_function_is_given_out_without_its_parts },
