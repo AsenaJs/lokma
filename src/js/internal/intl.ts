@@ -25,6 +25,7 @@ function defineIntl(intl, displayName, brand, ask) {
     preferences: 8,
     timeSeparator: 9,
     replaced: 10,
+    listOfDuration: 11,
   };
   const englishTag = /^en(-US)?$/;
   const english = key => displayName("en", key);
@@ -52,10 +53,10 @@ function defineIntl(intl, displayName, brand, ask) {
   const twoUnits = (text, at) => text.charCodeAt(at) + text.charCodeAt(at + 1) * 65536;
 
   /** The list in the language of `id` as parts: the literals of ICU between the elements. */
-  function icuListParts(id, type, style, list) {
+  function icuListParts(id, type, style, list, question = questions.list) {
     const parts: any[] = [];
     if (list.length === 0) return parts;
-    const request = [questions.list, id, `${type}`, `${style}`];
+    const request = [question, id, `${type}`, `${style}`];
     for (let i = 0; i < list.length; i++) request.push(list[i]);
     const answer = answered(apply(ask, undefined, request));
     const count = twoUnits(answer, 0);
@@ -1418,7 +1419,8 @@ function defineIntl(intl, displayName, brand, ask) {
       const style = this.#style === "digital" ? "short" : this.#style;
       const result: any[] = [];
       if (id !== undefined) {
-        const joined = icuListParts(id, listTypes.indexOf("unit"), styles.indexOf(style), groups.map(joinParts));
+        const texts = groups.map(joinParts);
+        const joined = icuListParts(id, listTypes.indexOf("unit"), styles.indexOf(style), texts, questions.listOfDuration);
         let next = 0;
         for (const part of joined) {
           if (part.type === "element") result.push(...groups[next++]);
