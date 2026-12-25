@@ -14,8 +14,8 @@
 +#define JS_ASYNC_STACK 16384
 +#define JS_ASYNC_STACK_INSIDE 2048
 +
-+/// Whether a call of an async function throws although a little stack is left. Not if the function that calls it is one itself, or was called by one a few steps
-+/// up, which has asked for more than it needs: its promise would be rejected. Whoever is further up has nothing to do with it.
++/// Whether a call of an async function throws although a little stack is left. Not if the function that calls it is one itself or an async generator, or was
++/// called by one a few steps up: its promise would be rejected. Whoever is further up has nothing to do with it.
 +static no_inline __attribute__((cold)) bool js_async_is_out_of_stack(JSContext *ctx)
 +{
 +    JSRuntime *rt = ctx->rt;
@@ -23,7 +23,7 @@
 +    if (js_check_stack_overflow(rt, JS_ASYNC_STACK_INSIDE))
 +        return true;
 +    for (JSStackFrame *sf = rt->current_stack_frame; sf; sf = sf->prev_frame) {
-+        if (JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(sf->cur_func)->class_id == JS_CLASS_ASYNC_FUNCTION)
++        if (JS_GetClassID(sf->cur_func) == JS_CLASS_ASYNC_FUNCTION || JS_GetClassID(sf->cur_func) == JS_CLASS_ASYNC_GENERATOR_FUNCTION)
 +            return false;
 +        if ((uintptr_t)sf >= rt->stack_limit + 2 * JS_ASYNC_STACK)
 +            break;

@@ -449,9 +449,15 @@ static void an_async_call_without_stack_throws(void)
         CHECK(thrown == falls);
         CHECK(rejected == 0);
     }
+    js("globalThis.bad = 0; globalThis.kind = (() => { const g = async () => 1; async function *f() { try { g(); } catch { bad++; } } return () => { f().next(); }; })(); undefined");
+    JS_SetMaxStackSize(rt, 128 << 10);
+    CHECK(holds("fall(kind)"));
+    jobs();
+    JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
+    CHECK(holds("bad < 8"));
     CHECK(JS_PromiseState(ctx, lk_decode(js("(async () => { const deep = () => deep() + 1; deep(); })()"))) == JS_PROMISE_REJECTED);
     CHECK(JS_PromiseState(ctx, lk_decode(js("(async function *() { const deep = () => deep() + 1; deep(); })().next()"))) == JS_PROMISE_REJECTED);
-    js("delete globalThis.fall; delete globalThis.last; delete globalThis.kind; delete globalThis.source");
+    js("delete globalThis.fall; delete globalThis.last; delete globalThis.kind; delete globalThis.source; delete globalThis.bad");
 }
 
 static void precompiled_builtins_can_be_read(void)
