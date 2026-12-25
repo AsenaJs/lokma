@@ -257,6 +257,21 @@ for (const name of [
   "bun_jsc::intl_format::Bun__intlResolveLocale",
   "bun_icu::sys::lokma_package::take_removed",
   "bun_icu::lokma::locale::tag",
+  "bun_bundler::lokma_defines::say_that_nobody_reads_them",
+  "bun_bundler::lokma_defines::are_read",
+  "bun_http::lokma_left_out::has_http2",
+  "bun_jsc::lokma_clone::refuse_ipc_without_clone",
+  "bun_jsc::lokma_preloads::are_there",
+  "bun_jsc::lokma_preloads::left_out",
+  "bun_jsc::lokma_server::refuse_what_nobody_serves",
+  "bun_react_compiler::lokma_left_out::is_there",
+  "bun_runtime::cli::lokma_start::refuse_debugger",
+  "bun_runtime::cli::lokma_start::refuse_installer",
+  "bun_runtime::cli::lokma_start::refuse_preconnect_without_fetch",
+  "bun_runtime::cli::lokma_start::tell_whether_defines_are_read",
+  "bun_runtime::lokma_absent::refuse_debugger",
+  "bun_runtime::lokma_data_files::load",
+  "<bun_runtime::lokma_removed_parts::PartOfOptions>::throw_if_left_out",
 ])
   assert.equal(conditionOf(name), "always", name);
 const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";

@@ -69,3 +69,10 @@ lokma: tls was left out of this executable, because nothing in the program names
 | `--compile-executable-path` with the runtime of another build of `lokma` | The build ends: both have to be of one build |
 
 How it works, and how it was made: [SMALL.md](SMALL.md).
+
+## Another link, other functions
+
+`src/lokma/cut/conditions.txt` takes functions away by their names, and the compiler decides which functions there are: a small one is copied into its caller in one link and stands alone in the next, where a condition can take it away and the caller needs it. So what was read about the calls of one link says nothing about a call that is new in another.
+
+- What kept code calls because a part is gone, or to ask whether it is, stands in an `always` line in front of the others if its crate is a part. `src/quickjs/tests/cut/prepare.ts` has the names.
+- Each link is compared with the calls into parts that somebody has judged. A new one is judged before the binary goes out.

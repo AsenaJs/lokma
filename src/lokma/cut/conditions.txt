@@ -8,6 +8,7 @@
 #   never:x   no sealed program has it, and an error calls it x, with spaces in the place of the dashes
 #   words     one of the words is known, as the first lines of cut-rules.ts describe them
 #
+always	^<?bun_(bundler::lokma_defines|http::lokma_left_out)::
 # The start sets up what a transpiler would need, and makes none.
 always	^<?bun_bundler::(options_impl|analyze_transpiled_module)::|^<bun_bundler::entry_points::ServerEntryPoint>::generate$
 always	^<bun_bundler::options::ImportSuffix>::find$
