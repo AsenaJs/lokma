@@ -20,6 +20,7 @@ pub use error::{Error, Result};
 pub mod StandaloneModuleGraph;
 pub mod compiled_program;
 pub mod lokma_entry_sources;
+pub mod lokma_own_sources;
 mod lokma_target;
 mod executable_file;
 pub mod executable_request;

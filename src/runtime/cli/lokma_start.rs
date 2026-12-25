@@ -3,8 +3,9 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use bun_core::{Global, Output, WTFStringImplExt as _};
-use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSValue};
+use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSValue, JsResult};
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
+use bun_standalone_graph::lokma_own_sources::{self, Fork};
 
 use crate::bake::is_allowed_host_header;
 use crate::server::server_config::AllowedHosts;
@@ -132,6 +133,49 @@ fn has_flag(flag: StandaloneFlags) -> bool {
 /// Whether this executable was built with `--aot` and loads no code that the build has not put into it.
 pub(crate) fn runs_only_compiled_code() -> bool {
     has_flag(StandaloneFlags::RUNS_ONLY_COMPILED_CODE)
+}
+
+/// How `fork()` goes on with `path` as seen from this process, which names no module of the executable and no file that
+/// it starts from disk. Throws for a path that nothing can run, and so never gives `Fork::Refused`.
+pub(crate) fn fork_of_unfound_path(
+    global: &JSGlobalObject,
+    graph: &bun_standalone_graph::Graph,
+    path: &[u8],
+    given_path: &[u8],
+    is_absolute: bool,
+    runs_from_disk: bool,
+) -> JsResult<Fork<'static>> {
+    if graph.compiled_program.is_some() {
+        return Ok(Fork::AsBun);
+    }
+    let recorded = match bun_sys::getcwd_alloc() {
+        Ok(directory) => {
+            let absolute = bun_paths::Path::resolve(&[directory.as_bytes(), path]);
+            lokma_own_sources::recorded(&absolute)
+        }
+        Err(_) => lokma_own_sources::recorded(path),
+    };
+    let runs_only_compiled_code = runs_only_compiled_code();
+    let fork = lokma_own_sources::choose(
+        recorded,
+        is_absolute,
+        runs_from_disk,
+        runs_only_compiled_code,
+    );
+    if fork != Fork::Refused {
+        return Ok(fork);
+    }
+    let how_to_run_it = match runs_only_compiled_code {
+        true => "",
+        false => ", or build with --no-trim and without --sealed to run it from disk",
+    };
+    Err(bun_jsc::ErrCode::ERR_MODULE_NOT_FOUND.throw(
+        global,
+        format_args!(
+            "Cannot fork '{}': it isn't in this executable, which can't run a file from disk. Pass the file to the build as another entry point{how_to_run_it}",
+            bstr::BStr::new(given_path),
+        ),
+    ))
 }
 
 /// Whether this executable was built with `--no-compile-function-source`.

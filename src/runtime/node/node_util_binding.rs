@@ -3,14 +3,15 @@ use std::borrow::Cow;
 use bun_bundler::options::bundle_options_defaults::MODULE_EXTENSION_ORDER;
 use bun_core::strings::EncodingNonAscii;
 use bun_core::{String as BunString, StringView, strings};
-use bun_jsc::bindgen::{self, JsHeap, JsLocal};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{JSValue, bun_string_jsc};
+use bun_jsc::{JSValue, JsResult, bun_string_jsc};
 use bun_paths::Path;
 use bun_removable_features::{Feature, is_removed};
 use bun_resolver::StandaloneModuleGraph as _;
 use bun_resolver::compiled_program::{FILE_IN_PLACE_OF_EXECUTABLE, ProgramFileStart};
 use bun_resolver::resolver::rewritten_file_extensions;
+use bun_standalone_graph::lokma_own_sources::Fork;
 use bun_sys::UV_E;
 
 use crate::cli::run_compiled::PROGRAM_FILE_FLAG;
@@ -97,10 +98,11 @@ fn exists_with_script_extension(path: &[u8]) -> bool {
 }
 
 pub(crate) fn module_to_fork_in_executable(
+    cx: &mut JsScope<'_>,
     path: &[u8],
     cwd: Option<&[u8]>,
     has_be_bun: bool,
-) -> Option<ForkInExecutable> {
+) -> JsResult<Option<ForkInExecutable>> {
     const FILE_AS_BUN: ForkInExecutable = ForkInExecutable {
         own_module: None,
         script_on_disk: None,
@@ -113,16 +115,18 @@ pub(crate) fn module_to_fork_in_executable(
     if program_file.is_none() {
         // With BUN_BE_BUN=1 an executable is `bun`, which takes the path of a file.
         if has_be_bun {
-            return None;
+            return Ok(None);
         }
         if is_bun {
-            return Some(FILE_AS_BUN);
+            return Ok(Some(FILE_AS_BUN));
         }
     }
     let vm = VirtualMachine::get();
-    let graph = vm.standalone_module_graph?;
+    let Some(graph) = vm.standalone_module_graph else {
+        return Ok(None);
+    };
     if crate::cli::run_compiled::runs_compiled_code() {
-        return None;
+        return Ok(None);
     }
     let from_directory_of_child = cwd
         .filter(|_| !bun_paths::is_absolute(path))
@@ -147,6 +151,7 @@ pub(crate) fn module_to_fork_in_executable(
     let can_run_script_on_disk = program_file.is_some()
         || (graph.compiled_program.is_none()
             && !is_removed(Feature::Tools)
+            && !crate::cli::lokma_start::runs_only_compiled_code()
             && !cfg!(bun_locked_environment));
     let mut is_on_disk = false;
     let module = bun_jsc::web_worker::find_module_in_executable(vm, &as_relative_specifier(path))
@@ -178,38 +183,45 @@ pub(crate) fn module_to_fork_in_executable(
             let specifier = [b"./", &absolute[start..]].concat();
             bun_jsc::web_worker::find_module_in_executable(vm, &specifier)
         });
-    if let Some(module) = module {
+    let start_own_module = |module: &[u8]| {
         let flag =
             program_file.map(|file| [PROGRAM_FILE_FLAG, b"=", file.path.as_bytes()].concat());
         let words = flag.into_iter().chain([[b"--bun-fork=", module].concat()]);
-        return Some(ForkInExecutable {
+        Some(ForkInExecutable {
             own_module: Some(words.map(|word| BunString::clone_utf8(&word)).collect()),
             script_on_disk: None,
             needs_be_bun: is_bun,
-        });
+        })
+    };
+    if let Some(module) = module {
+        return Ok(start_own_module(module));
     }
     if is_on_disk {
         let script = as_relative_specifier(bun_paths::without_trailing_sep(given_path));
-        return Some(ForkInExecutable {
+        return Ok(Some(ForkInExecutable {
             own_module: None,
             script_on_disk: Some(BunString::clone_utf8(&script)),
             needs_be_bun: program_file.is_none() || is_bun,
-        });
+        }));
     }
     // `process.execPath` is `bun` already.
     if program_file.is_some() && !is_bun {
-        return None;
+        return Ok(None);
     }
-    // `__filename` of a bundle is the path that the file had at the build, and the file may still lie there:
-    // `fork(__filename)` starts the program again.
-    if graph.compiled_program.is_none()
-        && from_directory_of_child.is_none()
-        && bun_paths::is_absolute(path)
-        && !crate::cli::lokma_start::runs_only_compiled_code()
-    {
-        return None;
-    }
-    Some(FILE_AS_BUN)
+    let is_absolute = from_directory_of_child.is_none() && bun_paths::is_absolute(path);
+    let fork = crate::cli::lokma_start::fork_of_unfound_path(
+        cx.global(),
+        graph,
+        path,
+        given_path,
+        is_absolute,
+        can_run_script_on_disk,
+    )?;
+    Ok(match fork {
+        Fork::ProgramAgain => None,
+        Fork::Module(module) => start_own_module(module),
+        Fork::AsBun | Fork::Refused => Some(FILE_AS_BUN),
+    })
 }
 
 /// `extractedSplitNewLines` for ASCII/Latin1 strings.

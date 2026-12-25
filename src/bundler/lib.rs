@@ -169,6 +169,7 @@ pub mod entry_point_globs;
 pub(crate) mod input_source_map;
 pub(crate) mod legal_comments;
 pub mod lokma_keeps;
+pub mod lokma_own_sources;
 pub(crate) mod no_bundle;
 pub(crate) mod overwrite;
 pub mod plugin_data;
