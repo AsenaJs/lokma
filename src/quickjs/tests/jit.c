@@ -66,6 +66,11 @@ static const char loops_and_closures[] = {
     , 0
 };
 
+static const char inside[] = {
+#embed "jit/inline.js"
+    , 0
+};
+
 static const char random_loops[] = {
 #embed "jit/loops-random.js"
     , 0
@@ -139,12 +144,15 @@ static void say_difference(const char *a, const char *b)
     }
 }
 
+/// So many of the settings are tried at most.
+static size_t most_settings = SIZE_MAX;
+
 static void same_with_each_setting(const char *script, const char *name, uint32_t first, int count)
 {
     static const uint32_t settings[] = { 1, 2, 7 };
     char *expected = seen_by(NEVER, script, name, JS_EVAL_TYPE_GLOBAL, first, count);
     CHECK(expected != NULL);
-    for (size_t i = 0; expected && i < countof(settings); i++) {
+    for (size_t i = 0; expected && i < countof(settings) && i < most_settings; i++) {
         char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_GLOBAL, first, count);
         bool is_same = seen && !strcmp(seen, expected);
         CHECK(is_same);
@@ -171,7 +179,7 @@ static void says_with_each_setting(const char *script, const char *name, const c
 {
     static const uint32_t settings[] = { NEVER, 1, 2, 7 };
     rt->keeps_shapes = true;
-    for (size_t i = 0; i < countof(settings); i++) {
+    for (size_t i = 0; i < countof(settings) && i < most_settings; i++) {
         char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_MODULE, 0, 0);
         bool is_right = seen && !strcmp(seen, right);
         CHECK(is_right);
@@ -483,7 +491,7 @@ static void code_out_of_reach_calls_the_same_functions(void)
 /// A system or a processor more is a file more, and a line in t2_target.h.
 static void only_the_files_of_a_system_know_it(void)
 {
-    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
+    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_inline.h", "t2_kinds.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
     static const char *const names[] = { "__linux__", "__APPLE__", "_WIN32", "__x86_64__", "_M_X64", "__aarch64__", "_M_ARM64", "sys/mman.h", "windows.h" };
     for (size_t i = 0; i < countof(files); i++) {
         char path[1024], line[4096];
@@ -658,6 +666,7 @@ static void every_loop_can_be_stopped(void)
         "n => { let zero = 0; do { n--; } while (n !== zero); }",
         "n => { do { n--; } while (n === 0 ? null : n); }",
         "n => { do { n--; if (n & 1) continue; } while (typeof (n || undefined) !== 'undefined'); }",
+        "n => { do { n--; } while (n & 0x7fffffff); }",
     };
     for (size_t i = 0; i < countof(loops); i++) {
         JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
@@ -698,6 +707,318 @@ static void a_loop_is_translated_while_it_runs(void)
 }
 
 /// Keeps the operations of the last function that was translated, without the questions that only a debug build asks.
+/// What a frame says about itself in the middle of a call, and its caller.
+static int frames_seen;
+static JSValue looks_at_frames(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    for (JSStackFrame *frame = rt->current_stack_frame->prev_frame; frame; frame = frame->prev_frame) {
+        JSFunctionBytecode *b = JS_GetFunctionBytecode(frame->cur_func);
+        if (!b)
+            continue;
+        frames_seen += frame->t2_code != NULL;
+        CHECK(!frame->t2_code || frame->t2_code == b->t2_own || (b->second && frame->t2_code == b->second->t2_own));
+        CHECK(b->t2 == (b->second ? b->second->t2_own : b->t2_own) && js_code_of(frame) == (frame->t2_code ? frame->t2_code->b : b));
+        b = js_code_of(frame);
+        CHECK(!frame->cur_pc || (frame->cur_pc >= b->byte_code_buf && frame->cur_pc <= b->byte_code_buf + b->byte_code_len));
+    }
+    return js_int32(frames_seen);
+}
+
+static void a_frame_says_which_code_it_runs(void)
+{
+    give("look", lk_own(ctx, JS_NewCFunction(ctx, looks_at_frames, "look", 0)));
+    for (int calls = 0; calls < 3; calls++) {
+        translate_after(calls == 2 ? 3 : calls);
+        frames_seen = 0;
+        js("globalThis.order = []; (() => {"
+           "const deep = n => n ? deep(n - 1) : look(); class A { constructor() { this.seen = look(); } } class B extends A { constructor() { super(); look(); } }"
+           "const loops = n => { let sum = 0; for (let i = 0; i < n; i++) sum += look() > -1; return sum; }, fails = () => { try { look(); throw 1; } catch { look(); return 2; } finally { look(); } };"
+           "function* gives() { look(); yield 1; look(); yield* [2, 3]; look(); } const waits = async n => { look(); await n; look(); for await (const x of [1, 2]) look(); return n; };"
+           "for (let i = 0; i < 6; i++) { deep(5); new B(); order.push(loops(i * 200), fails(), [...gives()].length, [3, 1, 2].map(x => (look(), x)).length, `${{ toString() { look(); return 't'; } }}`); waits(i).then(v => order.push(v)); }"
+           "})(); undefined");
+        for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+        CHECK(holds("order.length === 36 && order.slice(0, 10).join() === '0,2,3,3,t,200,2,3,3,t' && order.slice(30).join() === '0,1,2,3,4,5'"));
+        CHECK((frames_seen > 0) == (calls != NEVER));
+    }
+    translate_after(1);
+    js("delete globalThis.look; delete globalThis.order");
+}
+
+/// Runs are counted until the function is judged, and never again. Whoever is in the middle of it goes on. Nobody is watched here: that takes more runs.
+static void a_function_is_judged_once(void)
+{
+    const uint32_t before = t2_runs_before;
+    t2_runs_before = 5;
+    t2_makes_second = false;
+    translate_after(1);
+    js("globalThis.judged = n => n ? judged(n - 1) + 1 : 0; judged(3)");
+    const T2Code *code = code_of("judged");
+    CHECK(code->runs_left == 1 && code->start == code->base);
+    CHECK(holds("judged(0) === 0") && code->runs_left == 0 && code->start > code->base && code->start == (const char *)t2_entry((T2Code *)code, 0));
+    const char *start = code->start;
+    CHECK(holds("judged(50) === 50 && [1, 2, 3].map(n => judged(n)).join() === '1,2,3'") && code->runs_left == 0 && code->start == start);
+    js("globalThis.inTheMiddle = (n, text) => { let own = text + n; for (let i = 0; i < 3; i++) own += i; return n ? own + inTheMiddle(n - 1, text) : own; }; undefined");
+    CHECK(holds("inTheMiddle(9, 'x') === 'x9012x8012x7012x6012x5012x4012x3012x2012x1012x0012'") && code_of("inTheMiddle")->start > code_of("inTheMiddle")->base);
+    js("globalThis.seen = []; globalThis.waits = async n => { seen.push(n); await n; seen.push(-n); return n; }; globalThis.gives = function* (n) { yield n; yield n + 1; };"
+       "globalThis.Point = class { constructor(x) { this.x = x; } }; for (let i = 1; i < 9; i++) { waits(i); seen.push([...gives(i)].join('+'), new Point(i).x); } undefined");
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(holds("seen.length === 32 && seen.slice(0, 6).join() === '1,1+2,1,2,2+3,2' && seen.slice(24).join() === '-1,-2,-3,-4,-5,-6,-7,-8'"));
+    CHECK(code_of("waits")->start > code_of("waits")->base && code_of("gives")->start > code_of("gives")->base && code_of("Point")->start > code_of("Point")->base);
+    js("globalThis.turns = n => { let sum = 0; for (let i = 0; i < n; i++) sum += i; return sum; }; turns(3000)");
+    CHECK(code_of("turns")->runs_left >= 4 && holds("turns(10) === 45"));
+    t2_runs_before = before;
+    t2_makes_second = true;
+    js("for (const name of ['judged', 'inTheMiddle', 'seen', 'waits', 'gives', 'Point', 'turns']) delete globalThis[name]; 0");
+}
+
+static int listings_made;
+
+/// The code of a global function. Nobody holds the function because of that.
+static const JSFunctionBytecode *bytecode_of(const char *function)
+{
+    JSValue f = JS_Eval(ctx, function, strlen(function), "name.js", JS_EVAL_TYPE_GLOBAL);
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+    JS_FreeValue(ctx, f);
+    return b;
+}
+
+/// Second listings soon: the third run is watched, and the next one judged.
+static void second_after(uint32_t runs)
+{
+    t2_runs_before = runs;
+    t2_runs_watched = runs < 100 ? 1 : 8;
+    t2_runs_apart = runs < 100 ? 1 : 16;
+}
+
+/// What stands in place of a call belongs to another function, and everybody who asks is told so. The listing goes with its function.
+static void a_function_stands_in_place_of_its_call(void)
+{
+    second_after(3);
+    translate_after(1);
+    listings_made = 0;
+    js("'use strict'; globalThis.sum = (a, b) => a + b; globalThis.twice = (a, b) => sum(a, b) * 2; twice(1, 2) + twice(3, 4); 0");
+    const JSFunctionBytecode *sum = bytecode_of("sum"), *twice = bytecode_of("twice");
+    CHECK(twice->t2->watched == 0);
+    CHECK(holds("twice(5, 6) === 22") && twice->t2->watched == 1 && !twice->second);
+    CHECK(holds("twice(5, 6) === 22") && listings_made == 1);
+    CHECK(twice->second && twice->second->parts->count == 2 && twice->second->parts->list[1].code == sum && twice->t2 == twice->second->t2_own && twice->t2_own->b == twice);
+    CHECK(!strcmp(operations, "get_var dup dup jncode add_ss free free free move mul_si return call loop"));
+    CHECK(holds("twice(7, 8) === 30 && twice('a', 1) !== twice('a', 1) && ((sum = (a, b) => a - b), twice(7, 8) === -2) && ((sum = Math.max), twice(7, 8) === 16)") && listings_made == 1);
+    js("sum = undefined; globalThis.text = (() => { try { return twice(1, 2); } catch (e) { return e.message; } })(); 0");
+    CHECK(holds("text === \"sum is not a function. (In 'sum(a, b)', 'sum' is undefined)\""));
+
+    js("'use strict'; globalThis.sloppy = new Function('return typeof this'); globalThis.closure = (() => { let n = 0; return () => ++n; })(); globalThis.long = new Function('a', '\"use strict\"; return a' + ' + a'.repeat(200));"
+       "globalThis.own = n => n ? own(n - 1) : 0; globalThis.waits = async a => a; globalThis.many = a => [sloppy(), closure(), long(a), waits(a)]; for (let i = 0; i < 9; i++) { many(i); own(i); } 0");
+    CHECK(!bytecode_of("many")->second && !bytecode_of("own")->second && bytecode_of("many")->t2->start > bytecode_of("many")->t2->base);
+
+    t2_makes_second = false;
+    js("'use strict'; globalThis.sum = (a, b) => a + b; globalThis.never = (a, b) => sum(a, b); for (let i = 0; i < 9; i++) never(i, i); 0");
+    CHECK(!bytecode_of("never")->second && !bytecode_of("never")->t2->watched);
+    t2_makes_second = true;
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['sum', 'twice', 'text', 'sloppy', 'closure', 'long', 'own', 'waits', 'many', 'never']) delete globalThis[name]; 0");
+}
+
+static int seen_counters[3];
+static JSValue looks_at_the_counter(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    enum { BEFORE, AFTER, STOPS, STOPS_AND_COLLECTS, ASKS };
+    int which = JS_VALUE_GET_INT(argv[0]);
+    if (which <= AFTER)
+        seen_counters[which] = realm->interrupt_counter;
+    if (which == STOPS || which == STOPS_AND_COLLECTS)
+        realm->interrupt_counter = JS_INTERRUPT_NOW;
+    if (which == STOPS_AND_COLLECTS)
+        JS_RunGC(rt);
+    return which == ASKS && __js_poll_interrupts(realm) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+static int times_asked;
+static int counts_questions(JSContext *realm, void *opaque) { times_asked++; return 0; }
+
+/// How often the host is asked while a function turns so often, in its third run.
+static int questions_of(const char *name, bool is_watched, const char *turns)
+{
+    char source[256];
+    t2_makes_second = is_watched;
+    snprintf(source, sizeof(source), "'use strict'; globalThis.%s = n => { inner(n); let sum = 0; for (let i = 0; i < n; i++) sum += i; return sum; }; %s(1); %s(1); 0", name, name, name);
+    js(source);
+    times_asked = 0;
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+    JS_SetInterruptHandler(rt, counts_questions, NULL);
+    snprintf(source, sizeof(source), "%s(%s); 0", name, turns);
+    js(source);
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    CHECK(bytecode_of(name)->t2->watched == is_watched);
+    snprintf(source, sizeof(source), "delete globalThis.%s", name);
+    js(source);
+    t2_makes_second = true;
+    return times_asked;
+}
+
+/// A name of a script is hidden from the functions of the runtime that are written in JavaScript, and the frame says which of the two asks. So neither goes
+/// into the other.
+static void a_function_of_the_runtime_stands_in_no_script(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; const onlyOfTheScript = 7; let ofBoth = 2; globalThis.ofBoth = 1; Object.assign(globalThis, { reads: n => n + onlyOfTheScript, readsBoth: n => n + ofBoth, asks: n => reads(n), asksBoth: n => readsBoth(n), asksToo: n => readsBoth(n) }); 0");
+    ((JSFunctionBytecode *)bytecode_of("readsBoth"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asks"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asksToo"))->is_builtin = 1;
+    js("for (let i = 0; i < 9; i++) { asks(i); asksBoth(i); asksToo(i); } 0");
+    CHECK(!bytecode_of("asks")->second && !bytecode_of("asksBoth")->second && bytecode_of("asksToo")->second);
+    CHECK(holds("asks(1) === 8 && asksBoth(1) === 2 && asksToo(1) === 2"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['reads', 'readsBoth', 'asks', 'asksBoth', 'asksToo']) delete globalThis[name]; 0");
+}
+
+/// A recursion gets as deep while its runs are watched as before and after that. The stack is so small here that most of its levels are watched.
+static void a_watched_run_needs_no_more_of_the_stack(void)
+{
+    static const char measures[] = "(() => { const down = (ends, n = 0) => { try { return ends() ? n : down(ends, n + 1); } catch { return n; } }; return Math.min(...[1, 2, 3, 4].map(() => down(() => false))); })()";
+    char source[400];
+    const size_t stack = rt->stack_size;
+    JS_SetMaxStackSize(rt, 1600 << 10);
+    translate_after(1);
+    t2_makes_second = false;
+    snprintf(source, sizeof(source), "globalThis.usualDepth = %s; 0", measures);
+    js(source);
+    t2_makes_second = true;
+    second_after(100);
+    snprintf(source, sizeof(source), "usualDepth > 200 && %s > usualDepth * 0.9", measures);
+    CHECK(holds(source));
+    JS_SetMaxStackSize(rt, stack);
+    second_after(T2_RUNS_BEFORE);
+    js("delete globalThis.usualDepth; 0");
+}
+
+static JSValue names_the_script(JSContext *caller, JSValueConst receiver, int argc, JSValueConst *argv)
+{
+    JSAtom script = js_running_script(caller);
+    JSValue name = JS_AtomToString(caller, script);
+    JS_FreeAtom(caller, script);
+    return name;
+}
+
+/// The script that runs is that of the function that has gone in, and not that of its caller. `import()` in a text for `eval` starts from there.
+static void the_script_that_runs_is_that_of_the_function(void)
+{
+    static const char inner[] = "'use strict'; globalThis.asksInner = () => nameOfScript() + ''; 0";
+    static const char outer[] = "'use strict'; globalThis.asksBothScripts = () => asksInner() + '|' + nameOfScript(); for (let i = 0; i < 9; i++) asksBothScripts(); 0";
+    second_after(3);
+    translate_after(1);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "nameOfScript", JS_NewCFunction(ctx, names_the_script, "nameOfScript", 0));
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, JS_Eval(ctx, inner, sizeof(inner) - 1, "inner.js", JS_EVAL_TYPE_GLOBAL));
+    JS_FreeValue(ctx, JS_Eval(ctx, outer, sizeof(outer) - 1, "outer.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(bytecode_of("asksBothScripts")->second && holds("asksBothScripts() === 'inner.js|outer.js'"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['nameOfScript', 'asksInner', 'asksBothScripts']) delete globalThis[name]; 0");
+}
+
+/// Watching a function takes the counter of interrupts away from its calls. It comes back, nothing is lost of it, and a stop that somebody wants comes at
+/// once. A collection lets go of all notes, and the function is watched anew.
+static void a_watched_run_gives_the_counter_back(void)
+{
+    second_after(3);
+    translate_after(1);
+    give("counter", lk_own(ctx, JS_NewCFunction(ctx, looks_at_the_counter, "counter", 1)));
+    js("'use strict'; globalThis.inner = n => n + 1; globalThis.outer = n => { counter(0); let sum = 0; for (let i = 0; i < 50; i++) sum += inner(i); return sum; }; globalThis.after = () => { counter(1); }; outer(1); outer(1); 0");
+    ctx->interrupt_counter = 5000;
+    js("outer(1); after(); 0");
+    CHECK(seen_counters[0] == 1 && seen_counters[1] > 4700 && seen_counters[1] < 4950);
+    CHECK(rt->t2_watch && !rt->t2_watch->ctx && bytecode_of("outer")->t2->watched == 1);
+    JS_RunGC(rt);
+    CHECK(!rt->t2_watch && bytecode_of("outer")->t2->watched == 0 && !bytecode_of("outer")->second);
+    js("outer(1); outer(1); 0");
+    CHECK(bytecode_of("outer")->second != NULL && holds("outer(1) === 1275"));
+
+    static const char *const stops[] = { "ends(2)", "ends(3)", "ends(4)" };
+    for (size_t i = 0; i < countof(stops); i++) {
+        ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+        js("'use strict'; globalThis.turns = 0; globalThis.ends = n => { inner(n); if (n) counter(n); while (n) turns++; }; ends(0); ends(0); 0");
+        JS_SetInterruptHandler(rt, stop, NULL);
+        JSValue ret = JS_Eval(ctx, stops[i], strlen(stops[i]), "ends.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(ret));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        CHECK(holds("turns < 3"));
+    }
+    js("'use strict'; globalThis.short = n => inner(n); short(1); short(1); short(1); 0");
+    CHECK(rt->t2_watch && rt->t2_watch->ctx == ctx);
+    ctx->interrupt_counter = JS_INTERRUPT_NOW;
+    JS_RunGC(rt);
+    CHECK(ctx->interrupt_counter == JS_INTERRUPT_NOW);
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+
+    int today = questions_of("turnsToday", false, "200000"), watched = questions_of("turnsWatched", true, "200000");
+    CHECK(today >= 19 && today <= 21 && watched >= today - 1 && watched <= today + 1);
+
+    JSContext *other = JS_NewContext(rt);
+    static const char last[] = "'use strict'; const inner = n => n, outer = n => inner(n); outer(1); outer(2); outer(3);";
+    JS_FreeValue(other, JS_Eval(other, last, strlen(last), "last.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(rt->t2_watch && rt->t2_watch->ctx == other);
+    JS_FreeContext(other);
+    JS_RunGC(rt);
+    CHECK(!rt->t2_watch);
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['counter', 'inner', 'outer', 'after', 'turns', 'ends', 'short']) delete globalThis[name]; 0");
+}
+
+/// A variable without a value is an error of the realm that called the function. For one that stands in place of a call that is the realm around it.
+static void an_unborn_variable_belongs_to_its_realm(void)
+{
+    static const char make[] = "(() => { 'use strict'; const inner = n => { if (n > 5) return x; let x = n; return x; }; return { inner, outer: n => inner(n) + 1 }; })()";
+    static const char ask[] = "(() => { const seen = []; for (const f of [made.outer, made.inner]) for (let i = 0; i < 9; i++) try { f(i); } catch (e) { seen.push(e instanceof ReferenceError, e.message); } return seen.join(); })()";
+    static const char right[] = "false,Cannot access 'x' before initialization.,false,Cannot access 'x' before initialization.,false,Cannot access 'x' before initialization.,"
+                                "true,Cannot access 'x' before initialization.,true,Cannot access 'x' before initialization.,true,Cannot access 'x' before initialization.";
+    second_after(3);
+    for (int calls = 0; calls < 2; calls++) {
+        translate_after(calls);
+        JSContext *other = JS_NewContext(rt);
+        JSValue made = JS_Eval(ctx, make, strlen(make), "make.js", JS_EVAL_TYPE_GLOBAL), global = JS_GetGlobalObject(other);
+        JSValue outer = JS_GetPropertyStr(ctx, made, "outer");
+        JS_SetPropertyStr(other, global, "made", made);
+        JSValue seen = JS_Eval(other, ask, strlen(ask), "ask.js", JS_EVAL_TYPE_GLOBAL);
+        const char *text = JS_ToCString(other, seen);
+        CHECK(text && !strcmp(text, right));
+        CHECK((JS_VALUE_GET_OBJ(outer)->u.func.function_bytecode->second != NULL) == (calls != NEVER));
+        JS_FreeCString(other, text);
+        JS_FreeValue(other, seen);
+        JS_FreeValue(ctx, outer);
+        JS_FreeValue(other, global);
+        JS_FreeContext(other);
+        JS_RunGC(rt);
+    }
+    second_after(T2_RUNS_BEFORE);
+    translate_after(1);
+}
+
+/// All programs once more, each function with a second listing after a few calls. Two of the settings and fewer random programs: they had all of them above.
+static void nothing_is_wrong_in_place_of_a_call(void)
+{
+    JS_SetMaxStackSize(rt, 6 << 20);
+    second_after(3);
+    listings_made = 0;
+    same_with_each_setting(inside, "inline.js", 0, 0);
+    CHECK(listings_made > 50);
+    most_settings = 2;
+    nothing_is_wrong_in_the_corners();
+    nothing_is_wrong_with_the_literals();
+    nothing_is_wrong_with_the_properties();
+    no_condition_goes_wrong();
+    what_is_lent_stays();
+    nothing_is_wrong_in_the_loops();
+    variables_hold_what_they_get();
+    a_return_leaves_a_try();
+    same_with_each_setting(names, "names.js", 9, STEPS);
+    same_with_each_setting(programs, "random.js", 5000, PROGRAMS / 5);
+    most_settings = SIZE_MAX;
+    second_after(T2_RUNS_BEFORE);
+}
+
 static void note_operations(const T2Builder *t)
 {
     static const char *const names[] = {
@@ -707,7 +1028,9 @@ static void note_operations(const T2Builder *t)
     };
     char *at = operations;
     *at = 0;
-    for (uint32_t i = 0; i + T2_WORDS < t->word_count; i += T2_WORDS) {
+    CHECK((t->words[0] == T2O_count) == !t->b->parts);
+    listings_made += t->b->parts != NULL;
+    for (uint32_t i = t->b->parts ? 0 : T2_WORDS; i + T2_WORDS < t->word_count; i += T2_WORDS) {
         const uint64_t *word = t->words + i;
         if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
             continue;
@@ -729,6 +1052,13 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "(k, o) => k in o", "in return" },
     { "() => !0", "return_imm" },
     { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+    { "x => { if (x & 4) return 1; return 2; }", "jnand_si return_imm return_imm" },
+    { "(x, y) => { if (x & 4 || !(y & 2)) return 1; return 2; }", "jand_si jand_si return_imm return_imm" },
+    /// Where the value of the condition is wanted, a question that decides jumps to an end that knows it. A value of any kind stays where it is.
+    { "x => x === 1 || x === 2 || x === 5", "jseq_si jseq_si int seq_ss return imm goto" },
+    { "(x, y) => x > 1 && y < 5", "jngt_si int lt_ss return imm goto" },
+    { "(x, y) => !(x & 4) || y", "jnand_si dup return imm goto" },
+    { "(x, y) => x || y", "dup jtrue free dup return" },
     /// A captured variable that is only looked at is lent, any other gets a count.
     { "captured => k => k in captured", "ref_lend in return" },
     { "captured => k => captured === k", "ref_lend seq_ss return" },
@@ -773,6 +1103,15 @@ static void functions_become_these_operations(void)
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
+    { "a frame says which code it runs", a_frame_says_which_code_it_runs },
+    { "a function is judged once", a_function_is_judged_once },
+    { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
+    { "a function of the runtime stands in no script", a_function_of_the_runtime_stands_in_no_script },
+    { "the script that runs is that of the function", the_script_that_runs_is_that_of_the_function },
+    { "a watched run needs no more of the stack", a_watched_run_needs_no_more_of_the_stack },
+    { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
+    { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
+    { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },

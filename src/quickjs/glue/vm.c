@@ -873,7 +873,8 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
 {
     size_t minimum = vm->is_small ? VM_CYCLE_MINIMUM_SMALL : VM_CYCLE_MINIMUM;
     vm->used_after_collection = vm_used(rt);
-    vm->allowance = vm->used_after_collection / 2 > minimum ? vm->used_after_collection / 2 : minimum;
+    size_t room = js_room_after_collection(rt);
+    vm->allowance = room > minimum ? room : minimum;
     vm->extra = 0;
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;

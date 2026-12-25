@@ -95,11 +95,10 @@ static bool native_modules_put_size(JSContext *ctx, JSValueConst object, const c
 /// The script that calls. The code of a direct `eval` is called `<input>`, it belongs to the script around it.
 static JSAtom native_modules_calling_script(JSContext *ctx)
 {
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        JSValueConst function = frame->cur_func;
-        if (JS_VALUE_GET_TAG(function) != JS_TAG_OBJECT || !js_class_has_bytecode(JS_VALUE_GET_OBJ(function)->class_id))
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame; js_walk_next(&walk)) {
+        if (!walk.code)
             continue;
-        JSAtom name = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->filename;
+        JSAtom name = walk.code->filename;
         char text[16];
         if (strcmp(JS_AtomGetStr(ctx, text, sizeof(text), name), "<input>") != 0)
             return name;

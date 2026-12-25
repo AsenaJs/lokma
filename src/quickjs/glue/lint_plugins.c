@@ -384,10 +384,8 @@ static JSValue lint_plugins_is_loading_changed(JSContext *ctx, JSValueConst this
 static JSValue lint_plugins_is_caught(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     bool is_caught = lint_plugins_state(ctx)->imports;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame && !is_caught; frame = frame->prev_frame) {
-        JSFunctionBytecode *bytecode = lint_plugins_bytecode(frame->cur_func);
-        is_caught = lint_plugins_is_of_user(ctx, bytecode) && lint_plugins_is_in_try(bytecode, frame->cur_pc);
-    }
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && !is_caught; js_walk_next(&walk))
+        is_caught = lint_plugins_is_of_user(ctx, walk.code) && lint_plugins_is_in_try(walk.code, walk.pc);
     return JS_NewBool(ctx, is_caught);
 }
 
@@ -397,10 +395,8 @@ static JSValue lint_plugins_is_loading(JSContext *ctx, JSValueConst this_value, 
     if (file == JS_ATOM_NULL)
         return JS_EXCEPTION;
     bool is_loading = false;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame && !is_loading; frame = frame->prev_frame) {
-        JSFunctionBytecode *bytecode = lint_plugins_bytecode(frame->cur_func);
-        is_loading = bytecode && bytecode->arg_count >= 5 && bytecode->filename == file;
-    }
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && !is_loading; js_walk_next(&walk))
+        is_loading = walk.code && walk.code->arg_count >= 5 && walk.code->filename == file;
     JS_FreeAtom(ctx, file);
     return JS_NewBool(ctx, is_loading);
 }
@@ -419,13 +415,12 @@ static JSValue lint_plugins_texts_of_callees(JSContext *ctx, JSValueConst this_v
     JSFunctionBytecode *last = lint_plugins_bytecode(argv[0]);
     JSValue callees = JS_NewArray(ctx);
     uint32_t count = 0;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame && !JS_IsException(callees); frame = frame->prev_frame) {
-        JSFunctionBytecode *bytecode = lint_plugins_bytecode(frame->cur_func);
-        if (!bytecode)
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && !JS_IsException(callees); js_walk_next(&walk)) {
+        if (!walk.code)
             continue;
-        if (bytecode == last)
+        if (walk.code == last)
             break;
-        if (lint_plugins_is_of_user(ctx, bytecode) && JS_DefinePropertyValueUint32(ctx, callees, count++, js_dup(frame->cur_func), JS_PROP_C_W_E) < 0) {
+        if (lint_plugins_is_of_user(ctx, walk.code) && JS_DefinePropertyValueUint32(ctx, callees, count++, js_dup(walk.function), JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, callees);
             callees = JS_EXCEPTION;
         }
