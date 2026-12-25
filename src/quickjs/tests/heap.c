@@ -266,6 +266,70 @@ static void a_growing_heap_is_collected_in_small_steps(void)
     CHECK(rt->young_threshold != SIZE_MAX);
 }
 
+#ifdef LOKMA_JIT
+static int full_collections;
+static void count_a_full_collection(JSRuntime *rt, bool is_after) { full_collections += is_after; }
+
+/// A collection of everything forgets the layouts of a class with a thousand names. Learning them again must not lead to the next collection: only the last object lives, so there is nothing to collect.
+static void what_is_learned_again_does_not_fill_the_room(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt);
+    collect();
+    JS_SetGCThreshold(rt, rt->malloc_state.malloc_size + rt->malloc_state.malloc_size / 2);
+    full_collections = 0;
+    JS_SetCollectionHook(rt, count_a_full_collection);
+    js("globalThis.Wide = new Function(`return class { constructor() { ${Array.from({ length: 1000 }, (_, i) => `this.r${i} = 1;`).join('')} } }`)(); for (let i = 0; i < 100; i++) globalThis.last = new Wide(); undefined");
+    JS_SetCollectionHook(rt, NULL);
+    CHECK(full_collections <= 10);
+    CHECK(holds("Object.keys(last).length === 1000 && last.r999 === 1"));
+    js("delete globalThis.last; delete globalThis.Wide");
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+#endif
+
+/// The room after a collection of everything is half of the heap, or twice of the forgotten layouts if that is more, and these ask for 4 MB at most.
+static void the_room_follows_the_forgotten_layouts(void)
+{
+    size_t forgotten, half;
+    collect();
+    forgotten = rt->forgotten;
+    half = rt->malloc_state.malloc_size / 2;
+    CHECK(half < (size_t)3 << 20);
+    rt->forgotten = 0;
+    CHECK(js_room_after_collection(rt) == half);
+    rt->forgotten = (size_t)3 << 19;
+    CHECK(js_room_after_collection(rt) == (size_t)3 << 20);
+    rt->forgotten = (size_t)64 << 20;
+    CHECK(js_room_after_collection(rt) == (size_t)4 << 20);
+    rt->forgotten = forgotten;
+}
+
+/// A learned layout holds its prototype, and that holds a body. The body dies with the layout and counts for nothing.
+static void what_hangs_on_a_prototype_is_not_forgotten(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt), before;
+    collect();
+    JS_SetGCThreshold(rt, (size_t)1 << 40);
+    before = rt->malloc_state.malloc_size;
+    js("{ const read = scope => scope.user + scope.route.length + scope.n; let sum = 0; for (let i = 0; i < 200; i++) { const scope = Object.create({ user: i, route: '/r', n: 1, body: new Array(10000).fill(i) }); scope.local = i; for (let k = 0; k < 3; k++) sum += read(scope); } globalThis.sum = sum; }");
+#ifdef LOKMA_JIT
+    CHECK(rt->malloc_state.malloc_size > before + ((size_t)2 << 20));
+#endif
+    collect();
+    CHECK(rt->forgotten < (size_t)1 << 20);
+    CHECK(rt->malloc_state.malloc_size < before + ((size_t)1 << 20));
+    before = rt->malloc_state.malloc_size;
+    js("{ const read = scope => scope.user + scope.n; let sum = 0; for (let i = 0; i < 200; i++) { const scope = Object.create({ user: i, n: 1, body: Object.fromEntries(Array.from({ length: 1000 }, (_, k) => ['b' + i + '_' + k, k])) }); scope.local = i; for (let k = 0; k < 3; k++) sum += read(scope); } globalThis.sum = sum; }");
+#ifdef LOKMA_JIT
+    CHECK(rt->malloc_state.malloc_size > before + ((size_t)4 << 20));
+#endif
+    collect();
+    CHECK(rt->forgotten < (size_t)1 << 20);
+    js("delete globalThis.sum");
+    JS_SetGCThreshold(rt, threshold);
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "a shape that comes again stays", a_shape_that_comes_again_stays },
     { "an object holds its shape for others", an_object_holds_its_shape_for_others },
@@ -274,4 +338,9 @@ RUN_TESTS({ "prepare", prepare },
     { "prepare cycles", prepare_cycles },
     { "young garbage goes without a full collection", young_garbage_goes_without_a_full_collection },
     { "old objects go with the young that held them", old_objects_go_with_the_young_that_held_them },
-    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps })
+    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps },
+#ifdef LOKMA_JIT
+    { "what is learned again does not fill the room", what_is_learned_again_does_not_fill_the_room },
+#endif
+    { "the room follows the forgotten layouts", the_room_follows_the_forgotten_layouts },
+    { "what hangs on a prototype is not forgotten", what_hangs_on_a_prototype_is_not_forgotten })

@@ -532,6 +532,9 @@ struct JSRuntime {
     } copied_shapes[16];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
+    /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
+    size_t forgotten;
+    bool forgets;
 };
 
 typedef struct JSStackFrame {
@@ -794,7 +797,9 @@ typedef struct JSWeakRefRecord {
 } JSWeakRefRecord;
 
 typedef struct JSMapRecord {
-    uint32_t ref_count : 31; /* used during enumeration to avoid freeing the record */
+    uint32_t ref_count : 30; /* used during enumeration to avoid freeing the record */
+    /// The key was reached before the weak map, which has to give back the count of `value`, see js_mark_weak_values(). Only during a collection.
+    uint32_t is_waiting : 1;
     uint32_t empty : 1; /* true if the record is deleted */
     uint32_t hash; // of the key, see map_hash_key()
     struct JSMapState *map;
@@ -810,8 +815,8 @@ typedef struct JSMapState {
     bool is_weak; /* true if WeakSet/WeakMap */
     /// Of a WeakMap: false from the first walk of a collection until the second or the third has reached it, see js_mark_weak_values(). True for a map that a small collection does not look at.
     bool is_reached;
-    /// The records whose key was reached before the map. Empty outside of the walks.
-    struct list_head waiting;
+    /// Whether a record is waiting.
+    bool has_waiting;
     struct list_head records; /* list of JSMapRecord.link */
     uint32_t record_count;
     JSMapRecord **hash_table;
@@ -1998,6 +2003,19 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
 
 static no_inline void js_collect_young(JSRuntime *rt);
 
+/// The most room that forgotten layouts can ask for.
+#define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
+
+/// How far the heap may grow after a collection of everything: by half, and by twice the size of the layouts that this collection has made the program learn again. Else learning alone fills the room of a small heap, and each collection leads to the next one.
+static size_t js_room_after_collection(const JSRuntime *rt)
+{
+    size_t half = rt->malloc_state.malloc_size >> 1, layouts = rt->forgotten * 2;
+
+    if (layouts > JS_MOST_ROOM_FOR_LAYOUTS)
+        layouts = JS_MOST_ROOM_FOR_LAYOUTS;
+    return half > layouts ? half : layouts;
+}
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -2016,8 +2034,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, false);
         JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
-            (rt->malloc_state.malloc_size >> 1);
+        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, true);
     } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
@@ -6865,17 +6882,23 @@ static JSShape *js_dup_shape(JSShape *sh)
     return sh;
 }
 
+/// What dies with the prototype of a layout is not counted as forgotten, however deep that goes: a body can hang there that nobody makes again.
 static void js_free_shape0(JSRuntime *rt, JSShape *sh)
 {
     uint32_t i;
     JSShapeProperty *pr;
+    bool forgets = rt->forgets;
 
     assert(JS_REF_COUNT(sh) == 0);
     js_shape_leave_links(sh);
     if (sh->is_hashed)
         js_shape_hash_unlink(rt, sh);
+    if (unlikely(forgets))
+        rt->forgotten += get_shape_size(sh->prop_hash_mask + 1, sh->prop_size);
     if (sh->proto != NULL) {
+        rt->forgets = false;
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+        rt->forgets = forgets;
     }
     pr = get_shape_prop(sh);
     for(i = 0; i < sh->prop_count; i++) {
@@ -8674,8 +8697,8 @@ void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
 enum { JS_WEAK_WALK_NONE, JS_WEAK_WALK_TAKE_OFF, JS_WEAK_WALK_REACH, JS_WEAK_WALK_RESTORE };
 
 /// The values of all weak maps that have the object as key. Such a value has one count of its record, which holds only while map and key are both reached. The first walk takes it off here, once for each record. The second gives it back when the later one of the two
-/// is reached: here if that is the key, otherwise the record waits for its map, see js_weak_map_mark(). The third walk gives back what the garbage has lost: here for a key that is garbage, there for a map that is garbage while its key lives.
-static void js_mark_weak_values(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, JS_MarkFunc *mark_func)
+/// is reached: here if that is the key, otherwise the record is marked for its map, see js_weak_map_mark(). The third walk gives back what the garbage has lost: here for a key that is garbage, there for a map that is garbage while its key lives.
+static inline __attribute__((always_inline)) void js_mark_weak_values(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, JS_MarkFunc *mark_func)
 {
     JSWeakRefRecord *wr;
     JSMapRecord *mr;
@@ -8687,9 +8710,11 @@ static void js_mark_weak_values(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, 
             s = mr->map;
             assert(s->is_weak);
             assert(!mr->empty); /* no iterator on WeakMap/WeakSet */
-            if (unlikely(rt->weak_walk == JS_WEAK_WALK_REACH && !s->is_reached)) {
-                list_del(&mr->link);
-                list_add_tail(&mr->link, &s->waiting);
+            if (!JS_VALUE_HAS_REF_COUNT(mr->value))
+                continue;
+            if (!s->is_reached && rt->weak_walk == JS_WEAK_WALK_REACH) {
+                mr->is_waiting = true;
+                s->has_waiting = true;
             } else {
                 JS_MarkValue(rt, mr->value, mark_func);
             }
@@ -9040,7 +9065,10 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+    rt->forgotten = 0;
+    rt->forgets = true;
     js_drop_kept_shapes(rt);
+    rt->forgets = false;
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
@@ -61157,7 +61185,6 @@ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
     if (!s)
         goto fail;
     init_list_head(&s->records);
-    init_list_head(&s->waiting);
     s->is_weak = is_weak;
     s->is_reached = true;
     JS_SetOpaqueInternal(obj, s);
@@ -61426,6 +61453,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
     if (!mr)
         return NULL;
     mr->ref_count = 1;
+    mr->is_waiting = false;
     mr->map = s;
     mr->empty = false;
     mr->hash = h;
@@ -61805,7 +61833,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
         /* if the object is deleted we are sure that no iterator is
            using it */
         if (s->is_weak) {
-            assert(list_empty(&s->waiting));
+            assert(!s->has_waiting);
             // remove the weak references first; freeing a value can free
             // records that haven't been visited yet
             list_for_each(el, &s->records) {
@@ -61847,25 +61875,30 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
     }
 }
 
+static no_inline void js_mark_waiting_values(JSRuntime *rt, JSMapState *s, JS_MarkFunc *mark_func)
+{
+    struct list_head *el;
+
+    s->has_waiting = false;
+    list_for_each(el, &s->records) {
+        JSMapRecord *mr = list_entry(el, JSMapRecord, link);
+        if (mr->is_waiting) {
+            mr->is_waiting = false;
+            JS_MarkValue(rt, mr->value, mark_func);
+        }
+    }
+}
+
 /// The other half of js_mark_weak_values(). Whoever else walks over the children of an object finds the values at their keys.
 static void js_weak_map_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
 {
     JSMapState *s = JS_VALUE_GET_OBJ(val)->u.map_state;
-    struct list_head *el, *el1;
 
     if (!s || rt->weak_walk == JS_WEAK_WALK_NONE)
         return;
-    if (rt->weak_walk == JS_WEAK_WALK_TAKE_OFF) {
-        s->is_reached = false;
-        return;
-    }
-    s->is_reached = true;
-    list_for_each_safe(el, el1, &s->waiting) {
-        JSMapRecord *mr = list_entry(el, JSMapRecord, link);
-        list_del(el);
-        list_add_tail(el, &s->records);
-        JS_MarkValue(rt, mr->value, mark_func);
-    }
+    s->is_reached = rt->weak_walk != JS_WEAK_WALK_TAKE_OFF;
+    if (unlikely(s->has_waiting))
+        js_mark_waiting_values(rt, s, mark_func);
 }
 
 /* Map Iterator */

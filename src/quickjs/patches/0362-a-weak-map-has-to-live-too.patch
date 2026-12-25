@@ -9,7 +9,7 @@
  #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
      struct list_head string_list; /* list of JSString.link */
  #endif
-@@ -777,6 +779,8 @@ typedef enum {
+@@ -780,6 +782,8 @@ typedef enum {
  typedef struct JSWeakRefRecord {
      JSWeakRefKindEnum kind;
      struct JSWeakRefRecord *next_weak_ref;
@@ -18,7 +18,18 @@
      union {
          struct JSMapRecord *map_record;
          struct JSWeakRefData *weak_ref_data;
-@@ -798,10 +802,16 @@ typedef struct JSMapRecord {
+@@ -793,7 +797,9 @@ typedef struct JSWeakRefRecord {
+ } JSWeakRefRecord;
+ 
+ typedef struct JSMapRecord {
+-    uint32_t ref_count : 31; /* used during enumeration to avoid freeing the record */
++    uint32_t ref_count : 30; /* used during enumeration to avoid freeing the record */
++    /// The key was reached before the weak map, which has to give back the count of `value`, see js_mark_weak_values(). Only during a collection.
++    uint32_t is_waiting : 1;
+     uint32_t empty : 1; /* true if the record is deleted */
+     uint32_t hash; // of the key, see map_hash_key()
+     struct JSMapState *map;
+@@ -801,10 +807,16 @@ typedef struct JSMapRecord {
      struct JSMapRecord *hash_next; // in the bucket of the hash table
      JSValue key;
      JSValue value;
@@ -30,12 +41,12 @@
      bool is_weak; /* true if WeakSet/WeakMap */
 +    /// Of a WeakMap: false from the first walk of a collection until the second or the third has reached it, see js_mark_weak_values(). True for a map that a small collection does not look at.
 +    bool is_reached;
-+    /// The records whose key was reached before the map. Empty outside of the walks.
-+    struct list_head waiting;
++    /// Whether a record is waiting.
++    bool has_waiting;
      struct list_head records; /* list of JSMapRecord.link */
      uint32_t record_count;
      JSMapRecord **hash_table;
-@@ -1621,6 +1631,8 @@ static void js_proxy_mark(JSRuntime *rt, JSValueConst val,
+@@ -1624,6 +1636,8 @@ static void js_proxy_mark(JSRuntime *rt, JSValueConst val,
  static void js_map_finalizer(JSRuntime *rt, JSValueConst val);
  static void js_map_mark(JSRuntime *rt, JSValueConst val,
                                  JS_MarkFunc *mark_func);
@@ -44,7 +55,7 @@
  static void js_map_iterator_finalizer(JSRuntime *rt, JSValueConst val);
  static void js_map_iterator_mark(JSRuntime *rt, JSValueConst val,
                                  JS_MarkFunc *mark_func);
-@@ -2693,7 +2705,7 @@ static JSClassShortDef const js_std_class_def[] = {
+@@ -2708,7 +2722,7 @@ static JSClassShortDef const js_std_class_def[] = {
      { JS_ATOM_BigInt, js_object_data_finalizer, js_object_data_mark },      /* JS_CLASS_BIG_INT */
      { JS_ATOM_Map, js_map_finalizer, js_map_mark },             /* JS_CLASS_MAP */
      { JS_ATOM_Set, js_map_finalizer, js_map_mark },             /* JS_CLASS_SET */
@@ -53,7 +64,7 @@
      { JS_ATOM_WeakSet, js_map_finalizer, NULL },         /* JS_CLASS_WEAKSET */
      { JS_ATOM_Iterator, NULL, NULL },                           /* JS_CLASS_ITERATOR */
      { JS_ATOM_IteratorConcat, js_iterator_concat_finalizer, js_iterator_concat_mark }, /* JS_CLASS_ITERATOR_CONCAT */
-@@ -8659,7 +8671,12 @@ void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
+@@ -8680,7 +8694,12 @@ void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
      }
  }
  
@@ -61,27 +72,29 @@
 +enum { JS_WEAK_WALK_NONE, JS_WEAK_WALK_TAKE_OFF, JS_WEAK_WALK_REACH, JS_WEAK_WALK_RESTORE };
 +
 +/// The values of all weak maps that have the object as key. Such a value has one count of its record, which holds only while map and key are both reached. The first walk takes it off here, once for each record. The second gives it back when the later one of the two
-+/// is reached: here if that is the key, otherwise the record waits for its map, see js_weak_map_mark(). The third walk gives back what the garbage has lost: here for a key that is garbage, there for a map that is garbage while its key lives.
-+static void js_mark_weak_values(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, JS_MarkFunc *mark_func)
++/// is reached: here if that is the key, otherwise the record is marked for its map, see js_weak_map_mark(). The third walk gives back what the garbage has lost: here for a key that is garbage, there for a map that is garbage while its key lives.
++static inline __attribute__((always_inline)) void js_mark_weak_values(JSRuntime *rt, JSWeakRefRecord *first_weak_ref, JS_MarkFunc *mark_func)
 +{
      JSWeakRefRecord *wr;
      JSMapRecord *mr;
      JSMapState *s;
-@@ -8670,7 +8687,12 @@ static void mark_weak_map_value(JSRuntime *rt, JSWeakRefRecord *first_weak_ref,
+@@ -8691,7 +8710,14 @@ static void mark_weak_map_value(JSRuntime *rt, JSWeakRefRecord *first_weak_ref,
              s = mr->map;
              assert(s->is_weak);
              assert(!mr->empty); /* no iterator on WeakMap/WeakSet */
 -            JS_MarkValue(rt, mr->value, mark_func);
-+            if (unlikely(rt->weak_walk == JS_WEAK_WALK_REACH && !s->is_reached)) {
-+                list_del(&mr->link);
-+                list_add_tail(&mr->link, &s->waiting);
++            if (!JS_VALUE_HAS_REF_COUNT(mr->value))
++                continue;
++            if (!s->is_reached && rt->weak_walk == JS_WEAK_WALK_REACH) {
++                mr->is_waiting = true;
++                s->has_waiting = true;
 +            } else {
 +                JS_MarkValue(rt, mr->value, mark_func);
 +            }
          }
      }
  }
-@@ -8716,7 +8738,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+@@ -8737,7 +8763,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
              }
  
              if (unlikely(p->first_weak_ref)) {
@@ -90,7 +103,7 @@
              }
  
              if (p->class_id != JS_CLASS_OBJECT) {
-@@ -8795,6 +8817,7 @@ static void gc_decref(JSRuntime *rt)
+@@ -8816,6 +8842,7 @@ static void gc_decref(JSRuntime *rt)
      struct list_head *el, *el1;
      JSGCObjectHeader *p;
  
@@ -98,7 +111,7 @@
      init_list_head(&rt->tmp_obj_list);
  
      /* decrement the refcount of all the children of all the GC
-@@ -8834,6 +8857,7 @@ static void gc_scan(JSRuntime *rt)
+@@ -8855,6 +8882,7 @@ static void gc_scan(JSRuntime *rt)
      struct list_head *el;
      JSGCObjectHeader *p;
  
@@ -106,7 +119,7 @@
      /* keep the objects with a refcount > 0 and their children. */
      list_for_each(el, &rt->gc_obj_list) {
          p = list_entry(el, JSGCObjectHeader, link);
-@@ -8842,11 +8866,13 @@ static void gc_scan(JSRuntime *rt)
+@@ -8863,11 +8891,13 @@ static void gc_scan(JSRuntime *rt)
          mark_children(rt, p, gc_scan_incref_child);
      }
  
@@ -120,7 +133,7 @@
  }
  
  /// Puts all of `from` behind the last one of `to`.
-@@ -8950,6 +8976,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
+@@ -8971,6 +9001,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
      struct list_head *el, *el1, *first, set, younger;
      JSGCObjectHeader *p;
  
@@ -128,7 +141,7 @@
      init_list_head(&set);
      init_list_head(&younger);
      init_list_head(&rt->tmp_obj_list);
-@@ -8973,6 +9000,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
+@@ -8994,6 +9025,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
          }
      }
  
@@ -136,7 +149,7 @@
      first = list_empty(&set) ? &rt->gc_obj_list : set.next;
      list_move_all(&set, &rt->gc_obj_list);
      for (el = first; el != &rt->gc_obj_list; el = el->next) {
-@@ -8980,10 +9008,12 @@ static no_inline void js_collect_young(JSRuntime *rt)
+@@ -9001,10 +9033,12 @@ static no_inline void js_collect_young(JSRuntime *rt)
          JS_GC_MARK(p) = 0;
          mark_children(rt, p, young_incref_child);
      }
@@ -149,17 +162,23 @@
  
      for (el = first; el != &rt->gc_obj_list; el = el1) {
          el1 = el->next;
-@@ -61127,7 +61157,9 @@ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
-     if (!s)
+@@ -61152,6 +61186,7 @@ static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
          goto fail;
      init_list_head(&s->records);
-+    init_list_head(&s->waiting);
      s->is_weak = is_weak;
 +    s->is_reached = true;
      JS_SetOpaqueInternal(obj, s);
      s->hash_size = 1;
      s->hash_table = js_malloc(ctx, sizeof(s->hash_table[0]) * s->hash_size);
-@@ -61405,6 +61437,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+@@ -61418,6 +61453,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+     if (!mr)
+         return NULL;
+     mr->ref_count = 1;
++    mr->is_waiting = false;
+     mr->map = s;
+     mr->empty = false;
+     mr->hash = h;
+@@ -61429,6 +61465,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
          }
          wr->kind = JS_WEAK_REF_KIND_MAP;
          wr->u.map_record = mr;
@@ -167,7 +186,7 @@
          insert_weakref_record(key, wr);
          mr->key = unsafe_unconst(key);
      } else {
-@@ -61421,24 +61454,18 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+@@ -61445,24 +61482,18 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
      return mr;
  }
  
@@ -202,43 +221,48 @@
  }
  
  static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
-@@ -61778,6 +61805,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
+@@ -61802,6 +61833,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
          /* if the object is deleted we are sure that no iterator is
             using it */
          if (s->is_weak) {
-+            assert(list_empty(&s->waiting));
++            assert(!s->has_waiting);
              // remove the weak references first; freeing a value can free
              // records that haven't been visited yet
              list_for_each(el, &s->records) {
-@@ -61819,6 +61847,27 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
+@@ -61843,6 +61875,32 @@ static void js_map_mark(JSRuntime *rt, JSValueConst val,
      }
  }
  
++static no_inline void js_mark_waiting_values(JSRuntime *rt, JSMapState *s, JS_MarkFunc *mark_func)
++{
++    struct list_head *el;
++
++    s->has_waiting = false;
++    list_for_each(el, &s->records) {
++        JSMapRecord *mr = list_entry(el, JSMapRecord, link);
++        if (mr->is_waiting) {
++            mr->is_waiting = false;
++            JS_MarkValue(rt, mr->value, mark_func);
++        }
++    }
++}
++
 +/// The other half of js_mark_weak_values(). Whoever else walks over the children of an object finds the values at their keys.
 +static void js_weak_map_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
 +{
 +    JSMapState *s = JS_VALUE_GET_OBJ(val)->u.map_state;
-+    struct list_head *el, *el1;
 +
 +    if (!s || rt->weak_walk == JS_WEAK_WALK_NONE)
 +        return;
-+    if (rt->weak_walk == JS_WEAK_WALK_TAKE_OFF) {
-+        s->is_reached = false;
-+        return;
-+    }
-+    s->is_reached = true;
-+    list_for_each_safe(el, el1, &s->waiting) {
-+        JSMapRecord *mr = list_entry(el, JSMapRecord, link);
-+        list_del(el);
-+        list_add_tail(el, &s->records);
-+        JS_MarkValue(rt, mr->value, mark_func);
-+    }
++    s->is_reached = rt->weak_walk != JS_WEAK_WALK_TAKE_OFF;
++    if (unlikely(s->has_waiting))
++        js_mark_waiting_values(rt, s, mark_func);
 +}
 +
  /* Map Iterator */
  
  typedef struct JSMapIteratorData {
-@@ -71682,7 +71731,7 @@ static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
+@@ -71706,7 +71764,7 @@ static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
              break;
          pwr = &wr->next_weak_ref;
      }
@@ -247,7 +271,7 @@
      js_free_rt(rt, wrd);
      js_free_rt(rt, wr);
  }
-@@ -71777,7 +71826,7 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
+@@ -71801,7 +71859,7 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
              break;
          pwr = &wr->next_weak_ref;
      }
@@ -256,7 +280,7 @@
      js_free_rt(rt, wr);
  }
  
-@@ -71798,7 +71847,7 @@ static bool js_finrec_set_token(JSContext *ctx, JSFinalizationRegistryData *frd,
+@@ -71822,7 +71880,7 @@ static bool js_finrec_set_token(JSContext *ctx, JSFinalizationRegistryData *frd,
  
      if (pwr) {
          shared = (*pwr)->u.fin_rec_token;
@@ -265,7 +289,7 @@
      } else {
          shared = js_malloc(ctx, sizeof(*shared));
          if (!shared)
-@@ -71827,7 +71876,7 @@ static void js_finrec_drop_token(JSRuntime *rt, JSFinRecEntry *fre)
+@@ -71851,7 +71909,7 @@ static void js_finrec_drop_token(JSRuntime *rt, JSFinRecEntry *fre)
          return;
      JSWeakRefRecord **pwr = js_finrec_find_token(shared->registry, shared->value);
      assert(pwr && *pwr == &shared->weak);
@@ -274,7 +298,7 @@
      js_free_rt(rt, shared);
  }
  
-@@ -71979,7 +72028,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
+@@ -72003,7 +72061,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
      if (!pwr)
          return JS_FALSE;
      shared = (*pwr)->u.fin_rec_token;
@@ -283,7 +307,7 @@
  
      // First pass: unlink the matching entries and drop their weak
      // references. Freeing a held value can free the target of another
-@@ -72068,10 +72117,7 @@ static inline void js_watch_target(JSValueConst target, JSWeakRefRecord *wr, boo
+@@ -72092,10 +72150,7 @@ static inline void js_watch_target(JSValueConst target, JSWeakRefRecord *wr, boo
  
  static inline void js_unwatch_target(JSValueConst target, JSWeakRefRecord *wr)
  {
@@ -295,7 +319,7 @@
      *wr->u.is_watching = false;
  }
  
-@@ -72265,11 +72311,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+@@ -72289,11 +72344,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
      while ((wr = *pwr) != NULL) {
          if (wr->kind == JS_WEAK_REF_KIND_HOST) {
              *wr->u.is_watching = false;
@@ -309,7 +333,7 @@
              js_finrec_forget_token(rt, wr->u.fin_rec_token);
              continue;
          }
-@@ -72376,6 +72422,9 @@ static void insert_weakref_record(JSValueConst target,
+@@ -72400,6 +72455,9 @@ static void insert_weakref_record(JSValueConst target,
      JSWeakRefRecord **pwr = get_first_weak_ref(target);
      /* Add the weak reference */
      wr->next_weak_ref = *pwr;
