@@ -78,6 +78,28 @@ pub(crate) fn resolve(
     }
 }
 
+/// What `require.resolve(specifier, { paths })` gives: [`resolve`] from each folder of `paths`, one after the other.
+pub fn resolve_from_folders(
+    global: &JSGlobalObject,
+    specifier: &bun_core::String,
+    source: &bun_core::String,
+    paths: &[bun_core::String],
+    mode: ResolveMode,
+) -> Option<Result<bun_core::String, JSValue>> {
+    let (specifier, source) = (specifier.to_utf8(), source.to_utf8());
+    for path in paths {
+        let path = path.to_utf8();
+        let folder = Path::resolve(&[FileSystem::get().top_level_dir(), path.slice()]);
+        match resolve(global, specifier.slice(), &folder, None, mode, false) {
+            Some(Err(_)) => {}
+            found => return found,
+        }
+    }
+    let kind = mode.import_kind();
+    let error = ResolveMessage::create_module_not_found(global, specifier.slice(), source.slice(), kind);
+    Some(Err(error))
+}
+
 enum Found {
     At(Vec<u8>),
     Nothing,
@@ -131,6 +153,7 @@ fn find_on_disk(folder: &[u8], name: &[u8]) -> Found {
         Some(ExistsAtType::File) if !bun_paths::has_trailing_sep(name) => {
             return Found::At(real_path_of(&path));
         }
+        Some(ExistsAtType::Directory) if !can_be_a_module(&path) => {}
         Some(_) => return Found::ByResolver,
         None => {}
     }
@@ -143,6 +166,12 @@ fn find_on_disk(folder: &[u8], name: &[u8]) -> Found {
         }
     }
     Found::Nothing
+}
+
+/// Whether the folder at `path` has something that the resolver would take for it.
+fn can_be_a_module(path: &bun_core::ZStr) -> bool {
+    let has = |name: &[u8]| kind_of(&Path::resolve(&[path.as_bytes(), name])).is_some();
+    has(b"package.json") || EXTENSIONS.iter().any(|extension| has(&[b"index", *extension].concat()))
 }
 
 /// Whether a `node_modules` at or above `folder` has the package of `specifier`.
