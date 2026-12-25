@@ -401,7 +401,7 @@ fn find_ignored_options(
     find_options_with_obstacle(words, obstacle_to, true).collect()
 }
 
-fn uses_package_manager(cache: GlobalCache) -> bool {
+pub(crate) fn uses_package_manager(cache: GlobalCache) -> bool {
     !matches!(cache, GlobalCache::auto | GlobalCache::disable)
 }
 

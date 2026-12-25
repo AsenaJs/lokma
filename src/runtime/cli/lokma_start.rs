@@ -58,6 +58,18 @@ pub(crate) fn refuse_preconnect_without_fetch() {
     }
 }
 
+/// Ends a program that gets `--install` from outside: no cut runtime has the package manager, and the cut does not mark
+/// that. `startup_options::reject_unusable_bunfig_settings` does it for `install.auto`, and for a runtime that was trimmed.
+pub(crate) fn refuse_installer(asked: bun_options_types::global_cache::GlobalCache) {
+    if is_cut() && super::startup_options::uses_package_manager(asked) {
+        Output::err_generic(
+            "--install can't be used with this executable because it doesn't include the Bun command line. Run bun instead",
+            (),
+        );
+        Global::exit(1);
+    }
+}
+
 /// Says for `--inspect` and its kin what `lokma run` says. The start of a compiled program hands these options to nobody.
 pub(crate) fn refuse_debugger(asked: &bun_options_types::context::Debugger) {
     use bun_jsc::debugger::{Debugger, Wait};

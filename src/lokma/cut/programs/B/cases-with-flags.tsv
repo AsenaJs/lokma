@@ -19,3 +19,4 @@ worker-preload-from-data	b94.ts	-	41	error	P2	./b67.ts
 worker-options-ahead-of-time	b96.js	-	33	red:same	P2	--aot
 settings-that-install	b74.ts	forced.ts	-	red:error	P3	--compile-autoload-bunfig
 names-that-both-files-map	b97.js	mapped.ts	39	red:same	P3	--compile-autoload-tsconfig --compile-autoload-package-json
+installer-from-outside	b93.ts	installs.ts	-	red:error	P3	--compile-exec-argv=--no-warnings

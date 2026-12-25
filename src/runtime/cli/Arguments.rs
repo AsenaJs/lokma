@@ -1717,6 +1717,7 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
                 Global::exit(1);
             }
         }
+        super::lokma_start::refuse_installer(ctx.debug.global_cache);
 
         if let Some(script) = args.option(b"--print") {
             ctx.runtime_options.eval.script = script;

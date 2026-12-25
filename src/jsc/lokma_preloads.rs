@@ -13,6 +13,6 @@ pub(crate) fn are_there() -> bool {
 /// What `new Worker` throws where they are not.
 pub(crate) fn left_out() -> String {
     String::static_(
-        "preload of a Worker was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=q:preload",
+        "preload of a Worker was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=q:preload and with the file as another entry point",
     )
 }
