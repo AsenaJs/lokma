@@ -78,19 +78,19 @@ check "--revision" 0 "^$number(\\+[0-9a-f]+)?\$" "$work/lokma" --revision
 check "the version of Bun under the name bun" 0 '^1\.[0-9]+\.[0-9]+' "$work/bun" --version
 check "process.versions" 0 "^$number 1\\." "$work/lokma" -p 'process.versions.lokma + " " + process.versions.bun'
 
-check "upgrade says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade
-never "upgrade names no install command" 'npm (install|i) ' 'does not update itself' "$work/lokma" upgrade
-never "upgrade --help names no install command" 'npm (install|i) ' 'does not update itself' "$work/lokma" upgrade --help
+check "upgrade says how" 1 'npm install -g @asenajs/lokma@latest' "$work/lokma" upgrade
+never "upgrade names our package alone" '(npm|pnpm|yarn|bun) +(install|add|i) +(-g +)?lokma([@ ]|$)' 'npm install -g @asenajs/lokma@latest' "$work/lokma" upgrade
+never "upgrade --help names our package alone" '(npm|pnpm|yarn|bun) +(install|add|i) +(-g +)?lokma([@ ]|$)' 'npm install -g @asenajs/lokma@latest' "$work/lokma" upgrade --help
 check "upgrade with a package names update" 1 'Use `lokma update react` instead' "$work/lokma" upgrade react
 check "upgrade with a package speaks of Lokma" 1 'updates Lokma itself, and does not take package names' "$work/lokma" upgrade react
 check "upgrade keeps the name of a package" 1 'Use `lokma update --dev bun` instead' "$work/lokma" upgrade --dev bun
 check "upgrade with an empty argument" 1 'Use `lokma update ` instead' "$work/lokma" upgrade ""
 check "upgrade with a file" 1 'Use `lokma update ./hello.ts` instead' "$work/lokma" upgrade ./hello.ts
-check "upgrade --canary says where new versions are" 1 'not published at npm yet' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade --canary
-check "upgrade with BUN_OPTIONS" 1 'not published at npm yet' env BUN_OPTIONS=--no-install HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade
-check "a flag in front of upgrade" 1 'not published at npm yet' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade
+check "upgrade --canary says how" 1 'npm install -g @asenajs/lokma@latest' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade --canary
+check "upgrade with BUN_OPTIONS" 1 'npm install -g @asenajs/lokma@latest' env BUN_OPTIONS=--no-install HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" upgrade
+check "a flag in front of upgrade" 1 'npm install -g @asenajs/lokma@latest' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade
 check "a flag in front of upgrade with a package" 1 'Use `lokma update react` instead' env HTTPS_PROXY=http://127.0.0.1:9 "$work/lokma" --smol upgrade react
-check "upgrade --stable says where new versions are" 1 'not published at npm yet' "$work/lokma" upgrade --stable
+check "upgrade --stable says how" 1 'npm install -g @asenajs/lokma@latest' "$work/lokma" upgrade --stable
 check "discord" 1 'AsenaJs/lokma/issues' "$work/lokma" discord
 check "completions" 1 'no completions' "$work/lokma" completions
 
