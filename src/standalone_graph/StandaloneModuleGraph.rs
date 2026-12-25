@@ -1236,7 +1236,9 @@ bitflags::bitflags! {
         const HAS_ENTRY_SOURCES             = 1 << 18;
         /// The build was not told what to cut, so an error about a part that is missing names `--no-trim`.
         const TRIMMED_BY_ITSELF             = 1 << 19;
-        // _padding: u12
+        /// The record of `lokma_own_sources.rs` is there.
+        const HAS_OWN_SOURCES               = 1 << 20;
+        // _padding: u11
     }
 }
 
@@ -1806,6 +1808,7 @@ pub(crate) fn to_bytes(
     let mut has_entry_point = false;
     let mut string_builder = bun_core::StringBuilder::default();
     let mut module_count: usize = 0;
+    let own_sources = crate::lokma_own_sources::count(&mut string_builder, output_files, flags);
     for output_file in output_files {
         crate::lokma_entry_sources::count(&mut string_builder, output_file, flags);
         // `module.name` is formatted through `BStr`, which expands each invalid UTF-8 byte to 3 bytes.
@@ -2283,6 +2286,7 @@ pub(crate) fn to_bytes(
     flags |= crate::lokma_entry_sources::append(
         &mut string_builder,
         names.zip(module_files.iter().copied()),
+        &own_sources,
         flags,
     );
     let compile_exec_argv_ptr = string_builder.append_count_z(compile_exec_argv);

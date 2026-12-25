@@ -6,8 +6,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use bun_core::{Global, Output, WTFStringImplExt as _};
 use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSValue};
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
+use bun_standalone_graph::lokma_own_sources::{self, Fork};
 
 use crate::bake::is_allowed_host_header;
+use crate::generated_bindgen::node_util_binding::ForkInExecutable;
 use crate::server::server_config::AllowedHosts;
 
 static READS_OPTIONS: AtomicBool = AtomicBool::new(false);
@@ -131,7 +133,7 @@ extern "C" fn lokma_command_line_use() {
 
 /// Ends an executable that is started with `BUN_BE_BUN=1` and whose runtime was cut, so that it cannot be `bun`, and one
 /// that runs only what was compiled into it, with the words of an executable that Bun compiled ahead of time: that one
-/// still prints its version. A `fork()` of a file that it does not hold ends here too. Where a build has removed the command
+/// still prints its version. Where a build has removed the command
 /// line, the guards of it say the same, and wait for no reader of the error.
 pub(crate) fn refuse_to_be_bun_without_command_line() {
     let flags = bun_standalone_graph::Graph::flags_of_executable().unwrap_or_default();
@@ -217,6 +219,80 @@ pub(crate) fn runs_only_compiled_code() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__wasTrimmedByItself() -> bool {
     has_flag(StandaloneFlags::TRIMMED_BY_ITSELF)
+}
+
+/// How `fork()` goes on with `path` as seen from this process, which names no module of the executable and no file that
+/// it starts from disk. `None`: the executable is started again, as Node.js does it. A path that nothing can run starts
+/// the executable all the same, and `end_refused_fork` ends that child. `is_bun`: the child needs `BUN_BE_BUN=1` for a
+/// module of the program.
+pub(crate) fn fork_of_unfound_path(
+    graph: &bun_standalone_graph::Graph,
+    path: &[u8],
+    given_path: &[u8],
+    is_absolute: bool,
+    runs_from_disk: bool,
+    is_bun: bool,
+) -> Option<ForkInExecutable> {
+    let as_bun = || {
+        Some(ForkInExecutable {
+            own_module: None,
+            script_on_disk: None,
+            needs_be_bun: true,
+        })
+    };
+    if graph.compiled_program.is_some() {
+        return as_bun();
+    }
+    let recorded = match bun_sys::getcwd_alloc() {
+        Ok(directory) => {
+            let absolute = bun_paths::Path::resolve(&[directory.as_bytes(), path]);
+            lokma_own_sources::recorded(&absolute)
+        }
+        Err(_) => lokma_own_sources::recorded(path),
+    };
+    let runs_only_compiled_code = runs_only_compiled_code();
+    let word = match lokma_own_sources::choose(
+        recorded,
+        is_absolute,
+        runs_from_disk,
+        runs_only_compiled_code,
+    ) {
+        Fork::ProgramAgain => return None,
+        Fork::AsBun => return as_bun(),
+        Fork::Module(module) => [b"--bun-fork=", module].concat(),
+        Fork::Refused => [lokma_own_sources::REFUSED_FORK, given_path].concat(),
+    };
+    Some(ForkInExecutable {
+        own_module: Some(vec![bun_core::String::clone_utf8(&word)]),
+        script_on_disk: None,
+        needs_be_bun: is_bun,
+    })
+}
+
+/// Ends a child that `fork()` started for a path that nothing can run, and says why. Nothing of the program has run, and
+/// none of the options that are in the executable or in `BUN_OPTIONS` has been read. The parent sees the exit code 1, as
+/// Node.js gives it for a file that does not exist.
+pub(crate) fn end_refused_fork(graph: &bun_standalone_graph::Graph) {
+    let words = bun_core::argv();
+    let Some(path) = lokma_own_sources::refused_fork(
+        words.iter(),
+        bun_core::bun_options_argc(),
+        bun_core::env_var::NODE_CHANNEL_FD.get().is_some(),
+    ) else {
+        return;
+    };
+    let how_to_run_it = match graph
+        .flags
+        .contains(StandaloneFlags::RUNS_ONLY_COMPILED_CODE)
+    {
+        true => "",
+        false => ", or build with --no-trim and without --sealed to run it from disk",
+    };
+    Output::err_generic(
+        "Cannot fork '{}': it isn't in this executable, which can't run a file from disk. Pass the file to the build as another entry point{}",
+        (bstr::BStr::new(path), how_to_run_it),
+    );
+    Global::exit(1);
 }
 
 /// Whether this executable was built with `--no-compile-function-source`.

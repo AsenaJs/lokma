@@ -62,6 +62,13 @@ bool Lokma__wasTrimmedByItself(void)
     return trimmed_by_itself;
 }
 
+static uint8_t code_from_disk_needs;
+
+uint8_t Lokma__whatCodeFromDiskNeeds(void)
+{
+    return code_from_disk_needs;
+}
+
 static uint16_t last_code;
 
 LkValue Bun__createErrorWithCode(JSContext *context, uint16_t code, const BunString *message)
@@ -556,9 +563,14 @@ static void says_that_a_module_is_not_in_the_executable(void)
     static const uint16_t wide[] = { '/', 0x11f };
     BunString string = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)((uintptr_t)wide | LK_SLICE_UTF16), 2 } };
     CHECK(answers("result.message.startsWith(\"Cannot load '/\\u011f': it isn't\")", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
-    value_that_keeps = "build:transpiler";
+    CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/a/b.js")));
+    code_from_disk_needs = 1;
     CHECK(answers("result.message.endsWith('build with --keep=build:transpiler to load code from disk.')", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
-    value_that_keeps = NULL;
+    code_from_disk_needs = 2;
+    CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/a/b.js")));
+    code_from_disk_needs = 3;
+    CHECK(answers("result.message.endsWith('build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.')", not_compiled_in("/a/b.js")));
+    code_from_disk_needs = 0;
     code_generation_is_strict = true;
     CHECK(answers("result === 'no code from strings'", not_compiled_in("/a/b.js")));
     CHECK(answers("result.message.includes('Import it by name')", not_compiled_in("left-pad")));
