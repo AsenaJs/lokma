@@ -1051,19 +1051,27 @@ static VmRuntime *vm_current_cycle(JSRuntime *rt)
     return vm;
 }
 
-/// Collects the young objects only. False if that is not possible before the first full collection, or if it is the turn of a
-/// full one, which also finds old garbage.
-static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
+/// Collects the young objects only, no matter whose turn it is. False if that is not possible, as before the first full collection.
+static bool vm_run_young(JSRuntime *rt, VmRuntime *vm)
 {
-    if (rt->young_threshold == SIZE_MAX || rt->gc_phase != JS_GC_PHASE_NONE || vm->small_collections >= VM_SMALL_COLLECTIONS)
+    if (rt->young_threshold == SIZE_MAX || rt->gc_phase != JS_GC_PHASE_NONE)
         return false;
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
     js_collect_young(rt);
     lk_scope_close(runtime, mark);
+    vm->used_at_collection = vm_used(rt);
+    return true;
+}
+
+/// Collects the young objects only. False if that is not possible before the first full collection, or if it is the turn of a
+/// full one, which also finds old garbage.
+static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
+{
+    if (vm->small_collections >= VM_SMALL_COLLECTIONS || !vm_run_young(rt, vm))
+        return false;
     vm->small_collections++;
     vm->extra = 0;
-    vm->used_at_collection = vm_used(rt);
     return true;
 }
 
@@ -1198,7 +1206,9 @@ size_t lk_vm_used_at_collection(JSRuntime *rt)
 }
 
 /// A request without `full` gets a collection of the young objects. Where that is not possible, one that the garbage collection
-/// timer asks for waits until the heap has grown by a quarter.
+/// timer asks for waits until the heap has grown by a quarter. Until then the timer gets one more of the young objects each time, which counts
+/// for nothing: a program that is quiet may have left something open in a cycle, a transaction for example. Before the first full collection there are
+/// none of the young objects, so the timer brings that one, once, while the heap is small. An executable that has asked for a larger first cycle keeps it.
 void JSC__VM__collectAsync(JSRuntime *rt, bool full)
 {
     VmRuntime *vm = vm_current_cycle(rt);
@@ -1206,6 +1216,8 @@ void JSC__VM__collectAsync(JSRuntime *rt, bool full)
         return;
     size_t used = vm_used(rt) + (vm->extra >> vm->patience);
     if (full || lk_script_is_running(rt) || used > vm->used_after_collection + vm->allowance / 2)
+        vm_collect(rt);
+    else if (!vm_option_keeps_garbage && !vm_run_young(rt, vm) && vm->allowance <= VM_CYCLE_MINIMUM)
         vm_collect(rt);
 }
 

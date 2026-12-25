@@ -314,13 +314,13 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     if (!arguments)
         return JS_EXCEPTION;
     for (int i = 0; i < argc; i++)
-        arguments[i] = lk_peek(argv[i]);
+        arguments[i] = lk_peek_object(argv[i]);
     bool constructing = flags & JS_CALL_FLAG_CONSTRUCTOR;
     LkCallFrame frame = {
         .ctx = realm,
-        .callee = lk_peek(callee),
-        .this_value = constructing ? LK_UNDEFINED : lk_peek(this_val),
-        .new_target = constructing ? lk_peek(this_val) : LK_UNDEFINED,
+        .callee = lk_peek_object(callee),
+        .this_value = constructing ? LK_UNDEFINED : lk_peek_object(this_val),
+        .new_target = constructing ? lk_peek_object(this_val) : LK_UNDEFINED,
         .argc = argc,
         .argv = arguments,
     };
@@ -332,8 +332,15 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     LkValue returned = function(realm, &frame);
     if (unlikely(lk_sampler))
         lk_sampler(realm, true);
-    JSValue result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
-    lk_pool_drain(runtime, mark);
+    JSValue result;
+    if (likely(runtime->length > mark && runtime->pool[runtime->length - 1] == returned)) {
+        runtime->length--;
+        result = lk_decode(returned);
+    } else {
+        result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
+    }
+    if (runtime->length > mark)
+        lk_pool_drain(runtime, mark);
     if (unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
     realm->rt->current_stack_frame = stack_frame.prev_frame;

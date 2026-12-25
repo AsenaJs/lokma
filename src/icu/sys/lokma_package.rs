@@ -212,6 +212,19 @@ pub fn is_language_removed(language: &[u8]) -> bool {
     found.and_then(|index| all.get(index)).is_some_and(|(_, offset)| *offset == 0)
 }
 
+/// Returns the languages table and the table of the items that all languages share.
+pub fn tables() -> (*const u8, *const u8) {
+    (&raw const lokma_icu_languages, &raw const lokma_icu_shared)
+}
+
+/// Returns whether ICU has data of the language, wherever they are now.
+///
+/// The records of the languages table are a code, padded with zeros, and the offset to the table of the language.
+pub fn has_language(code: [u8; 4]) -> bool {
+    let all = unsafe { records::<([u8; 4], i32)>(&raw const lokma_icu_languages) };
+    all.binary_search_by_key(&code, |language| language.0).is_ok()
+}
+
 /// Returns whether the item was left out of the executable. Returns `None` if there is no such item.
 pub(crate) fn is_removed(name: &[u8]) -> Option<bool> {
     match locate(name) {

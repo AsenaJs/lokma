@@ -338,6 +338,12 @@ static inline JSValue lk_decode(LkValue v)
     abort();
 }
 
+/// As lk_peek(), for what is nearly always an object.
+static inline LkValue lk_peek_object(JSValueConst v)
+{
+    return __builtin_expect(!!(JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT), 1) ? (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_OBJECT : lk_peek(v);
+}
+
 static inline JSValue lk_dup(LkValue v)
 {
     return JS_DupValueRT(NULL, lk_decode(v));
