@@ -1090,7 +1090,7 @@ static void error_shown_position_of(JSContext *ctx, const ErrorFrame *frame, int
         *line = js_find_call_start(ctx, error_code_of(frame->function), frame->pc, column);
 }
 
-bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column)
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, const JSFunctionBytecode **code, int *line, int *column)
 {
     JSObject *object = error_object(error);
     ErrorTrace *trace = error_trace_of(ctx->rt, error_trace_of_throw(ctx->rt, error));
@@ -1098,7 +1098,7 @@ bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *funct
         trace = error_trace_of(ctx->rt, object->u.object_data);
     if (!trace || !trace->count)
         return false;
-    *function = trace->frames[0].function;
+    *code = error_code_of(trace->frames[0].function);
     error_position_of(ctx, &trace->frames[0], line, column);
     return true;
 }

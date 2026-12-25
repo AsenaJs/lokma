@@ -505,8 +505,10 @@ JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message
 LkValue lk_exception_value(LkValue v);
 /// The async context in which an exception was thrown, `LK_EMPTY` if `v` is not one that was pending.
 LkValue lk_exception_async_context(LkValue v);
-/// The function that threw `error`, which has just been taken, and the place in it, counted from 1 and not remapped. The place
-/// is 0 in native code. False if nobody noted it. The function is borrowed.
-bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column);
+struct JSFunctionBytecode;
+/// The code of the function that threw `error`, which has just been taken, and the place in it, counted from 1 and not remapped. In
+/// native code there is none, and the place is 0. The code and not the function, because a callback inside of a loop has no function
+/// object. False if nobody noted it. The code is borrowed.
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, const struct JSFunctionBytecode **code, int *line, int *column);
 
 #endif

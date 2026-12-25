@@ -974,6 +974,27 @@ static void module_imports_with_an_own_queue(void)
     IS("var e = failure(() => source('a b', { context: c })); e.stack === 'SyntaxError: ' + e.message", "true");
 }
 
+/// A callback inside of a loop of the engine has no function object, only code. An error from it gets the place in front of its stack all the same.
+static void errors_out_of_loops(void)
+{
+    js("globalThis.looping = (body, rounds) => { const c = createContext({ bad: -1, rounds });"
+       "const error = failure(() => runInContext(`'use strict';\\nfunction each(list) {\\n  return ${body};\\n}\\nfor (let i = 0; i < rounds; i++) each([1, 2, 3]);\\nbad = 2;\\neach([1, 2, 3]);`, c, { filename: 'loop.js' }));"
+       "globalThis.each = runInContext('each', c); return top(error, 5) }");
+    static const char *const bodies[] = { "list.map(x => { if (x === bad) throw new Error(1); return x + 1 })", "list.reduce((sum, x) => { if (x === bad) throw new Error(1); return sum + x }, 0)", "list.map(x => x === bad ? undefined.a : x)" };
+    for (int i = 0; i < countof(bodies); i++) {
+        char code[512];
+        snprintf(code, sizeof(code), "var few = looping('%s', 0), many = looping('%s', 2000); 0", bodies[i], bodies[i]);
+        js(code);
+        IS("few.split('|')[0]", "loop.js:3");
+        IS("many === few ? 'the same' : many", "the same");
+#ifdef LOKMA_JIT
+        const JSFunctionBytecode *each = JS_GetFunctionBytecode(lk_decode(js("each")));
+        CHECK(each && each->second && t2_has_loop(each->second));
+#endif
+    }
+    js("delete globalThis.looping; delete globalThis.each; few = many = undefined");
+}
+
 static void garbage(void)
 {
     Bun__NodeVM__setNewContextsHaveGC(true);
@@ -990,6 +1011,6 @@ RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_tex
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
-    { "imports with an own queue", imports_with_an_own_queue }, { "errors without frames", errors_without_frames },
+    { "imports with an own queue", imports_with_an_own_queue }, { "errors without frames", errors_without_frames }, { "errors out of loops", errors_out_of_loops },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
     { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })
