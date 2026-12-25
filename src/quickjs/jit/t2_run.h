@@ -281,6 +281,11 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
     bool opens = t2_close_looks(rt, !only_prototypes);
 
     rt->t2_uses_prototypes = false;
+    if (!only_prototypes)
+        rt->t2_hides_lost -= min_int(rt->t2_hides_lost, T2_HIDES_FORGIVEN);
+    else if (rt->t2_hides)
+        rt->t2_hides_lost++;
+    rt->t2_hides = false;
     for (int i = 0; rt->t2_lookups && i < T2_LOOKUPS; i++)
         if (rt->t2_lookups[i].shape && (!only_prototypes || rt->t2_lookups[i].holder))
             t2_empty_known(rt, &rt->t2_lookups[i]);
@@ -583,6 +588,33 @@ static int t2_write_known(JSContext *ctx, JSObject *p, void *key, JSValue value,
     return 0;
 }
 
+/// Whether nobody has a say in it when an object with these prototypes gets a new property: none of them has the name, or the first one that
+/// has it holds a plain value that can be written. That one is hidden then.
+static bool t2_may_hide(JSObject *prototype, JSAtom atom, bool *hides)
+{
+    *hides = false;
+    for (JSObject *p = prototype; p; p = p->shape->proto) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, p, atom);
+        if (prs) {
+            *hides = true;
+            return (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE;
+        }
+        if (!t2_passes_names(p))
+            return false;
+    }
+    return true;
+}
+
+/// Whether the way of a name that hides one of a prototype is worth remembering. Only if add_property() makes a new layout for it and keeps that, because it
+/// has come this way before: then it costs nothing more to hold the old one. An object that exists once, or has very many names, grows in place. And not
+/// while prototypes change again and again: each change throws such ways away.
+static bool t2_remembers_hiding(JSRuntime *rt, const JSShape *shape, JSAtom atom, int flags)
+{
+    uint32_t hash = shape_hash(rt, shape->hash, atom, flags);
+    return rt->t2_hides_lost < T2_MOST_HIDES_LOST && shape->prop_count < JS_KEPT_SHAPE_PROPERTIES && rt->keeps_shapes && rt->seen_shapes[hash % JS_KEPT_SHAPES] == hash;
+}
+
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
 /// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes. It asks once: for both if nobody counts the
 /// one before it, else the copy is made anyway or the next shape is there, and that one is asked for by itself.
@@ -592,14 +624,13 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
-    bool pays = false;
+    bool hides = false, pays = false;
 
     if (T2_TAG(object) == JS_TAG_OBJECT && name) {
-        JSObject *p = JS_VALUE_GET_OBJ(object), *holder;
+        JSObject *p = JS_VALUE_GET_OBJ(object);
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, p, atom);
-        uint32_t offset, index;
-        bool is_absent;
+        uint32_t index;
         if (prs) {
             if (kind == T2_WRITE && (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE) {
                 if (unlikely(p->is_prototype) && js_is_iteration_name(atom))
@@ -611,7 +642,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
             }
         } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
-                   && (kind == T2_DEFINE || (!t2_find(p, atom, &holder, &offset, &is_absent) && is_absent))) {
+                   && (kind == T2_DEFINE || (t2_may_hide(p->shape->proto, atom, &hides) && (!hides || t2_remembers_hiding(rt, p->shape, atom, JS_PROP_C_W_E))))) {
             pays = t2_has_price(rt, p->shape);
             if (!pays || t2_can_pay(rt, 2 * p->shape->prop_count)) {
                 old = js_dup_shape(p->shape);
@@ -630,6 +661,7 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                 t2_counts(rt, next);
             }
             t2_keep_write(rt, ic, old, key, next, 0, atom);
+            rt->t2_hides |= hides;
         }
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
