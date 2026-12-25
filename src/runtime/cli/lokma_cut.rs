@@ -168,13 +168,13 @@ fn make_runtime(
             }
             if let Some(argv) = &options.compile_exec_argv {
                 let argv = super::startup_options::split_option_words(argv);
-                if let Some(option) = super::startup_options::option_that_runs_other_code(&argv) {
+                if let Some(option) = super::startup_options::option_that_no_cut_takes(&argv) {
                     let option = bstr::BStr::new(&option);
                     if variable.is_some() {
-                        return Err(format!("{option} in --compile-exec-argv runs code that the build does not see"));
+                        return Err(format!("{option} in --compile-exec-argv needs the whole runtime"));
                     }
                     bun_core::note!(
-                        "{} in --compile-exec-argv runs code that the build does not see, so the executable is only trimmed",
+                        "{} in --compile-exec-argv needs the whole runtime, so the executable is only trimmed",
                         option
                     );
                     Output::flush();

@@ -394,14 +394,19 @@ fn find_unusable_option(
     find_options_with_obstacle(words, obstacle_to, false).next()
 }
 
-/// The first option of `words` that runs code which no build has compiled, such as `--preload` and `--hot`. For a build that
-/// writes these options into the executable: a runtime of its own would refuse them at each start.
-pub(crate) fn option_that_runs_other_code(words: &[Vec<u8>]) -> Option<Box<[u8]>> {
+/// The first option of `words` that no cut runtime takes: one that runs code which no build has compiled, such as `--preload`
+/// and `--hot`, or that is a part of the command line, such as `--install`. For a build that writes these options into the
+/// executable: a runtime of its own would refuse them at each start.
+pub(crate) fn option_that_no_cut_takes(words: &[Vec<u8>]) -> Option<Box<[u8]>> {
     let words: Vec<&[u8]> = words.iter().map(|word| &word[..]).collect();
-    let needs_code = |requirement| {
-        (requirement == RuntimeRequirement::RuntimeCode).then_some(Obstacle::FeatureRemoved)
+    let is_refused_by_a_cut = |requirement| match requirement {
+        RuntimeRequirement::RuntimeCode => Some(Obstacle::RunsOnlyCompiledCode),
+        RuntimeRequirement::Feature(Feature::Install | Feature::Tools) => {
+            Some(Obstacle::NoCommandLine)
+        }
+        _ => None,
     };
-    match find_unusable_option(&words, needs_code)?.origin {
+    match find_unusable_option(&words, is_refused_by_a_cut)?.origin {
         OptionOrigin::Flag(label) => Some(label),
         _ => None,
     }

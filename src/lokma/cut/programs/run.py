@@ -15,7 +15,7 @@ standard output and exit code:
                 command line", `ERR_FEATURE_REMOVED` or `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in
                 what it prints of one that it caught
     ends        the same, but the program could not catch it: native code came to the part and ended it with 134
-    refused     the build ends because the program needs the command line of Bun, or runs code that the build does not see;
+    refused     the build ends because the program needs the command line of Bun, or has an option built in that needs the whole runtime;
                 right only where the table says so. Without `--mark` the program gets the whole runtime
     differs     anything else
 
@@ -62,7 +62,7 @@ LIMITS = (
 NO_DATABASE = {"DATABASE_URL": "postgres://u:p@127.0.0.1:1/d", "REDIS_URL": "redis://127.0.0.1:1"}
 ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY)\w*URL")
 FOLDER_PREFIX = "lokma-cut-"
-REFUSALS = ("which needs the command line of Bun", "runs code that the build does not see")
+REFUSALS = ("which needs the command line of Bun", "in --compile-exec-argv needs the whole runtime")
 MINIFIED = {("B", "module-by-computed-name"): "same", ("D", "inspect"): "differs"}
 EXPECTED = ("same", "error", "ends", "refused", "red:same", "red:error")
 ENDED_BY_CUT = 134
