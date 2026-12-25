@@ -44,6 +44,9 @@ pub(crate) fn plan_trimming(
         // Nobody asked: a Bun that can't be cut is copied whole.
         Ok(Err(TrimError::Unsupported(_))) if !request.is_enabled() => Ok(None),
         Ok(Err(error)) => Err(CompileFailure::Trim(error)),
-        Ok(Ok(plan)) => Ok(Some(plan)),
+        Ok(Ok(mut plan)) => {
+            crate::cli::lokma_compile::keep_languages_only(request, &mut plan).map_err(CompileFailure::Trim)?;
+            Ok(Some(plan))
+        }
     }
 }
