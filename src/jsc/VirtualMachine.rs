@@ -3278,7 +3278,8 @@ impl VirtualMachine {
             let _ = (self.event_loop()).wait_for_entry_point(jsc::AnyPromise(promise));
         }
 
-        Ok(self.pending_internal_promise().unwrap_or(promise))
+        let promise = self.pending_internal_promise().unwrap_or(promise);
+        Ok(crate::lokma_server::refuse_what_nobody_serves(self, promise)?)
     }
 }
 
@@ -5125,7 +5126,7 @@ impl VirtualMachine {
                 return Err(crate::CrateError::WorkerTerminated);
             }
         }
-        Ok(promise)
+        Ok(crate::lokma_server::refuse_what_nobody_serves(self, promise)?)
     }
 
     /// Waits for `pending_internal_promise` to settle. If it never can, replaces it with a rejected promise and returns that.

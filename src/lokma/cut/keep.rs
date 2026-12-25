@@ -15,6 +15,26 @@ const PREFIXES: [&[u8]; 13] = [
     b"build:",
 ];
 
+const SERVES: &[u8] = b"build:serves";
+
+/// What the text of `bun:main` names, which hands the default export of an entry point to `Bun.serve`. That text is no file of
+/// the program.
+pub fn served() -> Vec<Vec<u8>> {
+    let words = [
+        SERVES,
+        b"g:Bun",
+        b"p:Bun.serve",
+        b"g:console",
+        b"p:console.debug",
+        b"g:reportError",
+        b"w:development",
+        b"w:hostname",
+        b"w:port",
+        b"w:protocol",
+    ];
+    words.map(<[u8]>::to_vec).into()
+}
+
 /// The words for a value of `--keep`: a word of the conditions as it stands there (`p:Bun.serve`), or a name as a program
 /// writes it (`node:fs`, `fetch`, `Bun.serve`), which counts as every use that the name can have. `w:readUInt*` is every
 /// member whose name begins so. `None` if nothing that can
@@ -26,6 +46,9 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
     if let Some(tag) = name.strip_prefix(languages::PREFIX) {
         return languages_to_keep(rules, tag);
+    }
+    if name == SERVES {
+        return Some(served());
     }
     if PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
         let word = name.to_vec();

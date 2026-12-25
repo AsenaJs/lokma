@@ -12,6 +12,7 @@ quickjs/glue/intl_format.c	options	useGrouping	the options of a format of `Intl`
 quickjs/glue/intl_object.c	ours	DurationFormat	`Intl`, whose constructors are made in the same file
 quickjs/glue/lint_plugins.c	gone	WeakSet	the plugins of `bun lint`
 quickjs/glue/misc.c	asked	of	the brand of a class of our streams
+quickjs/glue/module.c	any	app default fetch stop	the default export of the entry point, which `bun:main` would ask for the same names
 quickjs/glue/module.c	asked	dlopen env process	module objects, which are made in this file, `import.meta`, the attributes of an import, and `process`
 quickjs/glue/module.c	ours	__esModule contents exports filename loader module.exports path paths require type	module objects, their fields, and the attributes of an import
 quickjs/glue/module_graph.c	asked	dispose prototype	the options of `Bun.ModuleGraph`, and its prototype, made in this file

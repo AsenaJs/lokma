@@ -394,6 +394,19 @@ fn find_unusable_option(
     find_options_with_obstacle(words, obstacle_to, false).next()
 }
 
+/// The first option of `words` that runs code which no build has compiled, such as `--preload` and `--hot`. For a build that
+/// writes these options into the executable: a runtime of its own would refuse them at each start.
+pub(crate) fn option_that_runs_other_code(words: &[Vec<u8>]) -> Option<Box<[u8]>> {
+    let words: Vec<&[u8]> = words.iter().map(|word| &word[..]).collect();
+    let needs_code = |requirement| {
+        (requirement == RuntimeRequirement::RuntimeCode).then_some(Obstacle::FeatureRemoved)
+    };
+    match find_unusable_option(&words, needs_code)?.origin {
+        OptionOrigin::Flag(label) => Some(label),
+        _ => None,
+    }
+}
+
 fn find_ignored_options(
     words: &[&[u8]],
     obstacle_to: impl Fn(RuntimeRequirement) -> Option<Obstacle>,

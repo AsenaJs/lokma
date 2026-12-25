@@ -167,7 +167,20 @@ fn make_runtime(
                 })?);
             }
             if let Some(argv) = &options.compile_exec_argv {
-                words.add_run_options(&super::startup_options::split_option_words(argv));
+                let argv = super::startup_options::split_option_words(argv);
+                if let Some(option) = super::startup_options::option_that_runs_other_code(&argv) {
+                    let option = bstr::BStr::new(&option);
+                    if variable.is_some() {
+                        return Err(format!("{option} in --compile-exec-argv runs code that the build does not see"));
+                    }
+                    bun_core::note!(
+                        "{} in --compile-exec-argv runs code that the build does not see, so the executable is only trimmed",
+                        option
+                    );
+                    Output::flush();
+                    return Ok(None);
+                }
+                words.add_run_options(&argv);
             }
             let needs = match words.finish() {
                 Ok(needs) => needs,
@@ -439,21 +452,9 @@ fn add_file(
     if !is_run {
         return None;
     }
-    let serves = file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice());
+    let serves = file.output_kind == OutputKind::EntryPoint && may_serve(file);
     if serves {
-        let served = [
-            &b"build:serves"[..],
-            b"g:Bun",
-            b"p:Bun.serve",
-            b"g:console",
-            b"p:console.debug",
-            b"g:reportError",
-            b"w:development",
-            b"w:hostname",
-            b"w:port",
-            b"w:protocol",
-        ];
-        words.keep(served.map(<[u8]>::to_vec).into());
+        words.keep(lokma_cut::served());
         if is_commonjs(file.value.as_slice()) {
             words.note(UNREAD_OPTIONS, b"Bun.serve");
         }
@@ -486,23 +487,27 @@ fn is_commonjs(text: &[u8]) -> bool {
     strings::contains(&text[..text.len().min(64)], b"@bun-cjs")
 }
 
-/// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
-/// CommonJS bundle names `exports` once, so a second time means that something is exported.
-fn may_serve(text: &[u8]) -> bool {
-    let (mut exports, mut export, mut named) = (0_usize, false, false);
+/// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`.
+///
+/// A file in the format of CommonJS may always: its object is in `require.cache`, in `require.main` and in `module`, and any code
+/// can write to it there under a name that no text has.
+fn may_serve(file: &OutputFile) -> bool {
+    let text = file.value.as_slice();
+    if is_commonjs(text) {
+        return true;
+    }
+    if bun_bundler::lokma_entries::exports_nothing(&file.src_path) {
+        return false;
+    }
+    let (mut export, mut named) = (false, false);
     for word in identifiers(text) {
         match word {
-            b"exports" => exports += 1,
             b"export" => export = true,
             b"default" | b"then" => named = true,
             _ => {}
         }
     }
-    if is_commonjs(text) {
-        exports > 1
-    } else {
-        export && named
-    }
+    export && named
 }
 
 /// What [`note_use`] writes to: the words, and the file whose uses are read.

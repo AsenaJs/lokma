@@ -1,6 +1,7 @@
 #include "../bake.h"
 #include "../builtins.h"
 #include "../compiled.h"
+#include "../left_out.h"
 #include "../module.h"
 #include "../module_live.h"
 #include "../module_mock.h"
@@ -5170,6 +5171,55 @@ LkValue lk_module_namespace_of(JSContext *ctx, JSValueConst key)
         JS_ThrowTypeError(ctx, "Module \"%s\" is not in the module registry", name);
     JS_FreeCString(ctx, name);
     return LK_EMPTY;
+}
+
+/// Whether `value` is what `isServerConfig` in the text of `bun:main` takes (`src/bundler/entry_points.rs`).
+static int module_is_server(JSContext *ctx, JSValueConst value)
+{
+    if (!JS_IsObject(value) || JS_VALUE_GET_OBJ(value) == JS_VALUE_GET_OBJ(ctx->global_obj))
+        return false;
+    JSValue fetch = JS_GetPropertyStr(ctx, value, "fetch");
+    if (JS_IsException(fetch))
+        return -1;
+    bool serves = JS_IsFunction(ctx, fetch);
+    JS_FreeValue(ctx, fetch);
+    if (!serves) {
+        JSValue app = JS_GetPropertyStr(ctx, value, "app");
+        if (JS_IsException(app))
+            return -1;
+        serves = !JS_IsUndefined(app) && !JS_IsNull(app);
+        JS_FreeValue(ctx, app);
+    }
+    if (!serves)
+        return false;
+    JSValue stop = JS_GetPropertyStr(ctx, value, "stop");
+    if (JS_IsException(stop))
+        return -1;
+    serves = !JS_IsFunction(ctx, stop);
+    JS_FreeValue(ctx, stop);
+    return serves;
+}
+
+/// Whether an error is pending because the module `key` exports a server and the program was cut without what serves it.
+bool Lokma__throwIfEntryServes(JSContext *ctx, const BunString *key)
+{
+    JSValue name = lk_from_bun(ctx, key);
+    if (JS_IsException(name))
+        return true;
+    LkValue namespace = lk_module_namespace_of(ctx, name);
+    JS_FreeValue(ctx, name);
+    if (namespace == LK_EMPTY) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return false;
+    }
+    JSValue exported = JS_GetPropertyStr(ctx, lk_decode(namespace), "default");
+    if (JS_IsException(exported))
+        return true;
+    int serves = module_is_server(ctx, exported);
+    JS_FreeValue(ctx, exported);
+    if (serves > 0)
+        lk_throw_left_out(ctx, "Bun.serve", 9, "build:serves");
+    return serves != 0;
 }
 
 static bool module_entry_is_evaluated(ModuleEntry *entry)
