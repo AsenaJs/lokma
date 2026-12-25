@@ -1,6 +1,5 @@
-const part = "st";
-const name = "bun:te" + [part][0];
-const ways = [() => import(name), () => require(name), () => process.getBuiltinModule(name), () => Bun["je" + [part][0]]];
+const [name, member] = JSON.parse('["bun:te\\u0073t","je\\u0073t"]');
+const ways = [() => import(name), () => require(name), () => process.getBuiltinModule(name), () => Bun[member]];
 for (const take of ways)
   try {
     console.log(typeof (await take()));

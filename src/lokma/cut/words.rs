@@ -109,6 +109,14 @@ const OPENS_CHANNEL: [&[u8]; 3] = [
 pub(crate) const TAKES_HANDLES: &[u8] = b"process.channel.handle";
 /// What the reader reports for `process.on(name, ...)` with a name that it does not know: it can be `message`.
 const LISTENS_TO_ANY: &[u8] = b"p:process.anyEvent";
+/// What has the transpiler, which can load a macro for a file that it reads: `MacroEntryPoint::generate` in
+/// `src/bundler/entry_points.rs` writes a text for it, and no file of the program has the names in there.
+const TRANSPILES: [&[u8]; 4] = [
+    b"build:transpiler",
+    b"p:Bun.Transpiler",
+    b"p:Bun.build",
+    b"p:Bun.plugin",
+];
 /// The events that make a child process open the channel to its parent.
 const CHANNEL_EVENTS: [&[u8]; 3] = [b"message", b"disconnect", b"internalMessage"];
 
@@ -119,7 +127,8 @@ impl Words {
     }
 
     /// Every name in the code of a file. One as short as `h2` or `s3` is also what a minifier calls a variable, so it counts
-    /// as what the program asks for only behind a dot, or in a text or a key ([`Words::add_short_names`]).
+    /// as what the program asks for only behind a dot, or in a text or a key ([`Words::add_short_names`]), or if the reader
+    /// has followed it to its holder: `const { s3 } = Bun`.
     pub fn add_names(&mut self, code: &[u8]) {
         let (mut names, mut members) = (FxHashSet::default(), FxHashSet::default());
         for name in identifiers(code) {
@@ -301,6 +310,12 @@ impl Words {
         } else if hears_children {
             self.add(b"p:", TAKES_HANDLES);
             self.words.push(HANDLES_OF_CHILDREN.to_vec());
+        }
+        if self.has_one_of(&TRANSPILES) {
+            self.add(b"g:", b"Bun");
+            self.add(b"g:", b"console");
+            self.add(b"p:", b"Bun.registerMacro");
+            self.add(b"p:", b"console.error");
         }
         if self.has_one_of(&[b"w:upgradeTLS"]) {
             self.add(b"q:", b"tls");
@@ -519,6 +534,9 @@ impl Words {
         if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
             self.add_member(first, member);
+            if is_short(member) {
+                self.add(b"q:", member);
+            }
         }
         if path == TAKES_HANDLES {
             self.add(b"p:", path);
@@ -857,6 +875,21 @@ mod tests {
         };
         assert!(gives_reason(&[b"Bun.spawn"]));
         assert!(!gives_reason(&[b"Bun.spawn", b"process.send"]));
+    }
+
+    #[test]
+    fn a_short_member_counts_in_every_spelling() {
+        assert!(says(&words(&[(PATH, "Bun.s3")]), "q:s3"));
+        assert!(says(&words(&[(PATH, "Bun.s3.list")]), "q:s3"));
+        assert!(!says(&words(&[(PATH, "Bun.serve")]), "q:serve"));
+    }
+
+    #[test]
+    fn a_transpiler_brings_what_the_text_of_a_macro_names() {
+        for used in ["Bun.Transpiler", "Bun.plugin"] {
+            assert!(says(&words(&[(PATH, used)]), "p:Bun.registerMacro"), "{used}");
+        }
+        assert!(!says(&words(&[(PATH, "Bun.serve")]), "p:Bun.registerMacro"));
     }
 
     #[test]

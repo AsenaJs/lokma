@@ -105,3 +105,9 @@ child-with-a-pipe-named-ipc	u11.ts	starts.js	97	same	-
 server-from-a-child-by-a-pipe-of-its-own	u12.ts	starts.js	97	red:same	P2
 add-on-from-a-host-that-is-not-ascii	u13.js	-	89	red:same	P2
 certificate-for-half-a-channel	u14.js	certifies.js	-	red:same	P2
+bucket-by-import	u15.js	buckets.js	103	red:same	P1
+bucket-out-of-bun	u16.js	buckets.js	103	red:same	P1
+bucket-by-another-name	u17.js	buckets.js	87	red:same	P1
+bucket-that-is-written	u18.js	buckets.js	103	red:same	P1
+bucket-by-a-writer	u19.js	buckets.js	103	red:same	P1
+date-of-toml-without-files-of-zones	u20.js	places.js	64	red:same	P2
