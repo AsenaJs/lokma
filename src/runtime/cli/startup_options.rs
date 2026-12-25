@@ -138,7 +138,7 @@ impl UnusableOption {
         }
         let reason: &[u8] = match self.obstacle {
             Obstacle::FeatureRemoved if bun_removable_features::is_cut() => {
-                b" because the feature it needs was left out of this executable"
+                b" because the feature it needs was left out of this executable. To keep it, build with --no-trim and without --sealed"
             }
             Obstacle::FeatureRemoved => b" because --trim removed the feature it needs",
             Obstacle::NoCommandLine => b" because it doesn't include the Bun command line. Run bun instead",
@@ -520,10 +520,12 @@ fn obstacle_in_this_executable(requirement: RuntimeRequirement) -> Option<Obstac
 }
 
 /// For what a `bunfig.toml` loads. A program with a runtime of its own never has all of Bun, and a file that it loads gets an
-/// error for a part that is missing. So what runs the file is enough.
+/// error for a part that is missing. So what runs the file is enough. It has no package manager either, and the cut does not
+/// mark that.
 fn obstacle_to_bunfig(requirement: RuntimeRequirement) -> Option<Obstacle> {
     let is_enough = |requirement: RuntimeRequirement| match requirement {
         RuntimeRequirement::RuntimeCode if is_cut() => can_run_uncompiled_code(),
+        RuntimeRequirement::Feature(Feature::Install) if is_cut() => false,
         _ => requirement.is_available(),
     };
     find_obstacle(requirement, build_of_this_executable(), is_enough)

@@ -17,3 +17,4 @@ resolve-ahead-of-time	b27.ts	-	43	red:same	P2	--aot
 preconnect-from-outside	b93.ts	preconnects.ts	87	error	P3	--compile-exec-argv=--no-warnings
 worker-preload-from-data	b94.ts	-	41	error	P2	./b67.ts
 worker-options-ahead-of-time	b96.js	-	33	red:same	P2	--aot
+settings-that-install	b74.ts	forced.ts	-	red:error	P3	--compile-autoload-bunfig

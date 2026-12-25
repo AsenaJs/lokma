@@ -11,8 +11,9 @@ standard output and exit code:
     same        both alike, and the built program names no limit as it fails
     error       the built program names a limit and the stock `bun` does not, and it ends with another code than 0 or
                 its output is not that of the stock `bun`; a limit is named by "was left out of this executable",
-                "--trim removed the feature it needs", "it isn't in this executable", `ERR_FEATURE_REMOVED` or
-                `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in what it prints of one that it caught
+                "--trim removed the feature it needs", "it isn't in this executable", "it doesn't include the Bun
+                command line", `ERR_FEATURE_REMOVED` or `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in
+                what it prints of one that it caught
     ends        the same, but the program could not catch it: native code came to the part and ended it with 134
     refused     the build ends because the program needs the command line of Bun; right only where the table says so
     differs     anything else
@@ -53,6 +54,7 @@ LIMITS = (
     "was left out of this executable",
     "--trim removed the feature it needs",
     "it isn't in this executable",
+    "it doesn't include the Bun command line",
     "ERR_FEATURE_REMOVED",
     "ERR_MODULE_NOT_FOUND",
 )
