@@ -11,7 +11,9 @@
 
 _Lokma_ is Turkish for a bite, and for the little ball of fried dough above.
 
-> **Status, 23 December 2026: in development, no release yet.** The runtime is on the new engine: 93 % of the 165,305 cases of Bun's test suite pass, and 98 % of those that the stock Bun passes on the same machine. Applications written with [AsenaJS](https://github.com/AsenaJs) run, also as one file. Making that file small has begun.
+> **Lokma is experimental and is not ready for production.** Try it with `npm install -g @asenajs/lokma`. See the [npm package](https://www.npmjs.com/package/@asenajs/lokma) for supported platforms.
+>
+> On 23 December 2026, Lokma passed 93% of the 165,305 cases in Bun's test suite and 98% of the cases that stock Bun passed on the same machine.
 
 ## Why Lokma
 
