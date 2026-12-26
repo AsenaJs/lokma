@@ -417,6 +417,8 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 #define JS_PROP_NORMAL         (0 << 4)
 #define JS_PROP_GETSET         (1 << 4)
 #define JS_PROP_VARREF         (2 << 4) /* used internally */
+/// The value is made when somebody asks for it first. That does not say whose it is: an ordinary object of a script can have such a property too, one
+/// that waits for a method to be bound. js_is_made_by_host() tells.
 #define JS_PROP_AUTOINIT       (3 << 4) /* used internally */
 
 /* flags for JS_DefineProperty */

@@ -483,8 +483,16 @@ static bool property_is_clonable(JSContext *ctx, const JSObject *p)
     return !property_features(ctx, p);
 }
 
-static JSShape *property_pin(JSContext *ctx, JSShape *sh)
+/// The shape of an object for others to share, which stands in the table then. One without deleted names goes there under the hash of its names, and the
+/// object takes an equal one that is there already: many objects that were changed alike share one again and do not fill one place of the table.
+static JSShape *property_pin(JSContext *ctx, JSObject *p)
 {
+    JSShape *sh = js_shape_to_share(JS_GetRuntime(ctx), p);
+
+    if (!sh->is_hashed && !sh->deleted_prop_count) {
+        js_shape_comes_back(JS_GetRuntime(ctx), p);
+        return p->shape;
+    }
     if (!sh->is_hashed) {
         sh->is_hashed = true;
         js_shape_hash_link(JS_GetRuntime(ctx), sh);
@@ -514,11 +522,12 @@ static JSValue property_from_shape(JSContext *ctx, JSShape *sh, const JSObject *
 
 static LkValue property_template(JSContext *ctx, JSShape *sh)
 {
-    return lk_own(ctx, property_from_shape(ctx, property_pin(ctx, sh), NULL));
+    return lk_own(ctx, property_from_shape(ctx, sh, NULL));
 }
 
 /// `putDirect`: an own data property, whatever was there, also on an object that is not extensible.
-/// The length of an array is out of its reach, as in the C++: nothing changes and no code runs.
+/// The length of an array is out of its reach, as in the C++: nothing changes and no code runs. Not for `name` and `length` of a function of a script:
+/// properties may wait for it to be bound with those that it has (js_make_all_bound).
 static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst value, int flags)
 {
     if (JS_VALUE_GET_TAG(object) != JS_TAG_OBJECT) {
@@ -1497,7 +1506,8 @@ double JSC__JSValue__getLengthIfPropertyExistsInternal(LkValue value, JSContext 
 /// its shape with them, so the engine copies the shape before it changes an object that has it.
 LkValue JSC__JSFinalObject__structure(LkValue object)
 {
-    return property_template(property_context(), js_shape_to_share(lk_thread_runtime->rt, property_object(object)));
+    JSContext *ctx = property_context();
+    return property_template(ctx, property_pin(ctx, property_object(object)));
 }
 
 static uint32_t property_structure_place(const PropertyStructure *structures, uint32_t capacity, const JSShape *sh)
@@ -1678,7 +1688,7 @@ LkValue JSC__JSFinalObject__shape(LkValue object)
 {
     JSContext *ctx = property_context();
     JSObject *p = property_object(object);
-    return property_is_clonable(ctx, p) ? property_template(ctx, js_shape_to_share(ctx->rt, p)) : LK_EMPTY;
+    return property_is_clonable(ctx, p) ? property_template(ctx, property_pin(ctx, p)) : LK_EMPTY;
 }
 
 /// quickjs has no dictionary mode: every number of properties can share a shape.
@@ -1733,7 +1743,7 @@ LkValue JSC__Structure__createWithPermanentProperties(JSContext *ctx, LkValue pr
     JSValue object = property_object_of_names(ctx, lk_decode(prototype), names->ptr, names->len, NULL,
         JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
     if (!JS_IsException(object))
-        property_pin(ctx, JS_VALUE_GET_OBJ(object)->shape);
+        property_pin(ctx, JS_VALUE_GET_OBJ(object));
     return lk_own(ctx, object);
 }
 
@@ -1741,7 +1751,7 @@ LkValue JSC__Structure__createDictionary(JSContext *ctx, const PropertyImpls *na
 {
     JSValue object = property_object_of_names(ctx, ctx->class_proto[JS_CLASS_OBJECT], names->ptr, names->len, NULL, JS_PROP_C_W_E);
     if (!JS_IsException(object))
-        property_pin(ctx, JS_VALUE_GET_OBJ(object)->shape);
+        property_pin(ctx, JS_VALUE_GET_OBJ(object));
     return lk_own(ctx, object);
 }
 
@@ -1886,7 +1896,7 @@ LkValue JSC__JSFinalObject__shapeForCopy(LkValue source, JSContext *ctx)
     JSObject *p = property_object(source);
     if (!property_is_clonable(ctx, p) || p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))
         return LK_EMPTY;
-    return property_template(ctx, js_shape_to_share(ctx->rt, p));
+    return property_template(ctx, property_pin(ctx, p));
 }
 
 LkValue JSC__JSFinalObject__tryCopy(LkValue source, JSContext *ctx, LkValue shape)

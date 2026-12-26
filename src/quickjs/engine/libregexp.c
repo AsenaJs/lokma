@@ -2602,6 +2602,313 @@ static void *lre_bytecode_realloc(void *opaque, void *ptr, size_t size)
     }
 }
 
+static bool is_line_terminator(uint32_t c)
+{
+    return (c == '\n' || c == '\r' || c == CP_LS || c == CP_PS);
+}
+
+#define small_code __attribute__((minsize))
+
+static small_code uint32_t lre_op_size(const uint8_t *op)
+{
+    uint32_t size = reopcode_info[*op].size;
+    if (*op >= REOP_range && *op <= REOP_range32_i)
+        size += get_u16(op + 1) * (*op >= REOP_range32 ? 8 : 4);
+    else if (*op >= REOP_back_reference && *op <= REOP_backward_back_reference_i)
+        size += get_u16(op + 1) * 2;
+    return size;
+}
+
+static inline bool lre_takes_a_letter(const uint8_t *op)
+{
+    return (*op >= REOP_char && *op <= REOP_not_space) || (*op >= REOP_range && *op <= REOP_range32_i);
+}
+
+static inline bool lre_folds(const uint8_t *op)
+{
+    return *op == REOP_char_i || *op == REOP_char32_i || *op == REOP_range_i || *op == REOP_range32_i;
+}
+
+/// The set of a step that is written as intervals in rising order: the one with this number, or false behind the last.
+static no_inline small_code bool lre_interval(const uint8_t *op, uint32_t number, uint32_t *low, uint32_t *high)
+{
+    if (*op < REOP_range) {
+        *low = *high = *op >= REOP_char32 ? get_u32(op + 1) : get_u16(op + 1);
+        return number == 0;
+    }
+    if (number >= get_u16(op + 1))
+        return false;
+    if (*op >= REOP_range32) {
+        *low = get_u32(op + 3 + 8 * number);
+        *high = get_u32(op + 7 + 8 * number);
+    } else {
+        *low = get_u16(op + 3 + 4 * number);
+        *high = get_u16(op + 5 + 4 * number);
+        if (*high == 0xffff)
+            *high = UINT32_MAX;
+    }
+    return true;
+}
+
+/// Letters that follow each other in the order of their numbers, of which a step takes all or none: an interval of its set, or a gap between two.
+typedef struct { uint32_t low, high; bool taken; } LREStretch;
+
+/// The stretch in which a letter above 255 lies. The letter is folded already if the step wants that. A set of letters of 16 bits that ends with 0xffff
+/// takes all above it too.
+static no_inline LREStretch lre_stretch(const uint8_t *op, uint32_t c)
+{
+    uint32_t above = 0, below = UINT32_MAX;
+    if (*op >= REOP_range) {
+        const bool is_long = *op >= REOP_range32;
+        for (uint32_t first = 0, behind = get_u16(op + 1); first < behind;) {
+            const uint32_t middle = (first + behind) / 2;
+            const uint8_t *at = op + 3 + middle * (is_long ? 8 : 4);
+            const uint32_t from = is_long ? get_u32(at) : get_u16(at), to = is_long ? get_u32(at + 4) : get_u16(at + 2);
+            if (c < from) {
+                behind = middle;
+                below = from - 1;
+            } else if (c > to && (is_long || to != 0xffff)) {
+                first = middle + 1;
+                above = to + 1;
+            } else {
+                return (LREStretch){ from, !is_long && to == 0xffff ? UINT32_MAX : to, true };
+            }
+        }
+        return (LREStretch){ above, below, false };
+    }
+    if (*op < REOP_dot) {
+        const uint32_t letter = *op >= REOP_char32 ? get_u32(op + 1) : get_u16(op + 1);
+        return c == letter ? (LREStretch){ letter, letter, true } : c < letter ? (LREStretch){ 0, letter - 1, false } : (LREStretch){ letter + 1, UINT32_MAX, false };
+    }
+    if (*op == REOP_any)
+        return (LREStretch){ 0, UINT32_MAX, true };
+    static const uint16_t ends_of_lines[] = { CP_LS, CP_PS + 1 };
+    const uint16_t *pairs = *op == REOP_dot ? ends_of_lines : char_range_s + 7;
+    const int count = *op == REOP_dot ? 2 : countof(char_range_s) - 7;
+    for (int i = 0; i < count; i += 2) {
+        if (c < pairs[i]) {
+            below = pairs[i] - 1;
+            break;
+        }
+        if (c < pairs[i + 1])
+            return (LREStretch){ pairs[i], pairs[i + 1] - 1, *op == REOP_space };
+        above = pairs[i + 1];
+    }
+    return (LREStretch){ above, below, *op != REOP_space };
+}
+
+/// Whether a step takes this letter.
+static no_inline small_code bool lre_takes(const uint8_t *op, uint32_t c, bool is_unicode)
+{
+    if (*op >= REOP_dot && *op <= REOP_not_space)
+        return *op == REOP_dot ? !is_line_terminator(c) : *op == REOP_any || lre_is_space(c) == (*op == REOP_space);
+    if (lre_folds(op))
+        c = lre_canonicalize(c, is_unicode);
+    return lre_stretch(op, c).taken;
+}
+
+/// Behind the program: a bit for each of the first 256 letters, and for a loop where its set stands and what comes behind it. For the beginning of a match
+/// the second place says whether a letter above 255 can begin one, and the third whether none of the first 256 can.
+enum { LETTERS_SET = 32, LETTERS_BEHIND = 36 };
+
+/// What a step can take above 255: nothing, white space, all but that, ends of lines, all but those, or it is not known.
+enum { ABOVE_SPACE = 1, ABOVE_NO_SPACE = 2, ABOVE_LINE = 4, ABOVE_NO_LINE = 8, ABOVE_ANY = 16 };
+
+enum { NEXT_MOST = 256, NEXT_END = 32, NEXT_END_IF = 64, NEXT_UNKNOWN = 128 };
+
+/// Sets the bits of the letters from `low` to `high`, both below 256.
+static inline void lre_mark(uint8_t map[32], uint32_t low, uint32_t high)
+{
+    const uint32_t first = low >> 3, last = high >> 3;
+    const uint8_t from = 255 << (low & 7), to = 255 >> (7 - (high & 7));
+    if (first == last) {
+        map[first] |= from & to;
+        return;
+    }
+    map[first] |= from;
+    map[last] |= to;
+    for (uint32_t i = first + 1; i < last; i++)
+        map[i] = 255;
+}
+
+/// Gives both cases of a letter the bit of the one that a set is written with: 32 letters from `upper` on and the 32 behind them, of which `pairs` says which have a second case.
+static inline void lre_mark_pairs(uint8_t map[32], uint32_t upper, uint32_t pairs, bool is_lower)
+{
+    const uint32_t big = get_u32(map + upper / 8), small = get_u32(map + upper / 8 + 4), both = (is_lower ? small : big) & pairs;
+    put_u32(map + upper / 8, (big & ~pairs) | both);
+    put_u32(map + upper / 8 + 4, (small & ~pairs) | both);
+}
+
+/// Adds the first 256 letters that a step takes, and says what it can take above them. A set with `i` holds letters of one case, with `u` the small ones. Below 256 the other case is 32
+/// away. Only two letters fold to one above 255: U+00B5, and without `u` U+00FF. With `i` and no `u` no letter above 127 folds into one below, with `u` only two do: into `k` and `s`.
+static no_inline int lre_mark_letters(uint8_t map[32], const uint8_t *op, bool is_unicode)
+{
+    static const uint8_t spaces[] = { 10, 13, 9, 11, 12, 32, 160 };
+    const bool folds = lre_folds(op);
+    uint32_t low = 0, high = 0;
+    uint8_t part[32] = { 0 };
+    if (*op >= REOP_dot && *op <= REOP_not_space) {
+        for (int i = 0; i < (*op == REOP_any ? 0 : *op == REOP_dot ? 2 : 7); i++)
+            part[spaces[i] >> 3] |= 1 << (spaces[i] & 7);
+        for (int i = 0; i < 32; i++)
+            map[i] |= *op == REOP_space ? part[i] : ~part[i];
+        return *op == REOP_dot ? ABOVE_NO_LINE : *op == REOP_any ? ABOVE_ANY : *op == REOP_space ? ABOVE_SPACE : ABOVE_NO_SPACE;
+    }
+    const uint32_t count = *op < REOP_range ? 1 : get_u16(op + 1);
+    uint8_t *letters = folds ? part : map;
+    for (uint32_t i = 0; lre_interval(op, i, &low, &high) && low < 256; i++)
+        lre_mark(letters, low, min_uint32(high, 255));
+    if (count > 0)
+        lre_interval(op, count - 1, &low, &high);
+    if (!folds)
+        return high > 255 ? ABOVE_ANY : 0;
+    lre_mark_pairs(part, 'A' - 1, 0x07fffffe, is_unicode);
+    lre_mark_pairs(part, 0xc0, 0x7f7fffff, is_unicode);
+    part[0xb5 >> 3] &= ~(1 << (0xb5 & 7));
+    if (!is_unicode)
+        part[0xff >> 3] &= 0x7f;
+    if (high > 255) {
+        if (lre_takes(op, 0xb5, is_unicode))
+            part[0xb5 >> 3] |= 1 << (0xb5 & 7);
+        if (lre_takes(op, 0xff, is_unicode))
+            part[0xff >> 3] |= 0x80;
+    }
+    for (int i = 0; i < 32; i++)
+        map[i] |= part[i];
+    return high > 127 || (is_unicode && ((part['k' >> 3] >> ('k' & 7) & 1) || (part['s' >> 3] >> ('s' & 7) & 1))) ? ABOVE_ANY : 0;
+}
+
+/// The letters that can be taken next from here on, and whether the end can come before one: `NEXT_END` if nothing is asked on the way but the end of the text
+/// or line, `NEXT_END_IF` if something else is. A look ahead is passed over, which can only make the set larger.
+static no_inline small_code int lre_next_letters(const uint8_t *bc, uint32_t from, uint8_t map[32], uint32_t most, bool is_unicode)
+{
+    const uint32_t ASKED = 1u << 31;
+    uint32_t seen[NEXT_MOST], known = 1, highest = from;
+    int found = 0;
+    seen[0] = from;
+    for (uint32_t done = 0; done < known; done++) {
+        uint32_t asked = seen[done] & ASKED, at = seen[done] & ~ASKED, size, next[2], ways = 1;
+        const uint8_t *op = bc + at;
+        if (lre_takes_a_letter(op)) {
+            found |= lre_mark_letters(map, op, is_unicode);
+            continue;
+        }
+        size = lre_op_size(op);
+        next[0] = next[1] = at + size;
+        switch (*op) {
+        case REOP_split_goto_first: case REOP_split_next_first:
+        case REOP_loop:
+        case REOP_loop_split_goto_first: case REOP_loop_split_next_first: case REOP_loop_check_adv_split_goto_first: case REOP_loop_check_adv_split_next_first:
+            ways = 2;
+            next[1] += get_u32(op + size - 4);
+            break;
+        case REOP_lookahead: case REOP_negative_lookahead:
+            asked = ASKED;
+        case REOP_goto:
+            next[0] += get_u32(op + 1);
+            break;
+        case REOP_eat:
+            ways = 2;
+            next[0] = get_u32(bc + get_u32(op + 1) + LETTERS_SET);
+            next[1] = get_u32(bc + get_u32(op + 1) + LETTERS_BEHIND);
+            break;
+        case REOP_line_end_m:
+            map['\n' >> 3] |= 1 << ('\n' & 7) | 1 << ('\r' & 7);
+            found |= ABOVE_LINE;
+            break;
+        case REOP_line_end: case REOP_save_start: case REOP_save_end: case REOP_save_reset: case REOP_set_i32: case REOP_set_char_pos:
+            break;
+        case REOP_line_start: case REOP_line_start_m: case REOP_word_boundary: case REOP_word_boundary_i: case REOP_not_word_boundary: case REOP_not_word_boundary_i:
+        case REOP_check_advance:
+            asked = ASKED;
+            break;
+        case REOP_match: case REOP_lookahead_match: case REOP_negative_lookahead_match:
+            found |= asked ? NEXT_END_IF : NEXT_END;
+            continue;
+        default:
+            return NEXT_UNKNOWN;
+        }
+        while (ways--) {
+            const uint32_t to = next[ways] | asked;
+            uint32_t i = to > highest ? known : 0;
+            if (lre_takes_a_letter(bc + next[ways])) {
+                found |= lre_mark_letters(map, bc + next[ways], is_unicode);
+                continue;
+            }
+            while (i < known && seen[i] != to)
+                i++;
+            if (i == most)
+                return NEXT_UNKNOWN;
+            if (i == known)
+                seen[known++] = to;
+            highest = max_uint32(highest, to);
+        }
+    }
+    return found;
+}
+
+static no_inline small_code void lre_add_letters(REParseState *s, uint32_t from, int op, const uint8_t map[32], uint32_t set, uint32_t behind)
+{
+    uint32_t place = s->byte_code.size - RE_HEADER_LEN + 1;
+    re_emit_op(s, REOP_letters);
+    dbuf_put(&s->byte_code, map, 32);
+    dbuf_put_u32(&s->byte_code, set);
+    dbuf_put_u32(&s->byte_code, behind);
+    if (dbuf_error(&s->byte_code))
+        return;
+    s->byte_code.buf[RE_HEADER_LEN + from] = op;
+    put_u32(s->byte_code.buf + RE_HEADER_LEN + from + 1, place);
+}
+
+/// Two ways to do less. A loop over one set, `[^"]*` or `\d+`, leaves a place to come back to behind each letter. None of them can help if no letter of the set
+/// can come behind the loop: at such a place the next letter is one of the set, and what follows wants another one or the end of the text. So the loop runs to
+/// its end at once. And if a match has to begin with a letter, the letters with which it can are noted for the search.
+static no_inline small_code void lre_shorten(REParseState *s)
+{
+    static const uint8_t others[] = { [ABOVE_SPACE] = ABOVE_NO_SPACE, [ABOVE_NO_SPACE] = ABOVE_SPACE | ABOVE_LINE, [ABOVE_NO_LINE] = ABOVE_LINE };
+    const uint32_t length = s->byte_code.size - RE_HEADER_LEN;
+    for (uint32_t at = 0, loop; at < length && !dbuf_error(&s->byte_code);) {
+        const uint8_t *bc = s->byte_code.buf + RE_HEADER_LEN;
+        uint32_t set = at + 5, behind = at + 5, to;
+        uint8_t own[32] = { 0 }, next[32] = { 0 }, shared = 0;
+        loop = at;
+        at += lre_op_size(bc + at);
+        if (bc[loop] != REOP_split_next_first && bc[loop] != REOP_split_goto_first)
+            continue;
+        to = loop + 5 + get_u32(bc + loop + 1);
+        if (bc[loop] == REOP_split_next_first) {
+            uint32_t back = set + lre_op_size(bc + set);
+            if (!lre_takes_a_letter(bc + set) || bc[back] != REOP_goto || back + 5 + get_u32(bc + back + 1) != loop)
+                continue;
+            behind = to;
+        } else if (to < loop) {
+            set = to;
+            if (!lre_takes_a_letter(bc + set) || set + lre_op_size(bc + set) != loop)
+                continue;
+        } else {
+            continue;
+        }
+        int above = lre_mark_letters(own, bc + set, s->is_unicode), found = lre_next_letters(bc, behind, next, 32, s->is_unicode);
+        for (int i = 0; i < 32; i++) {
+            shared |= own[i] & next[i];
+            own[i] = ~own[i];
+        }
+        if (!shared && !(found & (NEXT_END_IF | NEXT_UNKNOWN)) && (!above || !(found & (NEXT_END - 1) & ~(above < ABOVE_ANY ? others[above] : 0))))
+            lre_add_letters(s, loop, REOP_eat, own, set, behind);
+    }
+    if (dbuf_error(&s->byte_code) || s->byte_code.buf[RE_HEADER_LEN] != REOP_split_goto_first)
+        return;
+    uint8_t map[32] = { 0 };
+    int found = lre_next_letters(s->byte_code.buf + RE_HEADER_LEN, 11, map, NEXT_MOST, s->is_unicode);
+    uint8_t all = found ? 255 : 0, any = 0;
+    for (int i = 0; i < 32; i++) {
+        all &= map[i];
+        any |= map[i];
+    }
+    if (found < NEXT_END && all != 255)
+        lre_add_letters(s, 0, REOP_search, map, found != 0, !any);
+}
+
 /* 'buf' must be a zero terminated UTF-8 string of length buf_len.
    Return NULL if error and allocate an error message in *perror_msg,
    otherwise the compiled bytecode and its length in plen.
@@ -2632,6 +2939,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
 
     dbuf_init2(&s->byte_code, opaque, lre_bytecode_realloc);
     dbuf_init2(&s->group_names, opaque, lre_realloc);
+    dbuf_claim(&s->byte_code, 96 + 2 * buf_len);
 
     dbuf_put_u16(&s->byte_code, re_flags); /* first element is the flags */
     dbuf_put_u16(&s->byte_code, 0); /* second element is the number of captures */
@@ -2678,6 +2986,12 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
         goto error;
     }
 
+    lre_shorten(s);
+    if (dbuf_error(&s->byte_code)) {
+        re_parse_out_of_memory(s);
+        goto error;
+    }
+
     put_u16(s->byte_code.buf + RE_HEADER_CAPTURE_COUNT, s->capture_count);
     s->byte_code.buf[RE_HEADER_REGISTER_COUNT] = register_count;
     put_u32(s->byte_code.buf + RE_HEADER_BYTECODE_LEN,
@@ -2701,11 +3015,6 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
     error_msg[0] = '\0';
     *plen = s->byte_code.size;
     return s->byte_code.buf;
-}
-
-static bool is_line_terminator(uint32_t c)
-{
-    return (c == '\n' || c == '\r' || c == CP_LS || c == CP_PS);
 }
 
 #define GET_CHAR(c, cptr, cbuf_end, cbuf_type)                          \
@@ -2821,6 +3130,10 @@ typedef struct {
     bool is_unicode;
     int interrupt_counter;
     void *opaque; /* used for stack overflow check */
+    const uint8_t *program;
+    /// The set of the last walk, which knows two of its stretches.
+    const uint8_t *walked;
+    LREStretch now, other;
 
     StackElem *stack_buf;
     size_t stack_size;
@@ -2858,6 +3171,119 @@ static no_inline int stack_realloc(REExecContext *s, size_t n)
     s->stack_size = new_size;
     s->stack_buf = new_stack;
     return 0;
+}
+
+static inline bool lre_in_map(const uint8_t *map, uint32_t c)
+{
+    uint64_t word;
+    memcpy(&word, map + (c >> 6) * 8, 8);
+    return word >> (c & 63) & 1;
+}
+
+/// The first letter of the map from here on, or the end. Asks for a stop as often as if each letter had been a step: NULL if there is one.
+static no_inline small_code const uint8_t *lre_find_letter(REExecContext *s, const uint8_t *map, bool others, const uint8_t *p)
+{
+    const uint8_t *end = s->cbuf_end;
+    const int wide = s->cbuf_type != 0;
+    while (p < end) {
+        const size_t letters = (size_t)(end - p) >> wide, most = max_int(s->interrupt_counter, 1);
+        const uint8_t *from = p, *until = letters > most ? p + (most << wide) : end;
+        if (!wide) {
+            for (; until - p >= 4; p += 4)
+                if (lre_in_map(map, p[0]) | lre_in_map(map, p[1]) | lre_in_map(map, p[2]) | lre_in_map(map, p[3]))
+                    break;
+            while (p < until && !lre_in_map(map, *p))
+                p++;
+        } else {
+            for (; p < until; p += 2) {
+                uint32_t c = *(const uint16_t *)p;
+                if (c > 255 ? others : lre_in_map(map, c))
+                    break;
+            }
+        }
+        s->interrupt_counter -= (int)((size_t)(p - from) >> wide);
+        if (p < until)
+            break;
+        if (s->interrupt_counter <= 0) {
+            s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+            if (lre_check_timeout(s->opaque))
+                return NULL;
+        }
+    }
+    return p;
+}
+
+/// Walks over the letters of a text of 16 bits as long as a set takes them, or with `takes` false as long as it does not. `letters` says for the first 256
+/// whether the walk ends there. Letters that follow each other mostly lie in the same one or two stretches of the set, so those are asked first, and the next
+/// walk with this set knows them too.
+static no_inline const uint8_t *lre_walk(REExecContext *s, const uint8_t *letters, const uint8_t *set, bool takes, const uint8_t *p)
+{
+    const uint8_t *end = s->cbuf_end;
+    const bool folds = lre_folds(set), is_unicode = s->is_unicode;
+    LREStretch now = s->now, other = s->other;
+    if (s->walked != set)
+        now = other = (LREStretch){ UINT32_MAX, UINT32_MAX, false };
+    uint32_t low = now.low, span = now.high - now.low;
+    bool taken = now.taken;
+    while (p < end) {
+        int left = max_int(s->interrupt_counter, 1);
+        const int most = left;
+        do {
+            const uint8_t *next = p;
+            uint32_t c;
+            GET_CHAR(c, next, end, s->cbuf_type);
+            if (c < 256) {
+                if (lre_in_map(letters, c))
+                    break;
+            } else {
+                if (folds)
+                    c = lre_canonicalize(c, is_unicode);
+                if (unlikely(c - low > span)) {
+                    now = c - other.low <= other.high - other.low ? other : lre_stretch(set, c);
+                    other = (LREStretch){ low, low + span, taken };
+                    low = now.low, span = now.high - now.low, taken = now.taken;
+                }
+                if (taken != takes)
+                    break;
+            }
+            p = next;
+        } while (--left > 0 && p < end);
+        s->interrupt_counter -= most - left;
+        if (left > 0)
+            break;
+        s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+        if (lre_check_timeout(s->opaque))
+            return NULL;
+    }
+    s->walked = set;
+    s->now = (LREStretch){ low, low + span, taken };
+    s->other = other;
+    return p;
+}
+
+/// One of the two stretches that the last walk with this set has left, if the letter lies in it. If not, `looks` has the set asked for it. Otherwise NULL.
+static inline const LREStretch *lre_remembered(REExecContext *s, const uint8_t *set, uint32_t c, bool looks)
+{
+    if (s->walked == set) {
+        if (likely(c - s->now.low <= s->now.high - s->now.low))
+            return &s->now;
+        if (c - s->other.low <= s->other.high - s->other.low)
+            return &s->other;
+    }
+    if (!looks)
+        return NULL;
+    s->other = s->walked == set ? s->now : (LREStretch){ UINT32_MAX, UINT32_MAX, false };
+    s->now = lre_stretch(set, c);
+    s->walked = set;
+    return &s->now;
+}
+
+/// A loop over one set takes letters as long as there are some. NULL is a stop, and `behind` says where the program goes on.
+static no_inline const uint8_t *lre_eat(REExecContext *s, const uint8_t *letters, const uint8_t *cptr)
+{
+    if (s->cbuf_type == 0)
+        return lre_find_letter(s, letters, false, cptr);
+    return lre_walk(s, letters, s->program + get_u32(letters + LETTERS_SET), true, cptr);
 }
 
 /* return 1 if match, 0 if not match or < 0 if error. */
@@ -3052,6 +3478,20 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
                 sp[2].bp.type = RE_EXEC_STATE_SPLIT;
                 sp += 3;
                 bp = sp;
+            }
+            break;
+        case REOP_eat:
+            {
+                const uint8_t *letters = s->program + get_u32(pc);
+                pc = s->program + get_u32(letters + LETTERS_BEHIND);
+                if (cptr >= cbuf_end)
+                    break;
+                const uint32_t first = cbuf_type == 0 ? *cptr : *(const uint16_t *)cptr;
+                if (first < 256 && lre_in_map(letters, first))
+                    break;
+                cptr = lre_eat(s, letters, cptr);
+                if (!cptr)
+                    return LRE_RET_TIMEOUT;
             }
             break;
         case REOP_lookahead:
@@ -3413,12 +3853,27 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
     }
 }
 
+static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque);
+
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
 int lre_exec(uint8_t **capture,
              const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,
              int cbuf_type, void *opaque)
+{
+    const uint8_t *bc = bc_buf + RE_HEADER_LEN, *body = bc + 14;
+    if (cbuf_type != 0 || (bc[0] != REOP_split_goto_first && bc[0] != REOP_search) || bc[11] != REOP_save_start || body[0] != REOP_char
+        || body[3] != REOP_save_end || get_u16(body + 4) != 0 || body[6] != REOP_match || lre_get_capture_count(bc_buf) != 1)
+        return lre_exec_usual(capture, bc_buf, cbuf, cindex, clen, cbuf_type, opaque);
+    uint32_t letter = get_u16(body + 1);
+    const uint8_t *found = letter > 255 || cindex >= clen ? NULL : memchr(cbuf + cindex, (int)letter, clen - cindex);
+    capture[0] = (uint8_t *)found;
+    capture[1] = found ? (uint8_t *)(found + 1) : NULL;
+    return found != NULL;
+}
+
+static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque)
 {
     REExecContext s_s, *s = &s_s;
     int re_flags, i, ret;
@@ -3434,6 +3889,8 @@ int lre_exec(uint8_t **capture,
         s->cbuf_type = 2;
     s->interrupt_counter = INTERRUPT_COUNTER_INIT;
     s->opaque = opaque;
+    s->program = bc_buf + RE_HEADER_LEN;
+    s->walked = NULL;
 
     s->stack_buf = s->static_stack_buf;
     s->stack_size = countof(s->static_stack_buf);
@@ -3453,7 +3910,7 @@ int lre_exec(uint8_t **capture,
     {
         const uint8_t *bc = bc_buf + RE_HEADER_LEN;
         if (!(re_flags & LRE_FLAG_STICKY) &&
-            bc[0] == REOP_split_goto_first &&
+            (bc[0] == REOP_split_goto_first || bc[0] == REOP_search) &&
             bc[11] == REOP_save_start) {
             const uint8_t *body = bc + 14;
             uint8_t op = body[0];
@@ -3468,14 +3925,6 @@ int lre_exec(uint8_t **capture,
                 uint32_t ch = get_u16(body + 1);
                 if (ch > 255 || cptr >= s->cbuf_end)
                     return 0;
-                if (body[3] == REOP_save_end && get_u16(body + 4) == 0 && body[6] == REOP_match) {
-                    const uint8_t *found = memchr(cptr, (int)ch, s->cbuf_end - cptr);
-                    if (!found)
-                        return 0;
-                    capture[0] = (uint8_t *)found;
-                    capture[1] = (uint8_t *)(found + 1);
-                    return 1;
-                }
                 const uint8_t *p = cptr;
                 bool tried = false;
                 for (;;) {
@@ -3499,46 +3948,53 @@ int lre_exec(uint8_t **capture,
                     }
                 }
             }
-            if (s->cbuf_type == 0 && op == REOP_range) {
-                uint32_t n = get_u16(body + 1);
-                uint64_t mask[4] = { 0, 0, 0, 0 };
-                for (uint32_t j = 0; j < n; j++) {
-                    uint32_t lo = get_u16(body + 3 + j * 4);
-                    uint32_t hi = get_u16(body + 3 + j * 4 + 2);
-                    if (lo > 255)
-                        break;
-                    if (hi > 255)
-                        hi = 255;
-                    uint32_t w0 = lo >> 6;
-                    uint32_t w1 = hi >> 6;
-                    if (w0 == w1) {
-                        mask[w0] |= (~0ULL >> (63 - (hi - lo))) << (lo & 63);
-                    } else {
-                        mask[w0] |= ~0ULL << (lo & 63);
-                        for (uint32_t w = w0 + 1; w < w1; w++)
-                            mask[w] = ~0ULL;
-                        mask[w1] |= ~0ULL >> (63 - (hi & 63));
-                    }
-                }
-                if ((mask[0] | mask[1] | mask[2] | mask[3]) == 0 || cptr >= s->cbuf_end)
+            if (bc[0] == REOP_search) {
+                const uint8_t *letters = bc + get_u32(bc + 1), *p = cptr, *begins = body;
+                const bool is_wide = s->cbuf_type != 0, others = letters[LETTERS_SET];
+                bool tried = false, is_one = lre_takes_a_letter(body);
+                if (!is_wide && letters[LETTERS_BEHIND])
                     return 0;
-                const uint8_t *after = body + 3 + 4 * n;
-                bool simple = (after[0] == REOP_save_end && get_u16(after + 1) == 0 && after[3] == REOP_match);
-                const uint8_t *p = cptr;
-                const uint8_t *end = s->cbuf_end;
-                bool tried = false;
+                while (*begins == REOP_save_start)
+                    begins += lre_op_size(begins);
+                const bool walks = is_wide && others && lre_takes_a_letter(begins), folds = walks && lre_folds(begins);
                 for (;;) {
-                    while (p < end) {
-                        uint8_t ch = *p;
-                        if (mask[ch >> 6] & (1ULL << (ch & 63)))
-                            break;
-                        p++;
-                    }
-                    if (p >= end)
+                    if (p >= s->cbuf_end)
                         goto done;
-                    if (simple) {
+                    uint32_t next = is_wide ? *(const uint16_t *)p : *p;
+                    bool is_sure = next < 256, is_there = is_sure ? lre_in_map(letters, next) : others && !walks;
+                    bool is_known = is_sure || !walks || tried;
+                    if (walks && !is_sure && !folds && (s->walked == begins || is_one)) {
+                        if (is_surrogate(next)) {
+                            const uint8_t *behind = p;
+                            GET_CHAR(next, behind, s->cbuf_end, s->cbuf_type);
+                        }
+                        const LREStretch *stretch = lre_remembered(s, begins, next, is_one);
+                        if (stretch) {
+                            is_sure = is_there = stretch->taken;
+                            is_known = true;
+                        }
+                    }
+                    if (!is_there && is_known) {
+                        p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, others, p);
+                        if (!p) {
+                            ret = LRE_RET_TIMEOUT;
+                            goto done;
+                        }
+                        if (p >= s->cbuf_end)
+                            goto done;
+                        is_sure = walks || !is_wide || *(const uint16_t *)p < 256;
+                    }
+                    if (is_one && is_sure) {
+                        const uint8_t *after = body + lre_op_size(body);
+                        is_one = after[0] == REOP_save_end && get_u16(after + 1) == 0 && after[3] == REOP_match;
+                    }
+                    if (is_one && is_sure) {
+                        const uint8_t *behind = p;
+                        uint32_t letter;
+                        GET_CHAR(letter, behind, s->cbuf_end, s->cbuf_type);
+                        (void)letter;
                         capture[0] = (uint8_t *)p;
-                        capture[1] = (uint8_t *)(p + 1);
+                        capture[1] = (uint8_t *)behind;
                         return 1;
                     }
                     if (tried && s->capture_count > 1) {
@@ -3549,7 +4005,9 @@ int lre_exec(uint8_t **capture,
                     if (ret != 0)
                         goto done;
                     tried = true;
-                    p++;
+                    uint32_t c;
+                    GET_CHAR(c, p, s->cbuf_end, s->cbuf_type);
+                    (void)c;
                     if (lre_poll_timeout(s)) {
                         ret = LRE_RET_TIMEOUT;
                         goto done;

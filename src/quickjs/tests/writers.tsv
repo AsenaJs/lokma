@@ -7,6 +7,7 @@ bytes	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has
 bytes	jit/t2_ops.h	get_var	1	reads
 bytes	jit/t2_ops.h	in	1	reads
 bytes	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
+bytes	jit/t2_run.h	t2_bind_late	1	because: only a hashed shape reaches the fast path and watched shapes are never hashed
 bytes	jit/t2_run.h	t2_found_at	1	reads
 bytes	jit/t2_run.h	t2_prototype_of	1	reads
 bytes	jit/t2_run.h	t2_write_known	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
@@ -23,9 +24,11 @@ layout	engine/quickjs.c	delete_property	2	tells
 layout	engine/quickjs.c	free_object	1	because: nobody has the object any more, an answer that rested on it would hold it
 layout	engine/quickjs.c	js_birth	1	new
 layout	engine/quickjs.c	js_end_object	1	because: nobody has the object any more, an answer that rested on it would hold it
+layout	engine/quickjs.c	js_make_bound	2	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
 layout	engine/quickjs.c	js_new_shape_nohash	1	new
 layout	engine/quickjs.c	js_shape_comes_back	1	because: the object gets an equal layout in place of its own, and a watched one does not come here (JS_CopyDataProperties)
 layout	engine/quickjs.c	js_shape_prepare_update	1	tells
+layout	engine/quickjs.c	js_shape_with_flags	1	new
 layout	engine/quickjs.c	js_update_property_flags	1	tells
 layout	glue/lint_plugins.c	lint_plugins_make_lazy	1	tells
 layout	glue/misc.c	Bun__JSValue__setPrototypeDirect	1	tells
@@ -38,6 +41,7 @@ layout	jit/t2_looks.h	t2_watch	1	because: the layout stays as it is, only the sh
 layout	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
 layout	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
 layout	jit/t2_run.h	t2_add_known	1	because: leads from a shape that `t2_keep_write()` has learned, which is never a watched one
+layout	jit/t2_run.h	t2_bind_late	1	because: only a hashed shape reaches the fast path and watched shapes are never hashed
 value	engine/quickjs.c	JS_AddBrand	2	tells
 value	engine/quickjs.c	JS_AutoInitProperty	2	tells
 value	engine/quickjs.c	JS_CallInternal	1	length
@@ -64,13 +68,15 @@ value	engine/quickjs.c	js_closure	2	new
 value	engine/quickjs.c	js_create_array	1	length
 value	engine/quickjs.c	js_create_resolving_functions	2	new
 value	engine/quickjs.c	js_function_bind	4	new
+value	engine/quickjs.c	js_make_bound	1	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
 value	engine/quickjs.c	js_new_array_of_values	1	new
 value	engine/quickjs.c	js_new_object_of_values	2	new
 value	engine/quickjs.c	js_regexp_constructor_internal	1	new
 value	engine/quickjs.c	js_regexp_exec	4	new
 value	engine/quickjs.c	js_regexp_match_plain	4	length
 value	engine/quickjs.c	js_regexp_place	2	length
-value	engine/quickjs.c	js_regexp_replace_plain	5	length
+value	engine/quickjs.c	js_regexp_replace_found	4	length
+value	engine/quickjs.c	js_regexp_replace_plain	1	length
 value	engine/quickjs.c	js_set_length64	1	length
 value	engine/quickjs.c	js_write_value	1	tells
 value	engine/quickjs.c	set_array_length	2	length

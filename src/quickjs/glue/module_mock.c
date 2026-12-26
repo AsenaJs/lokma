@@ -359,9 +359,8 @@ JSValue lk_module_mock_join(JSContext *ctx, JSValueConst from, JSValueConst spec
 static LkValue module_mock_caller(JSContext *ctx)
 {
     JSAtom name = JS_ATOM_NULL;
-    int level = 0;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame && name == JS_ATOM_NULL; frame = frame->prev_frame)
-        name = JS_GetScriptOrModuleName(ctx, level++);
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && name == JS_ATOM_NULL; js_walk_next(&walk))
+        name = walk.code ? JS_DupAtom(ctx, walk.code->filename) : JS_ATOM_NULL;
     if (name == JS_ATOM_NULL)
         return LK_UNDEFINED;
     size_t length;

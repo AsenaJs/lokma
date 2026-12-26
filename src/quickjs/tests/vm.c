@@ -1502,6 +1502,8 @@ static void the_heap_size_has_the_external_memory_once(void)
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue instance = JS_NewObjectClass(ctx, instance_class);
     measured_instance = JS_VALUE_GET_OBJ(instance);
+    LkInstance measured = { .wrapper = lk_peek(instance) };
+    list_add_tail(&measured.reporting, &lk_runtime_of(rt)->reporting);
     JS_SetPropertyStr(ctx, global, "instance", instance);
     JS_SetPropertyStr(ctx, global, "foreign", JS_NewArrayBuffer(ctx, foreign, sizeof(foreign), 0, NULL, NULL, false));
     JS_FreeValue(ctx, global);
@@ -1513,6 +1515,7 @@ static void the_heap_size_has_the_external_memory_once(void)
     CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
     CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
     measured_instance = NULL;
+    list_del(&measured.reporting);
     js("delete globalThis.ofEngine; delete globalThis.shared; delete globalThis.instance; delete globalThis.foreign");
     CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside);
 }
