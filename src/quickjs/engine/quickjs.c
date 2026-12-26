@@ -6427,6 +6427,8 @@ static JSValue js_linearize_string_rope(JSContext *ctx, JSValueConst rope)
         ret = js_dup(r->left);
         return ret;
     }
+    if (JS_VALUE_GET_TAG(r->left) == JS_TAG_STRING && JS_VALUE_GET_STRING(r->left)->len == 0 && JS_VALUE_GET_TAG(r->right) == JS_TAG_STRING)
+        return js_dup(r->right);
     if (string_buffer_init2(ctx, b, r->len, r->is_wide_char))
         goto fail;
     if (string_buffer_concat_value(b, rope))
@@ -55093,6 +55095,8 @@ exception:
 static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
 static bool js_regexp_has_plain_match(JSObject *p);
 
+static JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll);
+
 static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv,
                                  int is_replaceAll)
@@ -55103,6 +55107,11 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
         if (!JS_IsUninitialized(replaced))
             return replaced;
     }
+    return js_string_replace_usual(ctx, this_val, argc, argv, is_replaceAll);
+}
+
+static no_inline JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll)
+{
     // replace(rx, rep)
     JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
     JSValueConst args[6];
@@ -58086,63 +58095,80 @@ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
     return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
 }
 
-/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
-/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once. `lre_exec` begins to count
-/// anew each time, so the loop has to ask for itself whether to stop. When the result fails, the matching goes on without it:
-/// `RegExp` remembers the last match, as in the usual way. The buffer grows with the result, which can be far shorter than the text.
-static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
+/// Whether there is a `$` in a replacement. Most are a few letters long.
+static bool js_has_dollar(JSString *by)
 {
-    JSObject *p = JS_VALUE_GET_OBJ(rx);
-    uint8_t *capture[16];
-    StringBuffer b_s, *b = &b_s;
-    if (!js_regexp_is_untouched(ctx, p))
-        return JS_UNINITIALIZED;
+    if (by->is_wide_char || by->len > 8)
+        return string_indexof_char(by, '$', 0) >= 0;
+    for (uint32_t i = 0; i < by->len; i++)
+        if (str8(by)[i] == '$')
+            return true;
+    return false;
+}
+
+/// The rest of `js_regexp_replace_plain`, from the first match on. `lre_exec` begins to count anew each time, so the loop has to ask for itself
+/// whether to stop. When the result fails, the matching goes on without it: `RegExp` remembers the last match, as in the usual way. The buffer
+/// grows with the result, which can be far shorter than the text.
+static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst text, JSObject *p, JSString *with, uint8_t **capture)
+{
     const uint8_t *code = str8(p->u.regexp.bytecode);
-    int flags = lre_get_flags(code);
-    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
-    if ((flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || string_indexof_char(with, '$', 0) >= 0)
-        return JS_UNINITIALIZED;
-    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    StringBuffer b_s, *b = &b_s;
+    bool by_code_points = lre_get_flags(code) & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS);
     uint8_t *characters = str8(string);
     int shift = string->is_wide_char, copied = 0, rc;
-    int64_t from = 0;
-    p->prop[0].u.value = js_int32(0);
-    for (;;) {
-        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
-        if (rc != 1)
-            break;
+    string_buffer_init(ctx, b, max_int((capture[0] - characters) >> shift, min_int(string->len, 1024)));
+    do {
         int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
-        if (!found)
-            string_buffer_init(ctx, b, max_int(start, min_int(string->len, 1024)));
-        found = true;
         js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
         if (start >= copied) {
             string_buffer_concat(b, string, copied, start);
             string_buffer_concat(b, with, 0, with->len);
             copied = end;
         }
-        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        int64_t from = end > start ? end : string_advance_index(string, end, by_code_points);
         p->prop[0].u.value = js_int32(from);
         if (js_poll_interrupts(ctx)) {
             p->prop[0].u.value = js_int32(0);
             string_buffer_free(b);
             return JS_EXCEPTION;
         }
-    }
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+    } while (rc == 1);
     if (rc < 0) {
-        if (found)
-            string_buffer_free(b);
+        string_buffer_free(b);
         if (rc == LRE_RET_TIMEOUT)
             p->prop[0].u.value = js_int32(0);
         js_regexp_throw(ctx, rc);
         return JS_EXCEPTION;
     }
     p->prop[0].u.value = js_int32(0);
-    if (!found)
-        return js_dup(text);
     string_buffer_concat(b, string, copied, string->len);
     return string_buffer_end(b);
+}
+
+/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
+/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once.
+static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (!js_regexp_is_untouched(ctx, p))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
+    if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
+        return JS_UNINITIALIZED;
+    p->prop[0].u.value = js_int32(0);
+    int rc = lre_exec(capture, code, str8(string), 0, string->len, string->is_wide_char, ctx);
+    if (rc == 1)
+        return js_regexp_replace_found(ctx, text, p, with, capture);
+    if (unlikely(rc < 0)) {
+        js_regexp_throw(ctx, rc);
+        return JS_EXCEPTION;
+    }
+    return js_dup(text);
 }
 
 /// Where an expression matches, for those who throw the list of the match away. Only for an expression as it was born, whose `exec` is the

@@ -1543,6 +1543,18 @@ static void replace_leaves_out_only_what_nobody_sees(void)
     CHECK(holds("var method = RegExp.prototype.exec, used = method; RegExp.prototype.exec = function (text) { called++; return used.call(this, text) }; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
     CHECK(holds("RegExp.prototype.exec = used; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
     CHECK(replaces_plainly("'bench'", "/b/g", "'c'"));
+    CHECK(!replaces_plainly("'bench'", "/x/g", "'1234567$'") && !replaces_plainly("'bench'", "/x/g", "'12345678$'") && !replaces_plainly("'bench'", "/x/g", "'$'") && !replaces_plainly("'bench'", "/x/g", "'\\u20ac$'"));
+    CHECK(replaces_plainly("'bench'", "/x/g", "'12345678'") && replaces_plainly("'bench'", "/x/g", "'123456789'") && replaces_plainly("'bench'", "/x/g", "''"));
+    CHECK(holds("/[a-]*(?:\\b|$)/.exec('a-a-;')[0] === 'a-a' && /[a-]*(?:$|\\b)/.exec('a-a-;')[0] === 'a-a' && /[a-]*(?:$|(?=-))/.exec('a-a-;')[0] === 'a-a'"));
+    CHECK(holds("(() => { const pair = '\\u{1f600}', mixed = (pair + '\\u0436').repeat(20); return /.(?=x)/.exec(mixed + 'x')[0] === '\\u0436' && !/.(?=x)/.test(mixed) && /.(?=x)/u.exec(mixed + pair + 'x')[0] === pair"
+                " && /.(?=x)/.exec(mixed + pair + 'x')[0] === '\\ude00' && /[^\\u0436](?=x)/u.exec(mixed + 'x') === null && mixed.match(/[\\u0430-\\u044f]/gu).length === 20 && mixed.replace(/./gu, 'a') === 'a'.repeat(40)"
+                " && mixed.replace(/./g, 'a') === 'a'.repeat(60) && /.(?=x)/u.exec('\\ud83d'.repeat(9) + 'x')[0] === '\\ud83d' && (mixed + '\\u2028').match(/./gu).length === 40 && '\\u2028\\u2029\\u4e00'.search(/./) === 2; })()"));
+    CHECK(holds("'aXbX'.replace(/X/g, '[$&]') === 'a[X]b[X]' && 'aXbX'.replace(/X/g, '123456789$&') === 'a123456789Xb123456789X'"));
+    CHECK(holds("'X'.replace(/X/g, '') === '' && 'aX'.replace(/X/g, '-') === 'a-' && 'Xa'.replace(/X/g, '-') === '-a' && 'XX'.replace(/X/g, '--') === '----' && ''.replace(/X/g, '-') === ''"));
+    CHECK(holds("'a\\xffb'.replace(/\\xff/g, '-') === 'a-b' && 'a\\0b'.replace(/\\0/g, '-') === 'a-b' && 'ab'.replace(/\\u0162/g, '-') === 'ab' && '\\u0162b'.replace(/b/g, '-') === '\\u0162-'"));
+    CHECK(holds("(() => { const x = /X/y; x.lastIndex = 1; return x.test('aX') && !x.test('aX') && !/X/y.test('aX') && /X/y.exec('X').index === 0 })()"));
+    CHECK(holds("(() => { const x = /X/g, found = []; for (let m; (m = x.exec('XaXX')); ) found.push(m.index, m.length, x.lastIndex); return found.join() === '0,1,1,2,1,3,3,1,4' && x.lastIndex === 0 })()"));
+    CHECK(holds("(() => { const m = /X(?:(b)){0}/.exec('aXb'), n = /X/d.exec('aX'); return m.length === 2 && m[1] === undefined && m.index === 1 && n.indices[0].join() === '1,2' })()"));
     static const char *const getters[] = { "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
     for (size_t i = 0; i < countof(getters); i++) {
         give("getter", lk_own(ctx, JS_NewString(ctx, getters[i])));

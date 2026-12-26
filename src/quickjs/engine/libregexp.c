@@ -3261,6 +3261,23 @@ static no_inline const uint8_t *lre_walk(REExecContext *s, const uint8_t *letter
     return p;
 }
 
+/// One of the two stretches that the last walk with this set has left, if the letter lies in it. If not, `looks` has the set asked for it. Otherwise NULL.
+static inline const LREStretch *lre_remembered(REExecContext *s, const uint8_t *set, uint32_t c, bool looks)
+{
+    if (s->walked == set) {
+        if (likely(c - s->now.low <= s->now.high - s->now.low))
+            return &s->now;
+        if (c - s->other.low <= s->other.high - s->other.low)
+            return &s->other;
+    }
+    if (!looks)
+        return NULL;
+    s->other = s->walked == set ? s->now : (LREStretch){ UINT32_MAX, UINT32_MAX, false };
+    s->now = lre_stretch(set, c);
+    s->walked = set;
+    return &s->now;
+}
+
 /// A loop over one set takes letters as long as there are some. NULL is a stop, and `behind` says where the program goes on.
 static no_inline const uint8_t *lre_eat(REExecContext *s, const uint8_t *letters, const uint8_t *cptr)
 {
@@ -3836,12 +3853,27 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
     }
 }
 
+static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque);
+
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
 int lre_exec(uint8_t **capture,
              const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,
              int cbuf_type, void *opaque)
+{
+    const uint8_t *bc = bc_buf + RE_HEADER_LEN, *body = bc + 14;
+    if (cbuf_type != 0 || (bc[0] != REOP_split_goto_first && bc[0] != REOP_search) || bc[11] != REOP_save_start || body[0] != REOP_char
+        || body[3] != REOP_save_end || get_u16(body + 4) != 0 || body[6] != REOP_match || lre_get_capture_count(bc_buf) != 1)
+        return lre_exec_usual(capture, bc_buf, cbuf, cindex, clen, cbuf_type, opaque);
+    uint32_t letter = get_u16(body + 1);
+    const uint8_t *found = letter > 255 || cindex >= clen ? NULL : memchr(cbuf + cindex, (int)letter, clen - cindex);
+    capture[0] = (uint8_t *)found;
+    capture[1] = found ? (uint8_t *)(found + 1) : NULL;
+    return found != NULL;
+}
+
+static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque)
 {
     REExecContext s_s, *s = &s_s;
     int re_flags, i, ret;
@@ -3893,14 +3925,6 @@ int lre_exec(uint8_t **capture,
                 uint32_t ch = get_u16(body + 1);
                 if (ch > 255 || cptr >= s->cbuf_end)
                     return 0;
-                if (body[3] == REOP_save_end && get_u16(body + 4) == 0 && body[6] == REOP_match) {
-                    const uint8_t *found = memchr(cptr, (int)ch, s->cbuf_end - cptr);
-                    if (!found)
-                        return 0;
-                    capture[0] = (uint8_t *)found;
-                    capture[1] = (uint8_t *)(found + 1);
-                    return 1;
-                }
                 const uint8_t *p = cptr;
                 bool tried = false;
                 for (;;) {
@@ -3938,9 +3962,19 @@ int lre_exec(uint8_t **capture,
                         goto done;
                     uint32_t next = is_wide ? *(const uint16_t *)p : *p;
                     bool is_sure = next < 256, is_there = is_sure ? lre_in_map(letters, next) : others && !walks;
-                    if (walks && !is_sure && !is_surrogate(next) && !folds && s->walked == begins && next - s->now.low <= s->now.high - s->now.low)
-                        is_sure = is_there = s->now.taken;
-                    if (!is_there && !(walks && !is_sure && !tried)) {
+                    bool is_known = is_sure || !walks || tried;
+                    if (walks && !is_sure && !folds && (s->walked == begins || is_one)) {
+                        if (is_surrogate(next)) {
+                            const uint8_t *behind = p;
+                            GET_CHAR(next, behind, s->cbuf_end, s->cbuf_type);
+                        }
+                        const LREStretch *stretch = lre_remembered(s, begins, next, is_one);
+                        if (stretch) {
+                            is_sure = is_there = stretch->taken;
+                            is_known = true;
+                        }
+                    }
+                    if (!is_there && is_known) {
                         p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, others, p);
                         if (!p) {
                             ret = LRE_RET_TIMEOUT;
