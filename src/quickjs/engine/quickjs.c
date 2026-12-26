@@ -55458,6 +55458,7 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
                                  int is_replaceAll)
 {
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
+        && JS_VALUE_GET_OBJ(argv[0])->class_id == JS_CLASS_REGEXP
         && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING && (!is_replaceAll || js_regexp_has_plain_match(JS_VALUE_GET_OBJ(argv[0])))) {
         JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
         if (!JS_IsUninitialized(replaced))
