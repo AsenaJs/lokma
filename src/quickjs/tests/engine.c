@@ -1350,6 +1350,124 @@ static void a_copy_skips_a_name_that_is_gone(void)
     js("delete globalThis.source; delete globalThis.text");
 }
 
+/// A name of digits in a wide text is the number of an element like any other. Its narrow form is not written here: then the engine would know that one.
+static void a_wide_number_comes_first(void)
+{
+    uint16_t digits[10] = { '3', '1', '2', '3', '4', '5', '6', '7', '8', '7' };
+    JSValue wide = JS_NewStringUTF16(ctx, digits, countof(digits));
+    CHECK(JS_VALUE_GET_STRING(wide)->is_wide_char);
+    give("wide", lk_own(ctx, wide));
+    CHECK(holds("Object.keys({ b: 1, [wide]: 2, a: 3 })[0] === wide && Object.values({ b: 1, [wide]: 2, a: 3 }).join() === '2,1,3' && Object.entries({ b: 1, [wide]: 2 })[0][1] === 2"));
+    CHECK(holds("(() => { let heard; const t = Object.create({ set [wide](v) { heard = Object.keys(this).length; } }); Object.assign(t, { b: 1, [wide]: 2 }); return heard === 0 && t.b === 1; })()"));
+    CHECK(holds("Object.keys({ ...{ b: 1, [wide]: 2 }, c: 3 })[0] === wide && Object.keys(Object.assign({}, { b: 1, [wide]: 2 }))[0] === wide"));
+    js("delete globalThis.wide");
+}
+
+/// Beside the standard written out: own names in their order, each looked up again, then read.
+static void keys_values_and_entries_are_those_of_the_usual_way(void)
+{
+    js("var listed = (o, kind) => { o = Object(o); const out = []; for (const k of Reflect.ownKeys(o)) { if (typeof k !== 'string') continue; const d = Reflect.getOwnPropertyDescriptor(o, k); if (d === undefined || !d.enumerable) continue; out.push(kind === 'keys' ? k : kind === 'values' ? o[k] : [k, o[k]]); } return out; };"
+       "var say = f => { log = []; let r; try { r = JSON.stringify(f(), (k, v) => v === undefined ? 'undefined' : typeof v === 'function' ? 'f' : typeof v === 'symbol' ? 's' : v); } catch (e) { r = String(e); } return r + log; }, log = [];"
+       "var same = make => ['keys', 'values', 'entries'].every(kind => { const a = say(() => Object[kind](make())), b = say(() => listed(make(), kind)); if (a === b) return true; throw new Error(kind + ' ' + make + ' ' + a + ' ' + b); }); undefined");
+    static const char *const makes[] = {
+        "() => ({})", "() => ({ a: 1, b: 'x', c: undefined, d: null, e: {} })", "() => ({ b: 1, 30: 2, 4: 3, a: 5, 21: 6, 100000: 7, '4294967294': 8, 0: 9 })", "() => Object.defineProperty({ a: 1, 5: 2, 3: 3 }, 4, { value: 9 })", "() => { const o = {}; for (let i = 40; i--;) { o[i * 7 % 41] = i; o['n' + i] = i; } delete o[3]; delete o.n5; return o; }",
+        "() => ({ 9: 1, get b() { log.push('b'); return 2; }, 8: 3 })", "() => ({ '2xl': 1, sm: 2, 7: 3, '1.5': 4, [Symbol.iterator]: 5 })",
+        "() => ({ b: 1, 2: 2, a: 3, 1: 4 })", "() => ({ b: 1, '01': 2, '-1': 3, '1.5': 4, '4294967294': 5, '4294967295': 6, '9x': 7 })", "() => ({ a: 1, [Symbol('s')]: 2, b: 3, [Symbol.iterator]: 4 })",
+        "() => { const o = { a: 1, b: 2, c: 3 }; delete o.b; o.d = 4; delete o.a; o.a = 5; return o; }", "() => Object.defineProperty({ a: 1, c: 2 }, 'b', { value: 3 })", "() => Object.defineProperty({ a: 1 }, 'a', { enumerable: false })", "() => Object.freeze({ a: 1, b: 2 })", "() => Object.create({ inherited: 1 }, { own: { value: 2, enumerable: true } })", "() => Object.assign(Object.create(null), { a: 1 })",
+        "() => ({ a: 1, get b() { log.push('b'); return 2; }, c: 3 })", "() => { const o = { a: 1, get b() { delete this.c; return 2; }, c: 3, d: 4 }; return o; }", "() => { const o = { get a() { this.z = 1; Object.defineProperty(this, 'c', { enumerable: false }); return 1; }, b: 2, c: 3 }; return o; }", "() => ({ a: 1, get b() { throw new Error('no'); } })",
+        "() => new Proxy({ a: 1, b: 2 }, { ownKeys(t) { log.push('ownKeys'); return Reflect.ownKeys(t); }, getOwnPropertyDescriptor(t, k) { log.push('get ' + k); return Reflect.getOwnPropertyDescriptor(t, k); }, get(t, k) { log.push('read ' + k); return t[k]; } })",
+        "() => new Uint8Array([1, 2, 3])", "() => Object.assign([1, , 3], { x: 4 })", "() => (function () { return arguments; })(1, 2, 3)", "() => Object.assign(new String('abc'), { x: 1 })", "() => 'abc'", "() => 12", "() => Object.assign(() => 1, { x: 1 })", "() => Object.assign(new Date(0), { x: 1 })", "() => Object.assign(new Error('e'), { x: 1 })", "() => Object.assign(/x/, { x: 1 })",
+        "() => new (class { a = 1; #b = 2; static c = 3; get d() { return 4; } })", "() => new (class A { constructor() { this.x = 1; } })", "() => JSON.parse('{\"b\":1,\"a\":2,\"5\":3}')", "() => Object.fromEntries(Array.from({ length: 300 }, (_, i) => ['n' + i, i]))", "() => ({ '\\u20ac': 1, '\\u0661': 2, '': 3 })", "() => Object.prototype", "() => globalThis.Math",
+    };
+    for (size_t i = 0; i < countof(makes); i++) {
+        give("make", js(makes[i]));
+        CHECK(holds("same(make)"));
+    }
+    CHECK(holds("(() => { const o = { a: {}, b: [] }, v = Object.values(o), e = Object.entries(o), k = Object.keys(o); v.push(1); e[0].push(2); k.push('z'); k[0] = 'q';"
+                " return v.length === 3 && v[0] === o.a && e[0].length === 3 && e[1][1] === o.b && k.length === 3 && Object.keys(o).join() === 'a,b' && Array.isArray(k) && Object.getPrototypeOf(e[0]) === Array.prototype; })()"));
+    CHECK(holds("(() => { const k = Object.keys({}); k.push('a'); return k.length === 1 && Object.keys({}).length === 0; })()"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(holds("(() => { const o = {}; for (let i = 0; i < 100000; i++) o['name' + i] = i; const k = Object.keys(o), e = Object.entries(o); return k.length === 100000 && k[99999] === 'name99999' && e[70000][1] === 70000; })()"));
+#endif
+    js("delete globalThis.same; delete globalThis.say; delete globalThis.listed; delete globalThis.log; delete globalThis.make");
+}
+
+static bool lists_in_one_walk(const char *object, int kind)
+{
+    LkValue o = js(object);
+    JSValue list = js_list_plain_object(ctx, JS_VALUE_GET_OBJ(lk_decode(o)), kind);
+    bool taken = !JS_IsUninitialized(list);
+    JS_FreeValue(ctx, list);
+    return taken;
+}
+
+static void only_plain_objects_are_listed_in_one_walk(void)
+{
+    static const struct { const char *object; bool keys, values; } cases[] = {
+        { "({ a: 1, b: 2 })", true, true }, { "({})", true, true }, { "({ a: 1, [Symbol()]: 2 })", true, true }, { "Object.freeze({ a: 1 })", true, true }, { "new (class { a = 1; #b = 2 })", true, true }, { "Object.create(null)", true, true },
+        { "({ get a() { return 1; } })", true, false }, { "({ a: 1, 1: 2 })", true, true }, { "({ '01': 1 })", true, true }, { "Object.defineProperty({ a: 1 }, 'b', { get() {} })", true, false },
+        { "[1, 2]", false, false }, { "new Proxy({}, {})", false, false }, { "new String('a')", false, false }, { "new Date", false, false }, { "(function () { return arguments; })(1)", false, false }, { "new Uint8Array(2)", false, false }, { "() => 1", false, false },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        CHECK(lists_in_one_walk(cases[i].object, JS_ITERATOR_KIND_KEY) == cases[i].keys);
+        CHECK(lists_in_one_walk(cases[i].object, JS_ITERATOR_KIND_VALUE) == cases[i].values);
+        CHECK(lists_in_one_walk(cases[i].object, JS_ITERATOR_KIND_KEY_AND_VALUE) == cases[i].values);
+    }
+}
+
+/// Every amount of memory from nothing to enough: the list or the error, and nothing is left over, which the end of the unit shows.
+static void lists_of_names_without_memory(void)
+{
+    LkValue objects[] = { js("({ a: {}, b: 'text ' + Math.random(), c: 3, d: [], e: null })"), js("({ a: {}, 7: 'text ' + Math.random(), c: 3, 5: [], 6: null })") };
+    for (int k = 0; k < 2; k++) for (int kind = JS_ITERATOR_KIND_KEY; kind <= JS_ITERATOR_KIND_KEY_AND_VALUE; kind++) {
+        int failed = 0;
+        for (size_t memory = 0; memory < 1600; memory += 8) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + memory);
+            JSValue list = JS_GetOwnPropertyNames2(ctx, lk_decode(objects[k]), JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK, kind);
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(list)) {
+                failed++;
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else {
+                CHECK(JS_VALUE_GET_OBJ(list)->u.array.count == 5);
+            }
+            JS_FreeValue(ctx, list);
+        }
+        CHECK(failed > 2 && failed < 200);
+    }
+}
+
+/// The same copies again and again, while what the first one has learned stops being true.
+static void a_copy_takes_a_layout_whole(void)
+{
+    js("var spread = o => ({ ...o }), assign = o => Object.assign({}, o), show = o => JSON.stringify([Reflect.ownKeys(o).map(String), Reflect.ownKeys(o).map(k => { const d = Reflect.getOwnPropertyDescriptor(o, k); return [d.value ?? 'none', !!d.get, !!d.writable, d.enumerable, d.configurable]; }), Object.getPrototypeOf(o) === Object.prototype]);"
+       "var config = () => ({ casing: 1, escape: 2, inline: 3, start: 4 }); undefined");
+    CHECK(holds("(() => { for (let i = 0; i < 200; i++) { const c = config(); if (show(spread(c)) !== show(c) || show(assign(c)) !== show(c)) return false; } return true; })()"));
+    CHECK(holds("(() => { const c = config(), a = spread(c), b = assign(c); a.casing = 9; b.extra = 1; delete a.start; return c.casing === 1 && !('extra' in c) && c.start === 4 && !('extra' in config()) && show(spread(c)) === show(c); })()"));
+    CHECK(holds("(() => { let heard = 0; Object.defineProperty(Object.prototype, 'inline', { configurable: true, set(v) { heard += v; } }); const a = assign(config()), s = spread(config()); delete Object.prototype.inline;"
+                " return heard === 3 && !Object.hasOwn(a, 'inline') && Object.keys(a).length === 3 && s.inline === 3 && Object.hasOwn(assign(config()), 'inline'); })()"));
+    CHECK(holds("(() => { Object.defineProperty(Object.prototype, 'start', { configurable: true, value: 0, writable: false }); let said; try { assign(config()); } catch (e) { said = e instanceof TypeError; } const s = spread(config()); delete Object.prototype.start; return said && s.start === 4 && assign(config()).start === 4; })()"));
+    CHECK(holds("(() => { const c = Object.freeze(config()); return !Object.isFrozen(spread(c)) && !Object.isFrozen(assign(c)) && show(spread(c)) === show(config()); })()"));
+    CHECK(holds("(() => { const c = config(), t = Object.preventExtensions({}); let said; try { Object.assign(t, c); } catch (e) { said = e instanceof TypeError; } return said && Object.keys(t).length === 0; })()"));
+    CHECK(holds("(() => { const parent = {}, t = () => Object.create(parent), source = Object.assign(t(), config()); for (let i = 0; i < 200; i++) Object.assign(t(), source); let heard = 0; Object.defineProperty(parent, 'escape', { set() { heard++; }, configurable: true }); const got = Object.assign(t(), source); return heard === 1 && !Object.hasOwn(got, 'escape') && Object.keys(got).length === 3; })()"));
+    CHECK(holds("(() => { const c = config(); Object.assign(c, c); const p = {}; Object.assign(p, c); p.x = 1; return Object.keys(c).length === 4 && Object.keys(p).length === 5; })()"));
+    CHECK(holds("(() => { let heard = 0; const fresh = () => ({ casing: 1, inline: 3, other: 4 }); Object.defineProperty(Object.prototype, 'inline', { configurable: true, set(v) { heard += v; } });"
+                " for (let i = 0; i < 9; i++) spread(fresh()); const a = assign(fresh()); delete Object.prototype.inline; return heard === 3 && !Object.hasOwn(a, 'inline'); })()"));
+    js("delete globalThis.spread; delete globalThis.assign; delete globalThis.show; delete globalThis.config");
+}
+
+static void a_definition_exchanges_a_value(void)
+{
+    CHECK(holds("var named = (o, x) => ({ ...o, inline: x }), again = x => ({ a: 1, a: x }); true"));
+    CHECK(holds("(() => { const kept = [{}, 'text' + 1, 2.5, null]; for (let i = 0; i < 200; i++) { const v = kept[i % 4], r = named({ inline: {}, b: 'x' + i }, v); if (r.inline !== v || r.b !== 'x' + i || Object.keys(r).join() !== 'inline,b' || again(v).a !== v) return false; } return true; })()"));
+    CHECK(holds("(() => { let heard = 0; const o = { get inline() { return 1; }, set inline(v) { heard++; } }, r = named(o, 5); return r.inline === 5 && !heard && Object.getOwnPropertyDescriptor(r, 'inline').writable; })()"));
+    CHECK(holds("(() => { const r = named(Object.freeze({ inline: 1 }), 2); r.inline = 3; return r.inline === 3; })()"));
+    CHECK(holds("(() => { class A { x = 1; } class B extends A { x = 2; constructor() { super(); } } const b = new B; return b.x === 2 && Object.keys(b).length === 1; })()"));
+    CHECK(holds("(() => { class A { constructor() { return Object.freeze({ x: 1 }); } } class B extends A { x = 2; } try { new B; } catch (e) { return e instanceof TypeError; } })()"));
+    CHECK(holds("(() => { class A { constructor() { return Object.defineProperty({}, 'x', { value: 1, writable: true, enumerable: false, configurable: true }); } } class B extends A { x = 2; } const d = Object.getOwnPropertyDescriptor(new B, 'x'); return d.value === 2 && d.enumerable; })()"));
+    js("delete globalThis.named; delete globalThis.again");
+}
+
 static void a_write_below_a_namespace_is_refused(void)
 {
     static const char text[] = "export let x = 1;";
@@ -3064,6 +3182,12 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
     { "a copy skips a name that is gone", a_copy_skips_a_name_that_is_gone },
+    { "keys, values and entries are those of the usual way", keys_values_and_entries_are_those_of_the_usual_way },
+    { "only plain objects are listed in one walk", only_plain_objects_are_listed_in_one_walk },
+    { "a wide number comes first", a_wide_number_comes_first },
+    { "lists of names without memory", lists_of_names_without_memory },
+    { "a copy takes a layout whole", a_copy_takes_a_layout_whole },
+    { "a definition exchanges a value", a_definition_exchanges_a_value },
     { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
