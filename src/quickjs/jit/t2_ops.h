@@ -359,7 +359,7 @@ T2_OP(loop) {
 /// ways, which would cost the first one two instructions.
 #undef T2_READ_AT
 #define T2_READ_AT(at, p) \
-    JSValue *at; \
+    const JSValue *at; \
     if (likely((p)->shape == ic->way.shape)) { \
         at = t2_found(&ic->way, p); \
     } else { \
@@ -526,7 +526,7 @@ T2_OP(set_element) {
             const void *writes = (char *)JS_VALUE_GET_PTR(SB) + T2_WRITE;
             const T2Known *known = t2_known(ctx->rt, p->shape, writes);
             if (likely(t2_is_known(known, p->shape, writes) && !known->holder)) {
-                JSValue *at = t2_found_at(NULL, known->offset, p), old = *at;
+                JSValue *at = (JSValue *)t2_found_at(NULL, known->offset, p), old = *at;
                 *at = SD;
                 FREE(old);
                 if (X & T2_X_OWNS_B) FREE(SB);

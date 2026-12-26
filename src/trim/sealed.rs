@@ -182,6 +182,16 @@ readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableS
 readableStreamToText registerMacro resolve resolveSync revision s3 secrets semver serve sha shrink sleep sleepSync \
 spawn spawnSync stderr stdin stdout stringWidth unsafe version version_with_sha which write";
 
+/// What opens the channel to the parent. A message of the parent can carry a socket or a server, which the runtime makes
+/// before it asks any listener, so [`Feature::Sockets`] stays.
+const OPENS_CHANNEL: &str = "process.channel process.connected process.disconnect process.send";
+
+/// What opens that channel if the event is one of [`CHANNEL_EVENTS`].
+const LISTENS_ON_PROCESS: &str = "process.addListener process.on process.once process.prependListener process.prependOnceListener";
+
+/// They count as a text of the program only: `error.message` names none.
+const CHANNEL_EVENTS: &str = "disconnect internalMessage message";
+
 /// Built-in modules by their name without `node:`.
 const MODULES: &[(&str, &[Feature])] = &[
     ("_http_agent", NET),
@@ -280,6 +290,8 @@ pub enum ProgramUse<'a> {
     Module(&'a [u8]),
     AnyModule,
     Everything(&'a [u8]),
+    /// A constant text of the program.
+    Text(&'a [u8]),
     /// A word of the text of a file.
     Word(&'a [u8]),
     /// A language other than English, or something of English that needs the data of ICU.
@@ -366,6 +378,11 @@ pub struct SealedProgram {
     names_compression: bool,
     calls_fetch: bool,
     calls_by_computed_name: bool,
+    spawns: bool,
+    says_ipc: bool,
+    opens_channel: bool,
+    listens_on_process: bool,
+    names_channel_event: bool,
 }
 
 fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
@@ -434,7 +451,9 @@ impl SealedProgram {
             ProgramUse::Everything(why) => {
                 self.keep_all(format!("everything ({})", String::from_utf8_lossy(why)))
             }
+            ProgramUse::Text(text) => self.names_channel_event |= lists(CHANNEL_EVENTS, text),
             ProgramUse::Word(word) => {
+                self.says_ipc |= word == b"ipc";
                 if let Some(features) = features_of(METHOD_WORDS, word) {
                     self.need(features);
                 }
@@ -473,6 +492,9 @@ impl SealedProgram {
         if services::may_run_builtin_code(path) {
             self.need(services::OF_BUILTIN_CODE);
         }
+        self.spawns |= path == b"Bun.spawn";
+        self.opens_channel |= lists(OPENS_CHANNEL, path);
+        self.listens_on_process |= lists(LISTENS_ON_PROCESS, path);
         let mut names = bun_core::strings::split(path, b".");
         let first = names.next().unwrap_or_default();
         if first != b"Bun" {
@@ -566,10 +588,21 @@ impl SealedProgram {
         &self.unread
     }
 
+    /// Whether another process can send the program a socket or a server: the program has a child with a channel, or
+    /// opens the one to its parent.
+    fn can_be_sent_a_handle(&self) -> bool {
+        self.spawns && self.says_ipc
+            || self.opens_channel
+            || self.listens_on_process && self.names_channel_event
+    }
+
     /// The features of [`CUTTABLE`] that nothing reaches.
     pub fn unreached(&self) -> FeatureSet {
         let mut features = FeatureSet::from_features(CUTTABLE);
         features.subtract(&self.needed);
+        if self.can_be_sent_a_handle() {
+            features.subtract(&FeatureSet::from_features(&[Feature::Sockets]));
+        }
         if self.calls_fetch && self.names_compression {
             features.subtract(&FeatureSet::from_features(services::of_compression()));
         }
@@ -859,6 +892,68 @@ mod tests {
             &[ProgramUse::Module(b"node:util")],
             Feature::LegacyEncodings
         ));
+    }
+
+    fn keeps_sockets(uses: &[ProgramUse<'_>]) -> bool {
+        !program(uses).unreached().contains(Feature::Sockets)
+    }
+
+    #[test]
+    fn a_child_with_a_channel_can_send_a_handle() {
+        let spawn = ProgramUse::Path(b"Bun.spawn");
+        let ipc = ProgramUse::Word(b"ipc");
+        assert!(keeps_sockets(&[spawn, ipc]));
+        assert!(keeps_sockets(&[ipc, spawn]));
+        assert!(keeps_sockets(&[ProgramUse::AllOf(b"Bun"), ipc]));
+        assert!(keeps_sockets(&[ProgramUse::Module(b"bun"), ipc]));
+        assert!(!keeps_sockets(&[spawn]));
+        assert!(!keeps_sockets(&[ipc]));
+        assert!(!keeps_sockets(&[ProgramUse::Path(b"Bun.spawnSync"), ipc]));
+    }
+
+    #[test]
+    fn a_program_that_opens_the_channel_to_its_parent_can_be_sent_a_handle() {
+        for path in [
+            "process.send",
+            "process.channel",
+            "process.connected",
+            "process.disconnect",
+        ] {
+            assert!(
+                keeps_sockets(&[ProgramUse::Path(path.as_bytes())]),
+                "{path}"
+            );
+        }
+        for listen in [
+            "process.on",
+            "process.once",
+            "process.addListener",
+            "process.prependListener",
+            "process.prependOnceListener",
+        ] {
+            let listen = ProgramUse::Path(listen.as_bytes());
+            assert!(!keeps_sockets(&[listen]));
+            for event in ["message", "disconnect", "internalMessage"] {
+                let text = ProgramUse::Text(event.as_bytes());
+                assert!(keeps_sockets(&[listen, text]), "{event}");
+                assert!(keeps_sockets(&[text, listen]), "{event}");
+            }
+        }
+        assert!(keeps_sockets(&[ProgramUse::AllOf(b"process")]));
+    }
+
+    #[test]
+    fn a_program_without_a_channel_is_sent_no_handle() {
+        assert!(!keeps_sockets(&[
+            ProgramUse::Path(b"console.log"),
+            ProgramUse::Text(b"hello"),
+        ]));
+        assert!(!keeps_sockets(&[
+            ProgramUse::Path(b"process.on"),
+            ProgramUse::Text(b"SIGTERM"),
+            ProgramUse::Word(b"message"),
+        ]));
+        assert!(!keeps_sockets(&[ProgramUse::Text(b"message")]));
     }
 
     #[test]

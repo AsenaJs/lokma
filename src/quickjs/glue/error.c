@@ -1779,7 +1779,7 @@ static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
         JSAtom name = JS_NewAtom(ctx, error_lazy_names[i]);
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, object, name);
-        if (prs && (name == atom || (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT))
+        if (prs && (name == atom || js_is_made_by_host(pr, prs->flags)))
             made[count++] = name;
         else
             JS_FreeAtom(ctx, name);

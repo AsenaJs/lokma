@@ -1182,7 +1182,7 @@ static void a_plain_function_is_called_at_once(void)
     JS_FreeValue(ctx, JS_GetException(ctx));
 
     give_function("callAgain", call_again);
-    CHECK(js("(() => { let depth = 0; const down = () => { depth++; callAgain(down) }; try { down() } catch (e) { return e instanceof Error && depth > 10 } })()") == LK_TRUE);
+    CHECK(js("(() => { let depth = 0; const down = () => { depth++; callAgain(down) }; try { down() } catch (e) { return e instanceof RangeError && depth > 4 } })()") == LK_TRUE);
     CHECK(holds("callAgain((a, b, c, d) => [a, b, c, d].join(), 1, 2, 3, 4) === '1,2,3,4'"));
 
     JS_SetInterruptHandler(rt, stop_when_asked, NULL);

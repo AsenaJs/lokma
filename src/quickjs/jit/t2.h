@@ -52,9 +52,15 @@ typedef struct T2IC {
 } T2IC;
 #define T2_PATIENCE 100
 
+/// How often ways that hide a name of a prototype may be thrown away because a prototype has changed, until none is remembered any more, and how much of
+/// that a full collection forgives.
+#define T2_MOST_HIDES_LOST 32
+#define T2_HIDES_FORGIVEN 8
+
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
-/// last bits of `key` tell what for: a read, a write, a definition, a read that finds a getter. For a write and a definition
-/// `holder` is the shape that they lead to, or NULL if the property is there. An entry holds a reference to its shape, to such a
+/// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a
+/// getter. For a write and a definition `holder` is the shape that they lead to, or NULL if the property is there. For one that waits it is
+/// always the shape with it. An entry holds a reference to its shape, to such a
 /// shape, and to the name: only as long as a name lives its address belongs to one text.
 typedef struct T2Known {
     JSShape *shape;
@@ -63,7 +69,7 @@ typedef struct T2Known {
     uint32_t offset;
     uint32_t atom;
 } T2Known;
-enum { T2_READ, T2_WRITE, T2_DEFINE, T2_GETTER = 4 };
+enum { T2_READ, T2_WRITE, T2_DEFINE, T2_BIND_LATE, T2_GETTER };
 /// The key under which a class has its entry for `instanceof`. No name has this address, and a place without a name has the key NULL,
 /// which no entry has.
 #define T2_CLASS_KEY ((void *)8)
@@ -106,6 +112,8 @@ typedef struct T2Code {
     bool fits_small_frame;
     bool is_worth_looking;
     uint8_t look_modes;
+    /// How many answers in a row were none for the table in front. From T2_FRONT_TRIES on that one is not asked, until there is one again.
+    uint8_t look_behind;
     uint32_t look_hits;
     uint32_t look_misses;
     /// The one function object with this code that has answers. Where a second one comes, functions are made anew all the time.
@@ -135,6 +143,8 @@ typedef struct T2Code {
     bool waits_for_room;
     /// A second listing has taken the function in.
     bool is_taken;
+    /// Whether an answer of this function was ever kept. Else nobody looks for its answers when it stops being asked.
+    bool has_answers;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");

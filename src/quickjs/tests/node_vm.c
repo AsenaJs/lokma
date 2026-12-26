@@ -1007,10 +1007,24 @@ static void garbage(void)
     JS_FreeValue(ctx, buffer_prototype);
 }
 
+/// A promise whose `then` comes from an object that a script has made is no ordinary one, also as long as nobody has read that `then` and it is not made.
+static void a_then_that_waits_is_not_the_one_of_the_engine(void)
+{
+    js("globalThis.Asked = class { constructor() { this.then = this.then.bind(this) } then() {} }; for (let i = 0; i < 60; i++) new Asked(); globalThis.asked = new Asked(); undefined");
+    CHECK(waits_if_translated("asked", "then"));
+    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), asked)"))));
+    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), Object.create(asked))"))));
+    CHECK(node_vm_is_ordinary_promise(ctx, lk_decode(js("Promise.resolve(1)"))));
+    CHECK(waits_if_translated("asked", "then"));
+    js("delete globalThis.Asked; delete globalThis.asked");
+}
+
 RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
-    { "imports with an own queue", imports_with_an_own_queue }, { "errors without frames", errors_without_frames }, { "errors out of loops", errors_out_of_loops },
+    { "imports with an own queue", imports_with_an_own_queue }, { "a then that waits is not the one of the engine", a_then_that_waits_is_not_the_one_of_the_engine },
+    { "errors without frames", errors_without_frames },
+    { "errors out of loops", errors_out_of_loops },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
     { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })

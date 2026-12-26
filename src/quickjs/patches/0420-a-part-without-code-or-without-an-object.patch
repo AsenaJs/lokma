@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -385,16 +385,18 @@
+@@ -393,16 +393,18 @@
      uint32_t *atom_hash;
      JSAtomStruct **atom_array;
      struct T2Known *t2_lookups;
@@ -15,11 +15,11 @@
      /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
      /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
      bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+     /// Grows by 8 whenever something changes that a remembered answer rests on.
+     uint64_t t2_changed;
      int atom_free_index; /* 0 = none */
  
-     JSClassID js_class_id_alloc; /* counter for user defined classes */
-     int class_count;    /* size of class_array */
-@@ -1109,31 +1111,33 @@
+@@ -1136,31 +1138,33 @@
      struct JSFunctionBytecode *second;
      /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
      struct JSParts *parts;
@@ -54,7 +54,7 @@
      uint32_t start, from;
      uint16_t last;
      uint8_t part;
-@@ -7803,17 +7807,17 @@
+@@ -7889,17 +7893,17 @@
  static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf);
  
  /// A function that stands in the listing of the frame, at the byte `position` of its own first listing.
@@ -73,7 +73,7 @@
  static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
  {
      *walk = (JSWalk){ .frame = frame, .function = JS_UNDEFINED };
-@@ -8893,17 +8897,18 @@
+@@ -8992,17 +8996,18 @@
          break;
      case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE:
          /* the template objects can be part of a cycle */
@@ -93,7 +93,7 @@
                  JS_MarkValue(rt, b->cpool[i], mark_func);
              }
              if (b->realm)
-@@ -9987,16 +9992,24 @@
+@@ -10089,16 +10094,24 @@
      if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
          return NULL;
      val = pr->u.value;
@@ -118,7 +118,7 @@
  void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func)
  {
      rt->host_backtrace = func;
-@@ -10221,17 +10234,17 @@
+@@ -10323,17 +10336,17 @@
  
          b = walk.code;
          backtrace_barrier = b && b->backtrace_barrier;
@@ -137,7 +137,7 @@
              dbuf_putstr(&dbuf, str1);
              JS_FreeCString(ctx, func_name_str);
  
-@@ -10606,27 +10619,31 @@
+@@ -10708,27 +10721,31 @@
          return JS_ThrowReferenceError(ctx, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
      if (name == JS_ATOM_NULL)
          return JS_ThrowReferenceError(ctx, "Cannot access uninitialized variable.");
@@ -171,7 +171,7 @@
                                                      int idx, bool is_ref)
  {
      JSAtom atom = JS_ATOM_NULL;
-@@ -43697,17 +43714,18 @@
+@@ -43980,17 +43997,18 @@
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
  {
      if (T2_IS_BUILT && b->t2_own)
@@ -191,7 +191,7 @@
  
      if (b->byte_code_buf)
          free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
-@@ -72650,40 +72668,40 @@
+@@ -72986,40 +73004,40 @@
  }
  
  static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWalk *walk)
