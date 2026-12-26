@@ -1225,7 +1225,8 @@ size_t lk_vm_used_at_collection(JSRuntime *rt)
 
 /// A request without `full` gets a collection of the young objects. Where that is not possible, one that the garbage collection
 /// timer asks for waits until the heap has grown by a quarter. Until then the timer gets one more of the young objects each time, which counts
-/// for nothing: a program that is quiet may have left something open in a cycle, a transaction for example.
+/// for nothing: a program that is quiet may have left something open in a cycle, a transaction for example. Before the first full collection there are
+/// none of the young objects, so the timer brings that one, once, while the heap is small. An executable that has asked for a larger first cycle keeps it.
 void JSC__VM__collectAsync(JSRuntime *rt, bool full)
 {
     VmRuntime *vm = vm_current_cycle(rt);
@@ -1234,8 +1235,8 @@ void JSC__VM__collectAsync(JSRuntime *rt, bool full)
     size_t used = vm_used(rt) + (vm->extra >> vm->patience);
     if (full || lk_script_is_running(rt) || used > vm->used_after_collection + vm->allowance / 2)
         vm_collect(rt);
-    else if (!vm_option_keeps_garbage)
-        vm_run_young(rt, vm);
+    else if (!vm_option_keeps_garbage && !vm_run_young(rt, vm) && vm->allowance <= VM_CYCLE_MINIMUM)
+        vm_collect(rt);
 }
 
 void JSC__VM__collectAsyncIdle(JSRuntime *rt)

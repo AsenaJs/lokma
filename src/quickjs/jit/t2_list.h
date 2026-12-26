@@ -2,6 +2,7 @@
 #define T2_LIST(X) \
     X(dup) \
     X(move) \
+    X(count) \
     X(int) \
     X(imm) \
     X(constant) \
@@ -39,6 +40,8 @@
     X(shr_ss) \
     X(shr_si) \
     X(pow) \
+    X(jand_si) \
+    X(jnand_si) \
     X(jlt_ss) \
     X(jnlt_ss) \
     X(jlt_si) \
@@ -91,6 +94,7 @@
     X(isnt_type) \
     X(not_bool) \
     X(goto) \
+    X(jncode) \
     X(loop) \
     X(get) \
     X(get_free) \

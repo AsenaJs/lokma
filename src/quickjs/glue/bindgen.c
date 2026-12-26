@@ -2442,10 +2442,12 @@ void Bun__Bindgen__closeScope(JSContext *ctx, size_t mark)
         lk_after_call_run(ctx, ctx->rt->current_stack_frame);
 }
 
+/// Also while an exception is pending, as in JavaScriptCore: whoever asked before may have made one of the request to stop, and
+/// then there is no request any more.
 bool Bun__Bindgen__mayHaveToStop(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
-    return bindgen_is_over_heap_limit(rt) || (rt->interrupt_handler && rt->interrupt_handler(ctx, rt->interrupt_opaque));
+    return JS_HasException(ctx) || bindgen_is_over_heap_limit(rt) || (rt->interrupt_handler && rt->interrupt_handler(ctx, rt->interrupt_opaque));
 }
 
 bool Bun__Bindgen__isWithinHeapLimit(JSContext *ctx)

@@ -21,6 +21,7 @@ export const BracesOptions = b.dictionary(
 );
 
 export const braces = b.fn({
+  removable: "Shell",
   args: {
     input: b.string.loose,
     options: BracesOptions.nullable.default({}),
@@ -168,6 +169,7 @@ export const resolveSync = b.fn({ ...resolveSignature, returns: b.string });
 export const serve = b.fn({ args: { options: b.any }, returns: b.any, capability: "js", throws: true, removable: "Serve" });
 
 export const shellEscape = b.fn({
+  removable: "Shell",
   args: { input: b.string.loose },
   returns: b.string,
   capability: "heap",

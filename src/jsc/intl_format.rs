@@ -137,10 +137,48 @@ fn nul_list<'a>(entries: impl Iterator<Item = &'a str>) -> String {
     entries.flat_map(|entry| [entry, "\0"]).collect()
 }
 
+/// A number with a unit. A build can leave out what only units need.
+#[inline(never)]
+fn format_unit(options: &NumberOptions, text: &[u8]) -> String {
+    bun_removable_features::removable_definition!(IntlUnits, format_unit);
+    bun_intl::number::format_number(options, text)
+}
+
+/// The same with the data of ICU. The guard is outside of the one of ICU: a function that is always there and calls ICU by
+/// itself would keep all its data in every program.
+#[inline(never)]
+fn format_unit_with_icu(language: &[u8], options: &NumberOptions, value: Value<'_>) -> Option<Result<Formatted, Failed>> {
+    bun_removable_features::removable_definition!(IntlUnits, format_unit_with_icu);
+    languages::ask_icu(language, || lokma::number::format(options, value, false))
+}
+
+/// An answer of `lokma::ask`, or `None` if ICU or the language was left out.
+type Answer = Option<Option<Vec<u16>>>;
+
+#[inline(never)]
+fn ask_for_name(language: &[u8], texts: &[&[u16]]) -> Answer {
+    bun_removable_features::removable_definition!(IntlDisplayNames, ask_for_name);
+    languages::ask_icu(language, || lokma::ask::ask(lokma::ask::NAME, texts))
+}
+
+#[inline(never)]
+fn ask_for_segments(language: &[u8], texts: &[&[u16]]) -> Answer {
+    bun_removable_features::removable_definition!(IntlSegmenter, ask_for_segments);
+    languages::ask_icu(language, || lokma::ask::ask(lokma::ask::SEGMENT, texts))
+}
+
+/// Lists, plurals and relative times.
+#[inline(never)]
+fn ask_for_words(question: u8, language: &[u8], texts: &[&[u16]]) -> Answer {
+    bun_removable_features::removable_definition!(IntlOther, ask_for_words);
+    languages::ask_icu(language, || lokma::ask::ask(question, texts))
+}
+
 /// What `format_number` writes, as type and text of every part, each followed by a NUL.
 ///
 /// # Safety
 /// `text` has `length` bytes and `out` has room for `capacity`.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlNumberParts(
     options: &NumberOptions,
@@ -150,6 +188,7 @@ unsafe extern "C" fn Bun__intlNumberParts(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    bun_removable_features::removable_definition!(IntlNumberFormat, Bun__intlNumberParts);
     let text = unsafe { slice::from_raw_parts(text, length) };
     if !is_own_number(options) {
         let language = languages::language_of_locale(options.locale);
@@ -166,6 +205,7 @@ unsafe extern "C" fn Bun__intlNumberParts(
 ///
 /// # Safety
 /// `out` has room for `capacity` bytes.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlDateParts(
     options: &DateOptions,
@@ -174,6 +214,7 @@ unsafe extern "C" fn Bun__intlDateParts(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    bun_removable_features::removable_definition!(IntlDateTimeFormat, Bun__intlDateParts);
     if !is_own_date(options) {
         let language = languages::language_of_locale(options.locale);
         let format = || with_zone(zone, ms, |zone| lokma::date::format(options, ms, &icu_zone(zone), true));
@@ -193,6 +234,7 @@ unsafe extern "C" fn Bun__intlDateParts(
 ///
 /// # Safety
 /// `start` has `start_length` bytes, `end` has `end_length`, and `out` has room for `capacity`.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlNumberRange(
     options: &NumberOptions,
@@ -205,6 +247,7 @@ unsafe extern "C" fn Bun__intlNumberRange(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    bun_removable_features::removable_definition!(IntlNumberFormat, Bun__intlNumberRange);
     let (start, end) = unsafe {
         (
             slice::from_raw_parts(start, start_length),
@@ -227,6 +270,7 @@ unsafe extern "C" fn Bun__intlNumberRange(
 ///
 /// # Safety
 /// `out` has room for `capacity` bytes.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlDateRange(
     options: &DateOptions,
@@ -237,6 +281,7 @@ unsafe extern "C" fn Bun__intlDateRange(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    bun_removable_features::removable_definition!(IntlDateTimeFormat, Bun__intlDateRange);
     let language = languages::language_of_locale(options.locale);
     let is_before_gregorian = start.min(end) < lokma::date::GREGORIAN_CHANGE;
     if !is_own_date(options) || is_before_gregorian && languages::has_data(language) {
@@ -541,6 +586,7 @@ extern "C" fn Bun__intlZoneOfProcess() -> i64 {
 
 /// # Safety
 /// `text` has `length` bytes and `out` has room for `capacity`.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlFormatNumber(
     options: &NumberOptions,
@@ -550,15 +596,24 @@ unsafe extern "C" fn Bun__intlFormatNumber(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    bun_removable_features::removable_definition!(IntlNumberFormat, Bun__intlFormatNumber);
     let text = unsafe { slice::from_raw_parts(text, length) };
     if !is_own_number(options) {
         let language = languages::language_of_locale(options.locale);
-        let Some(result) = languages::ask_icu(language, || lokma::number::format(options, value(text, is_double.into(), 0), false)) else {
+        let value = value(text, is_double.into(), 0);
+        let result = match options.style {
+            bun_intl::number::STYLE_UNIT => format_unit_with_icu(language, options, value),
+            _ => languages::ask_icu(language, || lokma::number::format(options, value, false)),
+        };
+        let Some(result) = result else {
             return FAILED;
         };
         return unsafe { give_formatted(result, None, out, capacity) };
     }
-    let result = bun_intl::number::format_number(options, text);
+    let result = match options.style {
+        bun_intl::number::STYLE_UNIT => format_unit(options, text),
+        _ => bun_intl::number::format_number(options, text),
+    };
     unsafe { give(&result, out, capacity) }
 }
 
@@ -574,6 +629,7 @@ unsafe extern "C" fn Bun__intlCurrencyDigits(code: *const u8) -> u8 {
 ///
 /// # Safety
 /// `out` has room for `capacity` bytes.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlFormatDate(
     options: &DateOptions,
@@ -582,6 +638,7 @@ unsafe extern "C" fn Bun__intlFormatDate(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
+    bun_removable_features::removable_definition!(IntlDateTimeFormat, Bun__intlFormatDate);
     if !is_own_date(options) {
         let language = languages::language_of_locale(options.locale);
         let format = || with_zone(zone, ms, |zone| lokma::date::format(options, ms, &icu_zone(zone), false));
@@ -642,7 +699,15 @@ unsafe extern "C" fn Bun__intlAsk(
         Some(id) => languages::language_of_locale(id).into(),
         None => languages::language_asked(&first),
     };
-    let Some(Some(answer)) = languages::ask_icu(&language, || lokma::ask::ask(question, &texts)) else {
+    let answer = match question {
+        lokma::ask::NAME => ask_for_name(&language, &texts),
+        lokma::ask::SEGMENT => ask_for_segments(&language, &texts),
+        lokma::ask::PLURAL | lokma::ask::PLURAL_CATEGORIES | lokma::ask::LIST | lokma::ask::RELATIVE => {
+            ask_for_words(question, &language, &texts)
+        }
+        _ => languages::ask_icu(&language, || lokma::ask::ask(question, &texts)),
+    };
+    let Some(Some(answer)) = answer else {
         return FAILED;
     };
     if question == lokma::ask::RESOLVE {

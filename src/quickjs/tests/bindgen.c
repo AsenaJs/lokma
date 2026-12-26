@@ -442,6 +442,7 @@ static void when_a_script_has_to_stop(void)
     JS_SetInterruptHandler(rt, NULL, NULL);
     CHECK(bindgen_reject_if_thrown(ctx, LK_EMPTY) == LK_EMPTY);
     CHECK(JS_HasException(ctx));
+    CHECK(Bun__Bindgen__mayHaveToStop(ctx));
     JS_FreeValue(ctx, JS_GetException(ctx));
     JS_ThrowPlainError(ctx, "refused");
     LkValue promise = bindgen_reject_if_thrown(ctx, LK_EMPTY);
