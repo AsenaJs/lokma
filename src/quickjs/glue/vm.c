@@ -873,7 +873,8 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
 {
     size_t minimum = vm->is_small ? VM_CYCLE_MINIMUM_SMALL : VM_CYCLE_MINIMUM;
     vm->used_after_collection = vm_used(rt);
-    vm->allowance = vm->used_after_collection / 2 > minimum ? vm->used_after_collection / 2 : minimum;
+    size_t room = js_room_after_collection(rt);
+    vm->allowance = room > minimum ? room : minimum;
     vm->extra = 0;
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
@@ -1145,45 +1146,28 @@ size_t JSC__VM__heapSize(JSRuntime *rt)
     return vm_used(rt) + vm_current_cycle(rt)->extra;
 }
 
-/// The bytes of the `ArrayBuffer`s that live, and what the generated classes report. `*counted` gets those that the
-/// engine's allocator holds, which `vm_used` has, `*uncounted` all others. Shared memory is never the allocator's, see
-/// `lk_engine_shared_alloc`. It walks the heap.
-static void vm_external_memory(JSRuntime *rt, size_t *counted, size_t *uncounted)
+/// What the generated classes report for their living objects. Only those that can say something are asked: a server asks for its memory every few
+/// seconds, and a walk through the heap holds everything still.
+static size_t vm_memory_of_instances(JSRuntime *rt)
 {
-    *counted = *uncounted = 0;
+    size_t size = 0;
     struct list_head *el;
-    list_for_each(el, &rt->gc_obj_list) {
-        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
-            continue;
-        const JSObject *object = (const JSObject *)header;
-        if (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
-            const JSArrayBuffer *buffer = object->u.array_buffer;
-            if (!buffer)
-                continue;
-            bool is_of_engine = buffer->realloc_func == js_array_buffer_realloc && !(buffer->shared && rt->sab_funcs.sab_alloc);
-            *(is_of_engine ? counted : uncounted) += (size_t)buffer->byte_length;
-        } else if (object->class_id >= JS_CLASS_INIT_COUNT) {
-            *uncounted += lk_instance_memory(object);
-        }
-    }
+    list_for_each(el, &lk_runtime_of(rt)->reporting)
+        size += lk_instance_memory(JS_VALUE_GET_OBJ(lk_decode(list_entry(el, LkInstance, reporting)->wrapper)));
+    return size;
 }
 
 /// The memory outside of the engine's cells that live objects hold. `vm_report_extra` counts something else, what is new
 /// since the last collection.
 size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 {
-    size_t counted, uncounted;
-    vm_external_memory(rt, &counted, &uncounted);
-    return counted + uncounted;
+    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
 }
 
-/// `heapSize` as Bun reports it to a program: it contains the external memory. It walks the heap.
+/// `heapSize` as Bun reports it to a program: it contains the external memory. Of the buffers `vm_used` has those that the engine's allocator holds.
 size_t lk_vm_heap_size(JSRuntime *rt)
 {
-    size_t counted, uncounted;
-    vm_external_memory(rt, &counted, &uncounted);
-    return vm_used(rt) + uncounted;
+    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
 }
 
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)
@@ -1224,7 +1208,8 @@ size_t lk_vm_used_at_collection(JSRuntime *rt)
 
 /// A request without `full` gets a collection of the young objects. Where that is not possible, one that the garbage collection
 /// timer asks for waits until the heap has grown by a quarter. Until then the timer gets one more of the young objects each time, which counts
-/// for nothing: a program that is quiet may have left something open in a cycle, a transaction for example.
+/// for nothing: a program that is quiet may have left something open in a cycle, a transaction for example. Before the first full collection there are
+/// none of the young objects, so the timer brings that one, once, while the heap is small. An executable that has asked for a larger first cycle keeps it.
 void JSC__VM__collectAsync(JSRuntime *rt, bool full)
 {
     VmRuntime *vm = vm_current_cycle(rt);
@@ -1233,8 +1218,8 @@ void JSC__VM__collectAsync(JSRuntime *rt, bool full)
     size_t used = vm_used(rt) + (vm->extra >> vm->patience);
     if (full || lk_script_is_running(rt) || used > vm->used_after_collection + vm->allowance / 2)
         vm_collect(rt);
-    else if (!vm_option_keeps_garbage)
-        vm_run_young(rt, vm);
+    else if (!vm_option_keeps_garbage && !vm_run_young(rt, vm) && vm->allowance <= VM_CYCLE_MINIMUM)
+        vm_collect(rt);
 }
 
 void JSC__VM__collectAsyncIdle(JSRuntime *rt)

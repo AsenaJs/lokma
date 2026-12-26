@@ -6,6 +6,7 @@ mod decide;
 mod edges;
 mod error;
 mod icu_data;
+mod languages;
 mod locales;
 mod model;
 mod plan;
@@ -22,6 +23,7 @@ pub use bun_removable_features::{
 };
 pub use decide::{NEEDED_ALONG_WITH, decide, features_retained_by_name};
 pub use error::{TrimError, TrimInternalError, TrimRequestError, UnsupportedReason};
+pub use languages::KeptLanguages;
 pub use model::{
     Decision, EdgeStrength, ExecutableSettings, FeatureEdge, FeatureEdges, LocaleTag,
     OptionRequirement, RetainReason, Retained, TrimInput, TrimPlan, TrimSummary, UnrequestedCut,

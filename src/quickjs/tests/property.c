@@ -1041,6 +1041,48 @@ static void creates_permanent_shapes_and_dictionaries(void)
     lk_impl_deref(names[1]);
 }
 
+/// The most shapes in one place of the table. Whoever takes one out walks along the others.
+static int longest_place(void)
+{
+    int longest = 0;
+    for (int i = 0; i < rt->shape_hash_size; i++) {
+        int n = 0;
+        for (const JSShape *sh = rt->shape_hash[i]; sh; sh = sh->shape_hash_next)
+            n++;
+        longest = max_int(longest, n);
+    }
+    return longest;
+}
+
+/// Many objects that were changed alike, each for itself, and are handed to the host then, as `structuredClone` does. They share one shape again, and the
+/// table has no place where they all stand.
+static void many_that_were_changed_alike(void)
+{
+    enum { MANY = 400 };
+    static const char *const changes[] = {
+        "Object.defineProperty(o, 'b', { get: () => 1, configurable: true, enumerable: true }); Object.defineProperty(o, 'b', { value: 2, writable: true });",
+        "Object.defineProperty(o, 'b', { enumerable: false }); Object.defineProperty(o, 'b', { enumerable: true });",
+        "Object.setPrototypeOf(o, null); Object.setPrototypeOf(o, Object.prototype);",
+    };
+    for (size_t c = 0; c < countof(changes); c++) {
+        char code[400];
+        snprintf(code, sizeof code, "globalThis.all = Array.from({ length: %d }, (_, i) => { const o = { a: i, b: 2, c: 3 }; %s return o; }); 0", MANY, changes[c]);
+        js(code);
+        for (int i = 0; i < MANY; i++) {
+            snprintf(code, sizeof code, "all[%d]", i);
+            LkValue object = js(code), shape = JSC__JSFinalObject__shapeForCopy(object, ctx);
+            CHECK(shape != LK_EMPTY && property_object(object)->shape == property_object(shape)->shape);
+            snprintf(code, sizeof code, "value !== all[%d] && value.a === %d && value.b === 2 && value.c === 3", i, i);
+            CHECK(matches(code, JSC__JSFinalObject__tryCopy(object, ctx, shape)));
+        }
+        CHECK(property_object(js("all[0]"))->shape == property_object(js("all[399]"))->shape);
+        CHECK(longest_place() < 40);
+        js("all[1].d = 4; delete all[2].a; Object.freeze(all[3]); all[4].b = 'x'; 0");
+        CHECK(matches("value.d === 4 && !('d' in all[0]) && !('a' in all[2]) && all[0].a === 0 && Object.isFrozen(all[3]) && !Object.isFrozen(all[0]) && all[0].b === 2 && all[4].b === 'x'", js("all[1]")));
+    }
+    js("delete globalThis.all; 0");
+}
+
 static void copies_objects(void)
 {
     LkValue object = js("globalThis.object = { a: 1, b: { c: 1 } }; object");
@@ -1144,6 +1186,7 @@ int main(void)
         { "lists names that are no index", lists_names_that_are_no_index },
         { "lists enumerable keys of both kinds and reads them", lists_enumerable_keys_of_both_kinds_and_reads_them },
     { "forgets names that nobody holds", forgets_names_that_nobody_holds },
+    { "many that were changed alike", many_that_were_changed_alike },
         { "reads a long name once", reads_a_long_name_once },
         { "reads properties", reads_properties },
         { "reads builtin names", reads_builtin_names },

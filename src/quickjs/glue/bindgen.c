@@ -50,6 +50,7 @@ typedef struct BindgenClassInfo {
     const BindgenClass *type;
     const BindgenClass *estimated_size_type;
     bool has_fields;
+    bool reports_memory;
 } BindgenClassInfo;
 
 typedef struct BindgenRuntimeState {
@@ -1673,6 +1674,8 @@ static void bindgen_instance_finalizer(JSRuntime *rt, JSValueConst v)
         return;
     BindgenCell *cell = bindgen_cell_of(instance);
     const BindgenClassInfo *info = (const BindgenClassInfo *)cell->class_info;
+    if (info->reports_memory)
+        list_del(&instance->reporting);
     if (info->has_fields) {
         for (const BindgenClass *type = info->type; type; type = type->base) {
             if (type->field_count) {
@@ -1762,6 +1765,8 @@ static const BindgenClassInfo *bindgen_class_info(JSRuntime *rt, const BindgenCl
             has_finalize = true;
         if (!info->estimated_size_type && t->estimated_size)
             info->estimated_size_type = t;
+        if (t->memory_cost || t->estimated_size)
+            info->reports_memory = true;
     }
     info->base.finalize = has_finalize ? bindgen_finalize_cell : NULL;
     JSClassDef definition = {
@@ -2256,6 +2261,8 @@ LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototy
     if (is_ref_counted)
         *(void **)(void *)((char *)cell + type->payload_offset) = wrapped;
     JS_SetOpaque(object, instance);
+    if (info->reports_memory)
+        list_add_tail(&instance->reporting, &lk_runtime_of(ctx->rt)->reporting);
     if (!JS_IsUndefined(made->template) && !bindgen_copy_own_properties(ctx, object, made->template))
         abort();
     if (is_ref_counted && info->estimated_size_type)
@@ -2442,10 +2449,12 @@ void Bun__Bindgen__closeScope(JSContext *ctx, size_t mark)
         lk_after_call_run(ctx, ctx->rt->current_stack_frame);
 }
 
+/// Also while an exception is pending, as in JavaScriptCore: whoever asked before may have made one of the request to stop, and
+/// then there is no request any more.
 bool Bun__Bindgen__mayHaveToStop(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
-    return bindgen_is_over_heap_limit(rt) || (rt->interrupt_handler && rt->interrupt_handler(ctx, rt->interrupt_opaque));
+    return JS_HasException(ctx) || bindgen_is_over_heap_limit(rt) || (rt->interrupt_handler && rt->interrupt_handler(ctx, rt->interrupt_opaque));
 }
 
 bool Bun__Bindgen__isWithinHeapLimit(JSContext *ctx)

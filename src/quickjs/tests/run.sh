@@ -46,6 +46,8 @@ within() {
 
 bun "$sources/codegen/generate-node-errors.ts" --codegen-path="$out/codegen" --types-path="$out/codegen"
 within free bun "$here/asked.ts"
+within free bun "$here/not-made-yet.ts"
+within free bun "$here/writers.ts" "$out/codegen"
 
 prepare() {
   mode=${1%_jit}
@@ -76,7 +78,14 @@ unit() {
     rm -f "$out/$name-$mode$suffix"
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else
-    echo "FAIL  $name ($mode)"
+    code=$?
+    case $code in
+      1) said= ;;
+      124) said=": stopped by the clock" ;;
+      137) said=": killed from outside, most often by a guard of the memory" ;;
+      *) said=": it ended with $code" ;;
+    esac
+    echo "FAIL  $name ($mode)$said"
     head -80 "$out/$name-$mode.out"
     [ "$(wc -l < "$out/$name-$mode.out")" -le 80 ] || { echo "..." && tail -40 "$out/$name-$mode.out"; }
     : > "$out/failed"

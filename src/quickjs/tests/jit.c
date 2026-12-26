@@ -60,9 +60,18 @@ static const char returns[] = {
 #embed "jit/returns.js"
     , 0
 };
+static const char joins[] = {
+#embed "jit/joins.js"
+    , 0
+};
 
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
+    , 0
+};
+
+static const char inside[] = {
+#embed "jit/inline.js"
     , 0
 };
 
@@ -139,12 +148,15 @@ static void say_difference(const char *a, const char *b)
     }
 }
 
+/// So many of the settings are tried at most.
+static size_t most_settings = SIZE_MAX;
+
 static void same_with_each_setting(const char *script, const char *name, uint32_t first, int count)
 {
     static const uint32_t settings[] = { 1, 2, 7 };
     char *expected = seen_by(NEVER, script, name, JS_EVAL_TYPE_GLOBAL, first, count);
     CHECK(expected != NULL);
-    for (size_t i = 0; expected && i < countof(settings); i++) {
+    for (size_t i = 0; expected && i < countof(settings) && i < most_settings; i++) {
         char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_GLOBAL, first, count);
         bool is_same = seen && !strcmp(seen, expected);
         CHECK(is_same);
@@ -171,7 +183,7 @@ static void says_with_each_setting(const char *script, const char *name, const c
 {
     static const uint32_t settings[] = { NEVER, 1, 2, 7 };
     rt->keeps_shapes = true;
-    for (size_t i = 0; i < countof(settings); i++) {
+    for (size_t i = 0; i < countof(settings) && i < most_settings; i++) {
         char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_MODULE, 0, 0);
         bool is_right = seen && !strcmp(seen, right);
         CHECK(is_right);
@@ -270,6 +282,7 @@ static void variables_hold_what_they_get(void)
 static void a_return_leaves_a_try(void)
 {
     says_with_each_setting(returns, "returns.js", "every return brings its value");
+    says_with_each_setting(joins, "joins.js", "nothing is wrong when texts are joined");
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -305,6 +318,213 @@ static void the_machine_code_asks_the_table(void)
 static const T2Code *code_of(const char *function)
 {
     return JS_VALUE_GET_OBJ(lk_decode(js(function)))->u.func.function_bytecode->t2;
+}
+
+/// What the table says for a write of `m` to an object that has nothing yet and `proto` as its prototype.
+static const T2Known *kept_write_of_m(void)
+{
+    JSAtom m = JS_NewAtom(ctx, "m");
+    const T2Known *known = t2_look(rt, JS_VALUE_GET_OBJ(lk_decode(js("Object.create(proto)")))->shape, t2_key(rt->atom_array[m], T2_WRITE));
+    JS_FreeAtom(ctx, m);
+    return known;
+}
+
+/// A new property that hides a plain value of a prototype is remembered as one that no prototype has, and forgotten when anything on the way
+/// gets a say in it.
+static void a_new_property_may_hide_one_of_the_prototype(void)
+{
+    static const struct { const char *change, *then; } changes[] = {
+        { "Object.defineProperty(proto, 'm', { writable: false })", "refused" },
+        { "Object.freeze(proto)", "refused" },
+        { "Object.defineProperty(proto, 'm', { get() { return 1 } })", "refused" },
+        { "Object.defineProperty(proto, 'm', { set(v) { this.seen = v } })", "seen" },
+        { "delete proto.m; Object.defineProperty(below, 'm', { set(v) { this.seen = v } })", "seen" },
+        { "delete proto.m; Object.defineProperty(below, 'm', { writable: false })", "refused" },
+        { "delete proto.m; Object.setPrototypeOf(proto, { set m(v) { this.seen = v } })", "seen" },
+        { "delete proto.m; Object.setPrototypeOf(proto, new Proxy({}, { set(t, k, v, o) { return Reflect.defineProperty(o, 'seen', { value: v, enumerable: true }) } }))", "seen" },
+        { "delete proto.m; delete below.m; Object.setPrototypeOf(below, Object.freeze({ m: 0 }))", "refused" },
+        { "delete proto.m", "m" },
+        { "delete proto.m; delete below.m", "m" },
+        { "proto.m = 'other'", "m" },
+    };
+    js("globalThis.put = (o, k) => { 'use strict'; try { o[k] = 5 } catch { return 'refused' } return Object.keys(o).join() }; globalThis.named = o => { 'use strict'; try { o.m = 5 } catch { return 'refused' } return Object.keys(o).join() }; undefined");
+    for (size_t i = 0; i < countof(changes); i++) {
+        char text[400];
+        rt->t2_hides_lost = 0;
+        js("globalThis.below = { m: 1 }; globalThis.proto = Object.create(below); proto.m = 2; undefined");
+        CHECK(holds("(() => { for (let i = 0; i < 40; i++) if (put(Object.create(proto), 'm') !== 'm' || named(Object.create(proto)) !== 'm') return false; return true })()"));
+        const T2Known *known = kept_write_of_m();
+        CHECK(known && known->holder && ((JSShape *)known->holder)->prop_count == 1);
+        js(changes[i].change);
+        CHECK(strcmp(changes[i].then, "m") == 0 || !kept_write_of_m());
+        snprintf(text, sizeof(text), "(() => { for (let i = 0; i < 40; i++) if (put(Object.create(proto), 'm') !== '%s' || named(Object.create(proto)) !== '%s') return false; return true })()", changes[i].then, changes[i].then);
+        CHECK(holds(text));
+    }
+    CHECK(holds("globalThis.proto = Object.create({ get m() {} }), named(Object.create(proto)) === 'refused' && named(Object.create(proto)) === 'refused'") && !kept_write_of_m());
+    CHECK(holds("(() => { const whole = v => ({ value: v + 1, writable: true, enumerable: true, configurable: true });"
+                "  for (const p of [{ set m(v) { Object.defineProperty(this, 'm', whole(v)) } }, new Proxy({}, { set: (t, k, v, o) => Reflect.defineProperty(o, k, whole(v)) })])"
+                "    for (let i = 0; i < 40; i++) { const one = Object.create(p), two = Object.create(p); if (put(one, 'm') !== 'm' || named(two) !== 'm' || one.m !== 6 || two.m !== 6) return false } return true })()"));
+    CHECK(holds("globalThis.proto = { m: 1 }, put(Object.preventExtensions(Object.create(proto)), 'm') === 'refused' && put(Object.create(proto), 'm') === 'm' && put(Object.preventExtensions(Object.create(proto)), 'm') === 'refused'"));
+    CHECK(holds("(() => { const l = () => { const l = [1, 2]; l[Symbol.iterator] = function* () { yield 7 }; l.map = 3; return l }; for (let i = 0; i < 40; i++) l(); return [...l()].join() === '7' && [...[1, 2]].join() === '1,2' && l().map === 3 })()"));
+    js("for (const name of ['put', 'named', 'proto', 'below']) delete globalThis[name]; 0");
+}
+
+/// An object that is the only one of its class, and one with very many names, have their layout for themselves and grow in place. Prototypes that change again and
+/// again end the remembering, and a full collection forgives some of that.
+static void what_hides_a_name_is_not_remembered_at_any_price(void)
+{
+    rt->t2_hides_lost = 0;
+    js("globalThis.hiding = n => { const names = Array.from({ length: n }, (_, i) => 'h' + n + '_' + i); return (0, eval)(`(class { constructor() { ${names.map(m => `this.${m} = 1;`).join(' ')} } ${names.map(m => `${m}() {}`).join(' ')} })`) }; undefined");
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_OBJ(lk_decode(js("globalThis.single = new (hiding(30))()")))->shape) == 1);
+    js("globalThis.Wide = hiding(90); for (let i = 0; i < 20; i++) globalThis.wide = new Wide(); undefined");
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_OBJ(lk_decode(js("wide")))->shape) == 1 && holds("Object.keys(wide).length === 90 && wide.h90_89 === 1 && Object.keys(new Wide()).at(-1) === 'h90_89'"));
+    js("globalThis.Few = hiding(3); for (let i = 0; i < 20; i++) globalThis.few = new Few(); globalThis.other = new Few(); undefined");
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("few")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("other")))->shape && rt->t2_hides);
+    js("for (let i = 0; i < 200; i++) { Few.prototype.count = i; new Few(); new Few(); delete Few.prototype.count } undefined");
+    CHECK(rt->t2_hides_lost == T2_MOST_HIDES_LOST && !rt->t2_hides);
+    JS_RunGC(rt);
+    CHECK(rt->t2_hides_lost == T2_MOST_HIDES_LOST - T2_HIDES_FORGIVEN);
+    js("for (let i = 0; i < 20; i++) few = new Few(); undefined");
+    CHECK(rt->t2_hides && holds("Object.keys(few).join() === 'h3_0,h3_1,h3_2' && few.h3_2 === 1"));
+    rt->t2_hides_lost = 0;
+    js("for (const name of ['hiding', 'single', 'Wide', 'wide', 'Few', 'few', 'other']) delete globalThis[name]; 0");
+}
+
+/// The kind of the property `name` in the object that `source` gives.
+static int kind_of(const char *source, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(lk_decode(js(source))), atom);
+    int kind = !prs ? -1 : (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND ? JS_PROP_AUTOINIT : prs->flags & JS_PROP_TMASK;
+    JS_FreeAtom(ctx, atom);
+    return kind;
+}
+
+/// `this.m = this.m.bind(this)` leaves a property that waits, in the layout that all such objects have. The first read makes the function, and so does a change of what
+/// `bind` has read. Without memory for the function the property goes on waiting. Collections find the method through it.
+static void a_bound_function_is_made_when_somebody_asks(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this); this.n = 1; } m(a) { return this.n } k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.one = new Bound(); globalThis.two = new Bound(); undefined");
+    CHECK(kind_of("one", "m") == JS_PROP_AUTOINIT && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("one", "n") == JS_PROP_NORMAL);
+    CHECK(holds("(() => { const one = { it() { return this }, last(o) { return this.it.bind(o) } }; for (let i = 0; i < 60; i++) if (one.last(one)() !== one) return false; return true })()"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    JS_RunGC(rt);
+    CHECK(holds("one.m() === 1 && one.m.name === 'bound m' && one.m.length === 1"));
+    CHECK(kind_of("one", "m") == JS_PROP_NORMAL && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("two", "m") == JS_PROP_AUTOINIT);
+    CHECK(holds("two.m() === 1"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    js("Object.defineProperty(Bound.prototype.k, 'name', { value: 'other' }); undefined");
+    CHECK(kind_of("one", "k") == JS_PROP_NORMAL && holds("one.k.name === 'bound k' && one.k() === one && new Bound().k.name === 'bound other'"));
+    js("globalThis.three = new Bound(); Object.defineProperty(Bound.prototype.m, 'name', { writable: true }); globalThis.four = new Bound(); undefined");
+    CHECK(kind_of("three", "m") == JS_PROP_NORMAL && kind_of("four", "m") == JS_PROP_NORMAL && kind_of("four", "k") == JS_PROP_AUTOINIT);
+    js("globalThis.five = new Bound(); undefined");
+    JSValueConst five = lk_decode(js("five"));
+    JSAtom k = JS_NewAtom(ctx, "k");
+    int refused = 0;
+    for (int room = 0; room < 4000; room += 16) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue value = JS_GetProperty(ctx, five, k);
+        JS_SetMemoryLimit(rt, 0);
+        if (!JS_IsException(value)) {
+            CHECK(JS_IsFunction(ctx, value));
+            JS_FreeValue(ctx, value);
+            break;
+        }
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        refused++;
+    }
+    JS_FreeAtom(ctx, k);
+    CHECK(refused > 0 && kind_of("five", "k") == JS_PROP_NORMAL && holds("five.k() === five"));
+    static const struct { const char *change, *now; } changes[] = {
+        { "Object.defineProperty(Bound.prototype.k, 'name', { value: 'named' })", "bound named/0" }, { "Object.defineProperty(Bound.prototype.k, 'length', { value: 4 })", "bound k/4" }, { "delete Bound.prototype.k.name", "bound /0" },
+        { "delete Bound.prototype.k.length", "bound k/0" }, { "Object.setPrototypeOf(Bound.prototype.k, Object.create(Function.prototype))", "bound k/0" }, { "Object.defineProperty(Bound.prototype.k, 'name', { get() { return 'asked' } })", "bound asked/0" },
+    };
+    for (size_t i = 0; i < countof(changes); i++) {
+        char text[600];
+        rt->bound_walks = 0;
+        rt->binds_at_once = false;
+        js("Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this) } m() {} k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.six = new Bound(); undefined");
+        CHECK(kind_of("six", "k") == JS_PROP_AUTOINIT && kind_of("six", "m") == JS_PROP_AUTOINIT);
+        js(changes[i].change);
+        CHECK(kind_of("six", "k") == JS_PROP_NORMAL && kind_of("six", "m") == JS_PROP_AUTOINIT && rt->bound_walks == 1);
+        snprintf(text, sizeof(text), "(() => { const now = new Bound().k; return six.k.name === 'bound k' && six.k.length === 0 && six.k() === six && `${now.name}/${now.length}` === '%s' && Object.getPrototypeOf(six.k) === Function.prototype })()", changes[i].now);
+        CHECK(holds(text));
+    }
+    rt->bound_walks = 0;
+    js("Bound = class { constructor() { this.a = this.a.bind(this); this.b = this.b.bind(this); this.c = this.c.bind(this); this.d = this.d.bind(this) } a() {} b() {} c() {} d() {} }; for (let i = 0; i < 60; i++) new Bound(); six = new Bound(); undefined");
+    for (int i = 0; i < JS_MOST_BOUND_WALKS; i++) {
+        char text[100];
+        CHECK(kind_of("six", "d") == JS_PROP_AUTOINIT && !rt->binds_at_once);
+        snprintf(text, sizeof(text), "Object.defineProperty(Bound.prototype.%c, 'name', { value: 'x' }); undefined", 'a' + i);
+        js(text);
+    }
+    CHECK(rt->binds_at_once && kind_of("six", "d") == JS_PROP_NORMAL && kind_of("new Bound()", "a") == JS_PROP_NORMAL);
+    js("Object.defineProperty(Bound.prototype.d, 'name', { value: 'y' }); undefined");
+    CHECK(rt->bound_walks == JS_MOST_BOUND_WALKS && holds("six.d.name === 'bound d' && new Bound().d.name === 'bound y'"));
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("for (const name of ['Bound', 'one', 'two', 'three', 'four', 'five', 'six']) delete globalThis[name]; 0");
+    JS_RunGC(rt);
+}
+
+/// A method whose bound functions are wanted does not wait any more, beside one that nobody asks for. One that is asked for now and then goes on waiting. With more properties than
+/// a layout that is kept may have, a third is too often already, and a function for a property that is there does not wait.
+static void a_method_that_is_asked_for_is_bound_at_once(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.makes = () => class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this) } m() { return this } k() {} }; globalThis.asks = o => o.m() === o;"
+        "globalThis.Asked = makes(); for (let i = 0; i < 60; i++) if (!asks(new Asked())) throw i; globalThis.one = new Asked(); globalThis.two = new Asked(); undefined");
+    CHECK(kind_of("one", "m") == JS_PROP_NORMAL && kind_of("one", "k") == JS_PROP_AUTOINIT && holds("asks(one) && asks(two) && one.m !== two.m"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    js("globalThis.Seldom = (0, eval)('(class { constructor() { this.m = this.m.bind(this) } m() { return this } })'); for (let i = 0; i < 700; i++) { const o = new Seldom(); if (i % 5 === 0 && !asks(o)) throw i } undefined");
+    CHECK(kind_of("new Seldom()", "m") == JS_PROP_AUTOINIT);
+    js("globalThis.kept = Array.from({ length: 300 }, () => new Seldom()); for (const o of kept) if (!asks(o)) throw 0; undefined");
+    CHECK(kind_of("new Seldom()", "m") == JS_PROP_NORMAL);
+    js("globalThis.wide = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i); return (0, eval)(`(class { constructor() { ${names.map(k => `this.${k} = this.${k}.bind(this)`).join(';')} } ${names.map(k => k + '() { return this }').join(' ')} })`) }; undefined");
+    js("globalThis.Wide = wide(60); globalThis.Narrow = wide(40); for (const Of of [Wide, Narrow]) for (let i = 0; i < 600; i++) { const o = new Of(); if (i % 3 === 0 && o.m0() !== o) throw i } undefined");
+    CHECK(kind_of("new Wide()", "m0") == JS_PROP_NORMAL && kind_of("new Wide()", "m1") == JS_PROP_AUTOINIT);
+    CHECK(kind_of("new Narrow()", "m0") == JS_PROP_AUTOINIT && kind_of("new Narrow()", "m1") == JS_PROP_AUTOINIT);
+    js("globalThis.Widest = wide(296); for (let i = 0; i < 60; i++) new Widest(); undefined");
+    CHECK(kind_of("new Widest()", "m0") == JS_PROP_AUTOINIT && kind_of("new Widest()", "m255") == JS_PROP_AUTOINIT && kind_of("new Widest()", "m256") == JS_PROP_NORMAL);
+    CHECK(kind_of("new Widest()", "m295") == JS_PROP_NORMAL && holds("(o => o.m0() === o && o.m255() === o && o.m256() === o && o.m295() === o)(new Widest())"));
+    js("globalThis.names = o => { o.constructor = (function Foo() {}).bind(o); o.other = Foo2.bind(o); return o }; globalThis.Foo2 = function () {}; for (let i = 0; i < 60; i++) globalThis.named = names({}); globalThis.words = () => { try { named() } catch (error) { return error.message } }; undefined");
+    CHECK(kind_of("named", "constructor") == JS_PROP_NORMAL && kind_of("named", "other") == JS_PROP_AUTOINIT);
+    CHECK(holds("(() => { const before = words(); named.constructor; return before === words() && before.includes('bound Foo') })()"));
+    js("globalThis.over = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
+    js("globalThis.WideOver = over(60); globalThis.NarrowOver = over(40); for (const Of of [WideOver, NarrowOver]) for (let i = 0; i < 200; i++) new Of(); undefined");
+    CHECK(kind_of("new WideOver()", "m0") == JS_PROP_NORMAL && holds("(o => o.m59() === o && o.m0 !== new WideOver().m0)(new WideOver())"));
+    CHECK(kind_of("new NarrowOver()", "m0") == JS_PROP_AUTOINIT && holds("(o => o.m39() === o)(new NarrowOver())"));
+    rt->t2_hides = false;
+    js("globalThis.long = 'n'.repeat(200); globalThis.puts = (o, k) => { o[k] = 1 }; globalThis.above = { [long]: 0 }; for (let i = 0; i < 60; i++) puts(Object.create(above), long); undefined");
+    CHECK(!rt->t2_hides);
+    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow', 'over', 'WideOver', 'NarrowOver', 'Widest', 'names', 'Foo2', 'named', 'words']) delete globalThis[name]; 0");
+}
+
+/// A collection empties the table. When there is one behind each object, no step is known when it comes again, so each object copies its layout for each field that
+/// is bound over, and a method that meets this at most of its objects does not wait any more. One that many classes share, and that each of them makes known once,
+/// goes on waiting.
+static void a_method_whose_steps_are_never_known_is_bound_at_once(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.over = (many, of) => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = of ?? (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
+    js("globalThis.Often = over(10); globalThis.Seldom = over(10); undefined");
+    for (int i = 0; i < 90; i++) {
+        js("new Often(); undefined");
+        JS_RunGC(rt);
+    }
+    js("for (let i = 0; i < 90; i++) new Seldom(); undefined");
+    CHECK(kind_of("new Often()", "m0") == JS_PROP_NORMAL && kind_of("new Often()", "m9") == JS_PROP_NORMAL && holds("(o => o.m7() === o)(new Often())"));
+    CHECK(kind_of("new Seldom()", "m0") == JS_PROP_AUTOINIT && kind_of("new Seldom()", "m9") == JS_PROP_AUTOINIT);
+    CHECK(sizeof(JSFunctionBytecode) == 176);
+    js("globalThis.shared = (0, eval)('(class { m0() { return this } m1() { return this } })').prototype; globalThis.many = Array.from({ length: 40 }, () => over(2, shared)); for (const Of of many) for (let i = 0; i < 40; i++) new Of(); undefined");
+    CHECK(kind_of("new many[0]()", "m0") == JS_PROP_AUTOINIT && kind_of("new many[39]()", "m1") == JS_PROP_AUTOINIT && holds("(o => o.m1() === o)(new many[7]())"));
+    js("for (const name of ['over', 'many', 'shared', 'Often', 'Seldom']) delete globalThis[name]; 0");
+    JS_RunGC(rt);
 }
 
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
@@ -483,7 +703,7 @@ static void code_out_of_reach_calls_the_same_functions(void)
 /// A system or a processor more is a file more, and a line in t2_target.h.
 static void only_the_files_of_a_system_know_it(void)
 {
-    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
+    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_inline.h", "t2_kinds.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
     static const char *const names[] = { "__linux__", "__APPLE__", "_WIN32", "__x86_64__", "_M_X64", "__aarch64__", "_M_ARM64", "sys/mman.h", "windows.h" };
     for (size_t i = 0; i < countof(files); i++) {
         char path[1024], line[4096];
@@ -541,6 +761,50 @@ static void one_region_is_large(void)
 }
 
 static bool is_translated(JSValueConst function) { return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL; }
+
+/// A joined text that finds no room: an error as always, whatever the places hold is let go of once, and every text has as many holders as before.
+static void a_join_finds_no_memory(void)
+{
+    enum { MOST = 512, STEP = 8 };
+    static const char *const sources[] = {
+        "(o => { const a = o.a, b = o.b; return a + b; })", "(o => o.a + o.b)", "(o => (o.a + o.b) + (o.b + o.a))", "(o => { let s = o.a; s += o.b; s += o.a; return s; })",
+        "(o => (o.none + o.a) + (o.b + o.none))", "(o => { const f = () => o.none; return (f() + f()) + o.a + (f() + o.b); })", "(o => { try { return o.a + o.b; } catch { return o.b + o.none; } })",
+    };
+    translate_after(1);
+    JSValue o = lk_decode(js("({ a: 'a'.repeat(40), b: 'b'.repeat(30), none: 'x'.replace('x', '') })"));
+    JSValue texts[] = { JS_GetPropertyStr(ctx, o, "a"), JS_GetPropertyStr(ctx, o, "b"), JS_GetPropertyStr(ctx, o, "none") };
+    int refused = 0, before[countof(texts)];
+    for (size_t i = 0; i < countof(texts); i++)
+        before[i] = JS_REF_COUNT(JS_VALUE_GET_STRING(texts[i]));
+    for (size_t i = 0; i < countof(sources); i++) {
+        JSValue function = JS_Eval(ctx, sources[i], strlen(sources[i]), "join.js", JS_EVAL_TYPE_GLOBAL), first = JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&o));
+        CHECK(is_translated(function) && JS_IsString(first));
+        for (size_t room = 0; room <= MOST; room += STEP) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue ret = JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&o));
+            JS_SetMemoryLimit(rt, 0);
+            if (JS_IsException(ret)) {
+                refused++;
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else {
+                CHECK(JS_IsString(ret));
+                if (i + 1 < countof(sources))
+                    CHECK(js_strict_eq(ctx, ret, first));
+            }
+            JS_FreeValue(ctx, ret);
+            ret = JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&o));
+            CHECK(js_strict_eq(ctx, ret, first));
+            JS_FreeValue(ctx, ret);
+        }
+        JS_FreeValue(ctx, first);
+        JS_FreeValue(ctx, function);
+        for (size_t k = 0; k < countof(texts); k++)
+            CHECK(JS_REF_COUNT(JS_VALUE_GET_STRING(texts[k])) == before[k]);
+    }
+    CHECK(refused > 0);
+    for (size_t i = 0; i < countof(texts); i++)
+        JS_FreeValue(ctx, texts[i]);
+}
 
 /// One function that is too large for what is left of the region stays with the interpreter. The next ones are translated, and what it had taken
 /// for its caches is free again. A region without any function goes back at once. The log says so, but only once.
@@ -658,6 +922,7 @@ static void every_loop_can_be_stopped(void)
         "n => { let zero = 0; do { n--; } while (n !== zero); }",
         "n => { do { n--; } while (n === 0 ? null : n); }",
         "n => { do { n--; if (n & 1) continue; } while (typeof (n || undefined) !== 'undefined'); }",
+        "n => { do { n--; } while (n & 0x7fffffff); }",
     };
     for (size_t i = 0; i < countof(loops); i++) {
         JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
@@ -698,6 +963,406 @@ static void a_loop_is_translated_while_it_runs(void)
 }
 
 /// Keeps the operations of the last function that was translated, without the questions that only a debug build asks.
+/// What a frame says about itself in the middle of a call, and its caller.
+static int frames_seen;
+static JSValue looks_at_frames(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    for (JSStackFrame *frame = rt->current_stack_frame->prev_frame; frame; frame = frame->prev_frame) {
+        JSFunctionBytecode *b = JS_GetFunctionBytecode(frame->cur_func);
+        if (!b)
+            continue;
+        frames_seen += frame->t2_code != NULL;
+        CHECK(!frame->t2_code || frame->t2_code == b->t2_own || (b->second && frame->t2_code == b->second->t2_own));
+        CHECK(b->t2 == (b->second ? b->second->t2_own : b->t2_own) && js_code_of(frame) == (frame->t2_code ? frame->t2_code->b : b));
+        b = js_code_of(frame);
+        CHECK(!frame->cur_pc || (frame->cur_pc >= b->byte_code_buf && frame->cur_pc <= b->byte_code_buf + b->byte_code_len));
+    }
+    return js_int32(frames_seen);
+}
+
+static void a_frame_says_which_code_it_runs(void)
+{
+    give("look", lk_own(ctx, JS_NewCFunction(ctx, looks_at_frames, "look", 0)));
+    for (int calls = 0; calls < 3; calls++) {
+        translate_after(calls == 2 ? 3 : calls);
+        frames_seen = 0;
+        js("globalThis.order = []; (() => {"
+           "const deep = n => n ? deep(n - 1) : look(); class A { constructor() { this.seen = look(); } } class B extends A { constructor() { super(); look(); } }"
+           "const loops = n => { let sum = 0; for (let i = 0; i < n; i++) sum += look() > -1; return sum; }, fails = () => { try { look(); throw 1; } catch { look(); return 2; } finally { look(); } };"
+           "function* gives() { look(); yield 1; look(); yield* [2, 3]; look(); } const waits = async n => { look(); await n; look(); for await (const x of [1, 2]) look(); return n; };"
+           "for (let i = 0; i < 6; i++) { deep(5); new B(); order.push(loops(i * 200), fails(), [...gives()].length, [3, 1, 2].map(x => (look(), x)).length, `${{ toString() { look(); return 't'; } }}`); waits(i).then(v => order.push(v)); }"
+           "})(); undefined");
+        for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+        CHECK(holds("order.length === 36 && order.slice(0, 10).join() === '0,2,3,3,t,200,2,3,3,t' && order.slice(30).join() === '0,1,2,3,4,5'"));
+        CHECK((frames_seen > 0) == (calls != NEVER));
+    }
+    translate_after(1);
+    js("delete globalThis.look; delete globalThis.order");
+}
+
+/// Runs are counted until the function is judged, and never again. Whoever is in the middle of it goes on. Nobody is watched here: that takes more runs.
+static void a_function_is_judged_once(void)
+{
+    const uint32_t before = t2_runs_before;
+    t2_runs_before = 5;
+    t2_makes_second = false;
+    translate_after(1);
+    js("globalThis.judged = n => n ? judged(n - 1) + 1 : 0; judged(3)");
+    const T2Code *code = code_of("judged");
+    CHECK(code->runs_left == 1 && code->start == code->base);
+    CHECK(holds("judged(0) === 0") && code->runs_left == 0 && code->start > code->base && code->start == (const char *)t2_entry((T2Code *)code, 0));
+    const char *start = code->start;
+    CHECK(holds("judged(50) === 50 && [1, 2, 3].map(n => judged(n)).join() === '1,2,3'") && code->runs_left == 0 && code->start == start);
+    js("globalThis.inTheMiddle = (n, text) => { let own = text + n; for (let i = 0; i < 3; i++) own += i; return n ? own + inTheMiddle(n - 1, text) : own; }; undefined");
+    CHECK(holds("inTheMiddle(9, 'x') === 'x9012x8012x7012x6012x5012x4012x3012x2012x1012x0012'") && code_of("inTheMiddle")->start > code_of("inTheMiddle")->base);
+    js("globalThis.seen = []; globalThis.waits = async n => { seen.push(n); await n; seen.push(-n); return n; }; globalThis.gives = function* (n) { yield n; yield n + 1; };"
+       "globalThis.Point = class { constructor(x) { this.x = x; } }; for (let i = 1; i < 9; i++) { waits(i); seen.push([...gives(i)].join('+'), new Point(i).x); } undefined");
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(holds("seen.length === 32 && seen.slice(0, 6).join() === '1,1+2,1,2,2+3,2' && seen.slice(24).join() === '-1,-2,-3,-4,-5,-6,-7,-8'"));
+    CHECK(code_of("waits")->start > code_of("waits")->base && code_of("gives")->start > code_of("gives")->base && code_of("Point")->start > code_of("Point")->base);
+    js("globalThis.turns = n => { let sum = 0; for (let i = 0; i < n; i++) sum += i; return sum; }; turns(3000)");
+    CHECK(code_of("turns")->runs_left >= 4 && holds("turns(10) === 45"));
+    t2_runs_before = before;
+    t2_makes_second = true;
+    js("for (const name of ['judged', 'inTheMiddle', 'seen', 'waits', 'gives', 'Point', 'turns']) delete globalThis[name]; 0");
+}
+
+static int listings_made;
+
+/// The code of a global function. Nobody holds the function because of that.
+static const JSFunctionBytecode *bytecode_of(const char *function)
+{
+    JSValue f = JS_Eval(ctx, function, strlen(function), "name.js", JS_EVAL_TYPE_GLOBAL);
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+    JS_FreeValue(ctx, f);
+    return b;
+}
+
+/// Second listings soon: the third run is watched, and the next one judged.
+static void second_after(uint32_t runs)
+{
+    t2_runs_before = runs;
+    t2_runs_watched = runs < 100 ? 1 : 8;
+    t2_runs_apart = runs < 100 ? 1 : 16;
+    t2_runs_waited = runs < 100 ? 4 : 512;
+}
+
+/// What stands in place of a call belongs to another function, and everybody who asks is told so. The listing goes with its function.
+static void a_function_stands_in_place_of_its_call(void)
+{
+    second_after(3);
+    translate_after(1);
+    listings_made = 0;
+    js("'use strict'; globalThis.sum = (a, b) => a + b; globalThis.twice = (a, b) => sum(a, b) * 2; twice(1, 2) + twice(3, 4); 0");
+    const JSFunctionBytecode *sum = bytecode_of("sum"), *twice = bytecode_of("twice");
+    CHECK(twice->t2->watched == 0);
+    CHECK(holds("twice(5, 6) === 22") && twice->t2->watched == 1 && !twice->second);
+    CHECK(holds("twice(5, 6) === 22") && listings_made == 1);
+    CHECK(twice->second && twice->second->parts->count == 2 && twice->second->parts->list[1].code == sum && twice->t2 == twice->second->t2_own && twice->t2_own->b == twice);
+    CHECK(!strcmp(operations, "get_var dup dup jncode add_ss free free free move mul_si return call loop"));
+    CHECK(holds("twice(7, 8) === 30 && twice('a', 1) !== twice('a', 1) && ((sum = (a, b) => a - b), twice(7, 8) === -2) && ((sum = Math.max), twice(7, 8) === 16)") && listings_made == 1);
+    js("sum = undefined; globalThis.text = (() => { try { return twice(1, 2); } catch (e) { return e.message; } })(); 0");
+    CHECK(holds("text === \"sum is not a function. (In 'sum(a, b)', 'sum' is undefined)\""));
+
+    js("'use strict'; globalThis.plus = (k => n => n + k)(3); globalThis.uses = n => plus(n); for (let i = 0; i < 4; i++) uses(i); 0");
+    CHECK(!strcmp(operations, "get_var dup jncode ref_of add_ss free free move return call loop"));
+    CHECK(holds("uses(4) === 7 && ((plus = (k => n => n * k)(4)), uses(4) === 16)"));
+    js("'use strict'; globalThis.sloppy = new Function('return typeof this'); globalThis.closure = (() => { let n = 0; return () => ++n; })(); globalThis.gives = n => () => n; globalThis.long = new Function('a', '\"use strict\"; return a' + ' + a'.repeat(400));"
+       "globalThis.own = n => n ? own(n - 1) : 0; globalThis.waits = async a => a; globalThis.many = a => [sloppy(), closure(), gives(a), long(a), waits(a)]; for (let i = 0; i < 9; i++) { many(i); own(i); } 0");
+    CHECK(!bytecode_of("many")->second && !bytecode_of("own")->second && bytecode_of("many")->t2->start > bytecode_of("many")->t2->base);
+
+    t2_makes_second = false;
+    js("'use strict'; globalThis.sum = (a, b) => a + b; globalThis.never = (a, b) => sum(a, b); for (let i = 0; i < 9; i++) never(i, i); 0");
+    CHECK(!bytecode_of("never")->second && !bytecode_of("never")->t2->watched);
+    t2_makes_second = true;
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['sum', 'twice', 'text', 'plus', 'uses', 'gives', 'sloppy', 'closure', 'long', 'own', 'waits', 'many', 'never']) delete globalThis[name]; 0");
+}
+
+static int seen_counters[3];
+static JSValue looks_at_the_counter(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    enum { BEFORE, AFTER, STOPS, STOPS_AND_COLLECTS, ASKS };
+    int which = JS_VALUE_GET_INT(argv[0]);
+    if (which <= AFTER)
+        seen_counters[which] = realm->interrupt_counter;
+    if (which == STOPS || which == STOPS_AND_COLLECTS)
+        realm->interrupt_counter = JS_INTERRUPT_NOW;
+    if (which == STOPS_AND_COLLECTS)
+        JS_RunGC(rt);
+    return which == ASKS && __js_poll_interrupts(realm) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+static int times_asked;
+static int counts_questions(JSContext *realm, void *opaque) { times_asked++; return 0; }
+
+/// How often the host is asked while a function turns so often, in its third run.
+static int questions_of(const char *name, bool is_watched, const char *turns)
+{
+    char source[256];
+    t2_makes_second = is_watched;
+    snprintf(source, sizeof(source), "'use strict'; globalThis.%s = n => { inner(n); let sum = 0; for (let i = 0; i < n; i++) sum += i; return sum; }; %s(1); %s(1); 0", name, name, name);
+    js(source);
+    times_asked = 0;
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+    JS_SetInterruptHandler(rt, counts_questions, NULL);
+    snprintf(source, sizeof(source), "%s(%s); 0", name, turns);
+    js(source);
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    CHECK(bytecode_of(name)->t2->watched == is_watched);
+    snprintf(source, sizeof(source), "delete globalThis.%s", name);
+    js(source);
+    t2_makes_second = true;
+    return times_asked;
+}
+
+/// A name of a script is hidden from the functions of the runtime that are written in JavaScript, and the frame says which of the two asks. So neither goes
+/// into the other.
+static void a_function_of_the_runtime_stands_in_no_script(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; const onlyOfTheScript = 7; let ofBoth = 2; globalThis.ofBoth = 1; Object.assign(globalThis, { reads: n => n + onlyOfTheScript, readsBoth: n => n + ofBoth, asks: n => reads(n), asksBoth: n => readsBoth(n), asksToo: n => readsBoth(n) }); 0");
+    ((JSFunctionBytecode *)bytecode_of("readsBoth"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asks"))->is_builtin = 1;
+    ((JSFunctionBytecode *)bytecode_of("asksToo"))->is_builtin = 1;
+    js("for (let i = 0; i < 9; i++) { asks(i); asksBoth(i); asksToo(i); } 0");
+    CHECK(!bytecode_of("asks")->second && !bytecode_of("asksBoth")->second && bytecode_of("asksToo")->second);
+    CHECK(holds("asks(1) === 8 && asksBoth(1) === 2 && asksToo(1) === 2"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['reads', 'readsBoth', 'asks', 'asksBoth', 'asksToo']) delete globalThis[name]; 0");
+}
+
+/// A recursion gets as deep while its runs are watched as before and after that. The stack is so small here that most of its levels are watched.
+static void a_watched_run_needs_no_more_of_the_stack(void)
+{
+    static const char measures[] = "(() => { const down = (ends, n = 0) => { try { return ends() ? n : down(ends, n + 1); } catch { return n; } }; return Math.min(...[1, 2, 3, 4].map(() => down(() => false))); })()";
+    char source[400];
+    const size_t stack = rt->stack_size;
+    JS_SetMaxStackSize(rt, 1600 << 10);
+    translate_after(1);
+    t2_makes_second = false;
+    snprintf(source, sizeof(source), "globalThis.usualDepth = %s; 0", measures);
+    js(source);
+    t2_makes_second = true;
+    second_after(100);
+    snprintf(source, sizeof(source), "usualDepth > 200 && %s > usualDepth * 0.9", measures);
+    CHECK(holds(source));
+    JS_SetMaxStackSize(rt, stack);
+    second_after(T2_RUNS_BEFORE);
+    js("delete globalThis.usualDepth; 0");
+}
+
+static JSValue names_the_script(JSContext *caller, JSValueConst receiver, int argc, JSValueConst *argv)
+{
+    JSAtom script = js_running_script(caller);
+    JSValue name = JS_AtomToString(caller, script);
+    JS_FreeAtom(caller, script);
+    return name;
+}
+
+/// The script that runs is that of the function that has gone in, and not that of its caller. `import()` in a text for `eval` starts from there.
+static void the_script_that_runs_is_that_of_the_function(void)
+{
+    static const char inner[] = "'use strict'; globalThis.asksInner = () => nameOfScript() + ''; 0";
+    static const char outer[] = "'use strict'; globalThis.asksBothScripts = () => asksInner() + '|' + nameOfScript(); for (let i = 0; i < 9; i++) asksBothScripts(); 0";
+    second_after(3);
+    translate_after(1);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "nameOfScript", JS_NewCFunction(ctx, names_the_script, "nameOfScript", 0));
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, JS_Eval(ctx, inner, sizeof(inner) - 1, "inner.js", JS_EVAL_TYPE_GLOBAL));
+    JS_FreeValue(ctx, JS_Eval(ctx, outer, sizeof(outer) - 1, "outer.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(bytecode_of("asksBothScripts")->second && holds("asksBothScripts() === 'inner.js|outer.js'"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['nameOfScript', 'asksInner', 'asksBothScripts']) delete globalThis[name]; 0");
+}
+
+/// Watching a function takes the counter of interrupts away from its calls. It comes back, nothing is lost of it, and a stop that somebody wants comes at
+/// once. A collection lets go of all notes, and the function is watched anew.
+static void a_watched_run_gives_the_counter_back(void)
+{
+    second_after(3);
+    translate_after(1);
+    give("counter", lk_own(ctx, JS_NewCFunction(ctx, looks_at_the_counter, "counter", 1)));
+    js("'use strict'; globalThis.inner = n => n + 1; globalThis.outer = n => { counter(0); let sum = 0; for (let i = 0; i < 50; i++) sum += inner(i); return sum; }; globalThis.after = () => { counter(1); }; outer(1); outer(1); 0");
+    ctx->interrupt_counter = 5000;
+    js("outer(1); after(); 0");
+    CHECK(seen_counters[0] == 1 && seen_counters[1] > 4700 && seen_counters[1] < 4950);
+    CHECK(rt->t2_watch && !rt->t2_watch->ctx && bytecode_of("outer")->t2->watched == 1);
+    JS_RunGC(rt);
+    CHECK(!rt->t2_watch && bytecode_of("outer")->t2->watched == 0 && !bytecode_of("outer")->second);
+    js("outer(1); outer(1); 0");
+    CHECK(bytecode_of("outer")->second != NULL && holds("outer(1) === 1275"));
+
+    static const char *const stops[] = { "ends(2)", "ends(3)", "ends(4)" };
+    for (size_t i = 0; i < countof(stops); i++) {
+        ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+        js("'use strict'; globalThis.turns = 0; globalThis.ends = n => { inner(n); if (n) counter(n); while (n) turns++; }; ends(0); ends(0); 0");
+        JS_SetInterruptHandler(rt, stop, NULL);
+        JSValue ret = JS_Eval(ctx, stops[i], strlen(stops[i]), "ends.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(ret));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        CHECK(holds("turns < 3"));
+    }
+    js("'use strict'; globalThis.short = n => inner(n); short(1); short(1); short(1); 0");
+    CHECK(rt->t2_watch && rt->t2_watch->ctx == ctx);
+    ctx->interrupt_counter = JS_INTERRUPT_NOW;
+    JS_RunGC(rt);
+    CHECK(ctx->interrupt_counter == JS_INTERRUPT_NOW);
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+
+    int today = questions_of("turnsToday", false, "200000"), watched = questions_of("turnsWatched", true, "200000");
+    CHECK(today >= 19 && today <= 21 && watched >= today - 1 && watched <= today + 1);
+
+    JSContext *other = JS_NewContext(rt);
+    static const char last[] = "'use strict'; const inner = n => n, outer = n => inner(n); outer(1); outer(2); outer(3);";
+    JS_FreeValue(other, JS_Eval(other, last, strlen(last), "last.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(rt->t2_watch && rt->t2_watch->ctx == other);
+    JS_FreeContext(other);
+    JS_RunGC(rt);
+    CHECK(!rt->t2_watch);
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['counter', 'inner', 'outer', 'after', 'turns', 'ends', 'short']) delete globalThis[name]; 0");
+}
+
+/// Second listings come out of one purse. When it is empty nobody gets one, and when a function goes, the others are asked again.
+static void second_listings_have_one_purse(void)
+{
+    second_after(3);
+    translate_after(1);
+    JS_RunGC(rt);
+    size_t before = rt->t2_second_bytes;
+    js("'use strict'; globalThis.small = n => n + 1; globalThis.first = new Function('small', '\"use strict\"; return n => small(n) * 2')(small); for (let i = 0; i < 5; i++) first(i); 0");
+    CHECK(bytecode_of("first")->second && rt->t2_second_bytes == before + bytecode_of("first")->second->t2_own->native_size);
+    t2_second_room = rt->t2_second_bytes;
+    js("globalThis.late = new Function('small', '\"use strict\"; return n => small(n) * 3')(small); for (let i = 0; i < 9; i++) late(i); 0");
+    const T2Code *late = bytecode_of("late")->t2;
+    CHECK(!bytecode_of("late")->second && late->waits_for_room && late->start > late->base);
+    js("first = undefined; 0");
+    JS_RunGC(rt);
+    CHECK(rt->t2_second_bytes == before && rt->t2_has_room_again);
+    js("globalThis.other = n => ({ n }); for (let i = 0; i < 5; i++) other(i); for (let i = 0; i < 9; i++) late(i); 0");
+    CHECK(bytecode_of("late")->second && !rt->t2_has_room_again && holds("late(4) === 15"));
+    t2_second_room = T2_SECOND_ROOM;
+
+    js("'use strict'; globalThis.long = new Function('a', '\"use strict\"; return a' + ' + a'.repeat(200)); globalThis.often = a => long(a); globalThis.seldom = a => a < 0 ? long(a) : small(a); 0");
+    second_after(100);
+    js("for (let i = 0; i < 400; i++) { often(i); seldom(i % 200 === 199 ? -1 : i); } 0");
+    CHECK(bytecode_of("often")->second && bytecode_of("seldom")->second && bytecode_of("seldom")->second->parts->count == 2);
+    CHECK(holds("often(1) === 201 && seldom(-1) === -201 && seldom(1) === 2"));
+    js("'use strict'; globalThis.again = a => long(a); globalThis.turns = a => { let sum = 0; for (let i = 0; i < 8; i++) sum += long(a); return sum; }; for (let i = 0; i < 400; i++) { again(i); turns(i); } 0");
+    CHECK(bytecode_of("long")->t2_own->is_taken && !bytecode_of("again")->second && bytecode_of("turns")->second && holds("again(1) === 201 && turns(1) === 1608"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['small', 'first', 'late', 'other', 'long', 'often', 'seldom', 'again', 'turns']) delete globalThis[name]; 0");
+}
+
+/// A function that goes in takes along what its own calls have met, whether it has a second listing of its own or not. Nobody goes into himself.
+static void functions_stand_inside_of_each_other(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; globalThis.one = n => n + 1; globalThis.two = n => one(n) + one(n); globalThis.three = n => two(n) * 2; Object.assign(globalThis, { where: n => { if (n) throw new Error('here'); return 1; }, deep1: n => where(n) + 1, deep2: n => deep1(n) + 1 });"
+       "globalThis.even = n => n === 0 || odd(n - 1); globalThis.odd = n => n !== 0 && even(n - 1); 0");
+    js("for (let i = 0; i < 6; i++) two(i); for (let i = 0; i < 6; i++) three(i); for (let i = 0; i < 6; i++) deep2(0); for (let i = 0; i < 6; i++) even(4); 0");
+    const JSParts *parts = bytecode_of("three")->second->parts;
+    CHECK(bytecode_of("two")->second->parts->count == 3 && parts->count == 4 && parts->list[1].code == bytecode_of("two") && parts->list[2].code == bytecode_of("one") && parts->list[2].parent == 1 && parts->list[3].parent == 1);
+    CHECK(holds("three(4) === 20 && even(10) && !even(11) && odd(7)"));
+    const JSFunctionBytecode *even = bytecode_of("even");
+    for (int i = 1; even->second && i < even->second->parts->count; i++)
+        CHECK(even->second->parts->list[i].code != even);
+    CHECK(holds("(() => { try { deep2(1); } catch (e) { return e.stack.split('\\n').slice(0, 3).map(line => /at (\\w+)/.exec(line)?.[1]).join(); } })() === 'where,deep1,deep2'"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['one', 'two', 'three', 'where', 'deep1', 'deep2', 'even', 'odd']) delete globalThis[name]; 0");
+}
+
+/// Calls in an async function go in, those behind an `await` too, although more of its runs begin while the watched one waits. A frame that waits stays with
+/// the listing that it was made for.
+static void calls_in_an_async_function_go_in(void)
+{
+    second_after(3);
+    translate_after(1);
+    js("'use strict'; globalThis.got = []; globalThis.next = n => n + 1; Object.assign(globalThis, { fails: n => { if (n > 6) throw new Error('late'); return n; },"
+       "waits: async n => { const a = next(n); await null; const b = next(a); await 0; return fails(next(b)) + a; } }); for (let i = 0; i < 4; i++) waits(i).then(v => got.push(v)); for (let i = 0; i < 3; i++) waits(0); 0");
+    CHECK(!bytecode_of("waits")->second);
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    js("for (let i = 3; i < 5; i++) waits(i).then(v => got.push(v), e => got.push(e.stack.split('\\n')[1].trim().split(' ')[1])); 0");
+    CHECK(bytecode_of("waits")->second && bytecode_of("waits")->second->parts->count == 5);
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(holds("got.join() === '4,6,8,10,10,waits'"));
+
+    js("'use strict'; globalThis.wide = n => { let a = n, b = a + 1, c = b + 1, d = c + 1, e = d + 1, f = e + 1, g = f + 1, h = g + 1, i = h + 1, j = i + 1, k = j + 1, l = k + 1, m = l + 1; return a + b + c + d + e + f + g + h + i + j + k + l + m; };"
+       "globalThis.goesOn = n => wide(n) + next(n); globalThis.mayWait = async n => { await (wide(n) + next(n)); }; 0");
+    for (int i = 0; i < 2; i++) {
+        js("for (let i = 0; i < 5; i++) { goesOn(i); mayWait(i); } 0");
+        for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    }
+    CHECK(bytecode_of("goesOn")->second->parts->count == 3 && bytecode_of("mayWait")->second->parts->count == 2);
+    CHECK(bytecode_of("mayWait")->second->stack_size <= bytecode_of("mayWait")->stack_size + T2S_MORE_WHEN_WAITING);
+
+    js("'use strict'; globalThis.total = 0; globalThis.often = async n => { let sum = 0; for (let i = 0; i < n; i++) { await null; sum += next(i); } total += sum; }; for (let i = 0; i < 3; i++) often(1); often(200); 0");
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(!rt->t2_watch->ctx && !bytecode_of("often")->second && holds("total === 20103"));
+    js("for (let i = 0; i < 4; i++) often(1); often(200); 0");
+    for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+    CHECK(!rt->t2_watch->ctx && bytecode_of("often")->second->parts->count == 2 && holds("total === 40207"));
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['got', 'next', 'fails', 'waits', 'wide', 'goesOn', 'mayWait', 'often', 'total']) delete globalThis[name]; 0");
+}
+
+/// A variable without a value is an error of the realm that called the function. For one that stands in place of a call that is the realm around it.
+static void an_unborn_variable_belongs_to_its_realm(void)
+{
+    static const char make[] = "(() => { 'use strict'; const inner = n => { if (n > 5) return x; let x = n; return x; }; return { inner, outer: n => inner(n) + 1 }; })()";
+    static const char ask[] = "(() => { const seen = []; for (const f of [made.outer, made.inner]) for (let i = 0; i < 9; i++) try { f(i); } catch (e) { seen.push(e instanceof ReferenceError, e.message); } return seen.join(); })()";
+    static const char right[] = "false,Cannot access 'x' before initialization.,false,Cannot access 'x' before initialization.,false,Cannot access 'x' before initialization.,"
+                                "true,Cannot access 'x' before initialization.,true,Cannot access 'x' before initialization.,true,Cannot access 'x' before initialization.";
+    second_after(3);
+    for (int calls = 0; calls < 2; calls++) {
+        translate_after(calls);
+        JSContext *other = JS_NewContext(rt);
+        JSValue made = JS_Eval(ctx, make, strlen(make), "make.js", JS_EVAL_TYPE_GLOBAL), global = JS_GetGlobalObject(other);
+        JSValue outer = JS_GetPropertyStr(ctx, made, "outer");
+        JS_SetPropertyStr(other, global, "made", made);
+        JSValue seen = JS_Eval(other, ask, strlen(ask), "ask.js", JS_EVAL_TYPE_GLOBAL);
+        const char *text = JS_ToCString(other, seen);
+        CHECK(text && !strcmp(text, right));
+        CHECK((JS_VALUE_GET_OBJ(outer)->u.func.function_bytecode->second != NULL) == (calls != NEVER));
+        JS_FreeCString(other, text);
+        JS_FreeValue(other, seen);
+        JS_FreeValue(ctx, outer);
+        JS_FreeValue(other, global);
+        JS_FreeContext(other);
+        JS_RunGC(rt);
+    }
+    second_after(T2_RUNS_BEFORE);
+    translate_after(1);
+}
+
+/// All programs once more, each function with a second listing after a few calls. Two of the settings and fewer random programs: they had all of them above.
+static void nothing_is_wrong_in_place_of_a_call(void)
+{
+    JS_SetMaxStackSize(rt, 6 << 20);
+    second_after(3);
+    listings_made = 0;
+    same_with_each_setting(inside, "inline.js", 0, 0);
+    CHECK(listings_made > 50);
+    most_settings = 2;
+    nothing_is_wrong_in_the_corners();
+    nothing_is_wrong_with_the_literals();
+    nothing_is_wrong_with_the_properties();
+    no_condition_goes_wrong();
+    what_is_lent_stays();
+    nothing_is_wrong_in_the_loops();
+    variables_hold_what_they_get();
+    a_return_leaves_a_try();
+    same_with_each_setting(names, "names.js", 9, STEPS);
+    same_with_each_setting(programs, "random.js", 5000, PROGRAMS / 5);
+    most_settings = SIZE_MAX;
+    second_after(T2_RUNS_BEFORE);
+}
+
 static void note_operations(const T2Builder *t)
 {
     static const char *const names[] = {
@@ -707,7 +1372,9 @@ static void note_operations(const T2Builder *t)
     };
     char *at = operations;
     *at = 0;
-    for (uint32_t i = 0; i + T2_WORDS < t->word_count; i += T2_WORDS) {
+    CHECK((t->words[0] == T2O_count) == !t->b->parts);
+    listings_made += t->b->parts != NULL;
+    for (uint32_t i = t->b->parts ? 0 : T2_WORDS; i + T2_WORDS < t->word_count; i += T2_WORDS) {
         const uint64_t *word = t->words + i;
         if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
             continue;
@@ -729,6 +1396,13 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "(k, o) => k in o", "in return" },
     { "() => !0", "return_imm" },
     { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+    { "x => { if (x & 4) return 1; return 2; }", "jnand_si return_imm return_imm" },
+    { "(x, y) => { if (x & 4 || !(y & 2)) return 1; return 2; }", "jand_si jand_si return_imm return_imm" },
+    /// Where the value of the condition is wanted, a question that decides jumps to an end that knows it. A value of any kind stays where it is.
+    { "x => x === 1 || x === 2 || x === 5", "jseq_si jseq_si int seq_ss return imm goto" },
+    { "(x, y) => x > 1 && y < 5", "jngt_si int lt_ss return imm goto" },
+    { "(x, y) => !(x & 4) || y", "jnand_si dup return imm goto" },
+    { "(x, y) => x || y", "dup jtrue free dup return" },
     /// A captured variable that is only looked at is lent, any other gets a count.
     { "captured => k => k in captured", "ref_lend in return" },
     { "captured => k => captured === k", "ref_lend seq_ss return" },
@@ -773,6 +1447,18 @@ static void functions_become_these_operations(void)
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
+    { "a frame says which code it runs", a_frame_says_which_code_it_runs },
+    { "a function is judged once", a_function_is_judged_once },
+    { "a function stands in place of its call", a_function_stands_in_place_of_its_call },
+    { "a function of the runtime stands in no script", a_function_of_the_runtime_stands_in_no_script },
+    { "the script that runs is that of the function", the_script_that_runs_is_that_of_the_function },
+    { "a watched run needs no more of the stack", a_watched_run_needs_no_more_of_the_stack },
+    { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
+    { "second listings have one purse", second_listings_have_one_purse },
+    { "functions stand inside of each other", functions_stand_inside_of_each_other },
+    { "calls in an async function go in", calls_in_an_async_function_go_in },
+    { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
+    { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
@@ -795,9 +1481,15 @@ RUN_TESTS(
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },
+    { "a join finds no memory", a_join_finds_no_memory },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
+    { "a bound function is made when somebody asks", a_bound_function_is_made_when_somebody_asks },
+    { "a method that is asked for is bound at once", a_method_that_is_asked_for_is_bound_at_once },
+    { "a method whose steps are never known is bound at once", a_method_whose_steps_are_never_known_is_bound_at_once },
+    { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
+    { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })

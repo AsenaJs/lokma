@@ -50,6 +50,8 @@ pub(crate) struct FileSink {
     pub(crate) fd: Cell<Fd>,
 
     pub(crate) auto_flusher: AutoFlusher,
+    /// From the death of the JS wrapper until the automatic flush has written what was buffered then.
+    auto_flush_ref: Cell<Option<RefPtr<FileSink>>>,
     run_pending_armed: Cell<bool>,
 
     /// While `assign_to_stream` (spawn stdin) or `pipe_stream` (`Bun.write`) pipes a stream in: the controller cell that holds the stream, `pipe_stream`'s done-promise and a JS failure value.
@@ -824,6 +826,23 @@ impl FileSink {
         }
     }
 
+    /// The engine frees the wrapper with its last reference, so before the flush at the end of the turn if a program writes and
+    /// keeps nothing.
+    fn keep_alive_until_auto_flush(&self) {
+        let is_shutting_down = self.js_vm().is_none_or(|vm| vm.is_shutting_down());
+        if self.auto_flusher.registered.get() && self.writer.has_pending_data() && !is_shutting_down
+        {
+            self.auto_flush_ref.set(Some(self.ref_guard()));
+        }
+    }
+
+    /// The caller holds a ref of its own.
+    pub(crate) fn release_auto_flush_ref(&self) {
+        if !self.auto_flusher.registered.get() || !self.writer.has_pending_data() {
+            self.auto_flush_ref.set(None);
+        }
+    }
+
     /// Shutdown never unwinds the writer: the loop stops ticking, so the
     /// `onWrite`/`onClose`/EOF callbacks that balance these refs can no
     /// longer arrive (a piped stdout whose write once returned
@@ -1125,6 +1144,7 @@ impl crate::webcore::sink::WrappedSink for FileSink {
     /// Does not clear `pending` or `pipe`: I/O in flight may still need them.
     fn wrapper_detached(this: &RefPtr<Self>) {
         this.release_ref_stranded_by_shutdown();
+        this.keep_alive_until_auto_flush();
         this.js_sink_ref.clear();
     }
     fn ref_guard(this: &RefPtr<Self>) -> Option<RefPtr<Self>> {
@@ -1272,6 +1292,7 @@ impl FileSink {
             source: Cell::default(),
             done: Cell::new(false),
             keep_alive_ref: Cell::new(None),
+            auto_flush_ref: Cell::new(None),
             source_pending_pull: Cell::new(false),
             force_sync: Cell::new(false),
             fd: Cell::new(fd),

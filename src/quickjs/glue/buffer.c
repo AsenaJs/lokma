@@ -1035,6 +1035,12 @@ static void buffer_remove_pin(BufferState *state, BufferPin *pin)
     state->pin_count--;
 }
 
+/// Whether a guard stands in front of memory that is still the engine's. It is moved away when the buffer changes its size while somebody holds it.
+static bool buffer_holds_engine_memory(JSReallocArrayBufferDataFunc *realloc_func, void *opaque)
+{
+    return realloc_func == buffer_guard_realloc && ((BufferGuard *)opaque)->realloc_func == js_array_buffer_realloc;
+}
+
 static BufferGuard *buffer_guard_install(BufferState *state, JSArrayBuffer *storage)
 {
     BufferGuard *guard = buffer_guard_of(storage);
@@ -1046,6 +1052,7 @@ static BufferGuard *buffer_guard_install(BufferState *state, JSArrayBuffer *stor
     guard->size = storage->byte_length;
     list_add_tail(&guard->link, &state->guards);
     storage->realloc_func = buffer_guard_realloc;
+    lk_thread_runtime->rt->holds_engine_memory = buffer_holds_engine_memory;
     storage->opaque = guard;
     return guard;
 }
