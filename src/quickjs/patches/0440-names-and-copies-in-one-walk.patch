@@ -1,14 +1,14 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -356,16 +356,18 @@
- #define JS_KEPT_SHAPE_PROPERTIES 48
- /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
- #ifndef JS_KEEPS_SHAPES
- #define JS_KEEPS_SHAPES false
- #endif
+@@ -378,16 +378,18 @@
+ static int js_make_all_bound(JSContext *ctx, JSObject *f);
+ #define JS_MOST_BOUND_WALKS 3
+ #define JS_MOST_BOUND_ASKED 4
+ #define JS_MOST_RANGES ((1 << 24) - 1)
  
- static void t2_read_switches(void);
- static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ typedef struct JSWalk JSWalk;
+ static void t2_tell(JSRuntime *rt, JSObject *p);
+ static void t2_let_go(JSRuntime *rt, JSObject *p);
 +static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
 +static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
  
@@ -19,15 +19,15 @@
      const char *rt_info;
  
      int atom_hash_size; /* power of two */
-@@ -492,16 +494,17 @@
-     /* Shape hash table */
-     int shape_hash_bits;
-     int shape_hash_size;
-     int shape_hash_count; /* number of hashed shapes */
-     JSShape **shape_hash;
-     struct list_head t2_codes;
+@@ -540,16 +542,17 @@
      uint32_t t2_misses;
      bool t2_uses_prototypes;
+     /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
+     bool t2_hides;
+     uint8_t t2_hides_lost;
+     /// How often js_make_all_bound() has walked over the heap, and whether functions are bound at once since.
+     uint8_t bound_walks;
+     bool binds_at_once;
 +    uint8_t t2_copies;
      JSShape *kept_shapes[JS_KEPT_SHAPES];
      uint32_t kept_shape_index;
@@ -37,7 +37,7 @@
      void (*forget_json)(JSRuntime *rt);
      void *user_opaque;
      void *libc_opaque;
-@@ -7543,16 +7546,41 @@
+@@ -7815,16 +7818,41 @@
      js_move_values(arr, values, count);
      return JS_MKPTR(JS_TAG_OBJECT, p);
  exception:
@@ -79,17 +79,17 @@
  
  /// An object with the shape `sh`, whose properties are all values, and `values` in this order, which it takes over, also when it fails.
  static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSContext *ctx, JSShape *sh, const JSValue *values)
-@@ -20003,45 +20031,48 @@
-                    !t->is_exotic && t->extensible && !t->is_prototype)) {
+@@ -20693,49 +20721,52 @@
              JSShape *sh = p->shape;
              uint32_t count = sh->prop_count;
              JSShapeProperty *prs = get_shape_prop(sh);
              JSRuntime *rt = ctx->rt;
              bool plain_order = true;
-             bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
-                               t->shape->proto == sh->proto && sh->is_hashed && count > 0);
+             bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 && !t->shape->is_watched &&
+                               t->shape->proto == sh->proto && count > 0 &&
+                               (sh->is_hashed || (count > JS_SHAPE_PROPERTIES_FOR_EACH && !sh->is_watched)));
 -            for (i = 0; i < count; i++) {
-+            bool is_known = exact_cwe && t2_copies_whole(rt, sh, t->shape, setprop);
++            bool is_known = exact_cwe && sh->is_hashed && t2_copies_whole(rt, sh, t->shape, setprop);
 +            for (i = 0; !is_known && i < count; i++) {
                  JSAtom atom = prs[i].atom;
                  if (atom == JS_ATOM_NULL) {
@@ -121,6 +121,10 @@
                      if (js_chain_knows(sh->proto, prs[i].atom))
                          goto general;
                  if (exact_cwe) {
+                     if (unlikely(!sh->is_hashed)) {
+                         js_shape_comes_back(rt, p);
+                         sh = p->shape;
+                     }
 +                    if (!is_known)
 +                        t2_learn_copy(rt, sh, t->shape, setprop);
                      if (t->shape->prop_size < sh->prop_size) {
@@ -131,15 +135,15 @@
                      }
                      for (i = 0; i < count; i++)
                          t->prop[i].u.value = js_dup(p->prop[i].u.value);
-@@ -20499,16 +20530,18 @@
- #define T2_IS_BUILT 0
- #define T2_ROOM 0
+@@ -21242,16 +21273,18 @@
  #define T2_LOOPS_BEFORE 0
  enum { T2_THROWN = 1 };
- typedef struct T2Code { const char *start; bool uses_arguments; bool small_frame; } T2Code;
+ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
  static const uint32_t t2_calls_before = 0;
  static void t2_read_switches(void) {}
  static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+ static void t2_tell(JSRuntime *rt, JSObject *p) {}
+ static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 +static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
 +static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) {}
  static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
@@ -150,7 +154,7 @@
  static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
  static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
  static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
-@@ -47988,16 +48021,114 @@
+@@ -48811,16 +48844,114 @@
      JSShapeProperty *prs = get_shape_prop(p->shape);
      for (int i = 0; i < p->shape->prop_count; i++) {
          if ((prs[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(&p->prop[i]) == JS_AUTOINIT_ID_HOST)
@@ -265,7 +269,7 @@
      JSPropertyEnum *atoms;
      uint32_t len, i, j;
  
-@@ -48006,16 +48137,24 @@
+@@ -48829,16 +48960,24 @@
      obj = JS_ToObject(ctx, obj1);
      if (JS_IsException(obj))
          return JS_EXCEPTION;

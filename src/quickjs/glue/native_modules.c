@@ -95,11 +95,10 @@ static bool native_modules_put_size(JSContext *ctx, JSValueConst object, const c
 /// The script that calls. The code of a direct `eval` is called `<input>`, it belongs to the script around it.
 static JSAtom native_modules_calling_script(JSContext *ctx)
 {
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        JSValueConst function = frame->cur_func;
-        if (JS_VALUE_GET_TAG(function) != JS_TAG_OBJECT || !js_class_has_bytecode(JS_VALUE_GET_OBJ(function)->class_id))
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame; js_walk_next(&walk)) {
+        if (!walk.code)
             continue;
-        JSAtom name = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->filename;
+        JSAtom name = walk.code->filename;
         char text[16];
         if (strcmp(JS_AtomGetStr(ctx, text, sizeof(text), name), "<input>") != 0)
             return name;
@@ -598,7 +597,7 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
     const char *separator = "";
     for (int i = 0; i < shape->prop_count; i++) {
         JSAtom name = get_shape_prop(shape)[i].atom;
-        if (name == JS_ATOM_NULL || (get_shape_prop(shape)[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT || native_modules_is_mark(ctx, name))
+        if (name == JS_ATOM_NULL || js_is_made_by_host(&object->prop[i], get_shape_prop(shape)[i].flags) || native_modules_is_mark(ctx, name))
             continue;
         native_modules_write(text, "%s", separator);
         native_modules_write_atom(ctx, text, name);

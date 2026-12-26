@@ -24,6 +24,20 @@ Two rules follow from this:
 - **As close to Bun as possible.** What Bun does, Lokma does too, and the same program should do the same on both.
 - **Only the engine sets limits.** What quickjs-ng, the engine inside Lokma, cannot do is left out, `WebAssembly` for example. [That list](#what-it-will-not-have) is short. Everything else that is still missing is open work.
 
+## Pi CLI benchmark
+
+> **We modified Pi 1.12.0 for all three runtimes.** We skipped `undici.install?.()` so each runtime used its own `fetch`. Unmodified Pi failed on this experimental Lokma build because Undici's HTTP/1 parser requires WebAssembly.
+
+We ran 20 Pi agents concurrently on one Linux x64 machine. Each agent received a 100,000-token prompt and made 25 file writes and 25 reads. A local mock streamed the model responses. We verified the files and final replies.
+
+| Runtime | Startup per agent | Task time for 20 agents | Total CPU time | Memory at finish (PSS) |
+| --- | ---: | ---: | ---: | ---: |
+| Node.js 24.24.0 | 2.34 s | 5.95 s | 30.51 s | 3,345 MiB |
+| Bun 1.5.0 | 2.45 s | 5.03 s | 18.77 s | 1,796 MiB |
+| Lokma [`8fefa8063`](https://github.com/AsenaJs/lokma/commit/8fefa80635aa2a614c6c8497e869f865464a3e0c) | 3.08 s | 4.46 s | 12.15 s | 1,402 MiB |
+
+Medians of three runs. Startup is the median time for an agent to become ready. Task time runs from sending the prompts after all agents were ready until the last agent finished. We sampled CPU and memory across the agents from readiness to one second after completion. PSS counts shared pages proportionally. Both totals exclude the mock server.
+
 ## The goal
 
 Turn a JavaScript or TypeScript project into **one executable file that is as small as possible** and needs nothing else on the machine.

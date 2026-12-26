@@ -1944,20 +1944,12 @@ void Bun__Process__heapUsage(JSContext *ctx, ProcessHeapUsage *usage)
         .total = JSC__VM__heapCapacity(rt),
         .used = lk_vm_used_at_collection(rt),
         .external = JSC__VM__extraMemorySize(rt),
+        .array_buffers = rt->buffer_bytes[0] + rt->buffer_bytes[1],
     };
     if (!usage->used)
         usage->used = usage->total;
     if (usage->total < usage->used)
         usage->total = usage->used;
-    struct list_head *el;
-    list_for_each(el, &rt->gc_obj_list) {
-        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
-            continue;
-        JSObject *object = (JSObject *)header;
-        if ((object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) && object->u.array_buffer)
-            usage->array_buffers += object->u.array_buffer->byte_length;
-    }
 }
 
 /// `argv[1]` is the main module, and `bun test --isolate=modules` runs many with one `process`. A deleted `argv` stays
