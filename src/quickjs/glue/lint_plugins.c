@@ -97,7 +97,7 @@ static int lint_plugins_materialize(JSContext *ctx, JSValueConst object, JSAtom 
         JS_FreeValue(ctx, value);
         return 0;
     }
-    set_value(ctx, &property->u.value, value);
+    js_write_value(ctx, JS_VALUE_GET_OBJ(object), property, value);
     return 0;
 }
 
@@ -329,7 +329,7 @@ static int lint_plugins_materialize_required(JSContext *ctx, JSValueConst object
         return lint_plugins_wait(ctx, object, atom);
     }
     if (is_unwritten && find_own_property(&property, JS_VALUE_GET_OBJ(object), atom))
-        set_value(ctx, &property->u.value, value);
+        js_write_value(ctx, JS_VALUE_GET_OBJ(object), property, value);
     else
         JS_FreeValue(ctx, value);
     return 0;

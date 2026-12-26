@@ -487,7 +487,7 @@ static bool property_is_clonable(JSContext *ctx, const JSObject *p)
 /// object takes an equal one that is there already: many objects that were changed alike share one again and do not fill one place of the table.
 static JSShape *property_pin(JSContext *ctx, JSObject *p)
 {
-    JSShape *sh = p->shape;
+    JSShape *sh = js_shape_to_share(JS_GetRuntime(ctx), p);
 
     if (!sh->is_hashed && !sh->deleted_prop_count) {
         js_shape_comes_back(JS_GetRuntime(ctx), p);
@@ -544,6 +544,7 @@ static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom,
         if (!kind || kind == JS_PROP_GETSET) {
             if (js_update_property_flags(ctx, p, &prs, flags))
                 return -1;
+            js_tell_change(ctx->rt, p);
             JSProperty old = *pr;
             pr->u.value = js_dup(value);
             free_property(ctx->rt, &old, kind);
@@ -1624,7 +1625,7 @@ void JSC__JSFinalObject__setSlot(LkValue object, JSContext *ctx, int32_t slot, L
     JSProperty *pr = property_slot(object, slot);
     if (!pr)
         abort();
-    set_value(ctx, &pr->u.value, lk_dup(value));
+    js_write_value(ctx, JS_VALUE_GET_OBJ(lk_decode(object)), pr, lk_dup(value));
 }
 
 void JSC__JSFinalObject__setInlineSlot(LkValue object, JSContext *ctx, uint32_t index, LkValue value)
