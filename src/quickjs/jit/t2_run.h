@@ -890,7 +890,7 @@ static bool t2_may_hide(JSObject *prototype, JSAtom atom, bool *hides)
 static bool t2_remembers_hiding(JSRuntime *rt, const JSShape *shape, JSAtom atom, int flags)
 {
     uint32_t hash = shape_hash(rt, shape->hash, atom, flags);
-    return rt->t2_hides_lost < T2_MOST_HIDES_LOST && shape->prop_count < JS_KEPT_SHAPE_PROPERTIES && rt->keeps_shapes && rt->seen_shapes[hash % JS_KEPT_SHAPES] == hash;
+    return rt->t2_hides_lost < T2_MOST_HIDES_LOST && shape->prop_count < JS_KEPT_SHAPE_PROPERTIES && rt->keeps_shapes && js_shape_was_seen(rt, hash);
 }
 
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
