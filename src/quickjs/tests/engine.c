@@ -2855,6 +2855,79 @@ static void a_refused_write_through_a_proxy_is_heard(void)
     js("for (const name of ['strictly', 'named', 'sloppily']) delete globalThis[name]; 0");
 }
 
+/// Finds names for a class of eleven properties, so that the layouts after some of them lie in one place of those that were seen, here and now: the numbers of the
+/// hash are others in each runtime. A name that nobody holds gives its number to the next one, so all that were tried are held. The names are made anew at each
+/// write, because machine code remembers the way for a name that it knows, and holds it. With `empty` the empty layout is one of them. The class has to get its
+/// room all the same, which its tenth property asks for.
+static void steps_that_share_a_place(const char *steps, bool empty)
+{
+    enum { PROPERTIES = 11 };
+    js("globalThis.Shared = class { constructor(of) { for (let i = 0; i < of.length; i++) this['p' + of[i]] = i } }; globalThis.numbers = []; undefined");
+    JSObject *proto = JS_VALUE_GET_OBJ(lk_decode(js("Shared.prototype")));
+    uint32_t hash = shape_initial_hash(proto), place = hash % JS_KEPT_SHAPES;
+    bool has_place = empty;
+    int tried = 0;
+    JSAtom held[1 << 15];
+    for (int step = 0; step < PROPERTIES; step++) {
+        bool shares = strchr(steps, 'a' + step) != NULL;
+        for (;;) {
+            char name[24];
+            assert(tried < (int)countof(held));
+            snprintf(name, sizeof(name), "p%d", tried);
+            JSAtom atom = held[tried++] = JS_NewAtom(ctx, name);
+            uint32_t seen = shape_hash(rt, hash, atom, JS_PROP_C_W_E);
+            if (shares && !has_place)
+                place = seen % JS_KEPT_SHAPES, has_place = true;
+            if (has_place && (shares ? seen % JS_KEPT_SHAPES != place : seen % (JS_KEPT_SHAPES / 2) == place % (JS_KEPT_SHAPES / 2)))
+                continue;
+            hash = seen;
+            snprintf(name, sizeof(name), "numbers.push(%d)", tried - 1);
+            js(name);
+            break;
+        }
+    }
+    js("for (let i = 0; i < 2000; i++) globalThis.last = new Shared(numbers); globalThis.other = new Shared(numbers); undefined");
+    const JSShape *first = find_hashed_shape_proto(rt, proto, false);
+    CHECK(first && first->room == 13);
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("last")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("other")))->shape);
+    CHECK(holds("Object.keys(last).join() === numbers.map(n => 'p' + n).join() && last['p' + numbers[10]] === 10"));
+    js("for (const name of ['Shared', 'numbers', 'last', 'other']) delete globalThis[name]; 0");
+    while (tried)
+        JS_FreeAtom(ctx, held[--tried]);
+}
+
+static void layouts_that_share_a_place_do_not_keep_each_other_out(void)
+{
+    bool kept = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    steps_that_share_a_place("ej", false);
+    steps_that_share_a_place("cej", false);
+    steps_that_share_a_place("cegj", false);
+    steps_that_share_a_place("bcegj", false);
+    steps_that_share_a_place("j", true);
+    steps_that_share_a_place("fj", true);
+    rt->keeps_shapes = kept;
+}
+
+/// The next new name gets the number of one that nobody holds any more, and with it the hash of the layout. An object with names of its own is not one that comes
+/// again for that, nor is what follows behind such a name.
+static void what_comes_once_is_not_kept(void)
+{
+    bool kept = rt->keeps_shapes;
+    rt->keeps_shapes = true;
+    js("globalThis.comesOnce = (from, to) => { for (let i = from; i < to; i++) { const o = {}; o['once' + i] = i; o.last = i } }; comesOnce(0, 100); undefined");
+    uint32_t before = rt->kept_shape_index;
+    js("comesOnce(100, 3000); undefined");
+    CHECK(rt->kept_shape_index - before <= 60);
+    js("for (let i = 0; i < 100; i++) { const o = {}; for (let k = 0; k < 30; k++) o['once' + i + '_' + k] = k } undefined");
+    CHECK(rt->kept_shape_index - before <= 60);
+    before = rt->kept_shape_index;
+    js("globalThis.comesTwice = i => { const o = {}; o['twice' + i] = i }; for (let i = 0; i < 100; i++) { comesTwice(i); comesTwice(i) } undefined");
+    CHECK(rt->kept_shape_index - before >= 100);
+    js("delete globalThis.comesOnce; delete globalThis.comesTwice; 0");
+    rt->keeps_shapes = kept;
+}
+
 /// Every room from nothing to enough: a text is refused for want of memory and for nothing else, or its function gives the right answer. An error may have no words left. The sanitizers see whether the
 /// code is read or written behind the place where it ended.
 static void a_text_is_read_with_too_little_memory(void)
@@ -3245,6 +3318,8 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a search knows both cases of each letter", a_search_knows_both_cases_of_each_letter },
     { "a text is read with too little memory", a_text_is_read_with_too_little_memory },
     { "a refused write through a proxy is heard", a_refused_write_through_a_proxy_is_heard },
+    { "layouts that share a place do not keep each other out", layouts_that_share_a_place_do_not_keep_each_other_out },
+    { "what comes once is not kept", what_comes_once_is_not_kept },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
     { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })

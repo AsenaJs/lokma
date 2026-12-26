@@ -19,7 +19,7 @@
      const char *rt_info;
  
      int atom_hash_size; /* power of two */
-@@ -540,16 +542,17 @@
+@@ -540,17 +542,18 @@
      uint32_t t2_misses;
      bool t2_uses_prototypes;
      /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
@@ -32,6 +32,7 @@
      JSShape *kept_shapes[JS_KEPT_SHAPES];
      uint32_t kept_shape_index;
      uint32_t seen_shapes[JS_KEPT_SHAPES];
+     uint32_t seen_coin;
      bool keeps_shapes;
      struct JsonMemory *json_memory;
      void (*forget_json)(JSRuntime *rt);
