@@ -46,6 +46,10 @@ static const char conditions[] = {
     , 0
 };
 
+static const char captured_lists[] = {
+#embed "jit/captured.js"
+    , 0
+};
 static const char lent[] = {
 #embed "jit/lent.js"
     , 0
@@ -224,6 +228,11 @@ static void what_is_lent_stays(void)
     says_with_each_setting(lent, "lent.js", "nobody takes what is lent");
 }
 
+static void every_element_is_right(void)
+{
+    says_with_each_setting(captured_lists, "captured.js", "every element is right");
+}
+
 /// A live binding of a module has no value of its own: each read calls a function, whose result nobody else holds.
 static void a_live_binding_is_read_each_time(void)
 {
@@ -232,6 +241,7 @@ static void a_live_binding_is_read_each_time(void)
         { "() => bound.id", "number", 1 }, { "() => 'id' in bound", "true", 1 }, { "() => { if ('id' in bound) return 1; return 2; }", "1", 1 },
         { "() => bound === bound", "false", 2 }, { "() => typeof bound", "object", 1 }, { "() => (bound ? 1 : 2)", "1", 1 }, { "() => (bound == null ? 1 : 2)", "2", 1 },
         { "() => bound['i' + 'd'] > 0", "true", 1 }, { "() => bound instanceof Object", "true", 1 }, { "() => [bound, bound].length", "2", 2 }, { "() => { const mine = bound; return mine === mine; }", "true", 1 },
+        { "() => { let k = 'id'; return bound[k]; }", "number", 1 }, { "() => { let k = 'id'; if (bound[k] === null) return 1; return 2; }", "2", 1 }, { "() => { let k = 0; if (null !== bound[k]) return 1; return bound[k]; }", "1", 1 },
     };
     for (size_t i = 0; i < countof(uses) * countof(settings); i++) {
         const char *use = uses[i / countof(settings)].use, *expected = uses[i / countof(settings)].expected;
@@ -566,6 +576,31 @@ static void a_literal_is_born_with_its_shape(void)
     CHECK(holds("JSON.stringify(point(7, 8, 9)) === '{\"get\":7,\"y\":8,\"z\":9}'"));
     CHECK(JS_VALUE_GET_OBJ(lk_decode(js("point(1, 2, 3)")))->shape == ends);
     js("delete globalThis.point");
+}
+
+/// Every place of the table is taken. A copy still gets in after a few times, wherever the count of the misses stands.
+static void a_full_table_learns_a_copy(void)
+{
+    js("globalThis.config = a => ({ casing: a, escape: a }); globalThis.kept = [config(1), config(2), {}]; undefined");
+    CHECK(holds("for (let i = 0; i < 16; i++) config(i); true"));
+    JSShape *from = JS_VALUE_GET_OBJ(lk_decode(js("kept[0]")))->shape, *empty = JS_VALUE_GET_OBJ(lk_decode(js("kept[2]")))->shape;
+    CHECK(rt->t2_lookups != NULL);
+    for (int turn = 0; rt->t2_lookups && turn < 8; turn++) {
+        bool assigns = turn >= 4;
+        t2_forget(rt, false);
+        for (int i = 0; i < T2_LOOKUPS; i++) {
+            if (!rt->t2_lookups[i].shape) {
+                JS_REF_COUNT_INC(from);
+                rt->t2_lookups[i] = (T2Known){ .shape = from, .key = from };
+            }
+        }
+        rt->t2_misses = turn % 4;
+        CHECK(!t2_copies_whole(rt, from, empty, assigns));
+        CHECK(holds(assigns ? "for (let i = 0; i < 16; i++) Object.assign({}, kept[i & 1]); true" : "for (let i = 0; i < 16; i++) ({ ...kept[i & 1] }); true"));
+        CHECK(t2_copies_whole(rt, from, empty, assigns));
+    }
+    t2_forget(rt, false);
+    js("delete globalThis.config; delete globalThis.kept");
 }
 
 static const JSShape *next_shape_of(const JSObject *proto)
@@ -1429,14 +1464,21 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "x => { if (x & 4) return 1; return 2; }", "jnand_si return_imm return_imm" },
     { "(x, y) => { if (x & 4 || !(y & 2)) return 1; return 2; }", "jand_si jand_si return_imm return_imm" },
     /// Where the value of the condition is wanted, a question that decides jumps to an end that knows it. A value of any kind stays where it is.
-    { "x => x === 1 || x === 2 || x === 5", "jseq_si jseq_si int seq_ss return imm goto" },
-    { "(x, y) => x > 1 && y < 5", "jngt_si int lt_ss return imm goto" },
-    { "(x, y) => !(x & 4) || y", "jnand_si dup return imm goto" },
+    { "x => x === 1 || x === 2 || x === 5", "jseq_si jseq_si int seq_ss return yes goto" },
+    { "(x, y) => x > 1 && y < 5", "jngt_si int lt_ss return no goto" },
+    { "(x, y) => !(x & 4) || y", "jnand_si dup return yes goto" },
     { "(x, y) => x || y", "dup jtrue free dup return" },
     /// A captured variable that is only looked at is lent, any other gets a count.
     { "captured => k => k in captured", "ref_lend in return" },
     { "captured => k => captured === k", "ref_lend seq_ss return" },
-    { "captured => k => captured[k]", "ref_lend element return" },
+    { "captured => o => captured[o.x]", "ref get element return" },
+    /// An element of a captured list is read where it is, and only asked if nobody keeps it.
+    { "captured => k => captured[k]", "ref_element return" },
+    { "captured => k => { if (captured[k] === null) return k; return captured; }", "jnref_element_null return_dup ref return" },
+    { "captured => k => captured[k] === null", "ref_element is_tag return" },
+    { "captured => k => captured[k]()", "ref element call_method return" },
+    { "f => f(void 0, null, true, false)", "dup undefined null yes no call return" },
+    { "() => {}", "return_undefined" },
     { "captured => f => f(captured)", "ref dup call return" },
     { "captured => k => captured + k", "ref add_ss return" },
     { "captured => o => captured === o.x", "ref get seq_ss return" },
@@ -1509,6 +1551,7 @@ RUN_TESTS(
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "no condition goes wrong", no_condition_goes_wrong },
     { "what is lent stays", what_is_lent_stays },
+    { "every element is right", every_element_is_right },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },
@@ -1516,6 +1559,7 @@ RUN_TESTS(
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
+    { "a full table learns a copy", a_full_table_learns_a_copy },
     { "a class earns its room", a_class_earns_its_room },
     { "a bound function is made when somebody asks", a_bound_function_is_made_when_somebody_asks },
     { "a method that is asked for is bound at once", a_method_that_is_asked_for_is_bound_at_once },

@@ -10,6 +10,7 @@ extern int T2_FAR_t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *
 extern int T2_FAR_t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);
 extern int T2_FAR_t2_far_define(JSContext *ctx, JSStackFrame *sf, const JSValue *object, const JSValue *value, T2IC *ic);
 extern int T2_FAR_t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc);
+extern int T2_FAR_t2_far_element_null(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *object, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_get_free(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *to, T2IC *ic, int throws);
