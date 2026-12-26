@@ -99,14 +99,12 @@ static void heap_snapshot_count_on_stack(HeapSnapshot *heap, const JSValue *valu
 /// as a root.
 static void heap_snapshot_walk_stack(JSRuntime *rt, HeapSnapshot *heap)
 {
-    for (const JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        if (!JS_IsObject(frame->cur_func) || !js_class_has_bytecode(JS_VALUE_GET_OBJ(frame->cur_func)->class_id))
-            continue;
-        const JSFunctionBytecode *code = JS_VALUE_GET_OBJ(frame->cur_func)->u.func.function_bytecode;
-        if (frame->arg_buf)
-            heap_snapshot_count_on_stack(heap, frame->arg_buf, frame->arg_count);
-        if (frame->var_buf)
-            heap_snapshot_count_on_stack(heap, frame->var_buf, code->var_count);
+    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk)) {
+        const JSValue *values;
+        for (int variables = 0; walk.code && variables < 2; variables++) {
+            int count = js_walk_values(&walk, variables, &values);
+            heap_snapshot_count_on_stack(heap, values, count);
+        }
     }
 }
 
@@ -242,7 +240,7 @@ static size_t heap_snapshot_size(const JSGCObjectHeader *cell)
         return sizeof(JSObject) + ((const JSObject *)cell)->shape->prop_size * sizeof(JSProperty);
     case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE: {
         const JSFunctionBytecode *code = (const JSFunctionBytecode *)cell;
-        return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue);
+        return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts);
     }
     case JS_GC_OBJ_TYPE_SHAPE: {
         const JSShape *shape = (const JSShape *)cell;

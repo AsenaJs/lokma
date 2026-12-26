@@ -21,6 +21,7 @@
 #undef OWNED_A
 #undef OWNED_B
 #undef REF
+#undef REF_OF
 #undef T2_OP
 
 #define S(offset) (*(JSValue *)((char *)fp + (intptr_t)(offset)))
@@ -52,6 +53,7 @@
 #define T2_OP(name) __attribute__((used)) T2_CC JSValue T2_FORM(T2_STENCILS, name)(T2_PARAMS)
 /// Reads a captured variable's place. `B` counts in bytes.
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + (uintptr_t)T2_HOLE_B))
+#define REF_OF (*(JSVarRef *const *)((const char *)JS_VALUE_GET_OBJ(SA)->u.func.var_refs + (uintptr_t)T2_HOLE_B))
 #else
 #define A (((const int32_t *)ip)[2])
 #define B (((const int32_t *)ip)[3])
@@ -66,6 +68,7 @@
 #define OWNED_A (X & T2_X_OWNS_A)
 #define OWNED_B (X & T2_X_OWNS_B)
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + B))
+#define REF_OF (*(JSVarRef *const *)((const char *)JS_VALUE_GET_OBJ(SA)->u.func.var_refs + B))
 #define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
 #define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
@@ -80,6 +83,8 @@
 
 T2_OP(dup) { SD = js_dup(SA); NEXT; }
 T2_OP(move) { SD = SA; NEXT; }
+/// The first operation of a function, until it is judged. `PTR` is the number of runs that are left.
+T2_OP(count) { uint32_t *left = PTR; if (unlikely(--*left == 0)) FAR(t2_judge)(sf); NEXT; }
 T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
 T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
 T2_OP(constant) { SD = js_dup(*VALUE); NEXT; }
@@ -97,6 +102,21 @@ T2_OP(ref_check) {
     JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
+    NEXT;
+}
+/// The same three for a function that stands in place of its call: the captured variables are those of the function `SA`.
+T2_OP(ref_of) { SD = js_dup(*REF_OF->pvalue); NEXT; }
+T2_OP(ref_of_lend) { SD = *REF_OF->pvalue; NEXT; }
+T2_OP(ref_of_check) {
+    JSValue v = *REF_OF->pvalue;
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized_of)(ctx, sf, &SA, B, &SD, PTR))) THROW; NEXT; }
+    SD = js_dup(v);
+    NEXT;
+}
+/// The object that the function `SA` was defined on.
+T2_OP(home_of) {
+    JSObject *home = JS_VALUE_GET_OBJ(SA)->u.func.home_object;
+    if (home) { JS_REF_COUNT_INC(home); SD = JS_MKPTR(JS_TAG_OBJECT, home); } else { SD = JS_UNDEFINED; }
     NEXT;
 }
 T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
@@ -256,6 +276,14 @@ T2_TEST(type, (FAR(js_operator_typeof)(ctx, SA) == B))
 
 T2_OP(not_bool) { SD = js_bool(!T2_INT(SA)); NEXT; }
 T2_OP(goto) { JUMP; }
+/// Goes on if the value is a function of a script with the bytecode `PTR`, and jumps if not.
+T2_OP(jncode) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->class_id == JS_CLASS_BYTECODE_FUNCTION) && likely(p->u.func.function_bytecode == PTR)) NEXT;
+    }
+    JUMP;
+}
 T2_OP(loop) {
     if (unlikely(--ctx->interrupt_counter <= 0) && FAR(t2_poll)(ctx, sf, PTR)) THROW;
     JUMP;
@@ -267,7 +295,7 @@ T2_OP(loop) {
 /// ways, which would cost the first one two instructions.
 #undef T2_READ_AT
 #define T2_READ_AT(at, p) \
-    JSValue *at; \
+    const JSValue *at; \
     if (likely((p)->shape == ic->way.shape)) { \
         at = t2_found(&ic->way, p); \
     } else { \
@@ -434,7 +462,7 @@ T2_OP(set_element) {
             const void *writes = (char *)JS_VALUE_GET_PTR(SB) + T2_WRITE;
             const T2Known *known = t2_known(ctx->rt, p->shape, writes);
             if (likely(t2_is_known(known, p->shape, writes) && !known->holder)) {
-                JSValue *at = t2_found_at(NULL, known->offset, p), old = *at;
+                JSValue *at = (JSValue *)t2_found_at(NULL, known->offset, p), old = *at;
                 *at = SD;
                 FREE(old);
                 if (X & T2_X_OWNS_B) FREE(SB);

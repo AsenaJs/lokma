@@ -46,7 +46,8 @@ LkValue Bun__JSBoundFunction__boundThis(LkValue value)
     return lk_own_runtime(lk_thread_runtime, js_dup(JS_VALUE_GET_OBJ(function)->u.bound_function->this_val));
 }
 
-/// Sets the prototype of an object without asking it: no check that it is extensible, none for a cycle.
+/// Sets the prototype of an object without asking it: no check that it is extensible, none for a cycle. Not for a function of a script: properties may
+/// wait for it to be bound with the prototype that it has (js_make_all_bound).
 void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContext *ctx)
 {
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
