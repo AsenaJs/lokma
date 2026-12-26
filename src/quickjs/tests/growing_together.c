@@ -5,6 +5,20 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+/// The caches of the JIT learn many names at once behind a full collection, and few when those are used up. Both change which layouts stay alive, so no
+/// test may depend on what the tests before have learned: a full collection comes before every piece of script, and then the names are there or not.
+static bool names_are_used_up;
+
+static void begin_with_names(void)
+{
+    JS_RunGC(rt);
+#ifdef LOKMA_JIT
+    if (names_are_used_up && rt->t2_lookups)
+        t2_look_state(rt)->counted_names = T2_NAMES_AT_ONCE;
+#endif
+}
+#define js(code) (begin_with_names(), js(code))
+
 /// How many names lay in the layouts that the first object has had, each counted when the object is first seen with it.
 static uint64_t copied;
 static JSShape *last;
@@ -151,11 +165,79 @@ static void a_large_one_is_an_object_like_others(void)
     CHECK(holds("(() => { const o = make(3 * COLUMNS); let n = 0; for (const k in o) { if (n++ === 5) o.later = 1; } return n === 3 * COLUMNS && o.later === 1; })()"));
 }
 
+/// Rows that are made step by step, each step a copy with new names, share their layout after any number of steps, in whatever way they are copied: as a
+/// whole, name by name, into an object that has a name already or another prototype, without one name. Each step is a new object, so none of them has had
+/// to copy a layout often. With the caches of the JIT, with none of their names left, and without them; with names that stand in the script and with names
+/// that are built anew each time, which the caches never see.
+static void rows_made_step_by_step_share(void)
+{
+    static const int steps[] = { 1, 9, 10, 18, 19 }, names[] = { 1, 2 };
+    static const char *const ways[] = {
+        "row = { ...row, a${t}: i MORE };", "row = { ...row, ['a' + ${t}]: i MORE };", "row = { kind: 1, ...row, ['a' + ${t}]: i MORE };",
+        "row = Object.assign({ kind: 1 }, row); row['a' + ${t}] = i; TWO", "row = Object.assign(Object.create(null), row); row['a' + ${t}] = i; TWO",
+        "{ const { ...rest } = row; rest['a' + ${t}] = i; row = rest; TWO }", "{ const { gone, ...rest } = { gone: 1, ...row }; rest['a' + ${t}] = i; row = rest; TWO }",
+        "row = new Row(row); row['a' + ${t}] = i; TWO",
+        "{ const o = {}; for (const k in row) o[k] = row[k]; o['a' + ${t}] = i; row = o; TWO }",
+    };
+#ifdef LOKMA_JIT
+    static const char *const states[] = { "without the JIT", "names there", "names used up" };
+    t2_calls_before = 1;
+#else
+    static const char *const states[] = { "without the JIT" };
+#endif
+    js("globalThis.state = make(600); globalThis.Row = class { constructor(o) { Object.assign(this, o); } }; undefined");
+    for (size_t k = 0; k < countof(states); k++)
+        for (size_t i = 0; i < countof(steps); i++)
+            for (size_t n = 0; n < countof(names) * countof(ways); n++) {
+                char code[900];
+                const char *way = ways[n / countof(names)];
+                const int many = names[n % countof(names)];
+#ifdef LOKMA_JIT
+                t2_enabled = k > 0;
+#endif
+                names_are_used_up = k == 2;
+                snprintf(code, sizeof code,
+                         "globalThis.one = new Function('state', 'i', 'let row = state; ' + Array.from({ length: %d }, (_, t) => `%s`.replace('MORE', %d === 2 ? `, b${t}: i` : '').replace('TWO', %d === 2 ? `row.b${t} = i;` : '')).join(' ') + ' return row;'); undefined",
+                         steps[i], way, many, many);
+                js(code);
+                js("globalThis.rows = Array.from({ length: 20 }, (_, i) => one(state, i)); undefined");
+                if (JS_HasException(ctx) || !holds("rows.length === 20")) {
+                    CHECK(!"the script runs");
+                    continue;
+                }
+                JSShape *first = shape_of("rows[0]");
+                int others = 0;
+                for (int j = 1; j < 20; j++) {
+                    snprintf(code, sizeof code, "rows[%d]", j);
+                    others += shape_of(code) != first;
+                }
+                CHECK(others <= 1);
+                if (others > 1)
+                    printf("     %d steps of %d names, %s, %s: %d of %d rows have another layout\n", steps[i], many, way, states[k], others, 20);
+                snprintf(code, sizeof code, "rows.every((row, i) => row.a%d === i && row.s0 === 0 && Object.keys(row).filter(k => k !== 'kind').length === 600 + %d)", steps[i] - 1, steps[i] * many);
+                CHECK(holds(code));
+            }
+    names_are_used_up = false;
+#ifdef LOKMA_JIT
+    t2_enabled = false;
+#endif
+    js("for (const k of ['state', 'one', 'rows', 'Row']) delete globalThis[k]; undefined");
+}
+
+static void little_is_kept_with_no_names_left(void)
+{
+    names_are_used_up = true;
+    little_is_kept();
+    names_are_used_up = false;
+}
+
 RUN_TESTS(
     { "a new name copies no others", a_new_name_copies_no_others },
     { "rows share", rows_share },
     { "copies share", copies_share },
     { "rows of a state share", rows_of_a_state_share },
+    { "rows made step by step share", rows_made_step_by_step_share },
     { "little is kept", little_is_kept },
-    { "a large one is an object like others", a_large_one_is_an_object_like_others }
+    { "a large one is an object like others", a_large_one_is_an_object_like_others },
+    { "little is kept, no names left", little_is_kept_with_no_names_left }
 )
