@@ -1,34 +1,39 @@
 # Lokma
 
-Very small executables from JavaScript and TypeScript projects.
+Small executables from JavaScript and TypeScript, with Bun's APIs.
 
-Lokma is the source tree of [Bun](https://bun.com) with [quickjs-ng](https://github.com/quickjs-ng/quickjs) as its JavaScript engine in place of JavaScriptCore. It runs TypeScript directly, has Bun's APIs, a bundler, a test runner, a package manager, a linter, a formatter and a type checker, and `lokma build --compile` turns a project into one file that needs nothing else on the machine.
+Lokma is the source tree of [Bun](https://bun.com) with another JavaScript engine: [quickjs-ng](https://github.com/quickjs-ng/quickjs) in place of JavaScriptCore. The engine is small, so programs are small and need little memory. It is also slower. That is the trade, and this page says how large it is.
 
-It is for places where memory and disk count more than speed: a small server that many programs share, a container that is moved often, a command-line tool that people download. Where they are plentiful, use Bun: its engine is much faster.
+**Version 0.1.0 is the first one.** Expect faults, and try your program before you rely on it. Lokma is an independent project, not made or supported by the makers of Bun.
 
-Lokma is an independent project. It is not made or supported by the makers of Bun.
+## Lokma or Bun?
 
-**This is version 0.1, the first one.** Expect faults, and try your program before you rely on it.
+| Take Lokma when | Take Bun when |
+|---|---|
+| the size of the file counts: a tool that people download, an image that is moved often | your program computes a lot: compilers, parsers, large data in JavaScript |
+| memory counts: many small servers on one machine | you need `WebAssembly` or a debugger |
+| most of the time goes to network, files and a database | you need Windows, musl or an Intel Mac |
 
 ## Install
 
-Lokma is not published at npm yet. The command to install it will stand here.
+```sh
+npm install -g @asenajs/lokma
+lokma --version
+```
 
 | System | |
 |---|---|
-| Linux x64 and arm64 with glibc 2.31 or newer (Ubuntu 20.04, Debian 11) | yes |
-| macOS on Apple chips | yes |
-| Windows | not yet (WSL should work as Linux, we have not tried it) |
-| Macs with an Intel processor | not yet |
-| Linux with musl (Alpine) | not yet |
+| Linux x64 and arm64, glibc 2.31 or newer (Ubuntu 20.04, Debian 11) | yes |
+| macOS 13 or newer on Apple chips | yes |
+| Windows, Intel Macs, Linux with musl (Alpine) | no |
 
-The program itself comes as an optional dependency for your system. Do not leave optional dependencies out. Installing downloads nothing else.
+The program comes as an optional dependency for your system, so do not leave optional dependencies out.
 
-**A start without Node.** `lokma` is at first a small script that Node runs, and it starts the program. An install script puts the program in its place, but newer versions of npm do not run install scripts unless you allow them (with npm, `--allow-scripts=@asenajs/lokma`); with pnpm and yarn the script always stays. Without it the program runs as well, but each start takes 20 to 30 ms longer. With Node older than 22.15 (or 23.0 to 23.10), a Node process of about 55 MB also waits beside your program and passes signals on, not perfectly: a signal to the whole process group (`timeout`, systemd) reaches the program twice, and from a terminal `kill -INT` to that Node process alone does not reach it. For a server, allow the script. In a project installed with Bun, add `@asenajs/lokma` to `trustedDependencies`.
+`lokma` is started by a small Node script, which costs 20 to 30 ms at each start. With npm, `npm install -g --allow-scripts=@asenajs/lokma @asenajs/lokma` puts the program itself in its place. For a server use that: the script passes signals on, but not perfectly, and with Node older than 22.15 it stays in memory beside your program.
 
-## Five examples
+## Use
 
-### 1. Run TypeScript
+It is used as `bun` is. Bun's documentation applies, except for what stands under "Limits".
 
 ```ts
 // hello.ts
@@ -39,9 +44,10 @@ console.log(`Hello, ${who}!`);
 ```console
 $ lokma hello.ts npm
 Hello, npm!
+$ lokma build --compile hello.ts --outfile hello
+$ ./hello
+Hello, world!
 ```
-
-### 2. A server
 
 ```ts
 // server.ts
@@ -64,160 +70,72 @@ $ lokma server.ts
 }
 ```
 
-### 3. SQLite
+`lokma test`, `lokma install`, `lokma run`, `lokma x` (in place of `bunx`), `lokma build`, `bun:sqlite` and the rest are there too. Of the cases in Bun's own test suite that pass with Bun on our Linux machine, 98.08 % pass with Lokma.
 
-```ts
-// db.ts
-import { Database } from "bun:sqlite";
+## How small
 
-const db = new Database(":memory:");
-db.run("create table bites (name text, size integer)");
-db.run("insert into bites values (?, ?), (?, ?)", ["lokma", 3, "baklava", 8]);
-console.log(db.query("select * from bites order by size").all());
-```
+`console.log("hello")` in one file, Linux x64:
 
-```console
-$ lokma db.ts
-[
-  {
-    name: "lokma",
-    size: 3,
-  }, {
-    name: "baklava",
-    size: 8,
-  }
-]
-```
-
-### 4. Tests
-
-```ts
-// sum.test.ts
-import { expect, test } from "bun:test";
-
-const sum = (...numbers: number[]) => numbers.reduce((a, b) => a + b, 0);
-
-test("adds numbers", () => {
-  expect(sum(1, 2, 3)).toBe(6);
-});
-```
-
-```console
-$ lokma test
- 1 pass
- 0 fail
- 1 expect() calls
-```
-
-### 5. One file
-
-```console
-$ lokma build --compile hello.ts --outfile hello
-$ ./hello
-Hello, world!
-```
-
-On Linux `hello` is about 20 MB, because the parts of the runtime that the program cannot reach are left out:
-
-- When the program can get code that the build has not seen (`eval`, an `import()` of a computed name), those parts stay, and the file is larger.
-- `Intl` has all languages. A compiled program carries English only when nothing in it names a language. When something does (`toLocaleString("de-DE")`, or a language that comes from a variable), it carries all of them and is about 9 MB larger. `--keep=locale:de` keeps them for code that the build has not seen.
-- `--no-trim` keeps everything.
-
-Parts are left out on Linux only. On macOS a compiled program is as large as the whole runtime, and `--sealed` and `--trim` end with a message there.
-
-A script that begins with `#!/usr/bin/env bun` needs a `bun` in `PATH` when the shell starts it directly. The package does not bring one, so that it never takes the place of a Bun that you have. `lokma run`, `lokma x` and the scripts of `package.json` find Lokma under the names `bun` and `bunx`.
-
-## What it is good at
-
-Measured on Linux x64, 24 December 2026, against Bun 1.5.0, with development builds of Lokma and its JIT. The files of this release can differ somewhat.
-
-**Size of one file**
-
-| `console.log("hello")`, compiled | |
+| | |
 |---|---|
-| Lokma, `lokma build --compile` | 20 MB |
-| Bun, `bun build --compile` | 161 MB |
-| Bun, `bun compile --trim` | 19.4 MB |
+| `lokma build --compile` | 17 MB |
+| `bun compile --trim` (Bun 1.5.0) | 19.4 MB |
+| `bun build --compile` (Bun 1.5.0) | 161 MB |
 
-**Memory**, an [AsenaJS](https://github.com/AsenaJs) server with validation and a database, on one processor:
+The build leaves out what the program cannot reach. When it can get code that the build has not seen (`eval`, `new Function`, an `import()` of a computed name), more stays: 29 MB for the same program with one `new Function`. A program that names a language for `Intl`, or takes one from a variable, carries all languages, 9.5 MB more. `--no-trim` keeps everything.
 
-| | Lokma | Bun |
+On macOS nothing is left out yet: a compiled program there is as large as the whole runtime, 63 MB.
+
+`--sealed` promises that no code arrives that the build has not seen. Then the parts for such code go too, also when a library in your program holds an `eval` that it never uses.
+
+## How much memory, how fast
+
+An [AsenaJS](https://github.com/AsenaJs) server with validation and a database, on one processor, Linux x64, 24 December 2026 (before the changes of the last day), against Bun 1.5.0. Measured with our own build of the same source, not with the very file in this package.
+
+| Memory | Lokma | Bun |
 |---|---|---|
 | idle | 34 MB | 64 MB |
 | under load | 36 to 46 MB | 106 to 109 MB |
 
-**The price is speed.** The same server, requests a second:
-
-| | Lokma | Bun | |
+| Requests a second | Lokma | Bun | |
 |---|---|---|---|
 | plain text | 186,800 | 197,300 | 95 % |
-| query string | 136,900 | 152,500 | 90 % |
 | a whole API request | 110,600 | 131,400 | 84 % |
 | validation with zod | 81,100 | 125,400 | 65 % |
 | one row from the database | 64,600 | 88,500 | 73 % |
 | one row through an ORM (Drizzle) | 18,600 | 42,700 | 44 % |
 
-The query string and the two database rows are good to about 3 points.
-
-**The other half:** where almost all of the time is spent in JavaScript itself, Lokma is 7 to 9 times slower:
-
-| one round of | Lokma | Bun |
+| Almost only JavaScript, one round | Lokma | Bun |
 |---|---|---|
 | TypeScript's type checker | 32.1 ms | 4.5 ms |
 | a large zod schema | 7.5 ms | 0.8 ms |
-| a graphql query | 1.45 ms | 0.18 ms |
 
-A program that mostly waits for network and disk notices little of it. One that computes a lot notices much.
+So a server that waits for others loses a little, and work inside of JavaScript is 7 to 9 times slower.
 
-## Experimental: 3 MB
+## Limits
 
-A second way of leaving parts out is being built. It is **not the default**, it works on **Linux x64 only**, and it is switched on by a variable:
-
-```console
-$ LOKMA_CUT=mark lokma build --compile --sealed hello.ts --outfile hello
-$ ./hello
-Hello, world!
-```
-
-This `hello` is 3 MB. The price of being this strict: **a program can end with a message that a part is missing**. This one hides a name from the build:
-
-```ts
-// hidden.ts
-console.log(eval(["Bun.gz", "ipSync('lokma lokma lokma').length"].join("")));
-```
-
-```console
-$ LOKMA_CUT=mark lokma build --compile --sealed hidden.ts --outfile hidden
-$ ./hidden
-TypeError: Bun.gzipSync was left out of this executable. To keep it, build with --keep=p:Bun.gzipSync
-```
-
-With that `--keep` it runs. It becomes the default when it is proved that programs do not meet such a message.
-
-## Known limits
-
-These come from the engine.
-
-- No `WebAssembly`.
-- No step-by-step debugging: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
-- Work for the processor is slower than in Bun, up to 9 times in the programs above. Lokma has a JIT, but with one stage, and `compile` puts bytecode into the file, not machine code. On macOS the JIT is in the program but off in 0.1; `LOKMA_JIT=40` turns it on. It has run on virtual Macs only so far.
-- A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters. Larger ones throw a `RangeError`.
-- A regular expression holds at most 254 groups. One with more throws `SyntaxError: Invalid regular expression: regular expression too large`.
+**From the engine:**
+- No `WebAssembly`. Packages that are built on it do not work.
+- No debugger: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
+- A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters.
 - Very deep tail recursion fills the stack.
+- Objects with some hundred properties that are copied property by property, or filled several in turn, are slow. Use a `Map`, or `{ ...object }` for a copy.
 
-If you need one of these, use Bun.
+**Not there yet:**
+- The JIT is off on macOS, because it has run on virtual Macs only so far. `LOKMA_JIT=40` turns it on. On Linux it is on.
+- `lokma build --compile` makes programs for the system that it runs on, `--target` of another one is refused.
+- A compiled program that starts itself with `fork(__filename, ["child"])` starts again and again, as with Bun 1.5.0: the child finds a path in `process.argv[2]`. Write `fork(process.argv[1], ["child"])`. `fork()` of another file does the same when that file is not in the program.
+- A compiled program does not read a `bunfig.toml` that lies beside it, unless it was built with `--compile-autoload-bunfig`.
+- On macOS SQLite is built in: `Database.setCustomSQLite()` returns `false`, and `Bun.WebView` needs `backend: "chrome"`.
+- `lokma upgrade` does not fetch anything. Update with `npm install -g @asenajs/lokma@latest`.
+- A script that begins with `#!/usr/bin/env bun` finds no `bun` when the shell starts it. Start it with `lokma`.
 
-## Not there yet in 0.1
-
-- `lokma upgrade`: Lokma does not update itself.
-- `--target`: `lokma build --compile` makes a file for the system it runs on.
-- Windows, Intel Macs and musl.
-- On macOS Lokma brings its own SQLite and does not use the system's. `Database.setCustomSQLite()` changes nothing there and returns `false`.
+Lokma sends nothing anywhere by itself: no telemetry, no crash reports.
 
 ## Report a fault
 
-At <https://github.com/AsenaJs/lokma/issues>. Please report faults of Lokma there and not to Bun. Say the output of `lokma --version`, the system, and a small program that shows the fault.
+At <https://github.com/AsenaJs/lokma/issues>, and not to Bun: the output of `lokma --revision`, your system, and a small program that shows it.
 
 ## License
 
-MIT. The program holds Bun, quickjs-ng and further libraries, some under other licenses (TinyCC is under the LGPL), and so does every file that `lokma build --compile` makes. [LICENSES.md](LICENSES.md) has them all.
+MIT. The program, and every file that `lokma build --compile` makes, holds Bun, quickjs-ng and further libraries, some under other licenses (TinyCC is under the LGPL). [LICENSES.md](LICENSES.md) has them all.

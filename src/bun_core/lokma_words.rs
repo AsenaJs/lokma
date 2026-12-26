@@ -109,6 +109,10 @@ mod tests {
     #[test]
     fn the_program_calls_itself_lokma() {
         assert_eq!(
+            said("This command updates Bun itself, and\nUse `bun update"),
+            "This command updates Lokma itself, and\nUse `lokma update"
+        );
+        assert_eq!(
             said("Usage: bun build [flags]"),
             "Usage: lokma build [flags]"
         );

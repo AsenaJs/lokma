@@ -13,6 +13,7 @@ use bun_removable_features::{Feature, FeatureSet, RemovableFeatureState, Removed
 
 use crate::error::{TrimError, TrimInternalError, UnsupportedReason};
 use crate::icu_data::{find_dead_ranges, remove_items};
+use crate::languages::remove_languages;
 use crate::model::{PlannedIcuPackage, PlannedRange, TrimPlan, TrimSummary, UnrequestedCut};
 use crate::table::{REMOVED_RANGES_HEADER_BYTES, encode_removed_ranges, read_u32};
 
@@ -74,7 +75,10 @@ pub fn apply_to_template(
         }
         UnrequestedCut::Unknown => None,
     };
-    let icu_ranges = remove_icu_items(&mut editor, plan)?;
+    let mut icu_ranges = remove_icu_items(&mut editor, plan)?;
+    if let Some(kept) = &plan.kept_languages {
+        icu_ranges.extend(remove_languages(&mut editor, sections.state.start, kept)?);
+    }
     let mut removable = merge_removable_bytes(&plan.ranges, icu_ranges);
     if is_cut_template {
         removable = keep_file_backed_parts(&editor, &removable);
@@ -854,6 +858,7 @@ mod tests {
             icu_packages: Vec::new(),
             keeps_table: false,
             unrequested: UnrequestedCut::Nothing,
+            kept_languages: None,
         }
     }
 

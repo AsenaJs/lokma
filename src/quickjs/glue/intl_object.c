@@ -732,6 +732,14 @@ static void intl_object_write_keyword(DynBuf *out, const IntlObjectSubtag *keywo
         intl_object_write(out, type, length);
 }
 
+/// Whether a tag begins with the one combination of variants that has a successor.
+static bool intl_object_has_old_romanization(const char *tag, size_t length)
+{
+    static const char old[] = "ja-latn-hepburn-heploc";
+    size_t old_length = sizeof(old) - 1;
+    return length >= old_length && !memcmp(tag, old, old_length) && (length == old_length || tag[old_length] == '-');
+}
+
 /// `CanonicalizeUnicodeLocaleId` for a tag that is valid and in lower case: the case of the subtags, the codes that have
 /// a successor, and the order of variants, extensions and keywords.
 static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out)
@@ -786,9 +794,15 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
     size_t first_variant = i;
     while (i < count && subtags[i].length > 1)
         i++;
-    qsort(subtags + first_variant, i - first_variant, sizeof(*subtags), intl_object_compare_text);
+    size_t variants_end = i;
+    if (intl_object_has_old_romanization(tag, length)) {
+        subtags[first_variant] = (IntlObjectSubtag){ "alalc97", 7 };
+        variants_end--;
+        memmove(subtags + first_variant + 1, subtags + first_variant + 2, (variants_end - first_variant - 1) * sizeof(*subtags));
+    }
+    qsort(subtags + first_variant, variants_end - first_variant, sizeof(*subtags), intl_object_compare_text);
     bool is_posix = i - first_variant == 1 && subtags[first_variant].length == 5 && !memcmp(subtags[first_variant].start, "posix", 5);
-    for (size_t v = first_variant + is_posix; v < i; v++)
+    for (size_t v = first_variant + is_posix; v < variants_end; v++)
         intl_object_write(out, subtags[v].start, subtags[v].length);
 
     size_t extension_count = 0;
