@@ -86,7 +86,7 @@ typedef struct T2FrameHead {
     uint8_t none[6];
 } T2FrameHead;
 
-/// `at` is the distance from the start of the code in bytes.
+/// `at` is the distance from `base` of the code in bytes.
 typedef struct T2Entry {
     uint32_t pc;
     uint32_t at;
@@ -96,6 +96,7 @@ typedef struct T2Entry {
 /// captured variables begin, `frame_bytes` how large it is. What a call reads and counts stands first, within 64 bytes: a new field goes
 /// behind it, or each function that is called costs one more line of memory.
 typedef struct T2Code {
+    /// Where a call begins. That is `base`, where the runs are counted, until the function is judged, and from then on the operation behind.
     const char *start;
     T2FrameHead head;
     uint32_t held;
@@ -119,22 +120,55 @@ typedef struct T2Code {
     struct JSFunctionBytecode *b;
     T2IC *ics;
     T2Entry *entries;
+    const char *base;
     uint64_t *places;
+    /// So many runs are still to come before t2_judge(). Nobody counts any more once it is 0.
+    uint32_t runs_left;
     uint32_t place_count;
     uint32_t native_size;
     uint32_t ic_count;
     uint32_t entry_count;
     uint32_t word_count;
+    /// Whether the function may stand in place of a call: 0 if nobody has asked yet, 1 yes, 2 no.
+    uint8_t goes_in;
+    /// How many of its runs have been watched since the last collection.
+    uint8_t watched;
+    bool has_calls;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
 
 enum { T2_THROWN = 1, T2_LEFT = 2 };
 
+/// Which functions a call has met in watched runs. A call says nothing about that by itself, and it costs nothing that somebody wants to know: each call
+/// asks anyway whether the counter of interrupts is at its end, and in a watched run it always is. So all calls take the rare way then, where they leave
+/// a note, and what would have been taken from the counter is taken from `counter` here. A run is watched until it returns or has met T2_MOST_WATCHED
+/// things that count. A collection ends it all.
+typedef struct T2Note {
+    /// The end of the call in the bytecode of its function, NULL if the place is free.
+    const uint8_t *pc;
+    /// The function that it has met most, which the note holds, and how often it was that one and how often another one since then.
+    struct JSFunctionBytecode *met;
+    uint32_t times, others;
+} T2Note;
+enum { T2_NOTES = 512, T2_NOTE_TRIES = 4, T2_MOST_WATCHED = 2000 };
+typedef struct T2Watch {
+    /// The realm of the run that is watched now, or NULL.
+    JSContext *ctx;
+    int counter, left;
+    /// Where the stack of the machine stood when the run began. Whoever stands higher has come back from it.
+    uintptr_t begin;
+    T2Note notes[T2_NOTES + T2_NOTE_TRIES];
+} T2Watch;
+
 #ifndef T2_CALLS_BEFORE
 #define T2_CALLS_BEFORE 40
 #endif
 #define T2_LOOPS_BEFORE 400
+/// How often a function is entered in machine code before it is judged.
+#ifndef T2_RUNS_BEFORE
+#define T2_RUNS_BEFORE 1000
+#endif
 
 /// Whether the JIT is on without LOKMA_JIT. A build says 0 where nobody has seen it run on a real machine (`jitIsOnBySwitch`).
 #ifndef T2_IS_ON
@@ -143,6 +177,10 @@ enum { T2_THROWN = 1, T2_LEFT = 2 };
 
 static bool t2_enabled = T2_IS_ON;
 static uint32_t t2_calls_before = T2_CALLS_BEFORE;
+static uint32_t t2_runs_before = T2_RUNS_BEFORE;
+static bool t2_makes_second = true;
+/// Before a function is judged so many of its runs are watched, one of every `t2_runs_apart`.
+static uint32_t t2_runs_watched = 8, t2_runs_apart = 16;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);
@@ -152,6 +190,9 @@ static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
 static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered);
 static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name);
 static void t2_free_code(JSRuntime *rt, T2Code *code);
+static bool t2_can_have_second(const T2Code *code);
+static no_inline void t2_make_second(T2Code *code);
+static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.
 static inline __attribute__((always_inline, no_sanitize("function"))) JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf)
