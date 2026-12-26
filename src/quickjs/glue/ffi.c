@@ -992,11 +992,8 @@ void Bun__JSCFFICallbackClose(LkValue value)
     JSAtom atom = JS_NewAtom(callback->realm, "ptr");
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), atom);
-    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL) {
-        JSValue address = property->u.value;
-        property->u.value = JS_NULL;
-        JS_FreeValueRT(rt, address);
-    }
+    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
+        js_write_value(callback->realm, JS_VALUE_GET_OBJ(object), property, JS_NULL);
     JS_FreeAtom(callback->realm, atom);
     ffi_callback_close(ffi_calls(rt), callback);
 }

@@ -1012,6 +1012,7 @@ JSRuntime *lk_runtime_create(void *bun_vm)
     if (!runtime->rt)
         abort();
     runtime->bun_vm = bun_vm;
+    init_list_head(&runtime->reporting);
     JS_SetRuntimeOpaque(runtime->rt, runtime);
     JS_SetSharedArrayBufferFunctions(runtime->rt, &(JSSharedArrayBufferFunctions){
         .sab_alloc = lk_engine_shared_alloc,

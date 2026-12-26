@@ -1,0 +1,11 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -67778,6 +67778,8 @@
+                                        JS_CLASS_ARRAY_BUFFER, bs,
+                                        realloc_func, opaque,
+                                        /*alloc_flag*/false);
++    if (JS_IsException(ret) && realloc_func)
++        realloc_func(ctx->rt, opaque, bs, 0);
+ fini:
+     if (magic == JS_ARRAY_BUFFER_TRANSFER_TO_IMMUTABLE) {
+         if (JS_IsException(ret))

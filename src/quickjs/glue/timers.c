@@ -562,7 +562,7 @@ void Bun__FakeTimers__putDirect(JSContext *ctx, LkValue owner, const BunString *
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(lk_decode(owner)), atom);
     if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
-        set_value(ctx, &property->u.value, lk_dup(value));
+        js_write_value(ctx, JS_VALUE_GET_OBJ(lk_decode(owner)), property, lk_dup(value));
     else if (JS_DefinePropertyValue(ctx, lk_decode(owner), atom, lk_dup(value), flags) < 0)
         JS_FreeValue(ctx, JS_GetException(ctx));
     JS_FreeAtom(ctx, atom);

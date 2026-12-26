@@ -1,0 +1,312 @@
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3244,16 +3244,33 @@
+             return NULL;
+     }
+     s->walked = set;
+     s->now = (LREStretch){ low, low + span, taken };
+     s->other = other;
+     return p;
+ }
+ 
++/// One of the two stretches that the last walk with this set has left, if the letter lies in it. If not, `looks` has the set asked for it. Otherwise NULL.
++static inline const LREStretch *lre_remembered(REExecContext *s, const uint8_t *set, uint32_t c, bool looks)
++{
++    if (s->walked == set) {
++        if (likely(c - s->now.low <= s->now.high - s->now.low))
++            return &s->now;
++        if (c - s->other.low <= s->other.high - s->other.low)
++            return &s->other;
++    }
++    if (!looks)
++        return NULL;
++    s->other = s->walked == set ? s->now : (LREStretch){ UINT32_MAX, UINT32_MAX, false };
++    s->now = lre_stretch(set, c);
++    s->walked = set;
++    return &s->now;
++}
++
+ /// A loop over one set takes letters as long as there are some. NULL is a stop, and `behind` says where the program goes on.
+ static no_inline const uint8_t *lre_eat(REExecContext *s, const uint8_t *letters, const uint8_t *cptr)
+ {
+     if (s->cbuf_type == 0)
+         return lre_find_letter(s, letters, false, cptr);
+     return lre_walk(s, letters, s->program + get_u32(letters + LETTERS_SET), true, cptr);
+ }
+ 
+@@ -3819,23 +3836,38 @@
+ #ifdef DUMP_EXEC
+             printf("unknown opcode pc=%ld\n", pc - 1 - pc_start);
+ #endif            
+             abort();
+         }
+     }
+ }
+ 
++static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque);
++
+ /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
+    starting position of the match and must be such as 0 <= cindex <=
+    clen. */
+ int lre_exec(uint8_t **capture,
+              const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,
+              int cbuf_type, void *opaque)
+ {
++    const uint8_t *bc = bc_buf + RE_HEADER_LEN, *body = bc + 14;
++    if (cbuf_type != 0 || (bc[0] != REOP_split_goto_first && bc[0] != REOP_search) || bc[11] != REOP_save_start || body[0] != REOP_char
++        || body[3] != REOP_save_end || get_u16(body + 4) != 0 || body[6] != REOP_match || lre_get_capture_count(bc_buf) != 1)
++        return lre_exec_usual(capture, bc_buf, cbuf, cindex, clen, cbuf_type, opaque);
++    uint32_t letter = get_u16(body + 1);
++    const uint8_t *found = letter > 255 || cindex >= clen ? NULL : memchr(cbuf + cindex, (int)letter, clen - cindex);
++    capture[0] = (uint8_t *)found;
++    capture[1] = found ? (uint8_t *)(found + 1) : NULL;
++    return found != NULL;
++}
++
++static no_inline int lre_exec_usual(uint8_t **capture, const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen, int cbuf_type, void *opaque)
++{
+     REExecContext s_s, *s = &s_s;
+     int re_flags, i, ret;
+     const uint8_t *cptr;
+ 
+     re_flags = lre_get_flags(bc_buf);
+     s->is_unicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
+     s->capture_count = lre_get_capture_count(bc_buf);
+     s->cbuf = cbuf;
+@@ -3876,24 +3908,16 @@
+                 capture[0] = (uint8_t *)cptr;
+                 ret = lre_exec_backtrack(s, capture, body + 1, cptr);
+                 goto done;
+             }
+             if (s->cbuf_type == 0 && op == REOP_char) {
+                 uint32_t ch = get_u16(body + 1);
+                 if (ch > 255 || cptr >= s->cbuf_end)
+                     return 0;
+-                if (body[3] == REOP_save_end && get_u16(body + 4) == 0 && body[6] == REOP_match) {
+-                    const uint8_t *found = memchr(cptr, (int)ch, s->cbuf_end - cptr);
+-                    if (!found)
+-                        return 0;
+-                    capture[0] = (uint8_t *)found;
+-                    capture[1] = (uint8_t *)(found + 1);
+-                    return 1;
+-                }
+                 const uint8_t *p = cptr;
+                 bool tried = false;
+                 for (;;) {
+                     if (p >= s->cbuf_end)
+                         goto done;
+                     const uint8_t *found = memchr(p, (int)ch, s->cbuf_end - p);
+                     if (!found)
+                         goto done;
+@@ -3921,19 +3945,29 @@
+                 while (*begins == REOP_save_start)
+                     begins += lre_op_size(begins);
+                 const bool walks = is_wide && others && lre_takes_a_letter(begins), folds = walks && lre_folds(begins);
+                 for (;;) {
+                     if (p >= s->cbuf_end)
+                         goto done;
+                     uint32_t next = is_wide ? *(const uint16_t *)p : *p;
+                     bool is_sure = next < 256, is_there = is_sure ? lre_in_map(letters, next) : others && !walks;
+-                    if (walks && !is_sure && !is_surrogate(next) && !folds && s->walked == begins && next - s->now.low <= s->now.high - s->now.low)
+-                        is_sure = is_there = s->now.taken;
+-                    if (!is_there && !(walks && !is_sure && !tried)) {
++                    bool is_known = is_sure || !walks || tried;
++                    if (walks && !is_sure && !folds && (s->walked == begins || is_one)) {
++                        if (is_surrogate(next)) {
++                            const uint8_t *behind = p;
++                            GET_CHAR(next, behind, s->cbuf_end, s->cbuf_type);
++                        }
++                        const LREStretch *stretch = lre_remembered(s, begins, next, is_one);
++                        if (stretch) {
++                            is_sure = is_there = stretch->taken;
++                            is_known = true;
++                        }
++                    }
++                    if (!is_there && is_known) {
+                         p = walks ? lre_walk(s, letters, begins, false, p) : lre_find_letter(s, letters, others, p);
+                         if (!p) {
+                             ret = LRE_RET_TIMEOUT;
+                             goto done;
+                         }
+                         if (p >= s->cbuf_end)
+                             goto done;
+                         is_sure = walks || !is_wide || *(const uint16_t *)p < 256;
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -6280,16 +6280,18 @@
+     r = JS_VALUE_GET_STRING_ROPE(rope);
+ 
+     /* check whether it is already linearized */
+     if (JS_VALUE_GET_TAG(r->right) == JS_TAG_STRING &&
+         JS_VALUE_GET_STRING(r->right)->len == 0) {
+         ret = js_dup(r->left);
+         return ret;
+     }
++    if (JS_VALUE_GET_TAG(r->left) == JS_TAG_STRING && JS_VALUE_GET_STRING(r->left)->len == 0 && JS_VALUE_GET_TAG(r->right) == JS_TAG_STRING)
++        return js_dup(r->right);
+     if (string_buffer_init2(ctx, b, r->len, r->is_wide_char))
+         goto fail;
+     if (string_buffer_concat_value(b, rope))
+         goto fail;
+     ret = string_buffer_end(b);
+     if (JS_REF_COUNT(r) > 1) {
+         /* update the rope so that it won't need to be linearized again */
+         JS_FreeValue(ctx, r->left);
+@@ -54675,26 +54677,33 @@
+ exception:
+     string_buffer_free(b);
+     return JS_EXCEPTION;
+ }
+ 
+ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
+ static bool js_regexp_has_plain_match(JSObject *p);
+ 
++static JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll);
++
+ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv,
+                                  int is_replaceAll)
+ {
+     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
+         && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING && (!is_replaceAll || js_regexp_has_plain_match(JS_VALUE_GET_OBJ(argv[0])))) {
+         JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
+         if (!JS_IsUninitialized(replaced))
+             return replaced;
+     }
++    return js_string_replace_usual(ctx, this_val, argc, argv, is_replaceAll);
++}
++
++static no_inline JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll)
++{
+     // replace(rx, rep)
+     JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
+     JSValueConst args[6];
+     JSValue str, search_str, replaceValue_str, repl_str;
+     JSString *sp, *searchp;
+     StringBuffer b_s, *b = &b_s;
+     int pos, functionalReplace, endOfLastMatch;
+     bool is_first;
+@@ -57668,75 +57677,92 @@
+ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+ {
+     if (!js_regexp_matches_plainly(ctx, p))
+         return false;
+     int place = ctx->regexp_places[REGEXP_REPLACE];
+     return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
+ }
+ 
+-/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
+-/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once. `lre_exec` begins to count
+-/// anew each time, so the loop has to ask for itself whether to stop. When the result fails, the matching goes on without it:
+-/// `RegExp` remembers the last match, as in the usual way. The buffer grows with the result, which can be far shorter than the text.
+-static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
++/// Whether there is a `$` in a replacement. Most are a few letters long.
++static bool js_has_dollar(JSString *by)
++{
++    if (by->is_wide_char || by->len > 8)
++        return string_indexof_char(by, '$', 0) >= 0;
++    for (uint32_t i = 0; i < by->len; i++)
++        if (str8(by)[i] == '$')
++            return true;
++    return false;
++}
++
++/// The rest of `js_regexp_replace_plain`, from the first match on. `lre_exec` begins to count anew each time, so the loop has to ask for itself
++/// whether to stop. When the result fails, the matching goes on without it: `RegExp` remembers the last match, as in the usual way. The buffer
++/// grows with the result, which can be far shorter than the text.
++static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst text, JSObject *p, JSString *with, uint8_t **capture)
+ {
+-    JSObject *p = JS_VALUE_GET_OBJ(rx);
+-    uint8_t *capture[16];
+-    StringBuffer b_s, *b = &b_s;
+-    if (!js_regexp_is_untouched(ctx, p))
+-        return JS_UNINITIALIZED;
+     const uint8_t *code = str8(p->u.regexp.bytecode);
+-    int flags = lre_get_flags(code);
+-    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
+-    if ((flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || string_indexof_char(with, '$', 0) >= 0)
+-        return JS_UNINITIALIZED;
+-    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
++    JSString *string = JS_VALUE_GET_STRING(text);
++    StringBuffer b_s, *b = &b_s;
++    bool by_code_points = lre_get_flags(code) & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS);
+     uint8_t *characters = str8(string);
+     int shift = string->is_wide_char, copied = 0, rc;
+-    int64_t from = 0;
+-    p->prop[0].u.value = js_int32(0);
+-    for (;;) {
+-        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+-        if (rc != 1)
+-            break;
++    string_buffer_init(ctx, b, max_int((capture[0] - characters) >> shift, min_int(string->len, 1024)));
++    do {
+         int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+-        if (!found)
+-            string_buffer_init(ctx, b, max_int(start, min_int(string->len, 1024)));
+-        found = true;
+         js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+         if (start >= copied) {
+             string_buffer_concat(b, string, copied, start);
+             string_buffer_concat(b, with, 0, with->len);
+             copied = end;
+         }
+-        from = end > start ? end : string_advance_index(string, end, by_code_points);
++        int64_t from = end > start ? end : string_advance_index(string, end, by_code_points);
+         p->prop[0].u.value = js_int32(from);
+         if (js_poll_interrupts(ctx)) {
+             p->prop[0].u.value = js_int32(0);
+             string_buffer_free(b);
+             return JS_EXCEPTION;
+         }
+-    }
++        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
++    } while (rc == 1);
+     if (rc < 0) {
+-        if (found)
+-            string_buffer_free(b);
++        string_buffer_free(b);
+         if (rc == LRE_RET_TIMEOUT)
+             p->prop[0].u.value = js_int32(0);
+         js_regexp_throw(ctx, rc);
+         return JS_EXCEPTION;
+     }
+     p->prop[0].u.value = js_int32(0);
+-    if (!found)
+-        return js_dup(text);
+     string_buffer_concat(b, string, copied, string->len);
+     return string_buffer_end(b);
+ }
+ 
++/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
++/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once.
++static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(rx);
++    uint8_t *capture[16];
++    if (!js_regexp_is_untouched(ctx, p))
++        return JS_UNINITIALIZED;
++    const uint8_t *code = str8(p->u.regexp.bytecode);
++    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
++    if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
++        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
++        return JS_UNINITIALIZED;
++    p->prop[0].u.value = js_int32(0);
++    int rc = lre_exec(capture, code, str8(string), 0, string->len, string->is_wide_char, ctx);
++    if (rc == 1)
++        return js_regexp_replace_found(ctx, text, p, with, capture);
++    if (unlikely(rc < 0)) {
++        js_regexp_throw(ctx, rc);
++        return JS_EXCEPTION;
++    }
++    return js_dup(text);
++}
++
+ /// Where an expression matches, for those who throw the list of the match away. Only for an expression as it was born, whose `exec` is the
+ /// one of the engine and of this realm, with a whole number in `lastIndex` and a flat text: then no script can see that `exec` was not called.
+ /// Otherwise `REGEXP_ASK`, and nothing has happened. `from_start` is `search`, which puts `lastIndex` back unless it is stopped.
+ static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start)
+ {
+     JSObject *p = JS_VALUE_GET_OBJ(rx);
+     uint8_t *capture[16];
+     JSProperty *exec;
