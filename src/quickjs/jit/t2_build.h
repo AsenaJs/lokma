@@ -458,7 +458,7 @@ static void t2_place(T2Builder *t, int index)
             t2_emit(t, OP_WORD(imm), v->value, v->tag, STACK_AT(index), 0, NULL);
         break;
     case T2_TEXT: t2_emit(t, OP_WORD(string), 0, 0, STACK_AT(index), 0, v->text); break;
-    case T2_LENT: t->words[v->value] = OP_WORD(ref); break;
+    case T2_LENT: t->words[v->value] = t->words[v->value] == OP_WORD(ref_lend) ? OP_WORD(ref) : OP_WORD(ref_of); break;
     }
     v->kind = T2_IN_PLACE;
 }
@@ -516,7 +516,8 @@ static int32_t t2_operand(T2Builder *t, int index, bool *is_owned)
     if (v->kind == T2_LENT) {
         *is_owned = false;
 #ifndef NDEBUG
-        t2_emit(t, OP_WORD(helper), STACK_AT(index), T2H_is_still_lent, 0, 0, (const void *)(uintptr_t)((t->words[v->value + 1] >> 32) / sizeof(JSVarRef *) + 1));
+        if (t->words[v->value] == OP_WORD(ref_lend))
+            t2_emit(t, OP_WORD(helper), STACK_AT(index), T2H_is_still_lent, 0, 0, (const void *)(uintptr_t)((t->words[v->value + 1] >> 32) / sizeof(JSVarRef *) + 1));
 #endif
         return STACK_AT(index);
     }
@@ -620,7 +621,7 @@ static bool t2_is_empty(T2Builder *t, int slot) { return slot < 64 && !t2_is_cap
 static bool t2_gives_value(uint64_t op)
 {
     switch (op) {
-    case T2O_dup: case T2O_int: case T2O_imm: case T2O_constant: case T2O_string: case T2O_ref: case T2O_ref_check: case T2O_this: case T2O_get: case T2O_get_free:
+    case T2O_dup: case T2O_int: case T2O_imm: case T2O_constant: case T2O_string: case T2O_ref: case T2O_ref_check: case T2O_ref_of: case T2O_ref_of_check: case T2O_home_of: case T2O_this: case T2O_get: case T2O_get_free:
     case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_object_from: case T2O_new_object: case T2O_not_bool:
     case T2O_is_true: case T2O_isnt_true: case T2O_is_nullish: case T2O_isnt_nullish: case T2O_is_tag: case T2O_isnt_tag: case T2O_is_text: case T2O_isnt_text:
     case T2O_is_type: case T2O_isnt_type: case T2O_seq_ss: case T2O_eq_ss: case T2O_lt_ss: case T2O_lte_ss: case T2O_gt_ss: case T2O_gte_ss:
@@ -836,6 +837,19 @@ static void t2_enter_part(T2Builder *t, const JSPart *part)
     }
 }
 
+/// t2_captured() for the function of a part.
+static void t2_captured_of(T2Builder *t, const uint8_t *pc)
+{
+    const int32_t function = STACK_AT(t2k_part(t->b, pc + 1)->function_at), distance = get_u32(pc + 2) * (int)sizeof(JSVarRef *);
+    if (pc[1] == T2K_captured_check) {
+        t2_emit(t, OP_WORD(ref_of_check), function, distance, STACK_AT(t->depth), t2_exit_at(t, t->depth), pc + 8);
+        t2_push_placed(t);
+    } else {
+        uint32_t word = t2_emit(t, OP_WORD(ref_of_lend), function, distance, STACK_AT(t->depth), 0, NULL);
+        t2_push(t, (T2Value){ .kind = T2_LENT, .value = word });
+    }
+}
+
 /// The value on top becomes the result, and everything between it and the place of the result goes. A variable or an argument that is returned hands
 /// its value over and is not counted.
 static void t2_leave_part(T2Builder *t, const JSPart *part)
@@ -1027,7 +1041,7 @@ static int t2_instruction(T2Builder *t, int at)
     int op = *pc, next = at + t2_size_of(pc), slot = t2_variable_of(t, pc);
     JSFunctionBytecode *b = t->b;
 
-    if (!t2_keeps_lent(op))
+    if (!t2_keeps_lent(op) && !(op == OP_inlined && (pc[1] == T2K_captured || pc[1] == T2K_captured_check)))
         t2_own_all(t, t->depth);
     switch (op) {
     case OP_push_i32: t2_immediate(t, JS_TAG_INT, get_u32(pc + 1)); break;
@@ -1362,6 +1376,11 @@ static int t2_instruction(T2Builder *t, int at)
         case T2K_is_code: t2_ask_for_code(t, at); break;
         case T2K_enter: t2_enter_part(t, t2k_part(b, pc + 1)); break;
         case T2K_leave: t2_leave_part(t, t2k_part(b, pc + 1)); break;
+        case T2K_captured: case T2K_captured_check: t2_captured_of(t, pc); break;
+        case T2K_home_object:
+            t2_emit(t, OP_WORD(home_of), STACK_AT(t2k_part(b, pc + 1)->function_at), 0, STACK_AT(t->depth), 0, NULL);
+            t2_push_placed(t);
+            break;
         default: abort();
         }
         break;
@@ -1513,6 +1532,11 @@ static bool t2_takes_cache(uint64_t op)
 
 static void t2_free_code(JSRuntime *rt, T2Code *code)
 {
+    if (code->b->parts) {
+        bool was_full = rt->t2_second_bytes >= t2_second_room;
+        rt->t2_second_bytes -= code->native_size;
+        rt->t2_has_room_again |= was_full && rt->t2_second_bytes < t2_second_room;
+    }
     for (uint32_t i = 0; i < code->ic_count; i++)
         t2_empty_way(rt, &code->ics[i].way);
     list_del(&code->link);
@@ -1662,6 +1686,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 #endif
     list_add_tail(&code->link, &rt->t2_codes);
     b->t2 = b->t2_own = code;
+    if (b->parts)
+        rt->t2_second_bytes += code->native_size;
     if (unlikely(t2_log)) {
         char name[128];
         fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began));
@@ -1713,7 +1739,12 @@ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entere
             i = t2_entry_index(code, pc);
         if (i == code->entry_count)
             return NULL;
-        *entered = i;
+        if (*entered > T2_WATCHED_LAST && code->runs_left) {
+            --*entered;
+            t2_watch_on(code, &container_of(entered, JSAsyncFunctionState, t2_near)->frame);
+        } else {
+            *entered = i;
+        }
     }
     return (const uint64_t *)(code->base + code->entries[i].at);
 }
@@ -1735,7 +1766,7 @@ static void t2_read_switches_once(void)
         t2_makes_second = atoi(runs) > 0;
         t2_runs_before = t2_makes_second ? atoi(runs) : T2_RUNS_BEFORE;
         if (t2_runs_before < 100)
-            t2_runs_watched = t2_runs_apart = 1;
+            t2_runs_watched = t2_runs_apart = 1, t2_runs_waited = 4;
     }
     if (log)
         t2_log = fopen(log, "a");

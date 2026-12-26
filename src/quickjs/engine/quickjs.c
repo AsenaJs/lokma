@@ -393,6 +393,10 @@ struct JSRuntime {
     struct T2Known *t2_lookups;
     /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
     struct T2Watch *t2_watch;
+    /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
+    /// because there was no room.
+    size_t t2_second_bytes;
+    bool t2_has_room_again;
     /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
     /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
     bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
@@ -1141,6 +1145,10 @@ typedef struct JSPart {
     uint32_t start;
     /// The result goes where `this` or the function lies. Arguments lie behind the function, then come the variables, then the values of the part.
     uint16_t result_at, function_at, variables_at, stack_at;
+    /// How deep the stack of the frame gets at most while the part runs, without the parts inside of it.
+    uint16_t most;
+    /// How often the part runs in sixteen runs of the function that the listing belongs to.
+    uint16_t often;
     uint16_t argc;
     uint8_t parent;
     bool is_method;
@@ -21112,6 +21120,7 @@ static void t2_free_code(JSRuntime *rt, T2Code *code) {}
 static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
 static bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps) { return true; }
 static bool t2_is_only_watched(JSContext *ctx) { return false; }
+static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s) {}
 static void t2_leave_watched_run(JSContext *ctx) {}
 #endif
 
@@ -24681,13 +24690,14 @@ static JSValue JS_InvokeFree(JSContext *ctx, JSValue this_val, JSAtom atom,
 }
 
 /* JSAsyncFunctionState (used by generator and async functions) */
+/// The frame stays with the listing that it is made for, the second one if there is one by now, however often the function waits.
 static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
                                        JSValueConst func_obj,
                                        JSValueConst this_obj,
                                        int argc, JSValueConst *argv)
 {
     JSObject *p;
-    JSFunctionBytecode *b;
+    JSFunctionBytecode *b, *listing;
     JSStackFrame *sf;
     int local_count, i, arg_buf_len, n;
     size_t alloc_size;
@@ -24697,11 +24707,11 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
     b = p->u.func.function_bytecode;
     sf->is_strict_mode = b->is_strict_mode;
     sf->is_constructor = false;
-    sf->cur_pc = b->byte_code_buf;
     if (T2_IS_BUILT && b->t2 && !b->t2->uses_arguments)
         argc = min_int(argc, b->arg_count);
     arg_buf_len = max_int(b->arg_count, argc);
-    local_count = arg_buf_len + b->var_count + b->stack_size + T2_ROOM;
+    listing = T2_IS_BUILT && b->second && arg_buf_len == b->arg_count ? b->second : b;
+    local_count = arg_buf_len + b->var_count + listing->stack_size + T2_ROOM;
     alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
         sizeof(JSVarRef *) * b->var_ref_count;
     sf->arg_buf = js_malloc(ctx, alloc_size);
@@ -24715,11 +24725,12 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
     sf->cur_sp = sf->var_buf + b->var_count;
     /* set by the caller once the owning coroutine GC object exists */
     sf->cur_gc_obj = NULL;
-    sf->t2_code = NULL;
+    sf->cur_pc = listing->byte_code_buf;
+    sf->t2_code = listing == b ? NULL : listing->t2_own;
     s->throw_flag = false;
     s->is_ready = false;
     s->t2_near = 0;
-    sf->var_refs = (JSVarRef **)(sf->cur_sp + b->stack_size + T2_ROOM);
+    sf->var_refs = (JSVarRef **)(sf->cur_sp + listing->stack_size + T2_ROOM);
     sf->var_ref_count = b->var_ref_count;
     for(i = 0; i < b->var_ref_count; i++)
         sf->var_refs[i] = NULL;
@@ -24817,7 +24828,7 @@ static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext 
         if (own && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
             uint32_t offset = sf->cur_pc - b->byte_code_buf;
             const void *code = offset == 0 ? (const void *)own->start : t2_entry_near(own, offset, &s->t2_near);
-            if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0)) {
+            if (likely(code != NULL) && (likely(--ctx->interrupt_counter > 0) || (ctx->rt->t2_watch && t2_is_only_watched(ctx)))) {
                 JSRuntime *rt = ctx->rt;
                 JSValue ret_val;
                 sf->cur_sp = NULL;
@@ -24834,6 +24845,7 @@ static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext 
                 sf->t2_caller = ctx;
                 sf->t2_code = own;
                 ret_val = t2_go(own, code, sf->var_buf - b->arg_count, b->realm, sf);
+                t2_watch_no_more(rt, s);
                 if (likely(!JS_IsException(ret_val))) {
                     rt->current_stack_frame = sf->prev_frame;
                     return ret_val;

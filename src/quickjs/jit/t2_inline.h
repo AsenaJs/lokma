@@ -19,14 +19,22 @@
 
 enum {
     T2S_MOST_CALLER = 4000,
-    T2S_MOST_INNER = 200,
+    /// So many bytes may go in for a call that runs in every second run of the caller or more often, and fewer, in proportion, for one that runs less.
+    T2S_MOST_INNER = 600,
+    T2S_LEAST_INNER = 24,
     /// For a function whose answers are remembered (t2_looks.h). A longer one is better asked.
     T2S_MOST_LOOKING = 60,
     T2S_MOST_LISTING = 16000,
+    /// So many times as long as the first listing, and so many bytes more, may a second one get.
+    T2S_TIMES = 4,
+    T2S_MORE = 2000,
     T2S_MOST_PARTS = 255,
     T2S_MOST_STACK = 220,
+    /// So much deeper may the stack of an async function get. Its frame keeps the room for that as long as the function waits, and a server has as many
+    /// of those as requests that wait.
+    T2S_MORE_WHEN_WAITING = 12,
     /// How many functions may stand inside of each other, without the caller itself.
-    T2S_MOST_DEPTH = 1,
+    T2S_MOST_DEPTH = 5,
     /// A place that has met another function more often than once in so many times knows none.
     T2S_ONE_OTHER_IN = 8,
 };
@@ -119,12 +127,14 @@ static void t2s_op32(T2Second *s, int op, uint32_t operand)
     t2s_put(s, bytes, 5);
 }
 
-static void t2s_kind(T2Second *s, int kind, int part)
+static void t2s_kind_of(T2Second *s, int kind, int part, uint32_t operand)
 {
     uint8_t bytes[8] = { OP_inlined, kind };
+    put_u32(bytes + 2, operand);
     put_u16(bytes + 6, part);
     t2s_put(s, bytes, 8);
 }
+static void t2s_kind(T2Second *s, int kind, int part) { t2s_kind_of(s, kind, part, 0); }
 
 /// `target` is a place in the first listing of the part, or T2S_END. It is filled in when the part ends.
 static void t2s_jump(T2Second *s, int op, int part, int target)
@@ -177,13 +187,16 @@ static void t2s_part_end(T2Second *s, int part, const uint32_t *places, uint32_t
     s->jump_count = first_jump;
 }
 
-/// Whether an operation may stand in a function that goes into another one. Such a function takes no captured variable and gives none, makes no
+/// Whether an operation may stand in a function that goes into another one. Such a function writes no captured variable and gives none, makes no
 /// closure, catches nothing, never waits, and asks for nothing that belongs to a frame of its own. What is not named here stays out.
-static bool t2s_may_go(const JSFunctionBytecode *b, int opcode)
+static bool t2s_may_go(const JSFunctionBytecode *b, const uint8_t *pc)
 {
-    switch (opcode) {
+    switch (*pc) {
+    case OP_special_object:
+        return pc[1] == OP_SPECIAL_OBJECT_HOME_OBJECT || pc[1] == OP_SPECIAL_OBJECT_THIS_FUNC || pc[1] == OP_SPECIAL_OBJECT_NEW_TARGET;
     case OP_push_this:
         return b->is_strict_mode;
+    case OP_get_var_ref: case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: case OP_get_var_ref_check: case OP_rest:
     case OP_push_i32: case OP_push_const: case OP_push_const8: case OP_push_atom_value: case OP_push_empty_string: case OP_private_symbol: case OP_push_bigint_i32:
     case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3: case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7: case OP_push_i8: case OP_push_i16:
     case OP_undefined: case OP_null: case OP_push_false: case OP_push_true: case OP_object: case OP_object_from: case OP_field_name: case OP_array_from: case OP_regexp:
@@ -220,34 +233,78 @@ static bool t2s_goes_in(T2Code *met)
 
     if (met->goes_in == UNKNOWN) {
         bool goes = b->func_kind == JS_FUNC_NORMAL && !b->var_ref_count && !b->backtrace_barrier && b->byte_code_len <= (met->only_looks ? T2S_MOST_LOOKING : T2S_MOST_INNER);
-        for (int at = 0; goes && at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at))
-            goes = t2s_may_go(b, b->byte_code_buf[at]);
+        for (int at = 0; goes && at < b->byte_code_len; at += t2_size_of(b->byte_code_buf + at)) {
+            goes = t2s_may_go(b, b->byte_code_buf + at);
+            met->takes_rest |= b->byte_code_buf[at] == OP_rest;
+        }
         met->goes_in = goes ? YES : NO;
     }
     return met->goes_in == YES;
 }
 
-/// The function that a call has met in the watched runs, or NULL if there was none, or another one too often. `after` is the end of the call.
-static T2Code *t2s_met(JSRuntime *rt, const uint8_t *after)
+/// The function that a call has met in the watched runs, or NULL if there was none, or another one too often. `after` is the end of the call in the
+/// first listing of `b`, and `often` how often it ran in sixteen of those runs.
+static T2Code *t2s_noted(JSRuntime *rt, const JSFunctionBytecode *b, const uint8_t *after, uint32_t *often)
 {
-    const T2Note *note = rt->t2_watch ? t2_note_of(rt->t2_watch, after, false) : NULL;
-    return note && note->others * T2S_ONE_OTHER_IN <= note->times ? note->met->t2_own : NULL;
+    const T2Note *note = rt->t2_watch && b->t2_own && b->t2_own->watched ? t2_note_of(rt->t2_watch, after, false) : NULL;
+    if (!note || note->others * T2S_ONE_OTHER_IN > note->times)
+        return NULL;
+    *often = 16 * note->times / b->t2_own->watched;
+    return note->met->t2_own;
+}
+
+/// The function that the call has met that has its turn. The notes of a function that has a second listing are gone, but that one knows it.
+/// `often` counts for sixteen runs of the function that the listing is made for.
+static T2Code *t2s_met(const T2Second *s, uint32_t *often)
+{
+    const JSFunctionBytecode *b = s->parts[s->part].code;
+    const uint32_t last = s->at + s->covers - 1;
+    T2Code *met = NULL;
+
+    if (!b->second || !s->part) {
+        met = t2s_noted(s->ctx->rt, b, b->byte_code_buf + last + 1, often);
+    } else {
+        for (int i = 1; i < b->second->parts->count && !met; i++) {
+            const JSPart *part = &b->second->parts->list[i];
+            if (!part->parent && part->call_at == last) {
+                met = part->code->t2_own;
+                *often = part->often;
+            }
+        }
+    }
+    if (met && s->part)
+        *often = min_int64((uint64_t)*often * s->parts[s->part].often / 16, UINT16_MAX);
+    return met;
+}
+
+/// Whether a function is short enough for a call that runs so often, and the listing for it.
+static bool t2s_is_short_enough(const T2Second *s, const T2Code *met, uint32_t often)
+{
+    const JSFunctionBytecode *b = met->b;
+    bool is_copy = met->is_taken;
+    for (uint32_t i = 1; i < s->part_count; i++)
+        is_copy |= s->parts[i].code == b;
+    int64_t may = max_int64(T2S_LEAST_INNER, min_int64(T2S_MOST_INNER, (int64_t)(is_copy ? t2_most_copy : 2 * T2S_MOST_INNER) * often / 16));
+    return (uint32_t)b->byte_code_len <= may && s->size + 2 * b->byte_code_len <= (uint32_t)(T2S_TIMES * s->b->byte_code_len + T2S_MORE);
 }
 
 /// Whether a call of `met` with `argc` arguments may become a part. Fills in where that has its things.
-static bool t2s_fits(const T2Second *s, T2Code *met, int argc, bool is_method, JSPart *part)
+static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, bool is_method, JSPart *part)
 {
     JSFunctionBytecode *b = met->b;
     int depth = 0, function_at = s->level - argc - 1, variables_at = function_at + 1 + max_int(argc, b->arg_count), stack_at = variables_at + b->var_count;
 
-    if (s->part_count >= T2S_MOST_PARTS || stack_at + b->stack_size > T2S_MOST_STACK || s->b->var_count + stack_at > UINT8_MAX)
+    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || b->is_builtin != s->b->is_builtin || !t2s_goes_in(met) || !t2s_is_short_enough(s, met, often))
         return false;
-    if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || b->is_builtin != s->b->is_builtin || !t2s_goes_in(met))
+    int most = stack_at + b->stack_size + (met->takes_rest ? argc : 0);
+    if (s->b->func_kind == JS_FUNC_ASYNC && most > s->b->stack_size + T2S_MORE_WHEN_WAITING)
+        return false;
+    if (s->part_count >= T2S_MOST_PARTS || most > T2S_MOST_STACK || s->b->var_count + stack_at > UINT8_MAX)
         return false;
     for (int i = s->part; i >= 0; i = i ? s->parts[i].parent : -1)
         if (s->parts[i].code == b || depth++ == T2S_MOST_DEPTH)
             return false;
-    *part = (JSPart){ .code = b, .is_method = is_method, .argc = argc, .result_at = function_at - is_method, .function_at = function_at, .variables_at = variables_at, .stack_at = stack_at };
+    *part = (JSPart){ .code = b, .is_method = is_method, .argc = argc, .result_at = function_at - is_method, .function_at = function_at, .variables_at = variables_at, .stack_at = stack_at, .most = most, .often = min_int(often, UINT16_MAX) };
     return true;
 }
 
@@ -270,6 +327,7 @@ static int t2s_calls(T2Second *s, const uint8_t *pc)
 {
     bool is_method = false;
     int argc;
+    uint32_t often;
     JSPart part;
 
     switch (*pc) {
@@ -278,8 +336,8 @@ static int t2s_calls(T2Second *s, const uint8_t *pc)
     case OP_call_method: case OP_tail_call_method: argc = get_u16(pc + 1); is_method = true; break;
     default: return 0;
     }
-    T2Code *met = t2s_met(s->ctx->rt, pc + s->covers);
-    if (!met || !t2s_fits(s, met, argc, is_method, &part))
+    T2Code *met = t2s_met(s, &often);
+    if (!met || !t2s_fits(s, met, often, argc, is_method, &part))
         return 0;
     const T2Second now = *s;
     int number = t2s_part_begin(s, part), slow = t2s_ask(s, T2K_is_code, number);
@@ -324,6 +382,24 @@ static void t2s_copy_inner(T2Second *s, const uint8_t *pc)
         return;
     case OP_push_const: t2s_op32(s, OP_push_const, t2s_constant(s, get_u32(pc + 1))); return;
     case OP_push_const8: t2s_op32(s, OP_push_const, t2s_constant(s, pc[1])); return;
+    case OP_get_var_ref: t2s_kind_of(s, T2K_captured, s->part, get_u16(pc + 1)); return;
+    case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: t2s_kind_of(s, T2K_captured, s->part, op - OP_get_var_ref0); return;
+    case OP_get_var_ref_check: t2s_kind_of(s, T2K_captured_check, s->part, get_u16(pc + 1)); return;
+    case OP_special_object:
+        if (pc[1] == OP_SPECIAL_OBJECT_HOME_OBJECT)
+            t2s_kind(s, T2K_home_object, s->part);
+        else if (pc[1] == OP_SPECIAL_OBJECT_THIS_FUNC)
+            t2s_op16(s, OP_get_loc, s->b->var_count + part->function_at);
+        else
+            t2s_op(s, OP_undefined);
+        return;
+    case OP_rest: {
+        int first = min_int(get_u16(pc + 1), part->argc), count = part->argc - first;
+        for (int argument = first; argument < first + count; argument++)
+            t2s_op16(s, OP_get_loc, arguments + argument);
+        t2s_op16(s, OP_array_from, count);
+        return;
+    }
     case OP_get_loc0_loc1:
         t2s_op16(s, OP_get_loc, variables);
         t2s_op16(s, OP_get_loc, variables + 1);
@@ -497,8 +573,9 @@ static JSFunctionBytecode *t2s_finish(T2Second *s)
     parts->ranges = (JSPartRange *)&parts->list[s->part_count];
     memcpy(parts->ranges, s->ranges, sizeof(JSPartRange) * s->range_count);
     for (uint32_t i = 1; i < s->part_count; i++) {
-        most = max_int(most, s->parts[i].stack_at + s->parts[i].code->stack_size);
+        most = max_int(most, s->parts[i].most);
         JS_REF_COUNT_INC(s->parts[i].code);
+        s->parts[i].code->t2_own->is_taken = true;
     }
     memcpy(second, s->b, sizeof(*second));
     second->t2 = second->t2_own = NULL;
@@ -522,11 +599,12 @@ static JSFunctionBytecode *t2s_finish(T2Second *s)
 static bool t2s_look_through(JSRuntime *rt, const JSFunctionBytecode *b, bool drops)
 {
     bool is_worth_it = false;
+    uint32_t often;
     for (int i = 0; rt->t2_watch && i < countof(rt->t2_watch->notes); i++) {
         T2Note *note = &rt->t2_watch->notes[i];
         if (note->pc <= b->byte_code_buf || note->pc > b->byte_code_buf + b->byte_code_len)
             continue;
-        T2Code *met = drops ? NULL : t2s_met(rt, note->pc);
+        T2Code *met = drops ? NULL : t2s_noted(rt, b, note->pc, &often);
         is_worth_it |= met && t2s_goes_in(met);
         if (drops)
             t2_drop_note(rt, note);
@@ -538,7 +616,7 @@ static bool t2s_look_through(JSRuntime *rt, const JSFunctionBytecode *b, bool dr
 static bool t2_can_have_second(const T2Code *code)
 {
     const JSFunctionBytecode *b = code->b;
-    return t2_makes_second && code->has_calls && !code->only_looks && b->func_kind == JS_FUNC_NORMAL && b->byte_code_len <= T2S_MOST_CALLER && !b->backtrace_barrier;
+    return t2_makes_second && code->has_calls && !code->only_looks && (b->func_kind == JS_FUNC_NORMAL || b->func_kind == JS_FUNC_ASYNC) && b->byte_code_len <= T2S_MOST_CALLER && !b->backtrace_barrier;
 }
 
 /// Makes the second listing of a function and its machine code. If it cannot, everything stays as it is. The next calls run it, whoever is in the first

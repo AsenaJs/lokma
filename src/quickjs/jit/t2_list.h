@@ -15,6 +15,10 @@
     X(ref) \
     X(ref_lend) \
     X(ref_check) \
+    X(ref_of) \
+    X(ref_of_lend) \
+    X(ref_of_check) \
+    X(home_of) \
     X(ref_put) \
     X(ref_put_check) \
     X(add_ss) \
