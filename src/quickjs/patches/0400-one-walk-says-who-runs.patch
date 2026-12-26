@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -365,16 +365,18 @@
+@@ -363,16 +363,18 @@
  /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
  #ifndef JS_KEEPS_SHAPES
  #define JS_KEEPS_SHAPES false
@@ -19,7 +19,7 @@
  
      int atom_hash_size; /* power of two */
      int atom_count;
-@@ -518,17 +520,17 @@
+@@ -516,17 +518,17 @@
      void *user_opaque;
      void *libc_opaque;
      JSRuntimeFinalizerState *finalizers;
@@ -30,15 +30,15 @@
      /// What a frame says about the script that runs, a JSFrameRole.
 -    int (*role_of_frame)(struct JSStackFrame *frame);
 +    int (*role_of_frame)(const JSWalk *walk);
+     /// The shapes that were copied last because others share them, as they were behind the name that they were copied for, and the names in a row.
+     struct {
+         const JSShape *shape;
+         int prop_count;
+         int row;
+     } copied_shapes[16];
      /// The machine code learns the step to the name that is being added, so its shape has to be found again.
      bool learns_step;
-     /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
-     size_t forgotten;
-     bool forgets;
- };
- 
- typedef struct JSStackFrame {
-@@ -1859,17 +1861,17 @@
+@@ -1858,17 +1860,17 @@
  static JSValue JS_InstantiateFunctionListItem2(JSContext *ctx, JSObject *p,
                                                 JSAtom atom, void *opaque);
  static JSValue JS_NewObjectProtoList(JSContext *ctx, JSValueConst proto,
@@ -57,7 +57,7 @@
  static const JSClassExoticMethods js_arguments_exotic_methods;
  static const JSClassExoticMethods js_string_exotic_methods;
  static const JSClassExoticMethods js_proxy_exotic_methods;
-@@ -7719,16 +7721,59 @@
+@@ -7700,16 +7702,59 @@
      if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
          return NULL;
      p = JS_VALUE_GET_OBJ(val);
@@ -117,7 +117,7 @@
  
      if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
          return;
-@@ -9941,17 +9986,18 @@
+@@ -9919,17 +9964,18 @@
  }
  
  /* if filename != NULL, an additional level is added with the filename
@@ -137,7 +137,7 @@
      JSFunctionBytecode *b;
      bool backtrace_barrier, has_prepare, has_filter_func;
      bool is_async, in_async;
-@@ -10021,81 +10067,74 @@
+@@ -9999,81 +10045,74 @@
                  dbuf_printf(&dbuf, ":%d:%d", line_num, col_num);
              dbuf_putc(&dbuf, '\n');
          }
@@ -237,7 +237,7 @@
                  dbuf_putc(&dbuf, ')');
              } else if (b) {
                  // FIXME(bnoordhuis) Missing `sf->cur_pc = pc` in bytecode
-@@ -25813,31 +25852,27 @@
+@@ -25777,31 +25816,27 @@
      site->pc = found_pc;
      site->text = b->text->buf + found_start;
      site->text_len = found_len;
@@ -274,7 +274,7 @@
              size = short_opcode_info(b->byte_code_buf[pos]).size;
              if (pc < pos + size)
                  break;
-@@ -37199,54 +37234,40 @@
+@@ -37163,54 +37198,40 @@
  /* return JS_ATOM_NULL if the name cannot be found. Only works with
     not striped bytecode functions. */
  /// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
@@ -340,7 +340,7 @@
  }
  
  JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m)
-@@ -37266,17 +37287,17 @@
+@@ -37230,17 +37251,17 @@
  static JSValue js_import_meta(JSContext *ctx)
  {
      JSRuntime *rt = ctx->rt;
@@ -359,7 +359,7 @@
      filename = JS_GetScriptOrModuleName(ctx, 0);
      if (filename == JS_ATOM_NULL)
          goto fail;
-@@ -37547,17 +37568,17 @@
+@@ -37511,17 +37532,17 @@
      args[0] = resolving_funcs[0];
      args[1] = resolving_funcs[1];
      args[2] = basename_val;
@@ -378,7 +378,7 @@
      }
  
      /* cannot run JS_LoadModuleInternal synchronously because it would
-@@ -72456,51 +72477,49 @@
+@@ -72420,51 +72441,49 @@
      csd->func = JS_UNDEFINED;
      csd->func_name = JS_UNDEFINED;
  

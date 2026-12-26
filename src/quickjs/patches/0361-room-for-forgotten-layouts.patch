@@ -44,7 +44,7 @@
      return sh;
  }
  
-+/// What dies at once with the prototype of a layout is not counted as forgotten: a body can hang there that nobody makes again.
++/// What dies with the prototype of a layout is not counted as forgotten, however deep that goes: a body can hang there that nobody makes again.
  static void js_free_shape0(JSRuntime *rt, JSShape *sh)
  {
      uint32_t i;

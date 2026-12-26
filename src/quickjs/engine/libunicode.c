@@ -1676,7 +1676,8 @@ int cr_regexp_canonicalize(CharRange *cr, bool is_unicode)
             } else if (d_end == d) {
                 d_end++;
             } else {
-                cr_add_interval(&cr_result, d_start, d_end);
+                if (cr_add_interval(&cr_result, d_start, d_end))
+                    goto fail;
                 d_start = d;
                 d_end = d + 1;
             }

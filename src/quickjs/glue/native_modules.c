@@ -597,7 +597,7 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
     const char *separator = "";
     for (int i = 0; i < shape->prop_count; i++) {
         JSAtom name = get_shape_prop(shape)[i].atom;
-        if (name == JS_ATOM_NULL || (get_shape_prop(shape)[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT || native_modules_is_mark(ctx, name))
+        if (name == JS_ATOM_NULL || js_is_made_by_host(&object->prop[i], get_shape_prop(shape)[i].flags) || native_modules_is_mark(ctx, name))
             continue;
         native_modules_write(text, "%s", separator);
         native_modules_write_atom(ctx, text, name);

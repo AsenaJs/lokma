@@ -1433,6 +1433,34 @@ static void a_script_that_asks_gets_the_full_one(void)
 #endif
 }
 
+/// Before its first full collection a program gets no small ones. The timer brings that one, but not where an executable has asked for more room first.
+static void the_first_request_of_the_timer_brings_a_full_one(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    JSC__VM__runGC(rt, true);
+    rt->young_threshold = SIZE_MAX;
+    make_cycle();
+    JSC__VM__collectAsync(rt, false);
+    CHECK(holds("weak.deref() === undefined"));
+    CHECK(rt->young_threshold != SIZE_MAX && vm_runtime(rt)->small_collections == 0);
+    make_cycle();
+    JSC__VM__collectAsync(rt, false);
+    CHECK(holds("weak.deref() === undefined") && vm_runtime(rt)->small_collections == 1);
+
+    JSC__VM__runGC(rt, true);
+    rt->young_threshold = SIZE_MAX;
+    JSC__Heap__setInitialAllocationBudget(rt, (size_t)64 << 20);
+    make_cycle();
+    size_t threshold = JS_GetGCThreshold(rt);
+    JSC__VM__collectAsync(rt, false);
+    CHECK(rt->young_threshold == SIZE_MAX && JS_GetGCThreshold(rt) == threshold);
+    CHECK(holds("weak.deref() !== undefined"));
+    JSC__VM__releaseWeakRefs(rt);
+    JSC__VM__runGC(rt, true);
+    CHECK(holds("weak.deref() === undefined"));
+#endif
+}
+
 static void native_memory_counts(void)
 {
     JSC__VM__runGC(rt, true);
@@ -1474,6 +1502,8 @@ static void the_heap_size_has_the_external_memory_once(void)
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue instance = JS_NewObjectClass(ctx, instance_class);
     measured_instance = JS_VALUE_GET_OBJ(instance);
+    LkInstance measured = { .wrapper = lk_peek(instance) };
+    list_add_tail(&measured.reporting, &lk_runtime_of(rt)->reporting);
     JS_SetPropertyStr(ctx, global, "instance", instance);
     JS_SetPropertyStr(ctx, global, "foreign", JS_NewArrayBuffer(ctx, foreign, sizeof(foreign), 0, NULL, NULL, false));
     JS_FreeValue(ctx, global);
@@ -1485,6 +1515,7 @@ static void the_heap_size_has_the_external_memory_once(void)
     CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
     CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
     measured_instance = NULL;
+    list_del(&measured.reporting);
     js("delete globalThis.ofEngine; delete globalThis.shared; delete globalThis.instance; delete globalThis.foreign");
     CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside);
 }
@@ -1890,6 +1921,7 @@ static const LkTest tests[] = {
     { "memory is collected", memory_is_collected },
     { "a request for a small collection gets one", a_request_for_a_small_collection_gets_one },
     { "a script that asks gets the full one", a_script_that_asks_gets_the_full_one },
+    { "the first request of the timer brings a full one", the_first_request_of_the_timer_brings_a_full_one },
     { "native memory counts", native_memory_counts },
     { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
