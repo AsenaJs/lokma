@@ -390,6 +390,143 @@ static void what_hides_a_name_is_not_remembered_at_any_price(void)
     js("for (const name of ['hiding', 'single', 'Wide', 'wide', 'Few', 'few', 'other']) delete globalThis[name]; 0");
 }
 
+/// The kind of the property `name` in the object that `source` gives.
+static int kind_of(const char *source, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(lk_decode(js(source))), atom);
+    int kind = !prs ? -1 : (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND ? JS_PROP_AUTOINIT : prs->flags & JS_PROP_TMASK;
+    JS_FreeAtom(ctx, atom);
+    return kind;
+}
+
+/// `this.m = this.m.bind(this)` leaves a property that waits, in the layout that all such objects have. The first read makes the function, and so does a change of what
+/// `bind` has read. Without memory for the function the property goes on waiting. Collections find the method through it.
+static void a_bound_function_is_made_when_somebody_asks(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this); this.n = 1; } m(a) { return this.n } k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.one = new Bound(); globalThis.two = new Bound(); undefined");
+    CHECK(kind_of("one", "m") == JS_PROP_AUTOINIT && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("one", "n") == JS_PROP_NORMAL);
+    CHECK(holds("(() => { const one = { it() { return this }, last(o) { return this.it.bind(o) } }; for (let i = 0; i < 60; i++) if (one.last(one)() !== one) return false; return true })()"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    JS_RunGC(rt);
+    CHECK(holds("one.m() === 1 && one.m.name === 'bound m' && one.m.length === 1"));
+    CHECK(kind_of("one", "m") == JS_PROP_NORMAL && kind_of("one", "k") == JS_PROP_AUTOINIT && kind_of("two", "m") == JS_PROP_AUTOINIT);
+    CHECK(holds("two.m() === 1"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    js("Object.defineProperty(Bound.prototype.k, 'name', { value: 'other' }); undefined");
+    CHECK(kind_of("one", "k") == JS_PROP_NORMAL && holds("one.k.name === 'bound k' && one.k() === one && new Bound().k.name === 'bound other'"));
+    js("globalThis.three = new Bound(); Object.defineProperty(Bound.prototype.m, 'name', { writable: true }); globalThis.four = new Bound(); undefined");
+    CHECK(kind_of("three", "m") == JS_PROP_NORMAL && kind_of("four", "m") == JS_PROP_NORMAL && kind_of("four", "k") == JS_PROP_AUTOINIT);
+    js("globalThis.five = new Bound(); undefined");
+    JSValueConst five = lk_decode(js("five"));
+    JSAtom k = JS_NewAtom(ctx, "k");
+    int refused = 0;
+    for (int room = 0; room < 4000; room += 16) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue value = JS_GetProperty(ctx, five, k);
+        JS_SetMemoryLimit(rt, 0);
+        if (!JS_IsException(value)) {
+            CHECK(JS_IsFunction(ctx, value));
+            JS_FreeValue(ctx, value);
+            break;
+        }
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        refused++;
+    }
+    JS_FreeAtom(ctx, k);
+    CHECK(refused > 0 && kind_of("five", "k") == JS_PROP_NORMAL && holds("five.k() === five"));
+    static const struct { const char *change, *now; } changes[] = {
+        { "Object.defineProperty(Bound.prototype.k, 'name', { value: 'named' })", "bound named/0" }, { "Object.defineProperty(Bound.prototype.k, 'length', { value: 4 })", "bound k/4" }, { "delete Bound.prototype.k.name", "bound /0" },
+        { "delete Bound.prototype.k.length", "bound k/0" }, { "Object.setPrototypeOf(Bound.prototype.k, Object.create(Function.prototype))", "bound k/0" }, { "Object.defineProperty(Bound.prototype.k, 'name', { get() { return 'asked' } })", "bound asked/0" },
+    };
+    for (size_t i = 0; i < countof(changes); i++) {
+        char text[600];
+        rt->bound_walks = 0;
+        rt->binds_at_once = false;
+        js("Bound = class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this) } m() {} k() { return this } }; for (let i = 0; i < 60; i++) new Bound(); globalThis.six = new Bound(); undefined");
+        CHECK(kind_of("six", "k") == JS_PROP_AUTOINIT && kind_of("six", "m") == JS_PROP_AUTOINIT);
+        js(changes[i].change);
+        CHECK(kind_of("six", "k") == JS_PROP_NORMAL && kind_of("six", "m") == JS_PROP_AUTOINIT && rt->bound_walks == 1);
+        snprintf(text, sizeof(text), "(() => { const now = new Bound().k; return six.k.name === 'bound k' && six.k.length === 0 && six.k() === six && `${now.name}/${now.length}` === '%s' && Object.getPrototypeOf(six.k) === Function.prototype })()", changes[i].now);
+        CHECK(holds(text));
+    }
+    rt->bound_walks = 0;
+    js("Bound = class { constructor() { this.a = this.a.bind(this); this.b = this.b.bind(this); this.c = this.c.bind(this); this.d = this.d.bind(this) } a() {} b() {} c() {} d() {} }; for (let i = 0; i < 60; i++) new Bound(); six = new Bound(); undefined");
+    for (int i = 0; i < JS_MOST_BOUND_WALKS; i++) {
+        char text[100];
+        CHECK(kind_of("six", "d") == JS_PROP_AUTOINIT && !rt->binds_at_once);
+        snprintf(text, sizeof(text), "Object.defineProperty(Bound.prototype.%c, 'name', { value: 'x' }); undefined", 'a' + i);
+        js(text);
+    }
+    CHECK(rt->binds_at_once && kind_of("six", "d") == JS_PROP_NORMAL && kind_of("new Bound()", "a") == JS_PROP_NORMAL);
+    js("Object.defineProperty(Bound.prototype.d, 'name', { value: 'y' }); undefined");
+    CHECK(rt->bound_walks == JS_MOST_BOUND_WALKS && holds("six.d.name === 'bound d' && new Bound().d.name === 'bound y'"));
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("for (const name of ['Bound', 'one', 'two', 'three', 'four', 'five', 'six']) delete globalThis[name]; 0");
+    JS_RunGC(rt);
+}
+
+/// A method whose bound functions are wanted does not wait any more, beside one that nobody asks for. One that is asked for now and then goes on waiting. With more properties than
+/// a layout that is kept may have, a third is too often already, and a function for a property that is there does not wait.
+static void a_method_that_is_asked_for_is_bound_at_once(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.makes = () => class { constructor() { this.m = this.m.bind(this); this.k = this.k.bind(this) } m() { return this } k() {} }; globalThis.asks = o => o.m() === o;"
+        "globalThis.Asked = makes(); for (let i = 0; i < 60; i++) if (!asks(new Asked())) throw i; globalThis.one = new Asked(); globalThis.two = new Asked(); undefined");
+    CHECK(kind_of("one", "m") == JS_PROP_NORMAL && kind_of("one", "k") == JS_PROP_AUTOINIT && holds("asks(one) && asks(two) && one.m !== two.m"));
+    CHECK(JS_VALUE_GET_OBJ(lk_decode(js("one")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("two")))->shape);
+    js("globalThis.Seldom = (0, eval)('(class { constructor() { this.m = this.m.bind(this) } m() { return this } })'); for (let i = 0; i < 700; i++) { const o = new Seldom(); if (i % 5 === 0 && !asks(o)) throw i } undefined");
+    CHECK(kind_of("new Seldom()", "m") == JS_PROP_AUTOINIT);
+    js("globalThis.kept = Array.from({ length: 300 }, () => new Seldom()); for (const o of kept) if (!asks(o)) throw 0; undefined");
+    CHECK(kind_of("new Seldom()", "m") == JS_PROP_NORMAL);
+    js("globalThis.wide = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i); return (0, eval)(`(class { constructor() { ${names.map(k => `this.${k} = this.${k}.bind(this)`).join(';')} } ${names.map(k => k + '() { return this }').join(' ')} })`) }; undefined");
+    js("globalThis.Wide = wide(60); globalThis.Narrow = wide(40); for (const Of of [Wide, Narrow]) for (let i = 0; i < 600; i++) { const o = new Of(); if (i % 3 === 0 && o.m0() !== o) throw i } undefined");
+    CHECK(kind_of("new Wide()", "m0") == JS_PROP_NORMAL && kind_of("new Wide()", "m1") == JS_PROP_AUTOINIT);
+    CHECK(kind_of("new Narrow()", "m0") == JS_PROP_AUTOINIT && kind_of("new Narrow()", "m1") == JS_PROP_AUTOINIT);
+    js("globalThis.Widest = wide(296); for (let i = 0; i < 60; i++) new Widest(); undefined");
+    CHECK(kind_of("new Widest()", "m0") == JS_PROP_AUTOINIT && kind_of("new Widest()", "m255") == JS_PROP_AUTOINIT && kind_of("new Widest()", "m256") == JS_PROP_NORMAL);
+    CHECK(kind_of("new Widest()", "m295") == JS_PROP_NORMAL && holds("(o => o.m0() === o && o.m255() === o && o.m256() === o && o.m295() === o)(new Widest())"));
+    js("globalThis.names = o => { o.constructor = (function Foo() {}).bind(o); o.other = Foo2.bind(o); return o }; globalThis.Foo2 = function () {}; for (let i = 0; i < 60; i++) globalThis.named = names({}); globalThis.words = () => { try { named() } catch (error) { return error.message } }; undefined");
+    CHECK(kind_of("named", "constructor") == JS_PROP_NORMAL && kind_of("named", "other") == JS_PROP_AUTOINIT);
+    CHECK(holds("(() => { const before = words(); named.constructor; return before === words() && before.includes('bound Foo') })()"));
+    js("globalThis.over = many => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
+    js("globalThis.WideOver = over(60); globalThis.NarrowOver = over(40); for (const Of of [WideOver, NarrowOver]) for (let i = 0; i < 200; i++) new Of(); undefined");
+    CHECK(kind_of("new WideOver()", "m0") == JS_PROP_NORMAL && holds("(o => o.m59() === o && o.m0 !== new WideOver().m0)(new WideOver())"));
+    CHECK(kind_of("new NarrowOver()", "m0") == JS_PROP_AUTOINIT && holds("(o => o.m39() === o)(new NarrowOver())"));
+    rt->t2_hides = false;
+    js("globalThis.long = 'n'.repeat(200); globalThis.puts = (o, k) => { o[k] = 1 }; globalThis.above = { [long]: 0 }; for (let i = 0; i < 60; i++) puts(Object.create(above), long); undefined");
+    CHECK(!rt->t2_hides);
+    js("for (const name of ['makes', 'asks', 'Asked', 'Seldom', 'kept', 'one', 'two', 'long', 'puts', 'above', 'wide', 'Wide', 'Narrow', 'over', 'WideOver', 'NarrowOver', 'Widest', 'names', 'Foo2', 'named', 'words']) delete globalThis[name]; 0");
+}
+
+/// A collection empties the table. When there is one behind each object, no step is known when it comes again, so each object copies its layout for each field that
+/// is bound over, and a method that meets this at most of its objects does not wait any more. One that many classes share, and that each of them makes known once,
+/// goes on waiting.
+static void a_method_whose_steps_are_never_known_is_bound_at_once(void)
+{
+    rt->bound_walks = 0;
+    rt->binds_at_once = false;
+    js("globalThis.over = (many, of) => { const names = Array.from({ length: many }, (_, i) => 'm' + i), p = of ?? (0, eval)(`(class { ${names.map(k => k + '() { return this }').join(' ')} })`).prototype; return new Function('p', `return class { ${names.map(k => k + ' = null').join('; ')}; constructor() { ${names.map(k => `this.${k} = p.${k}.bind(this)`).join(';')} } }`)(p) }; undefined");
+    js("globalThis.Often = over(10); globalThis.Seldom = over(10); undefined");
+    for (int i = 0; i < 90; i++) {
+        js("new Often(); undefined");
+        JS_RunGC(rt);
+    }
+    js("for (let i = 0; i < 90; i++) new Seldom(); undefined");
+    CHECK(kind_of("new Often()", "m0") == JS_PROP_NORMAL && kind_of("new Often()", "m9") == JS_PROP_NORMAL && holds("(o => o.m7() === o)(new Often())"));
+    CHECK(kind_of("new Seldom()", "m0") == JS_PROP_AUTOINIT && kind_of("new Seldom()", "m9") == JS_PROP_AUTOINIT);
+    CHECK(sizeof(JSFunctionBytecode) == 176);
+    js("globalThis.shared = (0, eval)('(class { m0() { return this } m1() { return this } })').prototype; globalThis.many = Array.from({ length: 40 }, () => over(2, shared)); for (const Of of many) for (let i = 0; i < 40; i++) new Of(); undefined");
+    CHECK(kind_of("new many[0]()", "m0") == JS_PROP_AUTOINIT && kind_of("new many[39]()", "m1") == JS_PROP_AUTOINIT && holds("(o => o.m1() === o)(new many[7]())"));
+    js("for (const name of ['over', 'many', 'shared', 'Often', 'Seldom']) delete globalThis[name]; 0");
+    JS_RunGC(rt);
+}
+
 /// The values of simple fields wait on the stack, and the place of the literal keeps the shape that their names lead to.
 static void a_literal_is_born_with_its_values(void)
 {
@@ -1258,6 +1395,9 @@ RUN_TESTS(
     { "a literal is born with its values", a_literal_is_born_with_its_values },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
+    { "a bound function is made when somebody asks", a_bound_function_is_made_when_somebody_asks },
+    { "a method that is asked for is bound at once", a_method_that_is_asked_for_is_bound_at_once },
+    { "a method whose steps are never known is bound at once", a_method_whose_steps_are_never_known_is_bound_at_once },
     { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
     { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },

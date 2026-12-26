@@ -46,6 +46,7 @@ within() {
 
 bun "$sources/codegen/generate-node-errors.ts" --codegen-path="$out/codegen" --types-path="$out/codegen"
 within free bun "$here/asked.ts"
+within free bun "$here/not-made-yet.ts"
 
 prepare() {
   mode=${1%_jit}
