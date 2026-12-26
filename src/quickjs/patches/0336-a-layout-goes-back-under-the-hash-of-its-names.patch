@@ -1,0 +1,95 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -20069,16 +20069,46 @@ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueCons
+         return 1;
+     pr = add_property(ctx, t, atom, JS_PROP_C_W_E);
+     if (unlikely(!pr))
+         return -1;
+     pr->u.value = js_dup(value);
+     return 0;
+ }
+ 
++/// Puts the shape of an object into the table under the hash of its names, so that its copies can share it. If an equal one is there already the object
++/// takes that. Whoever has read `p->shape` before has to read it again.
++static void js_shape_comes_back(JSRuntime *rt, JSObject *p)
++{
++    JSShape *sh = p->shape, *other;
++    const JSShapeProperty *mine = get_shape_prop(sh);
++    uint32_t h = shape_initial_hash(sh->proto);
++    int i;
++
++    assert(!sh->is_hashed && sh->deleted_prop_count == 0);
++    for (i = 0; i < sh->prop_count; i++)
++        h = shape_hash(rt, h, mine[i].atom, mine[i].flags);
++    for (other = rt->shape_hash[get_shape_hash(h, rt->shape_hash_bits)]; other; other = other->shape_hash_next) {
++        const JSShapeProperty *theirs = get_shape_prop(other);
++        if (other->hash != h || other->proto != sh->proto || other->answers_names != sh->answers_names || other->room != sh->room
++            || other->prop_size != sh->prop_size || other->prop_count != sh->prop_count)
++            continue;
++        for (i = 0; i < sh->prop_count && theirs[i].atom == mine[i].atom && theirs[i].flags == mine[i].flags; i++)
++            ;
++        if (i == sh->prop_count) {
++            p->shape = js_dup_shape(other);
++            js_free_shape(rt, sh);
++            return;
++        }
++    }
++    sh->hash = h;
++    sh->is_hashed = true;
++    js_shape_hash_link(rt, sh);
++}
++
+ static __exception int JS_CopyDataProperties(JSContext *ctx,
+                                              JSValue target,
+                                              JSValue source,
+                                              JSValue excluded,
+                                              bool setprop)
+ {
+     JSPropertyEnum *tab_atom;
+     JSValue val;
+@@ -20111,22 +20141,19 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
+         JSObject *t = JS_VALUE_GET_OBJ(target);
+         if (likely(t != p && t->class_id == JS_CLASS_OBJECT &&
+                    !t->is_exotic && t->extensible && !t->is_prototype)) {
+             JSShape *sh = p->shape;
+             uint32_t count = sh->prop_count;
+             JSShapeProperty *prs = get_shape_prop(sh);
+             JSRuntime *rt = ctx->rt;
+             bool plain_order = true;
+-            if (!sh->is_hashed && count > JS_SHAPE_PROPERTIES_FOR_EACH) {
+-                sh->is_hashed = true;
+-                js_shape_hash_link(rt, sh);
+-            }
+             bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
+-                              t->shape->proto == sh->proto && sh->is_hashed && count > 0);
++                              t->shape->proto == sh->proto && count > 0 &&
++                              (sh->is_hashed || (count > JS_SHAPE_PROPERTIES_FOR_EACH)));
+             for (i = 0; i < count; i++) {
+                 JSAtom atom = prs[i].atom;
+                 if (atom == JS_ATOM_NULL) {
+                     exact_cwe = false;
+                     continue;
+                 }
+                 if (__JS_AtomIsTaggedInt(atom)) {
+                     plain_order = false;
+@@ -20146,16 +20173,20 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
+                 if ((fl & (JS_PROP_C_W_E | JS_PROP_LENGTH)) != JS_PROP_C_W_E)
+                     exact_cwe = false;
+             }
+             if (likely(plain_order)) {
+                 for (i = 0; setprop && exact_cwe && i < count; i++)
+                     if (js_chain_knows(sh->proto, prs[i].atom))
+                         goto general;
+                 if (exact_cwe) {
++                    if (unlikely(!sh->is_hashed)) {
++                        js_shape_comes_back(rt, p);
++                        sh = p->shape;
++                    }
+                     if (t->shape->prop_size < sh->prop_size) {
+                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
+                         if (unlikely(!new_prop))
+                             return -1;
+                         t->prop = new_prop;
+                     }
+                     for (i = 0; i < count; i++)
+                         t->prop[i].u.value = js_dup(p->prop[i].u.value);

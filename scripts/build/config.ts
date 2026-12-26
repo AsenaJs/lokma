@@ -974,7 +974,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   assert(packageManager === "bun" || js.npm !== undefined, "packageManager=npm needs toolchain.npm");
 
   // ─── What build_options.rs is generated from (buildOptionsRs.ts) ───
-  const canary = partial.canary ?? true;
+  const canary = partial.canary ?? engine === "jsc";
   const canaryRevision = canary ? "1" : "0";
   const fuzzilli = partial.fuzzilli ?? false;
   const pkgJsonPath = resolve(cwd, "package.json");

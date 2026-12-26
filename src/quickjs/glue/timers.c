@@ -110,7 +110,8 @@ static LkValue timers_set_timeout(JSContext *ctx, LkCallFrame *frame)
     return timers_schedule(ctx, frame, Bun__Timer__setTimeout, "setTimeout requires 1 argument (a function)", "setTimeout expects a function");
 }
 
-static LkValue timers_set_interval(JSContext *ctx, LkCallFrame *frame)
+/// `setInterval`. `internal/fs/forgotten_handles` also takes it by this name, whatever the program does to the global.
+LkValue functionSetInterval(JSContext *ctx, LkCallFrame *frame)
 {
     return timers_schedule(ctx, frame, Bun__Timer__setInterval, "setInterval requires 1 argument (a function)", "setInterval expects a function");
 }
@@ -215,7 +216,7 @@ LkValue createSetTimeoutFunction(JSContext *ctx)
 
 LkValue createSetIntervalFunction(JSContext *ctx)
 {
-    return timers_function(ctx, "setInterval", timers_set_interval, timers_promisified_interval);
+    return timers_function(ctx, "setInterval", functionSetInterval, timers_promisified_interval);
 }
 
 LkValue createSetImmediateFunction(JSContext *ctx)

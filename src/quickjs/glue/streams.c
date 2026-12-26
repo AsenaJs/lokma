@@ -51,7 +51,7 @@ static bool streams_then_is_original(JSContext *ctx, JSObject *prototype)
     JSShapeProperty *shape = find_own_property(&property, prototype, JS_ATOM_then);
     if (!shape)
         return false;
-    if ((shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT)
+    if (js_is_made_by_host(property, shape->flags))
         return true;
     if ((shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(property->u.value))
         return false;
