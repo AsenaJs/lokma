@@ -49,7 +49,7 @@ lokma build --compile hello.ts --outfile hello
 <details>
 <summary>Executable sizes and build options</summary>
 
-On Linux x64, Lokma 0.1.1 compiles `console.log("hello")` to **17 MB**. The same program with Bun 1.5.0 measures 19.4 MB with `bun compile --trim` and 161 MB with `bun build --compile`.
+On Linux x64, Lokma 0.1.2 compiles `console.log("hello")` to **16.68 MB** by default and **3.06 MB** with experimental `LOKMA_CUT=mark` and `--sealed`. The same program with Bun 1.5.0 measures 19.4 MB with `bun compile --trim` and 161 MB with `bun build --compile`.
 
 - Linux builds omit unused runtime features by default. Dynamic code such as `new Function` can increase the file size. Use `--no-trim` to keep the full runtime.
 - Use `--sealed` only if your program never loads or generates code the build has not seen.
@@ -61,32 +61,79 @@ Our Linux x64 size targets are 3 MB for hello world and 8 MB for a server using 
 
 ## Benchmarks
 
-Both workloads ran on a single Linux x64 machine. The results depend on the workload, hardware and runtime versions. The HTTP test measures one server's resident memory (RSS). The Pi test splits shared memory proportionally across processes (PSS).
-
 ### HTTP and SQLite
 
-The compiled Lokma server used **13.7 MiB** after the test, compared with **37.7 MiB** for Bun and **76.3 MiB** for Node.js. Bun served the most requests per second on both reads and repeated orders.
+Four standalone executables ran the same order API on Linux x64. **Packed Lokma** had the smallest file and lowest resident memory after load. **Go** started fastest and handled the most new orders per second. **Bun** led on statistics and repeat orders.
 
-| Operation (requests/s) | Node.js 24.24.0 | Bun 1.5.0 | Lokma 0.1.1 | Lokma 0.1.1 compiled |
+| Metric | Node.js 24.24.0 | Bun 1.5.0 | Go 1.27.5 | Lokma 0.1.2 packed |
 | --- | ---: | ---: | ---: | ---: |
-| `GET /stats` | 22,105 | 33,326 | 30,146 | 27,615 |
-| `GET /orders/0` | 25,824 | 38,341 | 30,159 | 34,766 |
-| `POST /orders` · repeat | 20,159 | 31,542 | 27,001 | 26,041 |
-| `POST /orders` · new | 468 | 473 | 497 | 497 |
+| Executable (MB) | 111.28 | 42.13 | 8.55 | **3.14** |
+| First response (ms) | 93.0 | 14.0 | **13.1** | 31.2 |
+| Idle RSS (MiB) | 59.03 | 19.89 | 9.22 | **8.74** |
+| RSS after load (MiB) | 93.50 | 26.65 | 15.21 | **8.86** |
+| Peak RSS (MiB) | 93.50 | 31.19 | 15.56 | **9.65** |
 
-| Server RSS | Node.js | Bun | Lokma | Lokma compiled |
+| Operation (requests/s) | Node.js | Bun | Go | Lokma packed |
 | --- | ---: | ---: | ---: | ---: |
-| Idle | 40.7 MiB | 18.8 MiB | 16.3 MiB | 13.5 MiB |
-| After load | 76.3 MiB | 37.7 MiB | 16.6 MiB | **13.7 MiB** |
+| `GET /stats` | 12,576 | 25,509 | 16,602 | 21,212 |
+| `GET /orders/0` | 14,042 | 19,529 | 16,584 | 20,067 |
+| `POST /orders` · repeat | 10,199 | 19,029 | 17,578 | 15,305 |
+| `POST /orders` · new | 228 | 234 | 319 | 232 |
+
+Throughput varied between rounds. For example, Lokma had a slightly higher median on single-order reads, but Bun was faster in six of eight paired rounds.
 
 <details>
-<summary>HTTP test setup and variability</summary>
+<summary>Latency, build settings and test method</summary>
 
-Bun and Lokma ran the same TypeScript order API with `Bun.serve` and `bun:sqlite`. Node.js used the same business logic with `node:http` and `node:sqlite`. The compiled Lokma executable measured 18.54 MB.
+P95 latency in milliseconds, median across rounds. Lower is better.
 
-We rotated the server order over eight rounds with 16 concurrent connections. Each server had two logical CPUs, with the load generator on separate CPUs. The client checked status codes and response bodies across 5,261,517 measured requests.
+| Operation | Node.js | Bun | Go | Lokma packed |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /stats` | 3.33 | 1.76 | 3.35 | 1.98 |
+| `GET /orders/0` | 2.87 | 2.51 | 3.61 | 2.42 |
+| `POST /orders` · repeat | 3.72 | 2.65 | 3.09 | 2.85 |
+| `POST /orders` · new | 109.82 | 79.17 | 63.30 | 84.82 |
 
-Tables show medians. For new orders, each round used the median of five batches of 50 inserts. The small differences between insert rates were within the variation across runs. Memory readings are snapshots taken before and after load. Peak usage may be higher.
+All four servers handled the same order API on Linux x64 with a fresh SQLite database per round. They used prepared statements, one database connection and a transaction for each order. A repeated ID with the same quantity returns the existing order. A new ID writes to disk.
+
+- **Node.js 24.24.0** · `node:http` and `node:sqlite`, minified CommonJS embedded in a stripped Node single executable (SEA).
+- **Bun 1.5.0** · `Bun.serve` and `bun:sqlite`, compiled with `--trim --minify --aot --obfuscate`. Size excludes optional debug maps.
+- **Go 1.27.5** · `net/http`, `database/sql` and `mattn/go-sqlite3` v1.14.55 with serialized database access. Built with `-trimpath -ldflags="-s -w"`.
+- **Lokma 0.1.2** · Same TypeScript as Bun, compiled with experimental `LOKMA_CUT=mark`, `--sealed --minify --pack`. Only Lokma uses a self-unpacking executable. Without packing it measures **7.05 MB**.
+
+The client used 16 concurrent loopback connections and separate CPUs from the server, which had two logical CPUs. Server order rotated across eight rounds. Each read and repeat test had one second of warmup and two seconds of measurement. New orders used the median of five batches of 50 inserts per round. The client checked status and body for all 3,301,860 measured responses. Separate tests covered invalid requests, duplicate orders, stock limits and persistence after restart.
+
+Startup measures process launch through the first correct `GET /stats` response, including database setup, over 32 starts per server. The OS file cache was not cleared. Sizes use decimal MB. RSS uses MiB. Results depend on the host, SQLite driver and build options.
+
+</details>
+
+<details>
+<summary>How much does packing save? Three Lokma 0.1.2 builds</summary>
+
+In a separate run of the same SQLite service, the **7.05 MB** build used the least memory. Packing it saved another **3.91 MB** on disk and added **29 ms** to startup.
+
+| Build | File (MB) | First response (ms) | Idle RSS (MiB) | After load (MiB) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default | 18.53 | 24.6 | 12.20 | 12.45 | 12.56 |
+| Mark + minify | 7.05 | 26.7 | 7.89 | 8.01 | 8.02 |
+| Mark + minify + pack | 3.14 | 55.7 | 8.74 | 8.85 | 9.52 |
+
+| Operation (requests/s) | Default | Mark + minify | Mark + minify + pack |
+| --- | ---: | ---: | ---: |
+| `GET /stats` | 26,631 | 21,946 | 28,211 |
+| `GET /orders/0` | 27,312 | 31,025 | 29,296 |
+| `POST /orders` · repeat | 17,724 | 21,478 | 19,615 |
+| `POST /orders` · new | 262 | 277 | 347 |
+
+Medians across six rounds (2,631,706 checked requests) and 30 starts per build. Throughput varied widely between rounds. Compare builds within this run only.
+
+```sh
+lokma build --compile server.ts --outfile orders
+LOKMA_CUT=mark lokma build --compile --sealed --minify server.ts --outfile orders-small
+LOKMA_CUT=mark lokma build --compile --sealed --minify --pack server.ts --outfile orders-packed
+```
+
+`LOKMA_CUT=mark` is an **experimental developer option**. It keeps only the runtime code the build determines the application can reach. Dynamic access can hide dependencies. Test the compiled program with real inputs. Packing requires `/proc` and permission to make memory executable.
 
 </details>
 
