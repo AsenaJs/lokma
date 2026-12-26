@@ -35,6 +35,9 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
 #define T2_X_OWNS_B (1u << 29)
 #define T2_X_NUMBER_B (1u << 30)
 #define T2_X_VARIABLE (1u << 31)
+/// The two last bits for an element of a captured variable, which has no use for what they say elsewhere: how long the instruction between
+/// `get_var_ref` and `get_array_el` is, so that a variable without a value is found, and the place of its error.
+#define T2_X_KEY_SHIFT 30
 /// What a debug build expects at a place that a `return` leaves behind.
 #define T2_NO_MARK ((uintptr_t)1)
 #define T2_MARK_OF(value) ((uintptr_t)(value) + 2)
@@ -1053,8 +1056,22 @@ static inline bool t2_is_behind_end(JSContext *ctx, JSValueConst object, JSValue
         && p->shape->proto == above && ctx->std_array_prototype && above->u.array.count == 0;
 }
 
+static no_inline int t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc);
+/// `key` in a captured variable that has no value. `pc` is behind `get_array_el`.
+static no_inline __attribute__((cold)) JSValue t2_element_of_unborn(JSContext *ctx, JSStackFrame *sf, JSValue key, uint32_t x, const uint8_t *pc)
+{
+    const uint8_t *behind = pc - 1 - (x >> T2_X_KEY_SHIFT);
+    JSValue object, value;
+    assert(behind[-3] == OP_get_var_ref_check);
+    if (t2_read_uninitialized(ctx, sf, get_u16(behind - 2) * (int)sizeof(JSVarRef *), &object, behind)
+        || t2_far_element(ctx, sf, &object, &key, &value, (x & ((1u << T2_X_KEY_SHIFT) - 1)) | T2_X_OWNS_A, pc))
+        return JS_EXCEPTION;
+    return value;
+}
 static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, const uint8_t *pc)
 {
+    if (unlikely(T2_TAG(object) == JS_TAG_UNINITIALIZED) && x >> T2_X_KEY_SHIFT)
+        return t2_element_of_unborn(ctx, sf, key, x, pc);
     if (t2_is_behind_end(ctx, object, key))
         return JS_UNDEFINED;
     JSAtom atom = t2_name_of_key(ctx, key);
@@ -1477,7 +1494,8 @@ static no_inline int t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *t
     *to = v;
     return 0;
 }
-static no_inline int t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc)
+/// The general way of `at[key]`.
+static inline __attribute__((always_inline)) int t2_element_of(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc)
 {
     JSValue object = x & T2_X_OWNS_A ? *at : js_dup(*at), v;
     if (T2_TAG(object) != JS_TAG_OBJECT || T2_TAG(*key) != JS_TAG_INT || !js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(object), T2_INT(*key), &v))
@@ -1487,6 +1505,16 @@ static no_inline int t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSVa
         return 1;
     *to = v;
     return 0;
+}
+static no_inline int t2_far_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, JSValue *to, uint32_t x, const uint8_t *pc) { return t2_element_of(ctx, sf, at, key, to, x, pc); }
+/// Whether an element is `null`. -1 if reading it throws.
+static no_inline int t2_far_element_null(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, uint32_t x, const uint8_t *pc)
+{
+    JSValue v;
+    if (t2_element_of(ctx, sf, at, key, &v, x, pc))
+        return -1;
+    JS_FreeValue(ctx, v);
+    return T2_TAG(v) == JS_TAG_NULL;
 }
 static no_inline int t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, const JSValue *value, uint32_t x, const uint8_t *pc)
 {

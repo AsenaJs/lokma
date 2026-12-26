@@ -5,6 +5,10 @@
     X(count) \
     X(int) \
     X(imm) \
+    X(undefined) \
+    X(null) \
+    X(no) \
+    X(yes) \
     X(constant) \
     X(string) \
     X(free) \
@@ -108,6 +112,9 @@
     X(define) \
     X(get_var) \
     X(element) \
+    X(ref_element) \
+    X(jref_element_null) \
+    X(jnref_element_null) \
     X(set_element) \
     X(call) \
     X(call_method) \
@@ -117,6 +124,7 @@
     X(return) \
     X(return_dup) \
     X(return_imm) \
+    X(return_undefined) \
     X(suspend) \
     X(leave) \
     X(ret) \

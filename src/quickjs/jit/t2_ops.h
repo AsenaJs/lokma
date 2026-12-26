@@ -87,6 +87,11 @@ T2_OP(move) { SD = SA; NEXT; }
 T2_OP(count) { uint32_t *left = PTR; if (unlikely(--*left == 0)) FAR(t2_judge)(sf); NEXT; }
 T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
 T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
+/// The constants that a program writes most, known to the compiler: two instructions in place of six.
+T2_OP(undefined) { SD = JS_UNDEFINED; NEXT; }
+T2_OP(null) { SD = JS_NULL; NEXT; }
+T2_OP(no) { SD = JS_FALSE; NEXT; }
+T2_OP(yes) { SD = JS_TRUE; NEXT; }
 T2_OP(constant) { SD = js_dup(*VALUE); NEXT; }
 T2_OP(string) { JS_REF_COUNT_INC(PTR); SD = JS_MKPTR(JS_TAG_STRING, PTR); NEXT; }
 T2_OP(free) { FREE(SA); NEXT; }
@@ -446,6 +451,42 @@ T2_OP(element) {
     if (unlikely(FAR(t2_far_element)(ctx, sf, &SA, &SB, &SD, X, PTR))) THROW;
     NEXT;
 }
+/// `list[i]` with a list that is a captured variable and a number or a name that is one of the function: the list is read where it is, without a count and
+/// without a place on the stack. Anything else, a variable that may be unborn too, goes the way through C.
+#undef T2_REF_ELEMENT
+#define T2_REF_ELEMENT(WAY) { \
+    JSValue list = *REF->pvalue; \
+    if (likely(T2_TAG(list) == JS_TAG_OBJECT)) { \
+        JSObject *p = JS_VALUE_GET_OBJ(list); \
+        if (likely(T2_TAG(SA) == JS_TAG_INT)) { \
+            uint32_t index = T2_INT(SA); \
+            if (likely(p->class_id == JS_CLASS_ARRAY && index < p->u.array.count)) { const JSValue *at = &p->u.array.u.values[index]; WAY } \
+        } else if (likely(t2_can_be_name(SA))) { \
+            const T2Known *known = t2_known(ctx->rt, p->shape, JS_VALUE_GET_PTR(SA)); \
+            if (likely(t2_is_known(known, p->shape, JS_VALUE_GET_PTR(SA)))) { const JSValue *at = t2_found_at(known->holder, known->offset, p); WAY } \
+        } \
+    } \
+}
+T2_OP(ref_element) {
+    T2_REF_ELEMENT(SD = js_dup(*at); NEXT;)
+    if (unlikely(FAR(t2_far_element)(ctx, sf, REF->pvalue, &SA, &SD, X, PTR))) THROW;
+    NEXT;
+}
+/// ... and only asked whether it is `null`.
+T2_OP(jref_element_null) {
+    T2_REF_ELEMENT(if (T2_TAG(*at) == JS_TAG_NULL) JUMP; NEXT;)
+    int r = FAR(t2_far_element_null)(ctx, sf, REF->pvalue, &SA, X, PTR);
+    if (unlikely(r < 0)) THROW;
+    if (r) JUMP;
+    NEXT;
+}
+T2_OP(jnref_element_null) {
+    T2_REF_ELEMENT(if (T2_TAG(*at) != JS_TAG_NULL) JUMP; NEXT;)
+    int r = FAR(t2_far_element_null)(ctx, sf, REF->pvalue, &SA, X, PTR);
+    if (unlikely(r < 0)) THROW;
+    if (!r) JUMP;
+    NEXT;
+}
 T2_OP(set_element) {
     if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
@@ -512,6 +553,7 @@ T2_OP(construct) { if (unlikely(FAR(t2_far_construct)(ctx, sf, &SA, B, PTR))) TH
 T2_OP(return) { return SA; }
 T2_OP(return_dup) { return js_dup(SA); }
 T2_OP(return_imm) { return JS_MKVAL(B, A); }
+T2_OP(return_undefined) { return JS_UNDEFINED; }
 T2_OP(suspend) { sf->cur_pc = PTR; sf->cur_sp = &SA; return JS_MKVAL(D, B); }
 T2_OP(leave) { return FAR(t2_leave)(sf, &SA, PTR); }
 T2_OP(ret) {
