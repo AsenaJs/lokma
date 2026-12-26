@@ -242,6 +242,9 @@ static void the_limit_is_read_when_an_error_is_made(void)
     IS("deep(80, 10)", "10");
     IS("deep(80, 70)", "70");
     IS("deep(80, Infinity)", "83");
+    js("globalThis.inOrder = limit => { let f = () => new Error('x'); const names = ['f']; for (let i = 0; i < 40; i++) { const inner = f, name = 'f' + i; f = { [name]: () => { const e = inner(); return e } }[name]; names.push(name) }"
+       " Error.stackTraceLimit = limit; const { stack } = f(); Error.stackTraceLimit = 10; const said = stack.split('\\n').slice(1).map(line => /at (\\S+)/.exec(line)[1]); return said.length === limit && said.join() === names.slice(0, limit).join() }");
+    IS("[1, 15, 16, 17, 18, 30, 41].map(inOrder).join()", "true,true,true,true,true,true,true");
 }
 
 static void a_thrown_error_keeps_the_stack_it_was_made_with(void)
@@ -1588,6 +1591,51 @@ static LkValue asks_for_its_caller(JSContext *context, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
+/// Who runs, by name, with the line for code and a star for a constructor, the innermost first.
+static JSValue walked(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    char text[512];
+    size_t length = 0;
+    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk)) {
+        const char *name = get_func_name(realm, walk.function);
+        int column;
+        length += snprintf(text + length, sizeof(text) - length, "%s%s%s", length ? " " : "", name && *name ? name : "-", walk.is_constructor ? "*" : "");
+        if (walk.code)
+            length += snprintf(text + length, sizeof(text) - length, ":%d", walk.pc ? find_line_num(realm, walk.code, js_walk_position(&walk), &column) : 0);
+        JS_FreeCString(realm, name);
+        CHECK(walk.code == JS_GetFunctionBytecode(walk.function) && (!walk.code || !walk.pc || (js_walk_position(&walk) >= 0 && js_walk_position(&walk) < walk.code->byte_code_len)));
+    }
+    return JS_NewStringLen(realm, text, length);
+}
+
+static void the_walk_says_who_runs(void)
+{
+    static const char source[] =
+        "function inner() { return walked(); }\n"
+        "function outer() {\n"
+        "  return [1].map(function each() {\n"
+        "    return inner() + '';\n"
+        "  })[0];\n"
+        "}\n"
+        "class Made { constructor() {\n"
+        "  this.seen = outer(); } }\n"
+        "class Below extends Made { get own() { return walked(); } }\n"
+        "function* gives() { yield walked(); }\n"
+        "globalThis.seen = [new Below().seen, new Below().own, [...gives()][0], eval('walked()')];\n";
+    const JSWalk nobody = js_walk_begin(rt);
+    CHECK(!nobody.frame && !nobody.code && JS_IsUndefined(nobody.function));
+    JSValue function = JS_NewCFunction(ctx, walked, "walked", 0);
+    give("walked", lk_own(ctx, function));
+    JSValue done = JS_Eval(ctx, source, sizeof(source) - 1, "walk.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(done));
+    JS_FreeValue(ctx, done);
+    IS("seen[0]", "walked inner:1 each:4 map outer:3 Made*:8 Below*:9 <eval>:11");
+    IS("seen[1]", "walked get own:9 <eval>:11");
+    CHECK(holds("seen[2].startsWith('walked gives:10 ') && seen[2].endsWith(' <eval>:11')"));
+    IS("seen[3]", "walked <eval>:1 <eval>:11");
+    js("delete globalThis.walked; delete globalThis.seen");
+}
+
 static void finds_the_caller_of_a_host_function(void)
 {
     give_function("ask", asks_for_its_caller);
@@ -1919,6 +1967,7 @@ RUN_TESTS(
     { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
     { "an error is named as in Bun", an_error_is_named_as_in_bun },
     { "collects the lines above", collects_the_lines_above },
+    { "the walk says who runs", the_walk_says_who_runs },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
     { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
     { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },
