@@ -18,7 +18,12 @@
 > [!WARNING]
 > **Lokma is experimental and is not ready for production.** Test your application and its dependencies before relying on it.
 
-Lokma is an independent fork of [Bun](https://bun.com) that replaces JavaScriptCore with [quickjs-ng](https://github.com/quickjs-ng/quickjs). It keeps familiar APIs like `Bun.serve` and `bun:sqlite` while reducing the footprint of CLI tools and small services. CPU-intensive JavaScript can run substantially slower than on Bun.
+Lokma is an independent fork of [Bun](https://bun.com) that replaces JavaScriptCore with [quickjs-ng](https://github.com/quickjs-ng/quickjs). It supports familiar APIs like `Bun.serve` and `bun:sqlite`. CPU-intensive JavaScript can run substantially slower than on Bun.
+
+**Lokma 0.1.2 on Linux x64**
+
+- [HTTP + SQLite](#http-and-sqlite) · An order API fit in a **3.14 MB** executable with experimental packing and used **8.86 MiB** of RAM after load.
+- [Pi CLI](#pi-cli-with-a-mock-llm) · 20 concurrent agents completed **1,000 tool calls in 6.44 s** after startup, using **1,397 MiB** in total at the end. This test used modified Pi and a local mock LLM.
 
 ## Quick start
 
@@ -44,7 +49,7 @@ lokma build --compile hello.ts --outfile hello
 ./hello
 ```
 
-**Supported platforms** · Linux x64 and ARM64 with glibc 2.31+ and macOS 13+ on Apple silicon. Windows, Intel Macs and musl-based Linux distributions such as Alpine are unsupported.
+**Supported platforms** · Linux x64 and ARM64 with glibc 2.31+ · macOS 13+ on Apple silicon.
 
 <details>
 <summary>Executable sizes and build options</summary>
@@ -55,15 +60,15 @@ On Linux x64, Lokma 0.1.2 compiles `console.log("hello")` to **16.68 MB** by def
 - Use `--sealed` only if your program never loads or generates code the build has not seen.
 - macOS builds currently include the full runtime. Cross-compilation is unavailable.
 
-Our Linux x64 size targets are 3 MB for hello world and 8 MB for a server using `Bun.serve` and `fetch`.
-
 </details>
 
 ## Benchmarks
 
 ### HTTP and SQLite
 
-Four standalone executables ran the same order API on Linux x64. **Packed Lokma** had the smallest file and lowest resident memory after load. **Go** started fastest and handled the most new orders per second. **Bun** led on statistics and repeat orders.
+Across eight rounds and **3,301,860 verified requests**, the packed Lokma server used **42% less resident memory than Go** after load. Go started fastest and handled the most new orders per second. Bun led on statistics and repeat orders.
+
+Only Lokma used a self-unpacking executable. The same server measured **7.05 MB** without packing and **18.53 MB** with default settings.
 
 | Metric | Node.js 24.24.0 | Bun 1.5.0 | Go 1.27.5 | Lokma 0.1.2 packed |
 | --- | ---: | ---: | ---: | ---: |
@@ -99,11 +104,11 @@ All four servers handled the same order API on Linux x64 with a fresh SQLite dat
 - **Node.js 24.24.0** · `node:http` and `node:sqlite`, minified CommonJS embedded in a stripped Node single executable (SEA).
 - **Bun 1.5.0** · `Bun.serve` and `bun:sqlite`, compiled with `--trim --minify --aot --obfuscate`. Size excludes optional debug maps.
 - **Go 1.27.5** · `net/http`, `database/sql` and `mattn/go-sqlite3` v1.14.55 with serialized database access. Built with `-trimpath -ldflags="-s -w"`.
-- **Lokma 0.1.2** · Same TypeScript as Bun, compiled with experimental `LOKMA_CUT=mark`, `--sealed --minify --pack`. Only Lokma uses a self-unpacking executable. Without packing it measures **7.05 MB**.
+- **Lokma 0.1.2** · Same TypeScript as Bun, compiled with experimental `LOKMA_CUT=mark`, `--sealed --minify --pack`.
 
-The client used 16 concurrent loopback connections and separate CPUs from the server, which had two logical CPUs. Server order rotated across eight rounds. Each read and repeat test had one second of warmup and two seconds of measurement. New orders used the median of five batches of 50 inserts per round. The client checked status and body for all 3,301,860 measured responses. Separate tests covered invalid requests, duplicate orders, stock limits and persistence after restart.
+The client used 16 concurrent loopback connections and separate CPUs from the server, which had two logical CPUs. Server order rotated across eight rounds. Each read and repeat test had one second of warmup and two seconds of measurement. New orders used the median of five batches of 50 inserts per round. The client checked every response status and body. Separate tests covered invalid requests, duplicate orders, stock limits and persistence after restart.
 
-Startup measures process launch through the first correct `GET /stats` response, including database setup, over 32 starts per server. The OS file cache was not cleared. Sizes use decimal MB. RSS uses MiB. Results depend on the host, SQLite driver and build options.
+Startup measures process launch through the first correct `GET /stats` response, including database setup, over 32 starts per server. The OS file cache was not cleared. Tables show medians. RSS measures the memory resident in one server process. Sizes use decimal MB. RSS uses MiB. Results depend on the host, SQLite driver and build options.
 
 </details>
 
@@ -139,27 +144,30 @@ LOKMA_CUT=mark lokma build --compile --sealed --minify --pack server.ts --outfil
 
 ### Pi CLI with a mock LLM
 
-> **We modified Pi 1.12.0 for every runtime.** We skipped `undici.install?.()` so each runtime used its own `fetch`. Unmodified Pi failed on Lokma 0.1.1 because Undici's HTTP/1 parser requires WebAssembly.
+> **Pi 1.12.0 was modified on all three runtimes.** The benchmark skips `undici.install?.()` so each runtime uses its native `fetch`. It measures local agent work with a mock LLM. It does not test unmodified Pi or model inference speed.
 
-We ran 20 agents concurrently. Each received a 100,000-token prompt and performed 25 file writes and 25 reads. Lokma 0.1.1 took longer to start than Bun or Node.js and finished the task fastest once all agents were ready.
+Each of 20 concurrent agents received a 100,000-token prompt, wrote 25 files and read them back. **Lokma used 58% less memory than Node.js and 17% less than Bun** at the end of the task. Node.js started fastest. Lokma had the shortest median task time once all agents were ready.
 
 | Runtime | Startup per agent | Task time | Total CPU time | Final PSS |
 | --- | ---: | ---: | ---: | ---: |
-| Node.js 24.24.0 | 2.17 s | 5.77 s | 29.22 s | 3,350 MiB |
-| Bun 1.5.0 | 2.37 s | 5.05 s | 19.37 s | 1,809 MiB |
-| Lokma 0.1.0 | 2.79 s | 6.06 s | 30.06 s | 1,370 MiB |
-| Lokma 0.1.1 | 2.79 s | **4.42 s** | **11.12 s** | 1,401 MiB |
+| Node.js 24.24.0 | **2.68 s** | 10.37 s | 52.48 s | 3,299 MiB |
+| Bun 1.5.0 | 3.51 s | 10.67 s | 50.53 s | 1,687 MiB |
+| Lokma 0.1.2 | 3.60 s | **6.44 s** | **21.01 s** | **1,397 MiB** |
 
 <details>
 <summary>Pi test setup and timing</summary>
 
-A local mock streamed responses with a 5 ms delay per chunk. We verified the tool calls, file contents and final replies. The mock excludes real model inference and internet latency.
+The local mock streamed responses with a 5 ms delay per chunk. The harness checked tool counts, file contents and final replies. Each run involved 1,000 tool calls and 1,020 mock requests.
 
-Results are medians of four rounds with rotating runtime order. Startup is the median time for one agent to become ready. Task time runs from sending all prompts to the last agent finishing. CPU time covers all agents from readiness to one second after completion, when we measured PSS. Both totals exclude the mock server.
+Results are medians of four rounds with rotating runtime order. Startup measures the median time for one agent to become ready. Task time runs from sending all prompts until the last agent finishes. Lokma's task time ranged from 5.85 to 7.61 seconds.
+
+Total CPU time covers all 20 agents from readiness to one second after completion. Final proportional set size (PSS) splits shared memory across processes and sums the agents' shares at that point. Both totals exclude the mock server.
 
 </details>
 
 ## Compatibility
+
+Windows, Intel Macs and musl-based Linux distributions such as Alpine are unsupported.
 
 Lokma runs TypeScript, JSX, ESM and CommonJS. It includes Bun's package manager, bundler and test runner, along with Node.js and Web APIs. Try `lokma install`, `lokma run` and `lokma test` in an existing project.
 
