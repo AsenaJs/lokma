@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -361,16 +361,18 @@
+@@ -363,16 +363,18 @@
  #define JS_SHAPE_PROPERTIES_FOR_EACH 128
  #define JS_COPIES_IN_A_ROW 8
  /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
@@ -12,14 +12,14 @@
 +struct JSStackFrame;
 +static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
  static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ static int js_make_all_bound(JSContext *ctx, JSObject *f);
+ #define JS_MOST_BOUND_WALKS 3
+ #define JS_MOST_BOUND_ASKED 4
+ #define JS_MOST_RANGES ((1 << 24) - 1)
  
  typedef struct JSWalk JSWalk;
  
- struct JSRuntime {
-     JSMallocFunctions mf;
-     JSMallocState malloc_state;
-     JSArenaState arena_state;
-@@ -378,16 +380,21 @@
+@@ -384,16 +386,21 @@
  
      int atom_hash_size; /* power of two */
      int atom_count;
@@ -41,7 +41,7 @@
      // of strings, Map and Set; used from any context
      uint64_t hash_key[WYHASH_KEY_WORDS];
      uint64_t shape_hash_mul[2]; // odd numbers, as secret as hash_key
-@@ -670,16 +677,18 @@
+@@ -686,16 +693,18 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
@@ -60,7 +60,7 @@
  
      uint16_t binary_object_count;
      uint32_t binary_object_size : 31;
-@@ -1087,18 +1096,74 @@
+@@ -1110,18 +1119,74 @@
          JSString *program; /// The text of the file, from the host. Only with `has_place`.
      };
      /// What a call runs.
@@ -135,7 +135,7 @@
  } JSBoundFunction;
  
  typedef enum JSIteratorKindEnum {
-@@ -2822,16 +2887,17 @@
+@@ -2863,16 +2928,17 @@
      rt->keeps_shapes = JS_KEEPS_SHAPES;
  
  #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
@@ -153,7 +153,7 @@
      if (options) {
          rt->realtime_clock = options->realtime_clock;
          rt->monotonic_clock = options->monotonic_clock;
-@@ -7717,46 +7783,85 @@
+@@ -7766,46 +7832,85 @@
  /// lies in it, behind the instruction that runs, or is NULL if nobody has said where the function is. `frame` is the frame that it runs in: more than
  /// one function can have the same. Whoever wants to know who has called, or from where, asks here and not a frame.
  typedef struct JSWalk {
@@ -240,7 +240,7 @@
                                        JSValue home_obj)
  {
      JSObject *p, *p1;
-@@ -8778,16 +8883,23 @@
+@@ -8840,16 +8945,23 @@
              }
          }
          break;
@@ -264,7 +264,7 @@
          }
          break;
      case JS_GC_OBJ_TYPE_VAR_REF:
-@@ -9113,16 +9225,22 @@
+@@ -9178,16 +9290,22 @@
  }
  
  static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *hp)
@@ -287,7 +287,7 @@
          for (i = 0; i < b->cpool_count; i++) {
              JSValue val = b->cpool[i];
              compute_value_size(val, hp);
-@@ -10479,21 +10597,38 @@
+@@ -10544,21 +10662,38 @@
      if (name == JS_ATOM_this)
          return JS_ThrowReferenceError(ctx, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
      if (name == JS_ATOM_NULL)
@@ -326,7 +326,7 @@
              atom = b->vardefs[b->arg_count + idx].var_name;
      }
      return JS_ThrowReferenceErrorUninitialized(ctx, atom);
-@@ -10567,33 +10702,47 @@
+@@ -10632,33 +10767,47 @@
  static void JS_ThrowInterrupted(JSContext *ctx)
  {
      if (JS_HasException(ctx))
@@ -375,7 +375,7 @@
  /// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
  /// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
  /// back, as in Bun.
-@@ -20715,16 +20864,19 @@
+@@ -20956,16 +21105,19 @@
  static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
  static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
  static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
@@ -395,7 +395,7 @@
      return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
  }
  
-@@ -20919,17 +21071,17 @@
+@@ -21160,17 +21312,17 @@
  #endif
  
  static bool needs_backtrace(JSValue exc)
@@ -414,7 +414,7 @@
  {
      JSRuntime *rt = caller_ctx->rt;
      JSContext *ctx;
-@@ -20954,17 +21106,16 @@
+@@ -21195,21 +21347,19 @@
  #define CASE(op)        case op
  #define DEFAULT         default
  #define BREAK           break
@@ -427,12 +427,16 @@
      };
  #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
  #define CASE(op)        case_ ## op
- #define DEFAULT         case_default
+-#define DEFAULT         case_default
  #define BREAK           SWITCH(pc)
  #endif
  
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
-@@ -21567,16 +21718,27 @@
+         return JS_EXCEPTION;
+     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
+         if (T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) {
+             sf = JS_VALUE_GET_PTR(func_obj);
+@@ -21808,16 +21958,27 @@
              if (unlikely(JS_IsException(ret_val)))
                  goto exception;
              pc += 5 * call_argc;
@@ -460,7 +464,7 @@
                  sf->cur_pc = pc;
  
                  ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
-@@ -22063,30 +22225,32 @@
+@@ -22304,30 +22465,32 @@
              }
              BREAK;
          CASE(OP_get_loc_check):
@@ -493,7 +497,27 @@
                  sp--;
              }
              BREAK;
-@@ -43088,17 +43252,17 @@
+@@ -24224,17 +24387,19 @@
+         set_true:
+             sp[-1] = JS_TRUE;
+             BREAK;
+         free_and_set_false:
+             JS_FreeValue(ctx, sp[-1]);
+             sp[-1] = JS_FALSE;
+             BREAK;
+         CASE(OP_invalid):
++#if !DIRECT_DISPATCH
+         DEFAULT:
++#endif
+             JS_ThrowInternalError(ctx, "invalid opcode: pc=%u opcode=0x%02x",
+                                   (int)(pc - b->byte_code_buf - 1), opcode);
+             goto exception;
+         }
+     }
+  exception:
+     if (rt->host_backtrace || needs_backtrace(rt->current_exception)
+     || JS_IsUndefined(ctx->error_back_trace)) {
+@@ -43329,17 +43494,17 @@
      if (ss_check(ctx, s, 0, OP_invalid, 0, -1))
          goto fail;
  
@@ -512,7 +536,7 @@
          if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STACK))
              printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_pos);
  #endif
-@@ -43519,16 +43683,25 @@
+@@ -43760,16 +43925,25 @@
  #endif // QJS_DISABLE_PARSER
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
@@ -538,7 +562,7 @@
              JS_FreeAtomRT(rt, b->vardefs[i].var_name);
          }
      }
-@@ -43545,16 +43718,17 @@
+@@ -43786,16 +43960,17 @@
      JS_FreeAtomRT(rt, b->func_name);
      JS_FreeAtomRT(rt, b->filename);
      js_free_rt(rt, b->pc2line_buf);

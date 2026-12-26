@@ -25,7 +25,7 @@
  #endif
  
  static void t2_read_switches(void);
-@@ -517,22 +519,16 @@
+@@ -527,22 +529,16 @@
      void *libc_opaque;
      JSRuntimeFinalizerState *finalizers;
  #ifndef NDEBUG
@@ -48,15 +48,15 @@
      struct JSStackFrame *prev_frame; /* NULL if first stack frame */
      JSValue cur_func; /* current function, JS_UNDEFINED if the frame is detached */
      JSValue *arg_buf; /* arguments */
-@@ -1398,16 +1394,18 @@
-     uint8_t fast_array : 1; /* true if u.array is used for get/put (for JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS and typed arrays) */
-     uint8_t is_constructor : 1; /* true if object is a constructor function */
+@@ -1419,16 +1415,18 @@
      uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
      uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
      uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
      uint8_t has_immutable_prototype : 1;
      /// The `u.func.var_refs` of a function stand behind its properties and are no block of their own.
      uint8_t var_refs_inside : 1;
+     /// Some property may wait for this function to be bound (JS_AUTOINIT_ID_BOUND).
+     uint8_t is_bound_late : 1;
 +    /// The names in a row for which the shape was copied because others share it, up to JS_COPIES_IN_A_ROW. A name that is found sets it back.
 +    uint8_t shape_copies : 4;
      uint16_t class_id; /* see JS_CLASS_x */
@@ -67,7 +67,7 @@
      JSWeakRefRecord *first_weak_ref;
      /* byte offsets: 28/48 */
      union {
-@@ -12187,36 +12185,23 @@
+@@ -12379,36 +12377,23 @@
      first = find_hashed_shape_proto(rt, sh->proto, sh->answers_names);
      if (!first || first->room != sh->room)
          return;
@@ -104,7 +104,7 @@
          if (unlikely(__JS_AtomIsTaggedInt(prop)))
              js_lose_std_array_prototype(rt, p);
      }
-@@ -12230,16 +12215,18 @@
+@@ -12422,16 +12407,18 @@
          if (likely(new_sh != NULL) && (last = &get_shape_prop(new_sh)[sh->prop_count],
                                         last->atom == prop && last->flags == prop_flags)) {
          } else {
@@ -123,7 +123,7 @@
                  if (!new_prop)
                      return NULL;
                  p->prop = new_prop;
-@@ -12247,20 +12234,20 @@
+@@ -12439,20 +12426,20 @@
              p->shape = js_dup_shape(new_sh);
              if (new_sh->prop_size > sh->prop_size)
                  js_count_growth(rt, p, sh->prop_size);
@@ -148,7 +148,7 @@
                  if (!new_sh)
                      return NULL;
                  /* hash the cloned shape */
-@@ -12279,22 +12266,16 @@
+@@ -12471,22 +12458,16 @@
                  js_free_shape(rt, sh);
              }
          }
