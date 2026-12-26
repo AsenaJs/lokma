@@ -23,6 +23,13 @@
     X(ref_of_lend) \
     X(ref_of_check) \
     X(home_of) \
+    X(loop_step) \
+    X(jloop_step) \
+    X(jnext_map) \
+    X(jnext_reduce) \
+    X(jno_loop) \
+    X(turn) \
+    X(append_turn) \
     X(ref_put) \
     X(ref_put_check) \
     X(add_ss) \

@@ -4,6 +4,7 @@ extern bool T2_FAR_js_strict_eq(JSContext *ctx, JSValueConst op1, JSValueConst o
 extern int T2_FAR_t2_and_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc);
 extern int T2_FAR_t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, int32_t d, uint32_t x, const uint8_t *pc, int opcode);
 extern int T2_FAR_t2_compare_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc, int opcode);
+extern int T2_FAR_t2_loop_step(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_t *pc);
 extern int T2_FAR_t2_far_call(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);
 extern int T2_FAR_t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);
 extern int T2_FAR_t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc);

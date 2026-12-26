@@ -79,6 +79,11 @@ static const char inside[] = {
     , 0
 };
 
+static const char callbacks[] = {
+#embed "jit/callbacks.js"
+    , 0
+};
+
 static const char random_loops[] = {
 #embed "jit/loops-random.js"
     , 0
@@ -738,7 +743,7 @@ static void code_out_of_reach_calls_the_same_functions(void)
 /// A system or a processor more is a file more, and a line in t2_target.h.
 static void only_the_files_of_a_system_know_it(void)
 {
-    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_inline.h", "t2_kinds.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
+    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_inline.h", "t2_kinds.h", "t2_layout.h", "t2_loops.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
     static const char *const names[] = { "__linux__", "__APPLE__", "_WIN32", "__x86_64__", "_M_X64", "__aarch64__", "_M_ARM64", "sys/mman.h", "windows.h" };
     for (size_t i = 0; i < countof(files); i++) {
         char path[1024], line[4096];
@@ -1293,6 +1298,28 @@ static void second_listings_have_one_purse(void)
     js("for (const name of ['small', 'first', 'late', 'other', 'long', 'often', 'seldom', 'again', 'turns']) delete globalThis[name]; 0");
 }
 
+/// Listings with loops take a quarter of the room at most, so that long callbacks leave some for the functions beside them.
+static void loops_leave_room_for_others(void)
+{
+    second_after(3);
+    translate_after(1);
+    size_t before = rt->t2_loop_bytes;
+    js("'use strict'; globalThis.makes = text => new Function('small', '\"use strict\"; return l => ' + text)(n => n + 1); globalThis.first = makes('l.map(x => x + 1)'); for (let i = 0; i < 5; i++) first([1, 2]); 0");
+    CHECK(bytecode_of("first")->second && t2_has_loop(bytecode_of("first")->second) && rt->t2_loop_bytes == before + bytecode_of("first")->second->t2_own->native_size);
+    t2_second_room = T2S_LOOPS_PART * rt->t2_loop_bytes;
+    js("globalThis.late = makes('l.map(x => x + 2)'); globalThis.both = makes('l.map(x => x + 3).length + small(l.length)'); for (let i = 0; i < 9; i++) { late([1, 2]); both([1, 2]); } 0");
+    CHECK(!bytecode_of("late")->second && bytecode_of("both")->second && !t2_has_loop(bytecode_of("both")->second));
+    CHECK(holds("late([1, 2]).join() === '3,4' && both([1, 2]) === 5"));
+    js("first = undefined; 0");
+    JS_RunGC(rt);
+    CHECK(rt->t2_loop_bytes == before);
+    js("globalThis.after = makes('l.map(x => x + 4)'); for (let i = 0; i < 9; i++) after([1, 2]); 0");
+    CHECK(bytecode_of("after")->second && t2_has_loop(bytecode_of("after")->second) && holds("after([1, 2]).join() === '5,6'"));
+    t2_second_room = T2_SECOND_ROOM;
+    second_after(T2_RUNS_BEFORE);
+    js("for (const name of ['makes', 'first', 'late', 'both', 'after']) delete globalThis[name]; 0");
+}
+
 /// A function that goes in takes along what its own calls have met, whether it has a second listing of its own or not. Nobody goes into himself.
 static void functions_stand_inside_of_each_other(void)
 {
@@ -1383,6 +1410,9 @@ static void nothing_is_wrong_in_place_of_a_call(void)
     listings_made = 0;
     same_with_each_setting(inside, "inline.js", 0, 0);
     CHECK(listings_made > 50);
+    listings_made = 0;
+    same_with_each_setting(callbacks, "callbacks.js", 0, 0);
+    CHECK(listings_made > 40);
     most_settings = 2;
     nothing_is_wrong_in_the_corners();
     nothing_is_wrong_with_the_literals();
@@ -1497,6 +1527,7 @@ RUN_TESTS(
     { "a watched run needs no more of the stack", a_watched_run_needs_no_more_of_the_stack },
     { "a watched run gives the counter back", a_watched_run_gives_the_counter_back },
     { "second listings have one purse", second_listings_have_one_purse },
+    { "loops leave room for others", loops_leave_room_for_others },
     { "functions stand inside of each other", functions_stand_inside_of_each_other },
     { "calls in an async function go in", calls_in_an_async_function_go_in },
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },

@@ -14,7 +14,7 @@
 void *Bun__VirtualMachine__uvLoop(void *bun_vm);
 const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *ctx);
 uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context);
-bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column);
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, const JSFunctionBytecode **code, int *line, int *column);
 void Bun__napi_suppress_crash_on_abort_if_desired(void);
 
 enum {
@@ -473,14 +473,12 @@ static void v8_failed(V8Isolate *isolate)
         return;
     JSContext *ctx = v8_realm(isolate);
     JSValue error = JS_GetException(ctx);
-    JSValueConst function;
+    const JSFunctionBytecode *code;
     JS_FreeAtomRT(rt, tried->file);
     tried->line = tried->column = 0;
     tried->file = JS_ATOM_NULL;
-    if (lk_error_throw_site(ctx, error, &function, &tried->line, &tried->column)) {
-        const JSFunctionBytecode *code = JS_IsObject(function) ? JS_GetFunctionBytecode(function) : NULL;
+    if (lk_error_throw_site(ctx, error, &code, &tried->line, &tried->column))
         tried->file = code ? JS_DupAtomRT(rt, code->filename) : JS_ATOM_NULL;
-    }
     V8Cell *previous = tried->has_caught || tried->holds_earlier ? v8_cell_of(tried->exception) : NULL;
     v8_cell_of_value(isolate, error, &tried->exception);
     tried->has_caught = true;

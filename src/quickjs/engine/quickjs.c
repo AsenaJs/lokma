@@ -404,6 +404,8 @@ struct JSRuntime {
     /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
     /// because there was no room.
     size_t t2_second_bytes;
+    /// How much of it belongs to listings in which a loop of the engine stands.
+    size_t t2_loop_bytes;
     bool t2_has_room_again;
     /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
     /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
@@ -1158,7 +1160,7 @@ typedef struct JSFunctionBytecode {
 /// One function of a second listing. Part 0 is the function that the listing belongs to. The others stand in place of a call and run in its frame.
 /// Places are entries of the stack, counted from its start.
 typedef struct JSPart {
-    /// The first listing of the function.
+    /// The first listing of the function. NULL for a function of the engine whose loop stands in the listing.
     JSFunctionBytecode *code;
     /// The last byte of the call in the first listing of `parent`.
     uint32_t call_at;
@@ -1173,6 +1175,8 @@ typedef struct JSPart {
     uint16_t argc;
     uint8_t parent;
     bool is_method;
+    /// Which loop, for the function of the engine and for its callback. That one has no function object, the place for it is `undefined`.
+    uint8_t loop;
 } JSPart;
 
 /// The bytes of a second listing from `start` on, up to the next range, come from those from `from` on in the first listing of `part`, but from none
@@ -7985,7 +7989,7 @@ static void js_walk_to_part(JSWalk *walk, const JSFunctionBytecode *listing, int
     const JSPart *part = &listing->parts->list[number];
     walk->part = number;
     walk->code = part->code;
-    walk->pc = part->code->byte_code_buf + position + 1;
+    walk->pc = part->code ? part->code->byte_code_buf + position + 1 : NULL;
     walk->function = number ? walk->frame->var_buf[listing->var_count + part->function_at] : walk->frame->cur_func;
     walk->is_constructor = !number && walk->frame->is_constructor;
 }
@@ -9088,7 +9092,8 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             int i;
             if (b->parts) {
                 for (i = 1; i < b->parts->count; i++)
-                    mark_func(rt, &b->parts->list[i].code->header);
+                    if (b->parts->list[i].code)
+                        mark_func(rt, &b->parts->list[i].code->header);
                 break;
             }
             if (b->second)
@@ -10185,6 +10190,14 @@ static const char *get_func_name(JSContext *ctx, JSValueConst func)
     return JS_ToCString(ctx, val);
 }
 
+/// The name of a function that runs. A callback inside of a loop of the engine has code and no object.
+static const char *js_name_of_running(JSContext *ctx, const JSWalk *walk)
+{
+    if (!walk->code || !JS_IsUndefined(walk->function))
+        return get_func_name(ctx, walk->function);
+    return walk->code->func_name ? JS_AtomToCString(ctx, walk->code->func_name) : NULL;
+}
+
 void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func)
 {
     rt->atomics_wait_async = func;
@@ -10419,7 +10432,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
             js_new_callsite_data(ctx, &csd[i], &walk);
         } else {
             /* func_name_str is UTF-8 encoded if needed */
-            func_name_str = get_func_name(ctx, walk.function);
+            func_name_str = js_name_of_running(ctx, &walk);
             if (!func_name_str || func_name_str[0] == '\0')
                 str1 = "<anonymous>";
             else
@@ -10804,7 +10817,8 @@ static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)
 }
 
 /// In a second listing the variable without a value can belong to a function that stands in place of its call. Names that function and its variable, and
-/// gives the realm that has called it: for such a one it is the realm of the listing. The instruction ends at `cur_pc` of the frame that runs.
+/// gives the realm that has called it: for such a one it is the realm of the listing. The instruction ends at `cur_pc` of the frame that runs. The callback
+/// of a loop reads the variables of the function around it where they lie, so one of those can be the one.
 static no_inline JSContext *js_unborn_in_part(JSContext *ctx, JSFunctionBytecode **b, int *variable)
 {
     const JSFunctionBytecode *listing = *b;
@@ -10814,7 +10828,10 @@ static no_inline JSContext *js_unborn_in_part(JSContext *ctx, JSFunctionBytecode
     *b = listing->parts->list[number].code;
     if (!number)
         return ctx;
-    *variable -= listing->var_count + listing->parts->list[number].variables_at;
+    if (*variable < listing->var_count)
+        *b = listing->parts->list[0].code;
+    else
+        *variable -= listing->var_count + listing->parts->list[number].variables_at;
     return listing->realm;
 }
 
@@ -44141,7 +44158,8 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 
     if (b->parts) {
         for (i = 1; i < b->parts->count; i++)
-            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->parts->list[i].code));
+            if (b->parts->list[i].code)
+                JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->parts->list[i].code));
         js_free_rt(rt, b->parts);
         goto done;
     }
@@ -73255,13 +73273,13 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
     JSObject *p;
 
     csd->constructor = walk->is_constructor;
-    p = JS_VALUE_GET_OBJ(walk->function);
+    p = JS_IsUndefined(walk->function) ? NULL : JS_VALUE_GET_OBJ(walk->function);
     // Do not hand out functions that script cannot obtain otherwise and
     // that are not meant to be called by it: the engine's own closures
     // (promise reactions, async generator continuations, ...) and the
     // body of a module, which is async bytecode in a plain function
     // object and only runs correctly through js_async_function_call().
-    if (p->class_id == JS_CLASS_C_FUNCTION_DATA ||
+    if (!p || p->class_id == JS_CLASS_C_FUNCTION_DATA ||
         (p->class_id == JS_CLASS_BYTECODE_FUNCTION &&
          p->u.func.function_bytecode->func_kind != JS_FUNC_NORMAL)) {
         csd->func = JS_UNDEFINED;
@@ -73269,7 +73287,7 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
         csd->func = js_dup(walk->function);
     }
     /* func_name_str is UTF-8 encoded if needed */
-    func_name_str = get_func_name(ctx, walk->function);
+    func_name_str = js_name_of_running(ctx, walk);
     if (!func_name_str || func_name_str[0] == '\0')
         csd->func_name = JS_NULL;
     else
@@ -73278,7 +73296,7 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
     if (JS_IsException(csd->func_name))
         csd->func_name = JS_NULL;
 
-    if (js_class_has_bytecode(p->class_id)) {
+    if (!p || js_class_has_bytecode(p->class_id)) {
         JSFunctionBytecode *b = walk->code;
         int line_num1, col_num1;
         line_num1 = find_line_num(ctx, b, js_walk_position(walk), &col_num1);

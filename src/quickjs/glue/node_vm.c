@@ -1813,10 +1813,9 @@ static void node_vm_decorate_pending(JSContext *ctx)
     if (!JS_HasException(ctx) || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         return;
     JSValue error = JS_GetException(ctx);
-    JSValueConst thrower;
+    const JSFunctionBytecode *function;
     int line, column;
-    if (JS_IsError(error) && lk_error_throw_site(ctx, error, &thrower, &line, &column)) {
-        JSFunctionBytecode *function = JS_GetFunctionBytecode(thrower);
+    if (JS_IsError(error) && lk_error_throw_site(ctx, error, &function, &line, &column)) {
         LkInstance *code = node_vm_is_eval(ctx, function) ? NULL : node_vm_code_of(ctx->rt, function);
         if (code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]))
             code = NULL;
