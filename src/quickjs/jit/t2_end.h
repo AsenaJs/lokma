@@ -1,5 +1,6 @@
 /// What quickjs.c includes at its end: the second form needs the whole engine above it. T2_MAKE_STENCILS compiles the operations four
 /// times more with unknown operands, for each of the first two operands borrowed or taken over.
+#include "t2_kinds.h"
 #include "t2_run.h"
 #ifndef T2_NATIVE
 #include "t2_ops.h"
@@ -23,6 +24,7 @@ extern int T2_HOLE_CALL(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uin
 #include "t2_ops.h"
 #endif
 #include "t2_build.h"
+#include "t2_inline.h"
 #ifdef T2_MAKE_STENCILS
 #include "t2_layout.h"
 #define X_(expression) (int32_t)(expression),

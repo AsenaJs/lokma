@@ -48,6 +48,14 @@ typedef struct T2Value {
 enum { T2_IS_START = 1, T2_ONE_JUMP = 2, T2_MANY_JUMPS = 254 };
 #define T2_NO_PLACE UINT32_MAX
 
+/// An end behind the function, for jumps that take the answer of their question along: it puts `value` on the stack and goes on at `target`.
+typedef struct T2End {
+    int target;
+    uint32_t place;
+    bool value;
+} T2End;
+enum { T2_MOST_ENDS = 64 };
+
 /// What holds at an instruction on every way that leads there, a bit for each of the first 64 arguments and variables. Both are facts about the
 /// bytecode, so they hold too where the interpreter has run the part before.
 typedef struct T2Facts {
@@ -70,6 +78,8 @@ typedef struct T2Builder {
     uint8_t *starts;
     /// Where the jump that t2_jump_after() has found last leads in the bytecode.
     int was_target;
+    T2End ends[T2_MOST_ENDS];
+    int end_count;
     uint32_t *places;
     T2Facts *facts;
     uint8_t *checked;
@@ -84,7 +94,7 @@ typedef struct T2Builder {
     uint32_t ic_count, ic_size;
     T2Value *stack;
     int depth;
-    bool failed, uses_arguments, writes_arg;
+    bool failed, uses_arguments, writes_arg, has_calls;
     int spread;
     /// For each definition of a literal the number of its cache and, in the last bit, whether it is the last one.
     uint32_t *literals;
@@ -133,6 +143,7 @@ static int t2_target_of(const uint8_t *code, int at)
     case OP_if_true: case OP_if_false: case OP_goto: case OP_catch: case OP_gosub: return at + 1 + (int32_t)get_u32(code + at + 1);
     case OP_goto16: return at + 1 + (int16_t)get_u16(code + at + 1);
     case OP_if_true8: case OP_if_false8: case OP_goto8: return at + 1 + (int8_t)code[at + 1];
+    case OP_inlined: return t2k_jumps(code + at + 1) ? at + 2 + get_i32(code + at + 2) : -1;
     default: return -1;
     }
 }
@@ -196,6 +207,16 @@ static bool t2_measure(T2Builder *t)
         }
         t2_stack_change(code + at, &pops, &pushes);
         depth += pushes - pops;
+        if (op == OP_inlined) {
+            if (target >= 0) {
+                VISIT(target, depth, catch_at);
+                t2_count_jump(t, target, 1);
+                target = -1;
+            }
+            depth = t2k_depth(t->b, code + at + 1, depth);
+            if (code[at + 1] == T2K_leave)
+                catch_at = t->catch_at[t2k_part(t->b, code + at + 1)->start];
+        }
         int closes = -1;
         switch (op) {
         case OP_drop: closes = depth; break;
@@ -227,9 +248,11 @@ static bool t2_measure(T2Builder *t)
     return true;
 }
 
+/// Behind the arguments and variables of the frame come those of the functions that stand in place of a call: they lie on the stack, and no closure
+/// takes them.
 static bool t2_is_captured(T2Builder *t, int slot)
 {
-    return t->b->var_ref_count && (!t->b->vardefs || t->b->vardefs[slot].is_captured);
+    return slot < t->first_stack && t->b->var_ref_count && (!t->b->vardefs || t->b->vardefs[slot].is_captured);
 }
 
 /// The place of the variable that an instruction reads or writes, or -1.
@@ -254,6 +277,15 @@ static int t2_variable_of(T2Builder *t, const uint8_t *pc)
 static T2Facts t2_flow(T2Builder *t, const uint8_t *pc, T2Facts facts)
 {
     int slot = t2_variable_of(t, pc);
+    if (*pc == OP_inlined && pc[1] == T2K_enter) {
+        const JSPart *part = t2k_part(t->b, pc + 1);
+        for (int i = part->function_at + 1; i < part->stack_at && t->first_stack + i < 64; i++) {
+            uint64_t own = 1ull << (t->first_stack + i);
+            facts.known |= own;
+            facts.empty = i > part->function_at + part->argc ? facts.empty | own : facts.empty & ~own;
+        }
+        return facts;
+    }
     if (slot < 0 || slot >= 64)
         return facts;
     uint64_t bit = 1ull << slot;
@@ -526,9 +558,25 @@ static int t2_way_of_truth(const T2Builder *t, int at, bool truth)
     return -1;
 }
 
+/// `a || b` and `a && b` whose value is wanted: if the first half is `true` or `false` and decides, its value is known at the jump, and nobody has
+/// to write, copy and ask it before. All jumps with the same target and value share one end. Gives the number of the end, counted from the length
+/// of the function on, so that it can stand for a target, or -1 if there are too many.
+static int t2_end_with(T2Builder *t, int target, bool value)
+{
+    int i = 0;
+    while (i < t->end_count && (t->ends[i].target != target || t->ends[i].value != value))
+        i++;
+    if (i == T2_MOST_ENDS)
+        return -1;
+    if (i == t->end_count)
+        t->ends[t->end_count++] = (T2End){ .target = target, .value = value };
+    return t->length + i;
+}
+
 /// If the next instructions turn a truth value around and jump on it, says where to and when. Returns where to go on. The first half of
-/// `a || b` and `a && b` is such a jump too, if the value that it keeps is only asked once more: then it goes where that question leads.
-static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when)
+/// `a || b` and `a && b` is such a jump too. If the value that it keeps is only asked once more, it goes where that question leads. If it is
+/// surely `true` or `false`, which `is_bool` says of the one that is there now, it goes to an end that knows it.
+static int t2_jump_after(T2Builder *t, int next, int at, bool is_bool, int *target, bool *when)
 {
     bool turned = false, keeps;
     for (;; next++) {
@@ -537,6 +585,7 @@ static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when
         if (t->code[next] != OP_lnot)
             break;
         turned = !turned;
+        is_bool = true;
     }
     keeps = t->code[next] == OP_dup;
     if (keeps && (++next >= t->length || t->starts[next]))
@@ -550,9 +599,14 @@ static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when
     next += t2_size_of(t->code + next);
     t->was_target = *target;
     if (keeps) {
-        *target = t2_way_of_truth(t, *target, *when);
-        if (*target < 0 || t->code[next] != OP_drop || t->starts[next] >= T2_ONE_JUMP)
+        int way = t2_way_of_truth(t, *target, *when);
+        if (t->code[next] != OP_drop || t->starts[next] >= T2_ONE_JUMP)
             return -1;
+        if (way < 0 && is_bool && *target > next)
+            t->was_target = way = t2_end_with(t, *target, *when);
+        if (way < 0)
+            return -1;
+        *target = way;
         next++;
     }
     *when ^= turned;
@@ -690,7 +744,7 @@ static int t2_question(T2Builder *t, int current, int next, uint64_t jumps, uint
     bool owns, when;
     int32_t a = t2_operand(t, at, &owns);
     uint32_t x = owns ? T2_X_OWNS_A : 0;
-    int after = t2_jump_after(t, next, current, &target, &when);
+    int after = t2_jump_after(t, next, current, next != current, &target, &when);
     t->depth--;
     t2_own_all(t, t->depth);
     if (after >= 0) {
@@ -710,7 +764,7 @@ static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool neg
     bool owns_a, owns_b = false, when;
     int32_t a = t2_operand(t, at, &owns_a), b;
     T2Value *right = &t->stack[at + 1];
-    int after = t2_jump_after(t, next, -1, &target, &when);
+    int after = t2_jump_after(t, next, -1, true, &target, &when);
     bool is_number = after >= 0 && right->kind == T2_IMMEDIATE && right->tag == JS_TAG_INT;
     b = is_number ? right->value : t2_operand(t, at + 1, &owns_b);
     uint32_t flags = (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0) | (is_number ? T2_X_NUMBER_B : 0);
@@ -735,6 +789,7 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     for (int i = t->depth - argc - below; i < t->depth; i++)
         t2_place(t, i);
     int at = t->depth - argc - below;
+    t->has_calls |= op != OP_WORD(construct);
     t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
     t->depth = at;
     t2_push_placed(t);
@@ -761,6 +816,51 @@ static void t2_return(T2Builder *t)
         t2_place(t, t->depth - 1);
         t2_emit(t, OP_WORD(return), STACK_AT(t->depth - 1), 0, 0, 0, NULL);
     }
+}
+
+/// Asks whether the function on the stack is the one whose operations follow. Everything is in its place, as in front of any call.
+static void t2_ask_for_code(T2Builder *t, int at)
+{
+    const JSPart *part = t2k_part(t->b, t->code + at + 1);
+    t2_place_all(t);
+    t2_emit_jump(t, OP_WORD(jncode), STACK_AT(part->function_at), 0, 0, part->code, t2_target_of(t->code, at));
+}
+
+static void t2_enter_part(T2Builder *t, const JSPart *part)
+{
+    while (t->depth < part->stack_at) {
+        t2_emit(t, OP_WORD(imm), 0, JS_TAG_UNDEFINED, STACK_AT(t->depth), 0, NULL);
+        t2_push_placed(t);
+    }
+}
+
+/// The value on top becomes the result, and everything between it and the place of the result goes. A variable or an argument that is returned hands
+/// its value over and is not counted.
+static void t2_leave_part(T2Builder *t, const JSPart *part)
+{
+    int top = t->depth - 1, below = part->result_at, from = top;
+    const T2Value v = t->stack[top];
+    bool is_moved = v.kind == T2_IN_PLACE;
+
+    if (v.kind == T2_NAMED && v.value >= t->first_stack + below) {
+        from = v.value - t->first_stack;
+        is_moved = true;
+    }
+    for (int i = below; i < top; i++) {
+        int slot = t->first_stack + i;
+        bool is_variable = i > part->function_at && i < part->stack_at;
+        if (i != from && t->stack[i].kind == T2_IN_PLACE && !(is_variable && t2_is_empty(t, slot)))
+            t2_emit(t, OP_WORD(free), STACK_AT(i), 0, 0, 0, NULL);
+    }
+    if (is_moved) {
+        if (from != below)
+            t2_emit(t, OP_WORD(move), STACK_AT(from), 0, STACK_AT(below), 0, NULL);
+        t->stack[below] = (T2Value){ .kind = T2_IN_PLACE };
+    } else {
+        t->stack[below] = v;
+        t2_place(t, below);
+    }
+    t->depth = below + 1;
 }
 
 /// The `return` at `at` leaves a `try` or a loop over an iterator: what lies above the mark of its handler goes, and the value takes the place
@@ -904,7 +1004,7 @@ static int t2_question_of_two(T2Builder *t, int next, const uint64_t ops[3], con
 {
     int at = t->depth - 2, target;
     bool owns_a, owns_b, when;
-    int after = t2_jump_after(t, next, -1, &target, &when);
+    int after = t2_jump_after(t, next, -1, true, &target, &when);
     int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
     uint32_t owns = (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0);
     t->depth = at;
@@ -1055,7 +1155,7 @@ static int t2_instruction(T2Builder *t, int at)
             t2_put(t, t2_variable_of(t, t->code + next));
             return after;
         }
-        if (t2_jump_after(t, at, at, &target, &when) >= 0)
+        if (t2_jump_after(t, at, at, false, &target, &when) >= 0)
             return t2_question(t, at, at, OP_WORD(jtrue), OP_WORD(jntrue), 0, 0, NULL);
         if (v.kind == T2_IN_PLACE) {
             t2_emit(t, OP_WORD(dup), STACK_AT(t->depth - 1), 0, STACK_AT(t->depth), 0, NULL);
@@ -1073,7 +1173,22 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_mul: t2_binary(t, OP_WORD(mul_ss), OP_WORD(mul_si), pc); break;
     case OP_div: t2_binary(t, OP_WORD(div_ss), OP_WORD(div_si), pc); break;
     case OP_mod: t2_binary(t, OP_WORD(mod_ss), OP_WORD(mod_si), pc); break;
-    case OP_and: t2_binary(t, OP_WORD(and_ss), OP_WORD(and_si), pc); break;
+    case OP_and: {
+        int left = t->depth - 2, target, after = -1;
+        T2Value right = t->stack[left + 1];
+        bool owns, when;
+        if (right.kind == T2_IMMEDIATE && right.tag == JS_TAG_INT)
+            after = t2_jump_after(t, next, -1, false, &target, &when);
+        if (after >= 0) {
+            int32_t a = t2_operand(t, left, &owns);
+            t->depth = left;
+            t2_place_all(t);
+            t2_jump_if(t, OP_WORD(jand_si), OP_WORD(jnand_si), when, a, right.value, t2_exit_at(t, left) | (owns ? T2_X_OWNS_A : 0), pc + 1, target, after);
+            return after;
+        }
+        t2_binary(t, OP_WORD(and_ss), OP_WORD(and_si), pc);
+        break;
+    }
     case OP_or: t2_binary(t, OP_WORD(or_ss), OP_WORD(or_si), pc); break;
     case OP_xor: t2_binary(t, OP_WORD(xor_ss), OP_WORD(xor_si), pc); break;
     case OP_shl: t2_binary(t, OP_WORD(shl_ss), OP_WORD(shl_si), pc); break;
@@ -1130,7 +1245,7 @@ static int t2_instruction(T2Builder *t, int at)
             *v = (T2Value){ .kind = T2_IMMEDIATE, .tag = JS_TAG_BOOL, .value = !v->value };
             break;
         }
-        if (t2_jump_after(t, at, at, &target, &when) >= 0)
+        if (t2_jump_after(t, at, at, false, &target, &when) >= 0)
             return t2_question(t, at, at, OP_WORD(jtrue), OP_WORD(jntrue), 0, 0, NULL);
         return t2_question(t, at, next, 0, 0, OP_WORD(isnt_true), 0, NULL);
     }
@@ -1240,11 +1355,19 @@ static int t2_instruction(T2Builder *t, int at)
         break;
     }
     case OP_field_name: break;
+    case OP_inlined:
+        switch (pc[1]) {
+        case T2K_is_code: t2_ask_for_code(t, at); break;
+        case T2K_enter: t2_enter_part(t, t2k_part(b, pc + 1)); break;
+        case T2K_leave: t2_leave_part(t, t2k_part(b, pc + 1)); break;
+        default: abort();
+        }
+        break;
     case OP_for_of_next: {
         int32_t top = STACK_AT(t->depth);
         int target;
         bool when;
-        int after = t2_jump_after(t, next, -1, &target, &when);
+        int after = t2_jump_after(t, next, -1, false, &target, &when);
         if (after >= 0) {
             t2_place_all(t);
             uint32_t x = t2_exit_at(t, t->depth);
@@ -1423,7 +1546,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     t->starts = js_calloc_rt(rt, 1, n + 8);
     t->places = js_malloc_rt(rt, sizeof(uint32_t) * n);
     t->facts = js_malloc_rt(rt, sizeof(T2Facts) * n);
-    t->checked = js_calloc_rt(rt, 1, t->first_stack + 1);
+    t->checked = js_calloc_rt(rt, 1, t->first_stack + b->stack_size + 1);
     t->stack = js_malloc_rt(rt, sizeof(T2Value) * (b->stack_size + 8));
     if (!t->level || !t->catch_at || !t->starts || !t->places || !t->facts || !t->checked || !t->stack || !t2_measure(t))
         goto done;
@@ -1431,6 +1554,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     memset(t->places, 0xff, sizeof(uint32_t) * n);
     t2_find_facts(t);
     bool falls = false;
+    if (!b->parts)
+        t2_emit(t, OP_WORD(count), 0, 0, 0, 0, b);
     for (at = 0; at < n && !t->failed;) {
         if (t->level[at] == 0xffff) {
             at += t2_size_of(t->code + at);
@@ -1461,6 +1586,12 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         falls = !t2_ends_block(t->code[last]);
         at = next;
     }
+    for (int i = 0; i < t->end_count; i++) {
+        T2End *end = &t->ends[i];
+        end->place = t->word_count;
+        t2_emit(t, OP_WORD(imm), end->value, JS_TAG_BOOL, STACK_AT(t->level[end->target] - 1), 0, NULL);
+        t2_emit_jump(t, OP_WORD(goto), 0, 0, 0, NULL, end->target);
+    }
     if (t->failed || !t->word_count)
         goto done;
     t2_emit(t, OP_WORD(leave), STACK_AT(0), 0, 0, 0, t->code);
@@ -1476,8 +1607,13 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
         .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
+    if (!b->parts) {
+        code->runs_left = t2_runs_before;
+        t->words[T2_WORDS - 1] = (uint64_t)(uintptr_t)&code->runs_left;
+    }
     code->fits_small_frame = code->small_frame;
-    code->only_looks = t2_may_only_look(b);
+    code->only_looks = !b->parts && t2_may_only_look(b);
+    code->has_calls = t->has_calls;
     code->small_frame &= !code->only_looks;
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
@@ -1485,7 +1621,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         goto done;
     }
     for (uint32_t i = 0; i < t->jump_count; i++) {
-        uint32_t from = t->jumps[i][0], to = t->places[t->jumps[i][1]];
+        uint32_t from = t->jumps[i][0], target = t->jumps[i][1], to = target < (uint32_t)n ? t->places[target] : t->ends[target - n].place;
         assert(to != T2_NO_PLACE);
         t->words[from + 2] = (t->words[from + 2] & ~0xffffffffull) | (uint32_t)(int32_t)(((int64_t)to - from) * 8);
     }
@@ -1519,11 +1655,11 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     for (uint32_t i = 0; i < t->word_count; i += T2_WORDS)
         t->words[i] = (uint64_t)(uintptr_t)t2_handlers[t->words[i]];
     memcpy(code->words, t->words, sizeof(uint64_t) * t->word_count);
-    code->start = (const char *)code->words;
+    code->start = code->base = (const char *)code->words;
     t->ics = NULL;
 #endif
     list_add_tail(&code->link, &rt->t2_codes);
-    b->t2 = code;
+    b->t2 = b->t2_own = code;
     if (unlikely(t2_log)) {
         char name[128];
         fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began));
@@ -1561,7 +1697,7 @@ static uint32_t t2_entry_index(const T2Code *code, uint32_t pc)
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc)
 {
     uint32_t i = t2_entry_index(code, pc);
-    return i < code->entry_count ? (const uint64_t *)(code->start + code->entries[i].at) : NULL;
+    return i < code->entry_count ? (const uint64_t *)(code->base + code->entries[i].at) : NULL;
 }
 
 /// t2_entry() for a function that goes on again and again: mostly at the place where it was entered last, or at the next one.
@@ -1577,7 +1713,7 @@ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entere
             return NULL;
         *entered = i;
     }
-    return (const uint64_t *)(code->start + code->entries[i].at);
+    return (const uint64_t *)(code->base + code->entries[i].at);
 }
 
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
@@ -1587,12 +1723,18 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 }
 
 /// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is
-/// there. Without it the build decides (`T2_IS_ON`). LOKMA_JIT_LOG names a file that gets one line for each translated function. Read once
-/// for all threads.
+/// there. Without it the build decides (`T2_IS_ON`). LOKMA_JIT_LOG names a file that gets one line for each translated function.
+/// LOKMA_INLINE is the number of runs before a function gets a second listing, 0 for never. Read once for all threads.
 static void t2_read_switches_once(void)
 {
     t2_check_flags();
-    const char *calls = getenv("LOKMA_JIT"), *log = getenv("LOKMA_JIT_LOG");
+    const char *calls = getenv("LOKMA_JIT"), *log = getenv("LOKMA_JIT_LOG"), *runs = getenv("LOKMA_INLINE");
+    if (runs) {
+        t2_makes_second = atoi(runs) > 0;
+        t2_runs_before = t2_makes_second ? atoi(runs) : T2_RUNS_BEFORE;
+        if (t2_runs_before < 100)
+            t2_runs_watched = t2_runs_apart = 1;
+    }
     if (log)
         t2_log = fopen(log, "a");
     if (calls && !strcmp(calls, "all")) {

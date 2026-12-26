@@ -1169,7 +1169,8 @@ static inline bool promise_has_nothing(JSContext *ctx)
     PromiseState *state = runtime->states[LK_UNIT_PROMISE].state;
     if (!JS_IsUninitialized(rt->current_exception) || JS_IsJobPending(rt) || !JS_IsUndefined(rt->async_context))
         return false;
-    if (!state || !state->ready || state->graphs || runtime->has_file_context || runtime->dead || !list_empty(&state->later_cleanups))
+    if (!state || !state->ready || state->graphs || runtime->has_file_context || runtime->dead || !list_empty(&state->later_cleanups) ||
+        js_has_self_held_to_ask(rt))
         return false;
     if (!state->vm_handle || !Bun__VmHandle__scriptAllowed(state->vm_handle) || JSC__VM__executionForbidden(rt))
         return false;
@@ -1193,8 +1194,11 @@ static __attribute__((noinline)) uint8_t promise_drain(JSContext *ctx)
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
     lk_drop_async_context_at_event_loop(ctx);
-    if (!lk_script_is_running(ctx->rt))
+    if (!lk_script_is_running(ctx->rt)) {
         lk_module_forget_file_context(ctx);
+        if (unlikely(js_has_self_held_to_ask(ctx->rt)))
+            js_ask_self_held(ctx->rt);
+    }
     uint8_t result = promise_checkpoint(ctx);
     lk_scope_close(runtime, mark);
     return result;
