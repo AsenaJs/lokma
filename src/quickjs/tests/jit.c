@@ -520,7 +520,7 @@ static void a_method_whose_steps_are_never_known_is_bound_at_once(void)
     js("for (let i = 0; i < 90; i++) new Seldom(); undefined");
     CHECK(kind_of("new Often()", "m0") == JS_PROP_NORMAL && kind_of("new Often()", "m9") == JS_PROP_NORMAL && holds("(o => o.m7() === o)(new Often())"));
     CHECK(kind_of("new Seldom()", "m0") == JS_PROP_AUTOINIT && kind_of("new Seldom()", "m9") == JS_PROP_AUTOINIT);
-    CHECK(sizeof(JSFunctionBytecode) == 152);
+    CHECK(sizeof(JSFunctionBytecode) == 176);
     js("globalThis.shared = (0, eval)('(class { m0() { return this } m1() { return this } })').prototype; globalThis.many = Array.from({ length: 40 }, () => over(2, shared)); for (const Of of many) for (let i = 0; i < 40; i++) new Of(); undefined");
     CHECK(kind_of("new many[0]()", "m0") == JS_PROP_AUTOINIT && kind_of("new many[39]()", "m1") == JS_PROP_AUTOINIT && holds("(o => o.m1() === o)(new many[7]())"));
     js("for (const name of ['over', 'many', 'shared', 'Often', 'Seldom']) delete globalThis[name]; 0");
