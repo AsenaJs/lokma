@@ -45183,7 +45183,7 @@ typedef enum BCTagEnum {
     BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
-#define BC_VERSION 34
+#define BC_VERSION 36
 
 typedef struct BCWriterState {
     JSContext *ctx;
