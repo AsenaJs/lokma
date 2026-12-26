@@ -1,6 +1,6 @@
 {
   "name": "@asenajs/lokma",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Very small executables from JavaScript and TypeScript projects. Bun's source tree with quickjs-ng in place of JavaScriptCore.",
   "keywords": [
     "lokma",
@@ -37,8 +37,8 @@
     "postinstall": "node install.js"
   },
   "optionalDependencies": {
-    "@asenajs/lokma-darwin-arm64": "0.1.1",
-    "@asenajs/lokma-linux-arm64": "0.1.1",
-    "@asenajs/lokma-linux-x64": "0.1.1"
+    "@asenajs/lokma-darwin-arm64": "0.1.2",
+    "@asenajs/lokma-linux-arm64": "0.1.2",
+    "@asenajs/lokma-linux-x64": "0.1.2"
   }
 }
