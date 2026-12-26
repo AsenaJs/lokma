@@ -2888,7 +2888,11 @@ static void steps_that_share_a_place(const char *steps, bool empty)
     }
     js("for (let i = 0; i < 2000; i++) globalThis.last = new Shared(numbers); globalThis.other = new Shared(numbers); undefined");
     const JSShape *first = find_hashed_shape_proto(rt, proto, false);
+#ifdef FORCE_GC_AT_MALLOC
+    CHECK(first == NULL);
+#else
     CHECK(first && first->room == 13);
+#endif
     CHECK(JS_VALUE_GET_OBJ(lk_decode(js("last")))->shape == JS_VALUE_GET_OBJ(lk_decode(js("other")))->shape);
     CHECK(holds("Object.keys(last).join() === numbers.map(n => 'p' + n).join() && last['p' + numbers[10]] === 10"));
     js("for (const name of ['Shared', 'numbers', 'last', 'other']) delete globalThis[name]; 0");
