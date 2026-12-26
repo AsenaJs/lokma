@@ -374,6 +374,52 @@ static void a_live_constructor_has_a_realm(void)
     lk_context_destroy(other);
 }
 
+/// Whether exactly the living objects whose class says how much memory they hold stand in the list of the runtime. Says how many.
+static bool all_that_report_are_listed(size_t *count)
+{
+    size_t listed = 0, found = 0;
+    bool is_right = true;
+    struct list_head *el;
+    list_for_each(el, &runtime->reporting) {
+        JSObject *object = JS_VALUE_GET_OBJ(lk_decode(list_entry(el, LkInstance, reporting)->wrapper));
+        is_right &= object->u.opaque == list_entry(el, LkInstance, reporting);
+        listed++;
+    }
+    list_for_each(el, &rt->gc_obj_list) {
+        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
+        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT || !((JSObject *)header)->u.opaque)
+            continue;
+        const BindgenClass *type = bindgen_class_of(lk_peek(JS_MKPTR(JS_TAG_OBJECT, header)));
+        while (type && !type->memory_cost && !type->estimated_size)
+            type = type->base;
+        found += type != NULL;
+    }
+    *count = listed;
+    return is_right && listed == found;
+}
+
+static void who_reports_memory_is_listed(void)
+{
+    static const BindgenClass *const types[] = { &bindgen_class_TestRefCountedNote, &bindgen_class_TestNote, &bindgen_class_TestToken };
+    size_t before, count, mark = lk_scope_open(runtime);
+    collect();
+    CHECK(all_that_report_are_listed(&before));
+    for (size_t i = 0; i < countof(types); i++) {
+        give("Type", bindgen_constructor(ctx, types[i]));
+        js("globalThis.kept = []; globalThis.make = () => { try { kept.push(new Type('text', 1)); } catch { } };"
+           "for (let i = 0; i < 90; i++) { make(); const last = kept.at(-1); if (last && i % 3 === 0) last.ring = { last, kept: [last] }; }");
+        CHECK(all_that_report_are_listed(&count) && (types[i] == &bindgen_class_TestToken || count >= before + 90));
+        js("for (let i = 0; i < kept.length; i += 2) kept[i] = null");
+        CHECK(all_that_report_are_listed(&count));
+        js("kept = Type = make = undefined");
+        lk_scope_close(runtime, mark);
+        collect();
+        mark = lk_scope_open(runtime);
+        CHECK(all_that_report_are_listed(&count) && count == before);
+    }
+    lk_scope_close(runtime, mark);
+}
+
 /// Whose prototype an instance gets: that of the class that is called, not that of the caller.
 static void what_new_makes_has_the_realm_of_its_class(void)
 {
@@ -566,6 +612,7 @@ static int run_shard(int index)
         { "a property table in C", a_property_table_in_c },
         { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
         { "a live constructor has a realm", a_live_constructor_has_a_realm },
+        { "who reports memory is listed", who_reports_memory_is_listed },
         { "what new makes has the realm of its class", what_new_makes_has_the_realm_of_its_class },
         { "a member of a changed class", a_member_of_a_changed_class },
         { "running out of memory can be caught", running_out_of_memory_can_be_caught },
