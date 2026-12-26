@@ -641,6 +641,29 @@ static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
     return true;
 }
 
+/// Whether it is known that an empty object with the layout `empty` can take the layout `from` as it is when it gets all its properties. A spread defines
+/// them, `Object.assign` writes them and so has asked the prototypes: two kinds. Like a write that adds a property the entry goes when a prototype changes.
+/// The table holds every layout that it knows, so one that a single object has is not in it.
+static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
+{
+    return JS_REF_COUNT(from) > 1 && rt->t2_lookups && t2_look(rt, from, t2_key(empty, assigns ? T2_WRITE : T2_DEFINE));
+}
+
+/// Only at each fourth time: a program that copies ever new layouts shall not pay for remembering all of them.
+/// Puts a copy into the table. Copies come here at each fourth time, by a count of their own, `t2_copies`: with the count of the others a loop could always
+/// come at the wrong time. So whoever is here has waited enough, and a full table takes it.
+static void t2_learn_waited(JSRuntime *rt, JSShape *from, JSShape *to, uint32_t kind, uint32_t places)
+{
+    rt->t2_misses |= 3;
+    t2_learn(rt, from, t2_key(to, kind), to, places, JS_ATOM_NULL);
+}
+
+static no_inline __attribute__((minsize)) void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns)
+{
+    if (rt->t2_lookups && from->is_hashed && empty->is_hashed && ++rt->t2_copies % 4 == 0)
+        t2_learn_waited(rt, from, empty, assigns ? T2_WRITE : T2_DEFINE, 0);
+}
+
 /// The value that a way or an entry of the table leads to, for an object of the right shape.
 static inline const JSValue *t2_found_at(JSObject *holder, uint32_t offset, JSObject *p)
 {
@@ -892,6 +915,11 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                     js_check_std_array_iterator(ctx, p, atom);
                 else if (likely(!p->shape->is_watched))
                     t2_keep_write(rt, ic, p->shape, key, NULL, (char *)pr - (char *)p->prop, atom);
+                set_value(ctx, &pr->u.value, value);
+                return 0;
+            }
+            if (kind == T2_DEFINE && !p->is_exotic && !p->is_prototype && (prs->flags & (JS_PROP_TMASK | JS_PROP_C_W_E | JS_PROP_LENGTH)) == JS_PROP_C_W_E) {
+                js_tell_change(rt, p);
                 set_value(ctx, &pr->u.value, value);
                 return 0;
             }

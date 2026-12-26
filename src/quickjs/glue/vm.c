@@ -794,7 +794,7 @@ static int vm_set_on_receiver(JSContext *ctx, JSValueConst receiver, JSAtom name
         return JS_ThrowTypeErrorOrFalse(ctx, flags, "setter is forbidden");
     if (!(own_flags & JS_PROP_WRITABLE))
         return JS_ThrowTypeErrorReadOnly(ctx, flags, name);
-    return JS_DefineProperty(ctx, receiver, name, value, JS_UNDEFINED, JS_UNDEFINED, JS_PROP_HAS_VALUE);
+    return JS_DefineProperty(ctx, receiver, name, value, JS_UNDEFINED, JS_UNDEFINED, JS_PROP_HAS_VALUE | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
 }
 
 static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
