@@ -557,6 +557,10 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
 }
 
 static no_inline bool t2_can_pay(JSRuntime *rt, uint32_t names);
+/// What t2_may_step says to a step. One that costs nothing is only kept if it leads to a layout that is new or that a cache has counted.
+enum { T2_NO_STEP, T2_FREE_STEP, T2_PAID_STEP };
+static int t2_may_step(JSRuntime *rt, const JSShape *shape, const void *key, bool pays);
+static void t2_has_stepped(JSRuntime *rt, const JSShape *shape);
 static bool t2_is_counted(JSRuntime *rt, const JSShape *shape);
 static void t2_counts(JSRuntime *rt, const JSShape *shape);
 
@@ -610,6 +614,7 @@ static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
 {
     T2Known *known = t2_known(rt, shape, key);
     uint32_t is_absent = atom & T2_ABSENT;
+    bool is_step = holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE);
 
     assert(key);
     atom &= ~T2_ABSENT;
@@ -617,13 +622,13 @@ static bool t2_learn(JSRuntime *rt, JSShape *shape, void *key, void *holder, uin
         return false;
     if (known->shape) {
         known = t2_beside(rt, known);
-        if (known->shape && ++rt->t2_misses % 4)
+        if (known->shape && !(is_step && ((JSShape *)holder)->prop_count > T2_NAMES_FREE) && ++rt->t2_misses % 4)
             return false;
     }
-    if (!(holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE)) && !t2_may_count(rt, shape))
+    if (!is_step && !t2_may_count(rt, shape))
         return false;
     JS_REF_COUNT_INC(shape);
-    if (holder && (uintptr_t)key & (T2_WRITE | T2_DEFINE))
+    if (is_step)
         JS_REF_COUNT_INC(holder);
     if (!__JS_AtomIsConst(atom))
         JS_REF_COUNT_INC(rt->atom_array[atom]);
@@ -864,11 +869,10 @@ static bool t2_remembers_hiding(JSRuntime *rt, const JSShape *shape, JSAtom atom
 }
 
 /// `object.name = value` or, with T2_DEFINE, the definition of a property that can be changed in every way, by the general way.
-/// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes. It asks once: for both if nobody counts the
-/// one before it, else the copy is made anyway or the next shape is there, and that one is asked for by itself.
+/// Keeps where it leads if the shape says so. Takes over `value`. A step to a new name counts two shapes, and t2_may_step is asked once for both.
 static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom atom, void *name, int kind, JSValue value, T2IC *ic)
 {
-    int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, ret;
+    int flags = kind == T2_WRITE ? JS_PROP_THROW_STRICT : JS_PROP_C_W_E | JS_PROP_THROW, step = T2_NO_STEP, ret;
     void *key = name ? t2_key(name, kind) : NULL;
     JSRuntime *rt = ctx->rt;
     JSShape *old = NULL;
@@ -893,7 +897,8 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
                    && (!p->is_exotic || (atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &index, atom)))
                    && (kind == T2_DEFINE || (t2_may_hide(p->shape->proto, atom, &hides) && (!hides || t2_remembers_hiding(rt, p->shape, atom, JS_PROP_C_W_E))))) {
             pays = t2_has_price(rt, p->shape);
-            if (!pays || t2_can_pay(rt, 2 * p->shape->prop_count)) {
+            step = t2_may_step(rt, p->shape, key, pays);
+            if (step != T2_NO_STEP) {
                 old = js_dup_shape(p->shape);
                 js_dup(object);
             }
@@ -904,14 +909,16 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     rt->learns_step = false;
     if (old) {
         JSShape *next = JS_VALUE_GET_OBJ(object)->shape;
-        if (ret >= 0 && t2_leads_to(old, next, atom, JS_PROP_C_W_E) && (pays || t2_may_count(rt, next))) {
-            if (pays) {
+        bool is_others = step == T2_FREE_STEP && JS_REF_COUNT(next) != 1 && !t2_is_counted(rt, next);
+        if (ret >= 0 && !is_others && t2_leads_to(old, next, atom, JS_PROP_C_W_E)) {
+            if (pays)
                 t2_counts(rt, old);
+            if (t2_has_price(rt, next))
                 t2_counts(rt, next);
-            }
             if (t2_keep_write(rt, ic, old, key, next, 0, atom))
                 rt->t2_hides |= hides;
         }
+        t2_has_stepped(rt, is_others ? NULL : next);
         js_free_shape(rt, old);
         JS_FreeValue(ctx, object);
     }
