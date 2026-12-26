@@ -1092,6 +1092,16 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_needs_the_command_line_asks_for_no_language_by_that() {
+        for used in [(CALL, "Bun.build"), (PATH, "Bun.jest"), (MODULE, "bun:test")] {
+            let needs = needs(&[used]);
+            assert!(needs.of_command_line.is_some(), "{used:?}");
+            assert!(!needs.asks_for_languages(), "{used:?}");
+            assert!(!languages_of(&[used, (LOCALE, "de")], &[]).is_empty(), "{used:?}");
+        }
+    }
+
+    #[test]
     fn what_the_reader_does_not_follow_keeps_everything() {
         let mut words = Words::default();
         words.note(EVERYTHING, b"the first");

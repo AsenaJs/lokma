@@ -1,86 +1,135 @@
 <p align="center">
-  <img src="docs/logo/lokma.png" alt="The logo of Lokma: a bitten ball of fried dough whose eyes are a terminal prompt" width="220">
+  <img src="docs/logo/lokma.png" alt="A bite of fried dough with a terminal prompt for eyes" width="150">
 </p>
 
 <h1 align="center">Lokma</h1>
 
 <p align="center">
-  <b>A much smaller Bun, for the places where every megabyte counts.</b><br>
-  Bun without WebKit: very small, single-file executables from JavaScript and TypeScript projects.
+  <strong>Run JavaScript and TypeScript with less memory. Ship a single executable.</strong>
 </p>
 
-_Lokma_ is Turkish for a bite, and for the little ball of fried dough above.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#compatibility">Compatibility</a> ·
+  <a href="docs/lokma/README.md">Developer docs</a>
+</p>
 
-> **Status, 23 December 2026: in development, no release yet.** The runtime is on the new engine: 93 % of the 165,305 cases of Bun's test suite pass, and 98 % of those that the stock Bun passes on the same machine. Applications written with [AsenaJS](https://github.com/AsenaJs) run, also as one file. Making that file small has begun.
+> [!WARNING]
+> **Lokma is experimental and is not ready for production.** Test your application and its dependencies before relying on it.
 
-## Why Lokma
+Lokma is an independent fork of [Bun](https://bun.com) that replaces JavaScriptCore with [quickjs-ng](https://github.com/quickjs-ng/quickjs). It keeps familiar APIs like `Bun.serve` and `bun:sqlite` while reducing the footprint of CLI tools and small services. CPU-intensive JavaScript can run substantially slower than on Bun.
 
-**Lokma does not want to replace Bun.** Where memory and disk space are plentiful, [Bun](https://bun.com) is the better choice: its engine is much faster.
+## Quick start
 
-But there are places where resources are worth more than speed: a small server that many programs share, a container that is moved again and again, a command-line tool that people download. We want to use Bun there as well. That is why we make a much smaller one.
+Install the [npm package](https://www.npmjs.com/package/@asenajs/lokma) with Node.js 18 or newer. Keep optional dependencies enabled so npm installs the binary for your platform.
 
-Two rules follow from this:
+```sh
+npm install -g @asenajs/lokma
+lokma --version
+```
 
-- **As close to Bun as possible.** What Bun does, Lokma does too, and the same program should do the same on both.
-- **Only the engine sets limits.** What quickjs-ng, the engine inside Lokma, cannot do is left out, `WebAssembly` for example. [That list](#what-it-will-not-have) is short. Everything else that is still missing is open work.
+Save this as `hello.ts`.
 
-## The goal
+```ts
+const who: string = process.argv[2] ?? "world";
+console.log(`Hello, ${who}!`);
+```
 
-Turn a JavaScript or TypeScript project into **one executable file that is as small as possible** and needs nothing else on the machine.
+Run it directly, then build a standalone executable for the same platform.
 
-Bun can already make such a file, but it carries WebKit's JavaScript engine: in the smallest program Bun makes, WebKit is 10.5 of 19.4 MB. Lokma is Bun with another engine inside, [quickjs-ng](https://github.com/quickjs-ng/quickjs), which takes 1.07 MB with its parser. What makes Bun useful stays: its APIs, its Node.js compatibility, its tools.
+```sh
+lokma hello.ts
+lokma build --compile hello.ts --outfile hello
+./hello
+```
 
-| Program in one file                   | Bun, `bun build --compile` | Bun, `bun compile --trim` | Lokma today, `bun build --compile --sealed` | Lokma, the goal  |
-| ------------------------------------- | -------------------------- | ------------------------- | ------------------------------------------- | ---------------- |
-| `console.log("hello")`                | 161 MB                     | 19.4 MB                   | 23.8 MB                                     | **3 MB or less** |
-| A server with `Bun.serve` and `fetch` | 161 MB                     | 30.9 MB                   | 23.8 MB                                     | **8 MB or less** |
+**Supported platforms** · Linux x64 and ARM64 with glibc 2.31+ and macOS 13+ on Apple silicon. Windows, Intel Macs and musl-based Linux distributions such as Alpine are unsupported.
 
-All sizes but the goals are measured, on Linux x64, those of Bun with Bun 1.5.0. The engine was measured on its own at `-O2`. `--sealed` is a promise: the program neither loads code from disk nor builds code from text. In return the parts that it does not reach stay out.
+<details>
+<summary>Executable sizes and build options</summary>
 
-Memory counts as much as the file. The AsenaJS server of [our benchmark](https://github.com/AsenaJs/benchmark) takes 36 to 48 MiB under load on Lokma and 74 to 98 MiB on Bun. The price is speed: it answers 84 % as many requests a second as on Bun with plain text, and 12 % where an ORM runs a lot of JavaScript for each of them. Measured on 23 December 2026, one server on one logical processor, Lokma still without its JIT.
+On Linux x64, Lokma 0.1.1 compiles `console.log("hello")` to **17 MB**. The same program with Bun 1.5.0 measures 19.4 MB with `bun compile --trim` and 161 MB with `bun build --compile`.
 
-## What it will have
+- Linux builds omit unused runtime features by default. Dynamic code such as `new Function` can increase the file size. Use `--no-trim` to keep the full runtime.
+- Use `--sealed` only if your program never loads or generates code the build has not seen.
+- macOS builds currently include the full runtime. Cross-compilation is unavailable.
 
-Everything that Bun has and the engine does not prevent.
+Our Linux x64 size targets are 3 MB for hello world and 8 MB for a server using `Bun.serve` and `fetch`.
 
-|                       |                                                                                                                                               | Today                                                                                     |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| **Modern JavaScript** | `async`, top-level `await`, private fields, `using`, iterator helpers, Set methods, `Proxy`, `WeakRef`, regular expressions with the `v` flag | Runs, `Temporal` too                                                                      |
-| **TypeScript**        | Files run directly, without a build step. JSX and decorators too                                                                              | Runs, with JSX and decorators                                                             |
-| **Modules**           | ESM, CommonJS, `import()`, `node_modules`                                                                                                     | Runs                                                                                      |
-| **Bun's APIs**        | `Bun.serve`, `fetch`, WebSocket, `Bun.file`, `bun:sqlite`, the SQL and Redis clients, plugins                                                 | Run. `Bun.WebView` is open                                                                |
-| **Node's APIs**       | `fs`, `http`, `crypto`, `stream`, `worker_threads`, `AsyncLocalStorage`, `node:vm`, `node:sqlite` and the rest that Bun has                   | Run                                                                                       |
-| **Web APIs**          | `Request`, `Response`, `URL`, streams, WebCrypto, `structuredClone`                                                                           | Run                                                                                       |
-| **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | Run. Linter, formatter and type checker need a build with `--code-tools=on`               |
-| **Small executables** | The program as bytecode, together with only those parts of the runtime that it uses                                                           | The program is bytecode, and `--sealed` cuts what it does not use. Smaller parts are next |
-| **A JIT**             | Functions that run often become machine code while the program runs. On by default, about 94 KB in each program                               | Runs on Linux x64. Everywhere else code is interpreted                                    |
-| **Native addons**     | N-API, `bun:ffi`                                                                                                                              | N-API and `bun:ffi` run, V8's C++ API is open                                             |
-| **`Intl`**            | Dates, numbers and sorting for every language                                                                                                 | English is in, the tables of other languages are open                                     |
+</details>
 
-## What it will not have
+## Benchmarks
 
-These limits come from the engine. They are the known facts of the project: accepted, and not bugs.
+Both workloads ran on a single Linux x64 machine. The results depend on the workload, hardware and runtime versions. The HTTP test measures one server's resident memory (RSS). The Pi test splits shared memory proportionally across processes (PSS).
 
-|                              |                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`WebAssembly`**            | The engine has none, so there is nothing to connect                                                                                                                                                                                                                                                                 |
-| **Bun's peak speed**         | Bun's engine compiles hot code in several stages, the JIT of Lokma has one. Work for the processor takes longer than in Bun: about 2 times as long for sorting, 40 times and more for tight loops over typed arrays, in our measurements. A program that mostly waits for network and disk does little of this work |
-| **Machine code in the file** | Bun's ahead-of-time compiler is part of its engine. `compile` works in Lokma too, but it puts bytecode into the file. The JIT makes the machine code while the program runs                                                                                                                                         |
-| **Step-by-step debugging**   | No `--inspect` and no breakpoints. CPU profiles and heap snapshots work                                                                                                                                                                                                                                             |
-| **Very large data**          | A `Buffer` or `ArrayBuffer` holds at most 2^31 − 1 bytes, one less than 2 GiB, a string at most 2^30 − 1 characters. Anything larger throws a `RangeError`                                                                                                                                                          |
-| **Tail calls**               | Very deep tail recursion fills the stack                                                                                                                                                                                                                                                                            |
+### HTTP and SQLite
 
-If you need one of these, use [Bun](https://bun.com).
+The compiled Lokma server used **13.7 MiB** after the test, compared with **37.7 MiB** for Bun and **76.3 MiB** for Node.js. Bun served the most requests per second on both reads and repeated orders.
 
-## How it is made
+| Operation (requests/s) | Node.js 24.24.0 | Bun 1.5.0 | Lokma 0.1.1 | Lokma 0.1.1 compiled |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /stats` | 22,105 | 33,326 | 30,146 | 27,615 |
+| `GET /orders/0` | 25,824 | 38,341 | 30,159 | 34,766 |
+| `POST /orders` · repeat | 20,159 | 31,542 | 27,001 | 26,041 |
+| `POST /orders` · new | 468 | 473 | 497 | 497 |
 
-- The tree is Bun's, from commit `eb769f9e47d` (1.5.1).
-- `src/quickjs/engine` is quickjs-ng with our patches, each of them alone in `src/quickjs/patches`.
-- The C++ that connects Bun with WebKit moves to Rust, or to C next to the engine in `src/quickjs/glue`. [src/quickjs/README.md](src/quickjs/README.md) explains how values, memory and classes work there.
-- Bun's own tests are the measure, 165,305 test cases. They are not changed to make them pass.
-- The stock Bun shows how things have to behave: the same program has to print the same. Nothing is built with JavaScriptCore any more.
-- The plan, the decisions, the engine contract and the research: [docs/lokma/README.md](docs/lokma/README.md).
+| Server RSS | Node.js | Bun | Lokma | Lokma compiled |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 40.7 MiB | 18.8 MiB | 16.3 MiB | 13.5 MiB |
+| After load | 76.3 MiB | 37.7 MiB | 16.6 MiB | **13.7 MiB** |
+
+<details>
+<summary>HTTP test setup and variability</summary>
+
+Bun and Lokma ran the same TypeScript order API with `Bun.serve` and `bun:sqlite`. Node.js used the same business logic with `node:http` and `node:sqlite`. The compiled Lokma executable measured 18.54 MB.
+
+We rotated the server order over eight rounds with 16 concurrent connections. Each server had two logical CPUs, with the load generator on separate CPUs. The client checked status codes and response bodies across 5,261,517 measured requests.
+
+Tables show medians. For new orders, each round used the median of five batches of 50 inserts. The small differences between insert rates were within the variation across runs. Memory readings are snapshots taken before and after load. Peak usage may be higher.
+
+</details>
+
+### Pi CLI with a mock LLM
+
+> **We modified Pi 1.12.0 for every runtime.** We skipped `undici.install?.()` so each runtime used its own `fetch`. Unmodified Pi failed on Lokma 0.1.1 because Undici's HTTP/1 parser requires WebAssembly.
+
+We ran 20 agents concurrently. Each received a 100,000-token prompt and performed 25 file writes and 25 reads. Lokma 0.1.1 took longer to start than Bun or Node.js and finished the task fastest once all agents were ready.
+
+| Runtime | Startup per agent | Task time | Total CPU time | Final PSS |
+| --- | ---: | ---: | ---: | ---: |
+| Node.js 24.24.0 | 2.17 s | 5.77 s | 29.22 s | 3,350 MiB |
+| Bun 1.5.0 | 2.37 s | 5.05 s | 19.37 s | 1,809 MiB |
+| Lokma 0.1.0 | 2.79 s | 6.06 s | 30.06 s | 1,370 MiB |
+| Lokma 0.1.1 | 2.79 s | **4.42 s** | **11.12 s** | 1,401 MiB |
+
+<details>
+<summary>Pi test setup and timing</summary>
+
+A local mock streamed responses with a 5 ms delay per chunk. We verified the tool calls, file contents and final replies. The mock excludes real model inference and internet latency.
+
+Results are medians of four rounds with rotating runtime order. Startup is the median time for one agent to become ready. Task time runs from sending all prompts to the last agent finishing. CPU time covers all agents from readiness to one second after completion, when we measured PSS. Both totals exclude the mock server.
+
+</details>
+
+## Compatibility
+
+Lokma runs TypeScript, JSX, ESM and CommonJS. It includes Bun's package manager, bundler and test runner, along with Node.js and Web APIs. Try `lokma install`, `lokma run` and `lokma test` in an existing project.
+
+- **WebAssembly and debugging** · Packages that require WebAssembly cannot run. CPU profiles and heap snapshots work, but `--inspect` and breakpoints are unavailable.
+- **Execution** · Compiled programs contain bytecode. The JIT is enabled by default on Linux and disabled on macOS.
+- **Data limits** · A buffer must be smaller than 2 GiB. A string can hold up to 2³⁰ − 1 characters. Deep tail recursion can exhaust the stack.
+
+On 23 December 2026, Lokma passed 93% of the 165,305 cases in Bun's test suite and 98% of the cases that stock Bun passed on the same machine. See the [platform notes and known limitations](packages/lokma/README.md#limits) for details.
+
+## Development
+
+The fork started at Bun commit `eb769f9e47d` (1.5.1). The [engine guide](src/quickjs/README.md) explains how Rust and C connect Bun to quickjs-ng. The [developer docs](docs/lokma/README.md) cover the roadmap, engine patches and test process. For framework workloads, see the [AsenaJS benchmarks](https://github.com/AsenaJs/benchmark).
+
+[Report an issue](https://github.com/AsenaJs/lokma/issues) with your platform, the output of `lokma --revision` and a minimal example.
 
 ## Origin and license
 
-Lokma stands on the work of the people behind [Bun](https://github.com/oven-sh/bun) and [quickjs-ng](https://github.com/quickjs-ng/quickjs), both under the MIT license. [LICENSE.md](LICENSE.md) has the licenses of Bun and the libraries in it, [src/quickjs/engine/LICENSE](src/quickjs/engine/LICENSE) the one of quickjs-ng. Lokma is an independent project and not a part of Bun.
+_Lokma_ means “a bite” in Turkish and is the name of the fried dough in our logo. Lokma is independent of the [Bun project](https://github.com/oven-sh/bun).
+
+Bun and [quickjs-ng](src/quickjs/engine/LICENSE) use the MIT license. The runtime and compiled executables include other libraries under additional terms. See [LICENSE.md](LICENSE.md) and the [bundled licenses](packages/lokma/LICENSES.md).

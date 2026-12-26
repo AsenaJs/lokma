@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, tempDir } from "harness";
 import { canTrim } from "./compile-trim-features";
 
-async function buildAndRun(source: string) {
-  using dir = tempDir("compile-sealed", { "app.ts": source });
+async function buildAndRun(
+  source: string,
+  { flags = ["--sealed"], files = {} as Record<string, string>, runner = [] as string[] } = {},
+) {
+  using dir = tempDir("compile-sealed", { ...files, "app.ts": source });
   const cwd = String(dir);
   await using build = Bun.spawn({
-    cmd: [bunExe(), "build", "--compile", "--sealed", "app.ts", "--outfile", "app"],
+    cmd: [bunExe(), "build", "--compile", ...flags, "app.ts", "--outfile", "app"],
     cwd,
     env: bunEnv,
     stdout: "pipe",
@@ -20,16 +23,115 @@ async function buildAndRun(source: string) {
   expect(buildStderr).not.toContain("error:");
   expect(buildExitCode).toBe(0);
 
-  await using program = Bun.spawn({ cmd: [`${cwd}/app`], cwd, env: bunEnv, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    program.stdout.text(),
-    program.stderr.text(),
-    program.exited,
-  ]);
+  await using program = Bun.spawn({
+    cmd: [...runner, `${cwd}/app`],
+    cwd,
+    env: { ...bunEnv, KID_RUNNER: bunExe() },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([program.stdout.text(), program.stderr.text(), program.exited]);
   const report = buildStdout.split("\n").find(line => line.startsWith("sealed: ")) ?? "";
   const [leftOut = "", keptBecause = ""] = report.replace("sealed: left out ", "").split("; kept because ");
   return { stdout, stderr, exitCode, leftOut: leftOut.split(", "), keptBecause };
 }
+
+const SENDS_A_SERVER = `
+  const net = require("node:net");
+  const server = net.createServer().listen(0, "127.0.0.1", () => {
+    process.send("srv", server, () => setTimeout(() => process.exit(0), 200));
+  });
+`;
+
+const SENDS_TO_THE_PROGRAM = `
+  const net = require("node:net");
+  const { spawn } = require("node:child_process");
+  const [what, app] = process.argv.slice(2);
+  const child = spawn(app, [], { stdio: ["ignore", "inherit", "inherit", "ipc"], serialization: "json" });
+  child.on("exit", code => {
+    console.log("exit", code);
+    process.exit(0);
+  });
+  const server = net.createServer(socket => child.send("sock", socket));
+  server.listen(0, "127.0.0.1", () => {
+    if (what === "socket") net.connect(server.address().port, "127.0.0.1").on("error", () => {});
+    else child.send("srv", server, () => server.close());
+  });
+`;
+
+describe.skipIf(!canTrim)("a handle that another process sends", () => {
+  describe.each([
+    ["--compile", []],
+    ["--compile --sealed", ["--sealed"]],
+  ])("%s", (_, flags) => {
+    test.each([
+      [
+        "takes",
+        `ipc(message, child, handle: any) {
+          console.log("got", message, handle?.constructor?.name);
+          handle?.close?.();
+        }`,
+        "got srv Server\nended 0\n",
+      ],
+      [
+        "does not take",
+        `ipc() {
+          console.log("got");
+        }`,
+        "got\nended 0\n",
+      ],
+    ])("reaches a parent whose ipc handler %s the handle", async (_, handler, printed) => {
+      const result = await buildAndRun(
+        `
+          const child = Bun.spawn({
+            cmd: [process.env.KID_RUNNER!, "kid.js"],
+            stdio: ["ignore", "inherit", "inherit"],
+            ${handler},
+          });
+          console.log("ended", await child.exited);
+          process.exit(0);
+        `,
+        { flags, files: { "kid.js": SENDS_A_SERVER } },
+      );
+      expect(result.stdout).toBe(printed);
+      expect(result.exitCode).toBe(0);
+    });
+
+    describe.each(["socket", "server"])("a %s", what => {
+      const runner = [bunExe(), "parent.js", what];
+      const files = { "parent.js": SENDS_TO_THE_PROGRAM };
+
+      test.each([
+        [
+          "takes the message only",
+          `process.on("message", message => {
+            console.log("child", message);
+            setTimeout(() => process.exit(4), 300);
+          });`,
+          what === "socket" ? "child sock\nexit 4\n" : "child srv\nexit 4\n",
+        ],
+        [
+          "takes the handle",
+          `process.on("message", (message, handle: any) => {
+            console.log("child", message, handle?.constructor?.name);
+            setTimeout(() => process.exit(4), 300);
+          });`,
+          what === "socket" ? "child sock Socket\nexit 4\n" : "child srv Server\nexit 4\n",
+        ],
+        [
+          "only sends",
+          `process.send!("up");
+          setTimeout(() => process.exit(4), 600);`,
+          "exit 4\n",
+        ],
+      ])("reaches a child that %s", async (_, source, printed) => {
+        const result = await buildAndRun(source, { flags, files, runner });
+        expect(result.stdout).toBe(printed);
+        expect(result.exitCode).toBe(0);
+      });
+    });
+  });
+});
 
 describe.skipIf(!canTrim)("build --compile --sealed", () => {
   test("hello leaves out every part that it does not name", async () => {
@@ -37,6 +139,20 @@ describe.skipIf(!canTrim)("build --compile --sealed", () => {
     expect(result.stdout).toBe("hello\n");
     expect(result.leftOut).toEqual(expect.arrayContaining(["Sqlite", "Sockets", "WebSocket", "Bundler", "Glob"]));
     expect(result.keptBecause).toBe("");
+    expect(result.exitCode).toBe(0);
+  });
+
+  test.each([
+    [
+      "listens for a signal and reads error.message",
+      `process.on("SIGTERM", () => {});
+      console.log(new Error("hello").message);`,
+    ],
+    ["spawns without a channel", `await Bun.spawn({ cmd: ["true"] }).exited; console.log("hello");`],
+  ])("a program that %s leaves the sockets out", async (_, source) => {
+    const result = await buildAndRun(source);
+    expect(result.stdout).toBe("hello\n");
+    expect(result.leftOut).toContain("Sockets");
     expect(result.exitCode).toBe(0);
   });
 

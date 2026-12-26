@@ -1,11 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -495,16 +495,17 @@
-     int shape_hash_count; /* number of hashed shapes */
-     JSShape **shape_hash;
-     struct list_head t2_codes;
-     uint32_t t2_misses;
-     bool t2_uses_prototypes;
+@@ -500,6 +500,7 @@
      JSShape *kept_shapes[JS_KEPT_SHAPES];
      uint32_t kept_shape_index;
      uint32_t seen_shapes[JS_KEPT_SHAPES];
@@ -13,11 +8,6 @@
      bool keeps_shapes;
      struct JsonMemory *json_memory;
      void (*forget_json)(JSRuntime *rt);
-     void *user_opaque;
-     void *libc_opaque;
-     JSRuntimeFinalizerState *finalizers;
- };
- 
 @@ -6486,21 +6487,25 @@
      return hash_uintptr(atom ^ seed) >> shift;
  }

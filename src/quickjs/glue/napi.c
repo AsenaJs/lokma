@@ -735,9 +735,7 @@ static void napi_hidden_set(JSContext *ctx, JSValueConst object, JSAtom key, JSV
 {
     JSProperty *property;
     if (find_own_property(&property, JS_VALUE_GET_OBJ(object), key)) {
-        JSValue previous = property->u.value;
-        property->u.value = value;
-        JS_FreeValue(ctx, previous);
+        js_write_value(ctx, JS_VALUE_GET_OBJ(object), property, value);
         return;
     }
     property = add_property(ctx, JS_VALUE_GET_OBJ(object), key, JS_PROP_CONFIGURABLE);

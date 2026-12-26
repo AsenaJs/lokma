@@ -21,6 +21,7 @@
 #undef OWNED_A
 #undef OWNED_B
 #undef REF
+#undef REF_OF
 #undef T2_OP
 
 #define S(offset) (*(JSValue *)((char *)fp + (intptr_t)(offset)))
@@ -52,6 +53,7 @@
 #define T2_OP(name) __attribute__((used)) T2_CC JSValue T2_FORM(T2_STENCILS, name)(T2_PARAMS)
 /// Reads a captured variable's place. `B` counts in bytes.
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + (uintptr_t)T2_HOLE_B))
+#define REF_OF (*(JSVarRef *const *)((const char *)JS_VALUE_GET_OBJ(SA)->u.func.var_refs + (uintptr_t)T2_HOLE_B))
 #else
 #define A (((const int32_t *)ip)[2])
 #define B (((const int32_t *)ip)[3])
@@ -66,6 +68,7 @@
 #define OWNED_A (X & T2_X_OWNS_A)
 #define OWNED_B (X & T2_X_OWNS_B)
 #define REF (*(JSVarRef *const *)((const char *)sf->closure_refs + B))
+#define REF_OF (*(JSVarRef *const *)((const char *)JS_VALUE_GET_OBJ(SA)->u.func.var_refs + B))
 #define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
 #define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
 #define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
@@ -80,8 +83,15 @@
 
 T2_OP(dup) { SD = js_dup(SA); NEXT; }
 T2_OP(move) { SD = SA; NEXT; }
+/// The first operation of a function, until it is judged. `PTR` is the number of runs that are left.
+T2_OP(count) { uint32_t *left = PTR; if (unlikely(--*left == 0)) FAR(t2_judge)(sf); NEXT; }
 T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
 T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
+/// The constants that a program writes most, known to the compiler: two instructions in place of six.
+T2_OP(undefined) { SD = JS_UNDEFINED; NEXT; }
+T2_OP(null) { SD = JS_NULL; NEXT; }
+T2_OP(no) { SD = JS_FALSE; NEXT; }
+T2_OP(yes) { SD = JS_TRUE; NEXT; }
 T2_OP(constant) { SD = js_dup(*VALUE); NEXT; }
 T2_OP(string) { JS_REF_COUNT_INC(PTR); SD = JS_MKPTR(JS_TAG_STRING, PTR); NEXT; }
 T2_OP(free) { FREE(SA); NEXT; }
@@ -92,11 +102,26 @@ T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_
 T2_OP(ref) { SD = js_dup(*REF->pvalue); NEXT; }
 /// The value of a captured variable without a count of its own, for an operation that only looks at it and comes before anything that could
 /// change the variable. A variable that may be unborn is never lent: reading it can run a script (js_read_uninitialized).
-T2_OP(ref_lend) { T2_COPY(&SD, REF->pvalue); NEXT; }
+T2_OP(ref_lend) { SD = *REF->pvalue; NEXT; }
 T2_OP(ref_check) {
     JSValue v = *REF->pvalue;
     if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
+    NEXT;
+}
+/// The same three for a function that stands in place of its call: the captured variables are those of the function `SA`.
+T2_OP(ref_of) { SD = js_dup(*REF_OF->pvalue); NEXT; }
+T2_OP(ref_of_lend) { SD = *REF_OF->pvalue; NEXT; }
+T2_OP(ref_of_check) {
+    JSValue v = *REF_OF->pvalue;
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized_of)(ctx, sf, &SA, B, &SD, PTR))) THROW; NEXT; }
+    SD = js_dup(v);
+    NEXT;
+}
+/// The object that the function `SA` was defined on.
+T2_OP(home_of) {
+    JSObject *home = JS_VALUE_GET_OBJ(SA)->u.func.home_object;
+    if (home) { JS_REF_COUNT_INC(home); SD = JS_MKPTR(JS_TAG_OBJECT, home); } else { SD = JS_UNDEFINED; }
     NEXT;
 }
 T2_OP(ref_put) { JSValue *at = REF->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
@@ -183,8 +208,15 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         WAY; \
     }
 
+/// `===` with a whole number, which is the same as nothing but a number. A value that has to be let go of is left to C. The empty instruction
+/// keeps the compiler from holding the tag in a register, which would cost the way of two whole numbers one instruction more.
+#undef T2_NO_NUMBER
+#define T2_NO_NUMBER(WAY) \
+    __asm__("" : : : "memory"); \
+    if (OWNED_A ? (unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED : T2_TAG(SA) != JS_TAG_FLOAT64) WAY;
+
 /// `name` jumps if the comparison holds, `n##name` if it does not hold: with NaN these are not each other's opposite.
-#define T2_COMPARE(name, opcode, SIGN, DECIDED) \
+#define T2_COMPARE(name, opcode, SIGN, DECIDED, NO_NUMBER) \
     T2_OP(j##name##_ss) { \
         if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { if (T2_INT(SA) SIGN T2_INT(SB)) JUMP; NEXT; } \
         DECIDED(if (same) JUMP; NEXT) \
@@ -199,11 +231,13 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
     } \
     T2_OP(j##name##_si) { \
         if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) SIGN B) JUMP; NEXT; } \
+        NO_NUMBER(NEXT) \
         int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
         if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT; \
     } \
     T2_OP(jn##name##_si) { \
         if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) SIGN B)) JUMP; NEXT; } \
+        NO_NUMBER(JUMP) \
         int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
         if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT; \
     } \
@@ -214,12 +248,24 @@ T2_OP(pow) { BINARY_SLOW(OP_pow); }
         if (unlikely(r < 0)) THROW; SD = js_bool(r); NEXT; \
     }
 
-T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED)
-T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED)
-T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED)
-T2_COMPARE(gte, OP_gte, >=, T2_NOT_DECIDED)
-T2_COMPARE(eq, OP_eq, ==, T2_NOT_DECIDED)
-T2_COMPARE(seq, OP_strict_eq, ==, T2_DECIDED)
+/// `x & 4` in front of a jump, which only asks whether the result is 0.
+T2_OP(jand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) & B) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT;
+}
+T2_OP(jnand_si) {
+    if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) & B)) JUMP; NEXT; }
+    int r = FAR(t2_and_slow)(ctx, sf, fp, A, B, X, PTR);
+    if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT;
+}
+
+T2_COMPARE(lt, OP_lt, <, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(lte, OP_lte, <=, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(gt, OP_gt, >, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(gte, OP_gte, >=, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(eq, OP_eq, ==, T2_NOT_DECIDED, T2_NOT_DECIDED)
+T2_COMPARE(seq, OP_strict_eq, ==, T2_DECIDED, T2_NO_NUMBER)
 
 #define T2_TEST(name, CONDITION) \
     T2_OP(j##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); if (r) JUMP; NEXT; } \
@@ -235,6 +281,14 @@ T2_TEST(type, (FAR(js_operator_typeof)(ctx, SA) == B))
 
 T2_OP(not_bool) { SD = js_bool(!T2_INT(SA)); NEXT; }
 T2_OP(goto) { JUMP; }
+/// Goes on if the value is a function of a script with the bytecode `PTR`, and jumps if not.
+T2_OP(jncode) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->class_id == JS_CLASS_BYTECODE_FUNCTION) && likely(p->u.func.function_bytecode == PTR)) NEXT;
+    }
+    JUMP;
+}
 T2_OP(loop) {
     if (unlikely(--ctx->interrupt_counter <= 0) && FAR(t2_poll)(ctx, sf, PTR)) THROW;
     JUMP;
@@ -246,7 +300,7 @@ T2_OP(loop) {
 /// ways, which would cost the first one two instructions.
 #undef T2_READ_AT
 #define T2_READ_AT(at, p) \
-    JSValue *at; \
+    const JSValue *at; \
     if (likely((p)->shape == ic->way.shape)) { \
         at = t2_found(&ic->way, p); \
     } else { \
@@ -397,6 +451,42 @@ T2_OP(element) {
     if (unlikely(FAR(t2_far_element)(ctx, sf, &SA, &SB, &SD, X, PTR))) THROW;
     NEXT;
 }
+/// `list[i]` with a list that is a captured variable and a number or a name that is one of the function: the list is read where it is, without a count and
+/// without a place on the stack. Anything else, a variable that may be unborn too, goes the way through C.
+#undef T2_REF_ELEMENT
+#define T2_REF_ELEMENT(WAY) { \
+    JSValue list = *REF->pvalue; \
+    if (likely(T2_TAG(list) == JS_TAG_OBJECT)) { \
+        JSObject *p = JS_VALUE_GET_OBJ(list); \
+        if (likely(T2_TAG(SA) == JS_TAG_INT)) { \
+            uint32_t index = T2_INT(SA); \
+            if (likely(p->class_id == JS_CLASS_ARRAY && index < p->u.array.count)) { const JSValue *at = &p->u.array.u.values[index]; WAY } \
+        } else if (likely(t2_can_be_name(SA))) { \
+            const T2Known *known = t2_known(ctx->rt, p->shape, JS_VALUE_GET_PTR(SA)); \
+            if (likely(t2_is_known(known, p->shape, JS_VALUE_GET_PTR(SA)))) { const JSValue *at = t2_found_at(known->holder, known->offset, p); WAY } \
+        } \
+    } \
+}
+T2_OP(ref_element) {
+    T2_REF_ELEMENT(SD = js_dup(*at); NEXT;)
+    if (unlikely(FAR(t2_far_element)(ctx, sf, REF->pvalue, &SA, &SD, X, PTR))) THROW;
+    NEXT;
+}
+/// ... and only asked whether it is `null`.
+T2_OP(jref_element_null) {
+    T2_REF_ELEMENT(if (T2_TAG(*at) == JS_TAG_NULL) JUMP; NEXT;)
+    int r = FAR(t2_far_element_null)(ctx, sf, REF->pvalue, &SA, X, PTR);
+    if (unlikely(r < 0)) THROW;
+    if (r) JUMP;
+    NEXT;
+}
+T2_OP(jnref_element_null) {
+    T2_REF_ELEMENT(if (T2_TAG(*at) != JS_TAG_NULL) JUMP; NEXT;)
+    int r = FAR(t2_far_element_null)(ctx, sf, REF->pvalue, &SA, X, PTR);
+    if (unlikely(r < 0)) THROW;
+    if (!r) JUMP;
+    NEXT;
+}
 T2_OP(set_element) {
     if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
@@ -413,7 +503,7 @@ T2_OP(set_element) {
             const void *writes = (char *)JS_VALUE_GET_PTR(SB) + T2_WRITE;
             const T2Known *known = t2_known(ctx->rt, p->shape, writes);
             if (likely(t2_is_known(known, p->shape, writes) && !known->holder)) {
-                JSValue *at = t2_found_at(NULL, known->offset, p), old = *at;
+                JSValue *at = (JSValue *)t2_found_at(NULL, known->offset, p), old = *at;
                 *at = SD;
                 FREE(old);
                 if (X & T2_X_OWNS_B) FREE(SB);
@@ -463,6 +553,7 @@ T2_OP(construct) { if (unlikely(FAR(t2_far_construct)(ctx, sf, &SA, B, PTR))) TH
 T2_OP(return) { return SA; }
 T2_OP(return_dup) { return js_dup(SA); }
 T2_OP(return_imm) { return JS_MKVAL(B, A); }
+T2_OP(return_undefined) { return JS_UNDEFINED; }
 T2_OP(suspend) { sf->cur_pc = PTR; sf->cur_sp = &SA; return JS_MKVAL(D, B); }
 T2_OP(leave) { return FAR(t2_leave)(sf, &SA, PTR); }
 T2_OP(ret) {

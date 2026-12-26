@@ -5,3 +5,7 @@
 `RUN` is put in front of every start of the program, for example `RUN="limited run"`.
 
 `stranger.sh --words` tests the replacement of names (`src/bun_core/lokma_words.rs`) with `rustc` alone.
+
+# Whether the languages leave
+
+`languages.sh <lokma>` builds programs that no build can prove (`Function`, `import()` of a computed name, `Bun.build` with `--trim`) and a plain one. Each asks for no language, so each has to be at least 5 MB smaller than the same program with `--keep=locale:de`, and `--trim-locales=de` has to lie between the two. One reference from a function that stays holds the data of all languages, and nothing but the size tells. `test/bundler/compile-languages.test.ts` asks the same in the test suite, this takes ten seconds on a finished program. `RUN` as above.

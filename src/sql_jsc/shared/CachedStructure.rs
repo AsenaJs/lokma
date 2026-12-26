@@ -1,7 +1,7 @@
 use core::ffi::CStr;
 
 use crate::jsc::{JSGlobalObject, JSValue, JsResult, bun_string_jsc};
-use bun_jsc::{StringJsc, Weak};
+use bun_jsc::{StringJsc, StrongOptional};
 use bun_sql::shared::ColumnIdentifier;
 
 /// What the row objects of a statement share: the names of their properties, which are made once.
@@ -10,8 +10,8 @@ pub struct CachedStructure {
     /// Of the columns that have a name, in column order. A column whose name is an array index takes its key from the
     /// cell. `None` until it is built.
     names: Option<Box<[bun_core::String]>>,
-    /// `result.statement`, kept alive only by the results that hold it.
-    description: Weak<()>,
+    /// `result.statement`. A weak reference would find it only while a result is alive: an object dies with its last owner here.
+    description: StrongOptional,
 }
 
 impl CachedStructure {
@@ -28,11 +28,11 @@ impl CachedStructure {
     }
 
     pub(crate) fn set_description(&mut self, global_object: &JSGlobalObject, description: JSValue) {
-        self.description = Weak::create_passive(description, global_object);
+        self.description = StrongOptional::create(description, global_object);
     }
 
     pub(crate) fn clear_description(&mut self) {
-        self.description = Weak::default();
+        self.description = StrongOptional::empty();
     }
 
     /// The names of `columns`, which have been through `dedupe_columns()`.
