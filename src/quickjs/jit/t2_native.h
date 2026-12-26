@@ -415,7 +415,7 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
     }
     region->live++;
     code->block = block;
-    code->start = (const char *)start;
+    code->start = code->base = (const char *)start;
     code->native_size = size;
     for (uint32_t i = 0; i < code->entry_count; i++)
         code->entries[i].at = at[code->entries[i].at / (8 * T2_WORDS)];

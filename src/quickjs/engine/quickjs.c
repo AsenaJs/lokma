@@ -354,13 +354,35 @@ typedef struct JSClass {
 #define JS_KEPT_SHAPES 1024
 /// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
 #define JS_KEPT_SHAPE_PROPERTIES 48
+/// A shape that several objects share is copied when one of them gets one more name, and the next one that gets the same name finds the copy. That is
+/// good for copies and rows. When few objects grow in turn each new name costs a copy, and it is always the same object that pays. So with more properties
+/// than this for each that shares, an object that would copy for the ninth name in a row takes a shape that nobody finds, and goes on alone. The object counts
+/// itself, and a name that it finds or adds in place sets it back. Behind a copy its shape is its own, so it only copies again if somebody has taken
+/// a share in it since. A copy of an object that goes alone lets the
+/// shape be found again (JS_CopyDataProperties).
+#define JS_SHAPE_PROPERTIES_FOR_EACH 128
+#define JS_COPIES_IN_A_ROW 8
+#define JS_COPIED_EARLIER (JS_COPIES_IN_A_ROW + 1)
+/// When objects get several names each in turn, all of them copy the same shape, and meet again at the next one with their last name. After as many
+/// such rounds as above they all go on alone, with more properties than this for each that shares.
+#define JS_SHAPE_PROPERTIES_IN_ROUNDS 4
 /// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
 #ifndef JS_KEEPS_SHAPES
 #define JS_KEEPS_SHAPES false
 #endif
 
 static void t2_read_switches(void);
+struct JSStackFrame;
+static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
+static int js_make_all_bound(JSContext *ctx, JSObject *f);
+#define JS_MOST_BOUND_WALKS 3
+#define JS_MOST_BOUND_ASKED 4
+#define JS_MOST_RANGES ((1 << 24) - 1)
+
+typedef struct JSWalk JSWalk;
+static void t2_tell(JSRuntime *rt, JSObject *p);
+static void t2_let_go(JSRuntime *rt, JSObject *p);
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -375,6 +397,17 @@ struct JSRuntime {
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
     struct T2Known *t2_lookups;
+    /// What the calls of watched functions have met (jit/t2.h). NULL as long as nobody is watched.
+    struct T2Watch *t2_watch;
+    /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
+    /// because there was no room.
+    size_t t2_second_bytes;
+    bool t2_has_room_again;
+    /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
+    /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
+    bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+    /// Grows by 8 whenever something changes that a remembered answer rests on.
+    uint64_t t2_changed;
     int atom_free_index; /* 0 = none */
 
     JSClassID js_class_id_alloc; /* counter for user defined classes */
@@ -392,6 +425,10 @@ struct JSRuntime {
     /* list of JSGCObjectHeader.link. Used during JS_FreeValueRT() */
     struct list_head gc_zero_ref_count_list;
     struct list_head tmp_obj_list; /* used during GC */
+    /// Objects that may be held by nothing but their own functions, the oldest first, see js_ask_self_held().
+    struct list_head self_held;
+    uint32_t self_held_count, self_held_new;
+    bool asks_self_held;
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
     /// The size of the heap at which the young objects are looked at, SIZE_MAX before the first full collection.
@@ -473,6 +510,11 @@ struct JSRuntime {
     JSModuleDef *importing_module;
     JSCollectionHook *collection_hook;
     JSFreeHook *free_hook;
+    /// The lengths of all buffers that live: first of those whose memory the allocator of the engine holds, then of all others, shared ones too. js_count_buffer()
+    /// keeps them right.
+    size_t buffer_bytes[2];
+    /// Whether the memory behind a function of the host is still the engine's. Null until the host has put one of its own in front of the engine's.
+    bool (*holds_engine_memory)(JSReallocArrayBufferDataFunc *realloc_func, void *opaque);
     int counts_blocks;
     JSCountedScript **counted;
     int counted_count, counted_size;
@@ -497,6 +539,12 @@ struct JSRuntime {
     struct list_head t2_codes;
     uint32_t t2_misses;
     bool t2_uses_prototypes;
+    /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
+    bool t2_hides;
+    uint8_t t2_hides_lost;
+    /// How often js_make_all_bound() has walked over the heap, and whether functions are bound at once since.
+    uint8_t bound_walks;
+    bool binds_at_once;
     JSShape *kept_shapes[JS_KEPT_SHAPES];
     uint32_t kept_shape_index;
     uint32_t seen_shapes[JS_KEPT_SHAPES];
@@ -506,6 +554,26 @@ struct JSRuntime {
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
+#ifndef NDEBUG
+    /// How many counts of captured variables the frames hold.
+    int64_t var_refs_held;
+#endif
+    /// What a frame says about the script that runs, a JSFrameRole.
+    int (*role_of_frame)(const JSWalk *walk);
+    /// What was copied last because others share it, as it was behind the name that it was copied for: how many copies in a row, how many rounds in which
+    /// other copies have become the same again, by how many it was shared when the first of them was copied again, and how many have left it to go on
+    /// alone.
+    struct JSCopiedShape {
+        const JSShape *shape;
+        int prop_count;
+        uint8_t row, rounds;
+        uint16_t sharers, left;
+    } copied_shapes[64];
+    /// The machine code learns the step to the name that is being added, so its shape has to be found again.
+    bool learns_step;
+    /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
+    size_t forgotten;
+    bool forgets;
 };
 
 typedef struct JSStackFrame {
@@ -513,7 +581,9 @@ typedef struct JSStackFrame {
     JSValue cur_func; /* current function, JS_UNDEFINED if the frame is detached */
     JSValue *arg_buf; /* arguments */
     JSValue *var_buf; /* variables */
-    struct JSVarRef **var_refs; /* references to arguments or local variables */
+    /// Its captured arguments and variables, NULL until a closure takes one. The frame holds one count of each until it ends or
+    /// leaves the block of the variable, so the next closure finds it. Not in a coroutine, which its captured variables keep alive.
+    struct JSVarRef **var_refs;
     uint8_t *cur_pc; /* only used in bytecode functions : PC of the
                         instruction after the call */
     uint16_t var_ref_count; /* number of var refs */
@@ -530,6 +600,9 @@ typedef struct JSStackFrame {
     JSValueConst t2_new_target;
     JSValueConst *t2_argv;
     JSContext *t2_caller;
+    /// The machine code that the frame was entered with. `cur_pc` lies in the listing that this code was made from. NULL as long as only the
+    /// interpreter has run the frame: then it is the listing of the function.
+    struct T2Code *t2_code;
     int t2_argc;
     uint8_t t2_status;
 } JSStackFrame;
@@ -631,6 +704,8 @@ typedef enum {
     JS_AUTOINIT_ID_PROP,
     JS_AUTOINIT_ID_BYTECODE,
     JS_AUTOINIT_ID_HOST,
+    /// `opaque` is a function, counted: the value is this function bound to the object that the property lies in. There is no realm beside it.
+    JS_AUTOINIT_ID_BOUND,
 } JSAutoInitIDEnum;
 
 typedef int JSHostAutoInitFunc(JSContext *ctx, JSValueConst obj, JSAtom atom);
@@ -644,6 +719,8 @@ enum {
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
 #define JS_INTERRUPT_COUNTER_INIT 10000
+/// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
+#define JS_INTERRUPT_NOW (INT32_MIN / 2)
 
 struct JSContext {
     JSGCObjectHeader header; /* must come first */
@@ -730,6 +807,8 @@ struct JSContext {
     JSShape *regexp_proto_shape;
     uint8_t regexp_places[11];
     uint8_t regexp_looks;
+    /// What promises that no script has a class of its own for are born with. Made with the first one.
+    JSShape *promise_shape;
 };
 
 typedef union JSFloat64Union {
@@ -742,6 +821,7 @@ typedef enum {
     JS_WEAK_REF_KIND_MAP,
     JS_WEAK_REF_KIND_WEAK_REF,
     JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY,
+    JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN,
     JS_WEAK_REF_KIND_HOST,
 } JSWeakRefKindEnum;
 
@@ -752,6 +832,8 @@ typedef struct JSWeakRefRecord {
         struct JSMapRecord *map_record;
         struct JSWeakRefData *weak_ref_data;
         struct JSFinRecEntry *fin_rec_entry;
+        /// JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN: the record lies in it.
+        struct JSFinRecToken *fin_rec_token;
         /// JS_WEAK_REF_KIND_HOST: the record is memory of the host, in the list of its target exactly while this is true. The death
         /// of the target makes it false, or the host does with js_unwatch_target().
         bool *is_watching;
@@ -988,9 +1070,21 @@ typedef enum JSFunctionKindEnum {
     JS_FUNC_ASYNC_GENERATOR = (JS_FUNC_GENERATOR | JS_FUNC_ASYNC),
 } JSFunctionKindEnum;
 
+/// A frame may run code of a script. It may have left: it only waits for the call whose value it returns. Or it runs code of the host, which has no file.
+typedef enum JSFrameRole {
+    JS_FRAME_OF_SCRIPT,
+    JS_FRAME_HAS_LEFT,
+    JS_FRAME_OF_HOST,
+} JSFrameRole;
+
+/// For JS_EvalInternal(): the code is the text that a script gave to `eval` or `Function`, so it belongs to the script that runs.
+#define JS_EVAL_FLAG_OF_SCRIPT (1 << 8)
+
 typedef struct JSSourceText {
     int ref_count;
     int len;
+    /// For the code of `eval` and `new Function` the script or module that made it, else JS_ATOM_NULL.
+    JSAtom script;
     char buf[];
 } JSSourceText;
 
@@ -1011,6 +1105,10 @@ typedef struct JSFunctionBytecode {
     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
     uint8_t is_builtin : 1;
     uint8_t has_place : 1; /// The text is `source_len` characters of `program` from `source_pos` on, and there is no `source`.
+    /// The bound functions of this one are wanted, so no property waits for one any more (js_count_asked).
+    uint8_t is_bound_at_once : 1;
+    /// How many properties were left waiting for one, and how many of these somebody has asked for.
+    uint8_t bound_left, bound_asked;
     int source_pos;
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
@@ -1031,17 +1129,83 @@ typedef struct JSFunctionBytecode {
     int col_num;
     int source_len;
     int pc2line_len;
-    int ranges_len;
+    /// At most JS_MOST_RANGES. An error behind them names no operand.
+    uint32_t ranges_len : 24;
+    /// How often a property was there already and the machine code did not know the step to the layout in which it waits (t2_count_unknown).
+    uint32_t bound_unknown : 8;
     uint8_t *pc2line_buf;
     const char *source;
     union {
         JSSourceText *text;
         JSString *program; /// The text of the file, from the host. Only with `has_place`.
     };
+    /// What a call runs.
     struct T2Code *t2;
+    /// The machine code of this very listing, for a frame that stands in the middle of it.
+    struct T2Code *t2_own;
     uint32_t t2_calls;
     uint32_t t2_loops;
+    /// Another listing of the same function, which calls run from some time on. It belongs to this one.
+    struct JSFunctionBytecode *second;
+    /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
+    struct JSParts *parts;
 } JSFunctionBytecode;
+
+/// One function of a second listing. Part 0 is the function that the listing belongs to. The others stand in place of a call and run in its frame.
+/// Places are entries of the stack, counted from its start.
+typedef struct JSPart {
+    /// The first listing of the function.
+    JSFunctionBytecode *code;
+    /// The last byte of the call in the first listing of `parent`.
+    uint32_t call_at;
+    /// Where the part begins in the second listing.
+    uint32_t start;
+    /// The result goes where `this` or the function lies. Arguments lie behind the function, then come the variables, then the values of the part.
+    uint16_t result_at, function_at, variables_at, stack_at;
+    /// How deep the stack of the frame gets at most while the part runs, without the parts inside of it.
+    uint16_t most;
+    /// How often the part runs in sixteen runs of the function that the listing belongs to.
+    uint16_t often;
+    uint16_t argc;
+    uint8_t parent;
+    bool is_method;
+} JSPart;
+
+/// The bytes of a second listing from `start` on, up to the next range, come from those from `from` on in the first listing of `part`, but from none
+/// behind the one at the distance `last`: an instruction that has become longer has a range of its own.
+typedef struct JSPartRange {
+    uint32_t start, from;
+    uint16_t last;
+    uint8_t part;
+} JSPartRange;
+
+typedef struct JSParts {
+    int count, range_count;
+    JSPartRange *ranges;
+    JSPart list[];
+} JSParts;
+
+/// What the parts of a listing take, beside the listing itself. A listing without parts is one that a function was compiled to.
+static inline size_t js_parts_size(const JSParts *parts)
+{
+    return parts ? sizeof(*parts) + parts->count * sizeof(*parts->list) + parts->range_count * sizeof(*parts->ranges) : 0;
+}
+
+/// Which part the byte at `at` of a second listing belongs to. `position` is the byte of its first listing that it comes from.
+static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
+{
+    int low = 0, high = parts->range_count - 1;
+    while (low < high) {
+        int middle = (low + high + 1) / 2;
+        if (parts->ranges[middle].start <= at)
+            low = middle;
+        else
+            high = middle - 1;
+    }
+    const JSPartRange *range = &parts->ranges[low];
+    *position = range->from + min_uint32(at - range->start, range->last);
+    return range->part;
+}
 
 typedef struct JSBoundFunction {
     JSValue func_obj;
@@ -1095,6 +1259,8 @@ typedef struct JSArrayBuffer {
     uint8_t detached;
     uint8_t immutable;
     uint8_t shared; /* if shared, the array buffer cannot be detached */
+    /// Whether the memory comes from somewhere else than the allocator of the engine.
+    bool is_foreign;
     uint8_t *data; /* NULL if detached */
     uint32_t pin_count;
     struct list_head array_list;
@@ -1261,9 +1427,14 @@ struct JSModuleDef {
     JSValue private_value; /* private value for C modules */
 };
 
+/// Stands before a field that a remembered answer may rest on (jit/t2_looks.h). `tests/writers.ts` makes it `const` and so finds everybody who writes one.
+#ifndef JS_TOLD
+#define JS_TOLD
+#endif
+
 typedef struct JSProperty {
     union {
-        JSValue value;      /* JS_PROP_NORMAL */
+        JS_TOLD JSValue value;      /* JS_PROP_NORMAL */
         struct {            /* JS_PROP_GETSET */
             JSObject *getter; /* NULL if undefined */
             JSObject *setter; /* NULL if undefined */
@@ -1284,8 +1455,8 @@ typedef struct JSProperty {
 
 typedef struct JSShapeProperty {
     uint32_t hash_next : 26; /* 0 if last in list */
-    uint32_t flags : 6;   /* JS_PROP_XXX */
-    JSAtom atom; /* JS_ATOM_NULL = free property entry */
+    JS_TOLD uint32_t flags : 6;   /* JS_PROP_XXX */
+    JS_TOLD JSAtom atom; /* JS_ATOM_NULL = free property entry */
 } JSShapeProperty;
 
 // JSShapeProperty.hash_next is the index of a property plus one
@@ -1315,7 +1486,9 @@ struct JSShape {
     uint32_t prop_hash_mask;
     int prop_size; /* allocated properties */
     int prop_count; /* include deleted properties */
-    uint32_t deleted_prop_count : 26;
+    uint32_t deleted_prop_count : 25;
+    /// A remembered answer rests on the only object that has this shape, so whoever changes that object tells it (js_tell_change).
+    uint32_t is_watched : 1;
     /// The number of properties that the objects of this shape were born with room for, 0 if nobody asked for more than usual.
     uint32_t room : 4;
     /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
@@ -1323,7 +1496,7 @@ struct JSShape {
     /// Some property is or was something else than a value: a getter, a captured variable, a value that is made when it is first read. Never taken back.
     uint32_t has_other_kinds : 1;
     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
-    JSObject *proto;
+    JSObject *JS_TOLD proto;
     JSShape *next_shape;
     /// An empty shape has no way back, its births are counted there.
     union {
@@ -1358,9 +1531,15 @@ struct JSObject {
     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
     uint8_t has_immutable_prototype : 1;
+    /// The `u.func.var_refs` of a function stand behind its properties and are no block of their own.
+    uint8_t var_refs_inside : 1;
+    /// Some property may wait for this function to be bound (JS_AUTOINIT_ID_BOUND).
+    uint8_t is_bound_late : 1;
+    /// The names in a row for which the shape was copied because others share it, up to JS_COPIES_IN_A_ROW, or JS_COPIED_EARLIER after growing in place. A name that is found sets it back.
+    uint8_t shape_copies : 4;
     uint16_t class_id; /* see JS_CLASS_x */
     /* byte offsets: 16/24 */
-    JSShape *shape; /* prototype and property names + flag */
+    JSShape *JS_TOLD shape; /* prototype and property names + flag */
     JSProperty *prop; /* array of properties */
     /* byte offsets: 24/40 */
     JSWeakRefRecord *first_weak_ref;
@@ -1441,7 +1620,9 @@ typedef struct JSCallSiteData {
     int col_num;
 } JSCallSiteData;
 
-/// One for the two resolving functions of a promise, each of which holds a reference to the promise.
+/// One for the two resolving functions of a promise. Each of them holds a reference to the promise until one of them is called for the
+/// first time. From then on neither can do anything more, `promise` is undefined, and a program that stores them beside the promise has
+/// made no ring.
 typedef struct JSPromiseFunctionData {
     JSValue promise;
     int ref_count;
@@ -1667,6 +1848,18 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
                              int flags);
 static int js_string_memcmp(JSString *p1, JSString *p2, int len);
 static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref);
+/// After so many new ones they are asked. With 1 they are asked in every round of jobs, which is for tests.
+#ifndef JS_SELF_HELD_STEP
+#define JS_SELF_HELD_STEP 32
+#endif
+#define JS_SELF_HELD_MOST 1024
+static inline bool js_has_self_held_to_ask(const JSRuntime *rt)
+{
+    return rt->self_held_new >= JS_SELF_HELD_STEP || (JS_SELF_HELD_STEP == 1 && rt->self_held_count);
+}
+static no_inline void js_watch_self_held(JSContext *ctx, JSValueConst value);
+static no_inline void js_ask_self_held(JSRuntime *rt);
+static void js_forget_self_held(JSRuntime *rt);
 static bool is_valid_weakref_target(JSValueConst val);
 static void insert_weakref_record(JSValueConst target,
                                   struct JSWeakRefRecord *wr);
@@ -1804,7 +1997,7 @@ static JSValue JS_NewObjectProtoList(JSContext *ctx, JSValueConst proto,
 static void js_set_uncatchable_error(JSValueConst val, bool flag);
 
 static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd);
-static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf);
+static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWalk *walk);
 static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const char *filename, int line_num, int col_num);
 static int _JS_AddIntrinsicCallSite(JSContext *ctx);
 
@@ -1927,6 +2120,19 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
 
 static no_inline void js_collect_young(JSRuntime *rt);
 
+/// The most room that forgotten layouts can ask for.
+#define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
+
+/// How far the heap may grow after a collection of everything: by half, and by twice the size of the layouts that this collection has made the program learn again. Else learning alone fills the room of a small heap, and each collection leads to the next one.
+static size_t js_room_after_collection(const JSRuntime *rt)
+{
+    size_t half = rt->malloc_state.malloc_size >> 1, layouts = rt->forgotten * 2;
+
+    if (layouts > JS_MOST_ROOM_FOR_LAYOUTS)
+        layouts = JS_MOST_ROOM_FOR_LAYOUTS;
+    return half > layouts ? half : layouts;
+}
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -1945,8 +2151,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, false);
         JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
-            (rt->malloc_state.malloc_size >> 1);
+        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, true);
     } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
@@ -2750,6 +2955,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     init_list_head(&rt->gc_obj_list);
     init_list_head(&rt->gc_zero_ref_count_list);
     init_list_head(&rt->left_by_young);
+    init_list_head(&rt->self_held);
     rt->gc_phase = JS_GC_PHASE_NONE;
     rt->keeps_shapes = JS_KEEPS_SHAPES;
 
@@ -2759,6 +2965,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     init_list_head(&rt->job_list);
     init_list_head(&rt->t2_codes);
     t2_read_switches();
+    rt->run_kind = t2_run_kind;
     rt->async_context = JS_UNDEFINED;
     rt->async_context_of_jobs = JS_UNDEFINED;
 
@@ -3308,6 +3515,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     int i;
 
     rt->in_free = true;
+    js_forget_self_held(rt);
     t2_forget(rt, false);
     js_free_rt(rt, rt->t2_lookups);
     rt->t2_lookups = NULL;
@@ -3369,6 +3577,7 @@ void JS_FreeRuntime(JSRuntime *rt)
 #endif
 
     assert(list_empty(&rt->gc_obj_list));
+    assert(rt->var_refs_held == 0);
 
     /* free the classes */
     for(i = 0; i < rt->class_count; i++) {
@@ -3613,6 +3822,29 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
     JS_FreeValue(ctx, old_val);
 }
 
+/// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
+static inline void js_tell_change(JSRuntime *rt, JSObject *p)
+{
+    if (unlikely(p->shape->is_watched))
+        t2_tell(rt, p);
+}
+
+/// The way for everybody who writes a value that an object has already. Who goes another way is in `tests/writers.tsv`, with the reason.
+static inline void js_write_value(JSContext *ctx, JSObject *p, JSProperty *pr, JSValue value)
+{
+    js_tell_change(ctx->rt, p);
+    set_value(ctx, (JSValue *)&pr->u.value, value);
+}
+
+/// The layout of an object for somebody who holds it, to see whether it changes, or makes other objects with it. A watched one belongs to its
+/// object alone, so the object is not watched any more.
+static inline JSShape *js_shape_to_share(JSRuntime *rt, JSObject *p)
+{
+    if (unlikely(p->shape->is_watched))
+        t2_let_go(rt, p);
+    return p->shape;
+}
+
 void JS_SetClassProto(JSContext *ctx, JSClassID class_id, JSValue obj)
 {
     assert(class_id < ctx->rt->class_count);
@@ -3726,6 +3958,8 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->regexp_proto_shape)
         mark_func(rt, &ctx->regexp_proto_shape->header);
+    if (ctx->promise_shape)
+        mark_func(rt, &ctx->promise_shape->header);
 }
 
 void JS_FreeContext(JSContext *ctx)
@@ -3812,6 +4046,7 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->promise_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
 
     list_del(&ctx->link);
@@ -6263,6 +6498,8 @@ static JSValue js_linearize_string_rope(JSContext *ctx, JSValueConst rope)
         ret = js_dup(r->left);
         return ret;
     }
+    if (JS_VALUE_GET_TAG(r->left) == JS_TAG_STRING && JS_VALUE_GET_STRING(r->left)->len == 0 && JS_VALUE_GET_TAG(r->right) == JS_TAG_STRING)
+        return js_dup(r->right);
     if (string_buffer_init2(ctx, b, r->len, r->is_wide_char))
         goto fail;
     if (string_buffer_concat_value(b, rope))
@@ -6548,6 +6785,7 @@ static int resize_shape_hash(JSRuntime *rt, int new_shape_hash_bits)
 static void js_shape_hash_link(JSRuntime *rt, JSShape *sh)
 {
     uint32_t h;
+    assert(!sh->is_watched);
     h = get_shape_hash(sh->hash, rt->shape_hash_bits);
     sh->shape_hash_next = rt->shape_hash[h];
     rt->shape_hash[h] = sh;
@@ -6653,6 +6891,7 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     sh->deleted_prop_count = 0;
     sh->room = 0;
     sh->answers_names = 0;
+    sh->is_watched = 0;
     sh->has_other_kinds = 0;
     sh->is_hashed = false;
     sh->prop_hash_seed = rt->prop_hash_seed;
@@ -6788,17 +7027,41 @@ static JSShape *js_dup_shape(JSShape *sh)
     return sh;
 }
 
+static struct JSCopiedShape *js_copied_shape(JSRuntime *rt, const JSShape *sh)
+{
+    return &rt->copied_shapes[(uint32_t)((uintptr_t)sh >> 4) * 0x9e3779b1u >> 26];
+}
+
+/// Takes out what is known of a shape that was a copy, before it goes or moves.
+static struct JSCopiedShape js_take_copied_shape(JSRuntime *rt, const JSShape *sh)
+{
+    struct JSCopiedShape *c = js_copied_shape(rt, sh), known = *c;
+
+    if (likely(known.shape != sh))
+        return (struct JSCopiedShape){ 0 };
+    c->shape = NULL;
+    return known;
+}
+
+/// What dies with the prototype of a layout is not counted as forgotten, however deep that goes: a body can hang there that nobody makes again.
 static void js_free_shape0(JSRuntime *rt, JSShape *sh)
 {
     uint32_t i;
     JSShapeProperty *pr;
+    bool forgets = rt->forgets;
 
     assert(JS_REF_COUNT(sh) == 0);
+    if (sh->prop_count >= JS_SHAPE_PROPERTIES_FOR_EACH)
+        js_take_copied_shape(rt, sh);
     js_shape_leave_links(sh);
     if (sh->is_hashed)
         js_shape_hash_unlink(rt, sh);
+    if (unlikely(forgets))
+        rt->forgotten += get_shape_size(sh->prop_hash_mask + 1, sh->prop_size);
     if (sh->proto != NULL) {
+        rt->forgets = false;
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+        rt->forgets = forgets;
     }
     pr = get_shape_prop(sh);
     for(i = 0; i < sh->prop_count; i++) {
@@ -6846,9 +7109,11 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     JSShapeProperty *pr;
     void *sh_alloc;
     intptr_t h;
+    struct JSCopiedShape copied;
 
     sh = *psh;
     js_shape_leave_links(sh);
+    copied = js_take_copied_shape(ctx->rt, sh);
     new_size = max_int(count, sh->prop_size * 3 / 2);
     /* Reallocate prop array first to avoid crash or size inconsistency
        in case of memory allocation failure */
@@ -6910,6 +7175,10 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
         JS_GC_IN_SET(sh) = 0;
         list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
     }
+    if (unlikely(copied.shape)) {
+        copied.shape = sh;
+        *js_copied_shape(ctx->rt, sh) = copied;
+    }
     *psh = sh;
     sh->prop_size = new_size;
     return 0;
@@ -6928,6 +7197,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     sh = p->shape;
     assert(!sh->is_hashed);
     js_shape_leave_links(sh);
+    js_take_copied_shape(ctx->rt, sh);
 
     new_size = max_int(JS_PROP_INITIAL_SIZE,
                        sh->prop_count - sh->deleted_prop_count);
@@ -7160,15 +7430,16 @@ static inline void js_init_object_head(JSObject *p, JSClassID class_id)
 }
 
 /// An object whose class and shape the caller knows, with the properties right behind it. It takes a count of `sh` of its own. `head` has the
-/// flags and the class. What its class keeps in `u` and its properties are for the caller, before anything else asks for memory.
-static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head)
+/// flags and the class, and `extra` bytes come behind the properties. What its class keeps in `u` and its properties are for the caller, before
+/// anything else asks for memory.
+static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head, size_t extra)
 {
     const size_t at = sizeof(JSGCObjectHeader);
-    size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15);
+    size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15) + extra;
     uint32_t word;
     JSObject *p;
 
-    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX);
+    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX && !sh->is_watched);
     JS_REF_COUNT_INC(sh);
     js_trigger_gc(ctx->rt, size);
     p = js_malloc(ctx, size);
@@ -7195,6 +7466,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     uint32_t prop_size = sh->prop_size;
     int i;
 
+    assert(!sh->is_watched);
     js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
     if (likely(prop_size <= JS_PROPS_INSIDE_MAX)) {
         p = js_malloc(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
@@ -7531,7 +7803,7 @@ static inline __attribute__((always_inline)) JSValue js_new_array_of_values(JSCo
         if (unlikely(!arr))
             goto exception;
     }
-    p = js_birth(ctx, ctx->array_shape, (JSObject){ .extensible = true, .is_exotic = true, .fast_array = true, .class_id = JS_CLASS_ARRAY });
+    p = js_birth(ctx, ctx->array_shape, (JSObject){ .extensible = true, .is_exotic = true, .fast_array = true, .class_id = JS_CLASS_ARRAY }, 0);
     if (unlikely(!p)) {
         js_free(ctx, arr);
         goto exception;
@@ -7566,7 +7838,7 @@ static inline __attribute__((always_inline)) JSValue js_new_object_of_values(JSC
 #endif
     if (unlikely(sh->prop_size > JS_PROPS_INSIDE_MAX))
         return JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, (JSProperty *)values);
-    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT });
+    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_OBJECT }, 0);
     if (unlikely(!p)) {
         for (int i = 0; i < count; i++)
             JS_FreeValue(ctx, values[i]);
@@ -7637,6 +7909,88 @@ static JSFunctionBytecode *JS_GetFunctionBytecode(JSValueConst val)
     if (!js_class_has_bytecode(p->class_id))
         return NULL;
     return p->u.func.function_bytecode;
+}
+
+/// The functions that run, as a program sees them, the innermost first. `code` is the bytecode of `function`, NULL for one that has none, and `pc`
+/// lies in it, behind the instruction that runs, or is NULL if nobody has said where the function is. `frame` is the frame that it runs in: more than
+/// one function can have the same. Whoever wants to know who has called, or from where, asks here and not a frame.
+typedef struct JSWalk {
+    JSStackFrame *frame;
+    JSValueConst function;
+    JSFunctionBytecode *code;
+    const uint8_t *pc;
+    bool is_constructor;
+    /// The number of the function in the listing of the frame. All but 0 stand in place of a call.
+    int part;
+} JSWalk;
+
+static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf);
+
+/// A function that stands in the listing of the frame, at the byte `position` of its own first listing.
+static void js_walk_to_part(JSWalk *walk, const JSFunctionBytecode *listing, int number, uint32_t position)
+{
+    const JSPart *part = &listing->parts->list[number];
+    walk->part = number;
+    walk->code = part->code;
+    walk->pc = part->code->byte_code_buf + position + 1;
+    walk->function = number ? walk->frame->var_buf[listing->var_count + part->function_at] : walk->frame->cur_func;
+    walk->is_constructor = !number && walk->frame->is_constructor;
+}
+
+/// The function of a frame that need not be on the stack, as that of an async function that waits. Without a frame the walk is at its end.
+static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
+{
+    *walk = (JSWalk){ .frame = frame, .function = JS_UNDEFINED };
+    if (!frame)
+        return;
+    walk->function = frame->cur_func;
+    walk->code = JS_GetFunctionBytecode(frame->cur_func);
+    walk->pc = walk->code ? frame->cur_pc : NULL;
+    walk->is_constructor = frame->is_constructor;
+    if (walk->pc) {
+        const JSFunctionBytecode *listing = js_code_of(frame);
+        uint32_t position;
+        if (listing->parts) {
+            int part = js_part_of(listing->parts, walk->pc - listing->byte_code_buf - 1, &position);
+            js_walk_to_part(walk, listing, part, position);
+        }
+    }
+}
+
+static JSWalk js_walk_begin(const JSRuntime *rt)
+{
+    JSWalk walk;
+    js_walk_to(&walk, rt->current_stack_frame);
+    return walk;
+}
+
+static void js_walk_next(JSWalk *walk)
+{
+    if (!walk->part) {
+        js_walk_to(walk, walk->frame->prev_frame);
+        return;
+    }
+    const JSFunctionBytecode *listing = js_code_of(walk->frame);
+    const JSPart *part = &listing->parts->list[walk->part];
+    js_walk_to_part(walk, listing, part->parent, part->call_at);
+}
+
+/// The instruction that runs, in bytes from the first one. Only for a function that has `code` and `pc`.
+static int js_walk_position(const JSWalk *walk) { return walk->pc - walk->code->byte_code_buf - 1; }
+
+/// The arguments of a function that has `code`, or its variables. Gives how many there are.
+static int js_walk_values(const JSWalk *walk, bool variables, const JSValue **values)
+{
+    const JSStackFrame *frame = walk->frame;
+    if (walk->part) {
+        const JSFunctionBytecode *listing = js_code_of(frame);
+        const JSPart *part = &listing->parts->list[walk->part];
+        int from = variables ? part->variables_at : part->function_at + 1, to = variables ? part->stack_at : part->variables_at;
+        *values = frame->var_buf + listing->var_count + from;
+        return to - from;
+    }
+    *values = variables ? frame->var_buf : frame->arg_buf;
+    return !*values ? 0 : variables ? walk->code->var_count : frame->arg_count;
 }
 
 static void js_method_set_home_object(JSContext *ctx, JSValue func_obj,
@@ -7913,15 +8267,28 @@ static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
     return pr->u.init.realm_and_id & 7;
 }
 
+/// Whether the value of a property is not made yet and the engine or its host will make it, so that it is one of theirs. One that waits for a function to
+/// be bound belongs to a script.
+static bool js_is_made_by_host(JSProperty *pr, int flags)
+{
+    return (flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) != JS_AUTOINIT_ID_BOUND;
+}
+
 static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
 {
-    JS_FreeContext(js_autoinit_get_realm(pr));
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, pr->u.init.opaque));
+    else
+        JS_FreeContext(js_autoinit_get_realm(pr));
 }
 
 static void js_autoinit_mark(JSRuntime *rt, JSProperty *pr,
                              JS_MarkFunc *mark_func)
 {
-    mark_func(rt, &js_autoinit_get_realm(pr)->header);
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND)
+        mark_func(rt, &((JSObject *)pr->u.init.opaque)->header);
+    else
+        mark_func(rt, &js_autoinit_get_realm(pr)->header);
 }
 
 typedef struct JSCClosureRecord {
@@ -8096,25 +8463,40 @@ static void js_release_coro(JSRuntime *rt, JSGCObjectHeader *coro)
     }
 }
 
-static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+/// Lets go of a count that the frame of an open variable holds. True if that was the last one, then the variable is gone.
+static inline bool js_frame_lets_go(JSRuntime *rt, JSVarRef *var_ref)
+{
+#ifndef NDEBUG
+    rt->var_refs_held--;
+#endif
+    assert(!var_ref->is_detached && !var_ref->is_coro);
+    if (JS_REF_COUNT_DEC(var_ref) > 0)
+        return false;
+    js_free_rt(rt, var_ref);
+    return true;
+}
+
+/// Nobody holds the variable any more. An open one belongs to a coroutine then, otherwise its frame would hold it.
+static no_inline void js_var_ref_dies(JSRuntime *rt, JSVarRef *var_ref)
+{
+    if (var_ref->is_detached) {
+        JS_FreeValueRT(rt, var_ref->value);
+    } else {
+        JSStackFrame *sf = var_ref->stack_frame;
+        assert(var_ref->is_coro && sf->var_refs[var_ref->var_ref_idx] == var_ref);
+        sf->var_refs[var_ref->var_ref_idx] = NULL;
+        js_release_coro(rt, sf->cur_gc_obj);
+    }
+    remove_gc_object(&var_ref->header);
+    js_free_rt(rt, var_ref);
+}
+
+static inline void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
 {
     if (var_ref) {
         assert(JS_REF_COUNT(var_ref) > 0);
-        if (JS_REF_COUNT_DEC(var_ref) == 0) {
-            if (var_ref->is_detached) {
-                JS_FreeValueRT(rt, var_ref->value);
-                remove_gc_object(&var_ref->header);
-            } else {
-                JSStackFrame *sf = var_ref->stack_frame;
-                assert(sf->var_refs[var_ref->var_ref_idx] == var_ref);
-                sf->var_refs[var_ref->var_ref_idx] = NULL;
-                if (var_ref->is_coro) {
-                    js_release_coro(rt, sf->cur_gc_obj);
-                    remove_gc_object(&var_ref->header);
-                }
-            }
-            js_free_rt(rt, var_ref);
-        }
+        if (JS_REF_COUNT_DEC(var_ref) == 0)
+            js_var_ref_dies(rt, var_ref);
     }
 }
 
@@ -8188,7 +8570,8 @@ static void js_bytecode_function_finalizer(JSRuntime *rt, JSValueConst val)
         if (var_refs) {
             for(i = 0; i < b->closure_var_count; i++)
                 free_var_ref(rt, var_refs[i]);
-            js_free_rt(rt, var_refs);
+            if (!p->var_refs_inside)
+                js_free_rt(rt, var_refs);
         }
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     }
@@ -8650,6 +9033,13 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
         {
             JSFunctionBytecode *b = (JSFunctionBytecode *)gp;
             int i;
+            if (b->parts) {
+                for (i = 1; i < b->parts->count; i++)
+                    mark_func(rt, &b->parts->list[i].code->header);
+                break;
+            }
+            if (b->second)
+                mark_func(rt, &b->second->header);
             for(i = 0; i < b->cpool_count; i++) {
                 JS_MarkValue(rt, b->cpool[i], mark_func);
             }
@@ -8928,7 +9318,10 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+    rt->forgotten = 0;
+    rt->forgets = true;
     js_drop_kept_shapes(rt);
+    rt->forgets = false;
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
@@ -8985,6 +9378,12 @@ static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *h
 
     memory_used_count = 0;
     js_func_size = sizeof(*b);
+    if (b->parts) {
+        hp->js_func_code_size += b->byte_code_len;
+        hp->js_func_size += js_func_size + b->cpool_count * sizeof(*b->cpool) + js_parts_size(b->parts);
+        hp->memory_used_count += 2;
+        return;
+    }
     if (b->vardefs) {
         js_func_size += (b->arg_count + b->var_count) * sizeof(*b->vardefs);
     }
@@ -9159,7 +9558,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 JSVarRef **var_refs = p->u.func.var_refs;
                 /* home_object: object will be accounted for in list scan */
                 if (var_refs) {
-                    s->memory_used_count++;
+                    s->memory_used_count += !p->var_refs_inside;
                     s->js_func_size += b->closure_var_count * sizeof(*var_refs);
                     for (i = 0; i < b->closure_var_count; i++) {
                         if (var_refs[i]) {
@@ -9626,6 +10025,7 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
         return NULL;
     text->ref_count = 1;
     text->len = len;
+    text->script = JS_ATOM_NULL;
     if (buf)
         memcpy(text->buf, buf, len);
     text->buf[len] = '\0';
@@ -9634,8 +10034,10 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
 
 static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
 {
-    if (text && --text->ref_count == 0)
+    if (text && --text->ref_count == 0) {
+        JS_FreeAtomRT(rt, text->script);
         js_free_rt(rt, text);
+    }
 }
 
 /// The position of an instruction. What comes before the first position of a function has that one, as in JavaScriptCore.
@@ -9839,7 +10241,8 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
                             JSValueConst filter_func, const char *filename,
                             int line_num, int col_num, int backtrace_flags)
 {
-    JSStackFrame *sf, *sf_start, *sf_next, *sf_async;
+    JSStackFrame *sf_async;
+    JSWalk walk, next;
     JSValue stack, prepare, saved_exception, saved_context, error_obj;
     DynBuf dbuf;
     const char *func_name_str;
@@ -9919,14 +10322,14 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     if (filename && (backtrace_flags & JS_BACKTRACE_FLAG_SINGLE_LEVEL))
         goto done;
 
-    sf_start = rt->current_stack_frame;
+    walk = js_walk_begin(rt);
 
     /* Find the frame we want to start from. Note that when a filter is used the filter
        function will be the first, but we also specify we want to skip the first one. */
     if (has_filter_func) {
-        for (sf = sf_start; sf != NULL && i < stack_trace_limit; sf = sf->prev_frame) {
-            if (js_same_value(ctx, sf->cur_func, filter_func)) {
-                sf_start = sf;
+        for (JSWalk at = walk; at.frame && i < stack_trace_limit; js_walk_next(&at)) {
+            if (js_same_value(ctx, at.function, filter_func)) {
+                walk = at;
                 break;
             }
         }
@@ -9936,16 +10339,17 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     // promise; don't run JS code here, it can change the promise graph
     sf_async = NULL;
     in_async = false;
-    for (sf = sf_start; sf != NULL && i < stack_trace_limit; sf = sf_next) {
+    for (; walk.frame && i < stack_trace_limit; walk = next) {
         is_async = in_async;
+        next = walk;
         if (in_async) {
-            sf_next = js_async_caller_frame(sf);
+            js_walk_to(&next, js_async_caller_frame(walk.frame));
         } else {
-            if (js_is_async_function_frame(sf))
-                sf_async = sf;
-            sf_next = sf->prev_frame;
-            if (!sf_next && sf_async) {
-                sf_next = js_async_caller_frame(sf_async);
+            if (js_is_async_function_frame(walk.frame))
+                sf_async = walk.frame;
+            js_walk_next(&next);
+            if (!next.frame && sf_async) {
+                js_walk_to(&next, js_async_caller_frame(sf_async));
                 in_async = true;
             }
         }
@@ -9955,20 +10359,14 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
             continue;
         }
 
-        p = JS_VALUE_GET_OBJ(sf->cur_func);
-        b = NULL;
-        backtrace_barrier = false;
-
-        if (js_class_has_bytecode(p->class_id)) {
-            b = p->u.func.function_bytecode;
-            backtrace_barrier = b->backtrace_barrier;
-        }
+        b = walk.code;
+        backtrace_barrier = b && b->backtrace_barrier;
 
         if (has_prepare) {
-            js_new_callsite_data(ctx, &csd[i], sf);
+            js_new_callsite_data(ctx, &csd[i], &walk);
         } else {
             /* func_name_str is UTF-8 encoded if needed */
-            func_name_str = get_func_name(ctx, sf->cur_func);
+            func_name_str = get_func_name(ctx, walk.function);
             if (!func_name_str || func_name_str[0] == '\0')
                 str1 = "<anonymous>";
             else
@@ -9977,13 +10375,11 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
             dbuf_putstr(&dbuf, str1);
             JS_FreeCString(ctx, func_name_str);
 
-            if (b && sf->cur_pc) {
+            if (b && walk.pc) {
                 const char *atom_str;
                 int line_num1, col_num1;
-                uint32_t pc;
 
-                pc = sf->cur_pc - b->byte_code_buf - 1;
-                line_num1 = find_line_num(ctx, b, pc, &col_num1);
+                line_num1 = find_line_num(ctx, b, js_walk_position(&walk), &col_num1);
                 atom_str = b->filename ? JS_AtomToCString(ctx, b->filename) : NULL;
                 dbuf_printf(&dbuf, " (%s", atom_str ? atom_str : "<null>");
                 JS_FreeCString(ctx, atom_str);
@@ -10354,11 +10750,28 @@ static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)
                                   JS_AtomGetStr(ctx, buf, sizeof(buf), name));
 }
 
+/// In a second listing the variable without a value can belong to a function that stands in place of its call. Names that function and its variable, and
+/// gives the realm that has called it: for such a one it is the realm of the listing. The instruction ends at `cur_pc` of the frame that runs.
+static no_inline JSContext *js_unborn_in_part(JSContext *ctx, JSFunctionBytecode **b, int *variable)
+{
+    const JSFunctionBytecode *listing = *b;
+    uint32_t position;
+    int number = js_part_of(listing->parts, ctx->rt->current_stack_frame->cur_pc - listing->byte_code_buf - 1, &position);
+
+    *b = listing->parts->list[number].code;
+    if (!number)
+        return ctx;
+    *variable -= listing->var_count + listing->parts->list[number].variables_at;
+    return listing->realm;
+}
+
 static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
                                                     JSFunctionBytecode *b,
                                                     int idx, bool is_ref)
 {
     JSAtom atom = JS_ATOM_NULL;
+    if (b->parts && !is_ref)
+        ctx = js_unborn_in_part(ctx, &b, &idx);
     if (is_ref) {
         atom = b->closure_var[idx].var_name;
     } else {
@@ -10442,9 +10855,17 @@ static void JS_ThrowInterrupted(JSContext *ctx)
     JS_SetUncatchableError(ctx, ctx->rt->current_exception);
 }
 
+static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { return ctx->interrupt_counter <= JS_INTERRUPT_NOW + JS_INTERRUPT_COUNTER_INIT; }
+
+static bool t2_is_only_watched(JSContext *ctx);
+static void t2_leave_watched_run(JSContext *ctx);
+
+/// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
 static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
+    if (rt->t2_watch)
+        t2_leave_watched_run(ctx);
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     if (rt->interrupt_handler) {
         if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
@@ -10455,10 +10876,16 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
     return 0;
 }
 
+/// The counter of interrupts is at its end. In a watched run it always is, and that says nothing.
+static no_inline __exception int js_counter_is_out(JSContext *ctx)
+{
+    return ctx->rt->t2_watch && t2_is_only_watched(ctx) ? 0 : __js_poll_interrupts(ctx);
+}
+
 static inline __exception int js_poll_interrupts(JSContext *ctx)
 {
     if (unlikely(--ctx->interrupt_counter <= 0)) {
-        return __js_poll_interrupts(ctx);
+        return js_counter_is_out(ctx);
     } else {
         return 0;
     }
@@ -10571,6 +10998,8 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
 
     if (unlikely(p->class_id == JS_CLASS_PROXY))
         return js_proxy_setPrototypeOf(ctx, obj, proto_val, throw_flag);
+    if (unlikely(p->is_bound_late) && js_make_all_bound(ctx, p))
+        return -1;
     sh = p->shape;
     if (sh->proto == proto)
         return true;
@@ -10976,6 +11405,158 @@ static JSAutoInitFunc *const js_autoinit_func_table[] = {
     js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
 };
 
+/// The shared layout that differs from `sh`, which is shared too, in the flags of one property. The caller gets a count. NULL without memory.
+static JSShape *js_shape_with_flags(JSContext *ctx, JSShape *sh, uint32_t idx, int flags)
+{
+    JSRuntime *rt = ctx->rt;
+    JSShapeProperty *prs = get_shape_prop(sh), *prs1;
+    uint32_t h = shape_initial_hash(sh->proto);
+    bool has_other_kinds = false;
+    JSShape *sh1;
+    int i;
+
+    assert(sh->is_hashed && !sh->deleted_prop_count);
+    for (i = 0; i < sh->prop_count; i++) {
+        int each = i == idx ? flags : prs[i].flags;
+        has_other_kinds |= (each & JS_PROP_TMASK) != 0;
+        h = shape_hash(rt, h, prs[i].atom, each);
+    }
+    for (sh1 = rt->shape_hash[get_shape_hash(h, rt->shape_hash_bits)]; sh1; sh1 = sh1->shape_hash_next) {
+        if (sh1->hash != h || sh1->proto != sh->proto || sh1->answers_names != sh->answers_names || sh1->room != sh->room
+            || sh1->prop_size != sh->prop_size || sh1->prop_count != sh->prop_count)
+            continue;
+        prs1 = get_shape_prop(sh1);
+        for (i = 0; i < sh->prop_count; i++)
+            if (prs1[i].atom != prs[i].atom || prs1[i].flags != (i == idx ? flags : prs[i].flags))
+                break;
+        if (i == sh->prop_count)
+            return js_dup_shape(sh1);
+    }
+    sh1 = js_clone_shape(ctx, sh);
+    if (!sh1)
+        return NULL;
+    get_shape_prop(sh1)[idx].flags = flags;
+    sh1->has_other_kinds = has_other_kinds;
+    sh1->hash = h;
+    sh1->is_hashed = true;
+    js_shape_hash_link(rt, sh1);
+    return sh1;
+}
+
+static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+/// Makes the bound function that a property waits for. It is made before anything changes: without memory the property goes on waiting.
+static int js_make_bound(JSContext *ctx, JSObject *p, uint32_t idx)
+{
+    JSObject *f = p->prop[idx].u.init.opaque;
+    JSValueConst object = JS_MKPTR(JS_TAG_OBJECT, p);
+    JSValue val = js_function_bind(f->u.func.function_bytecode->realm, JS_MKPTR(JS_TAG_OBJECT, f), 1, &object);
+    int flags = get_shape_prop(p->shape)[idx].flags & ~JS_PROP_TMASK;
+
+    if (JS_IsException(val))
+        return -1;
+    if (p->shape->is_hashed && !p->is_prototype) {
+        JSShape *sh = js_shape_with_flags(ctx, p->shape, idx, flags);
+        if (!sh)
+            goto fail;
+        js_free_shape(ctx->rt, p->shape);
+        p->shape = sh;
+    } else {
+        if (js_shape_prepare_update(ctx, p, NULL))
+            goto fail;
+        get_shape_prop(p->shape)[idx].flags = flags;
+    }
+    p->prop[idx].u.value = val;
+    JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, f));
+    return 0;
+fail:
+    JS_FreeValue(ctx, val);
+    return -1;
+}
+
+/// Whether a property waits for `f` to be bound, or for any function if `f` is NULL.
+static bool js_waits_for(JSObject *p, uint32_t idx, const JSObject *f)
+{
+    JSProperty *pr = &p->prop[idx];
+    return (get_shape_prop(p->shape)[idx].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND
+        && (!f || pr->u.init.opaque == f);
+}
+
+/// The name, the length or the prototype of `f` is about to change. `bind` has read them already, so what waits for `f` is made now. That is a
+/// walk over the whole heap. The last of JS_MOST_BOUND_WALKS makes all that waits for any function, and from then on nothing waits any more in this
+/// runtime: a program that names its functions after it has bound them pays for a few walks and not for one with each name.
+static no_inline __attribute__((cold)) int js_make_all_bound(JSContext *ctx, JSObject *f)
+{
+    JSRuntime *rt = ctx->rt;
+    struct list_head *el;
+    JSObject **found = NULL;
+    size_t count = 0, size = 0;
+    int ret = 0;
+    bool is_last = rt->bound_walks + 1 >= JS_MOST_BOUND_WALKS;
+    const JSObject *waited_for = is_last ? NULL : f;
+
+    if (rt->binds_at_once) {
+        f->is_bound_late = false;
+        return 0;
+    }
+    list_for_each(el, &rt->gc_obj_list) {
+        JSGCObjectHeader *h = list_entry(el, JSGCObjectHeader, link);
+        JSObject *p = (JSObject *)h;
+        if (JS_GC_TYPE(h) != JS_GC_OBJ_TYPE_JS_OBJECT || !p->shape->has_other_kinds)
+            continue;
+        for (int i = 0; i < p->shape->prop_count; i++) {
+            if (!js_waits_for(p, i, waited_for))
+                continue;
+            if (count == size) {
+                JSObject **more = js_realloc_rt(rt, found, sizeof(*found) * (size = size ? size * 2 : 16));
+                if (!more) {
+                    JS_ThrowOutOfMemory(ctx);
+                    ret = -1;
+                    goto done;
+                }
+                found = more;
+            }
+            JS_REF_COUNT_INC(p);
+            found[count++] = p;
+            break;
+        }
+    }
+    for (size_t k = 0; k < count && !ret; k++)
+        for (int i = 0; i < found[k]->shape->prop_count && !ret; i++)
+            if (js_waits_for(found[k], i, waited_for))
+                ret = js_make_bound(ctx, found[k], i);
+    if (!ret) {
+        f->is_bound_late = false;
+        rt->bound_walks++;
+        rt->binds_at_once = is_last;
+    }
+done:
+    for (size_t k = 0; k < count; k++)
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, found[k]));
+    js_free_rt(rt, found);
+    return ret;
+}
+
+/// Somebody asks for a function that waits to be bound. When that comes too often, its method does not wait any more: made later it costs more than made at
+/// once, and each object changes its layout with every one of them. That takes the longer the more properties there are, so with few of them half of those
+/// that wait may be asked for, and a quarter where layouts are not kept.
+static void js_count_asked(JSFunctionBytecode *b, int prop_count)
+{
+    if (b->bound_asked < UINT8_MAX)
+        b->bound_asked++;
+    if (b->bound_asked >= JS_MOST_BOUND_ASKED && b->bound_asked * (prop_count > JS_KEPT_SHAPE_PROPERTIES ? 4 : 2) >= b->bound_left)
+        b->is_bound_at_once = true;
+}
+
+/// Whether the name or the length of a function is a plain value that only a definition can change. Whoever defines it makes what waits for the
+/// function first (js_make_all_bound), a plain write asks nobody.
+static bool js_is_settled(JSObject *f, JSAtom atom)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, f, atom);
+    return prs && !(prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE));
+}
+
 /* warning: 'prs' is reallocated after it */
 static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
                                JSProperty *pr, JSShapeProperty *prs)
@@ -10985,6 +11566,10 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     JSAutoInitFunc *func;
     uint32_t idx = prs - get_shape_prop(p->shape);
 
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_BOUND) {
+        js_count_asked(((JSObject *)pr->u.init.opaque)->u.func.function_bytecode, p->shape->prop_count);
+        return js_make_bound(ctx, p, idx);
+    }
     if (js_shape_prepare_update(ctx, p, NULL))
         return -1;
     prs = &get_shape_prop(p->shape)[idx];
@@ -11009,6 +11594,7 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     val = func(realm, p, prop, pr->u.init.opaque);
     if (JS_IsException(val))
         return -1;
+    prs = &get_shape_prop(p->shape)[idx];
     js_autoinit_free(ctx->rt, pr);
     prs->flags &= ~JS_PROP_TMASK;
     pr->u.value = val;
@@ -11297,7 +11883,7 @@ static int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
         JS_FreeValue(ctx, val);
         return -1;
     }
-    set_value(ctx, &pr->u.value, val);
+    js_write_value(ctx, p, pr, val);
     return 0;
 }
 
@@ -12107,6 +12693,49 @@ static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_
             first->births.outgrown[i]++;
 }
 
+/// What is known of a shape that was a copy, as long as it has got only few names since.
+static struct JSCopiedShape js_known_copy(JSRuntime *rt, const JSShape *sh)
+{
+    struct JSCopiedShape c = *js_copied_shape(rt, sh);
+    return c.shape == sh && (uint32_t)(sh->prop_count - c.prop_count) <= (uint32_t)sh->prop_count / 16 ? c : (struct JSCopiedShape){ 0 };
+}
+
+/// Whether an object that would copy this shape for one more name goes on alone. Otherwise `next` gets what is known of the copy.
+static bool js_goes_alone(JSRuntime *rt, const JSShape *sh, bool copied, struct JSCopiedShape *next)
+{
+    struct JSCopiedShape *c = js_copied_shape(rt, sh);
+
+    *next = js_known_copy(rt, sh);
+    if (next->prop_count != sh->prop_count)
+        next->row = 0;
+    if (next->shape)
+        c->sharers = next->sharers = max_int(next->sharers, min_int(JS_REF_COUNT(sh), UINT16_MAX));
+    if ((copied || next->left) && next->rounds >= JS_COPIES_IN_A_ROW && sh->prop_count / JS_SHAPE_PROPERTIES_IN_ROUNDS >= next->sharers) {
+        c->row = 0;
+        if (++c->left >= c->sharers)
+            c->rounds = 0;
+        *next = (struct JSCopiedShape){ 0 };
+        return true;
+    }
+    next->row = min_int(next->row + 1, JS_COPIES_IN_A_ROW);
+    next->sharers = next->left = 0;
+    return false;
+}
+
+/// The only object of `sh` gets a name that leads to the shape of others. If `sh` was a copy, a round is over.
+static void js_copies_meet(JSRuntime *rt, const JSShape *sh, const JSShape *others)
+{
+    struct JSCopiedShape mine = js_known_copy(rt, sh), theirs = js_known_copy(rt, others);
+
+    if (!mine.shape)
+        return;
+    theirs.shape = others;
+    theirs.prop_count = others->prop_count;
+    theirs.rounds = min_int(mine.rounds + 1, JS_COPIES_IN_A_ROW);
+    theirs.sharers = theirs.left = 0;
+    *js_copied_shape(rt, others) = theirs;
+}
+
 /* Note: the property value is not initialized. Return NULL if memory
    error. */
 static JSProperty *add_property(JSContext *ctx,
@@ -12114,6 +12743,7 @@ static JSProperty *add_property(JSContext *ctx,
 {
     JSRuntime *rt = ctx->rt;
     JSShape *sh, *new_sh;
+    struct JSCopiedShape copy = { 0 };
 
     if (unlikely(p->is_prototype)) {
         js_check_std_array_iterator(ctx, p, prop);
@@ -12124,6 +12754,7 @@ static JSProperty *add_property(JSContext *ctx,
     }
     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
         t2_forget(rt, true);
+    js_tell_change(rt, p);
     sh = p->shape;
     if (sh->is_hashed) {
         JSShapeProperty *last;
@@ -12133,10 +12764,15 @@ static JSProperty *add_property(JSContext *ctx,
                                        last->atom == prop && last->flags == prop_flags)) {
         } else {
             new_sh = find_hashed_shape_prop(rt, sh, prop, prop_flags);
-            if (new_sh)
+            if (new_sh) {
+                if (sh->prop_count >= JS_SHAPE_PROPERTIES_FOR_EACH && JS_REF_COUNT(sh) == 1)
+                    js_copies_meet(rt, sh, new_sh);
                 js_shape_link(sh, new_sh);
+            }
         }
         if (new_sh) {
+            if (unlikely(p->shape_copies))
+                p->shape_copies = 0;
             /* matching shape found: use it */
             /*  the property array may need to be resized */
             if (new_sh->prop_size != sh->prop_size) {
@@ -12154,7 +12790,21 @@ static JSProperty *add_property(JSContext *ctx,
         } else {
             bool keeps = sh->prop_count < JS_KEPT_SHAPE_PROPERTIES && !p->is_prototype &&
                 js_shape_comes_again(rt, shape_hash(rt, sh->hash, prop, prop_flags));
-            if (keeps || JS_REF_COUNT(sh) != 1) {
+            bool counts = !keeps && JS_REF_COUNT(sh) != 1 && !rt->learns_step && sh->prop_count / JS_SHAPE_PROPERTIES_FOR_EACH >= JS_REF_COUNT(sh);
+            bool rounds = sh->prop_count >= JS_SHAPE_PROPERTIES_FOR_EACH && JS_REF_COUNT(sh) != 1 && !rt->learns_step && js_goes_alone(rt, sh, p->shape_copies != 0, &copy);
+            bool goes_alone = rounds || (counts && p->shape_copies == JS_COPIES_IN_A_ROW);
+            if (goes_alone)
+                copy.row = 0;
+            if (goes_alone)
+                p->shape_copies = 0;
+            else if (counts)
+                p->shape_copies = p->shape_copies == JS_COPIED_EARLIER ? 1 : p->shape_copies + 1;
+            else if (copy.row || p->shape_copies)
+                p->shape_copies = JS_COPIED_EARLIER;
+            if (goes_alone) {
+                if (js_shape_prepare_update(ctx, p, NULL))
+                    return NULL;
+            } else if (keeps || JS_REF_COUNT(sh) != 1) {
                 /* if the shape is shared, clone it */
                 new_sh = js_clone_shape(ctx, sh);
                 if (!new_sh)
@@ -12180,6 +12830,11 @@ static JSProperty *add_property(JSContext *ctx,
         return NULL;
     if (add_shape_property(ctx, &p->shape, p, prop, prop_flags))
         return NULL;
+    if (unlikely(copy.row)) {
+        copy.shape = p->shape;
+        copy.prop_count = p->shape->prop_count;
+        *js_copied_shape(rt, p->shape) = copy;
+    }
     return &p->prop[p->shape->prop_count - 1];
 }
 
@@ -12240,6 +12895,8 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
     uint32_t lpr_idx;
     intptr_t h, h1;
 
+    if (unlikely(p->is_bound_late) && (atom == JS_ATOM_name || atom == JS_ATOM_length) && js_make_all_bound(ctx, p))
+        return -1;
  redo:
     sh = p->shape;
     h1 = hash_atom(atom, sh->prop_hash_mask, sh->prop_hash_seed);
@@ -12630,7 +13287,7 @@ retry:
             /* fast case */
             if (unlikely(p1->is_prototype))
                 js_check_std_array_iterator(ctx, p1, prop);
-            set_value(ctx, &pr->u.value, val);
+            js_write_value(ctx, p1, pr, val);
             return true;
         } else if (prs->flags & JS_PROP_LENGTH) {
             assert(p->class_id == JS_CLASS_ARRAY);
@@ -13277,6 +13934,7 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
 
     if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
         t2_forget(ctx->rt, true);
+    js_tell_change(ctx->rt, p);
     sh = p->shape;
     if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
         if (JS_REF_COUNT(sh) != 1) {
@@ -13349,6 +14007,8 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
         return -1;
     }
     p = JS_VALUE_GET_OBJ(this_obj);
+    if (unlikely(p->is_bound_late) && (prop == JS_ATOM_name || prop == JS_ATOM_length) && js_make_all_bound(ctx, p))
+        return -1;
 
  redo_prop_update:
     prs = find_own_property(&pr, p, prop);
@@ -13525,8 +14185,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     if (flags & JS_PROP_HAS_VALUE) {
                         if (unlikely(p->is_prototype) && !js_same_value(ctx, pr->u.value, val))
                             js_check_std_array_iterator(ctx, p, prop);
-                        JS_FreeValue(ctx, pr->u.value);
-                        pr->u.value = js_dup(val);
+                        js_write_value(ctx, p, pr, js_dup(val));
                     }
                     if (flags & JS_PROP_HAS_WRITABLE) {
                         if (js_update_property_flags(ctx, p, &prs,
@@ -14078,7 +14737,7 @@ static inline int JS_SetGlobalVar(JSContext *ctx, JSAtom prop, JSValue val,
                 return JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, prop);
             }
         }
-        set_value(ctx, &pr->u.value, val);
+        js_write_value(ctx, p, pr, val);
         return 0;
     }
 
@@ -14088,7 +14747,7 @@ static inline int JS_SetGlobalVar(JSContext *ctx, JSAtom prop, JSValue val,
         if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                   JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
             /* fast path */
-            set_value(ctx, &pr->u.value, val);
+            js_write_value(ctx, p, pr, val);
             return 0;
         }
     }
@@ -19952,7 +20611,7 @@ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueCons
     if (prs) {
         if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
             return 1;
-        set_value(ctx, &pr->u.value, js_dup(value));
+        js_write_value(ctx, t, pr, js_dup(value));
         return 0;
     }
     if (js_chain_knows(t->shape->proto, atom))
@@ -19962,6 +20621,36 @@ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueCons
         return -1;
     pr->u.value = js_dup(value);
     return 0;
+}
+
+/// Puts the shape of an object into the table under the hash of its names, so that its copies can share it. If an equal one is there already the object
+/// takes that. Whoever has read `p->shape` before has to read it again.
+static void js_shape_comes_back(JSRuntime *rt, JSObject *p)
+{
+    JSShape *sh = p->shape, *other;
+    const JSShapeProperty *mine = get_shape_prop(sh);
+    uint32_t h = shape_initial_hash(sh->proto);
+    int i;
+
+    assert(!sh->is_hashed && !sh->is_watched && sh->deleted_prop_count == 0);
+    for (i = 0; i < sh->prop_count; i++)
+        h = shape_hash(rt, h, mine[i].atom, mine[i].flags);
+    for (other = rt->shape_hash[get_shape_hash(h, rt->shape_hash_bits)]; other; other = other->shape_hash_next) {
+        const JSShapeProperty *theirs = get_shape_prop(other);
+        if (other->hash != h || other->proto != sh->proto || other->answers_names != sh->answers_names || other->room != sh->room
+            || other->prop_size != sh->prop_size || other->prop_count != sh->prop_count)
+            continue;
+        for (i = 0; i < sh->prop_count && theirs[i].atom == mine[i].atom && theirs[i].flags == mine[i].flags; i++)
+            ;
+        if (i == sh->prop_count) {
+            p->shape = js_dup_shape(other);
+            js_free_shape(rt, sh);
+            return;
+        }
+    }
+    sh->hash = h;
+    sh->is_hashed = true;
+    js_shape_hash_link(rt, sh);
 }
 
 static __exception int JS_CopyDataProperties(JSContext *ctx,
@@ -20006,8 +20695,9 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             JSShapeProperty *prs = get_shape_prop(sh);
             JSRuntime *rt = ctx->rt;
             bool plain_order = true;
-            bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
-                              t->shape->proto == sh->proto && sh->is_hashed && count > 0);
+            bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 && !t->shape->is_watched &&
+                              t->shape->proto == sh->proto && count > 0 &&
+                              (sh->is_hashed || (count > JS_SHAPE_PROPERTIES_FOR_EACH && !sh->is_watched)));
             for (i = 0; i < count; i++) {
                 JSAtom atom = prs[i].atom;
                 if (atom == JS_ATOM_NULL) {
@@ -20037,6 +20727,10 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     if (js_chain_knows(sh->proto, prs[i].atom))
                         goto general;
                 if (exact_cwe) {
+                    if (unlikely(!sh->is_hashed)) {
+                        js_shape_comes_back(rt, p);
+                        sh = p->shape;
+                    }
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
                         if (unlikely(!new_prop))
@@ -20131,6 +20825,35 @@ static JSVarRef *js_create_var_ref(JSContext *ctx, bool is_gc_object)
     return var_ref;
 }
 
+/// The captured variable at `pvalue` in the frame, with a count for the caller.
+static inline JSVarRef *js_open_var_ref(JSContext *ctx, JSStackFrame *sf, int var_ref_idx, JSValue *pvalue)
+{
+    JSVarRef *var_ref = js_malloc(ctx, sizeof(JSVarRef));
+
+    if (!var_ref)
+        return NULL;
+    var_ref->is_detached = false;
+    var_ref->is_lexical = false;
+    var_ref->is_const = false;
+    var_ref->var_ref_idx = var_ref_idx;
+    var_ref->stack_frame = sf;
+    var_ref->pvalue = pvalue;
+    sf->var_refs[var_ref_idx] = var_ref;
+    // keep the coroutine alive while a closure references its local
+    var_ref->is_coro = (sf->cur_gc_obj != NULL);
+    if (sf->cur_gc_obj) {
+        JS_REF_COUNT(var_ref) = 1;
+        JS_REF_COUNT_INC(sf->cur_gc_obj);
+        add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+    } else {
+        JS_REF_COUNT(var_ref) = 2;
+#ifndef NDEBUG
+        ctx->rt->var_refs_held++;
+#endif
+    }
+    return var_ref;
+}
+
 static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
                              bool is_arg)
 {
@@ -20162,25 +20885,7 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
             return var_ref;
         }
 
-        /* create a new one */
-        var_ref = js_malloc(ctx, sizeof(JSVarRef));
-        if (!var_ref)
-            return NULL;
-        JS_REF_COUNT(var_ref) = 1;
-        var_ref->is_detached = false;
-        var_ref->is_lexical = false;
-        var_ref->is_const = false;
-        var_ref->var_ref_idx = var_ref_idx;
-        var_ref->stack_frame = sf;
-        sf->var_refs[var_ref_idx] = var_ref;
-        var_ref->pvalue = pvalue;
-        // keep the coroutine alive while a closure references its local
-        var_ref->is_coro = (sf->cur_gc_obj != NULL);
-        if (sf->cur_gc_obj) {
-            JS_REF_COUNT_INC(sf->cur_gc_obj);
-            add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
-        }
-        return var_ref;
+        return js_open_var_ref(ctx, sf, var_ref_idx, pvalue);
     } else {
         // not captured, e.g. from eval; copy the value
         var_ref = js_malloc(ctx, sizeof(JSVarRef));
@@ -20194,6 +20899,14 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
         add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
         return var_ref;
     }
+}
+
+/// Up to so many captured variables of a function stand in its own block, behind the two properties that it is born with.
+#define JS_VAR_REFS_INSIDE_MAX 40
+
+static inline JSVarRef **js_var_refs_inside(JSObject *p)
+{
+    return (JSVarRef **)((uint8_t *)p + JS_PROPS_AT + 2 * sizeof(JSProperty));
 }
 
 static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
@@ -20210,22 +20923,34 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
     p->u.func.home_object = NULL;
     p->u.func.var_refs = NULL;
     if (b->closure_var_count) {
-        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
-        if (!var_refs)
-            goto fail;
+        JSFunctionBytecode *outer = sf ? JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode : NULL;
+        if (p->var_refs_inside) {
+            var_refs = js_var_refs_inside(p);
+            memset(var_refs, 0, sizeof(var_refs[0]) * b->closure_var_count);
+        } else {
+            var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
+            if (!var_refs)
+                goto fail;
+        }
         p->u.func.var_refs = var_refs;
         for(i = 0; i < b->closure_var_count; i++) {
             JSClosureVar *cv = &b->closure_var[i];
             JSVarRef *var_ref;
             switch(cv->closure_type) {
             case JS_CLOSURE_LOCAL:
-                /* reuse the existing variable reference if it already exists */
-                var_ref = get_var_ref(ctx, sf, cv->var_idx, false);
+            case JS_CLOSURE_ARG: {
+                bool is_arg = cv->closure_type == JS_CLOSURE_ARG;
+                JSVarDef *vd = &outer->vardefs[is_arg ? cv->var_idx : outer->arg_count + cv->var_idx];
+                if (unlikely(!vd->is_captured)) {
+                    var_ref = get_var_ref(ctx, sf, cv->var_idx, is_arg);
+                } else if ((var_ref = sf->var_refs[vd->var_ref_idx])) {
+                    /* reuse the existing variable reference if it already exists */
+                    JS_REF_COUNT_INC(var_ref);
+                } else {
+                    var_ref = js_open_var_ref(ctx, sf, vd->var_ref_idx, is_arg ? &sf->arg_buf[cv->var_idx] : &sf->var_buf[cv->var_idx]);
+                }
                 break;
-            case JS_CLOSURE_ARG:
-                /* reuse the existing variable reference if it already exists */
-                var_ref = get_var_ref(ctx, sf, cv->var_idx, true);
-                break;
+            }
             case JS_CLOSURE_REF:
             case JS_CLOSURE_GLOBAL_REF:
                 var_ref = cur_var_refs[cv->var_idx];
@@ -20285,19 +21010,20 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
     if (name_atom == JS_ATOM_NULL)
         name_atom = JS_ATOM_empty_string;
     if (likely(b->func_kind == JS_FUNC_NORMAL && ctx->function_shape)) {
-        JSProperty props[2];
-        props[0].u.value = js_int32(b->defined_arg_count);
-        props[1].u.value = JS_AtomToString(ctx, name_atom);
-        if (unlikely(JS_IsException(props[1].u.value))) {
+        bool is_inside = b->closure_var_count <= JS_VAR_REFS_INSIDE_MAX && ctx->function_shape->prop_size == 2;
+        JSValue name = JS_AtomToString(ctx, name_atom);
+        JSObject *p = NULL;
+        if (likely(!JS_IsException(name)))
+            p = js_birth(ctx, ctx->function_shape, (JSObject){ .extensible = true, .var_refs_inside = is_inside, .class_id = JS_CLASS_BYTECODE_FUNCTION },
+                         is_inside ? b->closure_var_count * sizeof(JSVarRef *) : 0);
+        if (unlikely(!p)) {
+            JS_FreeValue(ctx, name);
             JS_FreeValue(ctx, bfunc);
             return JS_EXCEPTION;
         }
-        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape),
-                                         JS_CLASS_BYTECODE_FUNCTION, props);
-        if (unlikely(JS_IsException(func_obj))) {
-            JS_FreeValue(ctx, bfunc);
-            return JS_EXCEPTION;
-        }
+        js_props_inside(p)[0].u.value = js_int32(b->defined_arg_count);
+        js_props_inside(p)[1].u.value = name;
+        func_obj = JS_MKPTR(JS_TAG_OBJECT, p);
         func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf);
         if (unlikely(JS_IsException(func_obj)))
             goto fail;
@@ -20443,11 +21169,14 @@ static int js_op_define_class(JSContext *ctx, JSValue *sp,
     return -1;
 }
 
-static void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+/// The frame leaves a captured variable behind: it takes its value along if somebody still holds it.
+static inline void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
 {
     JSGCObjectHeader *coro;
     // closing a var_ref can free the coroutine and re-enter close_var_refs()
     if (var_ref->is_detached)
+        return;
+    if (!var_ref->is_coro && js_frame_lets_go(rt, var_ref))
         return;
     // before |value| overwrites |stack_frame|, they share a union
     coro = var_ref->is_coro ? var_ref->stack_frame->cur_gc_obj : NULL;
@@ -20469,9 +21198,21 @@ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
 
     for (i = 0; i < sf->var_ref_count; i++) {
         var_ref = sf->var_refs[i];
-        if (var_ref)
+        if (var_ref) {
+            if (!sf->cur_gc_obj)
+                sf->var_refs[i] = NULL;
             close_var_ref(rt, var_ref);
+        }
     }
+}
+
+/// A frame that ends without close_var_refs() would keep the counts of its captured variables for ever.
+static inline void js_assert_var_refs_closed(const JSStackFrame *sf)
+{
+#ifndef NDEBUG
+    for (int i = 0; i < sf->var_ref_count; i++)
+        assert(!sf->var_refs[i]);
+#endif
 }
 
 static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
@@ -20500,10 +21241,12 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 #define T2_ROOM 0
 #define T2_LOOPS_BEFORE 0
 enum { T2_THROWN = 1 };
-typedef struct T2Code { const char *start; bool uses_arguments; bool small_frame; } T2Code;
+typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+static void t2_tell(JSRuntime *rt, JSObject *p) {}
+static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
@@ -20514,7 +21257,17 @@ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entere
 static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
 static void t2_free_code(JSRuntime *rt, T2Code *code) {}
 static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
+static bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps) { return true; }
+static bool t2_is_only_watched(JSContext *ctx) { return false; }
+static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s) {}
+static void t2_leave_watched_run(JSContext *ctx) {}
 #endif
+
+/// The listing that the frame of a function with bytecode stands in.
+static inline JSFunctionBytecode *js_code_of(const JSStackFrame *sf)
+{
+    return sf->t2_code ? sf->t2_code->b : JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+}
 
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
@@ -20692,6 +21445,8 @@ typedef enum {
     OP_SPECIAL_OBJECT_VAR_OBJECT,
     OP_SPECIAL_OBJECT_IMPORT_META,
     OP_SPECIAL_OBJECT_NULL_PROTO,
+    /// Makes nothing: the fields of `this` are set, and functions among them may hold it.
+    OP_SPECIAL_OBJECT_HOLDS_SELF,
 } OPSpecialObjectEnum;
 
 #define FUNC_RET_AWAIT      0
@@ -20710,7 +21465,7 @@ static bool needs_backtrace(JSValue exc)
 }
 
 #define js_poll_jump(ctx, sf, pc) \
-    (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, __js_poll_interrupts(ctx)))
+    (unlikely(--(ctx)->interrupt_counter <= 0) && ((sf)->cur_pc = (uint8_t *)(pc) + 1, js_counter_is_out(ctx)))
 
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
@@ -20745,11 +21500,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define DEF(id, size, n_pop, n_push, f) && case_OP_ ## id,
 #define def(id, size, n_pop, n_push, f)
 #include "quickjs-opcode.h"
-        [ OP_COUNT ... 255 ] = &&case_default
     };
 #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
 #define CASE(op)        case_ ## op
-#define DEFAULT         case_default
 #define BREAK           SWITCH(pc)
 #endif
 
@@ -20760,7 +21513,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             sf = JS_VALUE_GET_PTR(func_obj);
             func_obj = sf->cur_func;
             p = JS_VALUE_GET_OBJ(func_obj);
-            b = p->u.func.function_bytecode;
+            b = js_code_of(sf);
             ctx = b->realm;
             var_refs = p->u.func.var_refs;
             local_buf = arg_buf = sf->arg_buf;
@@ -20779,7 +21532,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             /* the stack frame is already allocated */
             sf = &s->frame;
             p = JS_VALUE_GET_OBJ(sf->cur_func);
-            b = p->u.func.function_bytecode;
+            b = js_code_of(sf);
             ctx = b->realm;
             var_refs = p->u.func.var_refs;
             local_buf = arg_buf = sf->arg_buf;
@@ -20867,6 +21620,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         sf->var_refs[i] = NULL;
     /* ordinary C-stack frame: not owned by a coroutine GC object */
     sf->cur_gc_obj = NULL;
+    sf->t2_code = NULL;
     sp = stack_buf;
     pc = b->byte_code_buf;
     /* sf->cur_pc must we set to pc before any recursive calls to JS_CallInternal. */
@@ -20886,16 +21640,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
         t2_translate(ctx, b);
  enter:
-    if (T2_IS_BUILT && b->t2 && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
-        const void *code = t2_entry(b->t2, pc - b->byte_code_buf);
+    if (T2_IS_BUILT && b->t2_own && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
+        const void *code = t2_entry(b->t2_own, pc - b->byte_code_buf);
         if (code) {
+            sf->t2_code = b->t2_own;
             sf->closure_refs = var_refs;
             sf->t2_this = this_obj;
             sf->t2_new_target = new_target;
             sf->t2_argc = argc;
             sf->t2_argv = argv;
             sf->t2_caller = caller_ctx;
-            ret_val = t2_go(b->t2, code, var_buf - b->arg_count, ctx, sf);
+            ret_val = t2_go(b->t2_own, code, var_buf - b->arg_count, ctx, sf);
             if (likely(!JS_IsException(ret_val))) {
                 if (b->func_kind != JS_FUNC_NORMAL) {
                     rt->current_stack_frame = sf->prev_frame;
@@ -21086,6 +21841,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     *sp++ = js_import_meta(ctx);
                     if (unlikely(JS_IsException(sp[-1])))
                         goto exception;
+                    break;
+                case OP_SPECIAL_OBJECT_HOLDS_SELF:
+                    js_watch_self_held(ctx, this_obj);
+                    *sp++ = JS_UNDEFINED;
                     break;
                 case OP_SPECIAL_OBJECT_NULL_PROTO:
                     *sp++ = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_OBJECT);
@@ -21352,6 +22111,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         CASE(OP_field_name):
             pc += 4;
             BREAK;
+        CASE(OP_inlined): {
+            JSValue *top = sp;
+            bool jumps = false, runs;
+            sf->cur_pc = pc;
+            runs = rt->run_kind(ctx, sf, &top, pc, &jumps);
+            sp = top;
+            if (unlikely(!runs))
+                goto exception;
+            pc += jumps ? 1 + get_i32(pc + 1) : 7;
+            BREAK;
+        }
 
         CASE(OP_apply):
             {
@@ -21848,6 +22618,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 idx = get_u16(pc);
                 pc += 2;
                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
+                    sf->cur_pc = pc;
                     JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
                                                          false);
                     goto exception;
@@ -21862,6 +22633,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 idx = get_u16(pc);
                 pc += 2;
                 if (unlikely(JS_IsUninitialized(var_buf[idx]))) {
+                    sf->cur_pc = pc;
                     JS_ThrowReferenceErrorUninitialized2(caller_ctx, b, idx,
                                                          false);
                     goto exception;
@@ -22501,7 +23273,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         /* fast path */
                         if (unlikely(p->is_prototype))
                             js_check_std_array_iterator(ctx, p, atom);
-                        set_value(ctx, &pr->u.value, sp[-1]);
+                        js_write_value(ctx, p, pr, sp[-1]);
                     } else {
                         goto put_field_slow_path;
                     }
@@ -23768,7 +24540,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             sp[-1] = JS_FALSE;
             BREAK;
         CASE(OP_invalid):
+#if !DIRECT_DISPATCH
         DEFAULT:
+#endif
             JS_ThrowInternalError(ctx, "invalid opcode: pc=%u opcode=0x%02x",
                                   (int)(pc - b->byte_code_buf - 1), opcode);
             goto exception;
@@ -23822,6 +24596,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         if (unlikely(sf->var_ref_count != 0)) {
             /* variable references reference the stack: must close them */
             close_var_refs(rt, sf);
+            js_assert_var_refs_closed(sf);
         }
         /* free the local variables and stack */
         for(pval = local_buf; pval < sp; pval++) {
@@ -23832,11 +24607,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     return ret_val;
 }
 
-/// The interpreter holds nothing that it runs: whoever calls it from C comes here.
+/// The interpreter holds nothing that it runs: whoever calls it from C comes here. An object whose class can be called, as a function of the
+/// host, needs no interpreter: it would only ask for an interrupt and go to the class.
 static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj, int argc, JSValueConst *argv)
 {
-    JSValue held = js_dup(func_obj);
-    JSValue ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    JSValue held = js_dup(func_obj), ret;
+    JSClassCall *call = NULL;
+    if (JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func_obj)->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        call = ctx->rt->class_array[JS_VALUE_GET_OBJ(func_obj)->class_id].call;
+    if (likely(call != NULL) && likely(--ctx->interrupt_counter > 0))
+        ret = call(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    else
+        ret = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
     JS_FreeValue(ctx, held);
     return ret;
 }
@@ -24047,13 +24829,14 @@ static JSValue JS_InvokeFree(JSContext *ctx, JSValue this_val, JSAtom atom,
 }
 
 /* JSAsyncFunctionState (used by generator and async functions) */
+/// The frame stays with the listing that it is made for, the second one if there is one by now, however often the function waits.
 static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
                                        JSValueConst func_obj,
                                        JSValueConst this_obj,
                                        int argc, JSValueConst *argv)
 {
     JSObject *p;
-    JSFunctionBytecode *b;
+    JSFunctionBytecode *b, *listing;
     JSStackFrame *sf;
     int local_count, i, arg_buf_len, n;
     size_t alloc_size;
@@ -24063,11 +24846,11 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
     b = p->u.func.function_bytecode;
     sf->is_strict_mode = b->is_strict_mode;
     sf->is_constructor = false;
-    sf->cur_pc = b->byte_code_buf;
     if (T2_IS_BUILT && b->t2 && !b->t2->uses_arguments)
         argc = min_int(argc, b->arg_count);
     arg_buf_len = max_int(b->arg_count, argc);
-    local_count = arg_buf_len + b->var_count + b->stack_size + T2_ROOM;
+    listing = T2_IS_BUILT && b->second && arg_buf_len == b->arg_count ? b->second : b;
+    local_count = arg_buf_len + b->var_count + listing->stack_size + T2_ROOM;
     alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
         sizeof(JSVarRef *) * b->var_ref_count;
     sf->arg_buf = js_malloc(ctx, alloc_size);
@@ -24081,10 +24864,12 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
     sf->cur_sp = sf->var_buf + b->var_count;
     /* set by the caller once the owning coroutine GC object exists */
     sf->cur_gc_obj = NULL;
+    sf->cur_pc = listing->byte_code_buf;
+    sf->t2_code = listing == b ? NULL : listing->t2_own;
     s->throw_flag = false;
     s->is_ready = false;
     s->t2_near = 0;
-    sf->var_refs = (JSVarRef **)(sf->cur_sp + b->stack_size + T2_ROOM);
+    sf->var_refs = (JSVarRef **)(sf->cur_sp + listing->stack_size + T2_ROOM);
     sf->var_ref_count = b->var_ref_count;
     for(i = 0; i < b->var_ref_count; i++)
         sf->var_refs[i] = NULL;
@@ -24114,6 +24899,10 @@ static void async_func_set_gc_obj(JSRuntime *rt, JSAsyncFunctionState *s,
     for(i = 0; i < sf->var_ref_count; i++) {
         JSVarRef *var_ref = sf->var_refs[i];
         if (var_ref && !var_ref->is_coro) {
+            sf->var_refs[i] = NULL;
+            if (js_frame_lets_go(rt, var_ref))
+                continue;
+            sf->var_refs[i] = var_ref;
             var_ref->is_coro = true;
             JS_REF_COUNT_INC(gc_obj);
             add_gc_object(rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
@@ -24173,11 +24962,12 @@ static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext 
     if (T2_IS_BUILT && !s->throw_flag) {
         JSStackFrame *sf = &s->frame;
         JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
-        JSFunctionBytecode *b = p->u.func.function_bytecode;
-        if (b->t2 && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
+        JSFunctionBytecode *b = js_code_of(sf);
+        T2Code *own = b->t2_own;
+        if (own && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
             uint32_t offset = sf->cur_pc - b->byte_code_buf;
-            const void *code = offset == 0 ? (const void *)b->t2->start : t2_entry_near(b->t2, offset, &s->t2_near);
-            if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0)) {
+            const void *code = offset == 0 ? (const void *)own->start : t2_entry_near(own, offset, &s->t2_near);
+            if (likely(code != NULL) && (likely(--ctx->interrupt_counter > 0) || (ctx->rt->t2_watch && t2_is_only_watched(ctx)))) {
                 JSRuntime *rt = ctx->rt;
                 JSValue ret_val;
                 sf->cur_sp = NULL;
@@ -24192,7 +24982,9 @@ static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext 
                     sf->t2_argv = vc(sf->arg_buf);
                 }
                 sf->t2_caller = ctx;
-                ret_val = t2_go(b->t2, code, sf->var_buf - b->arg_count, b->realm, sf);
+                sf->t2_code = own;
+                ret_val = t2_go(own, code, sf->var_buf - b->arg_count, b->realm, sf);
+                t2_watch_no_more(rt, s);
                 if (likely(!JS_IsException(ret_val))) {
                     rt->current_stack_frame = sf->prev_frame;
                     return ret_val;
@@ -25603,21 +26395,17 @@ static bool js_find_source_range(JSFunctionBytecode *b, uint32_t pc,
 
 static bool js_find_throw_site(JSContext *ctx, JSThrowSite *site)
 {
-    JSStackFrame *sf;
     JSFunctionBytecode *b;
     uint32_t pc, pos, size;
 
     memset(site, 0, sizeof(*site));
-    b = NULL;
-    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
-        b = JS_GetFunctionBytecode(sf->cur_func);
-        if (b)
-            break;
+    JSWalk walk = js_walk_begin(ctx->rt);
+    for (; walk.frame && !walk.code; js_walk_next(&walk))
         site->in_function = true;
-    }
-    if (!b || !sf->cur_pc)
+    b = walk.code;
+    if (!b || !walk.pc)
         return false;
-    pc = sf->cur_pc - b->byte_code_buf - 1;
+    pc = js_walk_position(&walk);
     if (pc >= b->byte_code_len)
         return false;
     site->b = b;
@@ -29982,11 +30770,27 @@ static __exception int emit_class_init_start(JSParseState *s,
     return 0;
 }
 
+/// Whether an initializer of a class makes or calls a function, so that a field may be one that holds the object.
+static bool js_fields_may_hold_self(const JSFunctionDef *fd)
+{
+    const uint8_t *code = fd->byte_code.buf;
+
+    for (size_t at = 0; at < fd->byte_code.size; at += opcode_info[code[at]].size)
+        if (code[at] == OP_fclosure || code[at] == OP_call || code[at] == OP_call_method || code[at] == OP_apply)
+            return true;
+    return false;
+}
+
 static void emit_class_init_end(JSParseState *s, ClassFieldsDef *cf)
 {
     int cpool_idx;
 
     s->cur_func = cf->fields_init_fd;
+    if (!cf->is_static && js_fields_may_hold_self(cf->fields_init_fd)) {
+        emit_op(s, OP_special_object);
+        emit_u8(s, OP_SPECIAL_OBJECT_HOLDS_SELF);
+        emit_op(s, OP_drop);
+    }
     emit_op(s, OP_return_undef);
     s->cur_func = s->cur_func->parent;
 
@@ -36967,29 +37771,36 @@ static int js_link_module(JSContext *ctx, JSModuleDef *m)
 
 /* return JS_ATOM_NULL if the name cannot be found. Only works with
    not striped bytecode functions. */
+/// The script or module that a function belongs to. The code of `eval` and `new Function` belongs to the one that made it.
+static JSAtom js_script_of(const JSFunctionBytecode *b)
+{
+    return b->text && b->text->script != JS_ATOM_NULL ? b->text->script : b->filename;
+}
+
+/// The script or module whose code runs. JS_ATOM_NULL if there is none: a timer calls `eval` itself, or code of the host does. Only a function that has called another one can
+/// have left.
+static inline JSAtom js_running_script(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+
+    bool has_called = false;
+    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk), has_called = true) {
+        if (!walk.code)
+            continue;
+        int role = rt->role_of_frame ? rt->role_of_frame(&walk) : walk.code->is_builtin ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+        if (role == JS_FRAME_HAS_LEFT && has_called)
+            continue;
+        return role == JS_FRAME_OF_HOST ? JS_ATOM_NULL : JS_DupAtom(ctx, js_script_of(walk.code));
+    }
+    return JS_ATOM_NULL;
+}
+
 JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
 {
-    JSStackFrame *sf;
-    JSFunctionBytecode *b;
-    JSObject *p;
-    /* XXX: currently we just use the filename of the englobing
-       function. It does not work for eval(). Need to add a
-       ScriptOrModule info in JSFunctionBytecode */
-    sf = ctx->rt->current_stack_frame;
-    if (!sf)
-        return JS_ATOM_NULL;
-    while (n_stack_levels-- > 0) {
-        sf = sf->prev_frame;
-        if (!sf)
-            return JS_ATOM_NULL;
-    }
-    if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
-        return JS_ATOM_NULL;
-    p = JS_VALUE_GET_OBJ(sf->cur_func);
-    if (!js_class_has_bytecode(p->class_id))
-        return JS_ATOM_NULL;
-    b = p->u.func.function_bytecode;
-    return JS_DupAtom(ctx, b->filename);
+    JSWalk walk = js_walk_begin(ctx->rt);
+    while (walk.frame && n_stack_levels-- > 0)
+        js_walk_next(&walk);
+    return walk.code ? JS_DupAtom(ctx, js_script_of(walk.code)) : JS_ATOM_NULL;
 }
 
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
@@ -37019,7 +37830,7 @@ static JSValue js_import_meta(JSContext *ctx)
     JSValue meta;
 
     if (rt->import_meta) {
-        meta = rt->import_meta(ctx, rt->current_stack_frame->cur_func,
+        meta = rt->import_meta(ctx, js_walk_begin(rt).function,
                                false, rt->import_meta_opaque);
         if (!JS_IsUndefined(meta))
             return meta;
@@ -37300,7 +38111,7 @@ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
     args[5] = js_int32(phase);
 
     if (ctx->rt->import_call) {
-        if (ctx->rt->import_call(ctx, ctx->rt->current_stack_frame->cur_func,
+        if (ctx->rt->import_call(ctx, js_walk_begin(ctx->rt).function,
                                  basename_val, specifier_str, attributes, phase,
                                  vc(resolving_funcs),
                                  ctx->rt->import_call_opaque) < 0)
@@ -42839,7 +43650,7 @@ static __exception int compute_stack_size(JSContext *ctx,
         stack_len = s->stack_level_tab[pos];
         catch_pos = s->catch_pos_tab[pos];
         op = bc_buf[pos];
-        if (op == 0 || op >= OP_COUNT) {
+        if (op == 0 || op == OP_inlined || op >= OP_COUNT) {
             JS_ThrowInternalError(ctx, "invalid opcode (op=%d, pc=%d)", op, pos);
             goto fail;
         }
@@ -43212,7 +44023,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     if (!b->pc2line_buf)
         b->pc2line_buf = fd->pc2line.buf;
     b->pc2line_len = fd->pc2line_len;
-    b->ranges_len = fd->pc2line.size - fd->pc2line_len;
+    b->ranges_len = min_int(fd->pc2line.size - fd->pc2line_len, JS_MOST_RANGES);
     b->text = fd->text;
     b->source = fd->source;
     b->source_len = fd->source_len;
@@ -43266,9 +44077,18 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
-    if (T2_IS_BUILT && b->t2)
-        t2_free_code(rt, b->t2);
+    if (T2_IS_BUILT && b->t2_own)
+        t2_free_code(rt, b->t2_own);
     int i;
+
+    if (b->parts) {
+        for (i = 1; i < b->parts->count; i++)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->parts->list[i].code));
+        js_free_rt(rt, b->parts);
+        goto done;
+    }
+    if (b->second)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->second));
 
     if (b->byte_code_buf)
         free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
@@ -43296,6 +44116,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     else
         js_free_source_text(rt, b->text);
 
+done:
     remove_gc_object(&b->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
         list_add_tail(&b->header.link, &rt->gc_zero_ref_count_list);
@@ -44344,6 +45165,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     fd = js_new_program_def(s);
     if (!fd)
         goto fail1;
+    if (flags & JS_EVAL_FLAG_OF_SCRIPT)
+        fd->text->script = js_running_script(ctx);
     fd->eval_type = eval_type;
     fd->has_this_binding = (eval_type != JS_EVAL_TYPE_DIRECT);
     fd->backtrace_barrier = ((flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0);
@@ -44485,7 +45308,7 @@ static JSValue js_eval_string(JSContext *ctx, JSValueConst this_obj,
     str = JS_ToCStringLen(ctx, &len, val);
     if (!str)
         return JS_EXCEPTION;
-    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags, scope_idx);
+    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags | JS_EVAL_FLAG_OF_SCRIPT, scope_idx);
     JS_FreeCString(ctx, str);
     return ret;
 }
@@ -44725,7 +45548,7 @@ typedef enum BCTagEnum {
     BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
-#define BC_VERSION 34
+#define BC_VERSION 36
 
 typedef struct BCWriterState {
     JSContext *ctx;
@@ -46061,7 +46884,7 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
         b->pc2line_buf = buf;
         if (bc_get_buf(s, buf + b->pc2line_len, len))
             return -1;
-        b->ranges_len = len;
+        b->ranges_len = min_int(len, JS_MOST_RANGES);
     }
     return 0;
 }
@@ -54502,7 +55325,10 @@ static JSValue js_string_match(JSContext *ctx, JSValueConst this_val,
             goto fail;
         args[args_len++] = str;
     }
-    rx = JS_CallConstructor(ctx, ctx->regexp_ctor, args_len, args);
+    if (JS_IsNull(ctx->regexp_ctor))
+        rx = JS_ThrowTypeError(ctx, "RegExp was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=g:RegExp");
+    else
+        rx = JS_CallConstructor(ctx, ctx->regexp_ctor, args_len, args);
     JS_FreeValue(ctx, str);
     if (JS_IsException(rx)) {
     fail:
@@ -54625,16 +55451,24 @@ exception:
 static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
 static bool js_regexp_has_plain_match(JSObject *p);
 
+static JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll);
+
 static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv,
                                  int is_replaceAll)
 {
     if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
+        && JS_VALUE_GET_OBJ(argv[0])->class_id == JS_CLASS_REGEXP
         && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING && (!is_replaceAll || js_regexp_has_plain_match(JS_VALUE_GET_OBJ(argv[0])))) {
         JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
         if (!JS_IsUninitialized(replaced))
             return replaced;
     }
+    return js_string_replace_usual(ctx, this_val, argc, argv, is_replaceAll);
+}
+
+static no_inline JSValue js_string_replace_usual(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_replaceAll)
+{
     // replace(rx, rep)
     JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
     JSValueConst args[6];
@@ -56339,7 +57173,7 @@ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
         goto fail;
     }
     prop.u.value = js_int32(0); // lastIndex
-    if (ctx->regexp_shape && JS_IsUndefined(ctor)) {
+    if (ctx->regexp_shape && (JS_IsUndefined(ctor) || (JS_IsObject(ctor) && JS_VALUE_GET_PTR(ctor) == JS_VALUE_GET_PTR(ctx->regexp_ctor)))) {
         obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->regexp_shape),
                                     JS_CLASS_REGEXP, &prop);
         if (JS_IsException(obj))
@@ -57143,6 +57977,7 @@ static JSValue JS_RegExpExec(JSContext *ctx, JSValueConst r, JSValueConst s)
 
 enum { REGEXP_NOWHERE = -1, REGEXP_THROWN = -2, REGEXP_ASK = -3 };
 static int js_regexp_place(JSContext *ctx, JSValueConst rx, JSValueConst text, bool from_start);
+static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text);
 
 static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv)
@@ -57199,6 +58034,12 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(S))
         goto exception;
 
+    A = js_regexp_match_plain(ctx, rx, S);
+    if (!JS_IsUninitialized(A)) {
+        JS_FreeValue(ctx, S);
+        return A;
+    }
+    A = JS_UNDEFINED;
     flags = JS_GetProperty(ctx, rx, JS_ATOM_flags);
     if (JS_IsException(flags))
         goto exception;
@@ -57516,15 +58357,17 @@ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
 static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
                                         int argc, JSValueConst *argv);
 
-/// What `replace` reads of `RegExp.prototype`: two methods, the getter of `flags` and the eight getters which that one asks.
+/// What a method that reads `flags` and matches reads of `RegExp.prototype`: `exec`, the getter of `flags` and the eight getters which that one
+/// asks. The last one is only for `replace`, which answers before it has been looked up, and may be missing: it is made when somebody first asks for it.
 static const struct { JSAtom name; int flag; } js_regexp_asked[] = {
-    { JS_ATOM_Symbol_replace, 0 }, { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
+    { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
     { JS_ATOM_hasIndices, LRE_FLAG_INDICES }, { JS_ATOM_global, LRE_FLAG_GLOBAL }, { JS_ATOM_ignoreCase, LRE_FLAG_IGNORECASE },
     { JS_ATOM_multiline, LRE_FLAG_MULTILINE }, { JS_ATOM_dotAll, LRE_FLAG_DOTALL }, { JS_ATOM_unicode, LRE_FLAG_UNICODE },
-    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY },
+    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY }, { JS_ATOM_Symbol_replace, 0 },
 };
+enum { REGEXP_EXEC, REGEXP_FLAGS, REGEXP_REPLACE = countof(js_regexp_asked) - 1, REGEXP_MISSING = UINT8_MAX };
 
-/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it.
+/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it. That changes the layout.
 static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
 {
     if (ctx->regexp_looks >= 16 || proto->is_exotic)
@@ -57535,9 +58378,10 @@ static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
     for (int i = 0; i < countof(js_regexp_asked); i++) {
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, proto, js_regexp_asked[i].name);
-        if (!prs || (prs->flags & JS_PROP_TMASK) != (i < 2 ? 0 : JS_PROP_GETSET) || pr - proto->prop > UINT8_MAX)
+        bool found = prs && (prs->flags & JS_PROP_TMASK) == (i == REGEXP_EXEC || i == REGEXP_REPLACE ? JS_PROP_NORMAL : JS_PROP_GETSET) && pr - proto->prop < REGEXP_MISSING;
+        if (!found && i != REGEXP_REPLACE)
             return false;
-        ctx->regexp_places[i] = pr - proto->prop;
+        ctx->regexp_places[i] = found ? pr - proto->prop : REGEXP_MISSING;
     }
     ctx->regexp_proto_shape = js_dup_shape(proto->shape);
     return true;
@@ -57575,9 +58419,9 @@ static no_inline void js_regexp_throw(JSContext *ctx, int rc)
         JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
 }
 
-/// Whether `replace` with this expression runs nothing but the engine. The layouts say that every property is where it was
-/// and of the same kind, but nothing about values: those are compared at each call.
-static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+/// Whether reading `flags` of this expression and matching with it run nothing but the engine. The layouts say that every property is where
+/// it was and of the same kind, but nothing about values: those are compared at each call.
+static bool js_regexp_matches_plainly(JSContext *ctx, JSObject *p)
 {
     if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
         return false;
@@ -57586,76 +58430,102 @@ static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
         return false;
     const JSProperty *at = proto->prop;
     const uint8_t *places = ctx->regexp_places;
-    if (!js_is_own_method(ctx, at[places[0]].u.value, js_regexp_Symbol_replace) || !js_is_own_method(ctx, at[places[1]].u.value, js_regexp_exec))
+    if (!js_is_own_method(ctx, at[places[REGEXP_EXEC]].u.value, js_regexp_exec))
         return false;
-    for (int i = 2; i < countof(js_regexp_asked); i++) {
+    for (int i = REGEXP_FLAGS; i < REGEXP_REPLACE; i++) {
         JSObject *getter = at[places[i]].u.getset.getter;
         if (!js_is_own_builtin(ctx, getter))
             return false;
-        if (i == 2 ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
-                   : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
+        if (i == REGEXP_FLAGS ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
+                              : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
             return false;
     }
     return true;
 }
 
-/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
-/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once. `lre_exec` begins to count
-/// anew each time, so the loop has to ask for itself whether to stop. When the result fails, the matching goes on without it:
-/// `RegExp` remembers the last match, as in the usual way. The buffer grows with the result, which can be far shorter than the text.
-static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
+/// The same for `replace`, whose method nobody has looked up yet.
+static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
 {
-    JSObject *p = JS_VALUE_GET_OBJ(rx);
-    uint8_t *capture[16];
-    StringBuffer b_s, *b = &b_s;
-    if (!js_regexp_is_untouched(ctx, p))
-        return JS_UNINITIALIZED;
+    if (!js_regexp_matches_plainly(ctx, p))
+        return false;
+    int place = ctx->regexp_places[REGEXP_REPLACE];
+    return place != REGEXP_MISSING && js_is_own_method(ctx, p->shape->proto->prop[place].u.value, js_regexp_Symbol_replace);
+}
+
+/// Whether there is a `$` in a replacement. Most are a few letters long.
+static bool js_has_dollar(JSString *by)
+{
+    if (by->is_wide_char || by->len > 8)
+        return string_indexof_char(by, '$', 0) >= 0;
+    for (uint32_t i = 0; i < by->len; i++)
+        if (str8(by)[i] == '$')
+            return true;
+    return false;
+}
+
+/// The rest of `js_regexp_replace_plain`, from the first match on. `lre_exec` begins to count anew each time, so the loop has to ask for itself
+/// whether to stop. When the result fails, the matching goes on without it: `RegExp` remembers the last match, as in the usual way. The buffer
+/// grows with the result, which can be far shorter than the text.
+static no_inline JSValue js_regexp_replace_found(JSContext *ctx, JSValueConst text, JSObject *p, JSString *with, uint8_t **capture)
+{
     const uint8_t *code = str8(p->u.regexp.bytecode);
-    int flags = lre_get_flags(code);
-    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
-    if ((flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
-        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || string_indexof_char(with, '$', 0) >= 0)
-        return JS_UNINITIALIZED;
-    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    StringBuffer b_s, *b = &b_s;
+    bool by_code_points = lre_get_flags(code) & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS);
     uint8_t *characters = str8(string);
     int shift = string->is_wide_char, copied = 0, rc;
-    int64_t from = 0;
-    p->prop[0].u.value = js_int32(0);
-    for (;;) {
-        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
-        if (rc != 1)
-            break;
+    string_buffer_init(ctx, b, max_int((capture[0] - characters) >> shift, min_int(string->len, 1024)));
+    do {
         int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
-        if (!found)
-            string_buffer_init(ctx, b, max_int(start, min_int(string->len, 1024)));
-        found = true;
         js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
         if (start >= copied) {
             string_buffer_concat(b, string, copied, start);
             string_buffer_concat(b, with, 0, with->len);
             copied = end;
         }
-        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        int64_t from = end > start ? end : string_advance_index(string, end, by_code_points);
         p->prop[0].u.value = js_int32(from);
         if (js_poll_interrupts(ctx)) {
             p->prop[0].u.value = js_int32(0);
             string_buffer_free(b);
             return JS_EXCEPTION;
         }
-    }
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+    } while (rc == 1);
     if (rc < 0) {
-        if (found)
-            string_buffer_free(b);
+        string_buffer_free(b);
         if (rc == LRE_RET_TIMEOUT)
             p->prop[0].u.value = js_int32(0);
         js_regexp_throw(ctx, rc);
         return JS_EXCEPTION;
     }
     p->prop[0].u.value = js_int32(0);
-    if (!found)
-        return js_dup(text);
     string_buffer_concat(b, string, copied, string->len);
     return string_buffer_end(b);
+}
+
+/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
+/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once.
+static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (!js_regexp_is_untouched(ctx, p))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
+    if ((lre_get_flags(code) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || js_has_dollar(with))
+        return JS_UNINITIALIZED;
+    p->prop[0].u.value = js_int32(0);
+    int rc = lre_exec(capture, code, str8(string), 0, string->len, string->is_wide_char, ctx);
+    if (rc == 1)
+        return js_regexp_replace_found(ctx, text, p, with, capture);
+    if (unlikely(rc < 0)) {
+        js_regexp_throw(ctx, rc);
+        return JS_EXCEPTION;
+    }
+    return js_dup(text);
 }
 
 /// Where an expression matches, for those who throw the list of the match away. Only for an expression as it was born, whose `exec` is the
@@ -57970,6 +58840,144 @@ exception:
     return JS_EXCEPTION;
 }
 
+/// Puts a piece of the text at the end of a new list that nobody else has.
+static int js_regexp_add_piece(JSContext *ctx, JSValue list, JSString *string, int start, int end)
+{
+    JSValue piece = js_sub_string(ctx, string, start, end);
+    return JS_IsException(piece) ? -1 : add_fast_array_element(ctx, JS_VALUE_GET_OBJ(list), piece, JS_PROP_THROW);
+}
+
+/// All matches of an expression with `g`, when no script can see how they are found. Otherwise `JS_UNINITIALIZED`, and nothing has happened.
+/// `lastIndex` and what `RegExp` remembers go the way of `exec`, also when it is stopped or there is no memory.
+static JSValue js_regexp_match_plain(JSContext *ctx, JSValueConst rx, JSValueConst text)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (p->class_id != JS_CLASS_REGEXP)
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code);
+    if (!(flags & LRE_FLAG_GLOBAL) || lre_get_alloc_count(code) > countof(capture) || !js_regexp_matches_plainly(ctx, p)
+        || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT)
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, rc;
+    int64_t from = 0;
+    p->prop[0].u.value = js_int32(0);
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list))
+        return list;
+    for (;;) {
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+        if (rc != 1)
+            break;
+        found = true;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        p->prop[0].u.value = js_int32(end);
+        if (js_poll_interrupts(ctx) || js_regexp_add_piece(ctx, list, string, start, end) < 0)
+            goto fail;
+        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        p->prop[0].u.value = js_int32(from);
+    }
+    if (unlikely(rc < 0)) {
+        js_regexp_throw(ctx, rc);
+        goto fail;
+    }
+    p->prop[0].u.value = js_int32(0);
+    if (found)
+        return list;
+    JS_FreeValue(ctx, list);
+    return JS_NULL;
+fail:
+    js_regexp_rewind(ctx, rx);
+    JS_FreeValue(ctx, list);
+    return JS_EXCEPTION;
+}
+
+/// Whether `split` may work with the expression itself in place of a second one with `y`: nobody hears that the second one is made.
+static bool js_regexp_splits_plainly(JSContext *ctx, JSObject *p)
+{
+    JSProperty *pr;
+    if (!js_regexp_matches_plainly(ctx, p) || !js_regexp_has_plain_match(p))
+        return false;
+    JSShapeProperty *prs = find_own_property(&pr, p->shape->proto, JS_ATOM_constructor);
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT
+        || JS_VALUE_GET_PTR(pr->u.value) != JS_VALUE_GET_PTR(ctx->regexp_ctor))
+        return false;
+    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->regexp_ctor), JS_ATOM_Symbol_species);
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && js_is_own_builtin(ctx, pr->u.getset.getter)
+        && pr->u.getset.getter->u.cfunc.cproto == JS_CFUNC_getter && pr->u.getset.getter->u.cfunc.c_function.getter == js_get_this;
+}
+
+/// `split` with one search for each piece in place of one try at each letter, when no script can see it. Otherwise `JS_UNINITIALIZED`, and
+/// nothing has happened. An empty match at the end of the last piece or of the text is passed over. `RegExp` remembers it: Bun does that too, while
+/// the way by letters never tries at the end of the text. Only an empty text is tried there.
+static JSValue js_regexp_split_plain(JSContext *ctx, JSValueConst rx, JSValueConst text, JSValueConst limit)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    if (!js_regexp_splits_plainly(ctx, p) || JS_VALUE_GET_TAG(text) != JS_TAG_STRING || !(JS_IsUndefined(limit) || JS_IsNumber(limit)))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code), groups = lre_get_capture_count(code);
+    if ((flags & LRE_FLAG_STICKY) || lre_get_alloc_count(code) > countof(capture))
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS);
+    uint32_t most = UINT32_MAX, count = 0;
+    JSString *string = JS_VALUE_GET_STRING(text);
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, length = string->len, copied = 0, rc;
+    int64_t from = 0;
+    if (!JS_IsUndefined(limit) && JS_ToUint32(ctx, &most, limit) < 0)
+        return JS_EXCEPTION;
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list) || most == 0)
+        return list;
+    while (from < length || length == 0) {
+        rc = lre_exec(capture, code, characters, from, length, shift, ctx);
+        if (unlikely(rc < 0)) {
+            js_regexp_throw(ctx, rc);
+            goto fail;
+        }
+        if (rc == 0)
+            break;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        if (js_poll_interrupts(ctx))
+            goto fail;
+        if (length == 0)
+            return list;
+        if (start == length)
+            break;
+        if (end == copied) {
+            from = string_advance_index(string, start, by_code_points);
+            continue;
+        }
+        if (js_regexp_add_piece(ctx, list, string, copied, start) < 0)
+            goto fail;
+        if (++count == most)
+            return list;
+        for (int i = 1; i < groups; i++) {
+            uint8_t **group = capture + 2 * i;
+            if ((group[0] && group[1] ? js_regexp_add_piece(ctx, list, string, (group[0] - characters) >> shift, (group[1] - characters) >> shift)
+                                      : add_fast_array_element(ctx, JS_VALUE_GET_OBJ(list), JS_UNDEFINED, JS_PROP_THROW)) < 0)
+                goto fail;
+            if (++count == most)
+                return list;
+        }
+        from = copied = end;
+    }
+    if (js_regexp_add_piece(ctx, list, string, copied, length) < 0)
+        goto fail;
+    return list;
+fail:
+    JS_FreeValue(ctx, list);
+    return JS_EXCEPTION;
+}
+
 static JSValue js_regexp_Symbol_split(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv)
 {
@@ -57993,6 +59001,12 @@ static JSValue js_regexp_Symbol_split(JSContext *ctx, JSValueConst this_val,
     str = JS_ToString(ctx, argv[0]);
     if (JS_IsException(str))
         goto exception;
+    A = js_regexp_split_plain(ctx, rx, str, argv[1]);
+    if (!JS_IsUninitialized(A)) {
+        JS_FreeValue(ctx, str);
+        return A;
+    }
+    A = JS_UNDEFINED;
     ctor = JS_SpeciesConstructor(ctx, rx, ctx->regexp_ctor);
     if (JS_IsException(ctor))
         goto exception;
@@ -63328,13 +64342,31 @@ static inline void js_async_queue(JSContext *ctx, JSAsyncFunctionData *s, JSValu
 
 /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
 /// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
-static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
+static no_inline void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
 {
     JSRuntime *rt = ctx->rt;
     JSValue few[4], *dying = few;
     int count = 0, room = countof(few);
     JSJobEntry *rd = first, *next;
 
+    if (likely(first->link.next == &first->link) && !js_async_handler_of(first)) {
+        JSValue unused = first->argv[is_reject ? 2 : 4];
+        JSContext *owner;
+        if (is_reject)
+            first->argv[2] = first->argv[4];
+        first->argv[3] = js_bool(is_reject);
+        first->argv[4] = js_dup(value);
+        owner = js_job_context(ctx, first->argv[2]);
+        first->ctx = owner;
+        if (likely(!owner->holds_jobs)) {
+            JS_DupContext(owner);
+            list_add_tail(&first->link, &rt->job_list);
+        } else {
+            list_add_tail(&first->link, &owner->held_jobs);
+        }
+        JS_FreeValueRT(rt, unused);
+        return;
+    }
     do {
         JSAsyncFunctionData *waiting = js_async_handler_of(rd);
         JSValue unused;
@@ -63383,32 +64415,37 @@ static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst val
         js_free_rt(rt, dying);
 }
 
+/// What is asked only now and then: the hook of a host, and who is told of a rejection.
+static no_inline void js_promise_tell_of_end(JSContext *ctx, JSValueConst promise, bool is_reject)
+{
+    JSRuntime *rt = ctx->rt;
+    if (!is_reject && rt->promise_hook)
+        rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise, JS_UNDEFINED, rt->promise_hook_opaque);
+    call_promise_rejection_tracker(ctx, promise, false);
+}
+
 static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
                                       JSValueConst value, bool is_reject)
 {
     JSPromiseData *s = js_promise_of(promise);
+    JSAsyncFunctionData *waiting;
+    JSJobEntry *first;
+
     if (!s || s->promise_state != JS_PROMISE_PENDING)
         return; /* should never happen */
-    set_value(ctx, &s->promise_result, js_dup(value));
+    assert(!JS_VALUE_HAS_REF_COUNT(s->promise_result));
+    s->promise_result = js_dup(value);
     s->promise_state = JS_PROMISE_FULFILLED + is_reject;
-
-    promise_trace(ctx, "fulfill_or_reject_promise: is_reject=%d\n", is_reject);
-
-    if (s->promise_state == JS_PROMISE_FULFILLED) {
-        JSRuntime *rt = ctx->rt;
-        if (rt->promise_hook) {
-            rt->promise_hook(ctx, JS_PROMISE_HOOK_RESOLVE, promise,
-                             JS_UNDEFINED, rt->promise_hook_opaque);
-        }
-    }
-
-    call_promise_rejection_tracker(ctx, promise, false);
-
-    JSJobEntry *first = js_promise_first(s);
-    if (first) {
-        s->reactions = 0;
+    if (unlikely(is_reject || ctx->rt->promise_hook))
+        js_promise_tell_of_end(ctx, promise, is_reject);
+    first = js_promise_first(s);
+    if (!first)
+        return;
+    s->reactions = 0;
+    if (likely(first->link.next == &first->link) && (waiting = js_async_handler_of(first)))
+        js_async_queue(ctx, waiting, js_dup(value), is_reject);
+    else
         js_promise_react(ctx, first, value, is_reject);
-    }
 }
 
 static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
@@ -63553,6 +64590,8 @@ static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueCo
     return JS_UNDEFINED;
 }
 
+/// The first call takes over the references of both functions to the promise and gives them back when it is settled. Until then a script
+/// can run, the getter of a `then`, and let go of everything else that holds the promise.
 static JSValue js_promise_resolve_function_call(JSContext *ctx,
                                                 JSValueConst func_obj,
                                                 JSValueConst this_val,
@@ -63562,7 +64601,9 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
     JSPromiseFunctionData *s;
     JSValueConst resolution;
+    JSValue promise, ret;
     bool is_reject;
+    int held;
 
     s = p->u.promise_function_data;
     if (!s || s->already_resolved)
@@ -63580,7 +64621,13 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
         printf("\n");
     }
 #endif
-    return js_promise_settle(ctx, s->promise, resolution, is_reject);
+    promise = s->promise;
+    held = s->ref_count;
+    s->promise = JS_UNDEFINED;
+    ret = js_promise_settle(ctx, promise, resolution, is_reject);
+    while (held-- > 0)
+        JS_FreeValue(ctx, promise);
+    return ret;
 }
 
 static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
@@ -63618,6 +64665,36 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
     JS_MarkValue(rt, s->promise_result, mark_func);
 }
 
+/// A promise that looks for its shape, and leaves it for the next ones if they can be born with it. If not, none is kept.
+static no_inline JSValue js_promise_born_slowly(JSContext *ctx)
+{
+    JSValue obj = js_create_from_ctor(ctx, JS_UNDEFINED, JS_CLASS_PROMISE);
+    if (!JS_IsException(obj)) {
+        JSShape *sh = JS_VALUE_GET_OBJ(obj)->shape;
+        if (sh != ctx->promise_shape) {
+            js_free_shape_null(ctx->rt, ctx->promise_shape);
+            ctx->promise_shape = sh->is_hashed && sh->prop_size <= JS_PROPS_INSIDE_MAX ? js_dup_shape(sh) : NULL;
+        }
+    }
+    return obj;
+}
+
+/// A promise of the class itself. Its shape counts the births as JS_NewObjectProtoClass() does, and is asked for anew at each 64th.
+static inline JSValue js_promise_birth(JSContext *ctx)
+{
+    JSShape *sh = ctx->promise_shape;
+    JSObject *p;
+
+    if (unlikely(!sh || sh->births.left <= 1))
+        return js_promise_born_slowly(ctx);
+    sh->births.left--;
+    p = js_birth(ctx, sh, (JSObject){ .extensible = true, .class_id = JS_CLASS_PROMISE }, 0);
+    if (unlikely(!p))
+        return JS_EXCEPTION;
+    p->u.promise = (JSPromiseData){ .promise_result = JS_UNDEFINED };
+    return JS_MKPTR(JS_TAG_OBJECT, p);
+}
+
 // resolving_funcs[0] is resolve, resolving_funcs[1] is reject
 static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
                                JSValue *resolving_funcs)
@@ -63625,7 +64702,10 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
     JSValue obj;
     JSRuntime *rt;
 
-    obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
+    if (JS_IsUndefined(new_target) || (JS_IsObject(new_target) && JS_VALUE_GET_PTR(new_target) == JS_VALUE_GET_PTR(ctx->promise_ctor)))
+        obj = js_promise_birth(ctx);
+    else
+        obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
@@ -67199,6 +68279,18 @@ static uint8_t const typed_array_size_log2[JS_TYPED_ARRAY_COUNT] = {
     1, 2, 3                 // Float16Array, Float32Array, Float64Array
 };
 
+/// Whether the memory of a buffer comes from somewhere else than the allocator of the engine. That can change whenever `realloc_func` has moved it.
+static bool js_is_foreign_memory(JSRuntime *rt, JSReallocArrayBufferDataFunc *realloc_func, void *opaque)
+{
+    return realloc_func != js_array_buffer_realloc && !(rt->holds_engine_memory && rt->holds_engine_memory(realloc_func, opaque));
+}
+
+/// The length of a buffer changes by `change`. Whoever writes a `byte_length` calls this.
+static inline void js_count_buffer(JSRuntime *rt, const JSArrayBuffer *abuf, int64_t change)
+{
+    rt->buffer_bytes[abuf->is_foreign] += change;
+}
+
 static JSValue js_array_buffer_constructor3(JSContext *ctx,
                                             JSValueConst new_target,
                                             uint64_t len, uint64_t *max_len,
@@ -67247,6 +68339,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     abuf->pin_count = 0;
     abuf->byte_length = len;
     abuf->max_byte_length = max_len ? *max_len : -1;
+    abuf->is_foreign = false;
     if (alloc_flag) {
         if (class_id == JS_CLASS_SHARED_ARRAY_BUFFER &&
             rt->sab_funcs.sab_alloc) {
@@ -67258,6 +68351,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
             if (!abuf->data)
                 goto fail;
             memset(abuf->data, 0, sab_alloc_len);
+            abuf->is_foreign = true;
         } else {
             /* the allocation must be done after the object creation */
             abuf->data = js_mallocz(ctx, max_int(len, 1));
@@ -67277,6 +68371,8 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
                 goto fail;
             realloc_func = js_array_buffer_realloc;
         }
+        if (unlikely(realloc_func != js_array_buffer_realloc || class_id != JS_CLASS_ARRAY_BUFFER))
+            abuf->is_foreign = js_is_foreign_memory(rt, realloc_func, opaque) || (class_id != JS_CLASS_ARRAY_BUFFER && rt->sab_funcs.sab_alloc);
     }
     init_list_head(&abuf->array_list);
     abuf->detached = false;
@@ -67287,6 +68383,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     if (alloc_flag && buf)
         memcpy(abuf->data, buf, len);
     JS_SetOpaqueInternal(obj, abuf);
+    js_count_buffer(rt, abuf, len);
     return obj;
  fail:
     JS_FreeValue(ctx, obj);
@@ -67413,6 +68510,7 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
     struct list_head *el, *el1;
 
     if (abuf) {
+        js_count_buffer(rt, abuf, -(int64_t)abuf->byte_length);
         /* The ArrayBuffer finalizer may be called before the typed
            array finalizers using it, so abuf->array_list is not
            necessarily empty. */
@@ -67553,6 +68651,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
         abuf->opaque = NULL;
     }
     abuf->data = NULL;
+    js_count_buffer(ctx->rt, abuf, -(int64_t)abuf->byte_length);
     abuf->byte_length = 0;
     abuf->detached = true;
 
@@ -67742,6 +68841,7 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
     }
     /* neuter the source */
     abuf->data = NULL;
+    js_count_buffer(ctx->rt, abuf, -(int64_t)old_len);
     abuf->byte_length = 0;
     abuf->detached = true;
     abuf->realloc_func = NULL;
@@ -67751,6 +68851,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
                                        JS_CLASS_ARRAY_BUFFER, bs,
                                        realloc_func, opaque,
                                        /*alloc_flag*/false);
+    if (JS_IsException(ret) && realloc_func)
+        realloc_func(ctx->rt, opaque, bs, 0);
 fini:
     if (magic == JS_ARRAY_BUFFER_TRANSFER_TO_IMMUTABLE) {
         if (JS_IsException(ret))
@@ -67799,6 +68901,7 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
         // throw a TypeError in thread B as the spec says we should,
         // instead both threads get their own view of the backing memory,
         // 2 bytes big in A, and 1 byte big in B
+        js_count_buffer(ctx->rt, abuf, len - abuf->byte_length);
         abuf->byte_length = len;
     } else {
         // the ArrayBuffer cannot be resizable without a way to resize it,
@@ -67810,6 +68913,9 @@ static JSValue js_array_buffer_resize(JSContext *ctx, JSValueConst this_val,
             return JS_ThrowOutOfMemory(ctx);
         if (len > abuf->byte_length)
             memset(&data[abuf->byte_length], 0, len - abuf->byte_length);
+        js_count_buffer(ctx->rt, abuf, -(int64_t)abuf->byte_length);
+        abuf->is_foreign = js_is_foreign_memory(ctx->rt, abuf->realloc_func, abuf->opaque);
+        js_count_buffer(ctx->rt, abuf, len);
         abuf->byte_length = len;
         abuf->data = data;
     }
@@ -71296,10 +72402,21 @@ typedef struct JSFinRecEntry {
     struct list_head link;
     JSValueConst target;
     JSValue held_val;
-    JSValue token;
+    /// By which it can be unregistered, NULL without a token or when the token is dead. `token_link` is in its list then.
+    struct JSFinRecToken *token;
+    struct list_head token_link;
     JSValue cb;
     JSContext *ctx;
 } JSFinRecEntry;
+
+/// The entries of a registry that have the same unregister token, in the order in which they came. It stands in the list of weak references of
+/// the token and nobody holds the token for it. So it is found by way of the token and goes when the token dies or the last entry does.
+typedef struct JSFinRecToken {
+    JSWeakRefRecord weak;
+    struct JSFinalizationRegistryData *registry;
+    JSValueConst value;
+    struct list_head entries;
+} JSFinRecToken;
 
 typedef struct JSFinalizationRegistryData {
     struct list_head entries;
@@ -71323,18 +72440,70 @@ static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
     js_free_rt(rt, wr);
 }
 
-/// The registry holds a token without a reference if it is the target, or the target would never die.
-static bool js_finrec_token_is_target(const JSFinRecEntry *fre)
+/// Where the entries of `frd` with this token hang in the list of its weak references, or NULL.
+static JSWeakRefRecord **js_finrec_find_token(const JSFinalizationRegistryData *frd, JSValueConst token)
 {
-    return JS_VALUE_GET_TAG(fre->token) == JS_VALUE_GET_TAG(fre->target)
-        && JS_VALUE_GET_PTR(fre->token) == JS_VALUE_GET_PTR(fre->target);
+    for (JSWeakRefRecord **pwr = get_first_weak_ref(token); *pwr; pwr = &(*pwr)->next_weak_ref)
+        if ((*pwr)->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN && (*pwr)->u.fin_rec_token->registry == frd)
+            return pwr;
+    return NULL;
+}
+
+/// Gives the entry its token. The record goes to the front of the list, so that the next one with this token finds it at once. False without memory.
+static bool js_finrec_set_token(JSContext *ctx, JSFinalizationRegistryData *frd, JSFinRecEntry *fre, JSValueConst token)
+{
+    JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
+    JSFinRecToken *shared;
+
+    if (pwr) {
+        shared = (*pwr)->u.fin_rec_token;
+        *pwr = shared->weak.next_weak_ref;
+    } else {
+        shared = js_malloc(ctx, sizeof(*shared));
+        if (!shared)
+            return false;
+        shared->weak.kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN;
+        shared->weak.u.fin_rec_token = shared;
+        shared->registry = frd;
+        shared->value = token;
+        init_list_head(&shared->entries);
+    }
+    insert_weakref_record(token, &shared->weak);
+    fre->token = shared;
+    list_add_tail(&fre->token_link, &shared->entries);
+    return true;
+}
+
+static void js_finrec_drop_token(JSRuntime *rt, JSFinRecEntry *fre)
+{
+    JSFinRecToken *shared = fre->token;
+
+    if (!shared)
+        return;
+    fre->token = NULL;
+    list_del(&fre->token_link);
+    if (!list_empty(&shared->entries))
+        return;
+    JSWeakRefRecord **pwr = js_finrec_find_token(shared->registry, shared->value);
+    assert(pwr && *pwr == &shared->weak);
+    *pwr = shared->weak.next_weak_ref;
+    js_free_rt(rt, shared);
+}
+
+/// The token is dead: nobody can ask for its entries any more.
+static void js_finrec_forget_token(JSRuntime *rt, JSFinRecToken *shared)
+{
+    struct list_head *el;
+
+    list_for_each(el, &shared->entries)
+        list_entry(el, JSFinRecEntry, token_link)->token = NULL;
+    js_free_rt(rt, shared);
 }
 
 static void js_finrec_free(JSRuntime *rt, JSFinRecEntry *fre)
 {
+    assert(!fre->token);
     JS_FreeValueRT(rt, fre->held_val);
-    if (!js_finrec_token_is_target(fre))
-        JS_FreeValueRT(rt, fre->token);
     JS_FreeValueRT(rt, fre->cb);
     JS_FreeContext(fre->ctx);
     js_free_rt(rt, fre);
@@ -71346,10 +72515,11 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
     if (frd) {
         struct list_head *el, *el1;
         /* first pass to remove the weak ref entries and avoid having them modified
-           by freeing a token / held value. */
+           by freeing a held value. */
         list_for_each_safe(el, el1, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             delete_finrec_weakref(rt, fre);
+            js_finrec_drop_token(rt, fre);
         }
         /* second pass to actually free all objects. */
         list_for_each_safe(el, el1, &frd->entries) {
@@ -71374,8 +72544,6 @@ static void js_finrec_mark(JSRuntime *rt, JSValueConst val,
         list_for_each(el, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
             JS_MarkValue(rt, fre->held_val, mark_func);
-            if (!js_finrec_token_is_target(fre))
-                JS_MarkValue(rt, fre->token, mark_func);
             JS_MarkValue(rt, fre->cb, mark_func);
             mark_func(rt, &fre->ctx->header);
         }
@@ -71434,13 +72602,16 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
         js_free(ctx, fre);
         return JS_EXCEPTION;
     }
+    fre->token = NULL;
+    if (!JS_IsUndefined(token) && !js_finrec_set_token(ctx, frd, fre, token)) {
+        js_free(ctx, wr);
+        js_free(ctx, fre);
+        return JS_EXCEPTION;
+    }
     fre->cb = js_dup(frd->cb);
     fre->ctx = JS_DupContext(frd->ctx);
     fre->target = target;
     fre->held_val = js_dup(held_val);
-    fre->token = token;
-    if (!js_finrec_token_is_target(fre))
-        js_dup(token);
     list_add_tail(&fre->link, &frd->entries);
     wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
     wr->u.fin_rec_entry = fre;
@@ -71461,22 +72632,27 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
 
     struct list_head *el, *el1;
     struct list_head removed;
-    bool found;
+    JSWeakRefRecord **pwr = js_finrec_find_token(frd, token);
+    JSFinRecToken *shared;
+
+    if (!pwr)
+        return JS_FALSE;
+    shared = (*pwr)->u.fin_rec_token;
+    *pwr = shared->weak.next_weak_ref;
 
     // First pass: unlink the matching entries and drop their weak
     // references. Freeing a held value can free the target of another
     // entry of this registry, which would otherwise unlink and free that
     // entry while we iterate.
     init_list_head(&removed);
-    list_for_each_safe(el, el1, &frd->entries) {
-        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
-        if (js_same_value(ctx, fre->token, token)) {
-            list_del(&fre->link);
-            delete_finrec_weakref(ctx->rt, fre);
-            list_add_tail(&fre->link, &removed);
-        }
+    list_for_each(el, &shared->entries) {
+        JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, token_link);
+        fre->token = NULL;
+        list_del(&fre->link);
+        delete_finrec_weakref(ctx->rt, fre);
+        list_add_tail(&fre->link, &removed);
     }
-    found = !list_empty(&removed);
+    js_free_rt(ctx->rt, shared);
     // Second pass: free them. Nothing else can reach 'removed'.
     list_for_each_safe(el, el1, &removed) {
         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
@@ -71484,7 +72660,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
         js_finrec_free(ctx->rt, fre);
     }
 
-    return js_bool(found);
+    return JS_TRUE;
 }
 
 static const JSCFunctionListEntry js_finrec_proto_funcs[] = {
@@ -71558,6 +72734,182 @@ static inline void js_unwatch_target(JSValueConst target, JSWeakRefRecord *wr)
     *wr->u.is_watching = false;
 }
 
+/// An object some of whose own functions hold it. `own` is how many of its references are theirs.
+typedef struct JSSelfHeld {
+    struct list_head link;
+    JSWeakRefRecord weak;
+    JSObject *object;
+    /// Only to compare: the layout when `own` was counted, and how many properties it had. One that nobody shares grows in place.
+    const JSShape *shape;
+    int prop_count;
+    uint16_t own;
+    uint8_t rounds;
+    bool is_watching;
+} JSSelfHeld;
+
+typedef struct JSSelfHolder {
+    JSVarRef *variable;
+    int found;
+} JSSelfHolder;
+
+/// The captured variables that contain `p` and that functions hold which are the value of an own property of `p`, and of nothing else.
+/// Returns how many there are, or -1 if there are more than `most`.
+static int js_find_self_holders(JSObject *p, JSSelfHolder *holders, int most)
+{
+    JSShape *sh = p->shape;
+    JSShapeProperty *prs = get_shape_prop(sh);
+    int count = 0;
+
+    for (int i = 0; i < sh->prop_count; i++) {
+        if ((prs[i].flags & JS_PROP_TMASK) || !JS_IsObject(p->prop[i].u.value))
+            continue;
+        JSObject *f = JS_VALUE_GET_OBJ(p->prop[i].u.value);
+        if (!js_class_has_bytecode(f->class_id) || JS_REF_COUNT(f) != 1 || !f->u.func.var_refs)
+            continue;
+        for (int k = 0; k < f->u.func.function_bytecode->closure_var_count; k++) {
+            JSVarRef *variable = f->u.func.var_refs[k];
+            if (!variable || !JS_IsObject(*variable->pvalue) || JS_VALUE_GET_OBJ(*variable->pvalue) != p)
+                continue;
+            int at = count;
+            while (at > 0 && holders[at - 1].variable != variable)
+                at--;
+            if (at > 0) {
+                holders[at - 1].found++;
+            } else {
+                if (count == most)
+                    return -1;
+                holders[count++] = (JSSelfHolder){ variable, 1 };
+            }
+        }
+    }
+    return count;
+}
+
+enum { JS_SELF_HOLDERS = 64 };
+
+static void js_drop_self_held(JSRuntime *rt, JSSelfHeld *entry)
+{
+    if (entry->is_watching)
+        js_unwatch_target(JS_MKPTR(JS_TAG_OBJECT, entry->object), &entry->weak);
+    list_del(&entry->link);
+    rt->self_held_count--;
+    js_free_rt(rt, entry);
+}
+
+/// The fields of an object have been set by its class. If functions among them hold the object it is asked later whether anybody else does.
+static no_inline void js_watch_self_held(JSContext *ctx, JSValueConst value)
+{
+    JSRuntime *rt = ctx->rt;
+    JSSelfHolder holders[JS_SELF_HOLDERS];
+    JSObject *p = JS_VALUE_GET_OBJ(value);
+    int own;
+
+    if (JS_VALUE_GET_TAG(value) != JS_TAG_OBJECT || p->class_id != JS_CLASS_OBJECT || p->is_exotic)
+        return;
+    own = js_find_self_holders(p, holders, JS_SELF_HOLDERS);
+    if (own <= 0)
+        return;
+    if (!list_empty(&rt->self_held)) {
+        JSSelfHeld *last = list_entry(rt->self_held.prev, JSSelfHeld, link);
+        if (last->is_watching && last->object == p) {
+            last->own = own;
+            last->shape = p->shape;
+            last->prop_count = p->shape->prop_count;
+            return;
+        }
+    }
+    if (rt->self_held_count >= JS_SELF_HELD_MOST)
+        js_drop_self_held(rt, list_entry(rt->self_held.next, JSSelfHeld, link));
+    JSSelfHeld *entry = js_malloc_rt(rt, sizeof(*entry));
+    if (!entry)
+        return;
+    entry->object = p;
+    entry->shape = p->shape;
+    entry->prop_count = p->shape->prop_count;
+    entry->own = own;
+    entry->rounds = 0;
+    js_watch_target(value, &entry->weak, &entry->is_watching);
+    list_add_tail(&entry->link, &rt->self_held);
+    rt->self_held_count++;
+    rt->self_held_new++;
+}
+
+/// Whether every reference to `p` is a closed variable that only own functions of `p` hold. Then nothing outside reaches any of them, and
+/// with `lets_go` the variables are emptied, so that the last count of `p` is the one of the caller.
+static bool js_is_self_held(JSObject *p, bool lets_go)
+{
+    JSSelfHolder holders[JS_SELF_HOLDERS];
+    int count = js_find_self_holders(p, holders, JS_SELF_HOLDERS);
+
+    if (lets_go) {
+        for (int i = 0; i < count; i++) {
+            holders[i].variable->value = JS_UNDEFINED;
+            JS_REF_COUNT_DEC(p);
+        }
+        return true;
+    }
+    if (count <= 0 || count != JS_REF_COUNT(p))
+        return false;
+    for (int i = 0; i < count; i++)
+        if (!holders[i].variable->is_detached || holders[i].found != JS_REF_COUNT(holders[i].variable))
+            return false;
+    return true;
+}
+
+/// Frees the objects that only their own functions hold. Machine code reads captured variables without a count of its own, so no script may
+/// run meanwhile. An object is asked in the first eight rounds after its birth, in the 16th and in the 32nd. Then the collector has it.
+/// Those that look dead wait until the list has been read, and each is asked right before its death: the finalizer of another one may have
+/// taken it.
+static no_inline void js_ask_self_held(JSRuntime *rt)
+{
+    struct list_head *el, *el1, waiting;
+
+    rt->self_held_new = 0;
+    if (rt->current_stack_frame || rt->gc_phase != JS_GC_PHASE_NONE || rt->asks_self_held)
+        return;
+    rt->asks_self_held = true;
+    init_list_head(&waiting);
+    list_for_each_safe(el, el1, &rt->self_held) {
+        JSSelfHeld *entry = list_entry(el, JSSelfHeld, link);
+        int rounds = ++entry->rounds;
+        if (!entry->is_watching) {
+            js_drop_self_held(rt, entry);
+            continue;
+        }
+        if (rounds > 8 && rounds != 16 && rounds != 32)
+            continue;
+        if (rounds == 1 && (entry->shape != entry->object->shape || entry->prop_count != entry->object->shape->prop_count)) {
+            JSSelfHolder holders[JS_SELF_HOLDERS];
+            entry->own = max_int(0, js_find_self_holders(entry->object, holders, JS_SELF_HOLDERS));
+        }
+        if (JS_REF_COUNT(entry->object) > entry->own) {
+            if (rounds == 32)
+                js_drop_self_held(rt, entry);
+            continue;
+        }
+        list_del(&entry->link);
+        list_add_tail(&entry->link, &waiting);
+    }
+    while (!list_empty(&waiting)) {
+        JSSelfHeld *entry = list_entry(waiting.next, JSSelfHeld, link);
+        JSObject *p = entry->object;
+        bool is_dead = entry->is_watching && js_is_self_held(p, false);
+        js_drop_self_held(rt, entry);
+        if (!is_dead)
+            continue;
+        JS_REF_COUNT_INC(p);
+        js_is_self_held(p, true);
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    }
+    rt->asks_self_held = false;
+}
+
+static void js_forget_self_held(JSRuntime *rt)
+{
+    while (!list_empty(&rt->self_held))
+        js_drop_self_held(rt, list_entry(rt->self_held.next, JSSelfHeld, link));
+}
+
 static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
 {
     JSWeakRefRecord *wr, *wr_next, **pwr;
@@ -71573,6 +72925,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
         if (wr->kind == JS_WEAK_REF_KIND_HOST) {
             *wr->u.is_watching = false;
             *pwr = wr->next_weak_ref;
+            continue;
+        }
+        if (wr->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_TOKEN) {
+            *pwr = wr->next_weak_ref;
+            js_finrec_forget_token(rt, wr->u.fin_rec_token);
             continue;
         }
         pwr = &wr->next_weak_ref;
@@ -71593,6 +72950,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
         case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY:
             fre = wr->u.fin_rec_entry;
             list_del(&fre->link);
+            js_finrec_drop_token(rt, fre);
             break;
         default:
             abort();
@@ -71726,13 +73084,13 @@ static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd) {
     return obj;
 }
 
-static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFrame *sf)
+static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWalk *walk)
 {
     const char *func_name_str;
     JSObject *p;
 
-    csd->constructor = sf->is_constructor;
-    p = JS_VALUE_GET_OBJ(sf->cur_func);
+    csd->constructor = walk->is_constructor;
+    p = JS_VALUE_GET_OBJ(walk->function);
     // Do not hand out functions that script cannot obtain otherwise and
     // that are not meant to be called by it: the engine's own closures
     // (promise reactions, async generator continuations, ...) and the
@@ -71743,10 +73101,10 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFra
          p->u.func.function_bytecode->func_kind != JS_FUNC_NORMAL)) {
         csd->func = JS_UNDEFINED;
     } else {
-        csd->func = js_dup(sf->cur_func);
+        csd->func = js_dup(walk->function);
     }
     /* func_name_str is UTF-8 encoded if needed */
-    func_name_str = get_func_name(ctx, sf->cur_func);
+    func_name_str = get_func_name(ctx, walk->function);
     if (!func_name_str || func_name_str[0] == '\0')
         csd->func_name = JS_NULL;
     else
@@ -71756,11 +73114,9 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFra
         csd->func_name = JS_NULL;
 
     if (js_class_has_bytecode(p->class_id)) {
-        JSFunctionBytecode *b = p->u.func.function_bytecode;
+        JSFunctionBytecode *b = walk->code;
         int line_num1, col_num1;
-        line_num1 = find_line_num(ctx, b,
-                                  sf->cur_pc - b->byte_code_buf - 1,
-                                  &col_num1);
+        line_num1 = find_line_num(ctx, b, js_walk_position(walk), &col_num1);
         csd->native = false;
         csd->line_num = line_num1;
         csd->col_num = col_num1;

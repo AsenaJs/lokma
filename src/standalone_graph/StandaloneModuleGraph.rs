@@ -3354,6 +3354,7 @@ pub fn to_executable(
     };
 
     let mut injection = additions.for_injection(image);
+    injection.was_asked_for_code = flags.contains(Flags::RUNS_ONLY_COMPILED_CODE);
     let image_outside_graph = match image_place {
         ImagePlace::InGraph => None,
         ImagePlace::OutsideGraph => additions

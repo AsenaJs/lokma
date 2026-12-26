@@ -43,6 +43,20 @@ static bool holds(const char *expression)
     return result == LK_TRUE;
 }
 
+/// Whether a property waits for a function to be bound, as machine code leaves it. True where there is none, so that a test can ask for it first.
+static bool waits_if_translated(const char *source, const char *name)
+{
+#ifdef LOKMA_JIT
+    JSAtom atom = JS_NewAtom(ctx, name);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(lk_decode(js(source))), atom);
+    JS_FreeAtom(ctx, atom);
+    return !t2_enabled || (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(property) == JS_AUTOINIT_ID_BOUND);
+#else
+    return true;
+#endif
+}
+
 static bool threw(const char *name)
 {
     if (!JS_HasException(ctx))

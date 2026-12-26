@@ -1196,12 +1196,12 @@ int64_t JSC__JSValue__coerceToInt64(LkValue value, JSContext *ctx)
     return result;
 }
 
+/// The number of properties to come is not used: room for them would mean a shape of its own for each object, which nobody shares. So all objects that the host makes in the
+/// same way have one shape, and what knows shapes, as machine code and the writer of JSON, knows them.
 LkValue JSC__JSValue__createEmptyObject(JSContext *ctx, size_t initial_capacity)
 {
-    if (!initial_capacity)
-        return lk_own(ctx, JS_NewObject(ctx));
-    int slots = initial_capacity < 64 ? (int)initial_capacity : 64;
-    return lk_own(ctx, JS_NewObjectProtoClassAlloc(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT, slots));
+    (void)initial_capacity;
+    return lk_own(ctx, JS_NewObject(ctx));
 }
 
 LkValue JSC__JSValue__createEmptyObjectWithNullPrototype(JSContext *ctx)

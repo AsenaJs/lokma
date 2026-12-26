@@ -145,6 +145,7 @@ unsafe extern "C" fn Bun__collateUTF16(
 ///
 /// # Safety
 /// `a` has `a_length` bytes and `b` has `b_length`, or the length is 0.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__collatorCompareUTF8(
     settings: u32,
@@ -153,6 +154,7 @@ unsafe extern "C" fn Bun__collatorCompareUTF8(
     b: *const u8,
     b_length: usize,
 ) -> i32 {
+    bun_removable_features::removable_definition!(IntlCollation, Bun__collatorCompareUTF8);
     unsafe { compare(settings, units(a, a_length), units(b, b_length)) }
 }
 
@@ -160,6 +162,7 @@ unsafe extern "C" fn Bun__collatorCompareUTF8(
 ///
 /// # Safety
 /// `a` has `a_length` units and `b` has `b_length`, or the length is 0.
+#[inline(never)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__collatorCompareUTF16(
     settings: u32,
@@ -168,5 +171,6 @@ unsafe extern "C" fn Bun__collatorCompareUTF16(
     b: *const u16,
     b_length: usize,
 ) -> i32 {
+    bun_removable_features::removable_definition!(IntlCollation, Bun__collatorCompareUTF16);
     unsafe { compare(settings, units(a, a_length), units(b, b_length)) }
 }

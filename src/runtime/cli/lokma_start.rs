@@ -54,14 +54,16 @@ extern "C" fn lokma_command_line_use() {
 
 /// Ends an executable that is started with `BUN_BE_BUN=1` and whose runtime was cut, so that it cannot be `bun`, and one
 /// that runs only what was compiled into it, with the words of an executable that Bun compiled ahead of time: that one
-/// still prints its version. A `fork()` of a file that it does not hold ends here too.
+/// still prints its version. A `fork()` of a file that it does not hold ends here too. Where a build has removed the command
+/// line, the guards of it say the same, and wait for no reader of the error.
 pub(crate) fn refuse_to_be_bun_without_command_line() {
     let flags = bun_standalone_graph::Graph::flags_of_executable().unwrap_or_default();
     let asks_for_version = bun_core::argv()
         .iter()
         .nth(1)
         .is_some_and(|word| matches!(word, b"--version" | b"-v" | b"--revision"));
-    if flags.contains(StandaloneFlags::RUNS_ONLY_COMPILED_CODE) && !asks_for_version {
+    let has_tools = !bun_removable_features::is_removed(bun_removable_features::Feature::Tools);
+    if has_tools && flags.contains(StandaloneFlags::RUNS_ONLY_COMPILED_CODE) && !asks_for_version {
         Output::err_generic(
             "BUN_BE_BUN is set, but this executable doesn't include the Bun command line. Run bun instead.",
             (),
