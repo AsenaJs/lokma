@@ -1,0 +1,617 @@
+/// What compiled code calls, and what calls it.
+
+/// Where the frame of a function lies in the frame of its code: a JSStackFrame, then arguments, variables and stack as the first JIT has them, then the
+/// references to captured variables.
+#define J2_FRAME_SIZE(b) ((sizeof(JSStackFrame) + ((b)->arg_count + (b)->var_count + (b)->stack_size + T2_ROOM) * sizeof(JSValue) + (b)->var_ref_count * sizeof(JSVarRef *) + 15) & ~(size_t)15)
+
+/// The code of a function, as C calls it. `argv` has at least as many values as the function has parameters, and they stay with the caller. Behind the
+/// number of arguments J2_IS_NEW says that argv[-1] is what `new` was called with.
+typedef B2_CALLED JSValue J2Entry(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller);
+#define J2_IS_NEW (1ull << 32)
+
+/// What a place beside the code remembers: a shape, which it counts, and what a name leads to in it. A guard compares with `shape`, the rest was built
+/// into the code. Without a shape it was emptied, and j2_fill() puts it back if the name still leads to the same.
+typedef struct J2Place {
+    JSShape *shape;
+    JSObject *holder;
+    /// The address of the shape when the code was made. Only to compare: it may be dead.
+    const JSShape *was;
+    JSAtom atom;
+    uint32_t offset;
+    /// J2_GLOBALS and J2_VARIABLES: the shapes of the two objects of the realm that hold global names. `offset` is not used for these.
+    uint8_t kind;
+} J2Place;
+enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES };
+
+/// A line of an exit, as small as it goes: which place of the frame, and where its value is now.
+typedef struct J2Line {
+    uint16_t slot;
+    uint8_t what, from;
+    int32_t value;
+} J2Line;
+enum {
+    /// The place holds the value already, only its count is missing.
+    J2_IS_GROWN,
+    /// The argument with this number, which the caller holds.
+    J2_IS_ARGUMENT,
+    /// `value` is a whole number or something without a payload, `from` is the tag.
+    J2_IS_NUMBER,
+    /// The payload is in a register or spilled, `from` is the tag.
+    J2_IS_PAYLOAD,
+    /// The payload, and in the next line the tag.
+    J2_IS_PAIR,
+    /// The payload has the number `value` in the list of constants, `from` is the tag.
+    J2_IS_WIDE,
+    /// Nothing for the frame: the object whose shape was asked.
+    J2_IS_ASKED,
+    /// ... and it needs a count.
+    J2_COUNTS = 16,
+};
+
+typedef struct J2Exit {
+    uint32_t first;
+    uint16_t count;
+    /// J2_BEFORE: the first JIT goes on at `at`, the distance from the start of its code. J2_THROWS: an exception, and `at` is how deep the stack is.
+    uint8_t what;
+    uint8_t taken;
+    uint32_t at;
+    /// The operation of the listing: its number, and what it is.
+    uint32_t word;
+    uint8_t op;
+    /// The place that was asked, plus one, and where the object is whose shape was compared. If the place was only empty the code goes on behind the guard.
+    uint16_t place;
+    int16_t asked;
+    uint32_t behind;
+    /// The note that learns the kind of the value at the place `noted`, plus one.
+    uint32_t note;
+    uint32_t noted;
+} J2Exit;
+enum { J2_BEFORE, J2_THROWS };
+
+typedef struct J2Code {
+    struct list_head link;
+    T2Code *base;
+    T2Block *block;
+    J2Entry *entry;
+    J2Exit *exits;
+    J2Line *lines;
+    int64_t *constants;
+    J2Place *places;
+    struct J2Code *next;
+    uint32_t place_count, code_size;
+    uint32_t exits_taken;
+    /// For the code of a loop the end of its jump back in the bytecode, NULL for the function itself.
+    const uint8_t *round;
+    /// Whether the frame is complete and `current_stack_frame` while the code runs.
+    bool is_framed;
+    /// Nobody enters it any more, and it must not hold anything.
+    bool is_dead;
+    int32_t frame_at;
+    int32_t spill_at;
+} J2Code;
+
+/// What is known about a listing from the times that it was compiled: how often each operation has had to leave, and how often it was tried.
+typedef struct J2Past {
+    J2Code *rounds;
+    uint32_t polls;
+    uint8_t tries, round_tries;
+    bool is_given_up;
+    uint8_t fails[];
+} J2Past;
+
+/// The bit of T2_FLAGS_OF that says that an object can be called with `new`.
+#define J2_IS_CONSTRUCTOR 0x0020
+
+typedef struct J2Runtime {
+    /// The frame that goes on in the code of a loop, and that code.
+    JSStackFrame *round_frame;
+    J2Code *round_code;
+    /// Code that nobody calls any more. Some of it may still be running.
+    struct list_head dead;
+    size_t bytes;
+    uint64_t exits, compiled;
+} J2Runtime;
+
+/// At most so many bytes of code for a runtime, so many times for a listing, and so many exits before it is compiled anew.
+enum { J2_ROOM = 2 << 20, J2_MOST_TRIES = 6, J2_MOST_EXITS = 40, J2_MOST_FAILS = 3, J2_RUNS_AGAIN = 60 };
+
+static FILE *j2_log;
+static J2Code *j2_compile(T2Code *code, const uint8_t *round);
+
+static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller);
+
+static J2Runtime *j2_runtime(JSRuntime *rt)
+{
+    if (!rt->j2 && (rt->j2 = js_mallocz_rt(rt, sizeof(J2Runtime))))
+        init_list_head(&rt->j2->dead);
+    return rt->j2;
+}
+
+static J2Past *j2_past(JSRuntime *rt, T2Code *code)
+{
+    if (!code->past)
+        code->past = js_mallocz_rt(rt, sizeof(J2Past) + code->word_count / T2_WORDS + 1);
+    return code->past;
+}
+
+static void j2_empty_place(JSRuntime *rt, J2Place *place)
+{
+    JSShape *shape = place->shape;
+    place->shape = NULL;
+    js_free_shape_null(rt, shape);
+}
+
+static void j2_free_code(JSRuntime *rt, J2Code *code)
+{
+    for (uint32_t i = 0; i < code->place_count; i++)
+        j2_empty_place(rt, &code->places[i]);
+    rt->j2->bytes -= code->code_size;
+    t2_native_freed(rt, code->block);
+    js_free_rt(rt, code->exits);
+    js_free_rt(rt, code);
+}
+
+/// The function that a listing belongs to.
+static JSFunctionBytecode *j2_function_of(const T2Code *code) { return code->b->parts ? code->b->parts->list[0].code : code->b; }
+
+/// Nobody enters the code any more. Its memory stays until no script runs, because a frame of it may be waiting for a call to end.
+static void j2_retire(JSRuntime *rt, J2Code *code)
+{
+    T2Code *base = code->base;
+    if (!base)
+        return;
+    if (code->round) {
+        J2Code **at = &base->past->rounds;
+        while (*at != code)
+            at = &(*at)->next;
+        *at = code->next;
+    } else {
+        JSFunctionBytecode *b = j2_function_of(base);
+        base->j2 = NULL;
+        if (b->j2_entry == (void *)code->entry)
+            b->j2_entry = (void *)j2_enter_any;
+    }
+    for (uint32_t i = 0; i < code->place_count; i++)
+        j2_empty_place(rt, &code->places[i]);
+    code->is_dead = true;
+    list_add_tail(&code->link, &rt->j2->dead);
+}
+
+static void j2_bury(JSRuntime *rt)
+{
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &rt->j2->dead) {
+        J2Code *code = list_entry(el, J2Code, link);
+        list_del(&code->link);
+        j2_free_code(rt, code);
+    }
+}
+
+/// The listing dies, and with it everything that was made of it. Nobody runs it any more.
+static void j2_free_past(JSRuntime *rt, T2Code *code)
+{
+    J2Past *past = code->past;
+    if (code->j2) {
+        JSFunctionBytecode *b = j2_function_of(code);
+        if (b->j2_entry == (void *)code->j2->entry)
+            b->j2_entry = (void *)j2_enter_any;
+        j2_free_code(rt, code->j2);
+        code->j2 = NULL;
+    }
+    while (past && past->rounds) {
+        J2Code *round = past->rounds;
+        past->rounds = round->next;
+        j2_free_code(rt, round);
+    }
+    if (rt->j2) {
+        struct list_head *el;
+        list_for_each(el, &rt->j2->dead) {
+            J2Code *dead = list_entry(el, J2Code, link);
+            if (dead->base == code)
+                dead->base = NULL;
+        }
+    }
+    code->past = NULL;
+    js_free_rt(rt, past);
+}
+
+static void j2_close(JSRuntime *rt)
+{
+    if (rt->j2)
+        j2_bury(rt);
+    js_free_rt(rt, rt->j2);
+    rt->j2 = NULL;
+}
+
+static void j2_forget_places(JSRuntime *rt, J2Code *code, bool only_prototypes)
+{
+    for (uint32_t i = 0; i < code->place_count; i++)
+        if (!only_prototypes || code->places[i].holder)
+            j2_empty_place(rt, &code->places[i]);
+}
+
+static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes)
+{
+    if (code->j2)
+        j2_forget_places(rt, code->j2, only_prototypes);
+    for (J2Code *round = code->past ? code->past->rounds : NULL; round; round = round->next)
+        j2_forget_places(rt, round, only_prototypes);
+}
+
+/// Whether the name of an empty place still leads to the same for an object with the shape of `p`. Then the place takes the shape.
+static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
+{
+    JSObject *holder = NULL;
+    uint32_t offset = 0;
+    bool is_absent;
+
+    if (place->shape || p->shape->is_watched || !t2_may_count(rt, p->shape))
+        return false;
+    if (place->kind >= J2_GLOBALS) {
+        if (p->shape != place->was)
+            return false;
+        goto found;
+    }
+    if (place->kind == J2_WRITES) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, p, place->atom);
+        if (!prs || (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE || p->is_prototype)
+            return false;
+        offset = (char *)pr - (char *)p->prop;
+    } else if (!t2_find(p, place->atom, &holder, &offset, &is_absent)) {
+        return false;
+    }
+    if (holder != place->holder || offset != place->offset)
+        return false;
+    if (holder)
+        rt->t2_uses_prototypes = true;
+found:
+    JS_REF_COUNT_INC(p->shape);
+    place->shape = p->shape;
+    return true;
+}
+
+/// Where a read finds its value when the object has another shape than the one of the place, or NULL if only the first JIT can tell. No script runs here.
+static B2_CALLED no_inline const JSValue *j2_find(JSContext *ctx, J2Place *place, JSObject *p)
+{
+    JSRuntime *rt = ctx->rt;
+    T2Way way;
+    if (!place->shape)
+        j2_fill(rt, place, p);
+    return t2_find_shared(ctx, p, place->atom, rt->atom_array[place->atom], &way, true);
+}
+
+static B2_CALLED no_inline void j2_free(JSContext *ctx, uint64_t payload, int64_t tag)
+{
+    js_free_value_rt(ctx->rt, (JSValue){ .u.uint64 = payload, .tag = tag });
+}
+static B2_CALLED no_inline int j2_truth(JSContext *ctx, uint64_t payload, int64_t tag) { return JS_ToBool(ctx, (JSValue){ .u.uint64 = payload, .tag = tag }); }
+static B2_CALLED no_inline int j2_same(JSContext *ctx, uint64_t a, int64_t tag_a, uint64_t b, int64_t tag_b)
+{
+    return js_strict_eq(ctx, (JSValue){ .u.uint64 = a, .tag = tag_a }, (JSValue){ .u.uint64 = b, .tag = tag_b });
+}
+static B2_CALLED no_inline int j2_same_text(JSContext *ctx, JSString *a, JSString *b) { return t2_same_text(a, b); }
+static B2_CALLED no_inline int j2_is_type(JSContext *ctx, uint64_t payload, int64_t tag, JSAtom type)
+{
+    return js_operator_typeof(ctx, (JSValue){ .u.uint64 = payload, .tag = tag }) == (int)type;
+}
+
+/// One operation of a listing, done in C with its operands in the frame. -1 after an exception, else whether it jumps.
+static B2_CALLED no_inline int j2_step(JSContext *ctx, JSStackFrame *sf, const uint64_t *word)
+{
+    JSValue *fp = sf->arg_buf;
+    const int32_t a = (int32_t)word[1], b = (int32_t)(word[1] >> 32), d = (int32_t)word[2];
+    const uint32_t x = word[2] >> 32;
+    const uint8_t *pc = (const uint8_t *)(uintptr_t)word[3];
+    T2IC *ic = (T2IC *)(uintptr_t)word[3];
+#define J2_AT(offset) ((JSValue *)((char *)fp + (offset)))
+#define J2_THREW(call) ((call) ? -1 : 0)
+#define J2_BINARY(name, opcode) case T2O_##name##_ss: case T2O_##name##_si: return J2_THREW(t2_binary_slow(ctx, sf, fp, a, b, d, x, pc, opcode))
+#define J2_COMPARE(name, opcode) \
+    case T2O_j##name##_ss: case T2O_j##name##_si: return t2_compare_slow(ctx, sf, fp, a, b, x, pc, opcode); \
+    case T2O_jn##name##_ss: case T2O_jn##name##_si: { int r = t2_compare_slow(ctx, sf, fp, a, b, x, pc, opcode); return r < 0 ? r : !r; } \
+    case T2O_##name##_ss: { int r = t2_compare_slow(ctx, sf, fp, a, b, x, pc, opcode); if (r < 0) return r; *J2_AT(d) = js_bool(r); return 0; }
+    switch (word[0]) {
+    J2_BINARY(add, OP_add); J2_BINARY(sub, OP_sub); J2_BINARY(mul, OP_mul); J2_BINARY(div, OP_div); J2_BINARY(mod, OP_mod);
+    J2_BINARY(and, OP_and); J2_BINARY(or, OP_or); J2_BINARY(xor, OP_xor); J2_BINARY(shl, OP_shl); J2_BINARY(sar, OP_sar); J2_BINARY(shr, OP_shr);
+    case T2O_pow: return J2_THREW(t2_binary_slow(ctx, sf, fp, a, b, d, x, pc, OP_pow));
+    J2_COMPARE(lt, OP_lt) J2_COMPARE(lte, OP_lte) J2_COMPARE(gt, OP_gt) J2_COMPARE(gte, OP_gte) J2_COMPARE(eq, OP_eq) J2_COMPARE(seq, OP_strict_eq)
+    case T2O_jand_si: return t2_and_slow(ctx, sf, fp, a, b, x, pc);
+    case T2O_jnand_si: { int r = t2_and_slow(ctx, sf, fp, a, b, x, pc); return r < 0 ? r : !r; }
+    case T2O_get: return J2_THREW(t2_far_get(ctx, sf, J2_AT(a), J2_AT(d), ic));
+    case T2O_get_free: return J2_THREW(t2_far_get_free(ctx, sf, J2_AT(a), J2_AT(d), ic));
+    case T2O_get_number: return J2_THREW(x & T2_X_OWNS_A ? t2_far_get_free(ctx, sf, J2_AT(a), J2_AT(d), ic) : t2_far_get(ctx, sf, J2_AT(a), J2_AT(d), ic));
+    case T2O_length: return J2_THREW(t2_far_length(ctx, sf, J2_AT(a), J2_AT(d), ic, x & T2_X_OWNS_A));
+    case T2O_set: return J2_THREW(t2_far_set(ctx, sf, J2_AT(a), J2_AT(b), ic, x & T2_X_OWNS_A));
+    case T2O_define: return J2_THREW(t2_far_define(ctx, sf, J2_AT(a), J2_AT(b), ic));
+    case T2O_get_var: return J2_THREW(t2_far_get_var(ctx, sf, J2_AT(d), ic, b));
+    case T2O_element: return J2_THREW(t2_far_element(ctx, sf, J2_AT(a), J2_AT(b), J2_AT(d), x, pc));
+    case T2O_ref_element: return J2_THREW(t2_far_element(ctx, sf, sf->closure_refs[b / (int)sizeof(JSVarRef *)]->pvalue, J2_AT(a), J2_AT(d), x, pc));
+    case T2O_jref_element_null: return t2_far_element_null(ctx, sf, sf->closure_refs[b / (int)sizeof(JSVarRef *)]->pvalue, J2_AT(a), x, pc);
+    case T2O_jnref_element_null: { int r = t2_far_element_null(ctx, sf, sf->closure_refs[b / (int)sizeof(JSVarRef *)]->pvalue, J2_AT(a), x, pc); return r < 0 ? r : !r; }
+    case T2O_set_element: return J2_THREW(t2_far_set_element(ctx, sf, J2_AT(a), J2_AT(b), J2_AT(d), x, pc));
+    case T2O_construct: return J2_THREW(t2_far_construct(ctx, sf, J2_AT(a), b, pc));
+    case T2O_call: return J2_THREW(t2_far_call(ctx, sf, J2_AT(a), b, pc));
+    case T2O_call_method: case T2O_prototype_of: case T2O_has_own: return J2_THREW(t2_far_call_method(ctx, sf, J2_AT(a), b, pc));
+    case T2O_helper: case T2O_close_loc: return J2_THREW(t2_helpers[b](ctx, sf, J2_AT(a), pc));
+    case T2O_object_from: return J2_THREW(t2_far_object_from(ctx, J2_AT(a), J2_AT(d), ic));
+    case T2O_literal: return J2_THREW(t2_far_literal(ctx, J2_AT(d), ic));
+    case T2O_new_object: return J2_THREW(t2_far_object(ctx, J2_AT(d)));
+    case T2O_loop_step: case T2O_append_turn: return t2_loop_step(ctx, sf, J2_AT(a), pc) < 0 ? -1 : 0;
+    case T2O_jloop_step: case T2O_jno_loop: case T2O_jnext_map: case T2O_jnext_reduce: return t2_loop_step(ctx, sf, J2_AT(a), pc);
+    case T2O_for_of_next: return J2_THREW(t2_for_of_next(ctx, sf, J2_AT(a), b, pc));
+    case T2O_jdone: { int r = t2_for_of_next(ctx, sf, J2_AT(a), b, pc); return r < 0 ? -1 : T2_INT(J2_AT(a)[1]) != 0; }
+    case T2O_jndone: { int r = t2_for_of_next(ctx, sf, J2_AT(a), b, pc); return r < 0 ? -1 : T2_INT(J2_AT(a)[1]) == 0; }
+    case T2O_increment: return J2_THREW(t2_increment_slow(ctx, sf, J2_AT(a), b, pc));
+    case T2O_in: case T2O_jin: case T2O_jnin: {
+        int r = t2_in(ctx, sf, J2_AT(a), J2_AT(b), x, pc);
+        if (r < 0 || word[0] != T2O_in)
+            return r < 0 ? r : word[0] == T2O_jin ? r : !r;
+        *J2_AT(d) = js_bool(r);
+        return 0;
+    }
+    case T2O_instanceof: case T2O_jinstanceof: case T2O_jninstanceof: {
+        int r = t2_instanceof(ctx, sf, J2_AT(a), J2_AT(b), x, ic);
+        if (r < 0 || word[0] != T2O_instanceof)
+            return r < 0 ? r : word[0] == T2O_jinstanceof ? r : !r;
+        *J2_AT(d) = js_bool(r);
+        return 0;
+    }
+    default: abort();
+    }
+#undef J2_BINARY
+#undef J2_COMPARE
+}
+
+/// The fields of a frame that its code has not written: all but the function, `this`, the arguments and the realm of the caller.
+static void j2_complete_frame(const J2Code *code, JSStackFrame *sf)
+{
+    const JSFunctionBytecode *b = code->base->b;
+    JSValue *fp = (JSValue *)(sf + 1);
+    JSObject *function = JS_VALUE_GET_OBJ(sf->cur_func);
+    sf->cur_func = JS_MKPTR(JS_TAG_OBJECT, function);
+    sf->arg_buf = fp;
+    sf->var_buf = fp + b->arg_count;
+    sf->var_refs = (JSVarRef **)(fp + b->arg_count + b->var_count + b->stack_size + T2_ROOM);
+    sf->cur_pc = NULL;
+    sf->var_ref_count = b->var_ref_count;
+    sf->arg_count = b->arg_count;
+    sf->is_strict_mode = b->is_strict_mode;
+    sf->is_constructor = false;
+    sf->cur_gc_obj = NULL;
+    sf->closure_refs = function->u.func.var_refs;
+    sf->t2_new_target = JS_UNDEFINED;
+    sf->t2_code = code->base;
+    for (int i = 0; i < b->var_ref_count; i++)
+        sf->var_refs[i] = NULL;
+}
+
+/// The frame of a function that has done without one, for the length of a call on a rare way.
+static B2_CALLED no_inline void j2_link(const J2Code *code, JSStackFrame *sf)
+{
+    JSRuntime *rt = code->base->b->realm->rt;
+    j2_complete_frame(code, sf);
+    sf->prev_frame = rt->current_stack_frame;
+    rt->current_stack_frame = sf;
+}
+
+/// The values that a frame still holds go, and the frame with them.
+static void j2_end_frame(JSRuntime *rt, JSStackFrame *sf, int from)
+{
+    const T2Code *base = sf->t2_code;
+    if (sf->var_ref_count)
+        t2_close_var_refs(rt, sf);
+    for (uint32_t i = from; i < base->held; i++)
+        JS_FreeValueRT(rt, sf->arg_buf[i]);
+    rt->current_stack_frame = sf->prev_frame;
+}
+
+/// Closes the captured variables of a frame that returns.
+static B2_CALLED no_inline void j2_close_refs(JSRuntime *rt, JSStackFrame *sf) { t2_close_var_refs(rt, sf); }
+
+/// `new` has called the function.
+static B2_CALLED no_inline void j2_mark_new(JSStackFrame *sf)
+{
+    sf->is_constructor = true;
+    sf->t2_new_target = ((JSValueConst *)sf->t2_argv)[-1];
+}
+
+static B2_CALLED no_inline JSValue j2_overflow(JSContext *ctx) { return JS_ThrowStackOverflow(ctx); }
+static B2_CALLED no_inline int j2_poll(JSContext *ctx) { return js_counter_is_out(ctx); }
+
+/// Code has left too often. It is thrown away, and after some more runs with notes the listing is compiled anew.
+static no_inline void j2_think_again(JSRuntime *rt, J2Code *code)
+{
+    T2Code *base = code->base;
+    bool is_round = code->round != NULL;
+    j2_retire(rt, code);
+    if (is_round)
+        return;
+    base->waits_for_second = true;
+    base->runs_left = J2_RUNS_AGAIN;
+    t2_run_from(j2_function_of(base), base, base->base);
+}
+
+/// A guard has failed, or a function that was called has thrown. The frame gets what it would hold if the first JIT had come so far, and then that one
+/// goes on, or the interpreter looks for the handler.
+B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number, char *frame)
+{
+    J2Code *code = owner;
+    T2Code *base = code->base;
+    J2Exit *exit = &code->exits[number];
+    JSStackFrame *sf = (JSStackFrame *)(frame + code->frame_at);
+    JSValue *fp = (JSValue *)(sf + 1), ret;
+    JSRuntime *rt = base->b->realm->rt;
+
+#define J2_VALUE_AT(place) ((place) < B2_SPILL ? registers[place] : *(uint64_t *)(frame + code->spill_at - 8 * ((place) - B2_SPILL)))
+    registers[RSP] = 0;
+    if (exit->place && !code->places[exit->place - 1].shape && !code->is_dead) {
+        J2Place *place = &code->places[exit->place - 1];
+        JSContext *ctx = base->b->realm;
+        JSObject *p = place->kind == J2_GLOBALS ? JS_VALUE_GET_OBJ(ctx->global_obj) : place->kind == J2_VARIABLES ? JS_VALUE_GET_OBJ(ctx->global_var_obj) : exit->asked < 0 ? JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]) : (JSObject *)(uintptr_t)J2_VALUE_AT(exit->asked);
+        if (j2_fill(rt, place, p)) {
+            registers[RSP] = (uintptr_t)code->entry + exit->behind;
+            return (B2Pair){ 0 };
+        }
+    }
+    if (!code->is_framed)
+        j2_link(code, sf);
+    for (const J2Line *line = &code->lines[exit->first], *end = line + exit->count; line < end; line++) {
+        JSValue *to = &fp[line->slot];
+        bool counts = line->what & J2_COUNTS;
+        switch (line->what & ~J2_COUNTS) {
+        case J2_IS_ASKED: continue;
+        case J2_IS_GROWN: counts = true; break;
+        case J2_IS_ARGUMENT: *to = ((JSValue *)sf->t2_argv)[line->value]; counts = true; break;
+        case J2_IS_NUMBER: *to = JS_MKVAL((int8_t)line->from, line->value); break;
+        case J2_IS_PAYLOAD: *to = (JSValue){ .u.uint64 = J2_VALUE_AT(line->value), .tag = (int8_t)line->from }; break;
+        case J2_IS_PAIR: *to = (JSValue){ .u.uint64 = J2_VALUE_AT(line->value), .tag = (int64_t)J2_VALUE_AT(line[1].value) }; line++; break;
+        case J2_IS_WIDE: *to = (JSValue){ .u.uint64 = code->constants[line->value], .tag = (int8_t)line->from }; break;
+        }
+        if (counts)
+            js_dup(*to);
+    }
+    if (exit->note && exit->noted < base->held)
+        base->notes[exit->note - 1] |= 1u << (T2_TAG(fp[exit->noted]) & 31);
+    if (exit->what == J2_THROWS) {
+        sf->cur_sp = fp + base->held + exit->at;
+        sf->t2_status = T2_THROWN;
+        ret = t2_call_unwind(sf->t2_caller, sf, sf->is_constructor ? JS_CALL_FLAG_CONSTRUCTOR : 0, false, 0);
+        return (B2Pair){ ret.u.uint64, ret.tag };
+    }
+    rt->j2->exits++;
+    if (exit->taken < UINT8_MAX)
+        exit->taken++;
+    if (unlikely(j2_log) && exit->taken < 3) {
+        char name[128];
+        fprintf(j2_log, "exit\t%s\t%d\t%u\t%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op]);
+        fflush(j2_log);
+    }
+    if (base->past && base->past->fails[exit->word] < UINT8_MAX)
+        base->past->fails[exit->word]++;
+    if (++code->exits_taken == J2_MOST_EXITS && code->base)
+        j2_think_again(rt, code);
+    ret = t2_go(base, base->base + exit->at, fp, base->b->realm, sf);
+    if (likely(!JS_IsException(ret)))
+        j2_end_frame(rt, sf, 0);
+    else
+        ret = t2_call_unwind(sf->t2_caller, sf, sf->is_constructor ? JS_CALL_FLAG_CONSTRUCTOR : 0, false, 0);
+    return (B2Pair){ ret.u.uint64, ret.tag };
+}
+
+/// Calls the code of a function. `argv` belongs to the caller, or goes over if `moves`.
+static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves)
+{
+    JSFunctionBytecode *b = p->u.func.function_bytecode;
+    JSRuntime *rt = caller_ctx->rt;
+    J2Entry *entry = b->t2->j2->entry;
+    const JSValue *given = argv;
+    uint64_t count = argc;
+    JSValue ret;
+
+    if (argc < b->arg_count || flags & JS_CALL_FLAG_CONSTRUCTOR) {
+        int room = max_int(argc, b->arg_count);
+        if (unlikely(js_check_stack_overflow(rt, (room + 1) * sizeof(JSValue))))
+            return moves ? t2_overflow_free(caller_ctx, argv, argc) : JS_ThrowStackOverflow(caller_ctx);
+        JSValue *padded = alloca((room + 1) * sizeof(JSValue));
+        padded[0] = unsafe_unconst(new_target);
+        for (int i = 0; i < room; i++)
+            padded[i + 1] = i < argc ? argv[i] : JS_UNDEFINED;
+        given = padded + 1;
+        if (flags & JS_CALL_FLAG_CONSTRUCTOR)
+            count |= J2_IS_NEW;
+    }
+    if (!moves)
+        JS_REF_COUNT_INC(p);
+    ret = entry(vc((JSValue *)given), count, this_obj, p, caller_ctx);
+    if (!moves)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    for (int i = 0; moves && i < argc; i++)
+        JS_FreeValueRT(rt, argv[i]);
+    return ret;
+}
+
+/// What compiled code calls for a function that has no code of its own yet, or none any more.
+static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller)
+{
+    JSValueConst new_target = argc & J2_IS_NEW ? argv[-1] : JS_UNDEFINED;
+    return JS_CallInternal(caller, JS_MKPTR(JS_TAG_OBJECT, function), this_obj, new_target, (uint32_t)argc, argv, JS_CALL_FLAG_COPY_ARGV | (argc & J2_IS_NEW ? JS_CALL_FLAG_CONSTRUCTOR : 0));
+}
+
+/// Whether the second compiler has anything to do with a listing at all.
+static bool j2_may_compile(const T2Code *code)
+{
+    const JSFunctionBytecode *b = code->b;
+    return j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier && code->word_count <= 4000 * T2_WORDS;
+}
+
+/// A listing has run often enough with notes.
+static void j2_judge(T2Code *code)
+{
+    JSRuntime *rt = code->b->realm->rt;
+    J2Past *past;
+
+    if (!j2_may_compile(code) || code->only_looks || code->j2 || !j2_runtime(rt) || !(past = j2_past(rt, code)) || past->is_given_up)
+        return;
+    if (!rt->current_stack_frame || !rt->current_stack_frame->prev_frame)
+        j2_bury(rt);
+    if (rt->j2->bytes >= J2_ROOM || ++past->tries > J2_MOST_TRIES || !(code->j2 = j2_compile(code, NULL))) {
+        past->is_given_up = true;
+        return;
+    }
+    j2_function_of(code)->j2_entry = (void *)code->j2->entry;
+}
+
+/// The host was asked in a loop of the first JIT and lets it go on. After some such times the loop itself is compiled, and the frame goes over to it.
+static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
+{
+    enum { POLLS_BEFORE = 2, MOST_ROUNDS = 8 };
+    T2Code *code = sf->t2_code;
+    JSRuntime *rt = ctx->rt;
+    J2Past *past;
+    J2Code *round;
+    int count = 0;
+
+    if (!j2_is_on || !code || !j2_may_compile(code) || code->b->var_ref_count || code->uses_arguments || sf->is_constructor || !j2_runtime(rt) || !(past = j2_past(rt, code)))
+        return false;
+    if (++past->polls <= POLLS_BEFORE)
+        return false;
+    for (round = past->rounds; round && round->round != pc; round = round->next)
+        count++;
+    if (!round) {
+        if (count >= MOST_ROUNDS || rt->j2->bytes >= J2_ROOM || past->round_tries >= 2 * MOST_ROUNDS)
+            return false;
+        past->round_tries++;
+        round = j2_compile(code, pc);
+        if (!round)
+            return false;
+        round->next = past->rounds;
+        past->rounds = round;
+    }
+    rt->j2->round_frame = sf;
+    rt->j2->round_code = round;
+    return true;
+}
+
+static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf) { return rt->j2 && rt->j2->round_frame == sf; }
+
+/// The rest of a function, from the start of a loop on. Its arguments stay in the old frame, the code takes everything else over. Then the old frame ends.
+/// If `borrowed` the arguments are those of the caller.
+static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed)
+{
+    const T2Code *base = sf->t2_code;
+    const JSFunctionBytecode *b = base->b;
+    JSRuntime *rt = b->realm->rt;
+    JSValue *fp = sf->var_buf - b->arg_count, *end = sf->cur_sp, ret;
+    J2Entry *entry = rt->j2->round_code->entry;
+
+    rt->j2->round_frame = NULL;
+    rt->current_stack_frame = sf->prev_frame;
+    ret = entry(vc(fp), sf->t2_argc, sf->t2_this, JS_VALUE_GET_OBJ(sf->cur_func), sf->t2_caller);
+    for (JSValue *at = borrowed ? sf->var_buf : fp; at < end; at++) {
+        JS_FreeValueRT(rt, *at);
+        *at = JS_UNDEFINED;
+    }
+    sf->cur_sp = NULL;
+    return ret;
+}

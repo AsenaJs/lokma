@@ -410,13 +410,22 @@ static void t2_fill(const T2Region *region, uint8_t *start, const uint32_t *at, 
     }
 }
 
+/// How many places of 8 bytes an operation needs beside the code.
+static int t2_places_of(const uint64_t *word)
+{
+    switch (word[0]) {
+    case T2O_constant: case T2O_note_call: return 2;
+    default: return word[3] && !t2_takes_cache(word[0]);
+    }
+}
+
 /// Memory for the code of `words`, for the caches, and behind them for what the operations point to.
 static T2Block *t2_block_for(const T2Builder *t, const uint64_t *words)
 {
     size_t size = 0, places = 0;
     for (uint32_t i = 0; i < t->word_count; i += T2_WORDS) {
         size += t2_stencil_of(words + i)->size;
-        places += words[i] == T2O_constant ? 2 : words[i + 3] && !t2_takes_cache(words[i]);
+        places += t2_places_of(words + i);
     }
     return t2_take_block(t->ctx->rt, size, ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15) + places * sizeof(uint64_t));
 }
@@ -440,7 +449,7 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
         const uint64_t *word = words + i * T2_WORDS;
         at[i] = size;
         size += t2_stencil_of(word)->size;
-        places += word[0] == T2O_constant ? 2 : word[3] && !t2_takes_cache(word[0]);
+        places += t2_places_of(word);
     }
     at[count] = size;
     if (!t2_memory_write(&region->memory, start, size)) {
@@ -448,8 +457,14 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
         js_free_rt(t->ctx->rt, at);
         return false;
     }
-    code->places = place;
-    code->place_count = places;
+    code->mets = (T2Met *)place;
+    code->met_count = t->met_count;
+    code->notes = (uint32_t *)(code->mets + t->met_count);
+    code->note_count = t->note_count;
+    uint32_t noted = 2 * t->met_count + t->note_count;
+    memset(place, 0, noted * sizeof(uint64_t));
+    code->places = place += noted;
+    code->place_count = places - noted;
     const T2Region filled = *region;
     for (uint32_t i = 0; i < count; i++) {
         const uint64_t *word = words + i * T2_WORDS;
@@ -460,6 +475,10 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
             *(JSValue *)place = *(JSValue *)(uintptr_t)word[3];
             where = (uintptr_t)place;
             place += 2;
+        } else if (word[0] == T2O_note) {
+            where = (uintptr_t)&code->notes[word[3] - 1];
+        } else if (word[0] == T2O_note_call) {
+            where = (uintptr_t)&code->mets[word[3] - 1];
         } else if (word[3]) {
             *place = word[3];
             where = (uintptr_t)place++;

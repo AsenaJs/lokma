@@ -376,6 +376,7 @@ struct JSStackFrame;
 static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
 static void t2_close(JSRuntime *rt);
+static void j2_close(JSRuntime *rt);
 /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
 static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
 static int js_make_all_bound(JSContext *ctx, JSObject *f);
@@ -549,6 +550,8 @@ struct JSRuntime {
     /// The memory of the machine code, NULL before the first translated function and after the last one has died. It belongs to the runtime, which
     /// takes it along to whatever thread runs it next.
     struct T2Region *t2_region;
+    /// What the second compiler keeps for this runtime (jit2/run.h), NULL before it is used.
+    struct J2Runtime *j2;
     /// The most code that the region of this runtime holds, SIZE_MAX for the usual sizes, 0 for no machine code.
     size_t t2_code_size;
     /// The system has not given the memory or its rights, so this runtime stays with the interpreter.
@@ -1159,6 +1162,8 @@ typedef struct JSFunctionBytecode {
     struct T2Code *t2;
     /// The machine code of this very listing, for a frame that stands in the middle of it.
     struct T2Code *t2_own;
+    /// Where code of the second compiler enters the function: its code, or a function in C for one that has none. NULL until such code calls it.
+    void *j2_entry;
     uint32_t t2_calls;
     uint32_t t2_loops;
     /// Another listing of the same function, which calls run from some time on. It belongs to this one.
@@ -3606,6 +3611,7 @@ void JS_FreeRuntime(JSRuntime *rt)
         }
     }
     js_free_rt(rt, rt->class_array);
+    j2_close(rt);
     t2_close(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
@@ -21340,12 +21346,14 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 #define T2_IS_BUILT 0
 #define T2_ROOM 0
 #define T2_LOOPS_BEFORE 0
-enum { T2_THROWN = 1 };
+enum { T2_THROWN = 1, T2_ROUND = 3 };
+static JSValue j2_go_round(JSStackFrame *sf, bool borrowed) { return JS_UNDEFINED; }
 typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
 static void t2_close(JSRuntime *rt) {}
+static void j2_close(JSRuntime *rt) {}
 static void t2_tell(JSRuntime *rt, JSObject *p) {}
 static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
@@ -21762,6 +21770,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 sp = stack_buf;
                 goto done;
             }
+            if (sf->t2_status == T2_ROUND)
+                return j2_go_round(sf, false);
             sp = sf->cur_sp;
             sf->cur_sp = NULL;
             pc = sf->cur_pc;

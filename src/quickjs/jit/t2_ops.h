@@ -85,6 +85,18 @@ T2_OP(dup) { SD = js_dup(SA); NEXT; }
 T2_OP(move) { SD = SA; NEXT; }
 /// The first operation of a function, until it is judged. `PTR` is the number of runs that are left.
 T2_OP(count) { uint32_t *left = PTR; if (unlikely(--*left == 0)) FAR(t2_judge)(sf); NEXT; }
+/// Which kinds of value came by here, a bit for each tag. The second compiler reads it (jit2/).
+T2_OP(note) { uint32_t *seen = (uint32_t *)VALUE; *seen |= 1u << (T2_TAG(SA) & 31); NEXT; }
+/// Which function is called here.
+T2_OP(note_call) {
+    T2Met *met = (T2Met *)VALUE;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely((p->class_id == JS_CLASS_BYTECODE_FUNCTION ? (void *)p->u.func.function_bytecode : (void *)p) == met->what)) { met->times++; NEXT; }
+        FAR(t2_note_other)(met, p);
+    }
+    NEXT;
+}
 T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
 T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
 /// The constants that a program writes most, known to the compiler: two instructions in place of six.
