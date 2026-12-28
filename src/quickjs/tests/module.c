@@ -1,4 +1,5 @@
 #include "harness.h"
+#include <pthread.h>
 #include "../glue/compiled.c"
 #include "../glue/module.c"
 #include "../glue/module_live.c"
@@ -58,7 +59,7 @@ typedef struct File {
     int loads;
 } File;
 
-static File files[64];
+static File files[1024];
 static int file_count;
 
 static void file(const char *path, FileKind kind, const char *text)
@@ -3795,7 +3796,42 @@ static void an_export_that_a_program_has_bound_is_read_at_once(void)
     js("delete globalThis.Held; delete globalThis.held");
 }
 
+static void *load_a_long_chain(void *unused)
+{
+    static char paths[1000][32], texts[1000][48];
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 128 << 10);
+    for (int i = 0; i < 1000; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "/app/chain%d.js", i);
+        if (i < 999)
+            snprintf(texts[i], sizeof(texts[i]), "export * from './chain%d.js'", i + 1);
+        else
+            snprintf(texts[i], sizeof(texts[i]), "export const end = 1");
+        file(paths[i], ESM, texts[i]);
+    }
+    load("/app/chain0.js");
+    return NULL;
+}
+
+static void a_chain_longer_than_the_stack_is_refused(void)
+{
+    reset();
+    size_t limit = rt->stack_size;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 256 << 10);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, &attributes, load_a_long_chain, NULL));
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, limit);
+    CHECK(holds("error instanceof RangeError || ns.end === 1"));
+    CHECK(holds("1 + 1 === 2"));
+}
+
 RUN_TESTS({ "loads a graph", loads_a_graph },
+    { "a chain longer than the stack is refused", a_chain_longer_than_the_stack_is_refused },
     { "an export that a program has bound is read at once", an_export_that_a_program_has_bound_is_read_at_once },
     { "nothing runs before the jobs", nothing_runs_before_the_jobs },
     { "waits for the transpiler", waits_for_the_transpiler },

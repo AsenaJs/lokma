@@ -58,6 +58,8 @@ enum {
     MODULE_LOADER_NONE = 254,
 };
 
+enum { MODULE_STACK_TO_FAIL_A_LOAD = 32 * 1024 };
+
 typedef struct ModuleResolvedSource {
     BunString source_code;
     BunString source_url;
@@ -4080,6 +4082,8 @@ static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entr
 /// is the module that the factory mocks.
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
+    if (js_check_stack_overflow(ctx->rt, 0))
+        return false;
     if (!entry->definition || module_is_synthetic(entry->definition)
         || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_unfinished_cycle(entry->definition))
         || !module_seen_add(ctx, seen, entry->definition))
@@ -4517,6 +4521,11 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
 
 static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
+    if (js_check_stack_overflow(ctx->rt, MODULE_STACK_TO_FAIL_A_LOAD)) {
+        JS_ThrowStackOverflow(ctx);
+        module_load_fail(ctx, load);
+        return;
+    }
     if (JS_IsUndefined(load->context)) {
         module_load_take_steps(ctx, state, load);
         return;
@@ -4631,6 +4640,8 @@ static ModuleEntry *module_entry_of_definition(ModuleState *state, const JSModul
 /// `export *`. NULL if there is none.
 static ModuleEntry *module_left_out_by(JSContext *ctx, ModuleState *state, JSModuleDef *from, JSAtom name, ModuleSeen *seen)
 {
+    if (js_check_stack_overflow(ctx->rt, 0))
+        return NULL;
     if (!module_seen_add(ctx, seen, from))
         return NULL;
     ModuleEntry *entry = module_entry_of_definition(state, from);
@@ -4754,6 +4765,10 @@ static bool module_detour(JSContext *ctx, ModuleState *state, ModuleDetours *det
 /// ambiguous here too. False with an exception.
 static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition, ModuleSeen *seen)
 {
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return false;
+    }
     if (definition->init_func || definition->status != JS_MODULE_STATUS_UNLINKED)
         return true;
     if (!module_seen_add(ctx, seen, definition))
@@ -7051,6 +7066,8 @@ void lk_module_restore_loaded(JSContext *ctx)
 
 static bool module_definition_re_exports(JSContext *ctx, ModuleState *state, const JSModuleDef *definition, JSAtom key, ModuleSeen *seen)
 {
+    if (js_check_stack_overflow(ctx->rt, 0))
+        return false;
     if (!module_seen_add(ctx, seen, definition))
         return false;
     if (module_is_live(definition)) {

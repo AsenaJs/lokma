@@ -483,6 +483,8 @@ struct JSRuntime {
     bool in_out_of_memory;
     /* true if inside build_backtrace, to avoid recursing */
     bool in_build_stack_trace;
+    bool frees_dead_weak_values;
+    struct JSWeakRefRecord *dead_weak_values;
     /* true if inside JS_FreeRuntime */
     bool in_free;
 
@@ -8333,10 +8335,10 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
         return JS_EXCEPTION; // can't really happen
     arg_buf = argv;
     arg_count = s->length;
+    stack_size = argc < arg_count ? arg_count * sizeof(arg_buf[0]) : 0;
+    if (js_check_stack_overflow(rt, stack_size))
+        return JS_ThrowStackOverflow(ctx);
     if (unlikely(argc < arg_count)) {
-        stack_size = arg_count * sizeof(arg_buf[0]);
-        if (js_check_stack_overflow(rt, stack_size))
-            return JS_ThrowStackOverflow(ctx);
         arg_buf = alloca(stack_size);
         for(i = 0; i < argc; i++)
             arg_buf[i] = argv[i];
@@ -8471,10 +8473,10 @@ static JSValue js_call_c_closure(JSContext *ctx, JSValueConst func_obj,
 
     arg_buf = argv;
     arg_count = s->length;
+    stack_size = argc < arg_count ? arg_count * sizeof(arg_buf[0]) : 0;
+    if (js_check_stack_overflow(rt, stack_size))
+        return JS_ThrowStackOverflow(ctx);
     if (unlikely(argc < arg_count)) {
-        stack_size = arg_count * sizeof(arg_buf[0]);
-        if (js_check_stack_overflow(rt, stack_size))
-            return JS_ThrowStackOverflow(ctx);
         arg_buf = alloca(stack_size);
         for (i = 0; i < argc; i++)
             arg_buf[i] = argv[i];
@@ -11873,6 +11875,8 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
             } else {
                 const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
                 if (em) {
+                    if (js_check_stack_overflow(ctx->rt, 0))
+                        return JS_ThrowStackOverflow(ctx);
                     if (em->get_property) {
                         JSValue obj1, retval;
                         /* XXX: should pass throw_ref_error */
@@ -12261,6 +12265,10 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property_names) {
+                if (js_check_stack_overflow(ctx->rt, 0)) {
+                    JS_ThrowStackOverflow(ctx);
+                    return -1;
+                }
                 if (em->get_own_property_names(ctx, &tab_exotic, &exotic_count,
                                                JS_MKPTR(JS_TAG_OBJECT, p)))
                     return -1;
@@ -12484,6 +12492,10 @@ retry:
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property) {
+                if (js_check_stack_overflow(ctx->rt, 0)) {
+                    JS_ThrowStackOverflow(ctx);
+                    return -1;
+                }
                 if (flags_only && em->get_own_property_flags)
                     return em->get_own_property_flags(ctx, pflags,
                                                       JS_MKPTR(JS_TAG_OBJECT, p), prop);
@@ -12561,8 +12573,13 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
         return js_proxy_preventExtensions(ctx, obj);
     if (unlikely(p->is_exotic)) {
         const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
-        if (em && em->prevent_extensions)
+        if (em && em->prevent_extensions) {
+            if (js_check_stack_overflow(ctx->rt, 0)) {
+                JS_ThrowStackOverflow(ctx);
+                return -1;
+            }
             return em->prevent_extensions(ctx, obj);
+        }
     }
     if (is_typed_array(p->class_id)) {
         JSTypedArray *ta = p->u.typed_array;
@@ -12591,6 +12608,10 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
         if (p->is_exotic) {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->has_property) {
+                if (js_check_stack_overflow(ctx->rt, 0)) {
+                    JS_ThrowStackOverflow(ctx);
+                    return -1;
+                }
                 /* has_property can free the prototype */
                 obj1 = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
                 ret = em->has_property(ctx, obj1, prop);
@@ -13129,6 +13150,10 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->delete_property) {
+                if (js_check_stack_overflow(ctx->rt, 0)) {
+                    JS_ThrowStackOverflow(ctx);
+                    return -1;
+                }
                 return em->delete_property(ctx, JS_MKPTR(JS_TAG_OBJECT, p), atom);
             }
         }
@@ -13533,6 +13558,10 @@ retry:
                 const JSClassExoticMethods *em = ctx->rt->class_array[p1->class_id].exotic;
                 if (em) {
                     JSValue obj1;
+                    if (js_check_stack_overflow(ctx->rt, 0)) {
+                        JS_ThrowStackOverflow(ctx);
+                        goto fail;
+                    }
                     if (em->set_property) {
                         /* set_property can free the prototype */
                         obj1 = js_dup(JS_MKPTR(JS_TAG_OBJECT, p1));
@@ -13992,6 +14021,10 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em) {
                 if (em->define_own_property) {
+                    if (js_check_stack_overflow(ctx->rt, 0)) {
+                        JS_ThrowStackOverflow(ctx);
+                        return -1;
+                    }
                     return em->define_own_property(ctx, JS_MKPTR(JS_TAG_OBJECT, p),
                                                    prop, val, getter, setter, flags);
                 }
@@ -24831,49 +24864,38 @@ static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_o
 static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
 {
     JSObject *p;
-    JSContext *realm;
 
-    if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
-        return ctx;
-    p = JS_VALUE_GET_OBJ(func_obj);
-    switch(p->class_id) {
-    case JS_CLASS_C_FUNCTION:
-        realm = p->u.cfunc.realm;
-        break;
-    case JS_CLASS_BYTECODE_FUNCTION:
-    case JS_CLASS_GENERATOR_FUNCTION:
-    case JS_CLASS_ASYNC_FUNCTION:
-    case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
-        {
-            JSFunctionBytecode *b;
-            b = p->u.func.function_bytecode;
-            realm = b->realm;
-        }
-        break;
-    case JS_CLASS_PROXY:
-        {
-            JSProxyData *s = p->u.opaque;
-            if (!s)
-                return ctx;
-            if (s->is_revoked) {
-                JS_ThrowTypeErrorRevokedProxy(ctx);
-                return NULL;
-            } else {
-                realm = JS_GetFunctionRealm(ctx, s->target);
+    for(;;) {
+        if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
+            return ctx;
+        p = JS_VALUE_GET_OBJ(func_obj);
+        switch(p->class_id) {
+        case JS_CLASS_C_FUNCTION:
+            return p->u.cfunc.realm;
+        case JS_CLASS_BYTECODE_FUNCTION:
+        case JS_CLASS_GENERATOR_FUNCTION:
+        case JS_CLASS_ASYNC_FUNCTION:
+        case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
+            return p->u.func.function_bytecode->realm;
+        case JS_CLASS_PROXY:
+            {
+                JSProxyData *s = p->u.opaque;
+                if (!s)
+                    return ctx;
+                if (s->is_revoked) {
+                    JS_ThrowTypeErrorRevokedProxy(ctx);
+                    return NULL;
+                }
+                func_obj = s->target;
             }
+            break;
+        case JS_CLASS_BOUND_FUNCTION:
+            func_obj = p->u.bound_function->func_obj;
+            break;
+        default:
+            return ctx;
         }
-        break;
-    case JS_CLASS_BOUND_FUNCTION:
-        {
-            JSBoundFunction *bf = p->u.bound_function;
-            realm = JS_GetFunctionRealm(ctx, bf->func_obj);
-        }
-        break;
-    default:
-        realm = ctx;
-        break;
     }
-    return realm;
 }
 
 static JSValue js_create_from_ctor(JSContext *ctx, JSValueConst ctor,
@@ -36902,6 +36924,10 @@ static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
     *pme = NULL;
     if (find_resolve_entry(s, m, export_name) >= 0)
         return JS_RESOLVE_RES_CIRCULAR;
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return JS_RESOLVE_RES_EXCEPTION;
+    }
     if (add_resolve_entry(ctx, s, m, export_name) < 0)
         return JS_RESOLVE_RES_EXCEPTION;
     me = find_export_entry(ctx, m, export_name);
@@ -37016,8 +37042,13 @@ static JSVarRef *js_get_local_export_var_ref1(JSContext *ctx, JSModuleDef *m,
         m1 = m->req_module_entries[mi->req_module_idx].module;
         if (js_resolve_export1(ctx, &res_m, &res_me, m1, mi->import_name, s) ==
                 JS_RESOLVE_RES_FOUND &&
-            res_me->local_name != JS_ATOM__star_)
+            res_me->local_name != JS_ATOM__star_) {
+            if (js_check_stack_overflow(ctx->rt, 0)) {
+                JS_ThrowStackOverflow(ctx);
+                return NULL;
+            }
             return js_get_local_export_var_ref1(ctx, res_m, res_me, s);
+        }
         break;
     }
     return NULL;
@@ -37118,6 +37149,10 @@ static __exception int get_exported_names(JSContext *ctx,
     for(i = 0; i < s->modules_count; i++) {
         if (s->modules[i] == m)
             return 0;
+    }
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
     }
     if (js_resize_array(ctx, (void **)&s->modules, sizeof(s->modules[0]),
                         &s->modules_size, s->modules_count + 1))
@@ -37269,6 +37304,8 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 en->export_type = EXPORTED_NAME_NORMAL;
                 // NULL slot means cyclic re-export of an import
                 en->u.var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
+                if (!en->u.var_ref && JS_HasException(ctx))
+                    goto fail;
             }
         }
     }
@@ -37497,6 +37534,10 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *m)
 
     if (m->resolved)
         return 0;
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
 #ifdef ENABLE_DUMPS // JS_DUMP_MODULE_RESOLVE
     if (check_dump_flag(ctx->rt, JS_DUMP_MODULE_RESOLVE)) {
         char buf1[ATOM_GET_STR_BUF_SIZE];
@@ -37647,6 +37688,10 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 
     if (m->func_created)
         return 0;
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
 
     is_c_module = (m->init_func != NULL);
 
@@ -37846,6 +37891,8 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                     // NULL slot means cyclic re-export of an import
                     var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
                     if (!var_ref) {
+                        if (JS_HasException(ctx))
+                            goto fail;
                         char buf2[ATOM_GET_STR_BUF_SIZE];
                         char buf3[ATOM_GET_STR_BUF_SIZE];
                         JS_ThrowSyntaxError(ctx,
@@ -47431,6 +47478,10 @@ static JSValue JS_ReadObjectTag(BCReaderState *s)
     for(i = 0; i < prop_count; i++) {
         if (bc_get_atom(s, &atom))
             goto fail;
+        if (atom == JS_ATOM_NULL) {
+            JS_ThrowSyntaxError(ctx, "invalid property name");
+            goto fail;
+        }
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
         if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
             bc_read_trace(s, "propname: ");
@@ -53054,6 +53105,8 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
 {
     JSIteratorWrapData *it;
     JSValue method, ret;
+    if (js_check_stack_overflow(ctx->rt, 0))
+        return JS_ThrowStackOverflow(ctx);
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_WRAP);
     if (!it)
         return JS_EXCEPTION;
@@ -53167,6 +53220,8 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
     JSIteratorConcatData *it;
     int done;
 
+    if (js_check_stack_overflow(ctx->rt, 0))
+        return JS_ThrowStackOverflow(ctx);
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
     if (!it)
         return JS_EXCEPTION;
@@ -54063,6 +54118,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
     bool finished;
     JSValue ret;
 
+    if (js_check_stack_overflow(ctx->rt, 0))
+        return JS_ThrowStackOverflow(ctx);
     *pdone = false;
     finished = false;
 
@@ -66105,6 +66162,11 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
         goto reject;
     }
 
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        goto reject;
+    }
+
     if (magic == GEN_MAGIC_NEXT) {
         method = js_dup(s->next_method);
     } else {
@@ -73212,6 +73274,26 @@ static void js_forget_self_held(JSRuntime *rt)
         js_drop_self_held(rt, list_entry(rt->self_held.next, JSSelfHeld, link));
 }
 
+/// A value that dies with a weak key can be a key itself, so only the outermost reset frees values.
+static void js_free_dead_weak_values(JSRuntime *rt)
+{
+    JSWeakRefRecord *wr;
+
+    rt->frees_dead_weak_values = true;
+    while ((wr = rt->dead_weak_values) != NULL) {
+        rt->dead_weak_values = wr->next_weak_ref;
+        if (wr->kind == JS_WEAK_REF_KIND_MAP) {
+            JSMapRecord *mr = wr->u.map_record;
+            JS_FreeValueRT(rt, mr->value);
+            js_free_rt(rt, mr);
+        } else {
+            js_finrec_free(rt, wr->u.fin_rec_entry);
+        }
+        js_free_rt(rt, wr);
+    }
+    rt->frees_dead_weak_values = false;
+}
+
 static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
 {
     JSWeakRefRecord *wr, *wr_next, **pwr;
@@ -73261,19 +73343,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
 
     /* second pass to free the values to avoid modifying the weak
        reference list while traversing it. */
+    JSWeakRefRecord *dead = NULL, **last = &dead;
     for(wr = *first_weak_ref; wr != NULL; wr = wr_next) {
         wr_next = wr->next_weak_ref;
         switch(wr->kind) {
         case JS_WEAK_REF_KIND_MAP:
-            mr = wr->u.map_record;
-            JS_FreeValueRT(rt, mr->value);
-            js_free_rt(rt, mr);
             break;
         case JS_WEAK_REF_KIND_WEAK_REF:
             wrd = wr->u.weak_ref_data;
             JS_SetOpaqueInternal(wrd->obj, &js_weakref_sentinel);
             js_free_rt(rt, wrd);
-            break;
+            js_free_rt(rt, wr);
+            continue;
         case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY: {
             fre = wr->u.fin_rec_entry;
             /**
@@ -73300,14 +73381,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
                 args[1] = fre->held_val;
                 js_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
             }
-            js_finrec_free(rt, fre);
             break;
         }
         default:
             abort();
         }
-        js_free_rt(rt, wr);
+        *last = wr;
+        last = &wr->next_weak_ref;
     }
+    *last = rt->dead_weak_values;
+    rt->dead_weak_values = dead;
+    if (!rt->frees_dead_weak_values)
+        js_free_dead_weak_values(rt);
 
     *first_weak_ref = NULL; /* fail safe */
 }

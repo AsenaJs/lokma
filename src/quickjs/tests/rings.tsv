@@ -1,0 +1,101 @@
+# caller	callee	why no script can choose how deep this goes
+js_free_value_slow	js_free_first	the same
+js_free_value_slow	free_zero_refcount	the same
+js_free_value_slow	JS_FreeValueRT	the two halves of a rope, which is at most JS_STRING_ROPE_MAX_DEPTH high
+js_free_value_slow	js_async_function_free0	the data of an async call is held by its resolving functions, which are objects and go on the list
+js_release_coro	js_async_function_free	a variable of a frame holds the call of that frame and no other
+js_free_string0	js_free_string	a slice has a parent that is no slice
+Bun__WTFStringImpl__destroy	lk_impl_deref	the base of a substring is no substring
+lk_settle	lk_instance_destroy	only the outermost, a flag of the runtime says which that is
+reset_weak_ref	js_free_dead_weak_values	only the outermost, a flag of the runtime says which that is
+build_backtrace	JS_Call	not while a backtrace is being built, a flag of the runtime says so
+js_make_error_len	build_backtrace	the same
+js_make_error_len	JS_DefinePropertyValue	on the error it has just made
+js_make_error_len	JS_NewStringLen	a message of less than 256 bytes
+JS_ThrowStringTooLong	JS_ThrowRangeError	a constant message
+JS_ThrowOutOfMemory	JS_ThrowRangeError	not while out of memory is being thrown, a flag of the runtime says so
+add_shape_property	JS_ThrowRangeError	only for an object with more properties than a layout holds, which an error is not
+JS_DefineProperty	JS_AutoInitProperty	a property is made once, by a function that defines on new objects
+JS_DefineProperty	JS_ThrowTypeErrorOrFalse	on the new error, which refuses nothing that is defined on it
+JS_DefineProperty	js_read_uninitialized	the same
+JS_SetPropertyValue	js_key_of_nothing	the same
+error_plain_name	JS_AutoInitProperty	a name is not made by reading a name
+js_put_value	js_put_class_name	a class is named from its prototype without calling anything
+error_move_to_end	JS_DeleteProperty	a property of the error it holds
+js_function_bind	JS_DefinePropertyValue	on the function it has just made, which nothing waits for
+language_throw	JS_DefinePropertyValue	on the error it has just made
+language_copy_name_and_length	JS_DefinePropertyValue	on the function it has just made
+string_buffer_concat_value	JS_ToString	the leaves of a rope are strings
+napi_wrap_of	JS_ToFloat64	only a number, which is not converted
+napi_env_queue	napi_env_run_one_queued	kept for a later turn of the event loop
+napi_drain_one_ref_finalizer	napi_drain_one_ref_finalizer	the same
+promise_was_handled	js_map_has	the map it has just made itself, which is no wrong receiver
+uses_let_go	uses_open	only the outermost opens: a frame to open is put on a list
+napi_env_call_finalizer	napi_wrap_cleanup	a hook of the environment, not the finalizer of a reference
+lk_realm_object	vm_create_object	the objects of a realm are a fixed table
+v8_template_apply_inherited	v8_template_apply_inherited	as deep as an addon has made its templates inherit
+bindgen_define_own_properties	bindgen_define_own_properties	the base classes of a class, which are part of the program
+bindgen_prototype_base	bindgen_realm_class	the same
+libunicode:lre_case_conv1	lre_case_conv	tables of Unicode
+libunicode:to_nfd_rec	libunicode:to_nfd_rec	the same
+libunicode:unicode_sequence_prop1	libunicode:unicode_sequence_prop1	the same
+t2s_calls	t2s_all_of	a second listing has at most T2S_MOST_PARTS parts
+t2s_loops	t2s_all_of	the same
+t2_element_of_unborn	t2_far_element	the object given on has been born
+js_put_operand	js_put_operand	an operand is looked for in the JS_OPERAND_WINDOW instructions before the failing one, each step further back
+js_put_operand	js_put_any_operand	the same
+js_put_any_operand	js_put_operand	the same
+libregexp:parse_class_string_disjunction	libregexp:get_class_atom	passes no set to fill, so no string disjunction is read inside of one
+buffer_guard_realloc	buffer_guard_realloc	a buffer is guarded once, the function the guard kept is not the guard's
+builtin_shorten_sources	builtin_shorten_sources	the functions of a built-in module, which is part of the program
+builtins_drop_source	builtins_drop_source	the same
+lk_compiled_rename	lk_compiled_rename	the functions inside of a function, which the parser or the bytecode reader nested with more stack each
+node_vm_adopt	node_vm_adopt	the same
+node_vm_rename	node_vm_rename	the same
+node_vm_reserve	node_vm_reserve	the same
+get_closure_var	get_closure_var	the same
+js_create_function	js_create_function	the same
+js_free_function_def	js_free_function_def	the same
+uses_add_frame	uses_add_frame	the same
+json_free_parse_record	json_free_parse_record	as deep as json_parse_value went, with more stack each
+node_vm_on_interrupt	node_vm_on_interrupt	the handler that was there before, installed once
+node_vm_ensure_can_compile	node_vm_ensure_can_compile	the same
+node_vm_import_call	node_vm_import_call	the same
+node_vm_import_meta	node_vm_import_meta	the same
+string_buffer_concat_value	string_buffer_concat_value	a rope is at most JS_STRING_ROPE_MAX_DEPTH high
+hash_rope_update	hash_rope_update	the same
+string_rope_get	string_rope_get	the same
+string_rope_is_wide	string_rope_is_wide	the same
+js_rebalance_string_rope_rec	js_rebalance_string_rope_rec	the same
+JS_ToStringInternal	JS_ToStringInternal	the second time the value is a primitive
+JS_ToArrayLengthFree	JS_ToArrayLengthFree	the second time the value is a number
+JS_CopyDataProperties	JS_CopyDataProperties	the second time the source is an object
+string_cost	string_cost	the base of a substring is no substring
+module_meta_text	module_meta_text	three texts that are made from each other
+uses_report_texts	uses_report_texts	two levels of arrays
+JS_AtomIsNumericIndex1	JS_ToNumber	of the string of a name
+JS_AtomIsNumericIndex1	JS_ToString	of that number
+js_put_value	JS_ToCStringLen	only of a primitive that is no symbol
+js_copy_function_name	JS_ToCString	of a string
+JS_GetPropertyInternal	JS_GetPropertyUint32	an element of an array of the engine, read from its memory
+JS_SetPropertyInternal2	JS_SetPropertyValue	writes the element of the receiver, which is then object and receiver at once
+JS_DefineProperty	JS_SetPropertyValue	writes an element of the array itself
+JS_GetPropertyInternal	JS_AutoInitProperty	what makes a property of the engine or of a module does not read what is being made, and there is a fixed number of kinds
+JS_GetOwnPropertyInternal2	JS_AutoInitProperty	the same
+JS_SetPropertyInternal2	JS_AutoInitProperty	the same
+JS_GetPropertyInternal	JS_GetPropertyInternal	once more after a property was made
+JS_SetPropertyInternal2	JS_SetPropertyInternal2	the same
+js_promise_resolve_function_call	js_promise_settle	reading `then` of what it resolves with calls a getter, which gets no argument to go on with, or a function or trap that asks
+js_async_function_call1	js_promise_new_plain	the promise of the realm itself, whose making runs no code of a script
+module_entry_load_beside_source	module_entry_fetch	of the plain entry of the same file, which is then no longer new
+bindgen_realm_class_first	bindgen_new_constructor	the base classes of a class, which are part of the program
+v8_template_apply_inherited	v8_property_apply	the same
+v8_property_value	v8_template_instance	the same
+v8_property_value	v8_template_function	the same
+v8_template_prototype	v8_template_function	as deep as an addon has made its templates inherit
+v8_template_instance	v8_template_function	the same
+js_parse_postfix_expr	js_parse_assign_expr	behind a bracket or a comma, which next_token has read
+js_parse_expr_binary	js_parse_expr_binary	a level of precedence lower each time
+js_parse_logical_and_or	js_parse_logical_and_or	a level of precedence lower each time
+language_call	language_call_imported	a reaction of importValue, which is given to `then` and which no script holds
+language_call	language_call_not_imported	the same

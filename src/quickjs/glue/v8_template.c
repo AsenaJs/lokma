@@ -351,6 +351,8 @@ static bool v8_accessor_overwrite(JSContext *ctx, const V8Accessor *accessor, JS
 
 static JSValue v8_accessor_call(JSContext *caller, JSValueConst callee, JSValueConst this_value, int argc, JSValueConst *argv, int flags)
 {
+    if (js_check_stack_overflow(caller->rt, 0))
+        return JS_ThrowStackOverflow(caller);
     const V8Accessor *accessor = JS_GetOpaque(callee, JS_GetClassID(callee));
     JSContext *ctx = accessor->ctx;
     LkRuntime *runtime = lk_runtime(ctx);
@@ -649,6 +651,8 @@ static JSValue v8_function_receiver(V8Isolate *isolate, JSContext *ctx, V8Templa
 
 static JSValue v8_function_call(JSContext *caller, JSValueConst callee, JSValueConst this_value, int argc, JSValueConst *argv, int flags)
 {
+    if (js_check_stack_overflow(caller->rt, 0))
+        return JS_ThrowStackOverflow(caller);
     const V8Function *function = JS_GetOpaque(callee, JS_GetClassID(callee));
     JSContext *ctx = function->ctx;
     LkRuntime *runtime = lk_runtime(ctx);
