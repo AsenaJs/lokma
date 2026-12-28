@@ -1,0 +1,44 @@
+diff --git a/quickjs.c b/quickjs.c
+index f17f5282740..db48b837600 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -392,6 +392,9 @@ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ static void t2_close(JSRuntime *rt);
+ /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
+ static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
++/// How many addresses the memory of machine code has, which the host can choose until the first region asks.
++enum { JS_JIT_UNDECIDED, JS_JIT_ONE_ADDRESS, JS_JIT_TWO_ADDRESSES };
++static int js_jit_addresses;
+ static int js_make_all_bound(JSContext *ctx, JSObject *f);
+ #define JS_MOST_BOUND_WALKS 3
+ #define JS_MOST_BOUND_ASKED 4
+@@ -4150,6 +4153,13 @@ void JS_SetJITProcessLimit(size_t bytes)
+     __atomic_store_n(&js_jit_reserved_limit, bytes, __ATOMIC_RELAXED);
+ }
+ 
++bool JS_UseTwoJITAddresses(void)
++{
++    int found = JS_JIT_UNDECIDED;
++    return __atomic_compare_exchange_n(&js_jit_addresses, &found, JS_JIT_TWO_ADDRESSES, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
++        || found == JS_JIT_TWO_ADDRESSES;
++}
++
+ size_t JS_GetJITReservedBytes(void)
+ {
+     return __atomic_load_n(&js_jit_reserved_bytes, __ATOMIC_RELAXED);
+diff --git a/quickjs.h b/quickjs.h
+index 9d67127e58f..895973068b9 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -559,6 +559,11 @@ JS_EXTERN void JS_SetJITCodeSize(JSRuntime *rt, size_t size);
+ /// The most addresses that all runtimes of the process reserve for machine code together. A runtime that gets no region stays with the
+ /// interpreter, and asks again at its next translation. SIZE_MAX, which the process begins with, is no limit.
+ JS_EXTERN void JS_SetJITProcessLimit(size_t bytes);
++/// Gives the memory of machine code two addresses for the whole process, one to run it and one to write it, so that a new function changes no
++/// right and stops no other thread. Only on Linux, and only where the system gives it; elsewhere it changes nothing. On one condition: a child
++/// that the process makes with fork() and without exec() runs no script. A child that does all the same ends with SIGSEGV at its first call of
++/// a translated function. False if it is too late: a runtime of the process has asked for memory for machine code already.
++JS_EXTERN bool JS_UseTwoJITAddresses(void);
+ /// The addresses that are reserved for machine code now.
+ JS_EXTERN size_t JS_GetJITReservedBytes(void);
+ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);

@@ -559,6 +559,11 @@ JS_EXTERN void JS_SetJITCodeSize(JSRuntime *rt, size_t size);
 /// The most addresses that all runtimes of the process reserve for machine code together. A runtime that gets no region stays with the
 /// interpreter, and asks again at its next translation. SIZE_MAX, which the process begins with, is no limit.
 JS_EXTERN void JS_SetJITProcessLimit(size_t bytes);
+/// Gives the memory of machine code two addresses for the whole process, one to run it and one to write it, so that a new function changes no
+/// right and stops no other thread. Only on Linux, and only where the system gives it; elsewhere it changes nothing. On one condition: a child
+/// that the process makes with fork() and without exec() runs no script. A child that does all the same ends with SIGSEGV at its first call of
+/// a translated function. False if it is too late: a runtime of the process has asked for memory for machine code already.
+JS_EXTERN bool JS_UseTwoJITAddresses(void);
 /// The addresses that are reserved for machine code now.
 JS_EXTERN size_t JS_GetJITReservedBytes(void);
 JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);

@@ -45,6 +45,8 @@ static int watched_munmap(void *address, size_t size)
 #ifdef __linux__
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #endif
@@ -415,8 +417,6 @@ static int failures_of_a_child(void (*does)(void *), void *argument)
 static void goes_on_in_a_child(void *argument)
 {
     Guest *guest = argument;
-    const T2View *view = guest->rt->t2_region->memory.handle;
-    CHECK(!view || !view->written);
     CHECK(is_true_in(guest, "right(0, 40)"));
     CHECK(runs(guest, "drop(0, 20); make(40, 40)"));
     JS_RunGC(guest->rt);
@@ -438,6 +438,44 @@ static void goes_on_and_forks(void *argument)
 }
 #endif
 
+static void the_code_has_one_address_unless_the_host_asks(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
+    const T2Memory *memory = &guest.rt->t2_region->memory;
+    char rights[8] = "", flags[256] = "";
+    CHECK(!memory->handle);
+    CHECK(mapping_of(memory->code, rights, flags) && !strcmp(rights, "r-xp"));
+    CHECK(!JS_UseTwoJITAddresses());
+    ends(&guest);
+#endif
+}
+
+static void a_child_of_fork_goes_on(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 40)"));
+    CHECK(is_true_in(&guest, "right(0, 40)"));
+    CHECK(failures_of_a_child(goes_on_and_forks, &guest) == 0);
+    CHECK(is_true_in(&guest, "right(0, 40)"));
+    ends(&guest);
+#endif
+}
+
+/// The units that came before run once more with two addresses. The choice of the process is made long ago, so it is taken back by hand.
+static void two_addresses_from_here_on(void)
+{
+#ifdef __linux__
+    js_jit_addresses = JS_JIT_UNDECIDED;
+    CHECK(JS_UseTwoJITAddresses() && JS_UseTwoJITAddresses());
+    js_jit_addresses = JS_JIT_ONE_ADDRESS;
+    CHECK(!JS_UseTwoJITAddresses());
+    js_jit_addresses = JS_JIT_TWO_ADDRESSES;
+#endif
+}
+
 static void the_code_has_an_address_to_run_and_another_to_write(void)
 {
 #ifdef __linux__
@@ -445,75 +483,70 @@ static void the_code_has_an_address_to_run_and_another_to_write(void)
     JS_SetJITCodeSize(guest.rt, 1 << 20);
     CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
     const T2Memory *memory = &guest.rt->t2_region->memory;
-    const T2View *view = memory->handle;
-    CHECK(!view || (view->written && view->code == memory->code && view->used > 0));
-    CHECK(view || t2_views_refused);
-    if (view) {
+    CHECK(memory->handle || t2_views_refused);
+    if (memory->handle) {
         char rights[8] = "", flags[256] = "";
         CHECK(mapping_of(memory->code, rights, flags) && !strcmp(rights, "r-xs") && strstr(flags, " dc"));
-        CHECK(mapping_of(view->written, rights, flags) && !strcmp(rights, "rw-s") && strstr(flags, " dc") && strstr(flags, " dd"));
+        CHECK(mapping_of(memory->handle, rights, flags) && !strcmp(rights, "rw-s") && strstr(flags, " dc") && strstr(flags, " dd"));
     }
     ends(&guest);
 #endif
 }
 
-static void a_child_of_fork_goes_on_with_code_of_its_own(void)
-{
 #ifdef __linux__
-    Guest guest = born();
-    CHECK(runs(&guest, "make(0, 40)"));
-    CHECK(is_true_in(&guest, "right(0, 40)"));
-    CHECK(failures_of_a_child(goes_on_and_forks, &guest) == 0);
-    const T2View *view = guest.rt->t2_region->memory.handle;
-    CHECK(!view || view->written);
-    CHECK(is_true_in(&guest, "right(0, 40)"));
-    CHECK(runs(&guest, "drop(0, 20); make(40, 40)"));
-    CHECK(is_true_in(&guest, "right(20, 60)"));
-    ends(&guest);
-#endif
+static void ends_on_a_fault(int number)
+{
+    _exit(number == SIGSEGV ? 3 : 4);
 }
 
-#ifdef __linux__
-typedef struct Writer {
-    Guest *guest;
-    int has_written;
-} Writer;
-
-static void *writes_new_code(void *argument)
+static void has_no_region_of_its_own(void *argument)
 {
-    Writer *writer = argument;
-    take_over(writer->guest);
-    bool is_right = runs(writer->guest, "make(40, 4)") && is_true_in(writer->guest, "right(40, 4)");
-    __atomic_store_n(&writer->has_written, is_right ? 1 : -1, __ATOMIC_RELEASE);
-    return NULL;
+    Guest own = born();
+    CHECK(runs(&own, "make(0, 4)") && is_true_in(&own, "right(0, 4)"));
+    CHECK(!own.rt->t2_region);
 }
 #endif
 
-/// While a fork is under way no code is written, so that none is written and published between the copy and the fork.
-static void no_new_code_while_a_fork_copies(void)
+/// What a child does that runs a script against the promise of the host: it ends at its first call of a translated function.
+static void a_child_that_runs_a_script_all_the_same_ends(void)
 {
 #ifdef __linux__
     Guest guest = born();
     CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
     if (guest.rt->t2_region->memory.handle) {
-        Writer writer = { .guest = &guest };
-        pthread_t thread;
-        __atomic_store_n(&t2_forking, true, __ATOMIC_SEQ_CST);
-        int made = pthread_create(&thread, NULL, writes_new_code, &writer);
-        if (!made)
-            usleep(100000);
-        int while_held = __atomic_load_n(&writer.has_written, __ATOMIC_ACQUIRE);
-        __atomic_store_n(&t2_forking, false, __ATOMIC_SEQ_CST);
-        int joined = made ? made : pthread_join(thread, NULL);
-        CHECK(made == 0 && joined == 0);
-        CHECK(while_held == 0 && writer.has_written == 1);
-        take_over(&guest);
+        fflush(stdout);
+        pid_t child = fork();
+        if (child == 0) {
+            signal(SIGSEGV, ends_on_a_fault);
+            is_true_in(&guest, "right(0, 4)");
+            _exit(0);
+        }
+        int status = 0;
+        CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        CHECK(failures_of_a_child(has_no_region_of_its_own, NULL) == 0);
     }
+    CHECK(is_true_in(&guest, "right(0, 4)"));
     ends(&guest);
 #endif
 }
 
 #ifdef __linux__
+static void runs_with_one_address(void)
+{
+    t2_views_owner = 0;
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 40)") && is_true_in(&guest, "right(0, 40)"));
+    CHECK(guest.rt->t2_region && !guest.rt->t2_region->memory.handle);
+    CHECK(runs(&guest, "drop(0, 40); make(40, 40)") && is_true_in(&guest, "right(40, 40)"));
+    ends(&guest);
+}
+
+static void may_not_make_large_files(void *argument)
+{
+    CHECK(setrlimit(RLIMIT_FSIZE, &(struct rlimit){ 64 << 10, 64 << 10 }) == 0);
+    runs_with_one_address();
+}
+
 static void has_no_file_for_its_code(void *argument)
 {
     struct sock_filter filter[] = {
@@ -525,20 +558,16 @@ static void has_no_file_for_its_code(void *argument)
     struct sock_fprog program = { .len = countof(filter), .filter = filter };
     CHECK(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0);
     t2_views_refused = false;
-    Guest guest = born();
-    CHECK(runs(&guest, "make(0, 40)") && is_true_in(&guest, "right(0, 40)"));
-    CHECK(guest.rt->t2_region && !guest.rt->t2_region->memory.handle && t2_views_refused);
-    CHECK(runs(&guest, "drop(0, 40); make(40, 40)") && is_true_in(&guest, "right(40, 40)"));
-    ends(&guest);
+    runs_with_one_address();
+    CHECK(t2_views_refused);
 }
 #endif
 
-static void without_the_file_one_address_does(void)
+static void where_two_addresses_are_refused_one_does(void)
 {
 #ifdef __linux__
-    bool was_refused = t2_views_refused;
+    CHECK(failures_of_a_child(may_not_make_large_files, NULL) == 0);
     CHECK(failures_of_a_child(has_no_file_for_its_code, NULL) == 0);
-    CHECK(t2_views_refused == was_refused);
 #endif
 }
 
@@ -714,8 +743,17 @@ RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter },
           { "a function that the limit refused is asked again", a_function_that_the_limit_refused_is_asked_again },
           { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full },
+          { "what searches have learnt does not stick", what_searches_have_learnt_does_not_stick },
+          { "the code has one address unless the host asks", the_code_has_one_address_unless_the_host_asks },
+          { "a child of fork goes on", a_child_of_fork_goes_on },
+          { "two addresses from here on", two_addresses_from_here_on },
+          { "the first thread has gone, with two addresses", the_first_thread_has_gone },
+          { "two threads hand a runtime to each other, with two addresses", two_threads_hand_a_runtime_to_each_other },
+          { "a host says how much code a runtime holds, with two addresses", a_host_says_how_much_code_a_runtime_holds },
+          { "a runtime over the limit stays with the interpreter, with two addresses", a_runtime_over_the_limit_stays_with_the_interpreter },
+          { "a function that the limit refused is asked again, with two addresses", a_function_that_the_limit_refused_is_asked_again },
+          { "the search for near space is not made again once it is full, with two addresses", the_search_for_near_space_is_not_made_again_once_it_is_full },
+          { "what searches have learnt does not stick, with two addresses", what_searches_have_learnt_does_not_stick },
           { "the code has an address to run and another to write", the_code_has_an_address_to_run_and_another_to_write },
-          { "a child of fork goes on with code of its own", a_child_of_fork_goes_on_with_code_of_its_own },
-          { "no new code while a fork copies", no_new_code_while_a_fork_copies },
-          { "without the file one address does", without_the_file_one_address_does },
-          { "what searches have learnt does not stick", what_searches_have_learnt_does_not_stick })
+          { "a child that runs a script all the same ends", a_child_that_runs_a_script_all_the_same_ends },
+          { "where two addresses are refused one does", where_two_addresses_are_refused_one_does })
