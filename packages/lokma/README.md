@@ -115,7 +115,7 @@ So a server that waits for others loses a little, and work inside of JavaScript 
 ## Limits
 
 **From the engine:**
-- `WebAssembly` runs in an interpreter, several times slower than a compiler. No threads, shared memory, SIMD, exceptions, tail calls, GC types, `memory64` or several memories: such a module is a `CompileError`.
+- `WebAssembly` runs in an interpreter, several times slower than a compiler. No threads, shared memory, relaxed SIMD, exceptions, tail calls, GC types, `memory64` or several memories: such a module is a `CompileError`.
 - No debugger: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
 - A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters.
 - Very deep tail recursion fills the stack.

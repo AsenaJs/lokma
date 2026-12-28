@@ -374,13 +374,14 @@ static bool web_assembly_refuses_names(JSContext *ctx, JSValueConst module, int 
 }
 
 /// The `WebAssembly.Module` that the module loader makes of the bytes of the file at `path`, for `import source`
-/// (`Bun__createWebAssemblyModuleFromBytes` of BunModuleSource.cpp). A `CompileError` names the file.
+/// (`Bun__createWebAssemblyModuleFromBytes` of BunModuleSource.cpp), with the string builtins that it compiles with. A
+/// `CompileError` names the file.
 LkValue Bun__createWebAssemblyModuleFromBytes(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *path)
 {
 #ifdef LOKMA_WASM_HOSTED
     ctx->rt->load_wasm = js_load_wasm;
 #endif
-    JSValue module = JS_CompileWasmModule(ctx, bytes, length);
+    JSValue module = JS_CompileWasmModule2(ctx, bytes, length, "wasm:js/string-constants");
     if (JS_IsException(module)) {
         JSValue error = JS_GetException(ctx);
         JSValue message = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "message") : JS_EXCEPTION;

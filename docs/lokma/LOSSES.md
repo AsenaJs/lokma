@@ -78,7 +78,7 @@ In the spike the machine code of the whole AsenaJS example is 4.8 MB, and 1 MB f
 
 ### V14. `WebAssembly`
 
-Lifted. quickjs-ng has none, so Lokma wrote its own inside of the engine (`src/quickjs/wasm/`): a validating compiler to its own code and an interpreter, without machine code yet. Left out on purpose: threads and shared memory, `memory64`, several memories, exceptions, tail calls, GC types, SIMD. Such a module is a `CompileError`.
+Lifted. quickjs-ng has none, so Lokma wrote its own inside of the engine (`src/quickjs/wasm/`): a validating compiler to its own code and an interpreter, without machine code yet. Left out on purpose: threads and shared memory, `memory64`, several memories, exceptions, tail calls, GC types, relaxed SIMD. Such a module is a `CompileError`.
 
 ## VR: works once it is wired up
 

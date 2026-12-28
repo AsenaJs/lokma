@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -606,6 +606,11 @@
+@@ -616,6 +616,11 @@
  #ifdef LOKMA_WASM
      /// What `../wasm` remembers while it runs, NULL before the first instance.
      struct WasmState *wasm;
@@ -12,7 +12,7 @@
  #endif
  };
  
-@@ -3845,7 +3850,7 @@
+@@ -3857,7 +3862,7 @@
          JS_AddIntrinsicPromise(ctx) ||
          JS_AddIntrinsicWeakRef(ctx) ||
          JS_AddIntrinsicAToB(ctx) ||
@@ -21,7 +21,7 @@
          JS_AddIntrinsicWebAssembly(ctx) ||
  #endif
          JS_AddPerformance(ctx)) {
-@@ -11519,7 +11524,7 @@
+@@ -11546,7 +11551,7 @@
      js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
      JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
      js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
@@ -30,7 +30,7 @@
      [JS_AUTOINIT_ID_WASM] = js_wasm_autoinit,
  #endif
  };
-@@ -50458,7 +50463,11 @@
+@@ -50486,7 +50491,11 @@
              proto1 = realm->class_proto[JS_CLASS_ERROR];
  #ifdef LOKMA_WASM
              if (magic < -1) {

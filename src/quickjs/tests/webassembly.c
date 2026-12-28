@@ -95,6 +95,13 @@ static void module_sources(void)
     static const uint8_t refused[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, 17, 1, 8, 'w', 'a', 's', 'm', '-', 'j', 's', ':', 4, 't', 'e', 's', 't', 0, 0 };
     CHECK(Bun__createWebAssemblyModuleFromBytes(ctx, refused, sizeof(refused), &path) == LK_EMPTY && threw("LinkError"));
     CHECK(holds("thrown.message === \"Import module 'wasm-js:' is reserved\""));
+    static const uint8_t constant[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 2, 40, 1,
+        24, 'w', 'a', 's', 'm', ':', 'j', 's', '/', 's', 't', 'r', 'i', 'n', 'g', '-', 'c', 'o', 'n', 's', 't', 'a', 'n', 't', 's',
+        10, 'w', 'a', 's', 'm', ':', 'h', 'e', 'l', 'l', 'o', 3, 0x6f, 0 };
+    LkValue with_constant = Bun__createWebAssemblyModuleFromBytes(ctx, constant, sizeof(constant), &path);
+    CHECK(with_constant != LK_EMPTY);
+    give("constant", with_constant);
+    CHECK(holds("WebAssembly.Module.imports(constant).length === 0 && !!new WebAssembly.Instance(constant, {})"));
 }
 
 static void memory_of_buffers(void)
