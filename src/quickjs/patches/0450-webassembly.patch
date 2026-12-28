@@ -155,7 +155,7 @@
      JSRuntime *rt = ctx->rt;
      JSShapeProperty *prs = get_shape_prop(sh), *prs1;
      uint32_t h = shape_initial_hash(sh->proto);
-@@ -68460,16 +68496,20 @@
+@@ -68461,16 +68497,20 @@
      0, 0, 0, 1, 1, 2, 2,
      3, 3,                   // BigInt64Array, BigUint64Array
      1, 2, 3                 // Float16Array, Float32Array, Float64Array
@@ -176,7 +176,7 @@
  {
      rt->buffer_bytes[abuf->is_foreign] += change;
  }
-@@ -68973,16 +69013,20 @@
+@@ -68974,16 +69014,20 @@
      if (argc < 1 || JS_IsUndefined(argv[0]))
          new_len = abuf->byte_length;
      else if (js_to_index(ctx, &new_len, argv[0], "newLength"))
@@ -197,7 +197,7 @@
                  return JS_ThrowRangeError(ctx, "invalid array buffer length");
              pmax_len = &max_len;
          }
-@@ -74738,8 +74782,11 @@
+@@ -74739,8 +74783,11 @@
  
  #undef malloc
  #undef free

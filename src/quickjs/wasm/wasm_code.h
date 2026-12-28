@@ -30,8 +30,9 @@ typedef struct WasmBlock {
     uint32_t stub;
     uint32_t stub_of;
     uint8_t kind;
-    /// Nothing reaches the code that is read now. `is_buried` says that this was so already where the block begins.
-    bool is_dead;
+    /// A jump lies behind the last operand of this block, so whatever is missing below it is assumed. A block that begins there is typed as
+    /// strictly as any other, although nothing reaches it either (`is_buried`).
+    bool is_open;
     bool is_buried;
 } WasmBlock;
 enum { WASM_BODY, WASM_BLOCK, WASM_LOOP, WASM_IF, WASM_ELSE };
@@ -82,6 +83,7 @@ typedef struct WasmParser {
     uint32_t last;
     uint8_t last_shift;
     uint32_t stubs;
+    /// Nothing reaches the code that is read now, so none is written.
     bool is_dead;
     bool too_far;
     bool no_fusion;
@@ -488,7 +490,7 @@ static WasmBlock *wasm_block(const WasmParser *p, uint32_t depth)
 static int wasm_pop(WasmParser *p, uint8_t type, WasmOperand *operand)
 {
     if (p->height == wasm_block(p, 0)->height) {
-        if (!p->is_dead)
+        if (!wasm_block(p, 0)->is_open)
             return wasm_fail(p, "an operand is missing");
         *operand = (WasmOperand){ .type = type };
         return 0;
@@ -659,12 +661,12 @@ static const uint8_t *wasm_label(const WasmBlock *block, uint32_t *count)
     return block->kind == WASM_LOOP ? block->params : block->results;
 }
 
-/// Checks that the operands on top have these types and leaves them. In dead code what is missing is assumed.
+/// Checks that the operands on top have these types and leaves them. Behind a jump what is missing is assumed.
 static int wasm_check_top(WasmParser *p, const uint8_t *types, uint32_t count)
 {
     uint32_t have = p->height - wasm_block(p, 0)->height;
 
-    if (have < count && !p->is_dead)
+    if (have < count && !wasm_block(p, 0)->is_open)
         return wasm_fail(p, "an operand is missing");
     for (uint32_t i = 0; i < count && i < have; i++) {
         uint8_t type = WASM_ITEMS(p, operands, WasmOperand)[p->height - 1 - i].type;
@@ -731,7 +733,7 @@ static void wasm_bury(WasmParser *p)
 {
     WasmBlock *block = wasm_block(p, 0);
 
-    block->is_dead = p->is_dead = true;
+    block->is_open = p->is_dead = true;
     p->height = block->height;
     p->settled = min_uint32(p->settled, p->height);
     p->last = WASM_NONE;
@@ -750,7 +752,7 @@ static int wasm_read_label(WasmParser *p, WasmBlock **block)
 
 static int wasm_begin_block(WasmParser *p, uint8_t kind)
 {
-    WasmBlock block = { .kind = kind, .is_buried = p->is_dead, .is_dead = p->is_dead }, *item;
+    WasmBlock block = { .kind = kind, .is_buried = p->is_dead }, *item;
     WasmOperand condition = { 0 };
     uint32_t slot, at = 0, condition_at = 0;
     uint8_t how = 0;
@@ -822,7 +824,8 @@ static int wasm_begin_else(WasmParser *p)
     wasm_land(p, block->to_else);
     block->to_else = 0;
     block->kind = WASM_ELSE;
-    block->is_dead = p->is_dead = block->is_buried;
+    block->is_open = false;
+    p->is_dead = block->is_buried;
     p->height = block->height;
     p->settled = min_uint32(p->settled, p->height);
     return wasm_push_all(p, block->params, block->param_count);
@@ -875,7 +878,7 @@ static int wasm_branch_if(WasmParser *p)
             TRY(wasm_aim(p, block, at, at, kind));
         }
     }
-    if (p->is_dead) {
+    if (wasm_block(p, 0)->is_open) {
         WasmOperand operand;
         for (uint32_t i = count; i-- > 0;)
             TRY(wasm_pop(p, types[i], &operand));

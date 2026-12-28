@@ -271,6 +271,8 @@ a select of two types false
    CompileError
 a select after the end true
    []
+a block behind a jump true
+   []
 a question about a number false
    CompileError
 a reference to a function that is not declared false

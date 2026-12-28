@@ -103,6 +103,20 @@ static void nothing_is_remembered(void)
     js("delete globalThis.x; delete globalThis.view; delete globalThis.asks; delete globalThis.looks; delete globalThis.reads; 0");
 }
 
+/// Behind a jump whatever is missing is assumed, but not in a block that begins there. The stock `bun` does not look into such a block, node.js does.
+static void blocks_behind_a_jump(void)
+{
+    helpers();
+    js("globalThis.valid = (...code) => WebAssembly.validate(mod(sec(1, vec([type([], [I])])), sec(3, vec([[0]])), sec(10, vec([body(...code)])))); 0");
+    CHECK(holds("valid(0x00, 0x6a)"));
+    CHECK(holds("valid(0x00, 0x02, I, 0x41, 1, 0x41, 1, 0x6a, 0x0b)"));
+    CHECK(holds("!valid(0x00, 0x02, I, 0x41, 1, 0x6a, 0x0b)"));
+    CHECK(holds("!valid(0x00, 0x02, I, 0x0b)"));
+    CHECK(holds("valid(0x00, 0x04, I, 0x00, 0x05, 0x41, 1, 0x0b)"));
+    CHECK(holds("!valid(0x00, 0x04, I, 0x00, 0x05, 0x6a, 0x0b)"));
+    CHECK(holds("valid(0x00, 0x03, I, 0x0c, 0, 0x6a, 0x0b)"));
+}
+
 /// Numbers of any size come in as constants that are exported again.
 static void given_constants(void)
 {
@@ -503,6 +517,6 @@ static void large_functions(void)
                 " f(0) === 0xdeadbeefn && f(0) === f(0) && fails(() => f(65536)) === 'RuntimeError' && fails(() => f(-1)) === 'RuntimeError' }"));
 }
 
-RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "compiled programs", compiled_programs }, { "stopping", stopping },
+RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "references", references }, { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })

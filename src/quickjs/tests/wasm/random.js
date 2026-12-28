@@ -442,7 +442,8 @@ function makeModule() {
           .map((l, i) => [String(l), labels.length - 1 - i])
           .filter(([l]) => l === String(label))
           .map(([, i]) => i);
-        return [0x02, 0x40, ...value(I32, 1), 0x0d, 0, ...table(same, at, label, depth), 0x0b];
+        const skips = [0x41, below(2), 0x0d, 0];
+        return [0x02, 0x40, ...skips, ...table(same, at, label, depth), 0x0b];
       }
       if (kind < 91 && hasMemory) {
         const size = [0x41, ...signed(below(300))];
@@ -464,18 +465,13 @@ function makeModule() {
           [...place, 0x41, below(3), 0x41, below(3), 0xfc, 14, 0, 0],
         ]);
       }
-      if (kind < 95)
-        return [
-          0x02,
-          0x40,
-          ...value(I32, depth),
-          0x0d,
-          0,
-          ...values(f.results, depth),
-          0x0f,
-          ...(chance(50) ? [...value(pick(NUMBERS), 1), 0x1a] : []),
-          0x0b,
-        ];
+      if (kind < 95) {
+        const condition = value(I32, depth);
+        labels.push([]);
+        const code = [...values(f.results, depth), 0x0f, ...(chance(50) ? [...value(pick(NUMBERS), 1), 0x1a] : [])];
+        labels.pop();
+        return [0x02, 0x40, ...condition, 0x0d, 0, ...code, 0x0b];
+      }
       if (kind < 96 && chance(20)) return [...value(I32, depth), 0x04, 0x40, 0x00, 0x1a, 0x6a, 0x1a, 0x0b];
       const type = pick(NUMBERS);
       return [...value(type, depth), 0x1a];

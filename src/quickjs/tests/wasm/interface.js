@@ -507,6 +507,7 @@
     "a select with two types": one(0x41, 1, 0x41, 1, 0x41, 1, 0x1c, 2, I, I),
     "a select of two types": one(0x41, 1, 0x42, 1, 0x41, 1, 0x1b, 0x1a, 0x41, 1),
     "a select after the end": one(0x00, 0x1b),
+    "a block behind a jump": one(0x00, 0x02, I, 0x41, 1, 0x0b),
     "a question about a number": one(0x41, 1, 0xd1),
     "a reference to a function that is not declared": one(0xd2, 0, 0xd1),
     "an alignment above the access": one(0x41, 0, 0x28, 3, 0),

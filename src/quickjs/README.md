@@ -363,7 +363,7 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 
 **What it does not have:** SIMD, threads and shared memory, exceptions, tail calls, GC types, more than one memory. A module that needs one of them is a `CompileError` that says so. A memory ends at 2 GiB minus one page, as every `ArrayBuffer` here.
 
-**Tests.** `tests/wasm/judge.ts` asks the stock `bun` what a script sees (`interface.js`) and what random modules give (`random.js`), and `tests/wasm.c` compares. `tests/wasm/shell.c` runs a script with the plain engine: with it `random.js` can go through as many modules as one likes, or through broken ones (`mode = "break"`), beside `bun` or node.js. They differ in two points on purpose: the stock `bun` calls an import that is exported again without converting the arguments, which the specification asks for, and it accepts some functions with wrong types in code that is never reached.
+**Tests.** `tests/wasm/judge.ts` asks the stock `bun` what a script sees (`interface.js`) and what random modules give (`random.js`), and `tests/wasm.c` compares. `tests/wasm/shell.c` runs a script with the plain engine: with it `random.js` can go through as many modules as one likes, or through broken ones (`mode = "break"`), beside `bun` or node.js. They differ in two points on purpose: the stock `bun` calls an import that is exported again without converting the arguments, which the specification asks for, and it accepts some functions with wrong types in code that is never reached, which node.js refuses as the specification does.
 
 ## What no linker sees
 
