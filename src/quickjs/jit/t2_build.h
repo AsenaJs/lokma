@@ -1622,6 +1622,18 @@ static bool t2_takes_cache(uint64_t op)
 
 #ifdef T2_NATIVE
 #include "t2_native.h"
+
+/// How many times as many calls or turns as before a translation a function waits for its next attempt: a process that stays full is asked rarely.
+#define T2_ASKS_AFTER 64
+
+/// The limit of the process has refused the region. That was not an attempt of the function, so it gets another one later.
+static void t2_ask_later(JSFunctionBytecode *b)
+{
+    b->t2_calls = t2_calls_before - T2_ASKS_AFTER * t2_calls_before;
+    b->t2_loops = T2_LOOPS_BEFORE - T2_ASKS_AFTER * T2_LOOPS_BEFORE;
+}
+#else
+static void t2_close(JSRuntime *rt) {}
 #endif
 
 /// Whether a loop of the engine stands in a second listing.
@@ -1646,7 +1658,7 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
         t2_empty_way(rt, &code->ics[i].way);
     list_del(&code->link);
 #ifdef T2_NATIVE
-    t2_native_freed(code->block);
+    t2_native_freed(rt, code->block);
 #else
     js_free_rt(rt, code->ics);
 #endif
@@ -1667,7 +1679,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!t2_enabled || n > 60000 || b->stack_size > 1000 || b->backtrace_barrier)
         return;
 #ifdef T2_NATIVE
-    if (!t2_native_enabled)
+    if (rt->t2_native_off || !rt->t2_code_size)
         return;
 #endif
     if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS + sizeof(T2LookState))))
@@ -1759,8 +1771,11 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     T2IC *ics = t->ics;
 #ifdef T2_NATIVE
     T2Block *block = t2_block_for(t, t->words);
-    if (!block)
+    if (!block) {
+        if (!rt->t2_region && !rt->t2_native_off)
+            t2_ask_later(b);
         goto no_room;
+    }
     ics = t2_caches_of(block);
     if (t->ic_count)
         memcpy(ics, t->ics, sizeof(T2IC) * t->ic_count);
@@ -1777,7 +1792,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 #ifdef T2_NATIVE
     if (!t2_assemble(t, code, t->words, block)) {
     no_room:
-        t2_native_refused(block);
+        t2_native_refused(rt, block);
         js_free_rt(rt, code->entries);
         js_free_rt(rt, code);
         goto done;
@@ -1893,10 +1908,10 @@ static void t2_read_switches(void)
 }
 
 /// For `process.versions`.
-static bool t2_is_on(void)
+static bool t2_is_on(const JSRuntime *rt)
 {
 #ifdef T2_NATIVE
-    return t2_enabled && t2_native_works();
+    return t2_enabled && t2_native_works(rt);
 #else
     return t2_enabled;
 #endif
