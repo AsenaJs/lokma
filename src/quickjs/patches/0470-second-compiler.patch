@@ -1,0 +1,109 @@
+diff --git a/quickjs.c b/quickjs.c
+index db48b837600..c8b91995043 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -390,6 +390,9 @@ struct JSStackFrame;
+ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ static void t2_close(JSRuntime *rt);
++static void j2_close(JSRuntime *rt);
++static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func);
++static void j2_free_kept(JSContext *ctx);
+ /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
+ static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
+ /// How many addresses the memory of machine code has, which the host can choose until the first region asks.
+@@ -575,6 +578,8 @@ struct JSRuntime {
+     /// The memory of the machine code, NULL before the first translated function and after the last one has died. It belongs to the runtime, which
+     /// takes it along to whatever thread runs it next.
+     struct T2Region *t2_region;
++    /// What the second compiler keeps for this runtime (jit2/run.h), NULL before it is used.
++    struct J2Runtime *j2;
+     /// The most code that the region of this runtime holds, SIZE_MAX for the usual sizes, 0 for no machine code.
+     size_t t2_code_size;
+     /// The system has not given the memory or its rights, so this runtime stays with the interpreter.
+@@ -864,6 +869,10 @@ struct JSContext {
+     /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
+     bool wasm_is_forbidden;
+ #endif
++#ifdef LOKMA_JIT
++    /// The layouts of the literals that the second compiler has compiled (jit2/names.h), NULL before the first one.
++    struct J2Kept *j2_kept;
++#endif
+ };
+ 
+ typedef union JSFloat64Union {
+@@ -2589,6 +2598,9 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
+     return js_malloc_slow(rt, size);
+ }
+ 
++#ifdef J2_ASKS
++static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size);
++#endif
+ static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
+ {
+     JSMallocState *s;
+@@ -2616,6 +2628,9 @@ static no_inline void js_free_to_arena(JSRuntime *rt, void *ptr)
+ /// Puts a block that is not NULL into the list of its size.
+ static inline __attribute__((always_inline)) void js_free_block(JSRuntime *rt, void *ptr)
+ {
++#ifdef J2_ASKS
++    j2_ask_freed(rt, ptr, js_malloc_usable_size_rt(rt, ptr));
++#endif
+     JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
+ 
+     if (unlikely(rt->free_hook))
+@@ -3649,6 +3664,7 @@ void JS_FreeRuntime(JSRuntime *rt)
+         }
+     }
+     js_free_rt(rt, rt->class_array);
++    j2_close(rt);
+     t2_close(rt);
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
+@@ -4006,6 +4022,9 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
+ 
+     if (ctx->array_shape)
+         mark_func(rt, &ctx->array_shape->header);
++#ifdef LOKMA_JIT
++    j2_mark_kept(rt, ctx, mark_func);
++#endif
+ 
+     if (ctx->object_shape)
+         mark_func(rt, &ctx->object_shape->header);
+@@ -4109,6 +4128,9 @@ void JS_FreeContext(JSContext *ctx)
+     JS_FreeValue(ctx, ctx->function_proto);
+ 
+     js_free_shape_null(ctx->rt, ctx->array_shape);
++#ifdef LOKMA_JIT
++    j2_free_kept(ctx);
++#endif
+     js_free_shape_null(ctx->rt, ctx->object_shape);
+     js_free_shape_null(ctx->rt, ctx->function_shape);
+     js_free_shape_null(ctx->rt, ctx->arguments_shape);
+@@ -21399,12 +21421,16 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+ #define T2_IS_BUILT 0
+ #define T2_ROOM 0
+ #define T2_LOOPS_BEFORE 0
+-enum { T2_THROWN = 1 };
++enum { T2_THROWN = 1, T2_ROUND = 3 };
++static JSValue j2_go_round(JSStackFrame *sf, bool borrowed) { return JS_UNDEFINED; }
+ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
+ static const uint32_t t2_calls_before = 0;
+ static void t2_read_switches(void) {}
+ static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+ static void t2_close(JSRuntime *rt) {}
++static void j2_close(JSRuntime *rt) {}
++static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func) {}
++static void j2_free_kept(JSContext *ctx) {}
+ static void t2_tell(JSRuntime *rt, JSObject *p) {}
+ static void t2_let_go(JSRuntime *rt, JSObject *p) {}
+ static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
+@@ -21821,6 +21847,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 sp = stack_buf;
+                 goto done;
+             }
++            if (sf->t2_status == T2_ROUND)
++                return j2_go_round(sf, false);
+             sp = sf->cur_sp;
+             sf->cur_sp = NULL;
+             pc = sf->cur_pc;
