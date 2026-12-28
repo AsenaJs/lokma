@@ -195,6 +195,20 @@ enum {
     JS_CLASS_DOM_EXCEPTION,
     JS_CLASS_CALL_SITE,
     JS_CLASS_RAWJSON,
+#ifdef LOKMA_WASM
+    JS_CLASS_WASM_MODULE,
+    JS_CLASS_WASM_INSTANCE,
+    JS_CLASS_WASM_MEMORY,
+    JS_CLASS_WASM_TABLE,
+    JS_CLASS_WASM_GLOBAL,
+    JS_CLASS_WASM_FUNCTION,
+    /// What an instance consists of. No script sees such an object.
+    JS_CLASS_WASM_STORE,
+    /// The prototypes of the three errors have their places under these.
+    JS_CLASS_WASM_COMPILE_ERROR,
+    JS_CLASS_WASM_LINK_ERROR,
+    JS_CLASS_WASM_RUNTIME_ERROR,
+#endif
 
     JS_CLASS_INIT_COUNT, /* last entry for predefined classes */
 };
@@ -381,6 +395,12 @@ static int js_make_all_bound(JSContext *ctx, JSObject *f);
 #define JS_MOST_RANGES ((1 << 24) - 1)
 
 typedef struct JSWalk JSWalk;
+#ifdef LOKMA_WASM
+struct WasmState;
+static void js_free_wasm_state(JSRuntime *rt);
+static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
+static bool js_is_wasm_memory(JSReallocArrayBufferDataFunc *func);
+#endif
 static void t2_tell(JSRuntime *rt, JSObject *p);
 static void t2_let_go(JSRuntime *rt, JSObject *p);
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
@@ -580,6 +600,10 @@ struct JSRuntime {
     /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
     size_t forgotten;
     bool forgets;
+#ifdef LOKMA_WASM
+    /// What `../wasm` remembers while it runs, NULL before the first instance.
+    struct WasmState *wasm;
+#endif
 };
 
 typedef struct JSStackFrame {
@@ -712,6 +736,9 @@ typedef enum {
     JS_AUTOINIT_ID_HOST,
     /// `opaque` is a function, counted: the value is this function bound to the object that the property lies in. There is no realm beside it.
     JS_AUTOINIT_ID_BOUND,
+#ifdef LOKMA_WASM
+    JS_AUTOINIT_ID_WASM,
+#endif
 } JSAutoInitIDEnum;
 
 typedef int JSHostAutoInitFunc(JSContext *ctx, JSValueConst obj, JSAtom atom);
@@ -3668,6 +3695,9 @@ void JS_FreeRuntime(JSRuntime *rt)
     js_free_rt(rt, rt->atom_array);
     js_free_rt(rt, rt->atom_hash);
     js_free_rt(rt, rt->shape_hash);
+#ifdef LOKMA_WASM
+    js_free_wasm_state(rt);
+#endif
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     if (check_dump_flag(rt, JS_DUMP_LEAKS) && !list_empty(&rt->string_list)) {
         if (rt->rt_info) {
@@ -3802,6 +3832,9 @@ JSContext *JS_NewContext(JSRuntime *rt)
         JS_AddIntrinsicPromise(ctx) ||
         JS_AddIntrinsicWeakRef(ctx) ||
         JS_AddIntrinsicAToB(ctx) ||
+#ifdef LOKMA_WASM
+        JS_AddIntrinsicWebAssembly(ctx) ||
+#endif
         JS_AddPerformance(ctx)) {
         JS_FreeContext(ctx);
         return NULL;
@@ -11473,6 +11506,9 @@ static JSAutoInitFunc *const js_autoinit_func_table[] = {
     js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
     JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
     js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
+#ifdef LOKMA_WASM
+    [JS_AUTOINIT_ID_WASM] = js_wasm_autoinit,
+#endif
 };
 
 /// The shared layout that differs from `sh`, which is shared too, in the flags of one property. The caller gets a count. NULL without memory.
@@ -68466,6 +68502,10 @@ static uint8_t const typed_array_size_log2[JS_TYPED_ARRAY_COUNT] = {
 /// Whether the memory of a buffer comes from somewhere else than the allocator of the engine. That can change whenever `realloc_func` has moved it.
 static bool js_is_foreign_memory(JSRuntime *rt, JSReallocArrayBufferDataFunc *realloc_func, void *opaque)
 {
+#ifdef LOKMA_WASM
+    if (js_is_wasm_memory(realloc_func))
+        return false;
+#endif
     return realloc_func != js_array_buffer_realloc && !(rt->holds_engine_memory && rt->holds_engine_memory(realloc_func, opaque));
 }
 
@@ -68979,6 +69019,10 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
         return JS_ThrowTypeErrorImmutableArrayBuffer(ctx);
     if (abuf->detached)
         return JS_ThrowTypeError(ctx, "Receiver is detached");
+#ifdef LOKMA_WASM
+    if (js_is_wasm_memory(abuf->realloc_func))
+        return JS_ThrowTypeError(ctx, "Receiver cannot be detached because it is WebAssembly.Memory");
+#endif
     pmax_len = NULL;
     if (magic == JS_ARRAY_BUFFER_TRANSFER) {
         if (array_buffer_is_resizable(abuf)) { // carry over maxByteLength
@@ -74743,4 +74787,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 
 #ifdef LOKMA_JIT
 #include "../jit/t2_end.h"
+#endif
+#ifdef LOKMA_WASM
+#include "../wasm/wasm.h"
 #endif

@@ -1,0 +1,196 @@
+unreachable ! RuntimeError: Unreachable code should not be executed true
+div0 ! RuntimeError: Division by zero true
+ovf ! RuntimeError: Integer overflow true
+rem0 ! RuntimeError: Division by zero true
+trunc ! RuntimeError: Out of bounds Trunc operation true
+load ! RuntimeError: Out of bounds memory access true
+indnull ! RuntimeError: call_indirect to a signature that does not match true
+indoob ! RuntimeError: Out of bounds call_indirect true
+indsig ! RuntimeError: call_indirect to a signature that does not match true
+rec ! RangeError: Maximum call stack size exceeded. false
+tget ! RuntimeError: Out of bounds table access true
+memfill ! RuntimeError: Out of bounds memory access true
+tabfill ! RuntimeError: Out of bounds table access true
+tcopy ! RuntimeError: Out of bounds table access true
+tset ! RuntimeError: Out of bounds table access true
+mcopy ! RuntimeError: Out of bounds memory access true
+fn [1,0,function 1() { [native code] },[object Function],[length,name],undefined]
+new ! TypeError: function is not a constructor false
+exports [true,null,undefined,[object Object],{"value":{},"writable":false,"enumerable":true,"configurable":false}]
+tab [null,function 16,true,3]
+tabget ! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table false
+tabset ! TypeError: Argument value did not match the reference type false
+tabset ! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table false
+tabgrow [3,5]
+tabset0 [undefined,null]
+imp0 ! TypeError: can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports false
+imp1 ! TypeError: import a:b must be an object false
+imp2 ! LinkError: import function a:b must be callable false
+imp3 ! LinkError: import function a:b must be callable false
+imp4 ! TypeError: second argument to WebAssembly.Instance must be undefined or an Object false
+imp5 ! LinkError: imported function a:b signature doesn't match the provided WebAssembly function's signature false
+inst ! TypeError: first argument to WebAssembly.Instance must be a WebAssembly.Module false
+mem undef ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem num ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem big ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem mem0 ! LinkError: Memory import a:b provided a 'size' that is smaller than the module's declared 'initial' import memory size false
+mem mem1 true
+mem mem13 true
+mem t0 ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem te ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem g ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem gm ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem g64 ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem gf ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 undef ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 num ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 big ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 mem0 ! LinkError: Memory import a:b provided a 'size' that is smaller than the module's declared 'initial' import memory size false
+mem2 mem1 ! LinkError: Memory import a:b did not have a 'maximum' but the module requires that it does false
+mem2 mem13 ! LinkError: Memory import a:b provided a 'maximum' that is larger than the module's declared 'maximum' import memory size false
+mem2 t0 ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 te ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 g ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 gm ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 g64 ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+mem2 gf ! LinkError: Memory import a:b is not an instance of WebAssembly.Memory false
+tab undef ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab num ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab big ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab mem0 ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab mem1 ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab mem13 ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab t0 ! LinkError: Table import a:b provided an 'initial' that is too small false
+tab te ! LinkError: Table import a:b provided a 'type' that is wrong false
+tab g ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab gm ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab g64 ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+tab gf ! LinkError: Table import a:b is not an instance of WebAssembly.Table false
+glob undef ! LinkError: imported global a:b must be a number false
+glob num true
+glob big ! LinkError: imported global a:b must be a number false
+glob mem0 ! LinkError: imported global a:b must be a number false
+glob mem1 ! LinkError: imported global a:b must be a number false
+glob mem13 ! LinkError: imported global a:b must be a number false
+glob t0 ! LinkError: imported global a:b must be a number false
+glob te ! LinkError: imported global a:b must be a number false
+glob g true
+glob gm ! LinkError: imported global a:b must be a same mutability false
+glob g64 ! LinkError: imported global a:b must be a same type false
+glob gf ! LinkError: imported global a:b must be a same type false
+globm undef ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm num ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm big ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm mem0 ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm mem1 ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm mem13 ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm t0 ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm te ! LinkError: imported global a:b must be a WebAssembly.Global object since it is mutable false
+globm g ! LinkError: imported global a:b must be a same mutability false
+globm gm true
+globm g64 ! LinkError: imported global a:b must be a same type false
+globm gf ! LinkError: imported global a:b must be a same type false
+glob64 undef ! LinkError: imported global a:b must be a BigInt false
+glob64 num ! LinkError: imported global a:b must be a BigInt false
+glob64 big true
+glob64 mem0 ! LinkError: imported global a:b must be a BigInt false
+glob64 mem1 ! LinkError: imported global a:b must be a BigInt false
+glob64 mem13 ! LinkError: imported global a:b must be a BigInt false
+glob64 t0 ! LinkError: imported global a:b must be a BigInt false
+glob64 te ! LinkError: imported global a:b must be a BigInt false
+glob64 g ! LinkError: imported global a:b must be a same type false
+glob64 gm ! LinkError: imported global a:b must be a same type false
+glob64 g64 true
+glob64 gf ! LinkError: imported global a:b must be a same type false
+g1 ! TypeError: WebAssembly.Global expects its first argument to be an object false
+g2 ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref' false
+g3 0n
+g4 ! TypeError: Conversion from 'BigInt' to 'number' is not allowed. false
+g5 ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value false
+g6 undefined
+g7 null
+g8 ! TypeError: Argument value did not match the reference type false
+g9 undefined
+g10 null
+g11 ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref' false
+g12 ! TypeError: Invalid argument type in ToBigInt operation false
+g13 ! TypeError: expected |this| value to be an instance of WebAssembly.Global false
+g14 0n
+t1 ! TypeError: WebAssembly.Table expects its first argument to be an object false
+t2 ! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref' false
+t3 ! TypeError: Expect an integer argument in the range: [0, 2^32 - 1] false
+t4 ! RangeError: 'maximum' property must be greater than or equal to the 'initial' property false
+t5 ! RangeError: WebAssembly.Table 'initial' value is above the upper bound 10000000 false
+t6 undefined
+t7 5
+t8 ! RangeError: WebAssembly.Table.prototype.grow could not grow the table false
+t9 ! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function false
+t10 null
+t11 undefined
+t12 undefined
+t13 undefined
+t14 ! TypeError: Expect an integer argument in the range: [0, 2^32 - 1] false
+t15 ! TypeError: Expect an integer argument in the range: [0, 2^32 - 1] false
+t16 1
+me [[[object Object]{"name":"t","kind":"table"},[object Object]{"name":"m","kind":"memory"}],[[object Object]{"module":"a","name":"b","kind":"function"}],[ArrayBuffer 1]]
+me1 ! TypeError: WebAssembly.Module.exports called with non WebAssembly.Module argument false
+me2 ! TypeError: Not enough arguments false
+me3 ! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument false
+getter ! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value false
+getter ! TypeError: expected |this| value to be an instance of WebAssembly.Instance false
+mg ! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value false
+tg ! TypeError: expected |this| value to be an instance of WebAssembly.Table false
+err [LinkError,q,3,true,true,[object Error],CompileError: x,,string]
+1
+2
+bytes get a
+bytes get b
+bytes start
+module,instance
+3
+module get a
+module get b
+4
+module start
+true
+c1 TypeError first argument must be an ArrayBufferView or an ArrayBuffer
+c2 CompileError WebAssembly.Module doesn't parse at byte 0: expected a module of at least 8 bytes
+i1 TypeError first argument must be an ArrayBufferView or an ArrayBuffer
+i2 TypeError can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports
+i3 TypeError second argument to WebAssembly.instantiate must be undefined or an Object
+i4 TypeError import a:b must be an object
+i5 LinkError import function a:b must be callable
+i6 TypeError second argument to WebAssembly.instantiate must be undefined or an Object
+i7 TypeError second argument to WebAssembly.instantiate must be undefined or an Object
+address,init,min,max,shared
+address,element,init,min,max
+mutable,value,v
+1 ! TypeError: WebAssembly.Memory 'initial' and 'minimum' options are specified at the same time false
+2 65536
+3 ! RangeError: WebAssembly.Memory 'maximum' page count is too large false
+4 ! RangeError: WebAssembly.Memory.grow expects the grown size to be a valid page count false
+6 ! TypeError: Expect an integer argument in the range: [0, 2^32 - 1] false
+7 ! TypeError: Expect an integer argument in the range: [0, 2^32 - 1] false
+7 1
+8 ! TypeError: Argument value did not match the reference type false
+9 ! TypeError: Argument value did not match the reference type false
+10 null
+11 undefined
+12 undefined
+13 ! TypeError: Expect an integer argument in the range: [0, 2^32 - 1] false
+14 ! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function false
+15 ! TypeError: Argument value did not match the reference type false
+16 1
+17 5
+18 1
+19 []
+20 0
+21 5n
+22 0.10000000149011612
+23 [object WebAssembly.Module]
+24 [object WebAssembly.Module]
+25 false
+27 true
+28 [x]
+29 true
+30 name,message,constructor

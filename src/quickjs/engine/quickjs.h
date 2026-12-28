@@ -629,6 +629,20 @@ JS_EXTERN int JS_AddIntrinsicBigInt(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);
+#ifdef LOKMA_WASM
+/// Gives the global object a property `WebAssembly`, which is made when a script reads it for the first time. JS_NewContext() does this.
+JS_EXTERN int JS_AddIntrinsicWebAssembly(JSContext *ctx);
+/// A compiled module that belongs to no runtime. Any thread can hold it and make a `WebAssembly.Module` of it, without compiling again.
+typedef struct JSWasmModule JSWasmModule;
+/// A `WebAssembly.Module` out of the bytes of a file, which are not needed afterwards. A wrong one is a `WebAssembly.CompileError`.
+JS_EXTERN JSValue JS_CompileWasmModule(JSContext *ctx, const uint8_t *bytes, size_t size);
+/// The module of a `WebAssembly.Module` to share, or NULL with an exception. The caller holds it until JS_FreeWasmModule(). It leaves the
+/// memory of the runtime, unless an instance uses it already: then it is copied, so share it before.
+JS_EXTERN JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object);
+/// A `WebAssembly.Module` for a module that is shared. The caller still holds his own count.
+JS_EXTERN JSValue JS_NewWasmModule(JSContext *ctx, JSWasmModule *module);
+JS_EXTERN void JS_FreeWasmModule(JSWasmModule *module);
+#endif
 JS_EXTERN int JS_AddIntrinsicAToB(JSContext *ctx);
 
 /* for equality comparisons and sameness */

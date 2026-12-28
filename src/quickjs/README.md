@@ -11,6 +11,7 @@
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
 | `bindgen.h` | What the generated bindings call, on top of `lokma.h`. `glue/bindgen.c` implements it |
 | `jit/` | The JIT: what it does with bytecode, and the machine code that it copies |
+| `wasm/` | WebAssembly: the compiler to our own form of code, the interpreter for it, and the object `WebAssembly` |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
 
@@ -344,6 +345,26 @@ An instruction that the translator does not know is left to the interpreter. One
 bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, names, calls, corners, properties, edges, leaks, timeouts, 120 workers
 bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
+## WebAssembly
+
+`wasm/` is a part of the engine and knows nothing else: `engine/quickjs.c` includes it at its end if `LOKMA_WASM` is set. Without the flag the engine is what it was, byte for byte. The build does not set it yet.
+
+| File in `wasm/` | Content |
+|---|---|
+| `wasm.h` | The data: a module (one block without a pointer in it), an instance, memories, tables, globals |
+| `wasm_code.h` | Reads and validates a module and writes our form of its code, in one pass |
+| `wasm_ops.h`, `wasm_list.h` | The operations, written once, and their list |
+| `wasm_run.h` | Runs them: pieces of the C stack, calls in and out, traps, references, memory and tables that grow |
+| `wasm_js.h` | What a script sees, and what the host can call (`JS_CompileWasmModule`, `JS_ShareWasmModule`, `JS_NewWasmModule`) |
+
+**The code.** An operation is one word of 64 bits: its number and three places in the frame, or one place and a number of 32 bits. `local.get` and constants are no operations of their own, and a comparison with the jump behind it is one. A slot has 64 bits and no tag; the upper half of an `i32` is always 0, and memory accesses rely on that.
+
+**What holds what.** An instance belongs to an object that no script sees (`JS_CLASS_WASM_STORE`). Function objects and entries of tables hold it. They find it through a `WasmFunc` that lies inside of the instance, so they also count `uses`: a collection may finalize them in any order. A slot counts nothing. What an `externref` in a slot names lies in a list of the runtime until the outermost call returns, and is looked for in the slots when the list has grown (`wasm_sweep`).
+
+**What it does not have:** SIMD, threads and shared memory, exceptions, tail calls, GC types, more than one memory. A module that needs one of them is a `CompileError` that says so. A memory ends at 2 GiB minus one page, as every `ArrayBuffer` here.
+
+**Tests.** `tests/wasm/judge.ts` asks the stock `bun` what a script sees (`interface.js`) and what random modules give (`random.js`), and `tests/wasm.c` compares. `tests/wasm/shell.c` runs a script with the plain engine: with it `random.js` can go through as many modules as one likes, or through broken ones (`mode = "break"`), beside `bun` or node.js. They differ in two points on purpose: the stock `bun` calls an import that is exported again without converting the arguments, which the specification asks for, and it accepts some functions with wrong types in code that is never reached.
+
 ## What no linker sees
 
 `lokma build --compile --sealed` is to cut a program by the references of the link. These are not relocations of their own accord, so they are said:
@@ -584,4 +605,5 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0390-replace-asks-for-the-class-itself.patch` | `replace` and `replaceAll` look at the class of the object before they call a function of `RegExp`. A program without a regular expression is built without those functions, and `"aa".replaceAll({ toString: () => "a" }, "b")` ended in the error for a missing part. `src/lokma/cut/programs/D/d82.js` tries it |
 | `0310-a-refused-write-through-a-proxy-throws.patch` | A write that the target of a proxy or its `defineProperty` refuses is an error in strict code, as in Bun. It passed silently. Test: `engine.c` |
 | `0440-names-and-copies-in-one-walk.patch` | `Object.keys`, `values` and `entries` of a plain object are made in one walk over its layout (`js_list_plain_object`), into the memory that becomes the list. Names that are numbers are collected on the way and put in front in their order; if values are asked for, an object with a getter goes the usual way. A spread or `Object.assign` into an empty object asks each name and the prototypes only the first time for a layout: the table of remembered places in `jit/t2_run.h` keeps the answer until a prototype changes. Test: `engine.c` |
+| `0450-webassembly.patch` | The places where `wasm/` hangs in the engine: its classes, its state in the runtime, the global `WebAssembly`, which is made when a script asks for it, and `transfer()`, which refuses the buffer of a memory. Without `LOKMA_WASM` they compile to nothing. Test: `wasm.c` |
 | `0312-layouts-that-share-a-place.patch` | A layout is kept when it is made for the second time, and its hash stands in a small table until then. Two steps of one class in one place pushed each other out at every birth, for ever, in 6 % of all starts of a class with 11 properties and 26 % with 24. The places lie in pairs now, and a coin decides who takes the second one: any number of steps gets through, eight of them in some 40 births. And a layout with a name that no other object has is not kept any more: the hash knows a name by its number, which the next new name gets, so four of five such layouts were kept and pushed out the useful ones. Test: `engine.c` |

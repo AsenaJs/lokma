@@ -1,0 +1,757 @@
+/// Runs the code: pieces of the C stack, calls in and out, traps, and the works that are too large for an operation.
+
+/// `w` is the word at `ip`. `mem` and `size` are those of the memory of `in`, read again after everything that can change them.
+#define WASM_PARAMS const uint64_t *ip, uint64_t *fp, uint8_t *mem, uint64_t size, WasmInstance *in, WasmRun *run, uint64_t w
+typedef WASM_CC int (*WasmHandler)(WASM_PARAMS);
+static const WasmHandler wasm_table[WASM_OP_COUNT];
+
+/// A call from JavaScript: `result` is what it gives.
+typedef struct WasmCall {
+    int argc;
+    JSValueConst *argv;
+    JSValue result;
+} WasmCall;
+
+static uint8_t wasm_nothing[8];
+/// The memory of an instance without one.
+static WasmMemory wasm_no_memory = { .data = wasm_nothing };
+
+#define WASM_SIGN32 0x80000000u
+#define WASM_SIGN64 0x8000000000000000u
+
+static inline float wasm_f32(uint64_t slot)
+{
+    uint32_t bits = (uint32_t)slot;
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static inline double wasm_f64(uint64_t slot)
+{
+    double value;
+    memcpy(&value, &slot, sizeof(value));
+    return value;
+}
+
+static inline uint64_t wasm_bits32(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static inline uint64_t wasm_bits64(double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+/// A NaN if one of them is one, and `-0` below `0`.
+#define WASM_MIN_MAX(bits, type) \
+    static inline type wasm_min##bits(type a, type b) { return a != a || b != b ? a + b : a < b ? a : b < a ? b : signbit(a) ? a : b; } \
+    static inline type wasm_max##bits(type a, type b) { return a != a || b != b ? a + b : a > b ? a : b > a ? b : signbit(a) ? b : a; }
+WASM_MIN_MAX(32, float)
+WASM_MIN_MAX(64, double)
+#undef WASM_MIN_MAX
+
+/// The bytes of a memory are in the order of the smallest first, whatever the machine does.
+#define WASM_ACCESS(type, swap) \
+    static inline type wasm_read_##type(const uint8_t *at) { type value; memcpy(&value, at, sizeof(value)); return swap(value); } \
+    static inline void wasm_write_##type(uint8_t *at, type value) { value = swap(value); memcpy(at, &value, sizeof(value)); }
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+WASM_ACCESS(uint8_t, )
+WASM_ACCESS(uint16_t, __builtin_bswap16)
+WASM_ACCESS(uint32_t, __builtin_bswap32)
+WASM_ACCESS(uint64_t, __builtin_bswap64)
+#else
+WASM_ACCESS(uint8_t, )
+WASM_ACCESS(uint16_t, )
+WASM_ACCESS(uint32_t, )
+WASM_ACCESS(uint64_t, )
+#endif
+#undef WASM_ACCESS
+
+static no_inline int wasm_trap(WasmInstance *in, WasmTrap what)
+{
+    static const char *const texts[] = {
+        [WASM_UNREACHABLE] = "Unreachable code should not be executed",
+        [WASM_OUT_OF_MEMORY_BOUNDS] = "Out of bounds memory access",
+        [WASM_OUT_OF_TABLE_BOUNDS] = "Out of bounds table access",
+        [WASM_DIVISION_BY_ZERO] = "Division by zero",
+        [WASM_OVERFLOW] = "Integer overflow",
+        [WASM_BAD_TRUNC] = "Out of bounds Trunc operation",
+        [WASM_NO_ENTRY] = "Out of bounds call_indirect",
+        [WASM_WRONG_TYPE] = "call_indirect to a signature that does not match",
+    };
+    wasm_throw(in->ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "%s", texts[what]);
+    return -1;
+}
+
+static WasmState *wasm_state(JSRuntime *rt)
+{
+    if (!rt->wasm)
+        rt->wasm = js_mallocz_rt(rt, sizeof(*rt->wasm));
+    return rt->wasm;
+}
+
+static void js_free_wasm_state(JSRuntime *rt)
+{
+    if (rt->wasm) {
+        js_free_rt(rt, rt->wasm->values);
+        js_free_rt(rt, rt->wasm->kept);
+        js_free_rt(rt, rt->wasm);
+        rt->wasm = NULL;
+    }
+}
+
+/// An `externref` in a slot: this number, and the place in WasmState.values in the low half. Null is 0.
+#define WASM_HANDLE 0xef5a000000000000u
+#define WASM_IS_HANDLE(bits) ((bits) >> 32 == WASM_HANDLE >> 32)
+#ifndef WASM_FIRST_SWEEP
+#define WASM_FIRST_SWEEP 1024
+#endif
+
+/// Frees the values that no slot names any more. A number in a slot that only looks like a handle keeps a value, which does no harm.
+static void wasm_sweep(JSRuntime *rt, WasmState *state)
+{
+    uint8_t *named = js_mallocz_rt(rt, state->value_count / 8 + 1);
+    uint32_t left = 0;
+
+    if (!named) {
+        state->sweep_at = state->sweep_at > UINT32_MAX / 2 ? UINT32_MAX : state->sweep_at * 2;
+        return;
+    }
+    for (const WasmRun *run = state->top; run; run = run->previous)
+        for (const uint64_t *slot = run->base; slot < run->end; slot++)
+            if (WASM_IS_HANDLE(*slot) && (uint32_t)*slot < state->value_count)
+                named[(uint32_t)*slot / 8] |= 1 << (uint32_t)*slot % 8;
+    for (uint32_t i = 0; i < state->value_count; i++) {
+        JSValue value = state->values[i];
+        if (JS_VALUE_GET_TAG(value) == JS_TAG_UNINITIALIZED)
+            continue;
+        if (named[i / 8] >> i % 8 & 1) {
+            left++;
+            continue;
+        }
+        state->values[i] = JS_MKVAL(JS_TAG_UNINITIALIZED, (int32_t)state->value_free);
+        state->value_free = i + 1;
+        JS_FreeValueRT(rt, value);
+    }
+    js_free_rt(rt, named);
+    state->sweep_at = max_uint32(WASM_FIRST_SWEEP, left > UINT32_MAX / 2 ? UINT32_MAX : left * 2);
+}
+
+/// Gives a value a place and writes the handle into a slot of a piece that runs.
+static int wasm_hold(JSContext *ctx, JSValueConst value, uint64_t *slot)
+{
+    JSRuntime *rt = ctx->rt;
+    WasmState *state = rt->wasm;
+    uint32_t i;
+
+    if (JS_IsNull(value)) {
+        *slot = 0;
+        return 0;
+    }
+    if (!state->value_free && state->value_count >= max_uint32(state->sweep_at, WASM_FIRST_SWEEP))
+        wasm_sweep(rt, state);
+    if (state->value_free) {
+        i = state->value_free - 1;
+        state->value_free = JS_VALUE_GET_INT(state->values[i]);
+    } else {
+        if (state->value_count == state->value_room) {
+            uint32_t room = state->value_room ? state->value_room * 2 : 16;
+            JSValue *values = room > INT32_MAX ? NULL : js_realloc_rt(rt, state->values, sizeof(JSValue) * room);
+            if (!values) {
+                JS_ThrowOutOfMemory(ctx);
+                return -1;
+            }
+            state->values = values;
+            state->value_room = room;
+        }
+        i = state->value_count++;
+    }
+    state->values[i] = js_dup(value);
+    *slot = WASM_HANDLE | i;
+    return 0;
+}
+
+static JSValueConst wasm_held(JSRuntime *rt, uint64_t slot)
+{
+    return slot ? rt->wasm->values[(uint32_t)slot] : JS_NULL;
+}
+
+static JSValue wasm_self(const WasmInstance *in)
+{
+    return JS_MKPTR(JS_TAG_OBJECT, in->self);
+}
+
+/// Another instance whose function comes into a slot of `in` lives until nothing runs any more.
+static int wasm_keep(WasmInstance *in, WasmFunc *func)
+{
+    WasmState *state = in->ctx->rt->wasm;
+
+    if (!func || func->in == in)
+        return 0;
+    for (uint32_t i = 0; i < state->kept_count; i++)
+        if (state->kept[i] == func->in->self)
+            return 0;
+    if (state->kept_count == state->kept_room) {
+        uint32_t room = state->kept_room ? state->kept_room * 2 : 8;
+        JSObject **kept = js_realloc_rt(in->ctx->rt, state->kept, sizeof(*kept) * room);
+        if (!kept) {
+            JS_ThrowOutOfMemory(in->ctx);
+            return -1;
+        }
+        state->kept = kept;
+        state->kept_room = room;
+    }
+    js_dup(wasm_self(func->in));
+    state->kept[state->kept_count++] = func->in->self;
+    return 0;
+}
+
+/// Lets go of everything that slots have named. A finalizer may be called by it, but none runs WebAssembly.
+static void wasm_let_go(JSRuntime *rt, WasmState *state)
+{
+    JSValue *values = state->values;
+    JSObject **kept = state->kept;
+    uint32_t value_count = state->value_count, kept_count = state->kept_count;
+
+    if (likely(!values && !kept))
+        return;
+    state->values = NULL;
+    state->kept = NULL;
+    state->value_count = state->value_room = state->value_free = state->sweep_at = 0;
+    state->kept_count = state->kept_room = 0;
+    for (uint32_t i = 0; i < value_count; i++)
+        if (JS_VALUE_GET_TAG(values[i]) != JS_TAG_UNINITIALIZED)
+            JS_FreeValueRT(rt, values[i]);
+    for (uint32_t i = 0; i < kept_count; i++)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, kept[i]));
+    js_free_rt(rt, values);
+    js_free_rt(rt, kept);
+}
+
+/// The result of an export as JavaScript sees it: the value itself, or an array if there are several.
+static int wasm_give_results(WasmInstance *in, const WasmFuncDef *def, const uint8_t *types, const uint64_t *slots, WasmCall *call)
+{
+    JSContext *ctx = in->ctx;
+
+    if (def->results == 0) {
+        call->result = JS_UNDEFINED;
+        return 0;
+    }
+    if (def->results == 1) {
+        call->result = wasm_to_js(in, types[0], slots[0]);
+        return JS_IsException(call->result) ? -1 : 0;
+    }
+    call->result = JS_NewArray(ctx);
+    if (JS_IsException(call->result))
+        return -1;
+    for (uint32_t i = 0; i < def->results; i++) {
+        JSValue value = wasm_to_js(in, types[i], slots[i]);
+        if (JS_IsException(value) || JS_DefinePropertyValueUint32(ctx, call->result, i, value, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, call->result);
+            call->result = JS_EXCEPTION;
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int wasm_call_link(WasmInstance *in, const WasmLink *link, uint32_t index, uint64_t *slots);
+
+/// Runs a function on a new piece of the stack, or an import that is called from outside. The operands come from `call`, or they lie in `slots`, where the results go then.
+static no_inline int wasm_run(WasmInstance *in, const WasmFuncDef *def, uint64_t *slots, WasmCall *call)
+{
+    static const uint64_t end = WASM_OP_exit;
+    JSContext *ctx = in->ctx;
+    JSRuntime *rt = ctx->rt;
+    WasmState *state = rt->wasm;
+    const WasmFuncType *type = wasm_type_of(in, def->type);
+    const uint8_t *types = WASM_LIST(in->module, type_bytes, uint8_t) + type->at;
+    size_t room = (size_t)def->frame + WASM_ROOM;
+    int status = -1;
+
+    if (js_check_stack_overflow(rt, room * sizeof(uint64_t) + 1024)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
+    uint64_t piece[room];
+    WasmRun run = { .previous = state->top, .base = piece, .end = piece + room };
+    memset(piece, 0, sizeof(uint64_t) * (def->locals + WASM_RECORD));
+    js_dup(wasm_self(in));
+    state->top = &run;
+    if (call) {
+        for (uint32_t i = 0; i < def->params; i++)
+            if (wasm_from_js(ctx, in, types[i], i < (uint32_t)call->argc ? call->argv[i] : JS_UNDEFINED, &piece[i]))
+                goto done;
+    } else {
+        memcpy(piece, slots, sizeof(uint64_t) * def->params);
+    }
+    if (unlikely(js_poll_interrupts(ctx)))
+        goto done;
+    if (def->start == WASM_NONE) {
+        status = wasm_call_link(in, in->links + (def - in->defs), def - in->defs, piece);
+    } else {
+        piece[def->locals] = (uintptr_t)&end;
+        piece[def->locals + 1] = (uintptr_t)piece;
+        const uint64_t *ip = in->code + def->start;
+        uint64_t w = *ip;
+        status = wasm_table[(uint16_t)w](ip, piece, in->memory->data, in->memory->size, in, &run, w);
+    }
+    if (status == 0) {
+        if (call)
+            status = wasm_give_results(in, def, types + type->params, piece, call);
+        else
+            memcpy(slots, piece, sizeof(uint64_t) * def->results);
+    }
+done:
+    state->top = run.previous;
+    if (!state->top)
+        wasm_let_go(rt, state);
+    JS_FreeValueRT(rt, wasm_self(in));
+    return status;
+}
+
+/// Calls a function of JavaScript that an instance has imported.
+static no_inline int wasm_call_host(WasmInstance *in, JSValueConst callee, const WasmFuncType *type, uint64_t *slots)
+{
+    JSContext *ctx = in->ctx;
+    const uint8_t *types = WASM_LIST(in->module, type_bytes, uint8_t) + type->at;
+    uint32_t count = type->params;
+    JSValue result;
+
+    if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * (count + 1) + 1024)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
+    JSValue args[count + 1];
+    for (uint32_t i = 0; i < count; i++) {
+        args[i] = wasm_to_js(in, types[i], slots[i]);
+        if (JS_IsException(args[i])) {
+            while (i--)
+                JS_FreeValue(ctx, args[i]);
+            return -1;
+        }
+    }
+    result = JS_Call(ctx, callee, JS_UNDEFINED, count, vc(args));
+    for (uint32_t i = 0; i < count; i++)
+        JS_FreeValue(ctx, args[i]);
+    if (JS_IsException(result))
+        return -1;
+    types += count;
+    if (type->results == 0) {
+        JS_FreeValue(ctx, result);
+        return 0;
+    }
+    if (type->results == 1) {
+        int status = wasm_from_js(ctx, in, types[0], result, &slots[0]);
+        JS_FreeValue(ctx, result);
+        return status;
+    }
+    JSValue list = iterator_to_array(ctx, result);
+    int64_t length;
+    JS_FreeValue(ctx, result);
+    if (JS_IsException(list))
+        return -1;
+    if (js_get_length64(ctx, &length, list))
+        goto fail;
+    if (length != type->results) {
+        JS_ThrowTypeError(ctx, "Incorrect number of values returned to Wasm from JS");
+        goto fail;
+    }
+    for (uint32_t i = 0; i < type->results; i++) {
+        JSValue value = JS_GetPropertyUint32(ctx, list, i);
+        int status = JS_IsException(value) ? -1 : wasm_from_js(ctx, in, types[i], value, &slots[i]);
+        JS_FreeValue(ctx, value);
+        if (status)
+            goto fail;
+    }
+    JS_FreeValue(ctx, list);
+    return 0;
+fail:
+    JS_FreeValue(ctx, list);
+    return -1;
+}
+
+/// Calls a function of any instance for `in`. Its instance is held as long as it runs, even if the call empties the entry of the table that named it.
+static int wasm_call_func(WasmInstance *in, WasmFunc *func, uint64_t *slots)
+{
+    WasmInstance *other = func->in;
+    const WasmFuncDef *def = other->defs + func->index;
+    int status;
+
+    if (def->start != WASM_NONE) {
+        const WasmFuncType *type = wasm_type_of(other, def->type);
+        bool gives_func = other != in && type->gives_func;
+        const uint8_t *types = WASM_LIST(other->module, type_bytes, uint8_t) + type->at + type->params;
+        if (gives_func)
+            js_dup(wasm_self(other));
+        status = wasm_run(other, def, slots, NULL);
+        if (gives_func) {
+            for (uint32_t i = 0; !status && i < def->results; i++)
+                if (types[i] == WASM_FUNCREF)
+                    status = wasm_keep(in, (WasmFunc *)(uintptr_t)slots[i]);
+            JS_FreeValueRT(in->ctx->rt, wasm_self(other));
+        }
+        return status;
+    }
+    js_dup(wasm_self(other));
+    status = wasm_call_host(other, other->links[func->index].callee, wasm_type_of(other, def->type), slots);
+    JS_FreeValueRT(in->ctx->rt, wasm_self(other));
+    return status;
+}
+
+static int wasm_call_link(WasmInstance *in, const WasmLink *link, uint32_t index, uint64_t *slots)
+{
+    if (link->func)
+        return wasm_call_func(in, link->func, slots);
+    return wasm_call_host(in, link->callee, wasm_type_of(in, in->defs[index].type), slots);
+}
+
+/// Whether two functions of different modules have the same type.
+static no_inline bool wasm_same_type(const WasmModule *m1, uint32_t t1, const WasmModule *m2, uint32_t t2)
+{
+    const WasmFuncType *a = &WASM_LIST(m1, types, WasmFuncType)[t1], *b = &WASM_LIST(m2, types, WasmFuncType)[t2];
+
+    if (m1 == m2)
+        return t1 == t2;
+    return a->params == b->params && a->results == b->results
+        && !memcmp(WASM_LIST(m1, type_bytes, uint8_t) + a->at, WASM_LIST(m2, type_bytes, uint8_t) + b->at, a->params + a->results);
+}
+
+/// Where a reference to the function `index` leads: an import that comes from another instance is a function of that one.
+static WasmFunc *wasm_func_of(WasmInstance *in, uint32_t index)
+{
+    const WasmModule *module = in->module;
+
+    if (index < module->imported_funcs && in->links[index].func)
+        return in->links[index].func;
+    return &in->funcs[in->defs[index].ref];
+}
+
+static void wasm_hold_func(WasmFunc *func)
+{
+    js_dup(wasm_self(func->in));
+    func->in->uses++;
+}
+
+static void wasm_free_instance_block(JSRuntime *rt, WasmInstance *in)
+{
+    if (--in->uses == 0)
+        js_free_rt(rt, in);
+}
+
+static void wasm_drop_func(JSRuntime *rt, WasmFunc *func)
+{
+    WasmInstance *in = func->in;
+
+    JS_FreeValueRT(rt, wasm_self(in));
+    wasm_free_instance_block(rt, in);
+}
+
+/// Makes the memory larger by `pages` and gives the old number of pages, or -1. The ArrayBuffer over it is detached.
+static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pages)
+{
+    JSRuntime *rt = ctx->rt;
+    uint64_t old = memory->size / WASM_PAGE, most = memory->has_maximum ? min_uint32(memory->maximum, WASM_MOST_PAGES) : WASM_MOST_PAGES;
+    size_t size, room;
+    uint8_t *data;
+
+    if (pages > most || old + pages > most)
+        return -1;
+    if (JS_IsObject(memory->buffer) && JS_PinArrayBuffer(memory->buffer, 0) > 0)
+        return -1;
+    size = (old + pages) * WASM_PAGE;
+    if (size > memory->room) {
+        room = size;
+        if (memory->has_grown && size >= 1 << 20)
+            room = min_int64(size + size / 4 / WASM_PAGE * WASM_PAGE, most * WASM_PAGE);
+        for (;;) {
+            data = memory->room ? js_realloc_rt(rt, memory->data, room) : js_calloc_rt(rt, 1, room);
+            if (data || room == size)
+                break;
+            room = size;
+        }
+        if (!data)
+            return -1;
+        if (memory->room)
+            memset(data + memory->size, 0, size - memory->size);
+        memory->data = data;
+        memory->room = room;
+    } else if (pages) {
+        memset(memory->data + memory->size, 0, size - memory->size);
+    }
+    memory->size = size;
+    memory->has_grown |= pages != 0;
+    if (JS_IsObject(memory->buffer)) {
+        JSValue buffer = memory->buffer;
+        memory->buffer = JS_UNDEFINED;
+        JS_DetachArrayBuffer(ctx, buffer);
+        JS_FreeValue(ctx, buffer);
+    }
+    return old;
+}
+
+static size_t wasm_entry_size(const WasmTable *table)
+{
+    return table->type == WASM_FUNCREF ? sizeof(WasmFunc *) : sizeof(JSValue);
+}
+
+static void wasm_put_func(JSRuntime *rt, WasmTable *table, uint32_t i, WasmFunc *func)
+{
+    WasmFunc *old = table->u.funcs[i];
+
+    if (func)
+        wasm_hold_func(func);
+    table->u.funcs[i] = func;
+    if (old)
+        wasm_drop_func(rt, old);
+}
+
+static void wasm_put_value(JSRuntime *rt, WasmTable *table, uint32_t i, JSValueConst value)
+{
+    JSValue old = table->u.values[i];
+
+    table->u.values[i] = js_dup(value);
+    JS_FreeValueRT(rt, old);
+}
+
+/// Gives a table more entries, all with one value (`func` or `value`, whatever its type wants). Gives the old number of them, or -1.
+static int64_t wasm_grow_table(JSRuntime *rt, WasmTable *table, uint64_t more, WasmFunc *func, JSValueConst value)
+{
+    uint32_t old = table->count, count, most = table->has_maximum ? min_uint32(table->maximum, WASM_MOST_ENTRIES) : WASM_MOST_ENTRIES;
+    void *entries;
+
+    if (more > most || old + more > most)
+        return -1;
+    if (!more)
+        return old;
+    count = old + more;
+    entries = js_realloc_rt(rt, table->u.funcs, wasm_entry_size(table) * count);
+    if (!entries)
+        return -1;
+    table->u.funcs = entries;
+    for (uint32_t i = old; i < count; i++) {
+        if (table->type == WASM_FUNCREF) {
+            table->u.funcs[i] = func;
+            if (func)
+                wasm_hold_func(func);
+        } else {
+            table->u.values[i] = js_dup(value);
+        }
+    }
+    table->count = count;
+    return old;
+}
+
+/// Whether `count` things from `at` on lie within `size`.
+static inline bool wasm_fits(uint64_t at, uint64_t count, uint64_t size)
+{
+    return at <= size && count <= size - at;
+}
+
+static uint32_t wasm_size_of_elements(const WasmInstance *in, uint32_t index)
+{
+    return in->dropped[index] ? 0 : WASM_LIST(in->module, elements, WasmElements)[index].count;
+}
+
+/// Writes entries of a segment into a table. The caller has looked at the borders of the segment.
+static int wasm_write_elements(WasmInstance *in, WasmTable *table, uint64_t to, const WasmElements *elements, uint64_t from, uint64_t count)
+{
+    const uint32_t *entries = WASM_LIST(in->module, entries, uint32_t) + elements->first + from;
+    JSRuntime *rt = in->ctx->rt;
+
+    if (!wasm_fits(to, count, table->count))
+        return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
+    for (uint64_t i = 0; i < count; i++) {
+        JSValueConst value = JS_NULL;
+        WasmFunc *func = NULL;
+        if (entries[i] != WASM_NONE) {
+            if (entries[i] & WASM_ENTRY_IS_GLOBAL) {
+                value = ((const WasmGlobal *)(uintptr_t)in->globals[entries[i] & ~WASM_ENTRY_IS_GLOBAL])->u.value;
+                func = table->type == WASM_FUNCREF && !JS_IsNull(value) ? JS_VALUE_GET_OBJ(value)->u.opaque : NULL;
+            } else {
+                func = wasm_func_of(in, entries[i]);
+            }
+        }
+        if (table->type == WASM_FUNCREF)
+            wasm_put_func(rt, table, to + i, func);
+        else
+            wasm_put_value(rt, table, to + i, value);
+    }
+    return 0;
+}
+
+static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64_t from, uint64_t count)
+{
+    const WasmData *data = &WASM_LIST(in->module, datas, WasmData)[index];
+    uint32_t size = in->dropped[in->module->elements.count + index] ? 0 : data->bytes.size;
+
+    if (!wasm_fits(from, count, size) || !wasm_fits(to, count, in->memory->size))
+        return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
+    if (count)
+        memcpy(in->memory->data + to, WASM_LIST(in->module, bytes, uint8_t) + data->bytes.at + from, count);
+    return 0;
+}
+
+#define FAR(name) static int wasm_far_##name(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x)
+
+FAR(memory_grow)
+{
+    s[0] = (uint32_t)wasm_grow_memory(in->ctx, in->memory, s[0]);
+    return 0;
+}
+
+FAR(memory_fill)
+{
+    if (!wasm_fits(s[0], s[2], in->memory->size))
+        return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
+    memset(in->memory->data + s[0], (uint8_t)s[1], s[2]);
+    return 0;
+}
+
+FAR(memory_copy)
+{
+    if (!wasm_fits(s[0], s[2], in->memory->size) || !wasm_fits(s[1], s[2], in->memory->size))
+        return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
+    memmove(in->memory->data + s[0], in->memory->data + s[1], s[2]);
+    return 0;
+}
+
+FAR(memory_init)
+{
+    return wasm_write_data(in, s[0], x, s[1], s[2]);
+}
+
+FAR(data_drop)
+{
+    in->dropped[in->module->elements.count + x] = 1;
+    return 0;
+}
+
+FAR(table_get)
+{
+    WasmTable *table = in->tables[b];
+
+    if (s[0] >= table->count)
+        return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
+    if (table->type == WASM_EXTERNREF)
+        return wasm_hold(in->ctx, table->u.values[s[0]], &s[0]);
+    WasmFunc *func = table->u.funcs[s[0]];
+    s[0] = (uintptr_t)func;
+    return wasm_keep(in, func);
+}
+
+static void wasm_put_slot(WasmInstance *in, WasmTable *table, uint32_t i, uint64_t slot)
+{
+    if (table->type == WASM_FUNCREF)
+        wasm_put_func(in->ctx->rt, table, i, (WasmFunc *)(uintptr_t)slot);
+    else
+        wasm_put_value(in->ctx->rt, table, i, wasm_held(in->ctx->rt, slot));
+}
+
+FAR(table_set)
+{
+    WasmTable *table = in->tables[b];
+
+    if (s[0] >= table->count)
+        return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
+    wasm_put_slot(in, table, s[0], s[1]);
+    return 0;
+}
+
+FAR(table_size)
+{
+    s[0] = in->tables[b]->count;
+    return 0;
+}
+
+FAR(table_grow)
+{
+    WasmTable *table = in->tables[b];
+    bool is_func = table->type == WASM_FUNCREF;
+
+    s[0] = (uint32_t)wasm_grow_table(in->ctx->rt, table, s[1], is_func ? (WasmFunc *)(uintptr_t)s[0] : NULL,
+                                     is_func ? JS_NULL : wasm_held(in->ctx->rt, s[0]));
+    return 0;
+}
+
+FAR(table_fill)
+{
+    WasmTable *table = in->tables[b];
+
+    if (!wasm_fits(s[0], s[2], table->count))
+        return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
+    for (uint64_t i = 0; i < s[2]; i++)
+        wasm_put_slot(in, table, s[0] + i, s[1]);
+    return 0;
+}
+
+FAR(table_copy)
+{
+    WasmTable *to = in->tables[b], *from = in->tables[x];
+    JSRuntime *rt = in->ctx->rt;
+
+    if (!wasm_fits(s[0], s[2], to->count) || !wasm_fits(s[1], s[2], from->count))
+        return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
+    for (uint64_t n = 0; n < s[2]; n++) {
+        uint64_t i = s[0] <= s[1] ? n : s[2] - 1 - n;
+        if (to->type == WASM_FUNCREF)
+            wasm_put_func(rt, to, s[0] + i, from->u.funcs[s[1] + i]);
+        else
+            wasm_put_value(rt, to, s[0] + i, from->u.values[s[1] + i]);
+    }
+    return 0;
+}
+
+FAR(table_init)
+{
+    if (!wasm_fits(s[1], s[2], wasm_size_of_elements(in, x)))
+        return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
+    return wasm_write_elements(in, in->tables[b], s[0], &WASM_LIST(in->module, elements, WasmElements)[x], s[1], s[2]);
+}
+
+FAR(elem_drop)
+{
+    in->dropped[x] = 1;
+    return 0;
+}
+
+FAR(ref_func)
+{
+    WasmFunc *func = wasm_func_of(in, x);
+
+    s[0] = (uintptr_t)func;
+    return wasm_keep(in, func);
+}
+
+FAR(ref_get)
+{
+    const WasmGlobal *global = (const WasmGlobal *)(uintptr_t)in->globals[x];
+
+    return wasm_from_js(in->ctx, in, global->type, global->u.value, &s[0]);
+}
+
+FAR(ref_set)
+{
+    WasmGlobal *global = (WasmGlobal *)(uintptr_t)in->globals[x];
+    JSValue value = wasm_to_js(in, global->type, s[0]), old;
+
+    if (JS_IsException(value))
+        return -1;
+    old = global->u.value;
+    global->u.value = value;
+    JS_FreeValue(in->ctx, old);
+    return 0;
+}
+#undef FAR
+
+static int (*const wasm_fars[WASM_FAR_COUNT])(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x) = {
+#define X(name) wasm_far_##name,
+    WASM_FARS(X)
+#undef X
+};
