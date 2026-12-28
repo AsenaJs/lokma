@@ -105,11 +105,13 @@ typedef struct WasmGlobalDef {
     bool cell;
 } WasmGlobalDef;
 
+/// `is_constant` says that the value is the name itself, as a string: nobody has to give it (`importedStringConstants`).
 typedef struct WasmImport {
     WasmText module;
     WasmText name;
     uint32_t index;
     uint8_t kind;
+    bool is_constant;
 } WasmImport;
 
 typedef struct WasmExport {
