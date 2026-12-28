@@ -203,6 +203,9 @@ typedef struct WasmFunc {
     JSObject *object;
 } WasmFunc;
 
+/// Where the bytes of a memory are, see `wasm_pages.h`.
+enum { WASM_IN_BLOCK, WASM_IN_RESERVATION, WASM_IN_MAPPING };
+
 /// The bytes of a memory. `object` is its object as long as there is one. `owners` counts the object and the ArrayBuffer over the bytes, if there are
 /// any: they go with the last of them. `uses` counts everything that has the address of this.
 typedef struct WasmMemory {
@@ -214,7 +217,9 @@ typedef struct WasmMemory {
     uint32_t uses;
     uint32_t owners;
     bool has_maximum;
-    bool is_reserved;
+    bool has_grown;
+    uint8_t kind;
+    struct WasmLeft *left;
     JSValue buffer;
 } WasmMemory;
 
@@ -297,7 +302,8 @@ struct WasmState {
     JSObject **kept;
     uint32_t kept_count;
     uint32_t kept_room;
-    uint64_t reserved;
+    uint64_t reserved, reservation_limit;
+    uint32_t reservations;
 };
 typedef struct WasmState WasmState;
 

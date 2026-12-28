@@ -453,6 +453,7 @@ static JSValue wasm_new_memory(JSContext *ctx, JSValueConst new_target, const Wa
         JS_ThrowOutOfMemory(ctx);
         goto fail;
     }
+    memory->has_grown = false;
     wasm_charge(ctx, memory->size, WASM_BYTES);
     return object;
 fail:
@@ -1997,6 +1998,16 @@ JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object)
         js_free(ctx, module);
     }
     return shared;
+}
+
+int JS_SetWasmReservationLimit(JSRuntime *rt, uint64_t bytes)
+{
+    WasmState *state = wasm_state(rt);
+
+    if (!state)
+        return -1;
+    state->reservation_limit = bytes;
+    return 0;
 }
 
 void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed)

@@ -105,10 +105,17 @@ static void wasm_charge(JSContext *ctx, uint64_t size, uint32_t per)
 #define WASM_ENTRIES 128
 #define WASM_STEPS 8
 
+static WasmState *wasm_state(JSRuntime *rt);
+
+#include "wasm_pages.h"
+
 static WasmState *wasm_state(JSRuntime *rt)
 {
-    if (!rt->wasm)
+    if (!rt->wasm) {
         rt->wasm = js_mallocz_rt(rt, sizeof(*rt->wasm));
+        if (rt->wasm)
+            rt->wasm->reservation_limit = WASM_RUNTIME_BYTES;
+    }
     return rt->wasm;
 }
 
@@ -121,8 +128,6 @@ static void js_free_wasm_state(JSRuntime *rt)
         rt->wasm = NULL;
     }
 }
-
-#include "wasm_pages.h"
 
 /// An `externref` in a slot: this number, and the place in WasmState.values in the low half. Null is 0.
 #define WASM_HANDLE 0xef5a000000000000u
@@ -544,19 +549,26 @@ static void wasm_drop_func(JSRuntime *rt, WasmFunc *func)
 static void wasm_release_memory(JSRuntime *rt, WasmMemory *memory, bool owns)
 {
     if (owns && --memory->owners == 0) {
-        wasm_free_bytes(rt, memory);
+        wasm_free_bytes(rt, memory->data, memory->room, memory->size, memory->kind);
         memory->data = wasm_nothing;
         memory->room = 0;
+        memory->kind = WASM_IN_BLOCK;
     }
     if (--memory->uses == 0)
         js_free_rt(rt, memory);
 }
 
-/// A buffer lets go of the bytes of its memory, at once or, if native code has them, when the host says so.
+/// A buffer lets go of its bytes, at once or, if native code has them, when the host says so. They are those of the memory, or bytes that the memory
+/// has moved away from.
 static void *wasm_free_buffer(JSRuntime *rt, void *opaque, void *data, size_t size)
 {
-    if (!size)
-        wasm_release_memory(rt, opaque, data != wasm_nothing);
+    WasmMemory *memory = opaque;
+
+    if (size)
+        return NULL;
+    if (data != wasm_nothing && data != memory->data)
+        wasm_free_left(rt, memory, data);
+    wasm_release_memory(rt, memory, data != wasm_nothing && data == memory->data);
     return NULL;
 }
 
@@ -577,13 +589,14 @@ static void *wasm_free_held_bytes(JSRuntime *rt, void *opaque, void *data, size_
     return NULL;
 }
 
-/// Makes the memory larger by `pages` and gives the old number of pages, or -1. Its bytes stay where they are. The ArrayBuffer over them is detached,
-/// also one that native code holds on to, which goes on using them.
+/// Makes the memory larger by `pages` and gives the old number of pages, or -1. The ArrayBuffer over it is detached. If native code holds on to its
+/// bytes and they cannot stay where they are, the memory goes on in a copy.
 static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pages)
 {
     JSRuntime *rt = ctx->rt;
     uint64_t old = memory->size / WASM_PAGE, most = memory->has_maximum ? min_uint32(memory->maximum, WASM_MOST_PAGES) : WASM_MOST_PAGES;
     JSArrayBuffer *shown = JS_IsObject(memory->buffer) ? JS_VALUE_GET_OBJ(memory->buffer)->u.array_buffer : NULL;
+    bool follows = shown && !shown->detached && shown->pin_count == 0;
     WasmHeldBytes *held = NULL;
     size_t size;
 
@@ -596,16 +609,17 @@ static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pag
         *held = (WasmHeldBytes){ .memory = memory, .data = memory->data };
     }
     size = (old + pages) * WASM_PAGE;
-    if (size > memory->size) {
-        if (!wasm_make_room(rt, memory, size, most * WASM_PAGE)) {
-            js_free_rt(rt, held);
-            return -1;
-        }
+    if (!wasm_make_room(rt, memory, size, most * WASM_PAGE, memory->room ? memory->owners - 1 - follows : 0)) {
+        js_free_rt(rt, held);
+        return -1;
     }
     memory->size = size;
+    memory->has_grown |= pages != 0;
     if (shown) {
         JSValue buffer = memory->buffer;
         memory->buffer = JS_UNDEFINED;
+        if (follows && shown->data != wasm_nothing)
+            shown->data = memory->data;
         if (held)
             shown->realloc_func = NULL;
         JS_DetachArrayBuffer(ctx, buffer);

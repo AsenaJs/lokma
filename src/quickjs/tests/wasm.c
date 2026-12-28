@@ -6,18 +6,16 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-#define FULL_RESERVATION ((size_t)32767 * 65536)
-
 /// What the system refuses while a test asks for it: reservations above a size, and making exactly so many bytes usable.
 static size_t most_mapped = SIZE_MAX, refused_pages;
-static int full_reservations;
 static uint64_t pretended_limit;
-static bool slow_to_map;
+static int pretended_kind = -1;
+static bool no_remap;
 
 static int test_getrlimit(int what, struct rlimit *limit)
 {
     int said = getrlimit(what, limit);
-    if (what == RLIMIT_AS && pretended_limit)
+    if (what == pretended_kind && pretended_limit)
         limit->rlim_cur = pretended_limit;
     return said;
 }
@@ -26,16 +24,7 @@ static void *test_mmap(void *at, size_t size, int protection, int flags, int fil
 {
     if (protection == PROT_NONE && size > most_mapped)
         return MAP_FAILED;
-    if (protection == PROT_NONE && slow_to_map)
-        usleep(100000);
-    full_reservations += size == FULL_RESERVATION;
     return mmap(at, size, protection, flags, file, offset);
-}
-
-static int test_munmap(void *at, size_t size)
-{
-    full_reservations -= size == FULL_RESERVATION;
-    return munmap(at, size);
 }
 
 static int test_mprotect(void *at, size_t size, int protection)
@@ -43,8 +32,15 @@ static int test_mprotect(void *at, size_t size, int protection)
     return size == refused_pages ? -1 : mprotect(at, size, protection);
 }
 
+#ifdef MREMAP_MAYMOVE
+static void *test_mremap(void *at, size_t from, size_t to, int flags)
+{
+    return no_remap ? MAP_FAILED : mremap(at, from, to, flags);
+}
+#define mremap(...) test_mremap(__VA_ARGS__)
+#endif
+
 #define mmap(...) test_mmap(__VA_ARGS__)
-#define munmap(...) test_munmap(__VA_ARGS__)
 #define mprotect(...) test_mprotect(__VA_ARGS__)
 #define getrlimit(...) test_getrlimit(__VA_ARGS__)
 #endif
@@ -587,6 +583,7 @@ static void *front_of_host(JSRuntime *rt, void *opaque, void *data, size_t size)
 /// what it writes. `has_front` puts a function of the host behind the buffer, `pages` is what the memory begins with, `more` what it grows by.
 static void grow_pinned(bool has_front, int pages, int more, bool memory_goes)
 {
+    bool stays;
     FrontOfHost front = { 0 };
     char source[200];
     size_t size;
@@ -599,6 +596,10 @@ static void grow_pinned(bool has_front, int pages, int more, bool memory_goes)
     if (size)
         bytes[0] = 1;
     JS_PinArrayBuffer(buffer, 1);
+    JSValue named = JS_Eval(ctx, "m", 1, "", JS_EVAL_TYPE_GLOBAL);
+    const WasmMemory *memory_of = JS_GetOpaque(named, JS_CLASS_WASM_MEMORY);
+    JS_FreeValue(ctx, named);
+    stays = memory_of->kind == WASM_IN_RESERVATION && (size_t)(pages + more) * 65536 <= memory_of->room;
     if (has_front) {
         front = (FrontOfHost){ .realloc_func = storage->realloc_func, .opaque = storage->opaque };
         storage->realloc_func = front_of_host;
@@ -614,7 +615,8 @@ static void grow_pinned(bool has_front, int pages, int more, bool memory_goes)
     if (size) {
         CHECK(holds("new Uint8Array(m.buffer)[0] === 1"));
         memset(bytes, 7, size);
-        CHECK(holds("new Uint8Array(m.buffer)[0] === 7 && new Uint8Array(m.buffer)[65535] === 7"));
+        CHECK(holds(stays ? "new Uint8Array(m.buffer)[0] === 7 && new Uint8Array(m.buffer)[65535] === 7"
+                          : "new Uint8Array(m.buffer)[0] === 1 && new Uint8Array(m.buffer)[65535] === 0"));
     }
     lk_scope_close(runtime, mark);
     if (memory_goes) {
@@ -637,6 +639,11 @@ static void growing_under_native_code(void)
     for (int i = 0; i < 24; i++) {
         size_t mark = lk_scope_open(runtime);
         grow_pinned(i & 1, i >> 1 & 1 ? 2 : 0, i / 8, i >> 2 & 1);
+        lk_scope_close(runtime, mark);
+    }
+    for (int i = 0; i < 4; i++) {
+        size_t mark = lk_scope_open(runtime);
+        grow_pinned(i & 1, 2, 4200, i >> 1 & 1);
         lk_scope_close(runtime, mark);
     }
     js("delete globalThis.m; 0");
@@ -707,8 +714,10 @@ static void drop_spares(void)
 {
     for (int i = 0; i < WASM_SPARES; i++) {
         WasmSpare *spare = atomic_exchange(&wasm_spares[i], NULL);
-        if (spare)
+        if (spare) {
+            wasm_return_to_process(spare->room);
             wasm_free_addresses((uint8_t *)spare, spare->room);
+        }
     }
 }
 
@@ -717,7 +726,10 @@ static void a_memory_never_moves(void)
 {
     static const char *shapes[] = { "{ initial: 1 }", "{ initial: 16 }", "{ initial: 1, maximum: 100 }", "{ initial: 40, maximum: 200 }", "{ initial: 0 }", "{ initial: 0, maximum: 70 }" };
 
-    js("globalThis.others = Array.from({ length: 20 }, () => new WebAssembly.Memory({ initial: 2 })); 0");
+    if (wasm_system_is_limited())
+        return;
+    collect();
+    js("globalThis.others = Array.from({ length: 20 }, () => new WebAssembly.Memory({ initial: 2, maximum: 40 })); 0");
     for (int i = 0; i < countof(shapes); i++) {
         char source[200];
         snprintf(source, sizeof(source), "globalThis.m = new WebAssembly.Memory(%s); if (!m.buffer.byteLength) m.grow(1); m.buffer", shapes[i]);
@@ -746,6 +758,9 @@ static void a_memory_never_moves(void)
 /// An address that was taken before a memory grew does not lead into the bytes of others.
 static void a_stale_address(void)
 {
+    if (wasm_system_is_limited())
+        return;
+    collect();
     uint8_t *stale = bytes_of("globalThis.m = new WebAssembly.Memory({ initial: 16 }); m.buffer");
     CHECK(holds("m.grow(1) === 16 && m.grow(2000) === 17"));
     CHECK(holds("{ globalThis.others = Array.from({ length: 100 }, () => new Uint8Array(1 << 20).fill(1)); true }"));
@@ -757,6 +772,8 @@ static void a_stale_address(void)
 /// Growing costs the bytes that are added, to the byte, and none of them is resident before it is touched.
 static void growing_costs_what_is_touched(void)
 {
+    if (wasm_system_is_limited())
+        return;
     collect();
     drop_spares();
     js("globalThis.m = new WebAssembly.Memory({ initial: 1 }); 0");
@@ -799,141 +816,191 @@ static void reused_addresses_are_clear(void)
     JS_FreeRuntime(other);
 }
 
+/// A memory that has used up its reservation moves, keeps what it holds and gives the reservation back.
+static void moves_when_the_reservation_is_used_up(void)
+{
+    if (wasm_system_is_limited())
+        return;
+    collect();
+    size_t before = rt->malloc_state.malloc_size;
+    uint64_t share = wasm_state(rt)->reserved;
+    uint8_t *first = bytes_of("globalThis.m = new WebAssembly.Memory({ initial: 1 }); new Uint8Array(m.buffer)[3] = 4; m.buffer");
+    CHECK(memory_named("m")->room == WASM_FIRST_ROOM && rt->wasm->reserved == share + WASM_FIRST_ROOM);
+    CHECK(holds("m.grow(4095) === 1") && bytes_of("m.buffer") == first);
+    CHECK(holds("m.grow(200) === 4096 && { a: new Uint8Array(m.buffer) }.a[3] === 4 && new Uint8Array(m.buffer)[4296 * 65536 - 1] === 0"));
+    CHECK(rt->wasm->reserved == share && bytes_of("m.buffer") != first);
+#ifdef MREMAP_MAYMOVE
+    CHECK(memory_named("m")->kind == WASM_IN_MAPPING);
+#endif
+    CHECK(holds("m.grow(100) === 4296 && new Uint8Array(m.buffer)[3] === 4"));
+    js("delete globalThis.m; 0");
+    collect();
+    CHECK(rt->malloc_state.malloc_size < before + 65536);
+}
+
+/// Bytes that a buffer has held since before the memory last grew in place stay when the memory moves away from them.
+static void held_bytes_stay_when_the_memory_moves(void)
+{
+    if (wasm_system_is_limited())
+        return;
+    collect();
+    size_t before = rt->malloc_state.malloc_size;
+    JSValue first = JS_Eval(ctx, "globalThis.m = new WebAssembly.Memory({ initial: 2 }); m.buffer", 62, "", JS_EVAL_TYPE_GLOBAL);
+    size_t size;
+    uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, first);
+    JS_PinArrayBuffer(first, 1);
+    CHECK(holds("m.grow(1) === 2"));
+    bytes[0] = 5;
+    CHECK(holds("m.grow(4200) === 3 && { a: new Uint8Array(m.buffer) }.a[0] === 5"));
+    bytes[0] = 6;
+    bytes[size - 1] = 6;
+    CHECK(holds("new Uint8Array(m.buffer)[0] === 5 && m.grow(10) === 4203"));
+    CHECK(bytes[0] == 6);
+    JS_PinArrayBuffer(first, -1);
+    JS_FreeValue(ctx, first);
+    collect();
+    CHECK(memory_named("m")->left == NULL);
+    js("delete globalThis.m; 0");
+    collect();
+    CHECK(rt->malloc_state.malloc_size < before + 65536);
+}
+
+/// The memory of a runtime, asked by another realm.
+static WasmMemory *memory_of(JSContext *realm, const char *name)
+{
+    JSValue value = JS_Eval(realm, name, strlen(name), "", JS_EVAL_TYPE_GLOBAL);
+    WasmMemory *memory = JS_GetOpaque(value, JS_CLASS_WASM_MEMORY);
+    JS_FreeValue(realm, value);
+    return memory;
+}
+
+static bool says_true(JSContext *realm, const char *source)
+{
+    JSValue value = JS_Eval(realm, source, strlen(source), "", JS_EVAL_TYPE_GLOBAL);
+    bool said = JS_VALUE_GET_TAG(value) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(value);
+    JS_FreeValue(realm, value);
+    return said;
+}
+
+#define GROWS_ALL "{ const all = Array.from({ length: 80 }, () => new WebAssembly.Memory({ initial: 1 })); globalThis.all = all;" \
+                  " all.every(m => m.grow(16) === 1) && all[70].grow(4200) === 17 }"
+
+/// A runtime reserves its share and no more, the host can lower it to nothing, and every memory grows all the same.
+static void shares_of_a_runtime(void)
+{
+    static const uint64_t limits[] = { WASM_RUNTIME_BYTES, WASM_FIRST_ROOM, 0 };
+
+    collect();
+    drop_spares();
+    for (int i = 0; i < countof(limits); i++) {
+        JSRuntime *other = JS_NewRuntime();
+        JSContext *other_ctx = JS_NewContext(other);
+        uint64_t held = atomic_load(&wasm_reserved_of_all);
+        if (i)
+            CHECK(!JS_SetWasmReservationLimit(other, limits[i]));
+        CHECK(says_true(other_ctx, GROWS_ALL));
+        uint64_t most = wasm_system_is_limited() ? 0 : limits[i];
+        CHECK(atomic_load(&wasm_reserved_of_all) - held <= most);
+        CHECK(!other->wasm ? !most : other->wasm->reserved <= most);
+        JS_FreeContext(other_ctx);
+        JS_FreeRuntime(other);
+        drop_spares();
+    }
+    JSRuntime *other = JS_NewRuntime();
+    JSContext *other_ctx = JS_NewContext(other);
+    CHECK(says_true(other_ctx, "globalThis.small = Array.from({ length: 100 }, () => new WebAssembly.Memory({ initial: 1, maximum: 2 })); small.every(m => m.grow(1) === 1)"));
+    CHECK(wasm_system_is_limited() || (other->wasm->reservations == WASM_RUNTIME_RESERVATIONS && memory_of(other_ctx, "small[99]")->kind == WASM_IN_BLOCK));
+    JS_FreeContext(other_ctx);
+    JS_FreeRuntime(other);
+    drop_spares();
+}
+
+/// All runtimes together have a bound of addresses and one of reservations.
+static void bounds_of_the_process(void)
+{
+    collect();
+    drop_spares();
+    uint64_t bytes = atomic_load(&wasm_reserved_of_all);
+    uint32_t count = atomic_load(&wasm_reservations_of_all);
+    atomic_store(&wasm_reserved_of_all, WASM_PROCESS_BYTES - WASM_FIRST_ROOM);
+    CHECK(holds("{ globalThis.two = [1, 2].map(() => new WebAssembly.Memory({ initial: 1 })); two.every(m => m.grow(16) === 1) }"));
+    CHECK(wasm_system_is_limited() || (memory_named("two[0]")->kind == WASM_IN_RESERVATION && memory_named("two[1]")->kind == WASM_IN_BLOCK));
+    CHECK(atomic_load(&wasm_reserved_of_all) <= WASM_PROCESS_BYTES);
+    js("delete globalThis.two; 0");
+    collect();
+    drop_spares();
+    atomic_store(&wasm_reserved_of_all, bytes);
+    atomic_store(&wasm_reservations_of_all, WASM_PROCESS_RESERVATIONS);
+    CHECK(holds("{ globalThis.one = new WebAssembly.Memory({ initial: 1 }); one.grow(16) === 1 }"));
+    CHECK(memory_named("one")->kind == WASM_IN_BLOCK && atomic_load(&wasm_reservations_of_all) == WASM_PROCESS_RESERVATIONS);
+    atomic_store(&wasm_reservations_of_all, count);
+    js("delete globalThis.one; 0");
+    collect();
+}
+
 #ifndef _WIN32
-/// The system refuses a reservation or makes no more bytes usable: the memory gets less, `grow` says no where that ends, and nothing moves.
+/// A limit of addresses or of data, and a system that refuses: memories are blocks or move, and every one grows.
 static void refused_by_the_system(void)
 {
+    static const int kinds[] = { RLIMIT_AS, RLIMIT_DATA };
+
     helpers();
     collect();
     drop_spares();
-    most_mapped = (size_t)1 << 26;
-    uint8_t *bytes = bytes_of("globalThis.m = new WebAssembly.Memory({ initial: 1 }); m.buffer");
-    most_mapped = SIZE_MAX;
-    size_t room = memory_named("m")->room;
-    CHECK(room <= (size_t)1 << 26 && room > 65536 && memory_named("m")->is_reserved);
-    bytes[7] = 1;
-    char source[120];
-    snprintf(source, sizeof(source), "m.grow(%zu) === 1", room / 65536 - 1);
-    CHECK(holds(source));
-    CHECK(holds("fails(() => m.grow(1)) === 'RangeError' && m.grow(0) >= 0 && new Uint8Array(m.buffer)[7] === 1"));
-    CHECK(bytes_of("m.buffer") == bytes);
-    js("globalThis.x = null; 0");
+    for (int i = 0; i < countof(kinds); i++) {
+        uint64_t held = atomic_load(&wasm_reserved_of_all);
+        pretended_kind = kinds[i];
+        pretended_limit = (uint64_t)1 << 46;
+        CHECK(holds(GROWS_ALL));
+        CHECK(atomic_load(&wasm_reserved_of_all) == held && memory_named("all[0]")->kind == WASM_IN_BLOCK);
+        pretended_limit = 0;
+        js("delete globalThis.all; 0");
+        collect();
+    }
 
-    drop_spares();
     most_mapped = 0;
-    bytes = bytes_of("globalThis.m = new WebAssembly.Memory({ initial: 2 }); new Uint8Array(m.buffer)[5] = 6; m.buffer");
-    CHECK(holds("fails(() => m.grow(1)) === 'RangeError' && m.grow(0) === 2 && new Uint8Array(m.buffer)[5] === 6"));
-    CHECK(bytes_of("m.buffer") == bytes && !memory_named("m")->is_reserved);
+    CHECK(holds(GROWS_ALL));
+    CHECK(memory_named("all[0]")->kind == WASM_IN_BLOCK);
     CHECK(holds("{ const x = make(mod(sec(1, vec([type([], [I])])), sec(3, vec([[0]])), sec(5, vec([[0, 1]])), sec(7, vec([[...str('g'), 0, 0]])),"
-                " sec(10, vec([body(0x41, 1, 0x40, 0)])))); x.g() === -1 }"));
+                " sec(10, vec([body(0x41, 1, 0x40, 0)])))); x.g() === 1 }"));
     most_mapped = SIZE_MAX;
-
-    drop_spares();
-    refused_pages = 3 * 65536;
-    CHECK(holds("fails(() => new WebAssembly.Memory({ initial: 3 })) === 'RangeError'"));
-    refused_pages = 0;
-    bytes = bytes_of("globalThis.m = new WebAssembly.Memory({ initial: 1 }); new Uint8Array(m.buffer)[9] = 2; m.buffer");
-    refused_pages = 4096 * 65536;
-    size_t before = rt->malloc_state.malloc_size;
-    CHECK(holds("fails(() => m.grow(4096)) === 'RangeError' && m.buffer.byteLength === 65536"));
-    CHECK(rt->malloc_state.malloc_size < before + 65536);
-    refused_pages = 0;
-    CHECK(holds("m.grow(1) === 1 && new Uint8Array(m.buffer)[9] === 2"));
-    CHECK(bytes_of("m.buffer") == bytes);
-
-    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
-    CHECK(holds("fails(() => m.grow(100)) === 'RangeError' && m.grow(1) === 2"));
-    JS_SetMemoryLimit(rt, 0);
-    CHECK(bytes_of("m.buffer") == bytes);
-    js("delete globalThis.m; delete globalThis.x; 0");
-}
-
-/// Under a limit of addresses the reservations keep to half of it, and every memory is made.
-static void under_a_limit_of_addresses(void)
-{
-    if (wasm_limit_of_addresses() != UINT64_MAX)
-        return;
-    collect();
-    drop_spares();
-    uint64_t held = atomic_load(&wasm_reserved_of_all);
-    pretended_limit = 2 * held + ((uint64_t)1 << 32);
-    CHECK(holds("{ globalThis.all = Array.from({ length: 40 }, () => new WebAssembly.Memory({ initial: 16 })); all.every(m => m.buffer.byteLength === 1 << 20) }"));
-    CHECK(atomic_load(&wasm_reserved_of_all) - held <= ((uint64_t)1 << 31) + 40 * (1 << 20));
-    CHECK(memory_named("all[0]")->room == (((uint64_t)1 << 29) / 65536) * 65536);
-    CHECK(holds("all[0].grow(100) === 16 && all[9].grow(1) === 16"));
-    pretended_limit = 0;
     js("delete globalThis.all; 0");
     collect();
-    CHECK(atomic_load(&wasm_reserved_of_all) == held);
-}
 
-static void *one_that_reserves(void *opaque)
-{
-    Errand *asked = opaque;
-    static const char source[] = "globalThis.m = new WebAssembly.Memory({ initial: 1 }); 0";
-
-    asked->rt = JS_NewRuntime();
-    asked->ctx = JS_NewContext(asked->rt);
-    JSValue said = JS_Eval(asked->ctx, source, strlen(source), "", JS_EVAL_TYPE_GLOBAL);
-    asked->worked = !JS_IsException(said);
-    JS_FreeValue(asked->ctx, said);
-    return NULL;
-}
-
-/// Runtimes that reserve at the same time do not take the same part of what a limit of addresses leaves.
-static void reserving_at_the_same_time(void)
-{
-    Errand errands[5] = { 0 };
-    pthread_t threads[countof(errands)];
-
-    if (wasm_limit_of_addresses() != UINT64_MAX)
-        return;
-    collect();
     drop_spares();
-    uint64_t held = atomic_load(&wasm_reserved_of_all);
-    pretended_limit = 2 * held + ((uint64_t)1 << 32);
-    slow_to_map = true;
-    for (int i = 0; i < countof(errands); i++)
-        pthread_create(&threads[i], NULL, one_that_reserves, &errands[i]);
-    for (int i = 0; i < countof(errands); i++)
-        pthread_join(threads[i], NULL);
-    slow_to_map = false;
-    CHECK(atomic_load(&wasm_reserved_of_all) - held <= ((uint64_t)1 << 31) + countof(errands) * 65536);
-    pretended_limit = 0;
-    for (int i = 0; i < countof(errands); i++) {
-        CHECK(errands[i].worked);
-        JS_UpdateStackTop(errands[i].rt);
-        JS_FreeContext(errands[i].ctx);
-        JS_FreeRuntime(errands[i].rt);
+    for (int remaps = 0; remaps < 2; remaps++) {
+        js("globalThis.m = new WebAssembly.Memory({ initial: 1 }); new Uint8Array(m.buffer)[9] = 2; 0");
+        no_remap = !remaps;
+        refused_pages = 3 * 65536;
+        CHECK(holds("m.grow(3) === 1 && new Uint8Array(m.buffer)[9] === 2 && m.buffer.byteLength === 4 * 65536"));
+        refused_pages = 0;
+        no_remap = false;
+        CHECK(memory_named("m")->kind != WASM_IN_RESERVATION);
+        CHECK(holds("m.grow(1) === 4 && new Uint8Array(m.buffer)[9] === 2"));
+        js("delete globalThis.m; 0");
+        collect();
+        drop_spares();
     }
-    CHECK(atomic_load(&wasm_reserved_of_all) == held);
 }
 
-/// A runtime that already holds very many addresses gets smaller reservations, and they are given back.
-static void reservations_of_a_runtime(void)
+/// A move at the limit of the runtime counts the memory once, and a refused one changes nothing.
+static void moving_at_the_limit_of_the_runtime(void)
 {
-    if (wasm_limit_of_addresses() != UINT64_MAX)
-        return;
     collect();
-    drop_spares();
-    js("globalThis.m = new WebAssembly.Memory({ initial: 4 }); 0");
-    uint64_t held = rt->wasm->reserved;
-    CHECK(held >= FULL_RESERVATION);
-    rt->wasm->reserved = WASM_MOST_RESERVED;
-    js("globalThis.late = new WebAssembly.Memory({ initial: 4 }); 0");
-    CHECK(memory_named("late")->room == WASM_LATE_RESERVATION && rt->wasm->reserved == WASM_MOST_RESERVED + WASM_LATE_RESERVATION);
-    CHECK(holds("late.grow(1) === 4"));
-    js("delete globalThis.late; 0");
-    collect();
-    CHECK(rt->wasm->reserved == WASM_MOST_RESERVED);
-    rt->wasm->reserved = held;
-    js("delete globalThis.m; 0");
-    collect();
-    CHECK(rt->wasm->reserved == held - FULL_RESERVATION);
-    int before = full_reservations;
-    CHECK(holds("{ for (let i = 0; i < 20; i++) { let m = new WebAssembly.Memory({ initial: 4 }); new Uint8Array(m.buffer)[0] = 1; } true }"));
-    collect();
-    CHECK(full_reservations == before);
+    for (int remaps = 0; remaps < 2; remaps++) {
+        uint8_t *bytes = bytes_of("globalThis.m = new WebAssembly.Memory({ initial: 1000 }); new Uint8Array(m.buffer)[9] = 2; m.buffer");
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + ((size_t)10 << 20));
+        CHECK(holds("fails(() => m.grow(4000)) === 'RangeError' && m.buffer.byteLength === 1000 * 65536 && new Uint8Array(m.buffer)[9] === 2"));
+        CHECK(bytes_of("m.buffer") == bytes);
+        size_t used = rt->malloc_state.malloc_size;
+        JS_SetMemoryLimit(rt, used + 3200 * (size_t)65536);
+        no_remap = !remaps;
+        CHECK(holds("m.grow(3100) === 1000 && new Uint8Array(m.buffer)[9] === 2"));
+        no_remap = false;
+        JS_SetMemoryLimit(rt, 0);
+        js("delete globalThis.m; 0");
+        collect();
+    }
 }
 #endif
 
@@ -1297,8 +1364,10 @@ RUN_TESTS({ "the interface", interface_lines },
           { "endless iterations", endless_iterations },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "a memory never moves", a_memory_never_moves },
           { "a stale address", a_stale_address }, { "growing costs what is touched", growing_costs_what_is_touched }, { "reused addresses are clear", reused_addresses_are_clear },
+{ "moves when the reservation is used up", moves_when_the_reservation_is_used_up }, { "held bytes stay when the memory moves", held_bytes_stay_when_the_memory_moves },
+          { "shares of a runtime", shares_of_a_runtime }, { "bounds of the process", bounds_of_the_process },
 #ifndef _WIN32
-          { "refused by the system", refused_by_the_system }, { "under a limit of addresses", under_a_limit_of_addresses }, { "reserving at the same time", reserving_at_the_same_time }, { "reservations of a runtime", reservations_of_a_runtime },
+          { "refused by the system", refused_by_the_system }, { "moving at the limit of the runtime", moving_at_the_limit_of_the_runtime },
 #endif
           { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
           { "places are used again", places_are_used_again },

@@ -1,0 +1,12 @@
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -660,6 +660,9 @@ JS_EXTERN void JS_FreeWasmModule(JSWasmModule *module);
+ /// Whether scripts of this realm may make code. If not, `new WebAssembly.Module`, `new WebAssembly.Instance`, `compile` and `instantiate` fail with a
+ /// `CompileError`. The functions above are the host's own and ask nobody.
+ JS_EXTERN void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed);
++/// The most addresses that the memories of this runtime may reserve, so that they stay where they are while they grow; 0 for none at all. All
++/// runtimes together have a bound as well. A memory without a reservation may move when it grows. Returns -1 if there is no memory for the setting.
++JS_EXTERN int JS_SetWasmReservationLimit(JSRuntime *rt, uint64_t bytes);
+ /// The `WebAssembly.Memory` that gave this `ArrayBuffer`, also after growing has detached it. `undefined` for every other value, and if the memory is
+ /// gone. A memory also grows while its buffer is pinned: the buffer is detached, but the bytes that native code uses stay where they are, until the
+ /// buffer is freed, or until the host frees them, if it has put a function of its own behind the buffer.
