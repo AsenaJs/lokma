@@ -166,12 +166,15 @@ static void two_threads_hand_a_runtime_to_each_other(void)
     pthread_t threads[2];
     exchange.moving = born();
     CHECK(runs(&exchange.moving, "make(0, 8)"));
-    int made = 0, joined = 0;
+    int joined = 0;
     for (int i = 0; i < 2; i++)
-        made |= pthread_create(&threads[i], NULL, takes_turns, &sides[i]);
-    for (int i = 0; i < 2 && !made; i++)
+        if (pthread_create(&threads[i], NULL, takes_turns, &sides[i])) {
+            printf("FAIL no thread for side %d\n", i);
+            exit(1);
+        }
+    for (int i = 0; i < 2; i++)
         joined |= pthread_join(threads[i], NULL);
-    CHECK(made == 0 && joined == 0);
+    CHECK(joined == 0);
     take_over(&exchange.moving);
     CHECK(is_true_in(&exchange.moving, "right(160, 8)"));
     ends(&exchange.moving);
@@ -214,6 +217,13 @@ static void a_runtime_over_the_limit_stays_with_the_interpreter(void)
     JS_SetJITCodeSize(second.rt, 1);
     CHECK(runs(&second, "make(0, 40)"));
     CHECK(is_true_in(&second, "right(0, 40)"));
+    CHECK(JS_GetJITReservedBytes() == taken);
+    CHECK(!t2_is_on(second.rt));
+    JS_SetJITProcessLimit(taken + (1 << 20));
+    CHECK(t2_is_on(second.rt));
+    JS_SetJITCodeSize(second.rt, SIZE_MAX);
+    CHECK(!t2_is_on(second.rt));
+    JS_SetJITCodeSize(second.rt, 1);
     CHECK(JS_GetJITReservedBytes() == taken);
     JS_SetJITProcessLimit(SIZE_MAX);
     CHECK(runs(&second, "make(40, 4)"));

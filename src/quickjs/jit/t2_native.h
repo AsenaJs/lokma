@@ -358,18 +358,17 @@ static void t2_native_refused(JSRuntime *rt, T2Block *block)
     t2_native_freed(rt, block);
 }
 
-/// Whether this runtime can translate, without keeping memory for it.
+/// Whether this runtime can translate, without keeping memory for it: asked for as a translation would ask, with the size of the runtime
+/// and against the limit of the process.
 static bool t2_native_works(const JSRuntime *rt)
 {
-    T2Memory memory = { 0 };
+    T2Region region = { 0 };
 
     if (rt->t2_region)
         return true;
-    if (rt->t2_native_off || !rt->t2_code_size)
+    if (rt->t2_native_off || !rt->t2_code_size || !t2_take_memory(&region, (uintptr_t)t2_native_works, rt->t2_code_size))
         return false;
-    if (!t2_memory_get(&memory, (uintptr_t)t2_native_works, T2_CODE_SIZE, T2_DATA_SIZE))
-        return false;
-    t2_memory_give_back(&memory);
+    t2_give_memory(&region);
     return true;
 }
 
