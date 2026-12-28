@@ -1,15 +1,17 @@
 /// The second compiler. It compiles the listing of a function that has run often in the first JIT as a whole: docs/JIT2.md of the project says how and why.
 ///
 /// back.h, registers.h and x64.h turn simple operations into machine code and know nothing of JavaScript. build.h makes these operations out of a
-/// listing. run.h has what the code calls and what calls it.
+/// listing. run.h has what the code calls and what calls it, names.h the same for texts that grow and for the names of an object.
 #if defined(T2_NATIVE) && defined(__x86_64__) && !defined(T2_MAKE_STENCILS)
 #include "back.h"
 #include "x64.h"
 #include "run.h"
+#include "names.h"
 #include "build.h"
 #include "operations.h"
 #include "compile.h"
 #else
+static void j2_forget_names(JSRuntime *rt) {}
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes) {}
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
 static void j2_judge(T2Code *code) {}

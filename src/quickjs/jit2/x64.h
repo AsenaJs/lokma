@@ -29,12 +29,12 @@ typedef struct B2At {
 
 static void b2_byte(B2 *b, int value)
 {
-    if (likely(b2_grow(b, (void **)&b->code, &b->code_size, b->code_count + 1, 1)))
+    if (likely(b->code_count < b->code_size || b2_grow(b, (void **)&b->code, &b->code_size, b->code_count + 1, 1)))
         b->code[b->code_count++] = value;
 }
 static void b2_bytes(B2 *b, const void *bytes, int count)
 {
-    if (likely(b2_grow(b, (void **)&b->code, &b->code_size, b->code_count + count, 1))) {
+    if (likely(b->code_count + count <= b->code_size || b2_grow(b, (void **)&b->code, &b->code_size, b->code_count + count, 1))) {
         memcpy(b->code + b->code_count, bytes, count);
         b->code_count += count;
     }

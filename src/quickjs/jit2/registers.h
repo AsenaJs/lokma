@@ -177,7 +177,7 @@ static bool b2_crosses_call(const B2Scan *s, uint32_t from, uint32_t to)
 static bool b2_allocate(B2 *b)
 {
     B2Scan scan = { .b = b }, *s = &scan;
-    uint32_t n = b->op_count, *uses = NULL, holder[32] = { 0 };
+    uint32_t n = b->op_count, *uses = NULL, holder[32] = { 0 }, is_held = 0, soonest = UINT32_MAX;
     uint32_t is_free = B2_REGISTERS | (uint32_t)B2_FLOATS << 16;
     B2V *hints = NULL;
 
@@ -248,17 +248,21 @@ static bool b2_allocate(B2 *b)
     }
     for (uint32_t i = 2; i < n; i++) {
         const B2Op *op = &b->ops[i];
-        for (int r = 0; r < 32; r++)
-            if (holder[r] && b->end[holder[r]] <= 2 * i + 1) {
-                holder[r] = 0;
-                is_free |= 1u << r;
+        if (soonest <= 2 * i + 1) {
+            soonest = UINT32_MAX;
+            for (uint32_t held = is_held; held; held &= held - 1) {
+                const int r = __builtin_ctz(held);
+                if (b->end[holder[r]] <= 2 * i + 1) {
+                    holder[r] = 0;
+                    is_held &= ~(1u << r);
+                    is_free |= 1u << r;
+                } else {
+                    soonest = min_uint32(soonest, b->end[holder[r]]);
+                }
             }
+        }
         if (op->op == B2_CALL && op->scale) {
-            uint32_t kept = 0;
-            for (int r = 0; r < 32; r++)
-                if (holder[r] && !(B2_SURVIVES >> r & 1))
-                    kept |= 1u << r;
-            b->saves[i] = kept;
+            b->saves[i] = is_held & ~B2_SURVIVES;
         }
         if (!b2_gives(op->op) || b->place[i] == B2_FOLDED || b->end[i] <= 2 * i + 1)
             continue;
@@ -297,6 +301,8 @@ static bool b2_allocate(B2 *b)
         }
         b->place[i] = r;
         holder[r] = i;
+        is_held |= 1u << r;
+        soonest = min_uint32(soonest, b->end[i]);
         is_free &= ~(1u << r);
         b->used |= 1u << r;
     }

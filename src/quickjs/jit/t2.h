@@ -249,6 +249,7 @@ static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s);
 static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
+static void j2_forget_names(JSRuntime *rt);
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static void j2_judge(T2Code *code);
 #ifdef J2_TALLY

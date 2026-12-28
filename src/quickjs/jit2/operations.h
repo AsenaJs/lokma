@@ -136,7 +136,7 @@ static void j2_general(J2 *j)
     if (is_direct) {
         args[2] = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j2_slot_at(j, a) });
         args[3] = b2_constant(b, J2_P);
-        result = b2_call(b, B2_I32, b2_address(b, t2_helpers[J2_B]), 4, args, false);
+        result = b2_call(b, B2_I32, b2_address(b, J2_B == T2H_for_in_start ? j2_for_in_start : J2_B == T2H_for_in_next ? j2_for_in_next : t2_helpers[J2_B]), 4, args, false);
     } else {
         args[2] = b2_emit(b, (B2Op){ .op = B2_WHERE, .type = B2_I64, .d = j2_this_step(j) * sizeof(j->steps[0]) });
         result = b2_call(b, B2_I32, b2_address(b, j2_step), 3, args, false);
@@ -229,6 +229,18 @@ static void j2_note_position(J2 *j)
 /// The kinds that a value can have, as far as they were seen. 0 if nobody knows.
 static uint32_t j2_kinds_of(const J2 *j, int slot) { return j->v[slot].tag == J2_ANYTHING ? j->v[slot].seen : J2_KIND(j->v[slot].tag); }
 
+/// Whether the next operation puts the sum of this one into the variable that it began with, which holds a count of its own.
+static bool j2_is_replaced(const J2 *j, int slot, int d)
+{
+    const uint64_t *word = j->word + T2_WORDS;
+    uint32_t w = j->w + 1;
+    if (slot >= j->first_stack || j->v[slot].own != J2_OWNED || j2_is_captured(j, slot))
+        return false;
+    for (; w < j->word_count && word[0] == T2O_note; w++, word += T2_WORDS)
+        continue;
+    return w < j->word_count && (word[0] == T2O_put || word[0] == T2O_put_dup) && (int32_t)word[1] == d * (int)sizeof(JSValue) && (int32_t)word[2] == slot * (int)sizeof(JSValue);
+}
+
 /// `a + b` where one of them is a text and the other one as well, or a number, or something else that no script has to be asked for. A value that this place
 /// owns goes over, so that a text that nobody else holds can grow where it lies.
 static bool j2_add_texts(J2 *j)
@@ -242,13 +254,14 @@ static bool j2_add_texts(J2 *j)
         return false;
     J2Val l = *j2_bring(j, a), r = is_number ? j2_number(j, JS_TAG_INT, J2_B) : *j2_bring(j, other);
     const bool gives_l = x & T2_X_OWNS_A && l.own == J2_OWNED, gives_r = x & T2_X_OWNS_B && r.own == J2_OWNED;
-    if (gives_l)
+    const bool replaces = !(x & T2_X_OWNS_A) && j2_is_replaced(j, a, d);
+    if (gives_l || replaces)
         j2_part_with(j, a);
     if (gives_r)
         j2_part_with(j, other);
     j2_settle(j);
     j2_note_position(j);
-    B2V args[] = { j2_ctx(j), j2_bits_of(j, &l), j2_tag_of(j, &l), j2_bits_of(j, &r), j2_tag_of(j, &r), b2_constant(b, (gives_l ? 1 : 0) | (gives_r ? 2 : 0)) };
+    B2V args[] = { j2_ctx(j), j2_bits_of(j, &l), j2_tag_of(j, &l), j2_bits_of(j, &r), j2_tag_of(j, &r), b2_constant(b, (gives_l ? J2_OWNS_A : 0) | (gives_r ? J2_OWNS_B : 0) | (replaces ? J2_REPLACES : 0)) };
     B2V result = b2_call(b, B2_I64, b2_address(b, j2_add), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
     j2_effect(j);
     if (x & T2_X_OWNS_A) {

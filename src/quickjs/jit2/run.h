@@ -114,6 +114,15 @@ typedef struct J2Past {
 /// The bit of T2_FLAGS_OF that says that an object can be called with `new`.
 #define J2_IS_CONSTRUCTOR 0x0020
 
+/// The layout of a plain object, and that of the list of its names for a loop.
+typedef struct J2Names {
+    JSShape *of, *names;
+} J2Names;
+enum { J2_NAMES = 64 };
+
+/// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum.
+enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4 };
+
 typedef struct J2Runtime {
     /// The frame that goes on in the code of a loop, and that code.
     JSStackFrame *round_frame;
@@ -127,6 +136,9 @@ typedef struct J2Runtime {
     /// Where a realm says that nobody has changed how a loop goes through an array: a byte, and the bit in it.
     uint32_t iterator_at;
     uint8_t iterator_bit;
+    /// Emptied like the caches when a prototype changes and before a full collection.
+    bool has_names;
+    J2Names names[J2_NAMES];
 } J2Runtime;
 
 /// At most so many bytes of code for a runtime, so many times for a listing, so many exits before it is compiled anew, and so many of one operation before that one is
@@ -134,6 +146,7 @@ typedef struct J2Runtime {
 enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 8, J2_MOST_EXITS = 20, J2_LEAST_FAILS = 3, J2_RUNS_AGAIN = 60 };
 
 static FILE *j2_log;
+static void j2_forget_names(JSRuntime *rt);
 static J2Code *j2_compile(T2Code *code, const uint8_t *round);
 
 static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller);
@@ -261,6 +274,7 @@ static void j2_close(JSRuntime *rt)
 {
     if (rt->j2)
         j2_bury(rt);
+    j2_forget_names(rt);
     js_free_rt(rt, rt->j2);
     rt->j2 = NULL;
 }
@@ -429,18 +443,6 @@ static B2_CALLED no_inline int j2_truth(JSContext *ctx, uint64_t payload, int64_
 static B2_CALLED no_inline int j2_same(JSContext *ctx, uint64_t a, int64_t tag_a, uint64_t b, int64_t tag_b)
 {
     return js_strict_eq(ctx, (JSValue){ .u.uint64 = a, .tag = tag_a }, (JSValue){ .u.uint64 = b, .tag = tag_b });
-}
-/// `a + b`. The bits of `owns` say which of them goes over.
-static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t tag_a, uint64_t b, int64_t tag_b, uint32_t owns)
-{
-    JSValue pair[2] = { { .u.uint64 = a, .tag = tag_a }, { .u.uint64 = b, .tag = tag_b } }, sum;
-    if (tag_a == JS_TAG_STRING && tag_b == JS_TAG_STRING)
-        return t2_join(ctx, &pair[0], &pair[1], &sum, (owns & 1 ? T2_X_OWNS_A : 0) | (owns & 2 ? T2_X_OWNS_B : 0)) ? JS_EXCEPTION : sum;
-    if (!(owns & 1))
-        js_dup(pair[0]);
-    if (!(owns & 2))
-        js_dup(pair[1]);
-    return js_add_slow(ctx, pair + 2) ? JS_EXCEPTION : pair[0];
 }
 static B2_CALLED no_inline int j2_same_text(JSContext *ctx, JSString *a, JSString *b) { return t2_same_text(a, b); }
 static B2_CALLED no_inline int j2_is_type(JSContext *ctx, uint64_t payload, int64_t tag, JSAtom type)
