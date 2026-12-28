@@ -392,6 +392,9 @@ static void t2_forget(JSRuntime *rt, bool only_prototypes);
 static void t2_close(JSRuntime *rt);
 /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
 static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
+/// How many addresses the memory of machine code has, which the host can choose until the first region asks.
+enum { JS_JIT_UNDECIDED, JS_JIT_ONE_ADDRESS, JS_JIT_TWO_ADDRESSES };
+static int js_jit_addresses;
 static int js_make_all_bound(JSContext *ctx, JSObject *f);
 #define JS_MOST_BOUND_WALKS 3
 #define JS_MOST_BOUND_ASKED 4
@@ -4148,6 +4151,13 @@ void JS_SetJITCodeSize(JSRuntime *rt, size_t size)
 void JS_SetJITProcessLimit(size_t bytes)
 {
     __atomic_store_n(&js_jit_reserved_limit, bytes, __ATOMIC_RELAXED);
+}
+
+bool JS_UseTwoJITAddresses(void)
+{
+    int found = JS_JIT_UNDECIDED;
+    return __atomic_compare_exchange_n(&js_jit_addresses, &found, JS_JIT_TWO_ADDRESSES, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+        || found == JS_JIT_TWO_ADDRESSES;
 }
 
 size_t JS_GetJITReservedBytes(void)

@@ -42,6 +42,14 @@ static int watched_munmap(void *address, size_t size)
 #include "harness.h"
 
 #include <pthread.h>
+#ifdef __linux__
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#endif
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -367,6 +375,203 @@ static void the_search_for_near_space_is_not_made_again_once_it_is_full(void)
 }
 
 #ifdef __linux__
+/// What /proc/self/smaps says about the mapping that begins at `address`: its rights and its flags.
+static bool mapping_of(const void *address, char rights[8], char flags[256])
+{
+    FILE *maps = fopen("/proc/self/smaps", "r");
+    char line[512];
+    bool there = false, done = false;
+    while (maps && !done && fgets(line, sizeof(line), maps)) {
+        unsigned long from, to;
+        char found[8];
+        if (sscanf(line, "%lx-%lx %7s", &from, &to, found) == 3) {
+            there = from == (uintptr_t)address;
+            if (there)
+                strcpy(rights, found);
+        } else if (there && !strncmp(line, "VmFlags:", 8)) {
+            snprintf(flags, 256, "%s", line + 8);
+            done = true;
+        }
+    }
+    if (maps)
+        fclose(maps);
+    return done;
+}
+
+static int failures_of_a_child(void (*does)(void *), void *argument)
+{
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        int before = failures;
+        does(argument);
+        fflush(stdout);
+        _exit(failures == before ? 0 : 1);
+    }
+    int status = 0;
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
+}
+
+static void goes_on_in_a_child(void *argument)
+{
+    Guest *guest = argument;
+    CHECK(is_true_in(guest, "right(0, 40)"));
+    CHECK(runs(guest, "drop(0, 20); make(40, 40)"));
+    JS_RunGC(guest->rt);
+    CHECK(is_true_in(guest, "right(20, 60)"));
+}
+
+static void forks_once_more(void *argument)
+{
+    goes_on_in_a_child(argument);
+    Guest *guest = argument;
+    CHECK(runs(guest, "drop(20, 20); make(80, 20)"));
+    CHECK(is_true_in(guest, "right(40, 60)"));
+}
+
+static void goes_on_and_forks(void *argument)
+{
+    CHECK(failures_of_a_child(forks_once_more, argument) == 0);
+    goes_on_in_a_child(argument);
+}
+#endif
+
+static void the_code_has_one_address_unless_the_host_asks(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
+    const T2Memory *memory = &guest.rt->t2_region->memory;
+    char rights[8] = "", flags[256] = "";
+    CHECK(!memory->handle);
+    CHECK(mapping_of(memory->code, rights, flags) && !strcmp(rights, "r-xp"));
+    CHECK(!JS_UseTwoJITAddresses());
+    ends(&guest);
+#endif
+}
+
+static void a_child_of_fork_goes_on(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 40)"));
+    CHECK(is_true_in(&guest, "right(0, 40)"));
+    CHECK(failures_of_a_child(goes_on_and_forks, &guest) == 0);
+    CHECK(is_true_in(&guest, "right(0, 40)"));
+    ends(&guest);
+#endif
+}
+
+/// The units that came before run once more with two addresses. The choice of the process is made long ago, so it is taken back by hand.
+static void two_addresses_from_here_on(void)
+{
+#ifdef __linux__
+    js_jit_addresses = JS_JIT_UNDECIDED;
+    CHECK(JS_UseTwoJITAddresses() && JS_UseTwoJITAddresses());
+    js_jit_addresses = JS_JIT_ONE_ADDRESS;
+    CHECK(!JS_UseTwoJITAddresses());
+    js_jit_addresses = JS_JIT_TWO_ADDRESSES;
+#endif
+}
+
+static void the_code_has_an_address_to_run_and_another_to_write(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    JS_SetJITCodeSize(guest.rt, 1 << 20);
+    CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
+    const T2Memory *memory = &guest.rt->t2_region->memory;
+    CHECK(memory->handle || t2_views_refused);
+    if (memory->handle) {
+        char rights[8] = "", flags[256] = "";
+        CHECK(mapping_of(memory->code, rights, flags) && !strcmp(rights, "r-xs") && strstr(flags, " dc"));
+        CHECK(mapping_of(memory->handle, rights, flags) && !strcmp(rights, "rw-s") && strstr(flags, " dc") && strstr(flags, " dd"));
+    }
+    ends(&guest);
+#endif
+}
+
+#ifdef __linux__
+static void ends_on_a_fault(int number)
+{
+    _exit(number == SIGSEGV ? 3 : 4);
+}
+
+static void has_no_region_of_its_own(void *argument)
+{
+    Guest own = born();
+    CHECK(runs(&own, "make(0, 4)") && is_true_in(&own, "right(0, 4)"));
+    CHECK(!own.rt->t2_region);
+}
+#endif
+
+/// What a child does that runs a script against the promise of the host: it ends at its first call of a translated function.
+static void a_child_that_runs_a_script_all_the_same_ends(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
+    if (guest.rt->t2_region->memory.handle) {
+        fflush(stdout);
+        pid_t child = fork();
+        if (child == 0) {
+            signal(SIGSEGV, ends_on_a_fault);
+            is_true_in(&guest, "right(0, 4)");
+            _exit(0);
+        }
+        int status = 0;
+        CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        CHECK(failures_of_a_child(has_no_region_of_its_own, NULL) == 0);
+    }
+    CHECK(is_true_in(&guest, "right(0, 4)"));
+    ends(&guest);
+#endif
+}
+
+#ifdef __linux__
+static void runs_with_one_address(void)
+{
+    t2_views_owner = 0;
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 40)") && is_true_in(&guest, "right(0, 40)"));
+    CHECK(guest.rt->t2_region && !guest.rt->t2_region->memory.handle);
+    CHECK(runs(&guest, "drop(0, 40); make(40, 40)") && is_true_in(&guest, "right(40, 40)"));
+    ends(&guest);
+}
+
+static void may_not_make_large_files(void *argument)
+{
+    CHECK(setrlimit(RLIMIT_FSIZE, &(struct rlimit){ 64 << 10, 64 << 10 }) == 0);
+    runs_with_one_address();
+}
+
+static void has_no_file_for_its_code(void *argument)
+{
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_memfd_create, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog program = { .len = countof(filter), .filter = filter };
+    CHECK(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0);
+    t2_views_refused = false;
+    runs_with_one_address();
+    CHECK(t2_views_refused);
+}
+#endif
+
+static void where_two_addresses_are_refused_one_does(void)
+{
+#ifdef __linux__
+    CHECK(failures_of_a_child(may_not_make_large_files, NULL) == 0);
+    CHECK(failures_of_a_child(has_no_file_for_its_code, NULL) == 0);
+#endif
+}
+
+#ifdef __linux__
 enum { MOST_REGIONS = 100 };
 static T2Region near_ones[MOST_REGIONS];
 static int near_count;
@@ -485,6 +690,39 @@ static void a_skipped_search_says_nothing(void)
     CHECK(!when_memory_is_anywhere && t2_no_near_room == SIZE_MAX);
     t2_give_memory(&region);
 }
+
+/// Small regions find room near where large ones do not. Their finding it says nothing about the large ones, which go on without a search.
+static void small_ones_that_find_room_say_nothing_about_large_ones(void)
+{
+    enum { EACH = 5 };
+    fills_the_near_space();
+    if (!near_count)
+        return;
+    t2_give_memory(&near_ones[0]);
+    T2Region small[EACH] = { 0 }, large;
+    forgets_what_searches_have_learnt();
+    CHECK(t2_reserve_near(&small[0], (uintptr_t)t2_reserve, 1) && lies_near(small[0].memory.code));
+    int further = 0;
+    T2Region more[MOST_REGIONS];
+    while (further < MOST_REGIONS && reserves_a_large(&more[further]) && lies_near(more[further].memory.code))
+        further++;
+    CHECK(further < MOST_REGIONS);
+    t2_give_memory(&more[further]);
+    t2_regions_without_search = 0;
+    for (int i = 1; i < EACH; i++)
+        CHECK(t2_reserve_near(&small[i], (uintptr_t)t2_reserve, 1) && lies_near(small[i].memory.code));
+    int before = asked_for_memory;
+    for (int i = 0; i < EACH; i++) {
+        CHECK(reserves_a_large(&large) && !lies_near(large.memory.code));
+        t2_give_memory(&large);
+    }
+    CHECK(asked_for_memory == before);
+    for (int i = 0; i < EACH; i++)
+        t2_give_memory(&small[i]);
+    for (int i = 0; i < further; i++)
+        t2_give_memory(&more[i]);
+    gives_back_the_near_ones();
+}
 #endif
 
 static void what_searches_have_learnt_does_not_stick(void)
@@ -494,6 +732,7 @@ static void what_searches_have_learnt_does_not_stick(void)
     all_near_ones_go_during_a_search();
     mappings_of_others_fill_the_near_space_and_go();
     a_skipped_search_says_nothing();
+    small_ones_that_find_room_say_nothing_about_large_ones();
     forgets_what_searches_have_learnt();
 #endif
 }
@@ -504,4 +743,17 @@ RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter },
           { "a function that the limit refused is asked again", a_function_that_the_limit_refused_is_asked_again },
           { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full },
-          { "what searches have learnt does not stick", what_searches_have_learnt_does_not_stick })
+          { "what searches have learnt does not stick", what_searches_have_learnt_does_not_stick },
+          { "the code has one address unless the host asks", the_code_has_one_address_unless_the_host_asks },
+          { "a child of fork goes on", a_child_of_fork_goes_on },
+          { "two addresses from here on", two_addresses_from_here_on },
+          { "the first thread has gone, with two addresses", the_first_thread_has_gone },
+          { "two threads hand a runtime to each other, with two addresses", two_threads_hand_a_runtime_to_each_other },
+          { "a host says how much code a runtime holds, with two addresses", a_host_says_how_much_code_a_runtime_holds },
+          { "a runtime over the limit stays with the interpreter, with two addresses", a_runtime_over_the_limit_stays_with_the_interpreter },
+          { "a function that the limit refused is asked again, with two addresses", a_function_that_the_limit_refused_is_asked_again },
+          { "the search for near space is not made again once it is full, with two addresses", the_search_for_near_space_is_not_made_again_once_it_is_full },
+          { "what searches have learnt does not stick, with two addresses", what_searches_have_learnt_does_not_stick },
+          { "the code has an address to run and another to write", the_code_has_an_address_to_run_and_another_to_write },
+          { "a child that runs a script all the same ends", a_child_that_runs_a_script_all_the_same_ends },
+          { "where two addresses are refused one does", where_two_addresses_are_refused_one_does })
