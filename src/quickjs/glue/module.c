@@ -190,6 +190,7 @@ typedef struct ModuleSource {
     ModuleBytecode bytecode;
     bool is_commonjs;
     bool ignores_marker;
+    bool has_module_source;
 } ModuleSource;
 
 typedef struct ModuleEntry ModuleEntry;
@@ -689,6 +690,7 @@ static ModuleSource module_source_take(JSContext *ctx, ModuleResolvedSource *val
         .bytecode = bytecode,
         .is_commonjs = value->is_commonjs_module,
         .ignores_marker = value->tag == MODULE_TAG_IGNORES_MARKER,
+        .has_module_source = value->has_module_source,
     };
 }
 
@@ -2832,8 +2834,16 @@ static bool module_entry_run_commonjs(JSContext *ctx, ModuleState *state, Module
     return succeeded;
 }
 
+static void module_entry_finish_source(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool has_module_source);
+
 static void module_entry_use_source(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
 {
+    if (entry->is_source) {
+        bool has_module_source = entry->source.has_module_source;
+        module_source_free(&entry->source);
+        module_entry_finish_source(ctx, state, entry, has_module_source);
+        return;
+    }
     if (!entry->source.is_commonjs) {
         if (module_entry_compile(ctx, entry, &entry->source))
             entry->status = MODULE_READY;
@@ -3137,11 +3147,29 @@ static bool module_tag_is_value(uint32_t tag)
     return tag == MODULE_TAG_JSON || tag == MODULE_TAG_EXPORTS_OBJECT || tag == MODULE_TAG_EXPORT_DEFAULT_OBJECT || tag == MODULE_TAG_EXPORT_DEFAULT_ONLY;
 }
 
-/// What the transpiler says of the file is all that `import source` takes from it.
-static void module_entry_accept_source(JSContext *ctx, ModuleEntry *entry, ModuleSourceResult *result)
+static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSAtom importer, bool is_synchronous);
+
+/// Once the module of a source import is there, the file counts as loaded: `require()` of it gives its namespace, as in the
+/// stock `bun`.
+static void module_entry_load_beside_source(JSContext *ctx, ModuleState *state, const ModuleEntry *entry)
 {
-    bool has_source = result->result.value.has_module_source && !lk_wasm_is_off();
-    module_result_free(result);
+    JSValue name = JS_AtomToString(ctx, entry->key);
+    LkStringView view;
+    bool is_file = !JS_IsException(name) && lk_view(ctx, name, &view) && module_has_prefix(&view, "/");
+    JS_FreeValue(ctx, name);
+    ModuleEntry *plain = is_file ? module_entry_get(ctx, state, entry->key, entry->type) : NULL;
+    if (!plain || plain->status != MODULE_NEW)
+        return;
+    module_entry_fetch(ctx, state, plain, JS_ATOM_NULL, true);
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
+/// The only export of the entry of a source import is the module source object of the file, or nothing where the file has
+/// none. The file itself is not run.
+static void module_entry_finish_source(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool has_module_source)
+{
+    bool has_source = has_module_source && !lk_wasm_is_off();
     JSValue object = JS_UNDEFINED;
     if (has_source) {
         BunString key = module_string_of_atom(ctx, entry->key);
@@ -3159,6 +3187,27 @@ static void module_entry_accept_source(JSContext *ctx, ModuleEntry *entry, Modul
     else
         module_entry_forget(ctx, entry);
     JS_FreeValue(ctx, object);
+    if (has_source && entry->status == MODULE_READY)
+        module_entry_load_beside_source(ctx, state, entry);
+}
+
+/// What the transpiler says of the file is all that `import source` takes from it. A file that does not parse fails all the
+/// same.
+static void module_entry_accept_source(JSContext *ctx, ModuleState *state, ModuleEntry *entry, ModuleSourceResult *result)
+{
+    ModuleResolvedSource *value = &result->result.value;
+    bool has_module_source = value->has_module_source;
+    bool is_broken = false;
+    if (!has_module_source && !value->is_commonjs_module && module_tag_is_value(value->tag)) {
+        JSValue exported = module_value_of_result(ctx, value);
+        is_broken = JS_IsException(exported);
+        JS_FreeValue(ctx, exported);
+    }
+    module_result_free(result);
+    if (is_broken)
+        module_entry_forget(ctx, entry);
+    else
+        module_entry_finish_source(ctx, state, entry, has_module_source);
 }
 
 static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry *entry, ModuleSourceResult *result, bool is_synchronous, bool can_wait, bool is_of_plugin)
@@ -3179,7 +3228,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
     ModuleResolvedSource *value = &result->result.value;
     bool succeeded = true;
     if (entry->is_source) {
-        module_entry_accept_source(ctx, entry, result);
+        module_entry_accept_source(ctx, state, entry, result);
         return;
     }
     if (value->is_commonjs_module) {
@@ -5564,17 +5613,20 @@ static ModuleEntry *module_import_resolved(JSContext *ctx, ModuleState *state, J
 }
 
 /// The default export of the namespace of a source entry, for `import.source()`. Its data: the two functions of the
-/// promise and the key.
+/// promise, the key and the type.
 static JSValue module_import_source_loaded(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
     JSValue object = JS_GetPropertyStr(ctx, argv[0], "default");
-    bool is_refused = JS_IsUndefined(object);
+    JSAtom key = JS_ValueToAtom(ctx, data[2]), type = JS_ValueToAtom(ctx, data[3]);
+    const ModuleEntry *entry = key == JS_ATOM_NULL || type == JS_ATOM_NULL ? NULL : module_entry_find_source(module_state(ctx), key, type);
+    bool is_refused = entry ? !entry->has_source : JS_IsUndefined(object);
     if (is_refused) {
-        JSAtom key = JS_ValueToAtom(ctx, data[2]);
+        JS_FreeValue(ctx, object);
         if (key != JS_ATOM_NULL)
             module_throw_no_source(ctx, key);
-        JS_FreeAtom(ctx, key);
     }
+    JS_FreeAtom(ctx, key);
+    JS_FreeAtom(ctx, type);
     if (is_refused || JS_IsException(object))
         object = JS_GetException(ctx);
     JSValue answer = JS_Call(ctx, data[is_refused ? 1 : 0], JS_UNDEFINED, 1, vc(&object));
@@ -5610,11 +5662,12 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
         module_name_watched_import(ctx, argv[6], entry->key);
     JSValue resolve = js_dup(argv[0]);
     if (entry && phase == JS_IMPORT_PHASE_SOURCE) {
-        JSValue key = JS_AtomToString(ctx, entry->key);
-        JSValueConst data[] = { argv[0], reject, key };
+        JSValue key = JS_AtomToString(ctx, entry->key), type = JS_AtomToString(ctx, entry->type);
+        JSValueConst data[] = { argv[0], reject, key, type };
         JS_FreeValue(ctx, resolve);
         resolve = JS_NewCFunctionData(ctx, module_import_source_loaded, 1, 0, countof(data), data);
         JS_FreeValue(ctx, key);
+        JS_FreeValue(ctx, type);
         phase = JS_IMPORT_PHASE_EVALUATION;
         if (JS_IsException(resolve))
             entry = NULL;

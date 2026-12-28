@@ -708,7 +708,7 @@ BufferContents *JSC__JSArrayBuffer__tryTransferContents(LkValue buffer, JSContex
     BufferGuard *guard = buffer_guard_of(storage);
     JSReallocArrayBufferDataFunc *realloc_func = guard ? guard->realloc_func : storage->realloc_func;
     BufferBacking *backing = realloc_func == buffer_backing_realloc ? (guard ? guard->opaque : storage->opaque) : NULL;
-    if ((guard && guard->pins) || storage->immutable || (backing && backing->release == buffer_release_block))
+    if ((guard && guard->pins) || storage->immutable || storage->wasm_memory || (backing && backing->release == buffer_release_block))
         return buffer_contents_owned(storage->data, storage->byte_length, -1);
     buffer_guard_remove(storage);
     BufferContents *contents;

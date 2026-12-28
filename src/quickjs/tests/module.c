@@ -1290,6 +1290,15 @@ static void binds_module_sources(void)
     file("/app/path.js", ESM, "import path from './add.wasm'; import source mod from './add.wasm'; log.push(path, mod.key)");
     load("/app/path.js");
     CHECK(holds("log.join() === 'ran,/app/add.wasm,/app/add.wasm'"));
+    js("log.length = 0");
+    file("/app/slow.js", ESM, "log.push('slow ran')");
+    find_file("/app/slow.js")->is_async = true;
+    file("/app/waits.js", ESM, "export const p = import.source('./slow.js').then(() => 'bound', e => e.code)");
+    load("/app/waits.js");
+    js("keep(ns.p)");
+    jobs();
+    deliver(0);
+    CHECK(holds("ns === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
 }
 
 static void has_no_module_sources(void)
