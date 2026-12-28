@@ -38,24 +38,36 @@ void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssembly
     bytes->buffer = JS_NewArrayBufferCopy(bytes->ctx, slice.data, slice.length);
 }
 
-/// Makes the `WebAssembly` of the realm of `ctx` through its global, before the engine is asked for an object of it:
-/// the engine knows only a lazy property of its own, and would make a second `WebAssembly` beside the one that the script
-/// then reads. Where a script has put something else there, the engine makes one as it needs it.
+/// The `WebAssembly` object of a realm, which the row of its global and the host share.
+typedef struct WebAssemblyRealm {
+    JSValue object;
+} WebAssemblyRealm;
+
+static void web_assembly_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
+{
+    JS_MarkValue(rt, ((WebAssemblyRealm *)opaque)->object, mark);
+}
+
+static void web_assembly_realm_release(JSRuntime *rt, void *opaque)
+{
+    WebAssemblyRealm *realm = opaque;
+    JSValue object = realm->object;
+    realm->object = JS_UNDEFINED;
+    JS_FreeValueRT(rt, object);
+}
+
+static const LkStateOps web_assembly_realm_ops = {
+    .size = sizeof(WebAssemblyRealm),
+    .mark = web_assembly_realm_mark,
+    .release = web_assembly_realm_release,
+};
+
+/// Makes the `WebAssembly` of the realm of `ctx` before the engine is asked for an object of it. The engine knows only a
+/// lazy property of its own, which Lokma's global is not, and would make a second `WebAssembly` beside the one that the
+/// script reads.
 static int web_assembly_load(JSContext *ctx)
 {
-    if (ctx->has_wasm)
-        return 0;
-    JSAtom name = JS_NewAtom(ctx, "WebAssembly");
-    if (name == JS_ATOM_NULL)
-        return -1;
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->global_obj), name);
-    bool waits = shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT;
-    JSValue namespace = waits ? JS_GetProperty(ctx, ctx->global_obj, name) : JS_UNDEFINED;
-    JS_FreeAtom(ctx, name);
-    bool failed = JS_IsException(namespace);
-    JS_FreeValue(ctx, namespace);
-    return failed ? -1 : js_load_wasm(ctx);
+    return ctx->has_wasm || lk_web_assembly_create(ctx) != LK_EMPTY ? 0 : -1;
 }
 
 static JSValue web_assembly_receive(JSContext *ctx, JSWasmModule *module)
@@ -344,6 +356,10 @@ static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, c
 
 LkValue lk_web_assembly_create(JSContext *ctx)
 {
+    ctx = lk_context_host(ctx);
+    WebAssemblyRealm *realm = lk_state(ctx, LK_UNIT_WEBASSEMBLY, &web_assembly_realm_ops);
+    if (JS_IsObject(realm->object))
+        return lk_own(ctx, js_dup(realm->object));
     web_assembly_shares = &web_assembly_sharing;
 #ifdef LOKMA_WASM_HOSTED
     ctx->rt->load_wasm = web_assembly_load;
@@ -356,7 +372,10 @@ LkValue lk_web_assembly_create(JSContext *ctx)
         JS_FreeValue(ctx, namespace);
         namespace = JS_EXCEPTION;
     }
-    return JS_IsException(namespace) ? LK_EMPTY : lk_own(ctx, namespace);
+    if (JS_IsException(namespace))
+        return LK_EMPTY;
+    realm->object = js_dup(namespace);
+    return lk_own(ctx, namespace);
 }
 
 /// The names that an ES module loader keeps for itself (WebAssembly's ES module integration). The constructor takes them.

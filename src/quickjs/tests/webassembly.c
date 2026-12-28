@@ -32,6 +32,7 @@ LkValue lk_builtin_function(JSContext *context, const char *name)
 
 static void install(void)
 {
+    js("delete globalThis.WebAssembly");
     LkValue namespace = lk_web_assembly_create(ctx);
     CHECK(namespace != LK_EMPTY);
     give("WebAssembly", namespace);
@@ -137,11 +138,11 @@ static void modules_that_leave_their_realm(void)
     Lokma__releaseWasmModule(shared);
 }
 
-/// A lazy global like the one that `glue/vm.c` defines.
-static int materialize_web_assembly(JSContext *context, JSValueConst global, JSAtom name)
+/// A global that the engine does not see as lazy, as the one that `glue/vm.c` defines.
+static JSValue read_web_assembly(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     LkValue namespace = lk_web_assembly_create(context);
-    return namespace == LK_EMPTY || JS_DefinePropertyValue(context, global, name, lk_dup(namespace), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0 ? -1 : 0;
+    return namespace == LK_EMPTY ? JS_EXCEPTION : lk_dup(namespace);
 }
 
 /// The host asks for a module in a realm that has not read `WebAssembly` yet: it gets one of the `WebAssembly` that
@@ -153,7 +154,8 @@ static void a_module_before_its_global(void)
     JSValue global = JS_GetGlobalObject(fresh);
     JSAtom name = JS_NewAtom(fresh, "WebAssembly");
     CHECK(JS_DeleteProperty(fresh, global, name, 0) == 1);
-    CHECK(JS_DefineAutoInitProperty(fresh, global, name, JS_AUTOINIT_ID_HOST, (void *)materialize_web_assembly, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0);
+    JSValue getter = JS_NewCFunction2(fresh, read_web_assembly, "get", 0, JS_CFUNC_generic, 0);
+    CHECK(JS_DefinePropertyGetSet(fresh, global, name, getter, JS_UNDEFINED, JS_PROP_CONFIGURABLE) >= 0);
     BunString path = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const uint8_t *)"/app/a.wasm", 11 } };
     static const uint8_t empty[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
     LkValue module = Bun__createWebAssemblyModuleFromBytes(fresh, empty, sizeof(empty), &path);
