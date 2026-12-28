@@ -18,9 +18,10 @@ unsafe extern "C" {
     fn Lokma__releaseWasmModule(module: *mut WasmModule);
 }
 
-#[inline(never)] // --trim cuts WebAssembly at the call.
+/// Kept out of line, so that `--trim` can cut WebAssembly at the call. The C function takes the global of the realm and
+/// throws where it gives no value.
+#[inline(never)]
 fn create(global: &JSGlobalObject) -> JsResult<JSValue> {
-    // SAFETY: it throws where it gives no value.
     bun_jsc::call_zero_is_throw(global, || unsafe { lk_web_assembly_create(global) })
 }
 
@@ -47,24 +48,22 @@ pub(crate) fn is_module(value: JSValue) -> bool {
     Lokma__isWasmModule(value)
 }
 
-/// One count of a module that every clone of a `WebAssembly.Module` is made of.
+/// One count of a module that every clone of a `WebAssembly.Module` is made of, held since `share` and given back when
+/// this is dropped. It may go to any thread: the engine counts a shared module atomically and never changes it.
 struct SharedModule(core::ptr::NonNull<WasmModule>);
 
-// SAFETY: the engine counts a shared module atomically and never changes it.
 unsafe impl Send for SharedModule {}
-// SAFETY: as above.
 unsafe impl Sync for SharedModule {}
 
 impl Drop for SharedModule {
     fn drop(&mut self) {
-        // SAFETY: this count is held since `share`.
         unsafe { Lokma__releaseWasmModule(self.0.as_ptr()) }
     }
 }
 
 impl Shared for SharedModule {
+    /// Receiving only allocates, so the global of the heap may be used.
     fn to_js<'a>(&self, heap: &JsHeap<'a>) -> JsLocal<'a> {
-        // SAFETY: it only allocates.
         let global = unsafe { heap.global() };
         let value = Lokma__receiveWasmModule(global, self.0.as_ptr());
         JsLocal::new(heap, if value.is_empty() { JSValue::UNDEFINED } else { value })
