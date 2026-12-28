@@ -9,8 +9,9 @@
 /// stayed small wait for the next memory of the process, whichever runtime it is in: a few, cleared before they wait. The first write into new
 /// addresses costs much more than clearing.
 ///
-/// Under a limit of addresses (`ulimit -v`) all reservations of the process together keep to half of it, each to a quarter of what is left of that
-/// half, so the rest of the process has room and later memories can still grow.
+/// Under a limit of addresses (`ulimit -v`) the reservations of all runtimes keep to half of it, each to a quarter of what is left of that half, so
+/// the rest of the process has room and later memories can still grow. Where that is less than a memory holds, it gets just what it holds: those
+/// addresses it needs wherever its bytes are, and they may take the sum past the half.
 ///
 /// A system may refuse a reservation (a limit of addresses, the number of mappings). Then the memory gets less, down to what it holds now, and
 /// `memory.grow` answers -1 where the reservation ends.
@@ -65,19 +66,36 @@ static void wasm_free_addresses(uint8_t *at, size_t size)
 #endif
 }
 
-/// How many addresses the next reservation may hold, UINT64_MAX if the system sets no limit.
-static uint64_t wasm_most_of_the_limit(void)
+/// The limit of addresses of the process, UINT64_MAX if the system sets none.
+static uint64_t wasm_limit_of_addresses(void)
 {
 #ifndef _WIN32
     struct rlimit limit;
 
-    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur != RLIM_INFINITY) {
-        uint64_t half = limit.rlim_cur / 2, held = atomic_load(&wasm_reserved_of_all);
-
-        return held < half ? (half - held) / 4 : 0;
-    }
+    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur != RLIM_INFINITY)
+        return limit.rlim_cur;
 #endif
     return UINT64_MAX;
+}
+
+/// Counts addresses for a reservation before they are mapped, so that two runtimes never take the same ones, and says how many: `most`, under a limit
+/// no more than a quarter of what is left of its half, and never less than `size`.
+static size_t wasm_claim_addresses(size_t size, size_t most)
+{
+    uint64_t limit = wasm_limit_of_addresses(), held = atomic_load(&wasm_reserved_of_all), want;
+
+    do {
+        want = most;
+        if (limit != UINT64_MAX) {
+            uint64_t left = held < limit / 2 ? (limit / 2 - held) / 4 / WASM_PAGE * WASM_PAGE : 0;
+
+            if (want > left)
+                want = left;
+        }
+        if (want < size)
+            want = size;
+    } while (!atomic_compare_exchange_strong(&wasm_reserved_of_all, &held, held + want));
+    return want;
 }
 
 /// A waiting reservation of `room` bytes, or NULL. The first `usable` bytes of it may be read and written.
@@ -102,7 +120,7 @@ static uint8_t *wasm_take_spare(size_t room, size_t *usable)
 /// Frees a reservation whose first `size` bytes were used, or lets it wait.
 static void wasm_give_back_addresses(uint8_t *at, size_t size, size_t room)
 {
-    if (size <= WASM_SPARE_BYTES && wasm_most_of_the_limit() == UINT64_MAX) {
+    if (size <= WASM_SPARE_BYTES && wasm_limit_of_addresses() == UINT64_MAX) {
         WasmSpare *spare = (WasmSpare *)at;
 
         memset(at, 0, size);
@@ -119,33 +137,36 @@ static void wasm_give_back_addresses(uint8_t *at, size_t size, size_t room)
 }
 
 /// Addresses for a memory that begins with `size` bytes and may have `most`. `room` says how many there are: all of them unless the system refuses.
-/// The first `usable` of them need not be asked for.
+/// The first `usable` of them need not be asked for. They are counted in `wasm_reserved_of_all`.
 static uint8_t *wasm_reserve(const WasmState *state, size_t size, size_t most, size_t *room, size_t *usable)
 {
-    uint64_t cap = wasm_most_of_the_limit();
     size_t want;
 
-    if (state->reserved + most > WASM_MOST_RESERVED && cap > WASM_LATE_RESERVATION)
-        cap = WASM_LATE_RESERVATION;
-    want = cap < most ? cap / WASM_PAGE * WASM_PAGE : most;
-    if (want < size)
-        want = size;
+    if (state->reserved + most > WASM_MOST_RESERVED && most > WASM_LATE_RESERVATION)
+        most = size > WASM_LATE_RESERVATION ? size : WASM_LATE_RESERVATION;
+    want = wasm_claim_addresses(size, most);
     for (;;) {
         uint8_t *at = wasm_take_spare(want, usable);
+        size_t less;
 
         if (!at) {
             *usable = 0;
             at = wasm_reserve_addresses(want);
         }
-
-        if (at || want == size) {
+        if (at) {
             *room = want;
             return at;
         }
-        want = want / 2 / WASM_PAGE * WASM_PAGE;
-        if (want < size)
-            want = size;
+        if (want == size)
+            break;
+        less = want / 2 / WASM_PAGE * WASM_PAGE;
+        if (less < size)
+            less = size;
+        atomic_fetch_sub(&wasm_reserved_of_all, want - less);
+        want = less;
     }
+    atomic_fetch_sub(&wasm_reserved_of_all, want);
+    return NULL;
 }
 
 /// Gives a memory the bytes from `from` to `to` of its reservation, if the limit of the runtime and the system allow it. The first `usable` bytes
@@ -178,10 +199,10 @@ static bool wasm_make_room(JSRuntime *rt, WasmMemory *memory, size_t size, size_
     if (data) {
         if (!wasm_take_pages(rt, data, room, usable, 0, size)) {
             wasm_free_addresses(data, room);
+            atomic_fetch_sub(&wasm_reserved_of_all, room);
             return false;
         }
         state->reserved += room;
-        atomic_fetch_add(&wasm_reserved_of_all, room);
         memory->is_reserved = true;
     } else {
         data = js_calloc_rt(rt, 1, size);

@@ -1,5 +1,6 @@
 /// WebAssembly inside of the engine (`../wasm/`). `wasm/judge.ts` says how the stock `bun` is asked for what is right.
 #ifndef _WIN32
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -11,6 +12,7 @@
 static size_t most_mapped = SIZE_MAX, refused_pages;
 static int full_reservations;
 static uint64_t pretended_limit;
+static bool slow_to_map;
 
 static int test_getrlimit(int what, struct rlimit *limit)
 {
@@ -24,6 +26,8 @@ static void *test_mmap(void *at, size_t size, int protection, int flags, int fil
 {
     if (protection == PROT_NONE && size > most_mapped)
         return MAP_FAILED;
+    if (protection == PROT_NONE && slow_to_map)
+        usleep(100000);
     full_reservations += size == FULL_RESERVATION;
     return mmap(at, size, protection, flags, file, offset);
 }
@@ -670,6 +674,13 @@ static void bytes_go_with_the_last_buffer(void)
     js("delete globalThis.first; delete globalThis.second; delete globalThis.m; 0");
 }
 
+typedef struct Errand {
+    JSWasmModule *module;
+    JSRuntime *rt;
+    JSContext *ctx;
+    bool worked;
+} Errand;
+
 /// A value that the test does not keep: a global does.
 static JSValue held_by_a_global(const char *expression)
 {
@@ -840,6 +851,8 @@ static void refused_by_the_system(void)
 /// Under a limit of addresses the reservations keep to half of it, and every memory is made.
 static void under_a_limit_of_addresses(void)
 {
+    if (wasm_limit_of_addresses() != UINT64_MAX)
+        return;
     collect();
     drop_spares();
     uint64_t held = atomic_load(&wasm_reserved_of_all);
@@ -854,9 +867,53 @@ static void under_a_limit_of_addresses(void)
     CHECK(atomic_load(&wasm_reserved_of_all) == held);
 }
 
+static void *one_that_reserves(void *opaque)
+{
+    Errand *asked = opaque;
+    static const char source[] = "globalThis.m = new WebAssembly.Memory({ initial: 1 }); 0";
+
+    asked->rt = JS_NewRuntime();
+    asked->ctx = JS_NewContext(asked->rt);
+    JSValue said = JS_Eval(asked->ctx, source, strlen(source), "", JS_EVAL_TYPE_GLOBAL);
+    asked->worked = !JS_IsException(said);
+    JS_FreeValue(asked->ctx, said);
+    return NULL;
+}
+
+/// Runtimes that reserve at the same time do not take the same part of what a limit of addresses leaves.
+static void reserving_at_the_same_time(void)
+{
+    Errand errands[5] = { 0 };
+    pthread_t threads[countof(errands)];
+
+    if (wasm_limit_of_addresses() != UINT64_MAX)
+        return;
+    collect();
+    drop_spares();
+    uint64_t held = atomic_load(&wasm_reserved_of_all);
+    pretended_limit = 2 * held + ((uint64_t)1 << 32);
+    slow_to_map = true;
+    for (int i = 0; i < countof(errands); i++)
+        pthread_create(&threads[i], NULL, one_that_reserves, &errands[i]);
+    for (int i = 0; i < countof(errands); i++)
+        pthread_join(threads[i], NULL);
+    slow_to_map = false;
+    CHECK(atomic_load(&wasm_reserved_of_all) - held <= ((uint64_t)1 << 31) + countof(errands) * 65536);
+    pretended_limit = 0;
+    for (int i = 0; i < countof(errands); i++) {
+        CHECK(errands[i].worked);
+        JS_UpdateStackTop(errands[i].rt);
+        JS_FreeContext(errands[i].ctx);
+        JS_FreeRuntime(errands[i].rt);
+    }
+    CHECK(atomic_load(&wasm_reserved_of_all) == held);
+}
+
 /// A runtime that already holds very many addresses gets smaller reservations, and they are given back.
 static void reservations_of_a_runtime(void)
 {
+    if (wasm_limit_of_addresses() != UINT64_MAX)
+        return;
     collect();
     drop_spares();
     js("globalThis.m = new WebAssembly.Memory({ initial: 4 }); 0");
@@ -1141,12 +1198,6 @@ static void no_memory(void)
 }
 
 /// One compiled module for several runtimes and threads, and a runtime that goes to another thread between two calls.
-typedef struct Errand {
-    JSWasmModule *module;
-    JSRuntime *rt;
-    JSContext *ctx;
-    bool worked;
-} Errand;
 
 static const char take[] = "f = new WebAssembly.Instance(module, {}).exports.f; 0";
 
@@ -1247,7 +1298,7 @@ RUN_TESTS({ "the interface", interface_lines },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "a memory never moves", a_memory_never_moves },
           { "a stale address", a_stale_address }, { "growing costs what is touched", growing_costs_what_is_touched }, { "reused addresses are clear", reused_addresses_are_clear },
 #ifndef _WIN32
-          { "refused by the system", refused_by_the_system }, { "under a limit of addresses", under_a_limit_of_addresses }, { "reservations of a runtime", reservations_of_a_runtime },
+          { "refused by the system", refused_by_the_system }, { "under a limit of addresses", under_a_limit_of_addresses }, { "reserving at the same time", reserving_at_the_same_time }, { "reservations of a runtime", reservations_of_a_runtime },
 #endif
           { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
           { "places are used again", places_are_used_again },
