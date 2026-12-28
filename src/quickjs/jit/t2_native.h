@@ -50,29 +50,48 @@ static bool t2_memory_run(const T2Memory *memory, uint8_t *at, size_t size);
 static void t2_memory_give_back(T2Memory *memory);
 
 /// What the searches for memory close to a function have learnt, for the whole process: the smallest size for which one has found no room
-/// although there was memory elsewhere. No search is made for as much or more until memory close to the code is given back. Without this every
-/// region of a process with many asks for about a hundred addresses, each question holds the lock of the address space, and the threads of the
-/// process wait for each other.
+/// although there was memory elsewhere. Without this every region of a process with many asks for about a hundred addresses, each question
+/// holds the lock of the address space, and the threads of the process wait for each other. So no search is made for as much or more, until
+/// one of these: memory close to the code is given back, or it is the turn of every T2_SEARCHES_AGAIN-th region that would do without, since
+/// room can also come from what is not ours.
 static size_t t2_no_near_room = SIZE_MAX;
+static size_t t2_near_returns;
+static uint32_t t2_regions_without_search;
+#define T2_SEARCHES_AGAIN 256
 
-static bool t2_may_search_near(size_t size) { return size < __atomic_load_n(&t2_no_near_room, __ATOMIC_RELAXED); }
-
-/// Only a search that has been made can say this: one that was skipped would take back what was learnt since.
-static void t2_found_no_near_room(size_t size)
+/// Whether to search for `size`, and in `returns` what t2_end_near_search() needs to know about the time of the search.
+static bool t2_begin_near_search(size_t size, size_t *returns)
 {
-    size_t least = __atomic_load_n(&t2_no_near_room, __ATOMIC_RELAXED);
-    while (size < least && !__atomic_compare_exchange_n(&t2_no_near_room, &least, size, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    *returns = __atomic_load_n(&t2_near_returns, __ATOMIC_SEQ_CST);
+    return size < __atomic_load_n(&t2_no_near_room, __ATOMIC_SEQ_CST)
+        || __atomic_fetch_add(&t2_regions_without_search, 1, __ATOMIC_RELAXED) % T2_SEARCHES_AGAIN == T2_SEARCHES_AGAIN - 1;
+}
+
+/// Only for a search that has been made: one that was skipped knows nothing. A search that has found no room says nothing either if memory
+/// has been given back while it went on, since it may have passed that place before.
+static void t2_end_near_search(size_t size, size_t returns, bool found)
+{
+    if (found) {
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
+        return;
     }
+    size_t least = __atomic_load_n(&t2_no_near_room, __ATOMIC_SEQ_CST);
+    while (size < least && !__atomic_compare_exchange_n(&t2_no_near_room, &least, size, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+    if (__atomic_load_n(&t2_near_returns, __ATOMIC_SEQ_CST) != returns)
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
 }
 
 #include "t2_target.h"
 
-/// Memory that is given back: where it lay close enough to the code, a search can find room again.
+/// Memory that has been given back: where it lay close enough to the code, a search can find room again.
 static void t2_gave_back_at(const uint8_t *code)
 {
     uintptr_t at = (uintptr_t)code, home = (uintptr_t)t2_gave_back_at;
-    if ((at < home ? home - at : at - home) < T2_REACH)
-        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_RELAXED);
+    if ((at < home ? home - at : at - home) < T2_REACH) {
+        __atomic_fetch_add(&t2_near_returns, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
+    }
 }
 
 /// A test has a small region, so that its memory goes round.
@@ -162,8 +181,9 @@ static bool t2_get_memory(T2Region *region, uintptr_t home, size_t code_size, si
 static void t2_return_memory(T2Region *region)
 {
     size_t size = region->memory.code_size + region->memory.data_size;
-    t2_gave_back_at(region->memory.code);
+    const uint8_t *code = region->memory.code;
     t2_memory_give_back(&region->memory);
+    t2_gave_back_at(code);
     __atomic_fetch_sub(&js_jit_reserved_bytes, size, __ATOMIC_RELAXED);
 }
 
