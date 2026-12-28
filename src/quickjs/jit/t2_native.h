@@ -57,10 +57,12 @@ static size_t t2_no_near_room = SIZE_MAX;
 
 static bool t2_may_search_near(size_t size) { return size < __atomic_load_n(&t2_no_near_room, __ATOMIC_RELAXED); }
 
+/// Only a search that has been made can say this: one that was skipped would take back what was learnt since.
 static void t2_found_no_near_room(size_t size)
 {
-    if (t2_may_search_near(size))
-        __atomic_store_n(&t2_no_near_room, size, __ATOMIC_RELAXED);
+    size_t least = __atomic_load_n(&t2_no_near_room, __ATOMIC_RELAXED);
+    while (size < least && !__atomic_compare_exchange_n(&t2_no_near_room, &least, size, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
 }
 
 #include "t2_target.h"

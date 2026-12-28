@@ -287,6 +287,8 @@ static void a_function_that_the_limit_refused_is_asked_again(void)
 #ifdef __linux__
 static bool is_near(const Guest *guest)
 {
+    if (!guest->rt->t2_region)
+        return false;
     uintptr_t at = (uintptr_t)guest->rt->t2_region->memory.code, home = (uintptr_t)t2_gave_back_at;
     return (at < home ? home - at : at - home) < T2_REACH;
 }
