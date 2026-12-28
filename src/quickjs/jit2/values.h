@@ -33,10 +33,12 @@ typedef struct J2Val {
     uint32_t stamp;
 } J2Val;
 
-/// A shape that an object surely has, or that it is an array, which it stays.
+/// A shape that an object surely has, or that it is an array, which it stays. A shape says where the names of the object itself lie. What a name leads to in a
+/// prototype, or that it leads nowhere, is not in it and changes without it: this is only known of the one name `atom`, for which it was asked last.
 typedef struct J2Fact {
     B2V object;
     const JSShape *shape;
+    JSAtom atom;
     bool is_array;
 } J2Fact;
 enum { J2_FACTS = 12, J2_MOST_PASSES = 14 };
@@ -68,8 +70,8 @@ typedef struct J2Header {
 
 typedef struct J2Loop {
     J2Header *places;
-    /// Something in the loop can change shapes.
-    bool has_effects;
+    /// A shape that is known on the way in is not known any more at the end of some turn.
+    bool loses_shapes;
     uint32_t header;
     J2State *state;
 } J2Loop;
@@ -103,7 +105,7 @@ typedef struct J2 {
     uint32_t w;
     const uint64_t *word;
     int depth, args, first_stack, count;
-    bool is_framed, again, is_reachable, has_effect;
+    bool is_framed, again, is_reachable;
     int frame_at;
     J2State *now;
     J2Val *v;
@@ -112,8 +114,6 @@ typedef struct J2 {
     uint32_t place_count, place_size;
     uint64_t (*steps)[T2_WORDS];
     uint32_t step_count, step_size;
-    JSFunctionBytecode **callees;
-    uint32_t callee_count, callee_size;
     void **pool;
     uint32_t pool_count, pool_size;
     uint32_t stamp;
@@ -151,6 +151,9 @@ static inline bool j2_is_loaded(const J2Val *v) { return v->payload || !j2_has_p
 static J2Val j2_number(J2 *j, int tag, int32_t value) { return (J2Val){ .tag = tag, .own = J2_FREE, .payload = b2_constant(&j->b, (uint32_t)value) }; }
 static J2Val j2_known(int tag, B2V payload, int own) { return (J2Val){ .tag = tag, .own = j2_is_ref(tag) ? own : J2_FREE, .payload = payload }; }
 static J2Val j2_anything(B2V payload, B2V kind, int own) { return (J2Val){ .tag = J2_ANYTHING, .own = own, .payload = payload, .kind = kind }; }
+
+static B2V j2_ctx(J2 *j) { return b2_address(&j->b, j->ctx); }
+static B2V j2_sf(J2 *j) { return b2_emit(&j->b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j->frame_at }); }
 
 /// Reads a value from its home into registers.
 static void j2_bring_value(J2 *j, J2Val *v, int slot)
@@ -275,10 +278,13 @@ static void j2_leave(J2 *j)
     j->is_reachable = false;
 }
 
+#include "ask.h"
+
 /// Counts.
 static void j2_grow_count(J2 *j, B2V p)
 {
     B2 *b = &j->b;
+    j2_ask_alive(j, p);
     b2_emit(b, (B2Op){ .op = B2_ADDM, .a = p, .c = b2_constant(b, 1), .d = (int)offsetof(JSMallocBlockHeader, ref_count) - (int)offsetof(JSMallocBlockHeader, user_data) });
 }
 
@@ -328,6 +334,7 @@ static void j2_drop(J2 *j, const J2Val *v)
         b2_branch(b, B2_I64, B2_LT, v->kind, b2_constant(b, 0), some, next);
         b2_begin(b, some);
     }
+    j2_ask_alive(j, v->payload);
     b2_finish(b, (B2Op){ .op = B2_BRDEC, .a = v->payload, .b = (uint32_t)at, .c = last, .d = next });
     b2_begin(b, last);
     B2V args[] = { b2_address(b, j->ctx), v->payload, j2_tag_of(j, v) };
@@ -423,7 +430,6 @@ static void j2_flush(J2 *j, int slot, bool counts)
 /// Everything that is known about shapes ends here.
 static void j2_effect(J2 *j)
 {
-    j->has_effect = true;
     for (int i = 0; i < J2_FACTS; i++)
         j->now->facts[i].shape = NULL;
 }

@@ -255,6 +255,13 @@ static bool j2_calls_out(const J2 *j)
 
 static void j2_store_field(J2 *j, int width, size_t field, B2V v) { b2_store(&j->b, width, B2_FRAME, j->frame_at + (int)field, v); }
 
+/// `undefined` as a field of the frame. Its payload is 0 like that of every other one: the engine reads it when it asks whether a value counts as true.
+static void j2_store_nothing(J2 *j, size_t field)
+{
+    const J2Val nothing = j2_number(j, JS_TAG_UNDEFINED, 0);
+    j2_write(j, B2_FRAME, j->frame_at + (int)field, &nothing);
+}
+
 /// The beginning of the code: asks for room on the stack and whether to stop, and writes the frame.
 static void j2_prologue(J2 *j)
 {
@@ -306,11 +313,17 @@ static void j2_prologue(J2 *j)
         j2_store_field(j, B2_M64, offsetof(JSStackFrame, var_ref_count) + 8, b2_constant(b, halves[1]));
         j2_store_field(j, B2_M64, offsetof(JSStackFrame, cur_gc_obj), b2_constant(b, 0));
         j2_store_field(j, B2_M64, offsetof(JSStackFrame, closure_refs), b2_load(b, B2_M64, params[4], offsetof(JSObject, u.func.var_refs)));
-        j2_store_field(j, B2_M64, offsetof(JSStackFrame, t2_new_target) + offsetof(JSValue, tag), b2_constant(b, JS_TAG_UNDEFINED));
+        j2_store_nothing(j, offsetof(JSStackFrame, t2_new_target));
         j2_store_field(j, B2_M64, offsetof(JSStackFrame, t2_code), b2_address(b, j->code));
         b2_store(b, B2_M64, current, 0, j2_sf(j));
         for (int i = 0; i < listing->var_ref_count; i++)
             b2_store(b, B2_M64, B2_FRAME, j2_slot_at(j, j->count - 1) + i * (int)sizeof(JSVarRef *), b2_constant(b, 0));
+    }
+    if (j->is_framed)
+        j2_ask_shaken(j);
+    if (!j->is_framed) {
+        j2_store_field(j, B2_M8, offsetof(JSStackFrame, is_constructor), b2_constant(b, 0));
+        j2_store_nothing(j, offsetof(JSStackFrame, t2_new_target));
     }
     uint32_t marks = b2_new_block(b, true), goes_on = b2_new_block(b, false);
     b2_branch(b, B2_I64, B2_UGE, params[1], b2_constant(b, J2_IS_NEW), marks, goes_on);
@@ -355,8 +368,8 @@ static void j2_prologue(J2 *j)
 static void j2_pass(J2 *j)
 {
     b2_reset(&j->b);
-    j->place_count = j->step_count = j->callee_count = 0;
-    j->again = j->has_effect = false;
+    j->place_count = j->step_count = 0;
+    j->again = false;
     j->stamp = 0;
     memset(j->edges, 0, sizeof(J2State *) * (j->word_count + 1));
     for (uint32_t i = 0; i < j->word_count; i++)
@@ -411,7 +424,7 @@ static void j2_pass(J2 *j)
 static J2Code *j2_install(J2 *j)
 {
     B2 *b = &j->b;
-    const size_t places_size = j->place_count * sizeof(J2Place), data_size = places_size + j->step_count * sizeof(j->steps[0]) + j->callee_count * sizeof(void *);
+    const size_t places_size = j->place_count * sizeof(J2Place), data_size = places_size + j->step_count * sizeof(j->steps[0]);
     uint32_t used = 0, line_count = 0;
 
     for (uint32_t i = 2; i < b->op_count; i++)
@@ -462,12 +475,17 @@ static J2Code *j2_install(J2 *j)
             place->shape = NULL;
         if (place->shape)
             JS_REF_COUNT_INC(place->shape);
+        if (place->function) {
+            JS_REF_COUNT_INC(place->function);
+            if (!place->function->j2_entry)
+                place->function->j2_entry = (void *)j2_enter_any;
+        }
         if (place->holder)
             j->rt->t2_uses_prototypes = true;
     }
-    for (uint32_t i = 0; i < j->callee_count; i++)
-        if (!j->callees[i]->j2_entry)
-            j->callees[i]->j2_entry = (void *)j2_enter_any;
+    for (uint32_t i = 0; i < j->place_count; i++)
+        if (code->places[i].kind == J2_STEPS_FROM && !code->places[code->places[i].offset].shape)
+            j2_empty_place(j->rt, &code->places[i]);
     for (uint32_t i = 0; i < b->exit_count; i++) {
         const B2Exit *from = &b->exits[i];
         J2Exit *exit = &exits[i];
@@ -613,7 +631,6 @@ done:
     js_free_rt(rt, j->pool);
     js_free_rt(rt, j->places);
     js_free_rt(rt, j->steps);
-    js_free_rt(rt, j->callees);
     js_free_rt(rt, j->returns);
     js_free_rt(rt, j);
     t2_list_end(t);

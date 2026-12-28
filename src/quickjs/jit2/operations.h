@@ -131,6 +131,7 @@ static void j2_general(J2 *j)
     if (op == T2O_increment)
         j2_part_with(j, a);
     j2_settle(j);
+    j2_ask_frame(j);
     B2V args[4] = { j2_ctx(j), j2_sf(j) }, result;
     const bool is_direct = op == T2O_helper;
     if (is_direct) {
@@ -262,6 +263,7 @@ static bool j2_add_texts(J2 *j)
     j2_settle(j);
     j2_note_position(j);
     B2V args[] = { j2_ctx(j), j2_bits_of(j, &l), j2_tag_of(j, &l), j2_bits_of(j, &r), j2_tag_of(j, &r), b2_constant(b, (gives_l ? J2_OWNS_A : 0) | (gives_r ? J2_OWNS_B : 0) | (replaces ? J2_REPLACES : 0)) };
+    j2_ask_frame(j);
     B2V result = b2_call(b, B2_I64, b2_address(b, j2_add), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
     j2_effect(j);
     if (x & T2_X_OWNS_A) {
@@ -624,13 +626,21 @@ static uint32_t j2_new_place(J2 *j, JSShape *shape, JSObject *holder, JSAtom ato
     return j->place_count++;
 }
 
-/// Asks that `object` has the shape, unless it is known. What is known of one stays so for every name, but not for a shape that only one object has.
+/// Asks that `object` has the shape, unless it is known. What is known of one stays so for every name of the object itself, but not for a shape that only one
+/// object has. A name that leads to a prototype or nowhere is asked for by itself: its place is emptied when a prototype changes, and it is filled again only
+/// if this very name still leads to the same.
 static void j2_ask_shape(J2 *j, B2V object, JSShape *shape, JSObject *holder, JSAtom atom, uint32_t offset, int kind)
 {
     B2 *b = &j->b;
     J2Fact *fact = b2_is_constant(object) ? NULL : j2_fact(j, object, true);
-    if (fact && fact->shape == shape)
+#ifdef J2_ASKS
+    const J2Place claim = { .was = shape, .hash = shape->hash, .prop_count = shape->prop_count, .is_alone = !shape->is_hashed, .holder = holder, .atom = atom, .offset = offset, .kind = kind };
+#endif
+    const JSAtom needs = holder ? atom : JS_ATOM_NULL;
+    if (fact && fact->shape == shape && (!needs || fact->atom == needs)) {
+        j2_ask_claim(j, object, &claim, NULL);
         return;
+    }
     uint32_t place = j2_new_place(j, shape, holder, atom, offset, kind), exit = j2_exit(j);
     if (!b->failed) {
         b->exits[exit].place = (void *)(uintptr_t)(place + 1);
@@ -639,8 +649,13 @@ static void j2_ask_shape(J2 *j, B2V object, JSShape *shape, JSObject *holder, JS
     }
     B2V now = b2_load(b, B2_M64, object, offsetof(JSObject, shape));
     b2_guard(b, B2_I64, B2_EQ, now, b2_emit(b, (B2Op){ .op = B2_LDD, .type = B2_I64, .d = place * sizeof(J2Place) + offsetof(J2Place, shape) }), exit);
-    if (fact && shape->is_hashed)
+    if (kind != J2_GLOBALS)
+        j2_ask_claim(j, object, &claim, NULL);
+    if (fact && shape->is_hashed) {
+        if (needs || fact->shape != shape)
+            fact->atom = needs;
         fact->shape = shape;
+    }
 }
 
 /// Asks that an object has the shape from which a name leads to `next`, and holds both. When a prototype changes the step may be wrong, and the place is
@@ -655,6 +670,8 @@ static void j2_ask_steps(J2 *j, B2V object, JSShape *shape, JSShape *next, JSAto
         j2_line(j, J2_IS_ASKED, 0, 0, object);
     }
     b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, object, offsetof(JSObject, shape)), b2_emit(b, (B2Op){ .op = B2_LDD, .type = B2_I64, .d = place * sizeof(J2Place) + offsetof(J2Place, shape) }), exit);
+    if (!b->failed)
+        j2_ask_claim(j, object, &j->places[place], &j->places[held]);
 }
 
 /// The value at a place in memory that the operation has read, with the kind that the note behind it promises.
@@ -889,6 +906,7 @@ static bool j2_prototype(J2 *j)
 static void j2_give_answer(J2 *j, const void *function, const B2V *args, int count, int d)
 {
     B2 *b = &j->b;
+    j2_ask_frame(j);
     B2V result = b2_call(b, B2_I64, b2_address(b, function), count, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
     j2_effect(j);
     j2_release_operands(j);
@@ -1135,7 +1153,9 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
         j->v[value] = (J2Val){ .is_gone = true };
         b2_guard(b, B2_I32, B2_GE, failed, b2_constant(b, 0), j2_exit_thrown(j, J2_X));
     }
-    j2_fact(j, object, true)->shape = next;
+    J2Fact *fact = j2_fact(j, object, true);
+    fact->shape = next;
+    fact->atom = JS_ATOM_NULL;
 }
 
 /// A write to any value, with all that the first JIT would do for it. A method that is bound late stands in the object already, and what comes here is only the
@@ -1161,6 +1181,7 @@ static void j2_write_all(J2 *j, bool defines)
         b2_jump(b, next);
         b2_begin(b, writes);
     }
+    j2_ask_frame(j);
     B2V done = b2_call(b, B2_I32, b2_address(b, j2_set_all), 6, args, false);
     if (may_be_done) {
         sets[1] = j2_set_later(j, done);
@@ -1254,6 +1275,7 @@ static void j2_set_element(J2 *j)
     j2_note_position(j);
     const J2Val at = *j2_bring(j, key), v = *j2_bring(j, value);
     const B2V args[] = { j2_ctx(j), j2_bring(j, a)->payload, j2_bits_of(j, &at), j2_tag_of(j, &at), j2_bits_of(j, &v), j2_tag_of(j, &v) };
+    j2_ask_frame(j);
     B2V done = b2_call(b, B2_I32, b2_address(b, j2_set_element_all), 6, args, false);
     j->v[value] = (J2Val){ .is_gone = true };
     j2_effect(j);
@@ -1393,6 +1415,7 @@ static void j2_part_with_all(J2 *j, int from, int to)
 static B2V j2_enter(J2 *j, B2V code, int first, uint64_t argc, B2V this_bits, B2V this_tag, B2V function, B2V *second)
 {
     B2 *b = &j->b;
+    j2_ask_frame(j);
     B2V entry = b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, j2_entry));
     B2V argv = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j2_slot_at(j, first) });
     B2V args[] = { argv, b2_constant(b, argc), this_bits, this_tag, function, j2_ctx(j) };
@@ -1412,20 +1435,31 @@ static void j2_ask_function(J2 *j, B2V function, JSFunctionBytecode *wanted)
     b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, function, offsetof(JSObject, u.func.function_bytecode)), b2_address(b, wanted), j2_exit(j));
 }
 
-static bool j2_can_enter(J2 *j, const T2Met *met, int argc)
+/// Asks that an object is the function that was met here, and gives its bytecode. The place holds that: an address alone would belong to another function as
+/// soon as this one is gone.
+static B2V j2_ask_callee(J2 *j, B2V function, JSFunctionBytecode *wanted)
+{
+    B2 *b = &j->b;
+    b2_guard(b, B2_I32, B2_EQ, b2_load(b, B2_M16, function, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_BYTECODE_FUNCTION), j2_exit(j));
+    if (!b2_grow(b, (void **)&j->places, &j->place_size, j->place_count + 1, sizeof(J2Place)))
+        return 0;
+    const uint32_t place = j->place_count++, exit = j2_exit(j);
+    j->places[place] = (J2Place){ .function = wanted, .offset = wanted->arg_count, .is_alone = wanted->is_derived_class_constructor, .number = place, .kind = J2_CALLS };
+    if (!b->failed) {
+        b->exits[exit].place = (void *)(uintptr_t)(place + 1);
+        b->exits[exit].asked = function;
+        j2_line(j, J2_IS_ASKED, 0, 0, function);
+    }
+    B2V code = b2_load(b, B2_M64, function, offsetof(JSObject, u.func.function_bytecode));
+    b2_guard(b, B2_I64, B2_EQ, code, b2_emit(b, (B2Op){ .op = B2_LDD, .type = B2_I64, .d = place * sizeof(J2Place) + offsetof(J2Place, function) }), exit);
+    return code;
+}
+
+static bool j2_can_enter(const J2 *j, const T2Met *met)
 {
     if (!met || J2_STEP >= 1 || JS_GC_TYPE(met->what) != JS_GC_OBJ_TYPE_FUNCTION_BYTECODE)
         return false;
-    JSFunctionBytecode *b = met->what;
-    if (b->func_kind != JS_FUNC_NORMAL || (b->t2 && b->t2->only_looks))
-        return false;
-    if (!b2_grow(&j->b, (void **)&j->callees, &j->callee_size, j->callee_count + 1, sizeof(b)))
-        return false;
-    for (uint32_t i = 0; i < j->callee_count; i++)
-        if (j->callees[i] == b)
-            return true;
-    j->callees[j->callee_count++] = b;
-    return true;
+    return j2_can_be_entered(met->what);
 }
 
 /// The exception of a call goes on. What the call was given goes first.
@@ -1465,6 +1499,7 @@ static B2V j2_call_in_c(J2 *j, bool is_method, B2V *second)
         if (!is_there)
             j2_write(j, B2_FRAME, j2_slot_at(j, i), &v);
     }
+    j2_ask_frame(j);
     B2V argv = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j2_slot_at(j, first) });
     B2V args[] = { j2_ctx(j), j2_sf(j), argv, b2_constant(b, argc), b2_constant(b, J2_P) };
     B2V failed = b2_call(b, B2_I32, b2_address(b, is_method ? (void *)t2_far_call_method : (void *)t2_far_call), 5, args, false);
@@ -1514,14 +1549,12 @@ static void j2_call_function(J2 *j, bool is_method)
     }
     if (is_method && argc == 1)
         j2_place_below_bind(j, from);
-    const bool is_known = j2_can_enter(j, met, argc) && first + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
+    const bool is_known = j2_can_enter(j, met) && first + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
     if (argc + 2 > MOST || J2_STEP >= 3 || j2_want_kind(j, first - 1, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
         j2_general(j);
         return;
     }
-    B2V function = j2_bring(j, first - 1)->payload;
-    if (is_known)
-        j2_ask_function(j, function, met->what);
+    B2V function = j2_bring(j, first - 1)->payload, callee = is_known ? j2_ask_callee(j, function, met->what) : 0;
     for (int i = from; i < first + argc; i++)
         j2_bring(j, i);
     j2_settle(j);
@@ -1531,7 +1564,7 @@ static void j2_call_function(J2 *j, bool is_method)
         J2Val receiver = is_method ? j->v[first - 2] : j2_number(j, JS_TAG_UNDEFINED, 0);
         j2_note_position(j);
         B2V bits = j2_bits_of(j, &receiver);
-        result = j2_enter(j, b2_address(b, met->what), first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
+        result = j2_enter(j, callee, first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
         const int count = j2_take_temporaries(j, from, first + argc, temporaries);
         j2_effect(j);
         j2_ask_thrown(j, tag, temporaries, count);
@@ -1600,7 +1633,7 @@ static void j2_construct(J2 *j)
         j2_leave_unseen(j);
         return;
     }
-    if (argc + 2 > MOST || !j2_can_enter(j, met, argc) || j2_kind_of(j, from) != JS_TAG_OBJECT || first + ((JSFunctionBytecode *)met->what)->arg_count > j->count - 1) {
+    if (argc + 2 > MOST || !j2_can_enter(j, met) || j2_kind_of(j, from) != JS_TAG_OBJECT || first + ((JSFunctionBytecode *)met->what)->arg_count > j->count - 1) {
         j2_general(j);
         return;
     }
@@ -1611,7 +1644,7 @@ static void j2_construct(J2 *j)
         j2_general(j);
         return;
     }
-    j2_ask_function(j, function, wanted);
+    const B2V callee = j2_ask_callee(j, function, wanted);
     b2_guard(b, B2_I32, B2_NE, b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M8, function, T2_FLAGS_AT), b2_constant(b, J2_IS_CONSTRUCTOR)), b2_constant(b, 0), j2_exit(j));
     j2_settle(j);
     j2_part_with_all(j, from, first + argc);
@@ -1633,7 +1666,7 @@ static void j2_construct(J2 *j)
         made = j2_known(JS_TAG_OBJECT, object, J2_OWNED);
         temporaries[count++] = made;
     }
-    B2V tag, result = j2_enter(j, b2_address(b, wanted), first, argc | J2_IS_NEW, object ? object : b2_constant(b, 0), b2_constant(b, object ? JS_TAG_OBJECT : JS_TAG_UNDEFINED), function, &tag);
+    B2V tag, result = j2_enter(j, callee, first, argc | J2_IS_NEW, object ? object : b2_constant(b, 0), b2_constant(b, object ? JS_TAG_OBJECT : JS_TAG_UNDEFINED), function, &tag);
     j2_ask_thrown(j, tag, temporaries, count);
     if (object) {
         uint32_t other = b2_new_block(b, true), usual = b2_new_block(b, false), next = b2_new_block(b, false), sets[2];
@@ -1700,6 +1733,7 @@ static void j2_born(J2 *j, const void *function, int from, int count, const B2V 
 {
     B2 *b = &j->b;
     B2V all[4] = { j2_ctx(j) };
+    j2_ask_frame(j);
     for (int i = from; i < from + count; i++)
         j2_part_with(j, i);
     for (int i = from; i < from + count; i++)

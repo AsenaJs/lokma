@@ -12,8 +12,6 @@
 /// Which of its ways the operation takes (J2Past). Most have two: a short one that trusts what was seen, and the one through C.
 #define J2_STEP (j2_steps_of(j->code)[j->w])
 
-static B2V j2_ctx(J2 *j) { return b2_address(&j->b, j->ctx); }
-static B2V j2_sf(J2 *j) { return b2_emit(&j->b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j->frame_at }); }
 static T2IC *j2_ic(const J2 *j) { return &j->code->ics[J2_P - 1]; }
 
 /// The kinds that the note right behind an operation has seen. 0 if there is no note there or if it stays empty although the operation has had its turn, J2_NEVER if
@@ -281,14 +279,17 @@ static void j2_arrive(J2 *j)
             met->v[i] = j2_meet(j, &met->v[i], &edge->v[i]);
         for (int i = 0; i < J2_FACTS; i++) {
             J2Fact *fact = &met->facts[i];
-            bool keeps_shape = false, keeps_array = false;
+            bool keeps_shape = false, keeps_name = false, keeps_array = false;
             for (int k = 0; k < J2_FACTS; k++)
                 if (edge->facts[k].object == fact->object) {
                     keeps_shape |= edge->facts[k].shape == fact->shape;
+                    keeps_name |= edge->facts[k].atom == fact->atom;
                     keeps_array |= edge->facts[k].is_array;
                 }
             if (!keeps_shape)
                 fact->shape = NULL;
+            if (!keeps_name)
+                fact->atom = JS_ATOM_NULL;
             fact->is_array &= keeps_array;
         }
     }
@@ -397,13 +398,28 @@ static void j2_arrive(J2 *j)
     }
     assert(b->failed || at == each);
     if (loop) {
-        if (loop->has_effects)
+        if (loop->loses_shapes)
             for (int i = 0; i < J2_FACTS; i++)
                 j->now->facts[i].shape = NULL;
         loop->header = block;
         loop->state = j2_keep(j);
-        j->has_effect = false;
     }
+}
+
+/// Whether everything that was known of shapes at the start of a loop is still known here.
+static bool j2_keeps_facts(const J2 *j, const J2State *start)
+{
+    for (int i = 0; i < J2_FACTS; i++) {
+        const J2Fact *was = &start->facts[i];
+        bool is_kept = !was->shape;
+        for (int k = 0; k < J2_FACTS && !is_kept; k++) {
+            const J2Fact *fact = &j->now->facts[k];
+            is_kept = fact->object == was->object && fact->shape == was->shape && (!was->atom || fact->atom == was->atom);
+        }
+        if (!is_kept)
+            return false;
+    }
+    return true;
 }
 
 /// The end of a turn. The state here has to be the one that the loop began with. Where it is not, the next pass knows better.
@@ -418,8 +434,8 @@ static void j2_turn(J2 *j, uint32_t to)
 
     if (!ready || !sets)
         return;
-    if (j->has_effect && !loop->has_effects) {
-        loop->has_effects = true;
+    if (!loop->loses_shapes && !j2_keeps_facts(j, start)) {
+        loop->loses_shapes = true;
         j->again = true;
     }
     for (int i = 0; i < j->count; i++)

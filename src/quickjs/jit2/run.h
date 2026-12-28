@@ -18,6 +18,8 @@ typedef struct J2Place {
     const JSShape *was;
     uint32_t hash;
     int prop_count;
+    /// J2_CALLS: the function that is entered, which the place holds like a shape.
+    JSFunctionBytecode *function;
     /// Only one object has this shape.
     bool is_alone;
     JSAtom atom;
@@ -29,9 +31,10 @@ typedef struct J2Place {
     /// J2_OBJECT: the shape that objects are born with. The place `offset` of the first JIT finds it again when it makes such an object.
     /// J2_CLASS: a function whose `prototype` lies at the lower half of `offset`, and that `instanceof` asks in the usual way.
     /// J2_STEPS_FROM: a new name leads from this shape to that of the place `offset`, which is J2_STEPS_TO.
+    /// J2_CALLS: there is no shape. The code has built in how many parameters the function has (`offset`) and whether it makes its `this` by itself (`is_alone`).
     uint8_t kind;
 } J2Place;
-enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES, J2_SHAPE, J2_OBJECT, J2_CLASS, J2_STEPS_FROM, J2_STEPS_TO };
+enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES, J2_SHAPE, J2_OBJECT, J2_CLASS, J2_STEPS_FROM, J2_STEPS_TO, J2_CALLS };
 
 /// A line of an exit, as small as it goes: which place of the frame, and where its value is now.
 typedef struct J2Line {
@@ -108,6 +111,8 @@ typedef struct J2Past {
     uint32_t polls;
     uint8_t tries, round_tries;
     bool is_given_up;
+    /// Only within j2_bury(): a frame of the listing stands on the stack.
+    bool is_running;
     /// For each operation the exits since the last time, and behind these which of its ways it takes: 0 is the shortest, which trusts the most. Whoever had to
     /// leave takes the next one when the listing is compiled again, and never skips one.
     uint8_t fails[];
@@ -148,6 +153,8 @@ typedef struct J2Runtime {
 /// At most so many bytes of code for a runtime, so many times for a listing, so many exits before it is compiled anew, and so many of one operation before that one is
 /// taken for the reason.
 enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 16, J2_MOST_EXITS = 20, J2_LEAST_FAILS = 3, J2_RUNS_AGAIN = 60 };
+
+static bool j2_is_write(int kind) { return kind == J2_WRITES || kind == J2_STEPS_FROM || kind == J2_STEPS_TO; }
 
 static FILE *j2_log;
 static void j2_forget_names(JSRuntime *rt);
@@ -204,12 +211,34 @@ static void j2_take_steps(const T2Code *code)
 static void j2_empty_place(JSRuntime *rt, J2Place *place)
 {
     JSShape *shape = place->shape;
+    JSFunctionBytecode *function = place->function;
     place->shape = NULL;
+    place->function = NULL;
     js_free_shape_null(rt, shape);
+    if (function)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, function));
 }
+
+#ifdef J2_ASKS
+/// Whether a frame of the machine still returns into the code that is freed now.
+static no_inline void j2_ask_buried(const J2Code *code)
+{
+    const uintptr_t *frame = __builtin_frame_address(0), from = (uintptr_t)code->entry;
+    while (frame && frame[0] > (uintptr_t)frame && frame[0] - (uintptr_t)frame < 8 << 20) {
+        if (frame[1] > from && frame[1] < from + code->code_size) {
+            fprintf(stderr, "jit2 asks: code is freed that a frame still returns to\n");
+            abort();
+        }
+        frame = (const uintptr_t *)frame[0];
+    }
+}
+#endif
 
 static void j2_free_code(JSRuntime *rt, J2Code *code)
 {
+#ifdef J2_ASKS
+    j2_ask_buried(code);
+#endif
     for (uint32_t i = 0; i < code->place_count; i++)
         j2_empty_place(rt, &code->places[i]);
     rt->j2->bytes -= code->code_size;
@@ -221,7 +250,7 @@ static void j2_free_code(JSRuntime *rt, J2Code *code)
 /// The function that a listing belongs to.
 static JSFunctionBytecode *j2_function_of(const T2Code *code) { return code->b->parts ? code->b->parts->list[0].code : code->b; }
 
-/// Nobody enters the code any more. Its memory stays until no script runs, because a frame of it may be waiting for a call to end.
+/// Nobody enters the code any more. Its memory stays as long as a frame of its listing stands on the stack: that one may still come back to it.
 static void j2_retire(JSRuntime *rt, J2Code *code)
 {
     T2Code *base = code->base;
@@ -244,14 +273,29 @@ static void j2_retire(JSRuntime *rt, J2Code *code)
     list_add_tail(&code->link, &rt->j2->dead);
 }
 
+/// Says to each listing of the stack whether it has a frame there. Code without a frame gets one before it calls anything (j2_link).
+static void j2_mark_running(const JSRuntime *rt, bool is_running)
+{
+    for (const JSStackFrame *sf = rt->current_stack_frame; sf; sf = sf->prev_frame)
+        if (T2_TAG(sf->cur_func) == JS_TAG_OBJECT && js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id) && sf->t2_code && sf->t2_code->past)
+            sf->t2_code->past->is_running = is_running;
+}
+
+/// Frees code that nobody enters any more, but for that of a listing that is running. If the listing is gone its function is too, and nobody runs it.
 static void j2_bury(JSRuntime *rt)
 {
     struct list_head *el, *next;
+    if (list_empty(&rt->j2->dead))
+        return;
+    j2_mark_running(rt, true);
     list_for_each_safe(el, next, &rt->j2->dead) {
         J2Code *code = list_entry(el, J2Code, link);
+        if (code->base && code->base->past->is_running)
+            continue;
         list_del(&code->link);
         j2_free_code(rt, code);
     }
+    j2_mark_running(rt, false);
 }
 
 /// The listing dies, and with it everything that was made of it. Nobody runs it any more. The function itself dies too, or has died already in the same
@@ -308,12 +352,13 @@ static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes)
 /// Whether an object has the shape that a place had when the code was made. The operations behind the guard take all of the shape for granted and not only the
 /// name that was asked for, so another one that gives the same answer here will not do. The old shape may be dead and its address taken by another one, which
 /// its hash and the number of its names tell. A shape that belongs to one object alone has no hash. Behind a guard for such a one every name is asked for by
-/// itself (j2_ask_shape), so there it is enough that this name leads to the same.
+/// itself (j2_ask_shape), so there it is enough that this name leads to the same. An object that tells of its changes (t2_looks.h) has a shape that compiled
+/// code must not write by.
 static bool j2_is_same_shape(const J2Place *place, const JSShape *shape)
 {
     if (place->is_alone)
-        return !shape->is_hashed && !shape->is_watched;
-    return shape == place->was && shape->is_hashed && shape->hash == place->hash && shape->prop_count == place->prop_count && !shape->is_watched;
+        return !shape->is_hashed && !(shape->is_watched && j2_is_write(place->kind));
+    return shape == place->was && shape->is_hashed && shape->hash == place->hash && shape->prop_count == place->prop_count && !(shape->is_watched && j2_is_write(place->kind));
 }
 
 /// Whether a global name still leads to the same: to a property of the global object, or to a place that the object itself gives out.
@@ -330,8 +375,9 @@ static bool j2_is_same_global(JSContext *ctx, const J2Place *place)
     return place->holder && em && em->get_own_value_slot && (void *)em->get_own_value_slot(ctx, ctx->global_obj, place->atom) == (void *)place->holder;
 }
 
-/// Whether what an empty place stood for still holds for the object `p`. Then it takes the shape again.
-static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
+/// Whether what a place stood for when the code was made still holds for the object `p`. For a step `to` is the place of the layout that it leads to, and `next`
+/// gets that layout. No script runs here.
+static bool j2_still_holds(JSRuntime *rt, const J2Place *place, const J2Place *to, JSObject *p, JSShape **next)
 {
     JSObject *holder = NULL;
     uint32_t offset = 0;
@@ -339,7 +385,7 @@ static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
     JSProperty *pr;
     JSShapeProperty *prs;
 
-    if (place->shape || !j2_is_same_shape(place, p->shape) || !t2_may_count(rt, p->shape))
+    if (!j2_is_same_shape(place, p->shape))
         return false;
     switch (place->kind) {
     case J2_SHAPE:
@@ -360,20 +406,15 @@ static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
         break;
     }
     case J2_STEPS_FROM: {
-        J2Place *to = place + ((int)place->offset - (int)place->number);
         bool hides;
-        JSShape *next = find_hashed_shape_prop(rt, p->shape, place->atom, JS_PROP_C_W_E);
-        if (!next || !j2_is_same_shape(to, next) || p->is_prototype || !p->extensible || p->is_exotic || !t2_may_hide(p->shape->proto, place->atom, &hides) || hides || !t2_may_count(rt, next))
+        *next = find_hashed_shape_prop(rt, p->shape, place->atom, JS_PROP_C_W_E);
+        if (!*next || !j2_is_same_shape(to, *next) || !t2_passes_names(p) || !t2_may_hide(p->shape->proto, place->atom, &hides))
             return false;
-        if (!to->shape) {
-            JS_REF_COUNT_INC(next);
-            to->shape = next;
-        }
         break;
     }
     case J2_WRITES:
         prs = find_own_property(&pr, p, place->atom);
-        if (!prs || (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE || p->is_prototype || (uint32_t)((char *)pr - (char *)p->prop) != place->offset)
+        if (!prs || (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE || (p->is_prototype && js_is_iteration_name(place->atom)) || (uint32_t)((char *)pr - (char *)p->prop) != place->offset)
             return false;
         break;
     default:
@@ -386,6 +427,47 @@ static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
             return false;
         break;
     }
+    return true;
+}
+
+/// Whether compiled code can enter a function by itself.
+static bool j2_can_be_entered(const JSFunctionBytecode *b) { return b->func_kind == JS_FUNC_NORMAL && !(b->t2 && b->t2->only_looks); }
+
+/// An empty place of a call takes any function that the code can enter as it stands.
+static bool j2_fill_call(J2Place *place, JSObject *p)
+{
+    if (place->function || p->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        return false;
+    JSFunctionBytecode *b = p->u.func.function_bytecode;
+    if (!j2_can_be_entered(b) || b->arg_count != place->offset || b->is_derived_class_constructor != place->is_alone)
+        return false;
+    if (!b->j2_entry)
+        b->j2_entry = (void *)j2_enter_any;
+    JS_REF_COUNT_INC(b);
+    place->function = b;
+    return true;
+}
+
+/// An empty place takes the shape of `p` again if everything is as it was.
+static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
+{
+    J2Place *to = place->kind == J2_STEPS_FROM ? place + ((int)place->offset - (int)place->number) : NULL;
+    JSShape *next = NULL;
+
+    if (place->kind == J2_CALLS)
+        return j2_fill_call(place, p);
+    if (place->shape || !j2_still_holds(rt, place, to, p, &next) || !t2_may_count(rt, p->shape))
+        return false;
+    bool hides = false;
+    if (to && t2_may_hide(p->shape->proto, place->atom, &hides) && hides && !t2_remembers_hiding(rt, p->shape, place->atom, JS_PROP_C_W_E))
+        return false;
+    if (to && !to->shape) {
+        if (!t2_may_count(rt, next))
+            return false;
+        JS_REF_COUNT_INC(next);
+        to->shape = next;
+    }
+    rt->t2_hides |= hides;
     if (place->holder)
         rt->t2_uses_prototypes = true;
     JS_REF_COUNT_INC(p->shape);
@@ -503,7 +585,18 @@ static B2_CALLED no_inline int j2_is_type(JSContext *ctx, uint64_t payload, int6
     return js_operator_typeof(ctx, (JSValue){ .u.uint64 = payload, .tag = tag }) == (int)type;
 }
 
-#if defined(J2_TALLY) || defined(J2_SHOWS)
+#if defined(J2_TALLY) || defined(J2_SHOWS) || defined(J2_ASKS)
+/// Whether these are the bits of a value: a tag that exists, something alive behind a pointer, and 0 behind `null` and `undefined`.
+static bool j2_is_sound(JSValue v)
+{
+    const int64_t tag = v.tag;
+    if (tag < JS_TAG_FIRST || tag > JS_TAG_FLOAT64)
+        return false;
+    if (tag < 0)
+        return (uintptr_t)v.u.ptr >= 4096 && JS_REF_COUNT(v.u.ptr) > 0;
+    return (tag != JS_TAG_NULL && tag != JS_TAG_UNDEFINED) || !(uint32_t)v.u.uint64;
+}
+
 /// Who called whom, for a message.
 static const char *j2_say_frames(const JSStackFrame *sf)
 {
@@ -635,7 +728,7 @@ static B2_CALLED no_inline int j2_step(JSContext *ctx, JSStackFrame *sf, const u
 #undef J2_COMPARE
 }
 
-/// The fields of a frame that its code has not written: all but the function, `this`, the arguments and the realm of the caller.
+/// The fields of a frame that its code has not written: all but the function, `this`, the arguments, the realm of the caller, and whether `new` has called it.
 static void j2_complete_frame(const J2Code *code, JSStackFrame *sf)
 {
     const JSFunctionBytecode *b = code->base->b;
@@ -649,10 +742,8 @@ static void j2_complete_frame(const J2Code *code, JSStackFrame *sf)
     sf->var_ref_count = b->var_ref_count;
     sf->arg_count = b->arg_count;
     sf->is_strict_mode = b->is_strict_mode;
-    sf->is_constructor = false;
     sf->cur_gc_obj = NULL;
     sf->closure_refs = function->u.func.var_refs;
-    sf->t2_new_target = JS_UNDEFINED;
     sf->t2_code = code->base;
     for (int i = 0; i < b->var_ref_count; i++)
         sf->var_refs[i] = NULL;
@@ -735,7 +826,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
 
 #define J2_VALUE_AT(place) ((place) < B2_SPILL ? registers[place] : *(uint64_t *)(frame + code->spill_at - 8 * ((place) - B2_SPILL)))
     registers[RSP] = 0;
-    if (exit->place && !code->places[exit->place - 1].shape && !code->is_dead) {
+    if (exit->place && !code->places[exit->place - 1].shape && !code->places[exit->place - 1].function && !code->is_dead) {
         J2Place *place = &code->places[exit->place - 1];
         JSContext *ctx = base->b->realm;
         JSObject *p = place->kind == J2_GLOBALS ? JS_VALUE_GET_OBJ(ctx->global_obj) : place->kind == J2_VARIABLES ? JS_VALUE_GET_OBJ(ctx->global_var_obj) : exit->asked < 0 ? JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]) : (JSObject *)(uintptr_t)J2_VALUE_AT(exit->asked);
@@ -767,21 +858,25 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         if (counts)
             js_dup(*to);
     }
-#if defined(J2_TALLY) || defined(J2_SHOWS)
+#if defined(J2_TALLY) || defined(J2_SHOWS) || defined(J2_ASKS)
     for (const J2Line *line = &code->lines[exit->first], *end = line + exit->count; line < end; line++) {
         const JSValue v = fp[line->slot];
         const int tag = T2_TAG(v);
         if ((line->what & ~J2_COUNTS) == J2_IS_ASKED || (line > code->lines && (line[-1].what & ~J2_COUNTS) == J2_IS_PAIR && line[-1].slot == line->slot && line > &code->lines[exit->first]))
             continue;
-        if (tag < JS_TAG_FIRST || tag > JS_TAG_FLOAT64 || (tag < 0 && ((uintptr_t)v.u.ptr < 4096 || JS_REF_COUNT(v.u.ptr) <= 0))) {
+        if (!j2_is_sound(v)) {
             char name[128];
             fprintf(stderr, "jit2: the exit of %s:%d at operation %u, %s, kind %d, leaves %p with the tag %d at place %d of %d, line %d from %d value %d, argv %p, below%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op], exit->what, v.u.ptr, tag, line->slot, base->held, line->what, line->from, line->value, (void *)sf->t2_argv, j2_say_frames(sf->prev_frame));
             abort();
         }
     }
+    if (!j2_is_sound(unsafe_unconst(sf->t2_new_target)) || !j2_is_sound(unsafe_unconst(sf->t2_this))) {
+        fprintf(stderr, "jit2: an exit finds a `new.target` or a `this` that is no value, below%s\n", j2_say_frames(sf->prev_frame));
+        abort();
+    }
     for (uint32_t i = 0; i < base->held; i++) {
         const int tag = T2_TAG(fp[i]);
-        if (tag < JS_TAG_FIRST || tag > JS_TAG_FLOAT64 || (tag < 0 && ((uintptr_t)fp[i].u.ptr < 4096 || JS_REF_COUNT(fp[i].u.ptr) <= 0))) {
+        if (!j2_is_sound(fp[i])) {
             char name[128];
             fprintf(stderr, "jit2: the exit of %s:%d at operation %u, %s, kind %d, finds %p with the tag %d at place %d of %d\n", JS_AtomGetStrRT(rt, name, sizeof(name), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op], exit->what, fp[i].u.ptr, tag, i, base->held);
             abort();
@@ -881,6 +976,13 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
 #else
     ret = entry(vc((JSValue *)given), count, this_obj, p, caller_ctx);
 #endif
+#ifdef J2_ASKS
+    if (T2_TAG(ret) != JS_TAG_EXCEPTION && !j2_is_sound(ret)) {
+        char name[128];
+        fprintf(stderr, "jit2 asks: %s:%d gives back something that is no value, tag %d\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, T2_TAG(ret));
+        abort();
+    }
+#endif
 #ifdef J2_TALLY
     if (rt->current_stack_frame != current) {
         char name[128];
@@ -922,8 +1024,7 @@ static void j2_judge(T2Code *code)
         }
         return;
     }
-    if (!rt->current_stack_frame || !rt->current_stack_frame->prev_frame)
-        j2_bury(rt);
+    j2_bury(rt);
     if (rt->j2->bytes >= J2_ROOM || ++past->tries > J2_MOST_TRIES || !(code->j2 = j2_compile(code, NULL))) {
         past->is_given_up = true;
         return;
