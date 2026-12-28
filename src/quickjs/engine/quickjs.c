@@ -389,6 +389,9 @@ static void t2_read_switches(void);
 struct JSStackFrame;
 static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
+static void t2_close(JSRuntime *rt);
+/// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
+static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
 static int js_make_all_bound(JSContext *ctx, JSObject *f);
 #define JS_MOST_BOUND_WALKS 3
 #define JS_MOST_BOUND_ASKED 4
@@ -566,6 +569,13 @@ struct JSRuntime {
     struct list_head t2_codes;
     uint32_t t2_misses;
     bool t2_uses_prototypes;
+    /// The memory of the machine code, NULL before the first translated function and after the last one has died. It belongs to the runtime, which
+    /// takes it along to whatever thread runs it next.
+    struct T2Region *t2_region;
+    /// The most code that the region of this runtime holds, SIZE_MAX for the usual sizes, 0 for no machine code.
+    size_t t2_code_size;
+    /// The system has not given the memory or its rights, so this runtime stays with the interpreter.
+    bool t2_native_off;
     /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
     bool t2_hides;
     uint8_t t2_hides_lost;
@@ -3012,6 +3022,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
 #endif
     init_list_head(&rt->job_list);
     init_list_head(&rt->t2_codes);
+    rt->t2_code_size = SIZE_MAX;
     t2_read_switches();
     rt->run_kind = t2_run_kind;
     rt->async_context = JS_UNDEFINED;
@@ -3635,6 +3646,7 @@ void JS_FreeRuntime(JSRuntime *rt)
         }
     }
     js_free_rt(rt, rt->class_array);
+    t2_close(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
     /* only the atoms defined in JS_InitAtoms() should be left */
@@ -4126,6 +4138,21 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size)
 {
     rt->stack_size = stack_size;
     update_stack_limit(rt);
+}
+
+void JS_SetJITCodeSize(JSRuntime *rt, size_t size)
+{
+    rt->t2_code_size = size;
+}
+
+void JS_SetJITProcessLimit(size_t bytes)
+{
+    __atomic_store_n(&js_jit_reserved_limit, bytes, __ATOMIC_RELAXED);
+}
+
+size_t JS_GetJITReservedBytes(void)
+{
+    return __atomic_load_n(&js_jit_reserved_bytes, __ATOMIC_RELAXED);
 }
 
 void JS_UpdateStackTop(JSRuntime *rt)
@@ -21367,6 +21394,7 @@ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_argu
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
+static void t2_close(JSRuntime *rt) {}
 static void t2_tell(JSRuntime *rt, JSObject *p) {}
 static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
