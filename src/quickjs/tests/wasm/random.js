@@ -24,6 +24,9 @@ const F64 = 0x7c;
 const FUNC = 0x70;
 const EXTERN = 0x6f;
 const NUMBERS = [I32, I64, F32, F64];
+const V128 = 0x7b;
+/** What a module computes with: numbers, and in every other one vectors as well. */
+let VALUES = NUMBERS;
 /** Every call and every round of a loop takes one from the first global, so that nothing runs for long. */
 const fuel = [0x23, 0, 0x41, 1, 0x6b, 0x24, 0, 0x23, 0, 0x41, 0, 0x48, 0x04, 0x40, 0x00, 0x0b];
 
@@ -94,12 +97,21 @@ const FLOATS = [
   18446744073709551615,
   0.1,
 ];
+const vectorConstant = () => {
+  const kind = below(4);
+  if (kind === 0) return Array.from({ length: 16 }, () => below(256));
+  if (kind === 1) return Array.from({ length: 4 }, () => float(pick(FLOATS), 4)).flat();
+  if (kind === 2) return Array.from({ length: 2 }, () => float(pick(FLOATS), 8)).flat();
+  const byte = pick([0, 1, 127, 128, 255]);
+  return Array.from({ length: 16 }, (_, n) => (n % 2 && chance(20) ? 255 - byte : byte));
+};
 const constant = type => {
   if (type === I32) return [0x41, ...signed(chance(30) ? next() | 0 : pick(INTS))];
   if (type === I64)
     return [0x42, ...signed(chance(30) ? BigInt.asIntN(64, (BigInt(next()) << 32n) | BigInt(next())) : pick(LONGS))];
   if (type === F32) return [0x43, ...float(pick(FLOATS), 4)];
   if (type === F64) return [0x44, ...float(chance(20) ? next() / 7 : pick(FLOATS), 8)];
+  if (type === V128) return [0xfd, 12, ...vectorConstant()];
   return [0xd0, type];
 };
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -201,7 +213,106 @@ const STORES = {
   [F64]: [[0x39, 3]],
 };
 
+const onVector = n => [0xfd, ...unsigned(n)];
+const VECTOR_ONE = [
+  77,
+  96,
+  97,
+  98,
+  ...range(124, 129),
+  ...range(135, 138),
+  160,
+  161,
+  ...range(167, 170),
+  192,
+  193,
+  ...range(199, 202),
+  224,
+  225,
+  236,
+  237,
+  ...range(248, 255),
+];
+const VECTOR_TWO = [
+  14,
+  ...range(35, 76),
+  ...range(78, 81),
+  101,
+  102,
+  ...range(110, 115),
+  ...range(118, 121),
+  123,
+  130,
+  133,
+  134,
+  ...range(142, 147),
+  ...range(149, 153),
+  ...range(155, 159),
+  174,
+  177,
+  ...range(181, 186),
+  ...range(188, 191),
+  206,
+  209,
+  ...range(213, 223),
+  234,
+  235,
+  246,
+  247,
+];
+const VECTOR_SHIFT = [...range(107, 109), ...range(139, 141), ...range(171, 173), ...range(203, 205)];
+const VECTOR_TEST = [83, 99, 100, 131, 132, 163, 164, 195, 196];
+/** Arithmetic on floats, by the size of the lanes that a NaN has in the result: with one operand, with two. */
+const VECTOR_FLOATS = {
+  4: [[94, ...range(103, 106), 227], range(228, 233)],
+  8: [[95, 116, 117, 122, 148, 239], range(240, 245)],
+};
+const SPLATS = [
+  [I32, 15],
+  [I32, 16],
+  [I32, 17],
+  [I64, 18],
+  [F32, 19],
+  [F64, 20],
+];
+const TAKES = {
+  [I32]: [
+    [21, 16],
+    [22, 16],
+    [24, 8],
+    [25, 8],
+    [27, 4],
+  ],
+  [I64]: [[29, 2]],
+  [F32]: [[31, 4]],
+  [F64]: [[33, 2]],
+};
+const PUTS = [
+  [I32, 23, 16],
+  [I32, 26, 8],
+  [I32, 28, 4],
+  [I64, 30, 2],
+  [F32, 32, 4],
+  [F64, 34, 2],
+];
+const VECTOR_LOADS = [
+  [0, 4],
+  [1, 3],
+  [2, 3],
+  [3, 3],
+  [4, 3],
+  [5, 3],
+  [6, 3],
+  [7, 0],
+  [8, 1],
+  [9, 2],
+  [10, 3],
+  [92, 2],
+  [93, 3],
+];
+
 function makeModule() {
+  VALUES = chance(50) ? NUMBERS : [...NUMBERS, V128, V128];
   const types = [{ params: [], results: [] }];
   const typeOf = type => {
     const found = types.findIndex(
@@ -210,21 +321,22 @@ function makeModule() {
     if (found >= 0 && chance(80)) return found;
     return types.push(type) - 1;
   };
-  const some = (most, list = NUMBERS) => Array.from({ length: below(most + 1) }, () => pick(list));
+  const some = (most, list = VALUES) => Array.from({ length: below(most + 1) }, () => pick(list));
   const importCount = below(3);
   const functions = [];
-  for (let i = 0; i < importCount; i++) functions.push({ params: some(3), results: some(2), imported: true });
+  for (let i = 0; i < importCount; i++)
+    functions.push({ params: some(3, NUMBERS), results: some(2, NUMBERS), imported: true });
   const own = 2 + below(6);
   for (let i = 0; i < own; i++)
     functions.push({
-      params: some(4, chance(10) ? [...NUMBERS, FUNC, EXTERN] : NUMBERS),
-      results: some(chance(20) ? 4 : 1),
+      params: some(4, chance(10) ? [...VALUES, FUNC, EXTERN] : chance(15) ? VALUES : NUMBERS),
+      results: some(chance(20) ? 4 : 1, chance(15) ? VALUES : NUMBERS),
     });
   functions.forEach(f => (f.type = typeOf(f)));
 
   const globals = [{ type: I32, mutable: true, init: [0x41, ...signed(400)] }];
   for (let i = below(6); i > 0; i--) {
-    const type = pick(NUMBERS);
+    const type = pick(VALUES);
     const before = globals.findIndex(g => g.type === type && !g.mutable);
     globals.push({ type, mutable: chance(70), init: before >= 0 && chance(30) ? [0x23, before] : constant(type) });
   }
@@ -233,7 +345,7 @@ function makeModule() {
 
   const body = f => {
     const locals = [...f.params];
-    const extra = Array.from({ length: below(6) }, () => pick(NUMBERS));
+    const extra = Array.from({ length: below(6) }, () => pick(VALUES));
     locals.push(...extra);
     const temporary = {};
     for (const type of [F32, F64]) {
@@ -241,10 +353,15 @@ function makeModule() {
       locals.push(type);
       extra.push(type);
     }
+    if (VALUES !== NUMBERS) {
+      temporary[V128] = locals.length;
+      locals.push(V128);
+      extra.push(V128);
+    }
     const labels = [];
     let budget = 150;
 
-    /** A NaN has the same bits in every engine only after this. */
+    /** A NaN has the same bits in every engine only after this, also in the variable that it uses. */
     const plain = (type, code) => {
       const t = unsigned(temporary[type]);
       return [
@@ -260,6 +377,30 @@ function makeModule() {
         ...t,
         type === F32 ? 0x5c : 0x62,
         0x1b,
+        0x22,
+        ...t,
+      ];
+    };
+    const exact = (type, code) => (type === F32 || type === F64 ? plain(type, code) : code);
+    /** The same for the lanes of a vector, which are `size` bytes large. */
+    const plainLanes = (size, code) => {
+      const t = [0x20, ...unsigned(temporary[V128])];
+      const nan =
+        size === 4 ? Array(4).fill([0, 0, 0xc0, 0x7f]).flat() : Array(2).fill([0, 0, 0, 0, 0, 0, 0xf8, 0x7f]).flat();
+      return [
+        ...code,
+        0x21,
+        ...unsigned(temporary[V128]),
+        ...t,
+        0xfd,
+        12,
+        ...nan,
+        ...t,
+        ...t,
+        ...onVector(size === 4 ? 65 : 71),
+        ...onVector(82),
+        0x22,
+        ...unsigned(temporary[V128]),
       ];
     };
     const values = (list, depth) => list.flatMap(type => value(type, depth));
@@ -326,6 +467,41 @@ function makeModule() {
     const callable = results =>
       functions.filter((g, i) => (g.imported || i < functions.indexOf(f)) && String(g.results) === String(results));
 
+    function vectorValue(depth) {
+      const kind = below(100);
+      const one = () => value(V128, depth - 1);
+      if (kind < 15) return [...one(), ...onVector(pick(VECTOR_ONE))];
+      if (kind < 45) return [...one(), ...one(), ...onVector(pick(VECTOR_TWO))];
+      if (kind < 60) {
+        const size = pick([4, 8]);
+        const count = 1 + below(2);
+        return plainLanes(size, [
+          ...one(),
+          ...(count > 1 ? one() : []),
+          ...onVector(pick(VECTOR_FLOATS[size][count - 1])),
+        ]);
+      }
+      if (kind < 66) return [...one(), ...value(I32, depth - 1), ...onVector(pick(VECTOR_SHIFT))];
+      if (kind < 72) {
+        const [type, op] = pick(SPLATS);
+        return [...exact(type, value(type, depth - 1)), ...onVector(op)];
+      }
+      if (kind < 78) {
+        const [type, op, lanes] = pick(PUTS);
+        return [...one(), ...exact(type, value(type, depth - 1)), ...onVector(op), below(lanes)];
+      }
+      if (kind < 82) return [...one(), ...one(), ...onVector(13), ...Array.from({ length: 16 }, () => below(32))];
+      if (kind < 86) return [...one(), ...one(), ...one(), ...onVector(82)];
+      if (kind < 90) return [...one(), ...one(), ...value(I32, depth - 1), ...(chance(50) ? [0x1b] : [0x1c, 1, V128])];
+      if (!hasMemory) return one();
+      if (kind < 95) {
+        const [op, align] = pick(VECTOR_LOADS);
+        return [...address(depth - 1), ...onVector(op), below(align + 1), ...offset()];
+      }
+      const size = below(4);
+      return [...address(depth - 1), ...one(), ...onVector(84 + size), below(size + 1), ...offset(), below(16 >> size)];
+    }
+
     function value(type, depth) {
       if (type === FUNC) return chance(50) ? [0xd0, FUNC] : [0xd2, ...unsigned(below(functions.length))];
       const known = locals.map((t, i) => [t, i]).filter(([t]) => t === type);
@@ -335,7 +511,13 @@ function makeModule() {
         const global = globals.map((g, i) => [g.type, i]).filter(([t]) => t === type);
         return global.length && chance(30) ? [0x23, ...unsigned(pick(global)[1])] : constant(type);
       }
-      const kind = below(100);
+      if (type === V128 && chance(70)) return vectorValue(depth);
+      if (VALUES !== NUMBERS && type !== V128 && chance(15)) {
+        if (type === I32 && chance(40)) return [...value(V128, depth - 1), ...onVector(pick(VECTOR_TEST))];
+        const [op, lanes] = pick(TAKES[type]);
+        return [...value(V128, depth - 1), ...onVector(op), below(lanes)];
+      }
+      const kind = type === V128 ? 80 + below(20) : below(100);
       if (kind < 40) {
         const op = pick(BINARY[type]);
         if (op === 0x98 || op === 0xa6) return [...value(type, depth - 1), ...plain(type, value(type, depth - 1)), op];
@@ -405,9 +587,21 @@ function makeModule() {
         ];
       }
       if (kind < 52 && hasMemory) {
-        const type = pick(NUMBERS);
-        const [op, align] = pick(STORES[type]);
+        const type = pick(VALUES);
         const code = value(type, depth);
+        if (type === V128) {
+          const size = below(5);
+          const lane = size < 4 ? [below(16 >> size)] : [];
+          return [
+            ...address(depth),
+            ...code,
+            ...onVector(size < 4 ? 88 + size : 11),
+            below(size + 1),
+            ...offset(),
+            ...lane,
+          ];
+        }
+        const [op, align] = pick(STORES[type]);
         return [
           ...address(depth),
           ...(type === F32 || type === F64 ? plain(type, code) : code),
@@ -468,12 +662,12 @@ function makeModule() {
       if (kind < 95) {
         labels.push([]);
         const condition = value(I32, depth);
-        const code = [...values(f.results, depth), 0x0f, ...(chance(50) ? [...value(pick(NUMBERS), 1), 0x1a] : [])];
+        const code = [...values(f.results, depth), 0x0f, ...(chance(50) ? [...value(pick(VALUES), 1), 0x1a] : [])];
         labels.pop();
         return [0x02, 0x40, ...condition, 0x0d, 0, ...code, 0x0b];
       }
       if (kind < 96 && chance(20)) return [...value(I32, depth), 0x04, 0x40, 0x00, 0x1a, 0x6a, 0x1a, 0x0b];
-      const type = pick(NUMBERS);
+      const type = pick(VALUES);
       return [...value(type, depth), 0x1a];
     }
     /** A `br_table` inside of a block that stands around it. `at` and `same` are counted without that block. */
@@ -514,7 +708,7 @@ function makeModule() {
   if (hasMemory) parts.push(section(5, vector([[1, 1, 3]])));
   parts.push(section(6, vector(globals.map(g => [g.type, g.mutable ? 1 : 0, ...g.init, 0x0b]))));
   const exported = functions.map((f, i) => [...text("f" + i), 0, ...unsigned(i)]);
-  globals.forEach((g, i) => i % 2 === 0 && exported.push([...text("g" + i), 3, ...unsigned(i)]));
+  globals.forEach((g, i) => i % 2 === 0 && g.type !== V128 && exported.push([...text("g" + i), 3, ...unsigned(i)]));
   if (hasMemory) exported.push([...text("memory"), 2, 0]);
   exported.push([...text("table"), 1, 0]);
   parts.push(section(7, vector(exported)));

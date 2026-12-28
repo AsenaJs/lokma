@@ -141,6 +141,45 @@ getter ! TypeError: expected |this| value to be an instance of WebAssembly.Insta
 mg ! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value false
 tg ! TypeError: expected |this| value to be an instance of WebAssembly.Table false
 err [LinkError,q,3,true,true,[object Error],CompileError: x,,string]
+a constant hi
+a constant wins hi
+a constant without imports ! TypeError: can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports false
+a constant of a module without a name hi
+imports without constants [[],[[object Object]{"module":"Q","name":"hi","kind":"global"}]]
+nobody is asked 0
+a mutable constant ! CompileError: imported string constant S:hi is not an immutable external reference false
+a number as a constant ! CompileError: imported string constant S:hi is not an immutable external reference false
+a function as a constant ! CompileError: imported string constant S:a is not a global false
+options null ! TypeError: second argument to WebAssembly.validate must be undefined or an Object false
+options number ! TypeError: second argument to WebAssembly.validate must be undefined or an Object false
+options string ! TypeError: second argument to WebAssembly.validate must be undefined or an Object false
+options empty true
+options undefined true
+options constants 5 ! TypeError: importedStringConstants option value must be a string false
+options constants null ! TypeError: importedStringConstants option value must be a string false
+options constants undefined true
+options builtins 5 true
+options builtins null true
+options builtins unknown true
+options builtins twice false
+options builtins a string true
+options builtins 1 ! TypeError: builtins list option values must be strings false
+options builtins none true
+options builtins a set true
+options builtins an object ! TypeError: Type error false
+options both true
+many builtins true
+many builtins and a number ! TypeError: builtins list option values must be strings false
+many builtins and one twice false
+two sets with one beginning true
+builtins are looked at one by one [next,next,Error]
+options are read in order [constants,builtins]
+options that throw ! Error: x false
+options of a module ! TypeError: second argument to WebAssembly.Module must be undefined or an Object false
+bytes before options ! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer false
+builtins twice in a module ! CompileError: the list of builtin set names contains duplicates false
+a function on strings [true,true,false,false,true,true]
+a function on strings with another type ! CompileError: builtin import wasm:js-string:length has an unexpected signature false
 name of two bytes true
    [é=function 0]
 name of three bytes true

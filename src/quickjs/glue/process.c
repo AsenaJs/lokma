@@ -637,7 +637,7 @@ static LkValue process_versions(JSContext *ctx)
         PROCESS_TEXT("typescript", Bun__typescript_version()),
         PROCESS_TEXT("modules", Bun__reported_node_abi_version),
 #ifdef LOKMA_JIT
-        PROCESS_TEXT("jit", t2_is_on() ? "on" : "off"),
+        PROCESS_TEXT("jit", t2_is_on(JS_GetRuntime(ctx)) ? "on" : "off"),
 #endif
     };
     return lk_own(ctx, process_object_of(ctx, fields, countof(fields)));

@@ -553,6 +553,14 @@ JS_EXTERN void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
    used to check stack overflow. */
 JS_EXTERN void JS_UpdateStackTop(JSRuntime *rt);
+/// The most bytes of machine code that the functions of `rt` share, rounded to what the system can reserve: SIZE_MAX, which a runtime begins with,
+/// for the usual sizes, and 0 for no machine code. A region that is there keeps its size until its last function has died.
+JS_EXTERN void JS_SetJITCodeSize(JSRuntime *rt, size_t size);
+/// The most addresses that all runtimes of the process reserve for machine code together. A runtime that gets no region stays with the
+/// interpreter, and asks again at its next translation. SIZE_MAX, which the process begins with, is no limit.
+JS_EXTERN void JS_SetJITProcessLimit(size_t bytes);
+/// The addresses that are reserved for machine code now.
+JS_EXTERN size_t JS_GetJITReservedBytes(void);
 JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 // |options| can be NULL. Returns NULL when the version of |options| is not
 // JS_RUNTIME_OPTIONS_VERSION, and when no random bytes can be obtained.
@@ -636,6 +644,8 @@ JS_EXTERN int JS_AddIntrinsicWebAssembly(JSContext *ctx);
 typedef struct JSWasmModule JSWasmModule;
 /// A `WebAssembly.Module` out of the bytes of a file, which are not needed afterwards. A wrong one is a `WebAssembly.CompileError`.
 JS_EXTERN JSValue JS_CompileWasmModule(JSContext *ctx, const uint8_t *bytes, size_t size);
+/// The same with `{ builtins: ["js-string"], importedStringConstants: string_constants }`, or without options if it is NULL.
+JS_EXTERN JSValue JS_CompileWasmModule2(JSContext *ctx, const uint8_t *bytes, size_t size, const char *string_constants);
 /// The module of a `WebAssembly.Module` to share, or NULL with an exception. The caller holds it until JS_FreeWasmModule(). It leaves the
 /// memory of the runtime, unless an instance uses it already: then it is copied, so share it before.
 JS_EXTERN JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object);

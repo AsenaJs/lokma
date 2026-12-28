@@ -12,6 +12,12 @@ typedef struct WasmCall {
     JSValue result;
 } WasmCall;
 
+/// How many slots a value has.
+static uint32_t wasm_width(uint8_t type)
+{
+    return type == WASM_V128 ? 2 : 1;
+}
+
 static uint8_t wasm_nothing[8];
 /// The memory of an instance without one.
 static WasmMemory wasm_no_memory = { .data = wasm_nothing };
@@ -88,6 +94,16 @@ static no_inline int wasm_trap(WasmInstance *in, WasmTrap what)
     wasm_throw(in->ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "%s", texts[what]);
     return -1;
 }
+
+/// Lets the counter of interrupts run as far as the time that a large piece of work takes. A step of a loop counts one, and so do `per` of the `size`
+/// units. The next step that counts asks the host, or wasm_pay() does it at once.
+static void wasm_charge(JSContext *ctx, uint64_t size, uint32_t per)
+{
+    ctx->interrupt_counter -= min_int64(size / per, 1 << 20);
+}
+#define WASM_BYTES 4096
+#define WASM_ENTRIES 128
+#define WASM_STEPS 8
 
 static WasmState *wasm_state(JSRuntime *rt)
 {
@@ -234,6 +250,15 @@ static void wasm_let_go(JSRuntime *rt, WasmState *state)
     js_free_rt(rt, kept);
 }
 
+/// No script can call a function with a vector, and no such function calls a script.
+static int wasm_refuse_vectors(JSContext *ctx, const WasmFuncType *type)
+{
+    if (likely(!type->has_vector))
+        return 0;
+    JS_ThrowTypeError(ctx, "an exported wasm function cannot contain an invalid parameter or return value");
+    return -1;
+}
+
 /// The result of an export as JavaScript sees it: the value itself, or an array if there are several.
 static int wasm_give_results(WasmInstance *in, const WasmFuncDef *def, const uint8_t *types, const uint64_t *slots, WasmCall *call)
 {
@@ -275,6 +300,8 @@ static no_inline int wasm_run(WasmInstance *in, const WasmFuncDef *def, uint64_t
     size_t room = (size_t)def->frame + WASM_ROOM;
     int status = -1;
 
+    if (call && wasm_refuse_vectors(ctx, type))
+        return -1;
     if (js_check_stack_overflow(rt, room * sizeof(uint64_t) + 1024)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
@@ -316,16 +343,16 @@ done:
     return status;
 }
 
-/// Reads everything that a value iterates over, the first `room` things into `values`. Gives how many there were, or -1 with an exception.
-static int64_t wasm_read_list(JSContext *ctx, JSValueConst iterable, JSValue *values, uint32_t room)
-{
-    JSValue method, iterator, next = JS_UNDEFINED;
-    int64_t count = 0;
-    int is_done = false;
+/// Looks at one value of an iteration and takes it over. Not 0 with an exception ends the iteration.
+typedef int WasmVisitor(JSContext *ctx, JSValue value, void *opaque);
 
-    for (uint32_t i = 0; i < room; i++)
-        values[i] = JS_UNDEFINED;
-    method = JS_GetProperty(ctx, iterable, JS_ATOM_Symbol_iterator);
+/// Shows everything that a value iterates over to `visit`, one by one. -1 with an exception, 0 without. An iterator of the engine can go on without an
+/// end and without a script, so each step asks whether to stop, and then no script is called any more.
+static int wasm_iterate(JSContext *ctx, JSValueConst iterable, WasmVisitor *visit, void *opaque)
+{
+    JSValue method = JS_GetProperty(ctx, iterable, JS_ATOM_Symbol_iterator), iterator, next;
+    int status = 0, is_done = false;
+
     if (JS_IsException(method))
         return -1;
     if (!JS_IsFunction(ctx, method)) {
@@ -339,23 +366,45 @@ static int64_t wasm_read_list(JSContext *ctx, JSValueConst iterable, JSValue *va
         return -1;
     next = JS_GetProperty(ctx, iterator, JS_ATOM_next);
     if (JS_IsException(next))
-        count = -1;
-    while (count >= 0) {
+        status = -1;
+    while (!status) {
+        if (js_poll_interrupts(ctx)) {
+            status = -1;
+            break;
+        }
         JSValue value = JS_IteratorNext(ctx, iterator, next, 0, NULL, &is_done);
         if (JS_IsException(value)) {
-            count = -1;
+            status = -1;
         } else if (is_done) {
             JS_FreeValue(ctx, value);
             break;
-        } else if (count++ < room) {
-            values[count - 1] = value;
-        } else {
-            JS_FreeValue(ctx, value);
+        } else if (visit(ctx, value, opaque)) {
+            JS_IteratorClose(ctx, iterator, true);
+            status = -1;
         }
     }
     JS_FreeValue(ctx, next);
     JS_FreeValue(ctx, iterator);
-    return count;
+    return status;
+}
+
+/// The first `room` values of an iteration, and how many there were.
+typedef struct WasmValues {
+    JSValue *values;
+    uint32_t room;
+    int64_t count;
+} WasmValues;
+
+static int wasm_keep_value(JSContext *ctx, JSValue value, void *opaque)
+{
+    WasmValues *kept = opaque;
+
+    if (kept->count < kept->room)
+        kept->values[kept->count] = value;
+    else
+        JS_FreeValue(ctx, value);
+    kept->count++;
+    return 0;
 }
 
 /// Calls a function of JavaScript that `in` has imported. The results go to `caller`, which keeps the instances of functions among them.
@@ -366,6 +415,8 @@ static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSVa
     uint32_t count = type->params;
     JSValue result;
 
+    if (wasm_refuse_vectors(ctx, type))
+        return -1;
     if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * (count + type->results + 1) + 1024)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
@@ -395,10 +446,13 @@ static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSVa
         return status;
     }
     JSValue values[type->results];
-    int64_t length = wasm_read_list(ctx, result, values, type->results);
-    int status = length < 0 ? -1 : 0;
+    WasmValues list = { values, type->results, 0 };
+    int status;
+    for (uint32_t i = 0; i < type->results; i++)
+        values[i] = JS_UNDEFINED;
+    status = wasm_iterate(ctx, result, wasm_keep_value, &list);
     JS_FreeValue(ctx, result);
-    if (length >= 0 && length != type->results) {
+    if (!status && list.count != type->results) {
         JS_ThrowTypeError(ctx, "Incorrect number of values returned to Wasm from JS");
         status = -1;
     }
@@ -424,9 +478,9 @@ static int wasm_call_func(WasmInstance *in, WasmFunc *func, uint64_t *slots)
             js_dup(wasm_self(other));
         status = wasm_run(other, def, slots, NULL);
         if (gives_func) {
-            for (uint32_t i = 0; !status && i < def->results; i++)
+            for (uint32_t i = 0, at = 0; !status && i < type->results; at += wasm_width(types[i++]))
                 if (types[i] == WASM_FUNCREF)
-                    status = wasm_keep(in, (WasmFunc *)(uintptr_t)slots[i]);
+                    status = wasm_keep(in, (WasmFunc *)(uintptr_t)slots[at]);
             JS_FreeValueRT(in->ctx->rt, wasm_self(other));
         }
         return status;
@@ -665,6 +719,12 @@ static int64_t wasm_grow_table(JSRuntime *rt, WasmTable *table, uint64_t more, W
     return old;
 }
 
+static int wasm_pay(WasmInstance *in, uint64_t size, uint32_t per)
+{
+    wasm_charge(in->ctx, size, per);
+    return unlikely(in->ctx->interrupt_counter <= 0) ? js_counter_is_out(in->ctx) : 0;
+}
+
 /// Whether `count` things from `at` on lie within `size`.
 static inline bool wasm_fits(uint64_t at, uint64_t count, uint64_t size)
 {
@@ -700,7 +760,7 @@ static int wasm_write_elements(WasmInstance *in, WasmTable *table, uint64_t to, 
         else
             wasm_put_value(rt, table, to + i, value);
     }
-    return 0;
+    return wasm_pay(in, count, WASM_ENTRIES);
 }
 
 static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64_t from, uint64_t count)
@@ -712,7 +772,7 @@ static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
     if (count)
         memcpy(in->memory->data + to, WASM_LIST(in->module, bytes, uint8_t) + data->bytes.at + from, count);
-    return 0;
+    return wasm_pay(in, count, WASM_BYTES);
 }
 
 #define WORK(name) static int wasm_work_##name(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x)
@@ -720,7 +780,7 @@ static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64
 WORK(memory_grow)
 {
     s[0] = (uint32_t)wasm_grow_memory(in->ctx, in->memory, s[0]);
-    return 0;
+    return wasm_pay(in, in->memory->size, WASM_BYTES);
 }
 
 WORK(memory_fill)
@@ -728,7 +788,7 @@ WORK(memory_fill)
     if (!wasm_fits(s[0], s[2], in->memory->size))
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
     memset(in->memory->data + s[0], (uint8_t)s[1], s[2]);
-    return 0;
+    return wasm_pay(in, s[2], WASM_BYTES);
 }
 
 WORK(memory_copy)
@@ -736,7 +796,7 @@ WORK(memory_copy)
     if (!wasm_fits(s[0], s[2], in->memory->size) || !wasm_fits(s[1], s[2], in->memory->size))
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
     memmove(in->memory->data + s[0], in->memory->data + s[1], s[2]);
-    return 0;
+    return wasm_pay(in, s[2], WASM_BYTES);
 }
 
 WORK(memory_init)
@@ -794,7 +854,7 @@ WORK(table_grow)
 
     s[0] = (uint32_t)wasm_grow_table(in->ctx->rt, table, s[1], is_func ? (WasmFunc *)(uintptr_t)s[0] : NULL,
                                      is_func ? JS_NULL : wasm_held(in->ctx->rt, s[0]));
-    return 0;
+    return wasm_pay(in, s[1], WASM_ENTRIES);
 }
 
 WORK(table_fill)
@@ -805,7 +865,7 @@ WORK(table_fill)
         return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
     for (uint64_t i = 0; i < s[2]; i++)
         wasm_put_slot(in, table, s[0] + i, s[1]);
-    return 0;
+    return wasm_pay(in, s[2], WASM_ENTRIES);
 }
 
 WORK(table_copy)
@@ -822,7 +882,7 @@ WORK(table_copy)
         else
             wasm_put_value(rt, to, s[0] + i, from->u.values[s[1] + i]);
     }
-    return 0;
+    return wasm_pay(in, s[2], WASM_ENTRIES);
 }
 
 WORK(table_init)

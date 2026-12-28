@@ -22,10 +22,17 @@
 #define GO __attribute__((musttail)) return wasm_table[(uint16_t)w](ip, fp, mem, size, in, run, w)
 #define SKIP(words) do { ip += (words); w = *ip; GO; } while (0)
 #define NEXT SKIP(1)
-/// A jump backwards asks whether the script has to stop.
+/// Counts one step and asks the host from time to time whether the script has to stop. What it does then may make the memory larger.
+#define ASK do { \
+        if (unlikely(--in->ctx->interrupt_counter <= 0)) { \
+            if (js_counter_is_out(in->ctx)) return -1; \
+            RELOAD; \
+        } \
+    } while (0)
+/// A jump backwards asks.
 #define JUMP(distance) do { \
         intptr_t distance_ = (distance); \
-        if (distance_ <= 0 && unlikely(js_poll_interrupts(in->ctx))) return -1; \
+        if (distance_ <= 0) ASK; \
         SKIP(distance_); \
     } while (0)
 #define TRAP(what) return wasm_trap(in, what)
@@ -34,6 +41,8 @@
 OP(exit) { return 0; }
 OP(unreachable) { TRAP(WASM_UNREACHABLE); }
 OP(move) { SET(S(A)); NEXT; }
+/// `D` slots side by side go down, from `a` to `b`.
+OP(moves) { const uint64_t *from = fp + A; uint64_t *to = fp + B; for (uint32_t i = 0, count = D; i < count; i++) to[i] = from[i]; NEXT; }
 OP(const32) { S(A) = (uint32_t)N; NEXT; }
 OP(const32s) { S(A) = (int64_t)N; NEXT; }
 OP(const64) { S(A) = X1; SKIP(2); }
@@ -72,7 +81,7 @@ OP(retn) {
 
 OP(call) {
     const WasmFuncDef *def = in->defs + (uint32_t)N;
-    if (unlikely(js_poll_interrupts(in->ctx))) return -1;
+    ASK;
     if (unlikely(def->frame > (size_t)(run->end - (fp + A)))) {
         if (wasm_run(in, def, fp + A, NULL)) return -1;
         RELOAD;
@@ -95,7 +104,7 @@ OP(call_indirect) {
         const WasmFuncDef *def = in->defs + func->index;
         if (unlikely(def->type != (uint32_t)X1)) TRAP(WASM_WRONG_TYPE);
         if (likely(def->start != WASM_NONE) && likely(def->frame <= (size_t)(run->end - (fp + A)))) {
-            if (unlikely(js_poll_interrupts(in->ctx))) return -1;
+            ASK;
             ENTER(def, fp + A, 2);
         }
     } else if (!wasm_same_type(in->module, (uint32_t)X1, func->in->module, func->in->defs[func->index].type)) {
@@ -110,8 +119,8 @@ OP(work) { if (wasm_works[D](in, fp + A, B, X1)) return -1; RELOAD; SKIP(2); }
 
 OP(global_get) { S(A) = in->globals[(uint32_t)N]; NEXT; }
 OP(global_set) { in->globals[(uint32_t)N] = S(A); NEXT; }
-OP(cell_get) { S(A) = ((const WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.bits; NEXT; }
-OP(cell_set) { ((WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.bits = S(A); NEXT; }
+OP(cell_get) { S(A) = ((const WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.number.bits; NEXT; }
+OP(cell_set) { ((WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.number.bits = S(A); NEXT; }
 
 /// An address with a distance that has no room in a field. The sum has up to 33 bits and is a slot like any other.
 OP(address) { SET(S(A) + X1); SKIP(2); }
@@ -250,9 +259,13 @@ OP(convert_u64_f64) { SETF64((double)S(A)); NEXT; }
 OP(demote) { SETF32((float)F64(A)); NEXT; }
 OP(promote) { SETF64((double)F32(A)); NEXT; }
 
+#include "wasm_vector_ops.h"
+
 static const WasmHandler wasm_table[WASM_OP_COUNT] = {
 #define X(name) wasm_op_##name,
+#define WASM_NAME_OF_VECTOR(number, name, kind, type, lanes) wasm_op_v_##name,
     WASM_OPS(X)
+#undef WASM_NAME_OF_VECTOR
 #undef X
 };
 
@@ -277,6 +290,7 @@ static const WasmHandler wasm_table[WASM_OP_COUNT] = {
 #undef SKIP
 #undef NEXT
 #undef JUMP
+#undef ASK
 #undef TRAP
 #undef RELOAD
 #undef ENTER

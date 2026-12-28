@@ -239,7 +239,7 @@ static JSValue wasm_function_object(WasmFunc *func)
         return object;
     snprintf(digits, sizeof(digits), "%u", func->index);
     JS_VALUE_GET_OBJ(object)->u.opaque = NULL;
-    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, js_int32(in->defs[func->index].params), JS_PROP_CONFIGURABLE) < 0)
+    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, js_int32(wasm_type_of(in, in->defs[func->index].type)->params), JS_PROP_CONFIGURABLE) < 0)
         goto fail;
     name = JS_NewString(ctx, digits);
     if (JS_IsException(name) || JS_DefinePropertyValue(ctx, object, JS_ATOM_name, name, JS_PROP_CONFIGURABLE) < 0)
@@ -454,6 +454,7 @@ static JSValue wasm_new_memory(JSContext *ctx, JSValueConst new_target, const Wa
         goto fail;
     }
     memory->has_grown = false;
+    wasm_charge(ctx, memory->size, WASM_BYTES);
     return object;
 fail:
     JS_FreeValue(ctx, object);
@@ -478,6 +479,7 @@ static JSValue wasm_new_table(JSContext *ctx, JSValueConst new_target, const Was
         JS_ThrowOutOfMemory(ctx);
         goto fail;
     }
+    wasm_charge(ctx, limits->initial, WASM_ENTRIES);
     return object;
 fail:
     JS_FreeValue(ctx, object);
@@ -500,12 +502,13 @@ static JSValue wasm_new_global(JSContext *ctx, JSValueConst new_target, uint8_t 
         JS_FreeValue(ctx, object);
         return JS_EXCEPTION;
     }
+    global->object = JS_VALUE_GET_OBJ(object);
     global->type = type;
     global->is_mutable = is_mutable;
     if (wasm_is_reference(type)) {
         global->u.value = value;
     } else {
-        global->u.bits = bits;
+        global->u.number.bits = bits;
         JS_FreeValue(ctx, value);
     }
     JS_VALUE_GET_OBJ(object)->u.opaque = global;
@@ -518,6 +521,16 @@ typedef struct WasmBytes {
     uint8_t *copy;
 } WasmBytes;
 
+static int wasm_check_bytes(JSContext *ctx, JSValueConst value)
+{
+    JSClassID id = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(value)->class_id : 0;
+
+    if (id == JS_CLASS_ARRAY_BUFFER || id == JS_CLASS_SHARED_ARRAY_BUFFER || id == JS_CLASS_DATAVIEW || is_typed_array(id))
+        return 0;
+    js_throw_evaluating(ctx, "first argument must be an ArrayBufferView or an ArrayBuffer");
+    return -1;
+}
+
 /// The bytes of an ArrayBuffer or a view. Memory that another thread can write is copied first.
 static int wasm_get_bytes(JSContext *ctx, JSValueConst value, WasmBytes *bytes)
 {
@@ -525,6 +538,8 @@ static int wasm_get_bytes(JSContext *ctx, JSValueConst value, WasmBytes *bytes)
     const JSArrayBuffer *buffer = NULL;
 
     *bytes = (WasmBytes){ 0 };
+    if (wasm_check_bytes(ctx, value))
+        return -1;
     if (p && (p->class_id == JS_CLASS_ARRAY_BUFFER || p->class_id == JS_CLASS_SHARED_ARRAY_BUFFER)) {
         buffer = p->u.array_buffer;
         bytes->data = buffer->data;
@@ -535,16 +550,13 @@ static int wasm_get_bytes(JSContext *ctx, JSValueConst value, WasmBytes *bytes)
             bytes->data = buffer->data + p->u.typed_array->offset;
             bytes->size = (size_t)p->u.array.count << typed_array_size_log2(p->class_id);
         }
-    } else if (p && p->class_id == JS_CLASS_DATAVIEW) {
+    } else {
         const JSTypedArray *view = p->u.typed_array;
         buffer = view->buffer->u.array_buffer;
         if (!dataview_is_oob(p)) {
             bytes->data = buffer->data + view->offset;
             bytes->size = view->track_rab ? (size_t)buffer->byte_length - view->offset : view->length;
         }
-    } else {
-        js_throw_evaluating(ctx, "first argument must be an ArrayBufferView or an ArrayBuffer");
-        return -1;
     }
     if (buffer->shared && bytes->size) {
         bytes->copy = js_malloc(ctx, bytes->size);
@@ -565,35 +577,110 @@ static bool wasm_may_compile(JSContext *ctx)
     return false;
 }
 
-static WasmModule *wasm_compile_bytes(JSContext *ctx, const uint8_t *bytes, size_t size)
-{
-    char error[256];
-    WasmModule *module = wasm_compile(ctx, bytes, size, error, sizeof(error));
+/// What a module is compiled with. `constants` is the name of the module whose imports are strings, or NULL, and belongs to this if `is_own`.
+typedef struct WasmOptions {
+    const char *constants;
+    size_t size;
+    bool is_own;
+    /// The functions on strings are asked for. We do not have them, so they are imports like others, but their types are checked.
+    bool wants_strings;
+    bool has_twice;
+    bool has_others;
+} WasmOptions;
 
-    if (!module) {
-        if (*error)
-            wasm_throw(ctx, JS_CLASS_WASM_COMPILE_ERROR, true, "%s", error);
-        else
-            JS_ThrowOutOfMemory(ctx);
+static void wasm_free_options(JSContext *ctx, WasmOptions *options)
+{
+    if (options->is_own)
+        JS_FreeCStringRT(ctx->rt, options->constants);
+}
+
+/// One name of the list `builtins`. Sets that nobody here knows are no mistake. What is no string is one, but only at the end of the list, as in the
+/// stock `bun`.
+static int wasm_read_builtin(JSContext *ctx, JSValue value, void *opaque)
+{
+    WasmOptions *options = opaque;
+    const char *name;
+    size_t size;
+
+    if (!JS_IsString(value)) {
+        JS_FreeValue(ctx, value);
+        options->has_others = true;
+        return 0;
     }
-    return module;
+    name = JS_ToCStringLen(ctx, &size, value);
+    JS_FreeValue(ctx, value);
+    if (!name)
+        return -1;
+    if (size == 9 && !memcmp(name, "js-string", 9)) {
+        options->has_twice |= options->wants_strings;
+        options->wants_strings = true;
+    }
+    JS_FreeCString(ctx, name);
+    return 0;
 }
 
-static WasmModule *wasm_compile_value(JSContext *ctx, JSValueConst value)
+/// Reads the options of `function`, which are its argument number `place`. A list `builtins` that is no object asks for nothing, as in the stock
+/// `bun`.
+static int wasm_read_options(JSContext *ctx, JSValueConst value, const char *place, const char *function, WasmOptions *options)
 {
-    WasmModule *module;
-    WasmBytes bytes;
+    char text[100];
+    JSValue constants, builtins;
+    int status;
 
-    if (wasm_get_bytes(ctx, value, &bytes))
-        return NULL;
-    module = wasm_compile_bytes(ctx, bytes.data, bytes.size);
-    js_free(ctx, bytes.copy);
-    return module;
+    *options = (WasmOptions){ 0 };
+    if (JS_IsUndefined(value))
+        return 0;
+    if (!JS_IsObject(value)) {
+        snprintf(text, sizeof(text), "%s argument to WebAssembly.%s must be undefined or an Object", place, function);
+        js_throw_evaluating(ctx, text);
+        return -1;
+    }
+    constants = JS_GetPropertyStr(ctx, value, "importedStringConstants");
+    if (JS_IsException(constants))
+        return -1;
+    if (!JS_IsUndefined(constants)) {
+        options->constants = JS_IsString(constants) ? JS_ToCStringLen(ctx, &options->size, constants) : NULL;
+        options->is_own = options->constants != NULL;
+        if (!options->constants && !JS_HasException(ctx))
+            JS_ThrowTypeError(ctx, "importedStringConstants option value must be a string");
+        JS_FreeValue(ctx, constants);
+        if (!options->constants)
+            return -1;
+    }
+    builtins = JS_GetPropertyStr(ctx, value, "builtins");
+    status = JS_IsException(builtins) ? -1 : JS_IsObject(builtins) ? wasm_iterate(ctx, builtins, wasm_read_builtin, options) : 0;
+    if (!status && options->has_others) {
+        JS_ThrowTypeError(ctx, "builtins list option values must be strings");
+        status = -1;
+    }
+    JS_FreeValue(ctx, builtins);
+    if (status)
+        wasm_free_options(ctx, options);
+    return status;
 }
 
-static JSValue wasm_text(JSContext *ctx, const WasmModule *module, WasmText text)
+/// Whether an import of the functions on strings has the type that it should have. Those that give a string that is never null have a type that no
+/// module here can write.
+static bool wasm_is_string_function(const WasmModule *module, const WasmImport *import)
 {
-    return JS_NewStringLen(ctx, (const char *)WASM_LIST(module, bytes, uint8_t) + text.at, text.size);
+    static const struct { const char *name; const char *types; } functions[] = {
+        { "test", "\x01\x01\x6f\x7f" }, { "length", "\x01\x01\x6f\x7f" }, { "equals", "\x02\x01\x6f\x6f\x7f" }, { "compare", "\x02\x01\x6f\x6f\x7f" },
+        { "charCodeAt", "\x02\x01\x6f\x7f\x7f" }, { "codePointAt", "\x02\x01\x6f\x7f\x7f" },
+        { "cast", "" }, { "concat", "" }, { "substring", "" }, { "fromCharCode", "" }, { "fromCodePoint", "" }, { "fromCharCodeArray", "" }, { "intoCharCodeArray", "" },
+    };
+    const uint8_t *bytes = WASM_LIST(module, bytes, uint8_t);
+
+    for (size_t i = 0; i < countof(functions); i++) {
+        const char *types = functions[i].types;
+        const WasmFuncType *type;
+        if (strlen(functions[i].name) != import->name.size || memcmp(functions[i].name, bytes + import->name.at, import->name.size))
+            continue;
+        if (import->kind != WASM_FUNC || !*types)
+            return false;
+        type = &WASM_LIST(module, types, WasmFuncType)[WASM_LIST(module, funcs, WasmFuncDef)[import->index].type];
+        return type->params == types[0] && type->results == types[1] && !memcmp(WASM_LIST(module, type_bytes, uint8_t) + type->at, types + 2, types[0] + types[1]);
+    }
+    return true;
 }
 
 static int wasm_length(WasmText text)
@@ -604,8 +691,97 @@ static int wasm_length(WasmText text)
 /// The names of an import, for a message.
 #define WASM_NAMES(import) wasm_length((import)->module), (const char *)bytes + (import)->module.at, wasm_length((import)->name), (const char *)bytes + (import)->name.at
 
-/// Reads the value of a constant expression, which the decoder has validated.
-static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSValue *value)
+static bool wasm_is_named(const uint8_t *bytes, WasmText text, const char *name, size_t size)
+{
+    return text.size == size && !memcmp(bytes + text.at, name, size);
+}
+
+/// Applies the options to a module that nobody else has yet. False with the reason in `error`.
+static bool wasm_apply_options(WasmModule *module, const WasmOptions *options, char *error, size_t room)
+{
+    const uint8_t *bytes = WASM_LIST(module, bytes, uint8_t);
+    WasmImport *imports = (WasmImport *)WASM_LIST(module, imports, WasmImport);
+
+    if (options->has_twice) {
+        snprintf(error, room, "the list of builtin set names contains duplicates");
+        return false;
+    }
+    for (uint32_t i = 0; i < module->imports.count; i++) {
+        WasmImport *import = &imports[i];
+        if (options->constants && wasm_is_named(bytes, import->module, options->constants, options->size)) {
+            const WasmGlobalDef *global = import->kind == WASM_GLOBAL ? &WASM_LIST(module, globals, WasmGlobalDef)[import->index] : NULL;
+            if (!global || global->type != WASM_EXTERNREF || global->is_mutable) {
+                snprintf(error, room, global ? "imported string constant %.*s:%.*s is not an immutable external reference" : "imported string constant %.*s:%.*s is not a global", WASM_NAMES(import));
+                return false;
+            }
+            import->is_constant = true;
+        } else if (options->wants_strings && wasm_is_named(bytes, import->module, "wasm:js-string", 14) && !wasm_is_string_function(module, import)) {
+            snprintf(error, room, "builtin import %.*s:%.*s has an unexpected signature", WASM_NAMES(import));
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Like wasm_compile(), with options.
+static WasmModule *wasm_compile_with(JSContext *ctx, const uint8_t *bytes, size_t size, const WasmOptions *options, char *error, size_t room)
+{
+    WasmModule *module = wasm_compile(ctx, bytes, size, error, room);
+
+    if (module && !wasm_apply_options(module, options, error, room)) {
+        wasm_free_module(ctx->rt, module);
+        module = NULL;
+    }
+    return module;
+}
+
+static WasmModule *wasm_compile_bytes(JSContext *ctx, const uint8_t *bytes, size_t size, const WasmOptions *options)
+{
+    char error[512];
+    WasmModule *module = wasm_compile_with(ctx, bytes, size, options, error, sizeof(error));
+
+    if (!module) {
+        if (*error)
+            wasm_throw(ctx, JS_CLASS_WASM_COMPILE_ERROR, true, "%s", error);
+        else if (!JS_HasException(ctx))
+            JS_ThrowOutOfMemory(ctx);
+    }
+    return module;
+}
+
+static WasmModule *wasm_compile_value(JSContext *ctx, JSValueConst value, const WasmOptions *options)
+{
+    WasmModule *module;
+    WasmBytes bytes;
+
+    if (wasm_get_bytes(ctx, value, &bytes))
+        return NULL;
+    module = wasm_compile_bytes(ctx, bytes.data, bytes.size, options);
+    js_free(ctx, bytes.copy);
+    return module;
+}
+
+/// `new Module(bytes, options)` and `compile(bytes, options)`. The bytes are looked at first and taken after the options were read, which can run a
+/// script.
+static WasmModule *wasm_compile_arguments(JSContext *ctx, int argc, JSValueConst *argv, const char *function)
+{
+    WasmOptions options;
+    WasmModule *module;
+
+    if (wasm_check_bytes(ctx, argv[0]) || wasm_read_options(ctx, argc > 1 ? argv[1] : JS_UNDEFINED, "second", function, &options))
+        return NULL;
+    module = wasm_compile_value(ctx, argv[0], &options);
+    wasm_free_options(ctx, &options);
+    return module;
+}
+
+static JSValue wasm_text(JSContext *ctx, const WasmModule *module, WasmText text)
+{
+    return JS_NewStringLen(ctx, (const char *)WASM_LIST(module, bytes, uint8_t) + text.at, text.size);
+}
+
+/// Reads the value of a constant expression, which the decoder has validated: a number in `bits`, two for a vector, or a reference.
+static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t bits[2], JSValue *value)
 {
     const WasmModule *module = in->module;
     WasmParser reader = { .ctx = in->ctx, .start = WASM_LIST(module, bytes, uint8_t) };
@@ -617,7 +793,7 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
     reader.at = reader.start + place;
     reader.end = reader.start + module->bytes.count;
     *value = JS_NULL;
-    few[0] = 0;
+    few[0] = few[1] = 0;
     while (!wasm_read_byte(&reader, &op) && op != 0x0b) {
         if (height == countof(few) && stack == few) {
             stack = js_malloc(in->ctx, sizeof(*stack) * ((size_t)module->constant_depth + 1));
@@ -633,7 +809,9 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
             if (wasm_is_reference(def->type))
                 *value = js_dup(cell->u.value);
             else
-                stack[height] = cell ? cell->u.bits : in->globals[index];
+                stack[height] = cell ? cell->u.number.bits : in->globals[index];
+            if (def->type == WASM_V128)
+                stack[height + 1] = cell->u.number.high;
             height++;
             break;
         case 0x41:
@@ -649,6 +827,12 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
             break;
         case 0x44:
             wasm_read_fixed(&reader, 8, &stack[height++]);
+            break;
+        case 0xfd:
+            wasm_read_u32(&reader, &index);
+            wasm_read_fixed(&reader, 8, &stack[height]);
+            wasm_read_fixed(&reader, 8, &stack[height + 1]);
+            height++;
             break;
         case 0xd0:
             wasm_read_byte(&reader, &op);
@@ -666,7 +850,8 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
         }
         }
     }
-    *bits = stack[0];
+    bits[0] = stack[0];
+    bits[1] = stack[1];
     if (stack != few)
         js_free(in->ctx, stack);
     return JS_IsException(*value) ? -1 : 0;
@@ -760,12 +945,16 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
             else if (global->is_mutable != def->is_mutable)
                 wants = "a same mutability";
             else if (!def->cell) {
-                in->globals[import->index] = global->u.bits;
+                in->globals[import->index] = global->u.number.bits;
                 return 0;
             }
             object = js_dup(value);
         } else {
             object = JS_UNDEFINED;
+            if (def->type == WASM_V128) {
+                wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "imported global %.*s:%.*s cannot be v128", WASM_NAMES(import));
+                return -1;
+            }
             if (def->is_mutable)
                 wants = "a WebAssembly.Global object since it is mutable";
             else if (def->type == WASM_I64 && !JS_IsBigInt(value))
@@ -807,9 +996,20 @@ static int wasm_link_imports(WasmInstance *in, JSValueConst imports)
 
     for (uint32_t i = 0; i < module->imports.count; i++) {
         const WasmImport *import = &WASM_LIST(module, imports, WasmImport)[i];
-        JSAtom name = JS_NewAtomLen(ctx, (const char *)bytes + import->module.at, import->module.size);
+        JSAtom name;
         JSValue value;
         int status;
+        if (import->is_constant) {
+            value = wasm_text(ctx, module, import->name);
+            status = JS_IsException(value) ? -1 : wasm_link_import(in, import, value);
+            JS_FreeValue(ctx, value);
+            if (status || js_poll_interrupts(ctx))
+                return -1;
+            continue;
+        }
+        if (js_poll_interrupts(ctx))
+            return -1;
+        name = JS_NewAtomLen(ctx, (const char *)bytes + import->module.at, import->module.size);
         if (name == JS_ATOM_NULL)
             return -1;
         value = JS_GetProperty(ctx, imports, name);
@@ -847,12 +1047,13 @@ static int wasm_fill_instance(WasmInstance *in)
 {
     JSContext *ctx = in->ctx;
     const WasmModule *module = in->module;
-    uint64_t bits;
+    uint64_t bits[2], entries = 0;
     JSValue value;
 
     for (uint32_t i = module->imported_tables; i < module->tables.count; i++) {
         const WasmTableDef *def = &WASM_LIST(module, tables, WasmTableDef)[i];
-        if (def->limits.initial > WASM_MOST_ENTRIES) {
+        entries += def->limits.initial;
+        if (entries > WASM_MOST_ENTRIES) {
             wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "couldn't create Table");
             return -1;
         }
@@ -871,17 +1072,19 @@ static int wasm_fill_instance(WasmInstance *in)
     }
     for (uint32_t i = module->imported_globals; i < module->globals.count; i++) {
         const WasmGlobalDef *def = &WASM_LIST(module, globals, WasmGlobalDef)[i];
-        if (wasm_evaluate(in, def->init, &bits, &value))
+        if (js_poll_interrupts(ctx) || wasm_evaluate(in, def->init, bits, &value))
             return -1;
         if (!def->cell) {
-            in->globals[i] = bits;
+            in->globals[i] = bits[0];
             continue;
         }
-        value = wasm_new_global(ctx, JS_UNDEFINED, def->type, def->is_mutable, bits, value);
+        value = wasm_new_global(ctx, JS_UNDEFINED, def->type, def->is_mutable, bits[0], value);
         if (JS_IsException(value))
             return -1;
         in->held[1 + module->tables.count + in->cells++] = value;
         in->globals[i] = (uintptr_t)JS_VALUE_GET_OBJ(value)->u.opaque;
+        if (def->type == WASM_V128)
+            ((WasmGlobal *)(uintptr_t)in->globals[i])->u.number.high = bits[1];
     }
     for (uint32_t i = 0; i < module->elements.count; i++) {
         const WasmElements *elements = &WASM_LIST(module, elements, WasmElements)[i];
@@ -889,13 +1092,14 @@ static int wasm_fill_instance(WasmInstance *in)
             continue;
         if (elements->mode == WASM_ACTIVE) {
             WasmTable *table = in->tables[elements->table];
-            if (wasm_evaluate(in, elements->offset, &bits, &value))
+            if (wasm_evaluate(in, elements->offset, bits, &value))
                 return -1;
-            if (!wasm_fits(bits, elements->count, table->count)) {
+            if (!wasm_fits(bits[0], elements->count, table->count)) {
                 wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Element is trying to set an out of bounds table index");
                 return -1;
             }
-            wasm_write_elements(in, table, bits, elements, 0, elements->count);
+            if (wasm_write_elements(in, table, bits[0], elements, 0, elements->count))
+                return -1;
         }
         in->dropped[i] = 1;
     }
@@ -903,14 +1107,15 @@ static int wasm_fill_instance(WasmInstance *in)
         const WasmData *data = &WASM_LIST(module, datas, WasmData)[i];
         if (data->mode == WASM_PASSIVE)
             continue;
-        if (wasm_evaluate(in, data->offset, &bits, &value))
+        if (wasm_evaluate(in, data->offset, bits, &value))
             return -1;
-        if (!wasm_fits(bits, data->bytes.size, in->memory->size)) {
+        if (!wasm_fits(bits[0], data->bytes.size, in->memory->size)) {
             wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Invalid data segment initialization: segment of %u bytes memory of %llu bytes, at offset %u, segment writes outside of memory",
-                       data->bytes.size, (unsigned long long)in->memory->size, (uint32_t)bits);
+                       data->bytes.size, (unsigned long long)in->memory->size, (uint32_t)bits[0]);
             return -1;
         }
-        wasm_write_data(in, bits, i, 0, data->bytes.size);
+        if (wasm_write_data(in, bits[0], i, 0, data->bytes.size))
+            return -1;
         in->dropped[module->elements.count + i] = 1;
     }
     if (module->start != WASM_NONE) {
@@ -935,6 +1140,10 @@ static JSValue wasm_make_exports(WasmInstance *in)
         int status = -1;
         if (name == JS_ATOM_NULL)
             goto fail;
+        if (js_poll_interrupts(ctx)) {
+            JS_FreeAtom(ctx, name);
+            goto fail;
+        }
         switch (export->kind) {
         case WASM_FUNC:
             value = wasm_function_object(wasm_func_of(in, export->index));
@@ -946,9 +1155,7 @@ static JSValue wasm_make_exports(WasmInstance *in)
             value = js_dup(in->held[0]);
             break;
         case WASM_GLOBAL:
-            for (uint32_t j = 1 + module->tables.count; j < in->held_count && JS_IsException(value); j++)
-                if (wasm_opaque(in->held[j], JS_CLASS_WASM_GLOBAL) == (void *)(uintptr_t)in->globals[export->index])
-                    value = js_dup(in->held[j]);
+            value = js_dup(JS_MKPTR(JS_TAG_OBJECT, ((const WasmGlobal *)(uintptr_t)in->globals[export->index])->object));
             break;
         }
         if (!JS_IsException(value))
@@ -1051,7 +1258,7 @@ static JSValue wasm_finish(JSContext *ctx, JSValueConst new_target, JSValueConst
 
 static JSValue js_wasm_module_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
 {
-    WasmModule *module = wasm_may_compile(ctx) ? wasm_compile_value(ctx, argv[0]) : NULL;
+    WasmModule *module = wasm_may_compile(ctx) ? wasm_compile_arguments(ctx, argc, argv, "Module") : NULL;
     return module ? wasm_new_module_object(ctx, new_target, module) : JS_EXCEPTION;
 }
 
@@ -1090,11 +1297,12 @@ static int wasm_define(JSContext *ctx, JSValueConst object, const char *name, JS
 
 enum { WASM_ASKS_EXPORTS, WASM_ASKS_IMPORTS, WASM_ASKS_CUSTOM };
 
-/// `Module.exports()`, `imports()` and `customSections()`.
+/// `Module.exports()`, `imports()` and `customSections()`. The host can share the module whenever a script or the host itself runs, and that moves it if
+/// nobody but its object uses it. So its address is read again after the name was turned into a string, and while the list is made there is a use more.
 static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic)
 {
     static const char *const names[] = { "exports", "imports", "customSections" }, *const kinds[] = { "function", "table", "memory", "global" };
-    const WasmModule *module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
+    WasmModule *module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     const char *name = NULL;
     size_t name_size = 0;
     uint32_t count, at = 0;
@@ -1108,19 +1316,29 @@ static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int 
         name = JS_ToCStringLen(ctx, &name_size, argv[1]);
         if (!name)
             return JS_EXCEPTION;
+        module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     }
+    wasm_use_module(module);
     list = JS_NewArray(ctx);
     count = magic == WASM_ASKS_EXPORTS ? module->exports.count : magic == WASM_ASKS_IMPORTS ? module->imports.count : module->customs.count;
     for (uint32_t i = 0; i < count && !JS_IsException(list); i++) {
         JSValue item;
+        if (js_poll_interrupts(ctx)) {
+            JS_FreeValue(ctx, list);
+            list = JS_EXCEPTION;
+            break;
+        }
         if (magic == WASM_ASKS_CUSTOM) {
             const WasmCustom *custom = &WASM_LIST(module, customs, WasmCustom)[i];
             const uint8_t *bytes = WASM_LIST(module, bytes, uint8_t);
             if (custom->name.size != name_size || memcmp(bytes + custom->name.at, name, name_size))
                 continue;
             item = JS_NewArrayBufferCopy(ctx, bytes + custom->content.at, custom->content.size);
+            wasm_charge(ctx, custom->content.size, WASM_BYTES);
         } else {
             const WasmImport *import = magic == WASM_ASKS_IMPORTS ? &WASM_LIST(module, imports, WasmImport)[i] : NULL;
+            if (import && import->is_constant)
+                continue;
             const WasmExport *export = import ? NULL : &WASM_LIST(module, exports, WasmExport)[i];
             item = JS_NewObject(ctx);
             if (!JS_IsException(item)
@@ -1137,6 +1355,7 @@ static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int 
         }
     }
     JS_FreeCString(ctx, name);
+    wasm_free_module(ctx->rt, module);
     return list;
 }
 
@@ -1212,6 +1431,7 @@ static JSValue js_wasm_memory_grow(JSContext *ctx, JSValueConst this_value, int 
     if (!memory || wasm_to_u32(ctx, argv[0], &pages))
         return JS_EXCEPTION;
     old = wasm_grow_memory(ctx, memory, pages);
+    wasm_charge(ctx, memory->size, WASM_BYTES);
     if (old >= 0)
         return js_int32(old);
     if (memory->size / WASM_PAGE + pages > WASM_MOST_DECLARED_PAGES)
@@ -1313,6 +1533,7 @@ static JSValue js_wasm_table_grow(JSContext *ctx, JSValueConst this_value, int a
     if (!table || wasm_to_u32(ctx, argv[0], &more) || wasm_func_argument(ctx, table, argc, argv, 1, &func))
         return JS_EXCEPTION;
     old = wasm_grow_table(ctx->rt, table, more, func, argc > 1 ? argv[1] : JS_UNDEFINED);
+    wasm_charge(ctx, more, WASM_ENTRIES);
     if (old < 0)
         return JS_ThrowRangeError(ctx, "WebAssembly.Table.prototype.grow could not grow the table");
     return js_uint32(old);
@@ -1404,7 +1625,9 @@ static JSValue js_wasm_global_value(JSContext *ctx, JSValueConst this_value)
 
     if (!global)
         return JS_EXCEPTION;
-    return wasm_is_reference(global->type) ? js_dup(global->u.value) : wasm_number(ctx, global->type, global->u.bits);
+    if (global->type == WASM_V128)
+        return JS_ThrowTypeError(ctx, "Cannot get value of v128 global");
+    return wasm_is_reference(global->type) ? js_dup(global->u.value) : wasm_number(ctx, global->type, global->u.number.bits);
 }
 
 static JSValue js_wasm_global_value_of(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -1421,6 +1644,8 @@ static JSValue js_wasm_global_set_value(JSContext *ctx, JSValueConst this_value,
         return JS_EXCEPTION;
     if (!global->is_mutable)
         return JS_ThrowTypeError(ctx, "WebAssembly.Global.prototype.value attempts to modify immutable global value");
+    if (global->type == WASM_V128)
+        return JS_ThrowTypeError(ctx, "Cannot set value of v128 global");
     if (wasm_global_from_js(ctx, global->type, value, &bits))
         return JS_EXCEPTION;
     if (wasm_is_reference(global->type)) {
@@ -1428,7 +1653,7 @@ static JSValue js_wasm_global_set_value(JSContext *ctx, JSValueConst this_value,
         global->u.value = js_dup(value);
         JS_FreeValue(ctx, old);
     } else {
-        global->u.bits = bits;
+        global->u.number.bits = bits;
     }
     return JS_UNDEFINED;
 }
@@ -1436,15 +1661,21 @@ static JSValue js_wasm_global_set_value(JSContext *ctx, JSValueConst this_value,
 static JSValue js_wasm_validate(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     WasmModule *module;
+    WasmOptions options;
     WasmBytes bytes;
-    char error[256];
+    char error[512];
 
-    if (wasm_get_bytes(ctx, argv[0], &bytes))
+    if (wasm_check_bytes(ctx, argv[0]) || wasm_read_options(ctx, argc > 1 ? argv[1] : JS_UNDEFINED, "second", "validate", &options))
         return JS_EXCEPTION;
-    module = wasm_compile(ctx, bytes.data, bytes.size, error, sizeof(error));
+    if (wasm_get_bytes(ctx, argv[0], &bytes)) {
+        wasm_free_options(ctx, &options);
+        return JS_EXCEPTION;
+    }
+    module = wasm_compile_with(ctx, bytes.data, bytes.size, &options, error, sizeof(error));
     js_free(ctx, bytes.copy);
+    wasm_free_options(ctx, &options);
     if (!module && !*error)
-        return JS_ThrowOutOfMemory(ctx);
+        return JS_HasException(ctx) ? JS_EXCEPTION : JS_ThrowOutOfMemory(ctx);
     wasm_free_module(ctx->rt, module);
     return js_bool(module != NULL);
 }
@@ -1467,7 +1698,7 @@ static JSValue wasm_promise(JSContext *ctx, JSValue value)
 
 static JSValue js_wasm_compile(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    WasmModule *module = wasm_may_compile(ctx) ? wasm_compile_value(ctx, argv[0]) : NULL;
+    WasmModule *module = wasm_may_compile(ctx) ? wasm_compile_arguments(ctx, argc, argv, "compile") : NULL;
 
     return wasm_promise(ctx, module ? wasm_new_module_object(ctx, JS_UNDEFINED, module) : JS_EXCEPTION);
 }
@@ -1510,8 +1741,9 @@ static JSValue wasm_instantiate_job(JSContext *ctx, int argc, JSValueConst *argv
 static JSValue js_wasm_instantiate(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValueConst imports = argc > 1 ? argv[1] : JS_UNDEFINED;
-    WasmModule *given = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE), *compiled;
+    WasmModule *given, *compiled;
     JSValue module = JS_UNDEFINED, store = JS_UNDEFINED, promise, functions[2];
+    WasmOptions options;
     int status;
 
     if (!wasm_may_compile(ctx))
@@ -1520,10 +1752,15 @@ static JSValue js_wasm_instantiate(JSContext *ctx, JSValueConst this_value, int 
         js_throw_evaluating(ctx, "second argument to WebAssembly.instantiate must be undefined or an Object");
         return wasm_promise(ctx, JS_EXCEPTION);
     }
+    if (wasm_read_options(ctx, argc > 2 ? argv[2] : JS_UNDEFINED, "third", "instantiate", &options))
+        return wasm_promise(ctx, JS_EXCEPTION);
+    given = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     if (given) {
         store = wasm_link(ctx, given, imports);
+        wasm_free_options(ctx, &options);
     } else {
-        compiled = wasm_compile_value(ctx, argv[0]);
+        compiled = wasm_compile_value(ctx, argv[0], &options);
+        wasm_free_options(ctx, &options);
         module = compiled ? wasm_new_module_object(ctx, JS_UNDEFINED, compiled) : JS_EXCEPTION;
     }
     if (JS_IsException(module) || JS_IsException(store))
@@ -1639,10 +1876,12 @@ static const struct { int class_id; JSClassDef def; } wasm_class_defs[] = {
     { JS_CLASS_WASM_RUNTIME_ERROR, { "RuntimeError" } },
 };
 
-/// Makes the object `WebAssembly` of a realm. The prototypes stay with the realm, whatever a script does to the object.
+/// Makes the object `WebAssembly` of a realm. The prototypes stay with the realm, whatever a script does to the object. The lists of functions do not
+/// say when one of them found no memory, but then there is an exception.
 static JSValue wasm_make_namespace(JSContext *ctx)
 {
     JSCFunctionType error = { .constructor_magic = js_error_constructor };
+    bool had_exception = JS_HasException(ctx);
     JSValue namespace;
 
     for (size_t i = 0; i < countof(wasm_class_defs); i++)
@@ -1661,7 +1900,7 @@ static JSValue wasm_make_namespace(JSContext *ctx)
             || JS_DefinePropertyValueStr(ctx, namespace, class->name, constructor, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
             goto fail;
     }
-    if (JS_SetPropertyFunctionList(ctx, namespace, js_wasm_functions, countof(js_wasm_functions)))
+    if (JS_SetPropertyFunctionList(ctx, namespace, js_wasm_functions, countof(js_wasm_functions)) || (JS_HasException(ctx) && !had_exception))
         goto fail;
     ctx->has_wasm = true;
     return namespace;
@@ -1676,20 +1915,26 @@ static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *
     return wasm_make_namespace(ctx);
 }
 
-/// The classes of a realm for the host, which may ask before any script does.
+/// The classes of a realm for the host, which may ask before any script does. If the object `WebAssembly` still waits to be made it is made now. What a
+/// script has put in its place is not asked, for the host may hold the bytes of a buffer.
 static int js_load_wasm(JSContext *ctx)
 {
+    JSAtom name;
+    JSProperty *property;
+    JSShapeProperty *shape;
     JSValue namespace;
 
     if (ctx->has_wasm)
         return 0;
-    namespace = JS_GetPropertyStr(ctx, ctx->global_obj, "WebAssembly");
-    if (JS_IsException(namespace))
+    name = JS_NewAtom(ctx, "WebAssembly");
+    if (name == JS_ATOM_NULL)
         return -1;
-    JS_FreeValue(ctx, namespace);
-    if (ctx->has_wasm)
-        return 0;
-    namespace = wasm_make_namespace(ctx);
+    shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->global_obj), name);
+    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(property) == JS_AUTOINIT_ID_WASM)
+        namespace = JS_GetProperty(ctx, ctx->global_obj, name);
+    else
+        namespace = wasm_make_namespace(ctx);
+    JS_FreeAtom(ctx, name);
     JS_FreeValue(ctx, namespace);
     return JS_IsException(namespace) ? -1 : 0;
 }
@@ -1708,11 +1953,17 @@ int JS_AddIntrinsicWebAssembly(JSContext *ctx)
 
 JSValue JS_CompileWasmModule(JSContext *ctx, const uint8_t *bytes, size_t size)
 {
+    return JS_CompileWasmModule2(ctx, bytes, size, NULL);
+}
+
+JSValue JS_CompileWasmModule2(JSContext *ctx, const uint8_t *bytes, size_t size, const char *string_constants)
+{
+    WasmOptions options = { .constants = string_constants, .size = string_constants ? strlen(string_constants) : 0, .wants_strings = string_constants != NULL };
     WasmModule *module;
 
     if (js_load_wasm(ctx))
         return JS_EXCEPTION;
-    module = wasm_compile_bytes(ctx, bytes, size);
+    module = wasm_compile_bytes(ctx, bytes, size, &options);
     return module ? wasm_new_module_object(ctx, JS_UNDEFINED, module) : JS_EXCEPTION;
 }
 

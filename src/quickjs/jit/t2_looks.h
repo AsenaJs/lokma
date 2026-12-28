@@ -972,7 +972,7 @@ static uint64_t t2_fast_hits;
 /// A debug build stops where something has changed that an answer rests on and nobody has told it, whether the answer is another one or not.
 static void t2_check_notes(const T2Fast *e)
 {
-    t2_fast_hits++;
+    __atomic_fetch_add(&t2_fast_hits, 1, __ATOMIC_RELAXED);
     if (!t2_is_still_true(e->whole)) {
         fprintf(stderr, "JIT: something has changed that an answer rests on, and nobody has told it\n");
         abort();

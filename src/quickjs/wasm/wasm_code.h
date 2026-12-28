@@ -9,8 +9,10 @@ typedef struct WasmBuffer {
     uint32_t room;
 } WasmBuffer;
 
+/// `at` is its first slot among those of the operand stack. `value` is a constant, or the first slot of a variable.
 typedef struct WasmOperand {
     uint64_t value;
+    uint32_t at;
     uint8_t type;
     uint8_t kind;
 } WasmOperand;
@@ -22,6 +24,8 @@ typedef struct WasmBlock {
     uint32_t param_count;
     uint32_t result_count;
     uint32_t height;
+    /// The slots below the block.
+    uint32_t top;
     /// The jumps that lead behind the block, and the one that leads to its `else`: places in WasmParser.patches, counted from 1.
     uint32_t patches;
     uint32_t to_else;
@@ -55,6 +59,9 @@ typedef struct WasmParser {
     const char *error;
     uint32_t error_at;
     bool no_memory;
+    /// The host wants the script to stop, and there is an exception. `work` counts what was done since it was asked.
+    bool is_stopped;
+    uint32_t work;
     WasmModule head;
 #define X(name, type) WasmBuffer name;
     WASM_LISTS(X)
@@ -76,8 +83,12 @@ typedef struct WasmParser {
     WasmBuffer blocks;
     WasmBuffer patches;
     WasmBuffer locals;
+    /// The first slot of each variable.
+    WasmBuffer places;
     uint32_t base;
+    /// The number of operands, their slots, and the most slots that there have been.
     uint32_t height;
+    uint32_t top;
     uint32_t highest;
     /// So many operands at the bottom are known to be at home.
     uint32_t settled;
@@ -103,11 +114,27 @@ static int wasm_fail(WasmParser *p, const char *text)
     return -1;
 }
 
-/// Room for `count` more items at the end of a list. NULL without memory.
+/// Counts `units` of work, each a few nanoseconds, and asks from time to time whether to go on. A module may be large, and a few bytes of it can name
+/// a type with a thousand values.
+static int wasm_work(WasmParser *p, uint32_t units)
+{
+    p->work += units;
+    if (likely(p->work < 1 << 16))
+        return 0;
+    p->work = 0;
+    if (!__js_poll_interrupts(p->ctx))
+        return 0;
+    p->is_stopped = true;
+    return wasm_fail(p, "stopped");
+}
+
+/// Room for `count` more items at the end of a list. NULL without memory, or if the host wants a stop.
 static void *wasm_add_items(WasmParser *p, WasmBuffer *buffer, size_t size, uint32_t count)
 {
     void *items;
 
+    if (unlikely(wasm_work(p, count)))
+        return NULL;
     if (unlikely(count > buffer->room - buffer->count)) {
         uint64_t room = (uint64_t)buffer->count + count;
         if (room < (uint64_t)buffer->room + buffer->room / 2)
@@ -245,6 +272,7 @@ static int wasm_read_name(WasmParser *p, WasmText *name)
     TRY(wasm_read_u32(p, &name->size));
     if (name->size > (size_t)(p->end - p->at))
         return wasm_fail(p, "unexpected end");
+    TRY(wasm_work(p, name->size / 4));
     if (!wasm_is_utf8(p->at, p->at + name->size))
         return wasm_fail(p, "a name that is not UTF-8");
     name->at = wasm_kept_place(p);
@@ -259,7 +287,15 @@ static bool wasm_is_reference(uint8_t type)
 
 static bool wasm_is_value_type(uint8_t type)
 {
-    return (type >= WASM_F64 && type <= WASM_I32) || wasm_is_reference(type);
+    return (type >= WASM_V128 && type <= WASM_I32) || wasm_is_reference(type);
+}
+
+static uint32_t wasm_width_of(const uint8_t *types, uint32_t count)
+{
+    uint32_t width = 0;
+    for (uint32_t i = 0; i < count; i++)
+        width += wasm_width(types[i]);
+    return width;
 }
 
 static int wasm_read_type(WasmParser *p, uint8_t *type)
@@ -267,7 +303,7 @@ static int wasm_read_type(WasmParser *p, uint8_t *type)
     TRY(wasm_read_byte(p, type));
     if (!wasm_is_value_type(*type)) {
         p->at--;
-        return wasm_fail(p, *type == 0x7b ? "SIMD is not supported" : "a type that is not supported");
+        return wasm_fail(p, "a type that is not supported");
     }
     p->head.has_values |= *type == WASM_EXTERNREF;
     return 0;
@@ -366,6 +402,14 @@ static int wasm_read_constant(WasmParser *p, uint8_t type, uint32_t *place)
                 return wasm_fail(p, "a constant expression of another type");
             height -= 2;
             break;
+        case 0xfd:
+            TRY(wasm_read_u32(p, &index));
+            if (index != 12)
+                return wasm_fail(p, "an instruction that is not constant");
+            TRY(wasm_read_fixed(p, 8, &bits));
+            TRY(wasm_read_fixed(p, 8, &bits));
+            gives = WASM_V128;
+            break;
         case 0xd0:
             TRY(wasm_read_reference_type(p, &gives));
             break;
@@ -386,9 +430,16 @@ static int wasm_read_constant(WasmParser *p, uint8_t type, uint32_t *place)
     }
 }
 
-static uint32_t wasm_home(const WasmParser *p, uint32_t position)
+/// The slot of its own that an operand has, whether its value is there or not.
+static uint32_t wasm_home(const WasmParser *p, const WasmOperand *operand)
 {
-    return p->base + position;
+    return p->base + operand->at;
+}
+
+/// The slot of the operand that is pushed next.
+static uint32_t wasm_top(const WasmParser *p)
+{
+    return p->base + p->top;
 }
 
 static uint64_t wasm_word(uint32_t op, uint32_t a, uint32_t b, uint32_t d)
@@ -423,20 +474,20 @@ static int wasm_emit_constant(WasmParser *p, uint32_t slot, uint64_t value)
     return wasm_emit(p, value);
 }
 
-/// Writes an operand into a slot.
-static int wasm_emit_move(WasmParser *p, const WasmOperand *operand, uint32_t position, uint32_t slot)
+/// Writes an operand into a slot. A constant of 128 bits is no operand of its own: it has been written where it was named.
+static int wasm_emit_move(WasmParser *p, const WasmOperand *operand, uint32_t slot)
 {
-    uint32_t from = operand->kind == WASM_LOCAL ? operand->value : wasm_home(p, position);
+    uint32_t from = operand->kind == WASM_LOCAL ? operand->value : wasm_home(p, operand);
 
     if (operand->kind == WASM_CONST)
         return wasm_emit_constant(p, slot, operand->value);
-    return from == slot ? 0 : wasm_emit(p, wasm_word(WASM_OP_move, from, 0, slot));
+    return from == slot ? 0 : wasm_emit(p, wasm_word(operand->type == WASM_V128 ? WASM_OP_move128 : WASM_OP_move, from, 0, slot));
 }
 
 /// The slot in which an operation finds an operand.
-static int wasm_slot(WasmParser *p, const WasmOperand *operand, uint32_t position, uint32_t *slot)
+static int wasm_slot(WasmParser *p, const WasmOperand *operand, uint32_t *slot)
 {
-    *slot = operand->kind == WASM_LOCAL ? operand->value : wasm_home(p, position);
+    *slot = operand->kind == WASM_LOCAL ? operand->value : wasm_home(p, operand);
     return operand->kind == WASM_CONST ? wasm_emit_constant(p, *slot, operand->value) : 0;
 }
 
@@ -447,7 +498,7 @@ static int wasm_settle(WasmParser *p, uint32_t position)
 
     if (operand->kind == WASM_HOME)
         return 0;
-    TRY(wasm_emit_move(p, operand, position, wasm_home(p, position)));
+    TRY(wasm_emit_move(p, operand, wasm_home(p, operand)));
     operand->kind = WASM_HOME;
     return 0;
 }
@@ -465,11 +516,13 @@ static int wasm_push_operand(WasmParser *p, uint8_t type, uint8_t kind, uint64_t
 {
     if (p->height == p->operands.count)
         TRY(!WASM_ADD(p, operands, WasmOperand));
-    WASM_ITEMS(p, operands, WasmOperand)[p->height] = (WasmOperand){ .value = value, .type = type, .kind = kind };
+    WASM_ITEMS(p, operands, WasmOperand)[p->height] = (WasmOperand){ .value = value, .at = p->top, .type = type, .kind = kind };
     if (kind == WASM_HOME && p->settled == p->height)
         p->settled++;
-    if (++p->height > p->highest) {
-        p->highest = p->height;
+    p->height++;
+    p->top += wasm_width(type);
+    if (p->top > p->highest) {
+        p->highest = p->top;
         if (p->base + p->highest > UINT16_MAX)
             return wasm_fail(p, "a function with too many variables and operands");
     }
@@ -483,6 +536,7 @@ static int wasm_push(WasmParser *p, uint8_t type)
 
 static int wasm_push_all(WasmParser *p, const uint8_t *types, uint32_t count)
 {
+    TRY(wasm_work(p, count));
     for (uint32_t i = 0; i < count; i++)
         TRY(wasm_push(p, types[i]));
     return 0;
@@ -498,10 +552,11 @@ static int wasm_pop(WasmParser *p, uint8_t type, WasmOperand *operand)
     if (p->height == wasm_block(p, 0)->height) {
         if (!wasm_block(p, 0)->is_open)
             return wasm_fail(p, "an operand is missing");
-        *operand = (WasmOperand){ .type = type };
+        *operand = (WasmOperand){ .at = p->top, .type = type };
         return 0;
     }
     *operand = WASM_ITEMS(p, operands, WasmOperand)[--p->height];
+    p->top = operand->at;
     if (p->settled > p->height)
         p->settled = p->height;
     if (operand->type != type && operand->type != WASM_ANY && type != WASM_ANY)
@@ -515,19 +570,20 @@ static int wasm_pop_all(WasmParser *p, const uint8_t *types, uint32_t count, uin
     uint32_t block_height = wasm_block(p, 0)->height, first;
     WasmOperand operand;
 
+    TRY(wasm_work(p, count));
     first = p->height - block_height >= count ? p->height - count : block_height;
     for (uint32_t i = first; i < p->height; i++)
         TRY(wasm_settle(p, i));
     for (uint32_t i = count; i-- > 0;)
         TRY(wasm_pop(p, types[i], &operand));
-    *slot = wasm_home(p, p->height);
+    *slot = wasm_top(p);
     return 0;
 }
 
 /// An operation whose result becomes the operand on top. Another target can be given to it later.
 static int wasm_emit_value(WasmParser *p, uint32_t op, uint32_t a, uint32_t b, uint8_t type)
 {
-    TRY(wasm_emit(p, wasm_word(op, a, b, wasm_home(p, p->height))));
+    TRY(wasm_emit(p, wasm_word(op, a, b, wasm_top(p))));
     p->last = p->is_dead ? WASM_NONE : p->code.count - 1;
     p->last_shift = 48;
     return wasm_push(p, type);
@@ -535,21 +591,21 @@ static int wasm_emit_value(WasmParser *p, uint32_t op, uint32_t a, uint32_t b, u
 
 static int wasm_emit_value_n(WasmParser *p, uint32_t op, uint32_t n, uint8_t type)
 {
-    TRY(wasm_emit(p, wasm_word_n(op, wasm_home(p, p->height), n)));
+    TRY(wasm_emit(p, wasm_word_n(op, wasm_top(p), n)));
     p->last = p->is_dead ? WASM_NONE : p->code.count - 1;
     p->last_shift = 16;
     return wasm_push(p, type);
 }
 
 /// The word that has written this operand, if it can still be changed.
-static uint64_t *wasm_maker(WasmParser *p, const WasmOperand *operand, uint32_t position)
+static uint64_t *wasm_maker(WasmParser *p, const WasmOperand *operand)
 {
     uint64_t *word;
 
     if (p->last == WASM_NONE || operand->kind != WASM_HOME)
         return NULL;
     word = &WASM_ITEMS(p, code, uint64_t)[p->last];
-    return (uint16_t)(*word >> p->last_shift) == wasm_home(p, position) ? word : NULL;
+    return (uint16_t)(*word >> p->last_shift) == wasm_home(p, operand) ? word : NULL;
 }
 
 static uint32_t wasm_op_of(uint64_t word) { return (uint16_t)word; }
@@ -624,9 +680,9 @@ static void wasm_land(WasmParser *p, uint32_t patches)
 }
 
 /// A jump that is taken if the operand is true (`when`) or false. Gives its place and the kind of its distance.
-static int wasm_emit_condition(WasmParser *p, const WasmOperand *operand, uint32_t position, bool when, uint32_t *at, uint8_t *kind)
+static int wasm_emit_condition(WasmParser *p, const WasmOperand *operand, bool when, uint32_t *at, uint8_t *kind)
 {
-    uint64_t *maker = wasm_maker(p, operand, position), word;
+    uint64_t *maker = wasm_maker(p, operand), word;
     uint32_t slot;
 
     if (maker) {
@@ -649,7 +705,7 @@ static int wasm_emit_condition(WasmParser *p, const WasmOperand *operand, uint32
             goto replace;
         }
     }
-    TRY(wasm_slot(p, operand, position, &slot));
+    TRY(wasm_slot(p, operand, &slot));
     TRY(wasm_emit(p, wasm_word_n(when ? WASM_OP_jnz : WASM_OP_jz, slot, 0)));
     *at = p->code.count - 1;
     *kind = WASM_IN_N;
@@ -672,6 +728,7 @@ static int wasm_check_top(WasmParser *p, const uint8_t *types, uint32_t count)
 {
     uint32_t have = p->height - wasm_block(p, 0)->height;
 
+    TRY(wasm_work(p, count));
     if (have < count && !wasm_block(p, 0)->is_open)
         return wasm_fail(p, "an operand is missing");
     for (uint32_t i = 0; i < count && i < have; i++) {
@@ -701,35 +758,53 @@ static bool wasm_needs_stub(const WasmParser *p, const WasmBlock *block)
 static int wasm_emit_return(WasmParser *p)
 {
     const WasmOperand *operands = WASM_ITEMS(p, operands, WasmOperand);
-    uint32_t count = wasm_block(p, p->blocks.count - 1)->result_count, record = p->base - WASM_RECORD, first = p->height - count, slot;
+    const WasmBlock *body = wasm_block(p, p->blocks.count - 1);
+    uint32_t count = body->result_count, record = p->base - WASM_RECORD, first = p->height - count, slot;
 
     if (p->is_dead)
         return 0;
     if (count == 0)
         return wasm_emit(p, wasm_word(WASM_OP_ret, record, 0, 0));
-    if (count == 1) {
-        TRY(wasm_slot(p, &operands[first], first, &slot));
+    if (count == 1 && operands[first].type != WASM_V128) {
+        TRY(wasm_slot(p, &operands[first], &slot));
         return wasm_emit(p, wasm_word(WASM_OP_ret1, record, slot, 0));
     }
     for (uint32_t i = first; i < p->height; i++)
         if (operands[i].kind != WASM_HOME)
-            TRY(wasm_emit_move(p, &operands[i], i, wasm_home(p, i)));
-    return wasm_emit(p, wasm_word(WASM_OP_retn, record, wasm_home(p, first), count));
+            TRY(wasm_emit_move(p, &operands[i], wasm_home(p, &operands[i])));
+    return wasm_emit(p, wasm_word(WASM_OP_retn, record, wasm_home(p, &operands[first]), wasm_width_of(body->results, count)));
 }
 
-/// Jumps to the label of a block and takes the values on top along. What this file knows about the operands stays as it is.
+/// Brings the values home that a jump takes along, if there are several, so that each jump moves them with one operation, however many jumps there
+/// are. This comes before the jump and before its condition: it holds on both ways.
+static int wasm_settle_values(WasmParser *p, uint32_t count)
+{
+    if (count > 1 && !p->is_dead)
+        for (uint32_t i = p->height - count; i < p->height; i++)
+            TRY(wasm_settle(p, i));
+    return 0;
+}
+
+/// Jumps to the label of a block and takes the values on top along, which are at home if there are several. What this file knows about the operands
+/// stays as it is.
 static int wasm_emit_jump(WasmParser *p, WasmBlock *block)
 {
-    uint32_t count, first;
+    const uint8_t *types;
+    uint32_t count, to;
 
     if (p->is_dead)
         return 0;
     if (block->kind == WASM_BODY)
         return wasm_emit_return(p);
-    wasm_label(block, &count);
-    first = p->height - count;
-    for (uint32_t i = 0; i < count; i++)
-        TRY(wasm_emit_move(p, &WASM_ITEMS(p, operands, WasmOperand)[first + i], first + i, wasm_home(p, block->height + i)));
+    types = wasm_label(block, &count);
+    to = p->base + block->top;
+    if (count) {
+        const WasmOperand *first = &WASM_ITEMS(p, operands, WasmOperand)[p->height - count];
+        if (count == 1)
+            TRY(wasm_emit_move(p, first, to));
+        else if (wasm_home(p, first) != to)
+            TRY(wasm_emit(p, wasm_word(WASM_OP_moves, wasm_home(p, first), to, wasm_width_of(types, count))));
+    }
     TRY(wasm_emit(p, wasm_word_n(WASM_OP_jump, 0, 0)));
     return wasm_aim(p, block, p->code.count - 1, p->code.count - 1, WASM_IN_N);
 }
@@ -741,6 +816,7 @@ static void wasm_bury(WasmParser *p)
 
     block->is_open = p->is_dead = true;
     p->height = block->height;
+    p->top = block->top;
     p->settled = min_uint32(p->settled, p->height);
     p->last = WASM_NONE;
 }
@@ -760,7 +836,7 @@ static int wasm_begin_block(WasmParser *p, uint8_t kind)
 {
     WasmBlock block = { .kind = kind, .is_buried = p->is_dead }, *item;
     WasmOperand condition = { 0 };
-    uint32_t slot, at = 0, condition_at = 0;
+    uint32_t slot, at = 0;
     uint8_t how = 0;
 
     if (p->at < p->end && (*p->at == 0x40 || (*p->at & 0xc0) == 0x40)) {
@@ -783,15 +859,13 @@ static int wasm_begin_block(WasmParser *p, uint8_t kind)
         block.param_count = type->params;
         block.result_count = type->results;
     }
-    if (kind == WASM_IF) {
+    if (kind == WASM_IF)
         TRY(wasm_pop(p, WASM_I32, &condition));
-        condition_at = p->height;
-    }
     TRY(wasm_check_top(p, block.params, block.param_count));
     if (p->settled < p->height)
         TRY(wasm_settle_from(p, 0));
     if (kind == WASM_IF && !p->is_dead) {
-        TRY(wasm_emit_condition(p, &condition, condition_at, false, &at, &how));
+        TRY(wasm_emit_condition(p, &condition, false, &at, &how));
         WasmPatch *patch = WASM_ADD(p, patches, WasmPatch);
         TRY(!patch);
         *patch = (WasmPatch){ .at = at, .from = at, .kind = how };
@@ -799,6 +873,7 @@ static int wasm_begin_block(WasmParser *p, uint8_t kind)
     }
     TRY(wasm_pop_all(p, block.params, block.param_count, &slot));
     block.height = p->height;
+    block.top = p->top;
     block.at = p->code.count;
     p->last = WASM_NONE;
     item = WASM_ADD(p, blocks, WasmBlock);
@@ -833,6 +908,7 @@ static int wasm_begin_else(WasmParser *p)
     block->is_open = false;
     p->is_dead = block->is_buried;
     p->height = block->height;
+    p->top = block->top;
     p->settled = min_uint32(p->settled, p->height);
     return wasm_push_all(p, block->params, block->param_count);
 }
@@ -856,6 +932,7 @@ static int wasm_end_block(WasmParser *p)
     p->blocks.count--;
     p->is_dead = block.is_buried;
     p->height = block.height;
+    p->top = block.top;
     p->settled = min_uint32(p->settled, p->height);
     return wasm_push_all(p, block.results, block.result_count);
 }
@@ -865,17 +942,17 @@ static int wasm_branch_if(WasmParser *p)
     WasmBlock *block;
     WasmOperand condition;
     const uint8_t *types;
-    uint32_t count, at = 0, position;
+    uint32_t count, at = 0;
     uint8_t kind = 0;
 
     TRY(wasm_read_label(p, &block));
     TRY(wasm_pop(p, WASM_I32, &condition));
-    position = p->height;
     types = wasm_label(block, &count);
     TRY(wasm_check_top(p, types, count));
     if (!p->is_dead) {
+        TRY(wasm_settle_values(p, count));
         bool needs_stub = wasm_needs_stub(p, block);
-        TRY(wasm_emit_condition(p, &condition, position, !needs_stub, &at, &kind));
+        TRY(wasm_emit_condition(p, &condition, !needs_stub, &at, &kind));
         if (needs_stub) {
             TRY(wasm_emit_jump(p, block));
             wasm_set_distance(p, &(WasmPatch){ .at = at, .from = at, .kind = kind }, p->code.count);
@@ -893,6 +970,18 @@ static int wasm_branch_if(WasmParser *p)
     return 0;
 }
 
+/// How many values the jumps of a table take along, by its first label, or 0 if there is something wrong with it, which is found later.
+static uint32_t wasm_count_values(const WasmParser *p)
+{
+    WasmParser reader = { .ctx = p->ctx, .start = p->at, .at = p->at, .end = p->end };
+    uint32_t depth, count;
+
+    if (wasm_read_u32(&reader, &depth) || depth >= p->blocks.count)
+        return 0;
+    wasm_label(wasm_block(p, depth), &count);
+    return p->height - wasm_block(p, 0)->height >= count ? count : 0;
+}
+
 static int wasm_branch_table(WasmParser *p)
 {
     uint32_t count, slot = 0, at, arity = 0;
@@ -900,8 +989,9 @@ static int wasm_branch_table(WasmParser *p)
 
     TRY(wasm_read_count(p, WASM_MOST_BODY, &count));
     TRY(wasm_pop(p, WASM_I32, &index));
+    TRY(wasm_settle_values(p, wasm_count_values(p)));
     if (!p->is_dead)
-        TRY(wasm_slot(p, &index, p->height, &slot));
+        TRY(wasm_slot(p, &index, &slot));
     at = p->code.count;
     TRY(wasm_emit(p, wasm_word_n(WASM_OP_jump_table, slot, count)));
     for (uint32_t i = 0; i < (count + 2) / 2; i++)
@@ -940,29 +1030,28 @@ static int wasm_branch_table(WasmParser *p)
 static int wasm_write_local(WasmParser *p, uint32_t local, bool keeps)
 {
     uint8_t type = WASM_ITEMS(p, locals, uint8_t)[local];
+    uint32_t place = WASM_ITEMS(p, places, uint32_t)[local], kept;
     WasmOperand operand;
     uint64_t *maker;
-    uint32_t position, kept;
 
     TRY(wasm_pop(p, type, &operand));
-    position = p->height;
     kept = p->last;
     if (p->height - p->settled > 64) {
         TRY(wasm_settle_from(p, 0));
     } else {
         for (uint32_t i = p->settled; i < p->height; i++) {
             const WasmOperand *other = &WASM_ITEMS(p, operands, WasmOperand)[i];
-            if (other->kind == WASM_LOCAL && other->value == local)
+            if (other->kind == WASM_LOCAL && other->value == place)
                 TRY(wasm_settle(p, i));
         }
     }
-    maker = p->last == kept ? wasm_maker(p, &operand, position) : NULL;
+    maker = p->last == kept ? wasm_maker(p, &operand) : NULL;
     if (maker) {
-        *maker = (*maker & ~((uint64_t)UINT16_MAX << p->last_shift)) | (uint64_t)local << p->last_shift;
+        *maker = (*maker & ~((uint64_t)UINT16_MAX << p->last_shift)) | (uint64_t)place << p->last_shift;
         p->last = WASM_NONE;
-        operand = (WasmOperand){ .type = type, .kind = WASM_LOCAL, .value = local };
+        operand = (WasmOperand){ .type = type, .kind = WASM_LOCAL, .value = place };
     } else {
-        TRY(wasm_emit_move(p, &operand, position, local));
+        TRY(wasm_emit_move(p, &operand, place));
     }
     return keeps ? wasm_push_operand(p, type, operand.kind, operand.value) : 0;
 }
@@ -1061,38 +1150,38 @@ static int wasm_numeric(WasmParser *p, const WasmNumeric *work)
             return 0;
         }
         if (work->op == WASM_OP_eqz32) {
-            uint64_t *maker = wasm_maker(p, &left, p->height);
+            uint64_t *maker = wasm_maker(p, &left);
             if (maker && wasm_is_compare(wasm_op_of(*maker))) {
                 *maker = wasm_opposite(*maker);
                 return wasm_push(p, WASM_I32);
             }
         }
-        TRY(wasm_slot(p, &left, p->height, &a));
+        TRY(wasm_slot(p, &left, &a));
         return wasm_emit_value(p, work->op, a, 0, work->gives);
     }
     TRY(wasm_pop(p, work->takes, &right));
     TRY(wasm_pop(p, work->takes, &left));
     if (work->with_constant && wasm_is_small(&right, work->takes)) {
-        TRY(wasm_slot(p, &left, p->height, &a));
+        TRY(wasm_slot(p, &left, &a));
         return wasm_emit_value(p, work->with_constant, a, right.value, work->gives);
     }
     if (work->constant_first && wasm_is_small(&left, work->takes)) {
-        TRY(wasm_slot(p, &right, p->height + 1, &b));
+        TRY(wasm_slot(p, &right, &b));
         return wasm_emit_value(p, work->constant_first, b, left.value, work->gives);
     }
     if (right.kind == WASM_CONST && (work->op == WASM_OP_sub32 || work->op == WASM_OP_sub64)) {
         WasmOperand negative = { .kind = WASM_CONST, .value = -right.value };
         if (wasm_is_small(&negative, work->takes)) {
-            TRY(wasm_slot(p, &left, p->height, &a));
+            TRY(wasm_slot(p, &left, &a));
             return wasm_emit_value(p, work->op == WASM_OP_sub32 ? WASM_OP_add32_i : WASM_OP_add64_i, a, negative.value, work->gives);
         }
     }
     if (right.kind == WASM_CONST && (work->op == WASM_OP_rotr32 || work->op == WASM_OP_rotr64)) {
-        TRY(wasm_slot(p, &left, p->height, &a));
+        TRY(wasm_slot(p, &left, &a));
         return wasm_emit_value(p, work->op == WASM_OP_rotr32 ? WASM_OP_rotl32_i : WASM_OP_rotl64_i, a, -right.value & 63, work->gives);
     }
-    TRY(wasm_slot(p, &left, p->height, &a));
-    TRY(wasm_slot(p, &right, p->height + 1, &b));
+    TRY(wasm_slot(p, &left, &a));
+    TRY(wasm_slot(p, &right, &b));
     return wasm_emit_value(p, work->op, work->swaps ? b : a, work->swaps ? a : b, work->gives);
 }
 
@@ -1114,18 +1203,18 @@ static int wasm_read_access(WasmParser *p, uint32_t most, uint32_t *offset)
 }
 
 /// The slot of an address and the distance from it that has room in a field.
-static int wasm_address(WasmParser *p, WasmOperand *address, uint32_t position, uint32_t *offset, uint32_t *slot)
+static int wasm_address(WasmParser *p, WasmOperand *address, uint32_t *offset, uint32_t *slot)
 {
     if (address->kind == WASM_CONST) {
         address->value += *offset;
         *offset = 0;
-        return wasm_slot(p, address, position, slot);
+        return wasm_slot(p, address, slot);
     }
-    TRY(wasm_slot(p, address, position, slot));
+    TRY(wasm_slot(p, address, slot));
     if (*offset > UINT16_MAX) {
-        TRY(wasm_emit(p, wasm_word(WASM_OP_address, *slot, 0, wasm_home(p, position))));
+        TRY(wasm_emit(p, wasm_word(WASM_OP_address, *slot, 0, wasm_home(p, address))));
         TRY(wasm_emit(p, *offset));
-        *slot = wasm_home(p, position);
+        *slot = wasm_home(p, address);
         *offset = 0;
     }
     return 0;
@@ -1158,13 +1247,13 @@ static int wasm_access(WasmParser *p, uint8_t instruction)
     TRY(wasm_read_access(p, access->align, &offset));
     if (instruction < 0x36) {
         TRY(wasm_pop(p, WASM_I32, &address));
-        TRY(wasm_address(p, &address, p->height, &offset, &slot));
+        TRY(wasm_address(p, &address, &offset, &slot));
         return wasm_emit_value(p, access->op, slot, offset, access->type);
     }
     TRY(wasm_pop(p, access->type, &value));
     TRY(wasm_pop(p, WASM_I32, &address));
-    TRY(wasm_slot(p, &value, p->height + 1, &from));
-    TRY(wasm_address(p, &address, p->height, &offset, &slot));
+    TRY(wasm_slot(p, &value, &from));
+    TRY(wasm_address(p, &address, &offset, &slot));
     return wasm_emit(p, wasm_word(access->op, slot, from, offset));
 }
 
@@ -1279,7 +1368,7 @@ static int wasm_call_instruction(WasmParser *p, bool is_indirect)
             return wasm_fail(p, "a call through a table without functions");
         TRY(wasm_pop(p, WASM_I32, &index));
         if (!p->is_dead)
-            TRY(wasm_slot(p, &index, p->height, &index_slot));
+            TRY(wasm_slot(p, &index, &index_slot));
     } else {
         TRY(wasm_read_function(p, &function));
         type_index = WASM_ITEMS(p, funcs, WasmFuncDef)[function].type;
@@ -1308,10 +1397,10 @@ static int wasm_select(WasmParser *p, uint8_t type)
         if (wasm_is_reference(type) || wasm_is_reference(left.type))
             return wasm_fail(p, "a select of references needs a type");
     }
-    TRY(wasm_slot(p, &left, p->height, &a));
-    TRY(wasm_slot(p, &right, p->height + 1, &b));
-    TRY(wasm_slot(p, &condition, p->height + 2, &c));
-    TRY(wasm_emit_value(p, WASM_OP_select, a, b, type));
+    TRY(wasm_slot(p, &left, &a));
+    TRY(wasm_slot(p, &right, &b));
+    TRY(wasm_slot(p, &condition, &c));
+    TRY(wasm_emit_value(p, type == WASM_V128 ? WASM_OP_select128 : WASM_OP_select, a, b, type));
     TRY(wasm_emit(p, c));
     p->last = p->is_dead ? WASM_NONE : p->code.count - 2;
     p->last_shift = 48;
@@ -1336,10 +1425,176 @@ static int wasm_global_instruction(WasmParser *p, bool writes)
         return wasm_emit_work(p, WASM_WORK_ref_get, NULL, 0, global->type, 0, index);
     }
     if (!writes)
-        return wasm_emit_value_n(p, global->cell ? WASM_OP_cell_get : WASM_OP_global_get, index, global->type);
+        return wasm_emit_value_n(p, global->type == WASM_V128 ? WASM_OP_cell_get128 : global->cell ? WASM_OP_cell_get : WASM_OP_global_get, index, global->type);
     TRY(wasm_pop(p, global->type, &value));
-    TRY(wasm_slot(p, &value, p->height, &slot));
-    return wasm_emit(p, wasm_word_n(global->cell ? WASM_OP_cell_set : WASM_OP_global_set, slot, index));
+    TRY(wasm_slot(p, &value, &slot));
+    return wasm_emit(p, wasm_word_n(global->type == WASM_V128 ? WASM_OP_cell_set128 : global->cell ? WASM_OP_cell_set : WASM_OP_global_set, slot, index));
+}
+
+typedef enum WasmVectorKind {
+    WASM_V_NONE,
+    WASM_V_LOAD,
+    WASM_V_STORE,
+    WASM_V_CONSTANT,
+    WASM_V_SHUFFLE,
+    WASM_V_SPLAT,
+    WASM_V_EXTRACT,
+    WASM_V_REPLACE,
+    WASM_V_LOAD_LANE,
+    WASM_V_STORE_LANE,
+    WASM_V_ONE,
+    WASM_V_TWO,
+    WASM_V_SWAPPED,
+    WASM_V_THREE,
+    WASM_V_SHIFT,
+    WASM_V_TEST,
+} WasmVectorKind;
+
+/// `lanes` is the number of lanes, or what an access is aligned to at most.
+typedef struct WasmVectorRow {
+    uint16_t op;
+    uint8_t kind;
+    uint8_t type;
+    uint8_t lanes;
+} WasmVectorRow;
+
+static const WasmVectorRow wasm_vector_rows[256] = {
+#define X(number, name, kind, type, lanes) [number] = { WASM_OP_v_##name, WASM_V_##kind, type, lanes },
+    WASM_VECTORS(X)
+    WASM_VECTORS_AGAIN(X)
+#undef X
+};
+
+static int wasm_read_lane(WasmParser *p, uint32_t lanes, uint8_t *lane)
+{
+    TRY(wasm_read_byte(p, lane));
+    return *lane < lanes ? 0 : wasm_fail(p, "a lane that does not exist");
+}
+
+/// Pops `count` vectors and gives their slots.
+static int wasm_pop_vectors(WasmParser *p, uint32_t count, uint32_t *slots)
+{
+    WasmOperand operands[3];
+
+    for (uint32_t i = count; i-- > 0;)
+        TRY(wasm_pop(p, WASM_V128, &operands[i]));
+    for (uint32_t i = 0; i < count; i++)
+        TRY(wasm_slot(p, &operands[i], &slots[i]));
+    return 0;
+}
+
+/// An operation that gives a value and has one more word.
+static int wasm_emit_value_and(WasmParser *p, uint32_t op, uint32_t a, uint32_t b, uint8_t type, uint64_t more)
+{
+    uint32_t made;
+
+    TRY(wasm_emit_value(p, op, a, b, type));
+    made = p->last;
+    TRY(wasm_emit(p, more));
+    p->last = made;
+    return 0;
+}
+
+/// The instructions behind 0xfd.
+static int wasm_vector_instruction(WasmParser *p)
+{
+    WasmOperand address, value;
+    WasmVectorRow row;
+    uint32_t instruction, offset, slot, slots[3];
+    uint64_t low, high;
+    uint8_t lane;
+
+    TRY(wasm_read_u32(p, &instruction));
+    if (instruction >= countof(wasm_vector_rows))
+        return wasm_fail(p, "relaxed SIMD is not supported");
+    row = wasm_vector_rows[instruction];
+    switch (row.kind) {
+    case WASM_V_LOAD:
+        TRY(wasm_read_access(p, row.lanes, &offset));
+        TRY(wasm_pop(p, WASM_I32, &address));
+        TRY(wasm_address(p, &address, &offset, &slot));
+        return wasm_emit_value(p, row.op, slot, offset, WASM_V128);
+    case WASM_V_STORE:
+        TRY(wasm_read_access(p, row.lanes, &offset));
+        TRY(wasm_pop_vectors(p, 1, slots));
+        TRY(wasm_pop(p, WASM_I32, &address));
+        TRY(wasm_address(p, &address, &offset, &slot));
+        return wasm_emit(p, wasm_word(row.op, slot, slots[0], offset));
+    case WASM_V_CONSTANT:
+        TRY(wasm_read_fixed(p, 8, &low));
+        TRY(wasm_read_fixed(p, 8, &high));
+        TRY(wasm_emit_value_n(p, row.op, 0, WASM_V128));
+        slot = p->last;
+        TRY(wasm_emit(p, low));
+        TRY(wasm_emit(p, high));
+        p->last = slot;
+        return 0;
+    case WASM_V_SHUFFLE:
+        for (int i = 0; i < 16; i++) {
+            TRY(wasm_read_lane(p, 32, &lane));
+            if (i < 8)
+                low = (i ? low : 0) | (uint64_t)lane << 8 * i;
+            else
+                high = (i > 8 ? high : 0) | (uint64_t)lane << 8 * (i - 8);
+        }
+        TRY(wasm_pop_vectors(p, 2, slots));
+        TRY(wasm_emit_value(p, row.op, slots[0], slots[1], WASM_V128));
+        slot = p->last;
+        TRY(wasm_emit(p, low));
+        TRY(wasm_emit(p, high));
+        p->last = slot;
+        return 0;
+    case WASM_V_SPLAT:
+        TRY(wasm_pop(p, row.type, &value));
+        TRY(wasm_slot(p, &value, &slot));
+        return wasm_emit_value(p, row.op, slot, 0, WASM_V128);
+    case WASM_V_EXTRACT:
+        TRY(wasm_read_lane(p, row.lanes, &lane));
+        TRY(wasm_pop_vectors(p, 1, slots));
+        return wasm_emit_value(p, row.op, slots[0], lane, row.type);
+    case WASM_V_REPLACE:
+        TRY(wasm_read_lane(p, row.lanes, &lane));
+        TRY(wasm_pop(p, row.type, &value));
+        TRY(wasm_slot(p, &value, &slot));
+        TRY(wasm_pop_vectors(p, 1, slots));
+        return wasm_emit_value_and(p, row.op, slot, slots[0], WASM_V128, lane);
+    case WASM_V_LOAD_LANE:
+        TRY(wasm_read_access(p, row.lanes, &offset));
+        TRY(wasm_read_lane(p, 16 >> row.lanes, &lane));
+        TRY(wasm_pop_vectors(p, 1, slots));
+        TRY(wasm_pop(p, WASM_I32, &address));
+        TRY(wasm_slot(p, &address, &slot));
+        return wasm_emit_value_and(p, row.op, slot, slots[0], WASM_V128, (uint64_t)offset << 8 | lane);
+    case WASM_V_STORE_LANE:
+        TRY(wasm_read_access(p, row.lanes, &offset));
+        TRY(wasm_read_lane(p, 16 >> row.lanes, &lane));
+        TRY(wasm_pop_vectors(p, 1, slots));
+        TRY(wasm_pop(p, WASM_I32, &address));
+        TRY(wasm_address(p, &address, &offset, &slot));
+        TRY(wasm_emit(p, wasm_word(row.op, slot, slots[0], offset)));
+        return wasm_emit(p, lane);
+    case WASM_V_ONE:
+        TRY(wasm_pop_vectors(p, 1, slots));
+        return wasm_emit_value(p, row.op, slots[0], 0, WASM_V128);
+    case WASM_V_TWO:
+        TRY(wasm_pop_vectors(p, 2, slots));
+        return wasm_emit_value(p, row.op, slots[0], slots[1], WASM_V128);
+    case WASM_V_SWAPPED:
+        TRY(wasm_pop_vectors(p, 2, slots));
+        return wasm_emit_value(p, row.op, slots[1], slots[0], WASM_V128);
+    case WASM_V_THREE:
+        TRY(wasm_pop_vectors(p, 3, slots));
+        return wasm_emit_value_and(p, row.op, slots[0], slots[1], WASM_V128, slots[2]);
+    case WASM_V_SHIFT:
+        TRY(wasm_pop(p, WASM_I32, &value));
+        TRY(wasm_slot(p, &value, &slot));
+        TRY(wasm_pop_vectors(p, 1, slots));
+        return wasm_emit_value(p, row.op, slots[0], slot, WASM_V128);
+    case WASM_V_TEST:
+        TRY(wasm_pop_vectors(p, 1, slots));
+        return wasm_emit_value(p, row.op, slots[0], 0, WASM_I32);
+    }
+    return wasm_fail(p, "an instruction that does not exist");
 }
 
 static int wasm_instruction(WasmParser *p)
@@ -1351,6 +1606,7 @@ static int wasm_instruction(WasmParser *p)
     uint64_t bits;
     int64_t number;
 
+    TRY(wasm_work(p, 1));
     TRY(wasm_read_byte(p, &instruction));
     if (instruction >= 0x45 && instruction <= 0xc4)
         return wasm_numeric(p, &wasm_numerics[instruction - 0x45]);
@@ -1378,6 +1634,7 @@ static int wasm_instruction(WasmParser *p)
         TRY(wasm_read_label(p, &block));
         types = wasm_label(block, &count);
         TRY(wasm_check_top(p, types, count));
+        TRY(wasm_settle_values(p, count));
         TRY(wasm_emit_jump(p, block));
         wasm_bury(p);
         return 0;
@@ -1408,7 +1665,7 @@ static int wasm_instruction(WasmParser *p)
         return wasm_select(p, type);
     case 0x20:
         TRY(wasm_read_local(p, &index));
-        return wasm_push_operand(p, WASM_ITEMS(p, locals, uint8_t)[index], WASM_LOCAL, index);
+        return wasm_push_operand(p, WASM_ITEMS(p, locals, uint8_t)[index], WASM_LOCAL, WASM_ITEMS(p, places, uint32_t)[index]);
     case 0x21:
     case 0x22:
         TRY(wasm_read_local(p, &index));
@@ -1449,7 +1706,7 @@ static int wasm_instruction(WasmParser *p)
         TRY(wasm_pop(p, WASM_ANY, &operand));
         if (operand.type != WASM_ANY && !wasm_is_reference(operand.type))
             return wasm_fail(p, "expected a reference");
-        TRY(wasm_slot(p, &operand, p->height, &slot));
+        TRY(wasm_slot(p, &operand, &slot));
         return wasm_emit_value(p, WASM_OP_eqz64, slot, 0, WASM_I32);
     case 0xd2:
         TRY(wasm_read_function(p, &index));
@@ -1459,10 +1716,11 @@ static int wasm_instruction(WasmParser *p)
         return wasm_emit_work(p, WASM_WORK_ref_func, NULL, 0, WASM_FUNCREF, 0, index);
     case 0xfc:
         return wasm_long_instruction(p);
+    case 0xfd:
+        return wasm_vector_instruction(p);
     }
     p->at--;
-    return wasm_fail(p, instruction == 0xfd ? "SIMD is not supported"
-        : instruction == 0xfe ? "threads are not supported" : "an instruction that is not supported");
+    return wasm_fail(p, instruction == 0xfe ? "threads are not supported" : "an instruction that is not supported");
 }
 
 /// The body of one function. A function with a jump that is too far for a field of 16 bits is read a second time, without comparisons
@@ -1473,7 +1731,7 @@ static int wasm_read_body(WasmParser *p, uint32_t function)
     const WasmFuncType *type;
     WasmFuncDef *def = &WASM_ITEMS(p, funcs, WasmFuncDef)[function];
     WasmBlock *body;
-    uint32_t size, groups, first = p->code.count;
+    uint32_t size, groups, slots = 0, *places = NULL, first = p->code.count;
 
     TRY(wasm_read_u32(p, &size));
     if (size > WASM_MOST_BODY)
@@ -1503,12 +1761,23 @@ static int wasm_read_body(WasmParser *p, uint32_t function)
         TRY(!types);
         memset(types, local_type, count);
     }
+    p->places.count = 0;
+    if (p->locals.count) {
+        places = wasm_add_items(p, &p->places, sizeof(uint32_t), p->locals.count);
+        TRY(!places);
+    }
+    for (uint32_t i = 0; i < p->locals.count; i++) {
+        places[i] = slots;
+        slots += wasm_width(WASM_ITEMS(p, locals, uint8_t)[i]);
+    }
+    if (slots + WASM_RECORD > UINT16_MAX)
+        return wasm_fail(p, "a function with too many variables and operands");
     code = p->at;
     p->no_fusion = false;
 again:
     p->at = code;
-    p->base = p->locals.count + WASM_RECORD;
-    p->height = p->highest = p->settled = 0;
+    p->base = slots + WASM_RECORD;
+    p->height = p->top = p->highest = p->settled = 0;
     p->last = WASM_NONE;
     p->is_dead = p->too_far = false;
     p->patches.count = p->blocks.count = 0;
@@ -1529,19 +1798,14 @@ again:
         p->no_fusion = true;
         goto again;
     }
+    if (p->code.count - first > WASM_MOST_WORDS(size))
+        return wasm_fail(p, "a function whose code grows too much");
     p->in_function = false;
     def->start = first;
-    def->locals = p->locals.count;
-    def->frame = max_uint32(p->base + p->highest, type->results);
+    def->locals = slots;
+    def->frame = max_uint32(p->base + p->highest, def->results);
     p->end = section_end;
     return 0;
-}
-
-static uint32_t wasm_hash(const uint8_t *bytes, uint32_t count, uint32_t hash)
-{
-    for (uint32_t i = 0; i < count; i++)
-        hash = (hash ^ bytes[i]) * 16777619;
-    return hash ^ hash >> 15;
 }
 
 /// Equal types get one number, so that a call through a table compares numbers.
@@ -1550,7 +1814,7 @@ static int wasm_read_types(WasmParser *p, uint32_t count, uint32_t *table, uint3
     for (uint32_t i = 0; i < count; i++) {
         uint32_t at = p->type_bytes.count, params, results, place, *mapped;
         uint8_t form, *bytes;
-        bool gives_func = false;
+        bool gives_func = false, has_vector = false;
         TRY(wasm_read_byte(p, &form));
         if (form != 0x60) {
             p->at--;
@@ -1560,15 +1824,17 @@ static int wasm_read_types(WasmParser *p, uint32_t count, uint32_t *table, uint3
         for (uint32_t j = 0; j < params; j++) {
             bytes = WASM_ADD(p, type_bytes, uint8_t);
             TRY(!bytes || wasm_read_type(p, bytes));
+            has_vector |= *bytes == WASM_V128;
         }
         TRY(wasm_read_count(p, WASM_MOST_PARAMS, &results));
         for (uint32_t j = 0; j < results; j++) {
             bytes = WASM_ADD(p, type_bytes, uint8_t);
             TRY(!bytes || wasm_read_type(p, bytes));
             gives_func |= *bytes == WASM_FUNCREF;
+            has_vector |= *bytes == WASM_V128;
         }
         bytes = WASM_ITEMS(p, type_bytes, uint8_t);
-        for (place = wasm_hash(bytes + at, params + results, params * 31 + 17) & mask; table[place]; place = (place + 1) & mask) {
+        for (place = wyhash(p->ctx->rt->hash_key, params, bytes + at, params + results) & mask; table[place]; place = (place + 1) & mask) {
             const WasmFuncType *other = &WASM_ITEMS(p, types, WasmFuncType)[table[place] - 1];
             if (other->params == params && other->results == results && !memcmp(bytes + other->at, bytes + at, params + results))
                 break;
@@ -1578,7 +1844,7 @@ static int wasm_read_types(WasmParser *p, uint32_t count, uint32_t *table, uint3
         } else {
             WasmFuncType *type = WASM_ADD(p, types, WasmFuncType);
             TRY(!type);
-            *type = (WasmFuncType){ .at = at, .params = params, .results = results, .gives_func = gives_func };
+            *type = (WasmFuncType){ .at = at, .params = params, .results = results, .gives_func = gives_func, .has_vector = has_vector };
             table[place] = p->types.count;
         }
         mapped = WASM_ADD(p, type_map, uint32_t);
@@ -1624,7 +1890,10 @@ static int wasm_add_function(WasmParser *p)
     type = &WASM_ITEMS(p, types, WasmFuncType)[index];
     def = WASM_ADD(p, funcs, WasmFuncDef);
     TRY(!def);
-    *def = (WasmFuncDef){ .start = WASM_NONE, .type = index, .ref = WASM_NONE, .frame = max_uint32(type->params, type->results), .params = type->params, .results = type->results };
+    *def = (WasmFuncDef){ .start = WASM_NONE, .type = index, .ref = WASM_NONE };
+    def->params = wasm_width_of(WASM_ITEMS(p, type_bytes, uint8_t) + type->at, type->params);
+    def->results = wasm_width_of(WASM_ITEMS(p, type_bytes, uint8_t) + type->at + type->params, type->results);
+    def->frame = max_uint32(def->params, def->results);
     return 0;
 }
 
@@ -1657,7 +1926,7 @@ static int wasm_read_global_type(WasmParser *p, WasmGlobalDef *global)
     if (is_mutable > 1)
         return wasm_fail(p, "a global that is neither constant nor mutable");
     global->is_mutable = is_mutable;
-    global->cell = wasm_is_reference(global->type);
+    global->cell = wasm_is_reference(global->type) || global->type == WASM_V128;
     return 0;
 }
 
@@ -1669,6 +1938,7 @@ static int wasm_import_section(WasmParser *p)
     while (count--) {
         WasmImport *import = WASM_ADD(p, imports, WasmImport);
         TRY(!import);
+        import->is_constant = false;
         TRY(wasm_read_name(p, &import->module));
         TRY(wasm_read_name(p, &import->name));
         TRY(wasm_read_byte(p, &import->kind));
@@ -1737,7 +2007,8 @@ static int wasm_check_export_names(WasmParser *p)
     }
     for (uint32_t i = 0; i < count && !status; i++) {
         const WasmText *name = &exports[i].name;
-        uint32_t place = wasm_hash(p->start + name->at, name->size, 2166136261) & (room - 1);
+        status = wasm_work(p, 1 + name->size / 16);
+        uint32_t place = wyhash(p->ctx->rt->hash_key, 0, p->start + name->at, name->size) & (room - 1);
         for (; table[place]; place = (place + 1) & (room - 1)) {
             const WasmText *other = &exports[table[place] - 1].name;
             if (other->size == name->size && !memcmp(p->start + other->at, p->start + name->at, name->size)) {
@@ -2074,7 +2345,8 @@ static WasmModule *wasm_make_module(WasmParser *p)
     return module;
 }
 
-/// Compiles a module. NULL with the reason in `error` (at most `room` bytes, empty if there was no memory) if it is wrong.
+/// Compiles a module. NULL with the reason in `error` (at most `room` bytes) if it is wrong. If that is empty there was no memory, or there is the
+/// exception of a script that has to stop. The interrupt handler is asked while `bytes` are read, so it must not free them.
 static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t size, char *error, size_t room)
 {
     JSRuntime *rt = ctx->rt;
@@ -2095,12 +2367,13 @@ static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t siz
         if (!wasm_keep_bytes(p, p->start + size))
             module = wasm_make_module(p);
     }
-    if (!module && !p->no_memory) {
+    if (!module && !p->no_memory && !p->is_stopped) {
         if (p->in_function)
             snprintf(error, room, "WebAssembly.Module doesn't validate: %s, in function at index %u, at byte %u", p->error, p->function - p->head.imported_funcs, p->error_at);
         else
             snprintf(error, room, "WebAssembly.Module doesn't parse at byte %u: %s", p->error_at, p->error);
     }
+    wasm_charge(ctx, p->work, WASM_STEPS);
 #define X(name, type) js_free_rt(rt, p->name.data);
     WASM_LISTS(X)
     X(type_map, )
@@ -2109,6 +2382,7 @@ static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t siz
     X(blocks, )
     X(patches, )
     X(locals, )
+    X(places, )
 #undef X
     js_free_rt(rt, p);
     return module;

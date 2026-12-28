@@ -26,9 +26,11 @@ sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 stress="-O1 -g1 -fsanitize=address -DFORCE_GC_AT_MALLOC"
+tsan="-O1 -g1 -fsanitize=thread"
 translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
+tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
 out=$(mktemp -d "${LOKMA_UNITS:-${TMPDIR:-/tmp}}/units.XXXXXX")
@@ -65,6 +67,7 @@ unit() {
   name=$1
   mode=$2
   eval "flags=\$$mode"
+  [ "${mode%_jit}" != tsan ] || export LIMIT_SYMBOLS=1
   case $mode in
     fast*) lane=free ;;
     *) lane=glue-${mode%_jit} ;;
@@ -125,6 +128,17 @@ for name in "$@"; do
   fi
   only=$modes
   [ "$name" = jit ] && only=$translating
+  if [ "$name" = jit_threads ]; then
+    only=$translating
+    case $(uname -s) in
+      Linux | Darwin)
+        if [ -n "$translating" ] && [ -z "$quick" ]; then
+          prepare tsan_jit
+          only="$translating tsan_jit"
+        fi
+        ;;
+    esac
+  fi
   for mode in $only; do unit "$name" "$mode" & done
   wait
   for mode in $only; do

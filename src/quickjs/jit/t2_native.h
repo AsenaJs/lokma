@@ -49,7 +49,50 @@ static bool t2_memory_write(const T2Memory *memory, uint8_t *at, size_t size);
 static bool t2_memory_run(const T2Memory *memory, uint8_t *at, size_t size);
 static void t2_memory_give_back(T2Memory *memory);
 
+/// What the searches for memory close to a function have learnt, for the whole process: the smallest size for which one has found no room
+/// although there was memory elsewhere. Without this every region of a process with many asks for about a hundred addresses, each question
+/// holds the lock of the address space, and the threads of the process wait for each other. So no search is made for as much or more, until
+/// one of these: memory close to the code is given back, or it is the turn of every T2_SEARCHES_AGAIN-th region that would do without, since
+/// room can also come from what is not ours.
+static size_t t2_no_near_room = SIZE_MAX;
+static size_t t2_near_returns;
+static uint32_t t2_regions_without_search;
+#define T2_SEARCHES_AGAIN 256
+
+/// Whether to search for `size`, and in `returns` what t2_end_near_search() needs to know about the time of the search.
+static bool t2_begin_near_search(size_t size, size_t *returns)
+{
+    *returns = __atomic_load_n(&t2_near_returns, __ATOMIC_SEQ_CST);
+    return size < __atomic_load_n(&t2_no_near_room, __ATOMIC_SEQ_CST)
+        || __atomic_fetch_add(&t2_regions_without_search, 1, __ATOMIC_RELAXED) % T2_SEARCHES_AGAIN == T2_SEARCHES_AGAIN - 1;
+}
+
+/// Only for a search that has been made: one that was skipped knows nothing. A search that has found no room says nothing either if memory
+/// has been given back while it went on, since it may have passed that place before.
+static void t2_end_near_search(size_t size, size_t returns, bool found)
+{
+    if (found) {
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
+        return;
+    }
+    size_t least = __atomic_load_n(&t2_no_near_room, __ATOMIC_SEQ_CST);
+    while (size < least && !__atomic_compare_exchange_n(&t2_no_near_room, &least, size, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+    if (__atomic_load_n(&t2_near_returns, __ATOMIC_SEQ_CST) != returns)
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
+}
+
 #include "t2_target.h"
+
+/// Memory that has been given back: where it lay close enough to the code, a search can find room again.
+static void t2_gave_back_at(const uint8_t *code)
+{
+    uintptr_t at = (uintptr_t)code, home = (uintptr_t)t2_gave_back_at;
+    if ((at < home ? home - at : at - home) < T2_REACH) {
+        __atomic_fetch_add(&t2_near_returns, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
+    }
+}
 
 /// A test has a small region, so that its memory goes round.
 #ifndef T2_CODE_SIZE
@@ -70,7 +113,8 @@ typedef struct T2Block {
     bool is_free;
 } T2Block;
 
-/// The memory of one thread: code, and beside it places and caches. The code can be written or run, never both at once.
+/// The memory of one runtime: code, and beside it places and caches. The code can be written or run, never both at once. It goes with the runtime
+/// from thread to thread: nothing here belongs to the thread that runs it.
 typedef struct T2Region {
     T2Memory memory;
     size_t code_used;
@@ -81,10 +125,8 @@ typedef struct T2Region {
     bool has_ways;
     bool is_large;
     bool has_refused;
+    bool is_over_limit;
 } T2Region;
-
-static _Thread_local T2Region t2_region;
-static _Thread_local bool t2_native_enabled = true;
 
 /// The functions that code calls: the ones that stencils name, then the helpers.
 #define T2_ADDRESS_COUNT countof(t2_stencil_addresses)
@@ -111,39 +153,82 @@ static bool t2_reaches_all(const T2Memory *memory)
 
 static bool t2_large_is_taken;
 
-/// The large region, if nobody in the process has it and if it can lie where every function is within reach, or else one of the usual size.
-static bool t2_take_memory(T2Region *region, uintptr_t home)
+#ifdef T2_LARGE_CODE_SIZE
+#define T2_MOST_CODE_SIZE T2_LARGE_CODE_SIZE
+#else
+#define T2_MOST_CODE_SIZE T2_CODE_SIZE
+#endif
+/// The least that a host can ask for, and the step of the sizes in between: the largest granularity of the systems.
+#define T2_LEAST_CODE_SIZE ((size_t)256 << 10)
+#define T2_SIZE_STEP ((size_t)64 << 10)
+
+/// Memory that is counted against the limit of the process. `is_over_limit` says that the limit refused it and not the system.
+static bool t2_get_memory(T2Region *region, uintptr_t home, size_t code_size, size_t data_size)
 {
+    size_t size = code_size + data_size, reserved = __atomic_load_n(&js_jit_reserved_bytes, __ATOMIC_RELAXED);
+    do {
+        size_t limit = __atomic_load_n(&js_jit_reserved_limit, __ATOMIC_RELAXED);
+        region->is_over_limit = reserved > limit || size > limit - reserved;
+        if (region->is_over_limit)
+            return false;
+    } while (!__atomic_compare_exchange_n(&js_jit_reserved_bytes, &reserved, reserved + size, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    if (t2_memory_get(&region->memory, home, code_size, data_size))
+        return true;
+    __atomic_fetch_sub(&js_jit_reserved_bytes, size, __ATOMIC_RELAXED);
+    return false;
+}
+
+static void t2_return_memory(T2Region *region)
+{
+    size_t size = region->memory.code_size + region->memory.data_size;
+    const uint8_t *code = region->memory.code;
+    t2_memory_give_back(&region->memory);
+    t2_gave_back_at(code);
+    __atomic_fetch_sub(&js_jit_reserved_bytes, size, __ATOMIC_RELAXED);
+}
+
+/// With `room` SIZE_MAX the large region, if nobody in the process has it and if it can lie where every function is within reach, or else one of
+/// the usual size. With another `room` one for that much code.
+static bool t2_take_memory(T2Region *region, uintptr_t home, size_t room)
+{
+    if (room != SIZE_MAX) {
+        size_t code_size = room < T2_LEAST_CODE_SIZE ? T2_LEAST_CODE_SIZE : room > T2_MOST_CODE_SIZE ? T2_MOST_CODE_SIZE : room;
+        code_size = (code_size + T2_SIZE_STEP - 1) & ~(T2_SIZE_STEP - 1);
+        size_t data_size = (code_size / 3 + T2_SIZE_STEP - 1) & ~(T2_SIZE_STEP - 1);
+        return t2_get_memory(region, home, code_size, data_size);
+    }
 #ifdef T2_LARGE_CODE_SIZE
     if (!__atomic_exchange_n(&t2_large_is_taken, true, __ATOMIC_ACQ_REL)) {
-        if (t2_memory_get(&region->memory, home, T2_LARGE_CODE_SIZE, T2_LARGE_DATA_SIZE)) {
+        if (t2_get_memory(region, home, T2_LARGE_CODE_SIZE, T2_LARGE_DATA_SIZE)) {
             region->is_large = t2_reaches_all(&region->memory);
             if (region->is_large)
                 return true;
-            t2_memory_give_back(&region->memory);
+            t2_return_memory(region);
         }
         __atomic_store_n(&t2_large_is_taken, false, __ATOMIC_RELEASE);
     }
 #endif
-    return t2_memory_get(&region->memory, home, T2_CODE_SIZE, T2_DATA_SIZE);
+    return t2_get_memory(region, home, T2_CODE_SIZE, T2_DATA_SIZE);
 }
 
 static void t2_give_memory(T2Region *region)
 {
-    t2_memory_give_back(&region->memory);
+    t2_return_memory(region);
     if (region->is_large)
         __atomic_store_n(&t2_large_is_taken, false, __ATOMIC_RELEASE);
     *region = (T2Region){ 0 };
 }
 
 /// Memory close to `home`. Where functions are out of reach of it, the code begins with a way to each of them.
-static bool t2_reserve_near(T2Region *region, uintptr_t home)
+static bool t2_reserve_near(T2Region *region, uintptr_t home, size_t room)
 {
     T2Region made = { 0 };
     size_t size = T2_WAY_COUNT * T2_WAY_SIZE;
 
-    if (!t2_take_memory(&made, home))
+    if (!t2_take_memory(&made, home, room)) {
+        region->is_over_limit = made.is_over_limit;
         return false;
+    }
     made.has_ways = !t2_reaches_all(&made.memory);
     if (made.has_ways) {
         if (!t2_memory_write(&made.memory, made.memory.code, size)) {
@@ -164,12 +249,29 @@ static bool t2_reserve_near(T2Region *region, uintptr_t home)
     return true;
 }
 
-/// Without a region everything stays with the interpreter.
-static bool t2_reserve(T2Region *region)
+/// The region of the runtime, which is made at its first use. Without one everything stays with the interpreter.
+static T2Region *t2_reserve(JSRuntime *rt)
 {
-    if (!region->memory.code)
-        t2_native_enabled = t2_reserve_near(region, (uintptr_t)t2_reserve);
-    return t2_native_enabled;
+    if (rt->t2_region || rt->t2_native_off || !rt->t2_code_size)
+        return rt->t2_region;
+    T2Region *region = js_mallocz_rt(rt, sizeof(T2Region));
+    if (!region)
+        return NULL;
+    if (t2_reserve_near(region, (uintptr_t)t2_reserve, rt->t2_code_size))
+        return rt->t2_region = region;
+    rt->t2_native_off = !region->is_over_limit;
+    js_free_rt(rt, region);
+    return NULL;
+}
+
+/// The region goes, with whatever is still in it: the runtime ends, or its last function has died.
+static void t2_close(JSRuntime *rt)
+{
+    if (!rt->t2_region)
+        return;
+    t2_give_memory(rt->t2_region);
+    js_free_rt(rt, rt->t2_region);
+    rt->t2_region = NULL;
 }
 
 static T2Block *t2_block_behind(const T2Region *region, T2Block *block) { return block == region->last ? NULL : (T2Block *)((char *)block + block->data_size); }
@@ -197,13 +299,13 @@ static void t2_unlist_block(T2Region *region, T2Block *block)
 }
 
 /// Memory for a function: that of a dead one if one is large enough, whose rest stays free, or else some that has not been used.
-static T2Block *t2_take_block(size_t code_size, size_t data_size)
+static T2Block *t2_take_block(JSRuntime *rt, size_t code_size, size_t data_size)
 {
     enum { SMALLEST_CODE = 64 };
-    T2Region *region = &t2_region;
+    T2Region *region = t2_reserve(rt);
     T2Block *block;
 
-    if (!t2_reserve(region))
+    if (!region)
         return NULL;
     code_size = (code_size + 15) & ~(size_t)15;
     data_size = (sizeof(T2Block) + data_size + 15) & ~(size_t)15;
@@ -233,9 +335,8 @@ static T2Block *t2_take_block(size_t code_size, size_t data_size)
 }
 
 /// Free neighbours become one, and what is free at the end counts as never used.
-static void t2_give_block(T2Block *block)
+static void t2_give_block(T2Region *region, T2Block *block)
 {
-    T2Region *region = &t2_region;
     T2Block *behind = t2_block_behind(region, block), *before = t2_block_before(block);
 
 #ifndef NDEBUG
@@ -271,25 +372,25 @@ static void t2_give_block(T2Block *block)
 }
 
 /// The memory of a function that has died is used again. With the last function the region goes, at the latest when the runtime of a worker ends.
-static void t2_native_freed(T2Block *block)
+static void t2_native_freed(JSRuntime *rt, T2Block *block)
 {
-    T2Region *region = &t2_region;
+    T2Region *region = rt->t2_region;
 
     if (--region->live != 0) {
         if (block)
-            t2_give_block(block);
+            t2_give_block(region, block);
         return;
     }
-    t2_give_memory(region);
+    t2_close(rt);
 }
 
 /// A function has found no room, or no memory to be put together in: then it has a block that it gives back. It stays with the interpreter, the
 /// others do not. Only a system that does not give the memory or its rights ends all translating.
-static void t2_native_refused(T2Block *block)
+static void t2_native_refused(JSRuntime *rt, T2Block *block)
 {
-    T2Region *region = &t2_region;
+    T2Region *region = rt->t2_region;
 
-    if (!region->memory.code)
+    if (!region)
         return;
     if (!block && !region->has_refused) {
         region->has_refused = true;
@@ -299,19 +400,22 @@ static void t2_native_refused(T2Block *block)
         }
     }
     region->live++;
-    t2_native_freed(block);
+    t2_native_freed(rt, block);
 }
 
-/// Whether this thread can translate, without keeping memory for it.
-static bool t2_native_works(void)
+/// Whether this runtime can translate, without keeping memory for it: what stops t2_translate() first, then, without a region, asked for as a
+/// translation would ask, with the size of the runtime and against the limit of the process.
+static bool t2_native_works(const JSRuntime *rt)
 {
-    T2Memory memory = { 0 };
+    T2Region region = { 0 };
 
-    if (t2_region.memory.code || !t2_native_enabled)
-        return t2_native_enabled;
-    if (!t2_memory_get(&memory, (uintptr_t)t2_native_works, T2_CODE_SIZE, T2_DATA_SIZE))
+    if (rt->t2_native_off || !rt->t2_code_size)
         return false;
-    t2_memory_give_back(&memory);
+    if (rt->t2_region)
+        return true;
+    if (!t2_take_memory(&region, (uintptr_t)t2_native_works, rt->t2_code_size))
+        return false;
+    t2_give_memory(&region);
     return true;
 }
 
@@ -360,15 +464,17 @@ static T2Block *t2_block_for(const T2Builder *t, const uint64_t *words)
         size += t2_stencil_of(words + i)->size;
         places += words[i] == T2O_constant ? 2 : words[i + 3] && !t2_takes_cache(words[i]);
     }
-    return t2_take_block(size, ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15) + places * sizeof(uint64_t));
+    return t2_take_block(t->ctx->rt, size, ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15) + places * sizeof(uint64_t));
 }
 static T2IC *t2_caches_of(T2Block *block) { return (T2IC *)(block + 1); }
 
 /// `words` still have the numbers of the operations, and in jumps the distance in words. The caches are in the block already.
 /// The first and the last page may hold code that is running: if that cannot be made executable again, nothing can go on.
+/// t2_fill() gets a copy of the region: for all the compiler knows a write into the code could change the region behind a pointer, and it would
+/// read it again for every hole.
 static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Block *block)
 {
-    T2Region *region = &t2_region;
+    T2Region *region = t->ctx->rt->t2_region;
     uint32_t count = t->word_count / T2_WORDS, size = 0, places = 0;
     uint32_t *at = js_malloc_rt(t->ctx->rt, sizeof(uint32_t) * (count + 1));
     uint64_t *place = (uint64_t *)((char *)t2_caches_of(block) + ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15));
@@ -384,12 +490,13 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
     }
     at[count] = size;
     if (!t2_memory_write(&region->memory, start, size)) {
-        t2_native_enabled = false;
+        t->ctx->rt->t2_native_off = true;
         js_free_rt(t->ctx->rt, at);
         return false;
     }
     code->places = place;
     code->place_count = places;
+    const T2Region filled = *region;
     for (uint32_t i = 0; i < count; i++) {
         const uint64_t *word = words + i * T2_WORDS;
         uint64_t where = 0;
@@ -403,13 +510,13 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
             *place = word[3];
             where = (uintptr_t)place++;
         }
-        t2_fill(region, start, at + i, t2_stencil_of(word), word, where);
+        t2_fill(&filled, start, at + i, t2_stencil_of(word), word, where);
     }
     if (!t2_memory_run(&region->memory, start, size)) {
         size_t page = region->memory.page;
         if (block->code % page || (block != region->last && (block->code + block->code_size) % page))
             abort();
-        t2_native_enabled = false;
+        t->ctx->rt->t2_native_off = true;
         js_free_rt(t->ctx->rt, at);
         return false;
     }
