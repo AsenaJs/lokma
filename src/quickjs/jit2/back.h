@@ -162,6 +162,9 @@ typedef struct B2 {
     uint32_t epilogue_at, tail_at;
     uint32_t *exit_at;
     bool is_final;
+#ifdef B2_VERIFIES
+    bool is_wrong;
+#endif
 } B2;
 
 static bool b2_grow(B2 *b, void **array, uint32_t *size, uint32_t wanted, size_t item)

@@ -17,6 +17,7 @@ enum { B2_ARGUMENTS = 6 };
 static const uint8_t b2_param_registers[B2_ARGUMENTS] = { RDI, RSI, RDX, RCX, R8, R9 };
 
 #include "registers.h"
+#include "verify.h"
 
 /// A place in memory. `base` is a register, B2_DATA for the data beside the code.
 enum { B2_DATA = -1, B2_NO_INDEX = -1 };
@@ -885,6 +886,9 @@ static bool b2_compile(B2 *b)
 {
     if (!b2_allocate(b))
         return false;
+#ifdef B2_VERIFIES
+    b2_verify(b);
+#endif
     b->exit_at = b->grow(b->opaque, b->exit_at, (b->exit_count + 1) * sizeof(uint32_t));
     if (!b->exit_at) {
         b->failed = true;

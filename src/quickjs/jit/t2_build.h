@@ -480,7 +480,7 @@ static void t2_note_after(T2Builder *t, const uint8_t *pc)
 {
     int below = 1;
     switch (*pc) {
-    case OP_for_of_next: below = t->depth > 1 && t->stack[t->depth - 1].kind == T2_IN_PLACE ? 2 : 1; break;
+    case OP_for_of_next: case OP_for_in_next: below = t->depth > 1 && t->stack[t->depth - 1].kind == T2_IN_PLACE ? 2 : 1; break;
     case OP_inlined:
         if (pc[1] != T2K_captured && pc[1] != T2K_captured_check && pc[1] != T2K_next)
             return;
@@ -1891,7 +1891,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         rt->t2_loop_bytes += code->native_size;
     if (unlikely(t2_log)) {
         char name[128];
-        fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began));
+        fprintf(t2_log, "%s\t%d\t%u\t%u\t%u\t%u\t%d\t%u\t%llx\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), n, t->word_count / T2_WORDS, code->native_size, code->ic_count, code->entry_count, b->line_num, (uint32_t)(js__hrtime_ns() - began), (unsigned long long)(uintptr_t)code->base);
         fflush(t2_log);
     }
 done:

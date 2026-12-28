@@ -517,10 +517,16 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     if (shows)
         j2_show(j);
 #endif
+#if defined(B2_VERIFIES) && defined(J2_SHOWS)
+    if (j->b.is_wrong) {
+        j2_show(j);
+        abort();
+    }
+#endif
 done:
     if (unlikely(j2_log)) {
         char name[128];
-        fprintf(j2_log, "%s\t%s\t%d\t%u\t%u\t%u\t%d\t%u\n", made ? round ? "round" : "code" : "refused", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, t->word_count / T2_WORDS, code->native_size, made ? made->code_size : 0, passes + 1, (uint32_t)(js__hrtime_ns() - began));
+        fprintf(j2_log, "%s\t%s\t%d\t%u\t%u\t%u\t%d\t%u\t%llx\n", made ? round ? "round" : "code" : "refused", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, t->word_count / T2_WORDS, code->native_size, made ? made->code_size : 0, passes + 1, (uint32_t)(js__hrtime_ns() - began), made ? (unsigned long long)(uintptr_t)made->entry : 0ull);
         fflush(j2_log);
     }
     b2_free(&j->b);

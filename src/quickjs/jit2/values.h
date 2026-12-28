@@ -172,6 +172,7 @@ static void j2_bring_value(J2 *j, J2Val *v, int slot)
 }
 static J2Val *j2_bring(J2 *j, int slot)
 {
+    assert(slot >= 0 && slot < j->count);
     j2_bring_value(j, &j->v[slot], slot);
     return &j->v[slot];
 }
@@ -327,6 +328,7 @@ static void j2_part_with(J2 *j, int slot)
 /// The value of a place goes. A borrower takes its count over if there is one.
 static void j2_let_go(J2 *j, int slot)
 {
+    assert(slot >= 0 && slot < j->count - 1);
     J2Val gone = j->v[slot];
     int heir = -1;
     if (gone.is_gone)
@@ -361,6 +363,7 @@ static void j2_let_go(J2 *j, int slot)
 /// Puts a value into a place whose old value is gone already. A captured variable lives in the frame alone, where closures find it.
 static void j2_put(J2 *j, int slot, J2Val v)
 {
+    assert(slot >= 0 && slot < j->count - 1);
     if (j2_is_captured(j, slot)) {
         j2_count_value(j, &v, slot);
         j2_bring_value(j, &v, slot);
@@ -385,12 +388,14 @@ static void j2_found_in_frame(J2 *j, int slot, bool is_loose)
 static void j2_flush(J2 *j, int slot, bool counts)
 {
     J2Val *v = &j->v[slot];
+    assert(slot >= 0 && slot < j->count);
     if (v->is_gone)
         return;
     if (counts)
         j2_count(j, slot);
     if (v->home == J2_IN_FRAME)
         return;
+    assert(slot < j->count - 1);
     j2_bring(j, slot);
     j2_write(j, B2_FRAME, j2_slot_at(j, slot), v);
     v->home = J2_IN_FRAME;
@@ -485,6 +490,16 @@ static int j2_kind_of_value(J2 *j, J2Val *v, int slot)
     return v->tag;
 }
 static int j2_kind_of(J2 *j, int slot) { return j2_kind_of_value(j, &j->v[slot], slot); }
+
+/// The kind of a value for an operation that has a short way only for `tag`: if it was seen here, or if nobody knows what was seen, it is asked for, although
+/// others came by as well. Whoever leaves here too often gets the long way.
+static int j2_want_kind(J2 *j, int slot, int tag)
+{
+    J2Val *v = &j->v[slot];
+    if (v->tag == J2_ANYTHING && (!v->seen || v->seen & J2_KIND(tag)) && !j2_is_captured(j, slot))
+        j2_ask_kind(j, v, slot, tag);
+    return v->tag;
+}
 
 /// Joins two ways inside of one operation.
 static uint32_t j2_set_later(J2 *j, B2V v) { return b2_emit(&j->b, (B2Op){ .op = B2_SET, .b = v }); }

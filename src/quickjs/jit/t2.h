@@ -251,6 +251,9 @@ static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static void j2_judge(T2Code *code);
+#ifdef J2_TALLY
+static const char *j2_say_frames(const JSStackFrame *sf);
+#endif
 static void j2_read_log(void);
 static void j2_free_past(JSRuntime *rt, T2Code *code);
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc);

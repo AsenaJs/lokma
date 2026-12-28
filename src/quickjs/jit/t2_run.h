@@ -1217,6 +1217,18 @@ static no_inline __attribute__((cold)) JSValue t2_call_unwind(JSContext *caller_
     if (borrowed)
         for (int i = 0; i < given; i++)
             js_dup(sf->arg_buf[i]);
+#ifdef J2_TALLY
+    for (JSValue *at = sf->arg_buf; at < sf->cur_sp; at++) {
+        const int tag = T2_TAG(*at);
+        if (tag < JS_TAG_FIRST || tag > JS_TAG_FLOAT64 || (tag < 0 && ((uintptr_t)at->u.ptr < 4096 || JS_REF_COUNT(at->u.ptr) <= 0))) {
+            const JSFunctionBytecode *b = js_code_of(sf);
+            char name[128];
+            fprintf(stderr, "jit2: unwinding %s:%d, status %d, operation %d at %d, borrowed %d, finds %p with the tag %d at place %d of %d + %d, second %d, stack to %d, below %s\n", JS_AtomGetStrRT(caller_ctx->rt, name, sizeof(name), b->func_name), b->line_num,
+                sf->t2_status, sf->cur_pc ? sf->cur_pc[-1] : -1, sf->cur_pc ? (int)(sf->cur_pc - b->byte_code_buf) : -1, borrowed, at->u.ptr, tag, (int)(at - sf->arg_buf), b->arg_count, b->var_count, b->parts != NULL, (int)(sf->cur_sp - sf->arg_buf), j2_say_frames(sf->prev_frame));
+            abort();
+        }
+    }
+#endif
     return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, sf), sf->t2_this, sf->t2_new_target, sf->t2_argc, sf->t2_argv, JS_CALL_FLAG_T2_FRAME | (flags & JS_CALL_FLAG_CONSTRUCTOR));
 }
 
@@ -2110,6 +2122,12 @@ static no_inline __attribute__((cold)) bool t2_call_is_watched(JSContext *ctx, J
     return true;
 }
 
+/// A call from the first JIT into code of the second compiler.
+static no_inline int j2_call_from_first(JSContext *ctx, JSObject *p, JSValue *argv, int argc, bool is_method)
+{
+    return t2_leave_call(ctx->rt, argv, is_method, j2_call(ctx, p, is_method ? argv[-2] : JS_UNDEFINED, JS_UNDEFINED, argc, argv, 0, true));
+}
+
 static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc, bool is_method)
 {
     sf->cur_pc = (uint8_t *)pc;
@@ -2121,7 +2139,7 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
             T2Code *code = p->u.func.function_bytecode->t2;
             if (likely(code != NULL) && likely(argc <= (int)code->head.arg_count) && likely(!js_check_stack_overflow(ctx->rt, (size_t)code->frame_bytes + T2_ENTRY_STACK))) {
                 if (code->j2)
-                    return t2_leave_call(ctx->rt, argv, is_method, j2_call(ctx, p, is_method ? argv[-2] : JS_UNDEFINED, JS_UNDEFINED, argc, argv, 0, true));
+                    return j2_call_from_first(ctx, p, argv, argc, is_method);
                 ctx->interrupt_counter--;
                 if (unlikely(!code->small_frame))
                     return code->only_looks ? t2_enter_looking(ctx, sf, argv, argc, is_method, code) : t2_enter_large(ctx, sf, argv, argc, is_method);

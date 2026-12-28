@@ -56,10 +56,16 @@ static void j2_general(J2 *j)
     const uint64_t op = j->word[0];
     const int a = J2_SLOT(J2_A), d = J2_SLOT(J2_D);
     const uint32_t x = J2_X;
-    const bool owns_a = x & T2_X_OWNS_A || op == T2O_get_free, owns_b = x & T2_X_OWNS_B, has_b = !(x & T2_X_NUMBER_B);
+    const bool owns_a = x & T2_X_OWNS_A || op == T2O_get_free, owns_b = x & T2_X_OWNS_B, has_b = !(x & T2_X_NUMBER_B) && op != T2O_jand_si && op != T2O_jnand_si;
     int used[3] = { -1, -1, -1 }, from = 0, to = 0, gives = -1, takes[3] = { -1, -1, -1 }, pops = 0, pushes = 0;
     bool is_region = false, has_all = false;
 
+#ifdef J2_TALLY
+    if (j2_log)
+        fprintf(j2_log, "general\t%s\t%u\t%s\t%d\ta %d %x\tb %d %x\tfails %d behind %x ic %d\n", JS_AtomGetStr(j->ctx, (char[64]){ 0 }, 64, j->function->func_name), j->w, t2_names[op], op == T2O_helper ? J2_B : 0,
+            a < j->count && a >= 0 ? j->v[a].tag : -99, a < j->count && a >= 0 ? j->v[a].seen : 0, J2_SLOT(J2_B) < j->count && J2_SLOT(J2_B) >= 0 ? j->v[J2_SLOT(J2_B)].tag : -99, J2_SLOT(J2_B) < j->count && J2_SLOT(J2_B) >= 0 ? j->v[J2_SLOT(J2_B)].seen : 0,
+            J2_FAILS, j2_seen_behind(j, d), t2_takes_cache(op) ? (j2_ic(j)->way.shape != NULL) + 2 * (j2_ic(j)->way.next_shape != NULL) + 4 * (j2_ic(j)->way.holder != NULL) : -1);
+#endif
     switch (op) {
     case T2O_get: case T2O_get_free: case T2O_get_number: case T2O_length:
         used[0] = a, gives = d;
@@ -208,6 +214,54 @@ static J2Val j2_copy(J2 *j, int slot)
     return v;
 }
 
+/// Where the function is, for whoever asks while something else runs.
+static void j2_note_position(J2 *j)
+{
+    b2_store(&j->b, B2_M64, B2_FRAME, j->frame_at + offsetof(JSStackFrame, cur_pc), b2_constant(&j->b, J2_P));
+}
+
+/// The kinds that a value can have, as far as they were seen. 0 if nobody knows.
+static uint32_t j2_kinds_of(const J2 *j, int slot) { return j->v[slot].tag == J2_ANYTHING ? j->v[slot].seen : J2_KIND(j->v[slot].tag); }
+
+/// `a + b` where one of them is a text and the other one as well, or a number, or something else that no script has to be asked for. A value that this place
+/// owns goes over, so that a text that nobody else holds can grow where it lies.
+static bool j2_add_texts(J2 *j)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A), other = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
+    const uint32_t texts = J2_KIND(JS_TAG_STRING) | J2_KIND(JS_TAG_STRING_ROPE), x = J2_X, left = j2_kinds_of(j, a);
+    const bool is_number = x & T2_X_NUMBER_B;
+    const uint32_t right = is_number ? J2_KIND(JS_TAG_INT) : j2_kinds_of(j, other);
+    if (!((left && !(left & ~texts)) || (right && !(right & ~texts))))
+        return false;
+    J2Val l = *j2_bring(j, a), r = is_number ? j2_number(j, JS_TAG_INT, J2_B) : *j2_bring(j, other);
+    const bool gives_l = x & T2_X_OWNS_A && l.own == J2_OWNED, gives_r = x & T2_X_OWNS_B && r.own == J2_OWNED;
+    if (gives_l)
+        j2_part_with(j, a);
+    if (gives_r)
+        j2_part_with(j, other);
+    j2_settle(j);
+    j2_note_position(j);
+    B2V args[] = { j2_ctx(j), j2_bits_of(j, &l), j2_tag_of(j, &l), j2_bits_of(j, &r), j2_tag_of(j, &r), b2_constant(b, (gives_l ? 1 : 0) | (gives_r ? 2 : 0)) };
+    B2V result = b2_call(b, B2_I64, b2_address(b, j2_add), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
+    j2_effect(j);
+    if (x & T2_X_OWNS_A) {
+        if (gives_l)
+            j->v[a] = (J2Val){ .is_gone = true };
+        else
+            j2_let_go(j, a);
+    }
+    if (x & T2_X_OWNS_B) {
+        if (gives_r)
+            j->v[other] = (J2Val){ .is_gone = true };
+        else
+            j2_let_go(j, other);
+    }
+    b2_guard(b, B2_I64, B2_NE, tag, b2_constant(b, JS_TAG_EXCEPTION), j2_exit_thrown(j, x));
+    j2_give(j, d, j2_anything(result, tag, J2_OWNED));
+    return true;
+}
+
 /// Arithmetic.
 static void j2_arithmetic(J2 *j, int opcode, bool is_number)
 {
@@ -215,7 +269,8 @@ static void j2_arithmetic(J2 *j, int opcode, bool is_number)
     const int a = J2_SLOT(J2_A), other = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
     int left = j2_number_of(j, a), right = is_number ? J2_WHOLE : left == J2_NO_NUMBER ? J2_NO_NUMBER : j2_number_of(j, other);
     if (left == J2_NO_NUMBER || right == J2_NO_NUMBER) {
-        j2_general(j);
+        if (opcode != OP_add || !j2_add_texts(j))
+            j2_general(j);
         return;
     }
     left = j->v[a].tag == JS_TAG_INT ? J2_WHOLE : J2_FRACTION;
@@ -331,6 +386,28 @@ static void j2_say_known(J2 *j, bool answer, bool turned, bool jumps)
         j2_give(j, J2_SLOT(J2_D), j2_number(j, JS_TAG_BOOL, answer != turned));
 }
 
+/// `value == null`: also true for the one kind of object that pretends not to be there.
+static void j2_is_nothing(J2 *j, int slot, bool turned, bool jumps)
+{
+    B2 *b = &j->b;
+    J2Val v = *j2_bring(j, slot);
+    if (v.tag != J2_ANYTHING && v.tag != JS_TAG_OBJECT) {
+        j2_say_known(j, v.tag == JS_TAG_NULL || v.tag == JS_TAG_UNDEFINED, turned, jumps);
+        return;
+    }
+    uint32_t object = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[2];
+    B2V kind = j2_tag_of(j, &v);
+    b2_branch(b, B2_I64, B2_EQ, kind, b2_constant(b, JS_TAG_OBJECT), object, other);
+    b2_begin(b, object);
+    sets[0] = j2_set_later(j, b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M16, v.payload, T2_FLAGS_AT), b2_constant(b, T2_IS_HTMLDDA)));
+    b2_jump(b, next);
+    b2_begin(b, other);
+    sets[1] = j2_set_later(j, b2_emit(b, (B2Op){ .op = B2_SETC, .type = B2_I64, .cc = B2_EQ, .a = b2_two(b, B2_OR, B2_I64, kind, b2_constant(b, 1)), .b = b2_constant(b, JS_TAG_UNDEFINED) }));
+    b2_jump(b, next);
+    b2_begin(b, next);
+    j2_say(j, B2_I32, B2_NE, j2_phi(j, B2_I32, 2, sets), b2_constant(b, 0), turned, jumps);
+}
+
 static void j2_compare(J2 *j, int cc, bool strict, bool turned, bool jumps, bool is_number)
 {
     B2 *b = &j->b;
@@ -357,6 +434,13 @@ static void j2_compare(J2 *j, int cc, bool strict, bool turned, bool jumps, bool
         j2_say_known(j, false, turned, jumps);
         return;
     }
+    if (cc == B2_EQ && !strict && !is_number && (kind == JS_TAG_NULL || kind == JS_TAG_UNDEFINED || its == JS_TAG_NULL || its == JS_TAG_UNDEFINED)) {
+        const int asked = its == JS_TAG_NULL || its == JS_TAG_UNDEFINED ? a : other;
+        j2_is_nothing(j, asked, turned, jumps);
+        return;
+    }
+    if (cc == B2_EQ && kind == JS_TAG_STRING && its == JS_TAG_STRING)
+        strict = true;
     if (!strict) {
         j2_general(j);
         return;
@@ -517,7 +601,7 @@ static uint32_t j2_new_place(J2 *j, JSShape *shape, JSObject *holder, JSAtom ato
 {
     if (!b2_grow(&j->b, (void **)&j->places, &j->place_size, j->place_count + 1, sizeof(J2Place)))
         return 0;
-    j->places[j->place_count] = (J2Place){ .shape = shape, .was = shape, .holder = holder, .atom = atom, .offset = offset, .kind = kind };
+    j->places[j->place_count] = (J2Place){ .shape = shape, .was = shape, .hash = shape->hash, .prop_count = shape->prop_count, .holder = holder, .atom = atom, .offset = offset, .number = j->place_count, .kind = kind };
     return j->place_count++;
 }
 
@@ -538,6 +622,20 @@ static void j2_ask_shape(J2 *j, B2V object, JSShape *shape, JSObject *holder, JS
     b2_guard(b, B2_I64, B2_EQ, now, b2_emit(b, (B2Op){ .op = B2_LDD, .type = B2_I64, .d = place * sizeof(J2Place) + offsetof(J2Place, shape) }), exit);
     if (fact)
         fact->shape = shape;
+}
+
+/// Asks that an object has the shape from which a name leads to `next`, and holds both. When a prototype changes the step may be wrong, and the place is
+/// emptied.
+static void j2_ask_steps(J2 *j, B2V object, JSShape *shape, JSShape *next, JSAtom atom)
+{
+    B2 *b = &j->b;
+    uint32_t held = j2_new_place(j, next, next->proto, atom, 0, J2_STEPS_TO), place = j2_new_place(j, shape, shape->proto, atom, held, J2_STEPS_FROM), exit = j2_exit(j);
+    if (!b->failed) {
+        b->exits[exit].place = (void *)(uintptr_t)(place + 1);
+        b->exits[exit].asked = object;
+        j2_line(j, J2_IS_ASKED, 0, 0, object);
+    }
+    b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, object, offsetof(JSObject, shape)), b2_emit(b, (B2Op){ .op = B2_LDD, .type = B2_I64, .d = place * sizeof(J2Place) + offsetof(J2Place, shape) }), exit);
 }
 
 /// The value at a place in memory that the operation has read, with the kind that the note behind it promises.
@@ -563,22 +661,51 @@ static void j2_give_read(J2 *j, int d, J2Val v, bool owns, int a)
     j2_give(j, d, v);
 }
 
-/// A read of an object of some other shape: C looks where the value lies, and no script runs. An answer that only a script knows leaves.
-static J2Val j2_read_any(J2 *j, B2V object, JSAtom atom, int d)
+/// A read of an object that has one of many shapes, or a read whose name only the program knows: `key` is the address of the name. The table that all places
+/// share is asked here, as the first JIT asks it. If it does not know, C looks where the value lies, and no script runs. An answer that only a script knows
+/// leaves.
+static J2Val j2_read_any(J2 *j, B2V object, B2V key, int d)
 {
     B2 *b = &j->b;
-    uint32_t place = j2_new_place(j, NULL, NULL, atom, 0, J2_READS);
-    B2V args[] = { j2_ctx(j), b2_emit(b, (B2Op){ .op = B2_WHERE, .type = B2_I64, .d = place * sizeof(J2Place), .cc = 1 }), object };
-    B2V at = b2_call(b, B2_I64, b2_address(b, j2_find), 3, args, false);
-    b2_guard(b, B2_I64, B2_NE, at, b2_constant(b, 0), j2_exit(j));
-    J2Val v = { .tag = J2_ANYTHING, .own = J2_HEAP, .home = J2_HERE, .base = at, .seen = j2_seen_behind(j, d) };
+    enum { SHIFT = 27 - T2_LOOKUP_BITS };
+    uint32_t sets[3], ask = b2_new_block(b, false), found = b2_new_block(b, false), look = b2_new_block(b, true), next = b2_new_block(b, false), held = b2_new_block(b, false), own = b2_new_block(b, false);
+    B2V shape = b2_load(b, B2_M64, object, offsetof(JSObject, shape));
+    B2V part = b2_two(b, B2_MUL, B2_I32, b2_one(b, B2_LOW, B2_I32, shape), b2_constant(b, 0x9e3779b1u));
+    B2V other = b2_is_constant(key) ? b2_constant(b, (uint32_t)b2_value_of(b, key) * 0x2545f491u) : b2_two(b, B2_MUL, B2_I32, b2_one(b, B2_LOW, B2_I32, key), b2_constant(b, 0x2545f491u));
+    B2V hash = b2_two(b, B2_SHR, B2_I32, b2_two(b, B2_ADD, B2_I32, part, other), b2_constant(b, SHIFT));
+    B2V at = b2_one(b, B2_ZEXT, B2_I64, b2_two(b, B2_AND, B2_I32, hash, b2_constant(b, (T2_LOOKUPS - 1) * 32)));
+    B2V known = b2_two(b, B2_ADD, B2_I64, at, b2_address(b, j->rt->t2_lookups));
+    b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, known, offsetof(T2Known, shape)), shape, ask, look);
+    b2_begin(b, ask);
+    b2_branch(b, B2_I64, B2_EQ, b2_load(b, B2_M64, known, offsetof(T2Known, key)), key, found, look);
+    b2_begin(b, found);
+    B2V holder = b2_load(b, B2_M64, known, offsetof(T2Known, holder));
+    B2V offset = b2_one(b, B2_ZEXT, B2_I64, b2_load(b, B2_M32, known, offsetof(T2Known, offset)));
+    b2_branch(b, B2_I64, B2_NE, holder, b2_constant(b, 0), held, own);
+    b2_begin(b, held);
+    sets[0] = j2_set_later(j, b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, holder, offsetof(JSObject, prop)), offset));
+    b2_jump(b, next);
+    b2_begin(b, own);
+    sets[1] = j2_set_later(j, b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), offset));
+    b2_jump(b, next);
+    b2_begin(b, look);
+    B2V args[] = { j2_ctx(j), key, object };
+    B2V place = b2_call(b, B2_I64, b2_address(b, j2_find), 3, args, true);
+    b2_guard(b, B2_I64, B2_NE, place, b2_constant(b, 0), j2_exit(j));
+    sets[2] = j2_set_later(j, place);
+    b2_jump(b, next);
+    b2_begin(b, next);
+    J2Val v = { .tag = J2_ANYTHING, .own = J2_HEAP, .home = J2_HERE, .base = j2_phi(j, B2_I64, 3, sets), .seen = j2_seen_behind(j, d) };
     if (v.seen == J2_NEVER)
         v.seen = 0;
+    if (J2_FAILS < 2 * J2_MOST_FAILS)
+        j2_kind_of_value(j, &v, d);
     j2_bring_value(j, &v, d);
     v.home = J2_NO_HOME;
     return v;
 }
 
+/// What `ic` knows of a property of an object, whichever operation has asked.
 static void j2_get(J2 *j, bool owns)
 {
     B2 *b = &j->b;
@@ -589,6 +716,8 @@ static void j2_get(J2 *j, bool owns)
         return;
     }
     int kind = j2_kind_of(j, a);
+    if (kind == J2_ANYTHING && J2_FAILS < 2 * J2_MOST_FAILS)
+        kind = j2_want_kind(j, a, j->v[a].seen & J2_KIND(JS_TAG_OBJECT) || !(j->v[a].seen & J2_KIND(JS_TAG_STRING)) ? JS_TAG_OBJECT : JS_TAG_STRING);
     if (kind == JS_TAG_STRING && ic->way.next_shape && ic->way.holder && ic->key && J2_FAILS < J2_MOST_FAILS) {
         JSObject *texts = JS_VALUE_GET_OBJ(j->ctx->class_proto[JS_CLASS_STRING]);
         if (texts->shape == ic->way.next_shape) {
@@ -604,12 +733,12 @@ static void j2_get(J2 *j, bool owns)
         return;
     }
     B2V object = j2_bring(j, a)->payload;
-    if (J2_FAILS >= 2 * J2_MOST_FAILS || (!ic->way.shape && J2_FAILS)) {
+    if (J2_FAILS >= 3 * J2_MOST_FAILS || (!ic->way.shape && J2_FAILS >= J2_MOST_FAILS)) {
         j2_general(j);
         return;
     }
     if (!ic->way.shape || J2_FAILS >= J2_MOST_FAILS) {
-        j2_give_read(j, d, j2_read_any(j, object, ic->atom, d), owns, a);
+        j2_give_read(j, d, j2_read_any(j, object, b2_address(b, ic->key), d), owns, a);
         return;
     }
     JSObject *holder = ic->way.holder;
@@ -648,7 +777,13 @@ static void j2_length(J2 *j)
         j2_leave(j);
         return;
     }
+    if (J2_FAILS >= J2_MOST_FAILS && j2_ic(j)->way.shape) {
+        j2_get(j, owns);
+        return;
+    }
     int kind = j2_kind_of(j, a);
+    if (kind == J2_ANYTHING && J2_FAILS < J2_MOST_FAILS)
+        kind = j2_want_kind(j, a, j->v[a].seen & J2_KIND(JS_TAG_OBJECT) || !(j->v[a].seen & J2_KIND(JS_TAG_STRING)) ? JS_TAG_OBJECT : JS_TAG_STRING);
     if (kind == JS_TAG_STRING) {
         B2V length = b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M32, j2_bring(j, a)->payload, 0), b2_constant(b, T2_LENGTH));
         if (owns)
@@ -678,6 +813,29 @@ static B2V j2_element_at(J2 *j, B2V object, B2V index)
     return b2_two(b, B2_ADD, B2_I64, values, b2_two(b, B2_SHL, B2_I64, wide, b2_constant(b, 4)));
 }
 
+/// `object[name]`. The address of a text is only that of a name if the text is one itself.
+static bool j2_element_by_name(J2 *j)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A), key = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
+    if (J2_FAILS >= 3 * J2_MOST_FAILS)
+        return false;
+    int kind = j2_kind_of(j, key);
+    if (kind == J2_ANYTHING)
+        kind = j2_want_kind(j, key, JS_TAG_STRING);
+    if ((kind != JS_TAG_STRING && kind != JS_TAG_SYMBOL) || j2_want_kind(j, a, JS_TAG_OBJECT) != JS_TAG_OBJECT)
+        return false;
+    B2V object = j2_bring(j, a)->payload, name = j2_bring(j, key)->payload;
+    if (kind == JS_TAG_STRING)
+        b2_guard(b, B2_I32, B2_EQ, b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M32, name, T2_NAME_AT), b2_constant(b, T2_NAME)), b2_constant(b, T2_TEXT_NAME), j2_exit(j));
+    J2Val v = j2_read_any(j, object, name, d);
+    if ((J2_X & T2_X_OWNS_A && j->v[a].own == J2_OWNED) || (J2_X & T2_X_OWNS_B && j->v[key].own == J2_OWNED))
+        j2_count_value(j, &v, d);
+    j2_release_operands(j);
+    j2_give(j, d, v);
+    return true;
+}
+
 static void j2_element(J2 *j)
 {
     const int a = J2_SLOT(J2_A), key = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
@@ -685,7 +843,7 @@ static void j2_element(J2 *j)
         j2_leave(j);
         return;
     }
-    if (J2_FAILS < J2_MOST_FAILS && j2_kind_of(j, key) == JS_TAG_INT && j2_kind_of(j, a) == JS_TAG_OBJECT) {
+    if (J2_FAILS < J2_MOST_FAILS && j2_kind_of(j, key) == JS_TAG_INT && j2_want_kind(j, a, JS_TAG_OBJECT) == JS_TAG_OBJECT) {
         B2V object = j2_bring(j, a)->payload, index = j2_bring(j, key)->payload;
         if (j2_ask_array(j, object)) {
             J2Val v = j2_read(j, j2_element_at(j, object, index), 0, d);
@@ -700,7 +858,8 @@ static void j2_element(J2 *j)
             return;
         }
     }
-    j2_general(j);
+    if (!j2_element_by_name(j))
+        j2_general(j);
 }
 
 /// The value goes over from its place on the stack into memory, and the old one goes.
@@ -715,17 +874,53 @@ static void j2_store_over(J2 *j, B2V base, int32_t at, int from, uint32_t was_se
     j2_drop(j, &old);
 }
 
-static void j2_set(J2 *j)
+/// Gives an object a new property, whose name leads from its shape to `next`. Its properties have room for it, and nobody else has to be asked.
+static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, int value)
+{
+    B2 *b = &j->b;
+    const int32_t count_at = (int)offsetof(JSMallocBlockHeader, ref_count) - (int)offsetof(JSMallocBlockHeader, user_data);
+    B2V flags = b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M16, object, T2_FLAGS_AT), b2_constant(b, T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE));
+    b2_guard(b, B2_I32, B2_EQ, flags, b2_constant(b, T2_IS_EXTENSIBLE), j2_exit(j));
+    j2_part_with(j, value);
+    j2_count(j, value);
+    J2Val v = *j2_bring(j, value);
+    B2V to = b2_address(b, next), from = b2_address(b, shape);
+    j2_write(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), (next->prop_count - 1) * (int)sizeof(JSProperty), &v);
+    b2_emit(b, (B2Op){ .op = B2_ADDM, .a = to, .c = b2_constant(b, 1), .d = count_at });
+    b2_store(b, B2_M64, object, offsetof(JSObject, shape), to);
+    b2_emit(b, (B2Op){ .op = B2_ADDM, .a = from, .c = b2_constant(b, -1), .d = count_at });
+    j->v[value] = (J2Val){ .is_gone = true };
+    j2_fact(j, object, true)->shape = next;
+}
+
+/// Whether another object can have the shape, now that this one may get a new one.
+static void j2_forget_shape(J2 *j, const JSShape *shape)
+{
+    for (int i = 0; i < J2_FACTS; i++)
+        if (j->now->facts[i].shape == shape)
+            j->now->facts[i].shape = NULL;
+}
+
+/// `object.name = value`, or the definition of a property. `defines` leaves the object where it is.
+static void j2_set(J2 *j, bool defines)
 {
     B2 *b = &j->b;
     const int a = J2_SLOT(J2_A), value = J2_SLOT(J2_B);
     T2IC *ic = j2_ic(j);
-    if (ic->way.shape && !ic->way.next_shape && ic->key && !ic->back && J2_FAILS < J2_MOST_FAILS && j2_kind_of(j, a) == JS_TAG_OBJECT) {
+    JSShape *shape = ic->way.shape, *next = ic->way.next_shape;
+    const bool adds = next && next->prop_size == (shape ? shape->prop_size : 0) && next->prop_count == shape->prop_count + 1;
+    if (shape && (adds || (!next && !defines)) && ic->key && !ic->back && J2_FAILS < J2_MOST_FAILS && j2_want_kind(j, a, JS_TAG_OBJECT) == JS_TAG_OBJECT) {
         B2V object = j2_bring(j, a)->payload;
-        j2_ask_shape(j, object, ic->way.shape, NULL, ic->atom, ic->way.offset, J2_WRITES);
-        j2_settle(j);
-        j2_store_over(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), ic->way.offset, value, 0);
-        if (J2_X & T2_X_OWNS_A)
+        if (adds) {
+            j2_ask_steps(j, object, shape, next, ic->atom);
+            j2_forget_shape(j, shape);
+            j2_add_property(j, object, shape, next, value);
+        } else {
+            j2_ask_shape(j, object, shape, NULL, ic->atom, ic->way.offset, J2_WRITES);
+            j2_settle(j);
+            j2_store_over(j, b2_load(b, B2_M64, object, offsetof(JSObject, prop)), ic->way.offset, value, 0);
+        }
+        if (!defines && J2_X & T2_X_OWNS_A)
             j2_let_go(j, a);
         return;
     }
@@ -735,7 +930,7 @@ static void j2_set(J2 *j)
 static void j2_set_element(J2 *j)
 {
     const int a = J2_SLOT(J2_A), key = J2_SLOT(J2_B), value = J2_SLOT(J2_D);
-    if (J2_FAILS < J2_MOST_FAILS && j2_kind_of(j, key) == JS_TAG_INT && j2_kind_of(j, a) == JS_TAG_OBJECT) {
+    if (J2_FAILS < J2_MOST_FAILS && j2_want_kind(j, key, JS_TAG_INT) == JS_TAG_INT && j2_want_kind(j, a, JS_TAG_OBJECT) == JS_TAG_OBJECT) {
         B2V object = j2_bring(j, a)->payload, index = j2_bring(j, key)->payload;
         if (j2_ask_array(j, object)) {
             B2V at = j2_element_at(j, object, index);
@@ -866,21 +1061,20 @@ static void j2_part_with_all(J2 *j, int from, int to)
                 j2_count(j, k);
 }
 
-static void j2_note_position(J2 *j)
-{
-    b2_store(&j->b, B2_M64, B2_FRAME, j->frame_at + offsetof(JSStackFrame, cur_pc), b2_constant(&j->b, J2_P));
-}
 
-/// Asks that the function is `wanted` and enters it. Gives the two halves of what it returns.
-static B2V j2_enter(J2 *j, JSFunctionBytecode *wanted, int first, uint64_t argc, B2V this_bits, B2V this_tag, B2V function, B2V *second)
+/// Enters the function with the bytecode `code`. Gives the two halves of what it returns.
+static B2V j2_enter(J2 *j, B2V code, int first, uint64_t argc, B2V this_bits, B2V this_tag, B2V function, B2V *second)
 {
     B2 *b = &j->b;
-    B2V code = b2_address(b, wanted);
     B2V entry = b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, j2_entry));
     B2V argv = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j2_slot_at(j, first) });
     B2V args[] = { argv, b2_constant(b, argc), this_bits, this_tag, function, j2_ctx(j) };
     B2V result = b2_call(b, B2_I64, entry, 6, args, false);
     *second = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
+#ifdef J2_TALLY
+    B2V asked[] = { j2_sf(j), b2_address(b, j->code), b2_constant(b, j->w), function };
+    b2_call(b, B2_I64, b2_address(b, j2_check_frame), 4, asked, false);
+#endif
     return result;
 }
 
@@ -920,6 +1114,49 @@ static void j2_ask_thrown(J2 *j, B2V tag, const J2Val *temporaries, int count)
     b2_begin(b, next);
 }
 
+/// The values that a call was given and that it owns, taken from their places.
+static int j2_take_temporaries(J2 *j, int from, int to, J2Val *temporaries)
+{
+    int count = 0;
+    for (int i = from; i < to; i++) {
+        if (j->v[i].own == J2_OWNED)
+            temporaries[count++] = j->v[i];
+        j->v[i] = (J2Val){ .is_gone = true };
+    }
+    return count;
+}
+
+/// A call as the first JIT does it, by a function in C that uses up what lies on the stack. The state is not touched. Gives the two halves of the result.
+static B2V j2_call_in_c(J2 *j, bool is_method, B2V *second)
+{
+    B2 *b = &j->b;
+    const int first = J2_SLOT(J2_A), argc = J2_B, from = first - 1 - is_method;
+    for (int i = from; i < first + argc; i++) {
+        J2Val v = j->v[i];
+        const bool is_there = v.home == J2_IN_FRAME;
+        j2_count_value(j, &v, i);
+        if (!is_there)
+            j2_write(j, B2_FRAME, j2_slot_at(j, i), &v);
+    }
+    B2V argv = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j2_slot_at(j, first) });
+    B2V args[] = { j2_ctx(j), j2_sf(j), argv, b2_constant(b, argc), b2_constant(b, J2_P) };
+    B2V failed = b2_call(b, B2_I32, b2_address(b, is_method ? (void *)t2_far_call_method : (void *)t2_far_call), 5, args, false);
+    J2State *before = j2_keep(j);
+#ifdef J2_TALLY
+    B2V asked[] = { j2_sf(j), b2_address(b, j->code), b2_constant(b, j->w), b2_constant(b, 0) };
+    b2_call(b, B2_I64, b2_address(b, j2_check_frame), 4, asked, false);
+#endif
+    for (int i = from; i < first + argc; i++)
+        j->v[i] = (J2Val){ .is_gone = true };
+    b2_guard(b, B2_I32, B2_EQ, failed, b2_constant(b, 0), j2_exit_thrown(j, J2_X));
+    if (before)
+        j2_restore(j, before);
+    *second = b2_load(b, B2_M64, B2_FRAME, j2_slot_at(j, from) + offsetof(JSValue, tag));
+    return b2_load(b, B2_M64, B2_FRAME, j2_slot_at(j, from));
+}
+
+/// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
+/// compiler and does not want more arguments than there are. For everything else there is the way through C.
 static void j2_call_function(J2 *j, bool is_method)
 {
     B2 *b = &j->b;
@@ -927,42 +1164,77 @@ static void j2_call_function(J2 *j, bool is_method)
     const int first = J2_SLOT(J2_A), argc = J2_B, from = first - 1 - is_method;
     const T2Met *met = j2_met(j);
     J2Val temporaries[MOST];
+    B2V tag, result;
 
     if (j2_seen_behind(j, from) == J2_NEVER) {
         j2_leave(j);
         return;
     }
-    if (argc + 2 > MOST || !j2_can_enter(j, met, argc) || j2_kind_of(j, first - 1) != JS_TAG_OBJECT) {
+    const bool is_known = j2_can_enter(j, met, argc) && first + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
+    if (argc + 2 > MOST || j2_kind_of(j, first - 1) != JS_TAG_OBJECT) {
         j2_general(j);
         return;
     }
-    JSFunctionBytecode *wanted = met->what;
     B2V function = j2_bring(j, first - 1)->payload;
-    if (first + wanted->arg_count > j->count - 1) {
-        j2_general(j);
-        return;
-    }
-    j2_ask_function(j, function, wanted);
+    if (is_known)
+        j2_ask_function(j, function, met->what);
+    for (int i = from; i < first + argc; i++)
+        j2_bring(j, i);
     j2_settle(j);
     j2_part_with_all(j, from, first + argc);
-    j2_place_arguments(j, first, argc, wanted->arg_count);
-    J2Val receiver = is_method ? *j2_bring(j, first - 2) : j2_number(j, JS_TAG_UNDEFINED, 0);
-    for (int i = 0; i < argc; i++)
-        if (j->v[first + i].own == J2_OWNED)
-            j2_bring(j, first + i);
-    j2_note_position(j);
-    B2V bits = j2_bits_of(j, &receiver), tag;
-    B2V result = j2_enter(j, wanted, first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
-    int count = 0;
-    for (int i = from; i < first + argc; i++) {
-        if (j->v[i].own == J2_OWNED)
-            temporaries[count++] = j->v[i];
-        j->v[i] = (J2Val){ .is_gone = true };
+    if (is_known) {
+        j2_place_arguments(j, first, argc, ((JSFunctionBytecode *)met->what)->arg_count);
+        J2Val receiver = is_method ? j->v[first - 2] : j2_number(j, JS_TAG_UNDEFINED, 0);
+        j2_note_position(j);
+        B2V bits = j2_bits_of(j, &receiver);
+        result = j2_enter(j, b2_address(b, met->what), first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
+        const int count = j2_take_temporaries(j, from, first + argc, temporaries);
+        j2_effect(j);
+        j2_ask_thrown(j, tag, temporaries, count);
+        for (int i = 0; i < count; i++)
+            j2_drop(j, &temporaries[i]);
+    } else if (met && JS_GC_TYPE(met->what) == JS_GC_OBJ_TYPE_JS_OBJECT) {
+        result = j2_call_in_c(j, is_method, &tag);
+        for (int i = from; i < first + argc; i++)
+            j->v[i] = (J2Val){ .is_gone = true };
+        j2_effect(j);
+    } else {
+        uint32_t of_script = b2_new_block(b, false), has_code = b2_new_block(b, false), direct = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[4];
+        j2_place_arguments(j, first, argc, argc);
+        J2Val receiver = is_method ? j->v[first - 2] : j2_number(j, JS_TAG_UNDEFINED, 0);
+        B2V bits = j2_bits_of(j, &receiver);
+        b2_branch(b, B2_I32, B2_EQ, b2_load(b, B2_M16, function, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_BYTECODE_FUNCTION), of_script, other);
+        b2_begin(b, of_script);
+        B2V code = b2_load(b, B2_M64, function, offsetof(JSObject, u.func.function_bytecode));
+        b2_branch(b, B2_I64, B2_NE, b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, j2_entry)), b2_constant(b, 0), has_code, other);
+        b2_begin(b, has_code);
+        b2_branch(b, B2_I32, B2_LE, b2_load(b, B2_M16, code, offsetof(JSFunctionBytecode, arg_count)), b2_constant(b, argc), direct, other);
+        b2_begin(b, direct);
+        J2State *before = j2_keep(j);
+        j2_note_position(j);
+        result = j2_enter(j, code, first, argc, bits, j2_tag_of(j, &receiver), function, &tag);
+        const int count = j2_take_temporaries(j, from, first + argc, temporaries);
+        j2_effect(j);
+        j2_ask_thrown(j, tag, temporaries, count);
+        for (int i = 0; i < count; i++)
+            j2_drop(j, &temporaries[i]);
+        sets[0] = j2_set_later(j, result);
+        sets[2] = j2_set_later(j, tag);
+        b2_jump(b, next);
+        J2State *behind = j2_keep(j);
+        if (!before || !behind)
+            return;
+        j2_restore(j, before);
+        b2_begin(b, other);
+        result = j2_call_in_c(j, is_method, &tag);
+        sets[1] = j2_set_later(j, result);
+        sets[3] = j2_set_later(j, tag);
+        b2_jump(b, next);
+        j2_restore(j, behind);
+        b2_begin(b, next);
+        result = j2_phi(j, B2_I64, 2, sets);
+        tag = j2_phi(j, B2_I64, 2, sets + 2);
     }
-    j2_effect(j);
-    j2_ask_thrown(j, tag, temporaries, count);
-    for (int i = 0; i < count; i++)
-        j2_drop(j, &temporaries[i]);
     j2_give(j, from, j2_anything(result, tag, J2_OWNED));
 }
 
@@ -1008,11 +1280,7 @@ static void j2_construct(J2 *j)
     B2V object = 0;
     int count = 0;
     J2Val made = { 0 };
-    for (int i = from; i < first + argc; i++) {
-        if (j->v[i].own == J2_OWNED)
-            temporaries[count++] = j->v[i];
-        j->v[i] = (J2Val){ .is_gone = true };
-    }
+    count = j2_take_temporaries(j, from, first + argc, temporaries);
     j2_effect(j);
     if (!wanted->is_derived_class_constructor) {
         B2V args[] = { j2_ctx(j), function };
@@ -1021,7 +1289,7 @@ static void j2_construct(J2 *j)
         made = j2_known(JS_TAG_OBJECT, object, J2_OWNED);
         temporaries[count++] = made;
     }
-    B2V tag, result = j2_enter(j, wanted, first, argc | J2_IS_NEW, object ? object : b2_constant(b, 0), b2_constant(b, object ? JS_TAG_OBJECT : JS_TAG_UNDEFINED), function, &tag);
+    B2V tag, result = j2_enter(j, b2_address(b, wanted), first, argc | J2_IS_NEW, object ? object : b2_constant(b, 0), b2_constant(b, object ? JS_TAG_OBJECT : JS_TAG_UNDEFINED), function, &tag);
     j2_ask_thrown(j, tag, temporaries, count);
     if (object) {
         uint32_t other = b2_new_block(b, true), usual = b2_new_block(b, false), next = b2_new_block(b, false), sets[2];
@@ -1461,7 +1729,8 @@ static void j2_operation(J2 *j)
     case T2O_ref_element: j2_ref_element(j, false, false); break;
     case T2O_jref_element_null: j2_ref_element(j, true, false); break;
     case T2O_jnref_element_null: j2_ref_element(j, true, true); break;
-    case T2O_set: j2_set(j); break;
+    case T2O_set: j2_set(j, false); break;
+    case T2O_define: j2_set(j, true); break;
     case T2O_set_element: j2_set_element(j); break;
     case T2O_call: j2_call_function(j, false); break;
     case T2O_call_method: j2_call_function(j, true); break;
