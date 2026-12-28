@@ -1198,6 +1198,8 @@ size_t JSC__VM__heapCapacity(JSRuntime *rt)
             JSArena *arena = list_entry(el, JSArena, free_link);
             capacity += (size_t)(arena->n_blocks - arena->n_used_blocks) * arena_block_sizes[i];
         }
+        for (void *next = rt->start_pages.free[i]; next; next = *(void **)next)
+            capacity += arena_block_sizes[i];
     }
     return capacity;
 }

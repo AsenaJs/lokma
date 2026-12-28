@@ -281,6 +281,11 @@ typedef struct JSMallocState {
 #define JS_ARENA_BLOCK_SIZE_COUNT  31
 #define JS_ARENA_MAX_SMALL_SIZE    512
 #define JS_ARENA_FREE_NIL          0xffff
+/// In `block_idx`, unless it is JS_ARENA_FREE_NIL: the block stands in a start page, and the other bits say how many steps of 8 bytes
+/// behind the head of that page.
+#define JS_ARENA_IN_START_PAGE     0x8000
+/// How many start pages a runtime may hold at a time. A runtime, its context and a small first request fit in them.
+#define JS_START_PAGES             26
 
 // gcc defines __SANITIZE_ADDRESS__ under -fsanitize=address, clang only
 // answers __has_feature(address_sanitizer)
@@ -325,6 +330,22 @@ typedef struct JSArena {
     uint16_t n_blocks;
     uint64_t free_bits[];
 } JSArena;
+
+/// A page of blocks of all sizes, one behind the other, for what a runtime starts with: an arena for each size would mostly stay empty.
+/// `n_used_blocks` counts the blocks that are not in a list of JSStartPages, `end` is the first byte that no block has taken.
+typedef struct JSStartPage {
+    struct list_head link;
+    uint16_t n_used_blocks;
+    uint16_t end;
+} JSStartPage;
+
+/// `open` is the page that new blocks are cut from, or NULL. `free` holds what was given back, a list for each size.
+typedef struct JSStartPages {
+    struct list_head pages;
+    JSStartPage *open;
+    uint32_t count;
+    void *free[JS_ARENA_BLOCK_SIZE_COUNT];
+} JSStartPages;
 
 /// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
 typedef struct JSBlockCache {
@@ -625,6 +646,7 @@ struct JSRuntime {
     int (*load_wasm)(JSContext *ctx);
 #endif
 #endif
+    JSStartPages start_pages;
 };
 
 typedef struct JSStackFrame {
@@ -2295,6 +2317,7 @@ static void js_arena_init(JSRuntime *rt)
     JSArenaState *s = &rt->arena_state;
     int i;
     arena_zero_block(rt)->u.block_idx = JS_ARENA_FREE_NIL;
+    init_list_head(&rt->start_pages.pages);
     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
         init_list_head(&s->arena_list[i]);
         init_list_head(&s->free_arena_list[i]);
@@ -2373,11 +2396,86 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
     return arena_malloc_large(rt, size);
 }
 
+static inline JSStartPage *start_page_of(JSMallocBlockHeader *b)
+{
+    return (JSStartPage *)((uint8_t *)b - (size_t)(b->u.block_idx & ~JS_ARENA_IN_START_PAGE) * 8);
+}
+
+/// A block of the size from a start page, given back or new. NULL when no page may be added, or without memory.
+static void *js_start_block(JSRuntime *rt, int block_size_idx)
+{
+    JSStartPages *start = &rt->start_pages;
+    size_t block_size = arena_block_sizes[block_size_idx];
+    JSStartPage *page = start->open;
+    JSMallocBlockHeader *b;
+    void *ptr = start->free[block_size_idx];
+
+    if (ptr) {
+        start->free[block_size_idx] = *(void **)ptr;
+        start_page_of(container_of(ptr, JSMallocBlockHeader, user_data))->n_used_blocks++;
+        return ptr;
+    }
+    if (!page || page->end + block_size > JS_ARENA_SIZE) {
+        if (start->count >= JS_START_PAGES)
+            return NULL;
+        page = rt->mf.js_malloc(rt->malloc_state.opaque, JS_ARENA_SIZE);
+        if (!page)
+            return NULL;
+        page->n_used_blocks = 0;
+        page->end = (sizeof(JSStartPage) + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1);
+        list_add(&page->link, &start->pages);
+        start->open = page;
+        start->count++;
+    }
+    b = (JSMallocBlockHeader *)((uint8_t *)page + page->end);
+    b->u.block_idx = JS_ARENA_IN_START_PAGE | page->end / 8;
+    b->block_size_idx = block_size_idx;
+    page->end += block_size;
+    page->n_used_blocks++;
+    return b->user_data;
+}
+
+/// Takes a page that holds no block in use out of the lists and frees it.
+static no_inline void js_start_drop_page(JSRuntime *rt, JSStartPage *page)
+{
+    JSStartPages *start = &rt->start_pages;
+
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+        void **from = &start->free[i];
+        while (*from) {
+            if ((uintptr_t)*from - (uintptr_t)page < JS_ARENA_SIZE)
+                *from = *(void **)*from;
+            else
+                from = (void **)*from;
+        }
+    }
+    if (start->open == page)
+        start->open = NULL;
+    start->count--;
+    list_del(&page->link);
+    rt->mf.js_free(rt->malloc_state.opaque, page);
+}
+
+static no_inline void js_start_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
+{
+    JSStartPage *page = start_page_of(b);
+
+    *(void **)b->user_data = rt->start_pages.free[b->block_size_idx];
+    rt->start_pages.free[b->block_size_idx] = b->user_data;
+    if (unlikely(--page->n_used_blocks == 0))
+        js_start_drop_page(rt, page);
+}
+
 static inline void arena_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
 {
     unsigned int block_idx = b->u.block_idx, block_size_idx = b->block_size_idx, used;
-    JSArena *ar = (JSArena *)((uint8_t *)b - (size_t)arena_block_sizes[block_size_idx] * block_idx - arena_blocks_at[block_size_idx]);
+    JSArena *ar;
 
+    if (unlikely(block_idx & JS_ARENA_IN_START_PAGE)) {
+        js_start_give_back(rt, b);
+        return;
+    }
+    ar = (JSArena *)((uint8_t *)b - (size_t)arena_block_sizes[block_size_idx] * block_idx - arena_blocks_at[block_size_idx]);
     assert(!(ar->free_bits[block_idx / 64] >> block_idx % 64 & 1));
     ar->free_bits[block_idx / 64] |= (uint64_t)1 << block_idx % 64;
     used = ar->n_used_blocks--;
@@ -2460,6 +2558,13 @@ static void js_arena_free_all(JSRuntime *rt)
     int i;
 
     memset(s->cache, 0, sizeof(s->cache));
+    list_for_each_safe(el, el1, &rt->start_pages.pages) {
+        rt->mf.js_free(rt->malloc_state.opaque, list_entry(el, JSStartPage, link));
+    }
+    init_list_head(&rt->start_pages.pages);
+    rt->start_pages.open = NULL;
+    rt->start_pages.count = 0;
+    memset(rt->start_pages.free, 0, sizeof(rt->start_pages.free));
     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
         list_for_each_safe(el, el1, &s->arena_list[i]) {
             JSArena *ar = list_entry(el, JSArena, link);
@@ -2535,7 +2640,8 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
 
 #define JS_ARENA_BATCH 16
 
-/// A block for a size whose list is empty, and up to 15 more into the list. Nothing is read from a block that nobody has used for long.
+/// A block for a size whose list is empty: one of a start page, or one of an arena and up to 15 more into the list. A size that has
+/// an arena with room is past its start and takes from there, where its blocks lie together. Nothing is read from a block that nobody has used for long.
 static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
 {
     JSMallocState *s = &rt->malloc_state;
@@ -2550,6 +2656,12 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
     assert(!cache->head && cache->count == 0);
     if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
         return NULL;
+    ptr = list_empty(&rt->arena_state.free_arena_list[block_size_idx]) ? js_start_block(rt, block_size_idx) : NULL;
+    if (ptr) {
+        s->malloc_count++;
+        s->malloc_size += size;
+        return ptr;
+    }
     ar = arena_with_room(rt, block_size_idx);
     if (unlikely(!ar))
         return NULL;
@@ -7104,9 +7216,16 @@ static inline JSProperty *js_props_inside(JSObject *p)
     return props;
 }
 
+/// In a debug build the place asked for is also where the block behind that of the object can begin, in a start page, so the head in front
+/// of it has to say that it is none.
 static inline bool js_props_are_inside(const JSObject *p)
 {
-    return (const uint8_t *)p->prop == (const uint8_t *)p + JS_PROPS_AT;
+    bool here = (const uint8_t *)p->prop == (const uint8_t *)p + JS_PROPS_AT;
+#ifndef NDEBUG
+    return here && js_rc(p->prop)->block_size_idx == JS_NOT_A_BLOCK;
+#else
+    return here;
+#endif
 }
 
 /* The shape is cloned. The new shape is not inserted in the shape
@@ -7628,7 +7747,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
                     pr = add_property(ctx, p, JS_ATOM_length,
                                       JS_PROP_WRITABLE | JS_PROP_LENGTH);
                     if (unlikely(!pr)) {
-                        if (p->prop != js_props_inside(p))
+                        if (!js_props_are_inside(p))
                             js_free(ctx, p->prop);
                         js_free_shape(ctx->rt, p->shape);
                         js_free(ctx, p);
