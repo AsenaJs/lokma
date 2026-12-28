@@ -219,6 +219,121 @@
     ];
   });
 
+  {
+    const E = 0x6f;
+    const constants = { importedStringConstants: "S" };
+    const imported = (type, mutable = 0, module = "S") =>
+      mod(sec(2, vec([[...str(module), ...str("hi"), 3, type, mutable]])), sec(7, vec([[...str("x"), 3, 0]])));
+    const strings = { builtins: ["js-string"] };
+    const wasmStrings = (member, params, results) =>
+      mod(sec(1, vec([T(params, results)])), sec(2, vec([[...str("wasm:js-string"), ...str(member), 0, 0]])));
+    const valueOf = (module, imports) => new W.Instance(module, imports).exports.x.value;
+    t("a constant", () => valueOf(new W.Module(imported(E), constants), {}));
+    t("a constant wins", () => valueOf(new W.Module(imported(E), constants), { S: { hi: "other" } }));
+    t("a constant without imports", () => valueOf(new W.Module(imported(E), constants)));
+    t("a constant of a module without a name", () =>
+      valueOf(new W.Module(imported(E, 0, ""), { importedStringConstants: "" }), {}),
+    );
+    t("imports without constants", () => [
+      W.Module.imports(new W.Module(imported(E), constants)),
+      W.Module.imports(new W.Module(imported(E, 0, "Q"), constants)),
+    ]);
+    t("nobody is asked", () => {
+      let asked = 0;
+      valueOf(new W.Module(imported(E), constants), {
+        get S() {
+          asked++;
+        },
+      });
+      return asked;
+    });
+    t("a mutable constant", () => new W.Module(imported(E, 1), constants));
+    t("a number as a constant", () => new W.Module(imported(I), constants));
+    t(
+      "a function as a constant",
+      () => new W.Module(mod(sec(1, vec([T([], [])])), sec(2, vec([[...str("S"), ...str("a"), 0, 0]]))), constants),
+    );
+    for (const [name, options] of Object.entries({
+      null: null,
+      number: 5,
+      string: "a",
+      empty: {},
+      undefined: undefined,
+      "constants 5": { importedStringConstants: 5 },
+      "constants null": { importedStringConstants: null },
+      "constants undefined": { importedStringConstants: undefined },
+      "builtins 5": { builtins: 5 },
+      "builtins null": { builtins: null },
+      "builtins unknown": { builtins: ["nope"] },
+      "builtins twice": { builtins: ["js-string", "js-string"] },
+      "builtins a string": { builtins: "js-string" },
+      "builtins 1": { builtins: [1] },
+      "builtins none": { builtins: [] },
+      "builtins a set": { builtins: new Set(["js-string"]) },
+      "builtins an object": { builtins: {} },
+      both: { ...constants, ...strings },
+    })) {
+      t("options " + name, () => W.validate(imported(E), options));
+    }
+    const many = Array.from({ length: 40 }, (_, i) => "set " + i);
+    t("many builtins", () => W.validate(imported(E), { builtins: [...many, "js-string"] }));
+    t("many builtins and a number", () => W.validate(imported(E), { builtins: [...many, 5] }));
+    t("many builtins and one twice", () => W.validate(imported(E), { builtins: ["js-string", ...many, "js-string"] }));
+    t("two sets with one beginning", () => W.validate(imported(E), { builtins: ["js-string\0other", "js-string"] }));
+    t("builtins are looked at one by one", () => {
+      const seen = [];
+      const list = {
+        [Symbol.iterator]: () => ({
+          next() {
+            seen.push("next");
+            if (seen.length > 1) throw new Error("too far");
+            return { value: 1, done: false };
+          },
+          return() {
+            seen.push("return");
+            return {};
+          },
+        }),
+      };
+      try {
+        W.validate(imported(E), { builtins: list });
+      } catch (e) {
+        seen.push(e.name);
+      }
+      return seen;
+    });
+    t("options are read in order", () => {
+      const asked = [];
+      W.validate(imported(E), {
+        get builtins() {
+          asked.push("builtins");
+        },
+        get importedStringConstants() {
+          asked.push("constants");
+        },
+      });
+      return asked;
+    });
+    t("options that throw", () =>
+      W.validate(imported(E), {
+        get builtins() {
+          throw new Error("x");
+        },
+      }),
+    );
+    t("options of a module", () => new W.Module(imported(E), 5));
+    t("bytes before options", () => new W.Module(1, 5));
+    t("builtins twice in a module", () => new W.Module(imported(E), { builtins: ["js-string", "js-string"] }));
+    t("a function on strings", () => [
+      W.validate(wasmStrings("length", [E], [I]), strings),
+      W.validate(wasmStrings("charCodeAt", [E, I], [I]), strings),
+      W.validate(wasmStrings("length", [E], [E]), strings),
+      W.validate(wasmStrings("cast", [E], [E]), strings),
+      W.validate(wasmStrings("zzz", [], []), strings),
+      W.validate(wasmStrings("length", [], [])),
+    ]);
+    t("a function on strings with another type", () => new W.Module(wasmStrings("length", [], []), strings));
+  }
   const started = mod(sec(1, vec([[0x60, 0, 0]])), sec(2, vec([[...str("a"), ...str("b"), 0, 0]])), sec(8, [0]));
   const imp = n => ({
     get a() {

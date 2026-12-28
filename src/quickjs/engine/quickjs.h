@@ -644,6 +644,8 @@ JS_EXTERN int JS_AddIntrinsicWebAssembly(JSContext *ctx);
 typedef struct JSWasmModule JSWasmModule;
 /// A `WebAssembly.Module` out of the bytes of a file, which are not needed afterwards. A wrong one is a `WebAssembly.CompileError`.
 JS_EXTERN JSValue JS_CompileWasmModule(JSContext *ctx, const uint8_t *bytes, size_t size);
+/// The same with `{ builtins: ["js-string"], importedStringConstants: string_constants }`, or without options if it is NULL.
+JS_EXTERN JSValue JS_CompileWasmModule2(JSContext *ctx, const uint8_t *bytes, size_t size, const char *string_constants);
 /// The module of a `WebAssembly.Module` to share, or NULL with an exception. The caller holds it until JS_FreeWasmModule(). It leaves the
 /// memory of the runtime, unless an instance uses it already: then it is copied, so share it before.
 JS_EXTERN JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object);
