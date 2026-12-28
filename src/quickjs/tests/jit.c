@@ -681,7 +681,7 @@ static void functions_and_loops_are_translated(void)
     JS_SetMaxStackSize(rt, 6 << 20);
     CHECK(holds(hot));
     JSFunctionBytecode *add = JS_VALUE_GET_OBJ(lk_decode(js("add")))->u.func.function_bytecode;
-    CHECK(add->t2 != NULL && t2_is_on());
+    CHECK(add->t2 != NULL && t2_is_on(rt));
 #ifdef __linux__
     CHECK(!maps_have("rwx"));
 #endif
@@ -690,38 +690,36 @@ static void functions_and_loops_are_translated(void)
 static void code_goes_with_the_last_function(void)
 {
     for (int i = 0; i < 40; i++) {
-        T2Region ours = t2_region;
-        t2_region = (T2Region){ 0 };
+        size_t before = JS_GetJITReservedBytes();
         JSRuntime *other = JS_NewRuntime();
         JSContext *realm = JS_NewContext(other);
         JSValue is_right = JS_Eval(realm, "let f = n => n + 1; f(1) + f(2) === 5", strlen("let f = n => n + 1; f(1) + f(2) === 5"), "other.js", JS_EVAL_TYPE_GLOBAL);
         CHECK(JS_VALUE_GET_TAG(is_right) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(is_right));
-        CHECK(t2_region.memory.code != NULL);
+        CHECK(other->t2_region != NULL && JS_GetJITReservedBytes() > before);
         JS_FreeContext(realm);
         JS_FreeRuntime(other);
-        CHECK(t2_region.memory.code == NULL);
-        t2_region = ours;
+        CHECK(JS_GetJITReservedBytes() == before);
     }
 }
 
-/// Threads one after the other fill the addresses that calls reach. The code of later ones is somewhere else and does the same. What is
+/// Runtimes one after the other fill the addresses that calls reach. The code of later ones is somewhere else and does the same. What is
 /// free far away differs from system to system, so there are three addresses to try.
 static void code_out_of_reach_calls_the_same_functions(void)
 {
     static const int bits_far_away[] = { 42, 46, 45 };
     bool is_there = false;
-    T2Region ours = t2_region;
     if (T2_REACH >> 30)
-        CHECK(!ours.has_ways);
-    t2_region = (T2Region){ 0 };
-    for (size_t i = 0; i < countof(bits_far_away) && !t2_region.has_ways; i++) {
+        CHECK(!rt->t2_region || !rt->t2_region->has_ways);
+    JSRuntime *other = JS_NewRuntime(), *before = rt;
+    size_t reserved = JS_GetJITReservedBytes();
+    T2Region *far = other->t2_region = js_mallocz_rt(other, sizeof(T2Region));
+    for (size_t i = 0; i < countof(bits_far_away) && !far->has_ways; i++) {
         if (is_there)
-            t2_give_memory(&t2_region);
-        is_there = t2_reserve_near(&t2_region, (uintptr_t)1 << bits_far_away[i]);
+            t2_give_memory(far);
+        is_there = t2_reserve_near(far, (uintptr_t)1 << bits_far_away[i], SIZE_MAX);
     }
     CHECK(is_there);
-    CHECK(t2_region.has_ways && !t2_reaches_all(&t2_region.memory));
-    JSRuntime *other = JS_NewRuntime(), *before = rt;
+    CHECK(far->has_ways && !t2_reaches_all(&far->memory));
     JS_SetMaxStackSize(other, 6 << 20);
     rt = other;
     translate_after(1);
@@ -731,13 +729,12 @@ static void code_out_of_reach_calls_the_same_functions(void)
     CHECK(JS_VALUE_GET_TAG(sum) == JS_TAG_INT && JS_VALUE_GET_INT(sum) == 5);
     char *seen = seen_by(1, corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
     CHECK(seen && !strcmp(seen, "nothing wrong in the corners"));
-    CHECK(t2_region.has_ways && t2_region.live > 0);
+    CHECK(other->t2_region && other->t2_region->has_ways && other->t2_region->live > 0);
     free(seen);
     rt = before;
     JS_FreeContext(realm);
     JS_FreeRuntime(other);
-    CHECK(t2_region.memory.code == NULL);
-    t2_region = ours;
+    CHECK(JS_GetJITReservedBytes() == reserved);
 }
 
 /// A system or a processor more is a file more, and a line in t2_target.h.
@@ -770,8 +767,8 @@ static void one_region_is_large(void)
     bool was_taken = t2_large_is_taken;
     T2Region first = { 0 }, second = { 0 }, third = { 0 };
     t2_large_is_taken = false;
-    CHECK(t2_reserve_near(&first, (uintptr_t)t2_reserve) && first.is_large && first.memory.code_size == T2_LARGE_CODE_SIZE);
-    CHECK(t2_reserve_near(&second, (uintptr_t)t2_reserve) && !second.is_large && second.memory.code_size == T2_CODE_SIZE);
+    CHECK(t2_reserve_near(&first, (uintptr_t)t2_reserve, SIZE_MAX) && first.is_large && first.memory.code_size == T2_LARGE_CODE_SIZE);
+    CHECK(t2_reserve_near(&second, (uintptr_t)t2_reserve, SIZE_MAX) && !second.is_large && second.memory.code_size == T2_CODE_SIZE);
     CHECK(!first.has_ways && !second.has_ways);
     memset(first.memory.code + first.memory.code_size - 1, 0, 1);
     memset(first.memory.data + first.memory.data_size - 1, 0, 1);
@@ -779,9 +776,9 @@ static void one_region_is_large(void)
     CHECK(t2_large_is_taken);
     t2_give_memory(&first);
     CHECK(!t2_large_is_taken && !first.memory.code);
-    CHECK(t2_reserve_near(&third, (uintptr_t)t2_reserve) && third.is_large);
+    CHECK(t2_reserve_near(&third, (uintptr_t)t2_reserve, SIZE_MAX) && third.is_large);
     t2_give_memory(&third);
-    CHECK(t2_reserve_near(&third, (uintptr_t)1 << 42) && !third.is_large && third.has_ways && !t2_large_is_taken);
+    CHECK(t2_reserve_near(&third, (uintptr_t)1 << 42, SIZE_MAX) && !third.is_large && third.has_ways && !t2_large_is_taken);
     t2_give_memory(&third);
     fflush(stdout);
     pid_t child = fork();
@@ -792,7 +789,7 @@ static void one_region_is_large(void)
         rlim_t most = pages * sysconf(_SC_PAGESIZE) + ROOM;
         if (!is_known || setrlimit(RLIMIT_AS, &(struct rlimit){ most, most }))
             _exit(2);
-        _exit(t2_reserve_near(&third, (uintptr_t)t2_reserve) && !third.is_large && third.memory.code_size == T2_CODE_SIZE && !t2_large_is_taken ? 0 : 1);
+        _exit(t2_reserve_near(&third, (uintptr_t)t2_reserve, SIZE_MAX) && !third.is_large && third.memory.code_size == T2_CODE_SIZE && !t2_large_is_taken ? 0 : 1);
     }
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -852,10 +849,9 @@ static void no_room_for_one_is_no_reason_for_all(void)
 {
     enum { LEFT = 100000 };
     static const char large[] = "new Function('o', 'let t = 0;' + 't += o.a + t % 2;'.repeat(2000) + 'return t')", small[] = "(o => o.a + 1)", without_caches[] = "((a, b) => a + b)";
-    T2Region ours = t2_region;
     bool was_taken = t2_large_is_taken;
+    size_t reserved = JS_GetJITReservedBytes();
     t2_large_is_taken = false;
-    t2_region = (T2Region){ 0 };
     translate_after(1);
     JSRuntime *other = JS_NewRuntime();
     JSContext *realm = JS_NewContext(other);
@@ -867,25 +863,25 @@ static void no_room_for_one_is_no_reason_for_all(void)
     }
     FILE *log = t2_log;
     JSValue refused = JS_Eval(realm, small, strlen(small), "room.js", JS_EVAL_TYPE_GLOBAL);
-    CHECK((t2_log = tmpfile()) != NULL && t2_reserve(&t2_region));
-    t2_region.code_used = t2_region.memory.code_size;
+    CHECK((t2_log = tmpfile()) != NULL && t2_reserve(other));
+    other->t2_region->code_used = other->t2_region->memory.code_size;
     JS_FreeValue(realm, JS_Call(realm, refused, JS_UNDEFINED, 1, vc(&o)));
-    CHECK(!is_translated(refused) && !t2_region.memory.code);
+    CHECK(!is_translated(refused) && !other->t2_region);
     JS_FreeValue(realm, refused);
     for (size_t i = 0; i < countof(functions); i++) {
         if (i == 1)
-            CHECK(t2_take_block(t2_region.memory.code_size - t2_region.code_used - LEFT, 0));
+            CHECK(t2_take_block(other, other->t2_region->memory.code_size - other->t2_region->code_used - LEFT, 0));
         if (i == 2)
-            CHECK(t2_take_block(16, t2_region.memory.data_size / 2));
+            CHECK(t2_take_block(other, 16, other->t2_region->memory.data_size / 2));
         if (i == 3)
-            CHECK(t2_take_block(16, t2_region.memory.data_size - t2_region.data_used - sizeof(T2Block) - 100));
-        size_t code_used = t2_region.code_used, data_used = t2_region.data_used;
+            CHECK(t2_take_block(other, 16, other->t2_region->memory.data_size - other->t2_region->data_used - sizeof(T2Block) - 100));
+        size_t code_used = other->t2_region ? other->t2_region->code_used : 0, data_used = other->t2_region ? other->t2_region->data_used : 0;
         JSValue args[2] = { i == 4 ? number : o, number }, ret = JS_Call(realm, functions[i], JS_UNDEFINED, 2, vc(args));
         CHECK(!JS_IsException(ret));
         JS_FreeValue(realm, ret);
         CHECK(is_translated(functions[i]) == (i != 1 && i != 3));
-        CHECK(i != 1 || t2_region.data_used == data_used);
-        CHECK(t2_native_enabled && t2_region.code_used >= code_used);
+        CHECK(i != 1 || other->t2_region->data_used == data_used);
+        CHECK(!other->t2_native_off && other->t2_region->code_used >= code_used);
     }
     char line[256];
     int told = 0;
@@ -899,9 +895,8 @@ static void no_room_for_one_is_no_reason_for_all(void)
     JS_FreeValue(realm, o);
     JS_FreeContext(realm);
     JS_FreeRuntime(other);
-    CHECK(t2_region.memory.code == NULL && t2_native_enabled && !t2_large_is_taken);
+    CHECK(JS_GetJITReservedBytes() == reserved && !t2_large_is_taken);
     t2_large_is_taken = was_taken;
-    t2_region = ours;
 }
 
 #ifdef __linux__
@@ -912,10 +907,10 @@ static void without_new_code(void)
     fflush(stdout);
     pid_t child = fork();
     if (child == 0) {
-        t2_region = (T2Region){ 0 };
+        rt->t2_region = NULL;
         if (prctl(SET_MDWE, REFUSE_EXEC_GAIN, 0, 0, 0))
             _exit(CANNOT);
-        bool is_off = !t2_is_on() && holds("(function later(n) { return n ? later(n - 1) + 1 : 0 })(50) === 50") && !t2_region.memory.code;
+        bool is_off = !t2_is_on(rt) && holds("(function later(n) { return n ? later(n - 1) + 1 : 0 })(50) === 50") && !rt->t2_region;
         _exit(is_off ? 0 : 1);
     }
     int status = 0;

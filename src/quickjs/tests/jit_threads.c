@@ -177,5 +177,54 @@ static void two_threads_hand_a_runtime_to_each_other(void)
     ends(&exchange.moving);
 }
 
+static void a_host_says_how_much_code_a_runtime_holds(void)
+{
+    size_t before = JS_GetJITReservedBytes();
+    Guest small = born(), none;
+    JS_SetJITCodeSize(small.rt, 1);
+    CHECK(runs(&small, "make(0, 400)"));
+    CHECK(is_true_in(&small, "right(0, 400)"));
+    size_t held = JS_GetJITReservedBytes() - before;
+    CHECK(held > (256 << 10) && held <= (384 << 10));
+    CHECK(runs(&small, "drop(0, 400); make(400, 400)"));
+    JS_RunGC(small.rt);
+    CHECK(is_true_in(&small, "right(400, 400)"));
+    ends(&small);
+    CHECK(JS_GetJITReservedBytes() == before);
+    none = born();
+    JS_SetJITCodeSize(none.rt, 0);
+    before = JS_GetJITReservedBytes();
+    CHECK(runs(&none, "make(0, 40)"));
+    CHECK(is_true_in(&none, "right(0, 40)"));
+    CHECK(JS_GetJITReservedBytes() == before);
+    ends(&none);
+}
+
+static void a_runtime_over_the_limit_stays_with_the_interpreter(void)
+{
+    size_t before = JS_GetJITReservedBytes();
+    Guest first, second;
+    first = born();
+    JS_SetJITCodeSize(first.rt, 1);
+    CHECK(runs(&first, "make(0, 4)") && is_true_in(&first, "right(0, 4)"));
+    size_t taken = JS_GetJITReservedBytes();
+    CHECK(taken > before);
+    JS_SetJITProcessLimit(taken);
+    second = born();
+    JS_SetJITCodeSize(second.rt, 1);
+    CHECK(runs(&second, "make(0, 40)"));
+    CHECK(is_true_in(&second, "right(0, 40)"));
+    CHECK(JS_GetJITReservedBytes() == taken);
+    JS_SetJITProcessLimit(SIZE_MAX);
+    CHECK(runs(&second, "make(40, 4)"));
+    CHECK(is_true_in(&second, "right(40, 4)"));
+    CHECK(JS_GetJITReservedBytes() > taken);
+    ends(&second);
+    ends(&first);
+    CHECK(JS_GetJITReservedBytes() == before);
+}
+
 RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
-          { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other })
+          { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other },
+          { "a host says how much code a runtime holds", a_host_says_how_much_code_a_runtime_holds },
+          { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter })

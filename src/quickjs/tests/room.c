@@ -53,9 +53,9 @@ static bool answers(JSValueConst function, int answer)
 /// the list. Returns how many are free.
 static int blocks_are_in_order(void)
 {
-    T2Region *region = &t2_region;
+    T2Region *region = rt->t2_region;
     int free_blocks = 0, listed = 0;
-    if (!region->memory.code)
+    if (!region)
         return 0;
     T2Block *before = NULL, *block = region->last;
     while (block && block->before)
@@ -99,7 +99,7 @@ static void the_memory_goes_round(void)
         blocks_are_in_order();
     }
     CHECK(translated > 4 * T2_CODE_SIZE);
-    CHECK(!t2_region.has_refused && t2_native_enabled);
+    CHECK(!rt->t2_native_off && (!rt->t2_region || !rt->t2_region->has_refused));
     for (int k = 0; k < LIVING; k++)
         if (living[k].answer)
             JS_FreeValue(ctx, living[k].function);
@@ -129,7 +129,7 @@ static void neighbours_become_one(void)
     JS_FreeValue(ctx, large);
     for (int i = 3; i < count; i += 2)
         JS_FreeValue(ctx, small[i]);
-    CHECK(blocks_are_in_order() <= 1 && t2_region.live >= 1);
+    CHECK(blocks_are_in_order() <= 1 && rt->t2_region && rt->t2_region->live >= 1);
     large = make(300, 7);
     CHECK(answers(large, 7) && code_of(large) && answers(small[1], 2));
     JS_FreeValue(ctx, large);
