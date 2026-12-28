@@ -1,4 +1,4 @@
-#include "../webassembly.h"
+#include "../webassembly_memory.h"
 #define COLLECTIONS_QUICK_ENTRIES 32u
 #define COLLECTIONS_SPARSE_GAP 100000u
 #define COLLECTIONS_KEPT_VECTOR (1u << 16)

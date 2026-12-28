@@ -1,4 +1,5 @@
 #include "../realm.h"
+#include "../webassembly_memory.h"
 #include "promise.h"
 
 #ifdef _WIN32

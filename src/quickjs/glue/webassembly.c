@@ -1,4 +1,4 @@
-#include "../webassembly.h"
+#include "../webassembly_memory.h"
 #include "../builtins.h"
 
 /// What the engine's `WebAssembly` lacks of Bun's: `compileStreaming` and `instantiateStreaming`, `%AbstractModuleSource%`

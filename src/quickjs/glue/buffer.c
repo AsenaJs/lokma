@@ -1,5 +1,5 @@
 #include "../bindgen.h"
-#include "../webassembly.h"
+#include "../webassembly_memory.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>

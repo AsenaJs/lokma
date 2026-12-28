@@ -4385,7 +4385,6 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
     if (is_linked || !module_load_visit(ctx, load, entry))
         return true;
     int count = entry->definition->req_module_entries_count;
-    const JSReqModuleEntry *requests = entry->definition->req_module_entries;
     if (count && !entry->dependencies[0] && JS_IsObject(load->context))
         entry->is_of_factory = true;
     for (int i = 0; i < count; i++)
