@@ -632,7 +632,20 @@
       ).exports.f();
     t("two results from a script", () => several([1.5, 2n]));
     t("two results from a set", () => several(new Set([3, 4n])));
-    t("one result in place of two", () => several([1]));
+    t("two results from a number", () => {
+    Number.prototype[Symbol.iterator] = function* () {
+      yield* [6, 7n];
+    };
+    try {
+      return several(5);
+    } finally {
+      delete Number.prototype[Symbol.iterator];
+    }
+  });
+  t("a type with something behind it", () => new W.Global({ value: "i32\0junk" }));
+  t("an element with something behind it", () => new W.Table({ element: "externref\0junk", initial: 1 }));
+  t("an address with something behind it", () => !!new W.Memory({ address: "i32\0junk", initial: 1 }));
+  t("one result in place of two", () => several([1]));
     t("no list in place of two", () => several(1));
     t("two results of other types", () => several([1, 2]));
   }

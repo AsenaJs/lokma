@@ -97,7 +97,7 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -810,16 +839,20 @@
+@@ -810,16 +839,22 @@
      JSValue array_iterator_next;
      JSShape *object_shape;
      JSShape *function_shape;
@@ -107,6 +107,8 @@
      /// What promises that no script has a class of its own for are born with. Made with the first one.
      JSShape *promise_shape;
 +#ifdef LOKMA_WASM
++    /// The object `WebAssembly` of this realm has been made, with everything in it.
++    bool has_wasm;
 +    /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
 +    bool wasm_is_forbidden;
 +#endif
@@ -118,7 +120,7 @@
      uint32_t u32[2];
  } JSFloat64Union;
  
-@@ -1269,16 +1302,20 @@
+@@ -1269,16 +1304,20 @@
      uint8_t shared; /* if shared, the array buffer cannot be detached */
      /// Whether the memory comes from somewhere else than the allocator of the engine.
      bool is_foreign;
@@ -139,7 +141,7 @@
      JSObject *buffer; /* based array buffer */
      uint32_t offset; /* byte offset in the array buffer */
      uint32_t length; /* byte length in the array buffer */
-@@ -3663,16 +3700,19 @@
+@@ -3663,16 +3702,19 @@
              list_del(&p->link);
  #endif
              js_free_rt(rt, p);
@@ -159,7 +161,7 @@
              printf("String leaks:\n"
                     "    %6s %s\n",
                     "REFCNT", "VALUE");
-@@ -3797,16 +3837,19 @@
+@@ -3797,16 +3839,19 @@
          JS_AddIntrinsicRegExp(ctx) ||
          JS_AddIntrinsicJSON(ctx) ||
          JS_AddIntrinsicProxy(ctx) ||
@@ -179,7 +181,7 @@
      return ctx;
  }
  
-@@ -11468,16 +11511,19 @@
+@@ -11468,16 +11513,19 @@
  /* return the value associated to the autoinit property or an exception */
  typedef JSValue JSAutoInitFunc(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
  
@@ -199,7 +201,28 @@
      JSRuntime *rt = ctx->rt;
      JSShapeProperty *prs = get_shape_prop(sh), *prs1;
      uint32_t h = shape_initial_hash(sh->proto);
-@@ -68461,16 +68507,20 @@
+@@ -50402,16 +50450,20 @@
+         JSValue proto1;
+ 
+         JS_FreeValue(ctx, proto);
+         realm = JS_GetFunctionRealm(ctx, new_target);
+         if (!realm)
+             return JS_EXCEPTION;
+         if (magic < 0) {
+             proto1 = realm->class_proto[JS_CLASS_ERROR];
++#ifdef LOKMA_WASM
++            if (magic < -1 && realm->has_wasm)
++                proto1 = realm->class_proto[-magic];
++#endif
+         } else {
+             proto1 = realm->native_error_proto[magic];
+         }
+         proto = js_dup(proto1);
+     }
+     obj = JS_NewObjectProtoClass(ctx, proto, JS_CLASS_ERROR);
+     JS_FreeValue(ctx, proto);
+     if (JS_IsException(obj))
+@@ -68461,16 +68513,20 @@
      0, 0, 0, 1, 1, 2, 2,
      3, 3,                   // BigInt64Array, BigUint64Array
      1, 2, 3                 // Float16Array, Float32Array, Float64Array
@@ -220,7 +243,7 @@
  {
      rt->buffer_bytes[abuf->is_foreign] += change;
  }
-@@ -68559,16 +68609,19 @@
+@@ -68559,16 +68615,19 @@
              abuf->is_foreign = js_is_foreign_memory(rt, realloc_func, opaque) || (class_id != JS_CLASS_ARRAY_BUFFER && rt->sab_funcs.sab_alloc);
      }
      init_list_head(&abuf->array_list);
@@ -240,7 +263,7 @@
   fail:
      JS_FreeValue(ctx, obj);
      js_free(ctx, abuf);
-@@ -68713,16 +68766,20 @@
+@@ -68713,16 +68772,20 @@
              }
          }
          if (abuf->shared && rt->sab_funcs.sab_free) {
@@ -261,7 +284,7 @@
                                        JSValueConst this_val,
                                        int argc, JSValueConst *argv)
  {
-@@ -68974,16 +69031,20 @@
+@@ -68974,16 +69037,20 @@
      if (argc < 1 || JS_IsUndefined(argv[0]))
          new_len = abuf->byte_length;
      else if (js_to_index(ctx, &new_len, argv[0], "newLength"))
@@ -282,7 +305,7 @@
                  return JS_ThrowRangeError(ctx, "invalid array buffer length");
              pmax_len = &max_len;
          }
-@@ -74739,8 +74800,11 @@
+@@ -74739,8 +74806,11 @@
  
  #undef malloc
  #undef free

@@ -29,17 +29,28 @@ static JSValue shell_memory(JSContext *ctx, JSValueConst this_value, int argc, J
     return js_float64(ctx->rt->malloc_state.malloc_size);
 }
 
+/// The content of a file, or NULL if there is anything wrong with it.
 static char *shell_file(const char *path, size_t *size)
 {
     FILE *file = fopen(path, "rb");
     size_t room = 1 << 16, got;
-    char *text = (malloc)(room + 1);
+    char *text = file ? (malloc)(room + 1) : NULL;
 
     *size = 0;
-    while (file && (got = fread(text + *size, 1, room - *size, file)) > 0)
-        if ((*size += got) == room)
-            text = (realloc)(text, (room *= 2) + 1);
-    text[*size] = 0;
+    while (text && (got = fread(text + *size, 1, room - *size, file)) > 0) {
+        if ((*size += got) == room) {
+            char *larger = room > SIZE_MAX / 4 ? NULL : (realloc)(text, (room *= 2) + 1);
+            if (!larger)
+                (free)(text);
+            text = larger;
+        }
+    }
+    if (text && ferror(file)) {
+        (free)(text);
+        text = NULL;
+    }
+    if (text)
+        text[*size] = 0;
     if (file)
         fclose(file);
     return text;
@@ -50,9 +61,13 @@ static JSValue shell_read(JSContext *ctx, JSValueConst this_value, int argc, JSV
 {
     const char *path = JS_ToCString(ctx, argv[0]);
     size_t size;
-    char *text = shell_file(path, &size);
-    JSValue bytes = JS_NewArrayBufferCopy(ctx, (const uint8_t *)text, size);
+    char *text;
+    JSValue bytes;
 
+    if (!path)
+        return JS_EXCEPTION;
+    text = shell_file(path, &size);
+    bytes = text ? JS_NewArrayBufferCopy(ctx, (const uint8_t *)text, size) : JS_ThrowTypeError(ctx, "cannot read %s", path);
     (free)(text);
     JS_FreeCString(ctx, path);
     return bytes;
@@ -76,11 +91,18 @@ int main(int argc, char **argv)
     JSContext *ctx, *other;
     JSValue global;
 
+    if (!rt)
+        return 1;
     if (limit)
         JS_SetMemoryLimit(rt, strtoull(limit, NULL, 10));
     if (stack)
         JS_SetMaxStackSize(rt, strtoull(stack, NULL, 10));
     ctx = JS_NewContext(rt);
+    if (!ctx) {
+        printf("no memory for a realm\n");
+        JS_FreeRuntime(rt);
+        return 1;
+    }
     global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, shell_print, "print", 1));
     JS_SetPropertyStr(ctx, global, "now", JS_NewCFunction(ctx, shell_now, "now", 0));
@@ -90,6 +112,11 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc && !failed; i++) {
         size_t size;
         char *text = shell_file(argv[i], &size);
+        if (!text) {
+            printf("cannot read %s\n", argv[i]);
+            failed = true;
+            break;
+        }
         JSValue result = JS_Eval(ctx, text, size, argv[i], JS_EVAL_TYPE_GLOBAL);
         (free)(text);
         failed = JS_IsException(result) && shell_failed(ctx);

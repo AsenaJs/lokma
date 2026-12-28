@@ -314,6 +314,10 @@ a function that is none ! LinkError: imported global a:c must be a wasm exported
 three results [1,2n,1.5]
 two results from a script [1,2n]
 two results from a set [3,4n]
+two results from a number [6,7n]
+a type with something behind it ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref' false
+an element with something behind it ! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref' false
+an address with something behind it ! TypeError: WebAssembly.Memory 'address' must be a string of value 'i32' or 'i64' false
 one result in place of two ! TypeError: Incorrect number of values returned to Wasm from JS false
 no list in place of two ! TypeError: Type error false
 two results of other types ! TypeError: Invalid argument type in ToBigInt operation false

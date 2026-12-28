@@ -845,6 +845,8 @@ struct JSContext {
     /// What promises that no script has a class of its own for are born with. Made with the first one.
     JSShape *promise_shape;
 #ifdef LOKMA_WASM
+    /// The object `WebAssembly` of this realm has been made, with everything in it.
+    bool has_wasm;
     /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
     bool wasm_is_forbidden;
 #endif
@@ -50453,6 +50455,10 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
             return JS_EXCEPTION;
         if (magic < 0) {
             proto1 = realm->class_proto[JS_CLASS_ERROR];
+#ifdef LOKMA_WASM
+            if (magic < -1 && realm->has_wasm)
+                proto1 = realm->class_proto[-magic];
+#endif
         } else {
             proto1 = realm->native_error_proto[magic];
         }

@@ -54,9 +54,18 @@ static void run_script(const uint8_t *text, size_t size, const char *name)
     jobs();
 }
 
+static JSValue collect_now(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_RunGC(rt);
+    return JS_UNDEFINED;
+}
+
 /// The helpers for modules that are written by hand.
 static void helpers(void)
 {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "collectNow", JS_NewCFunction(ctx, collect_now, "collectNow", 0));
+    JS_FreeValue(ctx, global);
     js("globalThis.leb = n => { const o = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; o.push(b); } while (n); return o; };"
        "globalThis.str = s => [...leb(s.length), ...Array.from(s, c => c.charCodeAt(0))];"
        "globalThis.vec = a => [...leb(a.length), ...a.flat()];"
@@ -64,6 +73,7 @@ static void helpers(void)
        "globalThis.mod = (...s) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...s.flat()]);"
        "globalThis.type = (p, r) => [0x60, ...vec(p.map(x => [x])), ...vec(r.map(x => [x]))];"
        "globalThis.body = (...b) => { const c = [0, ...b.flat(), 0x0b]; return [...leb(c.length), ...c]; };"
+       "globalThis.sized = b => [...leb(b.length), ...b];"
        "globalThis.make = (bytes, imports) => new WebAssembly.Instance(new WebAssembly.Module(bytes), imports).exports;"
        "globalThis.fails = run => { try { run(); return 'nothing'; } catch (e) { return e.name; } };"
        "globalThis.I = 0x7f; globalThis.L = 0x7e; globalThis.F = 0x7d; globalThis.D = 0x7c; globalThis.FR = 0x70; globalThis.ER = 0x6f; 0");
@@ -245,9 +255,9 @@ static void buffers(void)
     CHECK(holds("m.grow(1) === 1 && view.length === 0 && new Uint8Array(m.buffer)[9] === 1 && new Uint8Array(m.buffer)[131071] === 0"));
     CHECK(holds("m.grow(20) === 2 && m.grow(8) === 22 && m.buffer.byteLength === 30 * 65536 && new Uint8Array(m.buffer).every((x, i) => x === (i === 9 ? 1 : 0))"));
     CHECK(holds("{ let e; try { m.buffer.transfer() } catch (error) { e = error } e instanceof TypeError && m.buffer.byteLength === 30 * 65536 }"));
-    int64_t before = rt->malloc_state.malloc_size;
-    js("m.grow(10); 0");
-    CHECK(rt->malloc_state.malloc_size - before >= 0);
+    size_t before = rt->malloc_state.malloc_size;
+    CHECK(holds("m.grow(10) === 30"));
+    CHECK(rt->malloc_state.malloc_size >= before);
     JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
     CHECK(holds("{ let e; try { new WebAssembly.Memory({ initial: 100 }) } catch (error) { e = error } e instanceof RangeError }"));
     JS_SetMemoryLimit(rt, 0);
@@ -418,6 +428,63 @@ static void references(void)
     js("delete globalThis.table; delete globalThis.user; delete globalThis.store; delete globalThis.one; 0");
 }
 
+/// What a script puts on a function is there as long as the function can be found again: through a table, a reference that code gives, an export.
+static void functions_keep_what_they_have(void)
+{
+    helpers();
+    js("globalThis.table = new WebAssembly.Table({ element: 'anyfunc', initial: 2 });"
+       "globalThis.e = make(mod(sec(1, vec([type([], [I]), type([], [FR])])), sec(3, vec([[0], [1], [0]])), sec(4, vec([[FR, 0, 1]])),"
+       " sec(7, vec([[...str('give'), 0, 1], [...str('t'), 1, 0], [...str('late'), 0, 2]])), sec(9, vec([[0, 0x41, 0, 0x0b, ...vec([[0]])]])),"
+       " sec(10, vec([body(0x41, 1), body(0xd2, 0), body(0x41, 3)]))));"
+       "e.t.get(0).tag = 1; e.late.tag = 2; table.set(0, e.late); 0");
+    CHECK(!has_thrown(ctx));
+    collect();
+    CHECK(holds("e.t.get(0).tag === 1 && e.give().tag === 1 && e.give() === e.t.get(0)"));
+    js("globalThis.e = null; 0");
+    collect();
+    CHECK(holds("table.get(0).tag === 2 && table.get(0)() === 3"));
+    js("globalThis.e = make(mod(sec(1, vec([type([], [I]), type([], [FR])])), sec(3, vec([[0], [1]])), sec(7, vec([[...str('give'), 0, 1]])),"
+       " sec(9, vec([[3, 0, ...vec([[0]])]])), sec(10, vec([body(0x41, 1), body(0xd2, 0)])))); e.give().tag = 5; 0");
+    collect();
+    CHECK(holds("e.give().tag === 5"));
+    js("delete globalThis.table; delete globalThis.e; 0");
+}
+
+/// An import of another instance empties the table that led to it and gives back a function of that instance: the caller's reference holds it.
+static void a_function_from_a_dying_instance(void)
+{
+    helpers();
+    for (int many = 0; many < 2; many++) {
+        js(many ? "globalThis.gives = [FR, I]; globalThis.wrap = f => [f, 7]; 0" : "globalThis.gives = [FR]; globalThis.wrap = f => f; 0");
+        js("globalThis.table = new WebAssembly.Table({ element: 'anyfunc', initial: 2 }); globalThis.calls = 0;"
+           "{ let own; own = make(mod(sec(1, vec([type([], gives), type([], [I])])), sec(2, vec([[...str('h'), ...str('f'), 0, 0]])), sec(3, vec([[1]])),"
+           "  sec(7, vec([[...str('f'), 0, 0], [...str('g'), 0, 1]])), sec(10, vec([body(0x41, 42)]))),"
+           "  { h: { f() { calls++; const g = own.g; own = null; table.set(0, null); return wrap(g); } } }); table.set(0, own.f); }"
+           "globalThis.user = make(mod(sec(1, vec([type([], gives), type([], [I]), type([], [])])), sec(2, vec([[...str('h'), ...str('t'), 1, FR, 0, 2], [...str('h'), ...str('gc'), 0, 2]])),"
+           " sec(3, vec([[1]])), sec(7, vec([[...str('run'), 0, 1]])),"
+           " sec(10, vec([sized([1, 1, FR, 0x41, 0, 0x11, 0, 0, ...(gives.length > 1 ? [0x1a] : []), 0x21, 0, 0x10, 0, 0x41, 1, 0x20, 0, 0x26, 0, 0x41, 1, 0x11, 1, 0, 0x0b])]))),"
+           " { h: { t: table, gc: collectNow } }); 0");
+        CHECK(!has_thrown(ctx));
+        CHECK(holds("user.run() === 42 && calls === 1"));
+        CHECK(rt->wasm->kept == NULL);
+    }
+    js("delete globalThis.table; delete globalThis.user; delete globalThis.gives; delete globalThis.wrap; delete globalThis.calls; 0");
+}
+
+/// One global under two names, a table that grows one by one, a deep constant.
+static void odd_modules(void)
+{
+    helpers();
+    js("globalThis.g = new WebAssembly.Global({ value: 'i32', mutable: true }, 5); 0");
+    CHECK(holds("make(mod(sec(2, vec([[...str('h'), ...str('a'), 3, I, 1], [...str('h'), ...str('b'), 3, I, 1]])), sec(7, vec([[...str('x'), 3, 0], [...str('y'), 3, 1]]))),"
+                " { h: { a: g, b: g } }).y === g"));
+    CHECK(holds("{ const t = new WebAssembly.Table({ element: 'externref', initial: 0 }); for (let i = 0; i < 1000; i++) t.grow(1, i);"
+                " Array.from({ length: 1000 }, (_, i) => t.get(i)).every((x, i) => x === i) && t.length === 1000 }"));
+    CHECK(holds("make(mod(sec(6, vec([[I, 0, ...Array(200).fill([0x41, 3]).flat(), ...Array(199).fill(0x6a), 0x0b]])), sec(7, vec([[...str('g'), 3, 0]])))).g.value === 600"));
+    CHECK(holds("['CompileError', 'LinkError', 'RuntimeError'].every(n => { function F() {} F.prototype = null; return Reflect.construct(WebAssembly[n], [], F) instanceof WebAssembly[n]; })"));
+    js("delete globalThis.g; 0");
+}
+
 /// While a call runs, places are used again. The list never grows with the number of values that have come by.
 static uint32_t most_values;
 static JSValue watch_values(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -468,13 +535,14 @@ typedef struct Purse {
     bool has_failed;
 } Purse;
 
+/// `left` allocations work, and none after them. All do if it is negative.
 static bool purse_is_empty(Purse *purse)
 {
-    if (purse->left > 0)
-        purse->left--;
-    else if (purse->left == 0)
+    if (purse->left == 0)
         purse->has_failed = true;
-    return purse->left == 0;
+    else if (purse->left > 0)
+        purse->left--;
+    return purse->has_failed;
 }
 
 static void *purse_calloc(void *opaque, size_t count, size_t size) { return purse_is_empty(opaque) ? NULL : (calloc)(count, size); }
@@ -519,6 +587,9 @@ static void no_memory(void)
         while (JS_ExecutePendingJob(poor, &job) != 0)
             ;
         purse.left = -1;
+        bool has_failed = purse.has_failed;
+        purse.has_failed = false;
+        CHECK(has_failed || !JS_IsException(result));
         if (JS_IsException(result)) {
             JS_FreeValue(poor_ctx, JS_GetException(poor_ctx));
             failed++;
@@ -528,7 +599,7 @@ static void no_memory(void)
             JS_FreeValue(poor_ctx, JS_GetException(poor_ctx));
         CHECK(!poor->wasm || poor->wasm->top == NULL);
         places++;
-        if (!purse.has_failed || places > 5000)
+        if (!has_failed || places > 5000)
             break;
     }
     CHECK(failed > 20 && places < 5000);
@@ -642,5 +713,6 @@ static void large_functions(void)
 }
 
 RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping },
-          { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "forbidden code", forbidden_code }, { "references", references }, { "places are used again", places_are_used_again },
+          { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
+          { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })

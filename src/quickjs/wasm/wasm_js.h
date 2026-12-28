@@ -170,7 +170,8 @@ static void wasm_function_finalizer(JSRuntime *rt, JSValueConst value)
 {
     WasmFunc *func = JS_VALUE_GET_OBJ(value)->u.opaque;
     if (func) {
-        func->object = NULL;
+        if (!func->stays)
+            func->object = NULL;
         wasm_drop_func(rt, func);
     }
 }
@@ -191,6 +192,9 @@ static void wasm_store_finalizer(JSRuntime *rt, JSValueConst value)
         JS_FreeValueRT(rt, in->held[i]);
     for (uint32_t i = 0; i < in->module->imported_funcs; i++)
         JS_FreeValueRT(rt, in->links[i].callee);
+    for (uint32_t i = 0; i < in->module->refs; i++)
+        if (in->funcs[i].stays && in->funcs[i].object)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, in->funcs[i].object));
     wasm_free_module(rt, in->module);
     JS_FreeContext(in->ctx);
     wasm_free_instance_block(rt, in);
@@ -205,6 +209,9 @@ static void wasm_store_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *mark
         JS_MarkValue(rt, in->held[i], mark);
     for (uint32_t i = 0; i < in->module->imported_funcs; i++)
         JS_MarkValue(rt, in->links[i].callee, mark);
+    for (uint32_t i = 0; i < in->module->refs; i++)
+        if (in->funcs[i].stays && in->funcs[i].object)
+            JS_MarkValue(rt, JS_MKPTR(JS_TAG_OBJECT, in->funcs[i].object), mark);
     mark(rt, &in->ctx->header);
 }
 
@@ -240,6 +247,8 @@ static JSValue wasm_function_object(WasmFunc *func)
     JS_VALUE_GET_OBJ(object)->u.opaque = func;
     wasm_hold_func(func);
     func->object = JS_VALUE_GET_OBJ(object);
+    if (func->stays)
+        js_dup(object);
     return object;
 fail:
     JS_FreeValue(ctx, object);
@@ -362,20 +371,21 @@ static int wasm_check_address(JSContext *ctx, JSValueConst descriptor, const cha
 {
     JSValue value = JS_GetPropertyStr(ctx, descriptor, "address");
     const char *name;
+    size_t length;
     bool is_known;
 
     if (JS_IsException(value))
         return -1;
     if (JS_IsUndefined(value))
         return 0;
-    name = JS_ToCString(ctx, value);
+    name = JS_ToCStringLen(ctx, &length, value);
     JS_FreeValue(ctx, value);
     if (!name)
         return -1;
-    is_known = !strcmp(name, "i32");
-    JS_FreeCString(ctx, name);
+    is_known = length == 3 && !memcmp(name, "i32", 3);
     if (!is_known)
-        JS_ThrowTypeError(ctx, "%s expects its 'address' field to be the string 'i32'", of);
+        JS_ThrowTypeError(ctx, length == 3 && !memcmp(name, "i64", 3) ? "%s 'address' cannot be 'i64': memory64 is not supported" : "%s 'address' must be a string of value 'i32' or 'i64'", of);
+    JS_FreeCString(ctx, name);
     return is_known ? 0 : -1;
 }
 
@@ -599,7 +609,7 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
 {
     const WasmModule *module = in->module;
     WasmParser reader = { .ctx = in->ctx, .start = WASM_LIST(module, bytes, uint8_t) };
-    uint64_t stack[64] = { 0 };
+    uint64_t few[16], *stack = few;
     uint32_t height = 0, index;
     int64_t number;
     uint8_t op;
@@ -607,6 +617,12 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
     reader.at = reader.start + place;
     reader.end = reader.start + module->bytes.count;
     *value = JS_NULL;
+    few[0] = 0;
+    if (module->constant_depth > countof(few)) {
+        stack = js_mallocz(in->ctx, sizeof(*stack) * module->constant_depth);
+        if (!stack)
+            return -1;
+    }
     while (!wasm_read_byte(&reader, &op) && op != 0x0b) {
         switch (op) {
         case 0x23:
@@ -639,8 +655,6 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
         case 0xd2:
             wasm_read_u32(&reader, &index);
             *value = wasm_function_object(wasm_func_of(in, index));
-            if (JS_IsException(*value))
-                return -1;
             break;
         default: {
             uint64_t a, b;
@@ -652,7 +666,9 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
         }
     }
     *bits = stack[0];
-    return 0;
+    if (stack != few)
+        js_free(in->ctx, stack);
+    return JS_IsException(*value) ? -1 : 0;
 }
 
 /// Whether a table or memory has the size that an import asks for.
@@ -929,7 +945,7 @@ static JSValue wasm_make_exports(WasmInstance *in)
             value = js_dup(in->held[0]);
             break;
         case WASM_GLOBAL:
-            for (uint32_t j = 1 + module->tables.count; j < in->held_count; j++)
+            for (uint32_t j = 1 + module->tables.count; j < in->held_count && JS_IsException(value); j++)
                 if (wasm_opaque(in->held[j], JS_CLASS_WASM_GLOBAL) == (void *)(uintptr_t)in->globals[export->index])
                     value = js_dup(in->held[j]);
             break;
@@ -1004,7 +1020,7 @@ static JSValue wasm_link(JSContext *ctx, WasmModule *module, JSValueConst import
         in->links[i].callee = JS_UNDEFINED;
     for (uint32_t i = 0; module->refs && i < module->funcs.count; i++)
         if (in->defs[i].ref != WASM_NONE)
-            in->funcs[in->defs[i].ref] = (WasmFunc){ .in = in, .index = i };
+            in->funcs[in->defs[i].ref] = (WasmFunc){ .in = in, .index = i, .stays = in->defs[i].stays };
     JS_VALUE_GET_OBJ(store)->u.opaque = in;
     if (wasm_link_imports(in, imports)) {
         JS_FreeValue(ctx, store);
@@ -1211,13 +1227,14 @@ static int wasm_type_from_js(JSContext *ctx, JSValueConst value, uint8_t *type)
         { "i32", WASM_I32 }, { "i64", WASM_I64 }, { "f32", WASM_F32 }, { "f64", WASM_F64 },
         { "anyfunc", WASM_FUNCREF }, { "funcref", WASM_FUNCREF }, { "externref", WASM_EXTERNREF },
     };
-    const char *name = JS_ToCString(ctx, value);
+    size_t length;
+    const char *name = JS_ToCStringLen(ctx, &length, value);
 
     if (!name)
         return -1;
     *type = 0;
     for (size_t i = 0; i < countof(types); i++)
-        if (!strcmp(name, types[i].name))
+        if (strlen(types[i].name) == length && !memcmp(name, types[i].name, length))
             *type = types[i].type;
     JS_FreeCString(ctx, name);
     return 0;
@@ -1636,7 +1653,7 @@ static JSValue wasm_make_namespace(JSContext *ctx)
     for (size_t i = 0; i < countof(wasm_classes); i++) {
         const WasmClass *class = &wasm_classes[i];
         JSValue constructor = JS_NewCConstructor(ctx, class->class_id, class->name, class->is_error ? error.generic : class->constructor, 1,
-                                                 class->is_error ? JS_CFUNC_constructor_or_func_magic : JS_CFUNC_constructor, class->is_error ? -1 : 0,
+                                                 class->is_error ? JS_CFUNC_constructor_or_func_magic : JS_CFUNC_constructor, class->is_error ? -class->class_id : 0,
                                                  class->is_error ? (JSValueConst)ctx->error_ctor : JS_UNDEFINED, class->fields, class->field_count,
                                                  class->proto, class->proto_count, JS_NEW_CTOR_NO_GLOBAL);
         if (JS_IsException(constructor)
@@ -1645,6 +1662,7 @@ static JSValue wasm_make_namespace(JSContext *ctx)
     }
     if (JS_SetPropertyFunctionList(ctx, namespace, js_wasm_functions, countof(js_wasm_functions)))
         goto fail;
+    ctx->has_wasm = true;
     return namespace;
 fail:
     JS_FreeValue(ctx, namespace);
@@ -1662,13 +1680,13 @@ static int js_load_wasm(JSContext *ctx)
 {
     JSValue namespace;
 
-    if (JS_IsRegisteredClass(ctx->rt, JS_CLASS_WASM_MODULE) && JS_IsObject(ctx->class_proto[JS_CLASS_WASM_MODULE]))
+    if (ctx->has_wasm)
         return 0;
     namespace = JS_GetPropertyStr(ctx, ctx->global_obj, "WebAssembly");
     if (JS_IsException(namespace))
         return -1;
     JS_FreeValue(ctx, namespace);
-    if (JS_IsRegisteredClass(ctx->rt, JS_CLASS_WASM_MODULE) && JS_IsObject(ctx->class_proto[JS_CLASS_WASM_MODULE]))
+    if (ctx->has_wasm)
         return 0;
     namespace = wasm_make_namespace(ctx);
     JS_FreeValue(ctx, namespace);

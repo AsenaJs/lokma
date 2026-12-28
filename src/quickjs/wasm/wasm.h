@@ -62,7 +62,8 @@ typedef struct WasmFuncType {
     bool gives_func;
 } WasmFuncType;
 
-/// `ref` is the place of the function in WasmInstance.funcs, or WASM_NONE if nobody can take a reference to it.
+/// `ref` is the place of the function in WasmInstance.funcs, or WASM_NONE if nobody can take a reference to it. `stays` says that a table or code
+/// can, and not only an export.
 typedef struct WasmFuncDef {
     uint32_t start;
     uint32_t type;
@@ -71,6 +72,7 @@ typedef struct WasmFuncDef {
     uint16_t params;
     uint16_t results;
     uint16_t locals;
+    bool stays;
 } WasmFuncDef;
 
 /// A range of WasmModule.bytes.
@@ -164,6 +166,10 @@ struct JSWasmModule {
     int32_t uses;
     bool is_shared;
     bool has_memory;
+    /// Whether an `externref` occurs in it.
+    bool has_values;
+    /// How many numbers a constant expression keeps at a time at most.
+    uint32_t constant_depth;
     size_t size;
     WasmLimits memory;
     uint32_t start;
@@ -181,10 +187,12 @@ typedef struct JSWasmModule WasmModule;
 
 typedef struct WasmInstance WasmInstance;
 
-/// A function that a reference can name. `object` is its function object as long as there is one; the object holds the instance.
+/// A function that a reference can name. `object` is its function object as long as there is one; the object holds the instance. If the function can be
+/// found again without its object (`stays`), the instance holds the object too, so that a script finds what it has put on it.
 typedef struct WasmFunc {
     WasmInstance *in;
     uint32_t index;
+    bool stays;
     JSObject *object;
 } WasmFunc;
 
@@ -210,6 +218,7 @@ typedef struct WasmTable {
         JSValue *values;
     } u;
     uint32_t count;
+    uint32_t room;
     uint32_t maximum;
     bool has_maximum;
     uint8_t type;
@@ -251,12 +260,15 @@ struct WasmInstance {
     /// How many of its globals with a cell have one already.
     uint32_t cells;
     uint32_t uses;
+    /// Whether it is in WasmState.kept.
+    bool is_kept;
     uint8_t *dropped;
 };
 
-/// A piece of the C stack that calls of one instance share.
+/// A piece of the C stack that calls of one instance share. Only one with `has_values` can hold an `externref`.
 typedef struct WasmRun {
     struct WasmRun *previous;
+    bool has_values;
     uint64_t *base;
     uint64_t *end;
 } WasmRun;

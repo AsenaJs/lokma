@@ -466,8 +466,8 @@ function makeModule() {
         ]);
       }
       if (kind < 95) {
-        const condition = value(I32, depth);
         labels.push([]);
+        const condition = value(I32, depth);
         const code = [...values(f.results, depth), 0x0f, ...(chance(50) ? [...value(pick(NUMBERS), 1), 0x1a] : [])];
         labels.pop();
         return [0x02, 0x40, ...condition, 0x0d, 0, ...code, 0x0b];

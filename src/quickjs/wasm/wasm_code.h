@@ -61,6 +61,8 @@ typedef struct WasmParser {
 #undef X
     /// The type of the module under the number that the file gives it.
     WasmBuffer type_map;
+    /// The types of the numbers that a constant expression keeps.
+    WasmBuffer constants;
     /// How many bytes in front of the current place are not kept.
     uint32_t removed;
     uint32_t code_end;
@@ -267,6 +269,7 @@ static int wasm_read_type(WasmParser *p, uint8_t *type)
         p->at--;
         return wasm_fail(p, *type == 0x7b ? "SIMD is not supported" : "a type that is not supported");
     }
+    p->head.has_values |= *type == WASM_EXTERNREF;
     return 0;
 }
 
@@ -296,10 +299,11 @@ static int wasm_read_limits(WasmParser *p, WasmLimits *limits, uint32_t most, co
 }
 
 /// A reference to a function can be taken: it gets a place in WasmInstance.funcs.
-static void wasm_refer(WasmParser *p, uint32_t function)
+static void wasm_refer(WasmParser *p, uint32_t function, bool stays)
 {
     WasmFuncDef *def = &WASM_ITEMS(p, funcs, WasmFuncDef)[function];
 
+    def->stays |= stays;
     if (def->ref == WASM_NONE)
         def->ref = p->head.refs++;
 }
@@ -313,7 +317,7 @@ static int wasm_read_function(WasmParser *p, uint32_t *function)
 /// Validates a constant expression. Its bytes are evaluated when a module is instantiated.
 static int wasm_read_constant(WasmParser *p, uint8_t type, uint32_t *place)
 {
-    uint8_t stack[64], op;
+    uint8_t *stack = NULL, op;
     uint32_t height = 0, index;
     int64_t number;
     uint64_t bits;
@@ -367,16 +371,18 @@ static int wasm_read_constant(WasmParser *p, uint8_t type, uint32_t *place)
             break;
         case 0xd2:
             TRY(wasm_read_function(p, &index));
-            wasm_refer(p, index);
+            wasm_refer(p, index, true);
             gives = WASM_FUNCREF;
             break;
         default:
             p->at--;
             return wasm_fail(p, "an instruction that is not constant");
         }
-        if (height == countof(stack))
-            return wasm_fail(p, "a constant expression that is too deep");
+        p->constants.count = height;
+        TRY(!WASM_ADD(p, constants, uint8_t));
+        stack = WASM_ITEMS(p, constants, uint8_t);
         stack[height++] = gives;
+        p->head.constant_depth = max_uint32(p->head.constant_depth, height);
     }
 }
 
@@ -1449,6 +1455,7 @@ static int wasm_instruction(WasmParser *p)
         TRY(wasm_read_function(p, &index));
         if (WASM_ITEMS(p, funcs, WasmFuncDef)[index].ref == WASM_NONE)
             return wasm_fail(p, "a reference to a function that is not declared");
+        wasm_refer(p, index, true);
         return wasm_emit_work(p, WASM_WORK_ref_func, NULL, 0, WASM_FUNCREF, 0, index);
     case 0xfc:
         return wasm_long_instruction(p);
@@ -1775,7 +1782,7 @@ static int wasm_export_section(WasmParser *p)
         if (export->index >= most)
             return wasm_fail(p, "an export of something that does not exist");
         if (export->kind == WASM_FUNC)
-            wasm_refer(p, export->index);
+            wasm_refer(p, export->index, false);
         if (export->kind == WASM_GLOBAL)
             WASM_ITEMS(p, globals, WasmGlobalDef)[export->index].cell = true;
     }
@@ -1797,7 +1804,7 @@ static int wasm_read_entry(WasmParser *p, const WasmElements *elements, bool is_
 
     if (!is_expression) {
         TRY(wasm_read_function(p, entry));
-        wasm_refer(p, *entry);
+        wasm_refer(p, *entry, true);
         return 0;
     }
     TRY(wasm_read_byte(p, &op));
@@ -1808,7 +1815,7 @@ static int wasm_read_entry(WasmParser *p, const WasmElements *elements, bool is_
         break;
     case 0xd2:
         TRY(wasm_read_function(p, entry));
-        wasm_refer(p, *entry);
+        wasm_refer(p, *entry, true);
         type = WASM_FUNCREF;
         break;
     case 0x23: {
@@ -2097,6 +2104,7 @@ static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t siz
 #define X(name, type) js_free_rt(rt, p->name.data);
     WASM_LISTS(X)
     X(type_map, )
+    X(constants, )
     X(operands, )
     X(blocks, )
     X(patches, )
