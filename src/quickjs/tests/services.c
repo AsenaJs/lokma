@@ -326,12 +326,15 @@ static void changes_the_time_zone(void)
     setenv("TZDIR", "", 1);
     CHECK(uses_zone("Asia/Tokyo") && holds("new Date(0).getHours() === 9"));
     unsetenv("TZDIR");
-    static const char *const offsets[] = { "GMT+5", "GMT0", "GMT-05:30" };
+    static const char *const offsets[] = { "GMT+5", "GMT0", "GMT-05:30", "GMT+5:30:00", "GMT+2359", "GMT+235959" };
     for (size_t i = 0; i < countof(offsets); i++) {
         CHECK(uses_zone("Asia/Tokyo") && uses_zone(offsets[i]) && !strcmp(getenv("TZ"), "UTC"));
         CHECK(holds("new Date(0).getTimezoneOffset() === 0"));
     }
-    CHECK(uses_zone("Asia/Tokyo") && !uses_zone("GMT+") && !uses_zone("GMT+5:") && holds("new Date(0).getHours() === 9"));
+    static const char *const malformed[] = { "GMT+", "GMT+5:", "GMT+5::30", "GMT+99", "GMT+24", "GMT+005:30", "GMT+5:60", "GMT+1260",
+        "GMT+5:30:0", "GMT+5:30:00:00", "GMT+1234567" };
+    for (size_t i = 0; i < countof(malformed); i++)
+        CHECK(uses_zone("Asia/Tokyo") && !uses_zone(malformed[i]) && holds("new Date(0).getHours() === 9"));
     CHECK(uses_zone("") && !strcmp(getenv("TZ"), at_start));
 }
 

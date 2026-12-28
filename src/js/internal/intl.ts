@@ -1008,6 +1008,7 @@ function defineIntl(intl, displayName, brand, ask) {
   class Locale {
     #tag;
     #fields;
+    #variants: string | undefined;
 
     constructor(tag, options = undefined) {
       if (typeof tag !== "string" && (tag === null || (typeof tag !== "object" && typeof tag !== "function")))
@@ -1054,6 +1055,9 @@ function defineIntl(intl, displayName, brand, ask) {
         ? getCanonicalLocales(writeTag({ ...fields, privateUse: "" }))[0] + fields.privateUse
         : getCanonicalLocales(writeTag(fields))[0];
       this.#fields = parseTag(this.#tag);
+      for (const subtag of this.#baseName().split("-").slice(1))
+        if (apply(exec, variantSubtag, [subtag]) !== null)
+          this.#variants = this.#variants === undefined ? subtag : `${this.#variants}-${subtag}`;
       brand(this, this.#tag);
     }
 
@@ -1168,10 +1172,7 @@ function defineIntl(intl, displayName, brand, ask) {
     }
 
     get variants() {
-      let found: string | undefined;
-      for (const subtag of this.#baseName().split("-").slice(1))
-        if (apply(exec, variantSubtag, [subtag]) !== null) found = found === undefined ? subtag : `${found}-${subtag}`;
-      return found;
+      return this.#variants;
     }
 
     getCalendars() {

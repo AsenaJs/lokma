@@ -299,7 +299,8 @@ static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGE
     return !starts_part;
 }
 
-/// `GMT0`, or `GMT` with a sign and an offset: no zone of a file, and the stock takes each of them for UTC.
+/// `GMT0`, or `GMT` with a sign and an offset as ICU reads it: `h`, `hh`, `hmm`, `hhmm`, `hmmss`, `hhmmss`, `h:mm` or `h:mm:ss`,
+/// below a day. No zone of a file, and the stock takes each of them for UTC.
 static bool services_is_gmt_offset(EncodedSlice slice)
 {
     uintptr_t bits = (uintptr_t)slice.ptr;
@@ -307,16 +308,36 @@ static bool services_is_gmt_offset(EncodedSlice slice)
     const uint16_t *wide = bits & LK_SLICE_UTF16 ? (const uint16_t *)text : NULL;
     if (slice.len < 4 || slice.len >= SERVICES_ZONE_LONGEST)
         return false;
+    unsigned digits[3] = { 0 }, counts[3] = { 0 }, field = 0;
     for (size_t i = 0; i < slice.len; i++) {
         unsigned unit = wide ? wide[i] : text[i];
-        bool fits = i < 3 ? unit == (unsigned char)"GMT"[i]
-            : i == 3     ? unit == '+' || unit == '-' || (unit == '0' && slice.len == 4)
-                         : (unit >= '0' && unit <= '9') || (unit == ':' && i > 4);
-        if (!fits)
+        if (i < 3) {
+            if (unit != (unsigned char)"GMT"[i])
+                return false;
+        } else if (i == 3) {
+            if (unit == '0' && slice.len == 4)
+                return true;
+            if (unit != '+' && unit != '-')
+                return false;
+        } else if (unit == ':' && counts[field] && field < 2) {
+            field++;
+        } else if (unit >= '0' && unit <= '9' && counts[field] < 6) {
+            digits[field] = digits[field] * 10 + (unit - '0');
+            counts[field]++;
+        } else {
             return false;
+        }
     }
-    unsigned last = wide ? wide[slice.len - 1] : text[slice.len - 1];
-    return last >= '0' && last <= '9';
+    unsigned hours = digits[0], minutes = digits[1], seconds = digits[2];
+    if (field) {
+        if (counts[0] > 2 || counts[1] != 2 || (field == 2 && counts[2] != 2))
+            return false;
+    } else if (counts[0] > 4) {
+        hours = digits[0] / 10000, minutes = digits[0] / 100 % 100, seconds = digits[0] % 100;
+    } else if (counts[0] > 2) {
+        hours = digits[0] / 100, minutes = digits[0] % 100;
+    }
+    return counts[0] && hours <= 23 && minutes <= 59 && seconds <= 59;
 }
 
 #if !defined(_WIN32)
