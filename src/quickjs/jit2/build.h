@@ -57,10 +57,14 @@ static void j2_restore(J2 *j, const J2State *state)
 static bool j2_is_back(const J2 *j, uint32_t to) { return j->loops[to] && j->loops[to]->state; }
 static void j2_turn(J2 *j, uint32_t to);
 
-/// A block for the way to the operation `to`. What has to happen on it is written when all ways are known; the way back of a loop is written at once.
+/// A block for the way to the operation `to`. What has to happen on it is written when all ways are known; the way back of a loop is written at once. If nobody was
+/// known to come to the start of a loop when it had its turn, because the ways into it have never been taken, and now one leads there from a second entrance, the
+/// function stays with the first JIT.
 static uint32_t j2_edge(J2 *j, uint32_t to)
 {
     uint32_t block = b2_new_block(&j->b, false);
+    if (j->is_passed[to])
+        j->b.failed = true;
     J2State *state = j2_keep(j);
     if (!state)
         return block;

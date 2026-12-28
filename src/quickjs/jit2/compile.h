@@ -136,6 +136,7 @@ static bool j2_survey(J2 *j)
     j->levels = j2_take(j, sizeof(uint16_t) * (n + 1));
     j->native_at = j2_take(j, sizeof(uint32_t) * (n + 1));
     j->is_leader = j2_take(j, n + 2);
+    j->is_passed = j2_take(j, n + 2);
     if (j->b.failed)
         return false;
     memset(j->levels, 0xff, sizeof(uint16_t) * (n + 1));
@@ -376,6 +377,7 @@ static void j2_pass(J2 *j)
     j->again = false;
     j->stamp = 0;
     memset(j->edges, 0, sizeof(J2State *) * (j->word_count + 1));
+    memset(j->is_passed, 0, j->word_count + 2);
     for (uint32_t i = 0; i < j->word_count; i++)
         if (j->loops[i])
             j->loops[i]->state = NULL;
@@ -392,6 +394,7 @@ static void j2_pass(J2 *j)
             if (is_first && (k || j->loops[w])) {
                 if (j->is_reachable)
                     b2_jump(&j->b, j2_edge(j, w));
+                j->is_passed[w] = 1;
                 j2_arrive(j);
             } else if (j->is_reachable && !is_first && j->levels[w] != 0xffff) {
                 j2_limit(j, j->levels[w]);
