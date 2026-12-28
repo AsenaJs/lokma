@@ -51,8 +51,9 @@ fn say_modules_that_fork(c: &LinkerContext) {
         };
         let module = bun_paths::Path::relative(bun_core::top_level_dir(), source.path.text).to_vec();
         bun_core::note!(
-            "{} calls {call}: a file that only this call names is not in the executable. Give it to the build as another entry point",
+            "{} calls {}: a file that only this call names is not in the executable. Give it to the build as another entry point",
             bstr::BStr::new(&module),
+            call,
         );
     }
 }
