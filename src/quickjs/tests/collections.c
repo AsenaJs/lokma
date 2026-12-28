@@ -448,11 +448,17 @@ static void finds_the_realm(void)
     lk_context_destroy(other);
 }
 
+#ifdef FORCE_GC_AT_MALLOC
+#define PROXIES "3000"
+#else
+#define PROXIES "100000"
+#endif
+
 static void finds_the_realm_behind_any_number_of_proxies(void)
 {
     size_t limit = rt->stack_size;
     JS_SetMaxStackSize(rt, 256 << 10);
-    CHECK(JSC__JSObject__realmMayBeNull(js("{ let f = Math.max; for (let i = 0; i < 100000; i++) f = new Proxy(f, {}); f; }")) == ctx);
+    CHECK(JSC__JSObject__realmMayBeNull(js("{ let f = Math.max; for (let i = 0; i < " PROXIES "; i++) f = new Proxy(f, {}); f; }")) == ctx);
     JS_SetMaxStackSize(rt, limit);
 }
 

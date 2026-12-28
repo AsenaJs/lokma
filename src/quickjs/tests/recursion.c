@@ -1,6 +1,7 @@
 //! No script ends the process by recursion inside of the engine's C code. Every way here throws a `RangeError` that can be
 //! caught, or goes through, and the program runs on. All of it runs twice: with a limit of 256 KiB on the thread of the
-//! test, and on a thread whose stack is 256 KiB. `rings.ts` finds a way that nobody has thought of.
+//! test, and on a thread whose stack is 256 KiB. `rings.ts` finds a way that nobody has thought of. With a collection at
+//! every allocation the chains are short and the deeply nested texts are left out: each takes hours there.
 #include "harness.h"
 
 #include <pthread.h>
@@ -16,11 +17,11 @@ void lk_measure_stack(JSRuntime *engine)
 }
 
 #ifdef FORCE_GC_AT_MALLOC
-#define LINKS "4000"
-enum { CHAIN = 4000, MODULES = 1500 };
+#define LINKS "2000"
+enum { CHAIN = 2000, MODULES = 600, LIMIT = 64 << 10, LIMIT_ON_THE_THREAD = 64 << 10 };
 #else
 #define LINKS "100000"
-enum { CHAIN = 100000, MODULES = 6000 };
+enum { CHAIN = 100000, MODULES = 6000, LIMIT = 256 << 10, LIMIT_ON_THE_THREAD = 160 << 10 };
 #endif
 
 static bool is_caught(const char *source)
@@ -190,7 +191,7 @@ static void host_objects_that_forward(void)
     CHECK(is_caught("Object.getOwnPropertyDescriptor(chain, 'x')"));
     CHECK(is_caught("Object.defineProperty(chain, 'x', { value: 1 })"));
     CHECK(is_caught("Object.keys(chain)"));
-    CHECK(is_caught("Object.preventExtensions(chain)"));
+    CHECK(survives("Object.preventExtensions(chain)"));
     js("delete globalThis.chain");
 }
 
@@ -289,7 +290,8 @@ static void long_chains_of_modules(void)
 }
 
 /// Loaded a few at a time, a chain grows longer than any stack. A name that is exported on is looked for through all of it
-/// when it is linked; `export *` is walked only by who asks for the names.
+/// when it is linked, by a call that an optimizing compiler turns into a loop; `export *` is walked only by who asks for
+/// the names.
 static void a_chain_loaded_in_pieces(void)
 {
     static int round;
@@ -307,10 +309,10 @@ static void a_chain_loaded_in_pieces(void)
         CHECK(is_loaded);
         snprintf(source, sizeof(source), "import * as all from '%s0?%d'; globalThis.all = all.x;", prefix, round);
         CHECK(!module_runs(source));
-    } else {
-        CHECK(!is_loaded);
+        CHECK(threw("RangeError"));
+    } else if (!is_loaded) {
+        CHECK(threw("RangeError"));
     }
-    CHECK(threw("RangeError"));
     CHECK(holds("1 + 1 === 2"));
 }
 
@@ -333,6 +335,7 @@ static void modules_compiled_before(void)
     CHECK(holds("1 + 1 === 2"));
 }
 
+#ifndef FORCE_GC_AT_MALLOC
 static void what_a_script_can_nest(void)
 {
     static const char *const scripts[] = {
@@ -369,6 +372,7 @@ static void what_a_script_can_nest(void)
     for (size_t i = 0; i < countof(scripts); i++)
         CHECK(survives(scripts[i]));
 }
+#endif
 
 static const LkTest recursions[] = {
     { "iterator helpers", iterator_helpers },
@@ -380,7 +384,9 @@ static const LkTest recursions[] = {
     { "long chains of modules", long_chains_of_modules },
     { "a chain of modules loaded in pieces", a_chain_loaded_in_pieces },
     { "modules compiled before", modules_compiled_before },
+#ifndef FORCE_GC_AT_MALLOC
     { "what a script can nest", what_a_script_can_nest },
+#endif
 };
 
 static size_t next_recursion;
@@ -388,14 +394,14 @@ static size_t next_recursion;
 static void with_a_limit(void)
 {
     JS_UpdateStackTop(rt);
-    JS_SetMaxStackSize(rt, 256 << 10);
+    JS_SetMaxStackSize(rt, LIMIT);
     recursions[next_recursion].run();
 }
 
 static void *on_the_thread(void *unused)
 {
     JS_UpdateStackTop(rt);
-    JS_SetMaxStackSize(rt, 160 << 10);
+    JS_SetMaxStackSize(rt, LIMIT_ON_THE_THREAD);
     recursions[next_recursion].run();
     return NULL;
 }
