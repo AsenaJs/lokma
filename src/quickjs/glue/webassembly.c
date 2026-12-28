@@ -14,6 +14,7 @@ enum {
     WEB_ASSEMBLY_RESOLVE,
     WEB_ASSEMBLY_REJECT,
     WEB_ASSEMBLY_IMPORTS,
+    WEB_ASSEMBLY_OPTIONS,
     WEB_ASSEMBLY_ORIGINAL,
     WEB_ASSEMBLY_CHUNKS,
     WEB_ASSEMBLY_STATE_COUNT,
@@ -77,7 +78,8 @@ static JSValue web_assembly_receive(JSContext *ctx, JSWasmModule *module)
 
 /// The module of a `WebAssembly.Module` leaves its realm with these. They are set when a realm makes its `WebAssembly`,
 /// and whoever has no module to share never calls them: that keeps the engine's code out of a program without one. The
-/// pointer is volatile, so that the compiler does not turn a call through it into one of the only table there is.
+/// pointer is atomic, because threads set and read it at once, and volatile, so that the compiler does not turn a call
+/// through it into one of the only table there is.
 typedef struct WebAssemblySharing {
     JSWasmModule *(*share)(JSContext *ctx, JSValueConst module);
     JSValue (*receive)(JSContext *ctx, JSWasmModule *module);
@@ -85,7 +87,7 @@ typedef struct WebAssemblySharing {
 } WebAssemblySharing;
 
 static const WebAssemblySharing web_assembly_sharing = { JS_ShareWasmModule, web_assembly_receive, JS_FreeWasmModule };
-static const WebAssemblySharing *volatile web_assembly_shares;
+static _Atomic(const WebAssemblySharing *) volatile web_assembly_shares;
 
 bool Lokma__isWasmModule(LkValue value)
 {
@@ -115,7 +117,8 @@ LkValue Lokma__receiveWasmModule(JSContext *ctx, JSWasmModule *module)
 
 void Lokma__releaseWasmModule(JSWasmModule *module)
 {
-    web_assembly_shares->release(module);
+    const WebAssemblySharing *sharing = web_assembly_shares;
+    sharing->release(module);
 }
 
 /// Rejects with the pending exception. What no script may catch stays pending.
@@ -130,12 +133,13 @@ static JSValue web_assembly_reject(JSContext *ctx, JSValueConst reject)
 }
 
 /// Settles the promise with what `compile` or `instantiate` makes of the bytes of `buffer`, which it takes.
-static JSValue web_assembly_finish(JSContext *ctx, JSValueConst *state, JSValue buffer)
+static JSValue web_assembly_finish(JSContext *ctx, JSValueConst *state, int magic, JSValue buffer)
 {
     if (JS_IsException(buffer))
         return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
-    JSValueConst arguments[] = { buffer, state[WEB_ASSEMBLY_IMPORTS] };
-    JSValue made = JS_Call(ctx, state[WEB_ASSEMBLY_ORIGINAL], JS_UNDEFINED, countof(arguments), arguments);
+    bool instantiates = magic == WEB_ASSEMBLY_INSTANTIATE;
+    JSValueConst arguments[] = { buffer, state[instantiates ? WEB_ASSEMBLY_IMPORTS : WEB_ASSEMBLY_OPTIONS], state[WEB_ASSEMBLY_OPTIONS] };
+    JSValue made = JS_Call(ctx, state[WEB_ASSEMBLY_ORIGINAL], JS_UNDEFINED, instantiates ? 3 : 2, arguments);
     JS_FreeValue(ctx, buffer);
     if (JS_IsException(made))
         return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
@@ -202,7 +206,8 @@ static JSValue web_assembly_fail(JSContext *ctx, JSValueConst this_value, int ar
 /// not name a place in that function. Its arguments are the state, with the bytes in the place of the chunks.
 static JSValue web_assembly_finish_job(JSContext *ctx, int argc, JSValueConst *argv)
 {
-    return web_assembly_finish(ctx, argv, js_dup(argv[WEB_ASSEMBLY_CHUNKS]));
+    int magic = JS_VALUE_GET_INT(argv[WEB_ASSEMBLY_STATE_COUNT]);
+    return web_assembly_finish(ctx, argv, magic, js_dup(argv[WEB_ASSEMBLY_CHUNKS]));
 }
 
 static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *state)
@@ -212,9 +217,10 @@ static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, in
     size_t total = 0;
     for (uint32_t i = 0; i < count; i++)
         total += JS_VALUE_GET_OBJ(chunks->u.array.u.values[i])->u.array_buffer->byte_length;
-    uint8_t *joined = js_malloc(ctx, total ? total : 1);
-    if (!joined)
+    JSValue buffer = JS_NewArrayBufferCopy(ctx, NULL, total);
+    if (JS_IsException(buffer))
         return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
+    uint8_t *joined = JS_VALUE_GET_OBJ(buffer)->u.array_buffer->data;
     size_t at = 0;
     for (uint32_t i = 0; i < count; i++) {
         const JSArrayBuffer *chunk = JS_VALUE_GET_OBJ(chunks->u.array.u.values[i])->u.array_buffer;
@@ -222,20 +228,17 @@ static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, in
             memcpy(joined + at, chunk->data, chunk->byte_length);
         at += chunk->byte_length;
     }
-    JSValue buffer = JS_NewArrayBufferCopy(ctx, joined, total);
-    js_free(ctx, joined);
-    if (JS_IsException(buffer))
-        return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
-    JSValueConst arguments[WEB_ASSEMBLY_STATE_COUNT] = {
-        state[WEB_ASSEMBLY_RESOLVE], state[WEB_ASSEMBLY_REJECT], state[WEB_ASSEMBLY_IMPORTS], state[WEB_ASSEMBLY_ORIGINAL], buffer,
+    JSValueConst arguments[WEB_ASSEMBLY_STATE_COUNT + 1] = {
+        state[WEB_ASSEMBLY_RESOLVE], state[WEB_ASSEMBLY_REJECT], state[WEB_ASSEMBLY_IMPORTS], state[WEB_ASSEMBLY_OPTIONS], state[WEB_ASSEMBLY_ORIGINAL], buffer,
+        js_int32(magic),
     };
     int status = JS_EnqueueJob(ctx, web_assembly_finish_job, countof(arguments), arguments);
     JS_FreeValue(ctx, buffer);
-    return status < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+    return status < 0 ? web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]) : JS_UNDEFINED;
 }
 
 /// Reads a body that has not arrived as a whole.
-static bool web_assembly_consume(JSContext *ctx, JSValueConst *state, JSValueConst stream)
+static bool web_assembly_consume(JSContext *ctx, JSValueConst *state, int magic, JSValueConst stream)
 {
     static const struct { const char *name; JSCFunctionData *function; int length; } methods[] = {
         { "addBytes", web_assembly_add_bytes, 1 },
@@ -245,7 +248,7 @@ static bool web_assembly_consume(JSContext *ctx, JSValueConst *state, JSValueCon
     LkValue consume = lk_builtin_function(ctx, "consumeStream");
     JSValue consumer = consume == LK_EMPTY ? JS_EXCEPTION : JS_NewObject(ctx);
     for (size_t i = 0; !JS_IsException(consumer) && i < countof(methods); i++) {
-        JSValue function = JS_NewCFunctionData(ctx, methods[i].function, methods[i].length, 0, WEB_ASSEMBLY_STATE_COUNT, state);
+        JSValue function = JS_NewCFunctionData(ctx, methods[i].function, methods[i].length, magic, WEB_ASSEMBLY_STATE_COUNT, state);
         if (JS_IsException(function) || JS_DefinePropertyValueStr(ctx, consumer, methods[i].name, function, JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, consumer);
             consumer = JS_EXCEPTION;
@@ -269,14 +272,14 @@ static JSValue web_assembly_source(JSContext *ctx, JSValueConst this_value, int 
         return web_assembly_reject(ctx, data[WEB_ASSEMBLY_REJECT]);
     }
     if (result == LK_NULL)
-        return web_assembly_finish(ctx, data, bytes.buffer);
+        return web_assembly_finish(ctx, data, magic, bytes.buffer);
     JSValue chunks = JS_NewArray(ctx);
     if (JS_IsException(chunks))
         return web_assembly_reject(ctx, data[WEB_ASSEMBLY_REJECT]);
     JSValueConst state[WEB_ASSEMBLY_STATE_COUNT] = {
-        data[WEB_ASSEMBLY_RESOLVE], data[WEB_ASSEMBLY_REJECT], data[WEB_ASSEMBLY_IMPORTS], data[WEB_ASSEMBLY_ORIGINAL], chunks,
+        data[WEB_ASSEMBLY_RESOLVE], data[WEB_ASSEMBLY_REJECT], data[WEB_ASSEMBLY_IMPORTS], data[WEB_ASSEMBLY_OPTIONS], data[WEB_ASSEMBLY_ORIGINAL], chunks,
     };
-    bool is_reading = web_assembly_consume(ctx, state, lk_decode(result));
+    bool is_reading = web_assembly_consume(ctx, state, magic, lk_decode(result));
     JS_FreeValue(ctx, chunks);
     return is_reading ? JS_UNDEFINED : web_assembly_reject(ctx, data[WEB_ASSEMBLY_REJECT]);
 }
@@ -284,7 +287,9 @@ static JSValue web_assembly_source(JSContext *ctx, JSValueConst this_value, int 
 /// `compileStreaming` and `instantiateStreaming`. Its data is `compile` or `instantiate` of the realm.
 static JSValue web_assembly_streaming(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    JSValueConst imports = argc > 1 ? argv[1] : JS_UNDEFINED;
+    int options_at = magic == WEB_ASSEMBLY_INSTANTIATE ? 2 : 1;
+    JSValueConst imports = magic == WEB_ASSEMBLY_INSTANTIATE && argc > 1 ? argv[1] : JS_UNDEFINED;
+    JSValueConst options = argc > options_at ? argv[options_at] : JS_UNDEFINED;
     JSValue functions[2];
     JSValue promise = JS_NewPromiseCapability(ctx, functions);
     if (JS_IsException(promise))
@@ -293,7 +298,7 @@ static JSValue web_assembly_streaming(JSContext *ctx, JSValueConst this_value, i
         js_throw_evaluating(ctx, "second argument to WebAssembly.instantiateStreaming must be undefined or an Object");
         JS_FreeValue(ctx, web_assembly_reject(ctx, functions[1]));
     } else {
-        JSValueConst state[] = { functions[0], functions[1], imports, data[0] };
+        JSValueConst state[] = { functions[0], functions[1], imports, options, data[0] };
         JSValue given = argc ? argv[0] : JS_UNDEFINED;
         JSValue source = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&given), 0);
         JSValue handlers[2] = { JS_NewCFunctionData(ctx, web_assembly_source, 1, magic, countof(state), state), js_dup(functions[1]) };
@@ -378,11 +383,11 @@ LkValue lk_web_assembly_create(JSContext *ctx)
     return lk_own(ctx, namespace);
 }
 
-/// The names that an ES module loader keeps for itself (WebAssembly's ES module integration). The constructor takes them.
+/// The names that an ES module loader keeps for itself (WebAssembly's ES module integration): `wasm-js:` everywhere, and
+/// `wasm:` for what is imported or exported, not for the module that it comes from. The constants of the string builtins
+/// are no imports of a module that was compiled with them. The constructor takes all of them.
 static bool web_assembly_is_reserved(const char *name, bool is_of_module)
 {
-    if (!strcmp(name, "wasm:js-string") || !strcmp(name, "wasm:js/string-constants"))
-        return false;
     return !strncmp(name, "wasm-js:", 8) || (!is_of_module && !strncmp(name, "wasm:", 5));
 }
 
@@ -401,11 +406,10 @@ static bool web_assembly_refuses_names(JSContext *ctx, JSValueConst module, int 
         };
         const char *of_module = magic == WASM_ASKS_IMPORTS ? JS_ToCString(ctx, names[0]) : NULL;
         const char *name = JS_ToCString(ctx, names[1]);
-        bool is_of_builtin = of_module && !strncmp(of_module, "wasm:js", 7);
         if (of_module && web_assembly_is_reserved(of_module, true)) {
             wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, false, "Import module '%s' is reserved", of_module);
             is_refused = true;
-        } else if (name && !is_of_builtin && web_assembly_is_reserved(name, false)) {
+        } else if (name && web_assembly_is_reserved(name, false)) {
             wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, false, magic == WASM_ASKS_IMPORTS ? "Import name '%s' is reserved" : "Export name '%s' is reserved", name);
             is_refused = true;
         }

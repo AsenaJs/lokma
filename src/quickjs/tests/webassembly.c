@@ -77,6 +77,11 @@ static void streaming(void)
     CHECK(settles("WebAssembly.compileStreaming(Promise.reject(new Error('gone')))", "error.message === 'gone'"));
     CHECK(settles("WebAssembly.compileStreaming(new Uint8Array(4))", "error instanceof WebAssembly.CompileError"));
     CHECK(settles("WebAssembly.compileStreaming({ chunks: [new Uint8Array(4)] })", "error instanceof WebAssembly.CompileError && !error.message.includes('evaluating')"));
+    js("globalThis.constant = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 2, 12, 1, 1, 99, 5, 104, 101, 108, 108, 111, 3, 0x6f, 0])");
+    CHECK(settles("WebAssembly.compileStreaming(constant, { importedStringConstants: 'c' })", "WebAssembly.Module.imports(ns).length === 0"));
+    CHECK(settles("WebAssembly.compileStreaming({ chunks: [constant] }, { importedStringConstants: 'c' })", "WebAssembly.Module.imports(ns).length === 0"));
+    CHECK(settles("WebAssembly.instantiateStreaming(constant, {}, { importedStringConstants: 'c' })", "ns.instance instanceof WebAssembly.Instance"));
+    CHECK(settles("WebAssembly.instantiateStreaming({ chunks: [constant] }, {}, { importedStringConstants: 'c' })", "ns.instance instanceof WebAssembly.Instance"));
     CHECK(settles("WebAssembly.instantiateStreaming(bytes, 1)", "error instanceof TypeError && error.message.startsWith('second argument to WebAssembly.instantiateStreaming must be undefined or an Object')"));
 }
 
@@ -96,6 +101,10 @@ static void module_sources(void)
     static const uint8_t refused[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, 17, 1, 8, 'w', 'a', 's', 'm', '-', 'j', 's', ':', 4, 't', 'e', 's', 't', 0, 0 };
     CHECK(Bun__createWebAssemblyModuleFromBytes(ctx, refused, sizeof(refused), &path) == LK_EMPTY && threw("LinkError"));
     CHECK(holds("thrown.message === \"Import module 'wasm-js:' is reserved\""));
+    static const uint8_t exported[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 7, 18, 1,
+        14, 'w', 'a', 's', 'm', ':', 'j', 's', '-', 's', 't', 'r', 'i', 'n', 'g', 0, 0, 10, 4, 1, 2, 0, 0x0b };
+    CHECK(Bun__createWebAssemblyModuleFromBytes(ctx, exported, sizeof(exported), &path) == LK_EMPTY && threw("LinkError"));
+    CHECK(holds("thrown.message === \"Export name 'wasm:js-string' is reserved\""));
     static const uint8_t constant[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 2, 40, 1,
         24, 'w', 'a', 's', 'm', ':', 'j', 's', '/', 's', 't', 'r', 'i', 'n', 'g', '-', 'c', 'o', 'n', 's', 't', 'a', 'n', 't', 's',
         10, 'w', 'a', 's', 'm', ':', 'h', 'e', 'l', 'l', 'o', 3, 0x6f, 0 };
