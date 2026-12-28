@@ -45,7 +45,7 @@ function compile() {
   });
 }
 
-type Call = { callee?: string; pointer?: string; shape: string; args: string[]; result?: string; block: number; at: number };
+type Call = { callee?: string; pointer?: string; isTail?: boolean; shape: string; args: string[]; result?: string; block: number; at: number };
 type Fn = { name: string; shape: string; params: string[]; calls: Call[]; successors: number[][]; asked: [number, number][] };
 
 const functions = new Map<string, Fn>();
@@ -306,7 +306,8 @@ function body(fn: Fn, lines: string[], module: (name: string) => string) {
       if (m[2]!.startsWith("@")) call.callee = module(m[2]!.slice(1));
       else call.pointer = local(m[2]!);
       if (call.callee && asks.has(call.callee)) fn.asked.push([call.block, i]);
-      if (call.callee?.startsWith("llvm.") || /\bmusttail call\b/.test(line)) return;
+      if (call.callee?.startsWith("llvm.")) return;
+      call.isTail = /\bmusttail call\b/.test(line);
       fn.calls.push(call);
       args.forEach((a, n) => {
         const from = a ? value(a) : "";
@@ -421,25 +422,28 @@ function dominators(fn: Fn) {
 
 function graph() {
   const edges = new Map<string, Set<string>>();
+  const growing = new Set<string>();
   const unresolved: string[] = [];
   for (const fn of functions.values()) {
     const to = node(edges, fn.name);
     const dominates = fn.asked.length ? dominators(fn) : undefined;
     for (const call of fn.calls) {
       if (dominates && fn.asked.some(([b, at]) => (b === call.block ? at < call.at : dominates(b, call.block)))) continue;
-      if (call.callee) {
-        if (functions.has(call.callee)) to.add(call.callee);
-      } else {
-        const found = held(call.pointer!).filter(name => functions.get(name)!.shape === call.shape);
-        if (!found.length) unresolved.push(fn.name);
-        for (const name of found) to.add(name);
+      const targets = call.callee
+        ? functions.has(call.callee) ? [call.callee] : []
+        : held(call.pointer!).filter(name => functions.get(name)!.shape === call.shape);
+      if (!call.callee && !targets.length) unresolved.push(fn.name);
+      for (const name of targets) {
+        to.add(name);
+        if (!call.isTail) growing.add(`${fn.name} ${name}`);
       }
     }
   }
-  return { edges, unresolved };
+  return { edges, growing, unresolved };
 }
 
-function rings(edges: Map<string, Set<string>>) {
+/** A ring in which every call is a tail call takes no stack; one other call in it is enough. */
+function rings(edges: Map<string, Set<string>>, growing: Set<string>) {
   const index = new Map<string, number>();
   const low = new Map<string, number>();
   const on = new Set<string>();
@@ -470,7 +474,8 @@ function rings(edges: Map<string, Set<string>>) {
       if (low.get(v) !== index.get(v)) continue;
       const members = stack.splice(stack.lastIndexOf(v));
       for (const m of members) on.delete(m);
-      if (members.length > 1 || edges.get(v)!.has(v)) found.push(members.sort());
+      const grows = members.some(a => members.some(b => edges.get(a)!.has(b) && growing.has(`${a} ${b}`)));
+      if (grows) found.push(members.sort());
     }
   }
   return found.sort((a, b) => b.length - a.length);
@@ -499,7 +504,7 @@ function around(edges: Map<string, Set<string>>, members: string[]) {
 
 read(compile());
 solve();
-const { edges, unresolved } = graph();
+const { edges, growing, unresolved } = graph();
 
 if (edgesOf) {
   console.log([...(edges.get(edgesOf) ?? [])].sort().join(" "));
@@ -517,7 +522,7 @@ if (existsSync(answered)) {
   }
 }
 if (dump) writeFileSync(join(out, "edges.tsv"), [...edges].flatMap(([from, to]) => [...to].map(t => `${from}\t${t}\n`)).join(""));
-const open = rings(edges);
+const open = rings(edges, growing);
 if (list) for (const members of open) console.log(members.length, members.join(" "));
 for (const members of open.slice(0, list ? open.length : 20)) {
   console.log(`ring of ${members.length}: ${around(edges, members).join(" -> ")}`);

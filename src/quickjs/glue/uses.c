@@ -142,6 +142,7 @@ typedef struct UsesReader {
     uint32_t frame_size;
     bool is_changed;
     bool opens_frames;
+    bool is_incomplete;
     UsesFrame *frames_to_open;
     bool uses_any_module;
     bool imports_any_module;
@@ -1541,13 +1542,16 @@ static void uses_report_atom(UsesReader *reader, JSAtom atom, LkUseKind kind, Us
     JS_FreeCString(reader->ctx, name);
 }
 
-static void uses_write_path(UsesReader *reader, uint32_t path, DynBuf *text)
+static bool uses_write_path(UsesReader *reader, uint32_t path, DynBuf *text)
 {
     uint32_t *chain = NULL;
     int count = 0, size = 0;
     for (;;) {
-        if (js_resize_array(reader->ctx, (void **)&chain, sizeof(*chain), &size, count + 1))
-            break;
+        if (js_resize_array(reader->ctx, (void **)&chain, sizeof(*chain), &size, count + 1)) {
+            js_free(reader->ctx, chain);
+            reader->is_incomplete = true;
+            return false;
+        }
         chain[count++] = path;
         if (path == USES_ROOT || reader->paths[path].parent == USES_ROOT)
             break;
@@ -1562,6 +1566,7 @@ static void uses_write_path(UsesReader *reader, uint32_t path, DynBuf *text)
             dbuf_putc(text, '.');
     }
     js_free(reader->ctx, chain);
+    return true;
 }
 
 /// A template string has its parts in an array, and the raw ones in another beside it.
@@ -1670,7 +1675,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             continue;
         DynBuf text;
         js_dbuf_init(reader->ctx, &text);
-        uses_write_path(reader, i, &text);
+        if (!uses_write_path(reader, i, &text))
+            continue;
         const char *path = text.size ? (const char *)text.buf : "";
         if (reader->paths[i].is_read)
             uses_report_at(reader, reader->paths[i].read_at, LK_USE_PATH, path, text.size, use, opaque);
@@ -1697,7 +1703,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             continue;
         DynBuf text;
         js_dbuf_init(reader->ctx, &text);
-        uses_write_path(reader, options->path, &text);
+        if (!uses_write_path(reader, options->path, &text))
+            continue;
         uses_report_at(reader, options->at, LK_USE_UNREAD_OPTIONS, (const char *)text.buf, text.size, use, opaque);
         dbuf_free(&text);
     }
@@ -1848,7 +1855,7 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
     if (is_module)
         js_free_module_def(ctx, definition);
     JS_FreeValue(ctx, read);
-    return true;
+    return !reader.is_incomplete;
 }
 
 bool lk_uses_of_compiled(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)

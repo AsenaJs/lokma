@@ -381,7 +381,7 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 
 ## Recursion in the engine
 
-No script may end the process by making the C of the engine call itself. `tests/rings.ts` compiles the engine, the JIT, WebAssembly and every unit to LLVM IR, builds the graph of calls (a call through a pointer reaches what was stored in the same field, with the same parameters), and takes out every call that a question on the stack lies before on every way. What is left must have no ring: a ring is either repaired, or one of its calls stands in `tests/rings.tsv` with the reason why no script can choose how deep it goes. A new ring fails `tests/run.sh`, and so does a line of `rings.tsv` whose call is gone.
+No script may end the process by making the C of the engine call itself. `tests/rings.ts` compiles the engine, the JIT, WebAssembly and every unit to LLVM IR, builds the graph of calls (a call through a pointer reaches what was stored in the same field, with the same parameters), and takes out every call that a question on the stack lies before on every way. What is left must have no ring but one made of tail calls alone: a ring is either repaired, or one of its calls stands in `tests/rings.tsv` with the reason why no script can choose how deep it goes. A new ring fails `tests/run.sh`, and so does a line of `rings.tsv` whose call is gone.
 
 Rings that ask, and throw a `RangeError`:
 
@@ -390,7 +390,7 @@ Rings that ask, and throw a `RangeError`:
 | A call of anything | `JS_CallInternal` for a function with bytecode; every other kind of function itself: C functions, bound functions, proxies, functions with data and closures, host functions (`lk_call_native`), generator and async functions, reactions of native promise handlers, functions of `v8::` addons |
 | Iterator helpers, `Iterator.from`, `Iterator.concat`, the iterator that makes a sync one async | their `next` |
 | Host objects whose hooks go on to another object (proxies, `process.env`, `import.meta`, globals of `node:vm`, module namespaces, those of a program that embeds the engine) | where the engine calls a hook of `JSClassExoticMethods` |
-| Chains of modules: imports, `export * from`, `export { x } from`, imports that are exported on | resolving, making, the walks over exported names, and in `glue/module.c` the walks over the graph and each step of a load |
+| Chains of modules: imports, `export * from`, `export { x } from`, imports that are exported on | resolving, the walks over exported names, and in `glue/module.c` settling ambiguous names and each step of a load |
 | Parsers of JavaScript, JSON and regular expressions, the writer and reader of `JS_WriteObject`, `JSON.parse` and `stringify`, deep equality, `flat` | at each level |
 
 Rings that are no recursion any more:
@@ -399,6 +399,7 @@ Rings that are no recursion any more:
 |---|---|
 | The realm of a function behind proxies and bound functions (`JS_GetFunctionRealm`, `glue/collections.c`) | a loop |
 | A value that dies with its weak key and is the key of the next, which symbols can do | only the outermost reset frees, from a list |
+| Making the functions of a graph of modules, which would be left half made by a `RangeError`; in `glue/module.c` the walks that answer whether something is reached, which must not say no for lack of stack | loops |
 | A function that is let go and lets go of the next, in `glue/uses.c`; the text of a path of properties and what it hands out | a list, loops |
 
 Rings that are bounded by something that a script does not choose are the lines of `rings.tsv`. Their kinds: ropes (`JS_STRING_ROPE_MAX_DEPTH`), freeing (only the outermost frees, what dies meanwhile is put on a list, so marking and freeing never go deep), a flag that stops the second entry (building a backtrace, out of memory), walks over the functions inside of a function (the parser and the reader went as deep with more stack for each), fixed tables, and second calls with a value of another kind.

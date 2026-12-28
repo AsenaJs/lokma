@@ -262,18 +262,86 @@
  #ifdef ENABLE_DUMPS // JS_DUMP_MODULE_RESOLVE
      if (check_dump_flag(ctx->rt, JS_DUMP_MODULE_RESOLVE)) {
          char buf1[ATOM_GET_STR_BUF_SIZE];
-@@ -37647,6 +37688,10 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
+@@ -37641,43 +37682,49 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
+ /* must be done before js_link_module() because of cyclic references */
+ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
+ {
+-    bool is_c_module;
+-    int i;
++    JSModuleDef **waiting = NULL;
++    int count = 0, size = 0, i, res = -1;
+     JSVarRef *var_ref;
  
-     if (m->func_created)
-         return 0;
-+    if (js_check_stack_overflow(ctx->rt, 0)) {
-+        JS_ThrowStackOverflow(ctx);
+-    if (m->func_created)
+-        return 0;
+-
+-    is_c_module = (m->init_func != NULL);
++    if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1))
 +        return -1;
-+    }
++    waiting[count++] = m;
++    while (count) {
++        m = waiting[--count];
++        if (m->func_created)
++            continue;
  
-     is_c_module = (m->init_func != NULL);
+-    if (is_c_module) {
+-        /* initialize the exported variables */
+-        for(i = 0; i < m->export_entries_count; i++) {
+-            JSExportEntry *me = &m->export_entries[i];
+-            if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
+-                var_ref = js_create_module_var(ctx, false);
+-                if (!var_ref)
+-                    return -1;
+-                me->u.local.var_ref = var_ref;
++        if (m->init_func != NULL) {
++            /* initialize the exported variables */
++            for(i = 0; i < m->export_entries_count; i++) {
++                JSExportEntry *me = &m->export_entries[i];
++                if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
++                    var_ref = js_create_module_var(ctx, false);
++                    if (!var_ref)
++                        goto done;
++                    me->u.local.var_ref = var_ref;
++                }
+             }
++        } else {
++            if (js_create_module_bytecode_function(ctx, m))
++                goto done;
+         }
+-    } else {
+-        if (js_create_module_bytecode_function(ctx, m))
+-            return -1;
+-    }
+-    m->func_created = true;
++        m->func_created = true;
  
-@@ -37846,6 +37891,8 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
+-    /* do it on the dependencies */
++        /* do it on the dependencies */
+ 
+-    for(i = 0; i < m->req_module_entries_count; i++) {
+-        JSReqModuleEntry *rme = &m->req_module_entries[i];
+-        if (rme->phase == JS_IMPORT_PHASE_SOURCE)
+-            continue;
+-        if (js_create_module_function(ctx, rme->module) < 0)
+-            return -1;
++        if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + m->req_module_entries_count))
++            goto done;
++        for(i = m->req_module_entries_count - 1; i >= 0; i--) {
++            JSReqModuleEntry *rme = &m->req_module_entries[i];
++            if (rme->phase != JS_IMPORT_PHASE_SOURCE)
++                waiting[count++] = rme->module;
++        }
+     }
+-
+-    return 0;
++    res = 0;
++done:
++    js_free(ctx, waiting);
++    return res;
+ }
+ 
+ 
+@@ -37846,6 +37893,8 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                      // NULL slot means cyclic re-export of an import
                      var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
                      if (!var_ref) {
@@ -282,7 +350,7 @@
                          char buf2[ATOM_GET_STR_BUF_SIZE];
                          char buf3[ATOM_GET_STR_BUF_SIZE];
                          JS_ThrowSyntaxError(ctx,
-@@ -47475,6 +47522,10 @@ static JSValue JS_ReadObjectTag(BCReaderState *s)
+@@ -47475,6 +47524,10 @@ static JSValue JS_ReadObjectTag(BCReaderState *s)
      for(i = 0; i < prop_count; i++) {
          if (bc_get_atom(s, &atom))
              goto fail;
@@ -293,7 +361,7 @@
  #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
          if (check_dump_flag(s->ctx->rt, JS_DUMP_READ_OBJECT)) {
              bc_read_trace(s, "propname: ");
-@@ -53109,6 +53160,8 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
+@@ -53109,6 +53162,8 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
  {
      JSIteratorWrapData *it;
      JSValue method, ret;
@@ -302,7 +370,7 @@
      it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_WRAP);
      if (!it)
          return JS_EXCEPTION;
-@@ -53222,6 +53275,8 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
+@@ -53222,6 +53277,8 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
      JSIteratorConcatData *it;
      int done;
  
@@ -311,7 +379,7 @@
      it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
      if (!it)
          return JS_EXCEPTION;
-@@ -54118,6 +54173,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
+@@ -54118,6 +54175,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
      bool finished;
      JSValue ret;
  
@@ -320,7 +388,7 @@
      *pdone = false;
      finished = false;
  
-@@ -66170,6 +66227,11 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
+@@ -66170,6 +66229,11 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
          goto reject;
      }
  
@@ -332,7 +400,7 @@
      if (magic == GEN_MAGIC_NEXT) {
          method = js_dup(s->next_method);
      } else {
-@@ -73277,6 +73339,26 @@ static void js_forget_self_held(JSRuntime *rt)
+@@ -73277,6 +73341,26 @@ static void js_forget_self_held(JSRuntime *rt)
          js_drop_self_held(rt, list_entry(rt->self_held.next, JSSelfHeld, link));
  }
  
@@ -359,7 +427,7 @@
  static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
  {
      JSWeakRefRecord *wr, *wr_next, **pwr;
-@@ -73326,19 +73408,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+@@ -73326,19 +73410,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
  
      /* second pass to free the values to avoid modifying the weak
         reference list while traversing it. */
@@ -382,7 +450,7 @@
          case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY: {
              fre = wr->u.fin_rec_entry;
              /**
-@@ -73365,14 +73446,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+@@ -73365,14 +73448,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
                  args[1] = fre->held_val;
                  js_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
              }

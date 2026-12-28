@@ -37682,47 +37682,49 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
 /* must be done before js_link_module() because of cyclic references */
 static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 {
-    bool is_c_module;
-    int i;
+    JSModuleDef **waiting = NULL;
+    int count = 0, size = 0, i, res = -1;
     JSVarRef *var_ref;
 
-    if (m->func_created)
-        return 0;
-    if (js_check_stack_overflow(ctx->rt, 0)) {
-        JS_ThrowStackOverflow(ctx);
+    if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1))
         return -1;
-    }
-
-    is_c_module = (m->init_func != NULL);
-
-    if (is_c_module) {
-        /* initialize the exported variables */
-        for(i = 0; i < m->export_entries_count; i++) {
-            JSExportEntry *me = &m->export_entries[i];
-            if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
-                var_ref = js_create_module_var(ctx, false);
-                if (!var_ref)
-                    return -1;
-                me->u.local.var_ref = var_ref;
-            }
-        }
-    } else {
-        if (js_create_module_bytecode_function(ctx, m))
-            return -1;
-    }
-    m->func_created = true;
-
-    /* do it on the dependencies */
-
-    for(i = 0; i < m->req_module_entries_count; i++) {
-        JSReqModuleEntry *rme = &m->req_module_entries[i];
-        if (rme->phase == JS_IMPORT_PHASE_SOURCE)
+    waiting[count++] = m;
+    while (count) {
+        m = waiting[--count];
+        if (m->func_created)
             continue;
-        if (js_create_module_function(ctx, rme->module) < 0)
-            return -1;
-    }
 
-    return 0;
+        if (m->init_func != NULL) {
+            /* initialize the exported variables */
+            for(i = 0; i < m->export_entries_count; i++) {
+                JSExportEntry *me = &m->export_entries[i];
+                if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
+                    var_ref = js_create_module_var(ctx, false);
+                    if (!var_ref)
+                        goto done;
+                    me->u.local.var_ref = var_ref;
+                }
+            }
+        } else {
+            if (js_create_module_bytecode_function(ctx, m))
+                goto done;
+        }
+        m->func_created = true;
+
+        /* do it on the dependencies */
+
+        if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + m->req_module_entries_count))
+            goto done;
+        for(i = m->req_module_entries_count - 1; i >= 0; i--) {
+            JSReqModuleEntry *rme = &m->req_module_entries[i];
+            if (rme->phase != JS_IMPORT_PHASE_SOURCE)
+                waiting[count++] = rme->module;
+        }
+    }
+    res = 0;
+done:
+    js_free(ctx, waiting);
+    return res;
 }
 
 

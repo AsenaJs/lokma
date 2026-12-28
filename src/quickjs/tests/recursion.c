@@ -317,6 +317,8 @@ static void a_chain_loaded_in_pieces(void)
 }
 
 /// Nothing is parsed while these are linked, so nothing that parses asks for the walks over the chain.
+static bool is_on_the_thread;
+
 static void modules_compiled_before(void)
 {
     static int round;
@@ -332,6 +334,12 @@ static void modules_compiled_before(void)
     snprintf(source, sizeof(source), "import 'plain0?c%d';", round);
     CHECK(!module_runs(source));
     CHECK(threw("RangeError"));
+    if (!is_on_the_thread) {
+        size_t limit = rt->stack_size;
+        JS_SetMaxStackSize(rt, 6 << 20);
+        CHECK(module_runs(source));
+        JS_SetMaxStackSize(rt, limit);
+    }
     CHECK(holds("1 + 1 === 2"));
 }
 
@@ -402,7 +410,9 @@ static void *on_the_thread(void *unused)
 {
     JS_UpdateStackTop(rt);
     JS_SetMaxStackSize(rt, LIMIT_ON_THE_THREAD);
+    is_on_the_thread = true;
     recursions[next_recursion].run();
+    is_on_the_thread = false;
     return NULL;
 }
 

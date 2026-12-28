@@ -3830,8 +3830,27 @@ static void a_chain_longer_than_the_stack_is_refused(void)
     CHECK(holds("1 + 1 === 2"));
 }
 
+static void a_walk_with_no_stack_left_does_not_say_no(void)
+{
+    reset();
+    file("/app/a.js", ESM, "export * from './b.js'");
+    file("/app/b.js", ESM, "export * from './c.js'");
+    file("/app/c.js", ESM, "export const end = 1");
+    load("/app/a.js");
+    CHECK(holds("ns.end === 1"));
+    JSValue names = lk_decode(js("ns"));
+    JSValue key = lk_decode(js("'/app/c.js'"));
+    size_t limit = rt->stack_size;
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 64);
+    bool re_exports = lk_module_re_exports(ctx, names, key);
+    JS_SetMaxStackSize(rt, limit);
+    CHECK(re_exports);
+}
+
 RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a chain longer than the stack is refused", a_chain_longer_than_the_stack_is_refused },
+    { "a walk with no stack left does not say no", a_walk_with_no_stack_left_does_not_say_no },
     { "an export that a program has bound is read at once", an_export_that_a_program_has_bound_is_read_at_once },
     { "nothing runs before the jobs", nothing_runs_before_the_jobs },
     { "waits for the transpiler", waits_for_the_transpiler },
