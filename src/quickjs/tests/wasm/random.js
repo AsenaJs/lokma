@@ -631,7 +631,7 @@ for (let seed = first; seed < first + count; seed++) {
     for (const name of Object.keys(exports)) if (name[0] === "g") lines.push(name + " " + show(exports[name].value));
     lines.push("table " + Array.from({ length: exports.table.length }, (_, i) => show(exports.table.get(i))));
   } catch (error) {
-    lines.push("module: " + plainText(error));
+    lines.push("module: " + (error instanceof WebAssembly.CompileError ? error.name : plainText(error)));
   }
   print(seed + "\n  " + lines.join("\n  "));
 }

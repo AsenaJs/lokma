@@ -1160,12 +1160,12 @@ static int wasm_access(WasmParser *p, uint8_t instruction)
 }
 
 /// One of the works in wasm_run.h: operands side by side, and at most one result in the place of the first.
-static int wasm_emit_far(WasmParser *p, WasmFar far, const uint8_t *types, uint32_t count, uint8_t gives, uint32_t b, uint64_t x)
+static int wasm_emit_work(WasmParser *p, WasmWork work, const uint8_t *types, uint32_t count, uint8_t gives, uint32_t b, uint64_t x)
 {
     uint32_t slot;
 
     TRY(wasm_pop_all(p, types, count, &slot));
-    TRY(wasm_emit(p, wasm_word(WASM_OP_far, slot, b, far)));
+    TRY(wasm_emit(p, wasm_word(WASM_OP_work, slot, b, work)));
     TRY(wasm_emit(p, x));
     return gives ? wasm_push(p, gives) : 0;
 }
@@ -1210,45 +1210,45 @@ static int wasm_long_instruction(WasmParser *p)
         TRY(wasm_read_segment(p, &index));
         TRY(wasm_read_zero(p));
         TRY(wasm_need_memory(p));
-        return wasm_emit_far(p, WASM_FAR_memory_init, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, 0, index);
+        return wasm_emit_work(p, WASM_WORK_memory_init, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, 0, index);
     case 9:
         TRY(wasm_read_segment(p, &index));
-        return wasm_emit_far(p, WASM_FAR_data_drop, NULL, 0, 0, 0, index);
+        return wasm_emit_work(p, WASM_WORK_data_drop, NULL, 0, 0, 0, index);
     case 10:
         TRY(wasm_read_zero(p));
         TRY(wasm_read_zero(p));
         TRY(wasm_need_memory(p));
-        return wasm_emit_far(p, WASM_FAR_memory_copy, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, 0, 0);
+        return wasm_emit_work(p, WASM_WORK_memory_copy, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, 0, 0);
     case 11:
         TRY(wasm_read_zero(p));
         TRY(wasm_need_memory(p));
-        return wasm_emit_far(p, WASM_FAR_memory_fill, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, 0, 0);
+        return wasm_emit_work(p, WASM_WORK_memory_fill, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, 0, 0);
     case 12:
     case 13:
         TRY(wasm_read_u32(p, &other));
         if (other >= p->elements.count)
             return wasm_fail(p, "an element segment that does not exist");
         if (instruction == 13)
-            return wasm_emit_far(p, WASM_FAR_elem_drop, NULL, 0, 0, 0, other);
+            return wasm_emit_work(p, WASM_WORK_elem_drop, NULL, 0, 0, 0, other);
         TRY(wasm_read_table(p, &index, &type));
         if (WASM_ITEMS(p, elements, WasmElements)[other].type != type)
             return wasm_fail(p, "a table and a segment of different types");
-        return wasm_emit_far(p, WASM_FAR_table_init, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, index, other);
+        return wasm_emit_work(p, WASM_WORK_table_init, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, index, other);
     case 14:
         TRY(wasm_read_table(p, &index, &type));
         TRY(wasm_read_table(p, &other, &other_type));
         if (type != other_type)
             return wasm_fail(p, "two tables of different types");
-        return wasm_emit_far(p, WASM_FAR_table_copy, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, index, other);
+        return wasm_emit_work(p, WASM_WORK_table_copy, WASM_TYPES(WASM_I32, WASM_I32, WASM_I32), 0, index, other);
     case 15:
         TRY(wasm_read_table(p, &index, &type));
-        return wasm_emit_far(p, WASM_FAR_table_grow, WASM_TYPES(type, WASM_I32), WASM_I32, index, 0);
+        return wasm_emit_work(p, WASM_WORK_table_grow, WASM_TYPES(type, WASM_I32), WASM_I32, index, 0);
     case 16:
         TRY(wasm_read_table(p, &index, &type));
-        return wasm_emit_far(p, WASM_FAR_table_size, NULL, 0, WASM_I32, index, 0);
+        return wasm_emit_work(p, WASM_WORK_table_size, NULL, 0, WASM_I32, index, 0);
     case 17:
         TRY(wasm_read_table(p, &index, &type));
-        return wasm_emit_far(p, WASM_FAR_table_fill, WASM_TYPES(WASM_I32, type, WASM_I32), 0, index, 0);
+        return wasm_emit_work(p, WASM_WORK_table_fill, WASM_TYPES(WASM_I32, type, WASM_I32), 0, index, 0);
     }
     return wasm_fail(p, "an instruction that does not exist");
 }
@@ -1323,8 +1323,8 @@ static int wasm_global_instruction(WasmParser *p, bool writes)
         return wasm_fail(p, "a global that cannot be written");
     if (wasm_is_reference(global->type)) {
         if (writes)
-            return wasm_emit_far(p, WASM_FAR_ref_set, WASM_TYPES(global->type), 0, 0, index);
-        return wasm_emit_far(p, WASM_FAR_ref_get, NULL, 0, global->type, 0, index);
+            return wasm_emit_work(p, WASM_WORK_ref_set, WASM_TYPES(global->type), 0, 0, index);
+        return wasm_emit_work(p, WASM_WORK_ref_get, NULL, 0, global->type, 0, index);
     }
     if (!writes)
         return wasm_emit_value_n(p, global->cell ? WASM_OP_cell_get : WASM_OP_global_get, index, global->type);
@@ -1409,10 +1409,10 @@ static int wasm_instruction(WasmParser *p)
         return wasm_global_instruction(p, instruction == 0x24);
     case 0x25:
         TRY(wasm_read_table(p, &index, &type));
-        return wasm_emit_far(p, WASM_FAR_table_get, WASM_TYPES(WASM_I32), type, index, 0);
+        return wasm_emit_work(p, WASM_WORK_table_get, WASM_TYPES(WASM_I32), type, index, 0);
     case 0x26:
         TRY(wasm_read_table(p, &index, &type));
-        return wasm_emit_far(p, WASM_FAR_table_set, WASM_TYPES(WASM_I32, type), 0, index, 0);
+        return wasm_emit_work(p, WASM_WORK_table_set, WASM_TYPES(WASM_I32, type), 0, index, 0);
     case 0x3f:
         TRY(wasm_read_zero(p));
         TRY(wasm_need_memory(p));
@@ -1420,7 +1420,7 @@ static int wasm_instruction(WasmParser *p)
     case 0x40:
         TRY(wasm_read_zero(p));
         TRY(wasm_need_memory(p));
-        return wasm_emit_far(p, WASM_FAR_memory_grow, WASM_TYPES(WASM_I32), WASM_I32, 0, 0);
+        return wasm_emit_work(p, WASM_WORK_memory_grow, WASM_TYPES(WASM_I32), WASM_I32, 0, 0);
     case 0x41:
         TRY(wasm_read_signed(p, 32, &number));
         return wasm_push_operand(p, WASM_I32, WASM_CONST, (uint32_t)number);
@@ -1446,7 +1446,7 @@ static int wasm_instruction(WasmParser *p)
         TRY(wasm_read_function(p, &index));
         if (WASM_ITEMS(p, funcs, WasmFuncDef)[index].ref == WASM_NONE)
             return wasm_fail(p, "a reference to a function that is not declared");
-        return wasm_emit_far(p, WASM_FAR_ref_func, NULL, 0, WASM_FUNCREF, 0, index);
+        return wasm_emit_work(p, WASM_WORK_ref_func, NULL, 0, WASM_FUNCREF, 0, index);
     case 0xfc:
         return wasm_long_instruction(p);
     }
@@ -1627,7 +1627,7 @@ static int wasm_add_table(WasmParser *p)
     table = WASM_ADD(p, tables, WasmTableDef);
     TRY(!table);
     TRY(wasm_read_reference_type(p, &table->type));
-    return wasm_read_limits(p, &table->limits, WASM_MOST_ENTRIES, "a table that is too large");
+    return wasm_read_limits(p, &table->limits, UINT32_MAX, "a table that is too large");
 }
 
 static int wasm_add_memory(WasmParser *p)
@@ -2087,7 +2087,7 @@ static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t siz
     }
     if (!module && !p->no_memory) {
         if (p->in_function)
-            snprintf(error, room, "WebAssembly.Module doesn't validate: %s, in function at index %u, at byte %u", p->error, p->function, p->error_at);
+            snprintf(error, room, "WebAssembly.Module doesn't validate: %s, in function at index %u, at byte %u", p->error, p->function - p->head.imported_funcs, p->error_at);
         else
             snprintf(error, room, "WebAssembly.Module doesn't parse at byte %u: %s", p->error_at, p->error);
     }

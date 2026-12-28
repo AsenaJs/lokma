@@ -7,7 +7,7 @@
 #define MODULES 12
 #define ROUNDS 200
 #else
-#define MODULES 120
+#define MODULES 150
 #define ROUNDS 20000
 #endif
 
@@ -54,8 +54,24 @@ static void run_script(const uint8_t *text, size_t size, const char *name)
     jobs();
 }
 
+/// The helpers for modules that are written by hand.
+static void helpers(void)
+{
+    js("globalThis.leb = n => { const o = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; o.push(b); } while (n); return o; };"
+       "globalThis.str = s => [...leb(s.length), ...Array.from(s, c => c.charCodeAt(0))];"
+       "globalThis.vec = a => [...leb(a.length), ...a.flat()];"
+       "globalThis.sec = (id, b) => [id, ...leb(b.length), ...b];"
+       "globalThis.mod = (...s) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...s.flat()]);"
+       "globalThis.type = (p, r) => [0x60, ...vec(p.map(x => [x])), ...vec(r.map(x => [x]))];"
+       "globalThis.body = (...b) => { const c = [0, ...b.flat(), 0x0b]; return [...leb(c.length), ...c]; };"
+       "globalThis.make = (bytes, imports) => new WebAssembly.Instance(new WebAssembly.Module(bytes), imports).exports;"
+       "globalThis.fails = run => { try { run(); return 'nothing'; } catch (e) { return e.name; } };"
+       "globalThis.I = 0x7f; globalThis.L = 0x7e; globalThis.F = 0x7d; globalThis.D = 0x7c; globalThis.FR = 0x70; globalThis.ER = 0x6f; 0");
+    CHECK(!has_thrown(ctx));
+}
+
 /// Every line that a script sees is the one of the stock `bun`.
-static void interface(void)
+static void interface_lines(void)
 {
     const char *want = (const char *)expected_txt, *got;
     int wrong = 0;
@@ -72,6 +88,29 @@ static void interface(void)
     }
     CHECK(wrong == 0);
     dbuf_free(&printed);
+}
+
+/// Machine code remembers what functions answer that only look. A call into WebAssembly is no such function, whatever its memory and globals say.
+static void nothing_is_remembered(void)
+{
+    helpers();
+    js("globalThis.x = make(mod(sec(1, vec([type([], [I])])), sec(3, vec([[0], [0]])), sec(5, vec([[0, 1]])), sec(6, vec([[I, 1, 0x41, 0, 0x0b]])),"
+       " sec(7, vec([[...str('count'), 0, 0], [...str('look'), 0, 1], [...str('g'), 3, 0], [...str('m'), 2, 0]])),"
+       " sec(10, vec([body(0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0), body(0x41, 0, 0x2d, 0, 0)])))); globalThis.view = new Uint8Array(x.m.buffer);"
+       "globalThis.asks = o => o.count(); globalThis.looks = o => o.look() === 1; globalThis.reads = o => o.g.value; 0");
+    CHECK(!has_thrown(ctx));
+    CHECK(holds("{ let right = true; for (let i = 1; i <= 5000; i++) { right &&= asks(x) === i && reads(x) === i; view[0] = i & 1; right &&= looks(x) === !!(i & 1); } right }"));
+    js("delete globalThis.x; delete globalThis.view; delete globalThis.asks; delete globalThis.looks; delete globalThis.reads; 0");
+}
+
+/// Numbers of any size come in as constants that are exported again.
+static void given_constants(void)
+{
+    helpers();
+    CHECK(holds("{ const m = new WebAssembly.Module(mod(sec(2, vec([[...str('h'), ...str('n'), 3, L, 0], [...str('h'), ...str('f'), 3, F, 0]])), sec(6, vec([[L, 0, 0x23, 0, 0x42, 2, 0x7e, 0x0b]])),"
+                " sec(7, vec([[...str('n'), 3, 0], [...str('double'), 3, 2], [...str('f'), 3, 1]]))));"
+                " const e = new WebAssembly.Instance(m, { h: { n: 2n ** 61n + 1n, f: 0.1 } }).exports;"
+                " e.n.value === 2n ** 61n + 1n && e.double.value === 2n ** 62n + 2n && e.f.value === Math.fround(0.1) && new WebAssembly.Instance(m, { h: e }).exports.n === e.n }"));
 }
 
 /// Random modules give what they give in the stock `bun`.
@@ -103,22 +142,6 @@ static void random_modules(void)
     CHECK(wrong == 0);
     CHECK(atoi(line) == MODULES + 1);
     dbuf_free(&printed);
-}
-
-/// The helpers for modules that are written by hand.
-static void helpers(void)
-{
-    js("globalThis.leb = n => { const o = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; o.push(b); } while (n); return o; };"
-       "globalThis.str = s => [...leb(s.length), ...Array.from(s, c => c.charCodeAt(0))];"
-       "globalThis.vec = a => [...leb(a.length), ...a.flat()];"
-       "globalThis.sec = (id, b) => [id, ...leb(b.length), ...b];"
-       "globalThis.mod = (...s) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...s.flat()]);"
-       "globalThis.type = (p, r) => [0x60, ...vec(p.map(x => [x])), ...vec(r.map(x => [x]))];"
-       "globalThis.body = (...b) => { const c = [0, ...b.flat(), 0x0b]; return [...leb(c.length), ...c]; };"
-       "globalThis.make = (bytes, imports) => new WebAssembly.Instance(new WebAssembly.Module(bytes), imports).exports;"
-       "globalThis.fails = run => { try { run(); return 'nothing'; } catch (e) { return e.name; } };"
-       "globalThis.I = 0x7f; globalThis.L = 0x7e; globalThis.F = 0x7d; globalThis.D = 0x7c; globalThis.FR = 0x70; globalThis.ER = 0x6f; 0");
-    CHECK(!has_thrown(ctx));
 }
 
 static void compiled_programs(void)
@@ -480,6 +503,6 @@ static void large_functions(void)
                 " f(0) === 0xdeadbeefn && f(0) === f(0) && fails(() => f(65536)) === 'RuntimeError' && fails(() => f(-1)) === 'RuntimeError' }"));
 }
 
-RUN_TESTS({ "the interface", interface }, { "random modules", random_modules }, { "compiled programs", compiled_programs }, { "stopping", stopping },
+RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "compiled programs", compiled_programs }, { "stopping", stopping },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "references", references }, { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })

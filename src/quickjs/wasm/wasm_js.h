@@ -481,7 +481,7 @@ fail:
     return JS_EXCEPTION;
 }
 
-/// Takes `value` over, which is the value of a reference.
+/// Takes `value` over, which is the value of a reference, or whatever a number came from.
 static JSValue wasm_new_global(JSContext *ctx, JSValueConst new_target, uint8_t type, bool is_mutable, uint64_t bits, JSValue value)
 {
     JSValue object = wasm_new_object(ctx, new_target, JS_CLASS_WASM_GLOBAL);
@@ -499,10 +499,12 @@ static JSValue wasm_new_global(JSContext *ctx, JSValueConst new_target, uint8_t 
     }
     global->type = type;
     global->is_mutable = is_mutable;
-    if (wasm_is_reference(type))
+    if (wasm_is_reference(type)) {
         global->u.value = value;
-    else
+    } else {
         global->u.bits = bits;
+        JS_FreeValue(ctx, value);
+    }
     JS_VALUE_GET_OBJ(object)->u.opaque = global;
     return object;
 }
@@ -664,7 +666,7 @@ static int wasm_check_limits(JSContext *ctx, const char *kind, const WasmImport 
         return -1;
     }
     if (wanted->has_maximum && !has_maximum) {
-        wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "%s import %.*s:%.*s did%s have a 'maximum' but the module requires that it does", kind, WASM_NAMES(import), is_table ? "n't" : " not");
+        wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "%s import %.*s:%.*s %s not have a 'maximum' but the module requires that it does", kind, WASM_NAMES(import), is_table ? "does" : "did");
         return -1;
     }
     if (wanted->has_maximum && maximum > wanted->maximum) {
@@ -831,6 +833,10 @@ static int wasm_fill_instance(WasmInstance *in)
 
     for (uint32_t i = module->imported_tables; i < module->tables.count; i++) {
         const WasmTableDef *def = &WASM_LIST(module, tables, WasmTableDef)[i];
+        if (def->limits.initial > WASM_MOST_ENTRIES) {
+            wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "couldn't create Table");
+            return -1;
+        }
         value = wasm_new_table(ctx, JS_UNDEFINED, &def->limits, def->type, NULL, JS_NULL);
         if (JS_IsException(value))
             return -1;
@@ -862,17 +868,30 @@ static int wasm_fill_instance(WasmInstance *in)
         const WasmElements *elements = &WASM_LIST(module, elements, WasmElements)[i];
         if (elements->mode == WASM_PASSIVE)
             continue;
-        if (elements->mode == WASM_ACTIVE
-            && (wasm_evaluate(in, elements->offset, &bits, &value) || wasm_write_elements(in, in->tables[elements->table], bits, elements, 0, elements->count)))
-            return -1;
+        if (elements->mode == WASM_ACTIVE) {
+            WasmTable *table = in->tables[elements->table];
+            if (wasm_evaluate(in, elements->offset, &bits, &value))
+                return -1;
+            if (!wasm_fits(bits, elements->count, table->count)) {
+                wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Element is trying to set an out of bounds table index");
+                return -1;
+            }
+            wasm_write_elements(in, table, bits, elements, 0, elements->count);
+        }
         in->dropped[i] = 1;
     }
     for (uint32_t i = 0; i < module->datas.count; i++) {
         const WasmData *data = &WASM_LIST(module, datas, WasmData)[i];
         if (data->mode == WASM_PASSIVE)
             continue;
-        if (wasm_evaluate(in, data->offset, &bits, &value) || wasm_write_data(in, bits, i, 0, data->bytes.size))
+        if (wasm_evaluate(in, data->offset, &bits, &value))
             return -1;
+        if (!wasm_fits(bits, data->bytes.size, in->memory->size)) {
+            wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Invalid data segment initialization: segment of %u bytes memory of %llu bytes, at offset %u, segment writes outside of memory",
+                       data->bytes.size, (unsigned long long)in->memory->size, (uint32_t)bits);
+            return -1;
+        }
+        wasm_write_data(in, bits, i, 0, data->bytes.size);
         in->dropped[module->elements.count + i] = 1;
     }
     if (module->start != WASM_NONE) {

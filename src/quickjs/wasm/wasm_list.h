@@ -19,7 +19,7 @@
 #define WASM_OPS(X) \
     X(exit) X(unreachable) X(move) X(const32) X(const32s) X(const64) X(select) \
     X(jump) X(jnz) X(jz) X(jump_table) X(ret) X(ret1) X(retn) \
-    X(call) X(call_link) X(call_indirect) X(far) \
+    X(call) X(call_link) X(call_indirect) X(work) \
     X(global_get) X(global_set) X(cell_get) X(cell_set) \
     X(address) X(load8_u) X(load16_u) X(load32) X(load64) X(load8_s32) X(load16_s32) X(load8_s64) X(load16_s64) X(load32_s64) \
     X(store8) X(store16) X(store32) X(store64) X(memory_size) \
@@ -38,15 +38,15 @@ typedef enum WasmOp {
     WASM_OP_COUNT,
 } WasmOp;
 
-/// The works that the operation `far` calls. Their operands lie side by side from slot `a` on, and the result goes there.
-#define WASM_FARS(X) \
+/// The works that the operation `work` calls. Their operands lie side by side from slot `a` on, and the result goes there.
+#define WASM_WORKS(X) \
     X(memory_grow) X(memory_fill) X(memory_copy) X(memory_init) X(data_drop) \
     X(table_get) X(table_set) X(table_size) X(table_grow) X(table_fill) X(table_copy) X(table_init) X(elem_drop) \
     X(ref_func) X(ref_get) X(ref_set)
 
-typedef enum WasmFar {
-#define X(name) WASM_FAR_##name,
-    WASM_FARS(X)
+typedef enum WasmWork {
+#define X(name) WASM_WORK_##name,
+    WASM_WORKS(X)
 #undef X
-    WASM_FAR_COUNT,
-} WasmFar;
+    WASM_WORK_COUNT,
+} WasmWork;

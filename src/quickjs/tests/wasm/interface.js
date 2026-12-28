@@ -363,6 +363,278 @@
     });
     t("30", () => Object.getOwnPropertyNames(W.RuntimeError.prototype).join());
   };
+  /** Forms of modules that no compiler here writes, and broken ones: whether each is valid. */
+  const plain = [sec(1, vec([T([], [I]), T([I], [I])])), sec(3, vec([[0], [1]]))];
+  const code = sec(10, vec([body([0x41, 7]), body([0x20, 0])]));
+  const named = bytes => mod(...plain, sec(7, vec([[...leb(bytes.length), ...bytes, 0, 0]])), code);
+  const one = (...b) =>
+    mod(
+      sec(1, vec([T([], [I]), T([I], [I])])),
+      sec(3, vec([[0], [1]])),
+      sec(
+        4,
+        vec([
+          [FR, 0, 4],
+          [ER, 0, 2],
+        ]),
+      ),
+      sec(5, vec([[0, 1]])),
+      sec(10, vec([body(b), body([0x20, 0])])),
+    );
+  const elements = list =>
+    mod(
+      ...plain,
+      sec(
+        4,
+        vec([
+          [FR, 0, 4],
+          [FR, 0, 4],
+          [ER, 0, 2],
+        ]),
+      ),
+      sec(
+        7,
+        vec([
+          [...str("t"), 1, 0],
+          [...str("u"), 1, 1],
+        ]),
+      ),
+      sec(9, vec(list)),
+      code,
+    );
+  const global = (type, mutable, ...init) =>
+    mod(
+      ...plain,
+      sec(
+        6,
+        vec([
+          [I, 0, 0x41, 5, 0x0b],
+          [type, mutable, ...init, 0x0b],
+        ]),
+      ),
+      sec(7, vec([[...str("g"), 3, 1]])),
+      code,
+    );
+  const forms = {
+    "name of two bytes": named([0xc3, 0xa9]),
+    "name of three bytes": named([0xe2, 0x82, 0xac]),
+    "name of four bytes": named([0xf0, 0x9f, 0x98, 0x80]),
+    "name cut off": named([0xe2, 0x82]),
+    "name too long for its letter": named([0xc0, 0xaf]),
+    "name with a longer form": named([0xe0, 0x80, 0xaf]),
+    "name with half a pair": named([0xed, 0xa0, 0x80]),
+    "name beyond Unicode": named([0xf4, 0x90, 0x80, 0x80]),
+    "name with a lost end": named([0x80]),
+    "name with a wrong end": named([0xc3, 0x41]),
+    "two exports of one name": mod(
+      ...plain,
+      sec(
+        7,
+        vec([
+          [...str("a"), 0, 0],
+          [...str("a"), 0, 1],
+        ]),
+      ),
+      code,
+    ),
+    "export of nothing": mod(...plain, sec(7, vec([[...str("a"), 0, 2]])), code),
+    "global by arithmetic": global(I, 0, 0x23, 0, 0x41, 3, 0x6c, 0x41, 1, 0x6b, 0x41, 2, 0x6a),
+    "long global by arithmetic": global(L, 1, 0x42, 3, 0x42, 4, 0x7e, 0x42, 1, 0x7d, 0x42, 2, 0x7c),
+    "global of another type": global(L, 0, 0x41, 3),
+    "global without a value": global(I, 0),
+    "global with two values": global(I, 0, 0x41, 1, 0x41, 2),
+    "global by an addition of one": global(I, 0, 0x41, 1, 0x6a),
+    "global by a division": global(I, 0, 0x41, 1, 0x41, 1, 0x6d),
+    "global with a function": global(FR, 1, 0xd2, 1),
+    "global with a function that is not there": global(FR, 1, 0xd2, 9),
+    "global with a flag of 2": global(I, 2, 0x41, 1),
+    "elements by functions": elements([[0, 0x41, 1, 0x0b, 2, 0, 1]]),
+    "elements for a named table": elements([[2, 1, 0x41, 1, 0x0b, 0, 2, 0, 1]]),
+    "elements by expressions": elements([[4, 0x41, 0, 0x0b, 3, 0xd2, 1, 0x0b, 0xd0, FR, 0x0b, 0xd2, 0, 0x0b]]),
+    "elements by expressions for a named table": elements([[6, 1, 0x41, 0, 0x0b, FR, 1, 0xd2, 1, 0x0b]]),
+    "passive and declared elements": elements([
+      [1, 0, 1, 0],
+      [3, 0, 1, 0],
+      [5, FR, 1, 0xd0, FR, 0x0b],
+      [7, ER, 1, 0xd0, ER, 0x0b],
+    ]),
+    "elements of another type": elements([[6, 2, 0x41, 0, 0x0b, FR, 1, 0xd2, 1, 0x0b]]),
+    "an element of another type": elements([[5, FR, 1, 0xd0, ER, 0x0b]]),
+    "elements of a kind that is not there": elements([[1, 1, 1, 0]]),
+    "elements with a flag of 8": elements([[8, 0, 1, 0]]),
+    "elements for no table": elements([[2, 7, 0x41, 1, 0x0b, 0, 1, 0]]),
+    "elements beyond the table": elements([[0, 0x41, 3, 0x0b, 2, 0, 1]]),
+    "data for memory 0": mod(
+      ...plain,
+      sec(5, vec([[0, 1]])),
+      sec(7, vec([[...str("m"), 2, 0]])),
+      code,
+      sec(11, vec([[2, 0, 0x41, 3, 0x0b, 2, 8, 9]])),
+    ),
+    "data beyond the memory": mod(
+      ...plain,
+      sec(5, vec([[0, 1]])),
+      code,
+      sec(11, vec([[0, 0x41, 0xff, 0xff, 3, 0x0b, 2, 8, 9]])),
+    ),
+    "data without a memory": mod(...plain, code, sec(11, vec([[0, 0x41, 3, 0x0b, 2, 8, 9]]))),
+    "another number of data": mod(...plain, sec(5, vec([[0, 1]])), sec(12, [2]), code, sec(11, vec([[1, 1, 8]]))),
+    "sections in another order": mod(plain[1], plain[0], code),
+    "a section twice": mod(plain[0], ...plain, code),
+    "no bodies": mod(...plain),
+    "one body": mod(...plain, sec(10, vec([body([0x41, 7])]))),
+    "bytes behind a section": mod(...plain, [10, ...leb(code.length - 1), ...code.slice(2), 0]),
+    "start with a result": mod(...plain, sec(8, [0]), code),
+    "a number of six bytes": mod([1, 0x80, 0x80, 0x80, 0x80, 0x80, 0]),
+    "a number of 33 bits": mod([1, 0xff, 0xff, 0xff, 0xff, 0x1f]),
+    "a zero of five bytes": mod([1, 0x81, 0x80, 0x80, 0x80, 0, 0]),
+    "a constant of 33 bits": one(0x41, 0xff, 0xff, 0xff, 0xff, 0x0f),
+    "a constant of five bytes": one(0x41, 0xff, 0xff, 0xff, 0xff, 0x07),
+    "a negative constant of five bytes": one(0x41, 0x80, 0x80, 0x80, 0x80, 0x78),
+    "a jump over a value": one(0x02, I, 0x41, 1, 0x41, 2, 0x0d, 0, 0x1a, 0x41, 3, 0x0b),
+    "a jump without its value": one(0x02, I, 0x41, 2, 0x0d, 0, 0x41, 3, 0x0b),
+    "a jump behind a jump": one(0x02, I, 0x41, 1, 0x0c, 0, 0x0d, 0, 0x0b),
+    "a table of jumps behind a jump": one(0x02, I, 0x41, 1, 0x0c, 0, 0x0e, 1, 0, 1, 0x0b),
+    "a jump to nowhere": one(0x41, 1, 0x0c, 5),
+    "an else for nobody": one(0x41, 1, 0x05),
+    "an if with a result and no else": one(0x41, 1, 0x04, I, 0x41, 1, 0x0b),
+    "an if that takes and gives": one(0x41, 1, 0x41, 1, 0x04, 1, 0x41, 1, 0x6a, 0x0b),
+    "a value too many": one(0x41, 1, 0x41, 2),
+    "a value too few": one(),
+    "a variable that is not there": one(0x20, 0),
+    "a select of references": one(0xd0, FR, 0xd0, FR, 0x41, 1, 0x1b, 0xd1),
+    "a select of references with a type": one(0xd0, FR, 0xd0, FR, 0x41, 1, 0x1c, 1, FR, 0xd1),
+    "a select with two types": one(0x41, 1, 0x41, 1, 0x41, 1, 0x1c, 2, I, I),
+    "a select of two types": one(0x41, 1, 0x42, 1, 0x41, 1, 0x1b, 0x1a, 0x41, 1),
+    "a select after the end": one(0x00, 0x1b),
+    "a question about a number": one(0x41, 1, 0xd1),
+    "a reference to a function that is not declared": one(0xd2, 0, 0xd1),
+    "an alignment above the access": one(0x41, 0, 0x28, 3, 0),
+    "elements that are not there": one(0xfc, 13, 0, 0x41, 1),
+    "data without their number": one(0xfc, 9, 0, 0x41, 1),
+    "a call through a table of values": one(0x41, 0, 0x11, 0, 1),
+    "a copy between tables of two types": one(0x41, 0, 0x41, 0, 0x41, 0, 0xfc, 14, 0, 1, 0x41, 1),
+    "an instruction that is not there": one(0xff),
+    "a long instruction that is not there": one(0xfc, 99),
+    "a table of 10000001": mod(sec(4, vec([[FR, 0, ...leb(10000001)]]))),
+    "a memory of 65537 pages": mod(sec(5, vec([[0, ...leb(65537)]]))),
+    "a memory with a maximum below its size": mod(sec(5, vec([[1, 2, 1]]))),
+    "an unnamed section": mod([0, 0]),
+    "an import of kind 9": mod(sec(2, vec([[...str("a"), ...str("b"), 9, 0]]))),
+    "a section 99": mod([99, 0]),
+  };
+  for (const name in forms) {
+    const valid = W.validate(forms[name]);
+    say(name, valid);
+    if (!valid) {
+      t("  ", () => {
+        try {
+          new W.Module(forms[name]);
+        } catch (e) {
+          return e.name;
+        }
+      });
+      continue;
+    }
+    t("  ", () => {
+      const e = new W.Instance(new W.Module(forms[name])).exports;
+      return Object.entries(e).map(
+        ([n, v]) =>
+          n +
+          "=" +
+          (v instanceof W.Global
+            ? show(v.value)
+            : v instanceof W.Table
+              ? show(Array.from({ length: v.length }, (_, i) => v.get(i)))
+              : v instanceof W.Memory
+                ? new Uint8Array(v.buffer).slice(0, 8)
+                : show(v)),
+      );
+    });
+  }
+  {
+    const bytes = mod(...plain, sec(7, vec([[...str("f"), 0, 0]])), code);
+    const shared = new SharedArrayBuffer(bytes.length);
+    new Uint8Array(shared).set(bytes);
+    say("shared bytes", new W.Instance(new W.Module(shared)).exports.f(), W.validate(new Uint8Array(shared, 0, 4)));
+    t("address i32", () => new W.Memory({ initial: 1, address: "i32" }).buffer.byteLength);
+    t("table address i32", () => new W.Table({ initial: 1, element: "externref", address: "i32" }).length);
+    const table = new W.Module(mod(sec(2, vec([[...str("a"), ...str("b"), 1, FR, 1, 1, 2]]))));
+    t(
+      "table without a maximum",
+      () => new W.Instance(table, { a: { b: new W.Table({ element: "anyfunc", initial: 1 }) } }),
+    );
+    t(
+      "table with a larger maximum",
+      () => new W.Instance(table, { a: { b: new W.Table({ element: "anyfunc", initial: 1, maximum: 9 }) } }),
+    );
+    t(
+      "table that fits",
+      () => !!new W.Instance(table, { a: { b: new W.Table({ element: "anyfunc", initial: 1, maximum: 2 }) } }),
+    );
+    const given = new W.Module(
+      mod(
+        sec(1, vec([T([], [ER])])),
+        sec(
+          2,
+          vec([
+            [...str("a"), ...str("b"), 3, ER, 0],
+            [...str("a"), ...str("c"), 3, FR, 0],
+          ]),
+        ),
+        sec(3, vec([[0]])),
+        sec(4, vec([[ER, 0, 2]])),
+        sec(6, vec([[ER, 1, 0x23, 0, 0x0b]])),
+        sec(
+          7,
+          vec([
+            [...str("f"), 0, 0],
+            [...str("t"), 1, 0],
+            [...str("g"), 3, 2],
+            [...str("c"), 3, 1],
+          ]),
+        ),
+        sec(9, vec([[6, 0, 0x41, 1, 0x0b, ER, 1, 0x23, 0, 0x0b]])),
+        sec(10, vec([body([0x23, 2])])),
+      ),
+    );
+    t("references given", () => {
+      const e = new W.Instance(given, { a: { b: "text", c: null } }).exports;
+      e.g.value = 5n;
+      return [e.f(), e.t.get(1), e.t.get(0), e.g.value, e.c.value];
+    });
+    t("a function that is none", () => new W.Instance(given, { a: { b: 1, c: () => 1 } }));
+    t("three results", () =>
+      new W.Instance(
+        new W.Module(
+          mod(
+            sec(1, vec([T([], [I, L, D])])),
+            sec(3, vec([[0]])),
+            sec(7, vec([[...str("f"), 0, 0]])),
+            sec(10, vec([body([0x41, 1, 0x42, 2, 0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f])])),
+          ),
+        ),
+      ).exports.f(),
+    );
+    const several = results =>
+      new W.Instance(
+        new W.Module(
+          mod(
+            sec(1, vec([T([], [I, L])])),
+            sec(2, vec([[...str("a"), ...str("b"), 0, 0]])),
+            sec(3, vec([[0]])),
+            sec(7, vec([[...str("f"), 0, 1]])),
+            sec(10, vec([body([0x10, 0])])),
+          ),
+        ),
+        { a: { b: () => results } },
+      ).exports.f();
+    t("two results from a script", () => several([1.5, 2n]));
+    t("two results from a set", () => several(new Set([3, 4n])));
+    t("one result in place of two", () => several([1]));
+    t("no list in place of two", () => several(1));
+    t("two results of other types", () => several([1, 2]));
+  }
   run()
     .catch(e => print("failed", e, e.stack))
     .then(() => globalThis.finished?.());

@@ -352,6 +352,11 @@ static no_inline int wasm_call_host(WasmInstance *in, JSValueConst callee, const
         JS_FreeValue(ctx, result);
         return status;
     }
+    if (!JS_IsObject(result) && !JS_IsString(result)) {
+        JS_FreeValue(ctx, result);
+        JS_ThrowTypeError(ctx, "Type error");
+        return -1;
+    }
     JSValue list = iterator_to_array(ctx, result);
     int64_t length;
     JS_FreeValue(ctx, result);
@@ -598,15 +603,15 @@ static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64
     return 0;
 }
 
-#define FAR(name) static int wasm_far_##name(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x)
+#define WORK(name) static int wasm_work_##name(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x)
 
-FAR(memory_grow)
+WORK(memory_grow)
 {
     s[0] = (uint32_t)wasm_grow_memory(in->ctx, in->memory, s[0]);
     return 0;
 }
 
-FAR(memory_fill)
+WORK(memory_fill)
 {
     if (!wasm_fits(s[0], s[2], in->memory->size))
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
@@ -614,7 +619,7 @@ FAR(memory_fill)
     return 0;
 }
 
-FAR(memory_copy)
+WORK(memory_copy)
 {
     if (!wasm_fits(s[0], s[2], in->memory->size) || !wasm_fits(s[1], s[2], in->memory->size))
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
@@ -622,18 +627,18 @@ FAR(memory_copy)
     return 0;
 }
 
-FAR(memory_init)
+WORK(memory_init)
 {
     return wasm_write_data(in, s[0], x, s[1], s[2]);
 }
 
-FAR(data_drop)
+WORK(data_drop)
 {
     in->dropped[in->module->elements.count + x] = 1;
     return 0;
 }
 
-FAR(table_get)
+WORK(table_get)
 {
     WasmTable *table = in->tables[b];
 
@@ -654,7 +659,7 @@ static void wasm_put_slot(WasmInstance *in, WasmTable *table, uint32_t i, uint64
         wasm_put_value(in->ctx->rt, table, i, wasm_held(in->ctx->rt, slot));
 }
 
-FAR(table_set)
+WORK(table_set)
 {
     WasmTable *table = in->tables[b];
 
@@ -664,13 +669,13 @@ FAR(table_set)
     return 0;
 }
 
-FAR(table_size)
+WORK(table_size)
 {
     s[0] = in->tables[b]->count;
     return 0;
 }
 
-FAR(table_grow)
+WORK(table_grow)
 {
     WasmTable *table = in->tables[b];
     bool is_func = table->type == WASM_FUNCREF;
@@ -680,7 +685,7 @@ FAR(table_grow)
     return 0;
 }
 
-FAR(table_fill)
+WORK(table_fill)
 {
     WasmTable *table = in->tables[b];
 
@@ -691,7 +696,7 @@ FAR(table_fill)
     return 0;
 }
 
-FAR(table_copy)
+WORK(table_copy)
 {
     WasmTable *to = in->tables[b], *from = in->tables[x];
     JSRuntime *rt = in->ctx->rt;
@@ -708,20 +713,20 @@ FAR(table_copy)
     return 0;
 }
 
-FAR(table_init)
+WORK(table_init)
 {
     if (!wasm_fits(s[1], s[2], wasm_size_of_elements(in, x)))
         return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
     return wasm_write_elements(in, in->tables[b], s[0], &WASM_LIST(in->module, elements, WasmElements)[x], s[1], s[2]);
 }
 
-FAR(elem_drop)
+WORK(elem_drop)
 {
     in->dropped[x] = 1;
     return 0;
 }
 
-FAR(ref_func)
+WORK(ref_func)
 {
     WasmFunc *func = wasm_func_of(in, x);
 
@@ -729,14 +734,14 @@ FAR(ref_func)
     return wasm_keep(in, func);
 }
 
-FAR(ref_get)
+WORK(ref_get)
 {
     const WasmGlobal *global = (const WasmGlobal *)(uintptr_t)in->globals[x];
 
     return wasm_from_js(in->ctx, in, global->type, global->u.value, &s[0]);
 }
 
-FAR(ref_set)
+WORK(ref_set)
 {
     WasmGlobal *global = (WasmGlobal *)(uintptr_t)in->globals[x];
     JSValue value = wasm_to_js(in, global->type, s[0]), old;
@@ -748,10 +753,10 @@ FAR(ref_set)
     JS_FreeValue(in->ctx, old);
     return 0;
 }
-#undef FAR
+#undef WORK
 
-static int (*const wasm_fars[WASM_FAR_COUNT])(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x) = {
-#define X(name) wasm_far_##name,
-    WASM_FARS(X)
+static int (*const wasm_works[WASM_WORK_COUNT])(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x) = {
+#define X(name) wasm_work_##name,
+    WASM_WORKS(X)
 #undef X
 };

@@ -106,7 +106,7 @@ OP(call_indirect) {
     SKIP(2);
 }
 /// `D` is the number of the work, `B` and the second word say on what.
-OP(far) { if (wasm_fars[D](in, fp + A, B, X1)) return -1; RELOAD; SKIP(2); }
+OP(work) { if (wasm_works[D](in, fp + A, B, X1)) return -1; RELOAD; SKIP(2); }
 
 OP(global_get) { S(A) = in->globals[(uint32_t)N]; NEXT; }
 OP(global_set) { in->globals[(uint32_t)N] = S(A); NEXT; }

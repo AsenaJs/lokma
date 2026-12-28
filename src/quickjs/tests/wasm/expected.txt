@@ -141,6 +141,180 @@ getter ! TypeError: expected |this| value to be an instance of WebAssembly.Insta
 mg ! TypeError: WebAssembly.Memory.prototype.buffer getter called with non WebAssembly.Memory |this| value false
 tg ! TypeError: expected |this| value to be an instance of WebAssembly.Table false
 err [LinkError,q,3,true,true,[object Error],CompileError: x,,string]
+name of two bytes true
+   [é=function 0]
+name of three bytes true
+   [€=function 0]
+name of four bytes true
+   [😀=function 0]
+name cut off false
+   CompileError
+name too long for its letter false
+   CompileError
+name with a longer form false
+   CompileError
+name with half a pair false
+   CompileError
+name beyond Unicode false
+   CompileError
+name with a lost end false
+   CompileError
+name with a wrong end false
+   CompileError
+two exports of one name false
+   CompileError
+export of nothing false
+   CompileError
+global by arithmetic true
+   [g=16]
+long global by arithmetic true
+   [g=13n]
+global of another type false
+   CompileError
+global without a value false
+   CompileError
+global with two values false
+   CompileError
+global by an addition of one false
+   CompileError
+global by a division false
+   CompileError
+global with a function true
+   [g=function 1]
+global with a function that is not there false
+   CompileError
+global with a flag of 2 false
+   CompileError
+elements by functions true
+   [t=[null,function 0,function 1,null],u=[null,null,null,null]]
+elements for a named table true
+   [t=[null,null,null,null],u=[null,function 0,function 1,null]]
+elements by expressions true
+   [t=[function 1,null,function 0,null],u=[null,null,null,null]]
+elements by expressions for a named table true
+   [t=[null,null,null,null],u=[function 1,null,null,null]]
+passive and declared elements true
+   [t=[null,null,null,null],u=[null,null,null,null]]
+elements of another type false
+   CompileError
+an element of another type false
+   CompileError
+elements of a kind that is not there false
+   CompileError
+elements with a flag of 8 false
+   CompileError
+elements for no table false
+   CompileError
+elements beyond the table true
+   ! RuntimeError: Element is trying to set an out of bounds table index true
+data for memory 0 true
+   [m=0,0,0,8,9,0,0,0]
+data beyond the memory true
+   ! RuntimeError: Invalid data segment initialization: segment of 2 bytes memory of 65536 bytes, at offset 65535, segment writes outside of memory true
+data without a memory false
+   CompileError
+another number of data false
+   CompileError
+sections in another order false
+   CompileError
+a section twice false
+   CompileError
+no bodies false
+   CompileError
+one body false
+   CompileError
+bytes behind a section false
+   CompileError
+start with a result false
+   CompileError
+a number of six bytes false
+   CompileError
+a number of 33 bits false
+   CompileError
+a zero of five bytes true
+   []
+a constant of 33 bits false
+   CompileError
+a constant of five bytes true
+   []
+a negative constant of five bytes true
+   []
+a jump over a value true
+   []
+a jump without its value false
+   CompileError
+a jump behind a jump true
+   []
+a table of jumps behind a jump true
+   []
+a jump to nowhere false
+   CompileError
+an else for nobody false
+   CompileError
+an if with a result and no else false
+   CompileError
+an if that takes and gives true
+   []
+a value too many false
+   CompileError
+a value too few false
+   CompileError
+a variable that is not there false
+   CompileError
+a select of references false
+   CompileError
+a select of references with a type true
+   []
+a select with two types false
+   CompileError
+a select of two types false
+   CompileError
+a select after the end true
+   []
+a question about a number false
+   CompileError
+a reference to a function that is not declared false
+   CompileError
+an alignment above the access false
+   CompileError
+elements that are not there false
+   CompileError
+data without their number false
+   CompileError
+a call through a table of values false
+   CompileError
+a copy between tables of two types false
+   CompileError
+an instruction that is not there false
+   CompileError
+a long instruction that is not there false
+   CompileError
+a table of 10000001 true
+   ! LinkError: couldn't create Table false
+a memory of 65537 pages false
+   CompileError
+a memory with a maximum below its size false
+   CompileError
+an unnamed section false
+   CompileError
+an import of kind 9 false
+   CompileError
+a section 99 false
+   CompileError
+shared bytes 7 false
+address i32 65536
+table address i32 1
+table without a maximum ! LinkError: Table import a:b does not have a 'maximum' but the module requires that it does false
+table with a larger maximum ! LinkError: Imported Table a:b 'maximum' is larger than the module's expected 'maximum' false
+table that fits true
+references given [5n,text,null,5n,null]
+a function that is none ! LinkError: imported global a:c must be a wasm exported function or null false
+three results [1,2n,1.5]
+two results from a script [1,2n]
+two results from a set [3,4n]
+one result in place of two ! TypeError: Incorrect number of values returned to Wasm from JS false
+no list in place of two ! TypeError: Type error false
+two results of other types ! TypeError: Invalid argument type in ToBigInt operation false
 1
 2
 bytes get a
