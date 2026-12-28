@@ -111,6 +111,28 @@ static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t ta
     return js_add_slow(ctx, pair + 2) ? JS_EXCEPTION : pair[0];
 }
 
+/// A text of one letter. Whoever goes through a text letter by letter meets few different ones.
+static JSValue j2_letter(JSContext *ctx, uint32_t letter)
+{
+    if (letter >= countof(ctx->rt->j2->letters))
+        return js_new_string_char(ctx, letter);
+    JSString **known = &ctx->rt->j2->letters[letter];
+    if (!*known) {
+        const JSValue made = js_new_string_char(ctx, letter);
+        if (JS_IsException(made))
+            return made;
+        *known = JS_VALUE_GET_STRING(made);
+    }
+    return js_dup(JS_MKPTR(JS_TAG_STRING, *known));
+}
+
+static void j2_free_letters(JSRuntime *rt)
+{
+    for (int i = 0; rt->j2 && i < countof(rt->j2->letters); i++)
+        if (rt->j2->letters[i])
+            js_free_string(rt, rt->j2->letters[i]);
+}
+
 /// The layouts of compiled literals. A full collection empties every place that knows a layout, and one that no object has at that moment would die: the same
 /// literal would then make objects of another one, and all code that knew the old one would have to be compiled again. The realm holds them and shows them to
 /// the collector. All of them have its `Object.prototype`, so they keep nothing alive that the realm does not. The oldest one makes room.

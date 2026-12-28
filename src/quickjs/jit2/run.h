@@ -140,16 +140,20 @@ typedef struct J2Runtime {
     uint8_t iterator_bit;
     /// Emptied like the caches when a prototype changes and before a full collection.
     bool has_names;
+    /// The texts of one letter that came out of longer ones.
+    JSString *letters[256];
     J2Names names[J2_NAMES];
 } J2Runtime;
 
 /// At most so many bytes of code for a runtime, so many times for a listing, so many exits before it is compiled anew, and so many of one operation before that one is
 /// taken for the reason.
-enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 8, J2_MOST_EXITS = 20, J2_LEAST_FAILS = 3, J2_RUNS_AGAIN = 60 };
+enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 16, J2_MOST_EXITS = 20, J2_LEAST_FAILS = 3, J2_RUNS_AGAIN = 60 };
 
 static FILE *j2_log;
 static void j2_forget_names(JSRuntime *rt);
 static bool j2_is_kept(const JSContext *ctx, const JSShape *shape);
+static JSValue j2_letter(JSContext *ctx, uint32_t letter);
+static void j2_free_letters(JSRuntime *rt);
 static J2Code *j2_compile(T2Code *code, const uint8_t *round);
 
 static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller);
@@ -281,6 +285,7 @@ static void j2_close(JSRuntime *rt)
     if (rt->j2)
         j2_bury(rt);
     j2_forget_names(rt);
+    j2_free_letters(rt);
     js_free_rt(rt, rt->j2);
     rt->j2 = NULL;
 }
@@ -397,6 +402,56 @@ static B2_CALLED no_inline const JSValue *j2_find(JSContext *ctx, void *key, JSO
     return __JS_AtomIsTaggedInt(atom) ? NULL : t2_find_shared(ctx, p, atom, key, &way, true);
 }
 
+/// Reads and writes whose place has seen too much for a guard. They do all that the first JIT would do, scripts included, with the operands in registers. What they
+/// give has a count of its own.
+static B2_CALLED no_inline JSValue j2_get_all(JSContext *ctx, uint64_t payload, int64_t tag, T2IC *ic)
+{
+    const JSValue object = { .u.uint64 = payload, .tag = tag };
+    if (tag == JS_TAG_OBJECT && ic->key) {
+        const T2Known *known = t2_look(ctx->rt, JS_VALUE_GET_OBJ(object)->shape, ic->key);
+        if (known)
+            return js_dup(*t2_found_at(known->holder, known->offset, JS_VALUE_GET_OBJ(object)));
+    }
+    js_dup(object);
+    const JSValue v = t2_get_slow(ctx, ctx->rt->current_stack_frame, object, ic);
+    JS_FreeValueRT(ctx->rt, object);
+    return v;
+}
+
+static B2_CALLED no_inline JSValue j2_length_all(JSContext *ctx, uint64_t payload, int64_t tag, T2IC *ic)
+{
+    return tag == JS_TAG_STRING ? js_int32(((JSString *)(uintptr_t)payload)->len) : j2_get_all(ctx, payload, tag, ic);
+}
+
+static B2_CALLED no_inline JSValue j2_element_all(JSContext *ctx, uint64_t payload, int64_t tag, uint64_t key, int64_t key_tag, const uint8_t *pc)
+{
+    const JSValue object = { .u.uint64 = payload, .tag = tag }, at = { .u.uint64 = key, .tag = key_tag };
+    if (key_tag == JS_TAG_INT && tag == JS_TAG_STRING && (uint32_t)T2_INT(at) < JS_VALUE_GET_STRING(object)->len)
+        return j2_letter(ctx, string_get(JS_VALUE_GET_STRING(object), T2_INT(at)));
+    if (key_tag == JS_TAG_INT && tag == JS_TAG_OBJECT) {
+        const JSObject *p = JS_VALUE_GET_OBJ(object);
+        if (p->class_id == JS_CLASS_ARRAY && p->fast_array && (uint32_t)T2_INT(at) < p->u.array.count)
+            return js_dup(p->u.array.u.values[T2_INT(at)]);
+    }
+    js_dup(object);
+    const JSValue v = t2_element_slow(ctx, ctx->rt->current_stack_frame, object, at, 0, pc);
+    JS_FreeValueRT(ctx->rt, object);
+    return v;
+}
+
+/// `ic` is one more for the definition of a property. The value goes over. Below 0 after an exception.
+static B2_CALLED no_inline int j2_set_all(JSContext *ctx, uint64_t object, int64_t object_tag, uintptr_t ic, uint64_t payload, int64_t tag)
+{
+    return t2_set_slow(ctx, ctx->rt->current_stack_frame, (JSValue){ .u.uint64 = object, .tag = object_tag }, (JSValue){ .u.uint64 = payload, .tag = tag }, (T2IC *)(ic & ~(uintptr_t)1), ic & 1 ? T2_DEFINE : T2_WRITE);
+}
+
+/// The frame has the position already.
+static B2_CALLED no_inline int j2_set_element_all(JSContext *ctx, JSObject *p, uint64_t key, int64_t key_tag, uint64_t payload, int64_t tag)
+{
+    JSStackFrame *sf = ctx->rt->current_stack_frame;
+    return t2_set_element_slow(ctx, sf, JS_MKPTR(JS_TAG_OBJECT, p), (JSValue){ .u.uint64 = key, .tag = key_tag }, (JSValue){ .u.uint64 = payload, .tag = tag }, 0, sf->cur_pc);
+}
+
 /// `list[index] = value` right behind the last element of a plain list that has room, or false.
 static B2_CALLED no_inline int j2_append(JSContext *ctx, JSObject *p, uint32_t index, uint64_t payload, int64_t tag)
 {
@@ -416,14 +471,6 @@ static B2_CALLED no_inline int j2_append(JSContext *ctx, JSObject *p, uint32_t i
 static B2_CALLED no_inline int j2_add_with_room(JSContext *ctx, JSObject *p, JSShape *next, uint64_t payload, int64_t tag)
 {
     return t2_add_known(ctx, p, next, (JSValue){ .u.uint64 = payload, .tag = tag });
-}
-
-/// A write to an object of any shape, `key` is the address of the name and says what kind of write it is. It takes the value over: 0. Or it does nothing: 1,
-/// where the table does not say how, and only the first JIT can learn it. -1 without memory.
-static B2_CALLED no_inline int j2_write_any(JSContext *ctx, JSObject *p, void *key, uint64_t payload, int64_t tag)
-{
-    const int done = t2_write_known(ctx, p, key, (JSValue){ .u.uint64 = payload, .tag = tag }, NULL);
-    return done == 2 ? 1 : done;
 }
 
 /// Whether a name leads to anything in an object: 0 no, 1 to a property of its own, 2 to one of a prototype, -1 if only a script or the first JIT can tell.
@@ -502,7 +549,7 @@ static __attribute__((destructor)) void j2_say_counts(void)
             fprintf(to, "%llu\thelper %d\n", (unsigned long long)j2_counts_of_helpers[i], i);
     for (int i = 0; to && i < 4096; i++)
         if (j2_exits_at[i].times)
-            fprintf(to, "%llu\texit %s:%u %s@%u\n", (unsigned long long)j2_exits_at[i].times, j2_exits_at[i].name, j2_exits_at[i].line, j2_exits_at[i].op, j2_exits_at[i].word);
+            fprintf(to, j2_exits_at[i].line >> 30 ? "%llu\tstep %s:%u %s a %u b %d\n" : "%llu\texit %s:%u %s@%u\n", (unsigned long long)j2_exits_at[i].times, j2_exits_at[i].name, j2_exits_at[i].line & ~(1u << 30), j2_exits_at[i].op, j2_exits_at[i].line >> 30 ? j2_exits_at[i].word >> 16 : j2_exits_at[i].word, (int16_t)j2_exits_at[i].word);
     if (to)
         fclose(to);
 }
@@ -519,6 +566,11 @@ static B2_CALLED no_inline int j2_step(JSContext *ctx, JSStackFrame *sf, const u
 #ifdef J2_TALLY
     static uint64_t steps;
     j2_counts[word[0]]++;
+    if (getenv("J2_TALLY")) {
+        char where[128];
+        const JSFunctionBytecode *listing = sf->t2_code->b;
+        j2_count_exit(JS_AtomGetStrRT(ctx->rt, where, sizeof(where), listing->func_name), listing->line_num | 1u << 30, (uint32_t)(a / 16) << 16 | ((b / 16) & 0xffff), t2_names[word[0]]);
+    }
     if (word[0] == T2O_helper)
         j2_counts_of_helpers[b]++;
     if (++steps % 100000 == 0 && getenv("J2_TALLY"))
@@ -876,7 +928,7 @@ static void j2_judge(T2Code *code)
         past->is_given_up = true;
         return;
     }
-    code->j2->exits_allowed = past->tries < J2_MOST_TRIES ? J2_MOST_EXITS << (past->tries - 1) : 0;
+    code->j2->exits_allowed = past->tries < J2_MOST_TRIES ? J2_MOST_EXITS << min_int(past->tries - 1, 10) : 0;
     j2_function_of(code)->j2_entry = (void *)code->j2->entry;
 }
 
