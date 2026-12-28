@@ -435,6 +435,14 @@ static bool j2_keeps_facts(const J2 *j, const J2State *start)
     return true;
 }
 
+/// Whether an operation is a phi at the start of a loop. Each of them gets its value at the end of each turn, also where the loop leaves the value alone: it need not
+/// be in the register of the phi. The next turn may want that register again, although nobody in this turn has read it to the end, and a loop with two entrances
+/// has been entered by some ways that never came past its start.
+static bool j2_is_header_phi(const J2 *j, const J2Loop *loop, B2V v)
+{
+    return !j->b.failed && v > B2_FRAME && !b2_is_constant(v) && j->b.ops[v].op == B2_PHI && v >= j->b.blocks[loop->header].first;
+}
+
 /// The end of a turn. The state here has to be the one that the loop began with. Where it is not, the next pass knows better.
 static void j2_turn(J2 *j, uint32_t to)
 {
@@ -525,19 +533,26 @@ static void j2_turn(J2 *j, uint32_t to)
             return;
         }
     }
-    J2Val wanted;
     int count = 0;
     B2V phis[2 * B2_MOST_MOVES];
     for (int i = 0; i < j->count; i++) {
-        wanted = start->v[i];
-        if (wanted.is_gone || wanted.home != J2_NO_HOME || !loop->places[i].changes || !j2_has_payload(wanted.tag))
+        const J2Val *was = &start->v[i];
+        const bool has_payload = j2_is_header_phi(j, loop, was->payload), has_kind = j2_is_header_phi(j, loop, was->kind);
+        if (was->is_gone || !(has_payload || has_kind))
             continue;
-        if (count + 1 >= B2_MOST_MOVES) {
+        if (count + 2 > B2_MOST_MOVES) {
             j2_give_up(j);
             return;
         }
-        phis[count] = wanted.payload;
-        phis[B2_MOST_MOVES + count++] = j->v[i].payload;
+        const J2Val v = *j2_bring(j, i);
+        if (has_payload) {
+            phis[count] = was->payload;
+            phis[B2_MOST_MOVES + count++] = was->tag == J2_ANYTHING ? j2_bits_of(j, &v) : v.payload;
+        }
+        if (has_kind) {
+            phis[count] = was->kind;
+            phis[B2_MOST_MOVES + count++] = j2_tag_of(j, &v);
+        }
     }
     for (int i = 0; i < count; i++)
         b2_emit(b, (B2Op){ .op = B2_SET, .a = phis[i], .b = phis[B2_MOST_MOVES + i] });

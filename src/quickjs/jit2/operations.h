@@ -1412,12 +1412,12 @@ static void j2_part_with_all(J2 *j, int from, int to)
 }
 
 
-/// Enters the function with the bytecode `code`. Gives the two halves of what it returns.
+/// Enters the translated function with the bytecode `code`. Gives the two halves of what it returns.
 static B2V j2_enter(J2 *j, B2V code, int first, uint64_t argc, B2V this_bits, B2V this_tag, B2V function, B2V *second)
 {
     B2 *b = &j->b;
     j2_ask_frame(j);
-    B2V entry = b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, j2_entry));
+    B2V entry = b2_load(b, B2_M64, b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, t2)), offsetof(T2Code, j2_entry));
     B2V argv = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j2_slot_at(j, first) });
     B2V args[] = { argv, b2_constant(b, argc), this_bits, this_tag, function, j2_ctx(j) };
     B2V result = b2_call(b, B2_I64, entry, 6, args, false);
@@ -1575,14 +1575,17 @@ static void j2_call_function(J2 *j, bool is_method)
             j->v[i] = (J2Val){ .is_gone = true };
         j2_effect(j);
     } else {
-        uint32_t of_script = b2_new_block(b, false), has_code = b2_new_block(b, false), direct = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[4];
+        uint32_t of_script = b2_new_block(b, false), is_translated = b2_new_block(b, false), has_code = b2_new_block(b, false), direct = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[4];
         j2_place_arguments(j, first, argc, argc);
         J2Val receiver = is_method ? j->v[first - 2] : j2_number(j, JS_TAG_UNDEFINED, 0);
         B2V bits = j2_bits_of(j, &receiver);
         b2_branch(b, B2_I32, B2_EQ, b2_load(b, B2_M16, function, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_BYTECODE_FUNCTION), of_script, other);
         b2_begin(b, of_script);
         B2V code = b2_load(b, B2_M64, function, offsetof(JSObject, u.func.function_bytecode));
-        b2_branch(b, B2_I64, B2_NE, b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, j2_entry)), b2_constant(b, 0), has_code, other);
+        B2V listing = b2_load(b, B2_M64, code, offsetof(JSFunctionBytecode, t2));
+        b2_branch(b, B2_I64, B2_NE, listing, b2_constant(b, 0), is_translated, other);
+        b2_begin(b, is_translated);
+        b2_branch(b, B2_I64, B2_NE, b2_load(b, B2_M64, listing, offsetof(T2Code, j2)), b2_constant(b, 0), has_code, other);
         b2_begin(b, has_code);
         b2_branch(b, B2_I32, B2_LE, b2_load(b, B2_M16, code, offsetof(JSFunctionBytecode, arg_count)), b2_constant(b, argc), direct, other);
         b2_begin(b, direct);

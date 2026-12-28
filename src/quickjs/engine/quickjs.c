@@ -1207,8 +1207,6 @@ typedef struct JSFunctionBytecode {
     struct T2Code *t2;
     /// The machine code of this very listing, for a frame that stands in the middle of it.
     struct T2Code *t2_own;
-    /// Where code of the second compiler enters the function: its code, or a function in C for one that has none. NULL until such code calls it.
-    void *j2_entry;
     uint32_t t2_calls;
     uint32_t t2_loops;
     /// Another listing of the same function, which calls run from some time on. It belongs to this one.

@@ -479,11 +479,8 @@ static J2Code *j2_install(J2 *j)
             place->shape = NULL;
         if (place->shape)
             JS_REF_COUNT_INC(place->shape);
-        if (place->function) {
+        if (place->function)
             JS_REF_COUNT_INC(place->function);
-            if (!place->function->j2_entry)
-                place->function->j2_entry = (void *)j2_enter_any;
-        }
         if (place->holder)
             j->rt->t2_uses_prototypes = true;
     }

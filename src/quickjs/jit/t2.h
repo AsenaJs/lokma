@@ -162,6 +162,8 @@ typedef struct T2Code {
     /// What the second compiler has made of the listing, and what it remembers of earlier times (jit2/run.h).
     struct J2Code *j2;
     struct J2Past *past;
+    /// Where code of the second compiler enters the function: the code in `j2`, or a function in C as long as there is none.
+    void *j2_entry;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
@@ -236,6 +238,7 @@ static size_t t2_second_room = T2_SECOND_ROOM;
 #ifndef J2_RUNS_BEFORE
 #define J2_RUNS_BEFORE 300
 #endif
+static void *j2_entry_in_c(void);
 static bool j2_is_on = J2_IS_ON;
 static uint32_t j2_runs_before = J2_RUNS_BEFORE;
 

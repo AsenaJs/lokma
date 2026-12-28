@@ -225,16 +225,22 @@ static void j2_lines_of(J2 *j, int slot, const J2Val *v)
     }
 }
 
-/// The exit to the first JIT at the operation `w`, with everything as it is now.
+/// The exit to the first JIT at the operation `w`, with everything as it is now. In a test build B2_DOUBTS=3 says that each of them is taken when its guard is passed for
+/// the third time, whatever that finds, and B2_DOUBTS=3,7,20 that this is only done to every twentieth, beginning with the seventh.
 static uint32_t j2_exit(J2 *j)
 {
     uint32_t exit = b2_new_exit(&j->b, J2_BEFORE, j->w, NULL);
 #ifdef B2_DOUBTS
-    static int doubts = -1;
-    if (doubts < 0)
-        doubts = getenv("B2_DOUBTS") != NULL;
+    static _Thread_local int time = -1, which, of;
+    static _Thread_local uint32_t number;
+    if (time < 0) {
+        const char *doubts = getenv("B2_DOUBTS");
+        time = 0;
+        if (doubts)
+            sscanf(doubts, "%d,%d,%d", &time, &which, &of);
+    }
     if (!j->b.failed)
-        j->b.exits[exit].is_doubted = doubts;
+        j->b.exits[exit].doubted_at = time && (!of || number++ % of == which) ? time : 0;
 #endif
     for (int i = 0; i < j->first_stack + j->depth; i++)
         if (!j->v[i].is_gone)
@@ -264,7 +270,7 @@ static void j2_never_doubt(J2 *j, uint32_t exit)
 {
 #ifdef B2_DOUBTS
     if (!j->b.failed)
-        j->b.exits[exit].is_doubted = false;
+        j->b.exits[exit].doubted_at = 0;
 #endif
 }
 

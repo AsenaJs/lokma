@@ -7,6 +7,9 @@ typedef struct B2Check {
     uint32_t places;
     bool says;
     uint32_t wrong;
+    /// The first place where a value was missing, and which.
+    int place;
+    B2V missing;
 } B2Check;
 
 enum { B2_ANY_VALUE = UINT32_MAX };
@@ -19,6 +22,8 @@ static void b2_look_for(B2Check *c, const uint32_t *held, B2V v, uint32_t i, con
     if (place == B2_FOLDED)
         return;
     if (place < 0 || (held[place] != v && held[place] != B2_ANY_VALUE)) {
+        if (!c->wrong)
+            c->place = place, c->missing = v;
         if (c->wrong++ < 5)
             fprintf(stderr, "verify: operation %u (%d) reads %u as %s, which should be at %d, where %d is\n", i, c->b->ops[i].op, v, what, place, place < 0 ? -1 : (int)held[place]);
     }
@@ -108,6 +113,19 @@ static void b2_verify(B2 *b)
         }
         if (c->says)
             break;
+    }
+    for (uint32_t n = 0; c->wrong && c->place >= 0 && n < b->begun_count; n++) {
+        const uint32_t k = b->beguns[n];
+        memcpy(held, begin + k * check.places, size);
+        const uint32_t before = held[c->place];
+        c->says = false;
+        b2_follow_block(c, k, held);
+        const B2Op *op = &b->ops[b->blocks[k].end - 1];
+        const uint32_t to[2] = { op->d, op->c };
+        const int ways = op->op == B2_JMP ? 1 : op->op == B2_BR || op->op == B2_BRDEC ? 2 : 0;
+        for (int w = 0; w < ways; w++)
+            if ((before == c->missing || held[c->place] == c->missing) != (begin[to[w] * check.places + c->place] == c->missing))
+                fprintf(stderr, "verify: %u at %d: block %u begins with %d, ends with %d, block %u behind it begins with %d\n", c->missing, c->place, k, (int)before, (int)held[c->place], to[w], (int)begin[to[w] * check.places + c->place]);
     }
     free(begin);
     free(held);

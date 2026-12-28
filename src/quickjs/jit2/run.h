@@ -323,10 +323,8 @@ static void j2_retire(JSRuntime *rt, J2Code *code)
             at = &(*at)->next;
         *at = code->next;
     } else {
-        JSFunctionBytecode *b = j2_function_of(base);
         base->j2 = NULL;
-        if (b->j2_entry == (void *)code->entry)
-            b->j2_entry = (void *)j2_enter_any;
+        base->j2_entry = (void *)j2_enter_any;
     }
     for (uint32_t i = 0; i < code->place_count; i++)
         j2_empty_place(rt, &code->places[i]);
@@ -498,8 +496,8 @@ static bool j2_still_holds(JSRuntime *rt, const J2Place *place, const J2Place *t
     return true;
 }
 
-/// Whether compiled code can enter a function by itself.
-static bool j2_can_be_entered(const JSFunctionBytecode *b) { return b->func_kind == JS_FUNC_NORMAL && !(b->t2 && b->t2->only_looks); }
+/// Whether compiled code can enter a function by itself. It has been translated then, and stays so as long as it lives.
+static bool j2_can_be_entered(const JSFunctionBytecode *b) { return b->func_kind == JS_FUNC_NORMAL && b->t2 && !b->t2->only_looks; }
 
 /// An empty place of a call takes any function that the code can enter as it stands.
 static bool j2_fill_call(J2Place *place, JSObject *p)
@@ -509,8 +507,6 @@ static bool j2_fill_call(J2Place *place, JSObject *p)
     JSFunctionBytecode *b = p->u.func.function_bytecode;
     if (!j2_can_be_entered(b) || b->arg_count != place->offset || b->is_derived_class_constructor != place->is_alone)
         return false;
-    if (!b->j2_entry)
-        b->j2_entry = (void *)j2_enter_any;
     JS_REF_COUNT_INC(b);
     place->function = b;
     return true;
@@ -1082,6 +1078,8 @@ static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValue
     return JS_CallInternal(caller, JS_MKPTR(JS_TAG_OBJECT, function), this_obj, new_target, (uint32_t)argc, argv, JS_CALL_FLAG_COPY_ARGV | (argc & J2_IS_NEW ? JS_CALL_FLAG_CONSTRUCTOR : 0));
 }
 
+static void *j2_entry_in_c(void) { return (void *)j2_enter_any; }
+
 /// Whether the second compiler has anything to do with a listing at all.
 static bool j2_may_compile(const T2Code *code)
 {
@@ -1108,7 +1106,7 @@ static void j2_judge(T2Code *code)
         return;
     }
     code->j2->exits_allowed = past->tries < J2_MOST_TRIES ? J2_MOST_EXITS << min_int(past->tries - 1, 10) : 0;
-    j2_function_of(code)->j2_entry = (void *)code->j2->entry;
+    code->j2_entry = (void *)code->j2->entry;
 }
 
 /// The host was asked in a loop of the first JIT and lets it go on. After some such times the loop itself is compiled, and the frame goes over to it.

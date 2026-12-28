@@ -38,7 +38,7 @@ enum {
     /// The argument with the number d.
     B2_PARAM,
     B2_PHI,
-    /// The phi a becomes b. Those that stand side by side happen at once.
+    /// The phi a becomes b. Those that stand side by side happen at once. One that becomes itself is only kept alive until here.
     B2_SET,
     /// A, b.
     B2_ADD, B2_SUB, B2_MUL, B2_AND, B2_OR, B2_XOR, B2_SHL, B2_SHR, B2_SAR,
@@ -123,8 +123,8 @@ typedef struct B2Exit {
     uint32_t behind;
     bool is_used;
 #ifdef B2_DOUBTS
-    /// For a test: whoever can take this exit takes it the first time, whatever he finds. The number counts down to it.
-    bool is_doubted;
+    /// For a test: whoever can take this exit takes it at this time, whatever he finds. 0 if never. The number counts down to it.
+    int doubted_at;
     int32_t *doubt;
 #endif
 } B2Exit;

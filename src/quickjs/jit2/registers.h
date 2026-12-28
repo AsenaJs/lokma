@@ -112,7 +112,8 @@ static void b2_drop_unused(B2 *b, uint32_t *uses)
                     op->op = B2_NOP;
                     continue;
                 }
-                B2_COUNT(op->b);
+                if (round || op->a != op->b)
+                    B2_COUNT(op->b);
                 continue;
             }
             if (b2_is_pure(op->op) && op->op != B2_PHI && op->op != B2_RESULT2 && !uses[i]) {
@@ -225,7 +226,7 @@ static bool b2_allocate(B2 *b)
             }
         } else if (op->op == B2_SET) {
             b2_use(s, op->b, i, 0);
-            if (!b2_is_constant(op->b) && op->b > B2_FRAME) {
+            if (!b2_is_constant(op->b) && op->b > B2_FRAME && op->a != op->b) {
                 if (!hints[op->b])
                     hints[op->b] = op->a;
                 if (!hints[op->a])
