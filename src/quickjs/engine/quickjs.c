@@ -399,7 +399,9 @@ typedef struct JSWalk JSWalk;
 struct WasmState;
 static void js_free_wasm_state(JSRuntime *rt);
 static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
+struct WasmMemory;
 static bool js_is_wasm_memory(JSReallocArrayBufferDataFunc *func);
+static void js_forget_wasm_memory(JSRuntime *rt, struct WasmMemory *memory);
 #endif
 static void t2_tell(JSRuntime *rt, JSObject *p);
 static void t2_let_go(JSRuntime *rt, JSObject *p);
@@ -842,6 +844,10 @@ struct JSContext {
     uint8_t regexp_looks;
     /// What promises that no script has a class of its own for are born with. Made with the first one.
     JSShape *promise_shape;
+#ifdef LOKMA_WASM
+    /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
+    bool wasm_is_forbidden;
+#endif
 };
 
 typedef union JSFloat64Union {
@@ -1301,6 +1307,10 @@ typedef struct JSArrayBuffer {
     struct list_head array_list;
     void *opaque;
     JSReallocArrayBufferDataFunc *realloc_func;
+#ifdef LOKMA_WASM
+    /// The memory of WebAssembly that it shows, or has shown before it was detached. NULL for every other buffer.
+    struct WasmMemory *wasm_memory;
+#endif
 } JSArrayBuffer;
 
 typedef struct JSTypedArray {
@@ -68604,6 +68614,9 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
     abuf->opaque = opaque;
     abuf->realloc_func = realloc_func;
+#ifdef LOKMA_WASM
+    abuf->wasm_memory = NULL;
+#endif
     if (alloc_flag && buf)
         memcpy(abuf->data, buf, len);
     JS_SetOpaqueInternal(obj, abuf);
@@ -68758,6 +68771,10 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
             if (abuf->realloc_func)
                 abuf->realloc_func(rt, abuf->opaque, abuf->data, 0);
         }
+#ifdef LOKMA_WASM
+        if (abuf->wasm_memory)
+            js_forget_wasm_memory(rt, abuf->wasm_memory);
+#endif
         js_free_rt(rt, abuf);
     }
 }
@@ -69020,7 +69037,7 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
     if (abuf->detached)
         return JS_ThrowTypeError(ctx, "Receiver is detached");
 #ifdef LOKMA_WASM
-    if (js_is_wasm_memory(abuf->realloc_func))
+    if (abuf->wasm_memory)
         return JS_ThrowTypeError(ctx, "Receiver cannot be detached because it is WebAssembly.Memory");
 #endif
     pmax_len = NULL;

@@ -642,6 +642,13 @@ JS_EXTERN JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object);
 /// A `WebAssembly.Module` for a module that is shared. The caller still holds his own count.
 JS_EXTERN JSValue JS_NewWasmModule(JSContext *ctx, JSWasmModule *module);
 JS_EXTERN void JS_FreeWasmModule(JSWasmModule *module);
+/// Whether scripts of this realm may make code. If not, `new WebAssembly.Module`, `new WebAssembly.Instance`, `compile` and `instantiate` fail with a
+/// `CompileError`. The functions above are the host's own and ask nobody.
+JS_EXTERN void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed);
+/// The `WebAssembly.Memory` that gave this `ArrayBuffer`, also after growing has detached it. `undefined` for every other value, and if the memory is
+/// gone. A memory also grows while its buffer is pinned: the buffer is detached, but the bytes that native code uses stay where they are, until the
+/// buffer is freed, or until the host frees them, if it has put a function of its own behind the buffer.
+JS_EXTERN JSValue JS_GetWasmMemory(JSContext *ctx, JSValueConst buffer);
 #endif
 JS_EXTERN int JS_AddIntrinsicAToB(JSContext *ctx);
 

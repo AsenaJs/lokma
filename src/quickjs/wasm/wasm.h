@@ -188,13 +188,16 @@ typedef struct WasmFunc {
     JSObject *object;
 } WasmFunc;
 
-/// The bytes of a memory. Its object holds it, and the ArrayBuffer over it as well.
+/// The bytes of a memory. `object` is its object as long as there is one. `owners` counts the object and the ArrayBuffer over the bytes, if there are
+/// any: they go with the last of them. `uses` counts everything that has the address of this.
 typedef struct WasmMemory {
+    JSObject *object;
     uint8_t *data;
     uint64_t size;
     size_t room;
     uint32_t maximum;
     uint32_t uses;
+    uint32_t owners;
     bool has_maximum;
     bool has_grown;
     JSValue buffer;

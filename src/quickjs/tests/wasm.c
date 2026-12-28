@@ -235,7 +235,7 @@ static void deep_recursion(void)
     js("table.set(0, null); delete globalThis.alone; delete globalThis.outside; delete globalThis.table; delete globalThis.through; 0");
 }
 
-/// A buffer outlives its memory, growing detaches it, and memory that native code uses does not move.
+/// A buffer outlives its memory, and growing detaches it.
 static void buffers(void)
 {
     CHECK(holds("{ let m = new WebAssembly.Memory({ initial: 1 }), b = m.buffer; new Uint8Array(b)[5] = 7; m = null; globalThis.kept = b; true }"));
@@ -243,12 +243,7 @@ static void buffers(void)
     CHECK(holds("new Uint8Array(kept)[5] === 7 && kept.byteLength === 65536"));
     js("delete globalThis.kept; globalThis.m = new WebAssembly.Memory({ initial: 1, maximum: 40 }); globalThis.view = new Uint8Array(m.buffer); view[9] = 1; 0");
     CHECK(holds("m.grow(1) === 1 && view.length === 0 && new Uint8Array(m.buffer)[9] === 1 && new Uint8Array(m.buffer)[131071] === 0"));
-    JSValue buffer = JS_Eval(ctx, "m.buffer", 8, "", JS_EVAL_TYPE_GLOBAL);
-    JS_PinArrayBuffer(buffer, 1);
-    CHECK(holds("{ let e; try { m.grow(1) } catch (error) { e = error } e instanceof RangeError && m.buffer.byteLength === 131072 }"));
-    JS_PinArrayBuffer(buffer, -1);
     CHECK(holds("m.grow(20) === 2 && m.grow(8) === 22 && m.buffer.byteLength === 30 * 65536 && new Uint8Array(m.buffer).every((x, i) => x === (i === 9 ? 1 : 0))"));
-    JS_FreeValue(ctx, buffer);
     CHECK(holds("{ let e; try { m.buffer.transfer() } catch (error) { e = error } e instanceof TypeError && m.buffer.byteLength === 30 * 65536 }"));
     int64_t before = rt->malloc_state.malloc_size;
     js("m.grow(10); 0");
@@ -259,6 +254,135 @@ static void buffers(void)
     js("delete globalThis.m; delete globalThis.view; 0");
     collect();
     CHECK(rt->malloc_state.malloc_size < before - 20 * 65536);
+}
+
+typedef struct FrontOfHost {
+    JSReallocArrayBufferDataFunc *realloc_func;
+    void *opaque;
+    void *kept;
+} FrontOfHost;
+
+/// As the guard of `glue/buffer.c`: it keeps the bytes that a buffer lets go of.
+static void *front_of_host(JSRuntime *rt, void *opaque, void *data, size_t size)
+{
+    ((FrontOfHost *)opaque)->kept = data;
+    return NULL;
+}
+
+/// A memory grows while native code reads and writes its bytes. They stay where they are for it, also when the memory itself goes, and a script sees
+/// the new ones. `has_front` puts a function of the host behind the buffer, `pages` is what the memory begins with, `more` what it grows by.
+static void grow_pinned(bool has_front, int pages, int more, bool memory_goes)
+{
+    FrontOfHost front = { 0 };
+    char source[200];
+    size_t size;
+
+    snprintf(source, sizeof(source), "globalThis.m = new WebAssembly.Memory({ initial: %d }); m.buffer", pages);
+    JSValue buffer = JS_Eval(ctx, source, strlen(source), "", JS_EVAL_TYPE_GLOBAL);
+    JSArrayBuffer *storage = JS_VALUE_GET_OBJ(buffer)->u.array_buffer;
+    uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, buffer);
+    CHECK(size == pages * 65536);
+    if (size)
+        bytes[0] = 1;
+    JS_PinArrayBuffer(buffer, 1);
+    if (has_front) {
+        front = (FrontOfHost){ .realloc_func = storage->realloc_func, .opaque = storage->opaque };
+        storage->realloc_func = front_of_host;
+        storage->opaque = &front;
+    }
+    snprintf(source, sizeof(source), "m.grow(%d) === %d && m.buffer.byteLength === %d", more, pages, (pages + more) * 65536);
+    CHECK(holds(source));
+    CHECK(storage->detached);
+    JSValue memory = JS_GetWasmMemory(ctx, buffer);
+    CHECK(lk_peek(memory) == js("m"));
+    JS_FreeValue(ctx, memory);
+    if (size) {
+        CHECK(holds("new Uint8Array(m.buffer)[0] === 1"));
+        memset(bytes, 7, size);
+        CHECK(holds("new Uint8Array(m.buffer)[0] === 1 && new Uint8Array(m.buffer)[65535] === 0"));
+    }
+    if (memory_goes) {
+        js("globalThis.m = null; 0");
+        collect();
+    } else {
+        CHECK(holds("m.grow(2) >= 0 && m.grow(30) >= 0"));
+    }
+    if (size)
+        CHECK(bytes[0] == 7 && bytes[size - 1] == 7);
+    JS_PinArrayBuffer(buffer, -1);
+    if (has_front && front.kept)
+        front.realloc_func(rt, front.opaque, front.kept, 0);
+    JS_FreeValue(ctx, buffer);
+}
+
+static void growing_under_native_code(void)
+{
+    for (int i = 0; i < 24; i++) {
+        size_t mark = lk_scope_open(runtime);
+        grow_pinned(i & 1, i >> 1 & 1 ? 2 : 0, i / 8, i >> 2 & 1);
+        lk_scope_close(runtime, mark);
+    }
+    js("delete globalThis.m; 0");
+}
+
+/// A buffer knows whose memory it shows, also when growing has detached it, and holds neither the object nor the bytes for that.
+static void whose_buffer(void)
+{
+    js("globalThis.m = new WebAssembly.Memory({ initial: 40 }); globalThis.first = m.buffer; m.grow(1); globalThis.second = m.buffer; 0");
+    JSValue memory = JS_GetWasmMemory(ctx, lk_decode(js("first")));
+    CHECK(JS_VALUE_GET_TAG(memory) == JS_TAG_OBJECT && lk_peek(memory) == js("m"));
+    JS_FreeValue(ctx, memory);
+    memory = JS_GetWasmMemory(ctx, lk_decode(js("second")));
+    CHECK(JS_VALUE_GET_TAG(memory) == JS_TAG_OBJECT && lk_peek(memory) == js("m"));
+    JS_FreeValue(ctx, memory);
+    CHECK(JS_IsUndefined(JS_GetWasmMemory(ctx, lk_decode(js("new ArrayBuffer(8)")))));
+    CHECK(JS_IsUndefined(JS_GetWasmMemory(ctx, lk_decode(js("m")))) && JS_IsUndefined(JS_GetWasmMemory(ctx, JS_NULL)));
+    CHECK(holds("first.byteLength === 0 && second.byteLength === 41 * 65536"));
+}
+
+static void nobodys_buffer(void)
+{
+    js("globalThis.m = null; 0");
+    collect();
+    CHECK(JS_IsUndefined(JS_GetWasmMemory(ctx, lk_decode(js("first")))) && JS_IsUndefined(JS_GetWasmMemory(ctx, lk_decode(js("second")))));
+    CHECK(holds("new Uint8Array(second).every(x => x === 0)"));
+}
+
+static void bytes_go_with_the_last_buffer(void)
+{
+    int64_t before = rt->malloc_state.malloc_size;
+    js("globalThis.second = null; 0");
+    collect();
+    CHECK(rt->malloc_state.malloc_size < before - 40 * 65536);
+    js("delete globalThis.first; delete globalThis.second; delete globalThis.m; 0");
+}
+
+/// A realm in which the host forbids code: what the stock `bun` says for `codeGeneration: { wasm: false }` of node:vm. Another realm goes on.
+static void forbidden_code(void)
+{
+    helpers();
+    js("globalThis.empty = mod(); globalThis.made = new WebAssembly.Module(empty);"
+       "globalThis.said = run => { try { run(); return 'nothing'; } catch (e) { return e.name + ': ' + e.message; } }; globalThis.later = []; 0");
+    JS_SetWasmCodeGeneration(ctx, false);
+    CHECK(holds("said(() => new WebAssembly.Module(empty)) === \"CompileError: Wasm code generation disallowed by embedder (evaluating 'new WebAssembly.Module(empty)')\""));
+    CHECK(holds("said(() => new WebAssembly.Module(1)).startsWith('CompileError') && said(() => new WebAssembly.Instance(made)).startsWith('CompileError')"));
+    CHECK(holds("said(() => new WebAssembly.Instance(1)).startsWith('TypeError: first argument')"));
+    CHECK(holds("WebAssembly.validate(empty) && WebAssembly.Module.exports(made).length === 0 && new WebAssembly.Memory({ initial: 1 }).buffer.byteLength === 65536"));
+    js("for (const p of [WebAssembly.compile(empty), WebAssembly.compile(1), WebAssembly.instantiate(empty), WebAssembly.instantiate(made), WebAssembly.instantiate(empty, 5)])"
+       " p.then(() => later.push('nothing'), e => later.push(e.name)); 0");
+    jobs();
+    CHECK(holds("later.join() === 'CompileError,CompileError,CompileError,CompileError,CompileError'"));
+    JSContext *other = JS_NewContext(rt);
+    JSValue result = JS_Eval(other, "new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])); 1", 73, "", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_VALUE_GET_TAG(result) == JS_TAG_INT);
+    JS_FreeValue(other, result);
+    JS_FreeContext(other);
+    JSValue host = JS_CompileWasmModule(ctx, (const uint8_t *)"\0asm\1\0\0\0", 8);
+    CHECK(!JS_IsException(host));
+    JS_FreeValue(ctx, host);
+    JS_SetWasmCodeGeneration(ctx, true);
+    CHECK(holds("said(() => new WebAssembly.Instance(new WebAssembly.Module(empty))) === 'nothing'"));
+    js("delete globalThis.empty; delete globalThis.made; delete globalThis.said; delete globalThis.later; 0");
 }
 
 /// References: values and functions of other instances live as long as something names them, and not longer.
@@ -518,5 +642,5 @@ static void large_functions(void)
 }
 
 RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping },
-          { "deep recursion", deep_recursion }, { "buffers", buffers }, { "references", references }, { "places are used again", places_are_used_again },
+          { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "forbidden code", forbidden_code }, { "references", references }, { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })

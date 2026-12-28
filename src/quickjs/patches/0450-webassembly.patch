@@ -31,7 +31,7 @@
  #define JS_TYPED_ARRAY_COUNT  (JS_CLASS_FLOAT64_ARRAY - JS_CLASS_UINT8C_ARRAY + 1)
  static uint8_t const typed_array_size_log2[JS_TYPED_ARRAY_COUNT];
  #define typed_array_size_log2(classid)  (typed_array_size_log2[(classid)- JS_CLASS_UINT8C_ARRAY])
-@@ -376,16 +390,22 @@
+@@ -376,16 +390,24 @@
  static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
  static void t2_forget(JSRuntime *rt, bool only_prototypes);
  static int js_make_all_bound(JSContext *ctx, JSObject *f);
@@ -44,7 +44,9 @@
 +struct WasmState;
 +static void js_free_wasm_state(JSRuntime *rt);
 +static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
++struct WasmMemory;
 +static bool js_is_wasm_memory(JSReallocArrayBufferDataFunc *func);
++static void js_forget_wasm_memory(JSRuntime *rt, struct WasmMemory *memory);
 +#endif
  static void t2_tell(JSRuntime *rt, JSObject *p);
  static void t2_let_go(JSRuntime *rt, JSObject *p);
@@ -54,7 +56,7 @@
  struct JSRuntime {
      JSMallocFunctions mf;
      JSMallocState malloc_state;
-@@ -575,16 +595,20 @@
+@@ -575,16 +597,20 @@
          uint8_t row, rounds;
          uint16_t sharers, left;
      } copied_shapes[64];
@@ -75,7 +77,7 @@
      JSValue *arg_buf; /* arguments */
      JSValue *var_buf; /* variables */
      /// Its captured arguments and variables, NULL until a closure takes one. The frame holds one count of each until it ends or
-@@ -707,16 +731,19 @@
+@@ -707,16 +733,19 @@
  typedef enum {
      JS_AUTOINIT_ID_PROTOTYPE,
      JS_AUTOINIT_ID_MODULE_NS,
@@ -95,7 +97,49 @@
      JS_BUILTIN_ARRAY_FROMASYNC = 1,
      JS_BUILTIN_ITERATOR_ZIP,
      JS_BUILTIN_ITERATOR_ZIP_KEYED,
-@@ -3663,16 +3690,19 @@
+@@ -810,16 +839,20 @@
+     JSValue array_iterator_next;
+     JSShape *object_shape;
+     JSShape *function_shape;
+     JSShape *regexp_proto_shape;
+     uint8_t regexp_places[11];
+     uint8_t regexp_looks;
+     /// What promises that no script has a class of its own for are born with. Made with the first one.
+     JSShape *promise_shape;
++#ifdef LOKMA_WASM
++    /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
++    bool wasm_is_forbidden;
++#endif
+ };
+ 
+ typedef union JSFloat64Union {
+     double d;
+     uint64_t u64;
+     uint32_t u32[2];
+ } JSFloat64Union;
+ 
+@@ -1269,16 +1302,20 @@
+     uint8_t shared; /* if shared, the array buffer cannot be detached */
+     /// Whether the memory comes from somewhere else than the allocator of the engine.
+     bool is_foreign;
+     uint8_t *data; /* NULL if detached */
+     uint32_t pin_count;
+     struct list_head array_list;
+     void *opaque;
+     JSReallocArrayBufferDataFunc *realloc_func;
++#ifdef LOKMA_WASM
++    /// The memory of WebAssembly that it shows, or has shown before it was detached. NULL for every other buffer.
++    struct WasmMemory *wasm_memory;
++#endif
+ } JSArrayBuffer;
+ 
+ typedef struct JSTypedArray {
+     struct list_head link; /* link to arraybuffer */
+     JSObject *obj; /* back pointer to the TypedArray/DataView object */
+     JSObject *buffer; /* based array buffer */
+     uint32_t offset; /* byte offset in the array buffer */
+     uint32_t length; /* byte length in the array buffer */
+@@ -3663,16 +3700,19 @@
              list_del(&p->link);
  #endif
              js_free_rt(rt, p);
@@ -115,7 +159,7 @@
              printf("String leaks:\n"
                     "    %6s %s\n",
                     "REFCNT", "VALUE");
-@@ -3797,16 +3827,19 @@
+@@ -3797,16 +3837,19 @@
          JS_AddIntrinsicRegExp(ctx) ||
          JS_AddIntrinsicJSON(ctx) ||
          JS_AddIntrinsicProxy(ctx) ||
@@ -135,7 +179,7 @@
      return ctx;
  }
  
-@@ -11468,16 +11501,19 @@
+@@ -11468,16 +11511,19 @@
  /* return the value associated to the autoinit property or an exception */
  typedef JSValue JSAutoInitFunc(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
  
@@ -155,7 +199,7 @@
      JSRuntime *rt = ctx->rt;
      JSShapeProperty *prs = get_shape_prop(sh), *prs1;
      uint32_t h = shape_initial_hash(sh->proto);
-@@ -68461,16 +68497,20 @@
+@@ -68461,16 +68507,20 @@
      0, 0, 0, 1, 1, 2, 2,
      3, 3,                   // BigInt64Array, BigUint64Array
      1, 2, 3                 // Float16Array, Float32Array, Float64Array
@@ -176,7 +220,48 @@
  {
      rt->buffer_bytes[abuf->is_foreign] += change;
  }
-@@ -68974,16 +69014,20 @@
+@@ -68559,16 +68609,19 @@
+             abuf->is_foreign = js_is_foreign_memory(rt, realloc_func, opaque) || (class_id != JS_CLASS_ARRAY_BUFFER && rt->sab_funcs.sab_alloc);
+     }
+     init_list_head(&abuf->array_list);
+     abuf->detached = false;
+     abuf->immutable = false;
+     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
+     abuf->opaque = opaque;
+     abuf->realloc_func = realloc_func;
++#ifdef LOKMA_WASM
++    abuf->wasm_memory = NULL;
++#endif
+     if (alloc_flag && buf)
+         memcpy(abuf->data, buf, len);
+     JS_SetOpaqueInternal(obj, abuf);
+     js_count_buffer(rt, abuf, len);
+     return obj;
+  fail:
+     JS_FreeValue(ctx, obj);
+     js_free(ctx, abuf);
+@@ -68713,16 +68766,20 @@
+             }
+         }
+         if (abuf->shared && rt->sab_funcs.sab_free) {
+             rt->sab_funcs.sab_free(rt->sab_funcs.sab_opaque, abuf->data);
+         } else {
+             if (abuf->realloc_func)
+                 abuf->realloc_func(rt, abuf->opaque, abuf->data, 0);
+         }
++#ifdef LOKMA_WASM
++        if (abuf->wasm_memory)
++            js_forget_wasm_memory(rt, abuf->wasm_memory);
++#endif
+         js_free_rt(rt, abuf);
+     }
+ }
+ 
+ static JSValue js_array_buffer_isView(JSContext *ctx,
+                                       JSValueConst this_val,
+                                       int argc, JSValueConst *argv)
+ {
+@@ -68974,16 +69031,20 @@
      if (argc < 1 || JS_IsUndefined(argv[0]))
          new_len = abuf->byte_length;
      else if (js_to_index(ctx, &new_len, argv[0], "newLength"))
@@ -186,7 +271,7 @@
      if (abuf->detached)
          return JS_ThrowTypeError(ctx, "Receiver is detached");
 +#ifdef LOKMA_WASM
-+    if (js_is_wasm_memory(abuf->realloc_func))
++    if (abuf->wasm_memory)
 +        return JS_ThrowTypeError(ctx, "Receiver cannot be detached because it is WebAssembly.Memory");
 +#endif
      pmax_len = NULL;
@@ -197,7 +282,7 @@
                  return JS_ThrowRangeError(ctx, "invalid array buffer length");
              pmax_len = &max_len;
          }
-@@ -74739,8 +74783,11 @@
+@@ -74739,8 +74800,11 @@
  
  #undef malloc
  #undef free
@@ -211,7 +296,7 @@
 +#endif
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -624,16 +624,30 @@
+@@ -624,16 +624,37 @@
  JS_EXTERN int JS_AddIntrinsicProxy(JSContext *ctx);
  JS_EXTERN int JS_AddIntrinsicMapSet(JSContext *ctx);
  JS_EXTERN int JS_AddIntrinsicTypedArrays(JSContext *ctx);
@@ -233,6 +318,13 @@
 +/// A `WebAssembly.Module` for a module that is shared. The caller still holds his own count.
 +JS_EXTERN JSValue JS_NewWasmModule(JSContext *ctx, JSWasmModule *module);
 +JS_EXTERN void JS_FreeWasmModule(JSWasmModule *module);
++/// Whether scripts of this realm may make code. If not, `new WebAssembly.Module`, `new WebAssembly.Instance`, `compile` and `instantiate` fail with a
++/// `CompileError`. The functions above are the host's own and ask nobody.
++JS_EXTERN void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed);
++/// The `WebAssembly.Memory` that gave this `ArrayBuffer`, also after growing has detached it. `undefined` for every other value, and if the memory is
++/// gone. A memory also grows while its buffer is pinned: the buffer is detached, but the bytes that native code uses stay where they are, until the
++/// buffer is freed, or until the host frees them, if it has put a function of its own behind the buffer.
++JS_EXTERN JSValue JS_GetWasmMemory(JSContext *ctx, JSValueConst buffer);
 +#endif
  JS_EXTERN int JS_AddIntrinsicAToB(JSContext *ctx);
  

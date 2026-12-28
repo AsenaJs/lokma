@@ -102,23 +102,15 @@ static void wasm_instance_mark(JSRuntime *rt, JSValueConst value, JS_MarkFunc *m
         JS_MarkValue(rt, JS_MKPTR(JS_TAG_OBJECT, exports), mark);
 }
 
-static void wasm_release_memory(JSRuntime *rt, WasmMemory *memory)
-{
-    if (--memory->uses == 0) {
-        if (memory->room)
-            js_free_rt(rt, memory->data);
-        js_free_rt(rt, memory);
-    }
-}
-
 static void wasm_memory_finalizer(JSRuntime *rt, JSValueConst value)
 {
     WasmMemory *memory = JS_VALUE_GET_OBJ(value)->u.opaque;
     if (memory) {
         JSValue buffer = memory->buffer;
         memory->buffer = JS_UNDEFINED;
+        memory->object = NULL;
         JS_FreeValueRT(rt, buffer);
-        wasm_release_memory(rt, memory);
+        wasm_release_memory(rt, memory, memory->room > 0);
     }
 }
 
@@ -445,7 +437,8 @@ static JSValue wasm_new_memory(JSContext *ctx, JSValueConst new_target, const Wa
     if (!memory)
         goto fail;
     *memory = (WasmMemory){ .data = wasm_nothing, .maximum = limits->maximum, .has_maximum = limits->has_maximum, .uses = 1, .buffer = JS_UNDEFINED };
-    JS_VALUE_GET_OBJ(object)->u.opaque = memory;
+    memory->object = JS_VALUE_GET_OBJ(object);
+    memory->object->u.opaque = memory;
     if (limits->initial > WASM_MOST_PAGES || wasm_grow_memory(ctx, memory, limits->initial) < 0) {
         JS_ThrowOutOfMemory(ctx);
         goto fail;
@@ -551,6 +544,15 @@ static int wasm_get_bytes(JSContext *ctx, JSValueConst value, WasmBytes *bytes)
         bytes->data = bytes->copy;
     }
     return 0;
+}
+
+/// Whether the host lets this realm make code. If not, there is an exception.
+static bool wasm_may_compile(JSContext *ctx)
+{
+    if (likely(!ctx->wasm_is_forbidden))
+        return true;
+    wasm_throw(ctx, JS_CLASS_WASM_COMPILE_ERROR, true, "Wasm code generation disallowed by embedder");
+    return false;
 }
 
 static WasmModule *wasm_compile_bytes(JSContext *ctx, const uint8_t *bytes, size_t size)
@@ -1032,7 +1034,7 @@ static JSValue wasm_finish(JSContext *ctx, JSValueConst new_target, JSValueConst
 
 static JSValue js_wasm_module_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
 {
-    WasmModule *module = wasm_compile_value(ctx, argv[0]);
+    WasmModule *module = wasm_may_compile(ctx) ? wasm_compile_value(ctx, argv[0]) : NULL;
     return module ? wasm_new_module_object(ctx, new_target, module) : JS_EXCEPTION;
 }
 
@@ -1043,6 +1045,8 @@ static JSValue js_wasm_instance_constructor(JSContext *ctx, JSValueConst new_tar
 
     if (!module)
         return js_throw_evaluating(ctx, "first argument to WebAssembly.Instance must be a WebAssembly.Module");
+    if (!wasm_may_compile(ctx))
+        return JS_EXCEPTION;
     store = wasm_link(ctx, module, argc > 1 ? argv[1] : JS_UNDEFINED);
     if (JS_IsException(store))
         return store;
@@ -1142,16 +1146,14 @@ static JSValue js_wasm_memory_constructor(JSContext *ctx, JSValueConst new_targe
     return wasm_new_memory(ctx, new_target, &limits);
 }
 
-static void *wasm_free_buffer(JSRuntime *rt, void *opaque, void *data, size_t size)
-{
-    if (!size)
-        wasm_release_memory(rt, opaque);
-    return NULL;
-}
-
 static bool js_is_wasm_memory(JSReallocArrayBufferDataFunc *func)
 {
     return func == wasm_free_buffer;
+}
+
+static void js_forget_wasm_memory(JSRuntime *rt, struct WasmMemory *memory)
+{
+    wasm_release_memory(rt, memory, false);
 }
 
 static WasmMemory *wasm_this_memory(JSContext *ctx, JSValueConst this_value)
@@ -1175,7 +1177,9 @@ static JSValue js_wasm_memory_buffer(JSContext *ctx, JSValueConst this_value)
     buffer = JS_NewArrayBuffer(ctx, memory->data, memory->size, 0, wasm_free_buffer, memory, false);
     if (JS_IsException(buffer))
         return buffer;
-    memory->uses++;
+    JS_VALUE_GET_OBJ(buffer)->u.array_buffer->wasm_memory = memory;
+    memory->uses += 2;
+    memory->owners += memory->room > 0;
     old = memory->buffer;
     memory->buffer = js_dup(buffer);
     JS_FreeValue(ctx, old);
@@ -1445,7 +1449,7 @@ static JSValue wasm_promise(JSContext *ctx, JSValue value)
 
 static JSValue js_wasm_compile(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    WasmModule *module = wasm_compile_value(ctx, argv[0]);
+    WasmModule *module = wasm_may_compile(ctx) ? wasm_compile_value(ctx, argv[0]) : NULL;
 
     return wasm_promise(ctx, module ? wasm_new_module_object(ctx, JS_UNDEFINED, module) : JS_EXCEPTION);
 }
@@ -1492,6 +1496,8 @@ static JSValue js_wasm_instantiate(JSContext *ctx, JSValueConst this_value, int 
     JSValue module = JS_UNDEFINED, store = JS_UNDEFINED, promise, functions[2];
     int status;
 
+    if (!wasm_may_compile(ctx))
+        return wasm_promise(ctx, JS_EXCEPTION);
     if (!JS_IsUndefined(imports) && !JS_IsObject(imports)) {
         js_throw_evaluating(ctx, "second argument to WebAssembly.instantiate must be undefined or an Object");
         return wasm_promise(ctx, JS_EXCEPTION);
@@ -1722,4 +1728,17 @@ JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object)
         js_free(ctx, module);
     }
     return shared;
+}
+
+void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed)
+{
+    ctx->wasm_is_forbidden = !allowed;
+}
+
+JSValue JS_GetWasmMemory(JSContext *ctx, JSValueConst buffer)
+{
+    const JSArrayBuffer *data = JS_GetOpaque(buffer, JS_CLASS_ARRAY_BUFFER);
+    const WasmMemory *memory = data ? data->wasm_memory : NULL;
+
+    return memory && memory->object ? js_dup(JS_MKPTR(JS_TAG_OBJECT, memory->object)) : JS_UNDEFINED;
 }
