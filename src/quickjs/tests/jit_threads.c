@@ -416,7 +416,7 @@ static void goes_on_in_a_child(void *argument)
 {
     Guest *guest = argument;
     const T2View *view = guest->rt->t2_region->memory.handle;
-    CHECK(view && !view->written);
+    CHECK(!view || !view->written);
     CHECK(is_true_in(guest, "right(0, 40)"));
     CHECK(runs(guest, "drop(0, 20); make(40, 40)"));
     JS_RunGC(guest->rt);
@@ -446,8 +446,9 @@ static void the_code_has_an_address_to_run_and_another_to_write(void)
     CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
     const T2Memory *memory = &guest.rt->t2_region->memory;
     const T2View *view = memory->handle;
-    CHECK(view && view->written && view->code == memory->code && view->used > 0);
-    if (view && view->written) {
+    CHECK(!view || (view->written && view->code == memory->code && view->used > 0));
+    CHECK(view || t2_views_refused);
+    if (view) {
         char rights[8] = "", flags[256] = "";
         CHECK(mapping_of(memory->code, rights, flags) && !strcmp(rights, "r-xs") && strstr(flags, " dc"));
         CHECK(mapping_of(view->written, rights, flags) && !strcmp(rights, "rw-s") && strstr(flags, " dc") && strstr(flags, " dd"));
@@ -464,10 +465,50 @@ static void a_child_of_fork_goes_on_with_code_of_its_own(void)
     CHECK(is_true_in(&guest, "right(0, 40)"));
     CHECK(failures_of_a_child(goes_on_and_forks, &guest) == 0);
     const T2View *view = guest.rt->t2_region->memory.handle;
-    CHECK(view && view->written);
+    CHECK(!view || view->written);
     CHECK(is_true_in(&guest, "right(0, 40)"));
     CHECK(runs(&guest, "drop(0, 20); make(40, 40)"));
     CHECK(is_true_in(&guest, "right(20, 60)"));
+    ends(&guest);
+#endif
+}
+
+#ifdef __linux__
+typedef struct Writer {
+    Guest *guest;
+    int has_written;
+} Writer;
+
+static void *writes_new_code(void *argument)
+{
+    Writer *writer = argument;
+    take_over(writer->guest);
+    bool is_right = runs(writer->guest, "make(40, 4)") && is_true_in(writer->guest, "right(40, 4)");
+    __atomic_store_n(&writer->has_written, is_right ? 1 : -1, __ATOMIC_RELEASE);
+    return NULL;
+}
+#endif
+
+/// While a fork is under way no code is written, so that none is written and published between the copy and the fork.
+static void no_new_code_while_a_fork_copies(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
+    if (guest.rt->t2_region->memory.handle) {
+        Writer writer = { .guest = &guest };
+        pthread_t thread;
+        __atomic_store_n(&t2_forking, true, __ATOMIC_SEQ_CST);
+        int made = pthread_create(&thread, NULL, writes_new_code, &writer);
+        if (!made)
+            usleep(100000);
+        int while_held = __atomic_load_n(&writer.has_written, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&t2_forking, false, __ATOMIC_SEQ_CST);
+        int joined = made ? made : pthread_join(thread, NULL);
+        CHECK(made == 0 && joined == 0);
+        CHECK(while_held == 0 && writer.has_written == 1);
+        take_over(&guest);
+    }
     ends(&guest);
 #endif
 }
@@ -495,8 +536,9 @@ static void has_no_file_for_its_code(void *argument)
 static void without_the_file_one_address_does(void)
 {
 #ifdef __linux__
+    bool was_refused = t2_views_refused;
     CHECK(failures_of_a_child(has_no_file_for_its_code, NULL) == 0);
-    CHECK(!t2_views_refused);
+    CHECK(t2_views_refused == was_refused);
 #endif
 }
 
@@ -619,7 +661,6 @@ static void a_skipped_search_says_nothing(void)
     CHECK(!when_memory_is_anywhere && t2_no_near_room == SIZE_MAX);
     t2_give_memory(&region);
 }
-#endif
 
 /// Small regions find room near where large ones do not. Their finding it says nothing about the large ones, which go on without a search.
 static void small_ones_that_find_room_say_nothing_about_large_ones(void)
@@ -653,6 +694,7 @@ static void small_ones_that_find_room_say_nothing_about_large_ones(void)
         t2_give_memory(&more[i]);
     gives_back_the_near_ones();
 }
+#endif
 
 static void what_searches_have_learnt_does_not_stick(void)
 {
@@ -674,5 +716,6 @@ RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full },
           { "the code has an address to run and another to write", the_code_has_an_address_to_run_and_another_to_write },
           { "a child of fork goes on with code of its own", a_child_of_fork_goes_on_with_code_of_its_own },
+          { "no new code while a fork copies", no_new_code_while_a_fork_copies },
           { "without the file one address does", without_the_file_one_address_does },
           { "what searches have learnt does not stick", what_searches_have_learnt_does_not_stick })

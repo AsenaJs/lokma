@@ -7,6 +7,7 @@
 /// region is copied into ordinary memory, and in the child that copy is moved to where the code runs, before anything else does: the child goes
 /// on with code of its own, written with `mprotect`. Only who forks pays. vfork() and posix_spawn() run no such handler and need none.
 #include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #ifndef MAP_FIXED_NOREPLACE
@@ -54,11 +55,16 @@ typedef struct T2View {
     size_t copied;
 } T2View;
 
+/// The mutex guards the list and is held across a fork. Writing code takes no mutex: a thread counts itself in `t2_writing` and waits while
+/// `t2_forking`. So what a thread has written and published before a fork is in the copy, and what it writes later the parent alone has.
 static pthread_mutex_t t2_views_lock = PTHREAD_MUTEX_INITIALIZER;
+static size_t t2_writing;
+static bool t2_forking;
 static T2View *t2_views;
 static uint8_t *t2_copies;
 static size_t t2_copies_size;
 static pthread_once_t t2_forks_once = PTHREAD_ONCE_INIT;
+static bool t2_forks_are_watched;
 /// The system has refused two addresses for a reason that does not pass, so no region of the process asks again.
 static bool t2_views_refused;
 
@@ -69,6 +75,9 @@ static void t2_before_fork(void)
     size_t page = sysconf(_SC_PAGESIZE), size = 0;
 
     pthread_mutex_lock(&t2_views_lock);
+    __atomic_store_n(&t2_forking, true, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&t2_writing, __ATOMIC_SEQ_CST))
+        sched_yield();
     for (T2View *view = t2_views; view; view = view->next) {
         view->copied = view->written ? (__atomic_load_n(&view->used, __ATOMIC_ACQUIRE) + page - 1) & ~(page - 1) : 0;
         size += view->copied;
@@ -91,6 +100,7 @@ static void t2_after_fork_in_parent(void)
     if (t2_copies)
         munmap(t2_copies, t2_copies_size);
     t2_copies = NULL;
+    __atomic_store_n(&t2_forking, false, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&t2_views_lock);
 }
 
@@ -110,10 +120,30 @@ static void t2_after_fork_in_child(void)
         view->written = NULL;
     }
     t2_copies = NULL;
+    __atomic_store_n(&t2_writing, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&t2_forking, false, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&t2_views_lock);
 }
 
-static void t2_watch_forks(void) { pthread_atfork(t2_before_fork, t2_after_fork_in_parent, t2_after_fork_in_child); }
+static void t2_watch_forks(void)
+{
+    t2_forks_are_watched = pthread_atfork(t2_before_fork, t2_after_fork_in_parent, t2_after_fork_in_child) == 0;
+}
+
+/// Counts a thread that writes code, once no fork is under way.
+static void t2_begin_writing(void)
+{
+    for (;;) {
+        while (__atomic_load_n(&t2_forking, __ATOMIC_SEQ_CST))
+            sched_yield();
+        __atomic_fetch_add(&t2_writing, 1, __ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&t2_forking, __ATOMIC_SEQ_CST))
+            return;
+        __atomic_fetch_sub(&t2_writing, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+static void t2_end_writing(void) { __atomic_fetch_sub(&t2_writing, 1, __ATOMIC_SEQ_CST); }
 
 /// Where a view to write is wished: anywhere in a space that is mostly empty, so that no overflow of another memory runs into it.
 static void *t2_memory_anywhere(size_t page)
@@ -129,7 +159,8 @@ static void *t2_memory_anywhere(size_t page)
 static T2View *t2_memory_views(uint8_t *at, size_t size, size_t page)
 {
     enum { CLOSE_ON_EXEC = 1, MAY_RUN = 0x10 };
-    if (__atomic_load_n(&t2_views_refused, __ATOMIC_RELAXED))
+    pthread_once(&t2_forks_once, t2_watch_forks);
+    if (!t2_forks_are_watched || __atomic_load_n(&t2_views_refused, __ATOMIC_RELAXED))
         return NULL;
     T2View *view = malloc(sizeof(T2View));
     if (!view)
@@ -145,6 +176,8 @@ static T2View *t2_memory_views(uint8_t *at, size_t size, size_t page)
         __atomic_store_n(&t2_views_refused, true, __ATOMIC_RELAXED);
     if (file >= 0)
         close(file);
+    if (runs)
+        runs = madvise(at, size, MADV_DONTFORK) == 0 && madvise(written, size, MADV_DONTFORK) == 0;
     if (!runs) {
         if (written != MAP_FAILED) {
             munmap(written, size);
@@ -153,11 +186,8 @@ static T2View *t2_memory_views(uint8_t *at, size_t size, size_t page)
         free(view);
         return NULL;
     }
-    madvise(at, size, MADV_DONTFORK);
-    madvise(written, size, MADV_DONTFORK);
     madvise(written, size, MADV_DONTDUMP);
     *view = (T2View){ .code = at, .written = written, .size = size };
-    pthread_once(&t2_forks_once, t2_watch_forks);
     pthread_mutex_lock(&t2_views_lock);
     view->next = t2_views;
     if (t2_views)
@@ -204,6 +234,10 @@ static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, si
         return false;
     }
     T2View *view = t2_memory_views(at, code_size, page);
+    if (!view && mprotect(at, code_size, PROT_READ | PROT_WRITE) != 0) {
+        munmap(at, size);
+        return false;
+    }
     madvise(at, size, MADV_NOHUGEPAGE);
     *memory = (T2Memory){ .code = at, .data = at + code_size, .code_size = code_size, .data_size = data_size, .page = page, .handle = view };
     return true;
@@ -218,16 +252,21 @@ static bool t2_memory_protect(const T2Memory *memory, uint8_t *at, size_t size, 
 static bool t2_memory_put(const T2Memory *memory, uint8_t *at, const uint8_t *from, size_t size)
 {
     T2View *view = memory->handle;
-    bool has_two = view && view->written;
 
+    if (view)
+        t2_begin_writing();
+    bool has_two = view && view->written;
     if (has_two) {
         memcpy(view->written + (at - view->code), from, size);
         if ((size_t)(at - view->code) + size > view->used)
             __atomic_store_n(&view->used, (size_t)(at - view->code) + size, __ATOMIC_RELEASE);
-    } else if (t2_memory_protect(memory, at, size, PROT_READ | PROT_WRITE)) {
+    }
+    if (view)
+        t2_end_writing();
+    if (!has_two) {
+        if (!t2_memory_protect(memory, at, size, PROT_READ | PROT_WRITE))
+            return false;
         memcpy(at, from, size);
-    } else {
-        return false;
     }
     __builtin___clear_cache((char *)at, (char *)at + size);
     if (!has_two && !t2_memory_protect(memory, at, size, PROT_READ | PROT_EXEC))

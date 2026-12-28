@@ -234,7 +234,7 @@ static bool t2_reserve_near(T2Region *region, uintptr_t home, size_t room)
     }
     made.has_ways = !t2_reaches_all(&made.memory);
     if (made.has_ways) {
-        uint8_t ways[T2_WAY_COUNT * T2_WAY_SIZE];
+        uint8_t ways[T2_WAY_COUNT * T2_WAY_SIZE] = { 0 };
         for (size_t i = 0; i < T2_WAY_COUNT; i++)
             t2_put_way(ways + i * T2_WAY_SIZE, t2_function(i));
         if (!t2_memory_put(&made.memory, made.memory.code, ways, size)) {
@@ -475,12 +475,12 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
     T2Region *region = t->ctx->rt->t2_region;
     uint32_t count = t->word_count / T2_WORDS, size = 0, places = 0;
     uint32_t *at = js_malloc_rt(t->ctx->rt, sizeof(uint32_t) * (count + 1) + block->code_size);
-    uint8_t *made = (uint8_t *)(at + count + 1);
     uint64_t *place = (uint64_t *)((char *)t2_caches_of(block) + ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15));
     uint8_t *start = region->memory.code + block->code;
 
     if (!at)
         return false;
+    uint8_t *made = (uint8_t *)(at + count + 1);
     for (uint32_t i = 0; i < count; i++) {
         const uint64_t *word = words + i * T2_WORDS;
         at[i] = size;
