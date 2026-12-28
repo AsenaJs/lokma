@@ -499,7 +499,7 @@ static B2_CALLED no_inline int j2_step(JSContext *ctx, JSStackFrame *sf, const u
     j2_counts[word[0]]++;
     if (word[0] == T2O_helper)
         j2_counts_of_helpers[b]++;
-    if (++steps % 5000000 == 0 && getenv("J2_TALLY"))
+    if (++steps % 100000 == 0 && getenv("J2_TALLY"))
         j2_say_counts();
 #endif
 #define J2_AT(offset) ((JSValue *)((char *)fp + (offset)))
@@ -730,7 +730,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         fprintf(j2_log, "exit\t%s\t%d\t%u\t%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op]);
         fflush(j2_log);
     }
-    if (exit->place && code->places[exit->place - 1].kind == J2_OBJECT)
+    if ((exit->place && code->places[exit->place - 1].kind == J2_OBJECT) || exit->op == T2O_raise || exit->op == T2O_leave)
         goto go_on;
     if (base->past && base->past->fails[exit->word] < UINT8_MAX)
         base->past->fails[exit->word]++;

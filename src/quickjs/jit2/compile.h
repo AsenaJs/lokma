@@ -62,6 +62,68 @@ static bool j2_ends(uint64_t op)
     }
 }
 
+/// The operation behind a `gosub` of the bytecode if `w` puts its position on the stack, else 0.
+static uint32_t j2_behind_finally(const J2 *j, uint32_t w)
+{
+    const T2Builder *t = j->t;
+    const uint64_t *word = t->words + w * T2_WORDS;
+    const int at = (int32_t)word[1];
+    if (word[0] != T2O_int || word[T2_WORDS] != T2O_goto || at < 5 || at >= t->length || t->code[at - 5] != OP_gosub || t->places[at] == T2_NO_PLACE)
+        return 0;
+    return t->places[at] / T2_WORDS;
+}
+
+/// Finds every end of a `finally` that the `gosub` at `w` can come to, over all ways through it. A `finally` within it comes back to where it was left.
+static bool j2_follow_finally(J2 *j, uint32_t w, uint32_t back, uint8_t *seen, uint32_t *open)
+{
+    const uint32_t n = j->word_count;
+    uint32_t count = 0;
+    memset(seen, 0, n);
+    open[count++] = w + 1 + (int32_t)j->t->words[(w + 1) * T2_WORDS + 2] / (8 * T2_WORDS);
+    while (count) {
+        uint32_t i = open[--count];
+        if (i >= n || seen[i])
+            continue;
+        seen[i] = 1;
+        const uint64_t *word = j->t->words + i * T2_WORDS;
+        const uint32_t inner = j2_behind_finally(j, i);
+        if (word[0] == T2O_ret) {
+            if (!b2_grow(&j->b, (void **)&j->returns, &j->return_size, j->return_count + 1, sizeof(j->returns[0])))
+                return false;
+            j->returns[j->return_count][0] = i;
+            j->returns[j->return_count][1] = back;
+            j->returns[j->return_count++][2] = (uint32_t)j->t->words[w * T2_WORDS + 1];
+            j->is_leader[back] = 1;
+        } else if (inner) {
+            open[count++] = inner;
+        } else if (!j2_ends(word[0])) {
+            if (j2_is_jump(word[0]))
+                open[count++] = i + (int32_t)word[2] / (8 * T2_WORDS);
+            if (word[0] != T2O_goto && word[0] != T2O_loop)
+                open[count++] = i + 1;
+        }
+    }
+    return true;
+}
+
+static bool j2_find_returns(J2 *j)
+{
+    uint8_t *seen = NULL;
+    uint32_t *open = NULL;
+    for (uint32_t i = 0; i + 1 < j->word_count; i++) {
+        const uint32_t back = j2_behind_finally(j, i);
+        if (!back)
+            continue;
+        if (j->levels[back] == 0xffff)
+            return false;
+        if (!seen && (!(seen = j2_take(j, j->word_count)) || !(open = j2_take(j, (2 * j->word_count + 2) * sizeof(uint32_t)))))
+            return false;
+        if (!j2_follow_finally(j, i, back, seen, open))
+            return false;
+    }
+    return true;
+}
+
 /// Finds out where ways meet, how deep the stack is there, and where each operation lies in the code of the first JIT.
 static bool j2_survey(J2 *j)
 {
@@ -93,12 +155,14 @@ static bool j2_survey(J2 *j)
         if (j->levels[to] == 0xffff)
             return false;
     }
-    return at == j->code->native_size;
+    return at == j->code->native_size && j2_find_returns(j);
 }
 
-/// Where a block goes on. Gives how many ways there are, the last one is what should stand right behind it.
-static int j2_ways_of(const J2 *j, uint32_t begin, uint32_t *ways)
+/// Where a block goes on: the way with this number, if there are so many. The last one is what should stand right behind it.
+static bool j2_way_of(const J2 *j, uint32_t begin, int number, uint32_t *way)
 {
+    uint32_t ways[2];
+    int count = 0;
     uint32_t w = begin;
     const uint64_t *word;
     for (;; w++) {
@@ -106,20 +170,28 @@ static int j2_ways_of(const J2 *j, uint32_t begin, uint32_t *ways)
         if (j2_is_jump(word[0]) || j2_ends(word[0]) || w + 1 >= j->word_count)
             break;
         if (j->is_leader[w + 1]) {
-            ways[0] = w + 1;
-            return 1;
+            *way = w + 1;
+            return number == 0;
         }
     }
+    if (word[0] == T2O_ret)
+        for (uint32_t i = 0; i < j->return_count; i++)
+            if (j->returns[i][0] == w && count++ == number) {
+                *way = j->returns[i][1];
+                return true;
+            }
     if (!j2_is_jump(word[0]))
-        return 0;
+        return false;
     uint32_t to = w + (int32_t)word[2] / (8 * T2_WORDS);
     if (word[0] == T2O_goto || word[0] == T2O_loop) {
-        ways[0] = to;
-        return 1;
+        *way = to;
+        return number == 0;
     }
     ways[0] = to <= w ? w + 1 : to;
     ways[1] = to <= w ? to : w + 1;
-    return 2;
+    if (number < 2)
+        *way = ways[number];
+    return number < 2;
 }
 
 /// Puts the blocks in order, beginning with the one where the code begins: from the deepest way back to the first, turned round. A way to a block that is not
@@ -128,8 +200,9 @@ static bool j2_put_in_order(J2 *j)
 {
     enum { NEW, OPEN, DONE };
     const uint32_t n = j->word_count;
-    uint8_t *state = j2_take(j, n + 1), *taken = j2_take(j, n + 1);
-    uint32_t *stack = j2_take(j, (n + 1) * sizeof(uint32_t)), depth = 0, count = 0, ways[2];
+    uint8_t *state = j2_take(j, n + 1);
+    uint16_t *taken = j2_take(j, (n + 1) * sizeof(uint16_t));
+    uint32_t *stack = j2_take(j, (n + 1) * sizeof(uint32_t)), depth = 0, count = 0, to;
 
     j->order = j2_take(j, (n + 1) * sizeof(uint32_t));
     if (j->b.failed)
@@ -139,14 +212,12 @@ static bool j2_put_in_order(J2 *j)
     state[j->begins_at] = OPEN;
     while (depth) {
         const uint32_t block = stack[depth - 1];
-        const int way_count = j2_ways_of(j, block, ways);
-        if (taken[block] == way_count) {
+        if (!j2_way_of(j, block, taken[block]++, &to)) {
             state[block] = DONE;
             j->order[count++] = block;
             depth--;
             continue;
         }
-        const uint32_t to = ways[taken[block]++];
         if (state[to] == NEW) {
             state[to] = OPEN;
             stack[depth++] = to;
@@ -433,6 +504,21 @@ static J2Code *j2_install(J2 *j)
     return code;
 }
 
+/// A cache that has asked the table in the meantime sees more than one shape, so its place needs no exit to find that out.
+static void j2_heed_caches(J2 *j)
+{
+    enum { OTHERS = 3 };
+    uint8_t *steps = j2_steps_of(j->code);
+    for (uint32_t i = 0; i < j->word_count; i++) {
+        const uint64_t *word = j->t->words + i * T2_WORDS;
+        if (word[0] != T2O_get && word[0] != T2O_get_free && word[0] != T2O_set && word[0] != T2O_define)
+            continue;
+        const T2IC *ic = &j->code->ics[word[3] - 1];
+        if (!steps[i] && ic->key && ic->way.shape && ic->patience <= T2_PATIENCE - OTHERS)
+            steps[i] = 1;
+    }
+}
+
 /// Compiles a listing from its beginning, or from the loop whose jump back ends at `round` in the bytecode. NULL if it cannot be done.
 static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
 {
@@ -478,6 +564,7 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     j->now = j2_take(j, sizeof(J2State) + j->count * sizeof(J2Val));
     if (!j->now || !j2_survey(j))
         goto done;
+    j2_heed_caches(j);
     j->v = j->now->v;
 #ifdef J2_SHOWS
     j->shows = shows;
@@ -528,6 +615,7 @@ done:
     js_free_rt(rt, j->places);
     js_free_rt(rt, j->steps);
     js_free_rt(rt, j->callees);
+    js_free_rt(rt, j->returns);
     js_free_rt(rt, j);
     t2_list_end(t);
     return made;

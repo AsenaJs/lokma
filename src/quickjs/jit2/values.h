@@ -95,6 +95,9 @@ typedef struct J2 {
     uint32_t *order;
     uint32_t order_count;
     uint8_t *is_leader;
+    /// Where the end of a `finally` goes on: the operation `ret`, one that it leads to, and the position in the bytecode that says so.
+    uint32_t (*returns)[3];
+    uint32_t return_count, return_size;
     uint32_t word_count;
     /// The operation that has its turn, and how deep the stack was behind the one before.
     uint32_t w;

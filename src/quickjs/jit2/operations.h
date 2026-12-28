@@ -1828,6 +1828,32 @@ static void j2_next_of_list(J2 *j, int turned)
     j2_goto(j, done_at);
 }
 
+/// The end of a `finally`: goes to where it was entered from.
+static void j2_return_from_finally(J2 *j)
+{
+    B2 *b = &j->b;
+    const int a = J2_SLOT(J2_A);
+    uint32_t last = UINT32_MAX;
+    for (uint32_t i = 0; i < j->return_count; i++)
+        if (j->returns[i][0] == j->w)
+            last = i;
+    if (last == UINT32_MAX || j->v[a].is_gone || j2_kind_of(j, a) != JS_TAG_INT) {
+        j2_leave(j);
+        return;
+    }
+    const B2V position = j2_bring(j, a)->payload;
+    j2_let_go(j, a);
+    for (uint32_t i = 0; i < last; i++) {
+        if (j->returns[i][0] != j->w)
+            continue;
+        if (!b2_is_constant(position))
+            j2_goto_if(j, B2_I32, B2_EQ, position, b2_constant(b, j->returns[i][2]), j->returns[i][1]);
+        else if (b2_value_of(b, position) == j->returns[i][2])
+            last = i;
+    }
+    j2_goto(j, j->returns[last][1]);
+}
+
 /// `[a, b] = list`: the next element and whether there was none, for a plain list that has one more.
 static void j2_next_of_pattern(J2 *j)
 {
@@ -2147,7 +2173,8 @@ static void j2_operation(J2 *j)
     case T2O_return_dup: j2_return(j, j2_copy(j, a), -1); break;
     case T2O_return_imm: j2_return(j, j2_number(j, J2_B, J2_A), -1); break;
     case T2O_return_undefined: j2_return(j, j2_number(j, JS_TAG_UNDEFINED, 0), -1); break;
-    case T2O_suspend: case T2O_leave: case T2O_ret: case T2O_raise: j2_leave(j); break;
+    case T2O_suspend: case T2O_leave: case T2O_raise: j2_leave(j); break;
+    case T2O_ret: j2_return_from_finally(j); break;
     case T2O_catch: j2_give(j, d, j2_number(j, JS_TAG_CATCH_OFFSET, J2_A)); break;
     case T2O_this: j2_give(j, d, j2_copy(j, j2_this(j))); break;
     case T2O_close_loc: j2_close_variable(j); break;
