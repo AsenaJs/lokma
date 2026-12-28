@@ -45713,6 +45713,11 @@ typedef enum BCTagEnum {
 
 #define BC_VERSION 36
 
+typedef struct {
+    JSAtom atom;
+    JSValue value;
+} BCHeldEntry;
+
 typedef struct BCWriterState {
     JSContext *ctx;
     DynBuf dbuf;
@@ -45735,7 +45740,34 @@ typedef struct BCWriterState {
     int sab_tab_size;
     /* list of referenced objects (used if allow_reference = true) */
     JSObjectList object_list;
+    /// What stands in the objects, maps and sets that are being written, all of it taken before the first of it is written: a getter deep in one
+    /// value can change the container that the value stands in.
+    BCHeldEntry *held;
+    int held_count;
+    int held_size;
 } BCWriterState;
+
+/// Takes over both references.
+static int bc_hold(BCWriterState *s, JSAtom atom, JSValue value)
+{
+    if (js_resize_array(s->ctx, (void **)&s->held, sizeof(s->held[0]), &s->held_size, s->held_count + 1)) {
+        JS_FreeAtom(s->ctx, atom);
+        JS_FreeValue(s->ctx, value);
+        return -1;
+    }
+    s->held[s->held_count].atom = atom;
+    s->held[s->held_count++].value = value;
+    return 0;
+}
+
+static void bc_drop_held(BCWriterState *s, int base)
+{
+    while (s->held_count > base) {
+        BCHeldEntry *entry = &s->held[--s->held_count];
+        JS_FreeAtom(s->ctx, entry->atom);
+        JS_FreeValue(s->ctx, entry->value);
+    }
+}
 
 #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
 static const char * const bc_tag_str[] = {
@@ -45840,7 +45872,7 @@ static int bc_atom_to_idx(BCWriterState *s, uint32_t *pres, JSAtom atom)
         goto fail;
 
     v = s->idx_to_atom_count++;
-    s->idx_to_atom[v] = atom + s->first_atom;
+    s->idx_to_atom[v] = JS_DupAtom(s->ctx, atom + s->first_atom);
     v += s->first_atom;
     s->atom_to_idx[atom] = v;
     *pres = v;
@@ -46222,38 +46254,31 @@ static int JS_WriteArray(BCWriterState *s, JSValueConst obj)
 static int JS_WriteObjectTag(BCWriterState *s, JSValueConst obj)
 {
     JSObject *p = JS_VALUE_GET_OBJ(obj);
-    uint32_t i, prop_count;
-    JSShape *sh;
+    JSShape *sh = p->shape;
     JSShapeProperty *pr;
-    int pass;
-    JSAtom atom;
+    int base = s->held_count, end, i;
 
     bc_put_u8(s, BC_TAG_OBJECT);
-    prop_count = 0;
-    sh = p->shape;
-    for(pass = 0; pass < 2; pass++) {
-        if (pass == 1)
-            bc_put_leb128(s, prop_count);
-        for(i = 0, pr = get_shape_prop(sh); i < sh->prop_count; i++, pr++) {
-            atom = pr->atom;
-            if (atom != JS_ATOM_NULL && (pr->flags & JS_PROP_ENUMERABLE)) {
-                if (pr->flags & JS_PROP_TMASK) {
-                    JS_ThrowTypeError(s->ctx, "only value properties are supported");
-                    goto fail;
-                }
-                if (pass == 0) {
-                    prop_count++;
-                } else {
-                    bc_put_atom(s, atom);
-                    if (JS_WriteObjectRec(s, p->prop[i].u.value))
-                        goto fail;
-                }
-            }
+    for(i = 0, pr = get_shape_prop(sh); i < sh->prop_count; i++, pr++) {
+        if (pr->atom == JS_ATOM_NULL || !(pr->flags & JS_PROP_ENUMERABLE))
+            continue;
+        if (pr->flags & JS_PROP_TMASK) {
+            JS_ThrowTypeError(s->ctx, "only value properties are supported");
+            return -1;
         }
+        if (bc_hold(s, JS_DupAtom(s->ctx, pr->atom), js_dup(p->prop[i].u.value)))
+            return -1;
     }
+    end = s->held_count;
+    bc_put_leb128(s, end - base);
+    for(i = base; i < end; i++) {
+        JSValue value = s->held[i].value;
+        bc_put_atom(s, s->held[i].atom);
+        if (JS_WriteObjectRec(s, value))
+            return -1;
+    }
+    bc_drop_held(s, base);
     return 0;
- fail:
-    return -1;
 }
 
 static int JS_WriteTypedArray(BCWriterState *s, JSValueConst obj)
@@ -46392,6 +46417,7 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                 } else {
                     if (js_object_list_add(s->ctx, &s->object_list, p))
                         goto fail;
+                    js_dup(obj);
                 }
             } else {
                 if (p->tmp_mark) {
@@ -46411,8 +46437,10 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                 ret = JS_WriteArrayBuffer(s, obj);
                 break;
             case JS_CLASS_SHARED_ARRAY_BUFFER:
-                if (!s->allow_sab)
+                if (!s->allow_sab) {
+                    p->tmp_mark = 0;
                     goto invalid_tag;
+                }
                 ret = JS_WriteSharedArrayBuffer(s, obj);
                 break;
             case JS_CLASS_REGEXP:
@@ -46533,6 +46561,21 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
     return -1;
 }
 
+static void bc_writer_free(BCWriterState *s)
+{
+    int i;
+
+    bc_drop_held(s, 0);
+    js_free(s->ctx, s->held);
+    for(i = 0; i < s->object_list.object_count; i++)
+        JS_FreeValue(s->ctx, JS_MKPTR(JS_TAG_OBJECT, s->object_list.object_tab[i].obj));
+    js_object_list_end(s->ctx, &s->object_list);
+    for(i = 0; i < s->idx_to_atom_count; i++)
+        JS_FreeAtom(s->ctx, s->idx_to_atom[i]);
+    js_free(s->ctx, s->atom_to_idx);
+    js_free(s->ctx, s->idx_to_atom);
+}
+
 uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
                          int flags, JSSABTab *psab_tab)
 {
@@ -46560,9 +46603,7 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
         goto fail;
     if (JS_WriteObjectAtoms(s))
         goto fail;
-    js_object_list_end(ctx, &s->object_list);
-    js_free(ctx, s->atom_to_idx);
-    js_free(ctx, s->idx_to_atom);
+    bc_writer_free(s);
     *psize = s->dbuf.size;
     if (psab_tab) {
         psab_tab->tab = s->sab_tab;
@@ -46576,9 +46617,7 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
     put_u32(&d->buf[1], h);
     return d->buf;
  fail:
-    js_object_list_end(ctx, &s->object_list);
-    js_free(ctx, s->atom_to_idx);
-    js_free(ctx, s->idx_to_atom);
+    bc_writer_free(s);
     dbuf_free(&s->dbuf);
     *psize = 0;
     if (psab_tab) {
@@ -46815,15 +46854,14 @@ static JSString *JS_ReadString(BCReaderState *s)
         JS_ThrowInternalError(s->ctx, "string too long");
         return NULL;
     }
-    p = js_alloc_string(s->ctx, len, is_wide_char);
-    if (!p) {
-        s->error_state = -1;
-        return NULL;
-    }
     size = (size_t)len << is_wide_char;
     if ((s->buf_end - s->ptr) < size) {
         bc_read_error_end(s);
-        js_free_string(s->ctx->rt, p);
+        return NULL;
+    }
+    p = js_alloc_string(s->ctx, len, is_wide_char);
+    if (!p) {
+        s->error_state = -1;
         return NULL;
     }
     memcpy(str8(p), s->ptr, size);
@@ -46927,6 +46965,10 @@ static JSValue JS_ReadBigInt(BCReaderState *s)
         bc_read_trace(s, "}\n");
         return __JS_NewShortBigInt(s->ctx, 0);
     }
+    if (len > s->buf_end - s->ptr) {
+        bc_read_error_end(s);
+        goto fail;
+    }
     p = js_bigint_new(s->ctx, (len - 1) / (JS_LIMB_BITS / 8) + 1);
     if (!p)
         goto fail;
@@ -46968,6 +47010,8 @@ static int BC_add_object_ref1(BCReaderState *s, JSObject *p)
                             &s->objects_size, s->objects_count + 1))
             return -1;
         s->objects[s->objects_count++] = p;
+        if (p)
+            js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
     }
     return 0;
 }
@@ -47531,7 +47575,7 @@ static JSValue JS_ReadTypedArray(BCReaderState *s)
     if (JS_IsException(obj))
         goto fail;
     if (s->allow_reference) {
-        s->objects[idx] = JS_VALUE_GET_OBJ(obj);
+        s->objects[idx] = JS_VALUE_GET_OBJ(js_dup(obj));
     }
     JS_FreeValue(ctx, array_buffer);
     return obj;
@@ -47833,6 +47877,10 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
                 obj = JS_AtomToValue(s->ctx, atom);
             } else {
                 JSAtomStruct *p = s->ctx->rt->atom_array[atom];
+                if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL && p->atom_type != JS_ATOM_TYPE_SYMBOL) {
+                    JS_FreeAtom(ctx, atom);
+                    goto invalid_tag;
+                }
                 obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
             }
         }
@@ -47885,6 +47933,8 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
     }
     if (bc_get_leb128(s, &s->idx_to_atom_count))
         return -1;
+    if (s->idx_to_atom_count > s->buf_end - s->ptr)
+        return bc_read_error_end(s);
     if (s->idx_to_atom_count > 1000*1000) {
         JS_ThrowInternalError(s->ctx, "unreasonable atom count: %u",
                               s->idx_to_atom_count);
@@ -47940,6 +47990,10 @@ static void bc_reader_free(BCReaderState *s)
             JS_FreeAtom(s->ctx, s->idx_to_atom[i]);
         }
         js_free(s->ctx, s->idx_to_atom);
+    }
+    for(i = 0; i < s->objects_count; i++) {
+        if (s->objects[i])
+            JS_FreeValue(s->ctx, JS_MKPTR(JS_TAG_OBJECT, s->objects[i]));
     }
     js_free(s->ctx, s->objects);
 }
@@ -62908,19 +62962,29 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
 {
     struct list_head *el;
     JSMapRecord *mr;
+    int base = s->held_count, end, i;
 
-    bc_put_leb128(s, map_state ? map_state->record_count : 0);
     if (map_state) {
         list_for_each(el, &map_state->records) {
             mr = list_entry(el, JSMapRecord, link);
-            if (JS_WriteObjectRec(s, mr->key))
+            if (mr->empty)
+                continue;
+            if (bc_hold(s, JS_ATOM_NULL, js_dup(mr->key)))
                 return -1;
             // mr->value is always JS_UNDEFINED for sets
             if (!(magic & MAGIC_SET))
-                if (JS_WriteObjectRec(s, mr->value))
+                if (bc_hold(s, JS_ATOM_NULL, js_dup(mr->value)))
                     return -1;
         }
     }
+    end = s->held_count;
+    bc_put_leb128(s, (end - base) / (magic & MAGIC_SET ? 1 : 2));
+    for(i = base; i < end; i++) {
+        JSValue value = s->held[i].value;
+        if (JS_WriteObjectRec(s, value))
+            return -1;
+    }
+    bc_drop_held(s, base);
 
     return 0;
 }
