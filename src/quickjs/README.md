@@ -186,7 +186,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
 - A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
-- There is no `WebAssembly`, so its attachments do not exist.
+- A `WebAssembly.Module` is the only object of WebAssembly that a clone takes: it goes as a `serializable::Class` with the shared module of the engine (`src/runtime/webcore/web_assembly.rs`), not into storage.
 
 ## `process.env`
 
@@ -347,7 +347,15 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
 ## WebAssembly
 
-`wasm/` is a part of the engine and knows nothing else: `engine/quickjs.c` includes it at its end if `LOKMA_WASM` is set. Without the flag the engine is what it was, byte for byte. The build does not set it yet.
+`wasm/` is a part of the engine and knows nothing else: `engine/quickjs.c` includes it at its end if `LOKMA_WASM` is set. Without the flag the engine is what it was, byte for byte. Lokma's build sets it.
+
+**What Lokma adds** (`glue/webassembly.c`, `webassembly.h`):
+
+- The global of a realm is Lokma's own lazy property (`lk_wasm_define` in `glue/vm.c`), not the engine's: `lokma.c` sets `LOKMA_WASM_HOSTED`, so `JS_NewContext` adds none and the engine's autoinit table holds no reference to `wasm/`. A program that never names `WebAssembly` keeps none of its code: `--trim`, `--sealed` and `LOKMA_CUT` leave it out. Everything that would keep it, streaming and clones of a module among it, is reached only from the object that this property makes.
+- `compileStreaming` and `instantiateStreaming`: Bun's check of the `Response` (`src/runtime/webcore/wasm_streaming.rs`) and its built-in `consumeStream`.
+- `%AbstractModuleSource%` above `WebAssembly.Module`, and the module of a `.wasm` file for `import source`: an entry of the module loader of its own that fetches and never runs (`is_source` in `glue/module.c`).
+- A structured clone takes a `Module` (`Lokma__shareWasmModule`) and refuses a `Memory`, `Instance`, `Table` and `Global`, and the transfer of a memory's buffer, as Bun does.
+- Bun copies what it borrows of a memory and writes back through the `Memory` after a `grow()` (`JSC__JSValue__isNonSharedWasmMemory`, `findWasmMemory`), as with JavaScriptCore.
 
 | File in `wasm/` | Content |
 |---|---|
@@ -356,9 +364,12 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 | `wasm_ops.h`, `wasm_list.h` | The operations, written once, and their list |
 | `wasm_vector.h`, `wasm_vector_ops.h`, `wasm_vector_list.h` | The same for vectors of 128 bits, said with the vectors of clang |
 | `wasm_run.h` | Runs them: pieces of the C stack, calls in and out, traps, references, memory and tables that grow |
+| `wasm_pages.h` | Where the bytes of a linear memory are: a block of the allocator, a reservation of addresses that grows in place, or a mapping that moves |
 | `wasm_js.h` | What a script sees, and what the host can call (`JS_CompileWasmModule`, `JS_ShareWasmModule`, `JS_NewWasmModule`) |
 
 **The code.** An operation is one word of 64 bits: its number and three places in the frame, or one place and a number of 32 bits. `local.get` and constants are no operations of their own, and a comparison with the jump behind it is one. A slot has 64 bits and no tag; the upper half of an `i32` is always 0, and memory accesses rely on that. A vector has two slots side by side, so the slots of a function are counted by the width of its values (`wasm_width`).
+
+**A memory stays in place while that costs nobody else anything** (`wasm_pages.h`). One that can grow begins with a reservation of addresses, within a share of its runtime (`JS_SetWasmReservationLimit`) and a bound of the process; where there is none, or it is used up, the memory moves. So an address that `bun:ffi` or an addon took can be stale after a later `grow()`, as in the stock `bun` after its first eight or so memories. `tests/wasm.c` asks the system to refuse, through macros over `mmap`, `mprotect`, `mremap` and `getrlimit`.
 
 **What holds what.** An instance belongs to an object that no script sees (`JS_CLASS_WASM_STORE`). Function objects and entries of tables hold it. They find it through a `WasmFunc` that lies inside of the instance, so they also count `uses`: a collection may finalize them in any order. A slot counts nothing. What an `externref` in a slot names lies in a list of the runtime until the outermost call returns, and is looked for in the slots when the list has grown (`wasm_sweep`).
 
@@ -610,7 +621,10 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0440-names-and-copies-in-one-walk.patch` | `Object.keys`, `values` and `entries` of a plain object are made in one walk over its layout (`js_list_plain_object`), into the memory that becomes the list. Names that are numbers are collected on the way and put in front in their order; if values are asked for, an object with a getter goes the usual way. A spread or `Object.assign` into an empty object asks each name and the prototypes only the first time for a layout: the table of remembered places in `jit/t2_run.h` keeps the answer until a prototype changes. Test: `engine.c` |
 | `0450-webassembly.patch` | The places where `wasm/` hangs in the engine: its classes, its state in the runtime, the global `WebAssembly`, which is made when a script asks for it, and `transfer()`, which refuses the buffer of a memory. Without `LOKMA_WASM` they compile to nothing. Test: `wasm.c` |
 | `0451-strings-as-constants.patch` | `JS_CompileWasmModule2` in the header: a module is compiled with `importedStringConstants`, as the modules that a bundler writes. Test: `wasm.c` |
+| `0460-webassembly-that-the-host-makes.patch` | With `LOKMA_WASM_HOSTED` the host makes the global: `JS_NewContext` adds none, the autoinit table holds no reference to `wasm/`, and the error constructor, which every program has, reaches it through a pointer that the host sets when it makes the first `WebAssembly`. Test: `webassembly.c` |
+| `0461-wasm-reservation-limit.patch` | `JS_SetWasmReservationLimit()`: how many addresses the memories of a runtime may reserve (`wasm/wasm_pages.h`), for a host of many tenants. Test: `wasm.c` |
 | `0312-layouts-that-share-a-place.patch` | A layout is kept when it is made for the second time, and its hash stands in a small table until then. Two steps of one class in one place pushed each other out at every birth, for ever, in 6 % of all starts of a class with 11 properties and 26 % with 24. The places lie in pairs now, and a coin decides who takes the second one: any number of steps gets through, eight of them in some 40 births. And a layout with a name that no other object has is not kept any more: the hash knows a name by its number, which the next new name gets, so four of five such layouts were kept and pushed out the useful ones. Test: `engine.c` |
 | `0452-jit-region-of-its-runtime.patch` | The memory of the machine code belongs to the runtime and not to the thread: a runtime that had moved freed code in the region of the other thread, which unmapped code in use (`tests/jit_threads.c`). A host sets the size of the region (`JS_SetJITCodeSize`) and the addresses that all runtimes together reserve (`JS_SetJITProcessLimit`) |
 | `0453-jit-two-addresses.patch` | `JS_UseTwoJITAddresses()`: a host whose forked children run no script gets one address to run machine code and another to write it, so that a new function changes no right and stops no other thread |
 | `0470-second-compiler.patch` | Where the second compiler (`jit2/`) touches the engine: what it keeps for a runtime and a realm, and the frame that goes on in the code of a loop. Its tests are `tests/jit/second.js`, `tests/jit/interrupted.js` and `JIT2=1 tests/run.sh` |
+| `0456-writer-holds-what-it-walks.patch` | `JS_WriteObject` takes the values of an object, a `Map` or a `Set` before it writes the first of them, and holds every object and atom that it has named until it is done: a getter in an array deep inside could free what it was walking, or give its address or number to a new one. Records that a live iterator had left behind are no longer written. The reader holds what a later back-reference can name, and looks at the length of a text before it asks for its memory. Test: `serialize.c` |

@@ -105,10 +105,17 @@ static void wasm_charge(JSContext *ctx, uint64_t size, uint32_t per)
 #define WASM_ENTRIES 128
 #define WASM_STEPS 8
 
+static WasmState *wasm_state(JSRuntime *rt);
+
+#include "wasm_pages.h"
+
 static WasmState *wasm_state(JSRuntime *rt)
 {
-    if (!rt->wasm)
+    if (!rt->wasm) {
         rt->wasm = js_mallocz_rt(rt, sizeof(*rt->wasm));
+        if (rt->wasm)
+            rt->wasm->reservation_limit = WASM_RUNTIME_BYTES;
+    }
     return rt->wasm;
 }
 
@@ -542,16 +549,17 @@ static void wasm_drop_func(JSRuntime *rt, WasmFunc *func)
 static void wasm_release_memory(JSRuntime *rt, WasmMemory *memory, bool owns)
 {
     if (owns && --memory->owners == 0) {
-        js_free_rt(rt, memory->data);
+        wasm_free_bytes(rt, memory->data, memory->room, memory->size, memory->kind);
         memory->data = wasm_nothing;
         memory->room = 0;
+        memory->kind = WASM_IN_BLOCK;
     }
     if (--memory->uses == 0)
         js_free_rt(rt, memory);
 }
 
-/// A buffer lets go of its bytes, at once or, if native code has them, when the host says so. They are those of the memory, or a block that the
-/// memory has left behind when it grew.
+/// A buffer lets go of its bytes, at once or, if native code has them, when the host says so. They are those of the memory, or bytes that the memory
+/// has moved away from.
 static void *wasm_free_buffer(JSRuntime *rt, void *opaque, void *data, size_t size)
 {
     WasmMemory *memory = opaque;
@@ -559,89 +567,65 @@ static void *wasm_free_buffer(JSRuntime *rt, void *opaque, void *data, size_t si
     if (size)
         return NULL;
     if (data != wasm_nothing && data != memory->data)
-        js_free_rt(rt, data);
+        wasm_free_left(rt, memory, data);
     wasm_release_memory(rt, memory, data != wasm_nothing && data == memory->data);
     return NULL;
 }
 
-/// A block that native code uses, behind a buffer of which nobody but the engine knows. It lives as long as the buffer.
-typedef struct WasmLeftBlock {
+/// Bytes that native code uses, behind a buffer that growing has detached. They stay as long as the buffer.
+typedef struct WasmHeldBytes {
     WasmMemory *memory;
     void *data;
-} WasmLeftBlock;
+} WasmHeldBytes;
 
-static void *wasm_free_left_block(JSRuntime *rt, void *opaque, void *data, size_t size)
+static void *wasm_free_held_bytes(JSRuntime *rt, void *opaque, void *data, size_t size)
 {
-    WasmLeftBlock *block = opaque;
+    WasmHeldBytes *held = opaque;
 
     if (!size) {
-        wasm_free_buffer(rt, block->memory, block->data, 0);
-        js_free_rt(rt, block);
+        wasm_free_buffer(rt, held->memory, held->data, 0);
+        js_free_rt(rt, held);
     }
     return NULL;
 }
 
-/// Makes the memory larger by `pages` and gives the old number of pages, or -1. The ArrayBuffer over it is detached. If native code uses its bytes,
-/// the memory goes on in another block.
+/// Makes the memory larger by `pages` and gives the old number of pages, or -1. The ArrayBuffer over it is detached. If native code holds on to its
+/// bytes and they cannot stay where they are, the memory goes on in a copy.
 static int64_t wasm_grow_memory(JSContext *ctx, WasmMemory *memory, uint64_t pages)
 {
     JSRuntime *rt = ctx->rt;
     uint64_t old = memory->size / WASM_PAGE, most = memory->has_maximum ? min_uint32(memory->maximum, WASM_MOST_PAGES) : WASM_MOST_PAGES;
     JSArrayBuffer *shown = JS_IsObject(memory->buffer) ? JS_VALUE_GET_OBJ(memory->buffer)->u.array_buffer : NULL;
-    bool leaves = shown && !shown->detached && shown->pin_count > 0 && memory->room > 0;
-    WasmLeftBlock *block = NULL;
-    size_t size, room;
-    uint8_t *data;
+    bool follows = shown && !shown->detached && shown->pin_count == 0;
+    WasmHeldBytes *held = NULL;
+    size_t size;
 
     if (pages > most || old + pages > most)
         return -1;
-    if (leaves && shown->realloc_func == wasm_free_buffer) {
-        block = js_malloc_rt(rt, sizeof(*block));
-        if (!block)
+    if (shown && !shown->detached && shown->pin_count > 0 && shown->realloc_func == wasm_free_buffer && memory->room > 0) {
+        held = js_malloc_rt(rt, sizeof(*held));
+        if (!held)
             return -1;
-        *block = (WasmLeftBlock){ .memory = memory, .data = memory->data };
+        *held = (WasmHeldBytes){ .memory = memory, .data = memory->data };
     }
     size = (old + pages) * WASM_PAGE;
-    if (leaves || size > memory->room) {
-        room = size;
-        if (memory->has_grown && size >= 1 << 20)
-            room = min_int64(size + size / 4 / WASM_PAGE * WASM_PAGE, most * WASM_PAGE);
-        for (;;) {
-            data = memory->room && !leaves ? js_realloc_rt(rt, memory->data, room) : js_calloc_rt(rt, 1, room);
-            if (data || room == size)
-                break;
-            room = size;
-        }
-        if (!data) {
-            js_free_rt(rt, block);
-            return -1;
-        }
-        if (leaves) {
-            memcpy(data, memory->data, memory->size);
-            memory->owners--;
-        } else if (memory->room) {
-            memset(data + memory->size, 0, size - memory->size);
-            if (shown && !shown->detached)
-                shown->data = data;
-        } else {
-            memory->owners = 1;
-        }
-        memory->data = data;
-        memory->room = room;
-    } else if (pages) {
-        memset(memory->data + memory->size, 0, size - memory->size);
+    if (!wasm_make_room(rt, memory, size, most * WASM_PAGE, memory->room ? memory->owners - 1 - follows : 0)) {
+        js_free_rt(rt, held);
+        return -1;
     }
     memory->size = size;
     memory->has_grown |= pages != 0;
     if (shown) {
         JSValue buffer = memory->buffer;
         memory->buffer = JS_UNDEFINED;
-        if (block)
+        if (follows && shown->data != wasm_nothing)
+            shown->data = memory->data;
+        if (held)
             shown->realloc_func = NULL;
         JS_DetachArrayBuffer(ctx, buffer);
-        if (block) {
-            shown->realloc_func = wasm_free_left_block;
-            shown->opaque = block;
+        if (held) {
+            shown->realloc_func = wasm_free_held_bytes;
+            shown->opaque = held;
         }
         JS_FreeValue(ctx, buffer);
     }

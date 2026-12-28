@@ -440,6 +440,8 @@ static void calls_prepare_stack_trace_when_the_stack_is_read(void)
     IS("prepared((e, s) => [s[1].isNative(), s[1].getFunctionName(), s[1].getLineNumber(), s[1].getFileName()].join(), () => [1].map(() => new Error('x'))[0])", "true,map,1,[unknown]");
     IS("prepared((e, s) => typeof s[0].getFunction() + typeof s[1].getFunction(), function sloppy() { return new Error('x') })", "functionfunction");
     IS("prepared((e, s) => typeof s[0].getFunction() + typeof s[1].getFunction(), function strict() { 'use strict'; return new Error('x') })", "undefinedundefined");
+    IS("prepared((e, s) => typeof s[0].getFunction(), function makes() { let made; (function* body() { made = new Error('x') })().next(); return made })", "undefined");
+    IS("prepared((e, s) => typeof s[0].getFunction(), function makes() { let made; (async function body() { made = new Error('x') })(); return made })", "undefined");
     IS("String(prepared(() => null))", "undefined");
     IS("prepared((e, s) => 'P' + head(new Error('in')))", "PError: in");
     IS("(() => { const e = new Error('x'); Error.prepareStackTrace = () => { throw new RangeError('in') }; try { e.stack } catch (t) { return t.name + head(e) } finally { Error.prepareStackTrace = undefined } })()", "RangeErrorError: x");

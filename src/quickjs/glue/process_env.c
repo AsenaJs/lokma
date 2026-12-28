@@ -761,8 +761,9 @@ static JSValue process_env_create(JSContext *ctx, SharedEnvStore *store)
     ProcessEnv *env = js_mallocz(realm, sizeof(*env));
     if (!env)
         return JS_EXCEPTION;
+    JSClassID class_id = process_env_class(realm);
     env->values = JS_NewObjectProto(realm, JS_NULL);
-    JSValue object = JS_IsException(env->values) ? JS_EXCEPTION : JS_NewObjectProtoClass(realm, realm->class_proto[JS_CLASS_OBJECT], process_env_class(realm));
+    JSValue object = JS_IsException(env->values) ? JS_EXCEPTION : JS_NewObjectProtoClass(realm, realm->class_proto[JS_CLASS_OBJECT], class_id);
     if (JS_IsException(object)) {
         JS_FreeValue(realm, env->values);
         js_free(realm, env);

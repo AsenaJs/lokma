@@ -143,7 +143,7 @@ V8_EXPORT bool _ZNK2v811ArrayBuffer11WasDetachedEv(V8Local this)
 /// `v8::ArrayBuffer::IsDetachable() const`.
 V8_EXPORT bool _ZNK2v811ArrayBuffer12IsDetachableEv(V8Local this)
 {
-    return v8_is_class(this, JS_CLASS_ARRAY_BUFFER);
+    return v8_is_class(this, JS_CLASS_ARRAY_BUFFER) && !napi_array_buffer_of(v8_get(this))->wasm_memory;
 }
 
 /// Moves the bytes of a buffer that a store keeps to a new one, which takes over the memory and whoever frees it, and
@@ -153,7 +153,7 @@ static void v8_store_move(const V8Isolate *isolate, JSContext *ctx, JSValueConst
 {
     JSArrayBuffer *from = napi_array_buffer_of(buffer);
     JSProperty *property;
-    if (!from || from->detached || from->shared || from->immutable
+    if (!from || from->detached || from->shared || from->immutable || from->wasm_memory
         || !find_own_property(&property, JS_VALUE_GET_OBJ(buffer), isolate->store_key))
         return;
     V8_UNGATED(ctx);
@@ -177,6 +177,9 @@ V8_EXPORT V8MaybeBool _ZN2v811ArrayBuffer6DetachENS_5LocalINS_5ValueEEE(V8Local 
 {
     const V8Isolate *isolate = v8_current();
     JSContext *ctx = v8_realm(isolate);
+    const JSArrayBuffer *bytes = napi_array_buffer_of(v8_get(this));
+    if (bytes && bytes->wasm_memory)
+        return (V8MaybeBool){ true, false };
     v8_store_move(isolate, ctx, v8_get(this));
     JS_DetachArrayBuffer(ctx, v8_get(this));
     return (V8MaybeBool){ true, true };

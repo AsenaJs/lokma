@@ -254,6 +254,9 @@ pub(crate) mod encoding;
 #[path = "webcore/wasm_streaming.rs"]
 pub(crate) mod wasm_streaming;
 
+#[path = "webcore/web_assembly.rs"]
+pub(crate) mod web_assembly;
+
 #[path = "webcore/TextDecoder.rs"]
 pub(crate) mod text_decoder;
 pub(crate) use text_decoder::TextDecoder;
