@@ -75,6 +75,7 @@ static void streaming(void)
     CHECK(settles("WebAssembly.compileStreaming('text')", "error instanceof TypeError && error.message === 'not a Response'"));
     CHECK(settles("WebAssembly.compileStreaming(Promise.reject(new Error('gone')))", "error.message === 'gone'"));
     CHECK(settles("WebAssembly.compileStreaming(new Uint8Array(4))", "error instanceof WebAssembly.CompileError"));
+    CHECK(settles("WebAssembly.compileStreaming({ chunks: [new Uint8Array(4)] })", "error instanceof WebAssembly.CompileError && !error.message.includes('evaluating')"));
     CHECK(settles("WebAssembly.instantiateStreaming(bytes, 1)", "error instanceof TypeError && error.message.startsWith('second argument to WebAssembly.instantiateStreaming must be undefined or an Object')"));
 }
 

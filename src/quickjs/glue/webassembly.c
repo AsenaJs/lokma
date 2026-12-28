@@ -1,6 +1,5 @@
 #include "../webassembly.h"
 #include "../builtins.h"
-#include <stdatomic.h>
 
 /// What the engine's `WebAssembly` lacks of Bun's: `compileStreaming` and `instantiateStreaming`, `%AbstractModuleSource%`
 /// above `WebAssembly.Module`, the module of a `.wasm` file for `import source`, and a module that a structured clone
@@ -40,7 +39,8 @@ void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssembly
 }
 
 /// The module of a `WebAssembly.Module` leaves its realm with these. They are set when a realm makes its `WebAssembly`,
-/// and whoever has no module to share never calls them: that keeps the engine's code out of a program without one.
+/// and whoever has no module to share never calls them: that keeps the engine's code out of a program without one. The
+/// pointer is volatile, so that the compiler does not turn a call through it into one of the only table there is.
 typedef struct WebAssemblySharing {
     JSWasmModule *(*share)(JSContext *ctx, JSValueConst module);
     JSValue (*receive)(JSContext *ctx, JSWasmModule *module);
@@ -48,7 +48,7 @@ typedef struct WebAssemblySharing {
 } WebAssemblySharing;
 
 static const WebAssemblySharing web_assembly_sharing = { JS_ShareWasmModule, JS_NewWasmModule, JS_FreeWasmModule };
-static _Atomic(const WebAssemblySharing *) web_assembly_shares;
+static const WebAssemblySharing *volatile web_assembly_shares;
 
 bool Lokma__isWasmModule(LkValue value)
 {
@@ -58,7 +58,7 @@ bool Lokma__isWasmModule(LkValue value)
 /// NULL if `value` is no module or there is no memory.
 JSWasmModule *Lokma__shareWasmModule(LkValue value)
 {
-    const WebAssemblySharing *sharing = atomic_load(&web_assembly_shares);
+    const WebAssemblySharing *sharing = web_assembly_shares;
     if (!sharing || !Lokma__isWasmModule(value))
         return NULL;
     JSContext *ctx = list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link);
@@ -70,14 +70,14 @@ JSWasmModule *Lokma__shareWasmModule(LkValue value)
 
 LkValue Lokma__receiveWasmModule(JSContext *ctx, JSWasmModule *module)
 {
-    const WebAssemblySharing *sharing = atomic_load(&web_assembly_shares);
+    const WebAssemblySharing *sharing = web_assembly_shares;
     JSValue object = sharing->receive(ctx, module);
     return JS_IsException(object) ? LK_EMPTY : lk_own(ctx, object);
 }
 
 void Lokma__releaseWasmModule(JSWasmModule *module)
 {
-    atomic_load(&web_assembly_shares)->release(module);
+    web_assembly_shares->release(module);
 }
 
 /// Rejects with the pending exception. What no script may catch stays pending.
@@ -160,6 +160,13 @@ static JSValue web_assembly_fail(JSContext *ctx, JSValueConst this_value, int ar
     return JS_Call(ctx, state[WEB_ASSEMBLY_REJECT], JS_UNDEFINED, 1, argv);
 }
 
+/// `finalize` of a stream is called from `consumeStream`, and a job has no script under it, so that a `CompileError` does
+/// not name a place in that function. Its arguments are the state, with the bytes in the place of the chunks.
+static JSValue web_assembly_finish_job(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    return web_assembly_finish(ctx, argv, js_dup(argv[WEB_ASSEMBLY_CHUNKS]));
+}
+
 static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *state)
 {
     JSObject *chunks = JS_VALUE_GET_OBJ(state[WEB_ASSEMBLY_CHUNKS]);
@@ -179,7 +186,14 @@ static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, in
     }
     JSValue buffer = JS_NewArrayBufferCopy(ctx, joined, total);
     js_free(ctx, joined);
-    return web_assembly_finish(ctx, state, buffer);
+    if (JS_IsException(buffer))
+        return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
+    JSValueConst arguments[WEB_ASSEMBLY_STATE_COUNT] = {
+        state[WEB_ASSEMBLY_RESOLVE], state[WEB_ASSEMBLY_REJECT], state[WEB_ASSEMBLY_IMPORTS], state[WEB_ASSEMBLY_ORIGINAL], buffer,
+    };
+    int status = JS_EnqueueJob(ctx, web_assembly_finish_job, countof(arguments), arguments);
+    JS_FreeValue(ctx, buffer);
+    return status < 0 ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
 /// Reads a body that has not arrived as a whole.
@@ -304,7 +318,7 @@ static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, c
 
 LkValue lk_web_assembly_create(JSContext *ctx)
 {
-    atomic_store(&web_assembly_shares, &web_assembly_sharing);
+    web_assembly_shares = &web_assembly_sharing;
 #ifdef LOKMA_WASM_HOSTED
     ctx->rt->load_wasm = js_load_wasm;
 #endif
