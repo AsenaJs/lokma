@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index 5f3c199d3ca..64cd1030576 100644
+index c7ceae94857..f17f5282740 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -375,6 +375,9 @@ static void t2_read_switches(void);
+@@ -389,6 +389,9 @@ static void t2_read_switches(void);
  struct JSStackFrame;
  static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
  static void t2_forget(JSRuntime *rt, bool only_prototypes);
@@ -12,7 +12,7 @@ index 5f3c199d3ca..64cd1030576 100644
  static int js_make_all_bound(JSContext *ctx, JSObject *f);
  #define JS_MOST_BOUND_WALKS 3
  #define JS_MOST_BOUND_ASKED 4
-@@ -543,6 +546,13 @@ struct JSRuntime {
+@@ -566,6 +569,13 @@ struct JSRuntime {
      struct list_head t2_codes;
      uint32_t t2_misses;
      bool t2_uses_prototypes;
@@ -26,7 +26,7 @@ index 5f3c199d3ca..64cd1030576 100644
      /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
      bool t2_hides;
      uint8_t t2_hides_lost;
-@@ -2972,6 +2982,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+@@ -3012,6 +3022,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
  #endif
      init_list_head(&rt->job_list);
      init_list_head(&rt->t2_codes);
@@ -34,7 +34,7 @@ index 5f3c199d3ca..64cd1030576 100644
      t2_read_switches();
      rt->run_kind = t2_run_kind;
      rt->async_context = JS_UNDEFINED;
-@@ -3595,6 +3606,7 @@ void JS_FreeRuntime(JSRuntime *rt)
+@@ -3635,6 +3646,7 @@ void JS_FreeRuntime(JSRuntime *rt)
          }
      }
      js_free_rt(rt, rt->class_array);
@@ -42,7 +42,7 @@ index 5f3c199d3ca..64cd1030576 100644
  
  #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
      /* only the atoms defined in JS_InitAtoms() should be left */
-@@ -4082,6 +4094,21 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size)
+@@ -4128,6 +4140,21 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size)
      update_stack_limit(rt);
  }
  
@@ -64,7 +64,7 @@ index 5f3c199d3ca..64cd1030576 100644
  void JS_UpdateStackTop(JSRuntime *rt)
  {
      rt->stack_top = js_get_stack_pointer();
-@@ -21318,6 +21345,7 @@ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_argu
+@@ -21367,6 +21394,7 @@ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_argu
  static const uint32_t t2_calls_before = 0;
  static void t2_read_switches(void) {}
  static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
@@ -73,7 +73,7 @@ index 5f3c199d3ca..64cd1030576 100644
  static void t2_let_go(JSRuntime *rt, JSObject *p) {}
  static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
 diff --git a/quickjs.h b/quickjs.h
-index 4c80c7492ea..67dda239c80 100644
+index 89ff8ed8977..e987c46d03f 100644
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -553,6 +553,14 @@ JS_EXTERN void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);

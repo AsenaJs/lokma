@@ -189,6 +189,13 @@ static void a_host_says_how_much_code_a_runtime_holds(void)
     CHECK(is_true_in(&small, "right(0, 400)"));
     size_t held = JS_GetJITReservedBytes() - before;
     CHECK(held > (256 << 10) && held <= (384 << 10));
+    CHECK(t2_is_on(small.rt));
+    JS_SetJITCodeSize(small.rt, 0);
+    CHECK(!t2_is_on(small.rt));
+    JS_SetJITCodeSize(small.rt, 1);
+    small.rt->t2_native_off = true;
+    CHECK(!t2_is_on(small.rt));
+    small.rt->t2_native_off = false;
     CHECK(runs(&small, "drop(0, 400); make(400, 400)"));
     JS_RunGC(small.rt);
     CHECK(is_true_in(&small, "right(400, 400)"));
@@ -234,7 +241,40 @@ static void a_runtime_over_the_limit_stays_with_the_interpreter(void)
     CHECK(JS_GetJITReservedBytes() == before);
 }
 
+static int calls_answer(const Guest *guest, JSValueConst function, int times)
+{
+    JSValue one = JS_NewInt32(guest->ctx, 1);
+    int right = 0;
+    for (int i = 0; i < times; i++) {
+        JSValue answer = JS_Call(guest->ctx, function, JS_UNDEFINED, 1, vc(&one));
+        right += JS_VALUE_GET_TAG(answer) == JS_TAG_INT && JS_VALUE_GET_INT(answer) == 2;
+        JS_FreeValue(guest->ctx, answer);
+    }
+    return right;
+}
+
+static void a_function_that_the_limit_refused_is_asked_again(void)
+{
+    static const char source[] = "n => n + 1";
+    size_t before = JS_GetJITReservedBytes();
+    JS_SetJITProcessLimit(before);
+    Guest guest = born();
+    JS_SetJITCodeSize(guest.rt, 1);
+    JSValue function = JS_Eval(guest.ctx, source, strlen(source), "later.js", JS_EVAL_TYPE_GLOBAL);
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
+    CHECK(calls_answer(&guest, function, 200) == 200);
+    CHECK(!b->t2 && JS_GetJITReservedBytes() == before);
+    JS_SetJITProcessLimit(SIZE_MAX);
+    CHECK(calls_answer(&guest, function, 200) == 200);
+    CHECK(b->t2 && JS_GetJITReservedBytes() > before);
+    CHECK(calls_answer(&guest, function, 10) == 10);
+    JS_FreeValue(guest.ctx, function);
+    ends(&guest);
+    CHECK(JS_GetJITReservedBytes() == before);
+}
+
 RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other },
           { "a host says how much code a runtime holds", a_host_says_how_much_code_a_runtime_holds },
-          { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter })
+          { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter },
+          { "a function that the limit refused is asked again", a_function_that_the_limit_refused_is_asked_again })
