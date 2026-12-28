@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static HAS_ICU: AtomicBool = AtomicBool::new(false);
+pub(super) use bun_icu::has_icu;
 
 /// The languages of which a part was found to be missing. ICU remembers what it could not load and answers from the root
 /// the next time, so nothing asks it again.
@@ -27,27 +27,11 @@ thread_local! {
     static LEFT_OUT: Cell<Option<Vec<u8>>> = const { Cell::new(None) };
 }
 
-/// Says that ICU is there. A cut leaves this function out together with ICU, and what stands in its place does nothing
-/// (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
-#[unsafe(no_mangle)]
-#[inline(never)]
-extern "C" fn lokma_icu_use() {
-    HAS_ICU.store(true, Ordering::Relaxed);
-}
-
 /// Everything that calls ICU goes through here, once [`has_icu`] has said that it is there. A cut leaves this function out by its name
 /// (`src/lokma/cut/conditions.txt`), and with it what only it refers to.
 #[inline(never)]
 pub(super) fn with_icu<T>(f: impl FnOnce() -> T) -> T {
     removable_body!(IntlLanguages, Abort, { f() })
-}
-
-pub(super) fn has_icu() -> bool {
-    if is_removed(Feature::IntlLanguages) {
-        return false;
-    }
-    lokma_icu_use();
-    HAS_ICU.load(Ordering::Relaxed)
 }
 
 /// Whether files can replace the data of ICU, also those of English. Without ICU nothing reads them.

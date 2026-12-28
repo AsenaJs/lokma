@@ -147,6 +147,7 @@ pub(crate) fn module_to_fork_in_executable(
     let can_run_script_on_disk = program_file.is_some()
         || (graph.compiled_program.is_none()
             && !is_removed(Feature::Tools)
+            && !crate::cli::lokma_start::runs_only_compiled_code()
             && !cfg!(bun_locked_environment));
     let mut is_on_disk = false;
     let module = bun_jsc::web_worker::find_module_in_executable(vm, &as_relative_specifier(path))
@@ -200,16 +201,14 @@ pub(crate) fn module_to_fork_in_executable(
     if program_file.is_some() && !is_bun {
         return None;
     }
-    // `__filename` of a bundle is the path that the file had at the build, and the file may still lie there:
-    // `fork(__filename)` starts the program again.
-    if graph.compiled_program.is_none()
-        && from_directory_of_child.is_none()
-        && bun_paths::is_absolute(path)
-        && !crate::cli::lokma_start::runs_only_compiled_code()
-    {
-        return None;
-    }
-    Some(FILE_AS_BUN)
+    crate::cli::lokma_start::fork_of_unfound_path(
+        graph,
+        path,
+        given_path,
+        from_directory_of_child.is_none() && bun_paths::is_absolute(path),
+        can_run_script_on_disk,
+        is_bun,
+    )
 }
 
 /// `extractedSplitNewLines` for ASCII/Latin1 strings.

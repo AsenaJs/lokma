@@ -118,16 +118,27 @@ fn flags_of_aot(aot: &AotOptions) -> StandaloneFlags {
     flags
 }
 
-/// For a `Bun.build` that asked for `aot`, the files that it was read from: its executable must not replace one of them.
-/// The thread of the bundler notes them, and they are compared once the path of the executable is known. `None` for every
-/// other build.
-pub(crate) type OwnFiles = Option<OnceLock<Vec<Box<[u8]>>>>;
+/// For a `Bun.build` with `compile`, what the thread of the bundler notes for the thread that writes the executable. `None`
+/// for every other build.
+pub(crate) type OwnFiles = Option<FilesOfBuild>;
+
+/// What the files of one build are.
+pub(crate) struct FilesOfBuild {
+    is_aot: bool,
+    /// For `aot`, the files that the build was read from: its executable must not replace one of them.
+    read: OnceLock<Vec<Box<[u8]>>>,
+    /// The files that use their own `__filename`.
+    own_sources: OnceLock<Vec<Box<[u8]>>>,
+}
 
 /// Notes the files of the build of `bundle`, if it keeps them.
 pub(crate) fn note_own_files(config: &Config, bundle: &BundleV2<'_>) {
     let compile = config.compile.as_ref();
     if let Some(files) = compile.and_then(|compile| compile.own_files.as_ref()) {
-        let _ = files.set(bun_bundler::lokma_keeps::files_of(bundle));
+        let _ = files.own_sources.set(bun_bundler::lokma_own_sources::take());
+        if files.is_aot {
+            let _ = files.read.set(bun_bundler::lokma_keeps::files_of(bundle));
+        }
     }
 }
 
@@ -139,7 +150,10 @@ pub(crate) fn refusal_to_replace(
     output_files: &[OutputFile],
 ) -> Option<CompileResult> {
     let compile = config.compile.as_ref()?;
-    let read = compile.own_files.as_ref()?.get()?;
+    let files = compile.own_files.as_ref()?;
+    let own_sources = files.own_sources.get().cloned().unwrap_or_default();
+    bun_bundler::lokma_own_sources::hand_on(own_sources);
+    let read = files.read.get()?;
     let entry_points = output_files
         .iter()
         .filter(|file| file.output_kind == options::OutputKind::EntryPoint);
@@ -236,6 +250,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
         bun_bundler::lokma_keeps::keep_sources();
+        bun_bundler::lokma_keeps::tell_forks();
     }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),
@@ -373,7 +388,11 @@ pub(crate) fn apply_api_defaults(
     let Some(compile) = compile else {
         return Ok(());
     };
-    compile.own_files = compile.aot.is_some().then(OnceLock::new);
+    compile.own_files = Some(FilesOfBuild {
+        is_aot: compile.aot.is_some(),
+        read: OnceLock::new(),
+        own_sources: OnceLock::new(),
+    });
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
         if bytecode {
             return Err(OptionError::Bytecode);

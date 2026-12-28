@@ -89,7 +89,7 @@ pub fn plural_categories(id: u32, is_ordinal: bool) -> Result<Vec<String>, Faile
     })
 }
 
-/// The list as one text, and where each element that is not empty starts in it. `kind` is `conjunction`,
+/// The list as one text, and where each element that is not empty starts and ends in it, in the order of the text. `kind` is `conjunction`,
 /// `disjunction` or `unit` as 0 to 2, `width` is `long`, `short` or `narrow`.
 pub fn list(id: u32, kind: u8, width: u8, elements: &[&[u16]]) -> Result<(Vec<u16>, Vec<u32>), Failed> {
     const STYLES: [[&[u8]; 3]; 3] = [
@@ -114,6 +114,7 @@ pub fn list(id: u32, kind: u8, width: u8, elements: &[&[u16]]) -> Result<(Vec<u1
         position.constrain_category(UFIELD_CATEGORY_LIST);
         while formatted.next_position(&mut position) {
             try_push(&mut starts, position.start() as u32)?;
+            try_push(&mut starts, position.limit() as u32)?;
         }
         Ok((try_to_vec(formatted.text())?, starts))
     })

@@ -35,8 +35,11 @@ enum {
 MiscFeature Bun__RemovableFeature__describe(uint16_t feature);
 extern intptr_t Bun__placeInRemovedCode[2];
 /// `src/jsc/embedded_modules.rs`. For a feature that a cut left out, the value of `--keep` that brings it back, or an empty
-/// text. NULL for any other feature. `UINT16_MAX` stands for code from disk.
+/// text. NULL for any other feature.
 const char *Lokma__valueThatKeeps(uint16_t feature);
+/// `src/jsc/embedded_modules.rs`. What a build has to say so that this executable would load a module of the disk: bit 1 for
+/// `--keep=build:transpiler`, bit 2 for `--aot-allow-code-from-disk`.
+uint8_t Lokma__whatCodeFromDiskNeeds(void);
 
 LkValue Bun__JSBoundFunction__boundThis(LkValue value)
 {
@@ -511,11 +514,13 @@ LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const
         JS_FreeValue(ctx, name);
         return Bun__createCodeGenerationFromStringsError(ctx);
     }
-    if (Lokma__valueThatKeeps(UINT16_MAX))
-        return misc_error_about(ctx, code, "Cannot load '", name,
-            "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler to load code from disk.");
-    return misc_error_about(ctx, code, "Cannot load '", name,
-        "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.");
+    static const char *const misc_advice[] = {
+        "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.",
+        "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler to load code from disk.",
+        "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.",
+        "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.",
+    };
+    return misc_error_about(ctx, code, "Cannot load '", name, misc_advice[Lokma__whatCodeFromDiskNeeds() & 3]);
 }
 
 static void misc_write_error(const void *text, size_t length)

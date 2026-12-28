@@ -326,7 +326,27 @@ static void changes_the_time_zone(void)
     setenv("TZDIR", "", 1);
     CHECK(uses_zone("Asia/Tokyo") && holds("new Date(0).getHours() === 9"));
     unsetenv("TZDIR");
+    static const char *const offsets[] = { "GMT+5", "GMT0", "GMT-05:30", "GMT+5:30:00", "GMT+2359", "GMT+235959" };
+    for (size_t i = 0; i < countof(offsets); i++) {
+        CHECK(uses_zone("Asia/Tokyo") && uses_zone(offsets[i]) && !strcmp(getenv("TZ"), "UTC"));
+        CHECK(holds("new Date(0).getTimezoneOffset() === 0"));
+    }
+    static const char *const malformed[] = { "GMT+", "GMT+5:", "GMT+5::30", "GMT+99", "GMT+24", "GMT+005:30", "GMT+5:60", "GMT+1260",
+        "GMT+5:30:0", "GMT+5:30:00:00", "GMT+1234567" };
+    for (size_t i = 0; i < countof(malformed); i++)
+        CHECK(uses_zone("Asia/Tokyo") && !uses_zone(malformed[i]) && holds("new Date(0).getHours() === 9"));
     CHECK(uses_zone("") && !strcmp(getenv("TZ"), at_start));
+}
+
+static void keeps_the_seconds_of_an_old_zone(void)
+{
+    zone("Europe/Berlin");
+    CHECK(holds("new Date(-2524521600000).getMinutes() === 53 && new Date(-2524521600000).getSeconds() === 28"));
+    CHECK(holds("new Date(-2524521600000).getTimezoneOffset() === -53"));
+    CHECK(holds("new Date(1890, 0, 1).getTime() === -2524524808000"));
+    CHECK(holds("Date.parse('1890-01-01T00:00:00') === -2524524808000"));
+    CHECK(parsed("January 1, 1890 00:00:00") == -2524524808000.0);
+    CHECK(local_ms(1890, 1, 1, 0, 0) == -2524524808000.0);
 }
 
 static void *hours_in_thread(void *hours)
@@ -385,5 +405,6 @@ RUN_TESTS(
     { "turns fields into time", turns_fields_into_time },
     { "turns time into fields", turns_time_into_fields },
     { "changes the time zone", changes_the_time_zone },
+    { "keeps the seconds of an old zone", keeps_the_seconds_of_an_old_zone },
     { "uses a zone that the system has no file for", uses_a_zone_that_the_system_has_no_file_for },
     { "does not trust a zone file that is cut off", does_not_trust_a_zone_file_that_is_cut_off })
