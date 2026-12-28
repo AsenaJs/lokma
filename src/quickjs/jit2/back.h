@@ -120,6 +120,11 @@ typedef struct B2Exit {
     /// Where the code goes on behind the guard, in case the one who takes the exit finds that everything is right after all.
     uint32_t behind;
     bool is_used;
+#ifdef B2_DOUBTS
+    /// For a test: whoever can take this exit takes it the first time, whatever he finds. The number counts down to it.
+    bool is_doubted;
+    int32_t *doubt;
+#endif
 } B2Exit;
 
 typedef struct B2 {

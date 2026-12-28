@@ -2,7 +2,7 @@
 ///
 /// back.h, registers.h and x64.h turn simple operations into machine code and know nothing of JavaScript. build.h makes these operations out of a
 /// listing. run.h has what the code calls and what calls it, names.h the same for texts that grow and for the names of an object.
-#if defined(T2_NATIVE) && defined(__x86_64__) && !defined(T2_MAKE_STENCILS)
+#if defined(T2_NATIVE) && defined(__x86_64__) && !defined(T2_MAKE_STENCILS) && !defined(J2_NONE)
 #include "back.h"
 #include "x64.h"
 #include "run.h"

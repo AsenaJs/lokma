@@ -30,6 +30,7 @@ tsan="-O1 -g1 -fsanitize=thread"
 translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
+asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS"
 tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
@@ -52,7 +53,7 @@ within free bun "$here/not-made-yet.ts"
 within free bun "$here/writers.ts" "$out/codegen"
 
 prepare() {
-  mode=${1%_jit}
+  mode=${1%_jit*}
   eval "flags=\$$mode"
   mkdir -p "$library"
   for part in libregexp libunicode dtoa; do
@@ -67,16 +68,16 @@ unit() {
   name=$1
   mode=$2
   eval "flags=\$$mode"
-  [ "${mode%_jit}" != tsan ] || export LIMIT_SYMBOLS=1
+  [ "${mode%_jit*}" != tsan ] || export LIMIT_SYMBOLS=1
   case $mode in
     fast*) lane=free ;;
-    *) lane=glue-${mode%_jit} ;;
+    *) lane=glue-${mode%_jit*} ;;
   esac
   include=
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
-    "$library/${mode%_jit}-libregexp.o" "$library/${mode%_jit}-libunicode.o" "$library/${mode%_jit}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
+    "$library/${mode%_jit*}-libregexp.o" "$library/${mode%_jit*}-libunicode.o" "$library/${mode%_jit*}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
     && within run timeout 60 "$out/$name-$mode$suffix" >> "$out/$name-$mode.out" 2>&1; then
     rm -f "$out/$name-$mode$suffix"
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
@@ -103,7 +104,7 @@ case $(uname -sm) in
   "Linux x86_64" | "Linux aarch64" | "Darwin arm64" | MINGW*" x86_64" | MSYS*" x86_64")
     if clang -dM -E -x c /dev/null | awk '$2 == "__clang_major__" { major = $3 } $2 == "__apple_build_version__" { apple = 1 } END { exit major != 23 || apple }'; then
       translating=${quick:+fast_jit}
-      translating=${translating:-asan_jit}
+      translating=${translating:-asan_jit${JIT2:+ asan_jit2}}
       modes="$modes $translating"
     else
       echo "skip  the JIT: its machine code is made by clang 23, and only clang 23 calls it right"

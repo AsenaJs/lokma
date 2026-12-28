@@ -1222,6 +1222,7 @@ static void j2_set_element(J2 *j)
             j2_count(j, value);
             const J2Val v = *j2_bring(j, value);
             const uint32_t exit = j2_exit(j);
+            j2_never_doubt(j, exit);
             b2_branch(b, B2_I32, B2_ULT, index, b2_load(b, B2_M32, object, offsetof(JSObject, u.array.count)), there, behind);
             b2_begin(b, there);
             B2V at = b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, object, offsetof(JSObject, u.array.u.values)), b2_two(b, B2_SHL, B2_I64, b2_one(b, B2_ZEXT, B2_I64, index), b2_constant(b, 4)));

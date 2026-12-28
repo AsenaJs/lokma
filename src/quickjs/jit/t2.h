@@ -213,7 +213,7 @@ static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 static uint32_t t2_runs_before = T2_RUNS_BEFORE;
 static bool t2_makes_second = true;
 /// Before a function is judged so many of its runs are watched, one of every `t2_runs_apart`.
-static uint32_t t2_runs_watched = 8, t2_runs_apart = 16;
+static uint32_t t2_runs_watched = T2_RUNS_BEFORE < 100 ? 1 : 8, t2_runs_apart = T2_RUNS_BEFORE < 100 ? 1 : 16;
 /// So many runs of an async function lie between the last one that is watched and the judgement. What is called behind an `await` leaves its note only when
 /// that run goes on, and in a server a run of its own stands there for each request that waits.
 static uint32_t t2_runs_waited = 512;
@@ -231,8 +231,11 @@ static size_t t2_second_room = T2_SECOND_ROOM;
 #ifndef J2_IS_ON
 #define J2_IS_ON 0
 #endif
+#ifndef J2_RUNS_BEFORE
+#define J2_RUNS_BEFORE 300
+#endif
 static bool j2_is_on = J2_IS_ON;
-static uint32_t j2_runs_before = 300;
+static uint32_t j2_runs_before = J2_RUNS_BEFORE;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);

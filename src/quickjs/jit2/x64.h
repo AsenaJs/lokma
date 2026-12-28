@@ -578,6 +578,22 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
 {
     const B2Op *op = &b->ops[i];
     int to, r;
+#ifdef B2_DOUBTS
+    if (b2_can_exit(op) && op->op != B2_EXIT && b->exits[op->d].is_doubted) {
+        static const uint8_t count[] = { 0x41, 0xff, 0x0b };
+        B2Exit *exit = &b->exits[op->d];
+        if (!exit->doubt) {
+            static int32_t *room, left;
+            if (!left)
+                room = malloc((left = 4096) * sizeof(*room));
+            exit->doubt = &room[--left];
+            *exit->doubt = 1;
+        }
+        b2_put_number(b, R11, (int64_t)(uintptr_t)exit->doubt);
+        b2_bytes(b, count, sizeof(count));
+        b2_exit_if(b, 4, op->d);
+    }
+#endif
     switch (op->op) {
     case B2_NOP: case B2_PARAM: case B2_PHI: case B2_SET: case B2_RESULT2: break;
     case B2_ADD:

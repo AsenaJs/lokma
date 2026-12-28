@@ -226,6 +226,13 @@ static void j2_lines_of(J2 *j, int slot, const J2Val *v)
 static uint32_t j2_exit(J2 *j)
 {
     uint32_t exit = b2_new_exit(&j->b, J2_BEFORE, j->w, NULL);
+#ifdef B2_DOUBTS
+    static int doubts = -1;
+    if (doubts < 0)
+        doubts = getenv("B2_DOUBTS") != NULL;
+    if (!j->b.failed)
+        j->b.exits[exit].is_doubted = doubts;
+#endif
     for (int i = 0; i < j->first_stack + j->depth; i++)
         if (!j->v[i].is_gone)
             j2_lines_of(j, i, &j->v[i]);
@@ -247,6 +254,15 @@ static uint32_t j2_exit_thrown(J2 *j, uint32_t x)
             j2_line(j, J2_IS_NUMBER, i, JS_TAG_UNDEFINED, b2_constant(&j->b, 0));
     }
     return exit;
+}
+
+/// An exit behind a call that says whether it has done the whole work. A test that doubts everything must not doubt this one, or it would be done twice.
+static void j2_never_doubt(J2 *j, uint32_t exit)
+{
+#ifdef B2_DOUBTS
+    if (!j->b.failed)
+        j->b.exits[exit].is_doubted = false;
+#endif
 }
 
 static void j2_give_up(J2 *j) { j->b.failed = true; }
