@@ -633,33 +633,36 @@
     t("two results from a script", () => several([1.5, 2n]));
     t("two results from a set", () => several(new Set([3, 4n])));
     t("two results from a number", () => {
-    Number.prototype[Symbol.iterator] = function* () {
-      yield* [6, 7n];
-    };
-    try {
-      return several(5);
-    } finally {
-      delete Number.prototype[Symbol.iterator];
-    }
-  });
-  t("an iterator that is asked for once", () => {
-    let asked = 0;
-    const iterator = function* () {
-      yield* [6, 7n];
-    };
-    Object.defineProperty(Number.prototype, Symbol.iterator, { configurable: true, get: () => (asked++ ? 1 : iterator) });
-    try {
-      return [several(5), asked];
-    } finally {
-      delete Number.prototype[Symbol.iterator];
-    }
-  });
-  t("three results in place of two", () => several([1, 2n, 3]));
-  t("an object without an iterator", () => several({}));
-  t("a type with something behind it", () => new W.Global({ value: "i32\0junk" }));
-  t("an element with something behind it", () => new W.Table({ element: "externref\0junk", initial: 1 }));
-  t("an address with something behind it", () => !!new W.Memory({ address: "i32\0junk", initial: 1 }));
-  t("one result in place of two", () => several([1]));
+      Number.prototype[Symbol.iterator] = function* () {
+        yield* [6, 7n];
+      };
+      try {
+        return several(5);
+      } finally {
+        delete Number.prototype[Symbol.iterator];
+      }
+    });
+    t("an iterator that is asked for once", () => {
+      let asked = 0;
+      const iterator = function* () {
+        yield* [6, 7n];
+      };
+      Object.defineProperty(Number.prototype, Symbol.iterator, {
+        configurable: true,
+        get: () => (asked++ ? 1 : iterator),
+      });
+      try {
+        return [several(5), asked];
+      } finally {
+        delete Number.prototype[Symbol.iterator];
+      }
+    });
+    t("three results in place of two", () => several([1, 2n, 3]));
+    t("an object without an iterator", () => several({}));
+    t("a type with something behind it", () => new W.Global({ value: "i32\0junk" }));
+    t("an element with something behind it", () => new W.Table({ element: "externref\0junk", initial: 1 }));
+    t("an address with something behind it", () => !!new W.Memory({ address: "i32\0junk", initial: 1 }));
+    t("one result in place of two", () => several([1]));
     t("no list in place of two", () => several(1));
     t("two results of other types", () => several([1, 2]));
   }

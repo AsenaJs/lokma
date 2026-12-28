@@ -34,6 +34,8 @@
 OP(exit) { return 0; }
 OP(unreachable) { TRAP(WASM_UNREACHABLE); }
 OP(move) { SET(S(A)); NEXT; }
+/// `D` slots side by side go down, from `a` to `b`.
+OP(moves) { const uint64_t *from = fp + A; uint64_t *to = fp + B; for (uint32_t i = 0, count = D; i < count; i++) to[i] = from[i]; NEXT; }
 OP(const32) { S(A) = (uint32_t)N; NEXT; }
 OP(const32s) { S(A) = (int64_t)N; NEXT; }
 OP(const64) { S(A) = X1; SKIP(2); }
@@ -110,8 +112,8 @@ OP(work) { if (wasm_works[D](in, fp + A, B, X1)) return -1; RELOAD; SKIP(2); }
 
 OP(global_get) { S(A) = in->globals[(uint32_t)N]; NEXT; }
 OP(global_set) { in->globals[(uint32_t)N] = S(A); NEXT; }
-OP(cell_get) { S(A) = ((const WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.bits; NEXT; }
-OP(cell_set) { ((WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.bits = S(A); NEXT; }
+OP(cell_get) { S(A) = ((const WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.number.bits; NEXT; }
+OP(cell_set) { ((WasmGlobal *)(uintptr_t)in->globals[(uint32_t)N])->u.number.bits = S(A); NEXT; }
 
 /// An address with a distance that has no room in a field. The sum has up to 33 bits and is a slot like any other.
 OP(address) { SET(S(A) + X1); SKIP(2); }
@@ -250,9 +252,13 @@ OP(convert_u64_f64) { SETF64((double)S(A)); NEXT; }
 OP(demote) { SETF32((float)F64(A)); NEXT; }
 OP(promote) { SETF64((double)F32(A)); NEXT; }
 
+#include "wasm_vector_ops.h"
+
 static const WasmHandler wasm_table[WASM_OP_COUNT] = {
 #define X(name) wasm_op_##name,
+#define WASM_NAME_OF_VECTOR(number, name, kind, type, lanes) wasm_op_v_##name,
     WASM_OPS(X)
+#undef WASM_NAME_OF_VECTOR
 #undef X
 };
 

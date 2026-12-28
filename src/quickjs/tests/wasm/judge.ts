@@ -1,6 +1,6 @@
 /**
- * The stock `bun` says what is right: it runs `interface.js` and `random.js`, and what they print is kept in `expected.txt` and `random.tsv`
- * (a number for each module). `../wasm.c` runs the same files and compares.
+ * The stock `bun` says what is right: it runs `interface.js`, `vectors.js` and `random.js`, and what they print is kept in `expected.txt`,
+ * `expected-vectors.txt` and `random.tsv` (a number for each module). `../wasm.c` runs the same files and compares.
  *
  *     bun src/quickjs/tests/wasm/judge.ts           writes both files
  *     bun src/quickjs/tests/wasm/judge.ts --check   says whether they are up to date
@@ -27,11 +27,14 @@ const settled = new Promise<void>(resolve => (globals.finished = resolve));
 await settled;
 const expected = lines.splice(0).join("\n") + "\n";
 
+(0, eval)(readFileSync(at("vectors.js"), "utf8"));
+const vectors = lines.splice(0).join("\n") + "\n";
+
 Object.assign(globals, { first: 1, count: MODULES, mode: "run" });
 (0, eval)(`{${readFileSync(at("random.js"), "utf8")}}`);
 const modules = lines.map(line => `${line.slice(0, line.indexOf("\n"))}\t${hash(line)}\n`).join("");
 
-const files = { "expected.txt": expected, "random.tsv": modules };
+const files = { "expected.txt": expected, "expected-vectors.txt": vectors, "random.tsv": modules };
 for (const [name, content] of Object.entries(files)) {
   if (!process.argv.includes("--check")) writeFileSync(at(name), content);
   else if (readFileSync(at(name), "utf8") !== content) {

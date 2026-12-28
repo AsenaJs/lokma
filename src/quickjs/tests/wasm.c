@@ -80,13 +80,13 @@ static void helpers(void)
     CHECK(!has_thrown(ctx));
 }
 
-/// Every line that a script sees is the one of the stock `bun`.
-static void interface_lines(void)
+/// Every line that a script prints is the one of the stock `bun`.
+static void compare_lines(const uint8_t *script, size_t size, const char *name, const uint8_t *expected)
 {
-    const char *want = (const char *)expected_txt, *got;
+    const char *want = (const char *)expected, *got;
     int wrong = 0;
 
-    run_script(interface_js, interface_js_size, "interface.js");
+    run_script(script, size, name);
     dbuf_putc(&printed, '\0');
     got = (const char *)printed.buf;
     while (*want || *got) {
@@ -136,6 +136,19 @@ static void given_constants(void)
                 " const e = new WebAssembly.Instance(m, { h: { n: 2n ** 61n + 1n, f: 0.1 } }).exports;"
                 " e.n.value === 2n ** 61n + 1n && e.double.value === 2n ** 62n + 2n && e.f.value === Math.fround(0.1) && new WebAssembly.Instance(m, { h: e }).exports.n === e.n }"));
 }
+
+static void interface_lines(void)
+{
+    compare_lines(interface_js, interface_js_size, "interface.js", expected_txt);
+}
+
+/// A million calls: too many for a collection at each allocation, so the unit does not have it there.
+#ifndef FORCE_GC_AT_MALLOC
+static void vectors(void)
+{
+    compare_lines(vectors_js, vectors_js_size, "vectors.js", expected_vectors_txt);
+}
+#endif
 
 /// Random modules give what they give in the stock `bun`.
 static void random_modules(void)
@@ -221,6 +234,113 @@ static void stopping(void)
     CHECK(holds("globalThis.caught === undefined"));
     CHECK(rt->wasm->top == NULL);
     js("delete globalThis.x; 0");
+}
+
+/// How often the host is asked until `source` ends, or -1 if it ends in another way than it should. After `most` questions the host says stop.
+static int asked_during(const char *source, int most)
+{
+    asked_to_stop = 3 - most;
+    JS_SetInterruptHandler(rt, stop_soon, NULL);
+    JSValue result = JS_Eval(ctx, source, strlen(source), "costly.js", JS_EVAL_TYPE_GLOBAL);
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    int asked = asked_to_stop - (3 - most);
+    bool is_stopped = JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    if (is_stopped) {
+        JSValue error = JS_GetException(ctx);
+        if (!JS_IsUncatchableError(error))
+            asked = -1;
+        JS_FreeValue(ctx, error);
+    }
+    return is_stopped == (asked > most) ? asked : -1;
+}
+
+/// A stranger's module: a few bytes that cost much are asked about while they are compiled, made and run, and take no more memory than others.
+static void costly_modules(void)
+{
+#ifdef FORCE_GC_AT_MALLOC
+    const char *scale = "globalThis.scale = 0.02; 0";
+#else
+    const char *scale = "globalThis.scale = 1; 0";
+#endif
+    helpers();
+    js(scale);
+    js("globalThis.rep = (b, n) => Array(Math.ceil(n * scale)).fill(b).flat(); globalThis.wide = (p, r) => type(Array(p).fill(I), Array(r).fill(I));"
+       "globalThis.unreached = mod(sec(1, vec([wide(1000, 1000), type([], [])])), sec(3, vec([[0], [1]])), sec(10, vec([body(0x00), body(0x00, rep([0x10, 0, 0x0c, 0], 20000))])));"
+       "globalThis.variables = (n => mod(sec(1, vec([type([], [])])), sec(3, vec(Array(n).fill([0]))), sec(10, vec(Array(n).fill([6, 1, 0xd0, 0x86, 3, I, 0x0b])))))(Math.ceil(2000 * scale));"
+       "globalThis.jumps = mod(sec(1, vec([wide(0, 1000)])), sec(3, vec([[0]])), sec(10, vec([body(0x02, 0, 0x41, 1, Array(1000).fill([0x41, 1]).flat(), rep([0x41, 0, 0x0d, 0], 5000), 0x0c, 0, 0x0b)])));"
+       "globalThis.table = mod(sec(1, vec([wide(0, 1000)])), sec(3, vec([[0]])), sec(10, vec([body(Array(500).fill([0x02, 0]).flat(), 0x41, 1, Array(1000).fill([0x41, 1]).flat(),"
+       " 0x41, 0, 0x0e, leb(499), Array.from({ length: 500 }, (_, i) => leb(i)).flat(), Array(500).fill(0x0b))])));"
+       "globalThis.globals = (n => mod(sec(6, vec(Array(n).fill([I, 0, 0x41, 0, 0x0b]))), sec(7, vec(Array.from({ length: n }, (_, i) => [...str('g' + i), 3, ...leb(i)])))))(Math.ceil(30000 * scale));"
+       "globalThis.bulk = make(mod(sec(1, vec([type([I], [])])), sec(3, vec([[0], [0], [0]])), sec(4, vec([[ER, 0, 0]])), sec(5, vec([[0, ...leb(200)]])),"
+       " sec(7, vec([[...str('fill'), 0, 0], [...str('copy'), 0, 1], [...str('table'), 0, 2]])), sec(10, vec(["
+       " body(0x03, 0x40, 0x41, 0, 0x41, 1, 0x41, 0x80, 0x80, 0x80, 6, 0xfc, 11, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b),"
+       " body(0x03, 0x40, 0x41, 1, 0x41, 0, 0x41, 0x80, 0x80, 0x80, 5, 0xfc, 10, 0, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b),"
+       " body(0xd0, ER, 0x41, 0x80, 0x80, 4, 0xfc, 15, 0, 0x1a, 0x03, 0x40, 0x41, 0, 0xd0, ER, 0x41, 0x80, 0x80, 4, 0xfc, 17, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b)])))); 0");
+    CHECK(!has_thrown(ctx));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(asked_during("new WebAssembly.Module(unreached); 0", INT_MAX / 2) > 200);
+    CHECK(asked_during("new WebAssembly.Module(variables); 0", INT_MAX / 2) > 700);
+    CHECK(asked_during("bulk.fill(100)", INT_MAX / 2) >= 20);
+    CHECK(asked_during("bulk.copy(100)", INT_MAX / 2) >= 20);
+    CHECK(asked_during("bulk.table(300)", INT_MAX / 2) >= 10);
+#endif
+    CHECK(asked_during("try { new WebAssembly.Module(unreached) } catch { globalThis.caught = 1 }", 1) == 2);
+    CHECK(asked_during("try { WebAssembly.validate(variables) } catch { globalThis.caught = 1 }", 1) == 2);
+    CHECK(asked_during("WebAssembly.compile(unreached)", 1) == 2);
+    CHECK(asked_during("WebAssembly.instantiate(unreached)", 1) == 2);
+    CHECK(asked_during("bulk.fill(1000)", 3) == 4);
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(asked_during("new WebAssembly.Instance(new WebAssembly.Module(globals))", 3) == 4);
+#endif
+    CHECK(holds("globalThis.caught === undefined"));
+    CHECK(holds("{ const e = new WebAssembly.Instance(new WebAssembly.Module(globals)).exports; Object.keys(e).length === Math.ceil(30000 * scale) && e.g7 !== e.g8 && e.g7.value === 0 }"));
+    for (int i = 0; i < 2; i++) {
+        size_t before = rt->malloc_state.malloc_size, bytes = JS_VALUE_GET_INT(lk_decode(js(i ? "table.length" : "jumps.length")));
+        JSValue module = JS_Eval(ctx, i ? "new WebAssembly.Module(table)" : "new WebAssembly.Module(jumps)", 29, "", JS_EVAL_TYPE_GLOBAL);
+        CHECK(!has_thrown(ctx));
+        CHECK(rt->malloc_state.malloc_size - before < 30 * bytes);
+        JS_FreeValue(ctx, module);
+    }
+    CHECK(holds("{ let e; try { make(mod(sec(4, vec(Array(3).fill([ER, 0, 0x80, 0xad, 0xe2, 1]))))) } catch (error) { e = error } e instanceof WebAssembly.LinkError }"));
+    js("for (const name of ['scale', 'rep', 'wide', 'unreached', 'variables', 'jumps', 'table', 'globals', 'bulk']) delete globalThis[name]; 0");
+}
+
+/// Jumps that take several values along, from a place above and in the place itself, with constants and variables among them.
+static void jumps_with_values(void)
+{
+    helpers();
+    js("globalThis.f = make(mod(sec(1, vec([type([I, I], [I, L, I]), type([], [I, L, I])])), sec(3, vec([[0], [0], [0]])),"
+       " sec(7, vec([[...str('above'), 0, 0], [...str('table'), 0, 1], [...str('back'), 0, 2]])), sec(10, vec(["
+       " body(0x02, 1, 0x41, 9, 0x20, 0, 0x42, 5, 0x20, 1, 0x20, 0, 0x0d, 0, 0x21, 0, 0x1a, 0x1a, 0x1a, 0x41, 1, 0x42, 2, 0x41, 3, 0x0b),"
+       " body(0x02, 1, 0x02, 1, 0x41, 9, 0x20, 1, 0x42, 7, 0x20, 0, 0x20, 0, 0x0e, 2, 0, 1, 2, 0x0b, 0x21, 0, 0x1a, 0x1a, 0x41, 4, 0x42, 5, 0x41, 6, 0x0b),"
+       " body(0x02, 1, 0x20, 0, 0x42, 1, 0x20, 1, 0x41, 7, 0x21, 1, 0x20, 0, 0x0d, 0, 0x0b)])))); 0");
+    CHECK(!has_thrown(ctx));
+    CHECK(holds("f.above(8, 6).join() === '8,5,6' && f.above(0, 6).join() === '1,2,3'"));
+    CHECK(holds("f.table(0, 6).join() === '4,5,6' && f.table(1, 6).join() === '6,7,1' && f.table(2, 6).join() === '6,7,2' && f.table(9, 6).join() === '6,7,9'"));
+    CHECK(holds("f.back(8, 6).join() === '8,1,6' && f.back(0, 6).join() === '0,1,6'"));
+    js("delete globalThis.f; 0");
+}
+
+static JSWasmModule *shared_inside;
+static JSValue share_now(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    shared_inside = JS_ShareWasmModule(ctx, argv[0]);
+    return JS_NewString(ctx, "name");
+}
+
+/// The host shares a module while a script asks it for a section: the module moves under the question.
+static void shared_while_asked(void)
+{
+    helpers();
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "share", JS_NewCFunction(ctx, share_now, "share", 1));
+    JS_FreeValue(ctx, global);
+    js("globalThis.asked = new WebAssembly.Module(mod(sec(0, [...str('name'), 1, 2, 3]))); 0");
+    CHECK(holds("WebAssembly.Module.customSections(asked, { toString: () => share(asked) }).map(b => new Uint8Array(b).join()).join() === '1,2,3'"));
+    CHECK(shared_inside && shared_inside->uses == 2);
+    JS_FreeWasmModule(shared_inside);
+    js("delete globalThis.asked; delete globalThis.share; 0");
 }
 
 /// A recursion without an end is a RangeError, within an instance, between two of them and with JavaScript in between.
@@ -728,7 +848,11 @@ static void large_functions(void)
                 " f(0) === 0xdeadbeefn && f(0) === f(0) && fails(() => f(65536)) === 'RuntimeError' && fails(() => f(-1)) === 'RuntimeError' }"));
 }
 
-RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping },
+RUN_TESTS({ "the interface", interface_lines },
+#ifndef FORCE_GC_AT_MALLOC
+          { "vectors", vectors },
+#endif
+          { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping }, { "costly modules", costly_modules }, { "jumps with values", jumps_with_values }, { "shared while asked", shared_while_asked },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
           { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })
