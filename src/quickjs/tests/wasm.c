@@ -2,6 +2,7 @@
 #ifndef _WIN32
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #define FULL_RESERVATION ((size_t)32767 * 65536)
@@ -9,6 +10,15 @@
 /// What the system refuses while a test asks for it: reservations above a size, and making exactly so many bytes usable.
 static size_t most_mapped = SIZE_MAX, refused_pages;
 static int full_reservations;
+static uint64_t pretended_limit;
+
+static int test_getrlimit(int what, struct rlimit *limit)
+{
+    int said = getrlimit(what, limit);
+    if (what == RLIMIT_AS && pretended_limit)
+        limit->rlim_cur = pretended_limit;
+    return said;
+}
 
 static void *test_mmap(void *at, size_t size, int protection, int flags, int file, off_t offset)
 {
@@ -32,6 +42,7 @@ static int test_mprotect(void *at, size_t size, int protection)
 #define mmap(...) test_mmap(__VA_ARGS__)
 #define munmap(...) test_munmap(__VA_ARGS__)
 #define mprotect(...) test_mprotect(__VA_ARGS__)
+#define getrlimit(...) test_getrlimit(__VA_ARGS__)
 #endif
 #include "harness.h"
 #include "programs.h"
@@ -826,6 +837,23 @@ static void refused_by_the_system(void)
     js("delete globalThis.m; delete globalThis.x; 0");
 }
 
+/// Under a limit of addresses the reservations keep to half of it, and every memory is made.
+static void under_a_limit_of_addresses(void)
+{
+    collect();
+    drop_spares();
+    uint64_t held = atomic_load(&wasm_reserved_of_all);
+    pretended_limit = 2 * held + ((uint64_t)1 << 32);
+    CHECK(holds("{ globalThis.all = Array.from({ length: 40 }, () => new WebAssembly.Memory({ initial: 16 })); all.every(m => m.buffer.byteLength === 1 << 20) }"));
+    CHECK(atomic_load(&wasm_reserved_of_all) - held <= ((uint64_t)1 << 31) + 40 * (1 << 20));
+    CHECK(memory_named("all[0]")->room == (((uint64_t)1 << 29) / 65536) * 65536);
+    CHECK(holds("all[0].grow(100) === 16 && all[9].grow(1) === 16"));
+    pretended_limit = 0;
+    js("delete globalThis.all; 0");
+    collect();
+    CHECK(atomic_load(&wasm_reserved_of_all) == held);
+}
+
 /// A runtime that already holds very many addresses gets smaller reservations, and they are given back.
 static void reservations_of_a_runtime(void)
 {
@@ -1219,7 +1247,7 @@ RUN_TESTS({ "the interface", interface_lines },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "a memory never moves", a_memory_never_moves },
           { "a stale address", a_stale_address }, { "growing costs what is touched", growing_costs_what_is_touched }, { "reused addresses are clear", reused_addresses_are_clear },
 #ifndef _WIN32
-          { "refused by the system", refused_by_the_system }, { "reservations of a runtime", reservations_of_a_runtime },
+          { "refused by the system", refused_by_the_system }, { "under a limit of addresses", under_a_limit_of_addresses }, { "reservations of a runtime", reservations_of_a_runtime },
 #endif
           { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
           { "places are used again", places_are_used_again },

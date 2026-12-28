@@ -9,6 +9,9 @@
 /// stayed small wait for the next memory of the process, whichever runtime it is in: a few, cleared before they wait. The first write into new
 /// addresses costs much more than clearing.
 ///
+/// Under a limit of addresses (`ulimit -v`) all reservations of the process together keep to half of it, each to a quarter of what is left of that
+/// half, so the rest of the process has room and later memories can still grow.
+///
 /// A system may refuse a reservation (a limit of addresses, the number of mappings). Then the memory gets less, down to what it holds now, and
 /// `memory.grow` answers -1 where the reservation ends.
 #ifndef _WIN32
@@ -29,6 +32,8 @@ typedef struct WasmSpare {
 } WasmSpare;
 
 static _Atomic(WasmSpare *) wasm_spares[WASM_SPARES];
+/// What the reservations of all runtimes hold.
+static _Atomic uint64_t wasm_reserved_of_all;
 
 /// Addresses that nothing may read yet, or NULL.
 static uint8_t *wasm_reserve_addresses(size_t size)
@@ -60,14 +65,17 @@ static void wasm_free_addresses(uint8_t *at, size_t size)
 #endif
 }
 
-/// Under a limit of addresses one memory must not take what everything else needs.
+/// How many addresses the next reservation may hold, UINT64_MAX if the system sets no limit.
 static uint64_t wasm_most_of_the_limit(void)
 {
 #ifndef _WIN32
     struct rlimit limit;
 
-    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur != RLIM_INFINITY)
-        return limit.rlim_cur / 8;
+    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur != RLIM_INFINITY) {
+        uint64_t half = limit.rlim_cur / 2, held = atomic_load(&wasm_reserved_of_all);
+
+        return held < half ? (half - held) / 4 : 0;
+    }
 #endif
     return UINT64_MAX;
 }
@@ -173,6 +181,7 @@ static bool wasm_make_room(JSRuntime *rt, WasmMemory *memory, size_t size, size_
             return false;
         }
         state->reserved += room;
+        atomic_fetch_add(&wasm_reserved_of_all, room);
         memory->is_reserved = true;
     } else {
         data = js_calloc_rt(rt, 1, size);
@@ -195,4 +204,5 @@ static void wasm_free_bytes(JSRuntime *rt, const WasmMemory *memory)
     wasm_give_back_addresses(memory->data, memory->size, memory->room);
     rt->malloc_state.malloc_size -= memory->size;
     rt->wasm->reserved -= memory->room;
+    atomic_fetch_sub(&wasm_reserved_of_all, memory->room);
 }

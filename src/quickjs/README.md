@@ -364,9 +364,12 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 | `wasm_ops.h`, `wasm_list.h` | The operations, written once, and their list |
 | `wasm_vector.h`, `wasm_vector_ops.h`, `wasm_vector_list.h` | The same for vectors of 128 bits, said with the vectors of clang |
 | `wasm_run.h` | Runs them: pieces of the C stack, calls in and out, traps, references, memory and tables that grow |
+| `wasm_pages.h` | Where the bytes of a linear memory come from: reservations of addresses that grow in place, what waits for reuse, and what a system that refuses gets |
 | `wasm_js.h` | What a script sees, and what the host can call (`JS_CompileWasmModule`, `JS_ShareWasmModule`, `JS_NewWasmModule`) |
 
 **The code.** An operation is one word of 64 bits: its number and three places in the frame, or one place and a number of 32 bits. `local.get` and constants are no operations of their own, and a comparison with the jump behind it is one. A slot has 64 bits and no tag; the upper half of an `i32` is always 0, and memory accesses rely on that. A vector has two slots side by side, so the slots of a function are counted by the width of its values (`wasm_width`).
+
+**A memory never moves** (`wasm_pages.h`), so an address that native code took stays good while the memory lives. One that can grow reserves addresses for all it may ever have, and growing makes more of them usable; the usable bytes count towards the limit of the runtime. `tests/wasm.c` asks the system to refuse, through macros over `mmap`, `mprotect` and `getrlimit`.
 
 **What holds what.** An instance belongs to an object that no script sees (`JS_CLASS_WASM_STORE`). Function objects and entries of tables hold it. They find it through a `WasmFunc` that lies inside of the instance, so they also count `uses`: a collection may finalize them in any order. A slot counts nothing. What an `externref` in a slot names lies in a list of the runtime until the outermost call returns, and is looked for in the slots when the list has grown (`wasm_sweep`).
 
