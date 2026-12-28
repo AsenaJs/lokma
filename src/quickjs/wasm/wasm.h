@@ -214,7 +214,7 @@ typedef struct WasmMemory {
     uint32_t uses;
     uint32_t owners;
     bool has_maximum;
-    bool has_grown;
+    bool is_reserved;
     JSValue buffer;
 } WasmMemory;
 
@@ -297,6 +297,7 @@ struct WasmState {
     JSObject **kept;
     uint32_t kept_count;
     uint32_t kept_room;
+    uint64_t reserved;
 };
 typedef struct WasmState WasmState;
 

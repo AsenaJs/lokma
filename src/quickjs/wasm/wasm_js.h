@@ -453,7 +453,6 @@ static JSValue wasm_new_memory(JSContext *ctx, JSValueConst new_target, const Wa
         JS_ThrowOutOfMemory(ctx);
         goto fail;
     }
-    memory->has_grown = false;
     wasm_charge(ctx, memory->size, WASM_BYTES);
     return object;
 fail:
