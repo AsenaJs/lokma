@@ -31,6 +31,7 @@ cfg_jsc! {
     #[path = "pretty_format.rs"]  pub(crate) mod pretty_format;
     #[path = "ScopeFunctions.rs"] pub(crate) mod scope_functions;
     #[path = "snapshot.rs"]       pub(crate) mod snapshot;
+    #[path = "step_scope.rs"]     pub(crate) mod step_scope;
     #[path = "test_context.rs"]   pub(crate) mod test_context;
     #[path = "test_context_around.rs"] pub(crate) mod test_context_around;
     #[path = "test_context_fixtures.rs"] pub(crate) mod test_context_fixtures;

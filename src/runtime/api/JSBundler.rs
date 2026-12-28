@@ -266,8 +266,7 @@ pub(crate) mod js_bundler {
         pub(crate) autoload_bunfig: bool,
         pub(crate) pack: bool,
         pub(crate) aot_flags: bun_standalone_graph::StandaloneModuleGraph::Flags,
-        /// `aot` was asked for: the executable must not replace a file of its program.
-        pub(crate) asks_for_aot: bool,
+        pub(crate) own_files: crate::cli::lokma_compile::OwnFiles,
         pub(crate) autoload_tsconfig: bool,
         pub(crate) autoload_package_json: bool,
         /// `compile.jitPolicy`: the tier-up threshold scale the executable starts with (1 = normal JIT policy).
@@ -317,7 +316,7 @@ pub(crate) mod js_bundler {
                 autoload_bunfig: true,
                 pack: false,
                 aot_flags: Default::default(),
-                asks_for_aot: false,
+                own_files: None,
                 autoload_tsconfig: false,
                 autoload_package_json: false,
                 jit_policy: 1.0,
@@ -1915,7 +1914,9 @@ pub(crate) mod js_bundler {
                 this.compile.as_mut(),
                 keeps_all,
                 says_bunfig,
-            );
+                this.bytecode,
+            )
+            .map_err(|error| throw_option_error(global_this, error))?;
 
             this.node_env = match config.get_boolean_loose(global_this, "development")? {
                 Some(true) => options::RequestedNodeEnv::Development,

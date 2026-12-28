@@ -1070,10 +1070,17 @@ extern "C" fn Bun__Chrome__died(signo: i32) {
     transport().on_browser_exit(signo);
 }
 
-/// What `HostProcess.rs` calls when the host of the WebKit backend ends. Only macOS has that backend.
-#[cfg(not(target_os = "macos"))]
+/// What `HostProcess.rs` calls when the host of the WebKit backend ends. Nothing starts one: that backend is not ported.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__WebViewHost__childDied(_: i32) {}
+
+/// The start of a host of the WebKit backend, by its environment variable.
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+extern "C" fn Bun__WebView__hostMain(_: i32) -> ! {
+    bun_core::Output::err_generic("{}", format_args!("{}", super::web_view::NO_WEBKIT));
+    bun_core::Global::exit(1)
+}
 
 /// `retireWebViewsForTestIsolation` of `src/runtime/webview/JSWebView.cpp`.
 #[unsafe(no_mangle)]

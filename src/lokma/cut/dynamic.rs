@@ -43,6 +43,8 @@ pub(crate) struct DynamicTables {
     names: Names,
     start: u64,
     pub(crate) end: u64,
+    /// Where they end in the old file.
+    pub(crate) old_end: u64,
 }
 
 /// `.dynstr` with the names that are still in use.
@@ -227,6 +229,7 @@ impl DynamicTables {
             names,
             start: first.address,
             end,
+            old_end: last.address + last.size,
         }))
     }
 

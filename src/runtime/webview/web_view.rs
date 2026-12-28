@@ -667,6 +667,13 @@ fn js_text<'a>(cx: &mut JsScope<'a>, text: &[u8]) -> JsResult<JsLocal<'a>> {
     Ok(JsLocal::new(&cx.heap, value))
 }
 
+/// Why the backend of `WebKit` is refused.
+pub(crate) const NO_WEBKIT: &str = if cfg!(target_os = "macos") {
+    "Bun.WebView with backend \"webkit\" is not available in Lokma yet; use backend: \"chrome\""
+} else {
+    "Bun.WebView with backend \"webkit\" is only available on macOS; use backend: \"chrome\""
+};
+
 impl WebView {
     pub(crate) fn constructor<'a>(
         cx: &mut JsScope<'a>,
@@ -680,7 +687,7 @@ impl WebView {
             return Err(thrown(
                 cx.global(),
                 ErrorCode::METHOD_NOT_IMPLEMENTED,
-                "Bun.WebView with backend \"webkit\" is only available on macOS; use backend: \"chrome\"",
+                NO_WEBKIT,
             ));
         }
         if !VirtualMachine::get().is_main_thread.get() {

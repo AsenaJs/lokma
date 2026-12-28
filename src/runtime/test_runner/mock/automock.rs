@@ -71,7 +71,7 @@ impl Automocker<'_> {
                             if role == Role::Exports {
                                 kind = engine::MODULE;
                             }
-                        } else if self.spy && self.leave_original_alone {
+                        } else if self.spy && self.leave_original_alone && role != Role::Exports {
                             return Ok(value);
                         }
                     }

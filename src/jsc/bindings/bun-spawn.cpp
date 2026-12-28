@@ -3,6 +3,7 @@
 #if OS(LINUX) || OS(DARWIN) || OS(FREEBSD)
 
 #include <fcntl.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <signal.h>

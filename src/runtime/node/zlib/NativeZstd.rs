@@ -65,7 +65,11 @@ mod _impl {
         ) -> JsResult<()> {
             let global = cx.global();
             let this_value = this_value.to_js();
-            self.throw_unless_idle(global)?;
+            let mode = self.borrow_idle_stream(global)?.context.mode;
+            let feature = bun_removable_features::Feature::ZstdCompressor;
+            if matches!(mode, NodeMode::ZSTD_COMPRESS) && bun_removable_features::is_removed(feature) {
+                return Err(crate::removed_feature::throw_for_removed_feature(global, feature));
+            }
 
             let init_params_array_value = init_params_array.to_js();
             let write_state_value = write_state.to_js();

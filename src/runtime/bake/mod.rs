@@ -54,8 +54,8 @@ pub(crate) fn print_warning() {
     {
         bun_core::warn!(
             "Be advised that Bun Bake is highly experimental, and its API\n\
-             will have breaking changes. Join the <magenta>#bake<r> Discord\n\
-             channel to help us find bugs: <blue>https://bun.com/discord<r>\n\
+             will have breaking changes. Please report bugs of it at\n\
+             <blue>https://github.com/AsenaJs/lokma/issues<r>\n\
              \n"
         );
         Output::flush();

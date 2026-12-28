@@ -10,6 +10,10 @@ const english = `console.log((1234.5).toLocaleString("en-US"), "a".localeCompare
 const named = `console.log((1234.5).toLocaleString("de-DE"));`;
 const fromOutside = `console.log((1234.5).toLocaleString(process.argv[2]));`;
 const loadsPlugin = `await import(process.argv[2]);`;
+const makesCode = `console.log(typeof Function("return this;")());`;
+const builds = `console.log((await Bun.build({ entrypoints: ["/_nowhere.js"], throw: false })).success);`;
+/** The data of all languages take 8.4 MB, the code that reads them 1 MB: a smaller difference means that the data stayed. */
+const dataOfLanguages = 5_000_000;
 
 async function run(cmd: string[], cwd: string) {
   await using child = Bun.spawn({ cmd, cwd, env: bunEnv, stdout: "pipe", stderr: "pipe" });
@@ -44,8 +48,8 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
       expect(none.stdout).toBe("hello\n");
       expect(onlyEnglish.stdout).toBe("1,234.5 -1\n");
       expect(one.stdout).toBe(german + "\n");
-      expect(one.size - none.size).toBeGreaterThan(100_000);
-      expect(one.size - onlyEnglish.size).toBeGreaterThan(100_000);
+      expect(one.size - none.size).toBeGreaterThan(dataOfLanguages);
+      expect(one.size - onlyEnglish.size).toBeGreaterThan(dataOfLanguages);
     },
   );
 
@@ -69,5 +73,19 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
     expect(without.stdout).toContain("--keep=locale:de");
     expect(without.exitCode).toBe(0);
     expect(kept.stdout).toBe(german + "\n");
+    expect(kept.size - without.size).toBeGreaterThan(dataOfLanguages);
+  });
+
+  test.each([
+    ["Function, no flag", makesCode, [], "object\n"],
+    ["Bun.build, --trim", builds, ["--trim"], "false\n"],
+  ] as const)("%s: the data of the languages leave a program that the build cannot prove", async (_, source, flags, says) => {
+    const [without, kept] = await Promise.all([
+      buildAndRun(source, [...flags]),
+      buildAndRun(source, [...flags, "--keep=locale:de"]),
+    ]);
+    expect(without.stdout).toBe(says);
+    expect(kept.stdout).toBe(says);
+    expect(kept.size - without.size).toBeGreaterThan(dataOfLanguages);
   });
 });

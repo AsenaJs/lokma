@@ -455,6 +455,7 @@ impl Statement {
         self.reset_and_bind(cx.global(), bindings.to_js())?;
         let run = Run::new(&self.handle);
         let row = self.step_iterator(cx, this_value.to_js(), true)?;
+        cx.heap.check_termination()?;
         run.keep();
         Ok(row)
     }
@@ -478,6 +479,7 @@ impl Statement {
         }
         let run = Run::new(&self.handle);
         let row = self.step_iterator(cx, this_value.to_js(), false)?;
+        cx.heap.check_termination()?;
         run.keep();
         Ok(row)
     }

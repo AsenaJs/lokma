@@ -467,16 +467,6 @@ impl JSBundleCompletionTask {
         };
 
         let full_outfile_path = executable_path(config, compile_options);
-        if compile_options.asks_for_aot
-            && let Some(refusal) = crate::cli::lokma_compile::refusal_to_replace(
-                &full_outfile_path,
-                config.entry_points.keys().iter().map(|path| &path[..]),
-                output_files,
-                &compile_options.compile_target,
-            )
-        {
-            return CompileResult::fail_fmt(format_args!("{}", bstr::BStr::new(&refusal)));
-        }
 
         let dirname: &[u8] = paths::dirname(&full_outfile_path).unwrap_or(b".");
         let basename: &[u8] = paths::basename(&full_outfile_path);
@@ -531,6 +521,14 @@ impl JSBundleCompletionTask {
                     ));
                 }
             }
+        }
+
+        if let Some(refusal) = crate::cli::lokma_compile::refusal_to_replace(
+            config,
+            &full_outfile_path,
+            output_files,
+        ) {
+            return refusal;
         }
 
         // Use the target-specific base path for compile mode, not the user-configured public_path
@@ -1294,7 +1292,9 @@ impl JSBundleCompletionTask {
         bv2.completion = Some(completion);
         bv2.file_map = file_map;
 
-        bv2.run_from_js_in_new_thread(&entry_points)
+        let result = bv2.run_from_js_in_new_thread(&entry_points);
+        crate::cli::lokma_compile::note_own_files(config, &bv2);
+        result
     }
 }
 

@@ -3,6 +3,7 @@
 
 use crate::Error;
 use bun_collections::IntegerBitSet;
+use bun_core::lokma_name::{words_of_file, words_of_rule};
 use bun_core::{self as bun, Environment, Global, Output, env_var, fmt as bun_fmt};
 use bun_core::{LosslessFrom, MutableString, ZStr, strings};
 use bun_js_printer as js_printer;
@@ -993,7 +994,7 @@ impl Assets {
         }
         let file = Self::open_new(filename.as_bytes())?;
 
-        file.write_all(contents)?;
+        file.write_all(&words_of_rule(filename.as_bytes(), contents))?;
 
         bun_core::prettyln!(" + <r><d>{}<r>", bstr::BStr::new(filename.as_bytes()));
         Output::flush();
@@ -1013,7 +1014,7 @@ impl Assets {
 
         // Write contents of known assets to the new file. Template assets get formatted.
         if !args.is_empty() {
-            let buf = bun_fmt::substitute_named(asset, args);
+            let buf = bun_fmt::substitute_named(&words_of_file(filename, asset), args);
             file.write_all(&buf)?;
         } else {
             file.write_all(asset)?;
@@ -1560,7 +1561,7 @@ impl Template {
 
         for file in self.files() {
             let path = file.path;
-            let contents = file.contents;
+            let contents = &*words_of_file(path, file.contents);
 
             let result = if path == b"README.md" {
                 let readme = bun_fmt::substitute_named(

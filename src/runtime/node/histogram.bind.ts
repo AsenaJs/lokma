@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::node::histogram" });
+export default b.module({ rustPath: "crate::node::histogram", removable: "Histogram" });
 
 /** What the members of a class that Node.js writes in JavaScript are. */
 const nodeClass = { construct: "illegal", configurable: true, enumerable: false } as const;

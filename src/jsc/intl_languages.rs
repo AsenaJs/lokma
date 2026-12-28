@@ -10,7 +10,7 @@
 
 use bun_core::strings;
 use bun_icu::lokma::locale::{self, OWN};
-use bun_removable_features::{Feature, is_removed, removable_body};
+use bun_removable_features::{Feature, is_removed, is_trimmed, removable_body};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +62,20 @@ pub(super) fn has_data(language: &[u8]) -> bool {
         && !(IS_LACKING.load(Ordering::Acquire) && LACKING.lock().iter().any(|lacking| lacking == language))
 }
 
+/// A program that was trimmed for some languages (`--trim-locales`) ends where it asks for another one, as in Bun.
+#[cold]
+fn exit_without_language() -> ! {
+    bun_core::Output::err_generic(
+        "the locale data this program needs was removed by --trim. Add the locale to compile.trim.locales to keep it.",
+        (),
+    );
+    bun_core::Global::exit(70);
+}
+
 fn note_left_out(language: &[u8]) {
+    if is_trimmed() && !is_removed(Feature::IntlLanguages) {
+        exit_without_language();
+    }
     LEFT_OUT.set(Some(language.to_vec()));
 }
 

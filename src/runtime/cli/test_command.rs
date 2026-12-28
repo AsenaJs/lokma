@@ -2965,7 +2965,7 @@ impl TestCommand {
         let all_test_files_count = all_test_files.len();
         let search_count = scanner.search_count;
         drop(scanner);
-        let found_test_files = run_compiled::is_requested(ctx).then(|| {
+        let found_test_files = (cfg!(not(bun_engine_quickjs)) && run_compiled::is_requested(ctx)).then(|| {
             let paths = all_test_files.iter().map(|path| Box::from(&**path));
             run_compiled::FoundTestFiles {
                 paths: paths.collect(),

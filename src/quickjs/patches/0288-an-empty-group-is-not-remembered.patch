@@ -1,0 +1,23 @@
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3121,17 +3121,13 @@
+                 val = get_u16(pc);
+                 val2 = get_u16(pc + 2);
+                 pc += 4;
+                 if (val2 >= (uint32_t)s->capture_count)
+                     return LRE_RET_BYTECODE_ERROR;
+-                CHECK_STACK_SPACE(2 * (val2 - val + 1));
+-                while (val <= val2) {
+-                    idx = 2 * val;
+-                    SAVE_CAPTURE(idx, NULL);
+-                    idx = 2 * val + 1;
+-                    SAVE_CAPTURE(idx, NULL);
+-                    val++;
++                for (idx = 2 * val; idx <= 2 * val2 + 1; idx++) {
++                    if (capture[idx])
++                        SAVE_CAPTURE(idx, NULL);
+                 }
+             }
+             break;
+         case REOP_set_i32:
+             idx = 2 * s->capture_count + pc[0];

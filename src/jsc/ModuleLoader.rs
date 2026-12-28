@@ -135,6 +135,9 @@ unsafe extern "C" {
     safe fn Bun__isCompiledProgramFile(path: &bun_core::String) -> bool;
 }
 
+#[path = "lokma_unnamed_modules.rs"]
+mod unnamed_modules;
+
 fn module_removal(module: &[u8]) -> bun_removable_features::Removal {
     if !bun_removable_features::is_trimmed() {
         return bun_removable_features::Removal::Present;
@@ -209,7 +212,9 @@ extern "C" fn Bun__fetchBuiltinModule(
         }
     }
     if bun_removable_features::is_trimmed()
-        && let Some(error) = error_if_removed(global_object, specifier.to_utf8().slice(), code)
+        && let name = specifier.to_utf8()
+        && let Some(error) = unnamed_modules::error_if_unnamed(global_object, name.slice(), code)
+            .or_else(|| error_if_removed(global_object, name.slice(), code))
     {
         *ret = ErrorableResolvedSource::err(error);
         return true;

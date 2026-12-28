@@ -430,10 +430,11 @@ static JSContext *node_vm_context_of(JSRuntime *rt, JSValueConst object)
 
 static LkInstance *node_vm_code_of(JSRuntime *rt, const JSFunctionBytecode *function)
 {
-    if (!function || !function->cpool_count)
+    const NodeVmRuntime *state = lk_runtime_of(rt)->states[LK_UNIT_NODEVM].state;
+    if (!state || !state->is_ready || !function || !function->cpool_count)
         return NULL;
     JSValueConst last = function->cpool[function->cpool_count - 1];
-    return JS_IsObject(last) ? lk_instance_of(last, node_vm_runtime(rt)->code_class) : NULL;
+    return JS_IsObject(last) ? lk_instance_of(last, state->code_class) : NULL;
 }
 
 static LkValue node_vm_text(JSContext *ctx, const char *text)
@@ -518,24 +519,22 @@ JSValue lk_node_vm_spy_target(JSContext *ctx, JSValueConst object, JSAtom name)
 /// for a property is not told, but the instruction that runs says so.
 static bool node_vm_is_reading_name(JSContext *ctx, JSValueConst global, JSAtom name, JSValueConst receiver)
 {
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
-    if (!function || !frame->cur_pc || lk_peek(global) != lk_peek(receiver) || lk_peek(function->realm->global_obj) != lk_peek(global))
+    const JSWalk walk = js_walk_begin(ctx->rt);
+    if (!walk.code || !walk.pc || lk_peek(global) != lk_peek(receiver) || lk_peek(walk.code->realm->global_obj) != lk_peek(global))
         return false;
-    return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_get_var && get_u32(frame->cur_pc - 4) == name;
+    return walk.pc - walk.code->byte_code_buf >= 5 && walk.pc[-5] == OP_get_var && get_u32(walk.pc - 4) == name;
 }
 
 /// Whether what the object of the context inherits does not count as a property of its global: when `in`, `Reflect.has()` or
 /// a store in strict mode ask. A name that a program reads and writes in one step has to be found.
 static bool node_vm_asks_for_own(JSContext *ctx, JSAtom name)
 {
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
-    if (!function || !frame->cur_pc)
+    const JSWalk walk = js_walk_begin(ctx->rt);
+    if (!walk.code || !walk.pc)
         return true;
-    if (frame->cur_pc > function->byte_code_buf && frame->cur_pc[-1] == OP_in)
+    if (walk.pc > walk.code->byte_code_buf && walk.pc[-1] == OP_in)
         return true;
-    return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_put_var && get_u32(frame->cur_pc - 4) == name;
+    return walk.pc - walk.code->byte_code_buf >= 5 && walk.pc[-5] == OP_put_var && get_u32(walk.pc - 4) == name;
 }
 
 static int node_vm_find(JSContext *ctx, JSValueConst start, JSAtom name, JSValueConst receiver, JSValue *value);
@@ -829,13 +828,15 @@ static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name,
 
 /// The engine defines the variables and functions that a script declares from the script itself, `Object.defineProperty` is a
 /// native function. As in Node, the object of the context says that a declaration can be deleted, the global itself keeps it,
-/// and an object that refuses it says nothing.
+/// and an object that refuses it says nothing. A variable without a value reaches that object with its first store.
 static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
 {
     JSStackFrame *frame = ctx->rt->current_stack_frame;
     if (!frame || !JS_GetFunctionBytecode(frame->cur_func))
         return node_vm_define_both(ctx, object, name, value, getter, setter, flags, flags);
     int quiet = flags & ~JS_PROP_THROW;
+    if (JS_IsUndefined(value) && !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)))
+        return JS_DefineProperty(ctx, node_vm_global_of(ctx->rt, object)->real, name, value, getter, setter, quiet) < 0 ? -1 : true;
     int defined = node_vm_define_both(ctx, object, name, value, getter, setter, quiet | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE, quiet);
     return defined < 0 ? -1 : true;
 }
@@ -1120,10 +1121,13 @@ static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, c
     int type = flags & JS_EVAL_TYPE_MASK;
     js_parse_init(ctx, s, input, length, filename, line);
     skip_shebang(&s->buf_ptr, s->buf_end);
+    s->columns_at_callee_end = true;
     JSFunctionBytecode *caller = type == JS_EVAL_TYPE_DIRECT ? JS_GetFunctionBytecode(ctx->rt->current_stack_frame->cur_func) : NULL;
     JSFunctionDef *function = js_new_program_def(s);
     if (!function)
         return JS_EXCEPTION;
+    if (flags & JS_EVAL_FLAG_OF_SCRIPT)
+        function->text->script = js_running_script(ctx);
     function->eval_type = type;
     function->has_this_binding = !caller;
     function->backtrace_barrier = (flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0;
@@ -1155,7 +1159,7 @@ fail:
     return JS_EXCEPTION;
 }
 
-/// Compiles a source whose functions refer to `code`. A comment `//# sourceURL=` gives them their file.
+/// Compiles a source whose functions refer to `code`. A comment `//# sourceURL=` gives them the name of their file, `import()` still starts from the real one.
 static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, JSValueConst code, NodeVmFailure *failure)
 {
     JSValue program = node_vm_parse(ctx, input, length, filename, line, flags, scope, failure);
@@ -1164,20 +1168,24 @@ static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length,
     JSFunctionBytecode *function = JS_VALUE_GET_PTR(program);
     LkStringView url = node_vm_directive(input, length, "sourceURL=");
     JSAtom name = url.length ? JS_NewAtomLen(ctx, url.characters, url.length) : JS_ATOM_NULL;
-    if (name != JS_ATOM_NULL)
+    if (name != JS_ATOM_NULL) {
+        if (function->text->script == JS_ATOM_NULL)
+            function->text->script = JS_DupAtom(ctx, function->filename);
         node_vm_rename(ctx, function, name);
+    }
     JS_FreeAtom(ctx, name);
     node_vm_adopt(ctx, function, code);
     return program;
 }
 
-/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called.
+/// The function that runs `eval` or `new Function`. NULL in a job, which nobody called. One that only returns the value of a call has left, as for js_running_script().
 static JSFunctionBytecode *node_vm_calling_function(JSRuntime *rt)
 {
-    for (JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        JSFunctionBytecode *function = JS_GetFunctionBytecode(frame->cur_func);
-        if (function)
-            return function;
+    bool has_called = false;
+    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk), has_called = true) {
+        bool has_left = walk.code && has_called && rt->role_of_frame && rt->role_of_frame(&walk) == JS_FRAME_HAS_LEFT;
+        if (walk.code && !has_left)
+            return walk.code;
     }
     return NULL;
 }
@@ -1201,12 +1209,28 @@ static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char 
     JSValue holder = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_code_for_eval(ctx) : JS_UNDEFINED;
     if (JS_IsException(holder))
         return holder;
-    if (JS_IsUndefined(holder))
-        return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
-    JSValue program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
-    JS_FreeValue(ctx, holder);
-    if (JS_IsException(program))
-        return program;
+    JSValue program;
+    if (JS_IsUndefined(holder)) {
+        LkStringView url = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_directive(input, length, "sourceURL=") : (LkStringView){ NULL, 0, false };
+        if (!url.length)
+            return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
+        program = node_vm_parse(ctx, input, length, filename, line, flags, scope, NULL);
+        if (JS_IsException(program))
+            return program;
+        JSValue text = JS_NewStringLen(ctx, url.characters, url.length);
+        JSValue shown = JS_IsException(text) ? text : JS_NewSymbolInternal(ctx, JS_VALUE_GET_STRING(text), JS_ATOM_TYPE_SYMBOL);
+        if (JS_IsException(shown)) {
+            JS_FreeValue(ctx, program);
+            return shown;
+        }
+        node_vm_adopt(ctx, JS_VALUE_GET_PTR(program), shown);
+        JS_FreeValue(ctx, shown);
+    } else {
+        program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
+        JS_FreeValue(ctx, holder);
+        if (JS_IsException(program))
+            return program;
+    }
     JSStackFrame *frame = type == JS_EVAL_TYPE_DIRECT ? ctx->rt->current_stack_frame : NULL;
     JSVarRef **variables = frame ? JS_VALUE_GET_OBJ(frame->cur_func)->u.func.var_refs : NULL;
     return JS_EvalFunctionInternal(ctx, program, this_value, variables, frame);
@@ -1411,7 +1435,7 @@ static bool node_vm_is_ordinary_promise(JSContext *ctx, JSValueConst value)
         if (object == main_prototype)
             return true;
         int kind = found->flags & JS_PROP_TMASK;
-        return kind == JS_PROP_AUTOINIT || (!kind && JS_IsCFunction(ctx, property->u.value, js_promise_then, 0));
+        return js_is_made_by_host(property, found->flags) || (!kind && JS_IsCFunction(ctx, property->u.value, js_promise_then, 0));
     }
     return false;
 }
@@ -1775,16 +1799,23 @@ static bool node_vm_is_eval(JSContext *ctx, const JSFunctionBytecode *function)
     return function && !strcmp(JS_AtomGetStr(ctx, buffer, sizeof(buffer), function->filename), "<input>");
 }
 
+/// Whether `function` is of a script of `node:vm` or of an `eval`, not of a file.
+bool lk_is_compiled_text(JSContext *ctx, const JSFunctionBytecode *function)
+{
+    if (node_vm_is_eval(ctx, function) || node_vm_code_of(ctx->rt, function))
+        return true;
+    return function->cpool_count && JS_VALUE_GET_TAG(function->cpool[function->cpool_count - 1]) == JS_TAG_SYMBOL;
+}
+
 /// Decorates the error that a script threw, with the place of the throw. It stays pending.
 static void node_vm_decorate_pending(JSContext *ctx)
 {
     if (!JS_HasException(ctx) || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         return;
     JSValue error = JS_GetException(ctx);
-    JSValueConst thrower;
+    const JSFunctionBytecode *function;
     int line, column;
-    if (JS_IsError(error) && lk_error_throw_site(ctx, error, &thrower, &line, &column)) {
-        JSFunctionBytecode *function = JS_GetFunctionBytecode(thrower);
+    if (JS_IsError(error) && lk_error_throw_site(ctx, error, &function, &line, &column)) {
         LkInstance *code = node_vm_is_eval(ctx, function) ? NULL : node_vm_code_of(ctx->rt, function);
         if (code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]))
             code = NULL;
@@ -2418,7 +2449,10 @@ static JSValue node_vm_script_evaluate(JSContext *ctx, JSContext *target, LkInst
     JSValue program = JS_ReadObject(target, native->bytecode, native->bytecode_length, JS_READ_OBJ_BYTECODE);
     if (JS_IsException(program))
         return program;
-    node_vm_adopt(target, JS_VALUE_GET_PTR(program), script->slots[NODE_VM_SCRIPT_CODE]);
+    JSFunctionBytecode *copy = JS_VALUE_GET_PTR(program), *original = JS_VALUE_GET_PTR(own);
+    if (copy->text && original->text)
+        copy->text->script = JS_DupAtom(ctx, original->text->script);
+    node_vm_adopt(target, copy, script->slots[NODE_VM_SCRIPT_CODE]);
     return JS_EvalFunction(target, program);
 }
 
@@ -2695,9 +2729,10 @@ static LkValue node_vm_compile_wrapped(JSContext *ctx, const NodeVmOptions *opti
     size_t body_start = node_vm_bytes_of_units(bytes, length, wrapped->body);
     size_t function_start = node_vm_bytes_of_units(bytes, length, wrapped->start);
     size_t function_end = node_vm_bytes_of_units(bytes, length, wrapped->end);
-    JSValue holder = node_vm_new_code(ctx, options->importer, body, options->filename, first_line, 0);
+    int start_line = max_int(first_line, 1);
+    JSValue holder = node_vm_new_code(ctx, options->importer, body, options->filename, start_line, 0);
     NodeVmFailure failure = { 0 };
-    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, name, first_line, JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
+    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, *name ? name : "file:///", start_line, JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
     if (!JS_IsException(program)) {
         JSFunctionBytecode *function = node_vm_inner_function(JS_VALUE_GET_PTR(program), extension_count);
         if (!function || function->source_len != function_end - function_start) {

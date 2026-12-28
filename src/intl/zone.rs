@@ -29,11 +29,12 @@ struct Row {
     names: &'static str,
 }
 
-fn row(name: &[u8]) -> Option<Row> {
-    let (names, zones) = tables::zones();
+/// The line of a zone among those of `zones.txt`.
+pub(crate) fn line_of(name: &[u8]) -> Option<usize> {
+    let (_, zones) = tables::zones();
     let lower = |text: &[u8]| text.iter().map(u8::to_ascii_lowercase).collect::<Vec<u8>>();
     let wanted = lower(name);
-    let index = zones
+    zones
         .binary_search_by(|line| {
             let end = line.find(';').unwrap_or(line.len());
             line.as_bytes()[..end]
@@ -41,8 +42,17 @@ fn row(name: &[u8]) -> Option<Row> {
                 .map(u8::to_ascii_lowercase)
                 .cmp(wanted.iter().copied())
         })
-        .ok()?;
-    let (zone, line) = zones[index].split_once(';')?;
+        .ok()
+}
+
+/// The identifier of the zone in this line.
+pub(crate) fn name_in_line(line: usize) -> Option<&'static str> {
+    tables::zones().1.get(line)?.split(';').next()
+}
+
+fn row(name: &[u8]) -> Option<Row> {
+    let (names, zones) = tables::zones();
+    let (zone, line) = zones[line_of(name)?].split_once(';')?;
     let names = names.get(line.parse::<usize>().ok()?)?;
     Some(Row { zone, names })
 }

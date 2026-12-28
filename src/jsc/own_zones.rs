@@ -1,0 +1,107 @@
+//! Time zones for a system that has no file for them, as in a small container without `/usr/share/zoneinfo`. The files of
+//! the system go first, what is here only answers for a zone that they do not have. The histories are in `bun_intl::history`.
+//!
+//! `set_time_zone_from_env` in `src/runtime/cli/run_command.rs` sets the zone at the start. A compiled program goes by the `TZ` of
+//! its environment and not by one in `.env`, as in the stock Bun.
+//!
+//! An executable whose runtime was cut for its program (`src/lokma/cut`) has them only if the program can ask for a local
+//! time. One that asks all the same says so once on stderr.
+
+use crate::time_zone;
+use bun_core::strings;
+use bun_time_zone::Zone;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static HAS_ZONES: AtomicBool = AtomicBool::new(false);
+
+/// Says that the histories are there. A cut leaves this function out together with them, and what stands in its place does
+/// nothing (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_zones_use() {
+    HAS_ZONES.store(true, Ordering::Relaxed);
+}
+
+fn has_zones() -> bool {
+    lokma_zones_use();
+    HAS_ZONES.load(Ordering::Relaxed)
+}
+
+/// Everything that reads the histories goes through here, once [`has_zones`] has said that they are there. A cut leaves this
+/// function out by its name, and with it what only it refers to.
+#[inline(never)]
+fn with_zones<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+#[cold]
+fn say_left_out(name: &str) {
+    static IS_SAID: AtomicBool = AtomicBool::new(false);
+    if !IS_SAID.swap(true, Ordering::Relaxed) {
+        bun_core::output::File::stderr().write_fmt(format_args!(
+            "lokma: the time zones were left out of this executable, because nothing in the program names Date, and the system has no file for {name}. To keep them, build with --keep=Date\n"
+        ));
+    }
+}
+
+/// The zone with this name, in any case of letters, after the system was found to have no file for it. `None` for a name
+/// that no zone has.
+pub fn zone_without_file(name: &[u8]) -> Option<Zone> {
+    let name = bun_intl::zone::canonical_name(name)?;
+    if !has_zones() {
+        say_left_out(name);
+        return None;
+    }
+    with_zones(|| bun_intl::history::zone_named(name.as_bytes()))
+}
+
+/// The name of a zone whose file does not say it, from what its clocks have shown since 1970. Of the names for the same time
+/// it is the one of the IANA database.
+pub(crate) fn name_by_history(zone: &Zone) -> Option<&'static str> {
+    if zone.is_utc() {
+        return Some("UTC");
+    }
+    has_zones().then(|| with_zones(|| bun_intl::history::name_of(zone)))?
+}
+
+/// The zone that a path in `TZ` names, if there is no such file. `None` for any other `TZ`.
+pub fn name_of_missing_file(path: &[u8]) -> Option<&[u8]> {
+    if !strings::has_prefix(path, b"/") || time_zone::read(path).is_some() {
+        return None;
+    }
+    let name = time_zone::name_in_path(path)?;
+    bun_intl::zone::canonical_name(name).map(|_| name)
+}
+
+/// Whether the file at the path can be read as a zone. One that is cut off cannot, and the C library counts in UTC with it.
+///
+/// # Safety
+/// `path` has `length` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__isTimeZoneFile(path: *const u8, length: usize) -> bool {
+    let path = unsafe { core::slice::from_raw_parts(path, length) };
+    time_zone::read(path).is_some()
+}
+
+/// Whether there is a zone with this name, whatever files the system has.
+///
+/// # Safety
+/// `name` has `length` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__isTimeZoneName(name: *const u8, length: usize) -> bool {
+    let name = unsafe { core::slice::from_raw_parts(name, length) };
+    bun_intl::zone::canonical_name(name).is_some()
+}
+
+/// The zone that `TZ` names. It stays for as long as the process runs.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__ownTimeZoneOfProcess() -> &'static Zone {
+    static UTC: Zone = Zone::UTC;
+    time_zone::zone_of_process().unwrap_or(&UTC)
+}
+
+/// Seconds east of UTC at `time`, in seconds since 1970.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__offsetInOwnTimeZone(zone: &Zone, time: i64) -> i32 {
+    zone.offset_at(time)
+}

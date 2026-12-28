@@ -180,6 +180,7 @@ static void installs(void)
 
 static void errors_have_the_properties_of_javascriptcore(void)
 {
+    IS("(() => { try {\nreturn { x: 1,\n    nowhere };\n } catch (e) { return [e.line, e.column].join() } })()", "3,5");
     IS("names(new Error('x'))", "message,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("names(new Error('x', { cause: 1 }))", "message,cause,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("names(new AggregateError([1], 'm', { cause: 3 }))", "message,cause,errors,originalLine,originalColumn,line,column,sourceURL,stack");
@@ -241,6 +242,9 @@ static void the_limit_is_read_when_an_error_is_made(void)
     IS("deep(80, 10)", "10");
     IS("deep(80, 70)", "70");
     IS("deep(80, Infinity)", "83");
+    js("globalThis.inOrder = limit => { let f = () => new Error('x'); const names = ['f']; for (let i = 0; i < 40; i++) { const inner = f, name = 'f' + i; f = { [name]: () => { const e = inner(); return e } }[name]; names.push(name) }"
+       " Error.stackTraceLimit = limit; const { stack } = f(); Error.stackTraceLimit = 10; const said = stack.split('\\n').slice(1).map(line => /at (\\S+)/.exec(line)[1]); return said.length === limit && said.join() === names.slice(0, limit).join() }");
+    IS("[1, 15, 16, 17, 18, 30, 41].map(inOrder).join()", "true,true,true,true,true,true,true");
 }
 
 static void a_thrown_error_keeps_the_stack_it_was_made_with(void)
@@ -254,54 +258,54 @@ static void a_thrown_error_keeps_the_stack_it_was_made_with(void)
 
 static void columns_count_from_one_on_every_line(void)
 {
-    IS("eval('new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:5");
-    IS("eval('\\nnew Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:5");
-    IS("eval('/*\u00e9*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:10");
-    IS("eval('\\n/*\u00e9\u20ac*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
-    IS("eval('\\n/*\U0001f600*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
-    IS("eval('(`\u20ac\\n\u20ac`, \"\u0131\", ((a, b) => new Error(1))())').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:25");
+    IS("eval('new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:10");
+    IS("eval('\\nnew Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:10");
+    IS("eval('/*\u00e9*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:15");
+    IS("eval('\\n/*\u00e9\u20ac*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:16");
+    IS("eval('\\n/*\U0001f600*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:16");
+    IS("eval('(`\u20ac\\n\u20ac`, \"\u0131\", ((a, b) => new Error(1))())').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:30");
     IS("(() => { try { new Function('/*\u00e9*/ a b') } catch (e) { return e.stack.match(/<parse> \\(<input>:(\\d+)/)[1] } })()", "3");
-    IS("eval('  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:7");
-    IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:7");
+    IS("eval('  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:12");
+    IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:12");
 }
 
-static void a_call_is_where_its_name_is(void)
+static void a_call_is_where_its_callee_ends(void)
 {
     static const struct {
         const char *source;
         const char *place;
     } calls[] = {
-        { "fail(1)", "1:1" },
-        { "fail(same(1))", "1:1" },
-        { "same(fail(same(1)))", "1:6" },
-        { "box.fail(same(1))", "1:5" },
-        { "box . fail (same(1))", "1:7" },
+        { "fail(1)", "1:5" },
+        { "fail(same(1))", "1:5" },
+        { "same(fail(same(1)))", "1:10" },
+        { "box.fail(same(1))", "1:9" },
+        { "box . fail (same(1))", "1:11" },
         { "box['fail'](same(1))", "1:12" },
-        { "box?.fail(same(1))", "1:6" },
+        { "box?.fail(same(1))", "1:10" },
         { "box.fail?.(same(1))", "1:11" },
-        { "fail(...[same(1)])", "1:1" },
-        { "fail`a${same(1)}`", "1:1" },
-        { "new fail(same(1))", "1:5" },
-        { "new box.fail(same(1))", "1:9" },
+        { "fail(...[same(1)])", "1:5" },
+        { "fail`a${same(1)}`", "1:5" },
+        { "new fail(same(1))", "1:9" },
+        { "new box.fail(same(1))", "1:13" },
         { "new fail", "1:1" },
         { "(fail)(same(1))", "1:7" },
-        { "fail(\n  same(1),\n  same(2)\n)", "1:1" },
-        { "box\n  .fail(\n    same(1))", "2:4" },
-        { "/*é😀*/box.über(same(1))", "1:12" },
+        { "fail(\n  same(1),\n  same(2)\n)", "1:5" },
+        { "box\n  .fail(\n    same(1))", "2:8" },
+        { "/*é😀*/box.über(same(1))", "1:16" },
         { "box.none.deeper", "1:9" },
         { "box.none.deeper(same(1))", "1:9" },
         { "same(1);box.none[same(1)]", "1:17" },
         { "1+box.none.deeper", "1:11" },
         { "same(box.none.deeper)+1", "1:14" },
-        { "fail\n(1)", "1:1" },
-        { "  fail\n  (same(1))", "1:3" },
-        { "fail /* gap */ (1)", "1:1" },
-        { "f\\u0061il(1)", "1:1" },
-        { "  box.fail`a\n b`", "1:7" },
-        { "  box.fail`a\n ${same(1)}`", "1:7" },
+        { "fail\n(1)", "1:5" },
+        { "  fail\n  (same(1))", "1:7" },
+        { "fail /* gap */ (1)", "1:5" },
+        { "f\\u0061il(1)", "1:10" },
+        { "  box.fail`a\n b`", "1:11" },
+        { "  box.fail`a\n ${same(1)}`", "1:11" },
         { "  (fail)`a\n b`", "1:9" },
-        { "x = 1, fail\n  `a`", "1:8" },
-        { "new box\n .fail(same(1))", "2:3" },
+        { "x = 1, fail\n  `a`", "2:3" },
+        { "new box\n .fail(same(1))", "2:7" },
     };
     js("globalThis.fail = (0, eval)('(function fail() { throw new Error(1) })\\n//# sourceURL=fail.js'); globalThis.same = x => x;"
        "globalThis.box = { fail, 'über': fail }; globalThis.x = 0;"
@@ -310,7 +314,7 @@ static void a_call_is_where_its_name_is(void)
         give("source", lk_own(ctx, JS_NewString(ctx, calls[i].source)));
         IS("place(source)", calls[i].place);
     }
-    IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:34");
+    IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:36");
 }
 
 static void frames_are_named_as_in_node(void)
@@ -1587,6 +1591,51 @@ static LkValue asks_for_its_caller(JSContext *context, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
+/// Who runs, by name, with the line for code and a star for a constructor, the innermost first.
+static JSValue walked(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    char text[512];
+    size_t length = 0;
+    for (JSWalk walk = js_walk_begin(rt); walk.frame; js_walk_next(&walk)) {
+        const char *name = get_func_name(realm, walk.function);
+        int column;
+        length += snprintf(text + length, sizeof(text) - length, "%s%s%s", length ? " " : "", name && *name ? name : "-", walk.is_constructor ? "*" : "");
+        if (walk.code)
+            length += snprintf(text + length, sizeof(text) - length, ":%d", walk.pc ? find_line_num(realm, walk.code, js_walk_position(&walk), &column) : 0);
+        JS_FreeCString(realm, name);
+        CHECK(walk.code == JS_GetFunctionBytecode(walk.function) && (!walk.code || !walk.pc || (js_walk_position(&walk) >= 0 && js_walk_position(&walk) < walk.code->byte_code_len)));
+    }
+    return JS_NewStringLen(realm, text, length);
+}
+
+static void the_walk_says_who_runs(void)
+{
+    static const char source[] =
+        "function inner() { return walked(); }\n"
+        "function outer() {\n"
+        "  return [1].map(function each() {\n"
+        "    return inner() + '';\n"
+        "  })[0];\n"
+        "}\n"
+        "class Made { constructor() {\n"
+        "  this.seen = outer(); } }\n"
+        "class Below extends Made { get own() { return walked(); } }\n"
+        "function* gives() { yield walked(); }\n"
+        "globalThis.seen = [new Below().seen, new Below().own, [...gives()][0], eval('walked()')];\n";
+    const JSWalk nobody = js_walk_begin(rt);
+    CHECK(!nobody.frame && !nobody.code && JS_IsUndefined(nobody.function));
+    JSValue function = JS_NewCFunction(ctx, walked, "walked", 0);
+    give("walked", lk_own(ctx, function));
+    JSValue done = JS_Eval(ctx, source, sizeof(source) - 1, "walk.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(done));
+    JS_FreeValue(ctx, done);
+    IS("seen[0]", "walked inner:1 each:4 map outer:3 Made*:8 Below*:9 <eval>:11");
+    IS("seen[1]", "walked get own:9 <eval>:11");
+    CHECK(holds("seen[2].startsWith('walked gives:10 ') && seen[2].endsWith(' <eval>:11')"));
+    IS("seen[3]", "walked <eval>:1 <eval>:11");
+    js("delete globalThis.walked; delete globalThis.seen");
+}
+
 static void finds_the_caller_of_a_host_function(void)
 {
     give_function("ask", asks_for_its_caller);
@@ -1867,7 +1916,7 @@ RUN_TESTS(
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
-    { "a call is where its name is", a_call_is_where_its_name_is },
+    { "a call is where its name is", a_call_is_where_its_callee_ends },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },
@@ -1918,6 +1967,7 @@ RUN_TESTS(
     { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
     { "an error is named as in Bun", an_error_is_named_as_in_bun },
     { "collects the lines above", collects_the_lines_above },
+    { "the walk says who runs", the_walk_says_who_runs },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
     { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
     { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },

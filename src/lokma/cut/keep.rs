@@ -263,6 +263,7 @@ mod tests {
             names_without_prefix: [&b"fs"[..], b"path", b"fs"].map(Box::from).to_vec(),
             unread_options: Vec::new(),
             language_from_program: None,
+            of_command_line: None,
         };
         assert_eq!(
             modules_in_doubt(&rules, &tables, &needs),
@@ -283,6 +284,7 @@ mod tests {
             names_without_prefix: [Box::from(&b"fs"[..])].into(),
             unread_options: Vec::new(),
             language_from_program: None,
+            of_command_line: None,
         };
         assert_eq!(
             modules_in_doubt(&rules, &tables, &needs),

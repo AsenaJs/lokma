@@ -195,6 +195,7 @@ pub(crate) fn plan_table(
         icu_packages,
         keeps_table: false,
         unrequested: UnrequestedCut::Nothing,
+        kept_languages: None,
     }
 }
 

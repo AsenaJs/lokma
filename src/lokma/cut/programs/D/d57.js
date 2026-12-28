@@ -1,0 +1,12 @@
+const n = 1234567.891, d = new Date(Date.UTC(2024, 1, 3, 16, 5, 6)), out = [];
+const T = (name, f) => { try { out.push(name + " " + JSON.stringify(f())); } catch (e) { out.push(name + " !" + e.name + " " + e.message); } };
+for (const notation of ["scientific", "engineering", "compact"]) for (const compactDisplay of ["short", "long"]) T(notation, () => n.toLocaleString("en-US", { notation, compactDisplay }));
+for (const currency of ["USD", "EUR", "TRY", "JPY"]) for (const currencyDisplay of ["symbol", "narrowSymbol", "code", "name"]) T(currency, () => n.toLocaleString("en-US", { style: "currency", currency, currencyDisplay, currencySign: "accounting" }));
+for (const unit of ["kilometer-per-hour", "liter", "megabyte", "celsius"]) for (const unitDisplay of ["short", "long", "narrow"]) T(unit, () => n.toLocaleString("en", { style: "unit", unit, unitDisplay }));
+for (const signDisplay of ["always", "exceptZero", "negative"]) T(signDisplay, () => n.toLocaleString("en", { signDisplay, minimumFractionDigits: 1, maximumSignificantDigits: 4 }));
+for (const roundingMode of ["ceil", "halfEven", "trunc"]) T(roundingMode, () => n.toLocaleString("en", { roundingMode, trailingZeroDisplay: "stripIfInteger", roundingPriority: "morePrecision" }));
+for (const dateStyle of ["full", "long", "medium", "short"]) for (const timeStyle of ["full", "long", "medium", "short"]) T(dateStyle + timeStyle, () => d.toLocaleString("en-US", { dateStyle, timeStyle, timeZone: "Europe/Istanbul" }));
+for (const timeZoneName of ["short", "long", "shortOffset", "longOffset"]) for (const timeZone of ["America/New_York", "Asia/Tokyo", "+03:00"]) T(timeZoneName, () => d.toLocaleTimeString("en-US", { timeZone, timeZoneName }));
+for (const w of ["long", "short", "narrow"]) T(w, () => d.toLocaleDateString("en-US", { weekday: w, era: w, month: w, dayPeriod: w, hour: "numeric", hour12: true, fractionalSecondDigits: 2 }));
+T("h23", () => d.toLocaleTimeString("en-US", { hourCycle: "h23", hour: "2-digit", minute: "2-digit" }));
+console.log(out.join("\n"));

@@ -1,0 +1,1 @@
+import { Database } from "bun:sqlite"; const d = new Database(":memory:"); console.log(typeof d[process.argv[2]]); try { console.log(d[process.argv[2]]().length > 0); } catch (e) { console.log(e.name, e.message); }

@@ -1107,7 +1107,7 @@ impl CreateCommand {
         Output::flush();
 
         if create_options.open {
-            if let Some(bin) = which(path_env, destination, b"bun") {
+            if let Ok(bin) = bun_core::self_exe_path() {
                 let argv: [&[u8]; 1] = [bin.as_bytes()];
                 crate::cli::open::open_url(bun_core::zstr!("http://localhost:3000/"));
 

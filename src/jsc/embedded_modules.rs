@@ -111,12 +111,25 @@ fn find(vm: &VirtualMachine, folder: &[u8], name: &[u8], mode: ResolveMode) -> F
     find_on_disk(folder, name)
 }
 
+/// Without the links on the way to it, as the resolver gives it: unless `NODE_PRESERVE_SYMLINKS` is `1`.
+fn real_path_of(path: &bun_core::ZStr) -> Vec<u8> {
+    let env = VirtualMachine::get().env_loader();
+    if env.get(b"NODE_PRESERVE_SYMLINKS") == Some(b"1") {
+        return path.as_bytes().to_vec();
+    }
+    let mut buffer = bun_paths::path_buffer_pool::get();
+    match bun_sys::realpath(path, &mut buffer) {
+        Ok(real) => real.to_vec(),
+        Err(_) => path.as_bytes().to_vec(),
+    }
+}
+
 /// A file under its whole name. A folder, or a file with one of [`EXTENSIONS`], is left to the resolver.
 fn find_on_disk(folder: &[u8], name: &[u8]) -> Found {
     let mut path = Path::resolve(&[folder, name]);
     match kind_of(&path) {
         Some(ExistsAtType::File) if !bun_paths::has_trailing_sep(name) => {
-            return Found::At(path.to_vec());
+            return Found::At(real_path_of(&path));
         }
         Some(_) => return Found::ByResolver,
         None => {}

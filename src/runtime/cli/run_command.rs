@@ -92,6 +92,7 @@ enum BootMain {
 impl RunCommand {
     /// `bun run --help` body.
     pub(crate) fn print_help(package_json: Option<&PackageJSON>) {
+        let help = bun_core::lokma_name::help_text();
         // templates are passed as *string literals* so the
         // `pretty_fmt!` proc-macro rewrites the `<tag>` color markup at compile
         // time. Routing them through a `const &str` + `{}` prints the raw
@@ -113,6 +114,7 @@ impl RunCommand {
 Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
 "
         );
+        drop(help);
 
         if let Some(pkg) = package_json {
             if let Some(scripts) = pkg.scripts.as_deref() {
@@ -938,7 +940,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             }
         }
 
-        if crate::cli::run_compiled::is_requested(ctx) {
+        if cfg!(not(bun_engine_quickjs)) && crate::cli::run_compiled::is_requested(ctx) {
             let BootMain::File { path, .. } = main else {
                 Output::err_generic(
                     "--aot does not apply to bun bake. It compiles a JavaScript or TypeScript file",
@@ -1116,6 +1118,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             return;
         };
         let name = tz.strip_prefix(b":").unwrap_or(tz);
+        let name = bun_jsc::own_zones::name_of_missing_file(name).unwrap_or(name);
         if name.is_empty() || name.starts_with(b"/") || name.starts_with(b"<") {
             return;
         }
@@ -1124,7 +1127,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
                 .set_time_zone(&bun_core::EncodedSlice::from_bytes(name))
         };
         if !set(name) {
-            let _ = set(b"Etc/UTC");
+            let _ = set(b"UTC");
         }
     }
 
@@ -1207,7 +1210,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             crate::run_main::fail_with_build_error(vm);
         }
 
-        if runs_compiled_code {
+        if runs_compiled_code || bun_core::getenv_z(bun_core::zstr!("TZ")).is_some() {
             Self::set_time_zone_from_env(vm);
         }
 
@@ -1978,6 +1981,7 @@ impl RunCommand {
 
             new_path.extend_from_slice(&path);
         }
+        bun_install::lokma_links::add_to(&mut new_path);
 
         Ok(new_path)
     }

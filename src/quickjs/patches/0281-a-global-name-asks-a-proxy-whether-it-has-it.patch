@@ -1,0 +1,23 @@
+diff --git a/quickjs.c b/quickjs.c
+index 1fea4d4bd48..f68e2ce5dc4 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -13967,6 +13967,18 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
+     if (prs) {
+         if (likely((prs->flags & JS_PROP_TMASK) == 0))
+             return js_dup(pr->u.value);
++    } else {
++        while (p->shape->proto && !p->is_exotic && !find_own_property1(p, prop))
++            p = p->shape->proto;
++        if (unlikely(p->class_id == JS_CLASS_PROXY)) {
++            JSValue proxy = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
++            int found = JS_HasProperty(ctx, proxy, prop);
++            JS_FreeValue(ctx, proxy);
++            if (found < 0)
++                return JS_EXCEPTION;
++            if (!found)
++                return throw_ref_error ? JS_ThrowReferenceErrorNotDefined(ctx, prop) : JS_UNDEFINED;
++        }
+     }
+     return JS_GetPropertyInternal(ctx, ctx->global_obj, prop,
+                                  ctx->global_obj, throw_ref_error);

@@ -213,6 +213,7 @@ async function opendir(dir: string, options?) {
 // Mirror that with a FinalizationRegistry so dropped handles don't leak fds.
 let fileHandleRegistry: FinalizationRegistry<{ fd: number; path: string | undefined }> | undefined;
 function onFileHandleCollected(held: { fd: number; path: string | undefined }) {
+  if (require("internal/fs/forgotten_handles")(held, onFileHandleCollected)) return;
   try {
     fs.closeSync(held.fd);
   } catch {}

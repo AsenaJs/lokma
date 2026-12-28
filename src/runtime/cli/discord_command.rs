@@ -8,6 +8,7 @@ impl DiscordCommand {
     // Infallible body; `Result` only matches the CLI command dispatch signature.
     #[inline(never)]
     pub(crate) fn exec() -> Result<(), crate::Error> {
+        super::lokma_commands::say_where_to_ask();
         open::open_url(Self::DISCORD_URL);
         Ok(())
     }

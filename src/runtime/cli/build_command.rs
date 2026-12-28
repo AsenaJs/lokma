@@ -86,7 +86,10 @@ impl BuildCommand {
             super::compile_command::configure_library(ctx);
         }
 
-        let mut globstar = bun_glob::walk::Globstar::StopsAtSymlinks;
+        let mut globstar = match ctx.bundler_options.keeps_entry_points {
+            true => bun_glob::walk::Globstar::FollowsSymlinks,
+            false => bun_glob::walk::Globstar::StopsAtSymlinks,
+        };
         if ctx.bundler_options.compile && ctx.bundler_options.aot.is_some() {
             if !(user_requested_browser_target
                 && has_only_html_entry_points(&ctx.args.entry_points))
@@ -977,12 +980,7 @@ impl BuildCommand {
                             &failure,
                         );
                     }
-                    super::lokma_compile::exit_if_source_is_replaced(
-                        outfile,
-                        output_files,
-                        log,
-                        compile_target,
-                    );
+                    super::lokma_compile::exit_if_source_is_replaced(outfile, log, compile_target);
                 }
                 let flags = {
                     use bun_standalone_module_graph::StandaloneModuleGraph::Flags;
@@ -1172,6 +1170,10 @@ impl BuildCommand {
                     bun_core::pretty!(" <r><d>{}<r>\n", compile_target);
                 } else {
                     bun_core::pretty!("\n");
+                }
+                if let Some(id) = &additions.details.build_id {
+                    let id = bun_crash_handler::build_id::write_hexadecimal(id);
+                    bun_core::pretty!(" <green>build id<r>  <d>{}<r>\n", bstr::BStr::new(&id));
                 }
 
                 Output::flush();
@@ -1653,7 +1655,7 @@ pub(crate) fn plan_bundle_trimming(
     let plan = plan_trimming(
         &used,
         &settings,
-        &sealed.request(trim, output_files),
+        &sealed.request(trim, output_files, flags),
         &template,
     )?;
     if let Some(plan) = &plan {

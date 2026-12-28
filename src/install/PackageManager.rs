@@ -113,6 +113,7 @@ pub(crate) struct PackageManagerCommand;
 
 impl PackageManagerCommand {
     fn print_help() {
+        let _help = bun_core::lokma_name::help_text();
         // the output of --help uses the following syntax highlighting
         // template: <b>Usage<r>: <b><green>bun <command><r> <cyan>[flags]<r> <blue>[arguments]<r>
         // use [foo] for multiple arguments or flags for foo.

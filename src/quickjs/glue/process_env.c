@@ -597,8 +597,21 @@ static int process_env_assign(JSContext *ctx, JSValueConst object, ProcessEnv *e
 static int process_env_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
 {
     ProcessEnv *env = process_env_of(ctx->rt, object);
-    if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object))
+    if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object)) {
+        JSPropertyDescriptor held;
+        int is_held = JS_GetOwnProperty(ctx, &held, env->values, name);
+        if (is_held < 0)
+            return -1;
+        if (is_held) {
+            bool is_spied_on = (held.flags & JS_PROP_GETSET) && process_env_followed_index(ctx->rt, name) == PROCESS_ENV_FOLLOWED_COUNT;
+            js_free_desc(ctx, &held);
+            if (is_spied_on) {
+                JSValue text = process_env_coerce(ctx, value);
+                return JS_IsException(text) ? -1 : JS_SetPropertyInternal2(ctx, env->values, name, text, receiver, flags);
+            }
+        }
         return process_env_assign(ctx, object, env, name, value, flags, true);
+    }
     JSPropertyDescriptor descriptor;
     int found = process_env_get_own(ctx, &descriptor, object, name);
     if (found < 0)
@@ -670,11 +683,35 @@ static int process_env_define(JSContext *ctx, JSValueConst object, JSAtom name, 
     return process_env_assign(ctx, object, env, name, value, flags, name != env->passed_on);
 }
 
+/// A variable whose setter alone is spied on has no getter and reads as `undefined`: without this function the engine would
+/// call the getter that is missing.
+static JSValue process_env_get(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst receiver)
+{
+    JSPropertyDescriptor descriptor;
+    int found = process_env_get_own(ctx, &descriptor, object, name);
+    if (found < 0)
+        return JS_EXCEPTION;
+    if (!found) {
+        JSObject *parent = JS_VALUE_GET_OBJ(object)->shape->proto;
+        if (!parent)
+            return JS_UNDEFINED;
+        JSValue above = js_dup(JS_MKPTR(JS_TAG_OBJECT, parent));
+        JSValue inherited = JS_GetPropertyInternal(ctx, above, name, receiver, false);
+        JS_FreeValue(ctx, above);
+        return inherited;
+    }
+    if (!(descriptor.flags & JS_PROP_GETSET))
+        return descriptor.value;
+    JS_FreeValue(ctx, descriptor.setter);
+    return JS_IsUndefined(descriptor.getter) ? JS_UNDEFINED : JS_CallFree(ctx, descriptor.getter, receiver, 0, NULL);
+}
+
 static const JSClassExoticMethods process_env_methods = {
     .get_own_property = process_env_get_own,
     .get_own_property_names = process_env_names,
     .delete_property = process_env_delete,
     .define_own_property = process_env_define,
+    .get_property = process_env_get,
     .set_property = process_env_set,
 };
 

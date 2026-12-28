@@ -620,7 +620,7 @@ export function resolveLlvmToolchain(
   // target isn't known here, so resolve it opportunistically — it ships in
   // the same LLVM install as ld.lld, and the lookup is a handful of stats.
   let ld64Lld: string | undefined;
-  if (os !== "darwin" && os !== "windows") {
+  if (os !== "windows") {
     ld64Lld = findLlvmTool("ld64.lld", paths, os, { checkVersion: false, required: false })?.path;
   }
 

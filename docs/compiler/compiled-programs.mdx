@@ -3,6 +3,19 @@ title: "Compiled programs"
 description: "What bun build --compile leaves out by itself, and what --sealed promises"
 ---
 
+```ts hello.ts
+console.log("hello");
+```
+
+```bash terminal icon="terminal"
+bun build --compile ./hello.ts
+./hello
+```
+
+```txt
+hello
+```
+
 ## What a compiled program leaves out by itself
 
 A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. A program that can run a script on disk is the exception, as described below. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. A part that a method of an object leads to, `image()` of a `Blob`, stays where a file says the word `image`. The first line `bun build` prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.

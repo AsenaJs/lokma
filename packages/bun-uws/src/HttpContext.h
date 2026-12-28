@@ -33,6 +33,7 @@
 #include "Utilities.h"
 #include <span>
 #include <array>
+#include <exception>
 #include <mutex>
 #include <utility>
 #include <openssl/ssl.h>

@@ -63,6 +63,8 @@ pub mod wtf;
 pub mod idna;
 pub mod ip_address;
 pub mod js_number;
+pub mod lokma_name;
+mod lokma_words;
 pub mod string;
 pub use ::bstr::{BStr, BString, ByteSlice};
 pub use string::string_joiner::StringJoiner;
