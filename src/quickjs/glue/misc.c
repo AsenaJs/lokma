@@ -514,13 +514,13 @@ LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const
         JS_FreeValue(ctx, name);
         return Bun__createCodeGenerationFromStringsError(ctx);
     }
-    static const char *const advice[] = {
+    static const char *const misc_advice[] = {
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.",
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler to load code from disk.",
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.",
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.",
     };
-    return misc_error_about(ctx, code, "Cannot load '", name, advice[Lokma__whatCodeFromDiskNeeds() & 3]);
+    return misc_error_about(ctx, code, "Cannot load '", name, misc_advice[Lokma__whatCodeFromDiskNeeds() & 3]);
 }
 
 static void misc_write_error(const void *text, size_t length)
