@@ -171,7 +171,8 @@ Windows, Intel Macs and musl-based Linux distributions such as Alpine are unsupp
 
 Lokma runs TypeScript, JSX, ESM and CommonJS. It includes Bun's package manager, bundler and test runner, along with Node.js and Web APIs. Try `lokma install`, `lokma run` and `lokma test` in an existing project.
 
-- **WebAssembly and debugging** · Packages that require WebAssembly cannot run. CPU profiles and heap snapshots work, but `--inspect` and breakpoints are unavailable.
+- **WebAssembly** · Lokma runs modules of the standard that compilers write by default, in an interpreter of its own that is several times slower than a compiler. Modules that need threads or shared memory, SIMD, exceptions, tail calls, GC types, `memory64` or several memories are refused with a `CompileError`.
+- **Debugging** · CPU profiles and heap snapshots work, but `--inspect` and breakpoints are unavailable.
 - **Execution** · Compiled programs contain bytecode. The JIT is enabled by default on Linux and disabled on macOS.
 - **Data limits** · A buffer must be smaller than 2 GiB. A string can hold up to 2³⁰ − 1 characters. Deep tail recursion can exhaust the stack.
 

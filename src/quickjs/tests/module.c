@@ -746,6 +746,19 @@ typedef struct Delivery {
 static Delivery deliveries[32];
 static int delivery_count;
 
+bool lk_wasm_is_off(void)
+{
+    return false;
+}
+
+LkValue Bun__webAssemblyModuleSourceOfFile(JSContext *ctx, const BunString *key)
+{
+    JSValue name = lk_from_bun(ctx, key);
+    JSValue source = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, source, "key", name);
+    return lk_own(ctx, source);
+}
+
 void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specifier, const BunString *referrer, const BunString *type, ModuleSourceResult *result, bool allow_promise, bool is_commonjs_require, uint8_t force_loader, LkValue module_loader)
 {
     char path[512], kind[64] = "";
@@ -769,6 +782,9 @@ void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specif
         return JS_VALUE_GET_PTR(delivery->promise);
     }
     fill_result(path, type ? kind : NULL, result);
+    size_t length = strlen(path);
+    if (result->success && length > 5 && !strcmp(path + length - 5, ".wasm"))
+        result->result.value.has_module_source = true;
     return NULL;
 }
 
@@ -1254,6 +1270,26 @@ static void requires_while_a_deferred_module_runs(void)
     require_from("/app/main.js");
     load("/app/main.js");
     CHECK(holds("ns.ns.r === 26"));
+}
+
+static void binds_module_sources(void)
+{
+    reset();
+    file("/app/add.wasm", ESM, "log.push('ran'); export default '/app/add.wasm'");
+    file("/app/main.js", ESM, "import { seen } from './cycle.js'; import source mod from './add.wasm'; import { again } from './other.js'; export { mod }; log.push(seen, mod === again, mod.key)");
+    file("/app/cycle.js", ESM, "import { mod } from './main.js'; export const seen = typeof mod");
+    file("/app/other.js", ESM, "import source again from './add.wasm'; export { again }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && log.join() === 'object,true,/app/add.wasm'"));
+    js("log.length = 0");
+    file("/app/asks.js", ESM, "import source mod from './add.wasm'; export const p = import.source('./add.wasm').then(o => o === mod)");
+    load("/app/asks.js");
+    js("keep(ns.p)");
+    jobs();
+    CHECK(holds("ns === true && log.length === 0"));
+    file("/app/path.js", ESM, "import path from './add.wasm'; import source mod from './add.wasm'; log.push(path, mod.key)");
+    load("/app/path.js");
+    CHECK(holds("log.join() === 'ran,/app/add.wasm,/app/add.wasm'"));
 }
 
 static void has_no_module_sources(void)
@@ -3838,6 +3874,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "gives functions to the builtins", gives_functions_to_the_builtins },
     { "defers a module", defers_a_module },
     { "requires while a deferred module runs", requires_while_a_deferred_module_runs },
+    { "binds module sources", binds_module_sources },
     { "has no module sources", has_no_module_sources },
     { "reads text in every encoding", reads_text_in_every_encoding },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },

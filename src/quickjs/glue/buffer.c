@@ -1067,7 +1067,7 @@ bool JSC__JSValue__pinArrayBuffer(LkValue value)
     BufferState *state = buffer_state(lk_thread_runtime->rt);
     BufferPin *pin = buffer_find_pin(state, value);
     if (!pin) {
-        BufferGuard *guard = storage->shared || js_is_wasm_memory(storage->realloc_func) ? NULL : buffer_guard_install(state, storage);
+        BufferGuard *guard = storage->shared ? NULL : buffer_guard_install(state, storage);
         pin = buffer_add_pin(state, lk_peek(lk_dup(value)));
         pin->guard = guard;
     }

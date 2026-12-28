@@ -17,7 +17,7 @@ Numbers only identify an item. They are not an order of importance and they do n
 | V2 | Ahead-of-time machine code | **Given up.** It makes our files larger, and a JIT is as fast |
 | V3 | Step debugging | A known limit, [README](../../README.md) |
 | V5 | `Buffer` above 2 GiB, strings above 2^30 − 1, tail calls | A known limit, [README](../../README.md). The engine is patched if needed |
-| V14 | `WebAssembly` | A known limit, [README](../../README.md) |
+| V14 | `WebAssembly` | Lifted: inside of the engine, `src/quickjs/wasm/` |
 
 V8 (JSON) left this list, we write it ourselves: VR8.
 
@@ -78,7 +78,7 @@ In the spike the machine code of the whole AsenaJS example is 4.8 MB, and 1 MB f
 
 ### V14. `WebAssembly`
 
-The engine has none, and there is nothing to wire up either. The only way would be a second engine alongside, and the size depends on it. Test: 52.
+Lifted. quickjs-ng has none, so Lokma wrote its own inside of the engine (`src/quickjs/wasm/`): a validating compiler to its own code and an interpreter, without machine code yet. Left out on purpose: threads and shared memory, `memory64`, several memories, exceptions, tail calls, GC types, SIMD. Such a module is a `CompileError`.
 
 ## VR: works once it is wired up
 

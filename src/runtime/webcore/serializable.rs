@@ -19,6 +19,7 @@ use crate::node::crypto::x509_certificate::X509Certificate;
 use crate::node::histogram;
 use crate::node::net::block_list::BlockList;
 use crate::webcore::blob::{self, BlobExt as _};
+use crate::webcore::web_assembly;
 
 struct SharedBlockList(RefPtr<BlockList>);
 
@@ -51,6 +52,7 @@ fn __bun_serializable_class(value: JSValue) -> Option<Class> {
         .or_else(|| js_Histogram::from_js(&value).map(|_| Class::Histogram))
         .or_else(|| js_KeyObject::from_js(&value).map(|_| Class::KeyObject))
         .or_else(|| js_X509Certificate::from_js(&value).map(|_| Class::X509Certificate))
+        .or_else(|| web_assembly::is_module(value).then_some(Class::WebAssemblyModule))
 }
 
 #[bun_core::define_linked(bun_jsc)]
@@ -60,6 +62,9 @@ fn __bun_share_with_clones(value: JSValue) -> Option<Box<dyn Shared>> {
     }
     if let Some(object) = js_KeyObject::from_js(&value) {
         return Some(Box::new(SharedKeyObject(object.data().clone())));
+    }
+    if web_assembly::is_module(value) {
+        return web_assembly::share(value);
     }
     let histogram = js_Histogram::from_js(&value)?;
     Some(Box::new(histogram::Shared::new(&histogram, value)))

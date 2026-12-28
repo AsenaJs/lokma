@@ -186,7 +186,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
 - A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
-- There is no `WebAssembly`, so its attachments do not exist.
+- A `WebAssembly.Module` is the only object of WebAssembly that a clone takes: it goes as a `serializable::Class` with the shared module of the engine (`src/runtime/webcore/web_assembly.rs`), not into storage.
 
 ## `process.env`
 
@@ -347,7 +347,15 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
 ## WebAssembly
 
-`wasm/` is a part of the engine and knows nothing else: `engine/quickjs.c` includes it at its end if `LOKMA_WASM` is set. Without the flag the engine is what it was, byte for byte. The build does not set it yet.
+`wasm/` is a part of the engine and knows nothing else: `engine/quickjs.c` includes it at its end if `LOKMA_WASM` is set. Without the flag the engine is what it was, byte for byte. Lokma's build sets it.
+
+**What Lokma adds** (`glue/webassembly.c`, `webassembly.h`):
+
+- The global of a realm is Lokma's own lazy property (`lk_wasm_define` in `glue/vm.c`), not the engine's: `lokma.c` sets `LOKMA_WASM_HOSTED`, so `JS_NewContext` adds none and the engine's autoinit table holds no reference to `wasm/`. A program that never names `WebAssembly` keeps none of its code: `--trim`, `--sealed` and `LOKMA_CUT` leave it out. Everything that would keep it, streaming and clones of a module among it, is reached only from the object that this property makes.
+- `compileStreaming` and `instantiateStreaming`: Bun's check of the `Response` (`src/runtime/webcore/wasm_streaming.rs`) and its built-in `consumeStream`.
+- `%AbstractModuleSource%` above `WebAssembly.Module`, and the module of a `.wasm` file for `import source`: an entry of the module loader of its own that fetches and never runs (`is_source` in `glue/module.c`).
+- A structured clone takes a `Module` (`Lokma__shareWasmModule`) and refuses a `Memory`, `Instance`, `Table` and `Global`, and the transfer of a memory's buffer, as Bun does.
+- Bun copies what it borrows of a memory and writes back through the `Memory` after a `grow()` (`JSC__JSValue__isNonSharedWasmMemory`, `findWasmMemory`), as with JavaScriptCore.
 
 | File in `wasm/` | Content |
 |---|---|
@@ -606,4 +614,5 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0310-a-refused-write-through-a-proxy-throws.patch` | A write that the target of a proxy or its `defineProperty` refuses is an error in strict code, as in Bun. It passed silently. Test: `engine.c` |
 | `0440-names-and-copies-in-one-walk.patch` | `Object.keys`, `values` and `entries` of a plain object are made in one walk over its layout (`js_list_plain_object`), into the memory that becomes the list. Names that are numbers are collected on the way and put in front in their order; if values are asked for, an object with a getter goes the usual way. A spread or `Object.assign` into an empty object asks each name and the prototypes only the first time for a layout: the table of remembered places in `jit/t2_run.h` keeps the answer until a prototype changes. Test: `engine.c` |
 | `0450-webassembly.patch` | The places where `wasm/` hangs in the engine: its classes, its state in the runtime, the global `WebAssembly`, which is made when a script asks for it, and `transfer()`, which refuses the buffer of a memory. Without `LOKMA_WASM` they compile to nothing. Test: `wasm.c` |
+| `0460-webassembly-that-the-host-makes.patch` | With `LOKMA_WASM_HOSTED` the host makes the global: `JS_NewContext` adds none, and the autoinit table holds no reference to `wasm/`. Test: `webassembly.c` |
 | `0312-layouts-that-share-a-place.patch` | A layout is kept when it is made for the second time, and its hash stands in a small table until then. Two steps of one class in one place pushed each other out at every birth, for ever, in 6 % of all starts of a class with 11 properties and 26 % with 24. The places lie in pairs now, and a coin decides who takes the second one: any number of steps gets through, eight of them in some 40 births. And a layout with a name that no other object has is not kept any more: the hash knows a name by its number, which the next new name gets, so four of five such layouts were kept and pushed out the useful ones. Test: `engine.c` |

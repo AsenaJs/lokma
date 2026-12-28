@@ -2105,7 +2105,7 @@ impl<'a> Serializer<'_, 'a> {
             return self.plain_object(object);
         };
         let leaves_memory = self.purpose.leaves_memory();
-        if class == serializable::Class::Histogram && leaves_memory {
+        if matches!(class, serializable::Class::Histogram | serializable::Class::WebAssemblyModule) && leaves_memory {
             return Err(Failure::DataClone);
         }
         if class == serializable::Class::KeyObject && !serializable::is_encodable_key(value) {

@@ -26,7 +26,7 @@ static inline JSObject *lk_wasm_memory_buffer(LkValue value)
         object = object->u.typed_array->buffer;
     if (object->class_id != JS_CLASS_ARRAY_BUFFER || !object->u.array_buffer)
         return NULL;
-    return js_is_wasm_memory(object->u.array_buffer->realloc_func) ? object : NULL;
+    return object->u.array_buffer->wasm_memory ? object : NULL;
 }
 
 /// The bytes of a `WebAssembly.Memory`. False if `value` is none.

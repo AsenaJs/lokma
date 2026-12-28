@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -3832,7 +3832,7 @@
+@@ -3842,7 +3842,7 @@
          JS_AddIntrinsicPromise(ctx) ||
          JS_AddIntrinsicWeakRef(ctx) ||
          JS_AddIntrinsicAToB(ctx) ||
@@ -9,7 +9,7 @@
          JS_AddIntrinsicWebAssembly(ctx) ||
  #endif
          JS_AddPerformance(ctx)) {
-@@ -11506,7 +11506,7 @@
+@@ -11516,7 +11516,7 @@
      js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
      JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
      js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */

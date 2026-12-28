@@ -20,9 +20,9 @@ Produce the smallest possible single-file executable from a JavaScript or TypeSc
 The costs of moving to quickjs-ng are known and accepted:
 
 - CPU-heavy code is slower than in Bun. There is no ahead-of-time compilation to machine code. A JIT is a goal of the project; it is on by default on Linux x64 ([JIT.md](JIT.md)).
-- No step debugging and no `WebAssembly`; `Buffer` and string length have a limit. These are listed as limits in the [README](../../README.md).
+- No step debugging; `WebAssembly` runs in an interpreter of our own; `Buffer` and string length have a limit. These are listed as limits in the [README](../../README.md).
 
-**Criterion for giving up:** a feature is given up only if quickjs-ng cannot do it. These are four items: V2 ahead-of-time compilation, V3 debugger, V5 large limits, V14 `WebAssembly`. Everything else is `VR`: it works once the binding code is written. The list with its measurements: [LOSSES.md](LOSSES.md).
+**Criterion for giving up:** a feature is given up only if quickjs-ng cannot do it. These are three items: V2 ahead-of-time compilation, V3 debugger, V5 large limits (V14 `WebAssembly` was lifted: it is written inside of the engine). Everything else is `VR`: it works once the binding code is written. The list with its measurements: [LOSSES.md](LOSSES.md).
 
 ## 2. Size at the start, and the expectation
 
@@ -192,7 +192,7 @@ First the engine itself: less waste per object, call and `await`, in plain C. Th
 ## 7. Decisions
 
 - We write JSON ourselves (VR8).
-- `WebAssembly`, step debugging, the 2 GiB `Buffer` and the limit of 2^30 − 1 characters are known limits. The limits are raised with an engine patch if that is needed.
+- Step debugging, the 2 GiB `Buffer` and the limit of 2^30 − 1 characters are known limits. The limits are raised with an engine patch if that is needed.
 - **No ahead-of-time compilation.** Reasons and numbers: [LOSSES.md](LOSSES.md), V2. Its source stays in the tree, unused.
 - **Bun's files stay as they are.** Updates from Bun have to come in later. What Lokma does not need stays in the source and out of the build, and new code goes into files of our own: [UPKEEP.md](UPKEEP.md).
 - **Repairs of quickjs-ng** are made in our copy, as numbered patches. Whether they are offered to quickjs-ng is decided later.

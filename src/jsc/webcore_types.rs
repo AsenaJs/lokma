@@ -953,6 +953,7 @@ pub mod serializable {
         BlockList,
         Histogram,
         KeyObject,
+        WebAssemblyModule,
         X509Certificate,
     }
 
@@ -985,7 +986,7 @@ pub mod serializable {
         }
     }
 
-    /// `None` unless it is a `BlockList`, a `Histogram` or a `KeyObject`.
+    /// `None` unless it is a `BlockList`, a `Histogram`, a `KeyObject` or a `WebAssembly.Module`.
     pub(crate) fn share(value: JSValue) -> Option<Box<dyn Shared>> {
         __bun_share_with_clones(value)
     }

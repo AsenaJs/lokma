@@ -599,6 +599,11 @@ LkValue lk_intl_object(JSContext *ctx)
     return LK_UNDEFINED;
 }
 
+LkValue Bun__WebAssembly__object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
 bool lk_temporal_define_date(JSContext *ctx)
 {
     return true;
@@ -1602,9 +1607,6 @@ static void a_dead_object_is_not_live(void)
 
 static void buffers_that_can_shrink(void)
 {
-    size_t offset = 7;
-    CHECK(!JSC__JSValue__isNonSharedWasmMemory(js("new ArrayBuffer(8)")) && !JSC__JSValue__isNonSharedWasmMemory(LK_EMPTY));
-    CHECK(JSC__JSValue__findWasmMemory(js("new Uint8Array(8)"), &offset) == LK_EMPTY && offset == 7);
     CHECK(!JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8)")) && !JSC__JSValue__canBeFreedWhilePinned(js("({})")));
     CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8, { maxByteLength: 16 })")));
     CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }))")));

@@ -11,7 +11,7 @@ Lokma is the source tree of [Bun](https://bun.com) with another JavaScript engin
 | Take Lokma when | Take Bun when |
 |---|---|
 | the size of the file counts: a tool that people download, an image that is moved often | your program computes a lot: compilers, parsers, large data in JavaScript |
-| memory counts: many small servers on one machine | you need `WebAssembly` or a debugger |
+| memory counts: many small servers on one machine | you need a debugger |
 | most of the time goes to network, files and a database | you need Windows, musl or an Intel Mac |
 
 ## Install
@@ -115,7 +115,7 @@ So a server that waits for others loses a little, and work inside of JavaScript 
 ## Limits
 
 **From the engine:**
-- No `WebAssembly`. Packages that are built on it do not work.
+- `WebAssembly` runs in an interpreter, several times slower than a compiler. No threads, shared memory, SIMD, exceptions, tail calls, GC types, `memory64` or several memories: such a module is a `CompileError`.
 - No debugger: no `--inspect`, no breakpoints. CPU profiles and heap snapshots work.
 - A `Buffer` or `ArrayBuffer` holds less than 2 GiB, a string at most 2^30 − 1 characters.
 - Very deep tail recursion fills the stack.

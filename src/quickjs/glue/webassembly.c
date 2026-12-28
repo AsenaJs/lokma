@@ -56,11 +56,12 @@ bool Lokma__isWasmModule(LkValue value)
 }
 
 /// NULL if `value` is no module or there is no memory.
-JSWasmModule *Lokma__shareWasmModule(JSContext *ctx, LkValue value)
+JSWasmModule *Lokma__shareWasmModule(LkValue value)
 {
     const WebAssemblySharing *sharing = atomic_load(&web_assembly_shares);
     if (!sharing || !Lokma__isWasmModule(value))
         return NULL;
+    JSContext *ctx = list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link);
     JSWasmModule *module = sharing->share(ctx, lk_decode(value));
     if (!module)
         JS_FreeValue(ctx, JS_GetException(ctx));

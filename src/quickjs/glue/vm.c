@@ -246,7 +246,7 @@ static const LkLazyProperty vm_more_globals[] = {
 bool lk_wasm_define(JSContext *ctx)
 {
     static const LkLazyProperty webassembly = { "WebAssembly", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = Bun__WebAssembly__object };
-    return vm_option_without_wasm || lk_lazy_define(ctx, ctx->global_obj, &webassembly, 1) >= 0;
+    return lk_wasm_is_off() || lk_lazy_define(ctx, ctx->global_obj, &webassembly, 1) >= 0;
 }
 
 bool lk_intl_define(JSContext *ctx)

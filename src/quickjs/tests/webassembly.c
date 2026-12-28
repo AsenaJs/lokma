@@ -1,0 +1,158 @@
+/// `glue/webassembly.c`: what Lokma adds to the engine's `WebAssembly`. Bun's check of a `Response` and its built-in that
+/// reads a stream stand in.
+#include "harness.h"
+#include "../glue/webassembly.c"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl) {}
+
+/// A source is a buffer (all at once), an object with a `chunks` list (a stream) or a string (refused).
+LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *context, LkValue response, WebAssemblyBytes *bytes)
+{
+    JSValue value = lk_decode(response);
+    if (JS_IsString(value)) {
+        JS_ThrowTypeError(context, "not a Response");
+        return LK_EMPTY;
+    }
+    JSValue chunks = JS_GetPropertyStr(context, value, "chunks");
+    if (!JS_IsUndefined(chunks))
+        return lk_own(context, chunks);
+    const uint8_t *data;
+    size_t length;
+    if (!web_assembly_chunk(context, value, &data, &length))
+        return LK_EMPTY;
+    JSC__Wasm__StreamingCompiler__addBytes(bytes, (WebAssemblySlice){ data, length });
+    return LK_NULL;
+}
+
+LkValue lk_builtin_function(JSContext *context, const char *name)
+{
+    static const char consume[] = "(function (chunks) { try { for (const chunk of chunks) this.addBytes(chunk) } catch (error) { this.fail(error); return } this.finalize() })";
+    return strcmp(name, "consumeStream") ? LK_EMPTY : lk_own(context, JS_Eval(context, consume, sizeof(consume) - 1, "consume.js", JS_EVAL_TYPE_GLOBAL));
+}
+
+static void install(void)
+{
+    LkValue namespace = lk_web_assembly_create(ctx);
+    CHECK(namespace != LK_EMPTY);
+    give("WebAssembly", namespace);
+    js("globalThis.bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);"
+       "globalThis.settled = (promise) => { globalThis.ns = globalThis.error = undefined; promise.then(value => { ns = value }, reason => { error = reason }) }");
+}
+
+static bool settles(const char *promise, const char *expression)
+{
+    char source[512];
+    snprintf(source, sizeof(source), "settled(%s)", promise);
+    js(source);
+    jobs();
+    return holds(expression);
+}
+
+static void the_object(void)
+{
+    install();
+    CHECK(holds("Object.keys(WebAssembly).join() === 'compile,instantiate,validate,compileStreaming,instantiateStreaming'"));
+    CHECK(holds("WebAssembly.compileStreaming.name === 'compileStreaming' && WebAssembly.compileStreaming.length === 1"));
+    CHECK(holds("WebAssembly.instantiateStreaming.name === 'instantiateStreaming' && WebAssembly.instantiateStreaming.length === 1"));
+    CHECK(holds("Object.getPrototypeOf(WebAssembly.Module).name === 'AbstractModuleSource'"));
+    CHECK(holds("Object.getPrototypeOf(WebAssembly.Module.prototype) === Object.getPrototypeOf(WebAssembly.Module).prototype"));
+    CHECK(holds("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebAssembly.Module).prototype, Symbol.toStringTag).get.call(new WebAssembly.Module(bytes)) === 'WebAssembly.Module'"));
+    CHECK(holds("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebAssembly.Module).prototype, Symbol.toStringTag).get.call({}) === undefined"));
+    js("globalThis.Source = Object.getPrototypeOf(WebAssembly.Module)");
+    CHECK(js("Source()") == LK_EMPTY && threw("TypeError"));
+    CHECK(js("new Source()") == LK_EMPTY && threw("TypeError"));
+    CHECK(holds("!('AbstractModuleSource' in globalThis)"));
+}
+
+static void streaming(void)
+{
+    install();
+    CHECK(settles("WebAssembly.compileStreaming(bytes)", "ns instanceof WebAssembly.Module"));
+    CHECK(settles("WebAssembly.compileStreaming(Promise.resolve(bytes))", "ns instanceof WebAssembly.Module"));
+    CHECK(settles("WebAssembly.instantiateStreaming(bytes)", "ns.module instanceof WebAssembly.Module && ns.instance instanceof WebAssembly.Instance"));
+    CHECK(settles("WebAssembly.compileStreaming({ chunks: [bytes.slice(0, 3), bytes.buffer.slice(3, 5), new DataView(bytes.buffer, 5)] })", "ns instanceof WebAssembly.Module"));
+    CHECK(settles("WebAssembly.compileStreaming({ chunks: ['text'] })", "error instanceof TypeError && error.message === 'chunk must be an ArrayBufferView or an ArrayBuffer'"));
+    CHECK(settles("WebAssembly.compileStreaming('text')", "error instanceof TypeError && error.message === 'not a Response'"));
+    CHECK(settles("WebAssembly.compileStreaming(Promise.reject(new Error('gone')))", "error.message === 'gone'"));
+    CHECK(settles("WebAssembly.compileStreaming(new Uint8Array(4))", "error instanceof WebAssembly.CompileError"));
+    CHECK(settles("WebAssembly.instantiateStreaming(bytes, 1)", "error instanceof TypeError && error.message.startsWith('second argument to WebAssembly.instantiateStreaming must be undefined or an Object')"));
+}
+
+static void module_sources(void)
+{
+    install();
+    BunString path = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const uint8_t *)"/app/a.wasm", 11 } };
+    static const uint8_t empty[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
+    LkValue module = Bun__createWebAssemblyModuleFromBytes(ctx, empty, sizeof(empty), &path);
+    CHECK(module != LK_EMPTY);
+    give("made", module);
+    CHECK(holds("made instanceof WebAssembly.Module"));
+    CHECK(Bun__createWebAssemblyModuleFromBytes(ctx, empty, 3, &path) == LK_EMPTY && threw("CompileError"));
+    CHECK(holds("thrown.message.startsWith('/app/a.wasm: WebAssembly.Module doesn\\'t parse')"));
+    static const uint8_t reserved[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, 13, 1, 4, 't', 'e', 's', 't', 4, 'w', 'a', 's', 'm', 0, 0 };
+    CHECK(Bun__createWebAssemblyModuleFromBytes(ctx, reserved, sizeof(reserved), &path) != LK_EMPTY);
+    static const uint8_t refused[] = { 0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 2, 17, 1, 8, 'w', 'a', 's', 'm', '-', 'j', 's', ':', 4, 't', 'e', 's', 't', 0, 0 };
+    CHECK(Bun__createWebAssemblyModuleFromBytes(ctx, refused, sizeof(refused), &path) == LK_EMPTY && threw("LinkError"));
+    CHECK(holds("thrown.message === \"Import module 'wasm-js:' is reserved\""));
+}
+
+static void memory_of_buffers(void)
+{
+    install();
+    size_t offset = 7;
+    CHECK(!JSC__JSValue__isNonSharedWasmMemory(js("new ArrayBuffer(8)")) && !JSC__JSValue__isNonSharedWasmMemory(LK_EMPTY));
+    CHECK(JSC__JSValue__findWasmMemory(js("new Uint8Array(8)"), &offset) == LK_EMPTY && offset == 7);
+    js("globalThis.memory = new WebAssembly.Memory({ initial: 1 }); globalThis.view = new Uint8Array(memory.buffer, 8, 4)");
+    CHECK(JSC__JSValue__isNonSharedWasmMemory(js("view")) && JSC__JSArrayBuffer__isWasmMemory(js("memory.buffer")));
+    LkValue found = JSC__JSValue__findWasmMemory(js("view"), &offset);
+    CHECK(found == js("memory") && offset == 8);
+    uint8_t *bytes = NULL;
+    size_t length = 0;
+    CHECK(lk_wasm_memory_extent(js("memory"), &bytes, &length) && length == 65536 && !lk_wasm_memory_extent(js("view"), &bytes, &length));
+    js("memory.grow(1)");
+    CHECK(JSC__JSValue__isNonSharedWasmMemory(js("view")));
+    CHECK(lk_wasm_memory_extent(js("memory"), &bytes, &length) && length == 131072);
+}
+
+static void modules_that_leave_their_realm(void)
+{
+    install();
+    LkValue module = js("new WebAssembly.Module(bytes)");
+    CHECK(Lokma__isWasmModule(module) && !Lokma__isWasmModule(js("({})")));
+    CHECK(!Lokma__shareWasmModule(js("({})")));
+    JSWasmModule *shared = Lokma__shareWasmModule(module);
+    CHECK(shared != NULL);
+    LkValue other = Lokma__receiveWasmModule(ctx, shared);
+    CHECK(other != LK_EMPTY && other != module);
+    give("other", other);
+    CHECK(holds("other instanceof WebAssembly.Module && Object.keys(new WebAssembly.Instance(other).exports).length === 0"));
+    Lokma__releaseWasmModule(shared);
+}
+
+static void a_realm_without_code(void)
+{
+    install();
+    JSContext *closed = lk_context_create(rt, NULL);
+    LkValue namespace = lk_web_assembly_create(closed);
+    CHECK(namespace != LK_EMPTY);
+    JS_SetWasmCodeGeneration(closed, false);
+    JSValue global = JS_GetGlobalObject(closed);
+    JS_SetPropertyStr(closed, global, "WebAssembly", lk_dup(namespace));
+    JS_FreeValue(closed, global);
+    static const char source[] = "new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))";
+    JSValue made = JS_Eval(closed, source, sizeof(source) - 1, "closed.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsException(made));
+    JSValue error = JS_GetException(closed);
+    const char *text = JS_ToCString(closed, error);
+    CHECK(text && strstr(text, "CompileError: Wasm code generation disallowed by embedder"));
+    JS_FreeCString(closed, text);
+    JS_FreeValue(closed, error);
+    lk_context_destroy(closed);
+}
+
+RUN_TESTS({ "the object", the_object },
+    { "compileStreaming and instantiateStreaming", streaming },
+    { "the module of import source", module_sources },
+    { "the memory of a buffer", memory_of_buffers },
+    { "a module that leaves its realm", modules_that_leave_their_realm },
+    { "a realm that may not make code", a_realm_without_code })
