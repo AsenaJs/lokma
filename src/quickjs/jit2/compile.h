@@ -332,8 +332,8 @@ static void j2_prologue(J2 *j)
     uint32_t marks = b2_new_block(b, true), goes_on = b2_new_block(b, false);
     b2_branch(b, B2_I64, B2_UGE, params[1], b2_constant(b, J2_IS_NEW), marks, goes_on);
     b2_begin(b, marks);
-    B2V frame[] = { j2_sf(j) };
-    b2_call(b, B2_I64, b2_address(b, j2_mark_new), 1, frame, true);
+    B2V frame[] = { j2_sf(j), params[1], b2_address(b, j->rt->j2) };
+    b2_call(b, B2_I64, b2_address(b, j2_mark_new), 3, frame, true);
     b2_jump(b, goes_on);
     b2_begin(b, goes_on);
 

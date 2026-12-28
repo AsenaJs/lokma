@@ -46,6 +46,24 @@ const warm = 30;
   check("a call that leaves", late(9), "call");
 }
 
+/** What `new` is called with stands apart from the arguments, however many they are. */
+{
+  const Many = function (...a) { return { count: a.length, last: a.at(-1), target: new.target }; }, Other = function () {};
+  const list = Array.from({ length: 3e5 }, (_, i) => i);
+  for (let i = 0; i < 12; i++) {
+    const long = Reflect.construct(Many, list, Other), short = new Many(1, 2), none = Reflect.construct(function (a, b) { return [a, b, new.target]; }, [], Other);
+    check("a long list for new", long.count + long.last, 599999); check("its target", long.target, Other); check("a short one", short.target, Many); check("missing arguments", none[0], undefined); check("their target", none[2], Other);
+  }
+}
+
+/** Two ways lead into a loop that leaves a value alone, one of them past its start. */
+{
+  const way = (n, k) => { let v = n > 2 ? "long" : 5, r = "", i = 0; if (n & 1) v = v + 1; for (;;) { while (i < k) { r += v; i++; if (i % 3 === n % 3) break; } if (i >= k) return r + v; for (let j = 0; j < 2; j++) if (j === n % 2) r += j; } };
+  const seen = []; for (let i = 0; i < 40; i++) seen.push(way(i % 5, i % 7));
+  let sum = 0; for (const s of seen.join()) sum = (sum * 31 + s.charCodeAt(0)) | 0;
+  check("two entrances", sum, -488662564);
+}
+
 /** Code that is made anew while a frame of the old one waits for a call. */
 {
   let made = 0;

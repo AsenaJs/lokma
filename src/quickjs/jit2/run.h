@@ -5,9 +5,11 @@
 #define J2_FRAME_SIZE(b) ((sizeof(JSStackFrame) + ((b)->arg_count + (b)->var_count + (b)->stack_size + T2_ROOM) * sizeof(JSValue) + (b)->var_ref_count * sizeof(JSVarRef *) + 15) & ~(size_t)15)
 
 /// The code of a function, as C calls it. `argv` has at least as many values as the function has parameters, and they stay with the caller. Behind the
-/// number of arguments J2_IS_NEW says that argv[-1] is what `new` was called with.
+/// number of arguments J2_IS_NEW says that `new` was called, with argv[-1], or if J2_IS_APART is there as well with what C has left in J2Runtime.new_target. So a long
+/// list of arguments does not have to be copied for the one value in front of it.
 typedef B2_CALLED JSValue J2Entry(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller);
 #define J2_IS_NEW (1ull << 32)
+#define J2_IS_APART (1ull << 33)
 
 /// What a place beside the code remembers: a shape, which it counts, and what a name leads to in it. A guard compares with `shape`, the rest was built
 /// into the code. Without a shape it was emptied, and j2_fill() puts it back if everything is as it was.
@@ -144,6 +146,8 @@ typedef struct J2Runtime {
     struct list_head dead;
     size_t bytes;
     uint64_t exits, compiled;
+    /// Only from j2_call() to the first lines of the code, where no script runs in between.
+    JSValueConst new_target;
     /// The realm whose code has left last.
     JSContext *realm;
     /// Where a realm says that nobody has changed how a loop goes through an array: a byte, and the bit in it.
@@ -840,10 +844,10 @@ static void j2_end_frame(JSRuntime *rt, JSStackFrame *sf, int from)
 static B2_CALLED no_inline void j2_close_refs(JSRuntime *rt, JSStackFrame *sf) { t2_close_var_refs(rt, sf); }
 
 /// `new` has called the function.
-static B2_CALLED no_inline void j2_mark_new(JSStackFrame *sf)
+static B2_CALLED no_inline void j2_mark_new(JSStackFrame *sf, uint64_t argc, const J2Runtime *own)
 {
     sf->is_constructor = true;
-    sf->t2_new_target = ((JSValueConst *)sf->t2_argv)[-1];
+    sf->t2_new_target = argc & J2_IS_APART ? own->new_target : ((JSValueConst *)sf->t2_argv)[-1];
 }
 
 static B2_CALLED no_inline JSValue j2_overflow(JSContext *ctx) { return JS_ThrowStackOverflow(ctx); }
@@ -1020,17 +1024,17 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     uint64_t count = argc;
     JSValue ret;
 
-    if (argc < b->arg_count || flags & JS_CALL_FLAG_CONSTRUCTOR) {
-        int room = max_int(argc, b->arg_count);
-        if (unlikely(js_check_stack_overflow(rt, (room + 1) * sizeof(JSValue))))
+    if (argc < b->arg_count) {
+        if (unlikely(js_check_stack_overflow(rt, b->arg_count * sizeof(JSValue))))
             return moves ? t2_overflow_free(caller_ctx, argv, argc) : JS_ThrowStackOverflow(caller_ctx);
-        JSValue *padded = alloca((room + 1) * sizeof(JSValue));
-        padded[0] = unsafe_unconst(new_target);
-        for (int i = 0; i < room; i++)
-            padded[i + 1] = i < argc ? argv[i] : JS_UNDEFINED;
-        given = padded + 1;
-        if (flags & JS_CALL_FLAG_CONSTRUCTOR)
-            count |= J2_IS_NEW;
+        JSValue *padded = alloca(b->arg_count * sizeof(JSValue));
+        for (int i = 0; i < b->arg_count; i++)
+            padded[i] = i < argc ? argv[i] : JS_UNDEFINED;
+        given = padded;
+    }
+    if (flags & JS_CALL_FLAG_CONSTRUCTOR) {
+        rt->j2->new_target = new_target;
+        count |= J2_IS_NEW | J2_IS_APART;
     }
     if (!moves)
         JS_REF_COUNT_INC(p);
