@@ -272,6 +272,7 @@ static int wasm_read_name(WasmParser *p, WasmText *name)
     TRY(wasm_read_u32(p, &name->size));
     if (name->size > (size_t)(p->end - p->at))
         return wasm_fail(p, "unexpected end");
+    TRY(wasm_work(p, name->size / 4));
     if (!wasm_is_utf8(p->at, p->at + name->size))
         return wasm_fail(p, "a name that is not UTF-8");
     name->at = wasm_kept_place(p);
@@ -2372,6 +2373,7 @@ static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t siz
         else
             snprintf(error, room, "WebAssembly.Module doesn't parse at byte %u: %s", p->error_at, p->error);
     }
+    wasm_charge(ctx, p->work, WASM_STEPS);
 #define X(name, type) js_free_rt(rt, p->name.data);
     WASM_LISTS(X)
     X(type_map, )

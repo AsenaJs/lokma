@@ -454,6 +454,7 @@ static JSValue wasm_new_memory(JSContext *ctx, JSValueConst new_target, const Wa
         goto fail;
     }
     memory->has_grown = false;
+    wasm_charge(ctx, memory->size, WASM_BYTES);
     return object;
 fail:
     JS_FreeValue(ctx, object);
@@ -478,6 +479,7 @@ static JSValue wasm_new_table(JSContext *ctx, JSValueConst new_target, const Was
         JS_ThrowOutOfMemory(ctx);
         goto fail;
     }
+    wasm_charge(ctx, limits->initial, WASM_ENTRIES);
     return object;
 fail:
     JS_FreeValue(ctx, object);
@@ -1005,6 +1007,8 @@ static int wasm_link_imports(WasmInstance *in, JSValueConst imports)
                 return -1;
             continue;
         }
+        if (js_poll_interrupts(ctx))
+            return -1;
         name = JS_NewAtomLen(ctx, (const char *)bytes + import->module.at, import->module.size);
         if (name == JS_ATOM_NULL)
             return -1;
@@ -1293,12 +1297,12 @@ static int wasm_define(JSContext *ctx, JSValueConst object, const char *name, JS
 
 enum { WASM_ASKS_EXPORTS, WASM_ASKS_IMPORTS, WASM_ASKS_CUSTOM };
 
-/// `Module.exports()`, `imports()` and `customSections()`. Turning the name into a string can run a script, and the host can share the module in it,
-/// which moves it: so its address is read again.
+/// `Module.exports()`, `imports()` and `customSections()`. The host can share the module whenever a script or the host itself runs, and that moves it if
+/// nobody but its object uses it. So its address is read again after the name was turned into a string, and while the list is made there is a use more.
 static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic)
 {
     static const char *const names[] = { "exports", "imports", "customSections" }, *const kinds[] = { "function", "table", "memory", "global" };
-    const WasmModule *module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
+    WasmModule *module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     const char *name = NULL;
     size_t name_size = 0;
     uint32_t count, at = 0;
@@ -1314,6 +1318,7 @@ static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int 
             return JS_EXCEPTION;
         module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     }
+    wasm_use_module(module);
     list = JS_NewArray(ctx);
     count = magic == WASM_ASKS_EXPORTS ? module->exports.count : magic == WASM_ASKS_IMPORTS ? module->imports.count : module->customs.count;
     for (uint32_t i = 0; i < count && !JS_IsException(list); i++) {
@@ -1329,6 +1334,7 @@ static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int 
             if (custom->name.size != name_size || memcmp(bytes + custom->name.at, name, name_size))
                 continue;
             item = JS_NewArrayBufferCopy(ctx, bytes + custom->content.at, custom->content.size);
+            wasm_charge(ctx, custom->content.size, WASM_BYTES);
         } else {
             const WasmImport *import = magic == WASM_ASKS_IMPORTS ? &WASM_LIST(module, imports, WasmImport)[i] : NULL;
             if (import && import->is_constant)
@@ -1349,6 +1355,7 @@ static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int 
         }
     }
     JS_FreeCString(ctx, name);
+    wasm_free_module(ctx->rt, module);
     return list;
 }
 
@@ -1424,6 +1431,7 @@ static JSValue js_wasm_memory_grow(JSContext *ctx, JSValueConst this_value, int 
     if (!memory || wasm_to_u32(ctx, argv[0], &pages))
         return JS_EXCEPTION;
     old = wasm_grow_memory(ctx, memory, pages);
+    wasm_charge(ctx, memory->size, WASM_BYTES);
     if (old >= 0)
         return js_int32(old);
     if (memory->size / WASM_PAGE + pages > WASM_MOST_DECLARED_PAGES)
@@ -1525,6 +1533,7 @@ static JSValue js_wasm_table_grow(JSContext *ctx, JSValueConst this_value, int a
     if (!table || wasm_to_u32(ctx, argv[0], &more) || wasm_func_argument(ctx, table, argc, argv, 1, &func))
         return JS_EXCEPTION;
     old = wasm_grow_table(ctx->rt, table, more, func, argc > 1 ? argv[1] : JS_UNDEFINED);
+    wasm_charge(ctx, more, WASM_ENTRIES);
     if (old < 0)
         return JS_ThrowRangeError(ctx, "WebAssembly.Table.prototype.grow could not grow the table");
     return js_uint32(old);
@@ -1732,7 +1741,7 @@ static JSValue wasm_instantiate_job(JSContext *ctx, int argc, JSValueConst *argv
 static JSValue js_wasm_instantiate(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValueConst imports = argc > 1 ? argv[1] : JS_UNDEFINED;
-    WasmModule *given = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE), *compiled;
+    WasmModule *given, *compiled;
     JSValue module = JS_UNDEFINED, store = JS_UNDEFINED, promise, functions[2];
     WasmOptions options;
     int status;
@@ -1745,6 +1754,7 @@ static JSValue js_wasm_instantiate(JSContext *ctx, JSValueConst this_value, int 
     }
     if (wasm_read_options(ctx, argc > 2 ? argv[2] : JS_UNDEFINED, "third", "instantiate", &options))
         return wasm_promise(ctx, JS_EXCEPTION);
+    given = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     if (given) {
         store = wasm_link(ctx, given, imports);
         wasm_free_options(ctx, &options);
@@ -1905,20 +1915,26 @@ static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *
     return wasm_make_namespace(ctx);
 }
 
-/// The classes of a realm for the host, which may ask before any script does.
+/// The classes of a realm for the host, which may ask before any script does. If the object `WebAssembly` still waits to be made it is made now. What a
+/// script has put in its place is not asked, for the host may hold the bytes of a buffer.
 static int js_load_wasm(JSContext *ctx)
 {
+    JSAtom name;
+    JSProperty *property;
+    JSShapeProperty *shape;
     JSValue namespace;
 
     if (ctx->has_wasm)
         return 0;
-    namespace = JS_GetPropertyStr(ctx, ctx->global_obj, "WebAssembly");
-    if (JS_IsException(namespace))
+    name = JS_NewAtom(ctx, "WebAssembly");
+    if (name == JS_ATOM_NULL)
         return -1;
-    JS_FreeValue(ctx, namespace);
-    if (ctx->has_wasm)
-        return 0;
-    namespace = wasm_make_namespace(ctx);
+    shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->global_obj), name);
+    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(property) == JS_AUTOINIT_ID_WASM)
+        namespace = JS_GetProperty(ctx, ctx->global_obj, name);
+    else
+        namespace = wasm_make_namespace(ctx);
+    JS_FreeAtom(ctx, name);
     JS_FreeValue(ctx, namespace);
     return JS_IsException(namespace) ? -1 : 0;
 }

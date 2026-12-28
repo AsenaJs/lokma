@@ -22,10 +22,17 @@
 #define GO __attribute__((musttail)) return wasm_table[(uint16_t)w](ip, fp, mem, size, in, run, w)
 #define SKIP(words) do { ip += (words); w = *ip; GO; } while (0)
 #define NEXT SKIP(1)
-/// A jump backwards asks whether the script has to stop.
+/// Counts one step and asks the host from time to time whether the script has to stop. What it does then may make the memory larger.
+#define ASK do { \
+        if (unlikely(--in->ctx->interrupt_counter <= 0)) { \
+            if (js_counter_is_out(in->ctx)) return -1; \
+            RELOAD; \
+        } \
+    } while (0)
+/// A jump backwards asks.
 #define JUMP(distance) do { \
         intptr_t distance_ = (distance); \
-        if (distance_ <= 0 && unlikely(js_poll_interrupts(in->ctx))) return -1; \
+        if (distance_ <= 0) ASK; \
         SKIP(distance_); \
     } while (0)
 #define TRAP(what) return wasm_trap(in, what)
@@ -74,7 +81,7 @@ OP(retn) {
 
 OP(call) {
     const WasmFuncDef *def = in->defs + (uint32_t)N;
-    if (unlikely(js_poll_interrupts(in->ctx))) return -1;
+    ASK;
     if (unlikely(def->frame > (size_t)(run->end - (fp + A)))) {
         if (wasm_run(in, def, fp + A, NULL)) return -1;
         RELOAD;
@@ -97,7 +104,7 @@ OP(call_indirect) {
         const WasmFuncDef *def = in->defs + func->index;
         if (unlikely(def->type != (uint32_t)X1)) TRAP(WASM_WRONG_TYPE);
         if (likely(def->start != WASM_NONE) && likely(def->frame <= (size_t)(run->end - (fp + A)))) {
-            if (unlikely(js_poll_interrupts(in->ctx))) return -1;
+            ASK;
             ENTER(def, fp + A, 2);
         }
     } else if (!wasm_same_type(in->module, (uint32_t)X1, func->in->module, func->in->defs[func->index].type)) {
@@ -283,6 +290,7 @@ static const WasmHandler wasm_table[WASM_OP_COUNT] = {
 #undef SKIP
 #undef NEXT
 #undef JUMP
+#undef ASK
 #undef TRAP
 #undef RELOAD
 #undef ENTER

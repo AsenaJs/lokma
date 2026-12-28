@@ -95,6 +95,16 @@ static no_inline int wasm_trap(WasmInstance *in, WasmTrap what)
     return -1;
 }
 
+/// Lets the counter of interrupts run as far as the time that a large piece of work takes. A step of a loop counts one, and so do `per` of the `size`
+/// units. The next step that counts asks the host, or wasm_pay() does it at once.
+static void wasm_charge(JSContext *ctx, uint64_t size, uint32_t per)
+{
+    ctx->interrupt_counter -= min_int64(size / per, 1 << 20);
+}
+#define WASM_BYTES 4096
+#define WASM_ENTRIES 128
+#define WASM_STEPS 8
+
 static WasmState *wasm_state(JSRuntime *rt)
 {
     if (!rt->wasm)
@@ -336,7 +346,8 @@ done:
 /// Looks at one value of an iteration and takes it over. Not 0 with an exception ends the iteration.
 typedef int WasmVisitor(JSContext *ctx, JSValue value, void *opaque);
 
-/// Shows everything that a value iterates over to `visit`, one by one. -1 with an exception, 0 without.
+/// Shows everything that a value iterates over to `visit`, one by one. -1 with an exception, 0 without. An iterator of the engine can go on without an
+/// end and without a script, so each step asks whether to stop, and then no script is called any more.
 static int wasm_iterate(JSContext *ctx, JSValueConst iterable, WasmVisitor *visit, void *opaque)
 {
     JSValue method = JS_GetProperty(ctx, iterable, JS_ATOM_Symbol_iterator), iterator, next;
@@ -357,6 +368,10 @@ static int wasm_iterate(JSContext *ctx, JSValueConst iterable, WasmVisitor *visi
     if (JS_IsException(next))
         status = -1;
     while (!status) {
+        if (js_poll_interrupts(ctx)) {
+            status = -1;
+            break;
+        }
         JSValue value = JS_IteratorNext(ctx, iterator, next, 0, NULL, &is_done);
         if (JS_IsException(value)) {
             status = -1;
@@ -704,17 +719,11 @@ static int64_t wasm_grow_table(JSRuntime *rt, WasmTable *table, uint64_t more, W
     return old;
 }
 
-/// Lets the counter of interrupts run as far as the time that a large piece of work takes. A step of a loop counts one, and so do `size` units of
-/// which `per` take as long as a few of them.
 static int wasm_pay(WasmInstance *in, uint64_t size, uint32_t per)
 {
-    JSContext *ctx = in->ctx;
-
-    ctx->interrupt_counter -= min_int64(size / per, 1 << 20);
-    return unlikely(ctx->interrupt_counter <= 0) ? js_counter_is_out(ctx) : 0;
+    wasm_charge(in->ctx, size, per);
+    return unlikely(in->ctx->interrupt_counter <= 0) ? js_counter_is_out(in->ctx) : 0;
 }
-#define WASM_BYTES 4096
-#define WASM_ENTRIES 128
 
 /// Whether `count` things from `at` on lie within `size`.
 static inline bool wasm_fits(uint64_t at, uint64_t count, uint64_t size)
