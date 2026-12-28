@@ -23,10 +23,13 @@ typedef struct J2Place {
     /// Which place of the code this is.
     uint16_t number;
     /// J2_GLOBALS and J2_VARIABLES: the shapes of the two objects of the realm that hold global names. `offset` is not used for these.
+    /// J2_SHAPE: the shape is all that counts.
+    /// J2_OBJECT: the shape that objects are born with. The place `offset` of the first JIT finds it again when it makes such an object.
+    /// J2_CLASS: a function whose `prototype` lies at the lower half of `offset`, and that `instanceof` asks in the usual way.
     /// J2_STEPS_FROM: a new name leads from this shape to that of the place `offset`, which is J2_STEPS_TO.
     uint8_t kind;
 } J2Place;
-enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES, J2_STEPS_FROM, J2_STEPS_TO };
+enum { J2_READS, J2_WRITES, J2_GLOBALS, J2_VARIABLES, J2_SHAPE, J2_OBJECT, J2_CLASS, J2_STEPS_FROM, J2_STEPS_TO };
 
 /// A line of an exit, as small as it goes: which place of the frame, and where its value is now.
 typedef struct J2Line {
@@ -101,6 +104,8 @@ typedef struct J2Past {
     uint32_t polls;
     uint8_t tries, round_tries;
     bool is_given_up;
+    /// For each operation the exits since the last time, and behind these which of its ways it takes: 0 is the shortest, which trusts the most. Whoever had to
+    /// leave takes the next one when the listing is compiled again, and never skips one.
     uint8_t fails[];
 } J2Past;
 
@@ -115,10 +120,16 @@ typedef struct J2Runtime {
     struct list_head dead;
     size_t bytes;
     uint64_t exits, compiled;
+    /// The realm whose code has left last.
+    JSContext *realm;
+    /// Where a realm says that nobody has changed how a loop goes through an array: a byte, and the bit in it.
+    uint32_t iterator_at;
+    uint8_t iterator_bit;
 } J2Runtime;
 
-/// At most so many bytes of code for a runtime, so many times for a listing, and so many exits before it is compiled anew.
-enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 6, J2_MOST_EXITS = 40, J2_MOST_FAILS = 3, J2_RUNS_AGAIN = 60 };
+/// At most so many bytes of code for a runtime, so many times for a listing, so many exits before it is compiled anew, and so many of one operation before that one is
+/// taken for the reason.
+enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 8, J2_MOST_EXITS = 20, J2_LEAST_FAILS = 3, J2_RUNS_AGAIN = 60 };
 
 static FILE *j2_log;
 static J2Code *j2_compile(T2Code *code, const uint8_t *round);
@@ -127,16 +138,42 @@ static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValue
 
 static J2Runtime *j2_runtime(JSRuntime *rt)
 {
-    if (!rt->j2 && (rt->j2 = js_mallocz_rt(rt, sizeof(J2Runtime))))
-        init_list_head(&rt->j2->dead);
-    return rt->j2;
+    if (rt->j2)
+        return rt->j2;
+    J2Runtime *made = js_mallocz_rt(rt, sizeof(J2Runtime));
+    JSContext *empty = made ? js_mallocz_rt(rt, sizeof(JSContext)) : NULL;
+    if (!empty) {
+        js_free_rt(rt, made);
+        return NULL;
+    }
+    init_list_head(&made->dead);
+    empty->std_array_iterator = true;
+    while (!((uint8_t *)empty)[made->iterator_at])
+        made->iterator_at++;
+    made->iterator_bit = ((uint8_t *)empty)[made->iterator_at];
+    js_free_rt(rt, empty);
+    return rt->j2 = made;
 }
 
 static J2Past *j2_past(JSRuntime *rt, T2Code *code)
 {
     if (!code->past)
-        code->past = js_mallocz_rt(rt, sizeof(J2Past) + code->word_count / T2_WORDS + 1);
+        code->past = js_mallocz_rt(rt, sizeof(J2Past) + 2 * (code->word_count / T2_WORDS + 1));
     return code->past;
+}
+
+static uint8_t *j2_steps_of(const T2Code *code) { return code->past->fails + code->word_count / T2_WORDS + 1; }
+
+/// Before a listing is compiled: who has left takes his next way.
+static void j2_take_steps(const T2Code *code)
+{
+    enum { LAST = 3 };
+    uint8_t *steps = j2_steps_of(code);
+    for (uint32_t i = 0; i < code->word_count / T2_WORDS; i++) {
+        if (code->past->fails[i] >= J2_LEAST_FAILS && steps[i] < LAST)
+            steps[i]++;
+        code->past->fails[i] = 0;
+    }
 }
 
 static void j2_empty_place(JSRuntime *rt, J2Place *place)
@@ -261,7 +298,16 @@ static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
     if (place->shape || !j2_is_same_shape(place, p->shape) || !t2_may_count(rt, p->shape))
         return false;
     switch (place->kind) {
-    case J2_GLOBALS: case J2_VARIABLES: break;
+    case J2_GLOBALS: case J2_VARIABLES: case J2_SHAPE: break;
+    case J2_CLASS: {
+        T2IC asked = { .patience = 1 };
+        const JSValue *prototype = t2_prototype_of(rt->j2->realm, p, &asked);
+        const bool is_same = prototype && asked.way.offset == place->offset;
+        t2_empty_way(rt, &asked.way);
+        if (!is_same)
+            return false;
+        break;
+    }
     case J2_STEPS_FROM: {
         J2Place *to = place + ((int)place->offset - (int)place->number);
         bool hides;
@@ -304,6 +350,36 @@ static B2_CALLED no_inline const JSValue *j2_find(JSContext *ctx, void *key, JSO
     T2Way way;
     return __JS_AtomIsTaggedInt(atom) ? NULL : t2_find_shared(ctx, p, atom, key, &way, true);
 }
+
+/// `list[index] = value` right behind the last element of a plain list that has room, or false.
+static B2_CALLED no_inline int j2_append(JSContext *ctx, JSObject *p, uint32_t index, uint64_t payload, int64_t tag)
+{
+    if (index != p->u.array.count || p->shape != ctx->array_shape || !p->fast_array || !p->extensible || !ctx->std_array_prototype || T2_TAG(p->prop[0].u.value) != JS_TAG_INT
+        || index >= INT32_MAX || (uint32_t)T2_INT(p->prop[0].u.value) != index || (index >= p->u.array.u1.size && expand_fast_array(ctx, p, index + 1))) {
+        if (JS_HasException(ctx))
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        return false;
+    }
+    p->u.array.u.values[index] = (JSValue){ .u.uint64 = payload, .tag = tag };
+    p->u.array.count = index + 1;
+    p->prop[0].u.value = js_int32(index + 1);
+    return true;
+}
+
+/// Whether a name leads to anything in an object: 0 no, 1 to a property of its own, 2 to one of a prototype, -1 if only a script or the first JIT can tell.
+static B2_CALLED no_inline int j2_whose(JSContext *ctx, void *key, JSObject *p)
+{
+    JSAtom atom = js_get_atom_index(ctx->rt, key);
+    T2Way way;
+    if (__JS_AtomIsTaggedInt(atom) || !t2_find_shared(ctx, p, atom, key, &way, true))
+        return -1;
+    return way.holder == &t2_nothing ? 0 : way.holder ? 2 : 1;
+}
+
+/// The object of a literal whose shape is known. It takes the values over.
+static B2_CALLED no_inline JSValue j2_object_of(JSContext *ctx, JSShape *shape, const JSValue *values) { return js_new_object_of_values(ctx, shape, values); }
+static B2_CALLED no_inline JSValue j2_new_object(JSContext *ctx) { return JS_NewObject(ctx); }
+static B2_CALLED no_inline JSValue j2_list_of(JSContext *ctx, const JSValue *values, int count) { return js_new_array_of_values(ctx, count, values); }
 
 static B2_CALLED no_inline void j2_free(JSContext *ctx, uint64_t payload, int64_t tag)
 {
@@ -549,7 +625,13 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         J2Place *place = &code->places[exit->place - 1];
         JSContext *ctx = base->b->realm;
         JSObject *p = place->kind == J2_GLOBALS ? JS_VALUE_GET_OBJ(ctx->global_obj) : place->kind == J2_VARIABLES ? JS_VALUE_GET_OBJ(ctx->global_var_obj) : exit->asked < 0 ? JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]) : (JSObject *)(uintptr_t)J2_VALUE_AT(exit->asked);
-        if (j2_fill(rt, place, p)) {
+        rt->j2->realm = ctx;
+        const JSShape *born = place->kind == J2_OBJECT ? base->ics[place->offset].way.shape : NULL;
+        if (born && j2_is_same_shape(place, born) && t2_may_count(rt, born)) {
+            JS_REF_COUNT_INC(born);
+            place->shape = (JSShape *)born;
+        }
+        if (place->kind == J2_OBJECT ? place->shape != NULL : j2_fill(rt, place, p)) {
             registers[RSP] = (uintptr_t)code->entry + exit->behind;
             return (B2Pair){ 0 };
         }
@@ -608,10 +690,13 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         fprintf(j2_log, "exit\t%s\t%d\t%u\t%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op]);
         fflush(j2_log);
     }
+    if (exit->place && code->places[exit->place - 1].kind == J2_OBJECT)
+        goto go_on;
     if (base->past && base->past->fails[exit->word] < UINT8_MAX)
         base->past->fails[exit->word]++;
     if (++code->exits_taken == J2_MOST_EXITS && code->base)
         j2_think_again(rt, code);
+go_on:
     ret = t2_go(base, base->base + exit->at, fp, base->b->realm, sf);
     if (likely(!JS_IsException(ret)))
         j2_end_frame(rt, sf, 0);

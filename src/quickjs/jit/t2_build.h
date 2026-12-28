@@ -105,6 +105,8 @@ typedef struct T2Builder {
     uint32_t (*depths)[3];
     uint32_t depth_count, depth_size;
     bool wants_depths;
+    /// Whether the second compiler may ever have a use for the listing. Only then it has notes.
+    bool has_notes;
     int entries;
 } T2Builder;
 
@@ -471,7 +473,7 @@ static void t2_join_literal(T2Builder *t, int at)
 /// Where the kinds of value at `at` are noted. The number of the note plus one stands where its address will be.
 static void t2_note(T2Builder *t, int32_t at)
 {
-    if (j2_is_on)
+    if (t->has_notes)
         t2_emit(t, OP_WORD(note), at, 0, 0, 0, (const void *)(uintptr_t)++t->note_count);
 }
 
@@ -860,7 +862,7 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     for (int i = at; i < t->depth; i++)
         t2_place(t, i);
     t->has_calls |= op != OP_WORD(construct);
-    if (j2_is_on)
+    if (t->has_notes)
         t2_emit(t, OP_WORD(note_call), STACK_AT(op == OP_WORD(construct) ? at : t->depth - argc - 1), 0, 0, 0, (const void *)(uintptr_t)++t->met_count);
     t2_emit(t, op, STACK_AT(t->depth - argc), argc, STACK_AT(at), t2_exit_at(t, at), cur_pc);
     t->depth = at;
@@ -1737,7 +1739,7 @@ static bool t2_list(T2Builder *t)
     memset(t->places, 0xff, sizeof(uint32_t) * n);
     t2_find_facts(t);
     bool falls = false;
-    if (!b->parts || j2_is_on)
+    if (!b->parts || t->has_notes)
         t2_emit(t, OP_WORD(count), 0, 0, 0, 0, b);
     for (int i = 0; i < b->arg_count; i++)
         t2_note(t, VARIABLE_AT(i));
@@ -1767,7 +1769,7 @@ static bool t2_list(T2Builder *t)
             if (i != at)
                 t->starts[i] = 0;
         }
-        if (j2_is_on && last == at)
+        if (t->has_notes && last == at)
             t2_note_after(t, t->code + at);
         t2_note_depth(t, false);
         if (t->code[last] == OP_gosub)
@@ -1804,7 +1806,8 @@ static void t2_list_end(T2Builder *t)
 
 static T2Builder t2_builder_for(JSContext *ctx, JSFunctionBytecode *b)
 {
-    return (T2Builder){ .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1 };
+    return (T2Builder){ .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1,
+        .has_notes = j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier };
 }
 
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
@@ -1836,7 +1839,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
         .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
-    if (!b->parts || j2_is_on) {
+    if (!b->parts || t->has_notes) {
         code->runs_left = b->parts ? j2_runs_before : t2_runs_before;
         code->waits_for_second = b->parts != NULL;
         t->words[T2_WORDS - 1] = (uint64_t)(uintptr_t)&code->runs_left;

@@ -9,7 +9,8 @@
 #define J2_X ((uint32_t)(j->word[2] >> 32))
 #define J2_P (j->word[3])
 #define J2_SLOT(offset) ((offset) / (int)sizeof(JSValue))
-#define J2_FAILS (j->past->fails[j->w])
+/// Which of its ways the operation takes (J2Past). Most have two: a short one that trusts what was seen, and the one through C.
+#define J2_STEP (j2_steps_of(j->code)[j->w])
 
 static B2V j2_ctx(J2 *j) { return b2_address(&j->b, j->ctx); }
 static B2V j2_sf(J2 *j) { return b2_emit(&j->b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j->frame_at }); }

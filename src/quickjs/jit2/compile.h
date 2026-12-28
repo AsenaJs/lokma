@@ -465,6 +465,7 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     }
     const bool shows = shown && (!first || number == atoi(first));
 #endif
+    j2_take_steps(code);
     t->wants_depths = true;
     j->b.grow = j2_grow_block;
     j->b.opaque = rt;
