@@ -166,3 +166,39 @@ int EXPORT(choose)(int x)
 int64_t EXPORT(divide)(int64_t a, int64_t b) { return a / b; }
 float EXPORT(half)(float x) { return x / 2; }
 void EXPORT(forever)(void) { for (volatile int i = 0;; i++); }
+
+static float left[16384], right[16384];
+static unsigned char pixels[65536], gray[16384];
+
+/// Loops that clang makes vectors of when it may: a scalar product, and a picture without its colours.
+float EXPORT(product)(uint32_t times)
+{
+    float sum = 0;
+    for (uint32_t i = 0; i < 16384; i++) {
+        left[i] = i % 13;
+        right[i] = i % 7;
+    }
+    while (times--) {
+        float lanes[4] = { 0 };
+        for (uint32_t i = 0; i < 16384; i += 4)
+            for (int lane = 0; lane < 4; lane++)
+                lanes[lane] += left[i + lane] * right[i + lane];
+        sum += lanes[0] + lanes[1] + lanes[2] + lanes[3];
+    }
+    return sum;
+}
+
+uint32_t EXPORT(picture)(uint32_t times)
+{
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < sizeof(pixels); i++)
+        pixels[i] = i * 31;
+    while (times--) {
+        for (uint32_t i = 0; i < sizeof(gray); i++)
+            gray[i] = (pixels[4 * i] * 77 + pixels[4 * i + 1] * 150 + pixels[4 * i + 2] * 29) >> 8;
+        for (uint32_t i = 0; i < sizeof(gray); i++)
+            sum += gray[i];
+        pixels[times % sizeof(pixels)]++;
+    }
+    return sum;
+}

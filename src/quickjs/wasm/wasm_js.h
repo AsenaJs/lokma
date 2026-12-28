@@ -239,7 +239,7 @@ static JSValue wasm_function_object(WasmFunc *func)
         return object;
     snprintf(digits, sizeof(digits), "%u", func->index);
     JS_VALUE_GET_OBJ(object)->u.opaque = NULL;
-    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, js_int32(in->defs[func->index].params), JS_PROP_CONFIGURABLE) < 0)
+    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, js_int32(wasm_type_of(in, in->defs[func->index].type)->params), JS_PROP_CONFIGURABLE) < 0)
         goto fail;
     name = JS_NewString(ctx, digits);
     if (JS_IsException(name) || JS_DefinePropertyValue(ctx, object, JS_ATOM_name, name, JS_PROP_CONFIGURABLE) < 0)
@@ -505,7 +505,7 @@ static JSValue wasm_new_global(JSContext *ctx, JSValueConst new_target, uint8_t 
     if (wasm_is_reference(type)) {
         global->u.value = value;
     } else {
-        global->u.bits = bits;
+        global->u.number.bits = bits;
         JS_FreeValue(ctx, value);
     }
     JS_VALUE_GET_OBJ(object)->u.opaque = global;
@@ -604,8 +604,8 @@ static int wasm_length(WasmText text)
 /// The names of an import, for a message.
 #define WASM_NAMES(import) wasm_length((import)->module), (const char *)bytes + (import)->module.at, wasm_length((import)->name), (const char *)bytes + (import)->name.at
 
-/// Reads the value of a constant expression, which the decoder has validated.
-static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSValue *value)
+/// Reads the value of a constant expression, which the decoder has validated: a number in `bits`, two for a vector, or a reference.
+static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t bits[2], JSValue *value)
 {
     const WasmModule *module = in->module;
     WasmParser reader = { .ctx = in->ctx, .start = WASM_LIST(module, bytes, uint8_t) };
@@ -617,7 +617,7 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
     reader.at = reader.start + place;
     reader.end = reader.start + module->bytes.count;
     *value = JS_NULL;
-    few[0] = 0;
+    few[0] = few[1] = 0;
     while (!wasm_read_byte(&reader, &op) && op != 0x0b) {
         if (height == countof(few) && stack == few) {
             stack = js_malloc(in->ctx, sizeof(*stack) * ((size_t)module->constant_depth + 1));
@@ -633,7 +633,9 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
             if (wasm_is_reference(def->type))
                 *value = js_dup(cell->u.value);
             else
-                stack[height] = cell ? cell->u.bits : in->globals[index];
+                stack[height] = cell ? cell->u.number.bits : in->globals[index];
+            if (def->type == WASM_V128)
+                stack[height + 1] = cell->u.number.high;
             height++;
             break;
         case 0x41:
@@ -649,6 +651,12 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
             break;
         case 0x44:
             wasm_read_fixed(&reader, 8, &stack[height++]);
+            break;
+        case 0xfd:
+            wasm_read_u32(&reader, &index);
+            wasm_read_fixed(&reader, 8, &stack[height]);
+            wasm_read_fixed(&reader, 8, &stack[height + 1]);
+            height++;
             break;
         case 0xd0:
             wasm_read_byte(&reader, &op);
@@ -666,7 +674,8 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
         }
         }
     }
-    *bits = stack[0];
+    bits[0] = stack[0];
+    bits[1] = stack[1];
     if (stack != few)
         js_free(in->ctx, stack);
     return JS_IsException(*value) ? -1 : 0;
@@ -760,12 +769,16 @@ static int wasm_link_import(WasmInstance *in, const WasmImport *import, JSValueC
             else if (global->is_mutable != def->is_mutable)
                 wants = "a same mutability";
             else if (!def->cell) {
-                in->globals[import->index] = global->u.bits;
+                in->globals[import->index] = global->u.number.bits;
                 return 0;
             }
             object = js_dup(value);
         } else {
             object = JS_UNDEFINED;
+            if (def->type == WASM_V128) {
+                wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "imported global %.*s:%.*s cannot be v128", WASM_NAMES(import));
+                return -1;
+            }
             if (def->is_mutable)
                 wants = "a WebAssembly.Global object since it is mutable";
             else if (def->type == WASM_I64 && !JS_IsBigInt(value))
@@ -847,7 +860,7 @@ static int wasm_fill_instance(WasmInstance *in)
 {
     JSContext *ctx = in->ctx;
     const WasmModule *module = in->module;
-    uint64_t bits;
+    uint64_t bits[2];
     JSValue value;
 
     for (uint32_t i = module->imported_tables; i < module->tables.count; i++) {
@@ -871,17 +884,19 @@ static int wasm_fill_instance(WasmInstance *in)
     }
     for (uint32_t i = module->imported_globals; i < module->globals.count; i++) {
         const WasmGlobalDef *def = &WASM_LIST(module, globals, WasmGlobalDef)[i];
-        if (wasm_evaluate(in, def->init, &bits, &value))
+        if (wasm_evaluate(in, def->init, bits, &value))
             return -1;
         if (!def->cell) {
-            in->globals[i] = bits;
+            in->globals[i] = bits[0];
             continue;
         }
-        value = wasm_new_global(ctx, JS_UNDEFINED, def->type, def->is_mutable, bits, value);
+        value = wasm_new_global(ctx, JS_UNDEFINED, def->type, def->is_mutable, bits[0], value);
         if (JS_IsException(value))
             return -1;
         in->held[1 + module->tables.count + in->cells++] = value;
         in->globals[i] = (uintptr_t)JS_VALUE_GET_OBJ(value)->u.opaque;
+        if (def->type == WASM_V128)
+            ((WasmGlobal *)(uintptr_t)in->globals[i])->u.number.high = bits[1];
     }
     for (uint32_t i = 0; i < module->elements.count; i++) {
         const WasmElements *elements = &WASM_LIST(module, elements, WasmElements)[i];
@@ -889,13 +904,13 @@ static int wasm_fill_instance(WasmInstance *in)
             continue;
         if (elements->mode == WASM_ACTIVE) {
             WasmTable *table = in->tables[elements->table];
-            if (wasm_evaluate(in, elements->offset, &bits, &value))
+            if (wasm_evaluate(in, elements->offset, bits, &value))
                 return -1;
-            if (!wasm_fits(bits, elements->count, table->count)) {
+            if (!wasm_fits(bits[0], elements->count, table->count)) {
                 wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Element is trying to set an out of bounds table index");
                 return -1;
             }
-            wasm_write_elements(in, table, bits, elements, 0, elements->count);
+            wasm_write_elements(in, table, bits[0], elements, 0, elements->count);
         }
         in->dropped[i] = 1;
     }
@@ -903,14 +918,14 @@ static int wasm_fill_instance(WasmInstance *in)
         const WasmData *data = &WASM_LIST(module, datas, WasmData)[i];
         if (data->mode == WASM_PASSIVE)
             continue;
-        if (wasm_evaluate(in, data->offset, &bits, &value))
+        if (wasm_evaluate(in, data->offset, bits, &value))
             return -1;
-        if (!wasm_fits(bits, data->bytes.size, in->memory->size)) {
+        if (!wasm_fits(bits[0], data->bytes.size, in->memory->size)) {
             wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Invalid data segment initialization: segment of %u bytes memory of %llu bytes, at offset %u, segment writes outside of memory",
-                       data->bytes.size, (unsigned long long)in->memory->size, (uint32_t)bits);
+                       data->bytes.size, (unsigned long long)in->memory->size, (uint32_t)bits[0]);
             return -1;
         }
-        wasm_write_data(in, bits, i, 0, data->bytes.size);
+        wasm_write_data(in, bits[0], i, 0, data->bytes.size);
         in->dropped[module->elements.count + i] = 1;
     }
     if (module->start != WASM_NONE) {
@@ -1404,7 +1419,9 @@ static JSValue js_wasm_global_value(JSContext *ctx, JSValueConst this_value)
 
     if (!global)
         return JS_EXCEPTION;
-    return wasm_is_reference(global->type) ? js_dup(global->u.value) : wasm_number(ctx, global->type, global->u.bits);
+    if (global->type == WASM_V128)
+        return JS_ThrowTypeError(ctx, "Cannot get value of v128 global");
+    return wasm_is_reference(global->type) ? js_dup(global->u.value) : wasm_number(ctx, global->type, global->u.number.bits);
 }
 
 static JSValue js_wasm_global_value_of(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -1421,6 +1438,8 @@ static JSValue js_wasm_global_set_value(JSContext *ctx, JSValueConst this_value,
         return JS_EXCEPTION;
     if (!global->is_mutable)
         return JS_ThrowTypeError(ctx, "WebAssembly.Global.prototype.value attempts to modify immutable global value");
+    if (global->type == WASM_V128)
+        return JS_ThrowTypeError(ctx, "Cannot set value of v128 global");
     if (wasm_global_from_js(ctx, global->type, value, &bits))
         return JS_EXCEPTION;
     if (wasm_is_reference(global->type)) {
@@ -1428,7 +1447,7 @@ static JSValue js_wasm_global_set_value(JSContext *ctx, JSValueConst this_value,
         global->u.value = js_dup(value);
         JS_FreeValue(ctx, old);
     } else {
-        global->u.bits = bits;
+        global->u.number.bits = bits;
     }
     return JS_UNDEFINED;
 }

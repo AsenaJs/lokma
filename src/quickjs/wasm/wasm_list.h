@@ -1,4 +1,5 @@
-/// The operations of wasm_ops.h, in the order of their numbers.
+/// The operations of wasm_ops.h and wasm_vector_ops.h, in the order of their numbers.
+#include "wasm_vector_list.h"
 
 #define WASM_COMPARES_SS(X, bits) X(eq##bits) X(ne##bits) X(lt_s##bits) X(lt_u##bits) X(le_s##bits) X(le_u##bits)
 #define WASM_COMPARES_SI(X, bits) X(eq##bits##_i) X(ne##bits##_i) X(lt_s##bits##_i) X(lt_u##bits##_i) X(le_s##bits##_i) X(le_u##bits##_i) \
@@ -29,11 +30,14 @@
     WASM_FLOATS(X, 32) WASM_FLOATS(X, 64) \
     WASM_TRUNCS(X, trunc) WASM_TRUNCS(X, sat) \
     X(convert_s32_f32) X(convert_u32_f32) X(convert_s64_f32) X(convert_u64_f32) \
-    X(convert_s32_f64) X(convert_u32_f64) X(convert_s64_f64) X(convert_u64_f64) X(demote) X(promote)
+    X(convert_s32_f64) X(convert_u32_f64) X(convert_s64_f64) X(convert_u64_f64) X(demote) X(promote) \
+    X(move128) X(select128) X(cell_get128) X(cell_set128) WASM_VECTORS(WASM_NAME_OF_VECTOR)
 
 typedef enum WasmOp {
 #define X(name) WASM_OP_##name,
+#define WASM_NAME_OF_VECTOR(number, name, kind, type, lanes) WASM_OP_v_##name,
     WASM_OPS(X)
+#undef WASM_NAME_OF_VECTOR
 #undef X
     WASM_OP_COUNT,
 } WasmOp;

@@ -41,6 +41,8 @@ const asBytes = (name: string, content: number[]) =>
   `static const uint8_t ${name}[] = { ${[...content, 0].join(",")} };\nstatic const size_t ${name}_size = ${content.length};\n`;
 const texts = {
   interface_js: "interface.js",
+  vectors_js: "vectors.js",
+  expected_vectors_txt: "expected-vectors.txt",
   random_js: "random.js",
   expected_txt: "expected.txt",
   random_tsv: "random.tsv",

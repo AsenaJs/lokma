@@ -12,6 +12,12 @@ typedef struct WasmCall {
     JSValue result;
 } WasmCall;
 
+/// How many slots a value has.
+static uint32_t wasm_width(uint8_t type)
+{
+    return type == WASM_V128 ? 2 : 1;
+}
+
 static uint8_t wasm_nothing[8];
 /// The memory of an instance without one.
 static WasmMemory wasm_no_memory = { .data = wasm_nothing };
@@ -234,6 +240,15 @@ static void wasm_let_go(JSRuntime *rt, WasmState *state)
     js_free_rt(rt, kept);
 }
 
+/// No script can call a function with a vector, and no such function calls a script.
+static int wasm_refuse_vectors(JSContext *ctx, const WasmFuncType *type)
+{
+    if (likely(!type->has_vector))
+        return 0;
+    JS_ThrowTypeError(ctx, "an exported wasm function cannot contain an invalid parameter or return value");
+    return -1;
+}
+
 /// The result of an export as JavaScript sees it: the value itself, or an array if there are several.
 static int wasm_give_results(WasmInstance *in, const WasmFuncDef *def, const uint8_t *types, const uint64_t *slots, WasmCall *call)
 {
@@ -275,6 +290,8 @@ static no_inline int wasm_run(WasmInstance *in, const WasmFuncDef *def, uint64_t
     size_t room = (size_t)def->frame + WASM_ROOM;
     int status = -1;
 
+    if (call && wasm_refuse_vectors(ctx, type))
+        return -1;
     if (js_check_stack_overflow(rt, room * sizeof(uint64_t) + 1024)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
@@ -366,6 +383,8 @@ static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSVa
     uint32_t count = type->params;
     JSValue result;
 
+    if (wasm_refuse_vectors(ctx, type))
+        return -1;
     if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * (count + type->results + 1) + 1024)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
@@ -424,9 +443,9 @@ static int wasm_call_func(WasmInstance *in, WasmFunc *func, uint64_t *slots)
             js_dup(wasm_self(other));
         status = wasm_run(other, def, slots, NULL);
         if (gives_func) {
-            for (uint32_t i = 0; !status && i < def->results; i++)
+            for (uint32_t i = 0, at = 0; !status && i < type->results; at += wasm_width(types[i++]))
                 if (types[i] == WASM_FUNCREF)
-                    status = wasm_keep(in, (WasmFunc *)(uintptr_t)slots[i]);
+                    status = wasm_keep(in, (WasmFunc *)(uintptr_t)slots[at]);
             JS_FreeValueRT(in->ctx->rt, wasm_self(other));
         }
         return status;

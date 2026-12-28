@@ -9,7 +9,7 @@
 ///
 /// A frame is: parameters, variables, the record of the call (where to go on, and the frame of the caller), and the operand stack.
 /// The parameters of a call are the operands of the caller, so frames overlap and nothing is copied. The results lie where the
-/// parameters began.
+/// parameters began. A vector of 128 bits lies in two slots side by side.
 #ifndef WASM_H
 #define WASM_H
 
@@ -45,6 +45,7 @@ typedef enum WasmType {
     WASM_I64 = 0x7e,
     WASM_F32 = 0x7d,
     WASM_F64 = 0x7c,
+    WASM_V128 = 0x7b,
     WASM_FUNCREF = 0x70,
     WASM_EXTERNREF = 0x6f,
     /// An operand in code that is never reached.
@@ -58,12 +59,13 @@ typedef struct WasmFuncType {
     uint32_t at;
     uint16_t params;
     uint16_t results;
-    /// Whether a result is a `funcref`.
+    /// Whether a result is a `funcref`, and whether there is a vector, with which no script can call.
     bool gives_func;
+    bool has_vector;
 } WasmFuncType;
 
-/// `ref` is the place of the function in WasmInstance.funcs, or WASM_NONE if nobody can take a reference to it. `stays` says that a table or code
-/// can, and not only an export.
+/// `params`, `results` and `locals` count slots. `ref` is the place of the function in WasmInstance.funcs, or WASM_NONE if nobody can take a
+/// reference to it. `stays` says that a table or code can, and not only an export.
 typedef struct WasmFuncDef {
     uint32_t start;
     uint32_t type;
@@ -92,7 +94,7 @@ typedef struct WasmTableDef {
     uint8_t type;
 } WasmTableDef;
 
-/// `init` is the place of the expression in WasmModule.bytes. `cell` says that the value lies in a WasmGlobal, because others see it too.
+/// `init` is the place of the expression in WasmModule.bytes. `cell` says that the value lies in a WasmGlobal, because others see it too, or because it is no single slot.
 typedef struct WasmGlobalDef {
     uint32_t init;
     uint8_t type;
@@ -224,10 +226,13 @@ typedef struct WasmTable {
     uint8_t type;
 } WasmTable;
 
-/// A reference is a JavaScript value, a `funcref` the function object or null.
+/// A reference is a JavaScript value, a `funcref` the function object or null. `high` is the second half of a vector.
 typedef struct WasmGlobal {
     union {
-        uint64_t bits;
+        struct {
+            uint64_t bits;
+            uint64_t high;
+        } number;
         JSValue value;
     } u;
     uint8_t type;
@@ -308,6 +313,7 @@ static void JS_PRINTF_FORMAT_ATTR(4, 5) wasm_throw(JSContext *ctx, int class_id,
 
 #include "wasm_list.h"
 #include "wasm_run.h"
+#include "wasm_vector.h"
 #include "wasm_ops.h"
 #include "wasm_code.h"
 #include "wasm_js.h"

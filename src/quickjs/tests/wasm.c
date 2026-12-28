@@ -80,13 +80,13 @@ static void helpers(void)
     CHECK(!has_thrown(ctx));
 }
 
-/// Every line that a script sees is the one of the stock `bun`.
-static void interface_lines(void)
+/// Every line that a script prints is the one of the stock `bun`.
+static void compare_lines(const uint8_t *script, size_t size, const char *name, const uint8_t *expected)
 {
-    const char *want = (const char *)expected_txt, *got;
+    const char *want = (const char *)expected, *got;
     int wrong = 0;
 
-    run_script(interface_js, interface_js_size, "interface.js");
+    run_script(script, size, name);
     dbuf_putc(&printed, '\0');
     got = (const char *)printed.buf;
     while (*want || *got) {
@@ -135,6 +135,19 @@ static void given_constants(void)
                 " sec(7, vec([[...str('n'), 3, 0], [...str('double'), 3, 2], [...str('f'), 3, 1]]))));"
                 " const e = new WebAssembly.Instance(m, { h: { n: 2n ** 61n + 1n, f: 0.1 } }).exports;"
                 " e.n.value === 2n ** 61n + 1n && e.double.value === 2n ** 62n + 2n && e.f.value === Math.fround(0.1) && new WebAssembly.Instance(m, { h: e }).exports.n === e.n }"));
+}
+
+static void interface_lines(void)
+{
+    compare_lines(interface_js, interface_js_size, "interface.js", expected_txt);
+}
+
+/// A million calls: too many for a collection at each allocation. There the random modules have vectors too.
+static void vectors(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    compare_lines(vectors_js, vectors_js_size, "vectors.js", expected_vectors_txt);
+#endif
 }
 
 /// Random modules give what they give in the stock `bun`.
@@ -728,7 +741,7 @@ static void large_functions(void)
                 " f(0) === 0xdeadbeefn && f(0) === f(0) && fails(() => f(65536)) === 'RuntimeError' && fails(() => f(-1)) === 'RuntimeError' }"));
 }
 
-RUN_TESTS({ "the interface", interface_lines }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping },
+RUN_TESTS({ "the interface", interface_lines }, { "vectors", vectors }, { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
           { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })
