@@ -209,6 +209,15 @@ static void j2_prepare_bits(J2 *j, const J2Val *wanted, J2Val *ready)
     }
 }
 
+/// The stack is at least as deep as the last place that holds something. Where a new instruction begins the listing says it exactly.
+static void j2_find_depth(J2 *j)
+{
+    int depth = j->count - 1;
+    while (depth > j->first_stack && j->v[depth - 1].is_gone)
+        depth--;
+    j->depth = depth - j->first_stack;
+}
+
 /// All ways that lead to the operation `w` are known, but for the way back of a loop. Makes one state of them.
 static void j2_arrive(J2 *j)
 {
@@ -229,6 +238,11 @@ static void j2_arrive(J2 *j)
     }
     j->is_reachable = true;
     j2_restore(j, edges);
+    if (depth == 0xffff) {
+        assert(count == 1 && !loop);
+        j2_find_depth(j);
+        depth = j->depth;
+    }
     j->depth = depth;
     if (count == 1 && !loop) {
         b2_begin(b, edges->block);
@@ -324,7 +338,7 @@ static void j2_arrive(J2 *j)
             const J2Header *known = loop ? &loop->places[i] : NULL;
             if (i < j->first_stack + depth || i == j->count - 1)
                 j2_conform(j, i, &met->v[i]);
-            if (known && known->wants_loaded && !met->v[i].is_gone && met->v[i].home != J2_NO_HOME && !j2_is_captured(j, i)) {
+            if (known && known->wants_loaded && !known->in_frame && !known->changes && !met->v[i].is_gone && met->v[i].home != J2_NO_HOME && !j2_is_captured(j, i)) {
                 if (count == 1) {
                     j2_kind_of(j, i);
                     met->v[i] = *j2_bring(j, i);
@@ -443,6 +457,17 @@ static void j2_turn(J2 *j, uint32_t to)
                 j->v[i].tag = JS_TAG_FLOAT64;
             }
         }
+    for (int i = 0; i < j->count; i++) {
+        const J2Val *was = &start->v[i], *v = &j->v[i];
+        if (was->is_gone || (i >= j->first_stack + depth && i < j->count - 1))
+            continue;
+        const bool is_kind = was->tag == J2_ANYTHING || was->tag == v->tag, is_value = v->stamp == was->stamp || !was->payload || (loop->places[i].changes && was->home == J2_NO_HOME);
+        assert(is_kind && is_value);
+        if (!is_kind || !is_value) {
+            j2_give_up(j);
+            return;
+        }
+    }
     J2Val wanted;
     int count = 0;
     B2V phis[2 * B2_MOST_MOVES];

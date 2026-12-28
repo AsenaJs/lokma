@@ -280,15 +280,6 @@ static void j2_prologue(J2 *j)
     }
 }
 
-/// The stack is at least as deep as the last place that holds something. Where a new instruction begins the listing says it exactly.
-static void j2_find_depth(J2 *j)
-{
-    int depth = j->count - 1;
-    while (depth > j->first_stack && j->v[depth - 1].is_gone)
-        depth--;
-    j->depth = depth - j->first_stack;
-}
-
 /// One pass over the listing.
 static void j2_pass(J2 *j)
 {

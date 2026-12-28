@@ -18,6 +18,8 @@ typedef struct J2Place {
     const JSShape *was;
     uint32_t hash;
     int prop_count;
+    /// Only one object has this shape.
+    bool is_alone;
     JSAtom atom;
     uint32_t offset;
     /// Which place of the code this is.
@@ -280,10 +282,27 @@ static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes)
 
 /// Whether an object has the shape that a place had when the code was made. The operations behind the guard take all of the shape for granted and not only the
 /// name that was asked for, so another one that gives the same answer here will not do. The old shape may be dead and its address taken by another one, which
-/// its hash and the number of its names tell.
+/// its hash and the number of its names tell. A shape that belongs to one object alone has no hash. Behind a guard for such a one every name is asked for by
+/// itself (j2_ask_shape), so there it is enough that this name leads to the same.
 static bool j2_is_same_shape(const J2Place *place, const JSShape *shape)
 {
+    if (place->is_alone)
+        return !shape->is_hashed && !shape->is_watched;
     return shape == place->was && shape->is_hashed && shape->hash == place->hash && shape->prop_count == place->prop_count && !shape->is_watched;
+}
+
+/// Whether a global name still leads to the same: to a property of the global object, or to a place that the object itself gives out.
+static bool j2_is_same_global(JSContext *ctx, const J2Place *place)
+{
+    JSObject *vars = JS_VALUE_GET_OBJ(ctx->global_var_obj), *global = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSProperty *pr;
+    if (find_own_property1(vars, place->atom))
+        return false;
+    JSShapeProperty *prs = find_own_property(&pr, global, place->atom);
+    if (prs)
+        return !place->holder && !(prs->flags & JS_PROP_TMASK) && (uint32_t)((char *)pr - (char *)global->prop) == place->offset;
+    const JSClassExoticMethods *em = global->is_exotic ? ctx->rt->class_array[global->class_id].exotic : NULL;
+    return place->holder && em && em->get_own_value_slot && (void *)em->get_own_value_slot(ctx, ctx->global_obj, place->atom) == (void *)place->holder;
 }
 
 /// Whether what an empty place stood for still holds for the object `p`. Then it takes the shape again.
@@ -298,7 +317,14 @@ static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
     if (place->shape || !j2_is_same_shape(place, p->shape) || !t2_may_count(rt, p->shape))
         return false;
     switch (place->kind) {
-    case J2_GLOBALS: case J2_VARIABLES: case J2_SHAPE: break;
+    case J2_SHAPE:
+        if (place->is_alone)
+            return false;
+        break;
+    case J2_GLOBALS: case J2_VARIABLES:
+        if (!j2_is_same_global(rt->j2->realm, place))
+            return false;
+        break;
     case J2_CLASS: {
         T2IC asked = { .patience = 1 };
         const JSValue *prototype = t2_prototype_of(rt->j2->realm, p, &asked);
@@ -364,6 +390,20 @@ static B2_CALLED no_inline int j2_append(JSContext *ctx, JSObject *p, uint32_t i
     p->u.array.count = index + 1;
     p->prop[0].u.value = js_int32(index + 1);
     return true;
+}
+
+/// The step to a new name for an object whose properties have no room for it. `next` is where the name leads. It takes the value over.
+static B2_CALLED no_inline int j2_add_with_room(JSContext *ctx, JSObject *p, JSShape *next, uint64_t payload, int64_t tag)
+{
+    return t2_add_known(ctx, p, next, (JSValue){ .u.uint64 = payload, .tag = tag });
+}
+
+/// A write to an object of any shape, `key` is the address of the name and says what kind of write it is. It takes the value over: 0. Or it does nothing: 1,
+/// where the table does not say how, and only the first JIT can learn it. -1 without memory.
+static B2_CALLED no_inline int j2_write_any(JSContext *ctx, JSObject *p, void *key, uint64_t payload, int64_t tag)
+{
+    const int done = t2_write_known(ctx, p, key, (JSValue){ .u.uint64 = payload, .tag = tag }, NULL);
+    return done == 2 ? 1 : done;
 }
 
 /// Whether a name leads to anything in an object: 0 no, 1 to a property of its own, 2 to one of a prototype, -1 if only a script or the first JIT can tell.
