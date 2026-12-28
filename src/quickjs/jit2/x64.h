@@ -87,6 +87,7 @@ static void b2_rm(B2 *b, int opcode, int wide, int reg, B2At m, int behind, bool
 static B2At b2_at(int base, int32_t at) { return (B2At){ .base = base, .index = B2_NO_INDEX, .scale = 1, .at = at }; }
 static int32_t b2_spill_at(const B2 *b, int place) { return -(int32_t)(B2_KEPT_BYTES + b->frame_bytes + 8 * (place - B2_SPILL + 1)); }
 static B2At b2_spill(const B2 *b, int place) { return b2_at(RBP, b2_spill_at(b, place)); }
+static int32_t b2_stack_bytes(const B2 *b) { return (B2_KEPT_BYTES + b->frame_bytes + 8 * (b->spills + 32) + 15) & ~15; }
 static B2At b2_save(const B2 *b, int r) { return b2_spill(b, B2_SPILL + b->spills + r); }
 
 static void b2_put_number(B2 *b, int r, int64_t value)
@@ -728,6 +729,11 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
         b2_rm(b, 0x8d, 1, to, (B2At){ .base = B2_DATA, .at = op->d }, 0, false);
         b2_out(b, i, to);
         break;
+    case B2_BOTTOM:
+        to = b2_to(b, i, RAX);
+        b2_rm(b, 0x8d, 1, to, b2_at(RBP, -b2_stack_bytes(b) - op->d), 0, false);
+        b2_out(b, i, to);
+        break;
     case B2_LEA:
         to = b2_to(b, i, RAX);
         b2_rm(b, 0x8d, 1, to, b2_memory_of(b, op), 0, false);
@@ -804,8 +810,6 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
     default: abort();
     }
 }
-
-static int32_t b2_stack_bytes(const B2 *b) { return (B2_KEPT_BYTES + b->frame_bytes + 8 * (b->spills + 32) + 15) & ~15; }
 
 static void b2_write_kept(B2 *b, bool stores)
 {

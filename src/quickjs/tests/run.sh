@@ -30,7 +30,7 @@ tsan="-O1 -g1 -fsanitize=thread"
 translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
-asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS"
+asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS -DJ2_ASKS -DT2_ASKS_HELD -fno-omit-frame-pointer"
 tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
@@ -106,13 +106,16 @@ case $(uname -sm) in
       translating=${quick:+fast_jit}
       translating=${translating:-asan_jit${JIT2:+ asan_jit2}}
       modes="$modes $translating"
+      [ "${JIT2:-}" != only ] || { translating=asan_jit2 && modes=asan_jit2; }
     else
       echo "skip  the JIT: its machine code is made by clang 23, and only clang 23 calls it right"
     fi
     ;;
 esac
 if [ -n "$translating" ] && [ -z "$quick" ]; then
-  if command -v opt > /dev/null && command -v zig > /dev/null; then
+  if [ "${JIT2:-}" = only ]; then
+    :
+  elif command -v opt > /dev/null && command -v zig > /dev/null; then
     : > "$out/stencils"
     (bun "$here/../jit/stencils.ts" --check && bun "$here/stencils.ts" && rm "$out/stencils") &
   else

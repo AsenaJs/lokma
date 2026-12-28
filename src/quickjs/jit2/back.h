@@ -66,6 +66,8 @@ enum {
     B2_LDD,
     /// The address of the data at d.
     B2_WHERE,
+    /// The lowest address of the stack that the code uses by itself, and d below it.
+    B2_BOTTOM,
     /// A + b * scale + d.
     B2_LEA,
     /// Adds the constant c to the 32 bits at a + d.

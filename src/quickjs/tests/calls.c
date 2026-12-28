@@ -131,10 +131,19 @@ static unsigned takes(int way, const char *work)
     return taken[way] - before;
 }
 
+/// The ways that are counted here are those of the first JIT: functions that are translated from now on stay there. Gives what was before.
+static bool first_jit_alone(bool is_on)
+{
+    const bool was = j2_is_on;
+    j2_is_on = is_on;
+    return was;
+}
+
 /// Frames of 16 KB until the stack ends, each time from a little further down. The program has more stack than the engine may use, so a frame
 /// that begins above the limit and ends below it would not crash here.
 static void a_large_frame_stays_on_the_stack(void)
 {
+    const bool second = first_jit_alone(false);
     size_t size = rt->stack_size;
     translate_after(1);
     js("globalThis.deep = new Function('const f = n => { let ' + Array.from({ length: 1000 }, (_, i) => 'p' + i + ' = n').join() + '; return f(n + 1) + p999; }; return f')(); undefined");
@@ -148,11 +157,13 @@ static void a_large_frame_stays_on_the_stack(void)
     }
     JS_SetMaxStackSize(rt, size);
     js("delete globalThis.deep");
+    j2_is_on = second;
 }
 
 /// A short way that nobody takes is a mistake that no result shows.
 static void each_call_takes_its_way(void)
 {
+    const bool second = first_jit_alone(false);
     CHECK(takes(SMALL, "const once = n => n") >= 100);
     CHECK(takes(SMALL, "const o = { m(a, b) { return a; } }, once = n => o.m(n)") >= 200);
     CHECK(takes(LARGE, "const once = n => { let a = n; return n < 0 ? () => a : 0; }") >= 100);

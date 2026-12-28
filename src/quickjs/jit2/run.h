@@ -22,6 +22,8 @@ typedef struct J2Place {
     JSFunctionBytecode *function;
     /// Only one object has this shape.
     bool is_alone;
+    /// J2_STEPS_FROM: the name is defined and not written, so no prototype has a say.
+    bool defines;
     JSAtom atom;
     uint32_t offset;
     /// Which place of the code this is.
@@ -221,10 +223,10 @@ static void j2_empty_place(JSRuntime *rt, J2Place *place)
 
 #ifdef J2_ASKS
 /// Whether a frame of the machine still returns into the code that is freed now.
-static no_inline void j2_ask_buried(const J2Code *code)
+static no_inline __attribute__((no_sanitize("address", "undefined"))) void j2_ask_buried(const J2Code *code)
 {
     const uintptr_t *frame = __builtin_frame_address(0), from = (uintptr_t)code->entry;
-    while (frame && frame[0] > (uintptr_t)frame && frame[0] - (uintptr_t)frame < 8 << 20) {
+    while (frame && !(frame[0] & 7) && frame[0] > (uintptr_t)frame && frame[0] - (uintptr_t)frame < 8 << 20) {
         if (frame[1] > from && frame[1] < from + code->code_size) {
             fprintf(stderr, "jit2 asks: code is freed that a frame still returns to\n");
             abort();
@@ -351,13 +353,13 @@ static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes)
 
 /// Whether an object has the shape that a place had when the code was made. The operations behind the guard take all of the shape for granted and not only the
 /// name that was asked for, so another one that gives the same answer here will not do. The old shape may be dead and its address taken by another one, which
-/// its hash and the number of its names tell. A shape that belongs to one object alone has no hash. Behind a guard for such a one every name is asked for by
+/// its hash and the number of its names tell. A shape that belongs to one object alone had no hash. Behind a guard for such a one every name is asked for by
 /// itself (j2_ask_shape), so there it is enough that this name leads to the same. An object that tells of its changes (t2_looks.h) has a shape that compiled
 /// code must not write by.
 static bool j2_is_same_shape(const J2Place *place, const JSShape *shape)
 {
     if (place->is_alone)
-        return !shape->is_hashed && !(shape->is_watched && j2_is_write(place->kind));
+        return !(shape->is_watched && j2_is_write(place->kind));
     return shape == place->was && shape->is_hashed && shape->hash == place->hash && shape->prop_count == place->prop_count && !(shape->is_watched && j2_is_write(place->kind));
 }
 
@@ -408,7 +410,7 @@ static bool j2_still_holds(JSRuntime *rt, const J2Place *place, const J2Place *t
     case J2_STEPS_FROM: {
         bool hides;
         *next = find_hashed_shape_prop(rt, p->shape, place->atom, JS_PROP_C_W_E);
-        if (!*next || !j2_is_same_shape(to, *next) || !t2_passes_names(p) || !t2_may_hide(p->shape->proto, place->atom, &hides))
+        if (!*next || !j2_is_same_shape(to, *next) || !t2_passes_names(p) || (!place->defines && !t2_may_hide(p->shape->proto, place->atom, &hides)))
             return false;
         break;
     }
@@ -459,7 +461,7 @@ static bool j2_fill(JSRuntime *rt, J2Place *place, JSObject *p)
     if (place->shape || !j2_still_holds(rt, place, to, p, &next) || !t2_may_count(rt, p->shape))
         return false;
     bool hides = false;
-    if (to && t2_may_hide(p->shape->proto, place->atom, &hides) && hides && !t2_remembers_hiding(rt, p->shape, place->atom, JS_PROP_C_W_E))
+    if (to && !place->defines && t2_may_hide(p->shape->proto, place->atom, &hides) && hides && !t2_remembers_hiding(rt, p->shape, place->atom, JS_PROP_C_W_E))
         return false;
     if (to && !to->shape) {
         if (!t2_may_count(rt, next))
@@ -937,6 +939,12 @@ __attribute__((naked, used)) static JSValue j2_enter_watched(JSValueConst *argv,
         "leaq -40(%rbp), %rsp\n popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rbx\n popq %rbp\n ret\n");
 }
 #endif
+/// Goes into the code. A sanitizer would look for a mark in front of it.
+static inline __attribute__((always_inline, no_sanitize("function"))) JSValue j2_go(J2Entry *entry, JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller)
+{
+    return entry(argv, argc, this_obj, function, caller);
+}
+
 /// Calls the code of a function. `argv` belongs to the caller, or goes over if `moves`.
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves)
 {
@@ -974,7 +982,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         abort();
     }
 #else
-    ret = entry(vc((JSValue *)given), count, this_obj, p, caller_ctx);
+    ret = j2_go(entry, vc((JSValue *)given), count, this_obj, p, caller_ctx);
 #endif
 #ifdef J2_ASKS
     if (T2_TAG(ret) != JS_TAG_EXCEPTION && !j2_is_sound(ret)) {
@@ -1079,7 +1087,7 @@ static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed)
 
     rt->j2->round_frame = NULL;
     rt->current_stack_frame = sf->prev_frame;
-    ret = entry(vc(fp), sf->t2_argc, sf->t2_this, JS_VALUE_GET_OBJ(sf->cur_func), sf->t2_caller);
+    ret = j2_go(entry, vc(fp), sf->t2_argc, sf->t2_this, JS_VALUE_GET_OBJ(sf->cur_func), sf->t2_caller);
     for (JSValue *at = borrowed ? sf->var_buf : fp; at < end; at++) {
         JS_FreeValueRT(rt, *at);
         *at = JS_UNDEFINED;

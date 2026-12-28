@@ -127,7 +127,7 @@ static void b2_drop_unused(B2 *b, uint32_t *uses)
                 break;
             case B2_ST: B2_COUNT(op->a); B2_COUNT(op->b); B2_COUNT(op->c); break;
             case B2_ADDM: case B2_BRDEC: B2_COUNT(op->a); break;
-            case B2_PHI: case B2_PARAM: case B2_JMP: case B2_LDD: case B2_WHERE: case B2_RESULT2: break;
+            case B2_PHI: case B2_PARAM: case B2_JMP: case B2_LDD: case B2_WHERE: case B2_BOTTOM: case B2_RESULT2: break;
             default: B2_COUNT(op->a); B2_COUNT(op->b); break;
             }
             if (b2_can_exit(op)) {
@@ -206,7 +206,7 @@ static bool b2_allocate(B2 *b)
     for (uint32_t i = 2; i < n; i++) {
         const B2Op *op = &b->ops[i];
         s->in_loop = b2_loop_of(s, i);
-        if (op->op == B2_NOP || op->op == B2_PHI || op->op == B2_PARAM || op->op == B2_JMP || op->op == B2_LDD || op->op == B2_WHERE || op->op == B2_RESULT2)
+        if (op->op == B2_NOP || op->op == B2_PHI || op->op == B2_PARAM || op->op == B2_JMP || op->op == B2_LDD || op->op == B2_WHERE || op->op == B2_BOTTOM || op->op == B2_RESULT2)
             continue;
         if (b2_folds(b, i, uses)) {
             b->place[i - 1] = B2_FOLDED;

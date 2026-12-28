@@ -660,11 +660,12 @@ static void j2_ask_shape(J2 *j, B2V object, JSShape *shape, JSObject *holder, JS
 
 /// Asks that an object has the shape from which a name leads to `next`, and holds both. When a prototype changes the step may be wrong, and the place is
 /// emptied.
-static void j2_ask_steps(J2 *j, B2V object, JSShape *shape, JSShape *next, JSAtom atom)
+static void j2_ask_steps(J2 *j, B2V object, JSShape *shape, JSShape *next, JSAtom atom, bool defines)
 {
     B2 *b = &j->b;
     uint32_t held = j2_new_place(j, next, next->proto, atom, 0, J2_STEPS_TO), place = j2_new_place(j, shape, shape->proto, atom, held, J2_STEPS_FROM), exit = j2_exit(j);
     if (!b->failed) {
+        j->places[place].defines = defines;
         b->exits[exit].place = (void *)(uintptr_t)(place + 1);
         b->exits[exit].asked = object;
         j2_line(j, J2_IS_ASKED, 0, 0, object);
@@ -1218,7 +1219,7 @@ static void j2_set(J2 *j, bool defines)
     }
     B2V object = j2_bring(j, a)->payload;
     if (adds) {
-        j2_ask_steps(j, object, shape, next, ic->atom);
+        j2_ask_steps(j, object, shape, next, ic->atom, defines);
         j2_forget_shape(j, shape);
         j2_add_property(j, object, shape, next, value);
     } else {

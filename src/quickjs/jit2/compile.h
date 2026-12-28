@@ -13,7 +13,7 @@ static void *j2_grow_block(void *opaque, void *block, size_t size)
 static void j2_show(const J2 *j)
 {
     static const char *const names[] = { "nop", "param", "phi", "set", "add", "sub", "mul", "and", "or", "xor", "shl", "shr", "sar", "neg", "not", "addo", "subo", "mulo", "div", "mod", "fadd", "fsub", "fmul", "fdiv",
-        "fneg", "fsqrt", "i2f", "f2i", "f2b", "b2f", "zext", "sext", "low", "ld", "st", "ldd", "where", "lea", "addm", "setc", "call", "result2", "guard", "jmp", "br", "brdec", "ret", "exit" };
+        "fneg", "fsqrt", "i2f", "f2i", "f2b", "b2f", "zext", "sext", "low", "ld", "st", "ldd", "where", "bottom", "lea", "addm", "setc", "call", "result2", "guard", "jmp", "br", "brdec", "ret", "exit" };
     static const char *const conditions[] = { "eq", "ne", "lt", "ge", "le", "gt", "ult", "uge", "ule", "ugt" };
     for (uint32_t i = 0; i < j->word_count; i++) {
         const uint64_t *word = j->t->words + i * T2_WORDS;
@@ -262,6 +262,9 @@ static void j2_store_nothing(J2 *j, size_t field)
     j2_write(j, B2_FRAME, j->frame_at + (int)field, &nothing);
 }
 
+/// So many bytes below the code itself have to be free for what it calls without a question of its own, the exit first of all.
+enum { J2_BELOW = 1024 };
+
 /// The beginning of the code: asks for room on the stack and whether to stop, and writes the frame.
 static void j2_prologue(J2 *j)
 {
@@ -274,7 +277,7 @@ static void j2_prologue(J2 *j)
     for (int i = 0; i < B2_ARGUMENTS; i++)
         params[i] = b2_emit(b, (B2Op){ .op = B2_PARAM, .type = B2_I64, .d = i });
     j->argv = params[0];
-    B2V low = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j->frame_at - 1024 });
+    B2V low = b2_emit(b, (B2Op){ .op = B2_BOTTOM, .type = B2_I64, .d = J2_BELOW });
     b2_branch(b, B2_I64, B2_ULT, low, b2_load(b, B2_M64, b2_address(b, &j->rt->stack_limit), 0), overflow, next);
     b2_begin(b, overflow);
     B2V args[] = { params[5] };

@@ -53,7 +53,7 @@ static void b2_follow_block(B2Check *c, uint32_t k, uint32_t *held)
             for (int r = 0; r < 32 && op->scale; r++)
                 if (!(B2_SURVIVES >> r & 1) && !(b->saves[i] >> r & 1))
                     held[r] = 0;
-        } else if (op->op != B2_PHI && op->op != B2_PARAM && op->op != B2_JMP && op->op != B2_LDD && op->op != B2_WHERE && op->op != B2_RESULT2) {
+        } else if (op->op != B2_PHI && op->op != B2_PARAM && op->op != B2_JMP && op->op != B2_LDD && op->op != B2_WHERE && op->op != B2_BOTTOM && op->op != B2_RESULT2) {
             const bool folds = i > 2 && b->place[i - 1] == B2_FOLDED && op->a == i - 1;
             if (folds) {
                 b2_look_for(c, held, b->ops[i - 1].a, i, "a base");
