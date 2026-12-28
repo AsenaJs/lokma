@@ -68,12 +68,14 @@ static bool t2_begin_near_search(size_t size, size_t *returns)
         || __atomic_fetch_add(&t2_regions_without_search, 1, __ATOMIC_RELAXED) % T2_SEARCHES_AGAIN == T2_SEARCHES_AGAIN - 1;
 }
 
-/// Only for a search that has been made: one that was skipped knows nothing. A search that has found no room says nothing either if memory
-/// has been given back while it went on, since it may have passed that place before.
+/// Only for a search that has been made: one that was skipped knows nothing. A search that has found room takes back what was learnt only for
+/// sizes up to its own. A search that has found no room says nothing if memory has been given back while it went on, since it may have passed
+/// that place before.
 static void t2_end_near_search(size_t size, size_t returns, bool found)
 {
     if (found) {
-        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
+        if (size >= __atomic_load_n(&t2_no_near_room, __ATOMIC_SEQ_CST))
+            __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_SEQ_CST);
         return;
     }
     size_t least = __atomic_load_n(&t2_no_near_room, __ATOMIC_SEQ_CST);

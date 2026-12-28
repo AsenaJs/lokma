@@ -621,6 +621,39 @@ static void a_skipped_search_says_nothing(void)
 }
 #endif
 
+/// Small regions find room near where large ones do not. Their finding it says nothing about the large ones, which go on without a search.
+static void small_ones_that_find_room_say_nothing_about_large_ones(void)
+{
+    enum { EACH = 5 };
+    fills_the_near_space();
+    if (!near_count)
+        return;
+    t2_give_memory(&near_ones[0]);
+    T2Region small[EACH] = { 0 }, large;
+    forgets_what_searches_have_learnt();
+    CHECK(t2_reserve_near(&small[0], (uintptr_t)t2_reserve, 1) && lies_near(small[0].memory.code));
+    int further = 0;
+    T2Region more[MOST_REGIONS];
+    while (further < MOST_REGIONS && reserves_a_large(&more[further]) && lies_near(more[further].memory.code))
+        further++;
+    CHECK(further < MOST_REGIONS);
+    t2_give_memory(&more[further]);
+    t2_regions_without_search = 0;
+    for (int i = 1; i < EACH; i++)
+        CHECK(t2_reserve_near(&small[i], (uintptr_t)t2_reserve, 1) && lies_near(small[i].memory.code));
+    int before = asked_for_memory;
+    for (int i = 0; i < EACH; i++) {
+        CHECK(reserves_a_large(&large) && !lies_near(large.memory.code));
+        t2_give_memory(&large);
+    }
+    CHECK(asked_for_memory == before);
+    for (int i = 0; i < EACH; i++)
+        t2_give_memory(&small[i]);
+    for (int i = 0; i < further; i++)
+        t2_give_memory(&more[i]);
+    gives_back_the_near_ones();
+}
+
 static void what_searches_have_learnt_does_not_stick(void)
 {
 #ifdef __linux__
@@ -628,6 +661,7 @@ static void what_searches_have_learnt_does_not_stick(void)
     all_near_ones_go_during_a_search();
     mappings_of_others_fill_the_near_space_and_go();
     a_skipped_search_says_nothing();
+    small_ones_that_find_room_say_nothing_about_large_ones();
     forgets_what_searches_have_learnt();
 #endif
 }
