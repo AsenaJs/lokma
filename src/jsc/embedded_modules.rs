@@ -226,13 +226,9 @@ unsafe extern "C" {
 }
 
 /// For the error about a feature that a cut left out: the value of `--keep` that brings it back, or an empty text if none
-/// does. Null for a feature that is there or that something else removed. `u16::MAX` stands for code from disk.
+/// does. Null for a feature that is there or that something else removed.
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
-    let feature = match feature {
-        u16::MAX => Feature::RuntimeTranspiler.index(),
-        feature => feature,
-    };
     let mark = FEATURES.removal.get(usize::from(feature));
     if mark != Some(&RemovableFeatureState::LEFT_OUT_BY_CUT) {
         return core::ptr::null();
@@ -246,4 +242,17 @@ extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
         _ => c"",
     };
     value.as_ptr()
+}
+
+/// For the error about a module of the disk: what a build has to say so that this executable would load it. Bit 1: the
+/// parser is gone, `--keep=build:transpiler`. Bit 2: the executable runs only what was compiled into it,
+/// `--aot-allow-code-from-disk`.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__whatCodeFromDiskNeeds() -> u8 {
+    let has_no_parser = bun_removable_features::is_removed(Feature::RuntimeTranspiler);
+    let runs_only_compiled_code = bun_standalone_graph::Graph::get_ref().is_some_and(|graph| {
+        let flags = bun_standalone_graph::StandaloneModuleGraph::Flags::RUNS_ONLY_COMPILED_CODE;
+        graph.flags.contains(flags)
+    });
+    u8::from(has_no_parser) | u8::from(runs_only_compiled_code) << 1
 }
