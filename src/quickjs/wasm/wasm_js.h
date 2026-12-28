@@ -618,12 +618,13 @@ static int wasm_evaluate(WasmInstance *in, uint32_t place, uint64_t *bits, JSVal
     reader.end = reader.start + module->bytes.count;
     *value = JS_NULL;
     few[0] = 0;
-    if (module->constant_depth > countof(few)) {
-        stack = js_mallocz(in->ctx, sizeof(*stack) * module->constant_depth);
-        if (!stack)
-            return -1;
-    }
     while (!wasm_read_byte(&reader, &op) && op != 0x0b) {
+        if (height == countof(few) && stack == few) {
+            stack = js_malloc(in->ctx, sizeof(*stack) * ((size_t)module->constant_depth + 1));
+            if (!stack)
+                return -1;
+            memcpy(stack, few, sizeof(few));
+        }
         switch (op) {
         case 0x23:
             wasm_read_u32(&reader, &index);

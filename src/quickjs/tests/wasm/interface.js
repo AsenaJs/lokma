@@ -642,6 +642,20 @@
       delete Number.prototype[Symbol.iterator];
     }
   });
+  t("an iterator that is asked for once", () => {
+    let asked = 0;
+    const iterator = function* () {
+      yield* [6, 7n];
+    };
+    Object.defineProperty(Number.prototype, Symbol.iterator, { configurable: true, get: () => (asked++ ? 1 : iterator) });
+    try {
+      return [several(5), asked];
+    } finally {
+      delete Number.prototype[Symbol.iterator];
+    }
+  });
+  t("three results in place of two", () => several([1, 2n, 3]));
+  t("an object without an iterator", () => several({}));
   t("a type with something behind it", () => new W.Global({ value: "i32\0junk" }));
   t("an element with something behind it", () => new W.Table({ element: "externref\0junk", initial: 1 }));
   t("an address with something behind it", () => !!new W.Memory({ address: "i32\0junk", initial: 1 }));

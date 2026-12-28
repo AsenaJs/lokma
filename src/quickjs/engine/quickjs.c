@@ -398,6 +398,7 @@ typedef struct JSWalk JSWalk;
 #ifdef LOKMA_WASM
 struct WasmState;
 static void js_free_wasm_state(JSRuntime *rt);
+static int js_load_wasm(JSContext *ctx);
 static JSValue js_wasm_autoinit(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
 struct WasmMemory;
 static bool js_is_wasm_memory(JSReallocArrayBufferDataFunc *func);
@@ -50456,8 +50457,11 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
         if (magic < 0) {
             proto1 = realm->class_proto[JS_CLASS_ERROR];
 #ifdef LOKMA_WASM
-            if (magic < -1 && realm->has_wasm)
+            if (magic < -1) {
+                if (js_load_wasm(realm))
+                    return JS_EXCEPTION;
                 proto1 = realm->class_proto[-magic];
+            }
 #endif
         } else {
             proto1 = realm->native_error_proto[magic];

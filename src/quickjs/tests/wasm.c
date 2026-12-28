@@ -301,6 +301,7 @@ static void grow_pinned(bool has_front, int pages, int more, bool memory_goes)
         storage->opaque = &front;
     }
     snprintf(source, sizeof(source), "m.grow(%d) === %d && m.buffer.byteLength === %d", more, pages, (pages + more) * 65536);
+    size_t mark = lk_scope_open(runtime);
     CHECK(holds(source));
     CHECK(storage->detached);
     JSValue memory = JS_GetWasmMemory(ctx, buffer);
@@ -311,9 +312,11 @@ static void grow_pinned(bool has_front, int pages, int more, bool memory_goes)
         memset(bytes, 7, size);
         CHECK(holds("new Uint8Array(m.buffer)[0] === 1 && new Uint8Array(m.buffer)[65535] === 0"));
     }
+    lk_scope_close(runtime, mark);
     if (memory_goes) {
         js("globalThis.m = null; 0");
         collect();
+        CHECK(JS_IsUndefined(JS_GetWasmMemory(ctx, buffer)));
     } else {
         CHECK(holds("m.grow(2) >= 0 && m.grow(30) >= 0"));
     }
@@ -483,6 +486,19 @@ static void odd_modules(void)
     CHECK(holds("make(mod(sec(6, vec([[I, 0, ...Array(200).fill([0x41, 3]).flat(), ...Array(199).fill(0x6a), 0x0b]])), sec(7, vec([[...str('g'), 3, 0]])))).g.value === 600"));
     CHECK(holds("['CompileError', 'LinkError', 'RuntimeError'].every(n => { function F() {} F.prototype = null; return Reflect.construct(WebAssembly[n], [], F) instanceof WebAssembly[n]; })"));
     js("delete globalThis.g; 0");
+    JSContext *other = JS_NewContext(rt);
+    JSValue bare = JS_Eval(other, "(function F() {})", 17, "", JS_EVAL_TYPE_GLOBAL), wants;
+    JS_SetPropertyStr(other, bare, "prototype", JS_NULL);
+    give("bare", lk_peek(bare));
+    LkValue made = js("Reflect.construct(WebAssembly.LinkError, [], bare)");
+    wants = JS_Eval(other, "WebAssembly.LinkError.prototype", 31, "", JS_EVAL_TYPE_GLOBAL);
+    JSValue has = JS_GetPrototype(ctx, lk_decode(made));
+    CHECK(JS_VALUE_GET_TAG(wants) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(has) == JS_VALUE_GET_PTR(wants));
+    JS_FreeValue(ctx, has);
+    JS_FreeValue(other, wants);
+    JS_FreeValue(other, bare);
+    JS_FreeContext(other);
+    js("delete globalThis.bare; 0");
 }
 
 /// While a call runs, places are used again. The list never grows with the number of values that have come by.

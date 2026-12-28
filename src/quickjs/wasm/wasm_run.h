@@ -316,6 +316,48 @@ done:
     return status;
 }
 
+/// Reads everything that a value iterates over, the first `room` things into `values`. Gives how many there were, or -1 with an exception.
+static int64_t wasm_read_list(JSContext *ctx, JSValueConst iterable, JSValue *values, uint32_t room)
+{
+    JSValue method, iterator, next = JS_UNDEFINED;
+    int64_t count = 0;
+    int is_done = false;
+
+    for (uint32_t i = 0; i < room; i++)
+        values[i] = JS_UNDEFINED;
+    method = JS_GetProperty(ctx, iterable, JS_ATOM_Symbol_iterator);
+    if (JS_IsException(method))
+        return -1;
+    if (!JS_IsFunction(ctx, method)) {
+        JS_FreeValue(ctx, method);
+        JS_ThrowTypeError(ctx, "Type error");
+        return -1;
+    }
+    iterator = JS_GetIterator2(ctx, iterable, method);
+    JS_FreeValue(ctx, method);
+    if (JS_IsException(iterator))
+        return -1;
+    next = JS_GetProperty(ctx, iterator, JS_ATOM_next);
+    if (JS_IsException(next))
+        count = -1;
+    while (count >= 0) {
+        JSValue value = JS_IteratorNext(ctx, iterator, next, 0, NULL, &is_done);
+        if (JS_IsException(value)) {
+            count = -1;
+        } else if (is_done) {
+            JS_FreeValue(ctx, value);
+            break;
+        } else if (count++ < room) {
+            values[count - 1] = value;
+        } else {
+            JS_FreeValue(ctx, value);
+        }
+    }
+    JS_FreeValue(ctx, next);
+    JS_FreeValue(ctx, iterator);
+    return count;
+}
+
 /// Calls a function of JavaScript that `in` has imported. The results go to `caller`, which keeps the instances of functions among them.
 static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSValueConst callee, const WasmFuncType *type, uint64_t *slots)
 {
@@ -324,7 +366,7 @@ static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSVa
     uint32_t count = type->params;
     JSValue result;
 
-    if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * (count + 1) + 1024)) {
+    if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * (count + type->results + 1) + 1024)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
@@ -352,30 +394,18 @@ static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSVa
         JS_FreeValue(ctx, result);
         return status;
     }
-    if (!JS_IsObject(result) && !JS_IsString(result)) {
-        JSValue method = JS_IsUndefined(result) || JS_IsNull(result) ? JS_UNDEFINED : JS_GetProperty(ctx, result, JS_ATOM_Symbol_iterator);
-        bool has_none = JS_IsUndefined(method) || JS_IsNull(method), has_failed = JS_IsException(method);
-        JS_FreeValue(ctx, method);
-        if (has_none || has_failed) {
-            JS_FreeValue(ctx, result);
-            if (has_none)
-                JS_ThrowTypeError(ctx, "Type error");
-            return -1;
-        }
-    }
-    JSValue list = iterator_to_array(ctx, result), *values;
-    uint32_t length;
-    int status = 0;
+    JSValue values[type->results];
+    int64_t length = wasm_read_list(ctx, result, values, type->results);
+    int status = length < 0 ? -1 : 0;
     JS_FreeValue(ctx, result);
-    if (JS_IsException(list))
-        return -1;
-    if (!js_get_fast_array(ctx, list, &values, &length) || length != type->results) {
+    if (length >= 0 && length != type->results) {
         JS_ThrowTypeError(ctx, "Incorrect number of values returned to Wasm from JS");
         status = -1;
     }
     for (uint32_t i = 0; i < type->results && !status; i++)
         status = wasm_from_js(ctx, caller, types[i], values[i], &slots[i]);
-    JS_FreeValue(ctx, list);
+    for (uint32_t i = 0; i < type->results; i++)
+        JS_FreeValue(ctx, values[i]);
     return status;
 }
 
