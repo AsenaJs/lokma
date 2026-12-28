@@ -500,6 +500,7 @@ static JSValue wasm_new_global(JSContext *ctx, JSValueConst new_target, uint8_t 
         JS_FreeValue(ctx, object);
         return JS_EXCEPTION;
     }
+    global->object = JS_VALUE_GET_OBJ(object);
     global->type = type;
     global->is_mutable = is_mutable;
     if (wasm_is_reference(type)) {
@@ -573,7 +574,7 @@ static WasmModule *wasm_compile_bytes(JSContext *ctx, const uint8_t *bytes, size
     if (!module) {
         if (*error)
             wasm_throw(ctx, JS_CLASS_WASM_COMPILE_ERROR, true, "%s", error);
-        else
+        else if (!JS_HasException(ctx))
             JS_ThrowOutOfMemory(ctx);
     }
     return module;
@@ -860,12 +861,13 @@ static int wasm_fill_instance(WasmInstance *in)
 {
     JSContext *ctx = in->ctx;
     const WasmModule *module = in->module;
-    uint64_t bits[2];
+    uint64_t bits[2], entries = 0;
     JSValue value;
 
     for (uint32_t i = module->imported_tables; i < module->tables.count; i++) {
         const WasmTableDef *def = &WASM_LIST(module, tables, WasmTableDef)[i];
-        if (def->limits.initial > WASM_MOST_ENTRIES) {
+        entries += def->limits.initial;
+        if (entries > WASM_MOST_ENTRIES) {
             wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, true, "couldn't create Table");
             return -1;
         }
@@ -884,7 +886,7 @@ static int wasm_fill_instance(WasmInstance *in)
     }
     for (uint32_t i = module->imported_globals; i < module->globals.count; i++) {
         const WasmGlobalDef *def = &WASM_LIST(module, globals, WasmGlobalDef)[i];
-        if (wasm_evaluate(in, def->init, bits, &value))
+        if (js_poll_interrupts(ctx) || wasm_evaluate(in, def->init, bits, &value))
             return -1;
         if (!def->cell) {
             in->globals[i] = bits[0];
@@ -910,7 +912,8 @@ static int wasm_fill_instance(WasmInstance *in)
                 wasm_throw(ctx, JS_CLASS_WASM_RUNTIME_ERROR, true, "Element is trying to set an out of bounds table index");
                 return -1;
             }
-            wasm_write_elements(in, table, bits[0], elements, 0, elements->count);
+            if (wasm_write_elements(in, table, bits[0], elements, 0, elements->count))
+                return -1;
         }
         in->dropped[i] = 1;
     }
@@ -925,7 +928,8 @@ static int wasm_fill_instance(WasmInstance *in)
                        data->bytes.size, (unsigned long long)in->memory->size, (uint32_t)bits[0]);
             return -1;
         }
-        wasm_write_data(in, bits[0], i, 0, data->bytes.size);
+        if (wasm_write_data(in, bits[0], i, 0, data->bytes.size))
+            return -1;
         in->dropped[module->elements.count + i] = 1;
     }
     if (module->start != WASM_NONE) {
@@ -950,6 +954,10 @@ static JSValue wasm_make_exports(WasmInstance *in)
         int status = -1;
         if (name == JS_ATOM_NULL)
             goto fail;
+        if (js_poll_interrupts(ctx)) {
+            JS_FreeAtom(ctx, name);
+            goto fail;
+        }
         switch (export->kind) {
         case WASM_FUNC:
             value = wasm_function_object(wasm_func_of(in, export->index));
@@ -961,9 +969,7 @@ static JSValue wasm_make_exports(WasmInstance *in)
             value = js_dup(in->held[0]);
             break;
         case WASM_GLOBAL:
-            for (uint32_t j = 1 + module->tables.count; j < in->held_count && JS_IsException(value); j++)
-                if (wasm_opaque(in->held[j], JS_CLASS_WASM_GLOBAL) == (void *)(uintptr_t)in->globals[export->index])
-                    value = js_dup(in->held[j]);
+            value = js_dup(JS_MKPTR(JS_TAG_OBJECT, ((const WasmGlobal *)(uintptr_t)in->globals[export->index])->object));
             break;
         }
         if (!JS_IsException(value))
@@ -1105,7 +1111,8 @@ static int wasm_define(JSContext *ctx, JSValueConst object, const char *name, JS
 
 enum { WASM_ASKS_EXPORTS, WASM_ASKS_IMPORTS, WASM_ASKS_CUSTOM };
 
-/// `Module.exports()`, `imports()` and `customSections()`.
+/// `Module.exports()`, `imports()` and `customSections()`. Turning the name into a string can run a script, and the host can share the module in it,
+/// which moves it: so its address is read again.
 static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic)
 {
     static const char *const names[] = { "exports", "imports", "customSections" }, *const kinds[] = { "function", "table", "memory", "global" };
@@ -1123,11 +1130,17 @@ static JSValue js_wasm_module_list(JSContext *ctx, JSValueConst this_value, int 
         name = JS_ToCStringLen(ctx, &name_size, argv[1]);
         if (!name)
             return JS_EXCEPTION;
+        module = wasm_opaque(argv[0], JS_CLASS_WASM_MODULE);
     }
     list = JS_NewArray(ctx);
     count = magic == WASM_ASKS_EXPORTS ? module->exports.count : magic == WASM_ASKS_IMPORTS ? module->imports.count : module->customs.count;
     for (uint32_t i = 0; i < count && !JS_IsException(list); i++) {
         JSValue item;
+        if (js_poll_interrupts(ctx)) {
+            JS_FreeValue(ctx, list);
+            list = JS_EXCEPTION;
+            break;
+        }
         if (magic == WASM_ASKS_CUSTOM) {
             const WasmCustom *custom = &WASM_LIST(module, customs, WasmCustom)[i];
             const uint8_t *bytes = WASM_LIST(module, bytes, uint8_t);
@@ -1463,7 +1476,7 @@ static JSValue js_wasm_validate(JSContext *ctx, JSValueConst this_value, int arg
     module = wasm_compile(ctx, bytes.data, bytes.size, error, sizeof(error));
     js_free(ctx, bytes.copy);
     if (!module && !*error)
-        return JS_ThrowOutOfMemory(ctx);
+        return JS_HasException(ctx) ? JS_EXCEPTION : JS_ThrowOutOfMemory(ctx);
     wasm_free_module(ctx->rt, module);
     return js_bool(module != NULL);
 }

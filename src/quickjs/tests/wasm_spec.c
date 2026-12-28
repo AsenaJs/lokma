@@ -6,8 +6,14 @@
 /// With a collection at every allocation only the small files end in time.
 #ifdef FORCE_GC_AT_MALLOC
 #define LARGEST 2500
+#define FILES 15
+#define CLAIMS 108
+#define ABOUT_TEXT 20
 #else
 #define LARGEST INT_MAX
+#define FILES 148
+#define CLAIMS 52887
+#define ABOUT_TEXT 1091
 #endif
 
 /// Claims that do not hold, and have to go on not to: WebAssembly 3.0 lets a constant expression read a constant global of its own module, and the
@@ -18,7 +24,7 @@ static const struct { const char *name; int count; const char *reason; } excepti
     { "global.wast", 2, "\"unknown global\"" },
 };
 
-static int next_file, files_run, claims_held, mistakes;
+static int next_file, files_run, claims_held, about_text, mistakes;
 static pthread_mutex_t said = PTHREAD_MUTEX_INITIALIZER;
 
 static JSValue spec_read(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -59,6 +65,7 @@ static void judge(JSContext *ctx, const char *name, JSValueConst result)
     pthread_mutex_lock(&said);
     files_run++;
     claims_held += held;
+    about_text += spec_number(ctx, result, "skipped");
     if (count != known) {
         printf("FAIL %s: %d claims do not hold, %d are known\n", name, count, known);
         mistakes++;
@@ -127,6 +134,10 @@ int main(void)
             return 1;
     for (int i = 0; i < countof(threads); i++)
         pthread_join(threads[i], NULL);
+    if (files_run != FILES || claims_held != CLAIMS || about_text != ABOUT_TEXT) {
+        printf("FAIL not everything was run: %d files of %d, %d claims of %d, %d about the text format of %d\n", files_run, FILES, claims_held, CLAIMS, about_text, ABOUT_TEXT);
+        mistakes++;
+    }
     printf("%d files, %d claims hold, %d failures\n", files_run, claims_held, mistakes);
-    return mistakes || !files_run;
+    return mistakes != 0;
 }

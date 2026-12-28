@@ -18,7 +18,7 @@
     X(prefix##64_s_f32) X(prefix##64_u_f32) X(prefix##64_s_f64) X(prefix##64_u_f64)
 
 #define WASM_OPS(X) \
-    X(exit) X(unreachable) X(move) X(const32) X(const32s) X(const64) X(select) \
+    X(exit) X(unreachable) X(move) X(moves) X(const32) X(const32s) X(const64) X(select) \
     X(jump) X(jnz) X(jz) X(jump_table) X(ret) X(ret1) X(retn) \
     X(call) X(call_link) X(call_indirect) X(work) \
     X(global_get) X(global_set) X(cell_get) X(cell_set) \

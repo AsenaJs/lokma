@@ -684,6 +684,18 @@ static int64_t wasm_grow_table(JSRuntime *rt, WasmTable *table, uint64_t more, W
     return old;
 }
 
+/// Lets the counter of interrupts run as far as the time that a large piece of work takes. A step of a loop counts one, and so do `size` units of
+/// which `per` take as long as a few of them.
+static int wasm_pay(WasmInstance *in, uint64_t size, uint32_t per)
+{
+    JSContext *ctx = in->ctx;
+
+    ctx->interrupt_counter -= min_int64(size / per, 1 << 20);
+    return unlikely(ctx->interrupt_counter <= 0) ? js_counter_is_out(ctx) : 0;
+}
+#define WASM_BYTES 4096
+#define WASM_ENTRIES 128
+
 /// Whether `count` things from `at` on lie within `size`.
 static inline bool wasm_fits(uint64_t at, uint64_t count, uint64_t size)
 {
@@ -719,7 +731,7 @@ static int wasm_write_elements(WasmInstance *in, WasmTable *table, uint64_t to, 
         else
             wasm_put_value(rt, table, to + i, value);
     }
-    return 0;
+    return wasm_pay(in, count, WASM_ENTRIES);
 }
 
 static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64_t from, uint64_t count)
@@ -731,7 +743,7 @@ static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
     if (count)
         memcpy(in->memory->data + to, WASM_LIST(in->module, bytes, uint8_t) + data->bytes.at + from, count);
-    return 0;
+    return wasm_pay(in, count, WASM_BYTES);
 }
 
 #define WORK(name) static int wasm_work_##name(WasmInstance *in, uint64_t *s, uint32_t b, uint64_t x)
@@ -739,7 +751,7 @@ static int wasm_write_data(WasmInstance *in, uint64_t to, uint32_t index, uint64
 WORK(memory_grow)
 {
     s[0] = (uint32_t)wasm_grow_memory(in->ctx, in->memory, s[0]);
-    return 0;
+    return wasm_pay(in, in->memory->size, WASM_BYTES);
 }
 
 WORK(memory_fill)
@@ -747,7 +759,7 @@ WORK(memory_fill)
     if (!wasm_fits(s[0], s[2], in->memory->size))
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
     memset(in->memory->data + s[0], (uint8_t)s[1], s[2]);
-    return 0;
+    return wasm_pay(in, s[2], WASM_BYTES);
 }
 
 WORK(memory_copy)
@@ -755,7 +767,7 @@ WORK(memory_copy)
     if (!wasm_fits(s[0], s[2], in->memory->size) || !wasm_fits(s[1], s[2], in->memory->size))
         return wasm_trap(in, WASM_OUT_OF_MEMORY_BOUNDS);
     memmove(in->memory->data + s[0], in->memory->data + s[1], s[2]);
-    return 0;
+    return wasm_pay(in, s[2], WASM_BYTES);
 }
 
 WORK(memory_init)
@@ -813,7 +825,7 @@ WORK(table_grow)
 
     s[0] = (uint32_t)wasm_grow_table(in->ctx->rt, table, s[1], is_func ? (WasmFunc *)(uintptr_t)s[0] : NULL,
                                      is_func ? JS_NULL : wasm_held(in->ctx->rt, s[0]));
-    return 0;
+    return wasm_pay(in, s[1], WASM_ENTRIES);
 }
 
 WORK(table_fill)
@@ -824,7 +836,7 @@ WORK(table_fill)
         return wasm_trap(in, WASM_OUT_OF_TABLE_BOUNDS);
     for (uint64_t i = 0; i < s[2]; i++)
         wasm_put_slot(in, table, s[0] + i, s[1]);
-    return 0;
+    return wasm_pay(in, s[2], WASM_ENTRIES);
 }
 
 WORK(table_copy)
@@ -841,7 +853,7 @@ WORK(table_copy)
         else
             wasm_put_value(rt, to, s[0] + i, from->u.values[s[1] + i]);
     }
-    return 0;
+    return wasm_pay(in, s[2], WASM_ENTRIES);
 }
 
 WORK(table_init)

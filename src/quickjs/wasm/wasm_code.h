@@ -59,6 +59,9 @@ typedef struct WasmParser {
     const char *error;
     uint32_t error_at;
     bool no_memory;
+    /// The host wants the script to stop, and there is an exception. `work` counts what was done since it was asked.
+    bool is_stopped;
+    uint32_t work;
     WasmModule head;
 #define X(name, type) WasmBuffer name;
     WASM_LISTS(X)
@@ -111,11 +114,27 @@ static int wasm_fail(WasmParser *p, const char *text)
     return -1;
 }
 
-/// Room for `count` more items at the end of a list. NULL without memory.
+/// Counts `units` of work, each a few nanoseconds, and asks from time to time whether to go on. A module may be large, and a few bytes of it can name
+/// a type with a thousand values.
+static int wasm_work(WasmParser *p, uint32_t units)
+{
+    p->work += units;
+    if (likely(p->work < 1 << 16))
+        return 0;
+    p->work = 0;
+    if (!__js_poll_interrupts(p->ctx))
+        return 0;
+    p->is_stopped = true;
+    return wasm_fail(p, "stopped");
+}
+
+/// Room for `count` more items at the end of a list. NULL without memory, or if the host wants a stop.
 static void *wasm_add_items(WasmParser *p, WasmBuffer *buffer, size_t size, uint32_t count)
 {
     void *items;
 
+    if (unlikely(wasm_work(p, count)))
+        return NULL;
     if (unlikely(count > buffer->room - buffer->count)) {
         uint64_t room = (uint64_t)buffer->count + count;
         if (room < (uint64_t)buffer->room + buffer->room / 2)
@@ -516,6 +535,7 @@ static int wasm_push(WasmParser *p, uint8_t type)
 
 static int wasm_push_all(WasmParser *p, const uint8_t *types, uint32_t count)
 {
+    TRY(wasm_work(p, count));
     for (uint32_t i = 0; i < count; i++)
         TRY(wasm_push(p, types[i]));
     return 0;
@@ -549,6 +569,7 @@ static int wasm_pop_all(WasmParser *p, const uint8_t *types, uint32_t count, uin
     uint32_t block_height = wasm_block(p, 0)->height, first;
     WasmOperand operand;
 
+    TRY(wasm_work(p, count));
     first = p->height - block_height >= count ? p->height - count : block_height;
     for (uint32_t i = first; i < p->height; i++)
         TRY(wasm_settle(p, i));
@@ -706,6 +727,7 @@ static int wasm_check_top(WasmParser *p, const uint8_t *types, uint32_t count)
 {
     uint32_t have = p->height - wasm_block(p, 0)->height;
 
+    TRY(wasm_work(p, count));
     if (have < count && !wasm_block(p, 0)->is_open)
         return wasm_fail(p, "an operand is missing");
     for (uint32_t i = 0; i < count && i < have; i++) {
@@ -752,21 +774,35 @@ static int wasm_emit_return(WasmParser *p)
     return wasm_emit(p, wasm_word(WASM_OP_retn, record, wasm_home(p, &operands[first]), wasm_width_of(body->results, count)));
 }
 
-/// Jumps to the label of a block and takes the values on top along. What this file knows about the operands stays as it is.
+/// Brings the values home that a jump takes along, if there are several, so that each jump moves them with one operation, however many jumps there
+/// are. This comes before the jump and before its condition: it holds on both ways.
+static int wasm_settle_values(WasmParser *p, uint32_t count)
+{
+    if (count > 1 && !p->is_dead)
+        for (uint32_t i = p->height - count; i < p->height; i++)
+            TRY(wasm_settle(p, i));
+    return 0;
+}
+
+/// Jumps to the label of a block and takes the values on top along, which are at home if there are several. What this file knows about the operands
+/// stays as it is.
 static int wasm_emit_jump(WasmParser *p, WasmBlock *block)
 {
+    const uint8_t *types;
     uint32_t count, to;
 
     if (p->is_dead)
         return 0;
     if (block->kind == WASM_BODY)
         return wasm_emit_return(p);
-    wasm_label(block, &count);
+    types = wasm_label(block, &count);
     to = p->base + block->top;
-    for (uint32_t i = p->height - count; i < p->height; i++) {
-        const WasmOperand *operand = &WASM_ITEMS(p, operands, WasmOperand)[i];
-        TRY(wasm_emit_move(p, operand, to));
-        to += wasm_width(operand->type);
+    if (count) {
+        const WasmOperand *first = &WASM_ITEMS(p, operands, WasmOperand)[p->height - count];
+        if (count == 1)
+            TRY(wasm_emit_move(p, first, to));
+        else if (wasm_home(p, first) != to)
+            TRY(wasm_emit(p, wasm_word(WASM_OP_moves, wasm_home(p, first), to, wasm_width_of(types, count))));
     }
     TRY(wasm_emit(p, wasm_word_n(WASM_OP_jump, 0, 0)));
     return wasm_aim(p, block, p->code.count - 1, p->code.count - 1, WASM_IN_N);
@@ -913,6 +949,7 @@ static int wasm_branch_if(WasmParser *p)
     types = wasm_label(block, &count);
     TRY(wasm_check_top(p, types, count));
     if (!p->is_dead) {
+        TRY(wasm_settle_values(p, count));
         bool needs_stub = wasm_needs_stub(p, block);
         TRY(wasm_emit_condition(p, &condition, !needs_stub, &at, &kind));
         if (needs_stub) {
@@ -932,6 +969,18 @@ static int wasm_branch_if(WasmParser *p)
     return 0;
 }
 
+/// How many values the jumps of a table take along, by its first label, or 0 if there is something wrong with it, which is found later.
+static uint32_t wasm_count_values(const WasmParser *p)
+{
+    WasmParser reader = { .ctx = p->ctx, .start = p->at, .at = p->at, .end = p->end };
+    uint32_t depth, count;
+
+    if (wasm_read_u32(&reader, &depth) || depth >= p->blocks.count)
+        return 0;
+    wasm_label(wasm_block(p, depth), &count);
+    return p->height - wasm_block(p, 0)->height >= count ? count : 0;
+}
+
 static int wasm_branch_table(WasmParser *p)
 {
     uint32_t count, slot = 0, at, arity = 0;
@@ -939,6 +988,7 @@ static int wasm_branch_table(WasmParser *p)
 
     TRY(wasm_read_count(p, WASM_MOST_BODY, &count));
     TRY(wasm_pop(p, WASM_I32, &index));
+    TRY(wasm_settle_values(p, wasm_count_values(p)));
     if (!p->is_dead)
         TRY(wasm_slot(p, &index, &slot));
     at = p->code.count;
@@ -1555,6 +1605,7 @@ static int wasm_instruction(WasmParser *p)
     uint64_t bits;
     int64_t number;
 
+    TRY(wasm_work(p, 1));
     TRY(wasm_read_byte(p, &instruction));
     if (instruction >= 0x45 && instruction <= 0xc4)
         return wasm_numeric(p, &wasm_numerics[instruction - 0x45]);
@@ -1582,6 +1633,7 @@ static int wasm_instruction(WasmParser *p)
         TRY(wasm_read_label(p, &block));
         types = wasm_label(block, &count);
         TRY(wasm_check_top(p, types, count));
+        TRY(wasm_settle_values(p, count));
         TRY(wasm_emit_jump(p, block));
         wasm_bury(p);
         return 0;
@@ -1678,7 +1730,7 @@ static int wasm_read_body(WasmParser *p, uint32_t function)
     const WasmFuncType *type;
     WasmFuncDef *def = &WASM_ITEMS(p, funcs, WasmFuncDef)[function];
     WasmBlock *body;
-    uint32_t size, groups, slots = 0, *places, first = p->code.count;
+    uint32_t size, groups, slots = 0, *places = NULL, first = p->code.count;
 
     TRY(wasm_read_u32(p, &size));
     if (size > WASM_MOST_BODY)
@@ -1709,8 +1761,10 @@ static int wasm_read_body(WasmParser *p, uint32_t function)
         memset(types, local_type, count);
     }
     p->places.count = 0;
-    places = wasm_add_items(p, &p->places, sizeof(uint32_t), p->locals.count);
-    TRY(p->locals.count && !places);
+    if (p->locals.count) {
+        places = wasm_add_items(p, &p->places, sizeof(uint32_t), p->locals.count);
+        TRY(!places);
+    }
     for (uint32_t i = 0; i < p->locals.count; i++) {
         places[i] = slots;
         slots += wasm_width(WASM_ITEMS(p, locals, uint8_t)[i]);
@@ -1743,19 +1797,14 @@ again:
         p->no_fusion = true;
         goto again;
     }
+    if (p->code.count - first > WASM_MOST_WORDS(size))
+        return wasm_fail(p, "a function whose code grows too much");
     p->in_function = false;
     def->start = first;
     def->locals = slots;
     def->frame = max_uint32(p->base + p->highest, def->results);
     p->end = section_end;
     return 0;
-}
-
-static uint32_t wasm_hash(const uint8_t *bytes, uint32_t count, uint32_t hash)
-{
-    for (uint32_t i = 0; i < count; i++)
-        hash = (hash ^ bytes[i]) * 16777619;
-    return hash ^ hash >> 15;
 }
 
 /// Equal types get one number, so that a call through a table compares numbers.
@@ -1784,7 +1833,7 @@ static int wasm_read_types(WasmParser *p, uint32_t count, uint32_t *table, uint3
             has_vector |= *bytes == WASM_V128;
         }
         bytes = WASM_ITEMS(p, type_bytes, uint8_t);
-        for (place = wasm_hash(bytes + at, params + results, params * 31 + 17) & mask; table[place]; place = (place + 1) & mask) {
+        for (place = wyhash(p->ctx->rt->hash_key, params, bytes + at, params + results) & mask; table[place]; place = (place + 1) & mask) {
             const WasmFuncType *other = &WASM_ITEMS(p, types, WasmFuncType)[table[place] - 1];
             if (other->params == params && other->results == results && !memcmp(bytes + other->at, bytes + at, params + results))
                 break;
@@ -1956,7 +2005,8 @@ static int wasm_check_export_names(WasmParser *p)
     }
     for (uint32_t i = 0; i < count && !status; i++) {
         const WasmText *name = &exports[i].name;
-        uint32_t place = wasm_hash(p->start + name->at, name->size, 2166136261) & (room - 1);
+        status = wasm_work(p, 1 + name->size / 16);
+        uint32_t place = wyhash(p->ctx->rt->hash_key, 0, p->start + name->at, name->size) & (room - 1);
         for (; table[place]; place = (place + 1) & (room - 1)) {
             const WasmText *other = &exports[table[place] - 1].name;
             if (other->size == name->size && !memcmp(p->start + other->at, p->start + name->at, name->size)) {
@@ -2293,7 +2343,8 @@ static WasmModule *wasm_make_module(WasmParser *p)
     return module;
 }
 
-/// Compiles a module. NULL with the reason in `error` (at most `room` bytes, empty if there was no memory) if it is wrong.
+/// Compiles a module. NULL with the reason in `error` (at most `room` bytes) if it is wrong. If that is empty there was no memory, or there is the
+/// exception of a script that has to stop. The interrupt handler is asked while `bytes` are read, so it must not free them.
 static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t size, char *error, size_t room)
 {
     JSRuntime *rt = ctx->rt;
@@ -2314,7 +2365,7 @@ static WasmModule *wasm_compile(JSContext *ctx, const uint8_t *bytes, size_t siz
         if (!wasm_keep_bytes(p, p->start + size))
             module = wasm_make_module(p);
     }
-    if (!module && !p->no_memory) {
+    if (!module && !p->no_memory && !p->is_stopped) {
         if (p->in_function)
             snprintf(error, room, "WebAssembly.Module doesn't validate: %s, in function at index %u, at byte %u", p->error, p->function - p->head.imported_funcs, p->error_at);
         else

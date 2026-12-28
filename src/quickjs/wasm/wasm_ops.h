@@ -34,6 +34,8 @@
 OP(exit) { return 0; }
 OP(unreachable) { TRAP(WASM_UNREACHABLE); }
 OP(move) { SET(S(A)); NEXT; }
+/// `D` slots side by side go down, from `a` to `b`.
+OP(moves) { const uint64_t *from = fp + A; uint64_t *to = fp + B; for (uint32_t i = 0, count = D; i < count; i++) to[i] = from[i]; NEXT; }
 OP(const32) { S(A) = (uint32_t)N; NEXT; }
 OP(const32s) { S(A) = (int64_t)N; NEXT; }
 OP(const64) { S(A) = X1; SKIP(2); }

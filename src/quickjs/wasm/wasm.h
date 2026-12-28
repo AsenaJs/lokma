@@ -32,6 +32,9 @@
 #define WASM_MOST_LOCALS 50000
 #define WASM_MOST_ITEMS 1000000u
 #define WASM_MOST_BODY 7654321u
+/// The words that the code of a function with a body of so many bytes has at most. No instruction needs as many, so this catches a mistake of ours
+/// before it costs a stranger's host its memory.
+#define WASM_MOST_WORDS(size) ((uint64_t)(size) * 4 + 64)
 /// Slots that a piece of the stack has beyond its first frame, for the calls inside of the instance.
 #ifndef WASM_ROOM
 #define WASM_ROOM 512
@@ -228,6 +231,8 @@ typedef struct WasmTable {
 
 /// A reference is a JavaScript value, a `funcref` the function object or null. `high` is the second half of a vector.
 typedef struct WasmGlobal {
+    /// The object that owns this.
+    JSObject *object;
     union {
         struct {
             uint64_t bits;
