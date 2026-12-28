@@ -241,6 +241,7 @@
   const three = (name, code, others = inputs) => {
     const e = run(code);
     const memory = new Uint8Array(e.m.buffer);
+    memory.set(range(201, 216), memory.length - 16);
     for (const a of inputs) {
       for (const b of others) {
         memory.set(a);
@@ -248,6 +249,7 @@
         memory.set(inputs[(a[3] + b[5] + b[2]) % inputs.length], 32);
         e.f();
         count1(memory.subarray(64, 96));
+        count1(memory.subarray(memory.length - 16));
       }
     }
     line(name);
@@ -313,6 +315,8 @@
   });
   [84, 85, 86, 87].forEach((n, i) => {
     const size = 1 << i;
+    three(`read ${n} from afar`, stored([0x41, 0, ...input(16), ...v(n), 0, ...leb(END - size), 0]), [few[1]]);
+    three(`write ${n + 4} from afar`, [0x41, 0, ...input(0), ...v(n + 4), 0, ...leb(END - size), 0], [few[1]]);
     for (let lane = 0; lane < 16 / size; lane++) {
       three(`read ${n} ${lane}`, stored([0x41, 3, ...input(16), ...v(n), 0, 2, lane]), few);
       three(`write ${n + 4} ${lane}`, [0x41, 1, ...input(0), ...v(n + 4), 0, 69, lane], [few[1]]);
@@ -327,6 +331,7 @@
       traps([0x41, 0, ...input(0), ...v(n), i + 1, 0, 0, 0x1a]),
     );
   });
+  three("write 11 from afar", [0x41, 0, ...input(0), ...v(11), 0, ...leb(END - 16)], [few[1]]);
   print(
     traps([0x41, 1, ...input(0), ...v(11), 0, ...leb(END - 16)]),
     traps([0x41, 0, ...input(0), ...v(11), 0, ...leb(END - 16)]),

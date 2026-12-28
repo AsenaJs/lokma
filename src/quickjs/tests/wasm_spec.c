@@ -16,7 +16,7 @@
 #define ABOUT_TEXT 1091
 #endif
 
-/// Claims that do not hold, and have to go on not to: WebAssembly 3.0 lets a constant expression read a constant global of its own module, and the
+/// Claims that do not hold, and have to go on not to, because the module is accepted and not for another reason: WebAssembly 3.0 lets a constant expression read a constant global of its own module, and the
 /// stock `bun` and node.js do too.
 static const struct { const char *name; int count; const char *reason; } exceptions[] = {
     { "data.wast", 2, "\"unknown global\"" },
@@ -73,7 +73,7 @@ static void judge(JSContext *ctx, const char *name, JSValueConst result)
     for (int i = 0; i < count; i++) {
         JSValue line = JS_GetPropertyUint32(ctx, failed, i);
         const char *text = JS_ToCString(ctx, line);
-        if (!reason || !text || !strstr(text, reason)) {
+        if (!reason || !text || strncmp(text, "threw nothing |", 15) || !strstr(text, reason)) {
             printf("FAIL %s: %s\n", name, text ? text : "?");
             mistakes++;
         }
