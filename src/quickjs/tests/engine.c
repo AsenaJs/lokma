@@ -854,7 +854,8 @@ static void a_reaction_is_the_job_that_it_becomes(void)
     JSValue handler = lk_dup(js("(function () {})"));
     JSValueConst handlers[2] = { handler, handler }, nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
     JS_FreeValue(ctx, js_promise_new_plain(ctx));
-    JS_FreeValue(ctx, JS_Call(ctx, handler, JS_UNDEFINED, 0, NULL));
+    for (int i = 0; i < 9; i++)
+        JS_FreeValue(ctx, JS_Call(ctx, handler, JS_UNDEFINED, 0, NULL));
     collect();
     size_t before = *blocks;
     JSValue object = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_PROMISE], JS_CLASS_OBJECT);

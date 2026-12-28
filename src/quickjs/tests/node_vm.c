@@ -977,6 +977,10 @@ static void module_imports_with_an_own_queue(void)
 /// A callback inside of a loop of the engine has no function object, only code. An error from it gets the place in front of its stack all the same.
 static void errors_out_of_loops(void)
 {
+#ifdef LOKMA_JIT
+    const uint32_t runs = t2_runs_before;
+    t2_runs_before = 1000;
+#endif
     js("globalThis.looping = (body, rounds) => { const c = createContext({ bad: -1, rounds });"
        "const error = failure(() => runInContext(`'use strict';\\nfunction each(list) {\\n  return ${body};\\n}\\nfor (let i = 0; i < rounds; i++) each([1, 2, 3]);\\nbad = 2;\\neach([1, 2, 3]);`, c, { filename: 'loop.js' }));"
        "globalThis.each = runInContext('each', c); return top(error, 5) }");
@@ -992,6 +996,9 @@ static void errors_out_of_loops(void)
         CHECK(each && each->second && t2_has_loop(each->second));
 #endif
     }
+#ifdef LOKMA_JIT
+    t2_runs_before = runs;
+#endif
     js("delete globalThis.looping; delete globalThis.each; few = many = undefined");
 }
 

@@ -118,6 +118,22 @@ static void run_a_hundred(void)
     js("run(100); undefined");
 }
 
+/// The ways that are counted are those of the first JIT, and a call that it puts into its caller takes none. Where the second compiler is on the same work runs
+/// there as well, for its results.
+static void run_in_the_second(const char *source)
+{
+    if (!J2_IS_ON)
+        return;
+    j2_is_on = t2_makes_second = true;
+    js(source);
+    for (int i = 0; i < 4; i++)
+        run_a_hundred();
+    CHECK(!JS_HasException(ctx));
+    j2_is_on = t2_makes_second = false;
+    js(source);
+    run_a_hundred();
+}
+
 /// Runs `work` a hundred times from machine code, after it has been translated, and says how often a way was taken.
 static unsigned takes(int way, const char *work)
 {
@@ -128,22 +144,15 @@ static unsigned takes(int way, const char *work)
     unsigned before = taken[way];
     run_a_hundred();
     CHECK(!JS_HasException(ctx));
-    return taken[way] - before;
-}
-
-/// The ways that are counted here are those of the first JIT: functions that are translated from now on stay there. Gives what was before.
-static bool first_jit_alone(bool is_on)
-{
-    const bool was = j2_is_on;
-    j2_is_on = is_on;
-    return was;
+    const unsigned count = taken[way] - before;
+    run_in_the_second(source);
+    return count;
 }
 
 /// Frames of 16 KB until the stack ends, each time from a little further down. The program has more stack than the engine may use, so a frame
 /// that begins above the limit and ends below it would not crash here.
 static void a_large_frame_stays_on_the_stack(void)
 {
-    const bool second = first_jit_alone(false);
     size_t size = rt->stack_size;
     translate_after(1);
     js("globalThis.deep = new Function('const f = n => { let ' + Array.from({ length: 1000 }, (_, i) => 'p' + i + ' = n').join() + '; return f(n + 1) + p999; }; return f')(); undefined");
@@ -152,18 +161,18 @@ static void a_large_frame_stays_on_the_stack(void)
         deepest = UINTPTR_MAX;
         unsigned before = taken[LARGE];
         CHECK(holds("(() => { try { deep(0); } catch (error) { return true; } })()"));
-        CHECK(taken[LARGE] > before + 10);
+        CHECK(taken[LARGE] > before + 10 || j2_is_on);
         CHECK(deepest + 4096 >= rt->stack_limit);
     }
     JS_SetMaxStackSize(rt, size);
     js("delete globalThis.deep");
-    j2_is_on = second;
 }
 
 /// A short way that nobody takes is a mistake that no result shows.
 static void each_call_takes_its_way(void)
 {
-    const bool second = first_jit_alone(false);
+    if (J2_IS_ON)
+        j2_is_on = t2_makes_second = false;
     CHECK(takes(SMALL, "const once = n => n") >= 100);
     CHECK(takes(SMALL, "const o = { m(a, b) { return a; } }, once = n => o.m(n)") >= 200);
     CHECK(takes(LARGE, "const once = n => { let a = n; return n < 0 ? () => a : 0; }") >= 100);
@@ -221,6 +230,8 @@ static void each_call_takes_its_way(void)
         CHECK(is_answered == (takes(ANSWER, work) >= 100));
     }
     js("delete globalThis.run");
+    j2_is_on = J2_IS_ON;
+    t2_makes_second = true;
 }
 
 static JSValue says_seven(JSContext *realm, JSValueConst this_val, int argc, JSValueConst *argv)

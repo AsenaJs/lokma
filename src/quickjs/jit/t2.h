@@ -57,11 +57,13 @@ typedef struct T2IC {
 #define T2_MOST_HIDES_LOST 32
 #define T2_HIDES_FORGIVEN 8
 
-/// Which function a call has met most: the bytecode of one of a script, the object of another one. The place holds it until the next full collection.
+/// Which function a call has met most: the bytecode of one of a script, which the place holds until the next full collection, or for any other one the address of
+/// `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note.
 typedef struct T2Met {
     void *what;
     uint32_t times, others;
 } T2Met;
+static char t2_no_script;
 
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
 /// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a

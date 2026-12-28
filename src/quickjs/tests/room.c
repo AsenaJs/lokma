@@ -1,7 +1,12 @@
 #ifdef LOKMA_JIT
-/// A region so small that a few hundred functions go through it several times.
+/// A region so small that a few hundred functions go through it several times. With the second compiler each function has two or three times as much.
+#if J2_IS_ON
+#define T2_CODE_SIZE ((size_t)1024 << 10)
+#define T2_DATA_SIZE ((size_t)512 << 10)
+#else
 #define T2_CODE_SIZE ((size_t)256 << 10)
 #define T2_DATA_SIZE ((size_t)128 << 10)
+#endif
 #define T2_LARGE_CODE_SIZE T2_CODE_SIZE
 #define T2_LARGE_DATA_SIZE T2_DATA_SIZE
 #endif

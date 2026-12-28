@@ -70,19 +70,30 @@ static uint32_t j2_edge(J2 *j, uint32_t to)
     return block;
 }
 
-static void j2_limit(J2 *j, int depth)
+/// A place above the new depth of the stack. The listing has let go of all that lay there, but for what never had a count: it knows from the beginning of the
+/// function that a variable is still empty and says nothing. The code of a loop begins in the middle and does not know, so it asks.
+static void j2_leave_behind(J2 *j, int i)
 {
-    for (int i = j->first_stack + depth; i < j->count - 1; i++) {
-        J2Val *v = &j->v[i];
-        if (!v->is_gone && v->own == J2_OWNED && !v->is_loose && (v->tag == J2_ANYTHING || j2_is_ref(v->tag))) {
+    const J2Val *v = &j->v[i];
+    if (!v->is_gone && v->own == J2_OWNED && !v->is_loose && j2_may_count(v)) {
+        if (j->round) {
+            j2_let_go(j, i);
+        } else {
 #ifndef NDEBUG
-            fprintf(stderr, "jit2: operation %u, %s, leaves something at place %d of %d + %d, tag %d own %d home %d\n", j->w, t2_names[j->word[0]], i, j->first_stack, depth, v->tag, v->own, v->home);
+            char name[128], file[256];
+            fprintf(stderr, "\njit2: %s:%d of %s, operation %u, %s, leaves something at place %d of %d, tag %d own %d home %d\n", JS_AtomGetStrRT(j->rt, name, sizeof(name), j->function->func_name), j->function->line_num, JS_AtomGetStrRT(j->rt, file, sizeof(file), j->function->filename), j->w, t2_names[j->word[0]], i, j->first_stack, v->tag, v->own, v->home);
             abort();
 #endif
             j2_give_up(j);
         }
-        v->is_gone = true;
     }
+    j->v[i] = (J2Val){ .is_gone = true };
+}
+
+static void j2_limit(J2 *j, int depth)
+{
+    for (int i = j->first_stack + depth; i < j->count - 1; i++)
+        j2_leave_behind(j, i);
     j->depth = depth;
 }
 
@@ -350,6 +361,8 @@ static void j2_arrive(J2 *j)
         int set_count = 0;
         b2_begin(b, edge->block);
         j2_restore(j, edge);
+        for (int i = j->first_stack + depth; i < j->count - 1; i++)
+            j2_leave_behind(j, i);
         for (int i = 0; i < j->count; i++)
             if (!met->v[i].is_gone && met->v[i].tag != J2_ANYTHING && j->v[i].tag == J2_ANYTHING)
                 j2_kind_of(j, i);
@@ -434,6 +447,8 @@ static void j2_turn(J2 *j, uint32_t to)
 
     if (!ready || !sets)
         return;
+    for (int i = j->first_stack + depth; i < j->count - 1; i++)
+        j2_leave_behind(j, i);
     if (!loop->loses_shapes && !j2_keeps_facts(j, start)) {
         loop->loses_shapes = true;
         j->again = true;

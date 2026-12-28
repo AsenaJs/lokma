@@ -5,6 +5,7 @@
 /// - A value whose count changes is alive (j2_ask_alive).
 /// - The frame of the code is the current one wherever C is entered (j2_ask_frame).
 /// - Everything that the places remember may go at any call: every few calls it does (j2_ask_shaken, J2_SHAKES says how often).
+/// - Whoever holds what an address in the code points to does so as long as the code can be entered (j2_ask_freed, j2_ask_entry).
 /// - No code is freed that a frame of the machine still returns to (j2_ask_buried).
 #ifdef J2_ASKS
 
@@ -16,7 +17,7 @@ typedef struct J2Asked {
     const char *op;
     char name[48];
 } J2Asked;
-static J2Asked *j2_all_asked;
+static _Thread_local J2Asked *j2_all_asked;
 
 static J2Asked *j2_new_asked(J2 *j)
 {
@@ -90,10 +91,62 @@ static void j2_ask_frame(J2 *j)
     b2_call(&j->b, B2_I64, b2_address(&j->b, j2_do_ask_frame), 2, args, true);
 }
 
+static B2_CALLED no_inline void j2_do_ask_entry(const J2Asked *asked, const T2Code *base, const uint8_t *round)
+{
+    const J2Code *code = round ? base->past->rounds : base->j2;
+    while (round && code && code->round != round)
+        code = code->next;
+    if (code && code->dead_address) {
+        char text[128];
+        snprintf(text, sizeof(text), "the code is entered, and what stood at the address %p in it is freed", (void *)code->dead_address);
+        j2_ask_failed(asked, text);
+    }
+}
+static void j2_ask_entry(J2 *j)
+{
+    const B2V args[] = { b2_address(&j->b, j2_new_asked(j)), b2_address(&j->b, j->code), b2_address(&j->b, j->round) };
+    b2_call(&j->b, B2_I64, b2_address(&j->b, j2_do_ask_entry), 3, args, true);
+}
+
+static void j2_note_address(J2Runtime *own, J2Code *code, const B2 *b, B2V v)
+{
+    if (!b2_is_constant(v))
+        return;
+    const uintptr_t at = b2_value_of(b, v);
+    bool is_address = false;
+    for (uint32_t i = 0; i < b->address_count && !is_address; i++)
+        is_address = b->addresses[i] == at;
+    if (!is_address)
+        return;
+    if (own->address_count == own->address_size)
+        own->addresses = realloc(own->addresses, (own->address_size = own->address_size * 2 + 256) * sizeof(J2Address));
+    own->may_have[(uint16_t)(at >> 3)] = 1;
+    own->addresses[own->address_count++] = (J2Address){ .at = at, .code = code };
+}
+static void j2_note_addresses(J2Runtime *own, J2Code *code, const B2 *b)
+{
+    for (uint32_t i = 2; i < b->op_count; i++) {
+        const B2Op *op = &b->ops[i];
+        if (op->op == B2_NOP || op->op == B2_PHI || op->op == B2_PARAM)
+            continue;
+        j2_note_address(own, code, b, op->a);
+        if (op->op == B2_CALL)
+            for (uint32_t k = 0; k < op->c; k++)
+                j2_note_address(own, code, b, b->args[op->b + k]);
+        else if (op->op != B2_BRDEC)
+            j2_note_address(own, code, b, op->b);
+        if (op->op == B2_ST)
+            j2_note_address(own, code, b, op->c);
+        if (b2_can_exit(op))
+            for (uint32_t k = 0; k < b->exits[op->d].count; k++)
+                j2_note_address(own, code, b, b->lines[b->exits[op->d].first + k].v);
+    }
+}
+
 static B2_CALLED no_inline void j2_do_ask_shaken(JSContext *ctx)
 {
-    static int apart = -1, left;
-    static bool both;
+    static _Thread_local int apart = -1, left;
+    static _Thread_local bool both;
     if (apart < 0)
         apart = getenv("J2_SHAKES") ? atoi(getenv("J2_SHAKES")) : 0;
     if (!apart || ++left < apart)
@@ -113,4 +166,5 @@ static void j2_ask_shaken(J2 *j)
 #define j2_ask_alive(j, p) ((void)0)
 #define j2_ask_frame(j) ((void)0)
 #define j2_ask_shaken(j) ((void)0)
+#define j2_ask_entry(j) ((void)0)
 #endif

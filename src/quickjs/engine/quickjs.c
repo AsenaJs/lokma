@@ -2600,6 +2600,9 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
     return js_malloc_slow(rt, size);
 }
 
+#ifdef J2_ASKS
+static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size);
+#endif
 static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
 {
     JSMallocState *s;
@@ -2627,6 +2630,9 @@ static no_inline void js_free_to_arena(JSRuntime *rt, void *ptr)
 /// Puts a block that is not NULL into the list of its size.
 static inline __attribute__((always_inline)) void js_free_block(JSRuntime *rt, void *ptr)
 {
+#ifdef J2_ASKS
+    j2_ask_freed(rt, ptr, js_malloc_usable_size_rt(rt, ptr));
+#endif
     JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
 
     if (unlikely(rt->free_hook))

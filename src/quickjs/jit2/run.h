@@ -105,6 +105,10 @@ typedef struct J2Code {
     bool is_dead;
     int32_t frame_at;
     int32_t spill_at;
+#ifdef J2_ASKS
+    /// An address in the code whose block has been freed.
+    uintptr_t dead_address;
+#endif
 } J2Code;
 
 /// What is known about a listing from the times that it was compiled: how often each operation has had to leave, and how often it was tried.
@@ -150,6 +154,13 @@ typedef struct J2Runtime {
     /// The texts of one letter that came out of longer ones.
     JSString *letters[256];
     J2Names names[J2_NAMES];
+#ifdef J2_ASKS
+    /// Every address that is written into living code (ask.h).
+    struct J2Address *addresses;
+    uint32_t address_count, address_size;
+    /// Which addresses may be among them, by their lower bits.
+    uint8_t may_have[1 << 16];
+#endif
 } J2Runtime;
 
 /// At most so many bytes of code for a runtime, so many times for a listing, so many exits before it is compiled anew, and so many of one operation before that one is
@@ -222,6 +233,53 @@ static void j2_empty_place(JSRuntime *rt, J2Place *place)
 }
 
 #ifdef J2_ASKS
+/// An address that stands in the code, and who has written it.
+typedef struct J2Address {
+    uintptr_t at;
+    J2Code *code;
+} J2Address;
+
+static void j2_forget_addresses(JSRuntime *rt, const J2Code *code)
+{
+    J2Runtime *own = rt->j2;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < own->address_count; i++)
+        if (own->addresses[i].code != code)
+            own->addresses[kept++] = own->addresses[i];
+    own->address_count = kept;
+}
+
+/// A block is freed. If an address in it stands in living code, somebody has to have held it: the place that names it, which is empty then and lets nobody
+/// pass, or the function itself, which dies too and is never entered again. So a place that is not empty is wrong now, everything else as soon as the code is
+/// entered (j2_do_ask_entry).
+static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size)
+{
+    const J2Runtime *own = rt->j2;
+    bool may_have = size >= 4096;
+    for (size_t at = 0; own && !may_have && at < size; at += 8)
+        may_have = own->may_have[(uint16_t)(((uintptr_t)ptr + at) >> 3)];
+    if (!may_have)
+        return;
+    for (uint32_t i = 0; own && i < own->address_count; i++) {
+        const J2Address *address = &own->addresses[i];
+        if (likely(address->at - (uintptr_t)ptr >= size) || address->code->is_dead)
+            continue;
+        bool is_named = false;
+        for (uint32_t k = 0; k < address->code->place_count; k++) {
+            const J2Place *place = &address->code->places[k];
+            if ((uintptr_t)place->was != address->at && (uintptr_t)place->holder != address->at)
+                continue;
+            is_named = true;
+            if (place->shape) {
+                fprintf(stderr, "jit2 asks: the block at %p is freed, and place %u of kind %d still names it\n", ptr, k, place->kind);
+                abort();
+            }
+        }
+        if (!is_named)
+            address->code->dead_address = address->at;
+    }
+}
+
 /// Whether a frame of the machine still returns into the code that is freed now.
 static no_inline __attribute__((no_sanitize("address", "undefined"))) void j2_ask_buried(const J2Code *code)
 {
@@ -240,6 +298,7 @@ static void j2_free_code(JSRuntime *rt, J2Code *code)
 {
 #ifdef J2_ASKS
     j2_ask_buried(code);
+    j2_forget_addresses(rt, code);
 #endif
     for (uint32_t i = 0; i < code->place_count; i++)
         j2_empty_place(rt, &code->places[i]);
@@ -332,6 +391,13 @@ static void j2_close(JSRuntime *rt)
         j2_bury(rt);
     j2_forget_names(rt);
     j2_free_letters(rt);
+#ifdef J2_ASKS
+    if (rt->j2) {
+        free(rt->j2->addresses);
+        rt->j2->addresses = NULL;
+        rt->j2->address_count = 0;
+    }
+#endif
     js_free_rt(rt, rt->j2);
     rt->j2 = NULL;
 }
@@ -1005,10 +1071,14 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     return ret;
 }
 
-/// What compiled code calls for a function that has no code of its own yet, or none any more.
+/// What compiled code calls for a function that has no code of its own yet, or none any more. One that only looks may have answered before.
 static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller)
 {
     JSValueConst new_target = argc & J2_IS_NEW ? argv[-1] : JS_UNDEFINED;
+    const T2Code *code = function->u.func.function_bytecode->t2;
+    JSValue answer;
+    if (code && code->only_looks && !(argc & J2_IS_NEW) && t2_ask(caller, function, (uint32_t)argc, (const JSValue *)argv, &answer))
+        return answer;
     return JS_CallInternal(caller, JS_MKPTR(JS_TAG_OBJECT, function), this_obj, new_target, (uint32_t)argc, argv, JS_CALL_FLAG_COPY_ARGV | (argc & J2_IS_NEW ? JS_CALL_FLAG_CONSTRUCTOR : 0));
 }
 

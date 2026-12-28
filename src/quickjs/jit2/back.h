@@ -172,6 +172,11 @@ typedef struct B2 {
 #ifdef B2_VERIFIES
     bool is_wrong;
 #endif
+#ifdef J2_ASKS
+    /// The constants that are addresses.
+    uintptr_t *addresses;
+    uint32_t address_count, address_size;
+#endif
 } B2;
 
 static bool b2_grow(B2 *b, void **array, uint32_t *size, uint32_t wanted, size_t item)
@@ -196,6 +201,10 @@ static void b2_free(B2 *b)
     for (int i = 0; i < countof(all); i++)
         if (all[i])
             b->grow(b->opaque, all[i], 0);
+#ifdef J2_ASKS
+    if (b->addresses)
+        b->grow(b->opaque, b->addresses, 0);
+#endif
 }
 
 /// Begins a new list and keeps the memory of the old one. The first two numbers are taken: nothing, and the frame.
@@ -203,6 +212,9 @@ static void b2_reset(B2 *b)
 {
     b->op_count = b->block_count = b->constant_count = b->arg_count = b->exit_count = b->line_count = b->begun_count = 0;
     b->current = b->spills = b->used = 0;
+#ifdef J2_ASKS
+    b->address_count = 0;
+#endif
     if (B2_MORE(b, op, 2)) {
         b->ops[0] = b->ops[1] = (B2Op){ .op = B2_NOP };
         b->op_count = 2;
@@ -219,7 +231,14 @@ static B2V b2_constant(B2 *b, int64_t value)
     b->constants[b->constant_count] = value;
     return b->constant_count++ | B2_CONSTANT;
 }
-static B2V b2_address(B2 *b, const void *p) { return b2_constant(b, (int64_t)(uintptr_t)p); }
+static B2V b2_address(B2 *b, const void *p)
+{
+#ifdef J2_ASKS
+    if (b2_grow(b, (void **)&b->addresses, &b->address_size, b->address_count + 1, sizeof(uintptr_t)))
+        b->addresses[b->address_count++] = (uintptr_t)p;
+#endif
+    return b2_constant(b, (int64_t)(uintptr_t)p);
+}
 static inline bool b2_is_constant(B2V v) { return v & B2_CONSTANT; }
 static inline int64_t b2_value_of(const B2 *b, B2V v) { return b->constants[v & ~B2_CONSTANT]; }
 

@@ -1458,9 +1458,7 @@ static B2V j2_ask_callee(J2 *j, B2V function, JSFunctionBytecode *wanted)
 
 static bool j2_can_enter(const J2 *j, const T2Met *met)
 {
-    if (!met || J2_STEP >= 1 || JS_GC_TYPE(met->what) != JS_GC_OBJ_TYPE_FUNCTION_BYTECODE)
-        return false;
-    return j2_can_be_entered(met->what);
+    return met && J2_STEP < 1 && met->what != &t2_no_script && j2_can_be_entered(met->what);
 }
 
 /// The exception of a call goes on. What the call was given goes first.
@@ -1571,7 +1569,7 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_ask_thrown(j, tag, temporaries, count);
         for (int i = 0; i < count; i++)
             j2_drop(j, &temporaries[i]);
-    } else if (met && JS_GC_TYPE(met->what) == JS_GC_OBJ_TYPE_JS_OBJECT) {
+    } else if (met && met->what == &t2_no_script) {
         result = j2_call_in_c(j, is_method, &tag);
         for (int i = from; i < first + argc; i++)
             j->v[i] = (J2Val){ .is_gone = true };
@@ -2181,10 +2179,10 @@ static void j2_operation(J2 *j)
     case T2O_yes: j2_give(j, d, j2_number(j, JS_TAG_BOOL, 1)); break;
     case T2O_constant: {
         const JSValue *value = (const JSValue *)(uintptr_t)J2_P;
-        j2_give(j, d, j2_known(T2_TAG(*value), b2_constant(b, j2_type_of(T2_TAG(*value)) == B2_I32 ? (int64_t)(uint32_t)T2_INT(*value) : (int64_t)value->u.uint64), J2_FOREVER));
+        j2_give(j, d, j2_known(T2_TAG(*value), j2_is_ref(T2_TAG(*value)) ? b2_address(b, value->u.ptr) : b2_constant(b, j2_type_of(T2_TAG(*value)) == B2_I32 ? (int64_t)(uint32_t)T2_INT(*value) : (int64_t)value->u.uint64), J2_FOREVER));
         break;
     }
-    case T2O_string: j2_give(j, d, j2_known(JS_TAG_STRING, b2_constant(b, J2_P), J2_FOREVER)); break;
+    case T2O_string: j2_give(j, d, j2_known(JS_TAG_STRING, b2_address(b, (void *)(uintptr_t)J2_P), J2_FOREVER)); break;
     case T2O_free: j2_let_go(j, a); break;
     case T2O_put: {
         J2Val v = *j2_bring(j, a);

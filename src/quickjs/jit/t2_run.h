@@ -444,20 +444,26 @@ static void t2_empty_met(JSRuntime *rt, T2Met *met)
 {
     void *what = met->what;
     *met = (T2Met){ 0 };
-    if (what)
-        JS_FreeValueRT(rt, JS_MKPTR(JS_GC_TYPE(what) == JS_GC_OBJ_TYPE_JS_OBJECT ? JS_TAG_OBJECT : JS_TAG_FUNCTION_BYTECODE, what));
+    if (what && what != &t2_no_script)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, what));
 }
 
 /// The call meets another function than the one that it has met most.
 static no_inline void t2_note_other(T2Met *met, JSObject *p)
 {
-    void *what = p->class_id == JS_CLASS_BYTECODE_FUNCTION ? (void *)p->u.func.function_bytecode : (void *)p;
+    const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = met->what && met->what != &t2_no_script;
+    void *what = is_script ? (void *)p->u.func.function_bytecode : &t2_no_script;
+    if (met->what == what) {
+        met->times++;
+        return;
+    }
     if (met->what && ++met->others <= met->times)
         return;
-    if (met->what && JS_REF_COUNT(met->what) == 1)
+    if (was_script && JS_REF_COUNT(met->what) == 1)
         return;
-    JS_REF_COUNT_INC(what);
-    if (met->what)
+    if (is_script)
+        JS_REF_COUNT_INC(what);
+    if (was_script)
         JS_REF_COUNT_DEC(met->what);
     *met = (T2Met){ .what = what, .times = 1, .others = met->others };
 }

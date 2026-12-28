@@ -322,6 +322,7 @@ static void j2_prologue(J2 *j)
         for (int i = 0; i < listing->var_ref_count; i++)
             b2_store(b, B2_M64, B2_FRAME, j2_slot_at(j, j->count - 1) + i * (int)sizeof(JSVarRef *), b2_constant(b, 0));
     }
+    j2_ask_entry(j);
     if (j->is_framed)
         j2_ask_shaken(j);
     if (!j->is_framed) {
@@ -519,6 +520,9 @@ static J2Code *j2_install(J2 *j)
             }
         }
     }
+#ifdef J2_ASKS
+    j2_note_addresses(j->rt->j2, code, b);
+#endif
     j->rt->j2->bytes += code->code_size;
     j->rt->j2->compiled++;
     return code;
