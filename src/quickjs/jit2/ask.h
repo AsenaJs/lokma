@@ -17,13 +17,14 @@ typedef struct J2Asked {
     const char *op;
     char name[48];
 } J2Asked;
-static _Thread_local J2Asked *j2_all_asked;
+static J2Asked *j2_all_asked;
 
 static J2Asked *j2_new_asked(J2 *j)
 {
     J2Asked *asked = calloc(1, sizeof(*asked));
-    asked->next = j2_all_asked;
-    j2_all_asked = asked;
+    asked->next = __atomic_load_n(&j2_all_asked, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&j2_all_asked, &asked->next, asked, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+        continue;
     asked->ctx = j->ctx;
     asked->line = j->function->line_num;
     asked->w = j->w;
