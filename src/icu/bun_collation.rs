@@ -61,13 +61,15 @@ fn set_attributes(collator: &mut RuleBasedCollator, settings: u32) -> Result<(),
 fn collator(settings: u32) -> Option<&'static RuleBasedCollator> {
     #[cfg(bun_engine_quickjs)]
     if settings >> LOCALE != 0 {
-        return bun_removable_features::removable_body_behind_value!(IntlLanguages, {
-            crate::lokma::collation::collator(settings, LOCALE, |collator| {
-                collator.set_attribute(UCOL_CASE_FIRST, UCOL_OFF)?;
-                collator.set_attribute(UCOL_ALTERNATE_HANDLING, UCOL_NON_IGNORABLE)?;
-                set_attributes(collator, settings)
-            })
-        });
+        return of_data(settings);
+    }
+    #[cfg(bun_engine_quickjs)]
+    if settings & SEARCH == 0
+        && crate::has_icu()
+        && crate::lokma::reads_files()
+        && let Some(collator) = of_data(settings)
+    {
+        return Some(collator);
     }
     let cell = COLLATORS.get(settings as usize % COLLATORS.len())?;
     if let Some(collator) = cell.get() {
@@ -77,6 +79,23 @@ fn collator(settings: u32) -> Option<&'static RuleBasedCollator> {
         return None;
     };
     Some(cell.get_or_init(|| collator))
+}
+
+/// The collator of a locale as the data have it, or without a locale that of `en-US`, which files can replace.
+#[cfg(bun_engine_quickjs)]
+fn of_data(settings: u32) -> Option<&'static RuleBasedCollator> {
+    bun_removable_features::removable_body_behind_value!(IntlLanguages, {
+        crate::lokma::collation::collator(settings, LOCALE, |collator| {
+            if settings >> LOCALE != 0 {
+                collator.set_attribute(UCOL_CASE_FIRST, UCOL_OFF)?;
+                collator.set_attribute(UCOL_ALTERNATE_HANDLING, UCOL_NON_IGNORABLE)?;
+                collator.set_attribute(UCOL_STRENGTH, UCOL_TERTIARY)?;
+                collator.set_attribute(UCOL_CASE_LEVEL, UCOL_OFF)?;
+                collator.set_attribute(UCOL_NUMERIC_COLLATION, UCOL_OFF)?;
+            }
+            set_attributes(collator, settings)
+        })
+    })
 }
 
 /// Less than, equal to or greater than 0. After a failure the code units decide, so that only identical texts are equal.

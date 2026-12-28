@@ -1,0 +1,75 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -55970,8 +55970,8 @@ static int os_timezone_offset(int64_t time) {
+     if (r == TIME_ZONE_ID_INVALID)
+         return 0;
+     if (r == TIME_ZONE_ID_DAYLIGHT)
+-         return (int)(t.Bias + t.DaylightBias);
+-    return (int)t.Bias;
++         return (int)(t.Bias + t.DaylightBias) * 60;
++    return (int)t.Bias * 60;
+ #else
+     time_t ti;
+     struct tm tm;
+@@ -56006,15 +56006,15 @@ static int os_timezone_offset(int64_t time) {
+     /* disable DST adjustment on the local tm struct */
+     tm.tm_isdst = 0;
+ 
+-    return (int)difftime(mktime(&gmt), mktime(&tm)) / 60;
++    return (int)difftime(mktime(&gmt), mktime(&tm));
+ #else
+-    return -tm.tm_gmtoff / 60;
++    return -tm.tm_gmtoff;
+ #endif /* NO_TM_GMTOFF */
+ #endif
+ }
+ #endif // QJS_DISABLE_OS_CLOCK
+ 
+-// Returns the difference in minutes between UTC and local time at |time|,
++// Returns the difference in seconds between UTC and local time at |time|,
+ // in milliseconds since the Unix epoch.
+ static int getTimezoneOffset(JSRuntime *rt, int64_t time)
+ {
+@@ -56027,7 +56027,7 @@ static int getTimezoneOffset(JSRuntime *rt, int64_t time)
+             offset = -24 * 60;
+         if (offset > 24 * 60)
+             offset = 24 * 60;
+-        return offset;
++        return offset * 60;
+     }
+ #ifdef QJS_DISABLE_OS_CLOCK
+     return 0;
+@@ -65223,8 +65223,9 @@ static __exception int get_date_fields(JSContext *ctx, JSValueConst obj,
+     } else {
+         d = dval;     /* assuming -8.64e15 <= dval <= -8.64e15 */
+         if (is_local) {
+-            tz = -getTimezoneOffset(ctx->rt, d);
+-            d += tz * 60000;
++            int64_t seconds = -getTimezoneOffset(ctx->rt, d);
++            tz = seconds / 60;
++            d += seconds * 1000;
+         }
+     }
+ 
+@@ -65276,10 +65277,10 @@ static double utc_from_local_time(JSRuntime *rt, double local)
+         return NAN;
+     before = getTimezoneOffset(rt, local - 86400000);
+     after = getTimezoneOffset(rt, local + 86400000);
+-    first = local + before * 60000.0;
++    first = local + before * 1000.0;
+     if (before == after || getTimezoneOffset(rt, first) == before)
+         return first;
+-    second = local + after * 60000.0;
++    second = local + after * 1000.0;
+     return getTimezoneOffset(rt, second) == after ? second : first;
+ }
+ 
+@@ -66183,7 +66184,7 @@ static JSValue js_date_getTimezoneOffset(JSContext *ctx, JSValueConst this_val,
+         return JS_NAN;
+     else
+         /* assuming -8.64e15 <= v <= -8.64e15 */
+-        return js_int64(getTimezoneOffset(ctx->rt, (int64_t)trunc(v)));
++        return js_int64(getTimezoneOffset(ctx->rt, (int64_t)trunc(v)) / 60);
+ }
+ 
+ static JSValue js_date_getTime(JSContext *ctx, JSValueConst this_val,

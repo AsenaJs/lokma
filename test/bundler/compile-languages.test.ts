@@ -10,18 +10,20 @@ const english = `console.log((1234.5).toLocaleString("en-US"), "a".localeCompare
 const named = `console.log((1234.5).toLocaleString("de-DE"));`;
 const fromOutside = `console.log((1234.5).toLocaleString(process.argv[2]));`;
 const loadsPlugin = `await import(process.argv[2]);`;
+const sorts = `const letters = () => ["z", "ä", "a"];
+console.log(letters().sort((a, b) => a.localeCompare(b)).join(), letters().sort(new Intl.Collator("en-US").compare).join());`;
 const makesCode = `console.log(typeof Function("return this;")());`;
 const builds = `console.log((await Bun.build({ entrypoints: ["/_nowhere.js"], throw: false })).success);`;
 /** The data of all languages take 8.4 MB, the code that reads them 1 MB: a smaller difference means that the data stayed. */
 const dataOfLanguages = 5_000_000;
 
-async function run(cmd: string[], cwd: string) {
-  await using child = Bun.spawn({ cmd, cwd, env: bunEnv, stdout: "pipe", stderr: "pipe" });
+async function run(cmd: string[], cwd: string, env: Record<string, string> = {}) {
+  await using child = Bun.spawn({ cmd, cwd, env: { ...bunEnv, ...env }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
   return { stdout, stderr, exitCode };
 }
 
-async function buildAndRun(source: string, flags: string[], args: string[] = []) {
+async function buildAndRun(source: string, flags: string[], args: string[] = [], env: Record<string, string> = {}) {
   using dir = tempDir("compile-languages", {
     "app.ts": source,
     "plugin.js": `try { console.log((1234.5).toLocaleString("de-DE")); } catch (error) { console.log(error.message); }`,
@@ -30,7 +32,7 @@ async function buildAndRun(source: string, flags: string[], args: string[] = [])
   const build = await run([bunExe(), "build", "--compile", ...flags, "app.ts", "--outfile", "app"], cwd);
   expect(build.stderr).not.toContain("error:");
   expect(build.exitCode).toBe(0);
-  const program = await run([`${cwd}/app`, ...args], cwd);
+  const program = await run([`${cwd}/app`, ...args], cwd, env);
   return { ...program, build: build.stdout, size: statSync(`${cwd}/app`).size };
 }
 
@@ -50,6 +52,15 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
       expect(one.stdout).toBe(german + "\n");
       expect(one.size - none.size).toBeGreaterThan(dataOfLanguages);
       expect(one.size - onlyEnglish.size).toBeGreaterThan(dataOfLanguages);
+    },
+  );
+
+  test.each(ways.map(flags => [flags.join(" ") || "no flag", flags] as const))(
+    "%s: ICU_DATA does not stop a program that names no language",
+    async (_, flags) => {
+      const result = await buildAndRun(sorts, flags, [], { ICU_DATA: "/nonexistent" });
+      expect(result.stdout).toBe("a,ä,z a,ä,z\n");
+      expect(result.exitCode).toBe(0);
     },
   );
 
