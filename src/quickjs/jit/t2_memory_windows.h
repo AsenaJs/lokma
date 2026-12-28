@@ -56,9 +56,12 @@ static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, si
 
     GetSystemInfo(&system);
     size = code_size + data_size + system.dwAllocationGranularity;
-    at = t2_memory_close_to(home, size);
-    if (!at)
+    at = t2_may_search_near(size) ? t2_memory_close_to(home, size) : NULL;
+    if (!at) {
         at = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+        if (at)
+            t2_found_no_near_room(size);
+    }
     if (!at)
         return false;
     *memory = (T2Memory){ .code = at, .data = at + code_size, .code_size = code_size, .data_size = data_size, .page = system.dwPageSize };

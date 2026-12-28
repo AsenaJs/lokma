@@ -1,5 +1,16 @@
 //! A runtime may move to another thread between calls, and its machine code moves with it: the memory of the code belongs to
 //! the runtime and not to the thread that happens to run it. Every function is translated at its first call here.
+#ifdef __linux__
+#include <sys/mman.h>
+static int asked_for_memory;
+static void *counted_mmap(void *address, size_t size, int rights, int flags, int file, off_t offset)
+{
+    __atomic_fetch_add(&asked_for_memory, 1, __ATOMIC_RELAXED);
+    return mmap(address, size, rights, flags, file, offset);
+}
+#define mmap counted_mmap
+#endif
+
 #include "harness.h"
 
 #include <pthread.h>
@@ -273,8 +284,57 @@ static void a_function_that_the_limit_refused_is_asked_again(void)
     CHECK(JS_GetJITReservedBytes() == before);
 }
 
+#ifdef __linux__
+static bool is_near(const Guest *guest)
+{
+    uintptr_t at = (uintptr_t)guest->rt->t2_region->memory.code, home = (uintptr_t)t2_gave_back_at;
+    return (at < home ? home - at : at - home) < T2_REACH;
+}
+
+/// A runtime with a region of the largest size, and how often the system was asked for memory on the way to it.
+static Guest holds_a_large_region(int *asked)
+{
+    Guest guest;
+    guest.rt = JS_NewRuntime();
+    JS_SetJITCodeSize(guest.rt, SIZE_MAX - 1);
+    guest.ctx = JS_NewContext(guest.rt);
+    int before = asked_for_memory;
+    CHECK(is_true_in(&guest, "globalThis.kept = n => n + 1; kept(1) === 2"));
+    *asked = asked_for_memory - before;
+    CHECK(guest.rt->t2_region != NULL);
+    return guest;
+}
+#endif
+
+static void the_search_for_near_space_is_not_made_again_once_it_is_full(void)
+{
+#ifdef __linux__
+    enum { MOST = 100 };
+    static Guest guests[MOST];
+    size_t before = JS_GetJITReservedBytes();
+    int count = 0, asked = 0;
+    do
+        guests[count] = holds_a_large_region(&asked);
+    while (guests[count].rt->t2_region && is_near(&guests[count]) && ++count < MOST - 3);
+    CHECK(count < MOST - 3);
+    for (int i = 1; i <= 2; i++) {
+        guests[count + i] = holds_a_large_region(&asked);
+        CHECK(asked == 1 && !is_near(&guests[count + i]));
+    }
+    if (count > 0) {
+        ends(&guests[0]);
+        guests[0] = holds_a_large_region(&asked);
+        CHECK(is_near(&guests[0]));
+    }
+    for (int i = 0; i <= count + 2; i++)
+        ends(&guests[i]);
+    CHECK(JS_GetJITReservedBytes() == before);
+#endif
+}
+
 RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other },
           { "a host says how much code a runtime holds", a_host_says_how_much_code_a_runtime_holds },
           { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter },
-          { "a function that the limit refused is asked again", a_function_that_the_limit_refused_is_asked_again })
+          { "a function that the limit refused is asked again", a_function_that_the_limit_refused_is_asked_again },
+          { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full })

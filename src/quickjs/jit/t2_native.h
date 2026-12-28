@@ -49,7 +49,29 @@ static bool t2_memory_write(const T2Memory *memory, uint8_t *at, size_t size);
 static bool t2_memory_run(const T2Memory *memory, uint8_t *at, size_t size);
 static void t2_memory_give_back(T2Memory *memory);
 
+/// What the searches for memory close to a function have learnt, for the whole process: the smallest size for which one has found no room
+/// although there was memory elsewhere. No search is made for as much or more until memory close to the code is given back. Without this every
+/// region of a process with many asks for about a hundred addresses, each question holds the lock of the address space, and the threads of the
+/// process wait for each other.
+static size_t t2_no_near_room = SIZE_MAX;
+
+static bool t2_may_search_near(size_t size) { return size < __atomic_load_n(&t2_no_near_room, __ATOMIC_RELAXED); }
+
+static void t2_found_no_near_room(size_t size)
+{
+    if (t2_may_search_near(size))
+        __atomic_store_n(&t2_no_near_room, size, __ATOMIC_RELAXED);
+}
+
 #include "t2_target.h"
+
+/// Memory that is given back: where it lay close enough to the code, a search can find room again.
+static void t2_gave_back_at(const uint8_t *code)
+{
+    uintptr_t at = (uintptr_t)code, home = (uintptr_t)t2_gave_back_at;
+    if ((at < home ? home - at : at - home) < T2_REACH)
+        __atomic_store_n(&t2_no_near_room, SIZE_MAX, __ATOMIC_RELAXED);
+}
 
 /// A test has a small region, so that its memory goes round.
 #ifndef T2_CODE_SIZE
@@ -138,6 +160,7 @@ static bool t2_get_memory(T2Region *region, uintptr_t home, size_t code_size, si
 static void t2_return_memory(T2Region *region)
 {
     size_t size = region->memory.code_size + region->memory.data_size;
+    t2_gave_back_at(region->memory.code);
     t2_memory_give_back(&region->memory);
     __atomic_fetch_sub(&js_jit_reserved_bytes, size, __ATOMIC_RELAXED);
 }
