@@ -1,0 +1,181 @@
+//! A runtime may move to another thread between calls, and its machine code moves with it: the memory of the code belongs to
+//! the runtime and not to the thread that happens to run it. Every function is translated at its first call here.
+#include "harness.h"
+
+#include <pthread.h>
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static const char makes[] =
+    "globalThis.made = [];"
+    "globalThis.make = (from, count) => {"
+    "  for (let i = from; i < from + count; i++)"
+    "    made[i] = new Function('o', 'let t = 0; for (let n = 0; n < 3; n++) t += o.a + o.b; ' + 't += o.a - o.b;'.repeat(1 + i % 9) + 'return t + ' + i);"
+    "};"
+    "globalThis.right = (from, count) => {"
+    "  for (let i = from; i < from + count; i++)"
+    "    if (made[i]({ a: 2, b: 1 }) !== 9 + (1 + i % 9) + i) return false;"
+    "  return true;"
+    "};"
+    "globalThis.drop = (from, count) => { for (let i = from; i < from + count; i++) made[i] = undefined; };"
+    "true";
+
+typedef struct Guest {
+    JSRuntime *rt;
+    JSContext *ctx;
+} Guest;
+
+static bool is_true_in(const Guest *guest, const char *source)
+{
+    JSValue result = JS_Eval(guest->ctx, source, strlen(source), "moved.js", JS_EVAL_TYPE_GLOBAL);
+    bool is_right = JS_VALUE_GET_TAG(result) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(result);
+    if (JS_IsException(result)) {
+        JSValue error = JS_GetException(guest->ctx);
+        const char *text = JS_ToCString(guest->ctx, error);
+        printf("     threw: %s\n", text ? text : "?");
+        JS_FreeCString(guest->ctx, text);
+        JS_FreeValue(guest->ctx, error);
+    }
+    JS_FreeValue(guest->ctx, result);
+    return is_right;
+}
+
+static bool runs(const Guest *guest, const char *statement)
+{
+    char source[256];
+    snprintf(source, sizeof(source), "%s; true", statement);
+    return is_true_in(guest, source);
+}
+
+static void take_over(const Guest *guest)
+{
+    JS_UpdateStackTop(guest->rt);
+}
+
+static Guest born(void)
+{
+    Guest guest;
+    guest.rt = JS_NewRuntime();
+    JS_SetMaxStackSize(guest.rt, 1 << 20);
+    guest.ctx = JS_NewContext(guest.rt);
+    CHECK(is_true_in(&guest, makes));
+    return guest;
+}
+
+static void ends(Guest *guest)
+{
+    JS_FreeContext(guest->ctx);
+    JS_FreeRuntime(guest->rt);
+}
+
+static void run_thread(void *(*body)(void *), void *argument)
+{
+    pthread_t thread;
+    int made = pthread_create(&thread, NULL, body, argument);
+    int joined = made ? made : pthread_join(thread, NULL);
+    CHECK(made == 0 && joined == 0);
+}
+
+static void *is_born_and_translates(void *argument)
+{
+    Guest *guest = argument;
+    *guest = born();
+    CHECK(runs(guest, "make(0, 40)"));
+    CHECK(is_true_in(guest, "right(0, 40)"));
+    return NULL;
+}
+
+static void *takes_over_frees_and_goes_on(void *argument)
+{
+    Guest *moved = argument, own = born();
+    CHECK(runs(&own, "make(0, 40)"));
+    CHECK(is_true_in(&own, "right(0, 40)"));
+    take_over(moved);
+    CHECK(is_true_in(moved, "right(0, 40)"));
+    CHECK(runs(moved, "drop(0, 20); make(40, 20)"));
+    JS_RunGC(moved->rt);
+    CHECK(is_true_in(moved, "right(20, 40)"));
+    CHECK(is_true_in(&own, "right(0, 40)"));
+    CHECK(runs(&own, "drop(0, 40); make(40, 40)"));
+    JS_RunGC(own.rt);
+    CHECK(is_true_in(&own, "right(40, 40)"));
+    ends(moved);
+    CHECK(is_true_in(&own, "right(40, 40)"));
+    ends(&own);
+    return NULL;
+}
+
+static void the_first_thread_has_gone(void)
+{
+    Guest moved;
+    run_thread(is_born_and_translates, &moved);
+    run_thread(takes_over_frees_and_goes_on, &moved);
+}
+
+enum { TURNS = 40 };
+
+typedef struct Exchange {
+    pthread_mutex_t lock;
+    pthread_cond_t turned;
+    int turn;
+    Guest moving;
+} Exchange;
+
+typedef struct Side {
+    Exchange *exchange;
+    int number;
+} Side;
+
+static void *takes_turns(void *argument)
+{
+    Side *side = argument;
+    Exchange *exchange = side->exchange;
+    pthread_mutex_lock(&exchange->lock);
+    Guest own = born();
+    CHECK(runs(&own, "make(0, 8)"));
+    pthread_mutex_unlock(&exchange->lock);
+    for (int turn = side->number; turn < TURNS; turn += 2) {
+        char statement[128];
+        pthread_mutex_lock(&exchange->lock);
+        while (exchange->turn != turn)
+            pthread_cond_wait(&exchange->turned, &exchange->lock);
+        take_over(&exchange->moving);
+        snprintf(statement, sizeof(statement), "make(%d, 4); drop(%d, 4)", 8 + turn * 4, turn * 4);
+        CHECK(runs(&exchange->moving, statement));
+        JS_RunGC(exchange->moving.rt);
+        snprintf(statement, sizeof(statement), "right(%d, 8)", turn * 4 + 4);
+        CHECK(is_true_in(&exchange->moving, statement));
+        CHECK(is_true_in(&own, "right(0, 8)"));
+        exchange->turn++;
+        pthread_cond_broadcast(&exchange->turned);
+        pthread_mutex_unlock(&exchange->lock);
+    }
+    pthread_mutex_lock(&exchange->lock);
+    ends(&own);
+    pthread_mutex_unlock(&exchange->lock);
+    return NULL;
+}
+
+static void two_threads_hand_a_runtime_to_each_other(void)
+{
+    Exchange exchange = { .lock = PTHREAD_MUTEX_INITIALIZER, .turned = PTHREAD_COND_INITIALIZER };
+    Side sides[2] = { { &exchange, 0 }, { &exchange, 1 } };
+    pthread_t threads[2];
+    exchange.moving = born();
+    CHECK(runs(&exchange.moving, "make(0, 8)"));
+    int made = 0, joined = 0;
+    for (int i = 0; i < 2; i++)
+        made |= pthread_create(&threads[i], NULL, takes_turns, &sides[i]);
+    for (int i = 0; i < 2 && !made; i++)
+        joined |= pthread_join(threads[i], NULL);
+    CHECK(made == 0 && joined == 0);
+    take_over(&exchange.moving);
+    CHECK(is_true_in(&exchange.moving, "right(160, 8)"));
+    ends(&exchange.moving);
+}
+
+RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
+          { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other })
