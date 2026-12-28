@@ -136,6 +136,28 @@ static void a_stream_that_was_damaged_is_refused_or_read(void)
     collect();
 }
 
+/// A symbol tag followed by the name of something else: a number, and the predefined text "null".
+static void a_symbol_tag_names_a_symbol(void)
+{
+    static const uint8_t number[] = { 36, 0xff, 0xff, 0xff, 0xff, 0, 23, 1 };
+    static const uint8_t text[] = { 36, 0xff, 0xff, 0xff, 0xff, 1, 0x81, 23, 2 };
+    const struct {
+        const uint8_t *bytes;
+        size_t size;
+    } streams[] = { { number, sizeof(number) }, { text, sizeof(text) } };
+    for (int i = 0; i < 2; i++) {
+        JSValue value = JS_ReadObject(ctx, streams[i].bytes, streams[i].size, 0);
+        CHECK(JS_IsException(value));
+        JS_FreeValue(ctx, value);
+        JSValue error = JS_GetException(ctx);
+        const char *message = JS_ToCString(ctx, error);
+        CHECK(message && strstr(message, "invalid tag"));
+        JS_FreeCString(ctx, message);
+        JS_FreeValue(ctx, error);
+    }
+    CHECK(holds("var s = clone([Symbol.iterator, Symbol.for('x')]); s[0] === Symbol.iterator && s[1] === Symbol.for('x')"));
+}
+
 static void the_clone_is_there(void)
 {
     JSValue global = JS_GetGlobalObject(ctx);
@@ -150,4 +172,5 @@ RUN_TESTS({ "the clone is there", the_clone_is_there },
     { "a getter of the prototype of an array changes the container", a_getter_of_the_prototype_of_an_array_changes_the_container },
     { "a refused object is refused in the same way again", a_refused_object_is_refused_in_the_same_way_again },
     { "a write that fails keeps nothing", a_write_that_fails_keeps_nothing },
-    { "a stream that was damaged is refused or read", a_stream_that_was_damaged_is_refused_or_read })
+    { "a stream that was damaged is refused or read", a_stream_that_was_damaged_is_refused_or_read },
+    { "a symbol tag names a symbol", a_symbol_tag_names_a_symbol })

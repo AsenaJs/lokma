@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index db48b83..07b7d34 100644
+index db48b83..8d139e0 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -45713,6 +45713,11 @@ typedef enum BCTagEnum {
@@ -101,7 +101,7 @@ index db48b83..07b7d34 100644
          }
 +        if (bc_hold(s, JS_DupAtom(s->ctx, pr->atom), js_dup(p->prop[i].u.value)))
 +            return -1;
-     }
++    }
 +    end = s->held_count;
 +    bc_put_leb128(s, end - base);
 +    for(i = base; i < end; i++) {
@@ -109,7 +109,7 @@ index db48b83..07b7d34 100644
 +        bc_put_atom(s, s->held[i].atom);
 +        if (JS_WriteObjectRec(s, value))
 +            return -1;
-+    }
+     }
 +    bc_drop_held(s, base);
      return 0;
 - fail:
@@ -231,18 +231,29 @@ index db48b83..07b7d34 100644
      }
      JS_FreeValue(ctx, array_buffer);
      return obj;
-@@ -47833,6 +47877,10 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+@@ -47829,12 +47873,17 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+             JSAtom atom;
+             if (bc_get_atom(s, &atom))
+                 return JS_EXCEPTION;
+-            if (__JS_AtomIsConst(atom)) {
++            if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
++                goto invalid_tag;
++            JSAtomStruct *p = s->ctx->rt->atom_array[atom];
++            if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL && p->atom_type != JS_ATOM_TYPE_SYMBOL) {
++                JS_FreeAtom(ctx, atom);
++                goto invalid_tag;
++            }
++            if (__JS_AtomIsConst(atom))
                  obj = JS_AtomToValue(s->ctx, atom);
-             } else {
-                 JSAtomStruct *p = s->ctx->rt->atom_array[atom];
-+                if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL && p->atom_type != JS_ATOM_TYPE_SYMBOL) {
-+                    JS_FreeAtom(ctx, atom);
-+                    goto invalid_tag;
-+                }
+-            } else {
+-                JSAtomStruct *p = s->ctx->rt->atom_array[atom];
++            else
                  obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
-             }
+-            }
          }
-@@ -47885,6 +47933,8 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+         break;
+     case BC_TAG_BLOCK_COUNTER:
+@@ -47885,6 +47934,8 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
      }
      if (bc_get_leb128(s, &s->idx_to_atom_count))
          return -1;
@@ -251,7 +262,7 @@ index db48b83..07b7d34 100644
      if (s->idx_to_atom_count > 1000*1000) {
          JS_ThrowInternalError(s->ctx, "unreasonable atom count: %u",
                                s->idx_to_atom_count);
-@@ -47941,6 +47991,10 @@ static void bc_reader_free(BCReaderState *s)
+@@ -47941,6 +47992,10 @@ static void bc_reader_free(BCReaderState *s)
          }
          js_free(s->ctx, s->idx_to_atom);
      }
@@ -262,7 +273,7 @@ index db48b83..07b7d34 100644
      js_free(s->ctx, s->objects);
  }
  
-@@ -62908,19 +62962,29 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
+@@ -62908,19 +62963,29 @@ static int js_map_write(BCWriterState *s, struct JSMapState *map_state,
  {
      struct list_head *el;
      JSMapRecord *mr;

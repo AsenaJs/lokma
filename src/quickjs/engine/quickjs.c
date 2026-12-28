@@ -47873,16 +47873,17 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
             JSAtom atom;
             if (bc_get_atom(s, &atom))
                 return JS_EXCEPTION;
-            if (__JS_AtomIsConst(atom)) {
-                obj = JS_AtomToValue(s->ctx, atom);
-            } else {
-                JSAtomStruct *p = s->ctx->rt->atom_array[atom];
-                if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL && p->atom_type != JS_ATOM_TYPE_SYMBOL) {
-                    JS_FreeAtom(ctx, atom);
-                    goto invalid_tag;
-                }
-                obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
+            if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
+                goto invalid_tag;
+            JSAtomStruct *p = s->ctx->rt->atom_array[atom];
+            if (p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL && p->atom_type != JS_ATOM_TYPE_SYMBOL) {
+                JS_FreeAtom(ctx, atom);
+                goto invalid_tag;
             }
+            if (__JS_AtomIsConst(atom))
+                obj = JS_AtomToValue(s->ctx, atom);
+            else
+                obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
         }
         break;
     case BC_TAG_BLOCK_COUNTER:
