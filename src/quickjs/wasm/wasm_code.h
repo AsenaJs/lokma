@@ -1937,6 +1937,7 @@ static int wasm_import_section(WasmParser *p)
     while (count--) {
         WasmImport *import = WASM_ADD(p, imports, WasmImport);
         TRY(!import);
+        import->is_constant = false;
         TRY(wasm_read_name(p, &import->module));
         TRY(wasm_read_name(p, &import->name));
         TRY(wasm_read_byte(p, &import->kind));

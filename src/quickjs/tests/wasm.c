@@ -127,6 +127,25 @@ static void blocks_behind_a_jump(void)
     CHECK(holds("valid(0x00, 0x03, I, 0x0c, 0, 0x6a, 0x0b)"));
 }
 
+/// The host compiles with the options that a bundler writes: strings are imports that nobody gives.
+static void strings_as_constants(void)
+{
+    helpers();
+    js("globalThis.bytes = mod(sec(2, vec([[...str('wasm:js/string-constants'), ...str('hi'), 3, ER, 0]])), sec(7, vec([[...str('s'), 3, 0]]))); 0");
+    size_t size;
+    uint8_t *bytes = JS_GetUint8Array(ctx, &size, lk_decode(js("bytes")));
+    JSValue module = JS_CompileWasmModule2(ctx, bytes, size, "wasm:js/string-constants");
+    CHECK(!has_thrown(ctx));
+    give("compiled", lk_peek(module));
+    JS_FreeValue(ctx, module);
+    CHECK(holds("new WebAssembly.Instance(compiled, {}).exports.s.value === 'hi' && WebAssembly.Module.imports(compiled).length === 0"));
+    module = JS_CompileWasmModule2(ctx, bytes, size, NULL);
+    give("compiled", lk_peek(module));
+    JS_FreeValue(ctx, module);
+    CHECK(holds("fails(() => new WebAssembly.Instance(compiled, {})) === 'TypeError' && WebAssembly.Module.imports(compiled).length === 1"));
+    js("delete globalThis.bytes; delete globalThis.compiled; 0");
+}
+
 /// Numbers of any size come in as constants that are exported again.
 static void given_constants(void)
 {
@@ -699,7 +718,7 @@ static void no_memory(void)
         " ...sec(10, vec([body(0x10, 0, 0x24, 2, 0x41, 1, 0x40, 0, 0x1a, 0x23, 2, 0x41, 1, 0xfc, 15, 1, 0x1a, 0x42, 1, 0x20, 0, 0x45, 0x04, 0x40, 0x41, 0, 0x41, 5, 0x11, 1, 0, 0x1a, 0x1a, 0x0b, 0x23, 2), body(0x20, 0)]))]); }";
     static const char run[] =
         "{ const m = new WebAssembly.Module(bytes), e = new WebAssembly.Instance(m, { h: { make: () => ({}), n: 5 } }).exports;"
-        " WebAssembly.Module.exports(m); WebAssembly.Module.imports(m); e.m.buffer; e.f(1); e.g(2n ** 60n); e.t.get(0); e.v.value;"
+        " WebAssembly.validate(bytes, { importedStringConstants: 'none', builtins: ['js-string', 'other'] }); WebAssembly.Module.exports(m); WebAssembly.Module.imports(m); e.m.buffer; e.f(1); e.g(2n ** 60n); e.t.get(0); e.v.value;"
         " try { e.f(0) } catch (error) { if (!(error instanceof WebAssembly.RuntimeError)) throw error; }"
         " WebAssembly.instantiate(bytes, { h: { make() {}, n: 1 } }); 'done' }";
     Purse purse = { .left = -1 };
@@ -852,7 +871,7 @@ RUN_TESTS({ "the interface", interface_lines },
 #ifndef FORCE_GC_AT_MALLOC
           { "vectors", vectors },
 #endif
-          { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping }, { "costly modules", costly_modules }, { "jumps with values", jumps_with_values }, { "shared while asked", shared_while_asked },
+          { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "strings as constants", strings_as_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping }, { "costly modules", costly_modules }, { "jumps with values", jumps_with_values }, { "shared while asked", shared_while_asked },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "forbidden code", forbidden_code }, { "references", references }, { "functions keep what they have", functions_keep_what_they_have }, { "a function from a dying instance", a_function_from_a_dying_instance }, { "odd modules", odd_modules },
           { "places are used again", places_are_used_again },
           { "garbage", garbage }, { "no memory", no_memory }, { "several threads", several_threads }, { "large functions", large_functions })
