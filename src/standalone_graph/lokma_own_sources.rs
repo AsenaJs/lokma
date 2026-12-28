@@ -30,8 +30,8 @@ fn is_entry_point(output_file: &OutputFile) -> bool {
         && (output_file.side.is_none() || output_file.side == Some(options::Side::Server))
 }
 
-/// Reserves what `append` writes, and gives the files that it is to say use their own `__filename`. Another build of this
-/// process can note more of them at any time, so both go by this one reading.
+/// Reserves what `append` writes, and gives the files that it is to say use their own `__filename`. It takes them from this
+/// thread, so both go by this one reading.
 pub(crate) fn count(
     string_builder: &mut bun_core::StringBuilder,
     output_files: &[OutputFile],
@@ -40,7 +40,7 @@ pub(crate) fn count(
     if flags.contains(Flags::RUNS_ONLY_COMPILED_CODE) {
         return Vec::new();
     }
-    let noted = bun_bundler::lokma_own_sources::noted();
+    let noted = bun_bundler::lokma_own_sources::take();
     reserve(string_builder, output_files, noted.len());
     noted
 }

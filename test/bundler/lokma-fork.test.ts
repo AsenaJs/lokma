@@ -325,3 +325,31 @@ test.concurrent(
   },
   TIMEOUT,
 );
+
+test.concurrent(
+  "a build doesn't record the files that an earlier build of the same process has read",
+  async () => {
+    using first = tempDir("lokma-fork-earlier", {
+      "main.ts": `import { own } from "./own.cjs"; console.log(own);`,
+      "own.cjs": program["lib/own.cjs"],
+    });
+    using second = tempDir("lokma-fork-later", program);
+    const builds = `
+      for (const root of ${JSON.stringify([String(first), String(second)])}) {
+        const built = await Bun.build({ entrypoints: [root + "/main.ts"], compile: { outfile: root + "/app" }, target: "bun" });
+        if (!built.success) throw new AggregateError(built.logs);
+      }
+    `;
+    await using proc = Bun.spawn({ cmd: [bunExe(), "-e", builds], env: bunEnv, stdout: "pipe", stderr: "pipe" });
+    const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
+    expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 });
+    const gone = join(String(first), "own.cjs");
+    await Bun.file(gone).delete();
+    const ran = await run(join(String(second), isWindows ? "app.exe" : "app"), String(second), {
+      LOKMA_WAY: "given",
+      LOKMA_FILE: gone,
+    });
+    expect(ran.lines).toEqual(["main 0", "exit 0 1"]);
+  },
+  TIMEOUT,
+);
