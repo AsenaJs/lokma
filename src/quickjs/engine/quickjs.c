@@ -3845,7 +3845,7 @@ JSContext *JS_NewContext(JSRuntime *rt)
         JS_AddIntrinsicPromise(ctx) ||
         JS_AddIntrinsicWeakRef(ctx) ||
         JS_AddIntrinsicAToB(ctx) ||
-#ifdef LOKMA_WASM
+#if defined(LOKMA_WASM) && !defined(LOKMA_WASM_HOSTED)
         JS_AddIntrinsicWebAssembly(ctx) ||
 #endif
         JS_AddPerformance(ctx)) {
@@ -11519,7 +11519,7 @@ static JSAutoInitFunc *const js_autoinit_func_table[] = {
     js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
     JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
     js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
-#ifdef LOKMA_WASM
+#if defined(LOKMA_WASM) && !defined(LOKMA_WASM_HOSTED)
     [JS_AUTOINIT_ID_WASM] = js_wasm_autoinit,
 #endif
 };

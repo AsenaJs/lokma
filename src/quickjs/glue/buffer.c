@@ -1,4 +1,5 @@
 #include "../bindgen.h"
+#include "../webassembly.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -1066,7 +1067,7 @@ bool JSC__JSValue__pinArrayBuffer(LkValue value)
     BufferState *state = buffer_state(lk_thread_runtime->rt);
     BufferPin *pin = buffer_find_pin(state, value);
     if (!pin) {
-        BufferGuard *guard = storage->shared ? NULL : buffer_guard_install(state, storage);
+        BufferGuard *guard = storage->shared || js_is_wasm_memory(storage->realloc_func) ? NULL : buffer_guard_install(state, storage);
         pin = buffer_add_pin(state, lk_peek(lk_dup(value)));
         pin->guard = guard;
     }
@@ -1105,6 +1106,8 @@ void JSC__JSValue__unpinArrayBuffer(LkValue value)
 
 void JSC__JSValue__arrayBufferExtent(LkValue value, uint8_t **out_bytes, size_t *out_length)
 {
+    if (lk_wasm_memory_extent(value, out_bytes, out_length))
+        return;
     JSObject *view = buffer_view_of(value);
     if (view) {
         BufferRange range = buffer_view_range(view);

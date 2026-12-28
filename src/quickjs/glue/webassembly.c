@@ -1,0 +1,418 @@
+#include "../webassembly.h"
+#include "../builtins.h"
+#include <stdatomic.h>
+
+/// What the engine's `WebAssembly` lacks of Bun's: `compileStreaming` and `instantiateStreaming`, `%AbstractModuleSource%`
+/// above `WebAssembly.Module`, the module of a `.wasm` file for `import source`, and a module that a structured clone
+/// hands to another realm or thread. The check of the `Response` is that of Bun (src/runtime/webcore/wasm_streaming.rs),
+/// and a stream is read by its built-in `consumeStream`.
+
+enum { WEB_ASSEMBLY_COMPILE, WEB_ASSEMBLY_INSTANTIATE };
+
+/// What the functions of one call of `compileStreaming` or `instantiateStreaming` have. CHUNKS is the list of the pieces of
+/// a stream.
+enum {
+    WEB_ASSEMBLY_RESOLVE,
+    WEB_ASSEMBLY_REJECT,
+    WEB_ASSEMBLY_IMPORTS,
+    WEB_ASSEMBLY_ORIGINAL,
+    WEB_ASSEMBLY_CHUNKS,
+    WEB_ASSEMBLY_STATE_COUNT,
+};
+
+/// `bun_core::ffi::FfiSlice<u8>`.
+typedef struct WebAssemblySlice {
+    const uint8_t *data;
+    size_t length;
+} WebAssemblySlice;
+
+/// What Bun's Rust gives the bytes of a body to, if it has them all at once.
+typedef struct WebAssemblyBytes {
+    JSContext *ctx;
+    JSValue buffer;
+} WebAssemblyBytes;
+
+LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *ctx, LkValue response, WebAssemblyBytes *bytes);
+
+void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssemblySlice slice)
+{
+    bytes->buffer = JS_NewArrayBufferCopy(bytes->ctx, slice.data, slice.length);
+}
+
+/// The module of a `WebAssembly.Module` leaves its realm with these. They are set when a realm makes its `WebAssembly`,
+/// and whoever has no module to share never calls them: that keeps the engine's code out of a program without one.
+typedef struct WebAssemblySharing {
+    JSWasmModule *(*share)(JSContext *ctx, JSValueConst module);
+    JSValue (*receive)(JSContext *ctx, JSWasmModule *module);
+    void (*release)(JSWasmModule *module);
+} WebAssemblySharing;
+
+static const WebAssemblySharing web_assembly_sharing = { JS_ShareWasmModule, JS_NewWasmModule, JS_FreeWasmModule };
+static _Atomic(const WebAssemblySharing *) web_assembly_shares;
+
+bool Lokma__isWasmModule(LkValue value)
+{
+    return lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT && JS_VALUE_GET_OBJ(lk_decode(value))->class_id == JS_CLASS_WASM_MODULE;
+}
+
+/// NULL if `value` is no module or there is no memory.
+JSWasmModule *Lokma__shareWasmModule(JSContext *ctx, LkValue value)
+{
+    const WebAssemblySharing *sharing = atomic_load(&web_assembly_shares);
+    if (!sharing || !Lokma__isWasmModule(value))
+        return NULL;
+    JSWasmModule *module = sharing->share(ctx, lk_decode(value));
+    if (!module)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    return module;
+}
+
+LkValue Lokma__receiveWasmModule(JSContext *ctx, JSWasmModule *module)
+{
+    const WebAssemblySharing *sharing = atomic_load(&web_assembly_shares);
+    JSValue object = sharing->receive(ctx, module);
+    return JS_IsException(object) ? LK_EMPTY : lk_own(ctx, object);
+}
+
+void Lokma__releaseWasmModule(JSWasmModule *module)
+{
+    atomic_load(&web_assembly_shares)->release(module);
+}
+
+/// Rejects with the pending exception. What no script may catch stays pending.
+static JSValue web_assembly_reject(JSContext *ctx, JSValueConst reject)
+{
+    if (JS_IsUncatchableError(ctx->rt->current_exception))
+        return JS_EXCEPTION;
+    JSValue reason = JS_GetException(ctx);
+    JSValue answer = JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&reason));
+    JS_FreeValue(ctx, reason);
+    return answer;
+}
+
+/// Settles the promise with what `compile` or `instantiate` makes of the bytes of `buffer`, which it takes.
+static JSValue web_assembly_finish(JSContext *ctx, JSValueConst *state, JSValue buffer)
+{
+    if (JS_IsException(buffer))
+        return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
+    JSValueConst arguments[] = { buffer, state[WEB_ASSEMBLY_IMPORTS] };
+    JSValue made = JS_Call(ctx, state[WEB_ASSEMBLY_ORIGINAL], JS_UNDEFINED, countof(arguments), arguments);
+    JS_FreeValue(ctx, buffer);
+    if (JS_IsException(made))
+        return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
+    JSValue answer = JS_Call(ctx, state[WEB_ASSEMBLY_RESOLVE], JS_UNDEFINED, 1, vc(&made));
+    JS_FreeValue(ctx, made);
+    return answer;
+}
+
+/// The bytes under a buffer or a view. False with an exception of the text of the stock `bun`.
+static bool web_assembly_chunk(JSContext *ctx, JSValueConst chunk, const uint8_t **bytes, size_t *length)
+{
+    JSObject *object = JS_VALUE_GET_TAG(chunk) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(chunk) : NULL;
+    *bytes = NULL;
+    *length = 0;
+    if (object && (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER)) {
+        *bytes = object->u.array_buffer->data;
+        *length = object->u.array_buffer->byte_length;
+    } else if (object && is_typed_array(object->class_id)) {
+        if (!typed_array_is_oob(object)) {
+            *bytes = object->u.typed_array->buffer->u.array_buffer->data + object->u.typed_array->offset;
+            *length = (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+        }
+    } else if (object && object->class_id == JS_CLASS_DATAVIEW) {
+        const JSTypedArray *view = object->u.typed_array;
+        const JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+        if (!dataview_is_oob(object)) {
+            *bytes = buffer->data + view->offset;
+            *length = view->track_rab ? (size_t)buffer->byte_length - view->offset : view->length;
+        }
+    } else {
+        JS_ThrowTypeError(ctx, "chunk must be an ArrayBufferView or an ArrayBuffer");
+        return false;
+    }
+    return true;
+}
+
+/// `addBytes`, `fail` and `finalize` of what `consumeStream` is called on.
+static JSValue web_assembly_add_bytes(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *state)
+{
+    const uint8_t *bytes;
+    size_t length;
+    if (!web_assembly_chunk(ctx, argv[0], &bytes, &length))
+        return JS_EXCEPTION;
+    JSValue copy = JS_NewArrayBufferCopy(ctx, bytes, length);
+    uint32_t count = 0;
+    JSValue size = JS_GetPropertyStr(ctx, state[WEB_ASSEMBLY_CHUNKS], "length");
+    if (JS_IsException(copy) || JS_IsException(size) || JS_ToUint32(ctx, &count, size)
+        || JS_DefinePropertyValueUint32(ctx, state[WEB_ASSEMBLY_CHUNKS], count, js_dup(copy), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, copy);
+        JS_FreeValue(ctx, size);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, copy);
+    JS_FreeValue(ctx, size);
+    return JS_UNDEFINED;
+}
+
+static JSValue web_assembly_fail(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *state)
+{
+    return JS_Call(ctx, state[WEB_ASSEMBLY_REJECT], JS_UNDEFINED, 1, argv);
+}
+
+static JSValue web_assembly_finalize(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *state)
+{
+    JSObject *chunks = JS_VALUE_GET_OBJ(state[WEB_ASSEMBLY_CHUNKS]);
+    uint32_t count = chunks->u.array.count;
+    size_t total = 0;
+    for (uint32_t i = 0; i < count; i++)
+        total += JS_VALUE_GET_OBJ(chunks->u.array.u.values[i])->u.array_buffer->byte_length;
+    uint8_t *joined = js_malloc(ctx, total ? total : 1);
+    if (!joined)
+        return web_assembly_reject(ctx, state[WEB_ASSEMBLY_REJECT]);
+    size_t at = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const JSArrayBuffer *chunk = JS_VALUE_GET_OBJ(chunks->u.array.u.values[i])->u.array_buffer;
+        if (chunk->byte_length)
+            memcpy(joined + at, chunk->data, chunk->byte_length);
+        at += chunk->byte_length;
+    }
+    JSValue buffer = JS_NewArrayBufferCopy(ctx, joined, total);
+    js_free(ctx, joined);
+    return web_assembly_finish(ctx, state, buffer);
+}
+
+/// Reads a body that has not arrived as a whole.
+static bool web_assembly_consume(JSContext *ctx, JSValueConst *state, JSValueConst stream)
+{
+    static const struct { const char *name; JSCFunctionData *function; int length; } methods[] = {
+        { "addBytes", web_assembly_add_bytes, 1 },
+        { "fail", web_assembly_fail, 1 },
+        { "finalize", web_assembly_finalize, 0 },
+    };
+    LkValue consume = lk_builtin_function(ctx, "consumeStream");
+    JSValue consumer = consume == LK_EMPTY ? JS_EXCEPTION : JS_NewObject(ctx);
+    for (size_t i = 0; !JS_IsException(consumer) && i < countof(methods); i++) {
+        JSValue function = JS_NewCFunctionData(ctx, methods[i].function, methods[i].length, 0, WEB_ASSEMBLY_STATE_COUNT, state);
+        if (JS_IsException(function) || JS_DefinePropertyValueStr(ctx, consumer, methods[i].name, function, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, consumer);
+            consumer = JS_EXCEPTION;
+        }
+    }
+    if (JS_IsException(consumer))
+        return false;
+    JSValue reading = JS_Call(ctx, lk_decode(consume), consumer, 1, &stream);
+    JS_FreeValue(ctx, consumer);
+    JS_FreeValue(ctx, reading);
+    return !JS_IsException(reading);
+}
+
+/// The source has arrived. `state` is without the chunks, which only a stream has.
+static JSValue web_assembly_source(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    WebAssemblyBytes bytes = { ctx, JS_UNDEFINED };
+    LkValue result = Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(ctx, lk_peek(argv[0]), &bytes);
+    if (result == LK_EMPTY) {
+        JS_FreeValue(ctx, bytes.buffer);
+        return web_assembly_reject(ctx, data[WEB_ASSEMBLY_REJECT]);
+    }
+    if (result == LK_NULL)
+        return web_assembly_finish(ctx, data, bytes.buffer);
+    JSValue chunks = JS_NewArray(ctx);
+    if (JS_IsException(chunks))
+        return web_assembly_reject(ctx, data[WEB_ASSEMBLY_REJECT]);
+    JSValueConst state[WEB_ASSEMBLY_STATE_COUNT] = {
+        data[WEB_ASSEMBLY_RESOLVE], data[WEB_ASSEMBLY_REJECT], data[WEB_ASSEMBLY_IMPORTS], data[WEB_ASSEMBLY_ORIGINAL], chunks,
+    };
+    bool is_reading = web_assembly_consume(ctx, state, lk_decode(result));
+    JS_FreeValue(ctx, chunks);
+    return is_reading ? JS_UNDEFINED : web_assembly_reject(ctx, data[WEB_ASSEMBLY_REJECT]);
+}
+
+/// `compileStreaming` and `instantiateStreaming`. Its data is `compile` or `instantiate` of the realm.
+static JSValue web_assembly_streaming(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSValueConst imports = argc > 1 ? argv[1] : JS_UNDEFINED;
+    JSValue functions[2];
+    JSValue promise = JS_NewPromiseCapability(ctx, functions);
+    if (JS_IsException(promise))
+        return promise;
+    if (magic == WEB_ASSEMBLY_INSTANTIATE && !JS_IsUndefined(imports) && !JS_IsObject(imports)) {
+        js_throw_evaluating(ctx, "second argument to WebAssembly.instantiateStreaming must be undefined or an Object");
+        JS_FreeValue(ctx, web_assembly_reject(ctx, functions[1]));
+    } else {
+        JSValueConst state[] = { functions[0], functions[1], imports, data[0] };
+        JSValue given = argc ? argv[0] : JS_UNDEFINED;
+        JSValue source = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&given), 0);
+        JSValue handlers[2] = { JS_NewCFunctionData(ctx, web_assembly_source, 1, magic, countof(state), state), js_dup(functions[1]) };
+        JSValue nobody[2] = { JS_UNDEFINED, JS_UNDEFINED };
+        if (JS_IsException(source) || JS_IsException(handlers[0]) || perform_promise_then(ctx, source, vc(handlers), vc(nobody)) < 0)
+            JS_FreeValue(ctx, web_assembly_reject(ctx, functions[1]));
+        JS_FreeValue(ctx, source);
+        JS_FreeValue(ctx, handlers[0]);
+        JS_FreeValue(ctx, handlers[1]);
+    }
+    JS_FreeValue(ctx, functions[0]);
+    JS_FreeValue(ctx, functions[1]);
+    return promise;
+}
+
+static JSValue web_assembly_abstract_source(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_ThrowTypeError(ctx, "AbstractModuleSource cannot be constructed directly");
+}
+
+static JSValue web_assembly_abstract_tag(JSContext *ctx, JSValueConst this_value)
+{
+    return Lokma__isWasmModule(lk_peek(this_value)) ? JS_NewString(ctx, "WebAssembly.Module") : JS_UNDEFINED;
+}
+
+/// Puts `%AbstractModuleSource%` above `WebAssembly.Module` and its prototype, as `import source` has it.
+static bool web_assembly_add_abstract_source(JSContext *ctx, JSValueConst namespace)
+{
+    static const JSCFunctionListEntry tag[] = { JS_CGETSET_DEF("[Symbol.toStringTag]", web_assembly_abstract_tag, NULL) };
+    JSValue module = JS_GetPropertyStr(ctx, namespace, "Module");
+    JSValue prototype = JS_IsException(module) ? JS_EXCEPTION : JS_GetPropertyStr(ctx, module, "prototype");
+    JSValue source = JS_NewCFunction2(ctx, web_assembly_abstract_source, "AbstractModuleSource", 0, JS_CFUNC_constructor_or_func, 0);
+    JSValue above = JS_NewObject(ctx);
+    bool is_done = !JS_IsException(prototype) && !JS_IsException(source) && !JS_IsException(above)
+        && JS_SetPropertyFunctionList(ctx, above, tag, countof(tag)) >= 0
+        && JS_DefinePropertyValueStr(ctx, above, "constructor", js_dup(source), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0
+        && JS_DefinePropertyValueStr(ctx, source, "prototype", js_dup(above), 0) >= 0
+        && JS_SetPrototype(ctx, module, source) >= 0
+        && JS_SetPrototype(ctx, prototype, above) >= 0;
+    JS_FreeValue(ctx, module);
+    JS_FreeValue(ctx, prototype);
+    JS_FreeValue(ctx, source);
+    JS_FreeValue(ctx, above);
+    return is_done;
+}
+
+static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, const char *name, const char *original_name, int magic)
+{
+    JSValue original = JS_GetPropertyStr(ctx, namespace, original_name);
+    JSValue function = JS_IsException(original) ? JS_EXCEPTION : JS_NewCFunctionData(ctx, web_assembly_streaming, 1, magic, 1, vc(&original));
+    JS_FreeValue(ctx, original);
+    if (JS_IsException(function))
+        return false;
+    if (JS_DefinePropertyValueStr(ctx, function, "name", JS_NewString(ctx, name), JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, function);
+        return false;
+    }
+    return JS_DefinePropertyValueStr(ctx, namespace, name, function, JS_PROP_C_W_E) >= 0;
+}
+
+LkValue lk_web_assembly_create(JSContext *ctx)
+{
+    atomic_store(&web_assembly_shares, &web_assembly_sharing);
+    JSValue namespace = wasm_make_namespace(ctx);
+    if (!JS_IsException(namespace)
+        && (!web_assembly_add_streaming(ctx, namespace, "compileStreaming", "compile", WEB_ASSEMBLY_COMPILE)
+            || !web_assembly_add_streaming(ctx, namespace, "instantiateStreaming", "instantiate", WEB_ASSEMBLY_INSTANTIATE)
+            || !web_assembly_add_abstract_source(ctx, namespace))) {
+        JS_FreeValue(ctx, namespace);
+        namespace = JS_EXCEPTION;
+    }
+    return JS_IsException(namespace) ? LK_EMPTY : lk_own(ctx, namespace);
+}
+
+/// The names that an ES module loader keeps for itself (WebAssembly's ES module integration). The constructor takes them.
+static bool web_assembly_is_reserved(const char *name, bool is_of_module)
+{
+    if (!strcmp(name, "wasm:js-string") || !strcmp(name, "wasm:js/string-constants"))
+        return false;
+    return !strncmp(name, "wasm-js:", 8) || (!is_of_module && !strncmp(name, "wasm:", 5));
+}
+
+static bool web_assembly_refuses_names(JSContext *ctx, JSValueConst module, int magic)
+{
+    JSValue list = js_wasm_module_list(ctx, JS_UNDEFINED, 1, &module, magic);
+    if (JS_IsException(list))
+        return true;
+    uint32_t count = JS_VALUE_GET_OBJ(list)->u.array.count;
+    bool is_refused = false;
+    for (uint32_t i = 0; !is_refused && i < count; i++) {
+        JSValueConst item = JS_VALUE_GET_OBJ(list)->u.array.u.values[i];
+        JSValue names[2] = {
+            magic == WASM_ASKS_IMPORTS ? JS_GetPropertyStr(ctx, item, "module") : JS_UNDEFINED,
+            JS_GetPropertyStr(ctx, item, "name"),
+        };
+        const char *of_module = magic == WASM_ASKS_IMPORTS ? JS_ToCString(ctx, names[0]) : NULL;
+        const char *name = JS_ToCString(ctx, names[1]);
+        bool is_of_builtin = of_module && !strncmp(of_module, "wasm:js", 7);
+        if (of_module && web_assembly_is_reserved(of_module, true)) {
+            wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, false, "Import module '%s' is reserved", of_module);
+            is_refused = true;
+        } else if (name && !is_of_builtin && web_assembly_is_reserved(name, false)) {
+            wasm_throw(ctx, JS_CLASS_WASM_LINK_ERROR, false, magic == WASM_ASKS_IMPORTS ? "Import name '%s' is reserved" : "Export name '%s' is reserved", name);
+            is_refused = true;
+        }
+        JS_FreeCString(ctx, of_module);
+        JS_FreeCString(ctx, name);
+        JS_FreeValue(ctx, names[0]);
+        JS_FreeValue(ctx, names[1]);
+    }
+    JS_FreeValue(ctx, list);
+    return is_refused;
+}
+
+/// The `WebAssembly.Module` that the module loader makes of the bytes of the file at `path`, for `import source`
+/// (`Bun__createWebAssemblyModuleFromBytes` of BunModuleSource.cpp). A `CompileError` names the file.
+LkValue Bun__createWebAssemblyModuleFromBytes(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *path)
+{
+    JSValue module = JS_CompileWasmModule(ctx, bytes, length);
+    if (JS_IsException(module)) {
+        JSValue error = JS_GetException(ctx);
+        JSValue message = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "message") : JS_EXCEPTION;
+        JSValue file = lk_from_bun(ctx, path);
+        const char *text = JS_IsException(message) ? NULL : JS_ToCString(ctx, message);
+        const char *name = JS_IsException(file) ? NULL : JS_ToCString(ctx, file);
+        if (text && name) {
+            size_t size = strlen(text) + strlen(name) + 3;
+            char *joined = js_malloc(ctx, size);
+            if (joined) {
+                snprintf(joined, size, "%s: %s", name, text);
+                JS_DefinePropertyValue(ctx, error, JS_ATOM_message, JS_NewString(ctx, joined), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+                js_free(ctx, joined);
+            }
+        }
+        JS_FreeCString(ctx, text);
+        JS_FreeCString(ctx, name);
+        JS_FreeValue(ctx, message);
+        JS_FreeValue(ctx, file);
+        JS_Throw(ctx, error);
+        return LK_EMPTY;
+    }
+    if (web_assembly_refuses_names(ctx, module, WASM_ASKS_IMPORTS) || web_assembly_refuses_names(ctx, module, WASM_ASKS_EXPORTS)) {
+        JS_FreeValue(ctx, module);
+        return LK_EMPTY;
+    }
+    return lk_own(ctx, module);
+}
+
+bool JSC__JSArrayBuffer__isWasmMemory(LkValue value)
+{
+    return lk_wasm_memory_buffer(value) != NULL;
+}
+
+bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
+{
+    return lk_wasm_memory_buffer(value) != NULL;
+}
+
+/// The `WebAssembly.Memory` under a buffer or a view, and where the view starts in it, which stays right when `grow()`
+/// detaches the view.
+LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
+{
+    JSObject *buffer = lk_wasm_memory_buffer(value);
+    if (!buffer)
+        return LK_EMPTY;
+    JSContext *ctx = list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link);
+    JSValue memory = JS_GetWasmMemory(ctx, JS_MKPTR(JS_TAG_OBJECT, buffer));
+    if (!JS_IsObject(memory)) {
+        JS_FreeValue(ctx, memory);
+        return LK_EMPTY;
+    }
+    JSObject *view = JS_VALUE_GET_OBJ(lk_decode(value));
+    *out_offset = view == buffer ? 0 : view->u.typed_array->offset;
+    return lk_own(ctx, memory);
+}
