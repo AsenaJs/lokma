@@ -1470,6 +1470,16 @@ static JSValue error_call_site_json(JSContext *ctx, const JSCallSiteData *data, 
     return object;
 }
 
+/// Whether the frame runs the body of a generator or of an async function. A call of its function would start another one,
+/// and the stock `bun` gives none.
+static bool error_runs_a_body(JSValueConst function)
+{
+    if (!JS_IsObject(function))
+        return false;
+    JSClassID id = JS_VALUE_GET_OBJ(function)->class_id;
+    return id == JS_CLASS_ASYNC_FUNCTION || id == JS_CLASS_GENERATOR_FUNCTION || id == JS_CLASS_ASYNC_GENERATOR_FUNCTION;
+}
+
 static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int method)
 {
     if (method == ERROR_SITE_getEvalOrigin)
@@ -1482,7 +1492,7 @@ static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, i
     case ERROR_SITE_getTypeName:
         return JS_NewString(ctx, "undefined");
     case ERROR_SITE_getFunction:
-        return js_dup(data->func);
+        return error_runs_a_body(data->func) ? JS_UNDEFINED : js_dup(data->func);
     case ERROR_SITE_getFunctionName:
     case ERROR_SITE_getMethodName:
         return js_dup(data->func_name);

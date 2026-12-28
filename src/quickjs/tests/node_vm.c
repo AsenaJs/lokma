@@ -101,6 +101,11 @@ bool lk_intl_define(JSContext *context)
     return true;
 }
 
+bool lk_wasm_define(JSContext *context)
+{
+    return true;
+}
+
 JSContext *lk_realm_default(JSContext *context)
 {
     return ctx;

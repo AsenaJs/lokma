@@ -51,7 +51,7 @@ const units = readdirSync(join(quickjs, "glue"))
   .sort();
 const program = [`#include "core.c"`, ...units.map(name => `#include "glue/${name}"`)].join("\n");
 const flags = [
-  ..."-fsyntax-only -x c -std=gnu17 -D_GNU_SOURCE -funsigned-char -DLOKMA_JIT -DT2_MAKE_STENCILS -DJS_TOLD=const -ferror-limit=0 -Wno-everything".split(" "),
+  ..."-fsyntax-only -x c -std=gnu17 -D_GNU_SOURCE -DLOKMA_WASM -funsigned-char -DLOKMA_JIT -DT2_MAKE_STENCILS -DJS_TOLD=const -ferror-limit=0 -Wno-everything".split(" "),
   ..."-Werror=incompatible-pointer-types-discards-qualifiers -Werror=cast-qual -fno-color-diagnostics".split(" "),
   `-I${headers}`,
 ];

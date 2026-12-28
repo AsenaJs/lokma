@@ -54,6 +54,7 @@ export function jitIsOnBySwitch(cfg: Pick<Config, "darwin">): boolean {
 function definesOf(cfg: Config): Record<string, string | number | true> {
   return {
     _GNU_SOURCE: true,
+    LOKMA_WASM: true,
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),

@@ -12,7 +12,7 @@ if [ "${1:-}" = --quick ]; then
   shift
 fi
 [ $# -gt 0 ] || set -- $(cd "$here" && ls *.c | sed 's/\.c$//')
-common="-std=gnu17 -D_GNU_SOURCE -funsigned-char"
+common="-std=gnu17 -D_GNU_SOURCE -DLOKMA_WASM -funsigned-char"
 libraries="-lm -lpthread"
 suffix=
 case $(uname -s) in

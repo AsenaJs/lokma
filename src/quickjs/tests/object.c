@@ -77,6 +77,7 @@ static bool is_plain(JSClassID class_id)
 static void flags_and_class_of_every_kind(void)
 {
     int seen = 0;
+    js("WebAssembly");
     for (int class_id = JS_CLASS_OBJECT; class_id < rt->class_count; class_id++) {
         if (!rt->class_array[class_id].class_id)
             continue;

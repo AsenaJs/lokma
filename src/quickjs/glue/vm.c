@@ -1,4 +1,5 @@
 #include "../realm.h"
+#include "../webassembly_memory.h"
 #include "promise.h"
 
 #ifdef _WIN32
@@ -242,6 +243,13 @@ static const LkLazyProperty vm_more_globals[] = {
 };
 #undef L
 
+/// Defines `WebAssembly`, whose object is made when a script reads it.
+bool lk_wasm_define(JSContext *ctx)
+{
+    static const LkLazyProperty webassembly = { "WebAssembly", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = Bun__WebAssembly__object };
+    return lk_wasm_is_off() || lk_lazy_define(ctx, ctx->global_obj, &webassembly, 1) >= 0;
+}
+
 bool lk_intl_define(JSContext *ctx)
 {
     static const LkLazyProperty intl = { "Intl", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_intl_object };
@@ -252,10 +260,16 @@ bool lk_intl_define(JSContext *ctx)
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
 static _Atomic bool vm_option_without_temporal;
+static _Atomic bool vm_option_without_wasm;
 static _Atomic bool vm_option_without_await_dictionary;
 static _Atomic bool vm_option_samples;
 static _Atomic uint32_t vm_option_sample_interval_us;
 static char *vm_option_samples_directory;
+
+bool lk_wasm_is_off(void)
+{
+    return vm_option_without_wasm;
+}
 
 bool Bun__Temporal__isDisabled(void)
 {
@@ -1426,19 +1440,10 @@ bool JSC__JSValue__isLiveCell(LkValue value)
     return true;
 }
 
-/// There is no WebAssembly on quickjs-ng, so no buffer is a view of a `WebAssembly.Memory`.
-bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
-{
-    return false;
-}
-
-LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
-{
-    return LK_EMPTY;
-}
-
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
 {
+    if (lk_wasm_memory_buffer(value))
+        return true;
     if (!lk_is_heap(value) || (value & LK_KIND_MASK) != LK_KIND_OBJECT)
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
@@ -2442,7 +2447,7 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
+/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useWasm`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
 /// `BUN_JSC_samplingProfilerPath` and `BUN_JSC_sampleInterval`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
@@ -2468,6 +2473,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
             bool uses;
             if (vm_parse_bool(value, &uses))
                 vm_option_without_temporal = !uses;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useWasm", &value)) {
+            bool uses;
+            if (vm_parse_bool(value, &uses))
+                vm_option_without_wasm = !uses;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
         } else if (vm_option_value(entry + 8, "useAwaitDictionary", &value)) {
@@ -2571,6 +2582,7 @@ static bool vm_define_globals(JSContext *ctx)
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
         && lk_intl_define(ctx)
+        && lk_wasm_define(ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
         && vm_define_temporal_date(ctx);
 }

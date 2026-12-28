@@ -131,6 +131,7 @@ typedef struct NodeVmRealm {
     bool is_ready;
     bool is_context;
     bool allows_strings;
+    bool allows_wasm;
     bool has_own_queue;
     JSValue importer;
     JSValue script_constructor;
@@ -145,6 +146,7 @@ typedef struct NodeVmRealm {
 
 typedef struct NodeVmContextOptions {
     bool allows_strings;
+    bool allows_wasm;
     bool has_own_queue;
     JSValue importer;
 } NodeVmContextOptions;
@@ -245,6 +247,7 @@ static NodeVmRealm *node_vm_realm(JSContext *ctx)
     NODE_VM_REALM_VALUES(X)
 #undef X
     realm->allows_strings = true;
+    realm->allows_wasm = true;
     realm->is_ready = true;
     return realm;
 }
@@ -1019,10 +1022,13 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     NodeVmRealm *realm = node_vm_realm(ctx);
     realm->is_context = true;
     realm->allows_strings = options->allows_strings;
+    realm->allows_wasm = options->allows_wasm;
+    if (!options->allows_wasm)
+        JS_SetWasmCodeGeneration(ctx, false);
     realm->has_own_queue = options->has_own_queue;
     realm->importer = js_dup(options->importer);
     bool is_made = json_install(ctx) && collation_install(ctx) && intl_format_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
-        && node_vm_define_shadow_realm(ctx) && lk_vm_define_temporal(ctx) && lk_intl_define(ctx) && lk_coverage_define_counters(ctx);
+        && node_vm_define_shadow_realm(ctx) && lk_vm_define_temporal(ctx) && lk_intl_define(ctx) && lk_wasm_define(ctx) && lk_coverage_define_counters(ctx);
     if (options->has_own_queue)
         js_hold_jobs(ctx);
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
@@ -1045,7 +1051,7 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
 JSContext *lk_node_vm_create_shadow(JSContext *from)
 {
     bool allows_strings = node_vm_realm(from)->allows_strings && !Bun__codeGenerationFromStrings();
-    NodeVmContextOptions options = { .allows_strings = allows_strings, .importer = JS_UNDEFINED };
+    NodeVmContextOptions options = { .allows_strings = allows_strings, .allows_wasm = node_vm_realm(from)->allows_wasm, .importer = JS_UNDEFINED };
     return node_vm_context_create(from, &options, JS_UNDEFINED);
 }
 
@@ -2131,7 +2137,7 @@ static bool node_vm_read_function_options(JSContext *ctx, JSValueConst object, N
 
 static bool node_vm_read_context_options(JSContext *ctx, JSValueConst object, bool is_for_run, NodeVmContextOptions *options)
 {
-    *options = (NodeVmContextOptions){ .allows_strings = true, .importer = JS_UNDEFINED };
+    *options = (NodeVmContextOptions){ .allows_strings = true, .allows_wasm = true, .importer = JS_UNDEFINED };
     if (!JS_IsObject(object))
         return true;
     JSValue value;
@@ -2154,9 +2160,8 @@ static bool node_vm_read_context_options(JSContext *ctx, JSValueConst object, bo
         return true;
     if (!JS_IsObject(value))
         return node_vm_throw_type(ctx, is_for_run ? "options.contextCodeGeneration" : "options.codeGeneration", "object", value);
-    bool allows_wasm;
     return node_vm_read_flag(ctx, value, "strings", is_for_run ? "options.contextCodeGeneration.strings" : "options.codeGeneration.strings", &options->allows_strings)
-        && node_vm_read_flag(ctx, value, "wasm", is_for_run ? "options.contextCodeGeneration.wasm" : "options.codeGeneration.wasm", &allows_wasm);
+        && node_vm_read_flag(ctx, value, "wasm", is_for_run ? "options.contextCodeGeneration.wasm" : "options.codeGeneration.wasm", &options->allows_wasm);
 }
 
 /// The object of a context: a new one for `undefined`, `undefined` for `vm.constants.DONT_CONTEXTIFY`. False for any other

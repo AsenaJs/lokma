@@ -1,4 +1,5 @@
 #include "../bindgen.h"
+#include "../webassembly_memory.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -707,7 +708,7 @@ BufferContents *JSC__JSArrayBuffer__tryTransferContents(LkValue buffer, JSContex
     BufferGuard *guard = buffer_guard_of(storage);
     JSReallocArrayBufferDataFunc *realloc_func = guard ? guard->realloc_func : storage->realloc_func;
     BufferBacking *backing = realloc_func == buffer_backing_realloc ? (guard ? guard->opaque : storage->opaque) : NULL;
-    if ((guard && guard->pins) || storage->immutable || (backing && backing->release == buffer_release_block))
+    if ((guard && guard->pins) || storage->immutable || storage->wasm_memory || (backing && backing->release == buffer_release_block))
         return buffer_contents_owned(storage->data, storage->byte_length, -1);
     buffer_guard_remove(storage);
     BufferContents *contents;
@@ -1105,6 +1106,8 @@ void JSC__JSValue__unpinArrayBuffer(LkValue value)
 
 void JSC__JSValue__arrayBufferExtent(LkValue value, uint8_t **out_bytes, size_t *out_length)
 {
+    if (lk_wasm_memory_extent(value, out_bytes, out_length))
+        return;
     JSObject *view = buffer_view_of(value);
     if (view) {
         BufferRange range = buffer_view_range(view);

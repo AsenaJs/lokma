@@ -710,6 +710,11 @@ LkValue lk_intl_object(JSContext *ctx)
     return LK_UNDEFINED;
 }
 
+LkValue Bun__WebAssembly__object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
 bool lk_temporal_define_date(JSContext *ctx)
 {
     return true;
