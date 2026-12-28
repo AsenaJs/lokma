@@ -3,22 +3,22 @@ import * as b from "../../codegen/bindgen-lib.ts";
 export default b.module({ rustPath: "crate::node::node_process" });
 
 const js = { capability: "js", throws: true } as const;
-const inUsage = (rustName: string) => ({ rustPath: `crate::node::process_usage::${rustName}` });
-const inIdentity = (rustName: string) => ({ rustPath: `crate::node::process_identity::${rustName}` });
+const inUsage = (rustName: string) => ({ rustPath: `crate::node::process_usage::${rustName}`, removable: "ProcessUsage" });
+const inIdentity = (rustName: string) => ({ rustPath: `crate::node::process_identity::${rustName}`, removable: "ProcessControl" });
 const inSignals = (rustName: string) => ({ rustPath: `crate::node::process_signals::${rustName}` });
 
 /** `process.stdout._handle.setBlocking(blocking)`. Returns 0 or a negative errno. */
 export const setStdioBlocking = b.fn({ args: { fd: b.i32, blocking: b.bool }, returns: b.i32 });
 
 export const cwd = b.fn({ returns: b.any, ...js });
-export const chdir = b.fn({ args: { directory: b.any }, returns: b.any, ...js });
-export const umask = b.fn({ args: { mask: b.any }, returns: b.u32, ...js });
-export const assert = b.fn({ args: { condition: b.bool.loose, message: b.any }, ...js });
-export const setSourceMapsEnabled = b.fn({ args: { enabled: b.any }, ...js });
+export const chdir = b.fn({ removable: "ProcessControl", args: { directory: b.any }, returns: b.any, ...js });
+export const umask = b.fn({ removable: "ProcessControl", args: { mask: b.any }, returns: b.u32, ...js });
+export const assert = b.fn({ removable: "ProcessInformation", args: { condition: b.bool.loose, message: b.any }, ...js });
+export const setSourceMapsEnabled = b.fn({ removable: "ProcessInformation", args: { enabled: b.any }, ...js });
 
 export const uptime = b.fn({ returns: b.f64, capability: "js", ...inUsage("uptime") });
-export const hrtime = b.fn({ args: { time: b.any }, returns: b.any, ...js, ...inUsage("hrtime") });
-export const hrtimeBigint = b.fn({ returns: b.u64.asBigInt, capability: "js", ...inUsage("hrtime_bigint") });
+export const hrtime = b.fn({ args: { time: b.any }, returns: b.any, ...js, ...inUsage("hrtime"), removable: undefined });
+export const hrtimeBigint = b.fn({ returns: b.u64.asBigInt, capability: "js", ...inUsage("hrtime_bigint"), removable: undefined });
 export const availableMemory = b.fn({ returns: b.f64, ...inUsage("available_memory") });
 export const constrainedMemory = b.fn({ returns: b.f64, ...inUsage("constrained_memory") });
 export const cpuUsage = b.fn({ args: { prevValue: b.any }, returns: b.any, ...js, ...inUsage("cpu_usage") });

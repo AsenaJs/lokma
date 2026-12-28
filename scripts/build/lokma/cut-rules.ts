@@ -141,6 +141,12 @@ const bindgenAlias = 6;
  * a getter that throws for `undefined`, so one that was left out would print a wrong value without an error.
  */
 const bindgenAccessors = [1, 2];
+/** Native code that uses by itself what other programs name: whoever reaches it has the word, and all that stays with it. */
+const bringsWord: [pattern: RegExp, word: string][] = [
+  [/^<bun_runtime::webview::chrome_socket::ChromeSocket>::connect$/, "n:WebSocket"],
+];
+/** Static accessors that look like a value: whoever prints the class reads them. */
+const readByPrinting = new Set(["supportedEntryTypes"]);
 
 const objectOf: Record<string, string> = {
   bun_object_table: "p:Bun.",
@@ -465,6 +471,7 @@ class RuleBuilder {
         const isAlways =
           row.name === undefined ||
           row.name.startsWith("[Symbol.") ||
+          (kind === "classes" && readByPrinting.has(row.name)) ||
           (kind === "classes" && (row.key !== 0 || row.kind === bindgenBuiltin)) ||
           (kind === "classes" && bindgenAccessors.includes(row.kind) && !this.#label[table]!.endsWith("_constructor"));
         if (isAlways) this.#edge(table, row.node);
@@ -867,6 +874,7 @@ class RuleBuilder {
       if (guard !== undefined) guard.matches++;
       return guard?.condition ?? "always";
     };
+    const brings = new Set<string>();
     const add = (node: number, conditions: string[]) => {
       if (conditions.includes("always")) return;
       const words = conditions.filter(condition => condition !== "never").flatMap(condition => condition.split(" "));
@@ -887,8 +895,15 @@ class RuleBuilder {
         return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
       });
       add(node, subjects.map(conditionOf));
+      for (const [pattern, word] of bringsWord)
+        if (this.#allNames[node]!.some(name => pattern.test(name))) {
+          this.#learn(node, word);
+          brings.add(word);
+        }
       this.#nameConstructor(node);
     }
+    for (const [pattern, word] of bringsWord)
+      if (!brings.has(word)) console.log(`rules for a cut: nothing has the name ${pattern.source}, which brings ${word}`);
     for (const { pattern, matches } of guards)
       if (matches === 0) console.log(`rules for a cut: nothing fits the condition ${pattern.source.slice(0, 80)}`);
   }

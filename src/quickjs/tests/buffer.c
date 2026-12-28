@@ -1313,7 +1313,49 @@ static void utf8_of_bytes_that_change_after_the_measure(void)
     CHECK(writes(0, wide, 5, true, "", 0));
 }
 
+/// Whether the sums of the runtime have grown by this much since `before`: what the engine's allocator holds, and all other memory.
+static bool counted_since(const size_t before[2], size_t of_engine, size_t of_others)
+{
+    return rt->buffer_bytes[0] == before[0] + of_engine && rt->buffer_bytes[1] == before[1] + of_others;
+}
+
+/// A buffer that somebody holds stays in the memory of the engine until it changes its size meanwhile: then it goes on in memory of the host, also when it is
+/// let go of. One that was only held stays the engine's, also when it is handed over.
+static void a_held_buffer_is_counted_where_its_memory_is(void)
+{
+    collect();
+    size_t before[2] = { rt->buffer_bytes[0], rt->buffer_bytes[1] }, mark = lk_scope_open(runtime);
+    LkValue buffer = js("globalThis.held = new ArrayBuffer(1000, { maxByteLength: 8000 }); held");
+    CHECK(counted_since(before, 1000, 0) && JSC__JSValue__pinArrayBuffer(buffer) && counted_since(before, 1000, 0));
+    js("held.resize(4000)");
+    CHECK(counted_since(before, 0, 4000));
+    JSC__JSValue__unpinArrayBuffer(buffer);
+    js("held.resize(2000)");
+    CHECK(counted_since(before, 0, 2000));
+    js("held = held.transfer()");
+    CHECK(counted_since(before, 0, 2000));
+    js("held = held.transfer(3000)");
+    CHECK(counted_since(before, 0, 3000));
+    buffer = js("held = new ArrayBuffer(1000, { maxByteLength: 8000 }); held");
+    CHECK(JSC__JSValue__pinArrayBuffer(buffer));
+    JSC__JSValue__unpinArrayBuffer(buffer);
+    lk_scope_close(runtime, mark);
+    collect();
+    mark = lk_scope_open(runtime);
+    js("held.resize(5000)");
+    CHECK(counted_since(before, 5000, 0));
+    js("held = held.transfer()");
+    CHECK(counted_since(before, 5000, 0));
+    js("held = held.transfer(6000)");
+    CHECK(counted_since(before, 6000, 0));
+    js("held = undefined");
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(counted_since(before, 0, 0));
+}
+
 RUN_TESTS({ "element sizes", element_sizes },
+    { "a held buffer is counted where its memory is", a_held_buffer_is_counted_where_its_memory_is },
     { "array buffer properties", array_buffer_properties },
     { "view properties", view_properties },
     { "views that lost their bytes", views_that_lost_their_bytes },

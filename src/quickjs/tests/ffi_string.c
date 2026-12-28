@@ -7,6 +7,14 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 }
 
 static char asked[128];
+static bool is_removed;
+
+bool Lokma__throwIfFfiIsRemoved(JSContext *context)
+{
+    if (is_removed)
+        JS_ThrowTypeError(context, "removed");
+    return is_removed;
+}
 
 /// Stands in for src/runtime/ffi/FFIObject.rs: gives what it was asked for.
 LkValue Bun__FFI__CString__transcode(JSContext *context, LkValue pointer, LkValue offset, LkValue length)
@@ -38,6 +46,9 @@ static void reads_a_text(void)
     CHECK(holds("new CString(8, 1, 1.5) === '8,1,-1' && new CString(8, 1, Infinity) === '8,1,-1' && new CString(8, 1, '3') === '8,1,-1'"));
     CHECK(holds("new CString(8, 1, 2 ** 32) === '8,1,4.29497e+09' && new CString(8, 1, 2 ** 53) === '8,1,-1' && new CString(8, 1, NaN) === '8,1,-1'"));
     CHECK(holds("CString() === '' && new CString(0) === '' && new CString(null, 1) === ''"));
+    is_removed = true;
+    CHECK(holds("(() => { try { CString(0); } catch (error) { return error.message === 'removed' } })()"));
+    is_removed = false;
     js("new CString('x')");
     CHECK(threw("TypeError"));
     js("class Sub extends CString {}");

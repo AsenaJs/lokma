@@ -966,6 +966,20 @@ static void require_actual_gives_module_exports_behind_the_original(void)
     end();
 }
 
+static void unmock_gives_require_the_original_of_a_module_that_was_first_required_while_mocked(void)
+{
+    begin();
+    JSMock__didBeginTestFile(ctx);
+    require_from("/app/x.js");
+    file("/app/dep.js", ESM, "export const dep = 'real'");
+    CHECK(run("await import('./dep.js'); jest.doMock('./dep.js', () => ({ dep: 'mock' }))"));
+    js("inner = require('./dep.js').dep");
+    CHECK(holds("inner === 'mock'"));
+    CHECK(run("jest.dontMock('./dep.js')"));
+    CHECK(holds("require('./dep.js').dep === 'real'"));
+    end();
+}
+
 static void a_reset_lets_go_of_what_do_mock_had_set_aside(void)
 {
     begin();
@@ -1899,6 +1913,15 @@ static void a_builtin_gets_back_what_nobody_had_read(void)
     end();
 }
 
+static void an_unread_getter_that_throws_comes_back_as_undefined(void)
+{
+    begin();
+    CHECK(run("const all = await import('lazy'); mockModule('lazy', () => ({ later: 'mock', bad: 'mock' }));"
+              "log.push(all.later, all.bad); vi.unmock('lazy'); log.push(all.later, String(all.bad))"));
+    CHECK(holds("log.filter(entry => entry !== 'eager').join() === 'mock,mock,later,2,undefined'"));
+    end();
+}
+
 static void a_required_module_does_not_run_again(void)
 {
     begin();
@@ -2321,6 +2344,7 @@ RUN_TESTS(
     { "a required automock of a module in a cycle", a_required_automock_of_a_module_in_a_cycle },
     { "a reset forgets that importActual() was first", a_reset_forgets_that_import_actual_was_first },
     { "requireActual() gives module.exports behind the original", require_actual_gives_module_exports_behind_the_original },
+    { "unmock() gives require() the original of a module that was first required while mocked", unmock_gives_require_the_original_of_a_module_that_was_first_required_while_mocked },
     { "a reset lets go of what doMock() had set aside", a_reset_lets_go_of_what_do_mock_had_set_aside },
     { "resets modules", resets_modules },
     { "a reset keeps what the preloads loaded for the next file", a_reset_keeps_what_the_preloads_loaded_for_the_next_file },
@@ -2369,6 +2393,7 @@ RUN_TESTS(
     { "what never runs does not count as loading", what_never_runs_does_not_count_as_loading },
     { "what was given the original goes with its factory", what_was_given_the_original_goes_with_its_factory },
     { "a builtin gets back what nobody had read", a_builtin_gets_back_what_nobody_had_read },
+    { "an unread getter that throws comes back as undefined", an_unread_getter_that_throws_comes_back_as_undefined },
     { "a required module does not run again", a_required_module_does_not_run_again },
     { "a name that a mock left out is undefined", a_name_that_a_mock_left_out_is_undefined },
     { "a second mock of a mock takes its place", a_second_mock_of_a_mock_takes_its_place },

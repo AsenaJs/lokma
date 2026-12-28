@@ -89,8 +89,7 @@ bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const Lk
         JS_FreeValue(ctx, array);
         return false;
     }
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSValueConst arguments[] = { array, name, frame ? frame->cur_func : JS_UNDEFINED };
+    JSValueConst arguments[] = { array, name, js_walk_begin(ctx->rt).function };
     JSValue changed = JS_Call(ctx, lk_decode(hook), JS_UNDEFINED, *type == DIAGNOSTICS_MESSAGE_TRACE ? 3 : 2, arguments);
     JS_FreeValue(ctx, name);
     JS_FreeValue(ctx, array);

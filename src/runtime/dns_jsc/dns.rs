@@ -358,6 +358,11 @@ impl NodeRequest {
         }
     }
 
+    /// Under `bun test --isolate`: the file that asked has ended.
+    fn is_of_retired_file(&self, global: &JSGlobalObject) -> bool {
+        global.bun_vm().test_isolation_enabled.get() && self.req.get().is_from_retired_test_isolation_realm()
+    }
+
     fn failed(error: JSValue) -> [JSValue; 3] {
         [error, JSValue::UNDEFINED, JSValue::UNDEFINED]
     }
@@ -438,7 +443,7 @@ impl DNSLookup {
                 crate::dispatch::fold(outcome.settle(promise, kind, name, global));
             }
             Caller::Node(request, order) => {
-                if global.bun_vm().is_context_live(self.context) {
+                if global.bun_vm().is_context_live(self.context) && !request.is_of_retired_file(global) {
                     let arguments = outcome.to_arguments(kind, order, request.ttl, global);
                     request.complete(global, arguments);
                 }

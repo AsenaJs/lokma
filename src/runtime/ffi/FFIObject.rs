@@ -5,6 +5,8 @@ use bun_jsc::bun_string_jsc;
 use bun_jsc::{self as jsc, ArrayBuffer, JSFunction, JSGlobalObject, JSObject, JSValue, JsResult};
 
 use crate::generated_bindgen::{ffi, ffi_object};
+use crate::removed_feature::throw_for_removed_feature;
+use bun_removable_features::{Feature, is_removed};
 
 /// Reinterpret a user-supplied raw address (from `bun:ffi` JS land) as a
 /// JSC typed-array bytes deallocator. Centralized so the `usize → fn ptr`
@@ -29,6 +31,9 @@ fn new_cstring(
     byte_offset: Option<JSValue>,
     length_value: Option<JSValue>,
 ) -> JsResult<JSValue> {
+    if is_removed(Feature::Ffi) {
+        return Err(throw_for_removed_feature(global_this, Feature::Ffi));
+    }
     let (ptr, len) = get_ptr_slice(global_this, value, byte_offset, length_value)?;
     // SAFETY: ptr/len point to FFI-owned memory whose lifetime the caller guarantees.
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
@@ -223,6 +228,10 @@ pub(crate) mod reader {
 }
 
 pub(crate) fn ptr(global_this: &JSGlobalObject, _: JSValue, arguments: &[JSValue]) -> JSValue {
+    if is_removed(Feature::Ffi) {
+        let _ = throw_for_removed_feature(global_this, Feature::Ffi);
+        return JSValue::ZERO;
+    }
     match *arguments {
         [] => ptr_(global_this, JSValue::UNDEFINED, None),
         [value] => ptr_(global_this, value, None),

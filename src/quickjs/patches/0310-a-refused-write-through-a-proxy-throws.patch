@@ -1,0 +1,60 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12745,17 +12745,17 @@
+                                 return ret;
+                             } else {
+                                 JS_FreeValue(ctx, desc.value);
+                                 if (!(desc.flags & JS_PROP_WRITABLE))
+                                     goto read_only_prop;
+                                 if (likely(p == p1)) {
+                                     ret = JS_DefineProperty(ctx, this_obj, prop, val,
+                                                             JS_UNDEFINED, JS_UNDEFINED,
+-                                                            JS_PROP_HAS_VALUE);
++                                                            JS_PROP_HAS_VALUE | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
+                                     JS_FreeValue(ctx, val);
+                                     return ret;
+                                 } else {
+                                     break;
+                                 }
+                             }
+                         }
+                     }
+@@ -12836,17 +12836,17 @@
+         } else if (!(desc_flags & JS_PROP_WRITABLE) ||
+                    js_is_module_ns(p)) {
+         read_only_prop:
+             ret = JS_ThrowTypeErrorReadOnly(ctx, flags, prop);
+             goto done;
+         }
+         ret = JS_DefineProperty(ctx, this_obj, prop, val,
+                                 JS_UNDEFINED, JS_UNDEFINED,
+-                                JS_PROP_HAS_VALUE);
++                                JS_PROP_HAS_VALUE | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
+     } else {
+         if (unlikely(!p->extensible)) {
+             ret = js_throw_not_extensible(ctx, p, prop, flags);
+             goto done;
+         }
+     generic_create_prop:
+         ret = JS_CreateProperty(ctx, p, prop, val, JS_UNDEFINED, JS_UNDEFINED,
+                                 flags |
+@@ -60068,17 +60068,18 @@
+     args[2] = desc_val;
+     ret1 = JS_CallFree(ctx, method, s->handler, 3, args);
+     JS_FreeValue(ctx, prop_val);
+     JS_FreeValue(ctx, desc_val);
+     if (JS_IsException(ret1))
+         return -1;
+     ret = JS_ToBoolFree(ctx, ret1);
+     if (!ret) {
+-        if (flags & JS_PROP_THROW) {
++        if ((flags & JS_PROP_THROW) ||
++            ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+             JS_ThrowTypeErrorAtom(ctx, "Proxy's 'defineProperty' trap returned falsy value for property '%s'", prop);
+             return -1;
+         } else {
+             return 0;
+         }
+     }
+     p = JS_VALUE_GET_OBJ(s->target);
+     res = JS_GetOwnPropertyInternal(ctx, &desc, p, prop);

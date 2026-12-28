@@ -1,9 +1,12 @@
-//! What `Bun.secrets` does with the Secret Service, through libsecret.
+//! What `Bun.secrets` does with the Secret Service, through libsecret, and on macOS with the Keychain.
 //!
 //! libsecret and GLib are loaded when a secret is first asked for, so a program that never asks needs neither.
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
+
+#[cfg(target_os = "macos")]
+pub mod keychain;
 
 #[repr(C)]
 struct GError {

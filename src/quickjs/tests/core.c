@@ -81,6 +81,181 @@ static LkValue its_global(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, JS_GetGlobalObject(ctx));
 }
 
+static bool work_throws;
+
+static void works_after_the_call(JSContext *ctx, LkAfterCall *work)
+{
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.filler = Array.from({ length: 100 }, (_, i) => ({ i }))");
+    JS_RunGC(rt);
+    lk_scope_close(runtime, mark);
+    if (work_throws)
+        JS_ThrowTypeError(ctx, "thrown by the work");
+}
+
+static LkValue leaves_work(JSContext *ctx, LkCallFrame *frame)
+{
+    static LkAfterCall work = { .run = works_after_the_call };
+    LkValue made = js("(() => { const ring = { mine: 7 }; ring.itself = ring; return ring })()");
+    CHECK(runtime->pool[runtime->length - 1] == made && lk_after_call_add(runtime, &work));
+    return made;
+}
+
+/// Between the return and the caller a script can run and a collection can come. The result is held by nobody else then.
+static void a_result_outlives_the_work_after_the_call(void)
+{
+    JSValue function = lk_new_host_function(ctx, "leavesWork", 0, leaves_work, false);
+    for (int i = 0; i < 2; i++) {
+        work_throws = i;
+        size_t length = runtime->length;
+        JSValue result = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+        CHECK(runtime->length == length && JS_IsException(result) == work_throws);
+        if (work_throws) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            continue;
+        }
+        JSValue mine = JS_GetPropertyStr(ctx, result, "mine");
+        CHECK(JS_REF_COUNT(JS_VALUE_GET_PTR(result)) == 2 && JS_VALUE_GET_TAG(mine) == JS_TAG_INT && JS_VALUE_GET_INT(mine) == 7);
+        JS_FreeValue(ctx, result);
+    }
+    js("delete globalThis.filler");
+    JS_FreeValue(ctx, function);
+}
+
+static int way_to_give_back;
+static LkValue kept_by_the_host;
+
+static LkValue gives_back(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue made = lk_own(ctx, JS_NewObject(ctx));
+    switch (way_to_give_back) {
+    case 0:
+        return made;
+    case 1:
+        lk_own(ctx, JS_NewObject(ctx));
+        return made;
+    case 2:
+        return frame->argv[0];
+    case 3:
+        return lk_own(ctx, lk_dup(frame->argv[0]));
+    case 4:
+        return frame->this_value;
+    case 5:
+        lk_own(ctx, lk_dup(made));
+        lk_own(ctx, lk_dup(made));
+        return made;
+    case 6:
+        lk_release(lk_runtime(ctx), kept_by_the_host);
+        return kept_by_the_host;
+    case 7:
+        JS_ThrowTypeError(ctx, "thrown beside a value");
+        return LK_EMPTY;
+    case 8:
+        return LK_EMPTY;
+    default:
+        return lk_own(ctx, JS_NewString(ctx, "text"));
+    }
+}
+
+/// A result that lies last in the pool is handed over as it is, every other one is counted. Both ways each value has the same owners afterwards.
+static void a_result_is_handed_over_once(void)
+{
+    JSValue function = lk_new_host_function(ctx, "givesBack", 1, gives_back, false);
+    JSValue argument = JS_NewObject(ctx), self = JS_NewObject(ctx);
+    for (way_to_give_back = 0; way_to_give_back < 10; way_to_give_back++) {
+        size_t length = runtime->length;
+        int of_argument = JS_REF_COUNT(JS_VALUE_GET_PTR(argument)), of_self = JS_REF_COUNT(JS_VALUE_GET_PTR(self));
+        if (way_to_give_back == 6)
+            kept_by_the_host = lk_peek(JS_NewObject(ctx));
+        JSValue result = JS_Call(ctx, function, self, 1, vc(&argument));
+        CHECK(runtime->length == length);
+        if (way_to_give_back == 7) {
+            CHECK(JS_IsException(result) && JS_HasException(ctx));
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else if (way_to_give_back == 8) {
+            CHECK(JS_IsUndefined(result) && !JS_HasException(ctx));
+        } else if (way_to_give_back == 2 || way_to_give_back == 3) {
+            CHECK(JS_VALUE_GET_PTR(result) == JS_VALUE_GET_PTR(argument) && JS_REF_COUNT(JS_VALUE_GET_PTR(argument)) == of_argument + 1);
+        } else if (way_to_give_back == 4) {
+            CHECK(JS_VALUE_GET_PTR(result) == JS_VALUE_GET_PTR(self) && JS_REF_COUNT(JS_VALUE_GET_PTR(self)) == of_self + 1);
+        } else {
+            CHECK(JS_VALUE_HAS_REF_COUNT(result) && JS_REF_COUNT(JS_VALUE_GET_PTR(result)) == 1);
+        }
+        JS_FreeValue(ctx, result);
+        CHECK(JS_REF_COUNT(JS_VALUE_GET_PTR(argument)) == of_argument && JS_REF_COUNT(JS_VALUE_GET_PTR(self)) == of_self);
+    }
+    way_to_give_back = 2;
+    static const char *const others[] = { "1", "1.5", "'text'", "null", "undefined", "true", "10n", "2n ** 80n", "Symbol()", "'a'.repeat(3) + 'b'" };
+    for (size_t i = 0; i < countof(others); i++) {
+        LkValue given = js(others[i]);
+        JSValue plain = lk_decode(given), result = JS_Call(ctx, function, plain, 1, vc(&plain));
+        CHECK(lk_peek(result) == given);
+        JS_FreeValue(ctx, result);
+    }
+    JS_FreeValue(ctx, argument);
+    JS_FreeValue(ctx, self);
+    JS_FreeValue(ctx, function);
+}
+
+static int stops_asked, stop_at;
+
+static int stop_at_the_right_time(JSContext *asked, void *opaque)
+{
+    return ++stops_asked == stop_at;
+}
+
+static JSValue the_function;
+
+static LkValue drops_itself(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValue last = the_function;
+    the_function = JS_UNDEFINED;
+    JS_FreeValue(ctx, last);
+    return frame->argc ? frame->argv[0] : LK_NUMBER | 7;
+}
+
+/// Calls from C reach a function of the host without the interpreter: it is held while it runs, an interrupt is asked for, and what cannot be
+/// called says so.
+static void a_call_from_c_goes_to_the_class(void)
+{
+    the_function = lk_new_host_function(ctx, "dropsItself", 0, drops_itself, false);
+    JSValue argument = JS_NewObject(ctx), result = JS_Call(ctx, the_function, JS_UNDEFINED, 1, vc(&argument));
+    CHECK(JS_IsUndefined(the_function) && JS_VALUE_GET_PTR(result) == JS_VALUE_GET_PTR(argument));
+    JS_FreeValue(ctx, result);
+    give("argument", lk_own(ctx, argument));
+    give("dropper", lk_own(ctx, lk_new_host_function(ctx, "dropsItself", 1, drops_itself, false)));
+    size_t mark = lk_scope_open(runtime);
+    the_function = js_dup(lk_decode(js("dropper.bind(null, { mine: 7 })")));
+    lk_scope_close(runtime, mark);
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_PTR(the_function)) == 1);
+    result = JS_Call(ctx, the_function, JS_UNDEFINED, 0, NULL);
+    JSValue mine = JS_GetPropertyStr(ctx, result, "mine");
+    CHECK(JS_IsUndefined(the_function) && JS_VALUE_GET_TAG(mine) == JS_TAG_INT && JS_VALUE_GET_INT(mine) == 7);
+    JS_FreeValue(ctx, result);
+    give("host", lk_own(ctx, lk_new_host_function(ctx, "add", 2, add, false)));
+    CHECK(holds("[[3, 4]].map(([a, b]) => Reflect.apply(host, null, [a, b]))[0] === 7 && ({ get sum() { return host(1, 2) } }).sum === 3 && Object.defineProperty({}, 'x', { get: host.bind(null, 5, 6) }).x === 11"));
+    static const char *const others[] = { "({})", "[]", "/x/", "new Map", "1", "undefined", "'text'", "Symbol()", "Object.create(host)" };
+    for (size_t i = 0; i < countof(others); i++) {
+        result = JS_Call(ctx, lk_decode(js(others[i])), JS_UNDEFINED, 0, NULL);
+        CHECK(JS_IsException(result) && threw("TypeError"));
+    }
+    CHECK(holds("(() => { const p = new Proxy(host, {}); return p(1, 2) === 3 && Reflect.apply(p, null, [2, 2]) === 4 })()"));
+    JSValue function = lk_new_host_function(ctx, "add", 2, add, false), two[2] = { js_int32(1), js_int32(2) };
+    JS_SetInterruptHandler(rt, stop_at_the_right_time, NULL);
+    stops_asked = 0;
+    stop_at = 2;
+    int calls = 0;
+    do {
+        result = JS_Call(ctx, function, JS_UNDEFINED, 2, vc(two));
+        calls++;
+    } while (!JS_IsException(result) && calls < 1000000);
+    CHECK(JS_IsException(result) && stops_asked == 2 && calls > 100);
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, function);
+    js("delete globalThis.host; delete globalThis.argument; delete globalThis.dropper");
+}
+
 static void a_host_function_runs_in_the_realm_it_was_made_in(void)
 {
     JSContext *other = lk_context_create(rt, NULL);
@@ -151,6 +326,52 @@ static void strings_cross_in_both_encodings(void)
     CHECK(threw("RangeError"));
     CHECK(holds("thrown.message === 'Out of memory'"));
     js("delete globalThis.text");
+}
+
+static void latin1_goes_straight_into_a_string(void)
+{
+    LkStringView view;
+    LkValue text = lk_text_of_latin1(ctx, (const uint8_t *)"a\0\xe9", 3);
+    CHECK(lk_view(ctx, lk_decode(text), &view) && !view.is_16_bit && view.length == 3);
+    give("text", text);
+    CHECK(holds("text === 'a\\0\\u00e9'"));
+    give("text", lk_text_of_latin1(ctx, (const uint8_t *)"", 0));
+    CHECK(holds("text === ''"));
+    CHECK(lk_text_of_latin1(ctx, (const uint8_t *)"x", (size_t)JS_STRING_LEN_MAX + 1) == LK_EMPTY && threw("RangeError"));
+    js("delete globalThis.text");
+}
+
+static bool is_wiped(const LkStringImpl *impl, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; i++)
+        if (((const char *)impl->characters)[i])
+            return false;
+    return true;
+}
+
+/// Only a string that nobody else holds: the characters of any other one are still read.
+static void a_secret_is_wiped(void)
+{
+    static const uint16_t units[] = { 0x131, 'b', 0x132 };
+    BunString narrow = { .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create("secret", 6, false) };
+    BunString wide = { .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create(units, 3, true) };
+    lk_impl_ref(narrow.impl.wtf);
+    BunString__wipe(&narrow);
+    CHECK(!memcmp(narrow.impl.wtf->characters, "secret", 6));
+    lk_impl_deref(narrow.impl.wtf);
+    BunString__wipe(&narrow);
+    BunString__wipe(&wide);
+    CHECK(is_wiped(narrow.impl.wtf, 6) && is_wiped(wide.impl.wtf, 6));
+    lk_impl_deref(narrow.impl.wtf);
+    lk_impl_deref(wide.impl.wtf);
+
+    static char foreign[] = "of somebody else";
+    LkStringImpl external = { .length = 16, .characters = foreign };
+    atomic_init(&external.ref_count, LK_IMPL_REF);
+    atomic_init(&external.hash_and_flags, LK_IMPL_EXTERNAL | LK_IMPL_8_BIT);
+    BunString__wipe(&(BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = &external });
+    CHECK(!strcmp(foreign, "of somebody else"));
+    BunString__wipe(&(BunString){ .tag = LK_BUN_STRING_EMPTY });
 }
 
 static void viewing_a_rope_keeps_its_count(void)
@@ -526,14 +747,98 @@ static void a_shared_context_hears_of_elements_in_a_prototype(void)
     lk_context_destroy(host);
 }
 
+typedef struct NotedWork {
+    LkAfterCall after_call;
+    const char *message;
+} NotedWork;
+
+static int works_run;
+static int works_run_inside;
+
+static void run_noted(JSContext *context, LkAfterCall *self)
+{
+    const char *message = ((NotedWork *)self)->message;
+    works_run++;
+    set_value(context, &context->rt->async_context, JS_NewString(context, message ? message : "none"));
+    if (message)
+        JS_ThrowTypeError(context, "%s", message);
+}
+
+static LkValue leave_nothing(JSContext *context, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+/// Leaves work of its own, some of it from a scope inside, and calls a native function in between.
+static LkValue leave_work(JSContext *context, LkCallFrame *frame)
+{
+    static NotedWork works[4];
+    static const char *const messages[] = { NULL, "the first", "the second", "the third" };
+    works_run = works_run_inside = 0;
+    size_t inner = 0;
+    for (int i = 0; i < 4; i++) {
+        works[i] = (NotedWork){ .after_call.run = run_noted, .message = messages[i] };
+        if (i == 2)
+            inner = lk_scope_open(runtime);
+        CHECK(lk_after_call_add(runtime, &works[i].after_call));
+        if (i == 2)
+            lk_scope_close(runtime, inner);
+        JS_FreeValue(context, JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL));
+        works_run_inside += works_run;
+        CHECK(!JS_HasException(context));
+    }
+    if (frame->argc > 1) {
+        set_value(context, &context->rt->async_context, JS_NewString(context, "its own"));
+        JS_ThrowTypeError(context, "its own");
+        return LK_EMPTY;
+    }
+    return LK_UNDEFINED;
+}
+
+static bool is_text(JSValue value, const char *expected)
+{
+    const char *text = JS_ToCString(ctx, value);
+    bool is_same = text && !strcmp(text, expected);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, value);
+    return is_same;
+}
+
+static void work_after_a_call_belongs_to_that_call(void)
+{
+    JSValue outer = lk_new_host_function(ctx, "outer", 1, leave_work, false);
+    JSValue inner = lk_new_host_function(ctx, "inner", 0, leave_nothing, false);
+    JSValue between = js_dup(rt->async_context);
+    JSValueConst arguments[] = { inner, JS_TRUE };
+    for (int throws = 0; throws < 2; throws++) {
+        const char *expected = throws ? "its own" : "the first";
+        CHECK(JS_IsException(JS_Call(ctx, outer, JS_UNDEFINED, 1 + throws, arguments)));
+        CHECK(works_run_inside == 0 && works_run == 4 && !runtime->after_call);
+        CHECK(is_text(JS_GetExceptionAsyncContext(rt), expected));
+        JSValue error = JS_GetException(ctx);
+        CHECK(is_text(JS_GetPropertyStr(ctx, error, "message"), expected));
+        JS_FreeValue(ctx, error);
+    }
+    CHECK(JS_IsUndefined(JS_Call(ctx, inner, JS_UNDEFINED, 0, NULL)));
+    set_value(ctx, &rt->async_context, between);
+    JS_FreeValue(ctx, inner);
+    JS_FreeValue(ctx, outer);
+}
+
 RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
+    { "work after a call belongs to that call", work_after_a_call_belongs_to_that_call },
     { "a value lives as long as its scope", a_value_lives_as_long_as_its_scope },
     { "an escaped value outlives the inner scope", an_escaped_value_outlives_the_inner_scope },
     { "a host function is called", a_host_function_is_called },
+    { "a result outlives the work after the call", a_result_outlives_the_work_after_the_call },
+    { "a result is handed over once", a_result_is_handed_over_once },
+    { "a call from C goes to the class", a_call_from_c_goes_to_the_class },
     { "a host function runs in the realm it was made in", a_host_function_runs_in_the_realm_it_was_made_in },
     { "a native finalizer waits for the end of the call", a_native_finalizer_waits_for_the_end_of_the_call },
     { "the waiting finalizer has run", the_waiting_finalizer_has_run },
     { "strings cross in both encodings", strings_cross_in_both_encodings },
+    { "Latin-1 goes straight into a string", latin1_goes_straight_into_a_string },
+    { "a secret is wiped", a_secret_is_wiped },
     { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
     { "a waiting job keeps its realm", a_waiting_job_keeps_its_realm },

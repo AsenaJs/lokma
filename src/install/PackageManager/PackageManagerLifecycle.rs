@@ -362,6 +362,7 @@ impl PackageManager {
             None => path.append(original_path.as_slice()),
         }
         script_env.put(b"PATH", path.slice());
+        crate::lokma_links::add_to_env(&mut script_env);
 
         put_npm_package_env(&mut script_env, cwd, &list.package_name);
 

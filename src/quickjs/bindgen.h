@@ -323,7 +323,10 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature);
 
 /// A record for the trimmable link, laid out as those of `record_removable_entry_point!`: the code
 /// around it calls `entry` only after it has asked whether `feature` is in the executable, so that
-/// call does not keep the feature.
+/// call does not keep the feature. Nothing on macOS, where no link is trimmable yet.
+#ifdef __APPLE__
+#define BINDGEN_RECORD_REMOVABLE(feature, stub, entry) ((void)0)
+#else
 #define BINDGEN_RECORD_REMOVABLE(feature, stub, entry)                            \
     __asm__ volatile("2:\n"                                                       \
                      ".pushsection .bun_removable_entry_points,\"e\",@progbits\n" \
@@ -337,6 +340,7 @@ LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature);
                      ".popsection"                                                \
                      :                                                            \
                      : "i"(feature), "i"(stub))
+#endif
 
 /// False with `ERR_FEATURE_REMOVED` pending.
 static inline bool bindgen_includes(JSContext *ctx, uint16_t feature)

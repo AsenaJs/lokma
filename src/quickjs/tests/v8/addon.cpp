@@ -177,6 +177,18 @@ void ReadWeak(const FunctionCallbackInfo<Value>& info) {
   kept = nullptr;
 }
 
+/// Lets go of what `held` of the object is, in the middle of a call.
+void Drop(const FunctionCallbackInfo<Value>& info) {
+  Isolate* isolate = info.GetIsolate();
+  info[0].As<Object>()->Set(isolate->GetCurrentContext(), text(isolate, "held"), Undefined(isolate)).FromJust();
+}
+
+/// The same as an accessor, for the object that has it.
+void DropOnRead(Local<Name>, const PropertyCallbackInfo<Value>& info) {
+  Isolate* isolate = info.GetIsolate();
+  info.HolderV2()->Set(isolate->GetCurrentContext(), text(isolate, "held"), Undefined(isolate)).FromJust();
+}
+
 int weakened_twice = 0;
 
 /// A plain `SetWeak()` and then one with a callback, which is the one that counts.
@@ -324,6 +336,10 @@ void Initialize(Local<Object> exports, Local<Value> module, Local<Context> conte
   exports->Set(context, text(isolate, "plain"), plain->GetFunction(context).ToLocalChecked()).FromJust();
   Local<FunctionTemplate> empty = FunctionTemplate::New(isolate);
   exports->Set(context, text(isolate, "Empty"), empty->GetFunction(context).ToLocalChecked()).FromJust();
+  exports->Set(context, text(isolate, "drop"), FunctionTemplate::New(isolate, Drop)->GetFunction(context).ToLocalChecked()).FromJust();
+  Local<ObjectTemplate> dropper = ObjectTemplate::New(isolate);
+  dropper->SetNativeDataProperty(text(isolate, "dropped"), DropOnRead);
+  exports->Set(context, text(isolate, "dropper"), dropper->NewInstance(context).ToLocalChecked()).FromJust();
 
   node::AddEnvironmentCleanupHook(isolate, AddOne, &hooks);
   node::AddEnvironmentCleanupHook(isolate, AddTen, &hooks);

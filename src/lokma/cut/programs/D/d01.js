@@ -1,0 +1,1 @@
+console.log(new Date(0).toLocaleString(), (1234.5).toLocaleString(), Intl.DateTimeFormat().resolvedOptions().locale, "i".toLocaleUpperCase(), ["z", "ä", "a", "ö"].sort((a, b) => a.localeCompare(b)), new Date(0).toString());

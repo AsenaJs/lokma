@@ -1302,6 +1302,7 @@ fn parse_worker_exec_argv_flags(
         let words: Vec<&[u8]> = words.iter().map(|word| word.as_bytes()).collect();
         crate::cli::startup_options::warn_of_ignored_options(&words);
     }
+    crate::cli::lokma_start::warn_of_options_of_worker(exec_argv);
     for arg in exec_argv {
         let owned = arg.to_owned_slice_z();
         let bytes = owned.as_bytes();
@@ -3800,7 +3801,11 @@ pub(crate) extern "C" fn Bun__transpileFile(
                 DataFileLoaders,
                 Throw,
                 {
-                    if let Some(loaded) = crate::lokma_data_files::load(specifier) {
+                    if let Some(loaded) = crate::lokma_data_files::load(
+                        specifier,
+                        type_attribute,
+                        force_loader_from_api_u8(force_loader),
+                    ) {
                         *ret = loaded;
                         return ptr::null_mut();
                     }

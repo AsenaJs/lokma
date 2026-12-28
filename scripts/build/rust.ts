@@ -632,7 +632,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   // the extracted sysroot. rustc itself doesn't need it for a staticlib, but cc-rs (build scripts compiling target C)
   // honours CFLAGS_<triple>/SDKROOT, and MACOSX_DEPLOYMENT_TARGET keeps the LC_BUILD_VERSION minos rustc stamps into
   // its objects consistent with the C++ side's -mmacosx-version-min.
-  if (cfg.darwin && cfg.host.os !== "darwin") {
+  if (cfg.darwin && cfg.crossTarget !== undefined) {
     if (cfg.osxDeploymentTarget !== undefined) unitEnv.MACOSX_DEPLOYMENT_TARGET = cfg.osxDeploymentTarget;
     if (cfg.osxSysroot !== undefined && cfg.crossTarget !== undefined && cfg.osxDeploymentTarget !== undefined) {
       unitEnv.SDKROOT = cfg.osxSysroot;

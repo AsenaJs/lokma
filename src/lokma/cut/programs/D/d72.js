@@ -1,0 +1,12 @@
+const path = (process.env.TMPDIR ?? "/tmp") + "/cut-set-d-utf16.txt";
+import { text, json } from "node:stream/consumers";
+import { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { transcode } from "node:buffer";
+import { readFileSync, writeFileSync } from "node:fs";
+console.log(await text(Readable.from([Buffer.from([0xef, 0xbb, 0xbf, 0xc4]), Buffer.from([0x9f])])));
+console.log(await text(new Blob(["çğ"]).stream()), await json(Readable.from([Buffer.from("[1]")])));
+const d = new StringDecoder("utf16le"); console.log(d.write(Buffer.from([0x41])), d.end(Buffer.from([0])));
+console.log(transcode(Buffer.from("€"), "utf8", "latin1"), transcode(Buffer.from("ğ"), "utf8", "utf16le"));
+writeFileSync(path, "ğü", "utf16le"); console.log(readFileSync(path, "utf16le"), readFileSync(path, "latin1"));
+const r = Readable.from([Buffer.from([0xc4]), Buffer.from([0x9f])]); r.setEncoding("utf8"); for await (const c of r) console.log(c);

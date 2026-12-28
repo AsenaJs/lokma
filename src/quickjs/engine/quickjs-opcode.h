@@ -378,6 +378,8 @@ DEF( typeof_is_function, 1, 1, 1, none)
 
 DEF(    object_from, 3, 0, 1, npop)
 DEF(     field_name, 5, 0, 0, atom)
+/// Stands only in a listing that the JIT makes, never in one that is written or read. What it does says its second byte: jit/t2_kinds.h.
+DEF(        inlined, 8, 0, 0, none)
 
 #undef DEF
 #undef def

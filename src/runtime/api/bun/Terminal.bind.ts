@@ -10,6 +10,7 @@ const flags = {
 
 export const Terminal = b.class({
   rustPath: "crate::api::bun_terminal_body::Terminal",
+  removable: "Terminal",
   refCounted: true,
   finalize: true,
   thisValue: "this_value",

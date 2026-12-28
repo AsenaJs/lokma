@@ -537,6 +537,34 @@ enum {
     PLUGINS_VIRTUAL_FULFILLED,
 };
 
+/// What the promise that waits has under `PLUGINS_WAIT` while it waits: an array of these. No script gets that promise.
+enum {
+    PLUGINS_WAIT_PROMISE,
+    PLUGINS_WAIT_PATH,
+    PLUGINS_WAIT_LEFT,
+    PLUGINS_WAIT_FULFILLED,
+    PLUGINS_WAIT_COUNT,
+};
+
+#define PLUGINS_WAIT "waitsFor"
+
+static bool plugins_set_wait(JSContext *ctx, JSValueConst waiting, JSValue wait)
+{
+    return JS_DefinePropertyValueStr(ctx, waiting, PLUGINS_WAIT, wait, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) >= 0;
+}
+
+/// The caller owns the array, `undefined` if the promise waits for nothing.
+static JSValue plugins_wait_of(JSContext *ctx, JSValueConst waiting)
+{
+    JSAtom name = JS_NewAtom(ctx, PLUGINS_WAIT);
+    if (name == JS_ATOM_NULL)
+        abort();
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(waiting), name);
+    JS_FreeAtom(ctx, name);
+    return shape ? js_dup(property->u.value) : JS_UNDEFINED;
+}
+
 static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data);
 
 /// Settles `question->waiting`, or a new promise if that is not one, when `promise` settles: after the callbacks that
@@ -553,9 +581,11 @@ static JSValue plugins_wait(JSContext *ctx, JSValueConst promise, const PluginsQ
         JS_FreeValue(ctx, resolve[1]);
     }
     JSValue left = js_create_array(ctx, question->count, question->callbacks);
-    JSValueConst data[] = { waiting, question->path, left };
+    JSValue parts[PLUGINS_WAIT_COUNT] = { js_dup(promise), js_dup(question->path), left, js_int32(fulfilled) };
+    JSValue wait = JS_IsException(left) ? JS_EXCEPTION : js_create_array(ctx, PLUGINS_WAIT_COUNT, vc(parts));
+    JSValueConst data[] = { waiting, wait };
     JSValue handlers[] = { JS_EXCEPTION, JS_EXCEPTION };
-    if (!JS_IsException(left)) {
+    if (!JS_IsException(wait) && plugins_set_wait(ctx, waiting, js_dup(wait))) {
         handlers[0] = JS_NewCFunctionData(ctx, plugins_settled, 1, fulfilled, countof(data), data);
         handlers[1] = JS_NewCFunctionData(ctx, plugins_settled, 1, PLUGINS_REJECTED, countof(data), data);
     }
@@ -566,7 +596,9 @@ static JSValue plugins_wait(JSContext *ctx, JSValueConst promise, const PluginsQ
     }
     JS_FreeValue(ctx, handlers[0]);
     JS_FreeValue(ctx, handlers[1]);
-    JS_FreeValue(ctx, left);
+    JS_FreeValue(ctx, wait);
+    for (size_t i = 0; i < countof(parts); i++)
+        JS_FreeValue(ctx, parts[i]);
     return waiting;
 }
 
@@ -609,9 +641,16 @@ static JSValue plugins_ask(JSContext *ctx, JSValue answer, PluginsQuestion quest
     return JS_ThrowTypeError(ctx, "An onLoad() callback must return an object, or undefined to pass the file on");
 }
 
-/// `data` is the promise that waits, the path and the callbacks that are left.
+/// `data` is the promise that waits and what it waits for. If that is not so any more, a `require()` was faster.
 static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
+    JSValue wait = plugins_wait_of(ctx, data[0]);
+    bool is_current = JS_IsObject(wait) && JS_VALUE_GET_PTR(wait) == JS_VALUE_GET_PTR(data[1]);
+    JS_FreeValue(ctx, wait);
+    if (!is_current)
+        return JS_UNDEFINED;
+    if (!plugins_set_wait(ctx, data[0], JS_UNDEFINED))
+        return JS_EXCEPTION;
     if (magic == PLUGINS_REJECTED) {
         fulfill_or_reject_promise(ctx, data[0], argv[0], true);
         return JS_UNDEFINED;
@@ -620,8 +659,9 @@ static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc
     if (magic == PLUGINS_VIRTUAL_FULFILLED) {
         answer = JS_IsObject(argv[0]) ? js_dup(argv[0]) : JS_ThrowPlainError(ctx, "Expected module mock to return an object");
     } else {
-        JSObject *left = JS_VALUE_GET_OBJ(data[2]);
-        PluginsQuestion question = { data[1], left->u.array.count, vc(left->u.array.u.values), data[0] };
+        const JSValue *parts = JS_VALUE_GET_OBJ(data[1])->u.array.u.values;
+        const JSObject *left = JS_VALUE_GET_OBJ(parts[PLUGINS_WAIT_LEFT]);
+        PluginsQuestion question = { parts[PLUGINS_WAIT_PATH], left->u.array.count, vc(left->u.array.u.values), data[0] };
         answer = plugins_ask(ctx, js_dup(argv[0]), question, true);
     }
     if (JS_IsException(answer)) {
@@ -644,6 +684,31 @@ static JSValue plugins_settled(JSContext *ctx, JSValueConst this_value, int argc
     }
     JS_FreeValue(ctx, answer);
     return JS_UNDEFINED;
+}
+
+void lk_plugin_hurry(JSContext *ctx, JSValueConst answer)
+{
+    for (;;) {
+        JSValue wait = plugins_wait_of(ctx, answer);
+        if (!JS_IsObject(wait)) {
+            JS_FreeValue(ctx, wait);
+            return;
+        }
+        const JSValue *parts = JS_VALUE_GET_OBJ(wait)->u.array.u.values;
+        JSPromiseStateEnum outcome = JS_PromiseState(ctx, parts[PLUGINS_WAIT_PROMISE]);
+        if (outcome == JS_PROMISE_PENDING) {
+            JS_FreeValue(ctx, wait);
+            return;
+        }
+        JSValue value = JS_PromiseResult(ctx, parts[PLUGINS_WAIT_PROMISE]);
+        JSValueConst data[] = { answer, wait };
+        int magic = outcome == JS_PROMISE_REJECTED ? PLUGINS_REJECTED : JS_VALUE_GET_INT(parts[PLUGINS_WAIT_FULFILLED]);
+        JSValue result = plugins_settled(ctx, JS_UNDEFINED, 1, vc(&value), magic, data);
+        JS_FreeValue(ctx, value);
+        JS_FreeValue(ctx, wait);
+        if (JS_IsException(result))
+            return;
+    }
 }
 
 /// Calls the function of `build.module()`.

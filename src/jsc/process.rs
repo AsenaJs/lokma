@@ -37,11 +37,11 @@ unsafe extern "C" {
     safe fn Bun__Process__object<'a>(heap: &JsHeap<'a>) -> JsLocal<'a, JSObject>;
     safe fn Bun__Process__objectIfCreated<'a>(heap: &JsHeap<'a>) -> Maybe<'a, JSObject>;
     safe fn Bun__Process__environment(global: &JSGlobalObject) -> JSValue;
-    /// A function of `src/js/builtins/ProcessObjectInternals.ts`.
-    safe fn Bun__Process__internalFunction<'a>(
-        heap: &JsHeap<'a>,
+    /// A function of `src/js/builtins/ProcessObjectInternals.ts`. Zero with an exception pending if it could not be made.
+    safe fn Bun__Process__internalFunction(
+        global: &JSGlobalObject,
         which: InternalFunction,
-    ) -> JsLocal<'a, Callable>;
+    ) -> JSValue;
     /// `target[name]` or `target[Symbol.for(name)]`, of any value but `null` and `undefined`
     safe fn Bun__Process__readMember(
         global: &JSGlobalObject,
@@ -71,6 +71,17 @@ unsafe extern "C" {
 enum InternalFunction {
     CreateOnWarning = 0,
     InitializeNextTickQueue = 1,
+}
+
+/// The first use of one runs script, so it fails in a thread that is being taken down.
+fn internal_function<'a>(
+    cx: &mut JsScope<'a>,
+    which: InternalFunction,
+) -> JsResult<Option<JsLocal<'a, Callable>>> {
+    let global = cx.global();
+    let function =
+        crate::call_zero_is_throw(global, || Bun__Process__internalFunction(global, which))?;
+    Ok(JsLocal::new(&cx.heap, function).as_callable())
 }
 
 /// `process`, which is made if nothing has read it yet
@@ -307,8 +318,9 @@ fn create_next_tick<'a>(cx: &mut JsScope<'a>) -> bindgen::Result<'a, JsLocal<'a>
     let drain = crate::generated_bindgen::process::Bun__Process__drainMicrotasks;
     let drain = create_private_function(cx.global(), "", drain, 1);
     let process = process_object(&cx.heap);
-    let initialize =
-        Bun__Process__internalFunction(&cx.heap, InternalFunction::InitializeNextTickQueue);
+    let Some(initialize) = internal_function(cx, InternalFunction::InitializeNextTickQueue)? else {
+        return Ok(JsLocal::UNDEFINED);
+    };
     let operands = [
         process.as_value(),
         queue.as_value(),
@@ -621,8 +633,11 @@ fn path_of_redirected_warnings(global: &JSGlobalObject) -> JsResult<JSValue> {
     Ok(JSValue::UNDEFINED)
 }
 
-/// What prints a warning, which JavaScript makes for the first one
-fn printer_of_warnings<'a>(cx: &mut JsScope<'a>) -> bindgen::Result<'a, JsLocal<'a, Callable>> {
+/// What prints a warning, which JavaScript makes for the first one. `None` in a thread that is being taken down: a call into
+/// JavaScript is dropped there and gives `undefined`.
+fn printer_of_warnings<'a>(
+    cx: &mut JsScope<'a>,
+) -> bindgen::Result<'a, Option<JsLocal<'a, Callable>>> {
     unsafe extern "C" {
         safe fn Bun__Node__getDisabledWarnings(global: &JSGlobalObject) -> JSValue;
         fn Bun__Process__writeWarning(
@@ -632,7 +647,7 @@ fn printer_of_warnings<'a>(cx: &mut JsScope<'a>) -> bindgen::Result<'a, JsLocal<
         safe fn lk_process_writes_warnings_itself() -> bool;
     }
     if let Some(printer) = js::on_warning(state(&cx.heap), &cx.heap) {
-        return Ok(printer);
+        return Ok(Some(printer));
     }
     let process = process_object(&cx.heap);
     let global = cx.global();
@@ -642,12 +657,16 @@ fn printer_of_warnings<'a>(cx: &mut JsScope<'a>) -> bindgen::Result<'a, JsLocal<
     }
     let disabled = crate::call_zero_is_throw(global, || Bun__Node__getDisabledWarnings(global))?;
     let write = create_private_function(global, "", Bun__Process__writeWarning, 2);
-    let create = Bun__Process__internalFunction(&cx.heap, InternalFunction::CreateOnWarning);
+    let Some(create) = internal_function(cx, InternalFunction::CreateOnWarning)? else {
+        return Ok(None);
+    };
     let operands = [process.to_js(), path, disabled, write].map(|it| JsLocal::new(&cx.heap, it));
     let printer = create.call(cx, JsLocal::UNDEFINED, &operands)?;
-    let printer = printer.as_callable().expect("createOnWarning() makes one");
+    let Some(printer) = printer.as_callable() else {
+        return Ok(None);
+    };
     js::set_on_warning(state(&cx.heap), &cx.heap, printer);
-    Ok(printer)
+    Ok(Some(printer))
 }
 
 pub(crate) fn default_on_warning<'a>(
@@ -670,7 +689,10 @@ fn print_warning<'a>(
 ) -> bindgen::Result<'a, JsLocal<'a>> {
     let cx = cx.default_realm();
     let process = process_object(&cx.heap);
-    printer_of_warnings(cx)?.call(cx, process, &[warning])
+    match printer_of_warnings(cx)? {
+        Some(printer) => printer.call(cx, process, &[warning]),
+        None => Ok(JsLocal::UNDEFINED),
+    }
 }
 
 /// Node.js calls an object with a `stack` of its own an error.
@@ -1090,6 +1112,9 @@ pub(crate) fn dispatch_on_before_exit(global: &JSGlobalObject, code: u8) -> JsRe
     })
 }
 
+/// Does not return to a script in a worker that ends. If the parent asks for the end right before `reallyExit` is called, that
+/// call is dropped as every other in a thread that is stopping, and the engine would look for the request some thousand
+/// steps later.
 pub(crate) fn exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> bindgen::Result<'a, ()> {
     set_exit_code(cx, code)?;
     let cx = cx.default_realm();
@@ -1107,6 +1132,11 @@ pub(crate) fn exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> bindgen::Resu
     }
     let code = JSValue::js_number_from_int32(exit_code(cx).into());
     really_exit.call_for_running_script(cx.global(), process.to_js(), &[code])?;
+    let vm = cx.global().bun_vm();
+    if vm.worker_ref().is_some() && !vm.script_allowed() {
+        cx.global().vm().notify_need_termination();
+        cx.heap.check_termination()?;
+    }
     Ok(())
 }
 

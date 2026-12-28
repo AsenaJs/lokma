@@ -873,6 +873,12 @@ static void making_a_property_may_change_the_object(void)
     js("'use strict'; lazy.another = 1");
     CHECK(threw("TypeError"));
     CHECK(holds("lazy.second === 'unused' && Object.keys(lazy).join() === 'second'"));
+    js("lazy = {}; 0");
+    JSValue behind = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
+    CHECK(lk_lazy_define(ctx, behind, properties + 1, 1) == 0);
+    JS_FreeValue(ctx, behind);
+    CHECK(holds("(() => { 'use strict'; const p = new Proxy(lazy, { defineProperty: () => false }); try { p.second = 1 } catch (e) { return e instanceof TypeError && !Reflect.set(p, 'second', 1) } return false })()"));
+    CHECK(holds("Function('p', 'p.second = 1; return true')(new Proxy(lazy, { defineProperty: () => false })) && Reflect.set(new Proxy(lazy, {}), 'second', 5) && lazy.second === 5"));
     js("lazy = { __proto__: null }; 0");
     JSValue orphan = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
     CHECK(lk_lazy_define(ctx, orphan, properties + 1, 1) == 0);
@@ -1395,10 +1401,70 @@ static void a_request_for_a_small_collection_gets_one(void)
     for (int i = 1; i < VM_SMALL_COLLECTIONS; i++)
         JSC__VM__collectAsync(rt, false);
     CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS && JS_GetGCThreshold(rt) == threshold);
+    JSC__VM__reportExtraMemory(rt, 1000);
+    size_t extra = vm_runtime(rt)->extra;
+    threshold = JS_GetGCThreshold(rt);
+    for (int i = 0; i < 3 * VM_SMALL_COLLECTIONS; i++) {
+        make_cycle();
+        JSC__VM__collectAsync(rt, false);
+        CHECK(holds("weak.deref() === undefined"));
+    }
+    CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS && vm_runtime(rt)->extra == extra && extra >= 1000);
+    CHECK(JS_GetGCThreshold(rt) == threshold);
     JSC__VM__reportExtraMemory(rt, VM_CYCLE_MINIMUM * 2);
     CHECK(vm_runtime(rt)->small_collections == 0);
 #endif
     vm_runtime(rt)->patience = 0;
+}
+
+static JSValue ask_for_a_small_collection(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JSC__VM__collectAsync(rt, false);
+    return JS_NewInt32(ctx, vm_runtime(rt)->small_collections);
+}
+
+/// When it is the turn of a full one, whoever asks from a script gets it, and the timer, which never does, one more small one.
+static void a_script_that_asks_gets_the_full_one(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    JSC__VM__runGC(rt, true);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "ask", JS_NewCFunction(ctx, ask_for_a_small_collection, "ask", 0));
+    JS_FreeValue(ctx, global);
+    for (int i = 0; i < 2 * VM_SMALL_COLLECTIONS; i++)
+        JSC__VM__collectAsync(rt, false);
+    CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS);
+    CHECK(holds("ask() === 0 && ask() === 1 && delete globalThis.ask"));
+    JSC__VM__runGC(rt, true);
+#endif
+}
+
+/// Before its first full collection a program gets no small ones. The timer brings that one, but not where an executable has asked for more room first.
+static void the_first_request_of_the_timer_brings_a_full_one(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    JSC__VM__runGC(rt, true);
+    rt->young_threshold = SIZE_MAX;
+    make_cycle();
+    JSC__VM__collectAsync(rt, false);
+    CHECK(holds("weak.deref() === undefined"));
+    CHECK(rt->young_threshold != SIZE_MAX && vm_runtime(rt)->small_collections == 0);
+    make_cycle();
+    JSC__VM__collectAsync(rt, false);
+    CHECK(holds("weak.deref() === undefined") && vm_runtime(rt)->small_collections == 1);
+
+    JSC__VM__runGC(rt, true);
+    rt->young_threshold = SIZE_MAX;
+    JSC__Heap__setInitialAllocationBudget(rt, (size_t)64 << 20);
+    make_cycle();
+    size_t threshold = JS_GetGCThreshold(rt);
+    JSC__VM__collectAsync(rt, false);
+    CHECK(rt->young_threshold == SIZE_MAX && JS_GetGCThreshold(rt) == threshold);
+    CHECK(holds("weak.deref() !== undefined"));
+    JSC__VM__releaseWeakRefs(rt);
+    JSC__VM__runGC(rt, true);
+    CHECK(holds("weak.deref() === undefined"));
+#endif
 }
 
 static void native_memory_counts(void)
@@ -1442,6 +1508,8 @@ static void the_heap_size_has_the_external_memory_once(void)
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue instance = JS_NewObjectClass(ctx, instance_class);
     measured_instance = JS_VALUE_GET_OBJ(instance);
+    LkInstance measured = { .wrapper = lk_peek(instance) };
+    list_add_tail(&measured.reporting, &lk_runtime_of(rt)->reporting);
     JS_SetPropertyStr(ctx, global, "instance", instance);
     JS_SetPropertyStr(ctx, global, "foreign", JS_NewArrayBuffer(ctx, foreign, sizeof(foreign), 0, NULL, NULL, false));
     JS_FreeValue(ctx, global);
@@ -1453,6 +1521,7 @@ static void the_heap_size_has_the_external_memory_once(void)
     CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
     CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
     measured_instance = NULL;
+    list_del(&measured.reporting);
     js("delete globalThis.ofEngine; delete globalThis.shared; delete globalThis.instance; delete globalThis.foreign");
     CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside);
 }
@@ -1857,6 +1926,8 @@ static const LkTest tests[] = {
     { "a target stays until the turn ends", a_target_stays_until_the_turn_ends },
     { "memory is collected", memory_is_collected },
     { "a request for a small collection gets one", a_request_for_a_small_collection_gets_one },
+    { "a script that asks gets the full one", a_script_that_asks_gets_the_full_one },
+    { "the first request of the timer brings a full one", the_first_request_of_the_timer_brings_a_full_one },
     { "native memory counts", native_memory_counts },
     { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },

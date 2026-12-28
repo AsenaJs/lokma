@@ -405,6 +405,13 @@ const values = piecesOf(
     "var simple=class extends Base{static x=1;y=make();run(){make()}}",
   ].join(";"),
 );
+const bound = piecesOf("const {0:first,1:second}=$lazy(3);const {a,b}=$require(4);const {c,d}=$");
+assert.equal(bound.filter(({ text }) => text.includes("$lazy(3)")).length, 1);
+const shared = bound.find(({ text }) => text.endsWith("=$lazy(3);"))!.declares[0]!;
+assert.deepEqual(declaring(bound, "second").own, [shared]);
+assert.equal(declaring(bound, "second").text, `const {1:second}=${shared};`);
+assert.equal(declaring(bound, "b").text, "const {b}=$require(4);");
+assert.equal(declaring(bound, "d").text, "const {d}=$;");
 const prototype = piecesOf("function Url(){}$assignPrototype(Url,{});$assignPrototype(make(),{})");
 assert.deepEqual(
   prototype.filter(piece => piece.text.includes("$assignPrototype")).map(piece => [piece.always, piece.prepares]),

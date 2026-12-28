@@ -1493,6 +1493,8 @@ pub struct Options<'a> {
     pub counts_executions: bool,
 
     pub inline_require_and_import_errors: bool,
+    /// A module that the build did not find is asked for again when the program runs, and the error is the one of `require`.
+    pub looks_for_missing_modules: bool,
     /// A bundler renamer named every symbol. Those renamers reserve `NaN`,
     /// `Infinity` and `undefined`, so the printer may emit those globals as
     /// bare identifiers without a user binding shadowing them.
@@ -1583,6 +1585,7 @@ impl<'a> Default for Options<'a> {
             code_coverage: false,
             counts_executions: false,
             inline_require_and_import_errors: true,
+            looks_for_missing_modules: false,
             has_run_symbol_renamer: false,
             require_or_import_meta_source: None,
             input_module_type: bundle_opts::ModuleType::Unknown,
@@ -3308,14 +3311,14 @@ pub(crate) mod __gated_printer {
                                 | ImportRecordFlags::WAS_UNRESOLVED,
                         )
                     {
-                        self.print_require_error(record.path.text);
-                        if wrap {
-                            self.print(b")");
+                        if !self.options.looks_for_missing_modules {
+                            self.print_require_error(record.path.text);
+                            if wrap {
+                                self.print(b")");
+                            }
+                            return;
                         }
-                        return;
-                    }
-
-                    if record.path.is_disabled {
+                    } else if record.path.is_disabled {
                         self.print_disabled_import();
                         if wrap {
                             self.print(b")");

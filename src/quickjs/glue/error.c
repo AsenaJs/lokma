@@ -335,9 +335,19 @@ static bool error_is_global_object(JSRuntime *rt, JSValueConst value)
     return false;
 }
 
+/// A callback that stands inside of a loop of the engine has no function object. A frame holds its code in place of it.
+static JSFunctionBytecode *error_code_of(JSValueConst function)
+{
+    return JS_VALUE_GET_TAG(function) == JS_TAG_FUNCTION_BYTECODE ? JS_VALUE_GET_PTR(function) : JS_GetFunctionBytecode(function);
+}
+
 /// The name of a function in a stack: what the program sees without running a getter. Undefined if it has none.
 static JSValue error_function_name(JSContext *ctx, JSValueConst function)
 {
+    if (JS_VALUE_GET_TAG(function) == JS_TAG_FUNCTION_BYTECODE) {
+        JSAtom name = error_code_of(function)->func_name;
+        return name ? JS_AtomToString(ctx, name) : js_empty_string(ctx->rt);
+    }
     if (JS_VALUE_GET_TAG(function) != JS_TAG_OBJECT)
         return JS_UNDEFINED;
     JSObject *object = JS_VALUE_GET_OBJ(function);
@@ -443,7 +453,7 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
 }
 
 typedef struct ErrorWalk {
-    JSStackFrame *frame;
+    JSWalk at;
     JSStackFrame *outermost_async;
     JSStackFrame *seen;
     size_t since_seen;
@@ -465,10 +475,10 @@ static bool error_is_async_frame(JSStackFrame *frame)
 /// Promises that wait for each other make a chain of async callers without an end. It is cut soon after a frame comes again.
 static void error_walk_cut_cycle(ErrorWalk *walk)
 {
-    if (walk->frame == walk->seen) {
-        walk->frame = NULL;
+    if (walk->at.frame == walk->seen) {
+        js_walk_to(&walk->at, NULL);
     } else if (++walk->since_seen > walk->span) {
-        walk->seen = walk->frame;
+        walk->seen = walk->at.frame;
         walk->span = walk->span * 2 + 1;
         walk->since_seen = 0;
     }
@@ -497,13 +507,13 @@ static bool error_returns_at(const JSFunctionBytecode *code, int64_t pc)
 /// then, so the stock Bun shows none. A constructor keeps its frame, and so does `return new C(...list)`, which is an
 /// `OP_apply` with an operand that is not 0. Only a frame that has a callee can be asked: the frame on top runs the
 /// instruction that it is at. A call leaves `cur_pc` behind itself, `OP_apply` at its operand.
-static bool error_left_by_a_tail_call(JSStackFrame *frame)
+static bool error_left_by_a_tail_call(const JSWalk *walk)
 {
-    const JSFunctionBytecode *code = JS_IsObject(frame->cur_func) ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
-    if (!code || !code->is_strict_mode || frame->is_constructor || !frame->cur_pc)
+    const JSFunctionBytecode *code = walk->code;
+    if (!code || !code->is_strict_mode || walk->is_constructor || !walk->pc)
         return false;
     const uint8_t *bytes = code->byte_code_buf;
-    int at = frame->cur_pc - bytes;
+    int at = walk->pc - bytes;
     if (at < 1 || at > code->byte_code_len)
         return false;
     bool may_be_tail_call = at >= 3 && (bytes[at - 3] == OP_tail_call || bytes[at - 3] == OP_tail_call_method);
@@ -530,18 +540,18 @@ static bool error_left_by_a_tail_call(JSStackFrame *frame)
 static void error_walk_next(ErrorWalk *walk)
 {
     if (walk->is_async) {
-        walk->frame = error_is_async_frame(walk->frame) ? error_async_caller(walk->frame) : NULL;
+        js_walk_to(&walk->at, error_is_async_frame(walk->at.frame) ? error_async_caller(walk->at.frame) : NULL);
         error_walk_cut_cycle(walk);
         return;
     }
-    if (error_is_async_frame(walk->frame))
-        walk->outermost_async = walk->frame;
-    walk->frame = walk->frame->prev_frame;
-    while (walk->frame && error_left_by_a_tail_call(walk->frame))
-        walk->frame = walk->frame->prev_frame;
-    if (!walk->frame && walk->outermost_async) {
+    if (error_is_async_frame(walk->at.frame))
+        walk->outermost_async = walk->at.frame;
+    js_walk_next(&walk->at);
+    while (walk->at.frame && error_left_by_a_tail_call(&walk->at))
+        js_walk_next(&walk->at);
+    if (!walk->at.frame && walk->outermost_async) {
         walk->is_async = true;
-        walk->frame = error_async_caller(walk->outermost_async);
+        js_walk_to(&walk->at, error_async_caller(walk->outermost_async));
     }
 }
 
@@ -556,23 +566,35 @@ static bool error_only_forwards(JSValueConst function)
 
 /// Native code emits an event of `process` by a call of its `emit`. The stock Bun calls the listeners from C++ then, and
 /// their stack ends with them.
-static bool error_is_emit_of_native_code(JSStackFrame *frame)
+static bool error_is_emit_of_native_code(const JSWalk *walk)
 {
-    if (frame->prev_frame || JS_GetFunctionBytecode(frame->cur_func))
+    if (walk->code || walk->frame->prev_frame)
         return false;
-    JSValueConst name = error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name);
+    JSValueConst name = error_own_data(JS_VALUE_GET_OBJ(walk->function), JS_ATOM_name);
     if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
         return false;
     JSString *text = JS_VALUE_GET_STRING(name);
     return !text->is_wide_char && text->len == 4 && !memcmp(str8(text), "emit", 4);
 }
 
-/// The engine's own closures have no name and are nothing that a program called.
-static bool error_is_shown(JSStackFrame *frame)
+LkHostFunction jsFunctionMakeErrorWithCode;
+
+/// `$makeErrorWithCode` has no name, and its frame is shown all the same: `at unknown`, as in Bun.
+static bool error_is_maker_of_errors(JSValueConst function)
 {
-    if (!JS_IsObject(frame->cur_func) || error_only_forwards(frame->cur_func) || error_is_emit_of_native_code(frame))
+    JSObject *object = JS_VALUE_GET_OBJ(function);
+    return object->class_id == lk_thread_runtime->host_function_class
+        && ((const LkHostFunctionData *)object->u.opaque)->function == jsFunctionMakeErrorWithCode;
+}
+
+/// The engine's own closures have no name and are nothing that a program called.
+static bool error_is_shown(const JSWalk *walk)
+{
+    if (walk->code && JS_IsUndefined(walk->function))
+        return true;
+    if (!JS_IsObject(walk->function) || error_only_forwards(walk->function) || error_is_emit_of_native_code(walk))
         return false;
-    return JS_GetFunctionBytecode(frame->cur_func) || error_has_text(error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name));
+    return walk->code || error_is_maker_of_errors(walk->function) || error_has_text(error_own_data(JS_VALUE_GET_OBJ(walk->function), JS_ATOM_name));
 }
 
 static bool error_atom_is(JSContext *ctx, JSAtom atom, const char *text)
@@ -581,10 +603,11 @@ static bool error_atom_is(JSContext *ctx, JSAtom atom, const char *text)
     return atom != JS_ATOM_NULL && !strcmp(JS_AtomGetStr(ctx, buffer, sizeof(buffer), atom), text);
 }
 
-static uint8_t error_code_type(JSContext *ctx, JSStackFrame *frame, JSFunctionBytecode *code)
+static uint8_t error_code_type(JSContext *ctx, const JSWalk *walk)
 {
+    const JSFunctionBytecode *code = walk->code;
     if (code->func_name != JS_ATOM__eval_)
-        return frame->is_constructor ? ERROR_CODE_CONSTRUCTOR : ERROR_CODE_FUNCTION;
+        return walk->is_constructor ? ERROR_CODE_CONSTRUCTOR : ERROR_CODE_FUNCTION;
     if (code->func_kind == JS_FUNC_ASYNC)
         return ERROR_CODE_MODULE;
     return error_atom_is(ctx, code->filename, "<input>") ? ERROR_CODE_EVAL : ERROR_CODE_GLOBAL;
@@ -609,11 +632,56 @@ static int error_implicit_column(const JSFunctionBytecode *code)
     return 0;
 }
 
+/// What a function that runs says about the script that runs, for the engine. Only for functions that have bytecode.
+static int error_role_of_frame(const JSWalk *walk)
+{
+    if (error_left_by_a_tail_call(walk))
+        return JS_FRAME_HAS_LEFT;
+    return walk->code->is_builtin || error_implicit_column(walk->code) ? JS_FRAME_OF_HOST : JS_FRAME_OF_SCRIPT;
+}
+
+/// What a trace keeps of a function that runs. The function is not counted yet.
+static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
+{
+    JSFunctionBytecode *code = walk->at.code;
+    ErrorFrame frame = { .function = code && JS_IsUndefined(walk->at.function) ? JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, code) : walk->at.function, .is_async = walk->is_async };
+    frame.is_host = JS_GetOpaque(frame.function, lk_runtime(ctx)->host_function_class) != NULL;
+    if (!code)
+        return frame;
+    frame.code_type = error_code_type(ctx, &walk->at);
+    frame.is_constructor = frame.code_type == ERROR_CODE_CONSTRUCTOR;
+    int column = error_implicit_column(code);
+    frame.is_implicit = column > 0;
+    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || code->pc2line_len));
+    if (frame.is_implicit)
+        frame.pc = column;
+    else if (frame.has_position)
+        frame.pc = js_walk_position(&walk->at);
+    return frame;
+}
+
+static void error_trace_add(ErrorTrace *trace, ErrorFrame frame)
+{
+    js_dup(frame.function);
+    trace->frames[trace->count++] = frame;
+}
+
+/// The first frames are kept while they are counted. Only what lies below them is walked again.
 static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
 {
+    enum { ERROR_USUAL_FRAMES = 16 };
+    ErrorFrame usual[ERROR_USUAL_FRAMES];
+    ErrorWalk below = { 0 };
     size_t count = 0;
-    for (ErrorWalk walk = start; walk.frame && count < limit; error_walk_next(&walk))
-        count += error_is_shown(walk.frame);
+    for (ErrorWalk walk = start; walk.at.frame && count < limit; error_walk_next(&walk)) {
+        if (!error_is_shown(&walk.at))
+            continue;
+        if (count < ERROR_USUAL_FRAMES)
+            usual[count] = error_frame_of(ctx, &walk);
+        else if (count == ERROR_USUAL_FRAMES)
+            below = walk;
+        count++;
+    }
     ErrorTrace *trace = js_mallocz(ctx, sizeof(*trace) + sizeof(ErrorFrame) * count);
     if (!trace)
         return JS_EXCEPTION;
@@ -624,34 +692,19 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
         js_free(ctx, trace);
         return holder;
     }
-    for (ErrorWalk walk = start; walk.frame && trace->count < count; error_walk_next(&walk)) {
-        if (!error_is_shown(walk.frame))
-            continue;
-        ErrorFrame *frame = &trace->frames[trace->count++];
-        JSFunctionBytecode *code = JS_GetFunctionBytecode(walk.frame->cur_func);
-        frame->function = js_dup(walk.frame->cur_func);
-        frame->is_async = walk.is_async;
-        frame->is_host = JS_GetOpaque(frame->function, lk_runtime(ctx)->host_function_class) != NULL;
-        if (!code)
-            continue;
-        frame->code_type = error_code_type(ctx, walk.frame, code);
-        frame->is_constructor = frame->code_type == ERROR_CODE_CONSTRUCTOR;
-        int column = error_implicit_column(code);
-        frame->is_implicit = column > 0;
-        frame->has_position = frame->is_implicit || (walk.frame->cur_pc && (code->line_num > 0 || code->pc2line_len));
-        if (frame->is_implicit)
-            frame->pc = column;
-        else if (frame->has_position)
-            frame->pc = walk.frame->cur_pc - code->byte_code_buf - 1;
-    }
+    while (trace->count < count && trace->count < ERROR_USUAL_FRAMES)
+        error_trace_add(trace, usual[trace->count]);
+    for (ErrorWalk walk = below; walk.at.frame && trace->count < count; error_walk_next(&walk))
+        if (error_is_shown(&walk.at))
+            error_trace_add(trace, error_frame_of(ctx, &walk));
     JS_SetOpaque(holder, trace);
     return holder;
 }
 
 static ErrorWalk error_walk_here(JSContext *ctx, bool skip_first)
 {
-    ErrorWalk walk = { .frame = ctx->rt->current_stack_frame };
-    if (skip_first && walk.frame)
+    ErrorWalk walk = { .at = js_walk_begin(ctx->rt) };
+    if (skip_first && walk.at.frame)
         error_walk_next(&walk);
     return walk;
 }
@@ -845,11 +898,10 @@ static ErrorWalk error_walk_of_new(JSContext *ctx, const JSObject *error, bool s
     if (function->class_id != JS_CLASS_C_FUNCTION || function->u.cfunc.c_function.constructor_magic != js_error_constructor
         || function->u.cfunc.magic >= 0)
         return start;
-    for (ErrorWalk walk = start; walk.frame && !walk.is_async; error_walk_next(&walk)) {
-        const JSFunctionBytecode *code = JS_GetFunctionBytecode(walk.frame->cur_func);
-        if (!walk.frame->is_constructor || !code || !code->is_derived_class_constructor)
+    for (ErrorWalk walk = start; walk.at.frame && !walk.is_async; error_walk_next(&walk)) {
+        if (!walk.at.is_constructor || !walk.at.code || !walk.at.code->is_derived_class_constructor)
             continue;
-        JSValueConst prototype = error_own_data(JS_VALUE_GET_OBJ(walk.frame->cur_func), JS_ATOM_prototype);
+        JSValueConst prototype = error_own_data(JS_VALUE_GET_OBJ(walk.at.function), JS_ATOM_prototype);
         if (!JS_IsObject(prototype) || JS_VALUE_GET_OBJ(prototype) != error->shape->proto)
             continue;
         error_walk_next(&walk);
@@ -997,9 +1049,14 @@ static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *cod
 
 static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
 {
-    JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
+    JSFunctionBytecode *code = error_code_of(frame->function);
     if (!code || code->filename == JS_ATOM_NULL || frame->is_implicit)
         return js_empty_string(ctx->rt);
+    JSValueConst last = code->cpool_count ? code->cpool[code->cpool_count - 1] : JS_UNDEFINED;
+    if (JS_VALUE_GET_TAG(last) == JS_TAG_SYMBOL) {
+        JSAtom url = js_symbol_to_atom(ctx, last);
+        return JS_AtomToString(ctx, url);
+    }
     JSValue text = error_shown_file(ctx, JS_AtomToString(ctx, code->filename));
     if (JS_IsException(text)) {
         error_drop_pending(ctx);
@@ -1021,7 +1078,7 @@ static void error_position_of(JSContext *ctx, const ErrorFrame *frame, int *line
         *line = 1;
         *column = frame->pc;
     } else if (frame->has_position)
-        *line = find_line_num(ctx, JS_GetFunctionBytecode(frame->function), frame->pc, column);
+        *line = find_line_num(ctx, error_code_of(frame->function), frame->pc, column);
 }
 
 /// The same for a call site and for a frame that is printed. They show the `new` of a `new X()`, the text of `stack` its `X`.
@@ -1030,10 +1087,10 @@ static void error_shown_position_of(JSContext *ctx, const ErrorFrame *frame, int
     if (frame->is_implicit || !frame->has_position)
         error_position_of(ctx, frame, line, column);
     else
-        *line = js_find_call_start(ctx, JS_GetFunctionBytecode(frame->function), frame->pc, column);
+        *line = js_find_call_start(ctx, error_code_of(frame->function), frame->pc, column);
 }
 
-bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column)
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, const JSFunctionBytecode **code, int *line, int *column)
 {
     JSObject *object = error_object(error);
     ErrorTrace *trace = error_trace_of(ctx->rt, error_trace_of_throw(ctx->rt, error));
@@ -1041,10 +1098,12 @@ bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *funct
         trace = error_trace_of(ctx->rt, object->u.object_data);
     if (!trace || !trace->count)
         return false;
-    *function = trace->frames[0].function;
+    *code = error_code_of(trace->frames[0].function);
     error_position_of(ctx, &trace->frames[0], line, column);
     return true;
 }
+
+LkHostFunction jsFunctionMakeErrorWithCode;
 
 static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
 {
@@ -1053,6 +1112,8 @@ static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
     const LkHostFunctionData *host = JS_GetOpaque(frame->function, lk_runtime(ctx)->host_function_class);
     if (host && host->is_anonymous_in_stacks)
         return JS_NewString(ctx, "anonymous");
+    if (host && host->function == jsFunctionMakeErrorWithCode)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
     return frame->is_async ? error_waiting_name(ctx, frame->function) : error_function_name(ctx, frame->function);
 }
 
@@ -1504,6 +1565,8 @@ static int error_install_call_site_methods(JSContext *ctx)
     return defined < 0 ? -1 : 0;
 }
 
+static bool error_starts_with(const LkStringView *view, size_t from, size_t to, const char *text);
+
 /// The functions of strict code, and those that called it, are not handed out.
 static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const ErrorSites *sites)
 {
@@ -1514,23 +1577,26 @@ static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const E
     for (uint32_t i = 0; i < trace->count; i++) {
         const ErrorFrame *frame = &trace->frames[i];
         const ErrorSite *site = &sites->frames[i];
-        JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
+        JSFunctionBytecode *code = error_code_of(frame->function);
         is_strict = is_strict || (code && code->is_strict_mode);
+        LkStringView url;
+        bool is_native = !code
+            || (code->is_builtin && lk_view(ctx, site->url, &url) && url.length == 6 && error_starts_with(&url, 0, 6, "native"));
         bool is_users = code && error_is_function_or_eval(frame) && frame->code_type != ERROR_CODE_EVAL;
         JSCallSiteData data = {
-            .filename = JS_IsEmptyString(site->url) ? JS_NewString(ctx, "[unknown]") : js_dup(site->url),
+            .filename = is_native || JS_IsEmptyString(site->url) ? JS_NewString(ctx, "[unknown]") : js_dup(site->url),
             .func = is_users && !is_strict ? js_dup(frame->function) : JS_UNDEFINED,
             .func_name = error_has_text(site->name) ? js_dup(site->name) : js_empty_string(ctx->rt),
-            .native = !code,
+            .native = is_native,
             .constructor = frame->is_constructor,
             .line_num = max_int(site->line, 1),
             .col_num = max_int(site->column, 1),
         };
         bool is_function = frame->code_type == ERROR_CODE_FUNCTION || frame->code_type == ERROR_CODE_CONSTRUCTOR;
         int64_t extra = (int64_t)(code ? code->filename : JS_ATOM_NULL) << ERROR_SITE_SCRIPT_SHIFT
-            | frame->code_type
+            | (is_native ? ERROR_CODE_NONE : frame->code_type)
             | (frame->is_async ? ERROR_SITE_ASYNC : 0)
-            | (frame->has_position ? ERROR_SITE_POSITION : 0)
+            | (frame->has_position && !is_native ? ERROR_SITE_POSITION : 0)
             | (frame->is_host ? ERROR_SITE_HOST : 0)
             | (is_function && !is_strict ? ERROR_SITE_SLOPPY_CALL : 0);
         JSValue call_site = JS_IsException(data.filename) ? JS_EXCEPTION : js_new_callsite(ctx, &data);
@@ -1713,7 +1779,7 @@ static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
         JSAtom name = JS_NewAtom(ctx, error_lazy_names[i]);
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, object, name);
-        if (prs && (name == atom || (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT))
+        if (prs && (name == atom || js_is_made_by_host(pr, prs->flags)))
             made[count++] = name;
         else
             JS_FreeAtom(ctx, name);
@@ -1760,11 +1826,11 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
         return JS_UNDEFINED;
     ErrorWalk walk = error_walk_here(ctx, true);
     if (JS_IsObject(argv[1])) {
-        while (walk.frame && !walk.is_async && !error_same_value(walk.frame->cur_func, argv[1]))
+        while (walk.at.frame && !walk.is_async && !error_same_value(walk.at.function, argv[1]))
             error_walk_next(&walk);
         if (walk.is_async)
-            walk.frame = NULL;
-        if (walk.frame)
+            js_walk_to(&walk.at, NULL);
+        if (walk.at.frame)
             error_walk_next(&walk);
     }
     JSValue holder = error_trace_create(ctx, walk, limit);
@@ -1887,6 +1953,7 @@ void lk_error_install(JSContext *ctx)
     ErrorRuntime *state = error_runtime(ctx->rt);
     JSValueConst constructor = ctx->error_ctor;
     JS_SetHostBacktrace(ctx->rt, error_on_backtrace);
+    ctx->rt->role_of_frame = error_role_of_frame;
     JS_SetInterruptHandler(ctx->rt, error_on_interrupt, state);
     JSValue prepare = JS_NewCFunction(ctx, error_default_prepare, "ErrorPrepareStackTrace", 2);
     if (JS_IsException(prepare))
@@ -2137,7 +2204,7 @@ LkValue JSC__VM__terminationException(JSRuntime *rt)
 }
 
 /// Other threads call this one. A script that asks for its own end does not get to its next statement: with the counters
-/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns. A thread that is blocked in
+/// far below zero, `lk_call_native` looks for an interrupt when the function that asked returns. A thread that is blocked in
 /// `Atomics.wait` reaches no counter, so the engine is told to wake it.
 void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
@@ -2147,7 +2214,7 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
         return;
     struct list_head *element;
     list_for_each(element, &rt->context_list)
-        list_entry(element, JSContext, link)->interrupt_counter = 0;
+        list_entry(element, JSContext, link)->interrupt_counter = JS_INTERRUPT_NOW;
 }
 
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx)
@@ -2648,11 +2715,13 @@ done:
     return result;
 }
 
+/// Made in the context of the realm: a function made in that of a `Bun.ModuleGraph` would keep the graph for good.
 static JSValueConst error_code_prototype(JSContext *ctx, LkErrorCode code)
 {
     ErrorRealm *realm = error_realm(ctx);
     if (!JS_IsUndefined(realm->prototypes[code]))
         return realm->prototypes[code];
+    ctx = lk_context_host(ctx);
     const LkErrorCodeData *data = &lk_error_codes[code];
     JSValue prototype = JS_NewObjectProto(ctx, error_native_prototype(ctx, data->type));
     if (JS_IsException(prototype))
@@ -3858,7 +3927,7 @@ static bool error_is_same_position(const ErrorFrame *a, const ErrorFrame *b)
 
 static bool error_is_same_code(const ErrorFrame *a, const ErrorFrame *b)
 {
-    return JS_GetFunctionBytecode(a->function) == JS_GetFunctionBytecode(b->function);
+    return error_code_of(a->function) == error_code_of(b->function);
 }
 
 /// Whether the frames of a throw go on as those of the error do. The one on top may be somewhere else in its function.
@@ -4206,11 +4275,14 @@ static bool error_is_class(JSValueConst function)
     return code && code->super_allowed && JS_VALUE_GET_OBJ(function)->is_constructor;
 }
 
+__attribute__((weak)) bool lk_is_compiled_text(JSContext *ctx, const JSFunctionBytecode *function);
+
 /// Lines of the function that `frame` is in, from the text that the engine keeps of it. Code outside of a function has no such text,
-/// and that of a class starts before the constructor.
+/// and that of a class starts before the constructor. Of a text that was compiled at run time the stock Bun leaves out the line
+/// directly above, and so does this.
 static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int line, ErrorZigTrace *to)
 {
-    JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
+    JSFunctionBytecode *code = error_code_of(frame->function);
     if (!code || !code->source || line < code->line_num || !to->source_lines_to_collect)
         return;
     if (error_is_class(frame->function))
@@ -4226,6 +4298,7 @@ static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int lin
     size_t end = error_find(&source, "\n", start, source.length);
     if (end == SIZE_MAX)
         end = source.length;
+    bool skips_one = lk_is_compiled_text && lk_is_compiled_text(ctx, code);
     for (uint8_t i = 0; i < to->source_lines_to_collect; i++) {
         if (!start && code->col_num > 1)
             return;
@@ -4237,6 +4310,14 @@ static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int lin
         start = end;
         while (start && code->source[start - 1] != '\n')
             start--;
+        if (skips_one && !i) {
+            if (!start)
+                return;
+            end = start - 1;
+            start = end;
+            while (start && code->source[start - 1] != '\n')
+                start--;
+        }
     }
 }
 
@@ -4284,11 +4365,10 @@ typedef bool ErrorSkipFile(JSContext *ctx, JSAtom file);
 static bool error_caller(JSContext *ctx, ErrorSkipFile *skips, ErrorZigFrame *to)
 {
     *to = error_zig_frame_empty();
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->cur_func);
-        if (!code || !frame->cur_pc || code->line_num <= 0 || (skips && skips(ctx, code->filename)))
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame; js_walk_next(&walk)) {
+        if (!walk.code || !walk.pc || walk.code->line_num <= 0 || (skips && skips(ctx, walk.code->filename)))
             continue;
-        ErrorFrame found = { .function = frame->cur_func, .pc = frame->cur_pc - code->byte_code_buf - 1, .has_position = true };
+        ErrorFrame found = { .function = JS_IsUndefined(walk.function) ? JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, walk.code) : walk.function, .pc = js_walk_position(&walk), .has_position = true };
         error_locate(ctx, &found, to);
         return true;
     }
@@ -4372,7 +4452,7 @@ void ExpectDeferred__location(JSContext *ctx, LkValue call_site, BunString *sour
     const ErrorTrace *called = error_trace_of_call_site(ctx, call_site);
     for (uint32_t i = 0; called && i < called->count; i++) {
         const ErrorFrame *frame = &called->frames[i];
-        if (!frame->has_position || error_is_bun_file(ctx, JS_GetFunctionBytecode(frame->function)->filename))
+        if (!frame->has_position || error_is_bun_file(ctx, error_code_of(frame->function)->filename))
             continue;
         ErrorZigFrame found = error_zig_frame_empty();
         error_locate(ctx, frame, &found);
@@ -4442,8 +4522,9 @@ static bool error_set_async_stack(JSContext *ctx, LkValue error, LkValue promise
     JSObject *object = error_object(lk_decode(error));
     if (JS_VALUE_GET_TAG(object->u.object_data) == JS_TAG_INT || !error_stack_limit(ctx, &limit) || !limit)
         return false;
-    ErrorWalk walk = { .frame = error_awaiting_frame(lk_decode(promise)), .is_async = true };
-    if (!walk.frame)
+    ErrorWalk walk = { .is_async = true };
+    js_walk_to(&walk.at, error_awaiting_frame(lk_decode(promise)));
+    if (!walk.at.frame)
         return false;
     JSValue holder = error_trace_create(ctx, walk, limit);
     if (JS_IsException(holder)) {

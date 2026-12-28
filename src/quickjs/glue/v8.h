@@ -9,6 +9,16 @@
 /// Exported under the C++ name of the interface, which an addon binds to.
 #define V8_EXPORT __attribute__((used, retain, visibility("default")))
 
+#ifdef __APPLE__
+#define _ZN2v85Array3NewENS_5LocalINS_7ContextEEEmSt8functionIFNS_10MaybeLocalINS_5ValueEEEvEE \
+    _ZN2v85Array3NewENS_5LocalINS_7ContextEEEmNSt3__18functionIFNS_10MaybeLocalINS_5ValueEEEvEEE
+#define _ZN2v811CpuProfiler13CollectSampleEPNS_7IsolateESt8optionalImE \
+    _ZN2v811CpuProfiler13CollectSampleEPNS_7IsolateENSt3__18optionalIyEE
+#define _ZN2v86BigInt3NewEPNS_7IsolateEl _ZN2v86BigInt3NewEPNS_7IsolateEx
+#define _ZN2v812HeapProfiler25StartSamplingHeapProfilerEmiNS0_13SamplingFlagsE \
+    _ZN2v812HeapProfiler25StartSamplingHeapProfilerEyiNS0_13SamplingFlagsE
+#endif
+
 /// What V8 calls a tagged value: a small integer in the upper half, or the address of a `V8Cell` plus 1.
 typedef uintptr_t V8Address;
 /// `v8::Local<T>` and `v8::MaybeLocal<T>`, and `this` of a method: the address of a slot, null when it is empty.

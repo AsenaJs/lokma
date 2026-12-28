@@ -1527,7 +1527,7 @@ impl BlobExt for Blob {
             store::Data::Bytes(bytes) => {
                 let name = &bytes.stored_name;
                 if !bun_standalone_graph::Graph::get_ref().is_some_and(|graph| {
-                    graph.compiled_program.is_some() && graph.contains_file(name)
+                    graph.opens_embedded_files() && graph.contains_file(name)
                 }) {
                     return Ok(JSValue::UNDEFINED);
                 }

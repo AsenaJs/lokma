@@ -1,0 +1,489 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -372,16 +372,18 @@
+ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ static int js_make_all_bound(JSContext *ctx, JSObject *f);
+ #define JS_MOST_BOUND_WALKS 3
+ #define JS_MOST_BOUND_ASKED 4
+ #define JS_MOST_RANGES ((1 << 24) - 1)
+ 
+ typedef struct JSWalk JSWalk;
++static void t2_tell(JSRuntime *rt, JSObject *p);
++static void t2_let_go(JSRuntime *rt, JSObject *p);
+ 
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+     const char *rt_info;
+ 
+     int atom_hash_size; /* power of two */
+@@ -395,16 +397,18 @@
+     struct T2Watch *t2_watch;
+     /// How many bytes of machine code belong to second listings. They come back when a function goes, and then those are asked again that got none
+     /// because there was no room.
+     size_t t2_second_bytes;
+     bool t2_has_room_again;
+     /// Runs an operation of a second listing (jit/t2_kinds.h). It is called through this pointer because a direct way from the interpreter through it back to
+     /// JS_Call() changes what the compiler makes of JS_Call(): half as long again, and 25 instructions more for each call of a script from C.
+     bool (*run_kind)(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
++    /// Grows by 8 whenever something changes that a remembered answer rests on.
++    uint64_t t2_changed;
+     int atom_free_index; /* 0 = none */
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+     int class_count;    /* size of class_array */
+     uint32_t prop_hash_seed; // of the property tables of shapes; 31 bits
+     // of strings, Map and Set; used from any context
+     uint64_t hash_key[WYHASH_KEY_WORDS];
+     uint64_t shape_hash_mul[2]; // odd numbers, as secret as hash_key
+@@ -1405,19 +1409,24 @@
+     bool eval_has_exception;
+     JSValue eval_exception;
+     JSValue completion;
+     JSAsyncFunctionData *body;
+     JSValue meta_obj; /* for import.meta */
+     JSValue private_value; /* private value for C modules */
+ };
+ 
++/// Stands before a field that a remembered answer may rest on (jit/t2_looks.h). `tests/writers.ts` makes it `const` and so finds everybody who writes one.
++#ifndef JS_TOLD
++#define JS_TOLD
++#endif
++
+ typedef struct JSProperty {
+     union {
+-        JSValue value;      /* JS_PROP_NORMAL */
++        JS_TOLD JSValue value;      /* JS_PROP_NORMAL */
+         struct {            /* JS_PROP_GETSET */
+             JSObject *getter; /* NULL if undefined */
+             JSObject *setter; /* NULL if undefined */
+         } getset;
+         JSVarRef *var_ref;  /* JS_PROP_VARREF */
+         struct {            /* JS_PROP_AUTOINIT */
+             /* in order to use only 2 pointers, we compress the realm
+                and the init function pointer */
+@@ -1428,18 +1437,18 @@
+     } u;
+ } JSProperty;
+ 
+ #define JS_PROP_INITIAL_SIZE 2
+ #define JS_PROP_INITIAL_HASH_SIZE 4 /* must be a power of two */
+ 
+ typedef struct JSShapeProperty {
+     uint32_t hash_next : 26; /* 0 if last in list */
+-    uint32_t flags : 6;   /* JS_PROP_XXX */
+-    JSAtom atom; /* JS_ATOM_NULL = free property entry */
++    JS_TOLD uint32_t flags : 6;   /* JS_PROP_XXX */
++    JS_TOLD JSAtom atom; /* JS_ATOM_NULL = free property entry */
+ } JSShapeProperty;
+ 
+ // JSShapeProperty.hash_next is the index of a property plus one
+ #define JS_PROP_COUNT_MAX ((1 << 26) - 1)
+ 
+ /// What an empty shape knows about the objects that were born with it, see js_judge_births(): how many births are left until it is asked
+ /// again, how often it was asked, and how many objects have outgrown the room before each of js_rooms.
+ #define JS_ROOMS 5
+@@ -1459,25 +1468,27 @@
+        JSShape.hash is not valid */
+     uint32_t is_hashed : 1;
+     // copy of JSRuntime.prop_hash_seed; a lookup has no runtime at hand
+     uint32_t prop_hash_seed : 31;
+     uint32_t hash; /* current hash value */
+     uint32_t prop_hash_mask;
+     int prop_size; /* allocated properties */
+     int prop_count; /* include deleted properties */
+-    uint32_t deleted_prop_count : 26;
++    uint32_t deleted_prop_count : 25;
++    /// A remembered answer rests on the only object that has this shape, so whoever changes that object tells it (js_tell_change).
++    uint32_t is_watched : 1;
+     /// The number of properties that the objects of this shape were born with room for, 0 if nobody asked for more than usual.
+     uint32_t room : 4;
+     /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
+     uint32_t answers_names : 1;
+     /// Some property is or was something else than a value: a getter, a captured variable, a value that is made when it is first read. Never taken back.
+     uint32_t has_other_kinds : 1;
+     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
+-    JSObject *proto;
++    JSObject *JS_TOLD proto;
+     JSShape *next_shape;
+     /// An empty shape has no way back, its births are counted there.
+     union {
+         JSShape *prev_shape;
+         JSBirths births;
+     };
+     uint32_t hash_table[]; /* prop_hash_mask + 1 elements, then prop[prop_size] */
+ };
+@@ -1510,17 +1521,17 @@
+     /// The `u.func.var_refs` of a function stand behind its properties and are no block of their own.
+     uint8_t var_refs_inside : 1;
+     /// Some property may wait for this function to be bound (JS_AUTOINIT_ID_BOUND).
+     uint8_t is_bound_late : 1;
+     /// The names in a row for which the shape was copied because others share it, up to JS_COPIES_IN_A_ROW. A name that is found sets it back.
+     uint8_t shape_copies : 4;
+     uint16_t class_id; /* see JS_CLASS_x */
+     /* byte offsets: 16/24 */
+-    JSShape *shape; /* prototype and property names + flag */
++    JSShape *JS_TOLD shape; /* prototype and property names + flag */
+     JSProperty *prop; /* array of properties */
+     /* byte offsets: 24/40 */
+     JSWeakRefRecord *first_weak_ref;
+     /* byte offsets: 28/48 */
+     union {
+         void *opaque;
+         struct JSBoundFunction *bound_function; /* JS_CLASS_BOUND_FUNCTION */
+         struct JSCFunctionDataRecord *c_function_data_record; /* JS_CLASS_C_FUNCTION_DATA */
+@@ -3793,16 +3804,39 @@
+ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
+ {
+     JSValue old_val;
+     old_val = *pval;
+     *pval = new_val;
+     JS_FreeValue(ctx, old_val);
+ }
+ 
++/// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
++static inline void js_tell_change(JSRuntime *rt, JSObject *p)
++{
++    if (unlikely(p->shape->is_watched))
++        t2_tell(rt, p);
++}
++
++/// The way for everybody who writes a value that an object has already. Who goes another way is in `tests/writers.tsv`, with the reason.
++static inline void js_write_value(JSContext *ctx, JSObject *p, JSProperty *pr, JSValue value)
++{
++    js_tell_change(ctx->rt, p);
++    set_value(ctx, (JSValue *)&pr->u.value, value);
++}
++
++/// The layout of an object for somebody who holds it, to see whether it changes, or makes other objects with it. A watched one belongs to its
++/// object alone, so the object is not watched any more.
++static inline JSShape *js_shape_to_share(JSRuntime *rt, JSObject *p)
++{
++    if (unlikely(p->shape->is_watched))
++        t2_let_go(rt, p);
++    return p->shape;
++}
++
+ void JS_SetClassProto(JSContext *ctx, JSClassID class_id, JSValue obj)
+ {
+     assert(class_id < ctx->rt->class_count);
+     set_value(ctx, &ctx->class_proto[class_id], obj);
+ }
+ 
+ JSValue JS_GetClassProto(JSContext *ctx, JSClassID class_id)
+ {
+@@ -6733,16 +6767,17 @@
+     rt->shape_hash_size = new_shape_hash_size;
+     rt->shape_hash = new_shape_hash;
+     return 0;
+ }
+ 
+ static void js_shape_hash_link(JSRuntime *rt, JSShape *sh)
+ {
+     uint32_t h;
++    assert(!sh->is_watched);
+     h = get_shape_hash(sh->hash, rt->shape_hash_bits);
+     sh->shape_hash_next = rt->shape_hash[h];
+     rt->shape_hash[h] = sh;
+     rt->shape_hash_count++;
+ }
+ 
+ static void js_shape_hash_unlink(JSRuntime *rt, JSShape *sh)
+ {
+@@ -6838,16 +6873,17 @@
+     sh->prop_hash_mask = hash_size - 1;
+     memset(prop_hash_end(sh) - hash_size, 0, sizeof(prop_hash_end(sh)[0]) *
+            hash_size);
+     sh->prop_size = prop_size;
+     sh->prop_count = 0;
+     sh->deleted_prop_count = 0;
+     sh->room = 0;
+     sh->answers_names = 0;
++    sh->is_watched = 0;
+     sh->has_other_kinds = 0;
+     sh->is_hashed = false;
+     sh->prop_hash_seed = rt->prop_hash_seed;
+     sh->next_shape = NULL;
+     sh->prev_shape = NULL;
+     return sh;
+ }
+ 
+@@ -7360,17 +7396,17 @@
+ /// anything else asks for memory.
+ static inline __attribute__((always_inline)) JSObject *js_birth(JSContext *ctx, JSShape *sh, JSObject head, size_t extra)
+ {
+     const size_t at = sizeof(JSGCObjectHeader);
+     size_t size = JS_PROPS_AT + sizeof(JSProperty) * ((uint32_t)sh->prop_size & 15) + extra;
+     uint32_t word;
+     JSObject *p;
+ 
+-    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX);
++    assert(sh->prop_size <= JS_PROPS_INSIDE_MAX && !sh->is_watched);
+     JS_REF_COUNT_INC(sh);
+     js_trigger_gc(ctx->rt, size);
+     p = js_malloc(ctx, size);
+     if (unlikely(!p)) {
+         js_free_shape(ctx->rt, sh);
+         return NULL;
+     }
+     memcpy(&word, (uint8_t *)&head + at, sizeof(word));
+@@ -7387,16 +7423,17 @@
+    of elements depends on the shape. */
+ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
+                                      JSProperty *props)
+ {
+     JSObject *p;
+     uint32_t prop_size = sh->prop_size;
+     int i;
+ 
++    assert(!sh->is_watched);
+     js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
+     if (likely(prop_size <= JS_PROPS_INSIDE_MAX)) {
+         p = js_malloc(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
+         if (unlikely(!p))
+             goto fail;
+         p->prop = js_props_inside(p);
+     } else {
+         p = js_malloc(ctx, sizeof(JSObject));
+@@ -11514,16 +11551,17 @@
+         JS_FreeValue(ctx, obj);
+         return ret;
+     }
+     func = js_autoinit_func_table[js_autoinit_get_id(pr)];
+     /* 'func' shall not modify the object properties 'pr' */
+     val = func(realm, p, prop, pr->u.init.opaque);
+     if (JS_IsException(val))
+         return -1;
++    prs = &get_shape_prop(p->shape)[idx];
+     js_autoinit_free(ctx->rt, pr);
+     prs->flags &= ~JS_PROP_TMASK;
+     pr->u.value = val;
+     return 0;
+ }
+ 
+ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+                                       JSAtom prop, JSValueConst this_obj,
+@@ -11802,17 +11840,17 @@
+     p = JS_VALUE_GET_OBJ(obj);
+     prs = find_own_property(&pr, p, prop);
+     if (!prs) {
+         JS_ThrowTypeErrorPrivateNotFound(ctx, prop);
+     fail:
+         JS_FreeValue(ctx, val);
+         return -1;
+     }
+-    set_value(ctx, &pr->u.value, val);
++    js_write_value(ctx, p, pr, val);
+     return 0;
+ }
+ 
+ /* add a private brand field to 'home_obj' if not already present and
+    if obj is != null add a private brand to it */
+ static int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj)
+ {
+     JSObject *p, *p1;
+@@ -12629,16 +12667,17 @@
+         js_check_std_array_iterator(ctx, p, prop);
+         /* track addition of small integer properties to
+            Array.prototype and Object.prototype */
+         if (unlikely(__JS_AtomIsTaggedInt(prop)))
+             js_lose_std_array_prototype(rt, p);
+     }
+     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
+         t2_forget(rt, true);
++    js_tell_change(rt, p);
+     sh = p->shape;
+     if (sh->is_hashed) {
+         JSShapeProperty *last;
+         /* try to find an existing shape */
+         new_sh = sh->next_shape;
+         if (likely(new_sh != NULL) && (last = &get_shape_prop(new_sh)[sh->prop_count],
+                                        last->atom == prop && last->flags == prop_flags)) {
+         } else {
+@@ -13145,17 +13184,17 @@
+ retry:
+     prs = find_own_property(&pr, p1, prop);
+     if (prs) {
+         if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
+                                   JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
+             /* fast case */
+             if (unlikely(p1->is_prototype))
+                 js_check_std_array_iterator(ctx, p1, prop);
+-            set_value(ctx, &pr->u.value, val);
++            js_write_value(ctx, p1, pr, val);
+             return true;
+         } else if (prs->flags & JS_PROP_LENGTH) {
+             assert(p->class_id == JS_CLASS_ARRAY);
+             assert(prop == JS_ATOM_length);
+             if (!(prs->flags & JS_PROP_WRITABLE)) {
+                 JS_FreeValue(ctx, val);
+                 return JS_ThrowTypeErrorOrFalse(ctx, flags, "Array length is not writable");
+             }
+@@ -13792,16 +13831,17 @@
+ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
+                                    JSShapeProperty **pprs)
+ {
+     JSShape *sh;
+     uint32_t idx = 0;    /* prevent warning */
+ 
+     if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
+         t2_forget(ctx->rt, true);
++    js_tell_change(ctx->rt, p);
+     sh = p->shape;
+     if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
+         if (JS_REF_COUNT(sh) != 1) {
+             if (pprs)
+                 idx = *pprs - get_shape_prop(sh);
+             /* clone the shape (the resulting one is no longer hashed) */
+             sh = js_clone_shape(ctx, sh);
+             if (!sh)
+@@ -14042,18 +14082,17 @@
+                                                      prs->flags & ~JS_PROP_WRITABLE))
+                             return -1;
+                     }
+                     return res;
+                 } else {
+                     if (flags & JS_PROP_HAS_VALUE) {
+                         if (unlikely(p->is_prototype) && !js_same_value(ctx, pr->u.value, val))
+                             js_check_std_array_iterator(ctx, p, prop);
+-                        JS_FreeValue(ctx, pr->u.value);
+-                        pr->u.value = js_dup(val);
++                        js_write_value(ctx, p, pr, js_dup(val));
+                     }
+                     if (flags & JS_PROP_HAS_WRITABLE) {
+                         if (js_update_property_flags(ctx, p, &prs,
+                                                      (prs->flags & ~JS_PROP_WRITABLE) |
+                                                      (flags & JS_PROP_WRITABLE)))
+                             return -1;
+                     }
+                 }
+@@ -14595,27 +14634,27 @@
+                 JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
+                 return -1;
+             }
+             if (unlikely(!(prs->flags & JS_PROP_WRITABLE))) {
+                 JS_FreeValue(ctx, val);
+                 return JS_ThrowTypeErrorReadOnly(ctx, JS_PROP_THROW, prop);
+             }
+         }
+-        set_value(ctx, &pr->u.value, val);
++        js_write_value(ctx, p, pr, val);
+         return 0;
+     }
+ 
+     p = JS_VALUE_GET_OBJ(ctx->global_obj);
+     prs = find_own_property(&pr, p, prop);
+     if (prs) {
+         if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
+                                   JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
+             /* fast path */
+-            set_value(ctx, &pr->u.value, val);
++            js_write_value(ctx, p, pr, val);
+             return 0;
+         }
+     }
+     /* slow path */
+     ret = JS_HasProperty(ctx, ctx->global_obj, prop);
+     if (ret < 0) {
+         JS_FreeValue(ctx, val);
+         return -1;
+@@ -20469,17 +20508,17 @@
+ static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueConst value)
+ {
+     JSProperty *pr;
+     JSShapeProperty *prs = find_own_property(&pr, t, atom);
+ 
+     if (prs) {
+         if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
+             return 1;
+-        set_value(ctx, &pr->u.value, js_dup(value));
++        js_write_value(ctx, t, pr, js_dup(value));
+         return 0;
+     }
+     if (js_chain_knows(t->shape->proto, atom))
+         return 1;
+     pr = add_property(ctx, t, atom, JS_PROP_C_W_E);
+     if (unlikely(!pr))
+         return -1;
+     pr->u.value = js_dup(value);
+@@ -20490,17 +20529,17 @@
+ /// takes that. Whoever has read `p->shape` before has to read it again.
+ static void js_shape_comes_back(JSRuntime *rt, JSObject *p)
+ {
+     JSShape *sh = p->shape, *other;
+     const JSShapeProperty *mine = get_shape_prop(sh);
+     uint32_t h = shape_initial_hash(sh->proto);
+     int i;
+ 
+-    assert(!sh->is_hashed && sh->deleted_prop_count == 0);
++    assert(!sh->is_hashed && !sh->is_watched && sh->deleted_prop_count == 0);
+     for (i = 0; i < sh->prop_count; i++)
+         h = shape_hash(rt, h, mine[i].atom, mine[i].flags);
+     for (other = rt->shape_hash[get_shape_hash(h, rt->shape_hash_bits)]; other; other = other->shape_hash_next) {
+         const JSShapeProperty *theirs = get_shape_prop(other);
+         if (other->hash != h || other->proto != sh->proto || other->answers_names != sh->answers_names || other->room != sh->room
+             || other->prop_size != sh->prop_size || other->prop_count != sh->prop_count)
+             continue;
+         for (i = 0; i < sh->prop_count && theirs[i].atom == mine[i].atom && theirs[i].flags == mine[i].flags; i++)
+@@ -20553,19 +20592,19 @@
+         JSObject *t = JS_VALUE_GET_OBJ(target);
+         if (likely(t != p && t->class_id == JS_CLASS_OBJECT &&
+                    !t->is_exotic && t->extensible && !t->is_prototype)) {
+             JSShape *sh = p->shape;
+             uint32_t count = sh->prop_count;
+             JSShapeProperty *prs = get_shape_prop(sh);
+             JSRuntime *rt = ctx->rt;
+             bool plain_order = true;
+-            bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 &&
++            bool exact_cwe = (t->shape->prop_count == 0 && sh->deleted_prop_count == 0 && !t->shape->is_watched &&
+                               t->shape->proto == sh->proto && count > 0 &&
+-                              (sh->is_hashed || (count > JS_SHAPE_PROPERTIES_FOR_EACH)));
++                              (sh->is_hashed || (count > JS_SHAPE_PROPERTIES_FOR_EACH && !sh->is_watched)));
+             for (i = 0; i < count; i++) {
+                 JSAtom atom = prs[i].atom;
+                 if (atom == JS_ATOM_NULL) {
+                     exact_cwe = false;
+                     continue;
+                 }
+                 if (__JS_AtomIsTaggedInt(atom)) {
+                     plain_order = false;
+@@ -21103,16 +21142,18 @@
+ #define T2_IS_BUILT 0
+ #define T2_ROOM 0
+ #define T2_LOOPS_BEFORE 0
+ enum { T2_THROWN = 1 };
+ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_arguments; bool small_frame; } T2Code;
+ static const uint32_t t2_calls_before = 0;
+ static void t2_read_switches(void) {}
+ static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
++static void t2_tell(JSRuntime *rt, JSObject *p) {}
++static void t2_let_go(JSRuntime *rt, JSObject *p) {}
+ static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
+ static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
+ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
+ static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
+ static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
+ static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+ static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
+ static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
+@@ -23129,17 +23170,17 @@
+                     prs = find_own_property(&pr, p, atom);
+                     if (!prs)
+                         goto put_field_slow_path;
+                     if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
+                                               JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
+                         /* fast path */
+                         if (unlikely(p->is_prototype))
+                             js_check_std_array_iterator(ctx, p, atom);
+-                        set_value(ctx, &pr->u.value, sp[-1]);
++                        js_write_value(ctx, p, pr, sp[-1]);
+                     } else {
+                         goto put_field_slow_path;
+                     }
+                     JS_FreeValue(ctx, obj);
+                     sp -= 2;
+                 } else {
+                 put_field_slow_path:
+                     sf->cur_pc = pc;

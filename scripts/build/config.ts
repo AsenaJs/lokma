@@ -889,7 +889,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   // Darwin target on a non-darwin host (Linux CI box building macOS
   // binaries). Same host-clang + --target/-isysroot model as Android/FreeBSD,
   // with ld64.lld doing the Mach-O link. See the cross block further down.
-  const darwinCross = darwin && host.os !== "darwin";
+  const darwinCross = darwin && (host.os !== "darwin" || (partial.engine ?? "quickjs") === "quickjs");
 
   const engine = partial.engine ?? "quickjs";
   if (engine !== "jsc" && engine !== "quickjs") {
@@ -974,7 +974,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   assert(packageManager === "bun" || js.npm !== undefined, "packageManager=npm needs toolchain.npm");
 
   // ─── What build_options.rs is generated from (buildOptionsRs.ts) ───
-  const canary = partial.canary ?? true;
+  const canary = partial.canary ?? engine === "jsc";
   const canaryRevision = canary ? "1" : "0";
   const fuzzilli = partial.fuzzilli ?? false;
   const pkgJsonPath = resolve(cwd, "package.json");
@@ -1205,7 +1205,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   // defaults to dlopen so both APIs share Apple's libsqlite3 (one library,
   // one POSIX-lock inode map — howtocorrupt.html §2.2.1); Linux/Windows
   // link the bundled amalgamation.
-  const staticSqlite = partial.staticSqlite ?? !darwin;
+  const staticSqlite = partial.staticSqlite ?? (!darwin || engine === "quickjs");
 
   // Static libatomic: on by default. Arch/Manjaro don't ship libatomic.a —
   // those users pass --static-libatomic=off. Not auto-detected: the link
@@ -1273,9 +1273,13 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     { hint: "The -hardened WebKit prebuilts are compiled without it, the others with it" },
   );
   if (engine === "quickjs") {
-    assert(linux || freebsd, "engine=quickjs requires os=linux or os=freebsd", {
-      hint: "The stubs for missing functions are found with options of lld for ELF",
+    assert(linux || freebsd || darwin, "engine=quickjs requires os=linux, os=freebsd or os=darwin", {
+      hint: "The stubs for missing functions are found with options of lld for ELF and Mach-O",
     });
+    assert(!darwin || (partial.macosSdk ?? process.env.MACOS_SDK_PATH), "os=darwin needs --macos-sdk or MACOS_SDK_PATH", {
+      hint: "The path of an SDK that is installed, as `xcrun --show-sdk-path` prints it. This build downloads none",
+    });
+    assert(partial.staticSqlite ?? true, "engine=quickjs links SQLite in: it can't be combined with staticSqlite=false");
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
     for (const option of ["jit", "webAssembly", "shadowRealm", "hardened", "fuzzilli"] as const) {
       assert(!(partial[option] ?? false), `engine=quickjs can't be combined with ${option}=true`);
@@ -1465,7 +1469,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
   let osxDeploymentTarget: string | undefined;
   let osxSysroot: string | undefined;
   let osxInstalledSysroot: string | undefined;
-  if (darwin && host.os === "darwin") {
+  if (darwin && !darwinCross) {
     ({ osxDeploymentTarget, osxSysroot: osxInstalledSysroot } = detectMacosSdk(ci));
     osxSysroot = resolveNativeMacosSdkPath({
       installed: osxInstalledSysroot,
@@ -1562,6 +1566,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
       !asan &&
       !valgrind &&
       linksWithLld({ darwin, crossTarget }) &&
+      !(darwin && engine === "quickjs") &&
       host.os !== "windows",
     relr: partial.relr ?? false,
     pgoGenerate,

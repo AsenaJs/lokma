@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::crypto::password_object" });
+export default b.module({ rustPath: "crate::crypto::password_object", removable: "Password" });
 
 /** Which of the costs counts depends on `algorithm`, and the others can be anything. */
 export const PasswordHashOptions = b.dictionary(

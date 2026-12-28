@@ -523,6 +523,14 @@ impl JSBundleCompletionTask {
             }
         }
 
+        if let Some(refusal) = crate::cli::lokma_compile::refusal_to_replace(
+            config,
+            &full_outfile_path,
+            output_files,
+        ) {
+            return refusal;
+        }
+
         // Use the target-specific base path for compile mode, not the user-configured public_path
         let module_prefix = target_base_public_path(compile_options.compile_target.os);
 
@@ -1284,7 +1292,9 @@ impl JSBundleCompletionTask {
         bv2.completion = Some(completion);
         bv2.file_map = file_map;
 
-        bv2.run_from_js_in_new_thread(&entry_points)
+        let result = bv2.run_from_js_in_new_thread(&entry_points);
+        crate::cli::lokma_compile::note_own_files(config, &bv2);
+        result
     }
 }
 

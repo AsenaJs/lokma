@@ -15,7 +15,7 @@ export function icuPackageObject(n: Graph, cfg: Config, flags: string[]): string
     rule: "codegen_bun",
     inputs: [script],
     implicitInputs: [cfg.bun],
-    vars: { cwd: cfg.cwd, desc: "icu_items.bin", args: shJoin(cfg, [script, cfg.codegenDir]) },
+    vars: { cwd: cfg.cwd, desc: "icu_items.bin", args: shJoin(cfg, [script, cfg.codegenDir, ...(cfg.darwin ? ["macho"] : [])]) },
   });
   return cc(n, cfg, assembly, { flags, implicitInputs: [items] });
 }
