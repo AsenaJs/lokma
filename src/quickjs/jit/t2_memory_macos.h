@@ -34,13 +34,17 @@ static uint8_t *t2_memory_close_to(uintptr_t home, size_t size)
 static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, size_t data_size)
 {
     size_t size = code_size + data_size, page = getpagesize();
-    bool searches = t2_may_search_near(size);
+    size_t returns;
+    bool searches = t2_begin_near_search(size, &returns);
     uint8_t *at = searches ? t2_memory_close_to(home, size) : NULL;
+
+    if (at && searches)
+        t2_end_near_search(size, returns, true);
 
     if (!at) {
         at = t2_memory_at(0, size);
         if (at && searches)
-            t2_found_no_near_room(size);
+            t2_end_near_search(size, returns, false);
     }
     if (!at)
         return false;

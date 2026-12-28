@@ -1,15 +1,42 @@
 //! A runtime may move to another thread between calls, and its machine code moves with it: the memory of the code belongs to
 //! the runtime and not to the thread that happens to run it. Every function is translated at its first call here.
 #ifdef __linux__
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <sys/mman.h>
 static int asked_for_memory;
+static bool addresses_are_taken;
+static void (*when_first_refused)(void);
+static void (*when_memory_is_anywhere)(void);
+static void (*before_unmapping)(const void *address);
 static void *counted_mmap(void *address, size_t size, int rights, int flags, int file, off_t offset)
 {
-    if (flags & MAP_FIXED_NOREPLACE)
+    if (flags & MAP_FIXED_NOREPLACE) {
         __atomic_fetch_add(&asked_for_memory, 1, __ATOMIC_RELAXED);
+        if (addresses_are_taken) {
+            void (*then)(void) = when_first_refused;
+            when_first_refused = NULL;
+            if (then)
+                then();
+            errno = EEXIST;
+            return MAP_FAILED;
+        }
+    } else if (!address && when_memory_is_anywhere) {
+        void (*then)(void) = when_memory_is_anywhere;
+        when_memory_is_anywhere = NULL;
+        then();
+    }
     return mmap(address, size, rights, flags, file, offset);
 }
+static int watched_munmap(void *address, size_t size)
+{
+    if (before_unmapping)
+        before_unmapping(address);
+    return munmap(address, size);
+}
 #define mmap counted_mmap
+#define munmap watched_munmap
 #endif
 
 #include "harness.h"
@@ -292,12 +319,15 @@ static void a_function_that_the_limit_refused_is_asked_again(void)
 }
 
 #ifdef __linux__
+static bool lies_near(const uint8_t *code)
+{
+    uintptr_t at = (uintptr_t)code, home = (uintptr_t)t2_gave_back_at;
+    return code && (at < home ? home - at : at - home) < T2_REACH;
+}
+
 static bool is_near(const Guest *guest)
 {
-    if (!guest->rt->t2_region)
-        return false;
-    uintptr_t at = (uintptr_t)guest->rt->t2_region->memory.code, home = (uintptr_t)t2_gave_back_at;
-    return (at < home ? home - at : at - home) < T2_REACH;
+    return guest->rt->t2_region && lies_near(guest->rt->t2_region->memory.code);
 }
 
 /// A runtime with a region of the largest size, and how often the system was asked for memory at an exact address on the way to it.
@@ -326,6 +356,7 @@ static void the_search_for_near_space_is_not_made_again_once_it_is_full(void)
         guests[count] = holds_a_large_region(&asked);
     while (guests[count].rt->t2_region && is_near(&guests[count]) && ++count < MOST - 3);
     CHECK(count < MOST - 3);
+    t2_regions_without_search = 0;
     for (int i = 1; i <= 2; i++) {
         guests[count + i] = holds_a_large_region(&asked);
         CHECK(asked == 0 && !is_near(&guests[count + i]));
@@ -469,6 +500,138 @@ static void without_the_file_one_address_does(void)
 #endif
 }
 
+#ifdef __linux__
+enum { MOST_REGIONS = 100 };
+static T2Region near_ones[MOST_REGIONS];
+static int near_count;
+
+static bool reserves_a_large(T2Region *region)
+{
+    *region = (T2Region){ 0 };
+    return t2_reserve_near(region, (uintptr_t)t2_reserve, SIZE_MAX - 1);
+}
+
+static void forgets_what_searches_have_learnt(void)
+{
+    t2_no_near_room = SIZE_MAX;
+    t2_regions_without_search = 0;
+}
+
+/// Regions until the space near the code is full, none far among them.
+static void fills_the_near_space(void)
+{
+    forgets_what_searches_have_learnt();
+    T2Region region;
+    for (near_count = 0; near_count < MOST_REGIONS && reserves_a_large(&region); near_count++) {
+        if (!lies_near(region.memory.code)) {
+            t2_give_memory(&region);
+            break;
+        }
+        near_ones[near_count] = region;
+    }
+    CHECK(near_count < MOST_REGIONS);
+}
+
+static void gives_back_the_near_ones(void)
+{
+    for (int i = 0; i < near_count; i++)
+        if (near_ones[i].memory.code)
+            t2_give_memory(&near_ones[i]);
+}
+
+static bool the_next_one_is_near(void)
+{
+    T2Region region;
+    bool near = reserves_a_large(&region) && lies_near(region.memory.code);
+    if (region.memory.code)
+        t2_give_memory(&region);
+    return near;
+}
+
+static const void *going;
+
+static void asks_while_a_region_goes(const void *address)
+{
+    if (address != going)
+        return;
+    before_unmapping = NULL;
+    T2Region other;
+    if (reserves_a_large(&other))
+        t2_give_memory(&other);
+}
+
+static void a_search_between_the_report_and_the_unmapping(void)
+{
+    fills_the_near_space();
+    if (!near_count)
+        return;
+    forgets_what_searches_have_learnt();
+    T2Region far;
+    CHECK(reserves_a_large(&far) && !lies_near(far.memory.code));
+    going = near_ones[0].memory.code;
+    before_unmapping = asks_while_a_region_goes;
+    t2_give_memory(&near_ones[0]);
+    CHECK(!before_unmapping && the_next_one_is_near());
+    t2_give_memory(&far);
+    gives_back_the_near_ones();
+}
+
+static void all_near_ones_go_during_a_search(void)
+{
+    fills_the_near_space();
+    if (!near_count)
+        return;
+    forgets_what_searches_have_learnt();
+    addresses_are_taken = true;
+    when_first_refused = gives_back_the_near_ones;
+    T2Region far;
+    CHECK(reserves_a_large(&far) && !lies_near(far.memory.code));
+    addresses_are_taken = false;
+    CHECK(the_next_one_is_near());
+    t2_give_memory(&far);
+}
+
+static void mappings_of_others_fill_the_near_space_and_go(void)
+{
+    forgets_what_searches_have_learnt();
+    if (!the_next_one_is_near())
+        return;
+    addresses_are_taken = true;
+    T2Region far;
+    CHECK(reserves_a_large(&far) && !lies_near(far.memory.code));
+    t2_give_memory(&far);
+    addresses_are_taken = false;
+    bool found = false;
+    for (int i = 0; i < 2 * T2_SEARCHES_AGAIN && !found; i++)
+        found = the_next_one_is_near();
+    CHECK(found);
+}
+
+static void another_search_has_found_room(void) { t2_no_near_room = SIZE_MAX; }
+
+static void a_skipped_search_says_nothing(void)
+{
+    forgets_what_searches_have_learnt();
+    t2_no_near_room = 1;
+    when_memory_is_anywhere = another_search_has_found_room;
+    T2Region region;
+    CHECK(reserves_a_large(&region));
+    CHECK(!when_memory_is_anywhere && t2_no_near_room == SIZE_MAX);
+    t2_give_memory(&region);
+}
+#endif
+
+static void what_searches_have_learnt_does_not_stick(void)
+{
+#ifdef __linux__
+    a_search_between_the_report_and_the_unmapping();
+    all_near_ones_go_during_a_search();
+    mappings_of_others_fill_the_near_space_and_go();
+    a_skipped_search_says_nothing();
+    forgets_what_searches_have_learnt();
+#endif
+}
+
 RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other },
           { "a host says how much code a runtime holds", a_host_says_how_much_code_a_runtime_holds },
@@ -477,4 +640,5 @@ RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full },
           { "the code has an address to run and another to write", the_code_has_an_address_to_run_and_another_to_write },
           { "a child of fork goes on with code of its own", a_child_of_fork_goes_on_with_code_of_its_own },
-          { "without the file one address does", without_the_file_one_address_does })
+          { "without the file one address does", without_the_file_one_address_does },
+          { "what searches have learnt does not stick", what_searches_have_learnt_does_not_stick })

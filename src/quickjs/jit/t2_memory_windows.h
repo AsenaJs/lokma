@@ -56,12 +56,15 @@ static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, si
 
     GetSystemInfo(&system);
     size = code_size + data_size + system.dwAllocationGranularity;
-    bool searches = t2_may_search_near(size);
+    size_t returns;
+    bool searches = t2_begin_near_search(size, &returns);
     at = searches ? t2_memory_close_to(home, size) : NULL;
+    if (at && searches)
+        t2_end_near_search(size, returns, true);
     if (!at) {
         at = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
         if (at && searches)
-            t2_found_no_near_room(size);
+            t2_end_near_search(size, returns, false);
     }
     if (!at)
         return false;
