@@ -38,6 +38,31 @@ void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssembly
     bytes->buffer = JS_NewArrayBufferCopy(bytes->ctx, slice.data, slice.length);
 }
 
+/// Makes the `WebAssembly` of the realm of `ctx` through its global, before the engine is asked for an object of it:
+/// the engine knows only a lazy property of its own, and would make a second `WebAssembly` beside the one that the script
+/// then reads. Where a script has put something else there, the engine makes one as it needs it.
+static int web_assembly_load(JSContext *ctx)
+{
+    if (ctx->has_wasm)
+        return 0;
+    JSAtom name = JS_NewAtom(ctx, "WebAssembly");
+    if (name == JS_ATOM_NULL)
+        return -1;
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctx->global_obj), name);
+    bool waits = shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT;
+    JSValue namespace = waits ? JS_GetProperty(ctx, ctx->global_obj, name) : JS_UNDEFINED;
+    JS_FreeAtom(ctx, name);
+    bool failed = JS_IsException(namespace);
+    JS_FreeValue(ctx, namespace);
+    return failed ? -1 : js_load_wasm(ctx);
+}
+
+static JSValue web_assembly_receive(JSContext *ctx, JSWasmModule *module)
+{
+    return web_assembly_load(ctx) ? JS_EXCEPTION : JS_NewWasmModule(ctx, module);
+}
+
 /// The module of a `WebAssembly.Module` leaves its realm with these. They are set when a realm makes its `WebAssembly`,
 /// and whoever has no module to share never calls them: that keeps the engine's code out of a program without one. The
 /// pointer is volatile, so that the compiler does not turn a call through it into one of the only table there is.
@@ -47,7 +72,7 @@ typedef struct WebAssemblySharing {
     void (*release)(JSWasmModule *module);
 } WebAssemblySharing;
 
-static const WebAssemblySharing web_assembly_sharing = { JS_ShareWasmModule, JS_NewWasmModule, JS_FreeWasmModule };
+static const WebAssemblySharing web_assembly_sharing = { JS_ShareWasmModule, web_assembly_receive, JS_FreeWasmModule };
 static const WebAssemblySharing *volatile web_assembly_shares;
 
 bool Lokma__isWasmModule(LkValue value)
@@ -71,6 +96,7 @@ JSWasmModule *Lokma__shareWasmModule(LkValue value)
 LkValue Lokma__receiveWasmModule(JSContext *ctx, JSWasmModule *module)
 {
     const WebAssemblySharing *sharing = web_assembly_shares;
+    ctx = lk_context_host(ctx);
     JSValue object = sharing->receive(ctx, module);
     return JS_IsException(object) ? LK_EMPTY : lk_own(ctx, object);
 }
@@ -320,7 +346,7 @@ LkValue lk_web_assembly_create(JSContext *ctx)
 {
     web_assembly_shares = &web_assembly_sharing;
 #ifdef LOKMA_WASM_HOSTED
-    ctx->rt->load_wasm = js_load_wasm;
+    ctx->rt->load_wasm = web_assembly_load;
 #endif
     JSValue namespace = wasm_make_namespace(ctx);
     if (!JS_IsException(namespace)
@@ -378,9 +404,9 @@ static bool web_assembly_refuses_names(JSContext *ctx, JSValueConst module, int 
 /// `CompileError` names the file.
 LkValue Bun__createWebAssemblyModuleFromBytes(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *path)
 {
-#ifdef LOKMA_WASM_HOSTED
-    ctx->rt->load_wasm = js_load_wasm;
-#endif
+    ctx = lk_context_host(ctx);
+    if (web_assembly_load(ctx))
+        return LK_EMPTY;
     JSValue module = JS_CompileWasmModule2(ctx, bytes, length, "wasm:js/string-constants");
     if (JS_IsException(module)) {
         JSValue error = JS_GetException(ctx);

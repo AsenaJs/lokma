@@ -137,6 +137,37 @@ static void modules_that_leave_their_realm(void)
     Lokma__releaseWasmModule(shared);
 }
 
+/// A lazy global like the one that `glue/vm.c` defines.
+static int materialize_web_assembly(JSContext *context, JSValueConst global, JSAtom name)
+{
+    LkValue namespace = lk_web_assembly_create(context);
+    return namespace == LK_EMPTY || JS_DefinePropertyValue(context, global, name, lk_dup(namespace), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0 ? -1 : 0;
+}
+
+/// The host asks for a module in a realm that has not read `WebAssembly` yet: it gets one of the `WebAssembly` that
+/// the script reads afterwards.
+static void a_module_before_its_global(void)
+{
+    install();
+    JSContext *fresh = lk_context_create(rt, NULL);
+    JSValue global = JS_GetGlobalObject(fresh);
+    JSAtom name = JS_NewAtom(fresh, "WebAssembly");
+    CHECK(JS_DeleteProperty(fresh, global, name, 0) == 1);
+    CHECK(JS_DefineAutoInitProperty(fresh, global, name, JS_AUTOINIT_ID_HOST, (void *)materialize_web_assembly, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0);
+    BunString path = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const uint8_t *)"/app/a.wasm", 11 } };
+    static const uint8_t empty[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
+    LkValue module = Bun__createWebAssemblyModuleFromBytes(fresh, empty, sizeof(empty), &path);
+    CHECK(module != LK_EMPTY);
+    JS_SetPropertyStr(fresh, global, "made", lk_dup(module));
+    static const char source[] = "made instanceof WebAssembly.Module";
+    JSValue same = JS_Eval(fresh, source, sizeof(source) - 1, "fresh.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsBool(same) && JS_ToBool(fresh, same));
+    JS_FreeValue(fresh, same);
+    JS_FreeAtom(fresh, name);
+    JS_FreeValue(fresh, global);
+    lk_context_destroy(fresh);
+}
+
 static void a_realm_without_code(void)
 {
     install();
@@ -163,4 +194,5 @@ RUN_TESTS({ "the object", the_object },
     { "the module of import source", module_sources },
     { "the memory of a buffer", memory_of_buffers },
     { "a module that leaves its realm", modules_that_leave_their_realm },
-    { "a realm that may not make code", a_realm_without_code })
+    { "a realm that may not make code", a_realm_without_code },
+    { "a module before its global", a_module_before_its_global })

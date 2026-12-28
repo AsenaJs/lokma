@@ -10,6 +10,7 @@ module.c	module_fill_reexports	number	1
 module.c	module_lazy_namespace	leaves	1
 property.c	property_direct	makes	1
 test_runner.c	test_runner_peek_own	makes	1
+webassembly.c	web_assembly_load	makes	1	
 value.c	value_own_data	makes	1
 bindgen.c	bindgen_copy_own_properties	trusts	1	a template of the bindings, getters only
 builtins.c	builtins_arrayPush	trusts	2	the length of a list
