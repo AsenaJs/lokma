@@ -139,6 +139,7 @@ static void strings_as_constants(void)
     give("compiled", lk_peek(module));
     JS_FreeValue(ctx, module);
     CHECK(holds("new WebAssembly.Instance(compiled, {}).exports.s.value === 'hi' && WebAssembly.Module.imports(compiled).length === 0"));
+    bytes = JS_GetUint8Array(ctx, &size, lk_decode(js("bytes")));
     module = JS_CompileWasmModule2(ctx, bytes, size, NULL);
     give("compiled", lk_peek(module));
     JS_FreeValue(ctx, module);

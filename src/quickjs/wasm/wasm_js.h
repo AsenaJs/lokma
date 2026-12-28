@@ -583,6 +583,7 @@ typedef struct WasmOptions {
     /// The functions on strings are asked for. We do not have them, so they are imports like others, but their types are checked.
     bool wants_strings;
     bool has_twice;
+    bool has_others;
 } WasmOptions;
 
 static void wasm_free_options(JSContext *ctx, WasmOptions *options)
@@ -591,37 +592,33 @@ static void wasm_free_options(JSContext *ctx, WasmOptions *options)
         JS_FreeCStringRT(ctx->rt, options->constants);
 }
 
-/// Reads the list `builtins`. What is no object asks for nothing, as in the stock `bun`.
-static int wasm_read_builtins(JSContext *ctx, JSValueConst value, WasmOptions *options)
+/// One name of the list `builtins`. Sets that nobody here knows are no mistake. What is no string is one, but only at the end of the list, as in the
+/// stock `bun`.
+static int wasm_read_builtin(JSContext *ctx, JSValue value, void *opaque)
 {
-    JSValue values[16];
-    int64_t count;
-    int status = 0;
+    WasmOptions *options = opaque;
+    const char *name;
+    size_t size;
 
-    if (!JS_IsObject(value))
+    if (!JS_IsString(value)) {
+        JS_FreeValue(ctx, value);
+        options->has_others = true;
         return 0;
-    count = wasm_read_list(ctx, value, values, countof(values));
-    if (count < 0)
-        status = -1;
-    for (int i = 0; i < countof(values); i++) {
-        if (!status && i < count) {
-            const char *name = JS_IsString(values[i]) ? JS_ToCString(ctx, values[i]) : NULL;
-            if (!name) {
-                status = -1;
-                if (!JS_HasException(ctx))
-                    JS_ThrowTypeError(ctx, "builtins list option values must be strings");
-            } else if (!strcmp(name, "js-string")) {
-                options->has_twice |= options->wants_strings;
-                options->wants_strings = true;
-            }
-            JS_FreeCString(ctx, name);
-        }
-        JS_FreeValue(ctx, values[i]);
     }
-    return status;
+    name = JS_ToCStringLen(ctx, &size, value);
+    JS_FreeValue(ctx, value);
+    if (!name)
+        return -1;
+    if (size == 9 && !memcmp(name, "js-string", 9)) {
+        options->has_twice |= options->wants_strings;
+        options->wants_strings = true;
+    }
+    JS_FreeCString(ctx, name);
+    return 0;
 }
 
-/// Reads the options of `function`, which are its argument number `place`.
+/// Reads the options of `function`, which are its argument number `place`. A list `builtins` that is no object asks for nothing, as in the stock
+/// `bun`.
 static int wasm_read_options(JSContext *ctx, JSValueConst value, const char *place, const char *function, WasmOptions *options)
 {
     char text[100];
@@ -649,7 +646,11 @@ static int wasm_read_options(JSContext *ctx, JSValueConst value, const char *pla
             return -1;
     }
     builtins = JS_GetPropertyStr(ctx, value, "builtins");
-    status = JS_IsException(builtins) ? -1 : wasm_read_builtins(ctx, builtins, options);
+    status = JS_IsException(builtins) ? -1 : JS_IsObject(builtins) ? wasm_iterate(ctx, builtins, wasm_read_builtin, options) : 0;
+    if (!status && options->has_others) {
+        JS_ThrowTypeError(ctx, "builtins list option values must be strings");
+        status = -1;
+    }
     JS_FreeValue(ctx, builtins);
     if (status)
         wasm_free_options(ctx, options);

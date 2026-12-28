@@ -168,6 +168,11 @@ options builtins none true
 options builtins a set true
 options builtins an object ! TypeError: Type error false
 options both true
+many builtins true
+many builtins and a number ! TypeError: builtins list option values must be strings false
+many builtins and one twice false
+two sets with one beginning true
+builtins are looked at one by one [next,next,Error]
 options are read in order [constants,builtins]
 options that throw ! Error: x false
 options of a module ! TypeError: second argument to WebAssembly.Module must be undefined or an Object false

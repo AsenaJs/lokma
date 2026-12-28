@@ -275,6 +275,33 @@
     })) {
       t("options " + name, () => W.validate(imported(E), options));
     }
+    const many = Array.from({ length: 40 }, (_, i) => "set " + i);
+    t("many builtins", () => W.validate(imported(E), { builtins: [...many, "js-string"] }));
+    t("many builtins and a number", () => W.validate(imported(E), { builtins: [...many, 5] }));
+    t("many builtins and one twice", () => W.validate(imported(E), { builtins: ["js-string", ...many, "js-string"] }));
+    t("two sets with one beginning", () => W.validate(imported(E), { builtins: ["js-string\0other", "js-string"] }));
+    t("builtins are looked at one by one", () => {
+      const seen = [];
+      const list = {
+        [Symbol.iterator]: () => ({
+          next() {
+            seen.push("next");
+            if (seen.length > 1) throw new Error("too far");
+            return { value: 1, done: false };
+          },
+          return() {
+            seen.push("return");
+            return {};
+          },
+        }),
+      };
+      try {
+        W.validate(imported(E), { builtins: list });
+      } catch (e) {
+        seen.push(e.name);
+      }
+      return seen;
+    });
     t("options are read in order", () => {
       const asked = [];
       W.validate(imported(E), {

@@ -333,16 +333,15 @@ done:
     return status;
 }
 
-/// Reads everything that a value iterates over, the first `room` things into `values`. Gives how many there were, or -1 with an exception.
-static int64_t wasm_read_list(JSContext *ctx, JSValueConst iterable, JSValue *values, uint32_t room)
-{
-    JSValue method, iterator, next = JS_UNDEFINED;
-    int64_t count = 0;
-    int is_done = false;
+/// Looks at one value of an iteration and takes it over. Not 0 with an exception ends the iteration.
+typedef int WasmVisitor(JSContext *ctx, JSValue value, void *opaque);
 
-    for (uint32_t i = 0; i < room; i++)
-        values[i] = JS_UNDEFINED;
-    method = JS_GetProperty(ctx, iterable, JS_ATOM_Symbol_iterator);
+/// Shows everything that a value iterates over to `visit`, one by one. -1 with an exception, 0 without.
+static int wasm_iterate(JSContext *ctx, JSValueConst iterable, WasmVisitor *visit, void *opaque)
+{
+    JSValue method = JS_GetProperty(ctx, iterable, JS_ATOM_Symbol_iterator), iterator, next;
+    int status = 0, is_done = false;
+
     if (JS_IsException(method))
         return -1;
     if (!JS_IsFunction(ctx, method)) {
@@ -356,23 +355,41 @@ static int64_t wasm_read_list(JSContext *ctx, JSValueConst iterable, JSValue *va
         return -1;
     next = JS_GetProperty(ctx, iterator, JS_ATOM_next);
     if (JS_IsException(next))
-        count = -1;
-    while (count >= 0) {
+        status = -1;
+    while (!status) {
         JSValue value = JS_IteratorNext(ctx, iterator, next, 0, NULL, &is_done);
         if (JS_IsException(value)) {
-            count = -1;
+            status = -1;
         } else if (is_done) {
             JS_FreeValue(ctx, value);
             break;
-        } else if (count++ < room) {
-            values[count - 1] = value;
-        } else {
-            JS_FreeValue(ctx, value);
+        } else if (visit(ctx, value, opaque)) {
+            JS_IteratorClose(ctx, iterator, true);
+            status = -1;
         }
     }
     JS_FreeValue(ctx, next);
     JS_FreeValue(ctx, iterator);
-    return count;
+    return status;
+}
+
+/// The first `room` values of an iteration, and how many there were.
+typedef struct WasmValues {
+    JSValue *values;
+    uint32_t room;
+    int64_t count;
+} WasmValues;
+
+static int wasm_keep_value(JSContext *ctx, JSValue value, void *opaque)
+{
+    WasmValues *kept = opaque;
+
+    if (kept->count < kept->room)
+        kept->values[kept->count] = value;
+    else
+        JS_FreeValue(ctx, value);
+    kept->count++;
+    return 0;
 }
 
 /// Calls a function of JavaScript that `in` has imported. The results go to `caller`, which keeps the instances of functions among them.
@@ -414,10 +431,13 @@ static no_inline int wasm_call_host(WasmInstance *caller, WasmInstance *in, JSVa
         return status;
     }
     JSValue values[type->results];
-    int64_t length = wasm_read_list(ctx, result, values, type->results);
-    int status = length < 0 ? -1 : 0;
+    WasmValues list = { values, type->results, 0 };
+    int status;
+    for (uint32_t i = 0; i < type->results; i++)
+        values[i] = JS_UNDEFINED;
+    status = wasm_iterate(ctx, result, wasm_keep_value, &list);
     JS_FreeValue(ctx, result);
-    if (length >= 0 && length != type->results) {
+    if (!status && list.count != type->results) {
         JS_ThrowTypeError(ctx, "Incorrect number of values returned to Wasm from JS");
         status = -1;
     }
