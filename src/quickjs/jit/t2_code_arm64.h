@@ -6,7 +6,7 @@ enum { T2_HOLE_LOWER, T2_HOLE_UPPER, T2_HOLE_PAGE, T2_HOLE_OFFSET, T2_HOLE_BRANC
 #define T2_REACH (((uintptr_t)1 << 27) - 1)
 #define T2_WAY_SIZE 16
 
-static void t2_put_hole(uint8_t *at, uint8_t kind, uint64_t value)
+static void t2_put_hole(uint8_t *into, uintptr_t at, uint8_t kind, uint64_t value)
 {
     uint32_t bits;
 
@@ -14,14 +14,14 @@ static void t2_put_hole(uint8_t *at, uint8_t kind, uint64_t value)
     case T2_HOLE_LOWER: bits = (value & 0xffff) << 5; break;
     case T2_HOLE_UPPER: bits = (value >> 16 & 0xffff) << 5; break;
     case T2_HOLE_PAGE: {
-        uint64_t pages = (value >> 12) - ((uintptr_t)at >> 12);
+        uint64_t pages = (value >> 12) - (at >> 12);
         bits = (pages & 3) << 29 | (pages >> 2 & 0x7ffff) << 5;
         break;
     }
     case T2_HOLE_OFFSET: bits = (value & 0xfff) << 10; break;
-    default: bits = (value - (uintptr_t)at) >> 2 & 0x3ffffff; break;
+    default: bits = (value - at) >> 2 & 0x3ffffff; break;
     }
-    put_u32(at, get_u32(at) | bits);
+    put_u32(into, get_u32(into) | bits);
 }
 
 /// `ldr x16, #8` and `br x16`, and the address behind them. A call may change x16.

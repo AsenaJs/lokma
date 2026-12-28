@@ -69,6 +69,16 @@ static bool t2_memory_run(const T2Memory *memory, uint8_t *at, size_t size)
     return t2_memory_protect(memory, at, size, PROT_READ | PROT_EXEC);
 }
 
+static bool t2_memory_put(const T2Memory *memory, uint8_t *at, const uint8_t *from, size_t size)
+{
+    if (!t2_memory_write(memory, at, size))
+        return false;
+    memcpy(at, from, size);
+    if (!t2_memory_run(memory, at, size))
+        abort();
+    return true;
+}
+
 static void t2_memory_give_back(T2Memory *memory)
 {
     munmap(memory->code, memory->code_size + memory->data_size);

@@ -5,7 +5,8 @@
 static int asked_for_memory;
 static void *counted_mmap(void *address, size_t size, int rights, int flags, int file, off_t offset)
 {
-    __atomic_fetch_add(&asked_for_memory, 1, __ATOMIC_RELAXED);
+    if (flags & MAP_FIXED_NOREPLACE)
+        __atomic_fetch_add(&asked_for_memory, 1, __ATOMIC_RELAXED);
     return mmap(address, size, rights, flags, file, offset);
 }
 #define mmap counted_mmap
@@ -14,6 +15,12 @@ static void *counted_mmap(void *address, size_t size, int rights, int flags, int
 #include "harness.h"
 
 #include <pthread.h>
+#ifdef __linux__
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#endif
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -293,7 +300,7 @@ static bool is_near(const Guest *guest)
     return (at < home ? home - at : at - home) < T2_REACH;
 }
 
-/// A runtime with a region of the largest size, and how often the system was asked for memory on the way to it.
+/// A runtime with a region of the largest size, and how often the system was asked for memory at an exact address on the way to it.
 static Guest holds_a_large_region(int *asked)
 {
     Guest guest;
@@ -321,7 +328,7 @@ static void the_search_for_near_space_is_not_made_again_once_it_is_full(void)
     CHECK(count < MOST - 3);
     for (int i = 1; i <= 2; i++) {
         guests[count + i] = holds_a_large_region(&asked);
-        CHECK(asked == 1 && !is_near(&guests[count + i]));
+        CHECK(asked == 0 && !is_near(&guests[count + i]));
     }
     if (count > 0) {
         ends(&guests[0]);
@@ -334,9 +341,140 @@ static void the_search_for_near_space_is_not_made_again_once_it_is_full(void)
 #endif
 }
 
+#ifdef __linux__
+/// What /proc/self/smaps says about the mapping that begins at `address`: its rights and its flags.
+static bool mapping_of(const void *address, char rights[8], char flags[256])
+{
+    FILE *maps = fopen("/proc/self/smaps", "r");
+    char line[512];
+    bool there = false, done = false;
+    while (maps && !done && fgets(line, sizeof(line), maps)) {
+        unsigned long from, to;
+        char found[8];
+        if (sscanf(line, "%lx-%lx %7s", &from, &to, found) == 3) {
+            there = from == (uintptr_t)address;
+            if (there)
+                strcpy(rights, found);
+        } else if (there && !strncmp(line, "VmFlags:", 8)) {
+            snprintf(flags, 256, "%s", line + 8);
+            done = true;
+        }
+    }
+    if (maps)
+        fclose(maps);
+    return done;
+}
+
+static int failures_of_a_child(void (*does)(void *), void *argument)
+{
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        int before = failures;
+        does(argument);
+        fflush(stdout);
+        _exit(failures == before ? 0 : 1);
+    }
+    int status = 0;
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
+}
+
+static void goes_on_in_a_child(void *argument)
+{
+    Guest *guest = argument;
+    const T2View *view = guest->rt->t2_region->memory.handle;
+    CHECK(view && !view->written);
+    CHECK(is_true_in(guest, "right(0, 40)"));
+    CHECK(runs(guest, "drop(0, 20); make(40, 40)"));
+    JS_RunGC(guest->rt);
+    CHECK(is_true_in(guest, "right(20, 60)"));
+}
+
+static void forks_once_more(void *argument)
+{
+    goes_on_in_a_child(argument);
+    Guest *guest = argument;
+    CHECK(runs(guest, "drop(20, 20); make(80, 20)"));
+    CHECK(is_true_in(guest, "right(40, 60)"));
+}
+
+static void goes_on_and_forks(void *argument)
+{
+    CHECK(failures_of_a_child(forks_once_more, argument) == 0);
+    goes_on_in_a_child(argument);
+}
+#endif
+
+static void the_code_has_an_address_to_run_and_another_to_write(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    JS_SetJITCodeSize(guest.rt, 1 << 20);
+    CHECK(runs(&guest, "make(0, 4)") && is_true_in(&guest, "right(0, 4)"));
+    const T2Memory *memory = &guest.rt->t2_region->memory;
+    const T2View *view = memory->handle;
+    CHECK(view && view->written && view->code == memory->code && view->used > 0);
+    if (view && view->written) {
+        char rights[8] = "", flags[256] = "";
+        CHECK(mapping_of(memory->code, rights, flags) && !strcmp(rights, "r-xs") && strstr(flags, " dc"));
+        CHECK(mapping_of(view->written, rights, flags) && !strcmp(rights, "rw-s") && strstr(flags, " dc") && strstr(flags, " dd"));
+    }
+    ends(&guest);
+#endif
+}
+
+static void a_child_of_fork_goes_on_with_code_of_its_own(void)
+{
+#ifdef __linux__
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 40)"));
+    CHECK(is_true_in(&guest, "right(0, 40)"));
+    CHECK(failures_of_a_child(goes_on_and_forks, &guest) == 0);
+    const T2View *view = guest.rt->t2_region->memory.handle;
+    CHECK(view && view->written);
+    CHECK(is_true_in(&guest, "right(0, 40)"));
+    CHECK(runs(&guest, "drop(0, 20); make(40, 40)"));
+    CHECK(is_true_in(&guest, "right(20, 60)"));
+    ends(&guest);
+#endif
+}
+
+#ifdef __linux__
+static void has_no_file_for_its_code(void *argument)
+{
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_memfd_create, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog program = { .len = countof(filter), .filter = filter };
+    CHECK(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0);
+    t2_views_refused = false;
+    Guest guest = born();
+    CHECK(runs(&guest, "make(0, 40)") && is_true_in(&guest, "right(0, 40)"));
+    CHECK(guest.rt->t2_region && !guest.rt->t2_region->memory.handle && t2_views_refused);
+    CHECK(runs(&guest, "drop(0, 40); make(40, 40)") && is_true_in(&guest, "right(40, 40)"));
+    ends(&guest);
+}
+#endif
+
+static void without_the_file_one_address_does(void)
+{
+#ifdef __linux__
+    CHECK(failures_of_a_child(has_no_file_for_its_code, NULL) == 0);
+    CHECK(!t2_views_refused);
+#endif
+}
+
 RUN_TESTS({ "the first thread has gone", the_first_thread_has_gone },
           { "two threads hand a runtime to each other", two_threads_hand_a_runtime_to_each_other },
           { "a host says how much code a runtime holds", a_host_says_how_much_code_a_runtime_holds },
           { "a runtime over the limit stays with the interpreter", a_runtime_over_the_limit_stays_with_the_interpreter },
           { "a function that the limit refused is asked again", a_function_that_the_limit_refused_is_asked_again },
-          { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full })
+          { "the search for near space is not made again once it is full", the_search_for_near_space_is_not_made_again_once_it_is_full },
+          { "the code has an address to run and another to write", the_code_has_an_address_to_run_and_another_to_write },
+          { "a child of fork goes on with code of its own", a_child_of_fork_goes_on_with_code_of_its_own },
+          { "without the file one address does", without_the_file_one_address_does })

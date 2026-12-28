@@ -1,6 +1,6 @@
 /// Machine code for a function: the stencils of its operations, one after the other, with the operands filled in. A pointer is
-/// never part of the code: it lies in a list of places beside it. Everything else in the code is a number of 32 bits or a distance, so the
-/// code can lie at any address.
+/// never part of the code: it lies in a list of places beside it. Everything else in the code is a number of 32 bits or a distance. It is put
+/// together in ordinary memory, with the distances of the address where it will run, and copied there once.
 ///
 /// What differs from system to system is behind two interfaces. `t2_target.h` chooses who fills them in, and nothing else in this folder
 /// asks for a system or a processor.
@@ -8,13 +8,15 @@
 /// A system (`t2_memory_*.h`) has the memory:
 ///
 /// - `t2_memory_get` finds memory for code and for data, close to the address `home` if it can, and proves that code may run there.
-/// - `t2_memory_write` makes a range of the code writable, `t2_memory_run` makes it executable and tells the processor that it has changed.
+/// - `t2_memory_put` copies finished code from ordinary memory to where it runs and tells the processor. How that memory is written is its
+///   business, and nobody else has an address to write it. It gives false only if nothing was written; if it has written and cannot make the
+///   code executable again, it ends the process, since the pages may hold code that is running.
 /// - `t2_memory_give_back` ends it.
 ///
 /// A processor (`t2_code_*.h`) knows its instructions:
 ///
 /// - `T2_REACH` is how far a call reaches.
-/// - `t2_put_hole` writes a value into an instruction.
+/// - `t2_put_hole` writes a value into an instruction that will run at another address than the one it is written at.
 /// - `t2_put_way` writes a jump of `T2_WAY_SIZE` bytes that reaches every address.
 
 /// stencils.ts makes sure that everything fits.
@@ -34,7 +36,7 @@ typedef struct T2Stencil {
 
 enum { T2_IS_A, T2_IS_B, T2_IS_D, T2_IS_X, T2_IS_P, T2_IS_NEXT, T2_IS_JUMP, T2_IS_HELPER, T2_IS_CONSTANT, T2_IS_ADDRESS = 16 };
 
-/// `page` is the size of the ranges that `t2_memory_write` and `t2_memory_run` change, `handle` belongs to the system.
+/// `page` is the size of the ranges whose rights change, `handle` belongs to the system.
 typedef struct T2Memory {
     uint8_t *code;
     uint8_t *data;
@@ -45,8 +47,7 @@ typedef struct T2Memory {
 } T2Memory;
 
 static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, size_t data_size);
-static bool t2_memory_write(const T2Memory *memory, uint8_t *at, size_t size);
-static bool t2_memory_run(const T2Memory *memory, uint8_t *at, size_t size);
+static bool t2_memory_put(const T2Memory *memory, uint8_t *at, const uint8_t *from, size_t size);
 static void t2_memory_give_back(T2Memory *memory);
 
 /// What the searches for memory close to a function have learnt, for the whole process: the smallest size for which one has found no room
@@ -211,13 +212,10 @@ static bool t2_reserve_near(T2Region *region, uintptr_t home, size_t room)
     }
     made.has_ways = !t2_reaches_all(&made.memory);
     if (made.has_ways) {
-        if (!t2_memory_write(&made.memory, made.memory.code, size)) {
-            t2_give_memory(&made);
-            return false;
-        }
+        uint8_t ways[T2_WAY_COUNT * T2_WAY_SIZE];
         for (size_t i = 0; i < T2_WAY_COUNT; i++)
-            t2_put_way(made.memory.code + i * T2_WAY_SIZE, t2_function(i));
-        if (!t2_memory_run(&made.memory, made.memory.code, size)) {
+            t2_put_way(ways + i * T2_WAY_SIZE, t2_function(i));
+        if (!t2_memory_put(&made.memory, made.memory.code, ways, size)) {
             t2_give_memory(&made);
             return false;
         }
@@ -320,13 +318,12 @@ static void t2_give_block(T2Region *region, T2Block *block)
     T2Block *behind = t2_block_behind(region, block), *before = t2_block_before(block);
 
 #ifndef NDEBUG
-    enum { TRAP = 0xcc };
+    enum { TRAP = 0xcc, AT_ONCE = 4096 };
+    static const uint8_t traps[AT_ONCE] = { [0 ... AT_ONCE - 1] = TRAP };
     uint8_t *code = region->memory.code + block->code;
-    if (t2_memory_write(&region->memory, code, block->code_size)) {
-        memset(code, TRAP, block->code_size);
-        if (!t2_memory_run(&region->memory, code, block->code_size))
-            abort();
-    }
+    for (size_t done = 0; done < block->code_size; done += AT_ONCE)
+        if (!t2_memory_put(&region->memory, code + done, traps, block->code_size - done < AT_ONCE ? block->code_size - done : AT_ONCE))
+            break;
     memset(block + 1, TRAP, block->data_size - sizeof(T2Block));
 #endif
     if (behind && behind->is_free) {
@@ -411,10 +408,10 @@ static uint64_t t2_callee(const T2Region *region, size_t i)
     return region->has_ways ? (uintptr_t)region->memory.code + i * T2_WAY_SIZE : t2_function(i);
 }
 
-/// Puts the code of one operation at its place: `at` says where it and all those behind and before it begin, from `start` on.
-static void t2_fill(const T2Region *region, uint8_t *start, const uint32_t *at, const T2Stencil *stencil, const uint64_t *word, uint64_t place)
+/// Writes the code of one operation into `made`, which will run at `start`: `at` says where it and all those behind and before it begin.
+static void t2_fill(const T2Region *region, uint8_t *made, const uint8_t *start, const uint32_t *at, const T2Stencil *stencil, const uint64_t *word, uint64_t place)
 {
-    uint8_t *to = start + at[0];
+    uint8_t *to = made + at[0];
 
     memcpy(to, t2_stencil_code + stencil->start, stencil->size);
     for (int i = 0; i < stencil->hole_count; i++) {
@@ -432,7 +429,7 @@ static void t2_fill(const T2Region *region, uint8_t *start, const uint32_t *at, 
         case T2_IS_CONSTANT: value = (uintptr_t)region->memory.data; break;
         default: value = t2_callee(region, hole->what - T2_IS_ADDRESS); break;
         }
-        t2_put_hole(to + hole->at, hole->kind, value + (int64_t)hole->addend);
+        t2_put_hole(to + hole->at, (uintptr_t)(start + at[0] + hole->at), hole->kind, value + (int64_t)hole->addend);
     }
 }
 
@@ -449,14 +446,14 @@ static T2Block *t2_block_for(const T2Builder *t, const uint64_t *words)
 static T2IC *t2_caches_of(T2Block *block) { return (T2IC *)(block + 1); }
 
 /// `words` still have the numbers of the operations, and in jumps the distance in words. The caches are in the block already.
-/// The first and the last page may hold code that is running: if that cannot be made executable again, nothing can go on.
 /// t2_fill() gets a copy of the region: for all the compiler knows a write into the code could change the region behind a pointer, and it would
 /// read it again for every hole.
 static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Block *block)
 {
     T2Region *region = t->ctx->rt->t2_region;
     uint32_t count = t->word_count / T2_WORDS, size = 0, places = 0;
-    uint32_t *at = js_malloc_rt(t->ctx->rt, sizeof(uint32_t) * (count + 1));
+    uint32_t *at = js_malloc_rt(t->ctx->rt, sizeof(uint32_t) * (count + 1) + block->code_size);
+    uint8_t *made = (uint8_t *)(at + count + 1);
     uint64_t *place = (uint64_t *)((char *)t2_caches_of(block) + ((sizeof(T2IC) * t->ic_count + 15) & ~(size_t)15));
     uint8_t *start = region->memory.code + block->code;
 
@@ -469,11 +466,6 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
         places += word[0] == T2O_constant ? 2 : word[3] && !t2_takes_cache(word[0]);
     }
     at[count] = size;
-    if (!t2_memory_write(&region->memory, start, size)) {
-        t->ctx->rt->t2_native_off = true;
-        js_free_rt(t->ctx->rt, at);
-        return false;
-    }
     code->places = place;
     code->place_count = places;
     const T2Region filled = *region;
@@ -490,12 +482,9 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words, T2Blo
             *place = word[3];
             where = (uintptr_t)place++;
         }
-        t2_fill(&filled, start, at + i, t2_stencil_of(word), word, where);
+        t2_fill(&filled, made, start, at + i, t2_stencil_of(word), word, where);
     }
-    if (!t2_memory_run(&region->memory, start, size)) {
-        size_t page = region->memory.page;
-        if (block->code % page || (block != region->last && (block->code + block->code_size) % page))
-            abort();
+    if (!t2_memory_put(&region->memory, start, made, size)) {
         t->ctx->rt->t2_native_off = true;
         js_free_rt(t->ctx->rt, at);
         return false;
