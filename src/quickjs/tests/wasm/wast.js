@@ -6,6 +6,8 @@
  * A claim is checked inside of WebAssembly, by a small module that calls the function with the bits of the arguments and compares the bits of the
  * results: JavaScript would lose those of a NaN and has no vectors at all.
  *
+ * A file may also be one module without the word for it.
+ *
  * Not checked is `assert_malformed` of a module in quotes. That is about the text format, which no engine here reads.
  */
 const { runWast, assemble } = (() => {
@@ -951,7 +953,6 @@ const { runWast, assemble } = (() => {
 
     const FIELDS = ["type", "import", "func", "table", "memory", "global", "export", "start", "elem", "data"];
     const commands = read(source);
-    /** A file may be one module without the word for it. */
     for (const command of FIELDS.includes(commands[0]?.[0]) ? [["module", ...commands]] : commands) {
       const [head] = command;
       if (head === "module") {
