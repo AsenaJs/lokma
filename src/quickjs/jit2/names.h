@@ -111,6 +111,53 @@ static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t ta
     return js_add_slow(ctx, pair + 2) ? JS_EXCEPTION : pair[0];
 }
 
+/// The layouts of compiled literals. A full collection empties every place that knows a layout, and one that no object has at that moment would die: the same
+/// literal would then make objects of another one, and all code that knew the old one would have to be compiled again. The realm holds them and shows them to
+/// the collector. All of them have its `Object.prototype`, so they keep nothing alive that the realm does not. The oldest one makes room.
+enum { J2_KEPT = 512 };
+struct J2Kept {
+    uint32_t count, next;
+    JSShape *shapes[J2_KEPT];
+};
+
+static bool j2_is_kept(const JSContext *ctx, const JSShape *shape)
+{
+    const struct J2Kept *kept = ctx->j2_kept;
+    for (uint32_t i = 0; kept && i < kept->count; i++)
+        if (kept->shapes[i] == shape)
+            return true;
+    return false;
+}
+
+static void j2_keep_layout(JSContext *ctx, JSShape *shape)
+{
+    if (!shape->is_hashed || shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]) || j2_is_kept(ctx, shape) || !t2_may_count(ctx->rt, shape))
+        return;
+    if (!ctx->j2_kept && !(ctx->j2_kept = js_mallocz_rt(ctx->rt, sizeof(struct J2Kept))))
+        return;
+    struct J2Kept *kept = ctx->j2_kept;
+    JSShape *old = kept->shapes[kept->next];
+    kept->shapes[kept->next] = js_dup_shape(shape);
+    kept->next = (kept->next + 1) % J2_KEPT;
+    kept->count = max_uint32(kept->count, kept->next ? kept->next : J2_KEPT);
+    js_free_shape_null(ctx->rt, old);
+}
+
+static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func)
+{
+    for (uint32_t i = 0; ctx->j2_kept && i < ctx->j2_kept->count; i++)
+        mark_func(rt, &ctx->j2_kept->shapes[i]->header);
+}
+
+static void j2_free_kept(JSContext *ctx)
+{
+    struct J2Kept *kept = ctx->j2_kept;
+    ctx->j2_kept = NULL;
+    for (uint32_t i = 0; kept && i < kept->count; i++)
+        js_free_shape(ctx->rt, kept->shapes[i]);
+    js_free_rt(ctx->rt, kept);
+}
+
 static void j2_forget_names(JSRuntime *rt)
 {
     J2Runtime *own = rt->j2;

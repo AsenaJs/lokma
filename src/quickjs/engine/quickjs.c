@@ -391,6 +391,8 @@ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, c
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
 static void t2_close(JSRuntime *rt);
 static void j2_close(JSRuntime *rt);
+static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func);
+static void j2_free_kept(JSContext *ctx);
 /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
 static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
 /// How many addresses the memory of machine code has, which the host can choose until the first region asks.
@@ -866,6 +868,10 @@ struct JSContext {
     bool has_wasm;
     /// The host does not let scripts of this realm make code (JS_SetWasmCodeGeneration).
     bool wasm_is_forbidden;
+#endif
+#ifdef LOKMA_JIT
+    /// The layouts of the literals that the second compiler has compiled (jit2/names.h), NULL before the first one.
+    struct J2Kept *j2_kept;
 #endif
 };
 
@@ -4012,6 +4018,9 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->array_shape)
         mark_func(rt, &ctx->array_shape->header);
+#ifdef LOKMA_JIT
+    j2_mark_kept(rt, ctx, mark_func);
+#endif
 
     if (ctx->object_shape)
         mark_func(rt, &ctx->object_shape->header);
@@ -4115,6 +4124,9 @@ void JS_FreeContext(JSContext *ctx)
     JS_FreeValue(ctx, ctx->function_proto);
 
     js_free_shape_null(ctx->rt, ctx->array_shape);
+#ifdef LOKMA_JIT
+    j2_free_kept(ctx);
+#endif
     js_free_shape_null(ctx->rt, ctx->object_shape);
     js_free_shape_null(ctx->rt, ctx->function_shape);
     js_free_shape_null(ctx->rt, ctx->arguments_shape);
@@ -21413,6 +21425,8 @@ static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
 static void t2_close(JSRuntime *rt) {}
 static void j2_close(JSRuntime *rt) {}
+static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func) {}
+static void j2_free_kept(JSContext *ctx) {}
 static void t2_tell(JSRuntime *rt, JSObject *p) {}
 static void t2_let_go(JSRuntime *rt, JSObject *p) {}
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }

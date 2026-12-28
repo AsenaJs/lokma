@@ -16,7 +16,8 @@ static B2V j2_ctx(J2 *j) { return b2_address(&j->b, j->ctx); }
 static B2V j2_sf(J2 *j) { return b2_emit(&j->b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j->frame_at }); }
 static T2IC *j2_ic(const J2 *j) { return &j->code->ics[J2_P - 1]; }
 
-/// The kinds that the note right behind an operation has seen. 0 if there is no note there, J2_NEVER if nothing has ever come by.
+/// The kinds that the note right behind an operation has seen. 0 if there is no note there or if it stays empty although the operation has had its turn, J2_NEVER if
+/// nothing has ever come by.
 #define J2_NEVER (1u << 10)
 static uint32_t j2_seen_behind(const J2 *j, int slot)
 {
@@ -24,7 +25,19 @@ static uint32_t j2_seen_behind(const J2 *j, int slot)
     if (j->w + 1 >= j->word_count || next[0] != T2O_note || (int32_t)next[1] != slot * (int)sizeof(JSValue))
         return 0;
     uint32_t seen = j->code->notes[next[3] - 1];
-    return seen ? seen : J2_NEVER;
+    return seen ? seen : J2_STEP ? 0 : J2_NEVER;
+}
+
+
+/// This way was never taken. The first JIT takes it, and the note behind the operation learns what comes out.
+static void j2_leave_unseen(J2 *j)
+{
+    const uint32_t exit = j->b.exit_count;
+    j2_leave(j);
+    if (j->b.failed)
+        return;
+    j->b.exits[exit].note = j->word[T2_WORDS + 3];
+    j->b.exits[exit].noted = J2_IS_BEHIND;
 }
 
 /// States and edges.

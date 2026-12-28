@@ -891,7 +891,7 @@ static void j2_get(J2 *j, bool owns)
     const int a = J2_SLOT(J2_A), d = J2_SLOT(J2_D);
     T2IC *ic = j2_ic(j);
     if (j2_seen_behind(j, d) == J2_NEVER) {
-        j2_leave(j);
+        j2_leave_unseen(j);
         return;
     }
     int kind = j2_kind_of(j, a);
@@ -979,7 +979,7 @@ static void j2_length(J2 *j)
     const int a = J2_SLOT(J2_A), d = J2_SLOT(J2_D);
     const bool owns = J2_X & T2_X_OWNS_A;
     if (j2_seen_behind(j, d) == J2_NEVER) {
-        j2_leave(j);
+        j2_leave_unseen(j);
         return;
     }
     const uint32_t both = J2_KIND(JS_TAG_STRING) | J2_KIND(JS_TAG_OBJECT);
@@ -1042,7 +1042,7 @@ static void j2_element(J2 *j)
 {
     const int a = J2_SLOT(J2_A), key = J2_SLOT(J2_B), d = J2_SLOT(J2_D);
     if (j2_seen_behind(j, d) == J2_NEVER) {
-        j2_leave(j);
+        j2_leave_unseen(j);
         return;
     }
     if (J2_STEP < 1 && j2_kind_of(j, key) == JS_TAG_INT && j2_want_kind(j, a, JS_TAG_OBJECT) == JS_TAG_OBJECT) {
@@ -1199,7 +1199,7 @@ static void j2_get_var(J2 *j)
     T2IC *ic = j2_ic(j);
     JSObject *global = JS_VALUE_GET_OBJ(j->ctx->global_obj), *vars = JS_VALUE_GET_OBJ(j->ctx->global_var_obj);
     if (j2_seen_behind(j, d) == J2_NEVER) {
-        j2_leave(j);
+        j2_leave_unseen(j);
         return;
     }
     if (ic->way.shape != global->shape || ic->way.next_shape != vars->shape || J2_STEP >= 1) {
@@ -1227,11 +1227,11 @@ static B2V j2_ref_at(J2 *j, bool is_part)
 static void j2_ref(J2 *j, bool checks, bool is_part, bool lends)
 {
     const int d = J2_SLOT(J2_D);
-    if (checks && (j2_seen_behind(j, d) == J2_NEVER || J2_STEP >= 1)) {
-        j2_leave(j);
+    if (checks && j2_seen_behind(j, d) == J2_NEVER) {
+        j2_leave_unseen(j);
         return;
     }
-    if (is_part && j2_kind_of(j, J2_SLOT(J2_A)) != JS_TAG_OBJECT) {
+    if (is_part && j2_want_kind(j, J2_SLOT(J2_A), JS_TAG_OBJECT) != JS_TAG_OBJECT) {
         j2_leave(j);
         return;
     }
@@ -1416,7 +1416,7 @@ static void j2_call_function(J2 *j, bool is_method)
     B2V tag, result;
 
     if (j2_seen_behind(j, from) == J2_NEVER) {
-        j2_leave(j);
+        j2_leave_unseen(j);
         return;
     }
     const bool is_known = j2_can_enter(j, met, argc) && first + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
@@ -1502,7 +1502,7 @@ static void j2_construct(J2 *j)
     J2Val temporaries[MOST];
 
     if (j2_seen_behind(j, from) == J2_NEVER) {
-        j2_leave(j);
+        j2_leave_unseen(j);
         return;
     }
     if (argc + 2 > MOST || !j2_can_enter(j, met, argc) || j2_kind_of(j, from) != JS_TAG_OBJECT || first + ((JSFunctionBytecode *)met->what)->arg_count > j->count - 1) {

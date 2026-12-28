@@ -72,11 +72,12 @@ typedef struct J2Exit {
     uint16_t place;
     int16_t asked;
     uint32_t behind;
-    /// The note that learns the kind of the value at the place `noted`, plus one.
+    /// The note that learns the kind of the value at the place `noted`, plus one. J2_IS_BEHIND: it is the one behind the operation, which the first JIT writes.
     uint32_t note;
     uint32_t noted;
 } J2Exit;
 enum { J2_BEFORE, J2_THROWS };
+#define J2_IS_BEHIND UINT32_MAX
 
 typedef struct J2Code {
     struct list_head link;
@@ -89,7 +90,8 @@ typedef struct J2Code {
     J2Place *places;
     struct J2Code *next;
     uint32_t place_count, code_size;
-    uint32_t exits_taken;
+    /// After so many exits the listing is compiled anew. Each time it takes twice as many, and the last code stays: 0.
+    uint32_t exits_taken, exits_allowed;
     /// For the code of a loop the end of its jump back in the bytecode, NULL for the function itself.
     const uint8_t *round;
     /// Whether the frame is complete and `current_stack_frame` while the code runs.
@@ -147,6 +149,7 @@ enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 8, J2_MOST_EXITS = 20, J2_LEAST_FAILS
 
 static FILE *j2_log;
 static void j2_forget_names(JSRuntime *rt);
+static bool j2_is_kept(const JSContext *ctx, const JSShape *shape);
 static J2Code *j2_compile(T2Code *code, const uint8_t *round);
 
 static B2_CALLED JSValue j2_enter_any(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller);
@@ -184,9 +187,12 @@ static void j2_take_steps(const T2Code *code)
 {
     enum { LAST = 3 };
     uint8_t *steps = j2_steps_of(code);
+    const bool is_last_time = code->past->tries >= J2_MOST_TRIES;
     for (uint32_t i = 0; i < code->word_count / T2_WORDS; i++) {
         if (code->past->fails[i] >= J2_LEAST_FAILS && steps[i] < LAST)
             steps[i]++;
+        if (is_last_time && code->past->fails[i])
+            steps[i] = LAST;
         code->past->fails[i] = 0;
     }
 }
@@ -474,6 +480,17 @@ static const char *j2_say_frames(const JSStackFrame *sf)
 #ifdef J2_TALLY
 /// For whoever looks for what is worth to be done in the code itself: how often each operation came here.
 static uint64_t j2_counts[T2O_COUNT], j2_counts_of_helpers[T2H_COUNT];
+static struct { char name[40]; uint32_t line, word; const char *op; uint64_t times; } j2_exits_at[4096];
+static void j2_count_exit(const char *name, uint32_t line, uint32_t word, const char *op)
+{
+    uint32_t i = (line * 31 + word * 7919 + (uint8_t)name[0]) % 4096;
+    while (j2_exits_at[i].times && (j2_exits_at[i].line != line || j2_exits_at[i].word != word || strncmp(j2_exits_at[i].name, name, 39)))
+        i = (i + 1) % 4096;
+    if (!j2_exits_at[i].times++) {
+        strncpy(j2_exits_at[i].name, name, 39);
+        j2_exits_at[i].line = line, j2_exits_at[i].word = word, j2_exits_at[i].op = op;
+    }
+}
 static __attribute__((destructor)) void j2_say_counts(void)
 {
     FILE *to = getenv("J2_TALLY") ? fopen(getenv("J2_TALLY"), "w") : NULL;
@@ -483,6 +500,9 @@ static __attribute__((destructor)) void j2_say_counts(void)
     for (int i = 0; to && i < T2H_COUNT; i++)
         if (j2_counts_of_helpers[i])
             fprintf(to, "%llu\thelper %d\n", (unsigned long long)j2_counts_of_helpers[i], i);
+    for (int i = 0; to && i < 4096; i++)
+        if (j2_exits_at[i].times)
+            fprintf(to, "%llu\texit %s:%u %s@%u\n", (unsigned long long)j2_exits_at[i].times, j2_exits_at[i].name, j2_exits_at[i].line, j2_exits_at[i].op, j2_exits_at[i].word);
     if (to)
         fclose(to);
 }
@@ -668,7 +688,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         JSContext *ctx = base->b->realm;
         JSObject *p = place->kind == J2_GLOBALS ? JS_VALUE_GET_OBJ(ctx->global_obj) : place->kind == J2_VARIABLES ? JS_VALUE_GET_OBJ(ctx->global_var_obj) : exit->asked < 0 ? JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]) : (JSObject *)(uintptr_t)J2_VALUE_AT(exit->asked);
         rt->j2->realm = ctx;
-        const JSShape *born = place->kind == J2_OBJECT ? base->ics[place->offset].way.shape : NULL;
+        const JSShape *born = place->kind != J2_OBJECT ? NULL : j2_is_kept(ctx, place->was) ? place->was : base->ics[place->offset].way.shape;
         if (born && j2_is_same_shape(place, born) && t2_may_count(rt, born)) {
             JS_REF_COUNT_INC(born);
             place->shape = (JSShape *)born;
@@ -716,8 +736,14 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         }
     }
 #endif
-    if (exit->note && exit->noted < base->held)
-        base->notes[exit->note - 1] |= 1u << (T2_TAG(fp[exit->noted]) & 31);
+    bool has_learned = false;
+    if (exit->note && exit->noted == J2_IS_BEHIND) {
+        has_learned = !exit->taken || base->notes[exit->note - 1];
+    } else if (exit->note && exit->noted < base->held) {
+        const uint32_t kind = 1u << (T2_TAG(fp[exit->noted]) & 31);
+        has_learned = !(base->notes[exit->note - 1] & kind);
+        base->notes[exit->note - 1] |= kind;
+    }
     if (exit->what == J2_THROWS) {
         sf->cur_sp = fp + base->held + exit->at;
         sf->t2_status = T2_THROWN;
@@ -725,6 +751,10 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         return (B2Pair){ ret.u.uint64, ret.tag };
     }
     rt->j2->exits++;
+#ifdef J2_TALLY
+    char where[128];
+    j2_count_exit(JS_AtomGetStrRT(rt, where, sizeof(where), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op]);
+#endif
     if (exit->taken < UINT8_MAX)
         exit->taken++;
     if (unlikely(j2_log) && exit->taken < 3) {
@@ -732,11 +762,11 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         fprintf(j2_log, "exit\t%s\t%d\t%u\t%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), base->b->func_name), base->b->line_num, exit->word, t2_names[exit->op]);
         fflush(j2_log);
     }
-    if ((exit->place && code->places[exit->place - 1].kind == J2_OBJECT) || exit->op == T2O_raise || exit->op == T2O_leave)
+    if (exit->op == T2O_raise || exit->op == T2O_leave)
         goto go_on;
-    if (base->past && base->past->fails[exit->word] < UINT8_MAX)
+    if (base->past && !has_learned && base->past->fails[exit->word] < UINT8_MAX)
         base->past->fails[exit->word]++;
-    if (++code->exits_taken == J2_MOST_EXITS && code->base)
+    if (++code->exits_taken == code->exits_allowed && code->base)
         j2_think_again(rt, code);
 go_on:
     ret = t2_go(base, base->base + exit->at, fp, base->b->realm, sf);
@@ -833,14 +863,20 @@ static void j2_judge(T2Code *code)
     JSRuntime *rt = code->b->realm->rt;
     J2Past *past;
 
-    if (!j2_may_compile(code) || code->only_looks || code->j2 || !j2_runtime(rt) || !(past = j2_past(rt, code)) || past->is_given_up)
+    if (!j2_may_compile(code) || code->only_looks || code->j2 || !j2_runtime(rt) || !(past = j2_past(rt, code)) || past->is_given_up) {
+        if (unlikely(j2_log && j2_is_on)) {
+            char name[128];
+            fprintf(j2_log, "unfit\t%s\t%d\tkind %d looks %d words %d\n", JS_AtomGetStrRT(rt, name, sizeof(name), code->b->func_name), code->b->line_num, code->b->func_kind, code->only_looks, code->word_count / T2_WORDS);
+        }
         return;
+    }
     if (!rt->current_stack_frame || !rt->current_stack_frame->prev_frame)
         j2_bury(rt);
     if (rt->j2->bytes >= J2_ROOM || ++past->tries > J2_MOST_TRIES || !(code->j2 = j2_compile(code, NULL))) {
         past->is_given_up = true;
         return;
     }
+    code->j2->exits_allowed = past->tries < J2_MOST_TRIES ? J2_MOST_EXITS << (past->tries - 1) : 0;
     j2_function_of(code)->j2_entry = (void *)code->j2->entry;
 }
 
@@ -867,6 +903,7 @@ static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
         round = j2_compile(code, pc);
         if (!round)
             return false;
+        round->exits_allowed = J2_MOST_EXITS << min_int(past->round_tries, 7);
         round->next = past->rounds;
         past->rounds = round;
     }

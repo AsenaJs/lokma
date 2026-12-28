@@ -17,6 +17,8 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
 static void j2_judge(T2Code *code) {}
 static void j2_free_past(JSRuntime *rt, T2Code *code) {}
 static void j2_close(JSRuntime *rt) {}
+static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func) {}
+static void j2_free_kept(JSContext *ctx) {}
 static void j2_read_log(void) {}
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc) { return false; }
 static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf) { return false; }

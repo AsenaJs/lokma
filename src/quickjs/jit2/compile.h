@@ -456,6 +456,8 @@ static J2Code *j2_install(J2 *j)
         memcpy((char *)code->places + places_size, j->steps, j->step_count * sizeof(j->steps[0]));
     for (uint32_t i = 0; i < j->place_count; i++) {
         J2Place *place = &code->places[i];
+        if (place->shape && place->kind == J2_OBJECT)
+            j2_keep_layout(j->ctx, place->shape);
         if (place->shape && !t2_may_count(j->rt, place->shape))
             place->shape = NULL;
         if (place->shape)
