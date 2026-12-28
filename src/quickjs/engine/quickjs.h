@@ -559,6 +559,11 @@ JS_EXTERN void JS_SetJITCodeSize(JSRuntime *rt, size_t size);
 /// The most addresses that all runtimes of the process reserve for machine code together. A runtime that gets no region stays with the
 /// interpreter, and asks again at its next translation. SIZE_MAX, which the process begins with, is no limit.
 JS_EXTERN void JS_SetJITProcessLimit(size_t bytes);
+/// Gives the memory of machine code two addresses for the whole process, one to run it and one to write it, so that a new function changes no
+/// right and stops no other thread. Only on Linux, and only where the system gives it; elsewhere it changes nothing. On one condition: a child
+/// that the process makes with fork() and without exec() runs no script. A child that does all the same ends with SIGSEGV at its first call of
+/// a translated function. False if it is too late: a runtime of the process has asked for memory for machine code already.
+JS_EXTERN bool JS_UseTwoJITAddresses(void);
 /// The addresses that are reserved for machine code now.
 JS_EXTERN size_t JS_GetJITReservedBytes(void);
 JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
@@ -637,6 +642,29 @@ JS_EXTERN int JS_AddIntrinsicBigInt(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);
+#ifdef LOKMA_WASM
+/// Gives the global object a property `WebAssembly`, which is made when a script reads it for the first time. JS_NewContext() does this.
+JS_EXTERN int JS_AddIntrinsicWebAssembly(JSContext *ctx);
+/// A compiled module that belongs to no runtime. Any thread can hold it and make a `WebAssembly.Module` of it, without compiling again.
+typedef struct JSWasmModule JSWasmModule;
+/// A `WebAssembly.Module` out of the bytes of a file, which are not needed afterwards. A wrong one is a `WebAssembly.CompileError`.
+JS_EXTERN JSValue JS_CompileWasmModule(JSContext *ctx, const uint8_t *bytes, size_t size);
+/// The same with `{ builtins: ["js-string"], importedStringConstants: string_constants }`, or without options if it is NULL.
+JS_EXTERN JSValue JS_CompileWasmModule2(JSContext *ctx, const uint8_t *bytes, size_t size, const char *string_constants);
+/// The module of a `WebAssembly.Module` to share, or NULL with an exception. The caller holds it until JS_FreeWasmModule(). It leaves the
+/// memory of the runtime, unless an instance uses it already: then it is copied, so share it before.
+JS_EXTERN JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object);
+/// A `WebAssembly.Module` for a module that is shared. The caller still holds his own count.
+JS_EXTERN JSValue JS_NewWasmModule(JSContext *ctx, JSWasmModule *module);
+JS_EXTERN void JS_FreeWasmModule(JSWasmModule *module);
+/// Whether scripts of this realm may make code. If not, `new WebAssembly.Module`, `new WebAssembly.Instance`, `compile` and `instantiate` fail with a
+/// `CompileError`. The functions above are the host's own and ask nobody.
+JS_EXTERN void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed);
+/// The `WebAssembly.Memory` that gave this `ArrayBuffer`, also after growing has detached it. `undefined` for every other value, and if the memory is
+/// gone. A memory also grows while its buffer is pinned: the buffer is detached, but the bytes that native code uses stay where they are, until the
+/// buffer is freed, or until the host frees them, if it has put a function of its own behind the buffer.
+JS_EXTERN JSValue JS_GetWasmMemory(JSContext *ctx, JSValueConst buffer);
+#endif
 JS_EXTERN int JS_AddIntrinsicAToB(JSContext *ctx);
 
 /* for equality comparisons and sameness */

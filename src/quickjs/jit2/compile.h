@@ -437,15 +437,12 @@ static J2Code *j2_install(J2 *j)
         return NULL;
     }
     b->owner = code;
-    if (!b2_write_for(b, (uintptr_t)at, (uintptr_t)(block + 1)) || !t2_memory_write(&region->memory, at, b->code_count)) {
+    if (!b2_write_for(b, (uintptr_t)at, (uintptr_t)(block + 1)) || !t2_memory_put(&region->memory, at, b->code, b->code_count)) {
         js_free_rt(j->rt, code);
         js_free_rt(j->rt, exits);
         t2_native_freed(j->rt, block);
         return NULL;
     }
-    memcpy(at, b->code, b->code_count);
-    if (!t2_memory_run(&region->memory, at, b->code_count))
-        abort();
     *code = (J2Code){ .base = j->code, .block = block, .entry = (J2Entry *)(uintptr_t)at, .exits = exits, .round = j->round, .is_framed = j->is_framed, .frame_at = j->frame_at,
         .spill_at = b2_spill_at(b, B2_SPILL), .place_count = j->place_count, .code_size = b->code_count };
     code->constants = (int64_t *)(code + 1);

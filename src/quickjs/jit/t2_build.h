@@ -1679,6 +1679,16 @@ static bool t2_takes_cache(uint64_t op)
 
 #ifdef T2_NATIVE
 #include "t2_native.h"
+
+/// How many times as many calls or turns as before a translation a function waits for its next attempt: a process that stays full is asked rarely.
+#define T2_ASKS_AFTER 64
+
+/// The limit of the process has refused the region. That was not an attempt of the function, so it gets another one later.
+static void t2_ask_later(JSFunctionBytecode *b)
+{
+    b->t2_calls = t2_calls_before - T2_ASKS_AFTER * t2_calls_before;
+    b->t2_loops = T2_LOOPS_BEFORE - T2_ASKS_AFTER * T2_LOOPS_BEFORE;
+}
 #else
 static void t2_close(JSRuntime *rt) {}
 #endif
@@ -1856,8 +1866,11 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     T2IC *ics = t->ics;
 #ifdef T2_NATIVE
     T2Block *block = t2_block_for(t, t->words);
-    if (!block)
+    if (!block) {
+        if (!rt->t2_region && !rt->t2_native_off)
+            t2_ask_later(b);
         goto no_room;
+    }
     ics = t2_caches_of(block);
     if (t->ic_count)
         memcpy(ics, t->ics, sizeof(T2IC) * t->ic_count);

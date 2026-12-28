@@ -56,9 +56,16 @@ static bool t2_memory_get(T2Memory *memory, uintptr_t home, size_t code_size, si
 
     GetSystemInfo(&system);
     size = code_size + data_size + system.dwAllocationGranularity;
-    at = t2_memory_close_to(home, size);
-    if (!at)
+    size_t returns;
+    bool searches = t2_begin_near_search(size, &returns);
+    at = searches ? t2_memory_close_to(home, size) : NULL;
+    if (at && searches)
+        t2_end_near_search(size, returns, true);
+    if (!at) {
         at = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+        if (at && searches)
+            t2_end_near_search(size, returns, false);
+    }
     if (!at)
         return false;
     *memory = (T2Memory){ .code = at, .data = at + code_size, .code_size = code_size, .data_size = data_size, .page = system.dwPageSize };
@@ -79,6 +86,16 @@ fail:
     VirtualFree(at, 0, MEM_RELEASE);
     *memory = (T2Memory){ 0 };
     return false;
+}
+
+static bool t2_memory_put(const T2Memory *memory, uint8_t *at, const uint8_t *from, size_t size)
+{
+    if (!t2_memory_write(memory, at, size))
+        return false;
+    memcpy(at, from, size);
+    if (!t2_memory_run(memory, at, size))
+        abort();
+    return true;
 }
 
 static void t2_memory_give_back(T2Memory *memory)

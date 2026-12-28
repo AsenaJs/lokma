@@ -1,0 +1,93 @@
+diff --git a/quickjs.c b/quickjs.c
+index c7ceae94857..f17f5282740 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -389,6 +389,9 @@ static void t2_read_switches(void);
+ struct JSStackFrame;
+ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
++static void t2_close(JSRuntime *rt);
++/// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
++static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
+ static int js_make_all_bound(JSContext *ctx, JSObject *f);
+ #define JS_MOST_BOUND_WALKS 3
+ #define JS_MOST_BOUND_ASKED 4
+@@ -566,6 +569,13 @@ struct JSRuntime {
+     struct list_head t2_codes;
+     uint32_t t2_misses;
+     bool t2_uses_prototypes;
++    /// The memory of the machine code, NULL before the first translated function and after the last one has died. It belongs to the runtime, which
++    /// takes it along to whatever thread runs it next.
++    struct T2Region *t2_region;
++    /// The most code that the region of this runtime holds, SIZE_MAX for the usual sizes, 0 for no machine code.
++    size_t t2_code_size;
++    /// The system has not given the memory or its rights, so this runtime stays with the interpreter.
++    bool t2_native_off;
+     /// Whether a way that machine code remembers hides a name of a prototype, and how often such ways were lost because a prototype has changed.
+     bool t2_hides;
+     uint8_t t2_hides_lost;
+@@ -3012,6 +3022,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+ #endif
+     init_list_head(&rt->job_list);
+     init_list_head(&rt->t2_codes);
++    rt->t2_code_size = SIZE_MAX;
+     t2_read_switches();
+     rt->run_kind = t2_run_kind;
+     rt->async_context = JS_UNDEFINED;
+@@ -3635,6 +3646,7 @@ void JS_FreeRuntime(JSRuntime *rt)
+         }
+     }
+     js_free_rt(rt, rt->class_array);
++    t2_close(rt);
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
+     /* only the atoms defined in JS_InitAtoms() should be left */
+@@ -4128,6 +4140,21 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size)
+     update_stack_limit(rt);
+ }
+ 
++void JS_SetJITCodeSize(JSRuntime *rt, size_t size)
++{
++    rt->t2_code_size = size;
++}
++
++void JS_SetJITProcessLimit(size_t bytes)
++{
++    __atomic_store_n(&js_jit_reserved_limit, bytes, __ATOMIC_RELAXED);
++}
++
++size_t JS_GetJITReservedBytes(void)
++{
++    return __atomic_load_n(&js_jit_reserved_bytes, __ATOMIC_RELAXED);
++}
++
+ void JS_UpdateStackTop(JSRuntime *rt)
+ {
+     rt->stack_top = js_get_stack_pointer();
+@@ -21367,6 +21394,7 @@ typedef struct T2Code { const char *start; JSFunctionBytecode *b; bool uses_argu
+ static const uint32_t t2_calls_before = 0;
+ static void t2_read_switches(void) {}
+ static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
++static void t2_close(JSRuntime *rt) {}
+ static void t2_tell(JSRuntime *rt, JSObject *p) {}
+ static void t2_let_go(JSRuntime *rt, JSObject *p) {}
+ static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns) { return false; }
+diff --git a/quickjs.h b/quickjs.h
+index 89ff8ed8977..e987c46d03f 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -553,6 +553,14 @@ JS_EXTERN void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
+ /* should be called when changing thread to update the stack top value
+    used to check stack overflow. */
+ JS_EXTERN void JS_UpdateStackTop(JSRuntime *rt);
++/// The most bytes of machine code that the functions of `rt` share, rounded to what the system can reserve: SIZE_MAX, which a runtime begins with,
++/// for the usual sizes, and 0 for no machine code. A region that is there keeps its size until its last function has died.
++JS_EXTERN void JS_SetJITCodeSize(JSRuntime *rt, size_t size);
++/// The most addresses that all runtimes of the process reserve for machine code together. A runtime that gets no region stays with the
++/// interpreter, and asks again at its next translation. SIZE_MAX, which the process begins with, is no limit.
++JS_EXTERN void JS_SetJITProcessLimit(size_t bytes);
++/// The addresses that are reserved for machine code now.
++JS_EXTERN size_t JS_GetJITReservedBytes(void);
+ JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
+ // |options| can be NULL. Returns NULL when the version of |options| is not
+ // JS_RUNTIME_OPTIONS_VERSION, and when no random bytes can be obtained.

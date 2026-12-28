@@ -158,6 +158,17 @@ static J2Val j2_meet(J2 *j, const J2Val *a, const J2Val *b)
     return v;
 }
 
+/// A whole number where a loop or another way has one with a fraction. What lies in the frame is still the whole one.
+static void j2_make_fraction(J2 *j, int slot)
+{
+    J2Val *v = &j->v[slot];
+    if (v->tag != JS_TAG_INT)
+        return;
+    v->payload = j2_fraction(j, slot);
+    v->tag = JS_TAG_FLOAT64;
+    v->home = J2_NO_HOME;
+}
+
 /// Makes the value of a place what the place where the ways meet wants, on one of the ways.
 static void j2_conform(J2 *j, int slot, const J2Val *wanted)
 {
@@ -169,17 +180,14 @@ static void j2_conform(J2 *j, int slot, const J2Val *wanted)
     }
     if (wanted->tag != J2_ANYTHING && v->tag == J2_ANYTHING)
         j2_kind_of(j, slot);
+    if (wanted->tag == JS_TAG_FLOAT64)
+        j2_make_fraction(j, slot);
     if (wanted->own == J2_OWNED)
         j2_count(j, slot);
     if (wanted->home == J2_IN_FRAME)
         j2_flush(j, slot, false);
     if (wanted->home == J2_NO_HOME)
         j2_bring(j, slot);
-    if (wanted->tag == JS_TAG_FLOAT64 && v->tag == JS_TAG_INT) {
-        v->payload = j2_fraction(j, slot);
-        v->tag = JS_TAG_FLOAT64;
-        v->home = J2_NO_HOME;
-    }
 }
 
 /// The values that a phi takes from this way: the payload, and the tag if nobody knows the kind.
@@ -428,6 +436,8 @@ static void j2_turn(J2 *j, uint32_t to)
             else if (!(was->tag == JS_TAG_FLOAT64 && v->tag == JS_TAG_INT))
                 known->loses_kind = known->in_frame = known->changes = true;
         }
+        if (was->tag == JS_TAG_FLOAT64)
+            j2_make_fraction(j, i);
         if (was->home != J2_NO_HOME && !j2_same_home(was, v)) {
             if (was->home == J2_IN_FRAME && (known->in_frame || (was->tag == J2_ANYTHING && known->changes))) {
                 j2_flush(j, i, false);
@@ -452,17 +462,20 @@ static void j2_turn(J2 *j, uint32_t to)
     for (int i = 0; i < j->count; i++)
         if (!start->v[i].is_gone && start->v[i].home == J2_NO_HOME && loop->places[i].changes) {
             j2_bring(j, i);
-            if (start->v[i].tag == JS_TAG_FLOAT64 && j->v[i].tag == JS_TAG_INT) {
-                j->v[i].payload = j2_fraction(j, i);
-                j->v[i].tag = JS_TAG_FLOAT64;
-            }
         }
     for (int i = 0; i < j->count; i++) {
         const J2Val *was = &start->v[i], *v = &j->v[i];
         if (was->is_gone || (i >= j->first_stack + depth && i < j->count - 1))
             continue;
         const bool is_kind = was->tag == J2_ANYTHING || was->tag == v->tag, is_value = v->stamp == was->stamp || !was->payload || (loop->places[i].changes && was->home == J2_NO_HOME);
-        assert(is_kind && is_value);
+#ifndef NDEBUG
+        if (!is_kind || !is_value) {
+            const J2Header *known = &loop->places[i];
+            fprintf(stderr, "jit2: the turn at operation %u, place %d: began with tag %d own %d home %d payload %d, comes back with %d %d %d %d, same %d, known: changes %d in_frame %d owned %d loses_home %d loses_kind %d wants_loaded %d fraction %d\n", j->w, i, was->tag, was->own, was->home, (int)was->payload, v->tag, v->own, v->home, (int)v->payload, v->stamp == was->stamp,
+                known->changes, known->in_frame, known->owned, known->loses_home, known->loses_kind, known->wants_loaded, known->is_fraction);
+            abort();
+        }
+#endif
         if (!is_kind || !is_value) {
             j2_give_up(j);
             return;

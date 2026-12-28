@@ -770,7 +770,7 @@ static void one_region_is_large(void)
     CHECK(t2_reserve_near(&first, (uintptr_t)t2_reserve, SIZE_MAX) && first.is_large && first.memory.code_size == T2_LARGE_CODE_SIZE);
     CHECK(t2_reserve_near(&second, (uintptr_t)t2_reserve, SIZE_MAX) && !second.is_large && second.memory.code_size == T2_CODE_SIZE);
     CHECK(!first.has_ways && !second.has_ways);
-    memset(first.memory.code + first.memory.code_size - 1, 0, 1);
+    CHECK(t2_memory_put(&first.memory, first.memory.code + first.memory.code_size - 1, (const uint8_t[]){ 0 }, 1));
     memset(first.memory.data + first.memory.data_size - 1, 0, 1);
     t2_give_memory(&second);
     CHECK(t2_large_is_taken);
