@@ -159,7 +159,7 @@ typedef struct J2Runtime {
     struct J2Address *addresses;
     uint32_t address_count, address_size;
     /// Which addresses may be among them, by their lower bits.
-    uint8_t may_have[1 << 16];
+    uint8_t *may_have;
 #endif
 } J2Runtime;
 
@@ -233,6 +233,7 @@ static void j2_empty_place(JSRuntime *rt, J2Place *place)
 }
 
 #ifdef J2_ASKS
+enum { J2_MAY_HAVE = 1 << 24 };
 /// An address that stands in the code, and who has written it.
 typedef struct J2Address {
     uintptr_t at;
@@ -257,7 +258,7 @@ static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size)
     const J2Runtime *own = rt->j2;
     bool may_have = size >= 4096;
     for (size_t at = 0; own && !may_have && at < size; at += 8)
-        may_have = own->may_have[(uint16_t)(((uintptr_t)ptr + at) >> 3)];
+        may_have = own->may_have && own->may_have[(((uintptr_t)ptr + at) >> 3) % J2_MAY_HAVE];
     if (!may_have)
         return;
     for (uint32_t i = 0; own && i < own->address_count; i++) {
@@ -392,6 +393,8 @@ static void j2_close(JSRuntime *rt)
 #ifdef J2_ASKS
     if (rt->j2) {
         free(rt->j2->addresses);
+        free(rt->j2->may_have);
+        rt->j2->may_have = NULL;
         rt->j2->addresses = NULL;
         rt->j2->address_count = 0;
     }

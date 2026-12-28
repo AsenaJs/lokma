@@ -120,7 +120,9 @@ static void j2_note_address(J2Runtime *own, J2Code *code, const B2 *b, B2V v)
         return;
     if (own->address_count == own->address_size)
         own->addresses = realloc(own->addresses, (own->address_size = own->address_size * 2 + 256) * sizeof(J2Address));
-    own->may_have[(uint16_t)(at >> 3)] = 1;
+    if (!own->may_have)
+        own->may_have = calloc(J2_MAY_HAVE, 1);
+    own->may_have[(at >> 3) % J2_MAY_HAVE] = 1;
     own->addresses[own->address_count++] = (J2Address){ .at = at, .code = code };
 }
 static void j2_note_addresses(J2Runtime *own, J2Code *code, const B2 *b)
