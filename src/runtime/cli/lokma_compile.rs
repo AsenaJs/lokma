@@ -236,6 +236,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
         bun_bundler::lokma_keeps::keep_sources();
+        bun_bundler::lokma_keeps::tell_forks();
     }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),

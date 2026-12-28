@@ -290,3 +290,38 @@ test.concurrent(
   },
   TIMEOUT,
 );
+
+test.concurrent(
+  "an --aot build says once for each module that can fork that the file has to be an entry point",
+  async () => {
+    using source = tempDir("lokma-fork-note", {
+      "main.mjs": `
+        import { fork } from "node:child_process";
+        import "./cluster.cjs";
+        import "./spawns.mjs";
+        if (process.argv[2]) fork(process.argv[2]), fork(process.argv[3]);
+      `,
+      "cluster.cjs": `const cluster = require("cluster"); if (process.argv[4]) cluster.setupPrimary({ exec: process.argv[4] });`,
+      "spawns.mjs": `import { spawn } from "node:child_process"; if (process.argv[5]) spawn(process.argv[5]);`,
+    });
+    const notes = async (flags: string[]) => {
+      await using proc = Bun.spawn({
+        cmd: [bunExe(), "build", "--compile", ...flags, "./main.mjs", "--outfile", join(String(source), "app")],
+        cwd: String(source),
+        env: bunEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
+      expect(exitCode).toBe(0);
+      return stderr
+        .split(/\r?\n/)
+        .filter(line => line.includes(" calls "))
+        .map(line => line.slice(line.indexOf(":") + 2).split(": a file")[0])
+        .sort();
+    };
+    expect(await notes(["--aot"])).toEqual(["cluster.cjs calls cluster.setupPrimary()", "main.mjs calls fork()"]);
+    expect(await notes([])).toEqual([]);
+  },
+  TIMEOUT,
+);

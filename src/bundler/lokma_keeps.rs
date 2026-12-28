@@ -11,6 +11,7 @@ use crate::LinkerContext;
 use crate::mal_prelude::*;
 
 static KEEPS_SOURCES: AtomicBool = AtomicBool::new(false);
+static TELLS_FORKS: AtomicBool = AtomicBool::new(false);
 static SOURCES: OnceLock<Vec<Box<[u8]>>> = OnceLock::new();
 
 /// The build of this process must not write its executable over a file of the program.
@@ -18,10 +19,51 @@ pub fn keep_sources() {
     KEEPS_SOURCES.store(true, Ordering::Relaxed);
 }
 
+/// The build of this process was asked for with `--aot`: it says which modules can `fork()`.
+pub fn tell_forks() {
+    TELLS_FORKS.store(true, Ordering::Relaxed);
+}
+
+/// A file that only a `fork()` names is not in the executable. Its path is not read from the program: each module that
+/// imports `child_process` and writes `fork(`, or imports `cluster` and writes `setupPrimary(`, is named once.
+fn say_modules_that_fork(c: &LinkerContext) {
+    let sources = c.parse_graph().input_files.items_source();
+    let records = c.graph.ast.items_import_records();
+    let reachable = c.graph.reachable_files.iter();
+    for index in reachable.map(|index| index.get() as usize) {
+        let source = &sources[index];
+        let imports = |module: &[u8]| {
+            records[index].as_slice().iter().any(|record| {
+                let name = record.path.text;
+                name.strip_prefix(b"node:").unwrap_or(name) == module
+            })
+        };
+        let writes = |call: &[u8]| {
+            let mut windows = source.contents.windows(call.len());
+            windows.any(|window| window == call)
+        };
+        let forks = imports(b"child_process") && (writes(b"fork(") || writes(b"fork as "));
+        let sets_up = imports(b"cluster") && (writes(b"setupPrimary(") || writes(b"setupMaster("));
+        let call = match (forks, sets_up) {
+            (true, _) => "fork()",
+            (_, true) => "cluster.setupPrimary()",
+            _ => continue,
+        };
+        let module = bun_paths::Path::relative(bun_core::top_level_dir(), source.path.text).to_vec();
+        bun_core::note!(
+            "{} calls {call}: a file that only this call names is not in the executable. Give it to the build as another entry point",
+            bstr::BStr::new(&module),
+        );
+    }
+}
+
 /// Notes every file that the program was read from, if the build keeps them.
 pub(crate) fn note_sources(c: &LinkerContext) {
     if !KEEPS_SOURCES.load(Ordering::Relaxed) || !c.options.compile_mode.is_executable() {
         return;
+    }
+    if TELLS_FORKS.load(Ordering::Relaxed) {
+        say_modules_that_fork(c);
     }
     let sources = c.parse_graph().input_files.items_source();
     let reachable = c.graph.reachable_files.iter();
