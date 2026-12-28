@@ -543,12 +543,25 @@ static void threads_write_at_once(void)
     Bun__SharedEnvStore__deref(store);
 }
 
+/// Registers classes until their table is full, so that the next one moves the prototypes of every context.
+static void fill_the_table_of_classes(void)
+{
+    static const JSClassDef definition = { .class_name = "Filler" };
+    JSClassID id;
+    do {
+        id = 0;
+        JS_NewClassID(rt, &id);
+        if (JS_NewClass(rt, id, &definition) < 0)
+            abort();
+    } while (id + 1 < (JSClassID)rt->class_count);
+}
+
 static void set_up(void)
 {
     is_main_thread = true;
 }
 
-RUN_TESTS({ "set up", set_up },
+RUN_TESTS({ "a full table of classes", fill_the_table_of_classes }, { "set up", set_up },
     { "variables of the process", variables_of_the_process },
     { "followed variables come last", followed_variables_come_last },
     { "writes are strings", writes_are_strings },

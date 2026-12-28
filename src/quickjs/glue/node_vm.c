@@ -947,8 +947,9 @@ static bool node_vm_remove_engine_globals(JSContext *ctx)
 /// Puts an object in front of the global of a new realm that looks into `sandbox` first.
 static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
 {
+    JSClassID class_id = node_vm_runtime(ctx->rt)->global_class;
     NodeVmGlobal *global = js_malloc(ctx, sizeof(*global));
-    JSValue object = global ? JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], node_vm_runtime(ctx->rt)->global_class) : JS_EXCEPTION;
+    JSValue object = global ? JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], class_id) : JS_EXCEPTION;
     if (JS_IsException(object)) {
         js_free(ctx, global);
         return false;

@@ -800,7 +800,8 @@ static bool module_graph_define_current(JSContext *ctx, JSValueConst constructor
 
 static bool module_graph_define_class(JSContext *ctx, ModuleGraphRealm *realm)
 {
-    JSValue prototype = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], module_graph_runtime(ctx)->id);
+    JSClassID class_id = module_graph_runtime(ctx)->id;
+    JSValue prototype = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], class_id);
     JSValue constructor = JS_NewCFunction2(ctx, (JSCFunction *)module_graph_construct, "ModuleGraph", 1, JS_CFUNC_constructor_or_func, 0);
     bool is_made = !JS_IsException(prototype) && !JS_IsException(constructor)
         && JS_SetPropertyFunctionList(ctx, prototype, module_graph_prototype_properties, countof(module_graph_prototype_properties)) >= 0
