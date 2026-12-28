@@ -606,6 +606,11 @@ struct JSRuntime {
 #ifdef LOKMA_WASM
     /// What `../wasm` remembers while it runs, NULL before the first instance.
     struct WasmState *wasm;
+#ifdef LOKMA_WASM_HOSTED
+    /// Makes the `WebAssembly` of a realm, for the error classes of another one. The host sets it when it makes the first,
+    /// so that only what makes one reaches `../wasm`.
+    int (*load_wasm)(JSContext *ctx);
+#endif
 #endif
 };
 
@@ -50458,7 +50463,11 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
             proto1 = realm->class_proto[JS_CLASS_ERROR];
 #ifdef LOKMA_WASM
             if (magic < -1) {
+#ifdef LOKMA_WASM_HOSTED
+                if (realm->rt->load_wasm && realm->rt->load_wasm(realm))
+#else
                 if (js_load_wasm(realm))
+#endif
                     return JS_EXCEPTION;
                 proto1 = realm->class_proto[-magic];
             }

@@ -305,6 +305,9 @@ static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, c
 LkValue lk_web_assembly_create(JSContext *ctx)
 {
     atomic_store(&web_assembly_shares, &web_assembly_sharing);
+#ifdef LOKMA_WASM_HOSTED
+    ctx->rt->load_wasm = js_load_wasm;
+#endif
     JSValue namespace = wasm_make_namespace(ctx);
     if (!JS_IsException(namespace)
         && (!web_assembly_add_streaming(ctx, namespace, "compileStreaming", "compile", WEB_ASSEMBLY_COMPILE)
@@ -360,6 +363,9 @@ static bool web_assembly_refuses_names(JSContext *ctx, JSValueConst module, int 
 /// (`Bun__createWebAssemblyModuleFromBytes` of BunModuleSource.cpp). A `CompileError` names the file.
 LkValue Bun__createWebAssemblyModuleFromBytes(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *path)
 {
+#ifdef LOKMA_WASM_HOSTED
+    ctx->rt->load_wasm = js_load_wasm;
+#endif
     JSValue module = JS_CompileWasmModule(ctx, bytes, length);
     if (JS_IsException(module)) {
         JSValue error = JS_GetException(ctx);
