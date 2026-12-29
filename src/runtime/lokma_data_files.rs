@@ -10,7 +10,9 @@ use bun_ast::Loader;
 use bun_bundler::options::ImportSuffix;
 use bun_core::strings;
 use bun_jsc::resolved_source::Tag;
-use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSUint8Array, JSValue, JsResult, LogJsc as _, ResolvedSource};
+use bun_jsc::{
+    ErrorableResolvedSource, JSGlobalObject, JSUint8Array, JSValue, JsResult, LogJsc as _, ResolvedSource, StringJsc as _,
+};
 
 static HAS_PARSERS: AtomicBool = AtomicBool::new(false);
 
