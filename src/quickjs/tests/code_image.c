@@ -190,6 +190,22 @@ static int functions_of(const Guest *guest, const JSCodeImage *image, int *outsi
     return count;
 }
 
+static bool text_ends_with_zero(const Guest *guest)
+{
+    struct list_head *at;
+    int texts = 0;
+    list_for_each(at, &guest->rt->gc_obj_list) {
+        JSGCObjectHeader *header = list_entry(at, JSGCObjectHeader, link);
+        const JSFunctionBytecode *code = (JSFunctionBytecode *)header;
+        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_FUNCTION_BYTECODE || code->is_builtin || code->parts)
+            continue;
+        if (!code->text || code->text->buf[code->text->len])
+            return false;
+        texts++;
+    }
+    return texts;
+}
+
 /// Stacks, error texts that name an operand, the text of functions, code that is made while it runs, and the bytes that it is written to again.
 static void an_image_says_what_the_bytes_say(void)
 {
@@ -204,6 +220,7 @@ static void an_image_says_what_the_bytes_say(void)
             int outside;
             if (!read) {
                 CHECK(functions_of(&shares, image, &outside) >= 20 && outside == 0);
+                CHECK(flags[i] || text_ends_with_zero(&shares));
                 CHECK(functions_of(&own, image, &outside) >= 20 && (outside >= 20) == (flags[i] != JS_WRITE_OBJ_STRIP_DEBUG));
             }
             size_t size;
@@ -359,12 +376,11 @@ static void *poor_calloc(void *opaque, size_t count, size_t size) { return is_re
 static void *poor_malloc(void *opaque, size_t size) { return is_refused() ? NULL : malloc(size); }
 static void poor_free(void *opaque, void *p) { free(p); }
 static void *poor_realloc(void *opaque, void *p, size_t size) { return is_refused() ? NULL : realloc(p, size); }
-static size_t poor_size(const void *p) { return malloc_usable_size((void *)p); }
 
 /// Every request for memory fails once while an image is read. The runtime goes on, can read the image again, and leaves nothing behind.
 static void each_request_for_memory_can_fail(void)
 {
-    static const JSMallocFunctions poor = { poor_calloc, poor_malloc, poor_free, poor_realloc, poor_size };
+    static const JSMallocFunctions poor = { poor_calloc, poor_malloc, poor_free, poor_realloc, js__malloc_usable_size };
     Bytes bytes = compiled(0, JS_EVAL_TYPE_GLOBAL);
     JSCodeImage *image = JS_NewCodeImage(bytes.at, bytes.size);
     watch(image);
@@ -396,6 +412,28 @@ static void each_request_for_memory_can_fail(void)
     free(bytes.at);
 }
 
+/// The checksum is switched off. The length of a table has 31 bits in the head of a function.
+static void a_length_that_does_not_fit_is_refused(void)
+{
+    static const uint8_t huge[] = { 0x80, 0x80, 0x80, 0x80, 0x08 };
+    JSValue code = JS_Eval(ctx, "1", 1, "one.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    const JSFunctionBytecode *function = JS_VALUE_GET_PTR(code);
+    size_t size, tail = js_pc2line_len(function) + 2;
+    uint8_t *bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
+    CHECK(js_pc2line_len(function) < 128 && bytes[size - tail] == js_pc2line_len(function) && bytes[size - tail + 1] == 0);
+    uint8_t changed[256];
+    CHECK(size < 200);
+    memcpy(changed, bytes, size - tail);
+    memcpy(changed + size - tail, huge, sizeof(huge));
+    changed[size - tail + sizeof(huge)] = 0;
+    memset(changed + 1, 0xff, 4);
+    JSValue read = JS_ReadObject(ctx, changed, size - tail + sizeof(huge) + 1, JS_READ_OBJ_BYTECODE);
+    CHECK(JS_IsException(read));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js_free(ctx, bytes);
+    JS_FreeValue(ctx, code);
+}
+
 /// The checksum is switched off, so that the reader itself has to find the end.
 static void an_image_that_is_cut_off_is_refused(void)
 {
@@ -418,22 +456,44 @@ enum { THREADS = 8, LIVES = 2 };
 enum { THREADS = 8, LIVES = 6 };
 #endif
 
+/// The barrier of pthread is not on macOS.
+typedef struct Gate {
+    pthread_mutex_t lock;
+    pthread_cond_t opens;
+    int missing;
+} Gate;
+
 typedef struct Crowd {
     JSCodeImage *image;
     const char *text;
-    pthread_barrier_t begins, has_read;
+    Gate begins, has_read;
 } Crowd;
+
+static Gate gate_for(int count)
+{
+    return (Gate){ PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, count };
+}
+
+static void meet(Gate *gate)
+{
+    pthread_mutex_lock(&gate->lock);
+    if (--gate->missing == 0)
+        pthread_cond_broadcast(&gate->opens);
+    while (gate->missing > 0)
+        pthread_cond_wait(&gate->opens, &gate->lock);
+    pthread_mutex_unlock(&gate->lock);
+}
 
 static void *lives(void *argument)
 {
     Crowd *crowd = argument;
     bool is_right = true;
-    pthread_barrier_wait(&crowd->begins);
+    meet(&crowd->begins);
     for (int life = 0; life < LIVES; life++) {
         Guest guest = born(NULL);
         is_right &= runs(&guest, JS_ReadCodeImage(guest.ctx, crowd->image, 0));
         if (life == LIVES - 1)
-            pthread_barrier_wait(&crowd->has_read);
+            meet(&crowd->has_read);
         is_right &= answers(&guest, "work(300)", "45750") && answers(&guest, "said()", crowd->text) && answers(&guest, "work(300)", "45750");
         ends(&guest);
     }
@@ -449,22 +509,18 @@ static void threads_read_and_free_at_the_same_time(void)
     CHECK(answers(&own, "work(300)", "45750"));
     char *text = answer(&own, "said()");
     ends(&own);
-    Crowd crowd = { JS_NewCodeImage(bytes.at, bytes.size), text };
+    Crowd crowd = { JS_NewCodeImage(bytes.at, bytes.size), text, gate_for(THREADS), gate_for(THREADS + 1) };
     watch(crowd.image);
-    pthread_barrier_init(&crowd.begins, NULL, THREADS);
-    pthread_barrier_init(&crowd.has_read, NULL, THREADS + 1);
     pthread_t threads[THREADS];
     for (int i = 0; i < THREADS; i++)
         CHECK(!pthread_create(&threads[i], NULL, lives, &crowd));
-    pthread_barrier_wait(&crowd.has_read);
+    meet(&crowd.has_read);
     JS_FreeCodeImage(crowd.image);
     for (int i = 0; i < THREADS; i++) {
         void *wrong;
         CHECK(!pthread_join(threads[i], &wrong) && !wrong);
     }
     CHECK(unmapped == 1);
-    pthread_barrier_destroy(&crowd.begins);
-    pthread_barrier_destroy(&crowd.has_read);
     free(text);
     free(bytes.at);
 }
@@ -480,6 +536,7 @@ int main(void)
         { "a system without pages gives no image", a_system_without_pages_gives_no_image },
         { "each request for memory can fail", each_request_for_memory_can_fail },
         { "an image that is cut off is refused", an_image_that_is_cut_off_is_refused },
+        { "a length that does not fit is refused", a_length_that_does_not_fit_is_refused },
         { "threads read and free at the same time", threads_read_and_free_at_the_same_time },
     };
     return run_tests(tests, countof(tests), NULL);

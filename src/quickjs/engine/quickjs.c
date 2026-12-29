@@ -10367,7 +10367,7 @@ static int get_sleb128(int32_t *pval, const uint8_t *buf,
     return ret;
 }
 
-/// `is_lent`: the text is not copied, and `buf` outlives the runtime's last function.
+/// `is_lent`: the text is not copied. `buf` outlives the runtime's last function and has a zero behind the text.
 static JSSourceText *js_new_source_text2(JSContext *ctx, const char *buf,
                                          size_t len, bool is_lent)
 {
@@ -46514,7 +46514,7 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
             if (b->text != s->text) {
                 s->text = b->text;
                 bc_put_leb128(s, b->text->len);
-                dbuf_put(&s->dbuf, b->text->buf, b->text->len);
+                dbuf_put(&s->dbuf, b->text->buf, b->text->len + 1);
             }
             bc_put_leb128(s, b->source_len);
             if (b->source_len)
@@ -47427,16 +47427,16 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
         if (bc_get_leb128_int(s, &len))
             return -1;
         bc_read_trace(s, "source: %d bytes\n", len);
-        if (len < 0 || len > s->buf_end - s->ptr)
+        if (len < 0 || len >= s->buf_end - s->ptr || s->ptr[len])
             return bc_read_error_end(s);
         text = js_new_source_text2(ctx, (const char *)s->ptr, len, s->is_image);
         if (!text)
             return -1;
-        s->ptr += len;
+        s->ptr += len + 1;
         js_free_source_text(ctx->rt, s->text);
         s->text = text;
         if (s->ptr_last)
-            s->ptr_last += len;  // omit source code hex dump
+            s->ptr_last += len + 1;  // omit source code hex dump
     }
     if (kind < 0 || !s->text)
         return bc_read_error_end(s);
@@ -47691,6 +47691,10 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
 #endif
     if (bc_get_leb128_int(s, &i))
         goto fail;
+    if (i < 0) {
+        bc_read_error_end(s);
+        goto fail;
+    }
     b->pc2line_bytes = i;
     if (JS_ReadFunctionSource(s, b) || JS_ReadFunctionTables(s, b))
         goto fail;

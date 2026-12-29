@@ -131,7 +131,21 @@ for name in "$@"; do
   fi
   only=$modes
   [ "$name" = jit ] && only=$translating
-  if [ "$name" = jit_threads ] || [ "$name" = code_image ]; then
+  if [ "$name" = code_image ]; then
+    case $(uname -s) in
+      Linux | Darwin)
+        if [ -z "$quick" ]; then
+          prepare "tsan${translating:+_jit}"
+          only="$modes tsan${translating:+_jit}"
+        fi
+        ;;
+      *)
+        echo "skip  code_image: it asks for the pages and signals of POSIX"
+        only=
+        ;;
+    esac
+  fi
+  if [ "$name" = jit_threads ]; then
     only=$translating
     case $(uname -s) in
       Linux | Darwin)
