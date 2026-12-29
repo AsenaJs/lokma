@@ -31,7 +31,7 @@ async function built(flags: string[]) {
 }
 
 describe.concurrent("a compiled program shows the lines above an error", () => {
-  test.each([[[]], [["--sealed"]], [["--bytecode"]], [["--format=cjs"]]])("%j", async flags => {
+  test.each([[[]], [["--no-trim"]], [["--bytecode"]], [["--format=cjs"]]])("%j", async flags => {
     const { stdout, stderr, exitCode } = await built(flags);
     const excerpt = /\d+ \| {3}const marker = 1;\n\d+ \| {3}throw new Error\("boom " \+ marker\);\n/;
     expect(stdout).toMatch(excerpt);
