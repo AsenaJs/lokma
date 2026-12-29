@@ -1638,9 +1638,9 @@ static void with_resolvers_names_its_properties_as_bun(void)
 static int polls, stop_at;
 
 #if !defined(NDEBUG) && !defined(_WIN32)
-typedef enum Deed { ANSWERS, WRITES_AND_STOPS, CALLS, WRITES, WRITES_ELEMENT, COLLECTS, DETACHES } Deed;
-/// What a deed is done to: a function that changes nothing, a list and a buffer, made before the handler is set.
-static JSValue deed_function, deed_list, deed_buffer;
+typedef enum Deed { ANSWERS, WRITES_AND_STOPS, CALLS, WRITES, WRITES_ELEMENT, WRITES_MAP, REMOVES_FROM_MAP, PREVENTS_EXTENSIONS, COLLECTS, DETACHES } Deed;
+/// What a deed is done to: a function that changes nothing, a list, a map with the key 1 and a buffer, made before the handler is set.
+static JSValue deed_function, deed_list, deed_map, deed_buffer;
 
 static int handler_with_a_deed(JSContext *asked, void *opaque)
 {
@@ -1654,6 +1654,14 @@ static int handler_with_a_deed(JSContext *asked, void *opaque)
     }
     if (deed == WRITES_ELEMENT)
         JS_SetPropertyUint32(asked, deed_list, 0, js_int32(7));
+    const JSValue one = js_int32(1);
+    JSValueConst pair[] = { one, one };
+    if (deed == WRITES_MAP)
+        JS_FreeValue(asked, js_map_set(asked, deed_map, 2, pair, 0));
+    if (deed == REMOVES_FROM_MAP)
+        JS_FreeValue(asked, js_map_delete(asked, deed_map, 1, pair, 0));
+    if (deed == PREVENTS_EXTENSIONS)
+        JS_PreventExtensions(asked, deed_list);
     if (deed == DETACHES)
         JS_DetachArrayBuffer(asked, deed_buffer);
     if (deed == COLLECTS)
@@ -1668,6 +1676,7 @@ static void a_handler_only_answers(void)
 #if !defined(NDEBUG) && !defined(_WIN32)
     deed_function = lk_dup(js("(() => 1)"));
     deed_list = lk_dup(js("[1, 2, 3]"));
+    deed_map = lk_dup(js("new Map([[1, 2]])"));
     deed_buffer = lk_dup(js("new ArrayBuffer(8)"));
     for (Deed deed = ANSWERS; deed <= DETACHES; deed++) {
         fflush(stdout);
@@ -1686,6 +1695,7 @@ static void a_handler_only_answers(void)
     }
     JS_FreeValue(ctx, deed_function);
     JS_FreeValue(ctx, deed_list);
+    JS_FreeValue(ctx, deed_map);
     JS_FreeValue(ctx, deed_buffer);
 #endif
 }

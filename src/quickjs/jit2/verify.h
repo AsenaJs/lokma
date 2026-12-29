@@ -29,6 +29,15 @@ static void b2_look_for(B2Check *c, const uint32_t *held, B2V v, uint32_t i, con
     }
 }
 
+/// A constant that goes where 32 bits are taken with zeros above them has to have these zeros (B2_I32).
+static void b2_look_above(B2Check *c, B2V v, uint32_t i)
+{
+    if (!c->says || !b2_is_constant(v) || (uint64_t)b2_value_of(c->b, v) <= UINT32_MAX)
+        return;
+    if (c->wrong++ < 5)
+        fprintf(stderr, "verify: operation %u (%d) takes the constant %llx for one of 32 bits\n", i, c->b->ops[i].op, (unsigned long long)b2_value_of(c->b, v));
+}
+
 static void b2_follow_block(B2Check *c, uint32_t k, uint32_t *held)
 {
     B2 *b = c->b;
@@ -36,11 +45,16 @@ static void b2_follow_block(B2Check *c, uint32_t k, uint32_t *held)
         const B2Op *op = &b->ops[i];
         if (op->op == B2_NOP)
             continue;
+        if (op->op == B2_ZEXT)
+            b2_look_above(c, op->a, i);
         if (op->op == B2_SET) {
             uint32_t end = i;
             for (; end < b->blocks[k].end && (b->ops[end].op == B2_SET || b->ops[end].op == B2_NOP); end++)
                 if (b->ops[end].op == B2_SET && b->place[b->ops[end].a] >= 0)
                     b2_look_for(c, held, b->ops[end].b, end, "the source of a move");
+            for (uint32_t set = i; set < end; set++)
+                if (b->ops[set].op == B2_SET && b->ops[b->ops[set].a].type == B2_I32)
+                    b2_look_above(c, b->ops[set].b, set);
             for (; i < end; i++)
                 if (b->ops[i].op == B2_SET && b->place[b->ops[i].a] >= 0)
                     held[b->place[b->ops[i].a]] = b->ops[i].a;
@@ -87,7 +101,7 @@ static void b2_follow_block(B2Check *c, uint32_t k, uint32_t *held)
 
 static void b2_verify(B2 *b)
 {
-    B2Check check = { .b = b, .places = B2_SPILL + b->spills }, *c = &check;
+    B2Check check = { .b = b, .places = B2_SPILL + b->spills, .place = -1 }, *c = &check;
     const size_t size = check.places * sizeof(uint32_t);
     uint32_t *begin = malloc(b->block_count * size), *held = malloc(size);
     if (!begin || !held) {
