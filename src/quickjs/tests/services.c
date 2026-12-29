@@ -290,6 +290,13 @@ bool Bun__isTimeZoneName(const char *name, size_t length)
     return length == 8 && !strncasecmp(name, "Own/Zone", length);
 }
 
+static const char *lacking_zone = "";
+
+bool Bun__zoneFilesLack(const char *name, size_t length)
+{
+    return length == strlen(lacking_zone) && !memcmp(name, lacking_zone, length);
+}
+
 const void *Bun__ownTimeZoneOfProcess(void)
 {
     own_zone_asked++;
@@ -335,6 +342,9 @@ static void changes_the_time_zone(void)
         "GMT+5:30:0", "GMT+5:30:00:00", "GMT+1234567" };
     for (size_t i = 0; i < countof(malformed); i++)
         CHECK(uses_zone("Asia/Tokyo") && !uses_zone(malformed[i]) && holds("new Date(0).getHours() === 9"));
+    lacking_zone = "Europe/Paris";
+    CHECK(uses_zone("Asia/Tokyo") && !uses_zone("Europe/Paris") && !strcmp(getenv("TZ"), "Asia/Tokyo"));
+    lacking_zone = "";
     CHECK(uses_zone("") && !strcmp(getenv("TZ"), at_start));
 }
 
