@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index 16a8f35c129..5a97d21feae 100644
+index 35bdb72403b..9f0c48343b1 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -34830,6 +34830,7 @@ static __exception int js_parse_block(JSParseState *s)
+@@ -34864,6 +34864,7 @@ static __exception int js_parse_block(JSParseState *s)
              pop_break_entry(fd);
  
              if (js_is_live_code(s)) {
@@ -10,7 +10,7 @@ index 16a8f35c129..5a97d21feae 100644
                  emit_op(s, OP_drop);  /* drop catch_offset */
                  emit_op(s, OP_using_dispose_init);  /* initial error_state: no error */
                  emit_op(s, OP_dispose_scope);
-@@ -34840,6 +34841,7 @@ static __exception int js_parse_block(JSParseState *s)
+@@ -34874,6 +34875,7 @@ static __exception int js_parse_block(JSParseState *s)
  
              emit_label(s, label_catch);
              /* Stack: exception_value (= initial error_state) */
