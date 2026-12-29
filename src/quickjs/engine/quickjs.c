@@ -1180,6 +1180,11 @@ typedef enum JSFrameRole {
 /// For JS_EvalInternal(): the code is the text that a script gave to `eval` or `Function`, so it belongs to the script that runs.
 #define JS_EVAL_FLAG_OF_SCRIPT (1 << 8)
 
+#define JS_EVAL_BITS(join) (JS_EVAL_TYPE_MASK join JS_EVAL_FLAG_STRICT join JS_EVAL_FLAG_COMPLETION join JS_EVAL_FLAG_COMPILE_ONLY \
+    join JS_EVAL_FLAG_BACKTRACE_BARRIER join JS_EVAL_FLAG_ASYNC join JS_EVAL_FLAG_OF_SCRIPT join JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END)
+_Static_assert(JS_EVAL_BITS(+) == JS_EVAL_BITS(|), "two JS_EVAL_ flags share a bit");
+#undef JS_EVAL_BITS
+
 typedef struct JSSourceText {
     int ref_count;
     int len;
@@ -1505,6 +1510,7 @@ struct JSModuleDef {
     JSValue deferred_ns;
     JSValue func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
+    JSHostAutoInitFunc *read_export;
     bool has_tla; /* true if func_obj contains await */
     bool has_import_meta;
     bool resolved;
@@ -12851,14 +12857,18 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
                 }
             }
             js_free(ctx, tab_exotic);
+            if (sym_keys_count) {
+                uint32_t first_symbol = num_keys_count + str_keys_count;
+                for (uint32_t at = first_symbol; at < atom_count; at++) {
+                    JSPropertyEnum key = tab_atom[at];
+                    if (JS_AtomGetKind(ctx, key.atom) != JS_ATOM_KIND_STRING)
+                        continue;
+                    memmove(&tab_atom[first_symbol + 1], &tab_atom[first_symbol],
+                            (at - first_symbol) * sizeof(tab_atom[0]));
+                    tab_atom[first_symbol++] = key;
+                }
+            }
         }
-    }
-
-    if (p->class_id == JS_CLASS_DEFERRED_MODULE_NS && sym_keys_count) {
-        JSPropertyEnum tag = tab_atom[str_index];
-        memmove(&tab_atom[str_index], &tab_atom[str_index + 1],
-                exotic_keys_count * sizeof(tab_atom[0]));
-        tab_atom[atom_count - 1] = tag;
     }
 
     assert(num_index == num_keys_count);
@@ -28231,6 +28241,12 @@ static __exception int js_parse_template_part(JSParseState *s,
                 goto fail;
             }
             p = p_next;
+            if (c == CP_LS || c == CP_PS) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -28341,8 +28357,15 @@ static __exception int js_parse_string(JSParseState *s, int sep,
                     }
                     p = p_next;
                     /* LS or PS are skipped */
-                    if (c == CP_LS || c == CP_PS)
+                    if (c == CP_LS || c == CP_PS) {
+                        if (sep != '`') {
+                            s->line_num++;
+                            s->line_start = p;
+                            s->eol = &p[-1];
+                            s->mark = p;
+                        }
                         continue;
+                    }
                 } else {
                     ret = lre_parse_escape(&p, true);
                     if (ret == -1) {
@@ -28365,6 +28388,12 @@ static __exception int js_parse_string(JSParseState *s, int sep,
             if (p_next == p)
                 goto invalid_utf8;
             p = p_next;
+            if (sep != '`' && (c == CP_LS || c == CP_PS)) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -28728,13 +28757,20 @@ static __exception int next_token(JSParseState *s)
                     s->mark = p;
                 } else if (*p == '\r') {
                     s->got_lf = true; /* considered as LF for ASI */
-                    p++;
+                    if (p[1] != '\n')
+                        s->line_num++;
+                    s->eol = p++;
                     s->line_start = p;
+                    s->mark = p;
                 } else if (*p >= 0x80) {
                     c = utf8_decode(p, &p);
                     /* ignore invalid UTF-8 in comments */
                     if (c == CP_LS || c == CP_PS) {
                         s->got_lf = true; /* considered as LF for ASI */
+                        s->line_num++;
+                        s->eol = p - 1;
+                        s->line_start = p;
+                        s->mark = p;
                     }
                 } else {
                     p++;
@@ -28758,7 +28794,7 @@ static __exception int next_token(JSParseState *s)
                     /* ignore invalid UTF-8 in comments */
                     /* LS or PS are considered as line terminator */
                     if (c == CP_LS || c == CP_PS) {
-                        break;
+                        goto line_terminator;
                     }
                 } else {
                     p++;
@@ -29617,6 +29653,14 @@ static JSSourceLoc js_token_loc(JSParseState *s)
     return (JSSourceLoc){ s->token.line_num, s->token.col_num };
 }
 
+/// Whether the byte at `p` is the last one of a line terminator: LF, a CR without one, U+2028 or U+2029.
+static bool js_ends_a_line(JSParseState *s, const uint8_t *p)
+{
+    if (*p == '\n' || (*p == '\r' && p[1] != '\n'))
+        return true;
+    return (*p == 0xa8 || *p == 0xa9) && p - s->buf_start >= 2 && p[-1] == 0x80 && p[-2] == 0xe2;
+}
+
 /// Where the token before this one ends. A `throw` is there, as in JavaScriptCore.
 static JSSourceLoc js_last_token_end(JSParseState *s)
 {
@@ -29625,12 +29669,12 @@ static JSSourceLoc js_last_token_end(JSParseState *s)
     int breaks = 0;
 
     for (p = end; p < s->token.ptr; p++)
-        breaks += *p == '\n';
+        breaks += js_ends_a_line(s, p);
     if (!breaks) {
         loc.col_num -= s->token.ptr - end - js_utf8_surplus(end, s->token.ptr);
         return loc;
     }
-    for (p = end; p > s->buf_start && p[-1] != '\n'; p--)
+    for (p = end; p > s->buf_start && !js_ends_a_line(s, p - 1); p--)
         continue;
     loc.line_num -= breaks;
     loc.col_num = end - p + 1 - js_utf8_surplus(p, end);
@@ -35146,6 +35190,7 @@ static __exception int js_parse_block(JSParseState *s)
             pop_break_entry(fd);
 
             if (js_is_live_code(s)) {
+                emit_source_loc(s);
                 emit_op(s, OP_drop);  /* drop catch_offset */
                 emit_op(s, OP_using_dispose_init);  /* initial error_state: no error */
                 emit_op(s, OP_dispose_scope);
@@ -35156,6 +35201,7 @@ static __exception int js_parse_block(JSParseState *s)
 
             emit_label(s, label_catch);
             /* Stack: exception_value (= initial error_state) */
+            emit_source_loc(s);
             emit_op(s, OP_keep_thrown);
             emit_op(s, OP_dispose_scope);
             emit_u16(s, scope_level);
@@ -37624,6 +37670,7 @@ typedef enum {
     EXPORTED_NAME_AMBIGUOUS,
     EXPORTED_NAME_NORMAL,
     EXPORTED_NAME_NS,
+    EXPORTED_NAME_UNREAD,
 } ExportedNameEntryEnum;
 
 typedef struct ExportedNameEntry {
@@ -37632,7 +37679,7 @@ typedef struct ExportedNameEntry {
     union {
         JSExportEntry *me; /* using when the list is built */
         JSVarRef *var_ref; /* EXPORTED_NAME_NORMAL */
-        JSModuleDef *module; /* for EXPORTED_NAME_NS */
+        JSModuleDef *module; /* for EXPORTED_NAME_NS and EXPORTED_NAME_UNREAD */
     } u;
 } ExportedNameEntry;
 
@@ -37824,6 +37871,10 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 en->u.var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
                 if (!en->u.var_ref && JS_HasException(ctx))
                     goto fail;
+                if (res_m->read_export && en->u.var_ref && JS_IsUninitialized(*en->u.var_ref->pvalue)) {
+                    en->export_type = EXPORTED_NAME_UNREAD;
+                    en->u.module = res_m;
+                }
             }
         }
     }
@@ -37851,6 +37902,12 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 JS_REF_COUNT_INC(var_ref);
                 pr->u.var_ref = var_ref;
             }
+            break;
+        case EXPORTED_NAME_UNREAD:
+            if (JS_DefineAutoInitProperty(ctx, obj, en->export_name, JS_AUTOINIT_ID_HOST,
+                                          (void *)en->u.module->read_export,
+                                          JS_PROP_ENUMERABLE | JS_PROP_WRITABLE) < 0)
+                goto fail;
             break;
         case EXPORTED_NAME_NS:
             /* the exported namespace must be created on demand */
@@ -45870,7 +45927,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     skip_shebang(&s->buf_ptr, s->buf_end);
 
     eval_type = flags & JS_EVAL_TYPE_MASK;
-    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT;
+    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT
+        || (flags & JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END);
     m = NULL;
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
         JSObject *p;

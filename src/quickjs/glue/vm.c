@@ -950,6 +950,17 @@ bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name)
     return slot && slot->state == VM_SLOT_MADE;
 }
 
+JSAtom lk_lazy_made_name(JSContext *ctx, JSValueConst object, uint32_t *index)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    while (holder && *index < holder->count) {
+        VmSlot *slot = &holder->slots[(*index)++];
+        if (slot->state == VM_SLOT_MADE)
+            return slot->name;
+    }
+    return JS_ATOM_NULL;
+}
+
 bool lk_lazy_has_waiting(JSContext *ctx, JSValueConst object)
 {
     VmHolder *holder = vm_holder(ctx->rt, object);

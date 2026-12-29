@@ -7,7 +7,6 @@ json.c	json_install	number	1
 lint_plugins.c	lint_plugins_is_deferred	number	1
 lint_plugins.c	lint_plugins_make_lazy	leaves	1
 module.c	module_fill_reexports	number	1
-module.c	module_lazy_namespace	leaves	1
 property.c	property_direct	makes	1
 test_runner.c	test_runner_peek_own	makes	1
 value.c	value_own_data	makes	1
@@ -28,7 +27,9 @@ json.c	json_put_known	trusts	1	a layout of plain values only (json_template_for)
 lint_plugins.c	lint_plugins_lazy	trusts	1	whether it is there
 lint_plugins.c	lint_plugins_materialize_required	trusts	1	asked before whether it is a plain undefined
 module.c	module_holds	trusts	1	whether it is there
+module.c	module_leave_unread	leaves	1
 module.c	module_namespace_read	trusts	1	a namespace, whose export is tied to its variable here
+node_module.c	node_module_leave_lazy	leaves	1
 napi.c	napi_hidden_get	trusts	1	a private name
 napi.c	napi_hidden_set	trusts	1	a private name
 native_modules.c	native_modules_describe_array	trusts	1	the length of a list

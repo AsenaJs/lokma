@@ -226,7 +226,7 @@ static int native_modules_compare_counts(const void *left, const void *right)
 }
 
 /// `counts` has one number per class, then those of strings, symbols, BigInts, shapes, which JavaScriptCore calls Structure,
-/// module records, readable and writable streams.
+/// module records, readable and writable streams, module namespaces.
 static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *counts, uint32_t class_count)
 {
     LkValue result = lk_own(ctx, JS_NewObject(ctx));
@@ -242,14 +242,16 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     }
     JSAtom readable = JS_NewAtom(ctx, "ReadableStream");
     JSAtom writable = JS_NewAtom(ctx, "WritableStream");
-    if (readable == JS_ATOM_NULL || writable == JS_ATOM_NULL) {
+    JSAtom namespaces = JS_NewAtom(ctx, "ModuleNamespaceObject");
+    if (readable == JS_ATOM_NULL || writable == JS_ATOM_NULL || namespaces == JS_ATOM_NULL) {
         JS_FreeAtom(ctx, shape);
         JS_FreeAtom(ctx, record);
         JS_FreeAtom(ctx, readable);
         JS_FreeAtom(ctx, writable);
+        JS_FreeAtom(ctx, namespaces);
         return LK_EMPTY;
     }
-    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape, record, readable, writable };
+    const JSAtom primitives[] = { JS_ATOM_string, JS_ATOM_symbol, JS_ATOM_BigInt, shape, record, readable, writable, namespaces };
     NativeModulesTypeCount *types = calloc(class_count + countof(primitives), sizeof(*types));
     if (!types)
         abort();
@@ -281,6 +283,7 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     JS_FreeAtom(ctx, record);
     JS_FreeAtom(ctx, readable);
     JS_FreeAtom(ctx, writable);
+    JS_FreeAtom(ctx, namespaces);
     return succeeded ? result : LK_EMPTY;
 }
 
@@ -381,9 +384,11 @@ static bool native_modules_has_tag(JSObject *object, const char *tag)
 }
 
 /// The web streams are classes of JavaScript here: their objects are of the class `Object`. They and their prototypes
-/// are counted by the names that JavaScriptCore has them under.
+/// are counted by the names that JavaScriptCore has them under, and so are the classes of module namespaces.
 static uint32_t native_modules_type_of(JSRuntime *rt, JSObject *object)
 {
+    if (js_is_module_ns(object) || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
+        return rt->class_count + 7;
     if (object->class_id != JS_CLASS_OBJECT)
         return object->class_id;
     static const char *const streams[] = { "ReadableStream", "WritableStream" };
@@ -397,10 +402,10 @@ static uint32_t native_modules_type_of(JSRuntime *rt, JSObject *object)
 static void native_modules_count_heap(JSRuntime *rt, NativeModulesHeap *heap)
 {
     *heap = (NativeModulesHeap){ .class_count = rt->class_count };
-    heap->counts = calloc(2 * ((size_t)rt->class_count + 7), sizeof(uint32_t));
+    heap->counts = calloc(2 * ((size_t)rt->class_count + 8), sizeof(uint32_t));
     if (!heap->counts)
         abort();
-    heap->protected_counts = heap->counts + rt->class_count + 7;
+    heap->protected_counts = heap->counts + rt->class_count + 8;
     NativeModulesStrings strings = { 0 };
     struct list_head *el;
     list_for_each(el, &rt->gc_obj_list) {
@@ -582,6 +587,9 @@ static bool native_modules_is_mark(JSContext *ctx, JSAtom name)
 }
 
 /// What JavaScriptCore calls a structure is a shape here: objects that have the same one share its number.
+JSAtom lk_lazy_made_name(JSContext *ctx, JSValueConst object, uint32_t *index);
+JSValueConst lk_process_properties(JSContext *ctx, JSValueConst object);
+
 static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, const JSObject *object)
 {
     JSShape *shape = object->shape;
@@ -602,6 +610,14 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
         native_modules_write(text, "%s", separator);
         native_modules_write_atom(ctx, text, name);
         native_modules_write(text, ":%d", i);
+        separator = ", ";
+    }
+    JSValueConst holder = lk_process_properties(ctx, JS_MKPTR(JS_TAG_OBJECT, (void *)object));
+    uint32_t index = 0;
+    for (JSAtom name; (name = lk_lazy_made_name(ctx, holder, &index)) != JS_ATOM_NULL;) {
+        native_modules_write(text, "%s", separator);
+        native_modules_write_atom(ctx, text, name);
+        native_modules_write(text, ":%" PRIu32, shape->prop_count + index - 1);
         separator = ", ";
     }
     native_modules_write(text, "}");

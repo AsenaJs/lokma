@@ -872,7 +872,9 @@ void Bun__willImport(void *bun_vm, uint32_t graph, const BunString *key, const B
     char name[512], from[512];
     read_text(key, name, sizeof(name));
     read_text(importer, from, sizeof(from));
-    snprintf(imported_by + strlen(imported_by), sizeof(imported_by) - strlen(imported_by), "%s<%s;", name, from);
+    const File *before = find_file("/app/a.js");
+    const char *fetched = before && before->loads ? "+" : "";
+    snprintf(imported_by + strlen(imported_by), sizeof(imported_by) - strlen(imported_by), "%s<%s%s;", name, from, fetched);
 }
 
 void Bun__didFetchImport(void *bun_vm, const BunString *key)
@@ -1170,6 +1172,17 @@ static void a_refused_require_leaves_what_waits_for_its_caller_to_whoever_import
     CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main,y,x'"));
 }
 
+static void a_bundle_required_while_another_module_runs_keeps_its_own_name(void)
+{
+    reset();
+    file("/app/c.js", ESM, "export default 'of the caller'");
+    file("/app/dir/c.js", ESM, "export default 'of the bundle'");
+    file("/app/dir/b.js", ESM, "// @bun\nexport const meta = () => [import.meta.path, import.meta.url, import.meta.dir, import.meta.resolve('./c.js')].join(); export const near = () => import('./c.js')");
+    file("/app/main.js", ESM, "const b = import.meta.require('/app/dir/b.js'); log.push(b.meta()); b.near().then(c => log.push(c.default))");
+    load("/app/main.js");
+    CHECK(holds("log.join(';') === '/app/dir/b.js,file:///app/dir/b.js,/app/dir,file:///app/dir/c.js;of the bundle'"));
+}
+
 static void an_import_of_an_await_does_not_wait_for_the_module_that_asked(void)
 {
     reset();
@@ -1227,6 +1240,17 @@ static void a_module_below_two_refused_requires_runs_with_an_import(void)
     file("/app/w.js", ESM, "globalThis.imported = import('./y.js').then(() => log.push('got'))");
     load("/app/main.js");
     CHECK(holds("log.slice(0, 4).join() === 'c,y,m,main' && log.slice(4).sort().join() === 'got,v,x'"));
+}
+
+static void notes_the_imports_of_a_module_in_the_order_of_its_requests(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './module.js'; import './b.js'");
+    file("/app/module.js", ESM, "import './a.js'; import './b.js'");
+    file("/app/a.js", ESM, "log.push('a')");
+    file("/app/b.js", ESM, "log.push('b')");
+    load("/app/main.js");
+    CHECK(strstr(imported_by, "/app/b.js</app/module.js+;") != NULL);
 }
 
 static void loads_a_graph(void)
@@ -2083,11 +2107,12 @@ static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
     file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
     load("/app/main.js");
     CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
-    CHECK(holds("Object.keys(ns.all).join() === ns.names && log.join() === 'eager,later'"));
+    js("globalThis.thrown = f => { try { f(); return false } catch (error) { return true } }");
+    CHECK(holds("thrown(() => Object.keys(ns.all)) && log.join() === 'eager'"));
     CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
     CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
-    CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
-    CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && Object.isFrozen(ns.all) === false) && ns.all.later === 2"));
+    CHECK(holds("ns.all.eager === 1 && thrown(() => ns.all.bad) && thrown(() => ns.all.bad) && ns.all.default === builtin1 && log.join() === 'eager,later'"));
+    CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && thrown(() => Object.isFrozen(ns.all))) && ns.all.later === 2"));
     js("globalThis.first = ns.all");
     load("/app/again.js");
     CHECK(holds("ns.inner === first"));
@@ -2095,7 +2120,7 @@ static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
     jobs();
     CHECK(holds("loaded === first"));
     collect();
-    CHECK(holds("({ ...first }).later === 2"));
+    CHECK(holds("first.later === 2 && thrown(() => ({ ...first }))"));
 }
 
 static void a_namespace_that_nobody_reads_reads_nothing(void)
@@ -2109,18 +2134,28 @@ static void a_namespace_that_nobody_reads_reads_nothing(void)
     CHECK(holds("Reflect.set(loaded, 'later', 5) === false && Reflect.deleteProperty(loaded, 'later') === false && loaded.later === 2"));
 }
 
+static void reads_a_lazy_export_through_a_chain_of_modules(void)
+{
+    reset();
+    file("/app/inner.js", ESM, "export * from 'lazy'");
+    file("/app/barrel.js", ESM, "export * from './inner.js'");
+    file("/app/main.js", ESM, "import { later } from './barrel.js'; export { later }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.later === 2 && log.join() === 'later'"));
+}
+
 static void reads_lazy_exports_when_they_are_asked_for(void)
 {
     reset();
     file("/app/main.js", ESM, "import { eager } from 'lazy'; export { eager }");
     file("/app/more.js", ESM, "export { later } from 'lazy'");
-    file("/app/all.js", ESM, "import * as all from 'lazy'; export const names = Object.keys(all).join(); export const bad = all.bad; export const d = all.default");
+    file("/app/all.js", ESM, "import * as all from 'lazy'; export const names = Reflect.ownKeys(all).filter(key => typeof key === 'string').join(); export let refused; try { all.bad } catch (error) { refused = true } export const d = all.default");
     load("/app/main.js");
     CHECK(holds("ns.eager === 1 && log.join() === 'eager'"));
     load("/app/more.js");
     CHECK(holds("ns.later === 2 && log.join() === 'eager,later'"));
     load("/app/all.js");
-    CHECK(holds("ns.names === 'bad,default,eager,later' && ns.bad === undefined && ns.d === builtin1"));
+    CHECK(holds("ns.names === 'bad,default,eager,later' && ns.refused === true && ns.d === builtin1"));
 }
 
 static void runs_a_builtin_as_the_program(void)
@@ -3857,6 +3892,7 @@ static void a_walk_with_no_stack_left_does_not_say_no(void)
 }
 
 RUN_TESTS({ "loads a graph", loads_a_graph },
+    { "notes the imports of a module in the order of its requests", notes_the_imports_of_a_module_in_the_order_of_its_requests },
     { "a chain longer than the stack is refused", a_chain_longer_than_the_stack_is_refused },
     { "a walk with no stack left does not say no", a_walk_with_no_stack_left_does_not_say_no },
     { "an export that a program has bound is read at once", an_export_that_a_program_has_bound_is_read_at_once },
@@ -3892,7 +3928,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a module below two refused requires runs with an import", a_module_below_two_refused_requires_runs_with_an_import },
     { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
+    { "a bundle required while another module runs keeps its own name", a_bundle_required_while_another_module_runs_keeps_its_own_name },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
+    { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
