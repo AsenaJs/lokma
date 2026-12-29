@@ -787,28 +787,36 @@ uint32_t JSC__JSObject__copySparseIndices(LkValue object, bool only_enumerable, 
 
 static JSContext *collections_realm_of_function(JSObject *object)
 {
-    switch (object->class_id) {
-    case JS_CLASS_C_FUNCTION:
-        return object->u.cfunc.realm;
-    case JS_CLASS_BYTECODE_FUNCTION:
-    case JS_CLASS_GENERATOR_FUNCTION:
-    case JS_CLASS_ASYNC_FUNCTION:
-    case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
-        return object->u.func.function_bytecode->realm;
-    case JS_CLASS_BOUND_FUNCTION: {
-        JSValue target = object->u.bound_function->func_obj;
-        return JS_IsObject(target) ? collections_realm_of_function(JS_VALUE_GET_OBJ(target)) : NULL;
-    }
-    case JS_CLASS_PROXY: {
-        JSProxyData *proxy = object->u.opaque;
-        return proxy && JS_IsObject(proxy->target) ? collections_realm_of_function(JS_VALUE_GET_OBJ(proxy->target)) : NULL;
-    }
-    default:
-        if (object->class_id == lk_thread_runtime->host_function_class) {
-            LkHostFunctionData *data = object->u.opaque;
-            return data ? data->realm : NULL;
+    for (;;) {
+        JSValue target;
+        switch (object->class_id) {
+        case JS_CLASS_C_FUNCTION:
+            return object->u.cfunc.realm;
+        case JS_CLASS_BYTECODE_FUNCTION:
+        case JS_CLASS_GENERATOR_FUNCTION:
+        case JS_CLASS_ASYNC_FUNCTION:
+        case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
+            return object->u.func.function_bytecode->realm;
+        case JS_CLASS_BOUND_FUNCTION:
+            target = object->u.bound_function->func_obj;
+            break;
+        case JS_CLASS_PROXY: {
+            JSProxyData *proxy = object->u.opaque;
+            if (!proxy)
+                return NULL;
+            target = proxy->target;
+            break;
         }
-        return NULL;
+        default:
+            if (object->class_id == lk_thread_runtime->host_function_class) {
+                LkHostFunctionData *data = object->u.opaque;
+                return data ? data->realm : NULL;
+            }
+            return NULL;
+        }
+        if (!JS_IsObject(target))
+            return NULL;
+        object = JS_VALUE_GET_OBJ(target);
     }
 }
 

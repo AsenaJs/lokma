@@ -379,6 +379,41 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 
 **Tests.** `tests/wasm/judge.ts` asks the stock `bun` what a script sees (`interface.js`), what every instruction on vectors gives (`vectors.js`) and what random modules give (`random.js`), and `tests/wasm.c` compares. `tests/wasm/shell.c` runs a script with the plain engine: with it `random.js` can go through as many modules as one likes, or through broken ones (`mode = "break"`), beside `bun` or node.js. `costly.js` prints what small modules that cost much take in time and memory. `tests/wasm/spec.sh <folder>` runs the tests of the specification (`test/core` of WebAssembly/spec, which are not in this repository) with `wast.js`, a reader of `.wast` that needs nothing else; `JUDGE=1` asks the stock `bun` as well. Engine and `bun` differ in two points on purpose: the stock `bun` calls an import that is exported again without converting the arguments, which the specification asks for, and it accepts some functions with wrong types in code that is never reached, which node.js refuses as the specification does.
 
+## Recursion in the engine
+
+No script may end the process by making the C of the engine call itself. `tests/rings.ts` compiles the engine, the JIT, WebAssembly and every unit to LLVM IR, builds the graph of calls (a call through a pointer reaches what was stored in the same field, with the same parameters), and takes out every call that a question on the stack lies before on every way. What is left must have no ring but one made of tail calls alone: a ring is either repaired, or one of its calls stands in `tests/rings.tsv` with the reason why no script can choose how deep it goes. A new ring fails `tests/run.sh`, and so does a line of `rings.tsv` whose call is gone. A line that rests on a flag or on a question names it in a fourth column, and fails when it is gone. A line with `-` for the callee names a question that only the tool holds, because no test reaches it.
+
+A question that keeps C from calling itself is `js_check_native_recursion`. It is refused only 32 KiB below the limit of JavaScript, of the 128 KiB and more of real stack that lie under it. What the host does at the depth where a script overflowed (reporting the error, making `process` or another global for the first time, settling a promise, finalizing) is therefore not refused. `js_check_stack_overflow` here would end the process where such work cannot fail. `tests/recursion/program.js` shows it on a whole Lokma and must pass on the stock `bun` too.
+
+Rings that ask, and throw a `RangeError`:
+
+| Ring | Where it is asked |
+|---|---|
+| A call of anything | `JS_CallInternal` for a function with bytecode; every other kind of function itself: C functions, bound functions, proxies, functions with data and closures, host functions (`lk_call_native`), generator and async functions, reactions of native promise handlers, functions of `v8::` addons |
+| Iterator helpers, `Iterator.from`, `Iterator.concat` | the `next` of a helper and of a wrapper |
+| Host objects whose hooks go on to another object (proxies, `process.env`, `import.meta`, globals of `node:vm`, module namespaces, those of a program that embeds the engine) | where the engine calls a hook of `JSClassExoticMethods` |
+| Chains of modules: imports, `export * from`, `export { x } from`, imports that are exported on | resolving, the walks over exported names, and in `glue/module.c` settling ambiguous names and each step of a load |
+| Parsers of JavaScript, JSON and regular expressions, the writer and reader of `JS_WriteObject`, `JSON.parse` and `stringify`, deep equality, `flat` | at each level |
+
+Rings that are no recursion any more:
+
+| Ring | Now |
+|---|---|
+| The realm of a function behind proxies and bound functions (`JS_GetFunctionRealm`, `glue/collections.c`) | a loop |
+| A value that dies with its weak key and is the key of the next, which symbols can do | only the outermost reset frees, from a list |
+| Making the functions of a graph of modules, which would be left half made by a `RangeError`; in `glue/module.c` the walks that answer whether something is reached, which must not say no for lack of stack | loops |
+| A function that is let go and lets go of the next, in `glue/uses.c`; the text of a path of properties and what it hands out | a list, loops |
+
+Rings that are bounded by something that a script does not choose are the lines of `rings.tsv`. Their kinds: ropes (`JS_STRING_ROPE_MAX_DEPTH`), freeing (only the outermost frees, what dies meanwhile is put on a list, so marking and freeing never go deep), a flag that stops the second entry (building a backtrace, out of memory), walks over the functions inside of a function (the parser and the reader went as deep with more stack for each), fixed tables, and second calls with a value of another kind.
+
+What the check cannot see:
+
+- What the machine code of the JIT calls. It is entered behind a question and calls what the interpreter would call, which asks in the same places. `tests/recursion.c` runs with every function translated.
+- What a pointer holds that only Rust or an addon fills, and whether Rust calls back into C.
+- A failed question that somebody swallows. A caller that goes on after the error of a callee is as deep as before.
+- A question that stands in front of a call but looks at too little room.
+- What a host object of a program that embeds the engine does beyond its hooks.
+
 ## What no linker sees
 
 `lokma build --compile --sealed` is to cut a program by the references of the link. These are not relocations of their own accord, so they are said:
@@ -630,3 +665,5 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0452-jit-region-of-its-runtime.patch` | The memory of the machine code belongs to the runtime and not to the thread: a runtime that had moved freed code in the region of the other thread, which unmapped code in use (`tests/jit_threads.c`). A host sets the size of the region (`JS_SetJITCodeSize`) and the addresses that all runtimes together reserve (`JS_SetJITProcessLimit`) |
 | `0453-jit-two-addresses.patch` | `JS_UseTwoJITAddresses()`: a host whose forked children run no script gets one address to run machine code and another to write it, so that a new function changes no right and stops no other thread |
 | `0456-writer-holds-what-it-walks.patch` | `JS_WriteObject` takes the values of an object, a `Map` or a `Set` before it writes the first of them, and holds every object and atom that it has named until it is done: a getter in an array deep inside could free what it was walking, or give its address or number to a new one. Records that a live iterator had left behind are no longer written. The reader holds what a later back-reference can name, and looks at the length of a text before it asks for its memory. Test: `serialize.c` |
+| `0474-weak-ref-dies-with-its-target.patch` | A weak key that dies lets its `WeakRef`s go before any value that it held is freed. A value could hold the last reference to a `WeakRef` of the key, which then found itself half reset, and the process ended with `abort()`. Test: `engine.c` |
+| `0475-recursion-asks-the-stack.patch` | No script ends the process by recursion in the engine's C: questions on the stack where rings had none, `JS_GetFunctionRealm` as a loop, values that die with a weak key are freed from a list, and `JS_ReadObject` refuses a property named by atom 0, which it leaked. Tests: `recursion.c`, `bytecode.c`, `rings.ts` |
