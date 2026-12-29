@@ -764,11 +764,12 @@ static uint8_t *code_room;
 
 static bool put_down(B2 *b)
 {
-    b->owner = &running;
+    b->owner = NULL;
     if (!b2_compile(b))
         return false;
     CHECK(!b->is_wrong);
     const uint32_t most = b->code_count;
+    b->owner = &running;
     const bool is_written = most + sizeof(data) < CODE_ROOM && b2_write_for(b, (uintptr_t)code_room, (uintptr_t)code_room + CODE_ROOM - sizeof(data)) && b->code_count <= most;
     CHECK(is_written);
     if (!is_written)

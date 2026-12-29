@@ -235,8 +235,8 @@ static bool b2_compile(B2 *b)
     return !b->failed;
 }
 
-/// Writes the code for the place where it will lie. It is at most as long as in the first round. False if the data is further away than an instruction reaches: 2 GB on x64,
-/// 4 GB on arm64.
+/// Writes the code for the place where it will lie, with `owner` in it. The room was taken for the length of the first round, so it must not be longer. False if it is, or if the
+/// data is further away than an instruction reaches: 2 GB on x64, 4 GB on arm64.
 static bool b2_write_for(B2 *b, uintptr_t code, uintptr_t data)
 {
     b->code_home = code;
