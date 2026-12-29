@@ -4089,11 +4089,6 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
         JS_FreeValue(ctx, from);
     }
     JSAtom key = JS_HasException(ctx) || JS_IsException(resolved) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, resolved);
-    if (key != JS_ATOM_NULL && is_statement) {
-        BunString name = lk_to_bun(ctx, resolved);
-        Bun__willImport(lk_context(ctx)->bun_vm, module_state(ctx)->graph, &name, &importer);
-        module_string_free(&name);
-    }
     module_string_free(&importer);
     JS_FreeValue(ctx, resolved);
     return key;
@@ -4533,6 +4528,17 @@ static void module_load_remember(JSContext *ctx, const ModuleLoad *load, const M
     js_free(ctx, gone);
 }
 
+/// Says that `importer` asks for a module, which may be on its way already. In the order of the requests, not of the
+/// resolving, which the engine does for all of a module at once: the order of CommonJS files is found from it.
+static void module_note_import(JSContext *ctx, const ModuleState *state, const ModuleEntry *entry, const ModuleEntry *importer)
+{
+    BunString name = module_string_of_atom(ctx, entry->key);
+    BunString by = module_string_of_atom(ctx, importer->key);
+    Bun__willImport(lk_context(ctx)->bun_vm, state->graph, &name, &by);
+    module_string_free(&name);
+    module_string_free(&by);
+}
+
 static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
     while (!load->is_done && (load->stack_count || module_load_take_turn(ctx, load))) {
@@ -4560,6 +4566,8 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
             entry->question++;
             entry->status = MODULE_NEW;
         }
+        if (step.importer && !step.is_wakeup && !load->is_synchronous)
+            module_note_import(ctx, state, entry, step.importer);
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
         if (load->is_synchronous && entry->status == MODULE_READY && JS_HasException(ctx)) {
