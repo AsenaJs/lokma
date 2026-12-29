@@ -1,10 +1,14 @@
 /// The second compiler. It compiles the listing of a function that has run often in the first JIT as a whole: docs/JIT2.md of the project says how and why.
 ///
-/// back.h, registers.h and x64.h turn simple operations into machine code and know nothing of JavaScript. build.h makes these operations out of a
+/// back.h, registers.h, write.h and the writer of the processor, x64.h or arm64.h, turn simple operations into machine code and know nothing of JavaScript. build.h makes these operations out of a
 /// listing. run.h has what the code calls and what calls it, names.h the same for texts that grow and for the names of an object.
-#if defined(T2_NATIVE) && defined(__x86_64__) && !defined(T2_MAKE_STENCILS) && !defined(J2_NONE)
+#if defined(T2_NATIVE) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(T2_MAKE_STENCILS) && !defined(J2_NONE)
 #include "back.h"
+#if defined(__aarch64__) || defined(B2_SIMULATES)
+#include "arm64.h"
+#else
 #include "x64.h"
+#endif
 #include "run.h"
 #include "names.h"
 #include "build.h"

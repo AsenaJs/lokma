@@ -169,6 +169,8 @@ typedef struct B2 {
     uint32_t epilogue_at, tail_at;
     uint32_t *exit_at;
     bool is_final;
+    /// For a processor whose jumps with a condition do not reach everything in long code.
+    bool is_long;
 #ifdef B2_VERIFIES
     bool is_wrong;
 #endif

@@ -954,7 +954,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
     JSRuntime *rt = base->b->realm->rt;
 
 #define J2_VALUE_AT(place) ((place) < B2_SPILL ? registers[place] : *(uint64_t *)(frame + code->spill_at - 8 * ((place) - B2_SPILL)))
-    registers[RSP] = 0;
+    registers[B2_GOES_ON] = 0;
     if (exit->place && !code->places[exit->place - 1].shape && !code->places[exit->place - 1].function && !code->is_dead) {
         J2Place *place = &code->places[exit->place - 1];
         JSContext *ctx = base->b->realm;
@@ -966,7 +966,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
             place->shape = (JSShape *)born;
         }
         if (place->kind == J2_OBJECT ? place->shape != NULL : j2_fill(rt, place, p)) {
-            registers[RSP] = (uintptr_t)code->entry + exit->behind;
+            registers[B2_GOES_ON] = (uintptr_t)code->entry + exit->behind;
             return (B2Pair){ 0 };
         }
     }
@@ -1055,7 +1055,7 @@ go_on:
     return (B2Pair){ ret.u.uint64, ret.tag };
 }
 
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
 __attribute__((used)) _Thread_local void *volatile j2_entered;
 __attribute__((used)) _Thread_local volatile uint64_t j2_changed;
 /// Enters code and looks whether it brings back the registers that belong to the caller.
@@ -1098,7 +1098,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     }
     if (!moves)
         JS_REF_COUNT_INC(p);
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
     const JSStackFrame *current = rt->current_stack_frame;
     const uint64_t exits = rt->j2->exits;
     const J2Code *code = b->t2->j2;
@@ -1120,7 +1120,7 @@ static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
         abort();
     }
 #endif
-#ifdef J2_TALLY
+#if defined(J2_TALLY) && defined(__x86_64__)
     if (rt->current_stack_frame != current) {
         char name[128];
         fprintf(stderr, "jit2: %s:%d with %d operations came back and left another frame, framed %d, exits in between %d, result tag %d, exits %u, stack%s\n", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, (int)b->t2->word_count / 4, framed, (int)(rt->j2->exits - exits), T2_TAG(ret), code->exits_taken, j2_say_frames(rt->current_stack_frame));
