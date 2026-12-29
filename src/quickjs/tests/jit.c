@@ -1617,6 +1617,94 @@ done:
     second_after(T2_RUNS_BEFORE);
 }
 
+#if J2_IS_BUILT
+#include <malloc.h>
+static size_t bytes_now, most_bytes;
+static void *counted(void *block)
+{
+    bytes_now += malloc_usable_size(block);
+    if (bytes_now > most_bytes)
+        most_bytes = bytes_now;
+    return block;
+}
+static size_t counted_size(const void *block) { return malloc_usable_size((void *)block); }
+static void *counting_calloc(void *opaque, size_t count, size_t size) { return counted(calloc(count, size)); }
+static void *counting_malloc(void *opaque, size_t size) { return counted(malloc(size)); }
+static void counting_free(void *opaque, void *block)
+{
+    bytes_now -= malloc_usable_size(block);
+    free(block);
+}
+static void *counting_realloc(void *opaque, void *block, size_t size)
+{
+    const size_t had = malloc_usable_size(block);
+    void *made = realloc(block, size);
+    if (made || !size)
+        bytes_now -= had;
+    return counted(made);
+}
+
+/// Runs a function with so many variables, loops inside of each other and conditions in each of them, and says how many bytes there were at once. `result` gets what it gave.
+static size_t bytes_for(int vars, int loops, int conditions, bool in_the_second, double *result, bool *has_code, bool *is_given_up)
+{
+    static const JSMallocFunctions functions = { counting_calloc, counting_malloc, counting_free, counting_realloc, counted_size };
+    const bool was_on = j2_is_on;
+    char text[1024];
+    j2_is_on = in_the_second;
+    bytes_now = most_bytes = 0;
+    JSRuntime *own = JS_NewRuntime2(&functions, NULL);
+    JSContext *realm = JS_NewContext(own);
+    snprintf(text, sizeof(text), "(() => { const n = %d, at = i => 'v' + i %% n; let body = ''; for (let k = 0; k < %d; k++) body = `for (let q${k} = 0; q${k} < 2; q${k}++) { ${body} ${Array.from({ length: %d }, (_, i) =>"
+             "`if (${at(i)} > 1) ${at(i * 3 + k)} = ${[at(i * 7), 'x', '1.5'][i %% 3]};`).join(' ')} }`; return globalThis.f = new Function('x', `var ${Array.from({ length: n }, (_, i) => at(i))}; v1 = x; ${body} return +v1 + +v0;`); })()", vars, loops, conditions);
+    JSValue f = JS_Eval(realm, text, strlen(text), "large.js", JS_EVAL_TYPE_GLOBAL);
+    double sum = 0;
+    for (int i = 0; i < 12; i++) {
+        JSValue arg = js_int32(i), given = JS_Call(realm, f, JS_UNDEFINED, 1, (JSValueConst *)&arg);
+        double number = 0;
+        CHECK(!JS_IsException(given) && !JS_ToFloat64(realm, &number, given));
+        sum += isnan(number) ? 1 : number;
+        JS_FreeValue(realm, given);
+    }
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    *has_code = code && code->j2;
+    *is_given_up = code && code->past && code->past->is_given_up;
+    *result = sum;
+    JS_FreeValue(realm, f);
+    JS_FreeContext(realm);
+    JS_FreeRuntime(own);
+    CHECK(bytes_now == 0);
+    j2_is_on = was_on;
+    return most_bytes;
+}
+#endif
+
+/// Generated programs have functions with thousands of variables and conditions. The second compiler refuses what would take more memory or time than one compile may, for good, and
+/// the first JIT goes on. A usual one is compiled.
+static void one_compile_has_a_limit(void)
+{
+#if J2_IS_BUILT
+    static const struct { int vars, loops, conditions; bool is_too_large; } sizes[] = { { 40, 2, 20, false }, { 300, 6, 100, true }, { 3700, 6, 100, true }, { 3700, 1, 60, true }, { 60, 3, 60, false } };
+    const uint32_t runs = j2_runs_before;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    for (size_t i = 0; i < countof(sizes); i++) {
+        double alone, both;
+        bool has_code, is_given_up;
+        const size_t before = bytes_for(sizes[i].vars, sizes[i].loops, sizes[i].conditions, false, &alone, &has_code, &is_given_up);
+        const size_t with = bytes_for(sizes[i].vars, sizes[i].loops, sizes[i].conditions, true, &both, &has_code, &is_given_up);
+        CHECK(alone == both);
+        CHECK(with < before + J2_MOST_MEMORY + (4 << 20));
+        CHECK(is_given_up == sizes[i].is_too_large && has_code == !sizes[i].is_too_large);
+        if (is_given_up != sizes[i].is_too_large || with >= before + J2_MOST_MEMORY + (4 << 20))
+            printf("     %d variables, %d loops, %d conditions: %zu KB more, code %d, given up %d\n", sizes[i].vars, sizes[i].loops, sizes[i].conditions, (with - before) >> 10, has_code, is_given_up);
+    }
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+}
+
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
@@ -1635,6 +1723,7 @@ RUN_TESTS(
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },
     { "notes say what came by", notes_say_what_came_by },
+    { "one compile has a limit", one_compile_has_a_limit },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },

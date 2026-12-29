@@ -1208,8 +1208,7 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
         if (owned >= 0)
             j2_let_go(j, owned);
         b2_finish(b, (B2Op){ .op = B2_EXIT, .d = j2_exit_thrown(j, J2_X) });
-        if (behind)
-            j2_restore(j, behind);
+        j2_go_back_to(j, behind);
         b2_begin(b, goes_on);
     }
     J2Fact *fact = j2_fact(j, object, true);
@@ -1620,8 +1619,7 @@ static B2V j2_call_in_c(J2 *j, bool is_method, B2V *second)
     for (int i = from; i < first + argc; i++)
         j->v[i] = (J2Val){ .is_gone = true };
     b2_guard(b, B2_I32, B2_EQ, failed, b2_constant(b, 0), j2_exit_thrown(j, J2_X));
-    if (before)
-        j2_restore(j, before);
+    j2_go_back_to(j, before);
     *second = b2_load(b, B2_M64, B2_FRAME, j2_slot_at(j, from) + offsetof(JSValue, tag));
     return b2_load(b, B2_M64, B2_FRAME, j2_slot_at(j, from));
 }
@@ -1665,7 +1663,7 @@ static B2V j2_call_looking(J2 *j, bool is_method, B2V function, B2V *second)
     sets[0] = j2_set_later(j, called);
     sets[2] = j2_set_later(j, called_tag);
     b2_jump(b, next);
-    j2_restore(j, before);
+    j2_go_back_to(j, before);
     b2_begin(b, known);
     const int count = j2_take_temporaries(j, from, first + 2, temporaries);
     j2_effect(j);
@@ -1760,13 +1758,13 @@ static void j2_call_function(J2 *j, bool is_method)
         J2State *behind = j2_keep(j);
         if (!before || !behind)
             return;
-        j2_restore(j, before);
+        j2_go_back_to(j, before);
         b2_begin(b, other);
         result = j2_call_in_c(j, is_method, &tag);
         sets[1] = j2_set_later(j, result);
         sets[3] = j2_set_later(j, tag);
         b2_jump(b, next);
-        j2_restore(j, behind);
+        j2_go_back_to(j, behind);
         b2_begin(b, next);
         result = j2_phi(j, B2_I64, 2, sets);
         tag = j2_phi(j, B2_I64, 2, sets + 2);
@@ -2119,8 +2117,7 @@ static void j2_next_of_list(J2 *j, int turned)
     const uint32_t done_at = turned ? j->w + 1 : j2_target(j), more_at = turned ? j2_target(j) : j->w + 1;
     j2_goto(j, more_at);
     j->is_reachable = true;
-    if (before)
-        j2_restore(j, before);
+    j2_go_back_to(j, before);
     b2_begin(b, last);
     j2_let_go(j, record);
     j2_give(j, record, j2_number(j, JS_TAG_UNDEFINED, 0));
