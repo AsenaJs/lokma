@@ -17,7 +17,7 @@
   "rustc": {
     "x64": "-Ctarget-cpu=nehalem",
     "arm64": "-Ctarget-feature=+crc",
-    "all": ["-Cforce-frame-pointers=yes", "-Crelocation-model=static", "-Zlocation-detail=none"]
+    "all": ["-Cforce-frame-pointers=yes", "-Crelocation-model=static", "-Zlocation-detail=none", "--cfg=bun_engine_quickjs", "--cfg=bun_no_code_tools"]
   },
   "files": {
     "highway_brotli.cpp": [],

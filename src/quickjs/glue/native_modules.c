@@ -242,9 +242,7 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     }
     JSAtom readable = JS_NewAtom(ctx, "ReadableStream");
     JSAtom writable = JS_NewAtom(ctx, "WritableStream");
-    JSAtom namespace = JS_NewAtom(ctx, "ModuleNamespaceObject");
-    if (readable == JS_ATOM_NULL || writable == JS_ATOM_NULL || namespace == JS_ATOM_NULL) {
-        JS_FreeAtom(ctx, namespace);
+    if (readable == JS_ATOM_NULL || writable == JS_ATOM_NULL) {
         JS_FreeAtom(ctx, shape);
         JS_FreeAtom(ctx, record);
         JS_FreeAtom(ctx, readable);
@@ -260,7 +258,7 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     for (uint32_t i = 0; i < class_count + countof(primitives) && succeeded; i++) {
         if (!counts[i])
             continue;
-        const char *name = JS_AtomToCString(ctx, i == JS_CLASS_MODULE_NS ? namespace : i < class_count ? ctx->rt->class_array[i].class_name : primitives[i - class_count]);
+        const char *name = JS_AtomToCString(ctx, i < class_count ? ctx->rt->class_array[i].class_name : primitives[i - class_count]);
         size_t at = 0;
         succeeded = name;
         while (succeeded && at < used && strcmp(types[at].name, name) != 0)
@@ -283,7 +281,6 @@ static LkValue native_modules_count_object(JSContext *ctx, const uint32_t *count
     JS_FreeAtom(ctx, record);
     JS_FreeAtom(ctx, readable);
     JS_FreeAtom(ctx, writable);
-    JS_FreeAtom(ctx, namespace);
     return succeeded ? result : LK_EMPTY;
 }
 
