@@ -1172,6 +1172,17 @@ static void a_refused_require_leaves_what_waits_for_its_caller_to_whoever_import
     CHECK(holds("log.join() === 'ERR_REQUIRE_ASYNC_MODULE,main,y,x'"));
 }
 
+static void a_bundle_required_while_another_module_runs_keeps_its_own_name(void)
+{
+    reset();
+    file("/app/c.js", ESM, "export default 'of the caller'");
+    file("/app/dir/c.js", ESM, "export default 'of the bundle'");
+    file("/app/dir/b.js", ESM, "// @bun\nexport const meta = () => [import.meta.path, import.meta.url, import.meta.dir, import.meta.resolve('./c.js')].join(); export const near = () => import('./c.js')");
+    file("/app/main.js", ESM, "const b = import.meta.require('/app/dir/b.js'); log.push(b.meta()); b.near().then(c => log.push(c.default))");
+    load("/app/main.js");
+    CHECK(holds("log.join(';') === '/app/dir/b.js,file:///app/dir/b.js,/app/dir,file:///app/dir/c.js;of the bundle'"));
+}
+
 static void an_import_of_an_await_does_not_wait_for_the_module_that_asked(void)
 {
     reset();
@@ -3917,6 +3928,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a module below two refused requires runs with an import", a_module_below_two_refused_requires_runs_with_an_import },
     { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
+    { "a bundle required while another module runs keeps its own name", a_bundle_required_while_another_module_runs_keeps_its_own_name },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
