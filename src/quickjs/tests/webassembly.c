@@ -100,6 +100,9 @@ static void settles_from_the_event_loop(void)
     turn();
     CHECK(holds("order[0] === 'microtasks' && order.length === 4"));
     CHECK(holds("WebAssembly.compile.name === 'compile' && WebAssembly.instantiate.length === 1"));
+    js("globalThis.reads = 0; Object.defineProperty(WebAssembly.Instance.prototype, 'then', { configurable: true, get() { if (reads++) throw new Error('twice') } })");
+    CHECK(settles("WebAssembly.instantiate(new WebAssembly.Module(bytes))", "ns instanceof WebAssembly.Instance && reads === 1"));
+    js("delete WebAssembly.Instance.prototype.then");
 }
 
 static void streaming(void)

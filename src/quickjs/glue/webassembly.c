@@ -346,17 +346,19 @@ static bool web_assembly_add_abstract_source(JSContext *ctx, JSValueConst namesp
     return is_done;
 }
 
-/// Settles the promise of `web_assembly_deferred`: `data` is the function of the promise and what it gets.
+/// Settles the promise of `web_assembly_deferred` as the one of the engine was: `data` is the promise and the value, and
+/// `magic` says whether it is a reason. Nothing reads the `then` of the value a second time.
 static JSValue web_assembly_arrive(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    return JS_Call(ctx, data[0], JS_UNDEFINED, 1, data + 1);
+    fulfill_or_reject_promise(ctx, data[0], data[1], magic);
+    return JS_UNDEFINED;
 }
 
-/// What `compile` or `instantiate` of the engine made goes on from the event loop. `data` is what resolves and rejects.
+/// What `compile` or `instantiate` of the engine made goes on from the event loop. `data` is the promise to settle.
 static JSValue web_assembly_later(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    JSValueConst settling[] = { data[magic], argv[0] };
-    JSValue callback = JS_NewCFunctionData(ctx, web_assembly_arrive, 0, 0, 2, settling);
+    JSValueConst settling[] = { data[0], argv[0] };
+    JSValue callback = JS_NewCFunctionData(ctx, web_assembly_arrive, 0, magic, 2, settling);
     if (JS_IsException(callback))
         return callback;
     LkRuntime *runtime = lk_runtime(ctx);
@@ -377,8 +379,8 @@ static JSValue web_assembly_deferred(JSContext *ctx, JSValueConst this_value, in
     JSValue functions[2];
     JSValue promise = JS_NewPromiseCapability(ctx, functions);
     if (!JS_IsException(promise)) {
-        JSValue handlers[2] = { JS_NewCFunctionData(ctx, web_assembly_later, 1, 0, 2, functions),
-            JS_NewCFunctionData(ctx, web_assembly_later, 1, 1, 2, functions) };
+        JSValue handlers[2] = { JS_NewCFunctionData(ctx, web_assembly_later, 1, 0, 1, vc(&promise)),
+            JS_NewCFunctionData(ctx, web_assembly_later, 1, 1, 1, vc(&promise)) };
         JSValue nobody[2] = { JS_UNDEFINED, JS_UNDEFINED };
         if (JS_IsException(handlers[0]) || JS_IsException(handlers[1]) || perform_promise_then(ctx, inner, vc(handlers), vc(nobody)) < 0) {
             JS_FreeValue(ctx, promise);
@@ -400,7 +402,8 @@ static bool web_assembly_defer(JSContext *ctx, JSValueConst namespace, const cha
     JS_FreeValue(ctx, original);
     if (JS_IsException(function))
         return false;
-    if (JS_DefinePropertyValueStr(ctx, function, "name", JS_NewString(ctx, name), JS_PROP_CONFIGURABLE) < 0) {
+    JSValue text = JS_NewString(ctx, name);
+    if (JS_IsException(text) || JS_DefinePropertyValueStr(ctx, function, "name", text, JS_PROP_CONFIGURABLE) < 0) {
         JS_FreeValue(ctx, function);
         return false;
     }

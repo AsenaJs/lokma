@@ -6398,7 +6398,7 @@ static int module_list_twin(ModuleEntry **list, int count, const ModuleEntry *en
     return count + 1;
 }
 
-void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting)
+static void module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting, bool keeps_source)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
@@ -6423,7 +6423,7 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
             if (entry->key != atom)
                 continue;
             has_entry = true;
-            if (entry->is_source && entry->has_source)
+            if (keeps_source && entry->is_source && entry->has_source)
                 continue;
             count = module_list_twin(gone, count, entry);
             if (keeps_module || module_evict_or_wait(ctx, state, entry, waiting, keeps_required))
@@ -6455,11 +6455,16 @@ void lk_module_forget_required(JSContext *ctx, JSValueConst key)
     module_map_delete(ctx, module_require_map(ctx, module_state(ctx)), key);
 }
 
+void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting)
+{
+    module_evict_graph(ctx, key, keeps_module, keeps_required, waiting, true);
+}
+
 void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
 {
     ctx = module_file_ctx(ctx);
     if (isBunTest) {
-        lk_module_evict_graph(ctx, key, false, false, JS_UNDEFINED);
+        module_evict_graph(ctx, key, false, false, JS_UNDEFINED, false);
         return;
     }
     module_map_delete(ctx, module_require_map(ctx, module_state(ctx)), key);
