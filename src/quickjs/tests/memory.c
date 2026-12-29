@@ -1,5 +1,9 @@
 #include "harness.h"
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -150,9 +154,142 @@ static int arenas_of(int size)
     return count;
 }
 
+/// What a runtime starts with stands in pages for all sizes; the tests of the arenas need one that has used them up.
+static void past_the_start(void)
+{
+    js_flush_block_caches(rt);
+    memset(rt->start_pages.free, 0, sizeof(rt->start_pages.free));
+    rt->start_pages.open = NULL;
+    rt->start_pages.count = JS_START_PAGES;
+}
+
+/// What the head of every start page says about its blocks: each names its own place, and those in use are the ones in no list.
+static bool start_pages_are_right(JSRuntime *of)
+{
+    struct list_head *el;
+    uint32_t pages = 0;
+    list_for_each(el, &of->start_pages.pages) {
+        JSStartPage *page = list_entry(el, JSStartPage, link);
+        int blocks = 0, given_back = 0;
+        size_t at = (sizeof(JSStartPage) + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1);
+        while (at < page->end) {
+            JSMallocBlockHeader *b = (JSMallocBlockHeader *)((uint8_t *)page + at);
+            if (b->u.block_idx != (JS_ARENA_IN_START_PAGE | at / 8) || b->block_size_idx >= JS_ARENA_BLOCK_SIZE_COUNT)
+                return false;
+            at += arena_block_sizes[b->block_size_idx];
+            blocks++;
+        }
+        for (int size = 0; size < JS_ARENA_BLOCK_SIZE_COUNT; size++)
+            for (void *next = of->start_pages.free[size]; next; next = *(void **)next)
+                given_back += (uintptr_t)next - (uintptr_t)page < JS_ARENA_SIZE;
+        if (at != page->end || page->end > JS_ARENA_SIZE || page->n_used_blocks != blocks - given_back)
+            return false;
+        pages++;
+    }
+    return pages == of->start_pages.count && pages <= JS_START_PAGES;
+}
+
+static void a_runtime_starts_in_pages_for_all_sizes(void)
+{
+    JSRuntime *other = JS_NewRuntime();
+    size_t bare = other->malloc_state.malloc_count;
+    JSContext *context = JS_NewContext(other);
+    JS_FreeContext(context);
+    JS_RunGC(other);
+    js_flush_block_caches(other);
+    CHECK(other->malloc_state.malloc_count == bare && start_pages_are_right(other));
+    context = JS_NewContext(other);
+    CHECK(other && context && other->start_pages.count > 4 && start_pages_are_right(other));
+    static const char source[] = "globalThis.list = []; for (let i = 0; i < 500; i++) list.push({ i, name: 'n' + i, at: [i] }); list = null; delete globalThis.Math";
+    JSValue value = JS_Eval(context, source, sizeof(source) - 1, "start.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(value));
+    JS_FreeValue(context, value);
+    JS_RunGC(other);
+    CHECK(start_pages_are_right(other));
+    JS_FreeContext(context);
+    JS_RunGC(other);
+    js_flush_block_caches(other);
+    CHECK(start_pages_are_right(other) && other->start_pages.count < JS_START_PAGES);
+    JSContext *again = JS_NewContext(other);
+    CHECK(again && start_pages_are_right(other));
+    JS_FreeContext(again);
+    JS_FreeRuntime(other);
+}
+
+static void start_pages_that_are_empty_go_back(void)
+{
+    JSRuntime *other = JS_NewRuntime();
+    js_flush_block_caches(other);
+    uint32_t pages = other->start_pages.count;
+    size_t used = other->malloc_state.malloc_size, count = other->malloc_state.malloc_count;
+    static void *blocks[3000];
+    for (int turn = 0; turn < 3; turn++) {
+        for (size_t i = 0; i < countof(blocks); i++) {
+            size_t size = 8 + (i % 7) * 40;
+            blocks[i] = js_malloc_rt(other, size);
+            memset(blocks[i], (int)i, size);
+        }
+        CHECK(other->start_pages.count == JS_START_PAGES && start_pages_are_right(other));
+        for (size_t i = 0; i < countof(blocks); i++)
+            CHECK(is_all(blocks[i], (uint8_t)i, 8 + (i % 7) * 40));
+        for (size_t i = 0; i < countof(blocks); i += 2)
+            js_free_rt(other, blocks[i]);
+        js_flush_block_caches(other);
+        CHECK(start_pages_are_right(other));
+        void *back = js_malloc_rt(other, 48);
+        CHECK(back && start_pages_are_right(other));
+        js_free_rt(other, back);
+        for (size_t i = 1; i < countof(blocks); i += 2)
+            js_free_rt(other, blocks[i]);
+        js_flush_block_caches(other);
+        CHECK(start_pages_are_right(other) && other->start_pages.count <= pages + 1);
+        CHECK(other->malloc_state.malloc_size == used && other->malloc_state.malloc_count == count);
+    }
+    JS_FreeRuntime(other);
+}
+
+static void the_room_of_start_pages_counts_the_open_one(void)
+{
+    JSRuntime *other = JS_NewRuntime();
+    static void *blocks[200];
+    int count = 0;
+    JSStartPage *page = other->start_pages.open;
+    while (other->start_pages.open == page)
+        blocks[count++] = js_malloc_rt(other, 200);
+    size_t whole = other->malloc_state.malloc_size + js_start_pages_room(other);
+    for (int i = 0; i < 3; i++)
+        blocks[count++] = js_malloc_rt(other, 40);
+    CHECK(other->malloc_state.malloc_size + js_start_pages_room(other) == whole);
+    while (count)
+        js_free_rt(other, blocks[--count]);
+    js_flush_block_caches(other);
+    CHECK(start_pages_are_right(other));
+    JS_FreeRuntime(other);
+}
+
+static void a_second_free_of_a_start_block_stops_the_process(void)
+{
+    JSRuntime *other = JS_NewRuntime();
+    fflush(NULL);
+    pid_t child = fork();
+    if (!child) {
+        close(2);
+        void *block = js_malloc_rt(other, 40);
+        js_free_rt(other, block);
+        js_flush_block_caches(other);
+        js_free_rt(other, block);
+        js_flush_block_caches(other);
+        _exit(0);
+    }
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    JS_FreeRuntime(other);
+}
+
 static void an_empty_list_takes_a_batch(void)
 {
     static const size_t sizes[] = { 8, 16, 48, 72, 104, 248, 504 };
+    past_the_start();
     for (size_t k = 0; k < countof(sizes); k++) {
         js_flush_block_caches(rt);
         JSBlockCache *cache = cache_of(sizes[k]);
@@ -244,6 +381,10 @@ RUN_TESTS(
     { "a block that grows takes a freed one and becomes one", a_block_that_grows_takes_a_freed_one },
     { "a size has its block", a_size_has_its_block },
     { "a list has an end, in bytes and in blocks", a_list_has_an_end },
+    { "a runtime starts in pages for all sizes", a_runtime_starts_in_pages_for_all_sizes },
+    { "start pages that are empty go back", start_pages_that_are_empty_go_back },
+    { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
+    { "a second free of a start block stops the process", a_second_free_of_a_start_block_stops_the_process },
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },
