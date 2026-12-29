@@ -71,7 +71,7 @@ static const int function_args[] = { 6, 2, 2, 1 };
 /// What one run has left behind. `log` has the number of each exit that was taken, and the values of its lines.
 typedef struct Outcome {
     uint64_t memory[SLOTS], first, second;
-    uint64_t log[2048];
+    uint64_t log[8192];
     int logged;
     bool has_returned, is_too_long;
 } Outcome;
@@ -274,7 +274,7 @@ static void make_operation(Maker *m)
     case 16: {
         const Question q = make_question(m);
         const uint32_t exit = make_exit(m);
-        b->exits[exit].aux = (q.type != B2_F64 || q.cc != B2_NE) && below(m, 2);
+        b->exits[exit].aux = below(m, 2);
         b2_guard(b, q.type, q.cc, q.a, q.b, exit);
         break;
     }
@@ -383,8 +383,10 @@ static void make_loop(Maker *m)
         start = b2_emit(b, (B2Op){ .op = B2_SET, .b = times });
     b2_jump(b, header);
     b2_begin(b, header);
-    if (!in_memory)
-        b->ops[start].a = counter = b2_emit(b, (B2Op){ .op = B2_PHI, .type = B2_I32 });
+    if (!in_memory) {
+        counter = b2_emit(b, (B2Op){ .op = B2_PHI, .type = B2_I32 });
+        b->ops[start].a = counter;
+    }
     make_phis(m, &at, 1, phis);
     make_statements(m, 1 + below(m, 8));
     B2V less = B2_NONE;
@@ -498,10 +500,17 @@ static void log_value(Outcome *out, uint64_t v)
 /// One for all NaN, and only the half that counts of a small number.
 static uint64_t plain(int type, uint64_t v) { return type == B2_I32 ? (uint32_t)v : type == B2_F64 && isnan(number_of(v)) ? 0x7ff8000000000000 : v; }
 
+/// What an exit gives back that ends the program: both halves of the result have to come through.
+static B2Pair ends_at(uint32_t number) { return (B2Pair){ 0x1234567800000000 | number, ~(uint64_t)number }; }
+
 static void leave(Machine *x, uint32_t number)
 {
     const B2Exit *exit = &x->b->exits[number];
     log_value(x->out, number);
+    if (!exit->aux) {
+        x->out->first = ends_at(number).first;
+        x->out->second = ends_at(number).second;
+    }
     for (uint32_t i = 0; i < exit->count; i++) {
         const B2Line *line = &x->b->lines[exit->first + i];
         log_value(x->out, plain(line->kind, value_of(x, line->v)));
@@ -677,7 +686,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
     }
     if (exit->aux)
         registers[RSP] = running.code + exit->behind;
-    return (B2Pair){ 0 };
+    return exit->aux ? (B2Pair){ 0 } : ends_at(number);
 }
 
 /// Calls the code with six arguments and marks in the registers that belong to the caller. `out` gets both results and these registers.
@@ -702,7 +711,10 @@ static bool put_down(B2 *b)
         return false;
     CHECK(!b->is_wrong);
     const uint32_t most = b->code_count;
-    CHECK(most + sizeof(data) < CODE_ROOM && b2_write_for(b, (uintptr_t)code_room, (uintptr_t)code_room + CODE_ROOM - sizeof(data)) && b->code_count <= most);
+    const bool is_written = most + sizeof(data) < CODE_ROOM && b2_write_for(b, (uintptr_t)code_room, (uintptr_t)code_room + CODE_ROOM - sizeof(data)) && b->code_count <= most;
+    CHECK(is_written);
+    if (!is_written)
+        return false;
     if (mprotect(code_room, CODE_ROOM, PROT_READ | PROT_WRITE))
         abort();
     memcpy(code_room, b->code, b->code_count);
@@ -761,14 +773,13 @@ static void one_program(Maker *m, uint64_t number)
         m->state = state[i];
         fill(m, &seen, args[i]);
         run_code(&m->b, args[i], &seen);
-        if (w->is_too_long)
-            continue;
         returns += w->has_returned;
         exits_seen += !w->has_returned;
         behinds += w->has_returned && w->logged;
-        bool is_same = !w->has_returned || (w->first == seen.first && (uint32_t)w->second == (uint32_t)seen.second);
+        const uint64_t low = w->has_returned ? UINT32_MAX : UINT64_MAX;
+        bool is_same = w->first == seen.first && (w->second & low) == (seen.second & low);
         CHECK(is_same);
-        CHECK(w->logged == seen.logged && !memcmp(w->log, seen.log, w->logged * sizeof(uint64_t)));
+        CHECK(w->is_too_long == seen.is_too_long && w->logged == seen.logged && !memcmp(w->log, seen.log, w->logged * sizeof(uint64_t)));
         for (int k = 0; k < SLOTS; k++)
             is_same &= k >= WHOLES && k < WHOLES + FRACTIONS ? plain(B2_F64, w->memory[k]) == plain(B2_F64, seen.memory[k]) : w->memory[k] == seen.memory[k];
         CHECK(is_same);
@@ -830,7 +841,10 @@ static void the_bottom_is_the_bottom(Maker *m)
     b2_finish(b, (B2Op){ .op = B2_RET, .a = back, .b = lower });
     static Outcome out;
     const uint64_t args[6] = { 0 };
-    CHECK(put_down(b));
+    const bool is_down = put_down(b);
+    CHECK(is_down);
+    if (!is_down)
+        return;
     run_code(b, args, &out);
     CHECK(out.first > called_at && out.first - called_at < 256 && out.first - out.second == 4096);
     puts("ok   the bottom is the bottom");
@@ -851,10 +865,11 @@ int main(int argc, char **argv)
         abort();
     the_verifier_sees_a_lost_value(&maker);
     the_bottom_is_the_bottom(&maker);
-    for (uint64_t number = first; number < first + count && failures < 5; number++)
-        one_program(&maker, number);
+    uint64_t done = 0;
+    for (; done < count && failures < 5; done++)
+        one_program(&maker, first + done);
     CHECK(argc > 2 || (returns > 2000 && exits_seen > 2000 && behinds > 500));
-    printf("ok   %llu programs, %d runs came back, %d of them behind an exit, %d ended at one\n", (unsigned long long)count, returns, behinds, exits_seen);
+    printf("ok   %llu programs, %d runs came back, %d of them behind an exit, %d ended at one\n", (unsigned long long)done, returns, behinds, exits_seen);
     b2_free(&maker.b);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
