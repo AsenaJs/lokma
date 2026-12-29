@@ -1,4 +1,8 @@
 #include "harness.h"
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/wait.h>
+#endif
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -1627,6 +1631,46 @@ static void with_resolvers_names_its_properties_as_bun(void)
 }
 
 static int polls, stop_at;
+
+#if !defined(NDEBUG) && !defined(_WIN32)
+typedef enum Deed { ANSWERS, CALLS, WRITES, COLLECTS, WRITES_AND_STOPS } Deed;
+
+static int handler_with_a_deed(JSContext *asked, void *opaque)
+{
+    const Deed deed = *(const Deed *)opaque;
+    if (deed == CALLS)
+        JS_FreeValue(asked, JS_Eval(asked, "deeds++", 7, "handler.js", JS_EVAL_TYPE_GLOBAL));
+    if (deed == WRITES || deed == WRITES_AND_STOPS) {
+        JSValue global = JS_GetGlobalObject(asked);
+        JS_SetPropertyStr(asked, global, "deeds", js_int32(7));
+        JS_FreeValue(asked, global);
+    }
+    if (deed == COLLECTS)
+        JS_RunGC(JS_GetRuntime(asked));
+    return deed == WRITES_AND_STOPS;
+}
+#endif
+
+/// Compiled loops keep what they know behind the question. So whoever answers it does nothing else, and a build with assertions stops at the one who does.
+static void a_handler_only_answers(void)
+{
+#if !defined(NDEBUG) && !defined(_WIN32)
+    for (Deed deed = ANSWERS; deed <= WRITES_AND_STOPS; deed++) {
+        fflush(stdout);
+        const pid_t child = fork();
+        if (child == 0) {
+            dup2(open("/dev/null", O_WRONLY), STDERR_FILENO);
+            JS_SetInterruptHandler(rt, handler_with_a_deed, &deed);
+            ctx->interrupt_counter = 100;
+            JS_FreeValue(ctx, lk_decode(js("var deeds = 0; for (let i = 0; i < 50000; i++) ;")));
+            _exit(0);
+        }
+        int status = 0;
+        CHECK(child > 0 && waitpid(child, &status, 0) == child);
+        CHECK((WIFEXITED(status) && WEXITSTATUS(status) == 0) == (deed == ANSWERS || deed == WRITES_AND_STOPS));
+    }
+#endif
+}
 
 static int count_polls(JSContext *realm, void *opaque)
 {
@@ -3327,4 +3371,5 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "what comes once is not kept", what_comes_once_is_not_kept },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
-    { "a list without room for its length is none", a_list_without_room_for_its_length_is_none })
+    { "a list without room for its length is none", a_list_without_room_for_its_length_is_none },
+    { "a handler only answers", a_handler_only_answers })
