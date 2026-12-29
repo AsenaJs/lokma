@@ -45,18 +45,18 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
   });
 
   test("names a part that is missing, and --keep brings it back", async () => {
-    const missing = await buildAndRun(asksForSqlite);
+    const missing = await buildAndRun(asksForSqlite, "--only-named-modules");
     expect(missing.stdout).toContain("bun:sqlite was left out of this executable");
     expect(missing.stdout).toContain("--keep=bun:sqlite");
     expect(missing.exitCode).toBe(0);
-    const kept = await buildAndRun(asksForSqlite, "--keep=bun:sqlite");
+    const kept = await buildAndRun(asksForSqlite, "--only-named-modules", "--keep=bun:sqlite");
     expect([kept.stdout, kept.exitCode]).toEqual(["function\n", 0]);
   });
 
   test("is never trimmed as well", async () => {
     const [cut, trimmed] = await Promise.all([
-      buildAndRun(asksForSqlite, "--trim"),
-      buildAndRun(asksForSqlite, "--trim", "--no-cut"),
+      buildAndRun(asksForSqlite, "--only-named-modules", "--trim"),
+      buildAndRun(asksForSqlite, "--only-named-modules", "--trim", "--no-cut"),
     ]);
     expect(cut.stdout).toContain("bun:sqlite was left out of this executable");
     expect(trimmed.stdout).not.toContain("was left out of this executable");
