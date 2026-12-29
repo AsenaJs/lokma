@@ -1,6 +1,6 @@
 /**
  * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
- * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
+ * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts, and those of numbers.js, at the edges where numbers change their kind. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
  * timeout.js, workers.js and second.js say themselves whether they are right.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
@@ -42,7 +42,7 @@ async function output(setting: string | undefined, script: string, ...rest: stri
     env: {
       ...env,
       BUN_DEBUG_QUIET_LOGS: "1",
-      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "facts.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "facts.js" || script === "numbers.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
       ...(calls ? { LOKMA_JIT: calls } : {}),
       ...(runs ? { LOKMA_INLINE: runs, LOKMA_JIT2: second } : {}),
     },
@@ -141,6 +141,8 @@ await Promise.all([
   randomPrograms(fresh, count, "rounds.js"),
   randomPrograms(1, count, "facts.js"),
   randomPrograms(fresh, count, "facts.js"),
+  randomPrograms(1, count, "numbers.js"),
+  randomPrograms(fresh, count, "numbers.js"),
 ]);
 console.log(failures ? `${failures} of the checks failed` : "the same with the JIT and without it");
 process.exitCode = failures ? 1 : 0;
