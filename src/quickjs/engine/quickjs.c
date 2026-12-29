@@ -630,6 +630,8 @@ struct JSRuntime {
 #ifndef NDEBUG
     /// How many counts of captured variables the frames hold.
     int64_t var_refs_held;
+    /// The handler for interrupts is being asked, and since then an object has changed or a collection has run (js_ask_host).
+    bool host_is_asked, host_has_changed;
 #endif
     /// What a frame says about the script that runs, a JSFrameRole.
     int (*role_of_frame)(const JSWalk *walk);
@@ -804,7 +806,9 @@ enum {
 
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
+#ifndef JS_INTERRUPT_COUNTER_INIT
 #define JS_INTERRUPT_COUNTER_INIT 10000
+#endif
 /// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
 #define JS_INTERRUPT_NOW (INT32_MIN / 2)
 
@@ -4057,6 +4061,9 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
 /// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
 static inline void js_tell_change(JSRuntime *rt, JSObject *p)
 {
+#ifndef NDEBUG
+    rt->host_has_changed = true;
+#endif
     if (unlikely(p->shape->is_watched))
         t2_tell(rt, p);
 }
@@ -9646,6 +9653,9 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
+#ifndef NDEBUG
+    rt->host_has_changed = true;
+#endif
     rt->forgotten = 0;
     rt->forgets = true;
     js_drop_kept_shapes(rt);
@@ -11206,6 +11216,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
 static bool t2_is_only_watched(JSContext *ctx);
 static void t2_leave_watched_run(JSContext *ctx);
 
+/// Calls the handler for interrupts, and sees to it that it only answers (JSInterruptHandler).
+static int js_ask_host(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+#ifndef NDEBUG
+    const bool was_asked = rt->host_is_asked;
+    rt->host_is_asked = true;
+    rt->host_has_changed = false;
+#endif
+    const int stops = rt->interrupt_handler(ctx, rt->interrupt_opaque);
+#ifndef NDEBUG
+    rt->host_is_asked = was_asked;
+    assert(stops || !rt->host_has_changed);
+#endif
+    return stops;
+}
+
 /// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
 static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
@@ -11214,7 +11241,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
         t2_leave_watched_run(ctx);
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     if (rt->interrupt_handler) {
-        if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
+        if (js_ask_host(ctx)) {
             JS_ThrowInterrupted(ctx);
             return -1;
         }
@@ -21672,6 +21699,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
     int arg_count, i;
     JSCFunctionEnum cproto;
 
+    assert(!rt->host_is_asked);
     p = JS_VALUE_GET_OBJ(func_obj);
     cproto = p->u.cfunc.cproto;
     arg_count = p->u.cfunc.length;
@@ -21896,6 +21924,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define BREAK           SWITCH(pc)
 #endif
 
+    assert(!rt->host_is_asked);
     if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
         return JS_EXCEPTION;
     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
@@ -25021,6 +25050,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
 static inline __attribute__((always_inline)) JSValue js_call_directly(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                                                                       int argc, JSValueConst *argv)
 {
+    assert(!ctx->rt->host_is_asked);
     if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(func_obj);
         if (T2_IS_BUILT && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
@@ -58232,8 +58262,7 @@ int lre_check_timeout(void *opaque)
 {
     JSContext *ctx = opaque;
     JSRuntime *rt = ctx->rt;
-    return (rt->interrupt_handler &&
-            rt->interrupt_handler(ctx, rt->interrupt_opaque));
+    return rt->interrupt_handler && js_ask_host(ctx);
 }
 
 void *lre_realloc(void *opaque, void *ptr, size_t size)
