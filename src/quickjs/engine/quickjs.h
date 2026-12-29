@@ -1523,6 +1523,17 @@ JS_EXTERN JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_
 /// Like `JS_ReadObject` for bytecode with `JS_WRITE_OBJ_SOURCE_PLACES`. `text` is the text of the file as a flat string: a function cuts its
 /// own out of it when `toString()` asks. Anything but a string: the functions have no text.
 JS_EXTERN JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags, JSValueConst text);
+/// Compiled code that many runtimes read, on any threads: the source text and the tables of positions stand once in the process, in pages that
+/// nobody can write, and count towards the memory limit of no runtime. A runtime holds every image that it has read until it is freed, also when nothing
+/// of it is left or reading has failed. So an image is for a layer that all runtimes have, and not for the changing scripts of one of them:
+/// those are read with JS_ReadObject(), which gives back their memory.
+typedef struct JSCodeImage JSCodeImage;
+/// Copies the bytes, which JS_WriteObject() has written with JS_WRITE_OBJ_BYTECODE. NULL without memory. JS_FreeCodeImage() lets go of it, as soon
+/// as the host reads it into no further runtime.
+JS_EXTERN JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len);
+JS_EXTERN void JS_FreeCodeImage(JSCodeImage *image);
+/// Like `JS_ReadObject` with `JS_READ_OBJ_BYTECODE`; of the other flags only `JS_READ_OBJ_BUILTIN` counts.
+JS_EXTERN JSValue JS_ReadCodeImage(JSContext *ctx, JSCodeImage *image, int flags);
 /* instantiate and evaluate a bytecode function. Only used when
    reading a script or module with JS_ReadObject() */
 JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);

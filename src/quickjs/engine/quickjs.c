@@ -41,6 +41,9 @@
 #endif
 #include <time.h>
 #include <math.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 #include "cutils.h"
 #include "list.h"
@@ -657,6 +660,9 @@ struct JSRuntime {
 #endif
 #endif
     JSStartPages start_pages;
+    /// Functions point into these, so all of them stay until the runtime is freed.
+    JSCodeImage **images;
+    int image_count, image_size;
 };
 
 typedef struct JSStackFrame {
@@ -1177,8 +1183,21 @@ typedef struct JSSourceText {
     int len;
     /// For the code of `eval` and `new Function` the script or module that made it, else JS_ATOM_NULL.
     JSAtom script;
-    char buf[];
+    /// Behind this head, or in an image that the runtime holds.
+    const char *buf;
 } JSSourceText;
+
+static bool js_text_is_own(const JSSourceText *text)
+{
+    return text->buf == (const char *)(text + 1);
+}
+
+/// The bytes lie in pages that nobody can write. Nothing in it belongs to a runtime, and `uses` is all that changes.
+struct JSCodeImage {
+    uint32_t uses; /// One for the host, and one for each runtime that has read it.
+    size_t size;
+    const uint8_t *bytes;
+};
 
 typedef struct JSFunctionBytecode {
     JSGCObjectHeader header; /* must come first */
@@ -1220,12 +1239,13 @@ typedef struct JSFunctionBytecode {
     int line_num;
     int col_num;
     int source_len;
-    int pc2line_len;
+    uint32_t pc2line_bytes : 31; /// Read with js_pc2line_len().
+    uint32_t tables_in_image : 1; /// `pc2line_buf` lies in an image that the runtime holds.
     /// At most JS_MOST_RANGES. An error behind them names no operand.
     uint32_t ranges_len : 24;
     /// How often a property was there already and the machine code did not know the step to the layout in which it waits (t2_count_unknown).
     uint32_t bound_unknown : 8;
-    uint8_t *pc2line_buf;
+    const uint8_t *pc2line_buf;
     const char *source;
     union {
         JSSourceText *text;
@@ -1242,6 +1262,11 @@ typedef struct JSFunctionBytecode {
     /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
     struct JSParts *parts;
 } JSFunctionBytecode;
+
+static inline int js_pc2line_len(const JSFunctionBytecode *b)
+{
+    return b->pc2line_bytes;
+}
 
 /// One function of a second listing. Part 0 is the function that the listing belongs to. The others stand in place of a call and run in its frame.
 /// Places are entries of the stack, counted from its start.
@@ -3807,6 +3832,9 @@ void JS_FreeRuntime(JSRuntime *rt)
     }
     js_free_rt(rt, rt->class_array);
     js_free_rt(rt, rt->shape_history);
+    while (rt->image_count > 0)
+        JS_FreeCodeImage(rt->images[--rt->image_count]);
+    js_free_rt(rt, rt->images);
     t2_close(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
@@ -9724,12 +9752,12 @@ static void compute_bytecode_size(JSFunctionBytecode *b, JSMemoryUsage_helper *h
         hp->js_func_code_size += b->byte_code_len;
     }
     memory_used_count++;
-    if (b->text && !b->has_place)
+    if (b->text && !b->has_place && js_text_is_own(b->text))
         js_func_size += (b->text->len + 1) / b->text->ref_count;
-    if (b->pc2line_len) {
+    if (js_pc2line_len(b) && !b->tables_in_image) {
         memory_used_count++;
         hp->js_func_pc2line_count += 1;
-        hp->js_func_pc2line_size += b->pc2line_len + b->ranges_len;
+        hp->js_func_pc2line_size += js_pc2line_len(b) + b->ranges_len;
     }
     hp->js_func_size += js_func_size;
     hp->js_func_count += 1;
@@ -10334,8 +10362,9 @@ static int get_sleb128(int32_t *pval, const uint8_t *buf,
     return ret;
 }
 
-static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
-                                        size_t len)
+/// `is_lent`: the text is not copied, and `buf` outlives the runtime's last function.
+static JSSourceText *js_new_source_text2(JSContext *ctx, const char *buf,
+                                         size_t len, bool is_lent)
 {
     JSSourceText *text;
 
@@ -10343,16 +10372,26 @@ static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
         JS_ThrowOutOfMemory(ctx);
         return NULL;
     }
-    text = js_malloc(ctx, sizeof(*text) + len + 1);
+    text = js_malloc(ctx, sizeof(*text) + (is_lent ? 0 : len + 1));
     if (!text)
         return NULL;
     text->ref_count = 1;
     text->len = len;
     text->script = JS_ATOM_NULL;
-    if (buf)
-        memcpy(text->buf, buf, len);
-    text->buf[len] = '\0';
+    text->buf = buf;
+    if (!is_lent) {
+        char *own = (char *)(text + 1);
+        memcpy(own, buf, len);
+        own[len] = '\0';
+        text->buf = own;
+    }
     return text;
+}
+
+static JSSourceText *js_new_source_text(JSContext *ctx, const char *buf,
+                                        size_t len)
+{
+    return js_new_source_text2(ctx, buf, len, false);
 }
 
 static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
@@ -10377,7 +10416,7 @@ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
     p = b->pc2line_buf;
     if (!p)
         goto fail;
-    p_end = p + b->pc2line_len;
+    p_end = p + js_pc2line_len(b);
     pc = 0;
     line_num = b->line_num;
     col_num = b->col_num;
@@ -26735,7 +26774,7 @@ static bool js_find_source_range(JSFunctionBytecode *b, uint32_t pc,
 
     if (!b->text || !b->ranges_len)
         return false;
-    p = b->pc2line_buf + b->pc2line_len;
+    p = b->pc2line_buf + js_pc2line_len(b);
     p_end = p + b->ranges_len;
     entry_pc = 0;
     start = b->source ? b->source - b->text->buf : 0;
@@ -40619,7 +40658,7 @@ static __maybe_unused void js_dump_function_bytecode(JSContext *ctx, JSFunctionB
                    b->source, b->line_num, NULL, b, 0);
 #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_PC2LINE
     if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_PC2LINE))
-        dump_pc2line(ctx, b->pc2line_buf, b->pc2line_len, b->line_num, b->col_num);
+        dump_pc2line(ctx, b->pc2line_buf, js_pc2line_len(b), b->line_num, b->col_num);
 #endif
     printf("\n");
 }
@@ -44511,7 +44550,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     b->pc2line_buf = js_realloc_rt(ctx->rt, fd->pc2line.buf, fd->pc2line.size);
     if (!b->pc2line_buf)
         b->pc2line_buf = fd->pc2line.buf;
-    b->pc2line_len = fd->pc2line_len;
+    b->pc2line_bytes = fd->pc2line_len;
     b->ranges_len = min_int(fd->pc2line.size - fd->pc2line_len, JS_MOST_RANGES);
     b->text = fd->text;
     b->source = fd->source;
@@ -44600,7 +44639,8 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 
     JS_FreeAtomRT(rt, b->func_name);
     JS_FreeAtomRT(rt, b->filename);
-    js_free_rt(rt, b->pc2line_buf);
+    if (!b->tables_in_image)
+        js_free_rt(rt, (void *)b->pc2line_buf);
     if (b->has_place)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, b->program));
     else
@@ -46039,7 +46079,7 @@ typedef enum BCTagEnum {
     BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
-#define BC_VERSION 36
+#define BC_VERSION 37
 
 typedef struct {
     JSAtom atom;
@@ -46460,8 +46500,8 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
         bc_put_atom(s, b->filename);
         bc_put_leb128(s, b->line_num);
         bc_put_leb128(s, b->col_num);
-        bc_put_leb128(s, b->pc2line_len);
-        dbuf_put(&s->dbuf, b->pc2line_buf, b->pc2line_len);
+        uint32_t tables = js_pc2line_len(b);
+        bc_put_leb128(s, js_pc2line_len(b));
         if (s->gives_places && b->source) {
             js_write_source_place(s, b);
         } else if (s->allow_source && b->text && !b->has_place) {
@@ -46475,10 +46515,11 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
             if (b->source_len)
                 bc_put_leb128(s, b->source - b->text->buf);
             bc_put_leb128(s, b->ranges_len);
-            dbuf_put(&s->dbuf, b->pc2line_buf + b->pc2line_len, b->ranges_len);
+            tables += b->ranges_len;
         } else {
             bc_put_leb128(s, 0);
         }
+        dbuf_put(&s->dbuf, b->pc2line_buf, tables);
     }
     return 0;
  fail:
@@ -46973,6 +47014,7 @@ typedef struct BCReaderState {
     bool allow_reference;
     bool is_rom_data;
     bool is_builtin;
+    bool is_image;
     JSSourceText *text;
     JSString *program;
     uint32_t source_pos;
@@ -47353,7 +47395,6 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
 {
     JSContext *ctx = s->ctx;
     JSSourceText *text;
-    uint8_t *buf;
     int kind, len, offset;
     uint32_t distance;
 
@@ -47383,15 +47424,14 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
         bc_read_trace(s, "source: %d bytes\n", len);
         if (len < 0 || len > s->buf_end - s->ptr)
             return bc_read_error_end(s);
-        text = js_new_source_text(ctx, NULL, len);
+        text = js_new_source_text2(ctx, (const char *)s->ptr, len, s->is_image);
         if (!text)
             return -1;
+        s->ptr += len;
         js_free_source_text(ctx->rt, s->text);
         s->text = text;
         if (s->ptr_last)
             s->ptr_last += len;  // omit source code hex dump
-        if (bc_get_buf(s, text->buf, len))
-            return -1;
     }
     if (kind < 0 || !s->text)
         return bc_read_error_end(s);
@@ -47410,18 +47450,32 @@ static int JS_ReadFunctionSource(BCReaderState *s, JSFunctionBytecode *b)
     }
     if (bc_get_leb128_int(s, &len))
         return -1;
-    if (len) {
-        if (len < 0 || len > s->buf_end - s->ptr)
-            return bc_read_error_end(s);
-        buf = js_realloc(ctx, b->pc2line_buf, b->pc2line_len + len);
-        if (!buf)
-            return -1;
-        b->pc2line_buf = buf;
-        if (bc_get_buf(s, buf + b->pc2line_len, len))
-            return -1;
-        b->ranges_len = min_int(len, JS_MOST_RANGES);
-    }
+    if (len < 0 || len > JS_MOST_RANGES)
+        return bc_read_error_end(s);
+    b->ranges_len = len;
     return 0;
+}
+
+/// The positions and right behind them the places of operands.
+static int JS_ReadFunctionTables(BCReaderState *s, JSFunctionBytecode *b)
+{
+    uint32_t size = js_pc2line_len(b) + b->ranges_len;
+    uint8_t *own;
+
+    if (!size)
+        return 0;
+    bc_read_trace(s, "positions: %d bytes\n", js_pc2line_len(b));
+    if (size > s->buf_end - s->ptr)
+        return bc_read_error_end(s);
+    if (s->is_image) {
+        b->pc2line_buf = s->ptr;
+        b->tables_in_image = true;
+        s->ptr += size;
+        return 0;
+    }
+    own = js_malloc(s->ctx, size);
+    b->pc2line_buf = own;
+    return own ? bc_get_buf(s, own, size) : -1;
 }
 
 static JSValue JS_ReadFunctionTag(BCReaderState *s)
@@ -47630,17 +47684,10 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
         printf(", line: %d, column: %d\n", b->line_num, b->col_num);
     }
 #endif
-    if (bc_get_leb128_int(s, &b->pc2line_len))
+    if (bc_get_leb128_int(s, &i))
         goto fail;
-    if (b->pc2line_len) {
-        bc_read_trace(s, "positions: %d bytes\n", b->pc2line_len);
-        b->pc2line_buf = js_mallocz(ctx, b->pc2line_len);
-        if (!b->pc2line_buf)
-            goto fail;
-        if (bc_get_buf(s, b->pc2line_buf, b->pc2line_len))
-            goto fail;
-    }
-    if (JS_ReadFunctionSource(s, b))
+    b->pc2line_bytes = i;
+    if (JS_ReadFunctionSource(s, b) || JS_ReadFunctionTables(s, b))
         goto fail;
     bc_read_trace(s, "}\n");
 
@@ -48333,7 +48380,7 @@ static void bc_reader_free(BCReaderState *s)
 
 static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
                               size_t buf_len, int flags, JSSABTab *psab_tab,
-                              JSString *program)
+                              JSString *program, bool is_image)
 {
     BCReaderState ss, *s = &ss;
     JSValue obj;
@@ -48347,6 +48394,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
     s->buf_end = buf + buf_len;
     s->ptr = buf;
     s->program = program;
+    s->is_image = is_image;
     s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
@@ -48375,7 +48423,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
 JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                        int flags, JSSABTab *psab_tab)
 {
-    return js_read_object(ctx, buf, buf_len, flags, psab_tab, NULL);
+    return js_read_object(ctx, buf, buf_len, flags, psab_tab, NULL, false);
 }
 
 JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
@@ -48383,7 +48431,69 @@ JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
 {
     return js_read_object(ctx, buf, buf_len, flags, NULL,
                           JS_VALUE_GET_TAG(text) == JS_TAG_STRING ?
-                          JS_VALUE_GET_STRING(text) : NULL);
+                          JS_VALUE_GET_STRING(text) : NULL, false);
+}
+
+/// The head of an image has the first pages alone. A multiple of the page of every system.
+#define JS_IMAGE_HEAD 0x10000
+
+JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len)
+{
+    JSCodeImage *image;
+    size_t size = JS_IMAGE_HEAD + buf_len;
+
+    if (size < buf_len)
+        return NULL;
+#ifdef _WIN32
+    DWORD before;
+    image = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!image)
+        return NULL;
+#else
+    image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (image == MAP_FAILED)
+        return NULL;
+#endif
+    image->uses = 1;
+    image->size = buf_len;
+    image->bytes = memcpy((uint8_t *)image + JS_IMAGE_HEAD, buf, buf_len);
+#ifdef _WIN32
+    if (!VirtualProtect((void *)image->bytes, buf_len, PAGE_READONLY, &before)) {
+#else
+    if (mprotect((void *)image->bytes, buf_len, PROT_READ)) {
+#endif
+        JS_FreeCodeImage(image);
+        return NULL;
+    }
+    return image;
+}
+
+void JS_FreeCodeImage(JSCodeImage *image)
+{
+    if (!image || __atomic_sub_fetch(&image->uses, 1, __ATOMIC_ACQ_REL))
+        return;
+#ifdef _WIN32
+    VirtualFree(image, 0, MEM_RELEASE);
+#else
+    munmap(image, JS_IMAGE_HEAD + image->size);
+#endif
+}
+
+JSValue JS_ReadCodeImage(JSContext *ctx, JSCodeImage *image, int flags)
+{
+    JSRuntime *rt = ctx->rt;
+    int i = 0;
+
+    while (i < rt->image_count && rt->images[i] != image)
+        i++;
+    if (i == rt->image_count) {
+        if (js_resize_array(ctx, (void **)&rt->images, sizeof(rt->images[0]), &rt->image_size, i + 1))
+            return JS_EXCEPTION;
+        __atomic_fetch_add(&image->uses, 1, __ATOMIC_RELAXED);
+        rt->images[rt->image_count++] = image;
+    }
+    flags = (flags & JS_READ_OBJ_BUILTIN) | JS_READ_OBJ_BYTECODE;
+    return js_read_object(ctx, image->bytes, image->size, flags, NULL, NULL, true);
 }
 
 JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,

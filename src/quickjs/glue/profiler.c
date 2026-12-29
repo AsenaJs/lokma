@@ -621,7 +621,7 @@ static uint64_t profiler_bytecode_size(const JSFunctionBytecode *code)
     if (code->parts)
         return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts);
     return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->arg_count + code->var_count) * sizeof(JSVarDef)
-        + code->closure_var_count * sizeof(JSClosureVar) + code->source_len + code->pc2line_len;
+        + code->closure_var_count * sizeof(JSClosureVar) + code->source_len + js_pc2line_len(code);
 }
 
 static void profiler_describe_cell(ProfilerGraph *graph, ProfilerNode *node, JSGCObjectHeader *cell)

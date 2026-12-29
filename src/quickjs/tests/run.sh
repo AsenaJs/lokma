@@ -131,7 +131,7 @@ for name in "$@"; do
   fi
   only=$modes
   [ "$name" = jit ] && only=$translating
-  if [ "$name" = jit_threads ]; then
+  if [ "$name" = jit_threads ] || [ "$name" = code_image ]; then
     only=$translating
     case $(uname -s) in
       Linux | Darwin)

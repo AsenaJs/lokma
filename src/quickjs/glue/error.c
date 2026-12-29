@@ -629,7 +629,7 @@ static uint8_t error_code_type(JSContext *ctx, const JSWalk *walk)
 static int error_implicit_column(const JSFunctionBytecode *code)
 {
     enum { FIRST_INSTRUCTIONS = 8 };
-    if (code->func_kind != JS_FUNC_NORMAL || code->pc2line_len)
+    if (code->func_kind != JS_FUNC_NORMAL || js_pc2line_len(code))
         return 0;
     uint32_t pc = 0;
     for (int i = 0; i < FIRST_INSTRUCTIONS && pc < code->byte_code_len; i++) {
@@ -663,7 +663,7 @@ static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
     frame.is_constructor = frame.code_type == ERROR_CODE_CONSTRUCTOR;
     int column = error_implicit_column(code);
     frame.is_implicit = column > 0;
-    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || code->pc2line_len));
+    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || js_pc2line_len(code)));
     if (frame.is_implicit)
         frame.pc = column;
     else if (frame.has_position)
