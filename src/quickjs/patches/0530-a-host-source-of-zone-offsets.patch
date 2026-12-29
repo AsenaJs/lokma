@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -57443,9 +57443,14 @@ static int64_t js_monotonic_ns(JSRuntime *rt)
+@@ -57614,9 +57614,15 @@ static int64_t js_monotonic_ns(JSRuntime *rt)
  }
  
  #ifndef QJS_DISABLE_OS_CLOCK
@@ -10,7 +10,8 @@
     between UTC time and local time 'd' in minutes */
  static int os_timezone_offset(int64_t time) {
 +    int given;
-+    if (js_zone_offset_source && js_zone_offset_source(time, &given))
++    bool (*source)(int64_t, int *) = __atomic_load_n(&js_zone_offset_source, __ATOMIC_RELAXED);
++    if (source && source(time, &given))
 +        return given;
  #if defined(_WIN32)
      DWORD r;

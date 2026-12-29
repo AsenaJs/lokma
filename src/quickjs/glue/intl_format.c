@@ -883,7 +883,7 @@ bool intl_format_install(JSContext *ctx)
 {
     JS_SetLocaleSupport(JS_GetRuntime(ctx), intl_format_zone_name);
     if (getenv("ICU_DATA") || getenv("ICU_TIMEZONE_FILES_DIR"))
-        js_zone_offset_source = intl_format_zone_offset;
+        __atomic_store_n(&js_zone_offset_source, intl_format_zone_offset, __ATOMIC_RELAXED);
     return intl_format_replace(ctx, JS_CLASS_NUMBER, intl_format_number_functions, countof(intl_format_number_functions))
         && intl_format_replace(ctx, JS_CLASS_BIG_INT, intl_format_bigint_functions, countof(intl_format_bigint_functions))
         && intl_format_replace(ctx, JS_CLASS_DATE, intl_format_date_functions, countof(intl_format_date_functions))

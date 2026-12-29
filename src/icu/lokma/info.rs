@@ -106,18 +106,19 @@ impl ZoneRules {
 
     pub fn change_after(&self, time: i64) -> Option<i64> {
         let change = self.0.get_next_transition(millis(time))?;
-        Some((change.time / 1000.0).floor() as i64)
+        Some((change.time / 1000.0).floor() as i64).filter(|&change| change > time && change <= LAST)
     }
 
     pub fn change_before(&self, time: i64) -> Option<i64> {
         let change = self.0.get_previous_transition(millis(time), false)?;
-        Some((change.time / 1000.0).floor() as i64)
+        Some((change.time / 1000.0).floor() as i64).filter(|&change| change < time && change >= -LAST)
     }
 }
 
 /// `Date` knows no time further from 1970, in seconds.
+const LAST: i64 = 8_640_000_000_000;
+
 fn millis(time: i64) -> f64 {
-    const LAST: i64 = 8_640_000_000_000;
     time.clamp(-LAST, LAST) as f64 * 1000.0
 }
 

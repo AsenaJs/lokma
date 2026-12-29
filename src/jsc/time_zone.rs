@@ -145,7 +145,7 @@ fn zone(id: u32) -> &'static Zone {
 /// POSIX rule, and it is UTC if it is none.
 fn of_process() -> Option<&'static Known> {
     let Some(name) = bun_core::getenv_z(bun_core::zstr!("TZ")) else {
-        return find(b"");
+        return find(b"").or_else(|| find(b"utc"));
     };
     let name = name.strip_prefix(b":").unwrap_or(name);
     let known = if name.is_empty() {

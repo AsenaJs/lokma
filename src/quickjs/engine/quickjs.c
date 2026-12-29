@@ -57620,7 +57620,8 @@ static bool (*js_zone_offset_source)(int64_t time, int *offset);
    between UTC time and local time 'd' in minutes */
 static int os_timezone_offset(int64_t time) {
     int given;
-    if (js_zone_offset_source && js_zone_offset_source(time, &given))
+    bool (*source)(int64_t, int *) = __atomic_load_n(&js_zone_offset_source, __ATOMIC_RELAXED);
+    if (source && source(time, &given))
         return given;
 #if defined(_WIN32)
     DWORD r;
