@@ -2460,10 +2460,15 @@ static no_inline void js_start_drop_page(JSRuntime *rt, JSStartPage *page)
     rt->mf.js_free(rt->malloc_state.opaque, page);
 }
 
+/// A build with assertions stops at a block that is in the list already, which a second js_free() of it would put there again.
 static no_inline void js_start_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
 {
     JSStartPage *page = start_page_of(b);
 
+#ifndef NDEBUG
+    for (void *next = rt->start_pages.free[b->block_size_idx]; next; next = *(void **)next)
+        assert(next != b->user_data);
+#endif
     *(void **)b->user_data = rt->start_pages.free[b->block_size_idx];
     rt->start_pages.free[b->block_size_idx] = b->user_data;
     if (unlikely(--page->n_used_blocks == 0))

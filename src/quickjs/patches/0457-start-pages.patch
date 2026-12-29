@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 94d3508f020..522fc9f3423 100644
+index cb08595a234..8a323221513 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -281,6 +281,11 @@ typedef struct JSMallocState {
@@ -37,7 +37,7 @@ index 94d3508f020..522fc9f3423 100644
  /// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
  typedef struct JSBlockCache {
      void *head;
-@@ -625,6 +646,7 @@ struct JSRuntime {
+@@ -629,6 +650,7 @@ struct JSRuntime {
      int (*load_wasm)(JSContext *ctx);
  #endif
  #endif
@@ -45,7 +45,7 @@ index 94d3508f020..522fc9f3423 100644
  };
  
  typedef struct JSStackFrame {
-@@ -2295,6 +2317,7 @@ static void js_arena_init(JSRuntime *rt)
+@@ -2299,6 +2321,7 @@ static void js_arena_init(JSRuntime *rt)
      JSArenaState *s = &rt->arena_state;
      int i;
      arena_zero_block(rt)->u.block_idx = JS_ARENA_FREE_NIL;
@@ -53,7 +53,7 @@ index 94d3508f020..522fc9f3423 100644
      for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
          init_list_head(&s->arena_list[i]);
          init_list_head(&s->free_arena_list[i]);
-@@ -2373,11 +2396,98 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
+@@ -2377,11 +2400,103 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
      return arena_malloc_large(rt, size);
  }
  
@@ -117,10 +117,15 @@ index 94d3508f020..522fc9f3423 100644
 +    rt->mf.js_free(rt->malloc_state.opaque, page);
 +}
 +
++/// A build with assertions stops at a block that is in the list already, which a second js_free() of it would put there again.
 +static no_inline void js_start_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
 +{
 +    JSStartPage *page = start_page_of(b);
 +
++#ifndef NDEBUG
++    for (void *next = rt->start_pages.free[b->block_size_idx]; next; next = *(void **)next)
++        assert(next != b->user_data);
++#endif
 +    *(void **)b->user_data = rt->start_pages.free[b->block_size_idx];
 +    rt->start_pages.free[b->block_size_idx] = b->user_data;
 +    if (unlikely(--page->n_used_blocks == 0))
@@ -153,7 +158,7 @@ index 94d3508f020..522fc9f3423 100644
      assert(!(ar->free_bits[block_idx / 64] >> block_idx % 64 & 1));
      ar->free_bits[block_idx / 64] |= (uint64_t)1 << block_idx % 64;
      used = ar->n_used_blocks--;
-@@ -2460,6 +2570,13 @@ static void js_arena_free_all(JSRuntime *rt)
+@@ -2464,6 +2579,13 @@ static void js_arena_free_all(JSRuntime *rt)
      int i;
  
      memset(s->cache, 0, sizeof(s->cache));
@@ -167,7 +172,7 @@ index 94d3508f020..522fc9f3423 100644
      for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
          list_for_each_safe(el, el1, &s->arena_list[i]) {
              JSArena *ar = list_entry(el, JSArena, link);
-@@ -2535,7 +2652,8 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
+@@ -2539,7 +2661,8 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
  
  #define JS_ARENA_BATCH 16
  
@@ -177,7 +182,7 @@ index 94d3508f020..522fc9f3423 100644
  static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
  {
      JSMallocState *s = &rt->malloc_state;
-@@ -2550,6 +2668,12 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
+@@ -2554,6 +2677,12 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
      assert(!cache->head && cache->count == 0);
      if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
          return NULL;
@@ -190,7 +195,7 @@ index 94d3508f020..522fc9f3423 100644
      ar = arena_with_room(rt, block_size_idx);
      if (unlikely(!ar))
          return NULL;
-@@ -7104,9 +7228,16 @@ static inline JSProperty *js_props_inside(JSObject *p)
+@@ -7120,9 +7249,16 @@ static inline JSProperty *js_props_inside(JSObject *p)
      return props;
  }
  
@@ -208,7 +213,7 @@ index 94d3508f020..522fc9f3423 100644
  }
  
  /* The shape is cloned. The new shape is not inserted in the shape
-@@ -7628,7 +7759,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
+@@ -7644,7 +7780,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
                      pr = add_property(ctx, p, JS_ATOM_length,
                                        JS_PROP_WRITABLE | JS_PROP_LENGTH);
                      if (unlikely(!pr)) {
