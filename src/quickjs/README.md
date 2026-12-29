@@ -336,7 +336,7 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 | `run.h`, `names.h` | What compiled code calls and what calls it: places, exits, loops that are entered in the middle, texts that grow |
 | `verify.h`, `ask.h` | For tests: whether each value lies where its reader looks, and whether what is taken for granted is true |
 
-Its tests are `tests/back.c`, `tests/jit/second.js`, the generators `interrupted.js`, `rounds.js` and `facts.js`, and `tests/run.sh`, which runs every unit once more with the second compiler and all its checks (`JIT2=0`: not, `JIT2=only`: nothing else).
+Its tests are `tests/back.c`, `tests/jit/second.js`, the generators `interrupted.js`, `rounds.js` and `facts.js`, and `tests/run.sh`, which runs every unit once more with the second compiler and all its checks (`JIT2=0`: not, `JIT2=only`: nothing else). For arm64 there is a writer too (`jit2/arm64.h`), but no program has it yet: a test build asks with `-DJ2_HAS_WRITER`, which `run.sh` does with `JIT2=1` or `JIT2=only`. On x64 `tests/back_arm64.c` follows its code in a simulator (`jit2/simulate.h`, `-DB2_SIMULATES`).
 
 **When the engine changes.** The machine code has offsets of structures and numbers of instructions in it. `t2_layout.h` lists them, and a build stops with "the engine has changed" when one is another. Flags are bit fields, so it has masks for those, and an optimized build stops with "a flag that the machine code reads has moved"; any other build stops at its start. Then, and after every change of `t2_ops.h`:
 
