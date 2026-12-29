@@ -225,6 +225,25 @@ static void a_stack_is_captured_again_as_in_the_stock_bun(void)
        " return String(made.every(Boolean)) })()", "true");
 }
 
+static void a_capture_leaves_what_refuses_the_stack_as_it_was(void)
+{
+    const char *source = "import * as space from '/namespace.js'; globalThis.space = space; export let stack = 'export';";
+    LkValue module = lk_own(ctx, JS_Eval(ctx, source, strlen(source), "/namespace.js", JS_EVAL_TYPE_MODULE));
+    CHECK(module != LK_EMPTY);
+    jobs();
+    IS("(() => { Error.captureStackTrace(space); return [Reflect.deleteProperty(space, 'stack'), space.stack] })().join()", "false,export");
+    js("space = undefined");
+}
+
+static void a_stack_is_captured_on_a_frozen_object_with_a_preparing_function(void)
+{
+    IS("(() => { Error.prepareStackTrace = () => 'P'; const made = [];"
+       " for (const lock of [Object.freeze, Object.seal, Object.preventExtensions, o => o]) {"
+       " for (const o of [new Error('m'), {}, Object.defineProperty({}, 'stack', { value: 1 })]) {"
+       " lock(o); Error.captureStackTrace(o); made.push(o.stack) } } Error.prepareStackTrace = undefined; return made.join('') })()",
+        "PPPPPPPPPPPP");
+}
+
 static void the_header_is_made_when_the_stack_is_read(void)
 {
     IS("(() => { const e = new Error('m'); e.message = 'changed'; return head(e) })()", "Error: changed");
@@ -1885,6 +1904,14 @@ static void an_error_born_without_frames_gets_the_position_of_a_capture(void)
     js("born = undefined");
 }
 
+static void a_capture_gives_an_error_born_without_frames_its_position_over_what_the_program_put(void)
+{
+    give("born", lk_own(ctx, JS_NewError(ctx)));
+    js("born.line = 'mine'; born.column = 'mine'; born.sourceURL = 'mine'; (function h() { Error.captureStackTrace(born) })()");
+    CHECK(holds("born.line === 1 && born.column > 0 && born.sourceURL === 'test.js'"));
+    js("born = undefined");
+}
+
 static void check_name(const char *source, const char *header, const char *name)
 {
     size_t mark = lk_scope_open(runtime);
@@ -1991,6 +2018,9 @@ RUN_TESTS(
     { "the position stands where it is first asked for", the_position_stands_where_it_is_first_asked_for },
     { "a position of the program stays when the stack is made", a_position_of_the_program_stays_when_the_stack_is_made },
     { "a stack is captured again as in the stock Bun", a_stack_is_captured_again_as_in_the_stock_bun },
+    { "a capture leaves what refuses the stack as it was", a_capture_leaves_what_refuses_the_stack_as_it_was },
+    { "a stack is captured on a frozen object with a preparing function", a_stack_is_captured_on_a_frozen_object_with_a_preparing_function },
+    { "a capture gives an error born without frames its position over what the program put", a_capture_gives_an_error_born_without_frames_its_position_over_what_the_program_put },
     { "the header is made when the stack is read", the_header_is_made_when_the_stack_is_read },
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },

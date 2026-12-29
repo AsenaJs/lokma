@@ -1664,8 +1664,6 @@ static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const E
     return array;
 }
 
-#define ERROR_HIDDEN (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)
-
 static JSValue error_prepare_function(JSContext *ctx)
 {
     if (error_runtime(ctx->rt)->is_preparing || !JS_IsObject(ctx->error_ctor))
@@ -1677,7 +1675,40 @@ static JSValue error_prepare_function(JSContext *ctx)
     return JS_UNDEFINED;
 }
 
-static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst prepare, const ErrorTrace *trace)
+#define ERROR_HIDDEN (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)
+
+/// As in the stock Bun, a captured stack is put on an object also if that is frozen, sealed or takes no new properties. Where the
+/// object refuses the property nevertheless, it stays as it was. Takes `stack`. -1 with an exception.
+static int error_put_captured_stack(JSContext *ctx, JSValueConst target, JSValue stack)
+{
+    JSObject *object = JS_VALUE_GET_OBJ(target);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, object, JS_ATOM_stack);
+    bool was_fixed = prs && !(prs->flags & JS_PROP_CONFIGURABLE);
+    if (was_fixed) {
+        if (js_shape_prepare_update(ctx, object, &prs)) {
+            JS_FreeValue(ctx, stack);
+            return -1;
+        }
+        prs->flags |= JS_PROP_CONFIGURABLE;
+    }
+    bool is_extensible = object->extensible;
+    object->extensible = true;
+    int result = JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, stack, ERROR_HIDDEN);
+    object->extensible = is_extensible;
+    if (was_fixed && result <= 0) {
+        prs = find_own_property(&pr, object, JS_ATOM_stack);
+        if (prs) {
+            if (js_shape_prepare_update(ctx, object, &prs))
+                return -1;
+            prs->flags &= ~JS_PROP_CONFIGURABLE;
+        }
+    }
+    return result;
+}
+
+/// `is_captured`: for `Error.captureStackTrace`, whose target may refuse new properties.
+static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst prepare, const ErrorTrace *trace, bool is_captured)
 {
     ErrorSites *sites = error_sites_create(ctx, trace, error_shown_position_of);
     if (!sites)
@@ -1688,7 +1719,10 @@ static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst p
     error_sites_free(ctx, sites);
     JS_FreeValue(ctx, header);
     JSValue result = JS_EXCEPTION;
-    if (!JS_IsException(text) && JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, text, ERROR_HIDDEN | JS_PROP_THROW) >= 0) {
+    int put = JS_IsException(text) ? -1
+        : is_captured ? error_put_captured_stack(ctx, target, text)
+                      : JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, text, ERROR_HIDDEN | JS_PROP_THROW);
+    if (put >= 0) {
         JSValueConst arguments[] = { target, call_sites };
         result = JS_Call(ctx, prepare, ctx->error_ctor, 2, arguments);
     }
@@ -1745,7 +1779,7 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
     } else {
         ErrorRuntime *state = error_runtime(ctx->rt);
         state->is_preparing = true;
-        result = error_prepare(ctx, target, prepare, trace);
+        result = error_prepare(ctx, target, prepare, trace, !made_count);
         state->is_preparing = false;
         JS_FreeValue(ctx, prepare);
     }
@@ -1863,24 +1897,17 @@ static JSContext *error_realm_of_object(JSContext *ctx, const JSObject *object)
     return ctx;
 }
 
-/// As in the stock Bun, a captured stack is put on an object also if that is frozen, sealed or takes no new properties. Takes `stack`.
-static int error_put_captured_stack(JSContext *ctx, JSValueConst target, JSValue stack)
+/// For an error born without frames the position of a capture takes the place of what the program has put there, as in the stock Bun.
+static void error_forget_position(JSContext *ctx, JSValueConst error)
 {
-    JSObject *object = JS_VALUE_GET_OBJ(target);
-    JSProperty *pr;
-    JSShapeProperty *prs = find_own_property(&pr, object, JS_ATOM_stack);
-    if (prs && !(prs->flags & JS_PROP_CONFIGURABLE)) {
-        if (js_shape_prepare_update(ctx, object, &prs)) {
-            JS_FreeValue(ctx, stack);
-            return -1;
-        }
-        prs->flags |= JS_PROP_CONFIGURABLE;
+    if (!JS_VALUE_GET_OBJ(error)->extensible)
+        return;
+    for (size_t i = 0; i < countof(error_lazy_names) - 1; i++) {
+        JSAtom name = JS_NewAtom(ctx, error_lazy_names[i]);
+        if (name == JS_ATOM_NULL || JS_DeleteProperty(ctx, error, name, 0) < 0)
+            error_drop_pending(ctx);
+        JS_FreeAtom(ctx, name);
     }
-    bool is_extensible = object->extensible;
-    object->extensible = true;
-    int result = JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, stack, ERROR_HIDDEN | JS_PROP_THROW);
-    object->extensible = is_extensible;
-    return result;
 }
 
 static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -1891,7 +1918,7 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
     size_t limit;
     if (!error_stack_limit(ctx, &limit) || !limit)
         limit = ERROR_DEFAULT_LIMIT;
-    if (error_is_global_object(ctx->rt, target))
+    if (error_is_global_object(ctx->rt, target) || JS_VALUE_GET_OBJ(target)->class_id == JS_CLASS_MODULE_NS)
         return JS_UNDEFINED;
     ErrorWalk walk = error_walk_here(ctx, true);
     if (JS_IsObject(argv[1])) {
@@ -1909,6 +1936,8 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
     const ErrorTrace *old = object ? error_trace_of(ctx->rt, object->u.object_data) : NULL;
     if (old) {
         bool was_born_without_frames = !old->count && JS_IsUndefined(old->parsed_file) && !old->stays_without_position;
+        if (was_born_without_frames && error_trace_has_position(error_trace_of(ctx->rt, holder)))
+            error_forget_position(ctx, target);
         error_set_trace(ctx, target, holder, true, was_born_without_frames);
         return JS_UNDEFINED;
     }
