@@ -365,6 +365,36 @@ static void a_long_displayed_name_is_read_once(void)
     js("delete globalThis.long; delete globalThis.other");
 }
 
+/// Neither its text nor its positions are the runtime's, and before the first call nothing but its head is.
+static void a_function_of_an_image_weighs_what_the_runtime_has(void)
+{
+    enum { FILLED = 20000 };
+    static const char begins[] = "(() => { let held = { a: 1 }; globalThis.shared = function shared(a) { const twice = a * 2; return held.a + twice; /*", ends[] = "*/ }; })()";
+    char *source = malloc(sizeof(begins) + FILLED + sizeof(ends)), *end = source + sizeof(begins) - 1;
+    memcpy(source, begins, sizeof(begins));
+    memset(end, 'x', FILLED);
+    memcpy(end + FILLED, ends, sizeof(ends));
+    install();
+    JSValue code = JS_Eval(ctx, source, strlen(source), "shared.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(source);
+    size_t size;
+    uint8_t *bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_IMAGE);
+    JS_FreeValue(ctx, code);
+    JSCodeImage *image = JS_NewCodeImage(bytes, size);
+    js_free(ctx, bytes);
+    JS_FreeValue(ctx, JS_EvalFunction(ctx, JS_ReadCodeImage(ctx, image, 0)));
+    JS_FreeCodeImage(image);
+    js("globalThis.weighs = () => read(snapshot('v8')).nodes.filter(n => n.type === 'code' && n.name === 'shared').map(n => n.size).join(); globalThis.unread = weighs(); 0");
+    give("head", lk_own(ctx, js_int32(sizeof(JSFunctionBytecode))));
+    CHECK(holds("unread === String(head)"));
+    js("globalThis.captures = () => read(snapshot('v8')).nodes.find(n => n.type === 'closure' && n.name === 'shared').edges.filter(e => e.type === 'context').map(e => e.name).join(); 0");
+    CHECK(holds("captures() === ''"));
+    CHECK(holds("shared(3) === 7"));
+    CHECK(holds("captures() === 'held'"));
+    CHECK(holds("+weighs() > head + 16 && +weighs() < 1000"));
+    js("delete globalThis.shared; delete globalThis.weighs; delete globalThis.captures; 0");
+}
+
 static void numbers_stay_from_one_snapshot_to_the_next(void)
 {
     js("globalThis.heap = undefined; globalThis.leak = undefined; globalThis.stable = new class Stable { };"
@@ -643,6 +673,7 @@ static void ends_with_a_profiler_running(void)
 
 RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "the V8 form names what holds what", v8_form_names_what_holds_what },
+    { "a function of an image weighs what the runtime has", a_function_of_an_image_weighs_what_the_runtime_has },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
     { "precise coverage", precise_coverage },
     { "the process of a realm has its own class", the_process_of_a_realm_has_its_own_class },
