@@ -681,6 +681,13 @@ static UsesValue uses_process(UsesReader *reader)
     return uses_global(reader, "process");
 }
 
+/// `import source` and `import.source()` give a `WebAssembly.Module` to a program that may never say `WebAssembly`.
+static void uses_note_phase(UsesReader *reader, uint8_t phase)
+{
+    if (phase == JS_IMPORT_PHASE_SOURCE)
+        uses_let_go(reader, uses_global(reader, "WebAssembly"));
+}
+
 /// The global that a load of a module by the name `value` gives: `process`, and `Bun` for "bun". Anything else for any other name.
 static UsesValue uses_global_of_module(UsesReader *reader, UsesValue value)
 {
@@ -1916,6 +1923,7 @@ static bool uses_step(UsesWalk *walk, int position)
         value = uses_pop(walk);
         uses_let_go(reader, uses_global_of_module(reader, value));
         uses_note_module(reader, value, &reader->imports_any_module, &reader->any_import_at);
+        uses_note_phase(reader, at[1]);
         uses_push(walk, uses_other());
         return true;
 
@@ -2896,6 +2904,8 @@ static bool uses_decide_default_export(UsesReader *reader, const JSModuleDef *de
 /// of "module" is known too, as a member of the `module` of CommonJS.
 static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *definition)
 {
+    for (int i = 0; i < definition->req_module_entries_count; i++)
+        uses_note_phase(reader, definition->req_module_entries[i].phase);
     for (int i = 0; i < definition->import_entries_count; i++) {
         const JSImportEntry *entry = &definition->import_entries[i];
         JSAtom module = definition->req_module_entries[entry->req_module_idx].module_name;

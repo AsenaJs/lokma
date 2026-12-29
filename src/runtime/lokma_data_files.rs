@@ -1,4 +1,4 @@
-//! JSON and databases from disk in a program that was cut without its transpiler. `require(path)` of a file of settings
+//! JSON, databases and WebAssembly from disk in a program that was cut without its transpiler. `require(path)` of a file of settings
 //! loads data and no code, so it is no part of the promise that `--sealed` makes. The engine parses the text. For a database
 //! it gets the text of ours that opens the file, as in a program with a transpiler.
 
@@ -6,7 +6,7 @@ use bun_ast::Loader;
 use bun_bundler::options::ImportSuffix;
 use bun_core::strings;
 use bun_jsc::resolved_source::Tag;
-use bun_jsc::{ErrorableResolvedSource, ResolvedSource};
+use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, ResolvedSource};
 
 /// The module for the JSON file or the database at the absolute path `specifier`, with or without a query behind it. None for any other file,
 /// for one that cannot be read, and if the program asks for something else than its data: `type` is what an import has in
@@ -57,6 +57,40 @@ pub(crate) fn load(
         tag: Tag::JsonForObjectLoader,
         ..Default::default()
     }))
+}
+
+/// The module for the WebAssembly file at the absolute path `specifier`, as the file loader gives it: the path is its default export,
+/// and `import source` takes the module source of the bytes there. None for any other file and for one that neither the executable
+/// nor the disk has. Out of line: a cut leaves it out together with WebAssembly.
+#[inline(never)]
+pub(crate) fn load_web_assembly(
+    global: &JSGlobalObject,
+    specifier: &bun_core::String,
+    r#type: Option<&bun_core::String>,
+    loader: Option<Loader>,
+) -> Option<ErrorableResolvedSource> {
+    let specifier_utf8 = specifier.to_utf8();
+    let path = specifier_utf8.slice();
+    let path = strings::split_once_char(path, b'?').map_or(path, |(path, _)| path);
+    let is_web_assembly = match (r#type, loader) {
+        (Some(r#type), _) => r#type.to_utf8().slice() == b"wasm",
+        (None, Some(loader)) => loader == Loader::Wasm,
+        (None, None) => path.ends_with(b".wasm"),
+    };
+    let is_there = || crate::jsc_hooks::has_web_assembly_file(path) || bun_sys::exists(path);
+    if !is_web_assembly || !path.starts_with(b"/") || !is_there() {
+        return None;
+    }
+    Some(match bun_jsc::bun_string_jsc::create_utf8_for_js(global, path) {
+        Ok(value) => ErrorableResolvedSource::ok(ResolvedSource {
+            jsvalue_for_export: value,
+            source_url: specifier.clone(),
+            tag: Tag::ExportDefaultObject,
+            has_module_source: true,
+            ..Default::default()
+        }),
+        Err(error) => ErrorableResolvedSource::err(global.take_error(error)),
+    })
 }
 
 /// What [`crate::jsc_hooks::loader_for_path`] says about a name that ends in `.json` or `.jsonc`, and `bun.lock`.

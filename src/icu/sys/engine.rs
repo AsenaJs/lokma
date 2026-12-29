@@ -38,11 +38,42 @@ extern "C" fn lokma_icu_use() {
 
 /// Whether ICU is there. Nothing calls into it before this has said so: a program without it has an order and English of its own.
 pub fn has_icu() -> bool {
-    if is_removed(Feature::IntlLanguages) {
-        return false;
+    let has_icu = !is_removed(Feature::IntlLanguages) && {
+        lokma_icu_use();
+        HAS_ICU.load(Ordering::Relaxed)
+    };
+    static HAS_LOOKED: AtomicBool = AtomicBool::new(false);
+    if !has_icu && !HAS_LOOKED.load(Ordering::Relaxed) && !HAS_LOOKED.swap(true, Ordering::Relaxed) {
+        say_which_files_are_ignored();
     }
-    lokma_icu_use();
-    HAS_ICU.load(Ordering::Relaxed)
+    has_icu
+}
+
+/// Two variables name files that replace the data of ICU, such as newer rules of time zones. Nothing reads them without ICU, so an
+/// executable whose build has left it out says so, once and only where such a file is.
+#[cold]
+#[inline(never)]
+fn say_which_files_are_ignored() {
+    let has_one = |variable: &bun_core::ZStr, names: &[&[u8]]| {
+        let directories = bun_core::getenv_z(variable).unwrap_or_default();
+        bun_core::strings::split(directories, b":").any(|directory| {
+            let is_package = directory.ends_with(b".dat") && bun_sys::exists(directory);
+            let is_there = |name: &&[u8]| bun_sys::exists(&[directory, b"/", name].concat());
+            !directory.is_empty() && (is_package || names.iter().any(is_there))
+        })
+    };
+    let zones: &[&[u8]] = &[b"zoneinfo64.res", b"timezoneTypes.res", b"windowsZones.res", b"metaZones.res"];
+    for (variable, names) in [
+        (bun_core::zstr!("ICU_DATA"), &[&b"icudt79l"[..], b"icudt79l.dat"][..]),
+        (bun_core::zstr!("ICU_TIMEZONE_FILES_DIR"), zones),
+    ] {
+        if has_one(variable, names) {
+            bun_core::warn!(
+                "{} is ignored by this executable, because the data of languages were left out. To keep them, build with --keep=locale:en",
+                bun_core::BStr::new(variable.as_bytes())
+            );
+        }
+    }
 }
 
 pub(crate) fn is_mark(c: u32) -> bool {

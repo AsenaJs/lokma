@@ -1284,6 +1284,18 @@ static void a_listener_for_messages_may_take_a_handle(void)
     CHECK(!takes_a_handle("x.on('message', (message, server) => server)"));
 }
 
+static void a_source_import_uses_web_assembly(void)
+{
+    uses_of("import source held from './a.wasm'; x(held)");
+    HAS("=WebAssembly");
+    uses_of("import.source(x).then(y)");
+    HAS("=WebAssembly");
+    uses_of("export const load = () => import.source('./a.wasm')");
+    HAS("=WebAssembly");
+    uses_of("import held from './a.wasm'; import('./b.wasm').then(x); x(held)");
+    CHECK(!has("=WebAssembly") && !has("*WebAssembly"));
+}
+
 static bool writes_the_key(const char *text, const char *key)
 {
     uses_of(text);
@@ -1553,6 +1565,7 @@ RUN_TESTS({ "a default export that is not written out is told", a_default_export
     { "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },
     { "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
     { "constant names are paths", constant_names_are_paths },
+    { "a source import uses WebAssembly", a_source_import_uses_web_assembly },
     { "a chain as long as the program likes", a_chain_as_long_as_the_program_likes },
     { "a local name is not a global", a_local_name_is_not_a_global },
     { "follows variables", follows_variables },

@@ -3321,6 +3321,11 @@ fn configured_loaders(jsc_vm: &VirtualMachine) -> Option<&bun_ast::LoaderHashTab
     Some(&transpiler.options.loaders)
 }
 
+/// Whether this executable has the bytes of the WebAssembly file at `path`.
+pub(crate) fn has_web_assembly_file(path: &[u8]) -> bool {
+    contents_in_executable(path, Some(Loader::Wasm), None).is_some()
+}
+
 /// The contents of the file at `path` where the executable holds them, for `loader` to read. `None`: the file is on disk.
 fn contents_in_executable(
     path: &[u8],
@@ -3804,11 +3809,21 @@ pub(crate) extern "C" fn Bun__transpileFile(
                 DataFileLoaders,
                 Throw,
                 {
-                    if let Some(loaded) = crate::lokma_data_files::load(
-                        specifier,
-                        type_attribute,
-                        force_loader_from_api_u8(force_loader),
-                    ) {
+                    let loader = force_loader_from_api_u8(force_loader);
+                    let web_assembly = || {
+                        bun_removable_features::call_removable_or!(
+                            WebAssembly,
+                            ReturnDefault,
+                            { None },
+                            crate::lokma_data_files::load_web_assembly,
+                            global,
+                            specifier,
+                            type_attribute,
+                            loader
+                        )
+                    };
+                    let loaded = crate::lokma_data_files::load(specifier, type_attribute, loader);
+                    if let Some(loaded) = loaded.or_else(web_assembly) {
                         *ret = loaded;
                         return ptr::null_mut();
                     }

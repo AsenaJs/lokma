@@ -27,7 +27,11 @@ Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 - `GET /bun:info` of a server in development, which needs the transpiler. The server answers with 501 and says so.
 - The reader of `BUN_OPTIONS`. A program that is started with this variable says so and ends. `--no-install` in it is ignored.
 
-`NODE_COMPILE_CACHE` has no effect in such a program: it has its bytecode already. The profiler (`--cpu-prof`) needs `--keep=build:options`.
+`NODE_COMPILE_CACHE` has no effect in such a program: it has its bytecode already. `BUN_BYTECODE_ORDER_OUT` and `BUN_BYTECODE_DIGEST_OUT` record nothing. The profiler (`--cpu-prof`) needs `--keep=build:options`.
+
+Files that replace the data of languages or the rules of time zones (`ICU_DATA`, `ICU_TIMEZONE_FILES_DIR`) are only read by a program that has these data. One without them says so when such files are there, in a plain build too: `--keep=locale:en` keeps the data, 1.7 MB for a small program that formats dates and numbers.
+
+English itself is always there, from tables of Lokma's own, also with `--trim-locales=de`.
 
 ## When something is missing
 
@@ -44,6 +48,14 @@ lokma: tls was left out of this executable, because nothing in the program names
 ```
 
 `--keep` takes what the message says. It takes a list with commas and can be repeated: `--keep=node:http,Bun.serve,q:tls`. A value that names nothing ends the build.
+
+### What says nothing
+
+Nothing that a program asks for is missing in silence, and this does not rest on anybody's care:
+
+- **The release of a value always stays.** Only what it calls can be left out: an empty value is released as in the whole runtime, and one that should not exist ends with the name of its part.
+- **A closed list of functions has a stub that does nothing** (`silentFunctions` in `scripts/build/lokma/cut-rules.ts`). Most of them only answer whether a part is there, and whoever asks says the sentence. The build of Lokma ends at a function that is not in the list.
+- **An error that somebody catches and does not show** is found by the tests: a program that is built with `LOKMA_CUT=tell` writes each error about a missing part to the file in `LOKMA_CUT_TOLD`, whoever makes it. `src/lokma/cut/programs/run.py --tell` compares that with what the program has printed.
 
 ## What the build cannot see
 
