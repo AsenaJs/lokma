@@ -17,14 +17,19 @@ static PPassport passport_of(const char *source)
     return (PPassport){ p->shape, p_word(p) };
 }
 
+static JSPlans *plans_of(const char *name)
+{
+    JSFunctionBytecode *b = JS_VALUE_GET_OBJ(value_of(name))->u.func.function_bytecode;
+    if (!b->plans)
+        p_open_plans(rt, b);
+    return b->plans;
+}
+
 static void begin(void)
 {
     js("globalThis.f = function (o) { return o; }; globalThis.o = { a: 1, b: 'text' }; undefined");
     function = value_of("f");
-    JSFunctionBytecode *b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
-    if (!b->plans)
-        p_open_plans(rt, b);
-    plans = b->plans;
+    plans = plans_of("f");
     CHECK(plans != NULL);
 }
 static PPlan *plan(const JSValue *held, int held_count, const PPassport *passports, int passport_count, const PLine *lines, int line_count, const PLine *settled, int settled_count)
@@ -72,6 +77,44 @@ static void a_passport_knows_layout_class_and_flags(void)
     IS_SILENT(made, "new Proxy({ a: 5, b: 0 }, {})");
     IS_SILENT(made, "7");
     IS_SILENT(made, "undefined");
+    js("globalThis.early = { a: 1, b: 0 }; undefined");
+    JSValue *place = &object_of("early")->prop[0].u.value;
+    *place = JS_UNINITIALIZED;
+    IS_SILENT(made, "early");
+    *place = js_int32(1);
+    SAYS(made, "early", "1");
+}
+
+/// Whatever is asked of an object beside its layout, one thing after the other: its class, and each flag that decides something.
+static void a_passport_forgets_nothing(void)
+{
+    begin();
+    js("globalThis.other = { a: 1, b: 0 }; undefined");
+    PPassport passport = passport_of("o");
+    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    PPlan *made = plan(NULL, 0, &passport, 1, lines, countof(lines), NULL, 0);
+    JSObject *p = object_of("other");
+    JSValue argument = JS_MKPTR(JS_TAG_OBJECT, p), answer;
+#define DIFFERS(field, value)                                                                                                    \
+    do {                                                                                                                         \
+        int was = p->field;                                                                                                      \
+        p->field = value;                                                                                                        \
+        bool answers = p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer);                                      \
+        p->field = was;                                                                                                          \
+        if (answers)                                                                                                             \
+            JS_FreeValue(ctx, answer);                                                                                           \
+        CHECK(!answers);                                                                                                         \
+        CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));                                              \
+        JS_FreeValue(ctx, answer);                                                                                               \
+    } while (0)
+    DIFFERS(class_id, JS_CLASS_DATE);
+    DIFFERS(class_id, JS_CLASS_PROXY);
+    DIFFERS(is_exotic, 1);
+    DIFFERS(fast_array, 1);
+    DIFFERS(is_constructor, 1);
+    DIFFERS(is_HTMLDDA, 1);
+    DIFFERS(extensible, 0);
+#undef DIFFERS
 }
 
 /// A question with the held value 0, and what it says to all these values.
@@ -156,9 +199,9 @@ static void prototypes_are_settled(void)
     PPlan *made = plan(&proto, 1, &passport, 1, lines, 1, settled, 1);
     SAYS(made, "1", "1");
     js("(class { }).prototype.x = 1; Object.create(Kind); Kind.z = 5; undefined");
-    CHECK(made->surroundings != rt->surroundings);
+    CHECK(made->surroundings != rt->surroundings && !made->has_moved);
     SAYS(made, "2", "2");
-    CHECK(made->surroundings == rt->surroundings);
+    CHECK(made->surroundings == rt->surroundings && made->has_moved);
     js("Kind.prototype.more = 1; undefined");
     IS_SILENT(made, "3");
 }
@@ -174,7 +217,7 @@ static void collect_everything(void)
 static void who_holds_a_plan(void)
 {
     begin();
-    p_let_go(rt, plans, false);
+    p_let_go(rt, plans);
     CHECK(plans->count == 0 && rt->plans->bytes == 0);
     js("globalThis.kept = { q: 1 }; globalThis.dies = new WeakRef(kept); undefined");
     size_t mark = lk_scope_open(runtime);
@@ -183,10 +226,10 @@ static void who_holds_a_plan(void)
     const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } };
     PPlan *made = plan(&held, 1, &passport, 1, lines, 1, NULL, 0);
     CHECK(rt->plans->bytes == made->bytes);
+    SAYS(made, "1", "1");
     lk_scope_close(runtime, mark);
     js("kept = null; undefined");
     jobs();
-    made->used = 1;
     collect_everything();
     CHECK(plans->count == 1 && holds("dies.deref() !== undefined"));
     jobs();
@@ -217,13 +260,61 @@ static void the_ring_is_gone(void)
     CHECK(rt->plans->bytes == 0);
 }
 
+/// Two functions whose only holders are their own plans. To let go of one plan frees its function, and with it the list that is being walked.
+static void a_plan_is_the_last_to_hold_its_function(void)
+{
+    static const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } };
+    begin();
+    p_let_go(rt, plans);
+    for (int i = 0; i < 2; i++) {
+        size_t mark = lk_scope_open(runtime);
+        js("globalThis.g = new Function('o', 'return o'); undefined");
+        JSValue self = value_of("g");
+        JSPlans *own = plans_of("g");
+        own->first = p_new_plan(rt, 1, 8, &self, 1, NULL, 0, lines, 1, NULL, 0);
+        own->count = 1;
+        js("g = null; undefined");
+        lk_scope_close(runtime, mark);
+    }
+    CHECK(rt->plans->bytes > 0);
+    collect_everything();
+    CHECK(rt->plans->bytes == 0);
+}
+
+/// The texts that plans hold count like the plans themselves, whichever way the engine keeps them. A collection would let go of them all, so there is none meanwhile.
+static void texts_count(void)
+{
+    static const PLine lines[] = { { P_TEXT, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    static const char *const kinds[] = { "'x'.repeat(300000)", "'\u20ac'.repeat(150000)", "'y'.repeat(300100).slice(50, 300050)" };
+    begin();
+    p_let_go(rt, plans);
+    size_t threshold = rt->malloc_gc_threshold;
+    rt->malloc_gc_threshold = SIZE_MAX;
+    for (int i = 0; i < 30; i++) {
+        size_t mark = lk_scope_open(runtime);
+        JSValue text = value_of(kinds[i % 3]);
+        PPlan *made = p_new_plan(rt, 1, 8, &text, 1, NULL, 0, lines, countof(lines), NULL, 0);
+        CHECK(made && made->bytes >= 300000 && rt->plans->bytes <= P_MOST_BYTES);
+        made->next = plans->first;
+        plans->first = made;
+        plans->count++;
+        lk_scope_close(runtime, mark);
+    }
+    CHECK(plans->count == 3);
+    JSValue huge = value_of("'z'.repeat(2000000)");
+    CHECK(!p_new_plan(rt, 1, 8, &huge, 1, NULL, 0, lines, countof(lines), NULL, 0) && plans->count == 3);
+    p_let_go(rt, plans);
+    CHECK(rt->plans->bytes == 0);
+    rt->malloc_gc_threshold = threshold;
+}
+
 /// All plans together stay below their limit, and the one that has answered least goes first.
 static void there_is_a_limit(void)
 {
     enum { MANY = 3000 };
     static PLine lines[MANY];
     begin();
-    p_let_go(rt, plans, false);
+    p_let_go(rt, plans);
     for (int i = 0; i < MANY; i++)
         lines[i] = (PLine){ P_KIND, P_NUMBER, 2, 0, 0 };
     lines[MANY - 1] = (PLine){ P_GIVE, 0, 2, 0, 0 };
@@ -237,7 +328,12 @@ static void there_is_a_limit(void)
     for (PPlan *at = plans->first; at; at = at->next)
         is_there |= at == first;
     CHECK(is_there);
-    p_let_go(rt, plans, false);
+    PLine *huge = calloc(P_MOST_BYTES, 1);
+    size_t bytes = rt->plans->bytes;
+    CHECK(!p_new_plan(rt, 1, 8, NULL, 0, NULL, 0, huge, P_MOST_BYTES / sizeof(PLine), NULL, 0));
+    CHECK(rt->plans->bytes == bytes);
+    free(huge);
+    p_let_go(rt, plans);
     size_t limit = rt->malloc_state.malloc_limit;
     rt->malloc_state.malloc_limit = 64 << 20 > rt->malloc_state.malloc_size * 2 ? 64 << 20 : rt->malloc_state.malloc_size * 2;
     CHECK(p_most_bytes(rt) == P_MOST_BYTES);
@@ -246,6 +342,6 @@ static void there_is_a_limit(void)
     rt->malloc_state.malloc_limit = limit;
 }
 
-RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
+RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "a passport forgets nothing", a_passport_forgets_nothing }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
     { "what is computed is let go", what_is_computed_is_let_go }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
-    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "there is a limit", there_is_a_limit })
+    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "there is a limit", there_is_a_limit })
