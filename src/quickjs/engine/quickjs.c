@@ -4879,7 +4879,7 @@ static int js_init_shared_atoms(JSRuntime *rt)
     }
     JS_REF_COUNT(none) = 1;
     none->atom_type = JS_ATOM_TYPE_SYMBOL;
-#ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+#ifdef ENABLE_DUMPS
     list_add_tail(&none->link, &rt->string_list);
 #endif
     array[0] = none;
@@ -4914,7 +4914,7 @@ static no_inline JSString *js_own_atom_string(JSRuntime *rt, JSAtom atom)
     p->len = shared->len;
     p->is_wide_char = 0;
     p->kind = JS_STRING_KIND_NORMAL;
-#ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+#ifdef ENABLE_DUMPS
     list_add_tail(&p->link, &rt->string_list);
 #endif
     memcpy(str8(p), str8(shared), shared->len + 1);
