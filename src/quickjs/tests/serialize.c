@@ -92,12 +92,8 @@ static void a_write_that_fails_keeps_nothing(void)
 /// Every cut and every changed byte of a stream is read or refused. One change gives an object a name twice, which frees the first value while a
 /// later reference still names it. The checksum is turned off the way the reader offers it, so that the changed
 /// bytes reach the reader.
-static void a_stream_that_was_damaged_is_refused_or_read(void)
+static void a_stream_that_was_damaged(const char *source)
 {
-    static const char source[] = "const shared = { s: 'x'.repeat(5) };"
-                                 "[shared, [1, 2.5, -3n, 123456789012345678901234567890n], { shared, a: 'é€' }, new Map([[shared, new Set([shared, 1])]]),"
-                                 " new Date(0), new Number(7), new String('s'), new Uint16Array([1, 2]), new ArrayBuffer(3), /a(b)c/g,"
-                                 " Symbol.for('r'), Symbol('d'), Symbol.iterator, shared, (v => ({ x: v, y: {}, z: v }))({})]";
     JSValue value = JS_Eval(ctx, source, strlen(source), "stream.js", JS_EVAL_TYPE_GLOBAL);
     size_t size;
     uint8_t *bytes = JS_WriteObject(ctx, &size, value, JS_WRITE_OBJ_REFERENCE);
@@ -136,6 +132,14 @@ static void a_stream_that_was_damaged_is_refused_or_read(void)
     collect();
 }
 
+static void a_stream_that_was_damaged_is_refused_or_read(void)
+{
+    a_stream_that_was_damaged("const shared = { s: 'x'.repeat(5) };"
+                              "[shared, [1, 2.5, -3n, 123456789012345678901234567890n], { shared, a: 'é€' }, new Map([[shared, new Set([shared, 1])]]),"
+                              " new Date(0), new Number(7), new String('s'), new Uint16Array([1, 2]), new ArrayBuffer(3), /a(b)c/g,"
+                              " Symbol.for('r'), Symbol('d'), Symbol.iterator, shared, (v => ({ x: v, y: {}, z: v }))({})]");
+}
+
 /// A symbol tag followed by the name of something else: a number, and the predefined text "null".
 static void a_symbol_tag_names_a_symbol(void)
 {
@@ -158,6 +162,90 @@ static void a_symbol_tag_names_a_symbol(void)
     CHECK(holds("var s = clone([Symbol.iterator, Symbol.for('x')]); s[0] === Symbol.iterator && s[1] === Symbol.for('x')"));
 }
 
+static JSClassID box_class;
+
+static JSValue new_box(JSContext *context, int number)
+{
+    JSValue box = JS_NewObjectClass(context, box_class);
+    if (!JS_IsException(box))
+        JS_SetOpaque(box, (void *)(intptr_t)number);
+    return box;
+}
+
+static JSValue box_of(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int32_t number;
+    return JS_ToInt32(context, &number, argv[0]) ? JS_EXCEPTION : new_box(context, number);
+}
+
+static JSValue number_in(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_NewInt32(context, (intptr_t)JS_GetOpaque(argv[0], box_class));
+}
+
+static int write_box(JSContext *context, JSValueConst object, uint8_t **bytes, size_t *size, void *opaque)
+{
+    CHECK(opaque == &box_class);
+    if (JS_GetClassID(object) != box_class) {
+        JS_ThrowTypeError(context, "not a box");
+        return -1;
+    }
+    JSValue said = JS_Eval(context, "globalThis.whileWriting?.()", 27, "while.js", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(said))
+        return -1;
+    JS_FreeValue(context, said);
+    *bytes = js_malloc(context, 1);
+    if (!*bytes)
+        return -1;
+    **bytes = (intptr_t)JS_GetOpaque(object, box_class);
+    *size = 1;
+    return 0;
+}
+
+static JSValue read_box(JSContext *context, const uint8_t *bytes, size_t size, void *opaque)
+{
+    CHECK(opaque == &box_class);
+    if (size != 1)
+        return JS_ThrowTypeError(context, "not a box");
+    return *bytes == 255 ? JS_NewInt32(context, 1) : new_box(context, *bytes);
+}
+
+static void objects_of_the_host_are_written_and_read_by_it(void)
+{
+    static const JSClassDef definition = { "Box" };
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_NewClassID(rt, &box_class);
+    CHECK(JS_NewClass(rt, box_class, &definition) == 0);
+    JS_SetPropertyStr(ctx, global, "box", JS_NewCFunction(ctx, box_of, "box", 1));
+    JS_SetPropertyStr(ctx, global, "numberIn", JS_NewCFunction(ctx, number_in, "numberIn", 1));
+    JS_FreeValue(ctx, global);
+    CHECK(holds("var said = ''; try { clone([box(1)]) } catch (e) { said = e.message } said === 'unsupported object class'"));
+
+    JS_SetHostObjects(rt, &(JSHostObjects){ write_box, read_box, &box_class });
+    CHECK(holds("var b = box(7), c = clone({ b, list: [b, box(8)], again: b });"
+                "numberIn(c.b) === 7 && c.again === c.b && c.list[0] === c.b && numberIn(c.list[1]) === 8 && c.b !== b"));
+    CHECK(holds("var said = ''; try { clone([new WeakMap()]) } catch (e) { said = e.message } said === 'not a box'"));
+    CHECK(holds("var said = ''; try { clone([box(255)]) } catch (e) { said = e.message } said === 'a host object has to be an object'"));
+    CHECK(holds("var o = { a: box(1), b: { n: 2 }, c: [box(3)] }; globalThis.whileWriting = () => { for (const k in o) delete o[k] };"
+                "var c = clone(o); delete globalThis.whileWriting; Object.keys(c).join() === 'a,b,c' && c.b.n === 2 && numberIn(c.c[0]) === 3"));
+    CHECK(holds("globalThis.whileWriting = () => { throw new Error('stop') }; var said = '';"
+                "try { clone([box(1)]) } catch (e) { said = e.message } delete globalThis.whileWriting; said === 'stop'"));
+    a_stream_that_was_damaged("(b => [b, { b }, box(9), b])(box(4))");
+
+    JSValue value = JS_Eval(ctx, "[box(1)]", 8, "box.js", JS_EVAL_TYPE_GLOBAL);
+    size_t size;
+    CHECK(JS_WriteObject(ctx, &size, value, JS_WRITE_OBJ_BYTECODE) == NULL);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    uint8_t *bytes = JS_WriteObject(ctx, &size, value, 0);
+    CHECK(bytes != NULL);
+    JS_FreeValue(ctx, value);
+    JS_SetHostObjects(rt, NULL);
+    CHECK(JS_IsException(JS_ReadObject(ctx, bytes, size, 0)));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js_free(ctx, bytes);
+}
+
 static void the_clone_is_there(void)
 {
     JSValue global = JS_GetGlobalObject(ctx);
@@ -173,4 +261,5 @@ RUN_TESTS({ "the clone is there", the_clone_is_there },
     { "a refused object is refused in the same way again", a_refused_object_is_refused_in_the_same_way_again },
     { "a write that fails keeps nothing", a_write_that_fails_keeps_nothing },
     { "a stream that was damaged is refused or read", a_stream_that_was_damaged_is_refused_or_read },
-    { "a symbol tag names a symbol", a_symbol_tag_names_a_symbol })
+    { "a symbol tag names a symbol", a_symbol_tag_names_a_symbol },
+    { "objects of the host are written and read by it", objects_of_the_host_are_written_and_read_by_it })

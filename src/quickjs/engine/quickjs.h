@@ -1499,6 +1499,16 @@ typedef struct JSSABTab {
 } JSSABTab;
 
 /* Object Writer/Reader (currently only used to handle precompiled code) */
+/// Objects of classes of the host in the data of JS_WriteObject() and JS_ReadObject() (not in bytecode). `write` gives in `bytes`, from
+/// js_malloc(), what stands for the object, or -1 with an exception. It may run scripts, as a getter does that the writer meets.
+/// `read` makes an object of such bytes again.
+typedef struct JSHostObjects {
+    int (*write)(JSContext *ctx, JSValueConst object, uint8_t **bytes, size_t *size, void *opaque);
+    JSValue (*read)(JSContext *ctx, const uint8_t *bytes, size_t size, void *opaque);
+    void *opaque;
+} JSHostObjects;
+JS_EXTERN void JS_SetHostObjects(JSRuntime *rt, const JSHostObjects *hooks);
+
 #define JS_WRITE_OBJ_BYTECODE  (1 << 0) /* allow function/module */
 #define JS_WRITE_OBJ_BSWAP     (0)      /* byte swapped output (obsolete, handled transparently) */
 #define JS_WRITE_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */

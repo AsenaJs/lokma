@@ -1,0 +1,121 @@
+diff --git a/quickjs.c b/quickjs.c
+index ac07e98349b..8aca549e209 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -626,6 +626,7 @@ struct JSRuntime {
+     void (*forget_json)(JSRuntime *rt);
+     void *user_opaque;
+     void *libc_opaque;
++    JSHostObjects host_objects;
+     JSRuntimeFinalizerState *finalizers;
+ #ifndef NDEBUG
+     /// How many counts of captured variables the frames hold.
+@@ -46037,6 +46038,7 @@ typedef enum BCTagEnum {
+     BC_TAG_SET,
+     BC_TAG_SYMBOL,
+     BC_TAG_BLOCK_COUNTER,
++    BC_TAG_HOST_OBJECT,
+ } BCTagEnum;
+ 
+ #define BC_VERSION 36
+@@ -46124,6 +46126,7 @@ static const char * const bc_tag_str[] = {
+     "Set",
+     "Symbol",
+     "BlockCounter",
++    "HostObject",
+ };
+ 
+ static const char *bc_tag_name(uint8_t tag)
+@@ -46667,6 +46670,31 @@ static int JS_WriteRegExp(BCWriterState *s, JSRegExp regexp)
+ static int JS_WriteMap(BCWriterState *s, struct JSMapState *map_state);
+ static int JS_WriteSet(BCWriterState *s, struct JSMapState *map_state);
+ 
++void JS_SetHostObjects(JSRuntime *rt, const JSHostObjects *hooks)
++{
++    rt->host_objects = hooks ? *hooks : (JSHostObjects){ 0 };
++}
++
++static int JS_WriteHostObject(BCWriterState *s, JSValueConst obj)
++{
++    JSRuntime *rt = s->ctx->rt;
++    uint8_t *bytes = NULL;
++    size_t size = 0;
++
++    if (rt->host_objects.write(s->ctx, obj, &bytes, &size, rt->host_objects.opaque) < 0)
++        return -1;
++    if (size > INT32_MAX) {
++        js_free(s->ctx, bytes);
++        JS_ThrowRangeError(s->ctx, "the data of a host object is too large");
++        return -1;
++    }
++    bc_put_u8(s, BC_TAG_HOST_OBJECT);
++    bc_put_leb128(s, size);
++    dbuf_put(&s->dbuf, bytes, size);
++    js_free(s->ctx, bytes);
++    return 0;
++}
++
+ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+ {
+     uint32_t tag;
+@@ -46801,6 +46829,8 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+                     ret = 0;
+                 } else if (is_typed_array(p->class_id)) {
+                     ret = JS_WriteTypedArray(s, obj);
++                } else if (!s->allow_bytecode && s->ctx->rt->host_objects.write) {
++                    ret = JS_WriteHostObject(s, obj);
+                 } else {
+                     JS_ThrowTypeError(s->ctx, "unsupported object class");
+                     ret = -1;
+@@ -48218,6 +48248,30 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+                 obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
+         }
+         break;
++    case BC_TAG_HOST_OBJECT:
++        {
++            uint32_t size;
++            int place = s->objects_count;
++            if (!ctx->rt->host_objects.read)
++                goto invalid_tag;
++            if (bc_get_leb128(s, &size))
++                return JS_EXCEPTION;
++            if (size > (size_t)(s->buf_end - s->ptr)) {
++                bc_read_error_end(s);
++                return JS_EXCEPTION;
++            }
++            if (BC_add_object_ref1(s, NULL))
++                return JS_EXCEPTION;
++            obj = ctx->rt->host_objects.read(ctx, s->ptr, size, ctx->rt->host_objects.opaque);
++            s->ptr += size;
++            if (!JS_IsException(obj) && !JS_IsObject(obj)) {
++                JS_FreeValue(ctx, obj);
++                return JS_ThrowTypeError(ctx, "a host object has to be an object");
++            }
++            if (!JS_IsException(obj) && s->allow_reference)
++                s->objects[place] = JS_VALUE_GET_OBJ(js_dup(obj));
++        }
++        break;
+     case BC_TAG_BLOCK_COUNTER:
+         {
+             uint32_t script;
+diff --git a/quickjs.h b/quickjs.h
+index c8e17dcecd7..dfe886f0772 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1499,6 +1499,16 @@ typedef struct JSSABTab {
+ } JSSABTab;
+ 
+ /* Object Writer/Reader (currently only used to handle precompiled code) */
++/// Objects of classes of the host in the data of JS_WriteObject() and JS_ReadObject() (not in bytecode). `write` gives in `bytes`, from
++/// js_malloc(), what stands for the object, or -1 with an exception. It may run scripts, as a getter does that the writer meets.
++/// `read` makes an object of such bytes again.
++typedef struct JSHostObjects {
++    int (*write)(JSContext *ctx, JSValueConst object, uint8_t **bytes, size_t *size, void *opaque);
++    JSValue (*read)(JSContext *ctx, const uint8_t *bytes, size_t size, void *opaque);
++    void *opaque;
++} JSHostObjects;
++JS_EXTERN void JS_SetHostObjects(JSRuntime *rt, const JSHostObjects *hooks);
++
+ #define JS_WRITE_OBJ_BYTECODE  (1 << 0) /* allow function/module */
+ #define JS_WRITE_OBJ_BSWAP     (0)      /* byte swapped output (obsolete, handled transparently) */
+ #define JS_WRITE_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
