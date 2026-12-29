@@ -21402,8 +21402,8 @@ static inline __attribute__((always_inline)) JSVarRef *js_capture(JSContext *ctx
 }
 
 /// What an unread function captures stands in its image, behind three sizes. The names there are passed over.
-static no_inline int js_capture_for_unread(JSContext *ctx, const JSFunctionBytecode *b, JSVarRef **var_refs, const JSFunctionBytecode *outer,
-                                           JSVarRef **cur_var_refs, JSStackFrame *sf)
+static no_inline __attribute__((minsize)) int js_capture_for_unread(JSContext *ctx, const JSFunctionBytecode *b, JSVarRef **var_refs, const JSFunctionBytecode *outer,
+                                                                  JSVarRef **cur_var_refs, JSStackFrame *sf)
 {
     const uint8_t *at = b->unread;
 
@@ -46523,7 +46523,7 @@ static void js_writer_goes_into(BCWriterState *s, const JSFunctionBytecode *b)
         s->text = b->has_place ? NULL : b->text;
 }
 
-static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
+static no_inline __attribute__((minsize)) int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
     uint32_t flags;
@@ -47295,7 +47295,7 @@ static int bc_get_buf(BCReaderState *s, void *buf, uint32_t buf_len)
 static int JS_ReadObjectAtom(BCReaderState *s, JSAtom *patom);
 
 /// A name of an image, which most often the runtime has already.
-static no_inline int js_read_image_name(BCReaderState *s, JSAtom *patom, uint32_t idx)
+static no_inline __attribute__((minsize)) int js_read_image_name(BCReaderState *s, JSAtom *patom, uint32_t idx)
 {
     const uint8_t *back = s->ptr, *at = s->image->bytes + s->image->names[idx];
     uint32_t len;
@@ -47616,7 +47616,7 @@ static int JS_ReadFunctionTables(BCReaderState *s, JSFunctionBytecode *b)
     return own ? bc_get_buf(s, own, size) : -1;
 }
 
-static int JS_ReadFunctionDebug(BCReaderState *s, JSFunctionBytecode *b)
+static no_inline __attribute__((minsize)) int JS_ReadFunctionDebug(BCReaderState *s, JSFunctionBytecode *b)
 {
     int i;
 
@@ -47791,7 +47791,7 @@ static void *JS_ReadFunctionBody(BCReaderState *s, JSFunctionBytecode *b, int he
 }
 
 /// Reads the body of an unread function from where it lies. A second reader inside of the first one is the one who counts.
-static int js_read_body2(BCReaderState *s, JSFunctionBytecode *b)
+static no_inline __attribute__((minsize)) int js_read_body2(BCReaderState *s, JSFunctionBytecode *b)
 {
     JSFunctionBytecode read = *b;
 
@@ -48583,7 +48583,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
     return 0;
 }
 
-static void bc_reader_free(BCReaderState *s)
+static no_inline __attribute__((minsize)) void bc_reader_free(BCReaderState *s)
 {
     int i;
     if (s->idx_to_atom) {
@@ -48658,7 +48658,7 @@ JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                           JS_VALUE_GET_STRING(text) : NULL, NULL);
 }
 
-static int js_read_body(JSFunctionBytecode *b)
+static no_inline __attribute__((minsize)) int js_read_body(JSFunctionBytecode *b)
 {
     JSContext *ctx = b->realm;
     BCReaderState ss, *s = &ss;
@@ -48684,7 +48684,7 @@ static int js_read_body(JSFunctionBytecode *b)
 }
 
 /// Finds the names of an image, for which it has room behind the bytes.
-static void js_find_names(JSCodeImage *image, uint32_t *names)
+static no_inline __attribute__((minsize)) void js_find_names(JSCodeImage *image, uint32_t *names)
 {
     const uint8_t *p = image->bytes + 5, *end = image->bytes + image->size;
     uint32_t h = get_u32(image->bytes + 1), len;
