@@ -1208,8 +1208,7 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
         if (owned >= 0)
             j2_let_go(j, owned);
         b2_finish(b, (B2Op){ .op = B2_EXIT, .d = j2_exit_thrown(j, J2_X) });
-        if (behind)
-            j2_restore(j, behind);
+        j2_go_back_to(j, behind);
         b2_begin(b, goes_on);
     }
     J2Fact *fact = j2_fact(j, object, true);

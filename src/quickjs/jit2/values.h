@@ -92,6 +92,17 @@ typedef struct J2Loop {
     J2State *state;
 } J2Loop;
 
+/// How much one compile may cost the program, which waits for it. J2_MOST_MEMORY: bytes at once, for all that j2_grow_block() gives out. J2_MOST_WORK: the operations of the
+/// listing times the places of its frame, once for each pass, because most steps look at every place. Whoever goes beyond one of them is refused for good and stays with the
+/// first JIT. Of 21,000 compiles in 50 programs all but one needed less than 2.4 MB and less
+/// work than 0.91 million, and took 5 ms at most.
+#ifndef J2_MOST_MEMORY
+#define J2_MOST_MEMORY ((size_t)8 << 20)
+#endif
+#ifndef J2_MOST_WORK
+#define J2_MOST_WORK 1000000
+#endif
+
 typedef struct J2 {
     B2 b;
     JSRuntime *rt;
@@ -134,8 +145,12 @@ typedef struct J2 {
     uint32_t place_count, place_size;
     uint64_t (*steps)[T2_WORDS];
     uint32_t step_count, step_size;
+    /// What j2_take() has given out. The first `lasting` blocks belong to the whole compile, the others to one pass.
     void **pool;
-    uint32_t pool_count, pool_size;
+    uint32_t pool_count, pool_size, lasting;
+    /// The bytes that the compile holds now, and whether it wanted more than it may have.
+    size_t held;
+    bool is_too_large;
     uint32_t stamp;
 #ifdef J2_SHOWS
     bool shows;
@@ -144,16 +159,48 @@ typedef struct J2 {
 #endif
 } J2;
 
+/// Memory for the compiler, for its back end too (B2.grow): as realloc(), and free() for a size of 0. While a block grows the old one is still there, so both count.
+static void *j2_grow_block(void *opaque, void *block, size_t size)
+{
+    J2 *j = opaque;
+    const size_t had = block ? js_malloc_usable_size_rt(j->rt, block) : 0;
+    if (!size) {
+        js_free_rt(j->rt, block);
+        j->held -= had;
+        return NULL;
+    }
+    if (j->held + size > J2_MOST_MEMORY) {
+        j->is_too_large = true;
+        return NULL;
+    }
+    void *made = js_realloc_rt(j->rt, block, size);
+    if (made)
+        j->held += js_malloc_usable_size_rt(j->rt, made) - had;
+    return made;
+}
+
+/// A block of zeros, which goes at the end of the compile, or of the pass, if nobody gives it back before.
 static void *j2_take(J2 *j, size_t size)
 {
     void *block = NULL;
     if (b2_grow(&j->b, (void **)&j->pool, &j->pool_size, j->pool_count + 1, sizeof(void *)))
-        block = j->pool[j->pool_count] = js_mallocz_rt(j->rt, size);
+        block = j->pool[j->pool_count] = j2_grow_block(j, NULL, size);
     if (block)
         j->pool_count++;
     else
         j->b.failed = true;
-    return block;
+    return block ? memset(block, 0, size) : NULL;
+}
+
+/// The block is not needed any more. Those that were taken last are asked first.
+static void j2_give_back(J2 *j, void *block)
+{
+    for (uint32_t i = j->pool_count; block && i-- > j->lasting;)
+        if (j->pool[i] == block) {
+            j2_grow_block(j, block, 0);
+            j->pool[i] = j->pool[--j->pool_count];
+            return;
+        }
 }
 
 static inline int j2_slot_at(const J2 *j, int slot) { return j->frame_at + (int)sizeof(JSStackFrame) + slot * (int)sizeof(JSValue); }

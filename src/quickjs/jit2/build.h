@@ -53,6 +53,14 @@ static void j2_restore(J2 *j, const J2State *state)
     memcpy(j->now->facts, state->facts, sizeof(state->facts));
     memcpy(j->v, state->v, j->count * sizeof(J2Val));
 }
+/// The same for a state that nobody asks again. There is one for each edge and for many operations, with all places, so none may stay longer than it has to.
+static void j2_go_back_to(J2 *j, J2State *state)
+{
+    if (!state)
+        return;
+    j2_restore(j, state);
+    j2_give_back(j, state);
+}
 
 static bool j2_is_back(const J2 *j, uint32_t to) { return j->loops[to] && j->loops[to]->state; }
 static void j2_turn(J2 *j, uint32_t to);
@@ -125,8 +133,7 @@ static void j2_goto_if(J2 *j, int type, int cc, B2V a, B2V b_, uint32_t to)
         j2_goto(j, to);
         j->is_reachable = true;
         j->depth = depth;
-        if (state)
-            j2_restore(j, state);
+        j2_go_back_to(j, state);
     } else {
         b2_branch(b, type, cc, a, b_, j2_edge(j, to), next);
     }
@@ -361,6 +368,7 @@ static void j2_arrive(J2 *j)
     if (count == 1 && !loop) {
         b2_begin(b, edges->block);
         j2_limit(j, depth);
+        j2_give_back(j, edges);
         return;
     }
     J2State *met = j2_take(j, sizeof(J2State) + j->count * sizeof(J2Val));
@@ -518,6 +526,13 @@ static void j2_arrive(J2 *j)
         }
     }
     assert(b->failed || at == each);
+    for (J2State *edge = edges; edge; edge = next) {
+        next = edge->next;
+        j2_give_back(j, edge);
+    }
+    j2_give_back(j, sets);
+    j2_give_back(j, ready);
+    j2_give_back(j, met);
     if (loop) {
         for (int i = 0; i < J2_FACTS; i++) {
             if (loop->loses_shapes)
@@ -544,12 +559,8 @@ static void j2_turn(J2 *j, uint32_t to)
     B2 *b = &j->b;
     J2Loop *loop = j->loops[to];
     const J2State *start = loop->state;
-    J2Val *ready = j2_take(j, j->count * sizeof(J2Val));
-    uint32_t *sets = j2_take(j, sizeof(uint32_t) * (2 * j->count + 1));
     int depth = j->levels[to];
 
-    if (!ready || !sets)
-        return;
     for (int i = j->first_stack + depth; i < j->count - 1; i++)
         j2_leave_behind(j, i);
     if (!j2_keeps_facts(j, start, true, false))
