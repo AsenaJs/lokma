@@ -72,7 +72,7 @@ fn note_packing(
     PACKS.store(true, Ordering::Relaxed);
 }
 
-/// The build decided by itself that the program does not read `bunfig.toml`.
+/// The build decided by itself that the program does not read `bunfig.toml`, because of `--sealed`.
 static LEAVES_BUNFIG_OUT: AtomicBool = AtomicBool::new(false);
 
 /// Warns of a `bunfig.toml` that the program would follow, in the folder of the build and in those of the entry points.
@@ -343,7 +343,6 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     let target = &options.compile_target;
     note_packing(args, options.compile, options.aot.is_some(), target);
     note_whole_runtime(args);
-    let is_bunfig_left_to_us = options.compile && !args.flag(b"--no-compile-autoload-bunfig");
     if let Some(flag) = flags.asks_for_a_cut
         && flags.compiles
         && !flags.compiles_ahead_of_time
@@ -361,7 +360,8 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         Ok(Choice::AsWritten) => {
             if options.trim.sealed && !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
-                LEAVES_BUNFIG_OUT.store(is_bunfig_left_to_us, Ordering::Relaxed);
+                let is_left_to_us = options.compile && !args.flag(b"--no-compile-autoload-bunfig");
+                LEAVES_BUNFIG_OUT.store(is_left_to_us, Ordering::Relaxed);
             }
         }
         Ok(Choice::Trims) => {
@@ -369,7 +369,6 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             AOT_FLAGS.fetch_or(StandaloneFlags::TRIMMED_BY_ITSELF.bits(), Ordering::Relaxed);
             if !args.flag(b"--compile-autoload-bunfig") {
                 options.compile_autoload_bunfig = false;
-                LEAVES_BUNFIG_OUT.store(is_bunfig_left_to_us, Ordering::Relaxed);
             }
         }
     }

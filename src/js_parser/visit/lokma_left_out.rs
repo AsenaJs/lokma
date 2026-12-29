@@ -11,11 +11,8 @@ impl<const TYPESCRIPT: bool> P<'_, '_, TYPESCRIPT> {
             && lokma_left_out::is_left_out()
         {
             self.react_compiler = None;
-            self.log().add_error(
-                Some(self.source),
-                pending.body_loc,
-                lokma_left_out::MESSAGE,
-            );
+            self.log()
+                .add_error(Some(self.source), pending.body_loc, lokma_left_out::MESSAGE);
         }
     }
 }

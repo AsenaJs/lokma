@@ -2,7 +2,9 @@
 
 use bun_removable_features::{Feature, RuntimeRequirement, can_run_uncompiled_code, is_cut};
 
-use super::{Obstacle, OptionOrigin, build_of_this_executable, find_obstacle, find_unusable_option};
+use super::{
+    Obstacle, OptionOrigin, build_of_this_executable, find_obstacle, find_unusable_option,
+};
 
 /// The first option of `words` that no cut runtime takes: one that runs code which no build has compiled, such as `--preload`
 /// and `--hot`, or that is a part of the command line, such as `--install`. For a build that writes these options into the
