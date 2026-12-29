@@ -1223,7 +1223,7 @@ size_t JSC__VM__heapCapacity(JSRuntime *rt)
             capacity += (size_t)(arena->n_blocks - arena->n_used_blocks) * arena_block_sizes[i];
         }
     }
-    return capacity;
+    return capacity + js_start_pages_room(rt);
 }
 
 void JSC__VM__releaseWeakRefs(JSRuntime *rt);
