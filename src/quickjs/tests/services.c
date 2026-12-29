@@ -285,6 +285,15 @@ bool Bun__isTimeZoneFile(const char *path, size_t length)
     return is_whole;
 }
 
+size_t Bun__timeZoneOfAlias(const char *name, size_t length, char *out, size_t capacity)
+{
+    static const char zone[] = "America/Los_Angeles";
+    if (length != 10 || memcmp(name, "US/Pacific", 10) || capacity < sizeof(zone))
+        return 0;
+    memcpy(out, zone, sizeof(zone) - 1);
+    return sizeof(zone) - 1;
+}
+
 bool Bun__isTimeZoneName(const char *name, size_t length)
 {
     return length == 8 && !strncasecmp(name, "Own/Zone", length);
@@ -335,6 +344,8 @@ static void changes_the_time_zone(void)
         "GMT+5:30:0", "GMT+5:30:00:00", "GMT+1234567" };
     for (size_t i = 0; i < countof(malformed); i++)
         CHECK(uses_zone("Asia/Tokyo") && !uses_zone(malformed[i]) && holds("new Date(0).getHours() === 9"));
+    CHECK(uses_zone("US:Pacific") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
+    CHECK(!uses_zone("Europe:Paris") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
     CHECK(uses_zone("") && !strcmp(getenv("TZ"), at_start));
 }
 

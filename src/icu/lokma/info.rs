@@ -107,6 +107,17 @@ pub fn has_zone(name: &[u8]) -> Result<bool, Failed> {
     })
 }
 
+/// The IANA name of the zone that `name` stands for, if the data keep that zone by another name than `name`.
+pub fn zone_of_alias(name: &str) -> Result<Option<String>, Failed> {
+    run(|| {
+        let id: Vec<u16> = try_collect(name.encode_utf16())?;
+        match TimeZone::get_canonical_id(&id) {
+            Ok(kept) if *kept != id[..] => Ok(Some(utf16_string(&TimeZone::get_iana_id(&kept)?)?)),
+            _ => Ok(None),
+        }
+    })
+}
+
 fn one(value: &str) -> Result<Vec<String>, UErrorCode> {
     let mut result = Vec::new();
     try_push(&mut result, owned(value)?)?;
