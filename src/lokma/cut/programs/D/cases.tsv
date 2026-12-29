@@ -38,7 +38,7 @@ shell	d35.js	-	69	same	-
 parsers	d36.js	-	70	same	-
 data-static	d37.js	-	70	same	-
 data-dynamic	d38.js	-	70	same	-
-data-computed	d39.js	-	70	error	-
+data-computed	d39.js	-	70	same	-
 s3-address	d40.js	drive-s3.js	70	error	-
 zip	d41.js	drive-output.js	71	same	-
 archive	d42.js	-	72	same	-
