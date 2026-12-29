@@ -6422,9 +6422,9 @@ static void module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_modu
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             if (entry->key != atom)
                 continue;
-            has_entry = true;
             if (keeps_source && entry->is_source && entry->has_source)
                 continue;
+            has_entry = true;
             count = module_list_twin(gone, count, entry);
             if (keeps_module || module_evict_or_wait(ctx, state, entry, waiting, keeps_required))
                 gone[count++] = entry;
@@ -6665,6 +6665,8 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale)
         }
     }
     JS_FreeAtom(ctx, atom);
+    if (count == 1 && found->is_source && found->has_source)
+        count = 0;
     JSModuleDef *definition = count == 1 && found->definition && found->definition->status >= JS_MODULE_STATUS_LINKED
             && !module_is_ahead_of_factory(found->definition)
         ? found->definition
@@ -6936,8 +6938,6 @@ static bool module_has_required(JSContext *ctx, JSValueConst requirer, JSValueCo
     return false;
 }
 
-/// Adds the keys of the modules that import or require the one under `imported` and that a test file has loaded. With
-/// `stays` those of the running test file are left out.
 /// Whether `entry` is linked to the exports of `key`. A mock replaces those, not the module source of a file that has
 /// been loaded, so an importer of the source alone stays as it is.
 static bool module_entry_imports_exports_of(const ModuleEntry *entry, JSAtom key)
@@ -6952,6 +6952,8 @@ static bool module_entry_imports_exports_of(const ModuleEntry *entry, JSAtom key
     return false;
 }
 
+/// Adds the keys of the modules that import or require the one under `imported` and that a test file has loaded. With
+/// `stays` those of the running test file are left out.
 static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys *keys, JSAtom imported, bool stays)
 {
     ModuleKeys found = { 0 };
@@ -7006,9 +7008,10 @@ void lk_module_evict_importers(JSContext *ctx, JSValueConst key, bool keeps_modu
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             if (entry->key != gone.atoms[i])
                 continue;
+            if (entry->is_source && entry->has_source)
+                continue;
             has_entry = true;
-            if (!(entry->is_source && entry->has_source))
-                module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);
+            module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);
         }
         if (!has_entry) {
             JSValue name = JS_AtomToString(ctx, gone.atoms[i]);
