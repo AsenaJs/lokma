@@ -57,6 +57,14 @@ typedef struct T2IC {
 #define T2_MOST_HIDES_LOST 32
 #define T2_HIDES_FORGIVEN 8
 
+/// Which function a call has met most: the bytecode of one of a script, which the place holds until the next full collection, or for any other one the address of
+/// `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note.
+typedef struct T2Met {
+    void *what;
+    uint32_t times, others;
+} T2Met;
+static char t2_no_script;
+
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
 /// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a
 /// getter. For a write and a definition `holder` is the shape that they lead to, or NULL if the property is there. For one that waits it is
@@ -145,6 +153,10 @@ typedef struct T2Code {
     bool is_taken;
     /// Whether an answer of this function was ever kept. Else nobody looks for its answers when it stops being asked.
     bool has_answers;
+    /// Where the notes lie that the second compiler reads, and how many. The first of them belong to the calls.
+    T2Met *mets;
+    uint32_t *notes;
+    uint32_t met_count, note_count;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
@@ -197,7 +209,7 @@ static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 static uint32_t t2_runs_before = T2_RUNS_BEFORE;
 static bool t2_makes_second = true;
 /// Before a function is judged so many of its runs are watched, one of every `t2_runs_apart`.
-static uint32_t t2_runs_watched = 8, t2_runs_apart = 16;
+static uint32_t t2_runs_watched = T2_RUNS_BEFORE < 100 ? 1 : 8, t2_runs_apart = T2_RUNS_BEFORE < 100 ? 1 : 16;
 /// So many runs of an async function lie between the last one that is watched and the judgement. What is called behind an `await` leaves its note only when
 /// that run goes on, and in a server a run of its own stands there for each request that waits.
 static uint32_t t2_runs_waited = 512;
@@ -210,6 +222,12 @@ static int t2_most_copy = 90;
 #define T2_SECOND_ROOM (2048 << 10)
 #endif
 static size_t t2_second_room = T2_SECOND_ROOM;
+
+/// Whether the second compiler is on. The listings get notes for it then.
+#ifndef J2_IS_ON
+#define J2_IS_ON 0
+#endif
+static bool j2_is_on = J2_IS_ON;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);

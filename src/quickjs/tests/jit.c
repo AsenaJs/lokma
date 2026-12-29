@@ -1455,7 +1455,7 @@ static void note_operations(const T2Builder *t)
     listings_made += t->b->parts != NULL;
     for (uint32_t i = t->b->parts ? 0 : T2_WORDS; i + T2_WORDS < t->word_count; i += T2_WORDS) {
         const uint64_t *word = t->words + i;
-        if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
+        if ((word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread) || word[0] == T2O_note || word[0] == T2O_note_call)
             continue;
         size_t room = operations + sizeof(operations) - at;
         int length = snprintf(at, room, "%s%s", at == operations ? "" : " ", names[word[0]]);
@@ -1508,8 +1508,32 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "o => { try { return o(); } catch { return o; } }", "catch dup call move return free catch return_dup helper raise" },
 };
 
-static void functions_become_these_operations(void)
+/// Whether two lists of operations are the same. Where a note stands behind an operation, its value does not go into its variable at once but with a `move`:
+/// these do not count if `but_for_moves`.
+static bool are_same_operations(const char *seen, const char *wanted, bool but_for_moves)
 {
+    while (*seen || *wanted) {
+        const size_t length = strcspn(seen, " ");
+        if (but_for_moves && length == 4 && !strncmp(seen, "move", 4)) {
+            seen += length + (seen[length] == ' ');
+            continue;
+        }
+        const size_t other = strcspn(wanted, " ");
+        if (but_for_moves && other == 4 && !strncmp(wanted, "move", 4)) {
+            wanted += other + (wanted[other] == ' ');
+            continue;
+        }
+        if (length != other || strncmp(seen, wanted, length))
+            return false;
+        seen += length + (seen[length] == ' ');
+        wanted += other + (wanted[other] == ' ');
+    }
+    return true;
+}
+
+static void functions_become(bool with_notes)
+{
+    j2_is_on = with_notes;
     translate_after(NEVER);
     for (size_t i = 0; i < countof(becomes); i++) {
         JSValue function = JS_Eval(ctx, becomes[i].source, strlen(becomes[i].source), "becomes.js", JS_EVAL_TYPE_GLOBAL);
@@ -1521,13 +1545,53 @@ static void functions_become_these_operations(void)
         t2_enabled = true;
         t2_translate(ctx, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode);
         t2_enabled = false;
-        bool is_right = !strcmp(operations, becomes[i].operations);
+        bool is_right = are_same_operations(operations, becomes[i].operations, with_notes);
         CHECK(is_right);
         if (!is_right)
             printf("     %s\n     becomes %s\n     and not %s\n", becomes[i].source, operations, becomes[i].operations);
         JS_FreeValue(ctx, function);
     }
     translate_after(1);
+    j2_is_on = J2_IS_ON;
+}
+
+/// Notes stand between the operations and change none of them, but for a `move`.
+static void functions_become_these_operations(void)
+{
+    functions_become(false);
+    functions_become(true);
+}
+
+/// What the second compiler reads: which kinds of value came by at a place, and which function a call has met most.
+static void notes_say_what_came_by(void)
+{
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    t2_makes_second = false;
+    translate_after(1);
+    js("globalThis.asked = 0; globalThis.same = v => (asked++, v); globalThis.other = v => (asked++, v); globalThis.noted = (v, f) => { asked++; return f(v); };"
+       "noted(true, same); noted(true, same); undefined");
+    const T2Code *code = bytecode_of("noted")->t2;
+    CHECK(code && code->met_count == 1 && code->note_count >= 3);
+#define KIND(tag) (1u << ((tag) & 31))
+    const uint32_t before = code->notes[0];
+    CHECK((before & ~KIND(JS_TAG_BOOL)) == 0);
+    js("for (let i = 0; i < 9; i++) { noted(1, same); noted('text', same); noted(1.5, same); } undefined");
+    CHECK((code->notes[0] | KIND(JS_TAG_BOOL)) == (KIND(JS_TAG_BOOL) | KIND(JS_TAG_INT) | KIND(JS_TAG_STRING) | KIND(JS_TAG_FLOAT64)));
+    CHECK(code->notes[1] == KIND(JS_TAG_OBJECT));
+    CHECK(code->mets[0].what == bytecode_of("same") && code->mets[0].times >= 27);
+    js("for (let i = 0; i < 99; i++) noted(1, other); undefined");
+    CHECK(code->mets[0].what == bytecode_of("other"));
+    js("for (let i = 0; i < 999; i++) noted(1, Math.abs); undefined");
+    CHECK(code->mets[0].what == &t2_no_script);
+    js("for (let i = 0; i < 9999; i++) noted(1, same); undefined");
+    CHECK(code->mets[0].what == bytecode_of("same"));
+    JS_RunGC(rt);
+    CHECK(!code->mets[0].what && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
+#undef KIND
+    js("for (const name of ['asked', 'same', 'other', 'noted']) delete globalThis[name]; 0");
+    j2_is_on = was_on;
+    t2_makes_second = true;
 }
 
 RUN_TESTS(
@@ -1547,6 +1611,7 @@ RUN_TESTS(
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },
+    { "notes say what came by", notes_say_what_came_by },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },

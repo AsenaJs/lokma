@@ -431,6 +431,35 @@ static no_inline int t2_increment_slow(JSContext *ctx, JSStackFrame *sf, JSValue
     return 0;
 }
 
+/// Lets go of what a call has met.
+static void t2_empty_met(JSRuntime *rt, T2Met *met)
+{
+    void *what = met->what;
+    *met = (T2Met){ 0 };
+    if (what && what != &t2_no_script)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, what));
+}
+
+/// The call meets another function than the one that it has met most.
+static no_inline void t2_note_other(T2Met *met, JSObject *p)
+{
+    const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = met->what && met->what != &t2_no_script;
+    void *what = is_script ? (void *)p->u.func.function_bytecode : &t2_no_script;
+    if (met->what == what) {
+        met->times++;
+        return;
+    }
+    if (met->what && ++met->others <= met->times)
+        return;
+    if (was_script && JS_REF_COUNT(met->what) == 1)
+        return;
+    if (is_script)
+        JS_REF_COUNT_INC(what);
+    if (was_script)
+        JS_REF_COUNT_DEC(met->what);
+    *met = (T2Met){ .what = what, .times = 1, .others = met->others };
+}
+
 static void t2_empty_way(JSRuntime *rt, T2Way *way)
 {
     JSShape *shape = way->shape, *next = way->next_shape;
@@ -552,6 +581,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
                 t2_empty_way(rt, &ic->way);
             }
         }
+        for (uint32_t i = 0; !only_prototypes && i < code->met_count; i++)
+            t2_empty_met(rt, &code->mets[i]);
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
     }
     list_move_all(&done, &rt->t2_codes);
@@ -1184,6 +1215,34 @@ static no_inline __attribute__((cold)) JSValue t2_call_unwind(JSContext *caller_
     return JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_INT, sf), sf->t2_this, sf->t2_new_target, sf->t2_argc, sf->t2_argv, JS_CALL_FLAG_T2_FRAME | (flags & JS_CALL_FLAG_CONSTRUCTOR));
 }
 
+#ifdef T2_ASKS_HELD
+/// For a test: a function borrows what a caller in C gives it. Asks behind the call whether that caller still holds everything, and in the same memory.
+enum { T2_IS_ASKED = 1 << 20 };
+static no_inline JSValue t2_call_asked(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags)
+{
+    enum { MOST = 16 };
+    JSValue held[MOST + 1], ret;
+    const int count = min_int(argc, MOST);
+    for (int i = 0; i < count; i++)
+        held[i] = js_dup(argv[i]);
+    held[count] = js_dup(this_obj);
+    js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+    ret = t2_call(caller_ctx, p, this_obj, new_target, argc, argv, flags | T2_IS_ASKED, false);
+    for (int i = 0; i <= count; i++) {
+        const bool is_lost = JS_VALUE_HAS_REF_COUNT(held[i]) && JS_REF_COUNT(JS_VALUE_GET_PTR(held[i])) == 1, is_moved = i < count && (argv[i].u.uint64 != held[i].u.uint64 || argv[i].tag != held[i].tag);
+        if (is_lost || is_moved) {
+            char name[128];
+            fflush(stdout);
+            fprintf(stderr, "jit asks: behind %s:%d its caller in C %s argument %d of %d\n", JS_AtomGetStrRT(caller_ctx->rt, name, sizeof(name), p->u.func.function_bytecode->func_name), p->u.func.function_bytecode->line_num, is_lost ? "does not hold any more" : "has something else in the place of", i, count);
+            abort();
+        }
+        JS_FreeValueRT(caller_ctx->rt, held[i]);
+    }
+    JS_FreeValueRT(caller_ctx->rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    return ret;
+}
+#endif
+
 /// Runs a function in its second form. `argv` belongs to the caller, or goes over to the function if `moves`.
 static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves)
 {
@@ -1197,6 +1256,10 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     bool borrowed = !moves && code->pure_args;
     JSValue *fp, ret;
 
+#ifdef T2_ASKS_HELD
+    if (!moves && !(flags & T2_IS_ASKED))
+        return t2_call_asked(caller_ctx, p, this_obj, new_target, argc, argv, flags);
+#endif
     if (unlikely(js_check_stack_overflow(rt, size)))
         return moves ? t2_overflow_free(caller_ctx, argv, argc) : JS_ThrowStackOverflow(caller_ctx);
     fp = alloca(size);
@@ -1265,6 +1328,9 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
 
 static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv)
 {
+#ifdef T2_ASKS_HELD
+    return t2_call_asked(caller_ctx, p, this_obj, JS_UNDEFINED, argc, argv, 0);
+#endif
     JSRuntime *rt = caller_ctx->rt;
     if (unlikely(js_check_stack_overflow(rt, 0)))
         return JS_ThrowStackOverflow(caller_ctx);
