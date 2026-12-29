@@ -76,8 +76,7 @@ const files = {
   `,
 };
 
-// Each deletes modules while the loader itself works with them.
-const inHand = {
+const filesThatDeleteWhileTheLoaderWorks = {
   "drop.cjs": `
     exports.sweep = () => { for (let i = 0; i < 60; i++) { require("./fresh.mjs"); delete require.cache[__dirname + "/fresh.mjs"]; } };
     exports.clear = () => { for (const key of Object.keys(require.cache)) delete require.cache[key]; };
@@ -146,7 +145,7 @@ const inHand = {
 };
 
 async function run(...args: string[]) {
-  using dir = tempDir("deleted-modules", { ...files, ...inHand });
+  using dir = tempDir("deleted-modules", { ...files, ...filesThatDeleteWhileTheLoaderWorks });
   await using proc = Bun.spawn({ cmd: [bunExe(), ...args], cwd: String(dir), env: bunEnv, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
   expect(stderr).toBe("");
