@@ -1,0 +1,159 @@
+/// The way into a function that has plans. What every plan takes for granted is asked here once, written by hand and the same for all: that the caller is of
+/// the realm of the function, that it is no `new`, how many arguments there are, that the slots fit on the stack, and that nobody counts calls.
+///
+/// A new plan is on probation: the function runs as well, and both have to say the same. That begins with the call that the plan was made on. One difference, and
+/// the function gets no plan any more. Later one answer in P_EACH is compared again. When JSRuntime.surroundings has moved, a plan goes back on probation.
+
+/// LOKMA_REHEARSE: 0 no plans, 1 plans. For tests 2: a function is rehearsed at its second call, and a plan answers alone from its first answer on.
+#ifndef P_IS_ON
+#define P_IS_ON 0
+#endif
+static int p_setting = P_IS_ON;
+/// After so many calls a function may have plans.
+static uint32_t p_calls_before = 60;
+static uint32_t p_probation = 4;
+enum { P_MOST_SENT_BACK = 8, P_EACH = 4096 };
+
+#ifdef P_COUNTS
+/// What happened, for the tests.
+static struct PCounts { uint64_t answers, misses, compared, differ, given_up; } p_counts;
+#define P_COUNT_ONE(what) (p_counts.what++)
+#else
+#define P_COUNT_ONE(what) ((void)0)
+#endif
+
+/// Whether the function and its plan have given the same. An object has to be the very same one, because nothing is born in a plan.
+static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
+{
+    PKind kind = p_kind(a);
+
+    if (JS_IsException(a) || JS_IsException(b))
+        return false;
+    if (kind != p_kind(b))
+        return false;
+    if (kind != P_STRING)
+        return js_same_value(ctx, a, b);
+    JSValue x = JS_ToString(ctx, a), y = JS_ToString(ctx, b);
+    bool is_same = !JS_IsException(x) && !JS_IsException(y) && !js_string_compare(JS_VALUE_GET_STRING(x), JS_VALUE_GET_STRING(y));
+    if (JS_IsException(x) || JS_IsException(y))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, x);
+    JS_FreeValue(ctx, y);
+    return is_same;
+}
+
+static P_SMALL void p_give_up(JSRuntime *rt, JSPlans *plans)
+{
+    P_COUNT_ONE(given_up);
+    plans->is_given_up = true;
+#ifdef LOKMA_JIT
+    if (plans->b->t2 && !plans->b->t2->only_looks)
+        plans->b->t2->small_frame = plans->b->t2->fits_small_frame;
+#endif
+    p_let_go(rt, plans, false);
+}
+
+/// Runs the function beside a plan that has answered already, and hands out what the function says. The first comparison of a plan is made without any
+/// other plan, because a wrong plan inside of the function would make both wrong in the same way.
+static P_SMALL JSValue p_run_beside(JSContext *ctx, JSPlans *plans, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue answer, bool is_first)
+{
+    JSRuntime *rt = ctx->rt;
+    JSPlanRoom *room = rt->plans;
+    JSFunctionBytecode *b = plans->b;
+    const bool was_shut = room->is_shut;
+
+    js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+    room->is_shut = is_first || was_shut;
+    room->runs_itself = b;
+    JSValue real = JS_CallInternal(ctx, function, this_obj, JS_UNDEFINED, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    room->runs_itself = NULL;
+    room->is_shut = was_shut;
+    P_COUNT_ONE(compared);
+    if (!p_is_alike(ctx, answer, real)) {
+        P_COUNT_ONE(differ);
+        p_give_up(rt, plans);
+    }
+    JS_FreeValue(ctx, answer);
+    JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+    return real;
+}
+
+/// A plan has given `answer`, and it is not known whether it can be trusted by now. False if the function gets no plans any more and has to run.
+static P_SMALL bool p_doubt(JSContext *caller, JSPlans *plans, PPlan *plan, bool has_moved, JSValue self, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *answer)
+{
+    if (has_moved) {
+        plan->on_probation = p_probation;
+        if (++plan->sent_back > P_MOST_SENT_BACK) {
+            JS_FreeValue(caller, *answer);
+            p_give_up(caller->rt, plans);
+            return false;
+        }
+    }
+    if (plan->on_probation || plan->hits % P_EACH == 0) {
+        bool is_first = plan->hits == 1;
+        plan->on_probation -= plan->on_probation != 0;
+        *answer = p_run_beside(caller, plans, self, this_obj, argc, argv, *answer, is_first);
+    }
+    return true;
+}
+
+/// Whether a plan has the answer to a call. `ret` gets it, or the exception of the function that ran beside it.
+static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret)
+{
+    JSFunctionBytecode *b = function->u.func.function_bytecode;
+    JSPlans *plans = b->plans;
+    JSRuntime *rt = caller->rt;
+    JSPlanRoom *room = rt->plans;
+    JSValue self = JS_MKPTR(JS_TAG_OBJECT, function);
+
+    if (unlikely(room->runs_itself == b)) {
+        room->runs_itself = NULL;
+        return false;
+    }
+    if (unlikely(room->is_shut || plans->is_given_up || b->realm != caller || rt->counts_blocks))
+        return false;
+    for (PPlan *plan = plans->first; plan; plan = plan->next) {
+        const uint64_t before = plan->surroundings;
+        if (plan->argc != argc || js_check_stack_overflow(rt, p_stack_of(plan)) || !p_replay(caller, plan, self, this_obj, argv, ret))
+            continue;
+        P_COUNT_ONE(answers);
+        plan->used++;
+        plan->hits++;
+        return likely(before == plan->surroundings && !plan->on_probation && plan->hits % P_EACH) || p_doubt(caller, plans, plan, before != plan->surroundings, self, this_obj, argc, argv, ret);
+    }
+    P_COUNT_ONE(misses);
+    return false;
+}
+
+/// Whether a call has to ask p_answer().
+static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    if (likely(b->plans != NULL))
+        return !b->plans->is_given_up;
+    if (p_setting && ++b->plan_calls == p_calls_before) {
+        p_open_plans(rt, b);
+        b->plan_calls = p_calls_before - 1;
+    }
+    return b->plans && !b->plans->is_given_up;
+}
+/// The same for machine code, which does not count the calls that a function gets on its short way: from now on every call takes the long one.
+static P_SMALL bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    if (p_setting && !b->plans) {
+        p_open_plans(rt, b);
+        b->plan_calls = 0;
+    }
+    return p_asks(rt, b);
+}
+
+static P_SMALL void p_read_switch(void)
+{
+    const char *setting = getenv("LOKMA_REHEARSE");
+
+    if (setting)
+        p_setting = atoi(setting);
+    if (p_setting == 2) {
+        p_calls_before = 1;
+        p_probation = 0;
+    }
+}

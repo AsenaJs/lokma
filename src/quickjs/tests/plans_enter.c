@@ -1,0 +1,154 @@
+#define P_COUNTS
+#include "harness.h"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+/// Gives the function `f` one plan that was written by hand, and says it is right for any call with one argument: it gives back the held value.
+static JSPlans *plan_that_gives(const char *held, uint32_t probation)
+{
+    JSFunctionBytecode *b = JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode;
+    JSValue value = lk_decode(js(held));
+    const PLine lines[] = { { P_LET, 0, 0, 0, 3 }, { P_GIVE, 0, 3, 0, 0 } };
+
+    p_setting = 0;
+    if (!b->plans)
+        p_open_plans(rt, b);
+    b->plans->is_given_up = false;
+    b->plan_calls = 0;
+    p_let_go(rt, b->plans, false);
+    PPlan *made = p_new_plan(rt, 1, 4, &value, 1, NULL, 0, lines, countof(lines), NULL, 0);
+    made->on_probation = p_probation = probation;
+    b->plans->first = made;
+    b->plans->count = 1;
+#ifdef LOKMA_JIT
+    if (b->t2)
+        b->t2->small_frame = false;
+#endif
+    memset(&p_counts, 0, sizeof(p_counts));
+    return b->plans;
+}
+
+/// On probation the function has the last word, and one difference is the end of all its plans.
+static void a_wrong_plan_is_caught(void)
+{
+    js("globalThis.f = function (x) { return x + 1; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    CHECK(holds("f(1) === 5 && f(4) === 5"));
+    CHECK(p_counts.answers == 2 && p_counts.compared == 0);
+    plans = plan_that_gives("5", 4);
+    CHECK(holds("f(4) === 5"));
+    CHECK(p_counts.compared == 1 && p_counts.differ == 0 && !plans->is_given_up);
+    CHECK(holds("f(1) === 2"));
+    CHECK(p_counts.compared == 2 && p_counts.differ == 1 && plans->is_given_up && !plans->first);
+    CHECK(holds("f(1) === 2 && f(7) === 8"));
+}
+
+/// What differs, although it looks nearly the same.
+static void each_difference_is_one(void)
+{
+    static const struct {
+        const char *body, *held;
+        bool is_same;
+    } pairs[] = {
+        { "0", "-0", false }, { "-0", "-0", true }, { "NaN", "NaN", true }, { "1", "1", true }, { "1", "'1'", false }, { "null", "undefined", false }, { "'a' + String('b')", "'ab'", true },
+        { "'ab'", "'ac'", false }, { "({})", "({})", false }, { "globalThis", "globalThis", true }, { "1n", "1", false }, { "(() => { throw 1; })()", "undefined", false }, { "true", "1", false },
+    };
+    for (size_t i = 0; i < countof(pairs); i++) {
+        char source[200];
+        snprintf(source, sizeof(source), "globalThis.f = function (x) { return %s; }; undefined", pairs[i].body);
+        js(source);
+        JSPlans *plans = plan_that_gives(pairs[i].held, 4);
+        js("try { f(1) } catch {}; undefined");
+        CHECK(p_counts.compared == 1);
+        if (plans->is_given_up == pairs[i].is_same) {
+            CHECK(!"the comparison is wrong");
+            printf("     %s and %s\n", pairs[i].body, pairs[i].held);
+        }
+    }
+}
+
+/// The preamble: whoever calls in another way gets the function.
+static void other_calls_get_the_function(void)
+{
+    js("globalThis.f = function (x) { return new.target ? { made: 1 } : arguments.length; }; undefined");
+    plan_that_gives("'plan'", 0);
+    CHECK(holds("f(1) === 'plan'"));
+    CHECK(holds("f.call(5, 1) === 'plan'"));
+    CHECK(holds("[7].map(x => f(x))[0] === 'plan'"));
+    CHECK(holds("f() === 0 && f(1, 2) === 2"));
+    CHECK(holds("new f(1).made === 1 && Reflect.construct(f, [1]).made === 1"));
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    JSValue global = JS_GetGlobalObject(other), f = lk_dup(js("f"));
+    JS_SetPropertyStr(other, global, "f", f);
+    JS_FreeValue(other, global);
+    JSValue said = JS_Eval(other, "f(1) + ''", 9, "other.js", JS_EVAL_TYPE_GLOBAL);
+    const char *text = JS_ToCString(other, said);
+    CHECK(!strcmp(text, "1"));
+    JS_FreeCString(other, text);
+    JS_FreeValue(other, said);
+    JSValue argument = js_int32(1), answer = JS_Call(other, lk_decode(js("f")), JS_UNDEFINED, 1, vc(&argument));
+    CHECK(JS_VALUE_GET_TAG(answer) == JS_TAG_INT);
+    JS_FreeValue(other, answer);
+    lk_context_destroy(other);
+}
+
+/// When something changes that everybody takes for granted the function runs beside its plans again, and after some times it is left alone.
+static void moved_surroundings_mean_probation(void)
+{
+    js("globalThis.f = function (x) { return 5; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    CHECK(holds("f(1) === 5"));
+    CHECK(p_counts.compared == 0);
+    p_probation = 2;
+    js("Object.create({}).x = 1; Array.prototype.more = 1; undefined");
+    CHECK(holds("f(1) + f(1) + f(1) === 15"));
+    CHECK(p_counts.compared == 2);
+    for (int i = 0; i < 20 && !plans->is_given_up; i++) {
+        js("Array.prototype['more' + Math.random()] = 1; undefined");
+        CHECK(holds("f(1) === 5"));
+        CHECK(i <= P_MOST_SENT_BACK);
+    }
+    CHECK(plans->is_given_up);
+}
+
+/// Later one answer in P_EACH is compared again.
+static void old_plans_are_asked_again(void)
+{
+    js("globalThis.f = function (x) { return x; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    CHECK(holds("(() => { for (let i = 0; i < 4090; i++) if (f(5) !== 5) return false; return true; })()"));
+    CHECK(p_counts.compared == 0);
+    CHECK(holds("(() => { let last; for (let i = 0; i < 10; i++) last = f(6); return last === 6; })()"));
+    CHECK(p_counts.compared == 1 && plans->is_given_up);
+}
+
+/// At the end of the stack a large plan does not begin.
+static void a_plan_needs_its_room_on_the_stack(void)
+{
+    js("globalThis.f = function (x) { return 7; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    plans->first->slot_count = 8000;
+    uintptr_t limit = rt->stack_limit;
+    rt->stack_limit = (uintptr_t)__builtin_frame_address(0) - (64 << 10);
+    CHECK(holds("f(1) === 7"));
+    rt->stack_limit = limit;
+    CHECK(holds("f(1) === 5"));
+}
+
+/// While somebody counts which blocks run, every function runs.
+static void a_coverage_sees_every_call(void)
+{
+    js("globalThis.f = function (x) { return 7; }; undefined");
+    plan_that_gives("5", 0);
+    rt->counts_blocks++;
+    CHECK(holds("f(1) === 7"));
+    rt->counts_blocks--;
+    CHECK(holds("f(1) === 5"));
+}
+
+RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "other calls get the function", other_calls_get_the_function },
+    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "old plans are asked again", old_plans_are_asked_again }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
+    { "a coverage sees every call", a_coverage_sees_every_call })

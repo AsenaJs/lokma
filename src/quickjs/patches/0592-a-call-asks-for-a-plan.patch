@@ -1,0 +1,54 @@
+diff --git a/quickjs.c b/quickjs.c
+index 2981629..4e17ee0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -412,6 +412,7 @@ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, c
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ #ifdef LOKMA_PLANS
+ struct JSPlans;
++static void p_read_switch(void);
+ static void p_forget_unused(JSRuntime *rt);
+ static void p_close(JSRuntime *rt);
+ static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
+@@ -1263,6 +1264,7 @@ typedef struct JSFunctionBytecode {
+ #ifdef LOKMA_PLANS
+     /// The plans of its calls. They belong to it.
+     struct JSPlans *plans;
++    uint32_t plan_calls;
+ #endif
+ } JSFunctionBytecode;
+ 
+@@ -3206,6 +3208,9 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+     init_list_head(&rt->job_list);
+     init_list_head(&rt->t2_codes);
+     rt->t2_code_size = SIZE_MAX;
++#ifdef LOKMA_PLANS
++    p_read_switch();
++#endif
+     t2_read_switches();
+     rt->run_kind = t2_run_kind;
+     rt->async_context = JS_UNDEFINED;
+@@ -21670,6 +21675,12 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+ #define JS_CALL_FLAG_GENERATOR   (1 << 2)
+ #define JS_CALL_FLAG_T2_FRAME    (1 << 3)
+ 
++#ifdef LOKMA_PLANS
++static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b);
++static bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b);
++static bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret);
++#endif
++
+ #ifdef LOKMA_JIT
+ #include "../jit/t2.h"
+ #else
+@@ -22017,6 +22028,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
+     }
+ 
++#ifdef LOKMA_PLANS
++    if (unlikely(p_asks(rt, b)) && !(flags & JS_CALL_FLAG_CONSTRUCTOR) && p_answer(caller_ctx, p, this_obj, argc, argv, &ret_val))
++        return ret_val;
++#endif
+     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
+         arg_allocated_size = b->arg_count;
+     } else {
