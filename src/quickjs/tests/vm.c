@@ -315,6 +315,13 @@ void lk_atomics_install(JSRuntime *runtime)
 {
 }
 
+static int tail_frames_kept;
+
+void lk_error_keep_tail_frames(void)
+{
+    tail_frames_kept++;
+}
+
 void lk_error_install(JSContext *ctx)
 {
     note("error;");
@@ -405,6 +412,11 @@ bool lk_script_is_running(JSRuntime *rt)
 void lk_module_install(JSContext *ctx)
 {
     note("module;");
+}
+
+void lk_node_vm_name_sources(JSContext *ctx)
+{
+    (void)ctx;
 }
 
 static bool clearing_fails;
@@ -1885,6 +1897,10 @@ static void options_come_from_the_environment(void)
     JSCInitialize(usual, countof(usual), note_invalid, false, false, false, false, false, false);
     CHECK(!vm_option_keeps_garbage && vm_option_stack_usage == 0);
     static const char *const sampling[] = { "BUN_JSC_useSamplingProfiler=1", "BUN_JSC_samplingProfilerPath=some/where", "BUN_JSC_sampleInterval=250" };
+    invalid = 0;
+    static const char *const framed[] = { "BUN_JSC_useTailCalls=1", "BUN_JSC_useTailCalls=0", "BUN_JSC_useTailCalls=no?" };
+    JSCInitialize(framed, countof(framed), note_invalid, false, false, false, false, false, false);
+    CHECK(tail_frames_kept == 1 && invalid == strlen(framed[2]));
     invalid = 0;
     JSCInitialize(sampling, countof(sampling), note_invalid, false, false, false, false, false, false);
     CHECK(!invalid && vm_option_samples && vm_option_sample_interval_us == 250 && !strcmp(vm_option_samples_directory, "some/where"));

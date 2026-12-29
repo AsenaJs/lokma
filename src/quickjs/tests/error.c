@@ -456,6 +456,17 @@ static void a_tail_call_of_strict_code_leaves_no_frame(void)
     js("delete globalThis.named");
 }
 
+static void tail_frames_can_be_kept(void)
+{
+    lk_error_keep_tail_frames();
+    js("globalThis.named = f => { const o = {}; f(() => { Error.captureStackTrace(o); return 1 }); "
+       "return o.stack.split('\\n').slice(1).map(l => l.trim().split(' ')[1]).filter(n => !n.includes(':') && n !== '<anonymous>').join() }");
+    IS("named(leaf => { 'use strict'; function a() { return leaf() } function b(x) { return x ? a() : 0 } function keep() { const r = b(1); return r } keep() })",
+        "a,b,keep");
+    js("delete globalThis.named");
+    error_keeps_tail_frames = false;
+}
+
 static void appends_the_frames_of_one_error_to_another(void)
 {
     IS("(() => { const a = (function first() { return new Error('a') })(), b = (function second() { return new Error('b') })();"
@@ -1960,6 +1971,7 @@ RUN_TESTS(
     { "remaps a place for other units", remaps_a_place_for_other_units },
     { "captures a stack for any object", captures_a_stack_for_any_object },
     { "a tail call of strict code leaves no frame", a_tail_call_of_strict_code_leaves_no_frame },
+    { "tail frames can be kept", tail_frames_can_be_kept },
     { "native code that emits leaves no frame", native_code_that_emits_leaves_no_frame },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
