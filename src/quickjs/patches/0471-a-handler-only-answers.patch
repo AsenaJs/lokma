@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index cab5c22..780140d 100644
+index cab5c22..5345a76 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -604,6 +604,8 @@ struct JSRuntime {
@@ -11,7 +11,17 @@ index cab5c22..780140d 100644
  #endif
      /// What a frame says about the script that runs, a JSFrameRole.
      int (*role_of_frame)(const JSWalk *walk);
-@@ -3915,6 +3917,9 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
+@@ -777,7 +779,9 @@ enum {
+ 
+ /* must be large enough to have a negligible runtime cost and small
+    enough to call the interrupt callback often. */
++#ifndef JS_INTERRUPT_COUNTER_INIT
+ #define JS_INTERRUPT_COUNTER_INIT 10000
++#endif
+ /// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
+ #define JS_INTERRUPT_NOW (INT32_MIN / 2)
+ 
+@@ -3915,6 +3919,9 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
  /// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
  static inline void js_tell_change(JSRuntime *rt, JSObject *p)
  {
@@ -21,7 +31,7 @@ index cab5c22..780140d 100644
      if (unlikely(p->shape->is_watched))
          t2_tell(rt, p);
  }
-@@ -9486,6 +9491,9 @@ static no_inline void js_collect_young(JSRuntime *rt)
+@@ -9486,6 +9493,9 @@ static no_inline void js_collect_young(JSRuntime *rt)
  
  void JS_RunGC(JSRuntime *rt)
  {
@@ -31,7 +41,7 @@ index cab5c22..780140d 100644
      rt->forgotten = 0;
      rt->forgets = true;
      js_drop_kept_shapes(rt);
-@@ -11040,6 +11048,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
+@@ -11040,6 +11050,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
  static bool t2_is_only_watched(JSContext *ctx);
  static void t2_leave_watched_run(JSContext *ctx);
  
@@ -55,7 +65,7 @@ index cab5c22..780140d 100644
  /// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
  static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
  {
-@@ -11048,7 +11073,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+@@ -11048,7 +11075,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
          t2_leave_watched_run(ctx);
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
      if (rt->interrupt_handler) {
@@ -64,7 +74,7 @@ index cab5c22..780140d 100644
              JS_ThrowInterrupted(ctx);
              return -1;
          }
-@@ -21475,6 +21500,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+@@ -21475,6 +21502,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
      int arg_count, i;
      JSCFunctionEnum cproto;
  
@@ -72,7 +82,7 @@ index cab5c22..780140d 100644
      p = JS_VALUE_GET_OBJ(func_obj);
      cproto = p->u.cfunc.cproto;
      arg_count = p->u.cfunc.length;
-@@ -21699,6 +21725,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -21699,6 +21727,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
  #define BREAK           SWITCH(pc)
  #endif
  
@@ -80,7 +90,7 @@ index cab5c22..780140d 100644
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
          return JS_EXCEPTION;
      if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
-@@ -24826,6 +24853,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
+@@ -24826,6 +24855,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
  static inline __attribute__((always_inline)) JSValue js_call_directly(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                                                                        int argc, JSValueConst *argv)
  {
@@ -88,7 +98,7 @@ index cab5c22..780140d 100644
      if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT)) {
          JSObject *p = JS_VALUE_GET_OBJ(func_obj);
          if (T2_IS_BUILT && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
-@@ -57901,8 +57929,7 @@ int lre_check_timeout(void *opaque)
+@@ -57901,8 +57931,7 @@ int lre_check_timeout(void *opaque)
  {
      JSContext *ctx = opaque;
      JSRuntime *rt = ctx->rt;
