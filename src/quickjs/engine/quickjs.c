@@ -644,6 +644,11 @@ struct JSRuntime {
     } copied_shapes[64];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
+#ifdef LOKMA_PLANS
+    /// Counts what everybody takes for granted: grows whenever the layout of a prototype or of a constructor of the engine changes, or arrays are not walked
+    /// or filled in the usual way any more. It says nothing about the values that lie there.
+    uint64_t surroundings;
+#endif
     /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
     size_t forgotten;
     bool forgets;
@@ -4052,6 +4057,19 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
     old_val = *pval;
     *pval = new_val;
     JS_FreeValue(ctx, old_val);
+}
+
+/// Whether an object is one whose layout everybody takes for granted (JSRuntime.surroundings). `String.prototype` and its like are none before some object has them as
+/// its prototype.
+static inline bool js_is_surrounding(const JSObject *p) { return p->is_prototype || (p->class_id == JS_CLASS_C_FUNCTION && p->is_constructor); }
+
+/// The layout of an object is about to change.
+static inline void js_tell_layout(JSRuntime *rt, const JSObject *p)
+{
+#ifdef LOKMA_PLANS
+    if (unlikely(js_is_surrounding(p)))
+        rt->surroundings++;
+#endif
 }
 
 /// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
@@ -11295,6 +11313,9 @@ static no_inline __attribute__((cold)) void js_check_std_array_iterator(JSContex
                    p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_OBJECT])) {
             c->std_array_iterator = false;
         }
+#ifdef LOKMA_PLANS
+        ctx->rt->surroundings += !c->std_array_iterator;
+#endif
     }
 }
 
@@ -12780,6 +12801,7 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
             return false;
         }
     }
+    js_tell_layout(ctx->rt, p);
     p->extensible = false;
     return true;
 }
@@ -13127,6 +13149,7 @@ static JSProperty *add_property(JSContext *ctx,
     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
         t2_forget(rt, true);
     js_tell_change(rt, p);
+    js_tell_layout(rt, p);
     sh = p->shape;
     if (sh->is_hashed) {
         JSShapeProperty *last;
@@ -14319,6 +14342,7 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
     if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
         t2_forget(ctx->rt, true);
     js_tell_change(ctx->rt, p);
+    js_tell_layout(ctx->rt, p);
     sh = p->shape;
     if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
         if (JS_REF_COUNT(sh) != 1) {
