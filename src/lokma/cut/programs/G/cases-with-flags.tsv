@@ -1,0 +1,2 @@
+name	program	driver	line	expected	finding	flags
+commonjs-getter-from-disk	g21.mjs	g21-driver.js	-	error	P1	--keep=build:transpiler
