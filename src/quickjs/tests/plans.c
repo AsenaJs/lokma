@@ -45,18 +45,7 @@ static void same_answers(const char *name, const char *source, int part, int par
         JS_FreeValue(of, global);
         printed[run_index].length = silent.length = 0;
         answer_for_functions(run_index);
-        JSValue ran = JS_Eval(of, source, strlen(source), name, JS_EVAL_TYPE_MODULE);
-        bool threw = JS_IsException(ran);
-        if (threw) {
-            JSValue error = JS_GetException(of);
-            const char *text = JS_ToCString(of, error);
-            printf("     %s threw %s\n", name, text);
-            JS_FreeCString(of, text);
-            JS_FreeValue(of, error);
-        }
-        CHECK(!threw);
-        JS_FreeValue(of, ran);
-        jobs();
+        CHECK(ran_to_its_end(of, source, name));
         answer_for_functions(true);
         while (realm_count)
             lk_context_destroy(realms[--realm_count]);
