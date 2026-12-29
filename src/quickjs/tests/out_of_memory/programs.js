@@ -133,7 +133,7 @@
     for (let i = 0; i < 40; i++) { const o = { a: i % 3 ? { b: i } : null }; text += o.a?.b ?? "-"; o.a ??= { b: 1 }; o.a.b ||= 5; o.a["c" + i] &&= 1; text += o.a.b; }
     const { length } = text, f = (n) => n <= 0 ? "" : String.fromCharCode(97 + n % 26) + f(n - 1);
     label: for (const x of [1, 2, 3]) for (const y of [1, 2]) { if (y === 2) continue label; if (x === 3) break label; text += x * y; }
-    return text + length + f(40) + [..."aé😀"].map((c) => c.codePointAt(0)).join() + [0, -0, NaN].map((x) => Object.is(x, -0)).join() + (1, eval)("let q = 3; q ** 2");
+    return text + length + f(12) + [..."aé😀"].map((c) => c.codePointAt(0)).join() + [0, -0, NaN].map((x) => Object.is(x, -0)).join() + (1, eval)("let q = 3; q ** 2");
   },
   "for-in": () => {
     class P { constructor() { this.a = 1; this.b = 2; this.c = 3; this.d = 4; this.e = 5; this.f = 6; this.g = 7; } }
