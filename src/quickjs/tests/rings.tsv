@@ -8,8 +8,8 @@ js_free_string0	js_free_string	a slice has a parent that is no slice
 Bun__WTFStringImpl__destroy	lk_impl_deref	the base of a substring is no substring
 lk_settle	lk_instance_destroy	only the outermost, a flag of the runtime says which that is	lk_settle.settling
 reset_weak_ref	js_free_dead_weak_values	only the outermost, a flag of the runtime says which that is	reset_weak_ref.frees_dead_weak_values
-build_backtrace	JS_Call	not while a backtrace is being built, a flag of the runtime says so	build_backtrace.in_build_stack_trace
-js_make_error_len	build_backtrace	the same	build_backtrace.in_build_stack_trace
+js_make_backtrace	JS_Call	not while a backtrace is being built, a flag of the runtime says so	js_make_backtrace.in_build_stack_trace
+js_make_error_len	build_backtrace	the same	js_make_backtrace.in_build_stack_trace
 js_make_error_len	JS_DefinePropertyValue	on the error it has just made
 js_make_error_len	JS_NewStringLen	a message of less than 256 bytes
 JS_ThrowStringTooLong	JS_ThrowRangeError	a constant message
@@ -85,7 +85,7 @@ JS_GetOwnPropertyInternal2	JS_AutoInitProperty	the same
 JS_SetPropertyInternal2	JS_AutoInitProperty	the same
 JS_GetPropertyInternal	JS_GetPropertyInternal	once more after a property was made
 JS_SetPropertyInternal2	JS_SetPropertyInternal2	the same
-js_promise_resolve_function_call	js_promise_settle	reading `then` of what it resolves with calls a getter, which gets no argument to go on with, or a function or trap that asks
+js_promise_settle_by	js_promise_settle	reading `then` of what it resolves with calls a getter, which gets no argument to go on with, or a function or trap that asks
 js_async_function_call1	js_promise_new_plain	the promise of the realm itself, whose making runs no code of a script
 module_entry_load_beside_source	module_entry_fetch	of the plain entry of the same file, which is then no longer new
 bindgen_realm_class_first	bindgen_new_constructor	the base classes of a class, which are part of the program

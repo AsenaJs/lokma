@@ -1,0 +1,85 @@
+diff --git a/quickjs.c b/quickjs.c
+index bbfdf2f..4191e3e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -30642,8 +30642,8 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
+  done:
+     if (call) {
+         /* Seal the objects */
+-        seal_template_obj(ctx, raw_array);
+-        seal_template_obj(ctx, template_object);
++        if (seal_template_obj(ctx, raw_array) || seal_template_obj(ctx, template_object))
++            return -1;
+         *argc = depth + 1;
+     }
+  done1:
+@@ -30880,6 +30880,15 @@ static bool is_regexp_allowed(int tok)
+ /* XXX: improve speed with early bailout */
+ /* XXX: no longer works if regexps are present. Could use previous
+    regexp parsing heuristics to handle most cases */
++/// Drops an error of a look at the tokens ahead, which the parser finds again when it comes there. Running out of memory is not dropped:
++/// it says so to the parser, which stops at its next token.
++static void js_parse_forget_error(JSParseState *s)
++{
++    if (js_ran_out_of_memory(s->ctx) && s->cur_func)
++        dbuf_set_error(&s->cur_func->byte_code);
++    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++}
++
+ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_terminator)
+ {
+     char state[256];
+@@ -30923,7 +30932,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+                 s->last_line_num = s->token.line_num;
+                 s->last_col_num = s->token.col_num;
+                 if (js_parse_template_part(s, s->buf_ptr)) {
+-                    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++                    js_parse_forget_error(s);
+                     goto done;
+                 }
+                 goto handle_template;
+@@ -30967,7 +30976,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+                 const uint8_t *next = s->buf_ptr;
+                 s->buf_ptr -= tok_len;
+                 if (js_parse_regexp(s)) {
+-                    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++                    js_parse_forget_error(s);
+                     s->buf_ptr = next;
+                 }
+             }
+@@ -30986,7 +30995,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+             last_tok = s->token.val;
+         }
+         if (next_token(s)) {
+-            JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++            js_parse_forget_error(s);
+             break;
+         }
+         if (level <= 1) {
+@@ -41430,6 +41439,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+         }
+         if (idx >= 0) {
+         has_idx:
++            if (unlikely(idx < 0))
++                goto done;
+             if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
+                 s->closure_var[idx].is_const) {
+                 put_constant_error(ctx, bc, var_name, s->closure_var[idx].is_lexical ? OP_get_var_ref_check : 0, idx);
+@@ -44630,7 +44641,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     if (fd->has_compile_error)
+         goto fail;
+ 
+-    if (compute_stack_size(ctx, fd, &stack_size) < 0)
++    if (compute_stack_size(ctx, fd, &stack_size) < 0 || js_ran_out_of_memory(ctx))
+         goto fail;
+ 
+     function_size = sizeof(*b);
+@@ -58038,6 +58049,8 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+                                   sizeof(error_msg), str, len, re_flags, ctx);
+     JS_FreeCString(ctx, str);
+     if (!re_bytecode_buf) {
++        if (!strcmp(error_msg, "out of memory"))
++            return JS_ThrowOutOfMemory(ctx);
+         JS_ThrowSyntaxError(ctx, "Invalid regular expression: %s", js_regexp_error_text(error_msg));
+         return JS_EXCEPTION;
+     }

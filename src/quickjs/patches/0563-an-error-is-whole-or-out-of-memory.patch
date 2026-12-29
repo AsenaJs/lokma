@@ -1,0 +1,324 @@
+diff --git a/quickjs.c b/quickjs.c
+index c0743a9..0da4928 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10592,11 +10592,57 @@ static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
+     return &s->func_state.frame;
+ }
+ 
++/// Whether this is the error that JS_ThrowOutOfMemory() makes, or the null that it throws when there is no memory for one.
++static bool js_is_out_of_memory_error(JSValueConst val)
++{
++    static const char text[] = "Out of memory";
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    JSString *message;
++
++    if (JS_IsNull(val))
++        return true;
++    if (!JS_IsError(val))
++        return false;
++    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(val), JS_ATOM_message);
++    if (!prs || (prs->flags & JS_PROP_TMASK) || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_STRING)
++        return false;
++    message = JS_VALUE_GET_STRING(pr->u.value);
++    return !message->is_wide_char && message->len == sizeof(text) - 1 && !memcmp(str8(message), text, sizeof(text) - 1);
++}
++
++static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
++                              JSValueConst filter_func, const char *filename,
++                              int line_num, int col_num, int backtrace_flags);
++
++/// Whether the exception that is pending is one of these.
++static bool js_ran_out_of_memory(JSContext *ctx)
++{
++    return JS_HasException(ctx) && js_is_out_of_memory_error(ctx->rt->current_exception);
++}
++
++/// Gives an error its stack. An error that says out of memory, and one that ends the script, do without it when there is no memory for it. In
++/// place of any other error stands one of out of memory then, and the answer is -1.
++static int build_backtrace(JSContext *ctx, JSValueConst error_val,
++                           JSValueConst filter_func, const char *filename,
++                           int line_num, int col_num, int backtrace_flags)
++{
++    JSRuntime *rt = ctx->rt;
++    uint32_t count = rt->out_of_memory_count;
++
++    js_make_backtrace(ctx, error_val, filter_func, filename, line_num, col_num, backtrace_flags);
++    if (likely(rt->out_of_memory_count == count) || JS_IsUncatchableError(rt->current_exception)
++    ||  js_is_out_of_memory_error(rt->current_exception))
++        return 0;
++    JS_ThrowOutOfMemory(ctx);
++    return -1;
++}
++
+ /* if filename != NULL, an additional level is added with the filename
+    and line number information (used for parse error). */
+-static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+-                            JSValueConst filter_func, const char *filename,
+-                            int line_num, int col_num, int backtrace_flags)
++static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
++                              JSValueConst filter_func, const char *filename,
++                              int line_num, int col_num, int backtrace_flags)
+ {
+     JSStackFrame *sf_async;
+     JSWalk walk, next;
+@@ -10640,10 +10686,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     else
+         stack_trace_limit = fabs(d);
+ 
+-    // Restore current exception.
+-    js_throw_from(ctx, saved_exception, saved_context);
+-    saved_exception = JS_UNINITIALIZED;
+-
+     stack_trace_limit = min_int(stack_trace_limit, countof(csd));
+     stack_trace_limit = max_int(stack_trace_limit, 0);
+     has_prepare = false;
+@@ -10657,8 +10699,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     }
+ 
+     if (has_prepare) {
+-        saved_context = JS_GetExceptionAsyncContext(rt);
+-        saved_exception = JS_GetException(ctx);
+         if (stack_trace_limit == 0)
+             goto done;
+         if (filename)
+@@ -10791,7 +10831,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+         else
+             stack = stack2;
+         JS_FreeValue(ctx, prepare);
+-        js_throw_from(ctx, saved_exception, saved_context);
+     } else {
+         if (dbuf_error(&dbuf))
+             stack = JS_NULL;
+@@ -10818,6 +10857,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     } else {
+         JS_FreeValue(ctx, stack);
+     }
++    js_throw_from(ctx, saved_exception, saved_context);
+ 
+     JS_FreeValue(ctx, error_obj);
+     rt->in_build_stack_trace = false;
+@@ -10828,7 +10868,10 @@ JSValue JS_NewError(JSContext *ctx)
+     JSValue obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0);
++    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
+     return obj;
+ }
+ 
+@@ -10847,14 +10890,13 @@ static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+     msg = JS_NewStringLen(ctx, message, len);
+-    if (JS_IsException(msg))
+-        msg = JS_NewString(ctx, "Invalid error message");
+-    if (!JS_IsException(msg)) {
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    if (JS_IsException(msg)
++    ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
++                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
++    ||  (add_backtrace && build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0))) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
+     }
+-    if (add_backtrace)
+-        build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0);
+     return obj;
+ }
+ 
+@@ -10884,8 +10926,12 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
+ {
+     JSValue obj;
+ 
++    if (!ctx->rt->in_out_of_memory && unlikely(js_ran_out_of_memory(ctx)))
++        return JS_EXCEPTION;
+     obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
+     if (unlikely(JS_IsException(obj))) {
++        if (!ctx->rt->in_out_of_memory && JS_HasException(ctx))
++            return JS_EXCEPTION;
+         /* out of memory: throw JS_NULL to avoid recursing */
+         obj = JS_NULL;
+     }
+@@ -10987,6 +11033,7 @@ static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom a
+ #pragma GCC diagnostic pop // ignored "-Wformat-nonliteral"
+ #endif // __GNUC__
+ 
++/// For the text of an error. Running out of memory stays pending, and JS_ThrowError2() keeps it.
+ static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
+ {
+     JSProperty *pr;
+@@ -11000,10 +11047,8 @@ static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf,
+     if (!prs || (prs->flags & JS_PROP_TMASK) || !JS_IsString(pr->u.value))
+         return;
+     str = JS_ToCString(ctx, pr->u.value);
+-    if (!str) {
+-        JS_FreeValue(ctx, JS_GetException(ctx));
++    if (!str)
+         return;
+-    }
+     js__pstrcpy(buf, size, strncmp(str, "get ", 4) ? str : str + 4);
+     JS_FreeCString(ctx, str);
+ }
+@@ -26747,7 +26792,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
+                             (const char *)message->buf, message->size);
+     dbuf_free(message);
+     if (unlikely(JS_IsException(obj)))
+-        obj = JS_NULL;
++        return JS_HasException(ctx) ? JS_EXCEPTION : JS_Throw(ctx, JS_NULL);
+     return JS_Throw(ctx, obj);
+ }
+ 
+@@ -27344,6 +27389,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+         if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+             if (JS_AutoInitProperty(ctx, p1, JS_ATOM_Symbol_toStringTag, pr, prs)) {
+                 JS_FreeValue(ctx, JS_GetException(ctx));
++                dbuf_set_error(out);
+                 break;
+             }
+             prs = find_own_property(&pr, p1, JS_ATOM_Symbol_toStringTag);
+@@ -27354,6 +27400,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+         name = JS_ToCString(ctx, pr->u.value);
+         if (!name) {
+             JS_FreeValue(ctx, JS_GetException(ctx));
++            dbuf_set_error(out);
+             break;
+         }
+         dbuf_putstr(out, name);
+@@ -27384,6 +27431,8 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
+     }
+     str = JS_ToCStringLen(ctx, &len, val);
+     if (!str) {
++        if (js_ran_out_of_memory(ctx))
++            dbuf_set_error(out);
+         JS_FreeValue(ctx, JS_GetException(ctx));
+         return;
+     }
+@@ -27560,6 +27609,8 @@ static JSValue JS_ThrowTypeErrorNotAFunction(JSContext *ctx, JSValueConst func)
+             dbuf_free(&text);
+             return js_throw_type_error_text(ctx, &message);
+         }
++        if (dbuf_error(&text))
++            dbuf_set_error(&message);
+         dbuf_free(&text);
+     }
+     js_put_value(ctx, &message, func);
+@@ -50981,8 +51032,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+         msg = JS_ToString(ctx, message);
+         if (unlikely(JS_IsException(msg)))
+             goto exception;
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_message, msg,
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++            goto exception;
+     }
+ 
+     if (argc > opts && JS_VALUE_GET_TAG(argv[opts]) == JS_TAG_OBJECT) {
+@@ -50993,8 +51045,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+             cause = JS_GetProperty(ctx, argv[opts], JS_ATOM_cause);
+             if (unlikely(JS_IsException(cause)))
+                 goto exception;
+-            JS_DefinePropertyValue(ctx, obj, JS_ATOM_cause, cause,
+-                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++            if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_cause, cause,
++                                       JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++                goto exception;
+         }
+     }
+ 
+@@ -51002,21 +51055,24 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+         JSValue error_list = iterator_to_array(ctx, argv[0]);
+         if (JS_IsException(error_list))
+             goto exception;
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_errors, error_list,
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_errors, error_list,
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++            goto exception;
+     }
+ 
+     if (magic == JS_SUPPRESSED_ERROR) {
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_error,
+-                               js_dup(argv[0]),
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed,
+-                               js_dup(argv[1]),
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_error,
++                                   js_dup(argv[0]),
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
++        ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed,
++                                   js_dup(argv[1]),
++                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
++            goto exception;
+     }
+ 
+     /* skip the Error() function in the backtrace */
+-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
++    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL))
++        goto exception;
+     return obj;
+  exception:
+     JS_FreeValue(ctx, obj);
+@@ -51150,7 +51206,8 @@ static JSValue js_error_capture_stack_trace(JSContext *ctx, JSValueConst this_va
+     JSValueConst v = argv[0];
+     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
+         return JS_ThrowTypeErrorNotAnObject(ctx);
+-    build_backtrace(ctx, v, argv[1], NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL|JS_BACKTRACE_FLAG_FILTER_FUNC);
++    if (build_backtrace(ctx, v, argv[1], NULL, 0, 0, JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL|JS_BACKTRACE_FLAG_FILTER_FUNC))
++        return JS_EXCEPTION;
+     return JS_UNDEFINED;
+ }
+ 
+@@ -51174,8 +51231,11 @@ static JSValue js_aggregate_error_constructor(JSContext *ctx,
+                                  JS_CLASS_ERROR);
+     if (JS_IsException(obj))
+         return obj;
+-    JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_errors, errors,
+-                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    if (JS_DefinePropertyValueConst(ctx, obj, JS_ATOM_errors, errors,
++                                    JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
+     return obj;
+ }
+ 
+@@ -64192,12 +64252,15 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
+                                  JS_CLASS_ERROR);
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_error, js_dup(error),
+-                           JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+-    JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed, js_dup(suppressed),
+-                           JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0,
+-                    JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
++    if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_error, js_dup(error),
++                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
++    ||  JS_DefinePropertyValue(ctx, obj, JS_ATOM_suppressed, js_dup(suppressed),
++                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0
++    ||  build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0,
++                        JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
+     return obj;
+ }
+ 
+@@ -74108,7 +74171,8 @@ static JSValue js_domexception_constructor0(JSContext *ctx, JSValueConst new_tar
+     s->message = message;
+     s->code = -1;
+     JS_SetOpaqueInternal(obj, s);
+-    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, backtrace_flags);
++    if (build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, backtrace_flags))
++        goto fail1;
+     return obj;
+ fail3:
+     JS_FreeValue(ctx, name);
