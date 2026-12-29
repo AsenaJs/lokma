@@ -6849,6 +6849,20 @@ static bool module_has_required(JSContext *ctx, JSValueConst requirer, JSValueCo
 
 /// Adds the keys of the modules that import or require the one under `imported` and that a test file has loaded. With
 /// `stays` those of the running test file are left out.
+/// Whether `entry` is linked to the exports of `key`. A mock replaces those, not the module source of a file that has
+/// been loaded, so an importer of the source alone stays as it is.
+static bool module_entry_imports_exports_of(const ModuleEntry *entry, JSAtom key)
+{
+    if (!entry->definition || !entry->dependencies)
+        return false;
+    for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
+        const ModuleEntry *dependency = entry->dependencies[i];
+        if (dependency && dependency->key == key && !(dependency->is_source && dependency->status == MODULE_READY))
+            return true;
+    }
+    return false;
+}
+
 static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys *keys, JSAtom imported, bool stays)
 {
     ModuleKeys found = { 0 };
@@ -6856,7 +6870,7 @@ static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys 
     struct list_head *el;
     list_for_each(el, &state->entries) {
         const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (succeeded && module_entry_imports_key(entry, imported))
+        if (succeeded && module_entry_imports_exports_of(entry, imported))
             succeeded = module_keys_add(ctx, &found, entry->key);
     }
     JSValue name = JS_AtomToString(ctx, imported);
@@ -6904,7 +6918,8 @@ void lk_module_evict_importers(JSContext *ctx, JSValueConst key, bool keeps_modu
             if (entry->key != gone.atoms[i])
                 continue;
             has_entry = true;
-            module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);
+            if (!(entry->is_source && entry->status == MODULE_READY))
+                module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);
         }
         if (!has_entry) {
             JSValue name = JS_AtomToString(ctx, gone.atoms[i]);
