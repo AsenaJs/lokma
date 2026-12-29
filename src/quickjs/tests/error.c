@@ -347,7 +347,8 @@ static void every_line_terminator_counts_a_line(void)
         IS(source, "2,2,2,2,2");
     }
     IS("lines(s => \"'a\" + (s.charCodeAt(0) > 99 ? s : '') + \"';\\nnew Error()\")", "2,2,2,3,3");
-    IS("(0, eval)('let a = 1 //' + '\\u2028' + '(2)'.repeat(0) + 'a')", "1");
+    IS("['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+:\\d+)/.exec((0, eval)('new Error/*' + s + '*/()').stack)[1]).join()", "1:10,1:10,1:10,1:10,1:10");
+    IS("['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+:\\d+)/.exec((0, eval)('1;' + s + 'new Error/*' + s + '*/()').stack)[1]).join()", "2:10,2:10,2:10,2:10,2:10");
 }
 
 static void frames_are_named_as_in_node(void)
