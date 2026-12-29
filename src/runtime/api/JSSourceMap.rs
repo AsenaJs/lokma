@@ -103,6 +103,7 @@ impl JSSourceMap {
         let options = options.to_js();
 
         global.validate_object("payload", payload, Default::default())?;
+        crate::removed_feature::PartOfOptions::SourceMaps.throw_if_left_out(global)?;
 
         let mut line_lengths = JSValue::ZERO;
         if options.is_object() {

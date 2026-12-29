@@ -3652,6 +3652,7 @@ impl UpgradeOptions {
         let vm = handlers.vm;
 
         // node:net passes what `[buntls]` returns as `tls`, so its SecureContext is `tls.secureContext`. Userland may pass it top-level.
+        crate::removed_feature::PartOfOptions::Tls.throw_if_left_out(global)?;
         let mut given_ctx = SecureContext::ctx_from_options(global, opts)?;
         let tls_js = opts.get_truthy(global, "tls")?;
         if given_ctx.is_none()

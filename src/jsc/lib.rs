@@ -1260,6 +1260,9 @@ pub mod webcore_types;
 pub mod WebCore {
     pub use crate::webcore_types::Blob;
 }
+pub mod lokma_clone;
+mod lokma_preloads;
+mod lokma_server;
 pub mod webcore;
 /// `jsc.Node` (deprecated alias) — `PathLike`/`PathOrFileDescriptor`
 /// hoisted to this tier; full `bun.api.node` lives in `bun_runtime::node`.

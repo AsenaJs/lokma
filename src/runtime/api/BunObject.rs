@@ -966,6 +966,13 @@ pub(crate) fn bun_resolve_sync_with_paths(
     };
 
     if bun_removable_features::is_removed(bun_removable_features::Feature::FileResolution) {
+        let mode = ResolveMode::from_ffi_bools(is_esm, is_user_require_resolve);
+        if let Some(answer) = jsc::embedded_modules::resolve_from_folders(global, &specifier_str, &source_str, paths, mode) {
+            return jsc::to_js_host_call(global, || match answer {
+                Ok(path) => path.into_js(global),
+                Err(error) => Err(global.throw_value(error)),
+            });
+        }
         let removed = bun_removable_features::Feature::FileResolution;
         let _ = crate::removed_feature::throw_for_removed_feature(global, removed);
         return JSValue::ZERO;

@@ -382,6 +382,9 @@ impl AnyRoute {
         argument: JSValue,
         init_ctx: &mut ServerInitContext,
     ) -> JsResult<Option<AnyRoute>> {
+        if js_HTMLBundle::ref_from_js(argument).is_some() {
+            crate::removed_feature::throw_if_cut(global, "HTML files as routes of Bun.serve")?;
+        }
         if let Some(html_route) = AnyRoute::html_route_from_js(argument, init_ctx)? {
             return Ok(Some(html_route));
         }
@@ -420,6 +423,7 @@ impl AnyRoute {
                     return Ok(Some(AnyRoute::Directory(route)));
                 };
 
+                crate::removed_feature::throw_if_cut(global, "style of a route of Bun.serve")?;
                 if init_ctx.may_start_development_server && is_removed(Feature::Bundler) {
                     return Err(global.throw_invalid_arguments(format_args!(
                         "style: the bundler and the dev server were removed by --trim because your code never calls Bun.build or imports an HTML file"

@@ -3,6 +3,9 @@
 /// CLDR's root collation, which is built in. Every other language is opened by `src/icu/lokma/collation.rs`.
 
 #include "intl_options.h"
+#include <stdatomic.h>
+
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep);
 
 /// The bits of `settings`, as `bun_collation.rs` has them.
 enum {
@@ -181,7 +184,7 @@ static JSValue collation_compare(JSContext *ctx, uint32_t settings, JSString *a,
     return result;
 }
 
-static JSValue collation_locale_compare(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+__attribute__((noinline)) static JSValue collation_locale_compare(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     if (JS_IsNull(this_val) || JS_IsUndefined(this_val))
         return JS_ThrowTypeError(ctx, "String.prototype.localeCompare requires that |this| not be null or undefined");
@@ -202,7 +205,27 @@ static JSValue collation_locale_compare(JSContext *ctx, JSValueConst this_val, i
     return result;
 }
 
-static const JSCFunctionListEntry collation_function = JS_CFUNC_DEF("localeCompare", 1, collation_locale_compare);
+static _Atomic bool collation_is_there;
+
+/// Says that the collation is there. A cut leaves this function out together with it, and what stands in its place does
+/// nothing (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own, so that no other function has its code.
+__attribute__((noinline)) void lk_collation_use(void)
+{
+    atomic_store_explicit(&collation_is_there, true, memory_order_relaxed);
+}
+
+/// `localeCompare` of every program. One that calls it by a name that the build did not see gets an error that it can catch.
+static JSValue locale_compare(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    lk_collation_use();
+    if (!atomic_load_explicit(&collation_is_there, memory_order_relaxed)) {
+        (void)Lokma__throwForPart(ctx, "localeCompare", "w:localeCompare");
+        return JS_EXCEPTION;
+    }
+    return collation_locale_compare(ctx, this_val, argc, argv);
+}
+
+static const JSCFunctionListEntry collation_function = JS_CFUNC_DEF("localeCompare", 1, locale_compare);
 
 /// Puts this `localeCompare` in the place of the engine's, which compares code points, in a realm that has not read it yet.
 bool collation_install(JSContext *ctx)
