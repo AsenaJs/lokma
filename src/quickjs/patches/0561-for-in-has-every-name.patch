@@ -1,0 +1,51 @@
+diff --git a/quickjs.c b/quickjs.c
+index eb28e8f..f302662 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -20175,6 +20175,8 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+     tag = JS_VALUE_GET_TAG(obj);
+     if (tag != JS_TAG_OBJECT && tag != JS_TAG_NULL && tag != JS_TAG_UNDEFINED) {
+         obj = JS_ToObjectFree(ctx, obj);
++        if (JS_IsException(obj))
++            return JS_EXCEPTION;
+     }
+ 
+     it = js_malloc(ctx, sizeof(*it));
+@@ -20243,7 +20245,10 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+                                    JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY))
+             goto fail;
+         for(i = 0; i < tab_atom_count; i++) {
+-            JS_SetPropertyInternal(ctx, enum_obj, tab_atom[i].atom, JS_NULL, 0);
++            if (JS_SetPropertyInternal(ctx, enum_obj, tab_atom[i].atom, JS_NULL, 0) < 0) {
++                js_free_prop_enum(ctx, tab_atom, tab_atom_count);
++                goto fail;
++            }
+         }
+         js_free_prop_enum(ctx, tab_atom, tab_atom_count);
+     }
+@@ -20261,9 +20266,13 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+             goto fail;
+         }
+         for(i = 0; i < tab_atom_count; i++) {
+-            JS_DefinePropertyValue(ctx, enum_obj, tab_atom[i].atom, JS_NULL,
+-                                   (tab_atom[i].is_enumerable ?
+-                                    JS_PROP_ENUMERABLE : 0));
++            if (JS_DefinePropertyValue(ctx, enum_obj, tab_atom[i].atom, JS_NULL,
++                                       (tab_atom[i].is_enumerable ?
++                                        JS_PROP_ENUMERABLE : 0)) < 0) {
++                js_free_prop_enum(ctx, tab_atom, tab_atom_count);
++                JS_FreeValue(ctx, obj1);
++                goto fail;
++            }
+         }
+         js_free_prop_enum(ctx, tab_atom, tab_atom_count);
+         obj1 = JS_GetPrototypeFree(ctx, obj1);
+@@ -20343,6 +20352,8 @@ static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
+     }
+     /* return the property */
+     sp[0] = JS_AtomToValue(ctx, prop);
++    if (JS_IsException(sp[0]))
++        return -1;
+     sp[1] = JS_FALSE;
+     return 0;
+  done:

@@ -76,7 +76,7 @@ unit() {
   include=
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
-  time=60
+  time=${LIMIT_SECONDS:-60}
   [ "$mode" != asan_jit2 ] || { time=280 && export LIMIT_MEMORY=3G; }
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
     "$library/${mode%_jit*}-libregexp.o" "$library/${mode%_jit*}-libunicode.o" "$library/${mode%_jit*}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \

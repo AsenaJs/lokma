@@ -83,7 +83,7 @@ value	engine/quickjs.c	js_regexp_replace_found	4	length
 value	engine/quickjs.c	js_regexp_replace_plain	1	length
 value	engine/quickjs.c	js_set_length64	1	length
 value	engine/quickjs.c	js_write_value	1	tells
-value	engine/quickjs.c	set_array_length	2	length
+value	engine/quickjs.c	set_array_length	3	length
 value	glue/collections.c	JSC__JSArray__lengthenWithHoles	1	length
 value	glue/collections.c	collections_new_array	1	length
 value	glue/json.c	json_array_from	1	length

@@ -1,0 +1,56 @@
+diff --git a/quickjs.c b/quickjs.c
+index 0767dc8..eb28e8f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -508,6 +508,8 @@ struct JSRuntime {
+     JSValue exception_async_context;
+     /* true if inside an out of memory error, to avoid recursing */
+     bool in_out_of_memory;
++    /// How often JS_ThrowOutOfMemory() was called, for code that drops errors on purpose.
++    uint32_t out_of_memory_count;
+     /* true if inside build_backtrace, to avoid recursing */
+     bool in_build_stack_trace;
+     bool frees_dead_weak_values;
+@@ -2099,6 +2101,7 @@ static JSValue JS_NewObjectProtoList(JSContext *ctx, JSValueConst proto,
+                                      const JSCFunctionListEntry *fields, int n_fields);
+ 
+ static void js_set_uncatchable_error(JSValueConst val, bool flag);
++static bool js_ran_out_of_memory(JSContext *ctx);
+ 
+ static JSValue js_new_callsite(JSContext *ctx, JSCallSiteData *csd);
+ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWalk *walk);
+@@ -2237,6 +2240,8 @@ static size_t js_room_after_collection(const JSRuntime *rt)
+     return half > layouts ? half : layouts;
+ }
+ 
++/// Not while an error of out of memory is made: whoever asked for memory in vain may have taken a shape or an object apart, and puts it
++/// together again when js_malloc() has answered.
+ static void js_trigger_gc(JSRuntime *rt, size_t size)
+ {
+     bool force_gc;
+@@ -2246,7 +2251,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
+     force_gc = ((rt->malloc_state.malloc_size + size) >
+                 rt->malloc_gc_threshold);
+ #endif
+-    if (force_gc) {
++    if (force_gc && likely(!rt->in_out_of_memory)) {
+ #ifdef ENABLE_DUMPS // JS_DUMP_GC
+         if (check_dump_flag(rt, JS_DUMP_GC)) {
+             printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
+@@ -2258,7 +2263,7 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
+         rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
+         if (unlikely(rt->collection_hook))
+             rt->collection_hook(rt, true);
+-    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
++    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX && !rt->in_out_of_memory) {
+         js_collect_young(rt);
+     }
+ }
+@@ -11031,6 +11036,7 @@ static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)
+ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
++    rt->out_of_memory_count++;
+     if (!rt->in_out_of_memory) {
+         rt->in_out_of_memory = true;
+         JS_ThrowRangeError(ctx, "Out of memory");

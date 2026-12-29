@@ -1781,7 +1781,10 @@ static JSValue napi_new_error(JSContext *ctx, JSErrorEnum type, JSValue message)
         JS_FreeValue(ctx, error);
         return JS_EXCEPTION;
     }
-    build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0);
+    if (build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
     return error;
 }
 
