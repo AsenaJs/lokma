@@ -371,8 +371,11 @@ static inline bool b2_is_pure(int op) { return b2_gives(op) && op != B2_CALL && 
 
 /// What an exit does: `registers` are the 32 registers as the guard has left them, `owner` is that of the code, `exit` the number, and `frame` is
 /// B2_FRAME. The code ends with what it returns, or goes on at the address that is in `registers[B2_GOES_ON]` afterwards, if that is not 0. The writer says which one it is.
+///
+///     B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t exit, char *frame);
+///
+/// It is declared where it is written, because it runs with the program and is not built for size like what is here.
 typedef struct B2Pair { uint64_t first, second; } B2Pair;
-B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t exit, char *frame);
 
 /// The code of an exit begins here.
 void b2_exit_thunk(void);

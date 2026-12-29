@@ -1873,11 +1873,16 @@ static void j2_return(J2 *j, J2Val v, int from)
         b2_jump(b, next);
         b2_begin(b, next);
     }
-    for (int i = 0; i < j->first_stack; i++)
-        j2_let_go(j, i);
-    for (int i = j->first_stack; i < j->count - 1; i++)
-        if (!j->v[i].is_gone && j->v[i].own == J2_OWNED && !j->v[i].is_loose)
-            j2_let_go(j, i);
+    for (int i = 0; i < j->count - 1; i++) {
+        J2Val gone = j->v[i];
+        if (gone.is_gone || (i >= j->first_stack && gone.is_loose))
+            continue;
+        if (gone.own == J2_OWNED && (gone.tag == J2_ANYTHING || j2_is_ref(gone.tag))) {
+            j2_bring_value(j, &gone, i);
+            j2_drop(j, &gone);
+        }
+        j->v[i] = (J2Val){ .is_gone = true };
+    }
     if (j->is_framed)
         b2_store(b, B2_M64, b2_address(b, &j->rt->current_stack_frame), 0, b2_load(b, B2_M64, B2_FRAME, j->frame_at + offsetof(JSStackFrame, prev_frame)));
     b2_finish(b, (B2Op){ .op = B2_RET, .a = j2_bits_of(j, &v), .b = j2_tag_of(j, &v) });
