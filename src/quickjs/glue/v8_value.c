@@ -959,7 +959,7 @@ static JSValueConst v8_store_buffer(const V8Store *store)
 }
 
 /// `v8::ArrayBuffer::GetBackingStore()`. A detached buffer has no bytes, also when those that it had are in a store.
-V8_EXPORT V8SharedStore *_ZN2v811ArrayBuffer15GetBackingStoreEv(V8SharedStore *result, V8Local this)
+V8_EXPORT_INTO(V8SharedStore *, _ZN2v811ArrayBuffer15GetBackingStoreEv, V8_BEHIND_1, V8SharedStore *result, V8Local this)
 {
     V8Counted *counted = malloc(sizeof(*counted));
     if (!counted)
@@ -1312,7 +1312,7 @@ static void v8_position_free(V8Position *position)
 }
 
 /// `v8::Function::GetScriptOrigin() const`.
-V8_EXPORT V8Origin *_ZNK2v88Function15GetScriptOriginEv(V8Origin *result, V8Local this)
+V8_EXPORT_INTO(V8Origin *, _ZNK2v88Function15GetScriptOriginEv, V8_BEHIND_1, V8Origin *result, V8Local this)
 {
     V8Isolate *isolate = v8_current();
     JSContext *ctx = v8_realm(isolate);

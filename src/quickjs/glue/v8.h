@@ -9,6 +9,23 @@
 /// Exported under the C++ name of the interface, which an addon binds to.
 #define V8_EXPORT __attribute__((used, retain, visibility("default")))
 
+/// Exports a method whose result is a class that C++ does not copy byte by byte, as `std::unique_ptr` and `v8::ScriptOrigin`. The caller has memory for it. On x64 the
+/// address of that memory is the first argument, in front of `this`. On arm64 it is in x8, and the other arguments begin at x0 as if there were none. So there the
+/// exported name is a few instructions that make the address the first argument of the function in C. `V8_BEHIND_*` says how many arguments follow it, V8_INTO names the
+/// function for whoever calls it from C.
+#ifdef __aarch64__
+#define V8_BEHIND_1 "mov x1, x0\n"
+#define V8_BEHIND_4 "mov x4, x3\n mov x3, x2\n mov x2, x1\n " V8_BEHIND_1
+#define V8_INTO(name) name##_into
+#define V8_EXPORT_INTO(type, name, behind, ...) \
+    static type name##_into(__VA_ARGS__); \
+    V8_EXPORT __attribute__((naked)) void name(void) { __asm__(behind "mov x0, x8\n b %c0" ::"i"(name##_into)); } \
+    static type name##_into(__VA_ARGS__)
+#else
+#define V8_INTO(name) name
+#define V8_EXPORT_INTO(type, name, behind, ...) V8_EXPORT type name(__VA_ARGS__)
+#endif
+
 #ifdef __APPLE__
 #define _ZN2v85Array3NewENS_5LocalINS_7ContextEEEmSt8functionIFNS_10MaybeLocalINS_5ValueEEEvEE \
     _ZN2v85Array3NewENS_5LocalINS_7ContextEEEmNSt3__18functionIFNS_10MaybeLocalINS_5ValueEEEvEEE

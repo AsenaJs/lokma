@@ -395,6 +395,14 @@ void Scripts(const FunctionCallbackInfo<Value>& info) {
   if (script->Run(context).ToLocal(&result)) info.GetReturnValue().Set(result);
 }
 
+void Origin(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Local<Function> function = info[0].As<Function>();
+  ScriptOrigin origin = function->GetScriptOrigin();
+  Local<Value> results[] = {origin.ResourceName(), function->Call(context, Undefined(isolate), 0, nullptr).ToLocalChecked()};
+  info.GetReturnValue().Set(Array::New(isolate, results, 2));
+}
+
 void Values(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
   Local<Object> handler = Object::New(isolate);
@@ -684,7 +692,7 @@ NODE_MODULE_INIT() {
                    {"externalStrings", ExternalStrings}, {"freedStrings", FreedStrings}, {"row", Row}, {"objects", Objects},
                    {"privates", Privates}, {"symbols", Symbols}, {"tryCall", Try}, {"tryNative", TryNative}, {"errors", Errors},
                    {"buffers", Buffers}, {"arrayBuffers", ArrayBuffers}, {"encodings", Encodings}, {"collections", Collections}, {"promises", Promises},
-                   {"scripts", Scripts}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks},
+                   {"scripts", Scripts}, {"origin", Origin}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks},
                    {"recorded", Recorded}, {"noWords", NoWords}, {"tooManyWords", TooManyWords}, {"wordsWhileThrown", WordsWhileThrown},
                    {"wordCount", WordCount}, {"flags", Flags}, {"proxyParts", ProxyParts}, {"attributes", Attributes}, {"keys", Keys},
                    {"messageOf", MessageOf}, {"catcherWhileThrown", CatcherWhileThrown}, {"thrownInACatcher", ThrownInACatcher}, {"storeWhileThrown", StoreWhileThrown},
