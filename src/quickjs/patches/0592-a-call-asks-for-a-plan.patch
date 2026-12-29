@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 2981629..4e17ee0 100644
+index 972e302..c19c886 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -412,6 +412,7 @@ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, c
@@ -28,7 +28,7 @@ index 2981629..4e17ee0 100644
      t2_read_switches();
      rt->run_kind = t2_run_kind;
      rt->async_context = JS_UNDEFINED;
-@@ -21670,6 +21675,12 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+@@ -21673,6 +21678,12 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
  #define JS_CALL_FLAG_GENERATOR   (1 << 2)
  #define JS_CALL_FLAG_T2_FRAME    (1 << 3)
  
@@ -41,7 +41,7 @@ index 2981629..4e17ee0 100644
  #ifdef LOKMA_JIT
  #include "../jit/t2.h"
  #else
-@@ -22017,6 +22028,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -22020,6 +22031,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
      }
  

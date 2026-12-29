@@ -65,6 +65,8 @@ typedef struct PPlan {
     /// The slots of some lines own what is in them.
     bool computes;
     bool is_playing;
+    /// The surroundings have changed since it last gave an answer. Whoever takes the next one has to doubt it.
+    bool has_moved;
     /// JSRuntime.surroundings when it was made or last put on probation.
     uint64_t surroundings;
     uint32_t hits;
@@ -156,11 +158,12 @@ static inline bool p_is_simple(JSValueConst v)
     return kind == P_STRING || kind == P_NUMBER || kind == P_BOOL || kind == P_UNDEFINED || kind == P_NULL;
 }
 
+static bool p_is_unary(int op) { return op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not; }
+
 /// Runs an operation of the engine that finds its operands on a stack and leaves the result in place of the first one.
 static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSValueConst b)
 {
-    const bool is_unary = op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not;
-    JSValue two[2] = { js_dup(a), is_unary ? JS_UNDEFINED : js_dup(b) };
+    JSValue two[2] = { js_dup(a), p_is_unary(op) ? JS_UNDEFINED : js_dup(b) };
     int failed;
 
     switch (op) {
@@ -233,6 +236,18 @@ static inline __attribute__((always_inline)) uint8_t p_ask(JSContext *ctx, PHeld
     }
 }
 
+/// Whether something is a value of the language. Where a value can lie the engine also keeps marks of its own: a variable that is not there yet, a place to catch at, bytecode, an
+/// exception. No line that reads hands one out.
+static inline __attribute__((always_inline)) bool p_is_value(JSValueConst v)
+{
+#define P_BIT(tag) (1u << ((tag) - JS_TAG_FIRST))
+    const uint32_t values = P_BIT(JS_TAG_OBJECT) | P_BIT(JS_TAG_STRING) | P_BIT(JS_TAG_STRING_ROPE) | P_BIT(JS_TAG_SYMBOL) | P_BIT(JS_TAG_BIG_INT) | P_BIT(JS_TAG_SHORT_BIG_INT) | P_BIT(JS_TAG_INT)
+        | P_BIT(JS_TAG_FLOAT64) | P_BIT(JS_TAG_BOOL) | P_BIT(JS_TAG_NULL) | P_BIT(JS_TAG_UNDEFINED);
+    const uint32_t at = JS_VALUE_GET_NORM_TAG(v) - JS_TAG_FIRST;
+    return at < 32 && values >> at & 1;
+#undef P_BIT
+}
+
 /// Fills a slot. False if there is no value.
 static inline __attribute__((always_inline)) bool p_fill(JSContext *ctx, PHeld held, PLineOp op, const PLine *line, JSValue *s)
 {
@@ -240,10 +255,10 @@ static inline __attribute__((always_inline)) bool p_fill(JSContext *ctx, PHeld h
 
     switch (op) {
     case P_LET: s[line->to] = held.values[line->b]; return true;
-    case P_LOAD: s[line->to] = p->prop[line->b].u.value; return true;
-    case P_ITEM: s[line->to] = p->u.array.u.values[line->b]; return true;
-    case P_BOUND: s[line->to] = *p->prop[line->b].u.var_ref->pvalue; return JS_VALUE_GET_TAG(s[line->to]) != JS_TAG_UNINITIALIZED;
-    case P_CELL: s[line->to] = *p->u.func.var_refs[line->b]->pvalue; return JS_VALUE_GET_TAG(s[line->to]) != JS_TAG_UNINITIALIZED;
+    case P_LOAD: s[line->to] = p->prop[line->b].u.value; return p_is_value(s[line->to]);
+    case P_ITEM: s[line->to] = p->u.array.u.values[line->b]; return p_is_value(s[line->to]);
+    case P_BOUND: s[line->to] = *p->prop[line->b].u.var_ref->pvalue; return p_is_value(s[line->to]);
+    case P_CELL: s[line->to] = *p->u.func.var_refs[line->b]->pvalue; return p_is_value(s[line->to]);
     case P_COMPUTE:
         if (!p_is_simple(s[line->a]) || !p_is_simple(s[line->b]))
             return false;
@@ -262,6 +277,7 @@ static no_inline bool p_settle(JSContext *ctx, PPlan *plan)
     for (int i = 0; i < plan->settled_count; i++)
         if (p_ask(ctx, held, P_PASS, &plan->settled[i], plan->held) != 1)
             return false;
+    plan->has_moved |= plan->surroundings != ctx->rt->surroundings;
     plan->surroundings = ctx->rt->surroundings;
     return true;
 }
@@ -297,6 +313,7 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
 #undef P_FILL
         case P_GIVE:
             *answer = js_dup(s[line->a]);
+            plan->used++;
             is_right = true;
             goto ends;
         }
@@ -322,10 +339,10 @@ static P_SMALL void p_free_plan(JSRuntime *rt, PPlan *plan)
     js_free_rt(rt, plan);
 }
 
-/// Lets go of the plans of a function, or only of those that have answered nothing since the last collection. A plan that is at work stays.
-static P_SMALL void p_let_go(JSRuntime *rt, JSPlans *plans, bool only_unused)
+/// Takes the plans of a function out of its list and puts them in front of `gone`, or only those that have answered nothing since the last collection. A plan that is at work stays.
+static P_SMALL PPlan *p_take_out(JSPlans *plans, bool only_unused, PPlan *gone)
 {
-    PPlan *gone = NULL, **place = &plans->first;
+    PPlan **place = &plans->first;
 
     while (*place) {
         PPlan *plan = *place;
@@ -339,11 +356,18 @@ static P_SMALL void p_let_go(JSRuntime *rt, JSPlans *plans, bool only_unused)
         gone = plan;
         plans->count--;
     }
+    return gone;
+}
+/// A plan can hold the last reference to its own function, whose JSPlans go with it. So everything is taken out of all lists before the first plan is freed.
+static P_SMALL void p_free_plans(JSRuntime *rt, PPlan *gone)
+{
     for (PPlan *next; gone; gone = next) {
         next = gone->next;
         p_free_plan(rt, gone);
     }
 }
+
+static P_SMALL void p_let_go(JSRuntime *rt, JSPlans *plans) { p_free_plans(rt, p_take_out(plans, false, NULL)); }
 
 /// Before a collection of everything. A build that collects at each allocation would never see a plan answer: there it is every P_COLLECTIONS-th one.
 #ifdef FORCE_GC_AT_MALLOC
@@ -354,22 +378,26 @@ static P_SMALL void p_let_go(JSRuntime *rt, JSPlans *plans, bool only_unused)
 static P_SMALL void p_forget_unused(JSRuntime *rt)
 {
     struct list_head *el;
+    PPlan *gone = NULL;
 
     if (rt->plans && ++rt->plans->collections % P_COLLECTIONS == 0)
         list_for_each(el, &rt->plans->all)
-            p_let_go(rt, list_entry(el, JSPlans, link), true);
+            gone = p_take_out(list_entry(el, JSPlans, link), true, gone);
+    p_free_plans(rt, gone);
 }
 
 /// Before a runtime ends: a plan may hold its own function.
 static P_SMALL void p_close(JSRuntime *rt)
 {
     struct list_head *el;
+    PPlan *gone = NULL;
 
     if (rt->plans)
         list_for_each(el, &rt->plans->all) {
             list_entry(el, JSPlans, link)->is_given_up = true;
-            p_let_go(rt, list_entry(el, JSPlans, link), false);
+            gone = p_take_out(list_entry(el, JSPlans, link), false, gone);
         }
+    p_free_plans(rt, gone);
 }
 
 /// The bytecode goes.
@@ -377,7 +405,7 @@ static P_SMALL void p_free_all(JSRuntime *rt, JSPlans *plans)
 {
     plans->b->plans = NULL;
     list_del(&plans->link);
-    p_let_go(rt, plans, false);
+    p_let_go(rt, plans);
     js_free_rt(rt, plans);
 }
 
@@ -401,6 +429,8 @@ static P_SMALL size_t p_most_bytes(const JSRuntime *rt)
 /// Makes room for a plan: the one that has answered least goes first. False if it is larger than all the room.
 static P_SMALL bool p_make_room(JSRuntime *rt, size_t bytes)
 {
+    if (bytes > p_most_bytes(rt))
+        return false;
     while (rt->plans->bytes + bytes > p_most_bytes(rt)) {
         struct list_head *el;
         PPlan **least = NULL;
