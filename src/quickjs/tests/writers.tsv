@@ -30,6 +30,7 @@ layout	engine/quickjs.c	js_shape_comes_back	1	because: the object gets an equal 
 layout	engine/quickjs.c	js_shape_prepare_update	1	tells
 layout	engine/quickjs.c	js_shape_with_flags	1	new
 layout	engine/quickjs.c	js_update_property_flags	1	tells
+layout	glue/error.c	error_put_captured_stack	2	tells
 layout	glue/lint_plugins.c	lint_plugins_make_lazy	1	tells
 layout	glue/misc.c	Bun__JSValue__setPrototypeDirect	1	tells
 layout	glue/module.c	module_leave_unread	1	tells

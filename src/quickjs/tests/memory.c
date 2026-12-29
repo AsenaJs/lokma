@@ -286,6 +286,23 @@ static void a_second_free_of_a_start_block_stops_the_process(void)
     JS_FreeRuntime(other);
 }
 
+static void layouts_have_no_room_until_one_is_written_down(void)
+{
+    static const char source[] = "var rows = []; for (var i = 0; i < 50; i++) { var o = {}; o.a = i; o.b = i; o.c = i; rows.push(o); }";
+    JSRuntime *other = JS_NewRuntime();
+    JSContext *context = JS_NewContext(other);
+    other->keeps_shapes = false;
+    JSValue value = JS_Eval(context, source, sizeof(source) - 1, "layouts.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(value) && !other->shape_history);
+    JS_FreeValue(context, value);
+    other->keeps_shapes = true;
+    value = JS_Eval(context, source, sizeof(source) - 1, "layouts.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(value) && other->shape_history);
+    JS_FreeValue(context, value);
+    JS_FreeContext(context);
+    JS_FreeRuntime(other);
+}
+
 static void an_empty_list_takes_a_batch(void)
 {
     static const size_t sizes[] = { 8, 16, 48, 72, 104, 248, 504 };
@@ -385,6 +402,7 @@ RUN_TESTS(
     { "start pages that are empty go back", start_pages_that_are_empty_go_back },
     { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
     { "a second free of a start block stops the process", a_second_free_of_a_start_block_stops_the_process },
+    { "layouts have no room until one is written down", layouts_have_no_room_until_one_is_written_down },
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },
