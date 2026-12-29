@@ -404,6 +404,12 @@ uint32_t JSC__JSArray__vectorLength(LkValue array)
     return p->fast_array ? p->u.array.u1.size : 0;
 }
 
+/// A clone holds the one NaN that the stock Bun writes.
+static bool collections_is_signed_nan(double number)
+{
+    return isnan(number) && signbit(number);
+}
+
 static bool collections_holds_numbers(JSObject *array)
 {
     if (!array->fast_array || !array->u.array.count)
@@ -623,8 +629,11 @@ LkValue JSC__JSArray__tryCopy(LkValue source, JSContext *ctx)
     JSValue copy = collections_new_vector(ctx, count, collections_length(from));
     if (JS_IsException(copy))
         return collections_give_up(ctx);
-    for (uint32_t i = 0; i < count; i++)
-        JS_VALUE_GET_OBJ(copy)->u.array.u.values[i] = js_dup(from->u.array.u.values[i]);
+    for (uint32_t i = 0; i < count; i++) {
+        JSValue value = from->u.array.u.values[i];
+        bool is_signed_nan = JS_VALUE_GET_TAG(value) == JS_TAG_FLOAT64 && collections_is_signed_nan(JS_VALUE_GET_FLOAT64(value));
+        JS_VALUE_GET_OBJ(copy)->u.array.u.values[i] = is_signed_nan ? js_float64(NAN) : js_dup(value);
+    }
     return lk_own(ctx, copy);
 }
 
@@ -965,6 +974,8 @@ static bool collections_can_stay(JSValueConst v)
     case JS_TAG_OBJECT:
     case JS_TAG_SYMBOL:
         return false;
+    case JS_TAG_FLOAT64:
+        return !collections_is_signed_nan(JS_VALUE_GET_FLOAT64(v));
     default:
         return true;
     }
