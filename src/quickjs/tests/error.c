@@ -208,6 +208,13 @@ static void the_position_stands_where_it_is_first_asked_for(void)
         "message,originalLine,originalColumn,line,column,sourceURL,stack,added");
 }
 
+static void a_position_of_the_program_stays_when_the_stack_is_made(void)
+{
+    IS("(() => { const e = new Error('m'); delete e.line; delete e.column; e.column = 'id'; e.line = '13'; e.stack; return [e.column, e.line].join() })()", "id,13");
+    IS("(() => { const e = new Error('m'); delete e.line; delete e.column; e.column = 'id'; (function f() { Error.captureStackTrace(e) })(); e.stack; return e.column })()", "id");
+    IS("(() => { const e = new Error('m'); delete e.line; delete e.sourceURL; (function f() { Error.captureStackTrace(e) })(); return [e.line, e.sourceURL, e.stack.includes('at f')].join() })()", ",,true");
+}
+
 static void the_header_is_made_when_the_stack_is_read(void)
 {
     IS("(() => { const e = new Error('m'); e.message = 'changed'; return head(e) })()", "Error: changed");
@@ -1914,6 +1921,7 @@ RUN_TESTS(
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
     { "errors have the properties of JavaScriptCore", errors_have_the_properties_of_javascriptcore },
     { "the position stands where it is first asked for", the_position_stands_where_it_is_first_asked_for },
+    { "a position of the program stays when the stack is made", a_position_of_the_program_stays_when_the_stack_is_made },
     { "the header is made when the stack is read", the_header_is_made_when_the_stack_is_read },
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },

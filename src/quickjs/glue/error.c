@@ -831,7 +831,9 @@ static void error_set_type(JSContext *ctx, JSValueConst v, uint8_t type)
         error->u.object_data = js_int32(type);
 }
 
-static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, bool shows_empty_stack)
+/// `adds_position` is false where a stack is captured again: what an error has of a position stays where it is, and one that has
+/// none, of native code or deleted by the program, gets none.
+static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, bool shows_empty_stack, bool adds_position)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
     ErrorTrace *trace = error_trace_of(ctx->rt, holder);
@@ -840,15 +842,14 @@ static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, 
     object->u.object_data = holder;
     JS_FreeValue(ctx, previous);
     bool is_empty = !trace->count && JS_IsUndefined(trace->parsed_file);
-    if (!is_empty) {
+    if (!is_empty && adds_position) {
         if (error_trace_has_position(trace)) {
             error_define_lazily(ctx, error, "originalLine");
             error_define_lazily(ctx, error, "originalColumn");
-        }
-        error_define_lazily(ctx, error, "line");
-        error_define_lazily(ctx, error, "column");
-        if (error_trace_has_position(trace))
+            error_define_lazily(ctx, error, "line");
+            error_define_lazily(ctx, error, "column");
             error_define_lazily(ctx, error, "sourceURL");
+        }
     }
     if (!is_empty || shows_empty_stack)
         error_define_lazily(ctx, error, "stack");
@@ -883,7 +884,7 @@ void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
         error_drop_pending(ctx);
         return;
     }
-    error_set_trace(ctx, error, holder, true);
+    error_set_trace(ctx, error, holder, true, true);
 }
 
 /// Where the stack of an error begins. When `Error` makes one for a class that extends it, that is the place that has the `new`, and
@@ -936,7 +937,7 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
             trace->parsed_column = column;
         }
     }
-    error_set_trace(ctx, error, holder, false);
+    error_set_trace(ctx, error, holder, false, true);
 }
 
 static bool error_is_termination(JSRuntime *rt, JSValueConst v)
@@ -1663,12 +1664,14 @@ static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst p
 }
 
 /// The value of `stack`. If the frames are the error's own, the properties with its position are set first.
-static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const ErrorTrace *trace, bool sets_position)
+/// `made` are the properties that are still the lazy ones of the error: only they get the position. One that a program or a
+/// server has put there keeps its value.
+static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const ErrorTrace *trace, const JSAtom *made, size_t made_count)
 {
     ErrorSites *sites = error_sites_create(ctx, trace, error_position_of);
     if (!sites)
         return JS_EXCEPTION;
-    if (sets_position) {
+    if (made_count) {
         const ErrorSite *top = JS_IsUndefined(sites->parsed.url) ? NULL : &sites->parsed;
         for (uint32_t i = 0; i < trace->count && !(top && top->is_remapped); i++) {
             if (!trace->frames[i].has_position)
@@ -1686,7 +1689,10 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
         };
         for (size_t i = 0; i < countof(properties); i++) {
             JSAtom atom = JS_NewAtom(ctx, properties[i].name);
-            if (atom != JS_ATOM_NULL && error_has_own(JS_VALUE_GET_OBJ(target), atom)) {
+            bool is_lazy = false;
+            for (size_t j = 0; j < made_count; j++)
+                is_lazy |= made[j] == atom;
+            if (atom != JS_ATOM_NULL && is_lazy && error_has_own(JS_VALUE_GET_OBJ(target), atom)) {
                 if (JS_DefinePropertyValue(ctx, target, atom, properties[i].value, ERROR_HIDDEN) < 0)
                     error_drop_pending(ctx);
             } else {
@@ -1794,7 +1800,7 @@ static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
         else
             JS_FreeAtom(ctx, name);
     }
-    JSValue stack = error_compute_stack(ctx, error, trace, true);
+    JSValue stack = error_compute_stack(ctx, error, trace, made, count);
     JS_FreeValue(ctx, holder);
     int result = 0;
     if (JS_IsException(stack))
@@ -1848,10 +1854,10 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
         return holder;
     JSObject *object = error_object(target);
     if (object && error_trace_of(ctx->rt, object->u.object_data)) {
-        error_set_trace(ctx, target, holder, true);
+        error_set_trace(ctx, target, holder, true, false);
         return JS_UNDEFINED;
     }
-    JSValue stack = error_compute_stack(error_realm_of_object(ctx, JS_VALUE_GET_OBJ(target)), target, error_trace_of(ctx->rt, holder), false);
+    JSValue stack = error_compute_stack(error_realm_of_object(ctx, JS_VALUE_GET_OBJ(target)), target, error_trace_of(ctx->rt, holder), NULL, 0);
     JS_FreeValue(ctx, holder);
     if (JS_IsException(stack) || JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, stack, ERROR_HIDDEN | JS_PROP_THROW) < 0)
         return JS_EXCEPTION;
@@ -1902,7 +1908,7 @@ static JSValue error_append_stack_trace(JSContext *ctx, JSValueConst this_value,
         return holder;
     while (appended->count)
         JS_FreeValue(ctx, appended->frames[--appended->count].function);
-    error_set_trace(ctx, argv[1], holder, true);
+    error_set_trace(ctx, argv[1], holder, true, true);
     return JS_UNDEFINED;
 }
 
@@ -4453,7 +4459,7 @@ void ExpectDeferred__continueStackAt(JSContext *ctx, LkValue error, LkValue call
     if (JS_IsException(holder))
         error_drop_pending(ctx);
     else
-        error_set_trace(ctx, lk_decode(error), holder, false);
+        error_set_trace(ctx, lk_decode(error), holder, false, true);
 }
 
 /// The innermost place in the program's own files. Nothing is written if there is none.
@@ -4541,7 +4547,7 @@ static bool error_set_async_stack(JSContext *ctx, LkValue error, LkValue promise
         error_drop_pending(ctx);
         return false;
     }
-    error_set_trace(ctx, lk_decode(error), holder, false);
+    error_set_trace(ctx, lk_decode(error), holder, false, true);
     return true;
 }
 
