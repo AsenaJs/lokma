@@ -309,4 +309,53 @@ const warm = 30;
   check("the same questions, behind it", yes, asked);
 }
 
+/** Up along the prototypes to the end, and `instanceof` with many classes at one place: usual ones, bound functions, one that answers itself, a proxy, functions whose `prototype` is replaced or is no object. Each function here counts its calls: one that only looks gets its answers remembered and is never compiled. */
+{
+  const calls = { n: 0 };
+  const up = o => { calls.n++; let n = 0, text = ""; for (let at = o; at; at = Object.getPrototypeOf(at)) { n++; text += at === Object.prototype ? "O" : "."; } return n + text; };
+  const above = o => { calls.n++; return Object.getPrototypeOf(o); }, last = o => { calls.n++; let at = o, before; while (at !== null) { before = at; at = Object.getPrototypeOf(at); } return before; };
+  class A { } class B extends A { } class C extends B { }
+  const bare = Object.create(null), deep = Object.create(Object.create(bare));
+  const proxy = new Proxy(new C(), { getPrototypeOf: t => A.prototype });
+  for (let i = 0; i < 40 * warm; i++) {
+    const told = [up(new C()), up({}), up(bare), up(deep), up(C), up([]), last(new B()) === Object.prototype, last(deep) === bare, above(Object.prototype), above(bare), above(new A()) === A.prototype, above(proxy) === A.prototype, above(5) === Number.prototype].join();
+    if (told !== "5....O,2.O,1.,3...,5....O,3..O,true,true,,,true,true,true") { check("up to the end " + i, told, ""); break; }
+  }
+  check("nothing above", above(bare), null);
+  let throws = 0;
+  for (let i = 0; i < warm; i++) try { above(undefined); } catch (e) { throws += e instanceof TypeError; }
+  check("nothing has no prototype", throws, warm);
+  const is = (value, type) => { calls.n++; return value instanceof type; }, test = (value, type) => { calls.n++; try { return value instanceof type ? 1 : 0; } catch (e) { return e.name; } };
+  function Old() { }
+  const first = Old.prototype, old = new Old(), Bound = B.bind(null);
+  class Own { static [Symbol.hasInstance](v) { return v === 7; } }
+  const classes = [A, B, C, Old, Array, Object, Map, Bound, Own, Function, class extends Array { }, class { }], things = [new A(), new B(), new C(), old, [], {}, new Map(), 7, null, "text", bare, proxy, A, Object.create(first)];
+  const wanted = things.map(x => classes.map(type => { if (type === Own) return x === 7 ? 1 : 0; if (type === Bound) type = B; if (x === proxy) return type === A || type === Object ? 1 : 0; return x !== null && (typeof x === "object" || typeof x === "function") && type.prototype.isPrototypeOf(x) ? 1 : 0; }).join("")).join();
+  for (let i = 0; i < 12 * warm; i++) {
+    const told = things.map(x => { let line = ""; for (const type of classes) line += is(x, type) ? 1 : 0; return line; }).join();
+    if (told !== wanted) { check("many classes at one place " + i, told, wanted); break; }
+  }
+  const usual = classes.filter(type => type !== Own && type !== Bound), isUsual = (value, type) => { calls.n++; return value instanceof type; }, expected = things.map((x, i) => wanted.split(",")[i].split("").filter((_, k) => classes[k] !== Own && classes[k] !== Bound).join("")).join();
+  for (let i = 0; i < 12 * warm; i++) {
+    const told = things.map(x => { let line = ""; for (const type of usual) line += isUsual(x, type) ? 1 : 0; return line; }).join();
+    if (told !== expected) { check("many usual classes at one place " + i, told, expected); break; }
+  }
+  for (let i = 0; i < 12 * warm; i++) for (const type of classes) test(old, type);
+  for (let turn = 0; turn < 4; turn++) {
+    Old.prototype = turn % 2 ? first : { constructor: Old };
+    for (let i = 0; i < warm; i++) check("a prototype that is replaced", test(old, Old), turn % 2);
+  }
+  Old.prototype = 5;
+  for (let i = 0; i < warm; i++) { check("a prototype that is no object", test(old, Old), "TypeError"); check("no object on the left", test(5, Old), 0); check("no function on the right", test(old, {}), "TypeError"); check("the others", test(new C(), A) + test(new A(), C), 1); }
+  Object.setPrototypeOf(C, null);
+  for (let i = 0; i < warm; i++) check("a class that nothing answers for", test(new A(), C) + ":" + test(new A(), A), "0:1");
+  const slow = Function.prototype[Symbol.hasInstance];
+  check("the test itself", slow.call(A, new B()), true);
+  const plains = Array.from({ length: 6 }, (_, i) => new Function("return function Same" + i + "() {}")()), made = plains.map(f => new f()), alike = plains.map(f => { const g = f.bind(null); Object.defineProperty(g, "prototype", { value: A.prototype, writable: true, enumerable: false, configurable: false }); return g; });
+  for (let i = 0; i < 40 * warm; i++) {
+    const k = i % 6, told = [is(made[k], plains[k]), is(made[k], alike[k]), is(new A(), alike[k]), is(made[k], plains[(k + 1) % 6]), is(made[k], alike[(k + 1) % 6]), is(new A(), A)].join();
+    if (told !== "true,true,false,false,false,true") { check("a bound function with the layout of a class " + i, told, "true,true,false,false,false,true"); break; }
+  }
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");

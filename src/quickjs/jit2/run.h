@@ -584,6 +584,14 @@ static B2_CALLED no_inline const JSValue *j2_find(JSContext *ctx, void *key, JSO
     return __JS_AtomIsTaggedInt(atom) ? NULL : t2_find_shared(ctx, p, atom, key, &way, true);
 }
 
+/// Where the `prototype` of a class lies when the table does not say it, or NULL if only a script can tell what `instanceof` means there. The table learns it.
+static B2_CALLED no_inline const JSValue *j2_find_prototype(JSContext *ctx, JSObject *type)
+{
+    JSShape *none = type->shape;
+    T2IC asked = { .way.shape = none, .patience = 2 };
+    return t2_prototype_of(ctx, type, &asked);
+}
+
 /// Reads and writes whose place has seen too much for a guard. They do all that the first JIT would do, scripts included, with the operands in registers. What they
 /// give has a count of its own.
 static B2_CALLED no_inline JSValue j2_get_all(JSContext *ctx, uint64_t payload, int64_t tag, T2IC *ic)

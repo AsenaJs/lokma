@@ -801,23 +801,49 @@ static void j2_is_in(J2 *j, bool turned, bool jumps)
     j2_say(j, B2_I32, B2_NE, is_there, b2_constant(&j->b, 0), turned, jumps);
 }
 
+/// The address of the `prototype` of a class, for a place that meets several. The table that all places share is asked as t2_prototype_of() asks it, then C, which
+/// runs no script. What only a script can tell leaves.
+static B2V j2_prototype_of_any(J2 *j, B2V type)
+{
+    B2 *b = &j->b;
+    uint32_t sets[2], look = b2_new_block(b, true), same = b2_new_block(b, false), next = b2_new_block(b, false);
+    B2V known = j2_ask_table(j, type, b2_constant(b, (int64_t)(uintptr_t)T2_CLASS_KEY), look);
+    B2V offset = b2_load(b, B2_M32, known, offsetof(T2Known, offset));
+    b2_branch(b, B2_I32, B2_EQ, b2_two(b, B2_SHR, B2_I32, offset, b2_constant(b, 16)), b2_load(b, B2_M16, type, offsetof(JSObject, class_id)), same, look);
+    b2_begin(b, same);
+    sets[0] = j2_set_later(j, b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, type, offsetof(JSObject, prop)), b2_one(b, B2_ZEXT, B2_I64, b2_two(b, B2_AND, B2_I32, offset, b2_constant(b, 0xffff)))));
+    b2_jump(b, next);
+    b2_begin(b, look);
+    B2V args[] = { j2_ctx(j), type };
+    B2V place = b2_call(b, B2_I64, b2_address(b, j2_find_prototype), 2, args, true);
+    b2_guard(b, B2_I64, B2_NE, place, b2_constant(b, 0), j2_exit(j));
+    sets[1] = j2_set_later(j, place);
+    b2_jump(b, next);
+    b2_begin(b, next);
+    return j2_phi(j, B2_I64, 2, sets);
+}
+
 /// `value instanceof type`, where the place in the first JIT knows the layout of the type.
 static void j2_is_instance(J2 *j, bool turned, bool jumps)
 {
     B2 *b = &j->b;
     const int a = J2_SLOT(J2_A), other = J2_SLOT(J2_B);
     const T2IC *ic = j2_ic(j);
-    if (J2_STEP >= 2 || !ic->way.shape || j2_want_kind(j, other, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
+    if (J2_STEP >= 3 || (J2_STEP < 2 && !ic->way.shape) || j2_want_kind(j, other, JS_TAG_OBJECT) != JS_TAG_OBJECT) {
         j2_general(j);
         return;
     }
-    const uint32_t offset = ic->way.offset;
-    B2V type = j2_payload(j, other, JS_TAG_OBJECT);
-    j2_ask_shape(j, type, ic->way.shape, ic->way.holder, JS_ATOM_prototype, offset, J2_CLASS);
-    b2_guard(b, B2_I32, B2_EQ, b2_load(b, B2_M16, type, offsetof(JSObject, class_id)), b2_constant(b, offset >> 16), j2_exit(j));
-    B2V props = b2_load(b, B2_M64, type, offsetof(JSObject, prop));
-    b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, props, (offset & 0xffff) + offsetof(JSValue, tag)), b2_constant(b, JS_TAG_OBJECT), j2_exit(j));
-    B2V wanted = b2_load(b, B2_M64, props, offset & 0xffff);
+    B2V type = j2_payload(j, other, JS_TAG_OBJECT), at_prototype;
+    if (J2_STEP >= 2) {
+        at_prototype = j2_prototype_of_any(j, type);
+    } else {
+        const uint32_t offset = ic->way.offset;
+        j2_ask_shape(j, type, ic->way.shape, ic->way.holder, JS_ATOM_prototype, offset, J2_CLASS);
+        b2_guard(b, B2_I32, B2_EQ, b2_load(b, B2_M16, type, offsetof(JSObject, class_id)), b2_constant(b, offset >> 16), j2_exit(j));
+        at_prototype = b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, type, offsetof(JSObject, prop)), b2_constant(b, offset & 0xffff));
+    }
+    b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, at_prototype, offsetof(JSValue, tag)), b2_constant(b, JS_TAG_OBJECT), j2_exit(j));
+    B2V wanted = b2_load(b, B2_M64, at_prototype, 0);
     int kind = j2_kind_of(j, a);
     if (kind != J2_ANYTHING && kind != JS_TAG_OBJECT) {
         j2_say_known(j, false, turned, jumps);
@@ -886,18 +912,32 @@ static bool j2_has_own(J2 *j)
     return true;
 }
 
-/// `Object.getPrototypeOf(object)`.
+/// `Object.getPrototypeOf(object)`. A way up along the prototypes ends with `null`, so that is an answer like any other as soon as the place has seen it.
 static bool j2_prototype(J2 *j)
 {
     B2 *b = &j->b;
     const int first = J2_SLOT(J2_A);
-    if (J2_STEP >= 1 || !j2_ask_answer(j, first - 1, T2_PROTOTYPE_OF) || j2_want_kind(j, first, JS_TAG_OBJECT) != JS_TAG_OBJECT)
+    if (J2_STEP >= 3 || !j2_ask_answer(j, first - 1, T2_PROTOTYPE_OF) || j2_want_kind(j, first, JS_TAG_OBJECT) != JS_TAG_OBJECT)
         return false;
     B2V object = j2_payload(j, first, JS_TAG_OBJECT);
     b2_guard(b, B2_I32, B2_NE, b2_load(b, B2_M16, object, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_PROXY), j2_exit(j));
     B2V prototype = b2_load(b, B2_M64, b2_load(b, B2_M64, object, offsetof(JSObject, shape)), offsetof(JSShape, proto));
-    b2_guard(b, B2_I64, B2_NE, prototype, b2_constant(b, 0), j2_exit(j));
     J2Val v = j2_known(JS_TAG_OBJECT, prototype, J2_HEAP);
+    if (J2_STEP < 1) {
+        b2_guard(b, B2_I64, B2_NE, prototype, b2_constant(b, 0), j2_exit(j));
+    } else {
+        const uint32_t some = b2_new_block(b, false), none = b2_new_block(b, false), next = b2_new_block(b, false);
+        uint32_t sets[2];
+        b2_branch(b, B2_I64, B2_NE, prototype, b2_constant(b, 0), some, none);
+        b2_begin(b, some);
+        sets[0] = j2_set_later(j, b2_constant(b, JS_TAG_OBJECT));
+        b2_jump(b, next);
+        b2_begin(b, none);
+        sets[1] = j2_set_later(j, b2_constant(b, JS_TAG_NULL));
+        b2_jump(b, next);
+        b2_begin(b, next);
+        v = j2_anything(prototype, j2_phi(j, B2_I64, 2, sets), J2_HEAP);
+    }
     j2_count_value(j, &v, first);
     j2_let_go_of_call(j, first - 2, first + 1);
     j2_give(j, first - 2, v);
