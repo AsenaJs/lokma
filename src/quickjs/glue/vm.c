@@ -294,6 +294,7 @@ typedef struct VmRuntime {
     size_t used_at_collection;
     size_t allowance;
     size_t extra;
+    size_t unowned;
     size_t threshold;
     JSValue kept_targets;
 } VmRuntime;
@@ -892,6 +893,7 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
     size_t room = js_room_after_collection(rt);
     vm->allowance = room > minimum ? room : minimum;
     vm->extra = 0;
+    vm->unowned = 0;
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
     JS_SetGCThreshold(rt, vm->threshold);
@@ -1124,6 +1126,15 @@ void JSC__VM__reportExtraMemory(JSRuntime *rt, size_t size)
     vm_report_extra(rt, size);
 }
 
+/// Native memory that no object holds. As in the stock Bun it is part of `process.memoryUsage().external` until the next
+/// collection of everything.
+void JSC__VM__deprecatedReportExtraMemory(JSRuntime *rt, size_t size)
+{
+    VmRuntime *vm = vm_current_cycle(rt);
+    vm->unowned = size > SIZE_MAX - vm->unowned ? SIZE_MAX : vm->unowned + size;
+    vm_report_extra(rt, size);
+}
+
 void JSC__VM__reportExtraMemoryAllocated(JSRuntime *rt, LkValue owner, size_t size)
 {
     vm_report_extra(rt, size);
@@ -1177,13 +1188,13 @@ static size_t vm_memory_of_instances(JSRuntime *rt)
 /// since the last collection.
 size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 {
-    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
+    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
 /// `heapSize` as Bun reports it to a program: it contains the external memory. Of the buffers `vm_used` has those that the engine's allocator holds.
 size_t lk_vm_heap_size(JSRuntime *rt)
 {
-    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
+    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)

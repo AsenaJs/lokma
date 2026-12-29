@@ -12,6 +12,7 @@ unsafe extern "C" {
     safe fn JSC__VM__getAPILock(vm: &VM);
     safe fn JSC__VM__releaseAPILock(vm: &VM);
     safe fn JSC__VM__reportExtraMemory(vm: &VM, size: usize);
+    safe fn JSC__VM__deprecatedReportExtraMemory(vm: &VM, size: usize);
     safe fn JSC__VM__reportExtraMemoryAllocated(vm: &VM, owner: JSValue, size: usize);
     safe fn JSC__VM__shrinkFootprint(vm: &VM);
     safe fn JSC__VM__runGC(vm: &VM, sync: bool) -> usize;
@@ -65,7 +66,7 @@ impl VM {
     /// `Heap::deprecatedReportExtraMemory`). Forwards to [`report_extra_memory`].
     #[inline]
     pub fn deprecated_report_extra_memory(&self, size: usize) {
-        self.report_extra_memory(size);
+        JSC__VM__deprecatedReportExtraMemory(self, size)
     }
 
     /// `Heap::reportExtraMemoryAllocated`, for memory that `owner` reports each time it is marked (`estimatedSize` in
