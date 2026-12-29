@@ -2413,7 +2413,7 @@ static JSValue error_stack_overflow(JSContext *ctx)
 static JSValue error_message_of(JSContext *ctx, const BunString *message)
 {
     JSValue text = message->tag == LK_BUN_STRING_DEAD || message->tag == LK_BUN_STRING_OUT_OF_MEMORY ? JS_EXCEPTION : lk_from_bun(ctx, message);
-    if (!JS_IsException(text) && (!JS_IsString(text) || JS_VALUE_GET_STRING(text)->len <= Bun__stringSyntheticAllocationLimit))
+    if (!JS_IsException(text) && (!JS_IsString(text) || JS_VALUE_GET_STRING(text)->len <= __atomic_load_n(&Bun__stringSyntheticAllocationLimit, __ATOMIC_RELAXED)))
         return text;
     JS_FreeValue(ctx, text);
     if (JS_HasException(ctx))
