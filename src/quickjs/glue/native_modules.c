@@ -384,10 +384,10 @@ static bool native_modules_has_tag(JSObject *object, const char *tag)
 }
 
 /// The web streams are classes of JavaScript here: their objects are of the class `Object`. They and their prototypes
-/// are counted by the names that JavaScriptCore has them under, and so are the two classes of module namespaces.
+/// are counted by the names that JavaScriptCore has them under, and so are the classes of module namespaces.
 static uint32_t native_modules_type_of(JSRuntime *rt, JSObject *object)
 {
-    if (object->class_id == JS_CLASS_MODULE_NS || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
+    if (js_is_module_ns(object) || lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, (void *)object)))
         return rt->class_count + 7;
     if (object->class_id != JS_CLASS_OBJECT)
         return object->class_id;

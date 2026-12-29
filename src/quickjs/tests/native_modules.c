@@ -543,6 +543,9 @@ static void counts_the_heap(void)
     JSValue namespace = JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(record));
     CHECK(!JS_IsException(namespace) && holds("jsc.heapStats().objectTypeCounts.ModuleNamespaceObject === 1"));
     JS_FreeValue(ctx, namespace);
+    JSValue deferred = JS_NewObjectClass(ctx, JS_CLASS_DEFERRED_MODULE_NS);
+    CHECK(!JS_IsException(deferred) && holds("jsc.heapStats().objectTypeCounts.ModuleNamespaceObject === 2"));
+    JS_FreeValue(ctx, deferred);
     JS_FreeValue(ctx, record);
     JSContext *shared = lk_context_share(ctx, JS_UNDEFINED);
     CHECK(holds("(globalThis.stats = jsc.heapStats()).objectTypeCounts.GlobalObject === 1 && stats.globalObjectCount === 1"));
