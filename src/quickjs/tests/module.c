@@ -1229,6 +1229,19 @@ static void a_module_below_two_refused_requires_runs_with_an_import(void)
     CHECK(holds("log.slice(0, 4).join() === 'c,y,m,main' && log.slice(4).sort().join() === 'got,v,x'"));
 }
 
+static void notes_the_imports_of_a_module_in_the_order_of_its_requests(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './module.js'; import './b.js'");
+    file("/app/module.js", ESM, "import './a.js'; import './b.js'");
+    file("/app/a.js", ESM, "log.push('a')");
+    file("/app/b.js", ESM, "log.push('b')");
+    load("/app/main.js");
+    const char *first = strstr(imported_by, "/app/a.js</app/module.js;");
+    const char *second = strstr(imported_by, "/app/b.js</app/module.js;");
+    CHECK(first != NULL && second != NULL && first < second);
+}
+
 static void loads_a_graph(void)
 {
     reset();
@@ -3857,6 +3870,7 @@ static void a_walk_with_no_stack_left_does_not_say_no(void)
 }
 
 RUN_TESTS({ "loads a graph", loads_a_graph },
+    { "notes the imports of a module in the order of its requests", notes_the_imports_of_a_module_in_the_order_of_its_requests },
     { "a chain longer than the stack is refused", a_chain_longer_than_the_stack_is_refused },
     { "a walk with no stack left does not say no", a_walk_with_no_stack_left_does_not_say_no },
     { "an export that a program has bound is read at once", an_export_that_a_program_has_bound_is_read_at_once },
