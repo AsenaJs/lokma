@@ -2928,6 +2928,7 @@ typedef struct ModuleHeldFile {
     ModuleEntry *entry;
     JSContext *ctx;
     ModuleSource source;
+    bool is_of_plugin;
 } ModuleHeldFile;
 
 void Bun__HeldCommonJSFile__destroy(ModuleHeldFile *file)
@@ -2945,7 +2946,10 @@ void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
     module_source_free(&entry->source);
     entry->source = file->source;
     file->source = (ModuleSource){ 0 };
-    module_entry_arrive(file->ctx, module_state(file->ctx), entry);
+    if (file->is_of_plugin)
+        module_entry_arrive_late(file->ctx, entry);
+    else
+        module_entry_arrive(file->ctx, module_state(file->ctx), entry);
 }
 
 static JSValue module_parse_json(JSContext *ctx, const BunString *source)
@@ -3248,7 +3252,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
             ModuleHeldFile *file = malloc(sizeof(*file));
             if (!file)
                 abort();
-            *file = (ModuleHeldFile){ .entry = entry, .ctx = ctx, .source = source };
+            *file = (ModuleHeldFile){ .entry = entry, .ctx = ctx, .source = source, .is_of_plugin = is_of_plugin };
             entry->addresses_out++;
             Bun__holdCommonJSFile(bun_vm, file);
         } else {
@@ -3271,6 +3275,11 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
     } else {
         ModuleSource source = module_source_take(ctx, value);
         succeeded = module_entry_compile(ctx, entry, &source);
+        if (!succeeded && is_of_plugin && !is_synchronous) {
+            module_result_free(result);
+            module_entry_fail(ctx, entry);
+            return;
+        }
     }
     module_result_free(result);
     if (succeeded)
@@ -3595,7 +3604,7 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
     module_string_free(&type);
     module_string_free(&key);
     if (succeeded && !answer.is_object) {
-        module_entry_accept(ctx, state, entry, &answer.result, is_synchronous, false, true);
+        module_entry_accept(ctx, state, entry, &answer.result, is_synchronous, !is_synchronous && !is_mock, true);
         return;
     }
     bool is_live = succeeded && is_mock && lk_module_mock_is(ctx, answer.object);
