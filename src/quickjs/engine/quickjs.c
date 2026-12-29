@@ -21371,22 +21371,54 @@ static uint32_t js_next_number(const uint8_t **at)
     return number;
 }
 
-/// The next captured variable of an unread function. It gets no name.
-static no_inline JSClosureVar *js_next_variable(const uint8_t **at, JSClosureVar *cv)
+/// The variable that a new closure of the running function captures, with a count for the caller.
+static inline __attribute__((always_inline)) JSVarRef *js_capture(JSContext *ctx, const JSClosureVar *cv, const JSFunctionBytecode *outer,
+                                                                  JSVarRef **cur_var_refs, JSStackFrame *sf)
 {
-    js_next_number(at);
-    cv->var_idx = js_next_number(at);
-    js_set_variable_kind(cv, js_next_number(at));
-    return cv;
+    JSVarRef *var_ref;
+
+    switch(cv->closure_type) {
+    case JS_CLOSURE_LOCAL:
+    case JS_CLOSURE_ARG: {
+        bool is_arg = cv->closure_type == JS_CLOSURE_ARG;
+        JSVarDef *vd = &outer->vardefs[is_arg ? cv->var_idx : outer->arg_count + cv->var_idx];
+        if (unlikely(!vd->is_captured))
+            return get_var_ref(ctx, sf, cv->var_idx, is_arg);
+        var_ref = sf->var_refs[vd->var_ref_idx];
+        if (!var_ref)
+            return js_open_var_ref(ctx, sf, vd->var_ref_idx, is_arg ? &sf->arg_buf[cv->var_idx] : &sf->var_buf[cv->var_idx]);
+        /* reuse the existing variable reference if it already exists */
+        break;
+    }
+    case JS_CLOSURE_REF:
+    case JS_CLOSURE_GLOBAL_REF:
+        var_ref = cur_var_refs[cv->var_idx];
+        break;
+    default:
+        abort();
+    }
+    JS_REF_COUNT_INC(var_ref);
+    return var_ref;
 }
 
-/// Where the captured variables of an unread function begin, behind three sizes.
-static const uint8_t *js_unread_variables(const JSFunctionBytecode *b)
+/// What an unread function captures stands in its image, behind three sizes. The names there are passed over.
+static no_inline int js_capture_for_unread(JSContext *ctx, const JSFunctionBytecode *b, JSVarRef **var_refs, const JSFunctionBytecode *outer,
+                                           JSVarRef **cur_var_refs, JSStackFrame *sf)
 {
     const uint8_t *at = b->unread;
+
     for (int i = 0; i < 3; i++)
         js_next_number(&at);
-    return at;
+    for (int i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar cv;
+        js_next_number(&at);
+        cv.var_idx = js_next_number(&at);
+        js_set_variable_kind(&cv, js_next_number(&at));
+        var_refs[i] = js_capture(ctx, &cv, outer, cur_var_refs, sf);
+        if (!var_refs[i])
+            return -1;
+    }
+    return 0;
 }
 
 static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
@@ -21413,33 +21445,13 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
                 goto fail;
         }
         p->u.func.var_refs = var_refs;
-        const uint8_t *unread = unlikely(!b->closure_var) ? js_unread_variables(b) : NULL;
+        if (unlikely(!b->closure_var)) {
+            if (js_capture_for_unread(ctx, b, var_refs, outer, cur_var_refs, sf))
+                goto fail;
+            return func_obj;
+        }
         for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar seen, *cv = unlikely(unread) ? js_next_variable(&unread, &seen) : &b->closure_var[i];
-            JSVarRef *var_ref;
-            switch(cv->closure_type) {
-            case JS_CLOSURE_LOCAL:
-            case JS_CLOSURE_ARG: {
-                bool is_arg = cv->closure_type == JS_CLOSURE_ARG;
-                JSVarDef *vd = &outer->vardefs[is_arg ? cv->var_idx : outer->arg_count + cv->var_idx];
-                if (unlikely(!vd->is_captured)) {
-                    var_ref = get_var_ref(ctx, sf, cv->var_idx, is_arg);
-                } else if ((var_ref = sf->var_refs[vd->var_ref_idx])) {
-                    /* reuse the existing variable reference if it already exists */
-                    JS_REF_COUNT_INC(var_ref);
-                } else {
-                    var_ref = js_open_var_ref(ctx, sf, vd->var_ref_idx, is_arg ? &sf->arg_buf[cv->var_idx] : &sf->var_buf[cv->var_idx]);
-                }
-                break;
-            }
-            case JS_CLOSURE_REF:
-            case JS_CLOSURE_GLOBAL_REF:
-                var_ref = cur_var_refs[cv->var_idx];
-                JS_REF_COUNT_INC(var_ref);
-                break;
-            default:
-                abort();
-            }
+            JSVarRef *var_ref = js_capture(ctx, &b->closure_var[i], outer, cur_var_refs, sf);
             if (!var_ref)
                 goto fail;
             var_refs[i] = var_ref;
