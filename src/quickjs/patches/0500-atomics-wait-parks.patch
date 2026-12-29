@@ -1,0 +1,62 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -504,6 +504,8 @@ struct JSRuntime {
+ 
+     JSHostBacktraceFunc *host_backtrace;
+     JSCFunction *atomics_wait_async;
++    bool (*atomics_park)(void);
++    void (*atomics_unpark)(void);
+     bool atomics_interrupted;
+     struct JSAtomicsWaiter *atomics_waiter;
+     uint64_t atomics_wake_at;
+@@ -10300,6 +10302,12 @@ static const char *js_name_of_running(JSContext *ctx, const JSWalk *walk)
+     return walk->code->func_name ? JS_AtomToCString(ctx, walk->code->func_name) : NULL;
+ }
+ 
++void JS_SetAtomicsWaitParking(JSRuntime *rt, bool (*park)(void), void (*unpark)(void))
++{
++    rt->atomics_park = park;
++    rt->atomics_unpark = unpark;
++}
++
+ void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func)
+ {
+     rt->atomics_wait_async = func;
+@@ -72444,7 +72510,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
+         if (!waiter->linked)
+             break;
+         if (deadline == UINT64_MAX && wake_at == UINT64_MAX) {
++            bool parked = ctx->rt->atomics_park && ctx->rt->atomics_park();
+             js_cond_wait(&waiter->cond, &js_atomics_mutex);
++            if (parked)
++                ctx->rt->atomics_unpark();
+             continue;
+         }
+         now = js__hrtime_ns();
+@@ -72457,7 +72526,13 @@ static JSValue js_atomics_wait(JSContext *ctx,
+             ctx->rt->atomics_interrupted = true;
+             continue;
+         }
+-        js_cond_timedwait(&waiter->cond, &js_atomics_mutex, (deadline < wake_at ? deadline : wake_at) - now);
++        bool parked = ctx->rt->atomics_park && ctx->rt->atomics_park();
++        uint64_t until = deadline < wake_at ? deadline : wake_at;
++        now = js__hrtime_ns();
++        if (now < until)
++            js_cond_timedwait(&waiter->cond, &js_atomics_mutex, until - now);
++        if (parked)
++            ctx->rt->atomics_unpark();
+     }
+     ctx->rt->atomics_waiter = NULL;
+     if (waiter->linked)
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1347,6 +1347,9 @@ typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,
+                                  int col_num, bool skip_first_level);
+ JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
+ JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
++/// `park` is asked right before a thread blocks in Atomics.wait. Where it returns true, `unpark` follows the block.
++/// Between the two the thread allocates and frees nothing.
++JS_EXTERN void JS_SetAtomicsWaitParking(JSRuntime *rt, bool (*park)(void), void (*unpark)(void));
+ /* if can_block is true, Atomics.wait() can be used */
+ JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
+ /// Any thread. The `Atomics.wait` that blocks `rt`, or else the next one, calls the interrupt handler, and throws if the

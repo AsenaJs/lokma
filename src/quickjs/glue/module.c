@@ -58,6 +58,8 @@ enum {
     MODULE_LOADER_NONE = 254,
 };
 
+enum { MODULE_STACK_TO_FAIL_A_LOAD = 32 * 1024 };
+
 typedef struct ModuleResolvedSource {
     BunString source_code;
     BunString source_url;
@@ -372,6 +374,7 @@ typedef struct ModuleState {
     int old_meta_count;
     int old_meta_size;
     JSValue values[MODULE_VALUE_COUNT];
+    int advances;
 } ModuleState;
 
 /// The text of a file as `bun test --isolate` has transpiled it, for the realms after the one that loaded it first.
@@ -4080,22 +4083,32 @@ static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entr
 /// is the module that the factory mocks.
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
-    if (!entry->definition || module_is_synthetic(entry->definition)
-        || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_unfinished_cycle(entry->definition))
-        || !module_seen_add(ctx, seen, entry->definition))
+    const ModuleEntry **waiting = NULL;
+    int count = 0, size = 0;
+    bool waits = false;
+    if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1))
         return false;
-    for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
-        const ModuleEntry *dependency = entry->dependencies[i];
-        if (!dependency)
+    waiting[count++] = entry;
+    while (count && !waits) {
+        entry = waiting[--count];
+        if (!entry->definition || module_is_synthetic(entry->definition)
+            || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_unfinished_cycle(entry->definition))
+            || !module_seen_add(ctx, seen, entry->definition))
             continue;
-        bool is_of_a_factory = (dependency->status == MODULE_FETCHING && !dependency->definition)
-            || (dependency->definition && module_is_ahead_of_factory(dependency->definition));
-        if (is_of_a_factory && module_is_asked_by_its_factory(ctx, dependency->key))
-            return true;
-        if (module_entry_waits_for_caller(ctx, dependency, seen))
-            return true;
+        if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + entry->definition->req_module_entries_count))
+            break;
+        for (int i = 0; i < entry->definition->req_module_entries_count && !waits; i++) {
+            const ModuleEntry *dependency = entry->dependencies[i];
+            if (!dependency)
+                continue;
+            bool is_of_a_factory = (dependency->status == MODULE_FETCHING && !dependency->definition)
+                || (dependency->definition && module_is_ahead_of_factory(dependency->definition));
+            waits = is_of_a_factory && module_is_asked_by_its_factory(ctx, dependency->key);
+            waiting[count++] = dependency;
+        }
     }
-    return false;
+    js_free(ctx, waiting);
+    return waits;
 }
 
 /// The module that whoever runs now gets for `entry`. A factory that asks for one that waits for it gets a second one,
@@ -4517,8 +4530,15 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
 
 static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
+    if (state->advances && js_check_stack_overflow(ctx->rt, MODULE_STACK_TO_FAIL_A_LOAD)) {
+        JS_ThrowStackOverflow(ctx);
+        module_load_fail(ctx, load);
+        return;
+    }
+    state->advances++;
     if (JS_IsUndefined(load->context)) {
         module_load_take_steps(ctx, state, load);
+        state->advances--;
         return;
     }
     JSValue previous = JS_GetAsyncContext(ctx->rt);
@@ -4527,6 +4547,7 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
     module_load_take_steps(ctx, state, load);
     module_load_release(ctx->rt, load);
     JS_SetAsyncContext(ctx->rt, previous);
+    state->advances--;
 }
 
 /// Whether the module has a default export that its own code knows by `name`. A module read from bytecode keeps the name
@@ -4631,20 +4652,30 @@ static ModuleEntry *module_entry_of_definition(ModuleState *state, const JSModul
 /// `export *`. NULL if there is none.
 static ModuleEntry *module_left_out_by(JSContext *ctx, ModuleState *state, JSModuleDef *from, JSAtom name, ModuleSeen *seen)
 {
-    if (!module_seen_add(ctx, seen, from))
+    JSModuleDef **waiting = NULL;
+    int count = 0, size = 0;
+    ModuleEntry *found = NULL;
+    if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1))
         return NULL;
-    ModuleEntry *entry = module_entry_of_definition(state, from);
-    if (entry && entry->is_mock)
-        return entry;
-    if (name == JS_ATOM_default || find_export_entry(ctx, from, name))
-        return NULL;
-    for (int i = 0; i < from->star_export_entries_count; i++) {
-        JSModuleDef *next = from->req_module_entries[from->star_export_entries[i].req_module_idx].module;
-        ModuleEntry *found = module_left_out_by(ctx, state, next, name, seen);
-        if (found)
-            return found;
+    waiting[count++] = from;
+    while (count && !found) {
+        from = waiting[--count];
+        if (!module_seen_add(ctx, seen, from))
+            continue;
+        ModuleEntry *entry = module_entry_of_definition(state, from);
+        if (entry && entry->is_mock) {
+            found = entry;
+            continue;
+        }
+        if (name == JS_ATOM_default || find_export_entry(ctx, from, name))
+            continue;
+        if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + from->star_export_entries_count))
+            break;
+        for (int i = from->star_export_entries_count - 1; i >= 0; i--)
+            waiting[count++] = from->req_module_entries[from->star_export_entries[i].req_module_idx].module;
     }
-    return NULL;
+    js_free(ctx, waiting);
+    return found;
 }
 
 /// The variable that stands for `name` in a module of its own, `holder`, which is made if there is none. No `export *`
@@ -4754,6 +4785,10 @@ static bool module_detour(JSContext *ctx, ModuleState *state, ModuleDetours *det
 /// ambiguous here too. False with an exception.
 static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition, ModuleSeen *seen)
 {
+    if (js_check_native_recursion(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return false;
+    }
     if (definition->init_func || definition->status != JS_MODULE_STATUS_UNLINKED)
         return true;
     if (!module_seen_add(ctx, seen, definition))
@@ -7051,25 +7086,32 @@ void lk_module_restore_loaded(JSContext *ctx)
 
 static bool module_definition_re_exports(JSContext *ctx, ModuleState *state, const JSModuleDef *definition, JSAtom key, ModuleSeen *seen)
 {
-    if (!module_seen_add(ctx, seen, definition))
-        return false;
-    if (module_is_live(definition)) {
-        JSValue mock = lk_module_live_mock(ctx, definition->module_ns);
-        JSValue exports = lk_module_mock_exports(ctx, mock);
-        const ModuleEntry *source = JS_IsObject(exports) ? module_entry_of_namespace(state, exports) : NULL;
-        JS_FreeValue(ctx, exports);
-        JS_FreeValue(ctx, mock);
-        return source && module_definition_re_exports(ctx, state, source->definition, key, seen);
-    }
-    int stars = definition->star_export_entries_count;
-    for (int i = 0; i < stars + definition->export_entries_count; i++) {
-        if (i >= stars && definition->export_entries[i - stars].export_type != JS_EXPORT_TYPE_INDIRECT)
+    module_seen_add(ctx, seen, definition);
+    for (int at = 0; at < seen->count; at++) {
+        definition = seen->definitions[at];
+        if (module_is_live(definition)) {
+            JSValue mock = lk_module_live_mock(ctx, definition->module_ns);
+            JSValue exports = lk_module_mock_exports(ctx, mock);
+            const ModuleEntry *source = JS_IsObject(exports) ? module_entry_of_namespace(state, exports) : NULL;
+            JS_FreeValue(ctx, exports);
+            JS_FreeValue(ctx, mock);
+            if (source)
+                module_seen_add(ctx, seen, source->definition);
             continue;
-        int request = i < stars ? definition->star_export_entries[i].req_module_idx : definition->export_entries[i - stars].u.req_module_idx;
-        const JSModuleDef *from = definition->req_module_entries[request].module;
-        const ModuleEntry *source = from ? module_entry_of_definition(state, from) : NULL;
-        if (source && (source->key == key || module_definition_re_exports(ctx, state, from, key, seen)))
-            return true;
+        }
+        int stars = definition->star_export_entries_count;
+        for (int i = 0; i < stars + definition->export_entries_count; i++) {
+            if (i >= stars && definition->export_entries[i - stars].export_type != JS_EXPORT_TYPE_INDIRECT)
+                continue;
+            int request = i < stars ? definition->star_export_entries[i].req_module_idx : definition->export_entries[i - stars].u.req_module_idx;
+            const JSModuleDef *from = definition->req_module_entries[request].module;
+            const ModuleEntry *source = from ? module_entry_of_definition(state, from) : NULL;
+            if (!source)
+                continue;
+            if (source->key == key)
+                return true;
+            module_seen_add(ctx, seen, from);
+        }
     }
     return false;
 }

@@ -230,6 +230,28 @@ static bool is_thrown(const char *source)
     return true;
 }
 
+static int parks, unparks;
+
+bool mi_on_thread_idle_start(void)
+{
+    parks++;
+    return true;
+}
+
+void mi_on_thread_idle_end(void)
+{
+    unparks++;
+}
+
+static void a_wait_that_blocks_parks_the_thread(void)
+{
+    JS_SetCanBlock(rt, true);
+    parks = unparks = 0;
+    CHECK(holds("Atomics.wait(a, 0, 1) === 'not-equal'") && !parks);
+    CHECK(holds("Atomics.wait(a, 0, 0, 0) === 'timed-out'") && !parks);
+    CHECK(holds("Atomics.wait(a, 0, 0, 5) === 'timed-out'") && parks > 0 && parks == unparks);
+}
+
 static void an_interrupt_ends_a_wait(void)
 {
     static const char *const waits[] = {
@@ -349,6 +371,7 @@ RUN_TESTS(
     { "a timeout settles", a_timeout_settles },
     { "a long timeout takes more than one timer", a_long_timeout_takes_more_than_one_timer },
     { "another thread notifies", another_thread_notifies },
+    { "a wait that blocks parks the thread", a_wait_that_blocks_parks_the_thread },
     { "an interrupt ends a wait", an_interrupt_ends_a_wait },
     { "only the interrupted one of several leaves", only_the_interrupted_one_of_several_leaves },
     { "nothing runs when script is over", nothing_runs_when_script_is_over },

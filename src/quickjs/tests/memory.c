@@ -1,5 +1,9 @@
 #include "harness.h"
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -263,6 +267,25 @@ static void the_room_of_start_pages_counts_the_open_one(void)
     JS_FreeRuntime(other);
 }
 
+static void a_second_free_of_a_start_block_stops_the_process(void)
+{
+    JSRuntime *other = JS_NewRuntime();
+    fflush(NULL);
+    pid_t child = fork();
+    if (!child) {
+        close(2);
+        void *block = js_malloc_rt(other, 40);
+        js_free_rt(other, block);
+        js_flush_block_caches(other);
+        js_free_rt(other, block);
+        js_flush_block_caches(other);
+        _exit(0);
+    }
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    JS_FreeRuntime(other);
+}
+
 static void layouts_have_no_room_until_one_is_written_down(void)
 {
     static const char source[] = "var rows = []; for (var i = 0; i < 50; i++) { var o = {}; o.a = i; o.b = i; o.c = i; rows.push(o); }";
@@ -378,6 +401,7 @@ RUN_TESTS(
     { "a runtime starts in pages for all sizes", a_runtime_starts_in_pages_for_all_sizes },
     { "start pages that are empty go back", start_pages_that_are_empty_go_back },
     { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
+    { "a second free of a start block stops the process", a_second_free_of_a_start_block_stops_the_process },
     { "layouts have no room until one is written down", layouts_have_no_room_until_one_is_written_down },
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },

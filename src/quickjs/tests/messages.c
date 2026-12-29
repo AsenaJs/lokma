@@ -44,6 +44,8 @@ static const struct { const char *source, *said; } stripped[] = {
     { "let o = {}; o['x y'].b", "undefined is not an object (evaluating 'o['x y'].b')" },
     { "let o = {}, k = 'a'; o[k][0]", "undefined is not an object (evaluating 'o[k][0]')" },
     { "let o = {}; o.a(...[1])", "o.a is not a function. (In 'o.a(...)', 'o.a' is undefined)" },
+    { "let o = {}, chunk = 1; o.a(chunk)", "o.a is not a function. (In 'o.a(chunk)', 'o.a' is undefined)" },
+    { "let o = {}, x = 1; o.a(x, null, true)", "o.a is not a function. (In 'o.a(x, null, true)', 'o.a' is undefined)" },
     { "let o = {}; new o.a(1)", "undefined is not a constructor (evaluating 'new o.a(...)')" },
     { "let o = {}; new o.a(...[1])", "undefined is not a constructor (evaluating 'new o.a(...)')" },
     { "let o = { f() {} }; o.f().g", "undefined is not an object (evaluating 'o.f().g')" },
