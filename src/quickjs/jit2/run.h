@@ -81,7 +81,8 @@ typedef struct J2Exit {
     /// The operation of the listing: its number, and what it is.
     uint32_t word;
     uint8_t op;
-    /// The place that was asked, plus one, and where the object is whose shape was compared. If the place was only empty the code goes on behind the guard.
+    /// The place that was asked, plus one, and where the object is whose shape was compared: in a register or spilled, or J2_ASKED_CONSTANT minus its number among the constants of the
+    /// code, or J2_NOT_ASKED. If the place was only empty the code goes on behind the guard.
     uint16_t place;
     int16_t asked;
     uint32_t behind;
@@ -90,6 +91,7 @@ typedef struct J2Exit {
     uint32_t noted;
 } J2Exit;
 enum { J2_BEFORE, J2_THROWS };
+enum { J2_NOT_ASKED = -1, J2_ASKED_CONSTANT = -2 };
 #define J2_IS_BEHIND UINT32_MAX
 
 typedef struct J2Code {
@@ -972,14 +974,15 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
     if (exit->place && !code->places[exit->place - 1].shape && !code->places[exit->place - 1].function && !code->is_dead) {
         J2Place *place = &code->places[exit->place - 1];
         JSContext *ctx = base->b->realm;
-        JSObject *p = place->kind == J2_GLOBALS ? JS_VALUE_GET_OBJ(ctx->global_obj) : place->kind == J2_VARIABLES ? JS_VALUE_GET_OBJ(ctx->global_var_obj) : exit->asked < 0 ? JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]) : (JSObject *)(uintptr_t)J2_VALUE_AT(exit->asked);
+        JSObject *p = place->kind == J2_GLOBALS ? JS_VALUE_GET_OBJ(ctx->global_obj) : place->kind == J2_VARIABLES ? JS_VALUE_GET_OBJ(ctx->global_var_obj)
+            : exit->asked >= 0 ? (JSObject *)(uintptr_t)J2_VALUE_AT(exit->asked) : exit->asked <= J2_ASKED_CONSTANT ? (JSObject *)(uintptr_t)code->constants[J2_ASKED_CONSTANT - exit->asked] : NULL;
         rt->j2->realm = ctx;
         const JSShape *born = place->kind != J2_OBJECT ? NULL : j2_is_kept(ctx, place->was) ? place->was : base->ics[place->offset].way.shape;
         if (born && j2_is_same_shape(place, born) && t2_may_count(rt, born)) {
             JS_REF_COUNT_INC(born);
             place->shape = (JSShape *)born;
         }
-        if (place->kind == J2_OBJECT ? place->shape != NULL : j2_fill(rt, place, p)) {
+        if (place->kind == J2_OBJECT ? place->shape != NULL : p && j2_fill(rt, place, p)) {
             registers[B2_GOES_ON] = (uintptr_t)code->entry + exit->behind;
             return (B2Pair){ 0 };
         }

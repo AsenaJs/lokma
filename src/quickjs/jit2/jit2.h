@@ -2,18 +2,24 @@
 ///
 /// back.h, registers.h, write.h and the writer of the processor, x64.h or arm64.h, turn simple operations into machine code and know nothing of
 /// JavaScript. build.h makes these operations out of a listing. run.h has what the code calls and what calls it, names.h the same for texts that grow and for the names of an object.
+///
+/// The parts that compile are built for size: they run once for each compile. run.h and names.h run all the time and are built like the rest of the engine.
 #if J2_IS_BUILT
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 #include "back.h"
 #if defined(__aarch64__) || defined(B2_SIMULATES)
 #include "arm64.h"
 #else
 #include "x64.h"
 #endif
+#pragma clang attribute pop
 #include "run.h"
 #include "names.h"
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 #include "build.h"
 #include "operations.h"
 #include "compile.h"
+#pragma clang attribute pop
 #else
 static void j2_forget_names(JSRuntime *rt) {}
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes) {}

@@ -1984,7 +1984,8 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 
 /// LOKMA_JIT is the number of calls before a function is translated: 0 for never, 1 at its first call, `all` as soon as it is
 /// there. Without it the build decides (`T2_IS_ON`). LOKMA_JIT_LOG names a file that gets one line for each translated function.
-/// LOKMA_INLINE is the number of runs before a function gets a second listing, 0 for never. Read once for all threads.
+/// LOKMA_INLINE is the number of runs before a function gets a second listing, 0 for never. LOKMA_JIT2 is the number of runs with notes before the second compiler
+/// takes a function, 0 for never, 1 for the usual number; without it the build decides (`J2_IS_ON`). Read once for all threads.
 static void t2_read_switches_once(void)
 {
     t2_check_flags();

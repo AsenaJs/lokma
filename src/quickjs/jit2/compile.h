@@ -1,13 +1,5 @@
 /// From a listing to code in the memory of the runtime.
 
-static void *j2_grow_block(void *opaque, void *block, size_t size)
-{
-    if (size)
-        return js_realloc_rt(opaque, block, size);
-    js_free_rt(opaque, block);
-    return NULL;
-}
-
 #ifdef J2_SHOWS
 /// For whoever looks for a mistake: the listing, and the operations that it became.
 static void j2_show(const J2 *j)
@@ -376,6 +368,8 @@ static void j2_prologue(J2 *j)
 /// One pass over the listing.
 static void j2_pass(J2 *j)
 {
+    while (j->pool_count > j->lasting)
+        j2_give_back(j, j->pool[j->pool_count - 1]);
     b2_reset(&j->b);
     j->place_count = j->step_count = 0;
     j->again = false;
@@ -502,9 +496,12 @@ static J2Code *j2_install(J2 *j)
         assert(from->count <= UINT16_MAX && (uintptr_t)from->place <= UINT16_MAX);
         *exit = (J2Exit){ .first = used, .count = from->count, .what = from->what, .at = from->what == J2_THROWS ? from->aux : j->native_at[from->aux], .word = from->what == J2_THROWS ? 0 : from->aux,
             .op = from->what == J2_THROWS ? 0 : j->t->words[from->aux * T2_WORDS], .place = (uintptr_t)from->place, .behind = from->behind, .note = from->note, .noted = from->noted };
-        exit->asked = -1;
+        const uint32_t constant = from->asked & ~B2_CONSTANT;
+        exit->asked = J2_NOT_ASKED;
         if (from->place && !b2_is_constant(from->asked))
             exit->asked = b->place[from->asked];
+        else if (from->place && constant < INT16_MAX)
+            exit->asked = J2_ASKED_CONSTANT - (int)constant;
         for (uint32_t k = 0; k < from->count; k++) {
             const B2Line *line = &b->lines[from->first + k];
             J2Line *to = &code->lines[used++];
@@ -583,6 +580,19 @@ static void j2_share_steps(J2 *j)
     }
 }
 
+/// A compile that was a lot of work counts as several tries, up to eight, so that all of them together do not stop the program for long. For the function itself one more is left:
+/// the last one takes the safe way wherever an earlier one has had to leave, and stays.
+static void j2_count_tries(J2Past *past, bool is_round, uint64_t work)
+{
+    const int more = (int)(work / (J2_MOST_WORK / 8));
+    if (is_round)
+        past->round_tries = min_int(past->round_tries + more, UINT8_MAX);
+    else if (past->tries + more >= J2_MOST_TRIES)
+        past->tries = max_int(past->tries, J2_MOST_TRIES - 1);
+    else
+        past->tries += more;
+}
+
 /// Compiles a listing from its beginning, or from the loop whose jump back ends at `round` in the bytecode. NULL if it cannot be done.
 static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
 {
@@ -594,6 +604,7 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     J2Code *made = NULL;
     uint64_t began = unlikely(j2_log) ? js__hrtime_ns() : 0;
     int passes = 0;
+    uint64_t work = 0;
 
     if (!j)
         return NULL;
@@ -608,11 +619,11 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
 #endif
     j2_take_steps(code);
     t->wants_depths = true;
+    j->rt = rt;
     j->b.grow = j2_grow_block;
-    j->b.opaque = rt;
+    j->b.opaque = j;
     if (!t2_list(t) || t->word_count != code->word_count || t->ic_count != code->ic_count || t->note_count != code->note_count || t->met_count != code->met_count)
         goto done;
-    j->rt = rt;
     j->ctx = ctx;
     j->function = b;
     j->t = t;
@@ -624,6 +635,11 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     j->first_stack = b->arg_count + b->var_count;
     j->count = j->first_stack + b->stack_size + T2_ROOM + 1;
     assert(j->count <= J2_MOST_VALUES && j->word_count <= J2_MOST_WORDS);
+    work = (uint64_t)j->count * j->word_count;
+    if (work > J2_MOST_WORK) {
+        j->is_too_large = true;
+        goto done;
+    }
     j->b.frame_bytes = J2_FRAME_SIZE(b);
     j->frame_at = -(int)(B2_KEPT_BYTES + j->b.frame_bytes);
     j->now = j2_take(j, sizeof(J2State) + j->count * sizeof(J2Val));
@@ -653,9 +669,11 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     if (!j2_put_in_order(j))
         goto done;
     j->is_framed = round || b->var_ref_count || j2_calls_out(j);
+    j->lasting = j->pool_count;
     do {
         j2_pass(j);
-    } while (j->again && !j->b.failed && ++passes < J2_MOST_PASSES);
+    } while (j->again && !j->b.failed && ++passes < J2_MOST_PASSES && work * (passes + 1) <= J2_MOST_WORK);
+    j->is_too_large |= j->again && work * (passes + 1) > J2_MOST_WORK;
     if (!j->again && !j->b.failed)
         made = j2_install(j);
 #ifdef J2_SHOWS
@@ -673,6 +691,12 @@ done:
         char name[128];
         fprintf(j2_log, "%s\t%s\t%d\t%u\t%u\t%u\t%d\t%u\t%llx\n", made ? round ? "round" : "code" : "refused", JS_AtomGetStrRT(rt, name, sizeof(name), b->func_name), b->line_num, t->word_count / T2_WORDS, code->native_size, made ? made->code_size : 0, passes + 1, (uint32_t)(js__hrtime_ns() - began), made ? (unsigned long long)(uintptr_t)made->entry : 0ull);
         fflush(j2_log);
+    }
+    if (j->is_too_large) {
+        code->past->is_given_up = true;
+        code->past->round_tries = UINT8_MAX;
+    } else {
+        j2_count_tries(code->past, round != NULL, work * (passes + 1));
     }
     b2_free(&j->b);
     for (uint32_t i = 0; i < j->pool_count; i++)
