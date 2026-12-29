@@ -4058,12 +4058,18 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
     JS_FreeValue(ctx, old_val);
 }
 
-/// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
-static inline void js_tell_change(JSRuntime *rt, JSObject *p)
+/// Something happens that a handler for interrupts must not do. js_ask_host looks at it behind the answer, with assertions only.
+static inline void js_note_change(JSRuntime *rt)
 {
 #ifndef NDEBUG
     rt->host_has_changed = true;
 #endif
+}
+
+/// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
+static inline void js_tell_change(JSRuntime *rt, JSObject *p)
+{
+    js_note_change(rt);
     if (unlikely(p->shape->is_watched))
         t2_tell(rt, p);
 }
@@ -9593,6 +9599,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
     struct list_head *el, *el1, *first, set, younger;
     JSGCObjectHeader *p;
 
+    js_note_change(rt);
     init_list_head(&set);
     init_list_head(&younger);
     init_list_head(&rt->tmp_obj_list);
@@ -9653,9 +9660,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
 
 void JS_RunGC(JSRuntime *rt)
 {
-#ifndef NDEBUG
-    rt->host_has_changed = true;
-#endif
+    js_note_change(rt);
     rt->forgotten = 0;
     rt->forgets = true;
     js_drop_kept_shapes(rt);
@@ -13653,6 +13658,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
     int desc_flags;
     int ret;
 
+    js_note_change(ctx->rt);
     switch(JS_VALUE_GET_TAG(this_obj)) {
     case JS_TAG_NULL:
         if (JS_IsObject(obj)) {
@@ -13954,6 +13960,7 @@ static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst ke
 int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
                         JSValue prop, JSValue val, int flags)
 {
+    js_note_change(ctx->rt);
     if (likely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT &&
                JS_VALUE_GET_TAG(prop) == JS_TAG_INT)) {
         JSObject *p;
@@ -14413,6 +14420,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
     JSProperty *pr;
     int mask, res;
 
+    js_note_change(ctx->rt);
     if (JS_VALUE_GET_TAG(this_obj) != JS_TAG_OBJECT) {
         JS_ThrowTypeErrorNotAnObject(ctx);
         return -1;
@@ -69411,6 +69419,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
 
     if (!abuf || abuf->detached)
         return;
+    js_note_change(ctx->rt);
     if (abuf->realloc_func) {
         abuf->realloc_func(ctx->rt, abuf->opaque, abuf->data, 0);
         // don't free it again in the finalizer

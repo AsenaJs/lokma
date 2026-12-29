@@ -808,10 +808,12 @@ static void a_module_is_linked_in_a_watched_run(void)
         static const char text[] = "export let v = 1; export function f() { return v; } export default class { x = f(); } let s = 0; for (let i = 0; i < 9; i++) s += f() + new (class { y = f(); })().y; globalThis.linked = s; await null; s++;";
         JSValue module = JS_Eval(ctx, text, sizeof(text) - 1, "linked", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
         CHECK(!JS_IsException(module));
-        JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
-        CHECK(holds("linked === 18"));
+        JSValue done = JS_EvalFunction(ctx, module);
+        for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+        CHECK(!JS_HasException(ctx) && JS_PromiseState(ctx, done) == JS_PROMISE_FULFILLED);
+        JS_FreeValue(ctx, done);
+        CHECK(holds("linked === 18 && delete globalThis.linked"));
     }
-    js("delete globalThis.linked");
     t2_runs_before = runs;
     t2_runs_watched = watched;
 }
