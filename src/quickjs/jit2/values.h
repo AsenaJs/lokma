@@ -12,7 +12,7 @@ enum { J2_FREE, J2_OWNED, J2_HEAP, J2_LOCAL, J2_FOREVER, J2_LENT };
 /// Where a value can be read again: nowhere, in its place of the frame, at `base` + `at`, which holds for J2_HERE only until something is written.
 enum { J2_NO_HOME, J2_IN_FRAME, J2_IN_ARGS, J2_HERE };
 
-/// What is known of a value is compared as a whole at the end of a turn (j2_comes_back). So these two have no holes, and `none` stands where one would be.
+/// What is known of a value is compared as a whole at the end of a turn (j2_is_as, j2_keeps_facts). So these two have no holes, and `none` stands where one would be.
 #pragma clang diagnostic push
 #pragma clang diagnostic error "-Wpadded"
 typedef struct J2Val {
