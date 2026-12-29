@@ -11,7 +11,7 @@ With `--minify` as well the short names that a minifier gives are tried: none of
 
 A build that fails and a program that does not end are wrong in every case.
 
-One folder for each part of the table of conditions, `A/` to `E/`, and `F/` with what the second reading of bodies, streams, TLS and `fetch` has tried. In it the programs, as small as they are, and `cases.tsv` with one line for each case, separated by tabs:
+One folder for each part of the table of conditions, `A/` to `E/`, `F/` with what the second reading of bodies, streams, TLS and `fetch` has tried, and `G/` with what came later: `WebAssembly`, `fork()`, the environment, and what only happens when something fails. In it the programs, as small as they are, and `cases.tsv` with one line for each case, separated by tabs:
 
 | Column | Content |
 |---|---|

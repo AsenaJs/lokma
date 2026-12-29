@@ -1,0 +1,15 @@
+name	program	driver	line	expected	finding
+wasm-from-bytes	g01.js	-	78	same	-
+wasm-from-a-stream	g02.js	-	78	same	-
+wasm-module-to-a-worker	g03.js	-	78	same	-
+wasm-by-a-made-name	g04.js	-	78	same	-
+file-handle-that-is-forgotten	g05.js	-	-	same	-
+language-of-the-environment	g06.js	g06-driver.js	-	same	-
+limits-of-the-engine	g07.js	-	-	same	-
+errors-in-errors	g08.js	-	-	same	-
+connections-that-break	g09.js	-	-	same	-
+zone-by-a-made-name	g10.js	-	-	same	-
+values-that-die	g11.js	-	-	same	-
+fork-of-itself	g12.js	-	-	same	-
+code-in-node-vm	g13.js	-	-	same	-
+broken-data	g14.js	-	-	same	-
