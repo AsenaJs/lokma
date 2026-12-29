@@ -267,6 +267,11 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     ];
     let options = &mut ctx.bundler_options;
     options.trim.keep = names_to_keep(args, options.compile);
+    options.trim.only_named_modules = args.flag(b"--only-named-modules");
+    if options.trim.only_named_modules && !options.trim.sealed {
+        Output::err_generic("--only-named-modules requires --sealed", ());
+        Global::exit(1);
+    }
     let flags = Flags {
         compiles: options.compile,
         keeps_all: args.flag(b"--no-trim"),
@@ -578,7 +583,11 @@ impl Sealed {
     ) -> Sealed {
         let kept = read_names_to_keep(trim);
         let sealed = if trim.sealed {
-            Sealed::Promised(read_program(output_files, format, &kept, Reader::Plain))
+            let reader = match trim.only_named_modules {
+                true => Reader::ByName,
+                false => Reader::Plain,
+            };
+            Sealed::Promised(read_program(output_files, format, &kept, reader))
         } else if trim.seals_if_proven {
             prove(output_files, format, &kept, flags, exec_argv)
         } else {
@@ -729,6 +738,9 @@ fn push_unread(line: &mut String, program: &SealedProgram) {
     if !program.unread().is_empty() {
         line.push_str("; kept because of an access that could not be read: ");
         line.push_str(&program.unread().join(", "));
+        if program.loads_by_computed_name() {
+            line.push_str(". If that name is never one of the runtime's own modules, --only-named-modules leaves out those that the program does not name");
+        }
     }
 }
 
@@ -998,7 +1010,10 @@ unsafe extern "C" fn note_use(
             (!reading.goes_by_name).then_some(ProgramUse::AnyModule),
             Some(Seen::AnyModule),
         ),
-        4 => (None, Some(Seen::AnyImport)),
+        4 => (
+            (!reading.goes_by_name).then_some(ProgramUse::AnyImport),
+            Some(Seen::AnyImport),
+        ),
         5 => (Some(ProgramUse::Text(name)), None),
         10 => (None, None),
         7 => (Some(ProgramUse::Call(name)), Some(Seen::Call(name))),
