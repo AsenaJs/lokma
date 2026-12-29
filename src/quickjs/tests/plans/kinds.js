@@ -1,9 +1,7 @@
-/**
- * The mechanical list: every form that an evaluator could know, with one value of every kind of the language. Each function learns with one kind and is then asked
- * with all the others, so nobody has to think of the case. Who adds a form to the evaluator adds it here.
- *
- * `../plans.c` gives `print`, `part` and `parts`: this run takes one of so many parts of the list.
- */
+/// The mechanical list: every form that an evaluator could know, with one value of every kind of the language. Each function learns with one kind and is then asked
+/// with all the others, so nobody has to think of the case. Who adds a form to the evaluator adds it here.
+///
+/// `../plans.c` gives `print`, `part` and `parts`: this run takes one of so many parts of the list.
 const KINDS = ["undefined", "null", "true", "false", "0", "7", "-0", "1.5", "NaN", "Infinity", "4294967296", "''", "'ab'", "'5'", "10n", "Symbol.iterator", "{}", "{ a: 1, b: 'x' }", "{ 1: 1, b: 2 }", "[]", "[1, 'b', 3]", "[1, , 3]", "[[1], [2, 3]]", "[NaN, 0]",
   "Object.freeze([1, 2])", "new (class L extends Array {})(1, 2)", "function () { return 1; }", "() => 1", "class { constructor() { this.q = 1; } }", "(function () {}).bind(null)", "new Proxy({ a: 1 }, {})", "new Proxy(function () {}, {})", "new Proxy([7, 8], {})", "new Date(0)", "/a/g", "new Map([[1, 2]])", "new Set([1, 2])",
   "new Uint8Array(3)", "(function () { return arguments; })(1, 2)", "new Number(3)", "new String('ab')", "new Boolean(false)", "Object.create(null)", "Object.create({ a: 5 })", "Object.defineProperty({}, 'a', { get: () => 9 })", "Array", "Object", "Math.max", "new Error('e')", "(function* () { yield 1; })()", "'left' + String(Math.max(1, 2))", "other.eval('[1, 2]')", "other.eval('(function () {})')"];
@@ -58,10 +56,13 @@ for (const [form, count] of FORMS)
       } catch {
         continue;
       }
-      const y = fresh[b](other);
-      for (let k = 0; k < 3; k++) ask(f, fresh[a](other), y);
+      const x = fresh[a](other), y = fresh[b](other);
+      const learn = () => { for (let i = 0; i < 3; i++) ask(f, fresh[a](other), y); };
       const seen = [];
-      for (let c = 0; c < KINDS.length; c++) seen.push(ask(f, fresh[c](other), y));
-      seen.push(ask(f, fresh[a](other), y));
+      learn();
+      for (const make of fresh) seen.push(ask(f, make(other), y));
+      learn();
+      if (count === 2) for (const make of fresh) seen.push(ask(f, x, make(other)));
+      seen.push(ask(f, x, y));
       print(`${form}\t${KINDS[a]}\t${KINDS[b]}`, seen);
     }

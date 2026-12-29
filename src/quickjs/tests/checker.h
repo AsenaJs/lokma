@@ -10,7 +10,8 @@
 /// Each read is sorted by its address and not by the way that led there. The function runs in the interpreter, because nobody reports what machine
 /// code reads, and nothing is collected meanwhile. Whoever includes this file says in `flags` how the compiler has to report.
 ///
-/// It does not see that a value was asked too loosely: whoever has read whether a number is 0 has read the number.
+/// Where memory was read by both, nobody sees that they have made something else of it. So what the function gives back is compared with the answer as well, and an exception
+/// is no answer. It still does not see that a value was asked too loosely as long as both give the same: whoever has read whether a number is 0 has read the number.
 #include <elf.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -36,11 +37,14 @@ typedef struct CheckerArea {
     CheckerWhat what;
 } CheckerArea;
 
-/// Eight bytes: which of them the comparison has read, and which the function has read before it wrote them itself, or written.
+/// Eight bytes: which of them the comparison has read, and which the function has written, or read before it wrote them itself. Each place that reads them is kept, because one
+/// may read a flag that no answer rests on and the next one another flag beside it.
+enum { CHECKER_READERS = 6 };
 typedef struct CheckerSeen {
     uintptr_t at;
-    void *reader, *writer;
-    uint8_t compared, reads, writes;
+    void *readers[CHECKER_READERS], *writer;
+    uint8_t reader_count, bits[CHECKER_READERS];
+    uint8_t compared, writes;
 } CheckerSeen;
 
 typedef struct CheckerFunction {
@@ -94,9 +98,15 @@ CHECKER_QUIET static void checker_note(uintptr_t at, size_t size, bool writes, v
                 if (!seen->writes)
                     seen->writer = pc;
                 seen->writes |= bits;
-            } else if (bits & ~seen->writes & ~seen->compared & ~seen->reads) {
-                seen->reader = pc;
-                seen->reads |= bits & ~seen->writes;
+            } else {
+                int k = 0;
+                while (k < seen->reader_count && seen->readers[k] != pc)
+                    k++;
+                if (k == seen->reader_count && k < CHECKER_READERS - 1)
+                    seen->reader_count++;
+                k = k < CHECKER_READERS ? k : CHECKER_READERS - 1;
+                seen->readers[k] = pc;
+                seen->bits[k] |= bits & ~seen->writes;
             }
         }
         at += count;
@@ -206,9 +216,11 @@ static void checker_value(JSValueConst v, CheckerWhat what)
     int tag = JS_VALUE_GET_TAG(v);
 
     if (tag == JS_TAG_STRING || tag == JS_TAG_SYMBOL) {
-        const JSString *p = JS_VALUE_GET_STRING(v);
+        JSString *p = JS_VALUE_GET_STRING(v);
         checker_area(p, sizeof(*p), p, CHECKER_FIXED);
-        checker_area(p + 1, (((size_t)p->len + 1) << p->is_wide_char), p, tag == JS_TAG_SYMBOL ? CHECKER_FIXED : what);
+        if (p->kind != JS_STRING_KIND_NORMAL)
+            checker_area(p + 1, sizeof(JSStringSlice), p, CHECKER_FIXED);
+        checker_area(strv(p), ((size_t)p->len + !p->is_wide_char) << p->is_wide_char, p, tag == JS_TAG_SYMBOL ? CHECKER_FIXED : what);
     } else if (tag == JS_TAG_STRING_ROPE) {
         checker_area(JS_VALUE_GET_PTR(v), sizeof(JSStringRope), NULL, what);
         checker_value(JS_VALUE_GET_STRING_ROPE(v)->left, what);
@@ -254,8 +266,8 @@ static void checker_bytecode(const JSFunctionBytecode *b)
 
 static int checker_compare(const void *a, const void *b)
 {
-    uintptr_t x = ((const CheckerArea *)a)->from, y = ((const CheckerArea *)b)->from;
-    return x < y ? -1 : x > y;
+    const CheckerArea *x = a, *y = b;
+    return x->from != y->from ? (x->from < y->from ? -1 : 1) : (x->what == CHECKER_TEXT) - (y->what == CHECKER_TEXT);
 }
 
 /// Writes down everything that is there, and forgets what the last check has seen.
@@ -302,7 +314,7 @@ static void checker_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
     qsort(checker_areas, checker_area_count, sizeof(CheckerArea), checker_compare);
 }
 
-/// The area that an address lies in. One text can stand there several times, and as that of an argument it counts as one.
+/// The area that an address lies in. One text can stand there several times, and as that of an argument it counts as one: it is the last of them (checker_compare()).
 static const CheckerArea *checker_find(uintptr_t at)
 {
     const CheckerArea *found = NULL;
@@ -418,7 +430,8 @@ static const char *checker_name_of(uintptr_t at)
 /// its names itself, whether it can be called, and whether it is the one that looks like nothing.
 static bool checker_asks_kind(const CheckerArea *a, size_t off, uintptr_t pc)
 {
-    static const void *const asking[] = { JS_CallInternal, JS_Call, JS_IsFunction, JS_HasProperty, JS_GetPrototype, JS_GetPropertyInternal, JS_ToBoolFree, js_is_array };
+    static const void *const asking[] = { JS_CallInternal, JS_Call, JS_IsFunction, JS_HasProperty, JS_GetPrototype, JS_GetPropertyInternal, JS_GetOwnPropertyInternal2, JS_ToBoolFree, JS_IsHTMLDDA, js_is_array,
+        js_object_hasOwnProperty, js_operator_typeof };
     uintptr_t function = checker_function_of(pc);
 
     for (size_t i = 0; a->what == CHECKER_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, class_id) && i < countof(asking); i++)
@@ -478,9 +491,10 @@ static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
     JS_AtomGetStrRT(ctx->rt, name, sizeof(name), b->func_name);
     for (int i = 0; i < checker_used_count; i++) {
         const CheckerSeen *seen = &checker_seen[checker_used[i]];
-        for (int writes = 0; writes < 2; writes++) {
-            int bits = writes ? seen->writes : seen->reads & ~seen->compared;
-            void *pc = writes ? seen->writer : seen->reader;
+        for (int reader = 0; reader <= seen->reader_count; reader++) {
+            const bool writes = reader == seen->reader_count;
+            int bits = writes ? seen->writes : seen->bits[reader] & ~seen->compared;
+            void *pc = writes ? seen->writer : seen->readers[reader];
             if (!bits)
                 continue;
             uintptr_t at = seen->at + __builtin_ctz(bits);
@@ -506,8 +520,20 @@ static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
     }
 }
 
-/// Runs `compares`, which asks whether an answer holds as a program does, and then the function. Says how many findings there were.
-static CHECKER_QUIET int checker_run(JSContext *ctx, JSObject *f, JSValueConst this_obj, int argc, const JSValue *argv, bool (*compares)(const void *answer, int argc, const JSValue *argv), const void *answer)
+/// Two texts that say the same are one, as for a script.
+static bool checker_is_same(JSContext *ctx, JSValueConst a, JSValueConst b)
+{
+    if (!JS_IsString(a) || !JS_IsString(b))
+        return js_same_value(ctx, a, b);
+    JSValue x = JS_ToString(ctx, a), y = JS_ToString(ctx, b);
+    bool is_same = !js_string_compare(JS_VALUE_GET_STRING(x), JS_VALUE_GET_STRING(y));
+    JS_FreeValue(ctx, x);
+    JS_FreeValue(ctx, y);
+    return is_same;
+}
+
+/// Runs `compares`, which asks whether an answer holds as a program does, and then the function, which has to give `given`. Says how many findings there were.
+static CHECKER_QUIET int checker_run(JSContext *ctx, JSObject *f, JSValueConst this_obj, int argc, const JSValue *argv, bool (*compares)(const void *answer, int argc, const JSValue *argv), const void *answer, JSValueConst given)
 {
     JSRuntime *rt = ctx->rt;
     size_t threshold = rt->malloc_gc_threshold;
@@ -529,6 +555,12 @@ static CHECKER_QUIET int checker_run(JSContext *ctx, JSObject *f, JSValueConst t
     checker_judge(ctx, f->u.func.function_bytecode);
     if (!holds)
         checker_report("an answer that was just made does not hold");
+    if (JS_IsException(real)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        checker_report("an answer where the function throws");
+    } else if (!checker_is_same(ctx, real, given)) {
+        checker_report("an answer that is not that of the function");
+    }
     JS_FreeValue(ctx, real);
     return checker_found - before;
 }
