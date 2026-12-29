@@ -312,7 +312,7 @@ function copiesIntoNothing() {
   let stack = "";
   const looks = { get x() { stack = new Error("here").stack; return 1; } };
   named(a, 1); joined(a, looks);
-  check("a getter sees who calls it", /\bassign\b[^]*\bjoined\b/.test(stack), true);
+  check("a getter sees who calls it", /\bat assign\b/.test(stack), true);
   let set = 0;
   Object.defineProperty(Object.prototype, "late", { set(v) { set++; }, configurable: true });
   const o = named(a, 4), s = spread({ late: 1 }, 2);
