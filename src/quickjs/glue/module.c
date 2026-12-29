@@ -1149,6 +1149,8 @@ static bool module_exports_has(const ModuleExports *exports, JSAtom name)
     return false;
 }
 
+static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom name);
+
 static bool module_entry_synthesize(JSContext *ctx, ModuleEntry *entry, const ModuleExports *exports, JSValueConst lazy_object)
 {
     JSModuleDef *definition = js_new_module_def(ctx, JS_DupAtom(ctx, entry->key));
@@ -1163,6 +1165,7 @@ static bool module_entry_synthesize(JSContext *ctx, ModuleEntry *entry, const Mo
         }
     }
     entry->is_lazy = JS_IsObject(lazy_object);
+    definition->read_export = entry->is_lazy ? module_namespace_read : NULL;
     JSValue kept = js_create_array(ctx, exports->count, vc(exports->values));
     if (entry->is_lazy && !JS_IsException(kept) && JS_DefinePropertyValueUint32(ctx, kept, exports->count, js_dup(lazy_object), JS_PROP_C_W_E) < 0) {
         JS_FreeValue(ctx, kept);
@@ -1300,7 +1303,8 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
     return succeeded;
 }
 
-static int module_fill_export(JSContext *ctx, ModuleEntry *entry, int index)
+/// Reads an export that nobody has read into its variable. -1 with what the read threw, and the variable is left as it was.
+static int module_read_export(JSContext *ctx, ModuleEntry *entry, int index)
 {
     JSExportEntry *exported = &entry->definition->export_entries[index];
     JSVarRef *variable = exported->u.local.var_ref;
@@ -1308,12 +1312,20 @@ static int module_fill_export(JSContext *ctx, ModuleEntry *entry, int index)
         return 0;
     JSValueConst source = entry->definition->private_value;
     JSValue value = entry->is_lazy ? JS_GetProperty(ctx, source, exported->export_name) : JS_GetPropertyUint32(ctx, source, index);
-    if (JS_IsException(value)) {
-        if (!module_swallow(ctx))
-            return -1;
-        value = JS_UNDEFINED;
-    }
+    if (JS_IsException(value))
+        return -1;
     set_value(ctx, variable->pvalue, value);
+    return 0;
+}
+
+/// As `module_read_export`, but an export that cannot be read is `undefined`.
+static int module_fill_export(JSContext *ctx, ModuleEntry *entry, int index)
+{
+    if (module_read_export(ctx, entry, index) >= 0)
+        return 0;
+    if (!module_swallow(ctx))
+        return -1;
+    set_value(ctx, entry->definition->export_entries[index].u.local.var_ref->pvalue, JS_UNDEFINED);
     return 0;
 }
 
@@ -1339,16 +1351,42 @@ static ModuleEntry *module_entry_of_namespace(ModuleState *state, JSValueConst n
     return NULL;
 }
 
-/// Runs when a script first asks a namespace for an export of a lazy module: ties the property to the variable of the
-/// export again, and reads the export.
+static ModuleEntry *module_entry_of_definition(ModuleState *state, const JSModuleDef *definition);
+
+static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom name);
+
+/// Makes the property of a namespace one that reads the export again, because this read of it failed. Returns -1.
+static int module_leave_unread(JSContext *ctx, JSValueConst namespace, JSAtom name)
+{
+    JSObject *object = JS_VALUE_GET_OBJ(namespace);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, name);
+    if (!shape || js_shape_prepare_update(ctx, object, &shape) < 0)
+        return -1;
+    property = &object->prop[shape - get_shape_prop(object->shape)];
+    JS_FreeValue(ctx, property->u.value);
+    shape->flags |= JS_PROP_AUTOINIT;
+    object->shape->has_other_kinds = 1;
+    property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
+    property->u.init.opaque = (void *)module_namespace_read;
+    return -1;
+}
+
+/// Runs when a script first asks a namespace for an export of a lazy module, the namespace of that module or of one that
+/// exports it again: ties the property to the variable of the export, and reads the export.
 static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom name)
 {
-    ModuleEntry *entry = module_entry_of_namespace(module_state(ctx), namespace);
-    int index = 0;
-    while (entry && index < entry->definition->export_entries_count && entry->definition->export_entries[index].export_name != name)
-        index++;
-    if (!entry || index == entry->definition->export_entries_count)
+    ModuleState *state = module_state(ctx);
+    ModuleEntry *entry = module_entry_of_namespace(state, namespace);
+    JSModuleDef *holder;
+    JSExportEntry *exported;
+    if (!entry || js_resolve_export(ctx, &holder, &exported, entry->definition, name) != JS_RESOLVE_RES_FOUND
+        || exported->export_type != JS_EXPORT_TYPE_LOCAL)
         return 0;
+    ModuleEntry *source = module_entry_of_definition(state, holder);
+    int index = exported - holder->export_entries;
+    if (source && module_read_export(ctx, source, index) < 0)
+        return module_leave_unread(ctx, namespace, name);
     JSObject *object = JS_VALUE_GET_OBJ(namespace);
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, object, name);
@@ -1356,58 +1394,24 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
         return -1;
     shape->flags |= JS_PROP_VARREF;
     object->shape->has_other_kinds = 1;
-    property->u.var_ref = entry->definition->export_entries[index].u.local.var_ref;
+    property->u.var_ref = exported->u.local.var_ref;
     JS_REF_COUNT_INC(property->u.var_ref);
-    return module_fill_export(ctx, entry, index);
+    return 0;
 }
 
-/// The namespace of a lazy module, whose exports are not read before somebody asks for them: `import * as process from
-/// 'node:process'` does not open `stdin`.
-static JSValue module_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
-{
-    bool is_new = JS_IsUndefined(entry->definition->module_ns);
-    JSValue namespace = JS_GetModuleNamespace(ctx, entry->definition);
-    if (JS_IsException(namespace) || !is_new)
-        return namespace;
-    JSObject *object = JS_VALUE_GET_OBJ(namespace);
-    if (js_shape_prepare_update(ctx, object, NULL) < 0) {
-        JS_FreeValue(ctx, namespace);
-        return JS_EXCEPTION;
-    }
-    for (int i = 0; i < entry->definition->export_entries_count; i++) {
-        JSExportEntry *exported = &entry->definition->export_entries[i];
-        if (!JS_IsUninitialized(*exported->u.local.var_ref->pvalue))
-            continue;
-        JSProperty *property;
-        JSShapeProperty *shape = find_own_property(&property, object, exported->export_name);
-        JSVarRef *variable = property->u.var_ref;
-        shape->flags = (shape->flags & ~JS_PROP_TMASK) | JS_PROP_AUTOINIT;
-        object->shape->has_other_kinds = 1;
-        property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
-        property->u.init.opaque = (void *)module_namespace_read;
-        free_var_ref(ctx->rt, variable);
-    }
-    return namespace;
-}
-
-static int module_make_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
-{
-    JSValue namespace = module_lazy_namespace(ctx, entry);
-    JS_FreeValue(ctx, namespace);
-    return JS_IsException(namespace) ? -1 : 0;
-}
-
+/// Reads the export that an import of `name` from `entry` is bound to, if it is one of a lazy module that nobody has read.
+/// `import *` reads none: the engine makes the namespace with the unread ones left open.
 static int module_fill_named(JSContext *ctx, ModuleEntry *entry, JSAtom name)
 {
-    if (!entry->is_lazy)
-        return 0;
+    JSModuleDef *holder;
+    JSExportEntry *exported;
     if (name == JS_ATOM__star_)
-        return module_make_lazy_namespace(ctx, entry);
-    JSModuleDef *definition = entry->definition;
-    for (int i = 0; i < definition->export_entries_count; i++)
-        if (definition->export_entries[i].export_name == name)
-            return module_fill_export(ctx, entry, i);
-    return 0;
+        return 0;
+    if (js_resolve_export(ctx, &holder, &exported, entry->definition, name) != JS_RESOLVE_RES_FOUND
+        || !holder->read_export || exported->export_type != JS_EXPORT_TYPE_LOCAL)
+        return 0;
+    ModuleEntry *source = module_entry_of_definition(module_state(ctx), holder);
+    return source ? module_read_export(ctx, source, exported - holder->export_entries) : 0;
 }
 
 /// Puts the captured exports of a lazy module into their variables. Its array has them, `JS_UNINITIALIZED` for one that
@@ -1440,17 +1444,6 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
     for (int i = 0; i < definition->import_entries_count; i++) {
         JSImportEntry *import = &definition->import_entries[i];
         if (module_fill_named(ctx, entry->dependencies[import->req_module_idx], import->import_name) < 0)
-            return -1;
-    }
-    for (int i = 0; i < definition->export_entries_count; i++) {
-        JSExportEntry *exported = &definition->export_entries[i];
-        if (exported->export_type == JS_EXPORT_TYPE_INDIRECT
-            && module_fill_named(ctx, entry->dependencies[exported->u.req_module_idx], exported->local_name) < 0)
-            return -1;
-    }
-    for (int i = 0; i < definition->star_export_entries_count; i++) {
-        ModuleEntry *dependency = entry->dependencies[definition->star_export_entries[i].req_module_idx];
-        if (dependency->is_lazy && module_fill_all(ctx, dependency) < 0)
             return -1;
     }
     return 0;
@@ -5021,8 +5014,6 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     for (int i = 0; load && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_fill_requested(ctx, load->visited[i]) >= 0;
-    if (load && succeeded && load->root->is_lazy)
-        succeeded = module_make_lazy_namespace(ctx, load->root) >= 0;
     ModuleDetours detours = { 0 };
     JSModuleDef **holders = load && succeeded && isBunTest ? js_mallocz(ctx, sizeof(*holders) * (load->visited_count + 1)) : NULL;
     succeeded = succeeded && (!load || !isBunTest || holders);
@@ -5284,7 +5275,7 @@ static JSValue module_load_start(JSContext *ctx, ModuleState *state, ModuleEntry
 
 static JSValue module_namespace(JSContext *ctx, ModuleEntry *entry)
 {
-    return entry->is_lazy ? module_lazy_namespace(ctx, entry) : JS_GetModuleNamespace(ctx, entry->definition);
+    return JS_GetModuleNamespace(ctx, entry->definition);
 }
 
 LkValue lk_module_namespace_of(JSContext *ctx, JSValueConst key)

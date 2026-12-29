@@ -1,0 +1,51 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1465,6 +1465,7 @@
+     JSValue deferred_ns;
+     JSValue func_obj; /* only used for JS modules */
+     JSModuleInitFunc *init_func; /* only used for C modules */
++    JSHostAutoInitFunc *read_export;
+     bool has_tla; /* true if func_obj contains await */
+     bool has_import_meta;
+     bool resolved;
+@@ -37075,6 +37076,7 @@
+     EXPORTED_NAME_AMBIGUOUS,
+     EXPORTED_NAME_NORMAL,
+     EXPORTED_NAME_NS,
++    EXPORTED_NAME_UNREAD,
+ } ExportedNameEntryEnum;
+ 
+ typedef struct ExportedNameEntry {
+@@ -37083,7 +37085,7 @@
+     union {
+         JSExportEntry *me; /* using when the list is built */
+         JSVarRef *var_ref; /* EXPORTED_NAME_NORMAL */
+-        JSModuleDef *module; /* for EXPORTED_NAME_NS */
++        JSModuleDef *module; /* for EXPORTED_NAME_NS and EXPORTED_NAME_UNREAD */
+     } u;
+ } ExportedNameEntry;
+ 
+@@ -37269,6 +37271,10 @@
+                 en->export_type = EXPORTED_NAME_NORMAL;
+                 // NULL slot means cyclic re-export of an import
+                 en->u.var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
++                if (res_m->read_export && en->u.var_ref && JS_IsUninitialized(*en->u.var_ref->pvalue)) {
++                    en->export_type = EXPORTED_NAME_UNREAD;
++                    en->u.module = res_m;
++                }
+             }
+         }
+     }
+@@ -37297,6 +37303,12 @@
+                 pr->u.var_ref = var_ref;
+             }
+             break;
++        case EXPORTED_NAME_UNREAD:
++            if (JS_DefineAutoInitProperty(ctx, obj, en->export_name, JS_AUTOINIT_ID_HOST,
++                                          (void *)en->u.module->read_export,
++                                          JS_PROP_ENUMERABLE | JS_PROP_WRITABLE) < 0)
++                goto fail;
++            break;
+         case EXPORTED_NAME_NS:
+             /* the exported namespace must be created on demand */
+             if (JS_DefineAutoInitProperty(ctx, obj,

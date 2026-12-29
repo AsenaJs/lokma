@@ -1465,6 +1465,7 @@ struct JSModuleDef {
     JSValue deferred_ns;
     JSValue func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
+    JSHostAutoInitFunc *read_export;
     bool has_tla; /* true if func_obj contains await */
     bool has_import_meta;
     bool resolved;
@@ -12366,14 +12367,18 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
                 }
             }
             js_free(ctx, tab_exotic);
+            if (sym_keys_count) {
+                uint32_t first_symbol = num_keys_count + str_keys_count;
+                for (uint32_t at = first_symbol; at < atom_count; at++) {
+                    JSPropertyEnum key = tab_atom[at];
+                    if (JS_AtomGetKind(ctx, key.atom) != JS_ATOM_KIND_STRING)
+                        continue;
+                    memmove(&tab_atom[first_symbol + 1], &tab_atom[first_symbol],
+                            (at - first_symbol) * sizeof(tab_atom[0]));
+                    tab_atom[first_symbol++] = key;
+                }
+            }
         }
-    }
-
-    if (p->class_id == JS_CLASS_DEFERRED_MODULE_NS && sym_keys_count) {
-        JSPropertyEnum tag = tab_atom[str_index];
-        memmove(&tab_atom[str_index], &tab_atom[str_index + 1],
-                exotic_keys_count * sizeof(tab_atom[0]));
-        tab_atom[atom_count - 1] = tag;
     }
 
     assert(num_index == num_keys_count);
@@ -37075,6 +37080,7 @@ typedef enum {
     EXPORTED_NAME_AMBIGUOUS,
     EXPORTED_NAME_NORMAL,
     EXPORTED_NAME_NS,
+    EXPORTED_NAME_UNREAD,
 } ExportedNameEntryEnum;
 
 typedef struct ExportedNameEntry {
@@ -37083,7 +37089,7 @@ typedef struct ExportedNameEntry {
     union {
         JSExportEntry *me; /* using when the list is built */
         JSVarRef *var_ref; /* EXPORTED_NAME_NORMAL */
-        JSModuleDef *module; /* for EXPORTED_NAME_NS */
+        JSModuleDef *module; /* for EXPORTED_NAME_NS and EXPORTED_NAME_UNREAD */
     } u;
 } ExportedNameEntry;
 
@@ -37269,6 +37275,10 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 en->export_type = EXPORTED_NAME_NORMAL;
                 // NULL slot means cyclic re-export of an import
                 en->u.var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
+                if (res_m->read_export && en->u.var_ref && JS_IsUninitialized(*en->u.var_ref->pvalue)) {
+                    en->export_type = EXPORTED_NAME_UNREAD;
+                    en->u.module = res_m;
+                }
             }
         }
     }
@@ -37296,6 +37306,12 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 JS_REF_COUNT_INC(var_ref);
                 pr->u.var_ref = var_ref;
             }
+            break;
+        case EXPORTED_NAME_UNREAD:
+            if (JS_DefineAutoInitProperty(ctx, obj, en->export_name, JS_AUTOINIT_ID_HOST,
+                                          (void *)en->u.module->read_export,
+                                          JS_PROP_ENUMERABLE | JS_PROP_WRITABLE) < 0)
+                goto fail;
             break;
         case EXPORTED_NAME_NS:
             /* the exported namespace must be created on demand */

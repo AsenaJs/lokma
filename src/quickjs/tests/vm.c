@@ -1211,6 +1211,7 @@ static void console_is_an_object(void)
     CHECK(holds("console._stdout === 'the stdout' && console._stderr === undefined && console.write() === 'written'"));
     CHECK(holds("console.Console() && console.Console === console.Console && console[Symbol.asyncIterator].name === 'asyncIterator'"));
     CHECK(holds("console.log.name === 'log' && console.log.length === 0 && Reflect.ownKeys(console).slice(-2).every(key => typeof key === 'symbol')"));
+    CHECK(holds("console[Symbol('own')] = 1, (keys => keys.findIndex(key => typeof key === 'symbol') === keys.filter(key => typeof key === 'string').length)(Reflect.ownKeys(console))"));
 }
 
 static void custom_inspect_functions(void)
