@@ -99,6 +99,10 @@ unit() {
   : > "$out/$name-$mode.done"
 }
 
+if [ "${JIT2:-}" = only ] && [ "$(uname -sm)" != "Linux x86_64" ]; then
+  echo "FAIL  JIT2=only: the second compiler is only there on Linux x86_64"
+  exit 1
+fi
 modes=${quick:+fast}
 modes=${modes:-asan stress}
 translating=
@@ -106,6 +110,7 @@ case $(uname -sm) in
   "Linux x86_64" | "Linux aarch64" | "Darwin arm64" | MINGW*" x86_64" | MSYS*" x86_64")
     if clang -dM -E -x c /dev/null | awk '$2 == "__clang_major__" { major = $3 } $2 == "__apple_build_version__" { apple = 1 } END { exit major != 23 || apple }'; then
       translating=${quick:+fast_jit}
+      [ "$(uname -sm)" = "Linux x86_64" ] || JIT2=
       translating=${translating:-asan_jit${JIT2:+ asan_jit2}}
       modes="$modes $translating"
       [ "${JIT2:-}" != only ] || { translating=asan_jit2 && modes=asan_jit2; }
@@ -141,7 +146,7 @@ for name in "$@"; do
     only=$translating
     case $(uname -s) in
       Linux | Darwin)
-        if [ -n "$translating" ] && [ -z "$quick" ]; then
+        if [ -n "$translating" ] && [ -z "$quick" ] && [ "${JIT2:-}" != only ]; then
           prepare tsan_jit
           only="$translating tsan_jit"
         fi

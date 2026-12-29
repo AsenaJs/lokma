@@ -130,9 +130,10 @@ for (let number = first; number < first + count; number++) {
   const { source, hots, plan } = program(number), seen = [], see = value => { if (seen.length < 20000) seen.push(show(value)); return value; };
   if (SHOW) console.log(source);
   const world = new Function("see", "collect", "other", source)(see, collect, other);
-  const calm = n => { for (let i = 0; i < n; i++) for (const f of world.HOT) world.run(f, i % 9, i % 3 ? undefined : i % 4); };
+  const calm = n => { for (let i = 0; i < n; i++) for (let k = 0; k < hots; k++) world.run(world.HOT[k], i % 9, i % 3 ? undefined : i % 4); };
   world.restore(); world.reset(); calm(9);
-  plan.forEach(([f, when, times], which) => {
+  plan.forEach((step, which) => {
+    const f = step[0], when = step[1], times = step[2];
     if (SHOW) console.log("strike", which, String(world.strikes[which]), when, times, seen.length);
     const points = world.points(world.HOT[f], 3);
     for (let k = 0; k < times; k++) { world.arm(which, Math.floor(when * points) + k); world.run(world.HOT[f], 3 + k, k ? 2 : undefined); }
@@ -141,7 +142,7 @@ for (let number = first; number < first + count; number++) {
   });
   if (host && number % 4 === 0) {
     const before = seen.length; world.restore(); world.reset();
-    for (let k = 1; k < 4; k++) { host.stop(k, () => { for (let i = 0; i < 1e5; i++) for (const f of world.HOT) world.run(f, i % 9); }); world.restore(); world.reset(); }
+    for (let k = 1; k < 4; k++) { host.stop(k, () => { for (let i = 0; i < 1e5; i++) for (let h = 0; h < hots; h++) world.run(world.HOT[h], i % 9); }); world.restore(); world.reset(); }
     seen.length = before; calm(6); world.look();
   }
   world.restore();
