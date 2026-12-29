@@ -448,6 +448,20 @@ static void finds_the_realm(void)
     lk_context_destroy(other);
 }
 
+#ifdef FORCE_GC_AT_MALLOC
+#define PROXIES "3000"
+#else
+#define PROXIES "100000"
+#endif
+
+static void finds_the_realm_behind_any_number_of_proxies(void)
+{
+    size_t limit = rt->stack_size;
+    JS_SetMaxStackSize(rt, 256 << 10);
+    CHECK(JSC__JSObject__realmMayBeNull(js("{ let f = Math.max; for (let i = 0; i < " PROXIES "; i++) f = new Proxy(f, {}); f; }")) == ctx);
+    JS_SetMaxStackSize(rt, limit);
+}
+
 static void keeps_values_in_slots(void)
 {
     size_t mark = lk_scope_open(runtime);
@@ -662,6 +676,7 @@ RUN_TESTS({ "creates arrays", creates_arrays },
     { "creates arrays of bytes", creates_arrays_of_bytes },
     { "collects buffer spans", collects_buffer_spans },
     { "finds the realm", finds_the_realm },
+    { "finds the realm behind any number of proxies", finds_the_realm_behind_any_number_of_proxies },
     { "keeps values in slots", keeps_values_in_slots },
     { "works with a map", works_with_a_map },
     { "asks for a key and counts a set", asks_for_a_key_and_counts_a_set },

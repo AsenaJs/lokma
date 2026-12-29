@@ -1,0 +1,53 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -26935,6 +26943,41 @@ static bool js_put_operand(JSOperandReader *r, int at, int depth)
+     }
+ }
+ 
++/// The arguments of a call whose text is not there, if each is a name or a short constant, else `(...)`.
++static void js_put_call_arguments(JSOperandReader *r, int at, int count)
++{
++    size_t size = r->out->size;
++    int i, pos, slot;
++
++    dbuf_putc(r->out, '(');
++    for (i = 0; i < count; i++) {
++        int depth = count - 1 - i;
++        pos = js_find_operand(r, at, depth, &slot);
++        if (pos < 0)
++            goto fail;
++        switch (r->b->byte_code_buf[r->pc[pos]]) {
++        case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
++        case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: case OP_get_loc0_loc1:
++        case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
++        case OP_get_var_ref: case OP_get_var_ref_check:
++        case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3:
++        case OP_get_var: case OP_undefined: case OP_null: case OP_push_true: case OP_push_false:
++            break;
++        default:
++            goto fail;
++        }
++        if (i)
++            dbuf_putstr(r->out, ", ");
++        if (!js_put_operand(r, at, depth))
++            goto fail;
++    }
++    dbuf_putc(r->out, ')');
++    return;
++ fail:
++    r->out->size = size;
++    dbuf_putstr(r->out, "(...)");
++}
++
+ /// Writes the expression of a site: its text, or what the instructions tell when the function has none.
+ static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
+                              DynBuf *out)
+@@ -26966,7 +27009,7 @@ static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
+             (site->op == OP_call_method || site->op == OP_tail_call_method);
+         if (!js_put_operand(&reader, at, count))
+             break;
+-        dbuf_putstr(out, count ? "(...)" : "()");
++        js_put_call_arguments(&reader, at, count);
+         return true;
+     case OP_call_constructor:
+         count = js_op_pop_count(pc) - 2;
