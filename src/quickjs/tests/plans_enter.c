@@ -18,7 +18,7 @@ static JSPlans *plan_that_gives(const char *held, uint32_t probation)
         p_open_plans(rt, b);
     b->plans->is_given_up = false;
     b->plan_calls = 0;
-    p_let_go(rt, b->plans, false);
+    p_let_go(rt, b->plans);
     PPlan *made = p_new_plan(rt, 1, 4, &value, 1, NULL, 0, lines, countof(lines), NULL, 0);
     made->on_probation = p_probation = probation;
     b->plans->first = made;
@@ -114,6 +114,26 @@ static void moved_surroundings_mean_probation(void)
     CHECK(plans->is_given_up);
 }
 
+/// A call that the plan has no answer for must not use up the doubt: the next answer has to be compared all the same.
+static void a_miss_does_not_end_the_doubt(void)
+{
+    js("globalThis.f = function (x) { return x; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    static const PLine only_numbers[] = { { P_KIND, P_NUMBER, 2, 0, 0 }, { P_LET, 0, 0, 0, 3 }, { P_GIVE, 0, 3, 0, 0 } };
+    JSValue five = js_int32(5);
+    p_let_go(rt, plans);
+    plans->first = p_new_plan(rt, 1, 4, &five, 1, NULL, 0, only_numbers, countof(only_numbers), NULL, 0);
+    plans->count = 1;
+    CHECK(holds("f(5) === 5"));
+    CHECK(p_counts.compared == 0);
+    p_probation = 1;
+    js("Array.prototype.moved = 1; delete Array.prototype.moved; undefined");
+    CHECK(holds("f('text') === 'text'"));
+    CHECK(p_counts.compared == 0);
+    CHECK(holds("f(6) === 6"));
+    CHECK(p_counts.compared == 1 && plans->is_given_up);
+}
+
 /// Later one answer in P_EACH is compared again.
 static void old_plans_are_asked_again(void)
 {
@@ -150,5 +170,5 @@ static void a_coverage_sees_every_call(void)
 }
 
 RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "other calls get the function", other_calls_get_the_function },
-    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "old plans are asked again", old_plans_are_asked_again }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
+    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
     { "a coverage sees every call", a_coverage_sees_every_call })

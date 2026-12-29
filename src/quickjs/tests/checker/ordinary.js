@@ -3,7 +3,7 @@ const is = (value, type) => {
   if (!value || typeof value !== "object") return false;
   if (value instanceof type) return true;
   if (!Object.prototype.hasOwnProperty.call(type, kind)) throw new Error("no kind");
-  let cls = Object.getPrototypeOf(value).constructor;
+  let cls = Object.getPrototypeOf(value)?.constructor;
   while (cls) {
     if (kind in cls && cls[kind] === type[kind]) return true;
     cls = Object.getPrototypeOf(cls);
