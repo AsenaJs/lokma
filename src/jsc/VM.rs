@@ -63,7 +63,7 @@ impl VM {
     }
 
     /// Alias for the "deprecated" GC accounting hook (the underlying C++ is
-    /// `Heap::deprecatedReportExtraMemory`): memory that no object holds.
+    /// `Heap::deprecatedReportExtraMemory`). Forwards to [`report_extra_memory`].
     #[inline]
     pub fn deprecated_report_extra_memory(&self, size: usize) {
         JSC__VM__deprecatedReportExtraMemory(self, size)
