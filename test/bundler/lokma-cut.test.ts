@@ -91,6 +91,32 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
     expect(named.exitCode).toBe(0);
   });
 
+  test("data loads from disk, code is refused aloud, and only a file that is missing is not found", async () => {
+    const files = {
+      "app.ts": `
+        const load = (name: string) => {
+          try {
+            return require(process.cwd() + "/" + name).a;
+          } catch (error: any) {
+            return error.code;
+          }
+        };
+        console.log(["one.json", "two.toml", "three.yaml", "four.json5", "code.js", "none.toml", "none.js"].map(load).join());
+      `,
+      "one.json": `{"a":1}`,
+      "two.toml": `a = 2`,
+      "three.yaml": `a: 3`,
+      "four.json5": `{a:4}`,
+      "code.js": `exports.a = 5`,
+    };
+    for (const flags of [[], ["--no-cut"]]) {
+      const { stdout, stderr } = await buildFilesAndRun(files, ...flags);
+      expect(stdout).toBe("1,2,3,4,ERR_FEATURE_REMOVED,MODULE_NOT_FOUND,MODULE_NOT_FOUND\n");
+      expect(stderr).toContain("code.js': it isn't in this executable");
+      expect(stderr).not.toContain("none");
+    }
+  });
+
   test("a name that is only looked for keeps no module", async () => {
     const { build, stdout } = await buildAndRun(`
       const find = (name: string) => {
@@ -124,7 +150,7 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
     `;
     const { build, stdout } = await buildAndRun(source);
     expect(build.stderr).toContain("the program loads a module by a computed name at app.ts:3");
-    expect(build.stderr).toContain("--keep=build:transpiler");
+    expect(build.stderr).toContain("but no code: for that, build with --keep=build:transpiler");
     expect(stdout).toBe("ran\n");
     const kept = await buildAndRun(source, "--keep=build:transpiler");
     expect(kept.build.stderr).not.toContain("--keep=build:transpiler");

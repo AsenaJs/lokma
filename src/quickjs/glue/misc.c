@@ -519,6 +519,21 @@ static bool misc_starts_with(const LkStringView *view, const char *ascii)
     return true;
 }
 
+/// Whether there is something at this path, with or without a query behind it.
+static bool misc_file_is_there(const char *path)
+{
+    if (!access(path, F_OK))
+        return true;
+    const char *query = strchr(path, '?');
+    char *shorter = query ? strndup(path, query - path) : NULL;
+    bool is_there = shorter && !access(shorter, F_OK);
+    free(shorter);
+    return is_there;
+}
+
+/// The error for a module that this executable does not load. A program takes the codes `MODULE_NOT_FOUND` and
+/// `ERR_MODULE_NOT_FOUND` for "there is no such file" and goes on without it. So a file that is there, and code in a URL, has
+/// another code if a build without its parser refuses it, and a line on stderr.
 LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const BunString *specifier)
 {
     JSValue name = lk_from_bun(ctx, specifier);
@@ -541,7 +556,21 @@ LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to bun compile as another entry point, or build with --aot-allow-code-from-disk.",
         "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.",
     };
-    return misc_error_about(ctx, code, "Cannot load '", name, misc_advice[Lokma__whatCodeFromDiskNeeds() & 3]);
+    int needs = Lokma__whatCodeFromDiskNeeds() & 3;
+    const char *file = needs == 1 ? JS_ToCString(ctx, name) : NULL;
+    bool is_refused = file && (!is_path || misc_file_is_there(file));
+    JS_FreeCString(ctx, file);
+    if (!is_refused)
+        return misc_error_about(ctx, code, "Cannot load '", name, misc_advice[needs]);
+    JSValue text = JS_ConcatString3(ctx, "Cannot load '", name, misc_advice[needs]);
+    const char *message = JS_IsException(text) ? NULL : JS_ToCString(ctx, text);
+    JS_FreeValue(ctx, text);
+    if (!message)
+        return LK_EMPTY;
+    lk_error_say_refused_file(message);
+    JSValue error = lk_error_with_code(ctx, "ERR_FEATURE_REMOVED", message);
+    JS_FreeCString(ctx, message);
+    return JS_IsException(error) ? LK_EMPTY : lk_own(ctx, error);
 }
 
 static void misc_write_error(const void *text, size_t length)

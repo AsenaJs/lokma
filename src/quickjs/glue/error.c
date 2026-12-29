@@ -996,36 +996,25 @@ static int error_can_say(void)
     return stream.revents & (POLLERR | POLLHUP | POLLNVAL) ? -1 : (stream.revents & POLLOUT) != 0;
 }
 
-/// Writes the sentence about a missing part in `message` to stderr, once for each part in the whole process, Workers included.
-/// The part is what `--keep` takes for it, or its name. A line that finds no room is tried again with the next error about it.
-/// An error that the program has made around ours has other text in front, up to a colon, which is not written. The colon of
-/// `s3: URLs` belongs to the name of a part.
-static void error_say_missing_part(const char *message)
+/// Writes a line to stderr, once for each `name` in the whole process, Workers included, and no more than `most` of its kind.
+/// One that finds no room is tried again with the next error about it.
+static void error_say_once(const char *name, size_t name_length, const char *text, int length, int most)
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static uint64_t *said;
     static size_t count, size;
-    const char *sentence = strstr(message, " left out of this executable");
-    if (!sentence)
-        return;
-    const char *start = message;
-    for (const char *at = message; at < sentence; at++)
-        if (*at == '\n' || (at[0] == ':' && at[1] == ' ' && !(at - message > 1 && !strncmp(at - 2, "s3", 2))))
-            start = at + (*at == '\n' ? 1 : 2);
-    int length = strcspn(start, "\n");
-    const char *keep = strstr(sentence, "--keep=");
-    size_t name_length = keep ? strcspn(keep, " \n") : (size_t)(sentence - start);
-    uint64_t name = 14695981039346656037u;
-    for (const char *at = keep ? keep : start; name_length--; at++)
-        name = (name ^ (uint8_t)*at) * 1099511628211u;
+    static int limited;
+    uint64_t hash = 14695981039346656037u;
+    while (name_length--)
+        hash = (hash ^ (uint8_t)*name++) * 1099511628211u;
     pthread_mutex_lock(&lock);
-    bool is_new = true;
+    bool is_new = !most || limited < most;
     for (size_t i = 0; i < count; i++)
-        is_new &= said[i] != name;
+        is_new &= said[i] != hash;
     int can_say = is_new ? error_can_say() : 0;
     if (can_say > 0) {
-        char line[1024];
-        int written = snprintf(line, sizeof(line), "lokma: %.*s\n", length, start);
+        char line[4096];
+        int written = snprintf(line, sizeof(line), "lokma: %.*s\n", length, text);
         if (written >= (int)sizeof(line)) {
             written = sizeof(line) - 1;
             line[written - 1] = '\n';
@@ -1041,8 +1030,36 @@ static void error_say_missing_part(const char *message)
         }
     }
     if (can_say && count < size)
-        said[count++] = name;
+        said[count++] = hash;
+    limited += can_say && most;
     pthread_mutex_unlock(&lock);
+}
+
+void lk_error_say_refused_file(const char *message)
+{
+    enum { ERROR_MOST_FILES = 20 };
+    int before = errno;
+    error_say_once(message, strlen(message), message, strcspn(message, "\n"), ERROR_MOST_FILES);
+    errno = before;
+}
+
+/// Writes the sentence about a missing part in `message` to stderr. The part is what `--keep` takes for it, or its name.
+/// An error that the program has made around ours has other text in front, up to a colon, which is not written. The colon of
+/// `s3: URLs` belongs to the name of a part.
+static void error_say_missing_part(const char *message)
+{
+    const char *sentence = strstr(message, " left out of this executable");
+    if (!sentence)
+        return;
+    const char *start = message;
+    for (const char *at = message; at < sentence; at++)
+        if (*at == '\n' || (at[0] == ':' && at[1] == ' ' && !(at - message > 1 && !strncmp(at - 2, "s3", 2))))
+            start = at + (*at == '\n' ? 1 : 2);
+    const char *keep = strstr(sentence, "--keep=");
+    if (keep)
+        error_say_once(keep, strcspn(keep, " \n"), start, strcspn(start, "\n"), 0);
+    else
+        error_say_once(start, sentence - start, start, strcspn(start, "\n"), 0);
 }
 
 /// Sees every error that is made, at the one place that all of them pass. So nobody who catches one about a missing part, in

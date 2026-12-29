@@ -313,6 +313,7 @@ impl Words {
         }
         if self.loads_by_computed_name {
             self.add(b"build:", b"computed");
+            self.add(b"build:", b"files");
         }
         if self.runs_text {
             self.add_global(b"RegExp", false);
@@ -542,6 +543,9 @@ impl Words {
         }
         if name.starts_with(b"file:") {
             self.add(b"p:", RESOLVES_ADDRESSES[0]);
+        }
+        if [&b"/"[..], b".", b"file:"].iter().any(|beginning| name.starts_with(beginning)) {
+            self.add(b"build:", b"files");
         }
         let name = without_node(name);
         self.runs_text |= matches!(name, b"vm" | b"worker_threads");
@@ -791,7 +795,7 @@ mod tests {
                 .iter()
                 .filter(|word| *word != b"i:module" && !word.starts_with(b"w:"))
                 .collect();
-            assert_eq!(found, [&b"i:fs"[..], b"i:bun:sqlite", b"build:computed"]);
+            assert_eq!(found, [&b"i:fs"[..], b"i:bun:sqlite", b"build:computed", b"build:files"]);
             assert_eq!(
                 needs.names_without_prefix,
                 [Box::from(&b"http"[..]), Box::from(&b"child_process"[..])]
@@ -829,6 +833,9 @@ mod tests {
         assert!(says(&file, "i:os"));
         assert!(!says(&file, "i:zlib"));
         assert!(!read(&[(MODULE, "node:zlib")], modules()).0);
+        for (name, is_file) in [("/etc/a.toml", true), ("file:///a.toml", true), ("./a.toml", true), ("zod", false)] {
+            assert_eq!(says(&read(&[(MODULE, name)], modules()).1, "build:files"), is_file, "{name}");
+        }
     }
 
     #[test]

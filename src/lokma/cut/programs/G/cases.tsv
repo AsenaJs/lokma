@@ -19,3 +19,5 @@ wasm-source-from-disk	g17.mjs	g17-driver.js	78	same	-
 wasm-source-in-a-url	g18.mjs	-	78	same	P2
 bun-by-a-made-name	g19.mjs	-	-	error	P1
 what-a-stack-and-a-method-say	g20.mjs	-	-	same	-
+files-of-data-from-disk	g22.cjs	g22-driver.js	-	same	P1
+file-of-code-that-is-there	g23.cjs	g23-driver.js	-	error	P1

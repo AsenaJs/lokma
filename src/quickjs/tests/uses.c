@@ -395,6 +395,8 @@ static void a_name_of_a_file_is_no_module_of_ours(void)
     uses_of("const r = import.meta.require; export default name => r(`./a/${name}`)");
     HAS("&require");
     HAS_NOT("?");
+    read_kind("(function (exports, require, module, __filename, __dirname) { exports.a = name => { var file = './' + name; eval('file = name'); return require(file) } })", false);
+    HAS("?");
     uses_of("const r = import.meta.require; export default name => [r.resolve(name), r.resolve('zod')]");
     HAS("&require");
     HAS_NOT("?");

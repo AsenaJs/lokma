@@ -229,7 +229,7 @@ fn make_runtime(
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             if needs.loads_any_module && !options.trim.only_named_modules {
                 let bytes = only_named.finish().map_or(0, |less| needs.bytes_beside(&less, &rules, &tables));
-                tell_any_module(output_files, loads.any, bytes);
+                tell_any_module(output_files, loads.any, bytes, rules.reads_no_code(&kept));
             } else if let Some(place) = loads.any.or(loads.file) {
                 let modules = modules_in_doubt(&rules, &tables, &needs);
                 tell_computed_load(output_files, place, rules.reads_no_code(&kept), modules);
@@ -291,6 +291,8 @@ struct Place {
     column: u32,
 }
 
+const NO_CODE_FROM_DISK: &str = ". From disk it loads files of data there, such as JSON, TOML, YAML and text, but no code: for that, build with --keep=build:transpiler";
+
 /// The first places where the program loads a module by a computed name.
 #[derive(Clone, Copy, Default)]
 struct Loads {
@@ -302,7 +304,7 @@ struct Loads {
 
 /// One line on stderr, if every built-in module stays because the program computes the name of one: where, what that costs, and
 /// the option that takes it back.
-fn tell_any_module(output_files: &[OutputFile], place: Option<Place>, bytes: u64) {
+fn tell_any_module(output_files: &[OutputFile], place: Option<Place>, bytes: u64, reads_no_code: bool) {
     if bytes == 0 {
         return;
     }
@@ -312,9 +314,10 @@ fn tell_any_module(output_files: &[OutputFile], place: Option<Place>, bytes: u64
         None => "the program imports node:module, which loads a module by any name".to_owned(),
     };
     bun_core::note!(
-        "{}, which can be any built-in one, so all of them stay: {} more. If it never is one, --only-named-modules leaves out those that the program does not name",
+        "{}, which can be any built-in one, so all of them stay: {} more. If it never is one, --only-named-modules leaves out those that the program does not name{}",
         loads,
-        bun_core::fmt::size(bytes as usize, Default::default())
+        bun_core::fmt::size(bytes as usize, Default::default()),
+        if reads_no_code { NO_CODE_FROM_DISK } else { "" }
     );
     Output::flush();
 }
@@ -338,7 +341,7 @@ fn tell_computed_load(
         place.column,
     );
     if reads_no_code {
-        line.push_str(". Only what is compiled in can be loaded there; to load code from disk, build with --keep=build:transpiler");
+        line.push_str(NO_CODE_FROM_DISK);
     }
     if !modules.is_empty() {
         let others = match others {

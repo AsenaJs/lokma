@@ -64,6 +64,13 @@ bool Lokma__wasTrimmedByItself(void)
 
 static uint8_t code_from_disk_needs;
 
+static char refused[256];
+
+void lk_error_say_refused_file(const char *message)
+{
+    snprintf(refused, sizeof(refused), "%s", message);
+}
+
 uint8_t Lokma__whatCodeFromDiskNeeds(void)
 {
     return code_from_disk_needs;
@@ -566,7 +573,18 @@ static void says_that_a_module_is_not_in_the_executable(void)
     CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/a/b.js")));
     code_from_disk_needs = 1;
     CHECK(answers("result.message.endsWith('build with --keep=build:transpiler to load code from disk.')", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
+    last_code = 0;
+    CHECK(answers("result.code === undefined", not_compiled_in("/_nowhere/a.toml")) && last_code == 11 && !*refused);
+    static const char *const there[] = { "/etc/passwd", "/etc/passwd?raw", "/", "data:text/javascript,1", "blob:x" };
+    for (size_t i = 0; i < countof(there); i++) {
+        refused[0] = 0;
+        last_code = 0;
+        CHECK(answers("result.code === 'ERR_FEATURE_REMOVED' && result.message.includes('only runs code that was compiled into it')", not_compiled_in(there[i])));
+        CHECK(last_code == 0 && strstr(refused, there[i]));
+    }
+    refused[0] = 0;
     code_from_disk_needs = 2;
+    CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/etc/passwd")) && last_code == 11 && !*refused);
     CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/a/b.js")));
     code_from_disk_needs = 3;
     CHECK(answers("result.message.endsWith('build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.')", not_compiled_in("/a/b.js")));

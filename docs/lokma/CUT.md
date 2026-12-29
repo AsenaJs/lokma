@@ -19,7 +19,7 @@ Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 - What the program does not name: the globals, the members of `Bun`, `process` and `console`, the built-in modules, and the native code behind them. `Bun.SQL`, `node:http` or a `Worker` cost nothing in a program that never says so.
 - Of what it names, the parts that nothing reaches. Built-in modules are cut function by function.
 - What no program in one file has: the command line, package manager, test runner, bundler, linter, debugger.
-- Loading code from disk: `import(path)`, `require(path)` and a `Worker` from a file that the build has not seen. JSON is data and still loads by its whole path.
+- Loading code from disk: `import(path)`, `require(path)` and a `Worker` from a file that the build has not seen. Data still loads by its whole path, see below.
 - The resolver and the transpiler, unless the program names `Bun.resolve`, `Bun.Transpiler`, `Bun.build` or `Bun.plugin`, or loads code that it makes from text.
 - Variants of functions for processors with AVX-512, in programs that name neither files nor network. They help with large data, and such a program has hardly any.
 - `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 9.8 MB instead of 3 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
@@ -57,6 +57,18 @@ lokma: node:http was left out of this executable. To keep it, build with --keep=
 
 So nobody can hide it. A program that catches the error goes another way than it would with the part, and without this line it would do so without a word. No switch turns the line off. It throws nothing itself, does not wait for a pipe that is full, and is not written where stderr is closed.
 
+### Files on the disk
+
+`--sealed` promises that no code comes from the disk. Data does:
+
+| A file that the program loads by its whole path | What happens |
+|---|---|
+| JSON, JSONC, JSON5, TOML, YAML, XML, text, a database, WebAssembly, and any file with `type: "text"`, `"bytes"` or `"file"` or with `?raw` or `?url` | It loads as with the stock Bun. The parsers take 86 KB, in a program that can load a file |
+| Code: `.js`, `.ts`, and every ending that Bun runs as code because it does not know it, such as `.conf`; Markdown, HTML and CSS | An error with the code `ERR_FEATURE_REMOVED`, and the same line on stderr, for the first 20 files |
+| There is no such file | `MODULE_NOT_FOUND` or `ERR_MODULE_NOT_FOUND`, and no line, as with the stock Bun |
+
+A program takes the code in the last row for "go on without it". So a file that is there never has it.
+
 ### What says nothing
 
 A missing part can answer without an error only in these places, and the build of Lokma or of the program ends at a new one:
@@ -72,7 +84,7 @@ What no guard can see is a difference that nobody asks for, such as another name
 | In the program | What happens |
 |---|---|
 | `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.7 MB then instead of 3.1, the AsenaJS example 19.7 instead of 11.4 |
-| The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")`; or a name that is only looked for: `require.resolve(name)` | No module stays for it. The build names the first such place and says that code from disk needs `--keep=build:transpiler` |
+| The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")`; or a name that is only looked for: `require.resolve(name)` | No module stays for it. The build names the first such place and says that data loads there from disk and code needs `--keep=build:transpiler` |
 | The same with `--only-named-modules` | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build says which other modules could be meant. One that is not there gives the error above |
 | Options of `Bun.serve` that come from a file or another function | `tls`, `http2`, `http3` and `perMessageDeflate` stay, and the build says what they cost: 2 MB for a small server. Whoever writes the options out where the function is called has only what they name |
 | The same for `Bun.listen` and `Bun.connect` | `tls` stays |

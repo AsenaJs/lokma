@@ -1953,8 +1953,11 @@ static bool uses_step(UsesWalk *walk, int position)
         return true;
     case OP_eval:
         uses_runs_text(reader, "eval");
-        for (UsesFrame *frame = reader->first; frame; frame = frame->next)
+        for (UsesFrame *frame = reader->first; frame; frame = frame->next) {
             uses_open(reader, frame);
+            for (int i = 0; i < frame->code->arg_count + frame->code->var_count; i++)
+                uses_assign(reader, &frame->locals[i], uses_other());
+        }
         uses_take_arguments(walk, get_u16(at + 1), uses_other());
         uses_pop(walk);
         uses_push(walk, uses_other());

@@ -2169,6 +2169,28 @@ static void an_error_about_a_missing_part_is_said_once(void)
     close(full[1]);
     CHECK(says(tls, "lokma: tls was left out of this executable. To keep it, build with --keep=q:tls\n"));
 
+    char *files = calloc(1, 1);
+    int before_files = dup(STDERR_FILENO), said_files[2];
+    CHECK(!pipe(said_files));
+    dup2(said_files[1], STDERR_FILENO);
+    for (int i = 0; i < 50; i++) {
+        char message[64];
+        snprintf(message, sizeof(message), "Cannot load '/%d.js': it isn't here", i / 2);
+        lk_error_say_refused_file(message);
+    }
+    dup2(before_files, STDERR_FILENO);
+    close(before_files);
+    close(said_files[1]);
+    files = realloc(files, 4096);
+    ssize_t read_files = read(said_files[0], files, 4095);
+    files[read_files > 0 ? read_files : 0] = 0;
+    close(said_files[0]);
+    int lines = 0;
+    for (const char *at = files; (at = strchr(at, '\n')); at++)
+        lines++;
+    CHECK(lines == 20 && !strncmp(files, "lokma: Cannot load '/0.js': it isn't here\nlokma: Cannot load '/1.js'", 68));
+    free(files);
+
     signal(SIGPIPE, SIG_DFL);
     int broken[2];
     CHECK(!pipe(broken));

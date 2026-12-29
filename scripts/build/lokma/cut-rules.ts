@@ -20,6 +20,7 @@
  * | `task:12`, `timer:3`, `poll:5` | code that stays makes a task, a timer or a file poll with the tag (`src/lokma/marks`) |
  * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
  * | `build:computed` | the program loads a module by a name that it computes |
+ * | `build:files` | it can load a file from disk: by such a name, or by a path that it writes out |
  * | `build:texts` | the built-in modules of the runtime are texts |
  * | `locale:de`, `locale:*` | the program can ask for this language, or for any (`src/lokma/cut/languages.rs`) |
  * | `locale:any` | it asks for something that needs ICU |
@@ -248,6 +249,7 @@ export const silentFunctions = new Set([
   "lokma_columns_use",
   "lokma_command_line_use",
   "lokma_compression_use",
+  "lokma_data_files_use",
   "lokma_fetch_use",
   "lokma_highway_use_fast",
   "lokma_http2_use",

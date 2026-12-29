@@ -1,62 +1,180 @@
-//! JSON, databases and WebAssembly from disk in a program that was cut without its transpiler. `require(path)` of a file of settings
-//! loads data and no code, so it is no part of the promise that `--sealed` makes. The engine parses the text. For a database
-//! it gets the text of ours that opens the file, as in a program with a transpiler.
+//! Data from disk in a program that was cut without its transpiler: JSON, TOML, YAML, JSON5, XML, text, bytes, databases and
+//! WebAssembly. `require(path)` of a file of settings loads data and no code, so it is no part of the promise that `--sealed`
+//! makes. The engine parses the text of JSON, and the parsers behind `Bun.TOML.parse` and its kin the others. For a database
+//! it gets the text of ours that opens the file, as in a program with a transpiler. Every other file that is there is refused
+//! aloud (`Bun__createModuleNotCompiledInError` in `src/quickjs/glue/misc.c`).
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use bun_ast::Loader;
 use bun_bundler::options::ImportSuffix;
 use bun_core::strings;
 use bun_jsc::resolved_source::Tag;
-use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, ResolvedSource};
+use bun_jsc::{ErrorableResolvedSource, JSGlobalObject, JSUint8Array, JSValue, JsResult, LogJsc as _, ResolvedSource};
 
-/// The module for the JSON file or the database at the absolute path `specifier`, with or without a query behind it. None for any other file,
-/// for one that cannot be read, and if the program asks for something else than its data: `type` is what an import has in
-/// `with`, `loader` what it is forced to, and `?raw` or `?url` counts where there is no `type`.
+static HAS_PARSERS: AtomicBool = AtomicBool::new(false);
+
+/// Says that the parsers of TOML, YAML, JSON5 and XML are there, as `lokma_tls_use` says it of TLS.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_data_files_use() {
+    HAS_PARSERS.store(true, Ordering::Relaxed);
+}
+
+/// The loader of an import with this `type`, as `Loader::from_type_attribute` has it for the kinds that are data.
+fn loader_of_type(r#type: &[u8]) -> Option<Loader> {
+    Some(match r#type {
+        b"json" => Loader::Json,
+        b"jsonc" => Loader::Jsonc,
+        b"json5" => Loader::Json5,
+        b"toml" => Loader::Toml,
+        b"yaml" => Loader::Yaml,
+        b"xml" => Loader::Xml,
+        b"text" => Loader::Text,
+        b"bytes" => Loader::Binary,
+        b"file" => Loader::File,
+        b"sqlite" => Loader::Sqlite,
+        _ => return None,
+    })
+}
+
+/// The module for the file of data at the absolute path `specifier`, with or without a query behind it. None for a file of another
+/// kind and for one that cannot be read. `type` is what an import has in `with`, `loader` what it is forced to, and `?raw` or
+/// `?url` counts where there is no `type`.
 pub(crate) fn load(
+    global: &JSGlobalObject,
     specifier: &bun_core::String,
     r#type: Option<&bun_core::String>,
     loader: Option<Loader>,
 ) -> Option<ErrorableResolvedSource> {
     let specifier_utf8 = specifier.to_utf8();
-    let path = specifier_utf8.slice();
-    let query = strings::index_of_char_usize(path, b'?').unwrap_or(path.len());
-    let (path, query) = path.split_at(query);
+    let whole = specifier_utf8.slice();
+    let query = strings::index_of_char_usize(whole, b'?').unwrap_or(whole.len());
+    let (path, query) = whole.split_at(query);
     if !path.starts_with(b"/") {
         return None;
     }
-    let loader = match (r#type, loader) {
-        (Some(r#type), _) => match r#type.to_utf8().slice() {
-            b"json" => Loader::Json,
-            b"jsonc" => Loader::Jsonc,
-            b"sqlite" => Loader::Sqlite,
-            _ => return None,
-        },
-        (None, Some(loader)) => loader,
-        (None, None) => loader_of_name(bun_paths::basename(path))?,
+    let by_name = match (r#type, loader) {
+        (Some(r#type), _) => Some(loader_of_type(r#type.to_utf8().slice())?),
+        (None, Some(loader)) => Some(loader),
+        (None, None) => loader_of_name(bun_paths::basename(path)),
     };
-    let asks_for_more = r#type.is_none() && ImportSuffix::find(query, Some(loader)).is_some();
-    if loader == Loader::Sqlite && query.is_empty() {
-        return Some(ErrorableResolvedSource::ok(ResolvedSource {
-            source_code: bun_core::String::clone_utf8(crate::jsc_hooks::SQLITE_MODULE_SOURCE),
+    let suffix = match r#type {
+        Some(_) => None,
+        None => ImportSuffix::find(query, by_name),
+    };
+    let loader = match suffix {
+        None => by_name?,
+        Some(ImportSuffix::Raw) => Loader::Text,
+        Some(ImportSuffix::Url) => Loader::File,
+        Some(_) => return None,
+    };
+    let of_value = |value: JSValue, tag: Tag| {
+        ErrorableResolvedSource::ok(ResolvedSource {
+            jsvalue_for_export: value,
             source_url: specifier.clone(),
-            tag: Tag::Esm,
-            is_static: true,
+            tag,
             ..Default::default()
-        }));
+        })
+    };
+    let made = match loader {
+        Loader::Sqlite if query.is_empty() => {
+            return Some(ErrorableResolvedSource::ok(ResolvedSource {
+                source_code: bun_core::String::clone_utf8(crate::jsc_hooks::SQLITE_MODULE_SOURCE),
+                source_url: specifier.clone(),
+                tag: Tag::Esm,
+                is_static: true,
+                ..Default::default()
+            }));
+        }
+        Loader::File if bun_sys::exists(path) => {
+            bun_jsc::bun_string_jsc::create_utf8_for_js(global, path)
+                .map(|value| of_value(value, Tag::ExportDefaultObject))
+        }
+        Loader::Binary => {
+            let bytes = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            JSUint8Array::from_bytes_copy(global, &bytes)
+                .map(|value| of_value(value, Tag::ExportDefaultOnly))
+        }
+        Loader::Text => {
+            let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            bun_core::String::clone_utf8(without_mark(&text))
+                .into_js(global)
+                .map(|value| of_value(value, Tag::ExportDefaultOnly))
+        }
+        Loader::Json | Loader::Jsonc => {
+            let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            let mut json = without_mark(&text).to_vec();
+            if loader == Loader::Json || blank_comments(&mut json) {
+                return Some(ErrorableResolvedSource::ok(ResolvedSource {
+                    source_code: bun_core::String::clone_utf8(&json),
+                    source_url: specifier.clone(),
+                    tag: Tag::JsonForObjectLoader,
+                    ..Default::default()
+                }));
+            }
+            parse(global, loader, path, without_mark(&text))?
+                .map(|value| of_value(value, Tag::ExportsObject))
+        }
+        Loader::Toml | Loader::Yaml | Loader::Json5 | Loader::Xml => {
+            let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            parse(global, loader, path, without_mark(&text))?
+                .map(|value| of_value(value, Tag::ExportsObject))
+        }
+        _ => return None,
+    };
+    Some(made.unwrap_or_else(|error| ErrorableResolvedSource::err(global.take_error(error))))
+}
+
+fn without_mark(text: &[u8]) -> &[u8] {
+    text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text)
+}
+
+/// What the file has, or None if its parser was left out.
+fn parse(global: &JSGlobalObject, loader: Loader, path: &[u8], text: &[u8]) -> Option<JsResult<JSValue>> {
+    lokma_data_files_use();
+    HAS_PARSERS.load(Ordering::Relaxed).then(|| parse_text(global, loader, path, text))
+}
+
+/// Out of line, and a cut leaves it out together with the parsers.
+#[inline(never)]
+fn parse_text(global: &JSGlobalObject, loader: Loader, path: &[u8], text: &[u8]) -> JsResult<JSValue> {
+    let is_empty = text.iter().all(u8::is_ascii_whitespace);
+    if is_empty && loader != Loader::Xml {
+        return Ok(JSValue::create_empty_object(global, 0));
     }
-    if asks_for_more || !matches!(loader, Loader::Json | Loader::Jsonc) {
-        return None;
+    if i32::try_from(text.len()).is_err() {
+        return Err(global.throw(format_args!("{} is too large", bstr::BStr::new(path))));
     }
-    let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
-    let mut text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text).to_vec();
-    if loader == Loader::Jsonc && !blank_comments(&mut text) {
-        return None;
-    }
-    Some(ErrorableResolvedSource::ok(ResolvedSource {
-        source_code: bun_core::String::clone_utf8(&text),
-        source_url: specifier.clone(),
-        tag: Tag::JsonForObjectLoader,
-        ..Default::default()
-    }))
+    let arena = bun_alloc::Arena::default();
+    let mut nodes = bun_ast::ASTMemoryAllocator::borrowing(&arena);
+    let _nodes = nodes.enter();
+    let log = bun_ast::Log::init();
+    let source = bun_ast::Source::init_path_string(path, text);
+    let parsed = match loader {
+        Loader::Jsonc => bun_parsers::json::parse_jsonc_into_arena(&source, &log, &arena).ok(),
+        Loader::Toml => bun_parsers::toml::TOML::parse(&source, &log, &arena, false).ok(),
+        Loader::Yaml => {
+            bun_parsers::yaml::YAML::parse(&source, &log, &arena, bun_parsers::yaml::CyclicAliases::Reject).ok()
+        }
+        Loader::Json5 => bun_parsers::json5::JSON5Parser::parse(&source, &log, &arena).ok(),
+        _ => {
+            let options = bun_parsers::xml::Options {
+                compact: true,
+                encoding: bun_parsers::xml::InputEncoding::File,
+            };
+            bun_parsers::xml::XML::parse(&source, &log, &arena, options).ok()
+        }
+    };
+    let Some(root) = parsed else {
+        let error = log.to_js(global, format_args!("{} cannot be read", bstr::BStr::new(path)))?;
+        return Err(global.throw_value(error));
+    };
+    bun_js_parser_jsc::expr_to_js(&root, global).map_err(|error| match error {
+        bun_ast::ToJSError::JSError => bun_jsc::JsError::Thrown,
+        bun_ast::ToJSError::OutOfMemory => global.throw_out_of_memory(),
+        error => global.throw_error(bun_jsc::CrateError::from(error), "Failed to convert the module to JavaScript"),
+    })
 }
 
 /// The module for the WebAssembly file at the absolute path `specifier`, or in a `data:` URL, as the file loader gives it: the path is
@@ -103,15 +221,25 @@ pub(crate) fn load_web_assembly(
     })
 }
 
-/// What [`crate::jsc_hooks::loader_for_path`] says about a name that ends in `.json` or `.jsonc`, and `bun.lock`.
+/// What [`crate::jsc_hooks::loader_for_path`] says about the name of a file, if that is data. None for everything else, also for what
+/// Bun runs as code because it does not know the ending.
 fn loader_of_name(name: &[u8]) -> Option<Loader> {
     let is_config = name.starts_with(b"tsconfig.") || name.starts_with(b"jsconfig.");
-    match name {
-        b"package.json" | b"bun.lock" => Some(Loader::Jsonc),
-        _ if name.ends_with(b".jsonc") => Some(Loader::Jsonc),
-        _ if !name.ends_with(b".json") => None,
-        _ if is_config => Some(Loader::Jsonc),
-        _ => Some(Loader::Json),
+    let ending = name.iter().rposition(|&byte| byte == b'.').map_or(&b""[..], |dot| &name[dot..]);
+    match ending {
+        _ if matches!(name, b"package.json" | b"bun.lock") => Some(Loader::Jsonc),
+        b".json" if is_config => Some(Loader::Jsonc),
+        b".json" => Some(Loader::Json),
+        b".jsonc" => Some(Loader::Jsonc),
+        b".json5" => Some(Loader::Json5),
+        b".toml" => Some(Loader::Toml),
+        b".yaml" | b".yml" => Some(Loader::Yaml),
+        b".xml" => Some(Loader::Xml),
+        b".txt" | b".text" => Some(Loader::Text),
+        _ => Loader::from_string(ending).filter(|loader| {
+            use Loader::{Json, Json5, Jsonc, Text, Toml, Xml, Yaml};
+            matches!(loader, Json | Jsonc | Json5 | Toml | Yaml | Xml | Text)
+        }),
     }
 }
 

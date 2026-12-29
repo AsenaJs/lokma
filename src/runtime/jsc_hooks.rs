@@ -3822,7 +3822,7 @@ pub(crate) extern "C" fn Bun__transpileFile(
                             loader
                         )
                     };
-                    let loaded = crate::lokma_data_files::load(specifier, type_attribute, loader);
+                    let loaded = crate::lokma_data_files::load(global, specifier, type_attribute, loader);
                     if let Some(loaded) = loaded.or_else(web_assembly) {
                         *ret = loaded;
                         return ptr::null_mut();
