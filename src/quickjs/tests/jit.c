@@ -1574,12 +1574,15 @@ static void notes_say_what_came_by(void)
     js("globalThis.asked = 0; globalThis.same = v => (asked++, v); globalThis.other = v => (asked++, v); globalThis.noted = (v, f) => { asked++; return f(v); };"
        "noted(true, same); noted(true, same); undefined");
     const T2Code *code = bytecode_of("noted")->t2;
-    CHECK(code && code->met_count == 1 && code->note_count >= 3);
+    const bool has_notes = code && code->met_count == 1 && code->note_count >= 3;
+    CHECK(has_notes);
+    if (!has_notes)
+        goto done;
 #define KIND(tag) (1u << ((tag) & 31))
-    const uint32_t before = code->notes[0];
-    CHECK((before & ~KIND(JS_TAG_BOOL)) == 0);
+    js("noted(true, same); undefined");
+    CHECK(code->notes[0] == KIND(JS_TAG_BOOL));
     js("for (let i = 0; i < 9; i++) { noted(1, same); noted('text', same); noted(1.5, same); } undefined");
-    CHECK((code->notes[0] | KIND(JS_TAG_BOOL)) == (KIND(JS_TAG_BOOL) | KIND(JS_TAG_INT) | KIND(JS_TAG_STRING) | KIND(JS_TAG_FLOAT64)));
+    CHECK(code->notes[0] == (KIND(JS_TAG_BOOL) | KIND(JS_TAG_INT) | KIND(JS_TAG_STRING) | KIND(JS_TAG_FLOAT64)));
     CHECK(code->notes[1] == KIND(JS_TAG_OBJECT));
     CHECK(code->mets[0].what == bytecode_of("same") && code->mets[0].times >= 27);
     js("for (let i = 0; i < 99; i++) noted(1, other); undefined");
@@ -1591,6 +1594,7 @@ static void notes_say_what_came_by(void)
     JS_RunGC(rt);
     CHECK(!code->mets[0].what && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
 #undef KIND
+done:
     js("for (const name of ['asked', 'same', 'other', 'noted']) delete globalThis[name]; 0");
     j2_is_on = was_on;
     t2_makes_second = true;
