@@ -25,10 +25,12 @@ typedef struct CheckedArea {
 } CheckedArea;
 
 /// Eight bytes: which of them the comparison has read, and which the function has read before it wrote them itself, or written.
+enum { CHECKED_READERS = 6 };
 typedef struct CheckedSeen {
     uintptr_t at;
-    void *reader, *writer;
-    uint8_t compared, reads, writes;
+    void *readers[CHECKED_READERS], *writer;
+    uint8_t reader_count, bits[CHECKED_READERS];
+    uint8_t compared, writes;
 } CheckedSeen;
 
 /// An address that somebody has to explain, and what was found there.
@@ -51,7 +53,7 @@ static uint32_t checked_used[CHECKED_SEEN];
 static int checked_used_count;
 static CheckedArea *checked_owns;
 static int checked_own_count, checked_own_room;
-static CheckedQuestion checked_questions[CHECKED_SEEN * 2];
+static CheckedQuestion checked_questions[CHECKED_SEEN * (CHECKED_READERS + 1)];
 static int checked_question_count;
 static pthread_mutex_t checked_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t checked_skipped, checked_plans, checked_looks, checked_spent, checked_since;
@@ -92,9 +94,15 @@ CHECKED_QUIET static void checked_note(uintptr_t at, size_t size, bool writes, v
                 if (!seen->writes)
                     seen->writer = pc;
                 seen->writes |= bits;
-            } else if (bits & ~seen->writes & ~seen->compared & ~seen->reads) {
-                seen->reader = pc;
-                seen->reads |= bits & ~seen->writes;
+            } else {
+                int k = 0;
+                while (k < seen->reader_count && seen->readers[k] != pc)
+                    k++;
+                if (k == seen->reader_count && k < CHECKED_READERS - 1)
+                    seen->reader_count++;
+                k = k < CHECKED_READERS ? k : CHECKED_READERS - 1;
+                seen->readers[k] = pc;
+                seen->bits[k] |= bits & ~seen->writes;
             }
         }
         at += count;
@@ -150,12 +158,12 @@ static CHECKED_QUIET void checked_add(CheckedArea **list, int *count, int *room,
     (*list)[(*count)++] = area;
 }
 
-/// The engine asks the system for each block when it is built with the address sanitizer. What the call gets itself is nobody else's.
+/// The engine asks the system for each block when it is built with the address sanitizer. What the call gets itself is nobody else's, with all the room that the system has given.
 static JSMallocFunctions checked_system;
 static CHECKED_QUIET void checked_own(void *block, size_t size)
 {
     if (checked_phase == CHECKED_RUNS && block)
-        checked_add(&checked_owns, &checked_own_count, &checked_own_room, (CheckedArea){ (uintptr_t)block, (uintptr_t)block + size, NULL, CHECKED_FIXED });
+        checked_add(&checked_owns, &checked_own_count, &checked_own_room, (CheckedArea){ (uintptr_t)block, (uintptr_t)block + max_int64(size, checked_system.js_malloc_usable_size(block)), NULL, CHECKED_FIXED });
 }
 static CHECKED_QUIET void *checked_calloc(void *opaque, size_t count, size_t size)
 {
@@ -214,9 +222,11 @@ static void checked_value(JSValueConst v, CheckedWhat what)
     int tag = JS_VALUE_GET_TAG(v);
 
     if (tag == JS_TAG_STRING || tag == JS_TAG_SYMBOL) {
-        const JSString *p = JS_VALUE_GET_STRING(v);
+        JSString *p = JS_VALUE_GET_STRING(v);
         checked_area(p, sizeof(*p), p, CHECKED_FIXED);
-        checked_area(p + 1, (((size_t)p->len + 1) << p->is_wide_char), p, tag == JS_TAG_SYMBOL ? CHECKED_FIXED : what);
+        if (p->kind != JS_STRING_KIND_NORMAL)
+            checked_area(p + 1, sizeof(JSStringSlice), p, CHECKED_FIXED);
+        checked_area(strv(p), ((size_t)p->len + !p->is_wide_char) << p->is_wide_char, p, tag == JS_TAG_SYMBOL ? CHECKED_FIXED : what);
     } else if (tag == JS_TAG_STRING_ROPE) {
         checked_area(JS_VALUE_GET_PTR(v), sizeof(JSStringRope), NULL, what);
         checked_value(JS_VALUE_GET_STRING_ROPE(v)->left, what);
@@ -400,7 +410,8 @@ static const char *checked_name_of(uintptr_t at)
 /// its names itself, whether it can be called, and whether it is the one that looks like nothing.
 static bool checked_asks_kind(const CheckedQuestion *a, size_t off, uintptr_t pc)
 {
-    static const void *const asking[] = { JS_CallInternal, JS_Call, JS_IsFunction, JS_HasProperty, JS_GetPrototype, JS_GetPropertyInternal, JS_ToBoolFree, js_is_array };
+    static const void *const asking[] = { JS_CallInternal, JS_Call, JS_IsFunction, JS_HasProperty, JS_GetPrototype, JS_GetPropertyInternal, JS_GetOwnPropertyInternal2, JS_ToBoolFree, JS_IsHTMLDDA, js_is_array,
+        js_object_hasOwnProperty, js_operator_typeof };
     uintptr_t function = checked_function_of(pc);
 
     for (size_t i = 0; a->what == CHECKED_OBJECT && off >= sizeof(JSGCObjectHeader) && off < offsetof(JSObject, class_id) && i < countof(asking); i++)
@@ -463,10 +474,11 @@ static void checked_judge(JSContext *ctx, JSValueConst this_obj, int argc, JSVal
     checked_question_count = 0;
     for (int i = 0; i < checked_used_count; i++) {
         const CheckedSeen *seen = &checked_seen[checked_used[i]];
-        for (int writes = 0; writes < 2; writes++) {
-            int bits = writes ? seen->writes : seen->reads & ~seen->compared;
+        for (int reader = 0; reader <= seen->reader_count; reader++) {
+            const bool writes = reader == seen->reader_count;
+            int bits = writes ? seen->writes : seen->bits[reader] & ~seen->compared;
             uintptr_t at = bits ? seen->at + __builtin_ctz(bits) : 0;
-            void *pc = writes ? seen->writer : seen->reader;
+            void *pc = writes ? seen->writer : seen->readers[reader];
             if (!bits || (at < checked_frame && at > checked_frame - (64 << 20)) || (at >= (uintptr_t)__executable_start && at < (uintptr_t)__data_start))
                 continue;
             if (checked_is_own(at) || checked_keeps_house((uintptr_t)pc - 1) || at - (uintptr_t)&checked_phase < sizeof(checked_phase))
@@ -533,8 +545,20 @@ static bool checked_takes_turn(JSRuntime *rt)
     return true;
 }
 
-/// Runs `compares`, and then the function.
-static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst this_obj, int argc, const JSValue *argv, bool (*compares)(const void *answer, int argc, const JSValue *argv), const void *answer, const char *kind)
+/// Two texts that say the same are one, as for a script.
+static bool checked_is_same(JSContext *ctx, JSValueConst a, JSValueConst b)
+{
+    if (!JS_IsString(a) || !JS_IsString(b))
+        return js_same_value(ctx, a, b);
+    JSValue x = JS_ToString(ctx, a), y = JS_ToString(ctx, b);
+    bool is_same = JS_IsException(x) || JS_IsException(y) || !js_string_compare(JS_VALUE_GET_STRING(x), JS_VALUE_GET_STRING(y));
+    JS_FreeValue(ctx, x);
+    JS_FreeValue(ctx, y);
+    return is_same;
+}
+
+/// Runs `compares`, and then the function, which has to give `given`.
+static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst this_obj, int argc, const JSValue *argv, bool (*compares)(const void *answer, int argc, const JSValue *argv), const void *answer, JSValueConst given, const char *kind)
 {
     JSRuntime *rt = ctx->rt;
     size_t threshold = rt->malloc_gc_threshold;
@@ -559,7 +583,9 @@ static CHECKED_QUIET void checked_run(JSContext *ctx, JSObject *f, JSValueConst 
     if (!holds)
         checked_ends(ctx, f->u.func.function_bytecode, "an answer that was just made does not hold");
     if (JS_IsException(real))
-        JS_FreeValue(ctx, JS_GetException(ctx));
+        checked_ends(ctx, f->u.func.function_bytecode, "an answer stands where the function throws");
+    if (!checked_is_same(ctx, real, given))
+        checked_ends(ctx, f->u.func.function_bytecode, "an answer is not that of the function");
     JS_FreeValue(ctx, real);
     checked_spent += js__hrtime_ns() - began;
     if (!((checked_plans + checked_looks) & (checked_plans + checked_looks - 1)))
@@ -581,7 +607,7 @@ static void checked_answer(JSContext *ctx, JSObject *f, int argc, const JSValue 
         return;
     checked_trusts_prototypes = true;
     checked_looks++;
-    checked_run(ctx, f, JS_UNDEFINED, argc, argv, checked_answer_holds, answer, "a remembered answer");
+    checked_run(ctx, f, JS_UNDEFINED, argc, argv, checked_answer_holds, answer, ((const T2Answer *)answer)->answer, "a remembered answer");
     pthread_mutex_unlock(&checked_lock);
 }
 #endif
@@ -595,7 +621,7 @@ typedef struct CheckedPlan {
 static CHECKED_QUIET void checked_note_text(JSValueConst v)
 {
     if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING)
-        checked_note((uintptr_t)(JS_VALUE_GET_STRING(v) + 1), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
+        checked_note((uintptr_t)strv(JS_VALUE_GET_STRING(v)), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
 }
 /// Says for each line which value and which text it has read as a whole, and plays the plan.
 static CHECKED_QUIET no_inline bool checked_plan_holds(const void *answer, int argc, const JSValue *argv)
@@ -632,6 +658,7 @@ static CHECKED_QUIET no_inline bool checked_plan_holds(const void *answer, int a
 static void checked_plan(JSContext *ctx, JSObject *f, JSValueConst this_obj, int argc, JSValueConst *argv, void *plan)
 {
     CheckedPlan q = { ctx, JS_MKPTR(JS_TAG_OBJECT, f), this_obj, plan };
+    JSValue given;
     const bool was_shut = ctx->rt->plans->is_shut;
 
     if (!checked_takes_turn(ctx->rt))
@@ -643,7 +670,10 @@ static void checked_plan(JSContext *ctx, JSObject *f, JSValueConst this_obj, int
     ctx->rt->plans->is_shut = true;
     checked_trusts_prototypes = false;
     checked_plans++;
-    checked_run(ctx, f, this_obj, argc, (const JSValue *)argv, checked_plan_holds, &q, "a plan");
+    if (!p_replay(ctx, q.plan, q.function, this_obj, argv, &given))
+        checked_ends(ctx, f->u.func.function_bytecode, "a plan that was just made does not hold");
+    checked_run(ctx, f, this_obj, argc, (const JSValue *)argv, checked_plan_holds, &q, given, "a plan");
+    JS_FreeValue(ctx, given);
     ctx->rt->plans->is_shut = was_shut;
     pthread_mutex_unlock(&checked_lock);
 }
