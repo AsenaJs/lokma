@@ -12810,6 +12810,7 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
 {
     JSObject *p;
 
+    js_note_change(ctx->rt);
     if (unlikely(JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT))
         return false;
     p = JS_VALUE_GET_OBJ(obj);
@@ -62804,6 +62805,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
 {
     JSMapRecord *mr;
 
+    js_note_change(ctx->rt);
     mr = js_malloc(ctx, sizeof(*mr));
     if (!mr)
         return NULL;
@@ -62859,6 +62861,7 @@ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
 {
     if (mr->empty)
         return;
+    js_note_change(rt);
     map_unlink_record(s, mr);
     if (s->is_weak) {
         delete_map_weak_ref(rt, mr);
@@ -62899,6 +62902,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
 
     if (!s)
         return JS_EXCEPTION;
+    js_note_change(ctx->rt);
     is_set = (magic & MAGIC_SET);
     key = map_normalize_key_const(ctx, argv[0]);
     if (s->is_weak && !is_valid_weakref_target(key))
