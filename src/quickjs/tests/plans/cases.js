@@ -1,0 +1,715 @@
+/**
+ * What a plan has to ask, as programs: each warms a function up, changes one thing and says what comes. The same has to come with plans and without.
+ * The letters are the rows of the list that these programs were written from. The first half has the form in which each mistake was seen first. In `bare` the function
+ * makes no object, so that it gets a plan already from an evaluator that only reads. They run first, because some of the others leave `Array.prototype` with a hole.
+ *
+ * `../plans.c` gives `print`, `script` (runs a text as a script of its own), `realm` (the global object of another realm) and `answers` (how often a plan has answered).
+ */
+const ROUNDS = 12;
+const hot = (f, ...args) => {
+    for (let i = 0; i < ROUNDS; i++) f(...args);
+};
+const said = f => {
+    try {
+        return f();
+    } catch (e) {
+        return "throws " + e.constructor.name;
+    }
+};
+const vm = {
+    createContext: from => Object.assign(realm(), from),
+    runInContext: (text, of) => of.eval(text),
+    runInNewContext: text => realm().eval(text),
+    runInThisContext: script,
+};
+
+const cases = {
+    B1_same_value_zero() {
+        const list = [1, NaN, 3];
+        function f(x) { return { has: list.includes(x), x }; }
+        hot(f, 7);
+        return [f(NaN).has, f(3).has, f(7).has];
+    },
+    B1_negative_zero() {
+        function f(x) { return { v: x, t: x + "" }; }
+        hot(f, 0);
+        return [Object.is(f(-0).v, -0), f(-0).t, f(1.5).t];
+    },
+    B1_hole_changes_kind() {
+        function f(o) { return { v: o.v, n: o.v > 1 }; }
+        hot(f, { v: 2 });
+        return [f({ v: "3" }), f({ v: null }), f({ v: 2.5 }), said(() => f({ v: { valueOf: () => 9 } }))];
+    },
+    B2_tdz_of_captured() {
+        const make = early => {
+            function g() { return { a: later }; }
+            const first = early ? said(g) : 0;
+            let later = 5;
+            return [g, first];
+        };
+        function f(g) { return { x: g() }; }
+        const [g] = make(false);
+        hot(f, g);
+        const out = [];
+        const again = () => {
+            function h() { return { a: late }; }
+            out.push(said(() => f(h).x.a));
+            let late = 6;
+            out.push(said(() => f(h).x.a));
+        };
+        again();
+        return [f(g).x.a, out];
+    },
+    B2_write_before_let() {
+        function f() {
+            const set = () => { x = 1; };
+            set();
+            let x = 2;
+            return { x };
+        }
+        for (let i = 0; i < ROUNDS; i++) said(f);
+        return said(f);
+    },
+    B2_super_twice() {
+        class A { constructor() { this.a = 1; } }
+        class B extends A { constructor(x) { super(); super(); this.x = x; } }
+        function f(x) { return new B(x); }
+        for (let i = 0; i < ROUNDS; i++) said(() => f(1));
+        return said(() => f(1));
+    },
+    B8_increment_of_text() {
+        function f(o) { let n = o.n; ++n; return { n }; }
+        const o = { n: "5" };
+        hot(f, o);
+        return [f(o), f({ n: 5 }), f({ n: "6" })];
+    },
+    B8_overflow() {
+        function f(a, b) { return [a + b, a * b, a - b]; }
+        hot(f, 2, 3);
+        return [f(2147483647, 1), f(65536, 65536), f(-0, 0).map(x => Object.is(x, -0)), f("2", 3)];
+    },
+    A7_two_are_one() {
+        function f(a, b) { return { same: a === b, a: a.v, b: b.v, l: b.l.length }; }
+        const o = { v: 1, l: [1] };
+        hot(f, o, o);
+        return [f(o, o), f(o, { v: 2, l: [1, 2] }), f({ v: 1, l: [1] }, { v: 1, l: [1] })];
+    },
+    A1_cells_of_a_factory() {
+        const make = t => function kind(o) { return { t, v: o.v }; };
+        const f = make("one"), g = make("two"), h = make({ deep: 1 });
+        hot(f, { v: 1 });
+        return [g({ v: 1 }), h({ v: 2 }), f({ v: 3 })];
+    },
+    A2_home_object() {
+        const mix = B => class extends B { say(o) { return { s: super.say(o), v: o.v }; } };
+        class One { say() { return "one"; } }
+        class Two { say() { return "two"; } }
+        const a = new (mix(One))(), b = new (mix(Two))();
+        function f(x, o) { return x.say(o); }
+        hot(f, a, { v: 1 });
+        const say = Object.getPrototypeOf(b).say, first = Object.getPrototypeOf(a).say;
+        return [f(b, { v: 1 }), say.call(a, { v: 2 }), first.call(b, { v: 2 }), f(a, { v: 1 })];
+    },
+    A3_sloppy_this() {
+        const f = new Function("x", "return { t: typeof this, x };");
+        for (let i = 0; i < ROUNDS; i++) f.call({}, 1);
+        return [f.call(5, 1), f.call("a", 1), f(1), f.call({}, 1)];
+    },
+    A5_count_of_arguments() {
+        function f(a, b = "none", ...rest) { return { a, b, n: rest.length }; }
+        hot(f, 1, 2, 3);
+        return [f(1), f(1, undefined), f(1, null), f(1, 2, 3, 4)];
+    },
+    C2_name_appears_above() {
+        class A {}
+        class B extends A { constructor() { super(); this.a = 1; } }
+        function f(o) { return { a: o.a, z: o.z, has: "z" in o }; }
+        const o = new B();
+        hot(f, o);
+        const before = f(o);
+        A.prototype.z = 9;
+        const between = f(o);
+        delete A.prototype.z;
+        Object.setPrototypeOf(A.prototype, { z: 8 });
+        return [before, between, f(o)];
+    },
+    C4_other_getter() {
+        const o = {};
+        Object.defineProperty(o, "g", { get: () => 1, configurable: true });
+        function f(o) { return { g: o.g }; }
+        hot(f, o);
+        const before = f(o);
+        Object.defineProperty(o, "g", { get: () => 2, configurable: true });
+        const between = f(o);
+        Object.defineProperty(o, "g", { get: undefined, set() {}, configurable: true });
+        return [before, between, f(o)];
+    },
+    C5_same_layout_other_class() {
+        function f(o) { return { a: Array.isArray(o), t: typeof o, d: o instanceof Date }; }
+        hot(f, new Date(0));
+        return [f(Object.create(Date.prototype)), f([]), f(Object.create(Array.prototype)), f(Function.prototype), f(() => 1)];
+    },
+    C5_typeof_proxy() {
+        function f(o) { return { t: typeof o, call: typeof o === "function" }; }
+        const plain = new Proxy({}, {}), callable = new Proxy(function () {}, {});
+        hot(f, plain);
+        return [f(plain), f(callable)];
+    },
+    C6_keys_of_text_object() {
+        const o = new String("ab");
+        function f(o) { return { k: Object.keys(o), c: { ...o } }; }
+        hot(f, o);
+        return f(o);
+    },
+    C6_own_name_of_text_object() {
+        const o = new String("ab");
+        function f(o) { return { zero: o.hasOwnProperty("0"), one: Object.hasOwn(o, 1), two: Object.hasOwn(o, 2) }; }
+        hot(f, o);
+        return f(o);
+    },
+    C8_object_assign_boxes() {
+        function f(x) { return { o: Object.assign(x) }; }
+        hot(f, 5);
+        return [typeof f(5).o, typeof f("a").o, said(() => f(null)), said(() => f(undefined))];
+    },
+    C9_set_changes() {
+        const s = new Set([1, 2, 3]);
+        function f(s) { const out = []; for (const x of s) out.push(x); return out; }
+        hot(f, s);
+        s.delete(1);
+        s.add(9);
+        const a = f(s);
+        s.clear();
+        return [a, f(s)];
+    },
+    C11_list_changes() {
+        const l = [1, 2, 3];
+        function f(l) { return { n: l.length, first: l[0], last: l[l.length - 1], sum: l.map(x => x + 1) }; }
+        hot(f, l);
+        const a = f([4, 5, 6]);
+        l.length = 2;
+        const b = f(l);
+        const holes = [1, , 3];
+        const c = f(holes);
+        const far = [1, 2, 3];
+        far.length = 5;
+        return [a, b, c, f(far)];
+    },
+    C12_number_in_array_prototype() {
+        const l = [1, 2];
+        function f(l) { return { a: l[0], c: l[5] }; }
+        hot(f, l);
+        const before = f(l);
+        Array.prototype[5] = "above";
+        const out = [before, f(l)];
+        delete Array.prototype[5];
+        return out;
+    },
+    C12_setter_in_array_prototype() {
+        function f(x) { const l = []; l[0] = x; return { l, n: l.length }; }
+        hot(f, 1);
+        const got = [];
+        Object.defineProperty(Array.prototype, 0, { set(v) { got.push(v); }, get() { return "g"; }, configurable: true });
+        const r = f(7), n = r.n, own = Object.hasOwn(r.l, 0), count = got.length;
+        delete Array.prototype[0];
+        return [n, own, count];
+    },
+    C12_push_meets_setter() {
+        function f(x) { const l = []; l.push(x); return { l }; }
+        hot(f, 1);
+        const got = [];
+        Object.defineProperty(Array.prototype, 0, { set(v) { got.push(v); }, get() { return "g"; }, configurable: true });
+        const r = f(7), own = Object.hasOwn(r.l, 0), count = got.length;
+        delete Array.prototype[0];
+        return [own, count];
+    },
+    C12_end_of_a_subclass_list() {
+        class L extends Array {}
+        const l = L.of(1, 2);
+        function f(l) { return { a: l[0], c: l[2] }; }
+        hot(f, l);
+        L.prototype[2] = "above";
+        return f(l);
+    },
+    C13_own_iterator() {
+        const l = [1, 2, 3];
+        l[Symbol.iterator] = function* () { yield 9; };
+        function f(l) { const out = []; for (const x of l) out.push(x); return { out, copy: [...l] }; }
+        hot(f, l);
+        return f(l);
+    },
+    C13_own_iterator_in_new() {
+        const l = [1, 2, 3];
+        l[Symbol.iterator] = function* () { yield 7; };
+        function f(l) { const [a] = l; return { a, m: Math.max === 1, s: g(...l) }; }
+        function g(...x) { return x.length; }
+        hot(f, l);
+        return f(l);
+    },
+    C13_return_of_iterators() {
+        const l = [1, 2, 3];
+        let calls = 0;
+        function f(l) { const [x] = l; return { x }; }
+        hot(f, l);
+        Object.getPrototypeOf([][Symbol.iterator]()).return = () => { calls++; return {}; };
+        f(l);
+        return calls;
+    },
+    C14_flat_map_of_a_hole() {
+        const one = [1];
+        function f(o) { return { r: one.flatMap(() => o.v) }; }
+        hot(f, { v: 1 });
+        return [f({ v: 2 }), f({ v: [3, 4] }), f({ v: [] })];
+    },
+    C14_species() {
+        const l = [1, 2];
+        function f(l) { return { m: l.map(x => x), s: l.filter(x => x) }; }
+        hot(f, l);
+        class L extends Array {}
+        const a = f(L.of(1, 2)).m instanceof L;
+        l.constructor = { [Symbol.species]: L };
+        return [a, f(l).m instanceof L];
+    },
+    C15_join_big_number() {
+        function f(x) { return { t: [123456789012345678901234567890n, x].join("-") }; }
+        hot(f, 1);
+        return f(2).t;
+    },
+    C15_conversion_added() {
+        function f(o) { return { t: `${o.v}!` }; }
+        hot(f, { v: 1 });
+        return [f({ v: { toString: () => "own" } }), said(() => f({ v: Symbol("s") })), f({ v: [1, 2] }), f({ v: 1n })];
+    },
+    C16_instance_of_bound() {
+        class A {}
+        const B = A.bind(null), a = new A();
+        function f(x) { return { i: x instanceof B }; }
+        hot(f, a);
+        return [f(a), f({})];
+    },
+    C16_instance_of_arrow() {
+        const arrow = () => 1;
+        function f(x) { return { i: x instanceof arrow }; }
+        for (let i = 0; i < ROUNDS; i++) said(() => f({}));
+        return [said(() => f({})), f(1)];
+    },
+    C16_prototype_exchanged() {
+        function A() {}
+        const a = new A();
+        function f(x) { return { i: x instanceof A }; }
+        hot(f, a);
+        const before = f(a);
+        A.prototype = {};
+        const after = f(a);
+        Object.defineProperty(A, Symbol.hasInstance, { value: () => true });
+        return [before, after, f(1)];
+    },
+    C19_private_of_a_factory() {
+        const make = v => class { #p = v; read() { return { p: this.#p }; } };
+        const A = make(1), B = make(2), a = new A(), b = new B();
+        function f(o, r) { return r.call(o); }
+        hot(f, a, A.prototype.read);
+        return [f(b, B.prototype.read), said(() => f(b, A.prototype.read)), said(() => f({}, A.prototype.read))];
+    },
+    C20_captured_changes() {
+        let n = 1, o = { v: 1 };
+        function f() { return { n, v: o.v, t: n > 1 ? "many" : "one" }; }
+        hot(f);
+        n = 5;
+        const a = f();
+        o = { v: 2, w: 3 };
+        return [a, f()];
+    },
+    C21_global_hidden() {
+        globalThis._shown = 1;
+        const f = new Function("return { v: _shown };");
+        hot(f);
+        const before = f();
+        globalThis._shown = 2;
+        const between = f();
+        vm.runInThisContext("let _shown = 3;");
+        const after = f();
+        return [before, between, after];
+    },
+    C24_method_replaced() {
+        class A { m() { return 1; } }
+        const a = new A();
+        function f(o) { return { v: o.m(), k: Object.keys(o).length }; }
+        hot(f, a);
+        const before = f(a);
+        A.prototype.m = () => 2;
+        const between = f(a);
+        const keys = Object.keys;
+        Object.keys = () => [1, 2, 3];
+        const after = f(a);
+        Object.keys = keys;
+        return [before, between, after];
+    },
+    C25_function_of_another_realm() {
+        const keys = vm.runInNewContext("Object.keys");
+        function f(o) { return keys(o); }
+        hot(f, { a: 1 });
+        return [f({ a: 1 }) instanceof Array, Array.isArray(f({ a: 1 }))];
+    },
+    C25_map_of_another_realm() {
+        const map = vm.runInNewContext("Array.prototype.map"), l = vm.runInNewContext("[1, 2]");
+        function f(l) { return { a: map.call([1, 2], x => x) instanceof Array }; }
+        hot(f, l);
+        return f(l);
+    },
+    D7_called_from_another_realm() {
+        function f(x) { return [x, { x }]; }
+        hot(f, 1);
+        const box = vm.createContext({ f });
+        const from = vm.runInContext("(function () { let r; for (let i = 0; i < 3000; i++) r = f(i); return r; })", box);
+        const r = from();
+        return [r instanceof Array, r[1] instanceof Object, Object.getPrototypeOf(r) === Array.prototype];
+    },
+    C26_last_match() {
+        function f(s) { return { r: s.replace(/(b)/g, "x") }; }
+        "zzz".match(/z(z)/);
+        hot(f, "abc");
+        "zzz".match(/z(z)/);
+        f("abc");
+        return [RegExp.$1, RegExp.lastMatch];
+    },
+    C26_last_index_of_a_new_expression() {
+        function f(x) { const e = /a/g; return { i: e.lastIndex, has: "lastIndex" in e, x }; }
+        hot(f, 1);
+        return f(2);
+    },
+    C28_name_of_a_function() {
+        function g() {}
+        function f(g) { return { n: g.name, l: g.length }; }
+        hot(f, g);
+        const before = f(g);
+        Object.defineProperty(g, "name", { value: "other" });
+        return [before, f(g)];
+    },
+    D3_rehearsal_makes_an_error() {
+        let calls = 0;
+        const old = Error.prepareStackTrace;
+        function f(n) { return { t: "x".repeat(n) }; }
+        hot(f, 2);
+        Error.prepareStackTrace = () => { calls++; return ""; };
+        for (let i = 0; i < 20; i++) said(() => f(-1));
+        Error.prepareStackTrace = old;
+        return calls;
+    },
+    E1_new_each_time() {
+        function f(x) { const a = { x }; return { a, b: a, l: [a], e: [], n: {} }; }
+        hot(f, 1);
+        const p = f(1), q = f(1);
+        p.a.x = 5;
+        p.e.push(1);
+        return [p.a === p.b, p.a === p.l[0], p.a === q.a, p.e === q.e, p.n === q.n, q.a.x, q.e.length, p.b.x];
+    },
+    E3_shape_of_births() {
+        class A { #p = 1; z = 1; constructor(x) { this.b = x; this.a = 2; } get p() { return this.#p; } }
+        function f(x) { return { i: new A(x), z: Object.freeze({ q: x }), l: Object.freeze([x]) }; }
+        hot(f, 1);
+        const r = f(3);
+        return [Object.keys(r.i), r.i.p, r.i instanceof A, r.i.constructor === A, Object.isFrozen(r.z), Object.isFrozen(r.l), Object.isExtensible(r.i), JSON.stringify(Object.getOwnPropertyDescriptors(r.z))];
+    },
+    E4_setter_above_a_new_object() {
+        class A { constructor(x) { this.v = x; } }
+        function f(x) { const o = new A(x); const p = {}; p.w = x; return { o, p }; }
+        hot(f, 1);
+        const got = [];
+        Object.defineProperty(A.prototype, "v", { set(x) { got.push(x); }, configurable: true });
+        Object.defineProperty(Object.prototype, "w", { set(x) { got.push(-x); }, configurable: true });
+        const r = f(4);
+        delete Object.prototype.w;
+        return [got, Object.keys(r.o), Object.keys(r.p)];
+    },
+    E7_counter() {
+        let n = 0;
+        const seen = new Map(), log = [];
+        function f(x) { n++; seen.set(x, n); log.push(x); return { n }; }
+        hot(f, 1);
+        return [n, seen.get(1), log.length, f(2).n];
+    },
+    A4_call_and_new() {
+        function F(x) { const o = { t: new.target === undefined, x }; return o; }
+        hot(F, 1);
+        return [F(2), new F(2)];
+    },
+    C15_apply_with_big_number() {
+        const g = () => 1;
+        function f(x) { return { v: g.apply(null, x ? 123456789012345678901234567890n : [1]) }; }
+        hot(f, false);
+        return [f(false), said(() => f(true))];
+    },
+    B5_text_that_grows() {
+        let s = "aa";
+        function f(s) { return { is: s === "aab", n: s.length, t: s.includes("c") }; }
+        hot(f, s);
+        const out = [f(s)];
+        s += "b";
+        out.push(f(s));
+        s += "c";
+        out.push(f(s));
+        return out;
+    },
+    C13_steps_are_read_twice() {
+        const l = [1, 2];
+        function f(l) { const it = l.values(), a = [...it], b = [...it]; return { a, b }; }
+        hot(f, l);
+        return f(l);
+    },
+    D7_iterator_changed_and_called_from_elsewhere() {
+        const l = [1, 2];
+        function f(l) { return { s: [...l] }; }
+        hot(f, l);
+        const from = vm.runInContext("(function () { return f(l); })", vm.createContext({ f, l }));
+        const old = Array.prototype[Symbol.iterator];
+        Array.prototype[Symbol.iterator] = function* () { yield 9; };
+        const r = from();
+        Array.prototype[Symbol.iterator] = old;
+        return r.s.length;
+    },
+    E11_parent_exchanged() {
+        class A { constructor() { this.a = 1; } }
+        class C { constructor() { this.c = 1; } }
+        class B extends A { constructor(x) { super(); this.x = x; } }
+        function f(x) { return new B(x); }
+        hot(f, 1);
+        const before = f(1);
+        Object.setPrototypeOf(B, C);
+        return [before, f(1)];
+    },
+    C18_order_of_large_numbers() {
+        function f(x) { return { k: Object.keys({ b: x, 3000000000: 2 }) }; }
+        hot(f, 1);
+        return f(1);
+    },
+    C16_instance_of_no_function() {
+        const like = Object.create(Function.prototype);
+        like.prototype = Object.prototype;
+        function f(x) { return { i: x instanceof like }; }
+        hot(f, {});
+        return f({});
+    },
+    B2_super_twice_in_an_arrow() {
+        class A { constructor() { this.a = 1; } }
+        class B extends A { constructor(x) { const s = () => super(); s(); if (x) s(); this.x = x; } }
+        function f(x) { return new B(x); }
+        hot(f, false);
+        return [f(false), said(() => f(true))];
+    },
+    E5_cells_of_a_loop() {
+        function f(x) { const all = []; for (let i = 0; i < 3; i++) all.push(() => i++ + x); all[0](); return { r: all.map(g => g()) }; }
+        hot(f, 1);
+        return [f(1), f(5)];
+    },
+    plant() {
+        const wrong = process.env.PLANT && process.env.LOKMA_REHEARSE === "2";
+        function f(x) { return { x }; }
+        hot(f, 1);
+        return wrong ? "planted" : f(1);
+    },
+};
+
+const bare = {
+    B2_not_there_yet() {
+        function f(x) { switch (x) { case 0: let a = 1; return a; default: return a; } }
+        hot(f, 0);
+        return [f(0), said(() => f(1))];
+    },
+    B3_truth() {
+        function f(o) { return o.v ? "yes" : "no"; }
+        hot(f, { v: 1 });
+        return [f({ v: 2 }), f({ v: 0 }), f({ v: "" }), f({ v: "a" }), f({ v: NaN }), f({ v: null }), f({ v: {} }), f({ v: 0n })];
+    },
+    B5_text() {
+        let s = "aa";
+        function f(s) { return s === "aab" ? s.length : "other"; }
+        hot(f, s);
+        const out = [f(s)];
+        s += "b";
+        out.push(f(s));
+        s += "c";
+        out.push(f(s));
+        return out;
+    },
+    B8_increment() {
+        function f(o) { let n = o.n; ++n; return n; }
+        hot(f, { n: "5" });
+        return [f({ n: "5" }), f({ n: 5 }), f({ n: "6" }), f({ n: 2147483647 }), f({ n: undefined }), said(() => f({ n: Symbol() })), f({ n: 5n }), f({ n: { valueOf: () => 8 } })];
+    },
+    B8_overflow() {
+        function f(a, b) { return a + b; }
+        hot(f, 2, 3);
+        return [f(2147483647, 1), Object.is(f(-0, -0), -0), f("2", 3), f(1.5, 1), f({}, 1), said(() => f(1n, 1))];
+    },
+    A1_factory() {
+        const make = t => o => t === o.v;
+        const f = make("one"), g = make("two");
+        hot(f, { v: "one" });
+        return [f({ v: "one" }), g({ v: "one" }), g({ v: "two" })];
+    },
+    A5_count() {
+        function f(a, b = "none") { return b; }
+        hot(f, 1, 2);
+        return [f(1), f(1, undefined), f(1, null)];
+    },
+    A7_two_are_one() {
+        function f(a, b) { return a === b ? a.v : b.v; }
+        const o = { v: 1 }, p = { v: 2 };
+        hot(f, o, o);
+        return [f(o, o), f(o, p), f(p, p), f(p, o)];
+    },
+    C2_name_above() {
+        class A {}
+        class B extends A { constructor() { super(); this.a = 1; } }
+        function f(o) { return o.z; }
+        const o = new B();
+        hot(f, o);
+        const before = f(o);
+        A.prototype.z = 9;
+        const between = f(o);
+        A.prototype.z = 10;
+        const again = f(o);
+        delete A.prototype.z;
+        Object.setPrototypeOf(A.prototype, { z: 8 });
+        return [before, between, again, f(o)];
+    },
+    C4_getter() {
+        const o = Object.defineProperty({}, "g", { get: () => 1, configurable: true });
+        function f(o) { return o.g; }
+        hot(f, { g: 5 });
+        return [f({ g: 5 }), f(o)];
+    },
+    C5_typeof_proxy() {
+        function f(o) { return typeof o; }
+        hot(f, new Proxy({}, {}));
+        const out = [f({}), f(new Proxy(function () {}, {})), f(() => 1), f(null), f([]), f(new Date(0)), f(Function.prototype)];
+        hot(f, {});
+        return [...out, f(new Proxy(function () {}, {})), f(() => 1), f({ a: 1 })];
+    },
+    C12_end_of_a_subclass_list() {
+        class L extends Array {}
+        const l = L.of(1, 2);
+        function f(l) { return l[2]; }
+        hot(f, l);
+        L.prototype[2] = "above";
+        return [f(l), f([1, 2, 3])];
+    },
+    C11_list() {
+        const l = [1, 2, 3];
+        function f(l) { return l[l.length - 1]; }
+        hot(f, l);
+        const out = [f([4, 5, 6])];
+        l.length = 2;
+        out.push(f(l), f([1, , 3]), f({ length: 1, 0: "q" }), f("abc"));
+        const far = [1, 2, 3];
+        far.length = 5;
+        return [...out, f(far)];
+    },
+    C16_instanceof() {
+        class A {}
+        const a = new A(), bound = A.bind(null), arrow = () => 1;
+        const f = (x, t) => x instanceof t, g = (x, t) => x instanceof t;
+        for (let i = 0; i < ROUNDS; i++) f(a, A), g(a, bound);
+        const out = [f(a, A), f({}, A), f(1, A), f(a, bound), said(() => f({}, arrow)), f(1, arrow), said(() => f(1, 1)), g(a, bound), g({}, bound), g(a, A)];
+        Object.defineProperty(A, Symbol.hasInstance, { value: () => true });
+        return [...out, f({}, A)];
+    },
+    C16_prototype_exchanged() {
+        function A() {}
+        const a = new A();
+        function f(x) { return x instanceof A; }
+        hot(f, a);
+        const before = f(a);
+        A.prototype = {};
+        return [before, f(a), f(new A())];
+    },
+    C20_captured() {
+        let n = 1, o = { v: 1 };
+        function f() { return n > 1 ? "many" : o.v; }
+        hot(f);
+        const out = [f()];
+        o = { v: 2, w: 3 };
+        out.push(f());
+        n = 5;
+        return [...out, f()];
+    },
+    C21_global() {
+        globalThis._other = 1;
+        const f = new Function("return _other;");
+        hot(f);
+        const before = f();
+        globalThis._other = 2;
+        const between = f();
+        vm.runInThisContext("let _other = 3;");
+        return [before, between, f()];
+    },
+    C28_name() {
+        function g() {}
+        function f(g) { return g.name; }
+        hot(f, g);
+        const before = f(g);
+        Object.defineProperty(g, "name", { value: "other" });
+        return [before, f(g)];
+    },
+    C6_in() {
+        const f = (k, o) => k in o;
+        hot(f, "a", { a: 1 });
+        return [f("a", { a: 1 }), f("b", { a: 1 }), f("a", {}), f("0", new String("ab")), f("0", ["x"]), f(0, ["x"]), f(1, ["x"]), f("a", new Proxy({}, { has: () => true })), said(() => f("a", 1)), f("toString", {})];
+    },
+    D7_another_realm() {
+        function f(x) { return x === undefined ? this : x; }
+        hot(f, 1);
+        const of = vm.createContext({ f });
+        return [of.eval("f(5)"), of.eval("f(undefined)") === undefined, of.eval("f.call(7)") instanceof Number];
+    },
+    E7_writes() {
+        let n = 0;
+        const o = { v: 0 }, list = [];
+        function f(x) { n++; o.v = n; list[n] = x; return n; }
+        hot(f, 1);
+        return [n, o.v, list.length, f(2)];
+    },
+    F1_what_dies() {
+        const out = [];
+        function f(o, k) { return o.k === k ? o.v : "other"; }
+        for (let round = 0; round < 40; round++) {
+            const k = { round }, o = { k, v: round };
+            hot(f, o, k);
+            out.push(f(o, k) === round, f({ k: {}, v: 1 }, k));
+        }
+        return out.every((v, i) => v === (i % 2 ? "other" : true));
+    },
+    frozen() {
+        function f(o) { return o.a; }
+        hot(f, Object.freeze({ a: 1 }));
+        return [f(Object.freeze({ a: 2 })), f({ a: 3 }), f(Object.freeze({ b: 1, a: 4 })), f(Object.freeze({ a: 5, b: 1 }))];
+    },
+    C12_past_the_end() {
+        const l = [1, 2];
+        function f(l) { return l[5]; }
+        hot(f, l);
+        const before = f(l);
+        Array.prototype[5] = "above";
+        const between = f(l);
+        delete Array.prototype[5];
+        Object.prototype[5] = "far above";
+        const after = f(l);
+        delete Object.prototype[5];
+        return [before, between, after, f([1, 2, 3, 4, 5, 6])];
+    },
+};
+
+const run = (name, f, isBare) => {
+    const before = answers();
+    let text;
+    try {
+        text = JSON.stringify(f());
+    } catch (e) {
+        text = "threw " + e;
+    }
+    print(`${name}: ${text}`);
+    if (isBare && answers() === before) silent(name);
+};
+for (const [name, f] of Object.entries(bare)) run("bare " + name, f, !name.startsWith("E7"));
+for (const [name, f] of Object.entries(cases)) run(name, f, false);
