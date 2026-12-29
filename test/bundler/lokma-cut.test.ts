@@ -63,14 +63,41 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
     expect([cut.exitCode, trimmed.exitCode]).toEqual([0, 0]);
   });
 
-  test("says that options which it cannot read may ask for more", async () => {
+  test("keeps what options that it cannot read may ask for, and says so", async () => {
     const { build, stdout, exitCode } = await buildAndRun(`
-      const options = JSON.parse('{"port":0}');
+      const options = JSON.parse('{"port":0,"' + ["ht", "tp2"].join("") + '":true}');
       using server = Bun.serve({ ...options, fetch: () => new Response("served") });
       console.log(await (await fetch(server.url)).text());
     `);
-    expect(build.stderr).toContain("does not write out the options of Bun.serve");
+    expect(build.stderr).toContain("http2, http3, perMessageDeflate stay in the program");
+    expect(build.stderr).toContain("because Bun.serve gets options that are not written out where it is called");
     expect([stdout, exitCode]).toEqual(["served\n", 0]);
+  });
+
+  test("a name that can be any module keeps them all, and an option takes that back", async () => {
+    const source = `
+      const load = (name: string) => import(name).then(module => typeof module.default, error => error.message);
+      for (const name of [["node", "zlib"], ["bun", "sqlite"], ["bun", "test"]]) console.log(await load(name.join(":")));
+    `;
+    const whole = await buildAndRun(source);
+    expect(whole.build.stderr).toContain("the program loads a module by a computed name at app.ts:2");
+    expect(whole.build.stderr).toContain("--only-named-modules");
+    const [zlib, sqlite, runner] = whole.stdout.split("\n");
+    expect([zlib, sqlite]).toEqual(["object", "function"]);
+    expect(runner).toContain("bun:test was left out of this executable");
+    const named = await buildAndRun(source, "--only-named-modules");
+    expect(named.build.stderr).not.toContain("--only-named-modules");
+    expect(named.stdout).toContain("node:zlib was left out of this executable");
+    expect(named.exitCode).toBe(0);
+  });
+
+  test("a computed name that can only be a file keeps no module", async () => {
+    const { build, stdout } = await buildAndRun(`
+      const load = (name: string) => import("./parts/" + name).then(() => "there", () => "not there");
+      console.log(await load(process.argv[9] ?? "none"));
+    `);
+    expect(build.stderr).not.toContain("--only-named-modules");
+    expect(stdout).toBe("not there\n");
   });
 
   test("names the first place that loads a module by a computed name", async () => {

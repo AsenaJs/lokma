@@ -91,6 +91,18 @@ pub(crate) fn refuse_debugger(asked: &bun_options_types::context::Debugger) {
     crate::lokma_absent::refuse_debugger(&debugger, flag);
 }
 
+unsafe extern "C" {
+    safe fn lk_error_say_missing_parts();
+}
+
+/// To be called before the first realm of the program is made. No switch turns it off: a program that catches such an error goes
+/// another way than with the whole runtime, and nobody else would say so.
+pub(crate) fn say_missing_parts() {
+    if is_cut() {
+        lk_error_say_missing_parts();
+    }
+}
+
 /// To be called before the transpiler of the program is configured, which the resolver needs too.
 pub(crate) fn tell_whether_defines_are_read() {
     if !has_transpiler() {

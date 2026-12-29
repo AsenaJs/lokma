@@ -2,6 +2,8 @@
 #include "../module_env.h"
 #include "../left_out.h"
 #include "ErrorCode.generated.h"
+#include <poll.h>
+#include <pthread.h>
 
 typedef struct ErrorZigPosition {
     int32_t line;
@@ -978,10 +980,89 @@ __attribute__((noinline)) void lokma_tell_error(JSContext *ctx, JSValueConst err
     errno = before;
 }
 
+static _Atomic bool error_says_missing_parts;
+
+void lk_error_say_missing_parts(void)
+{
+    atomic_store_explicit(&error_says_missing_parts, true, memory_order_relaxed);
+}
+
+/// Whether a line can be written to stderr at once. 0 if not now, because a pipe is full, and -1 if never.
+static int error_can_say(void)
+{
+    struct pollfd stream = { STDERR_FILENO, POLLOUT, 0 };
+    if (poll(&stream, 1, 0) < 1)
+        return 0;
+    return stream.revents & (POLLERR | POLLHUP | POLLNVAL) ? -1 : (stream.revents & POLLOUT) != 0;
+}
+
+/// Writes the sentence about a missing part in `message` to stderr, once for each part in the whole process, Workers included.
+/// The part is what `--keep` takes for it, or its name. A line that finds no room is tried again with the next error about it.
+/// An error that the program has made around ours has other text in front, which is not written.
+static void error_say_missing_part(const char *message)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t *said;
+    static size_t count, size;
+    const char *sentence = strstr(message, " left out of this executable");
+    if (!sentence)
+        return;
+    const char *start = message;
+    for (const char *at = message; at < sentence; at++)
+        if (*at == '\n' || (at[0] == ':' && at[1] == ' '))
+            start = at + (*at == '\n' ? 1 : 2);
+    int length = strcspn(start, "\n");
+    const char *keep = strstr(sentence, "--keep=");
+    size_t name_length = keep ? strcspn(keep, " \n") : (size_t)(sentence - start);
+    uint64_t name = 14695981039346656037u;
+    for (const char *at = keep ? keep : start; name_length--; at++)
+        name = (name ^ (uint8_t)*at) * 1099511628211u;
+    pthread_mutex_lock(&lock);
+    bool is_new = true;
+    for (size_t i = 0; i < count; i++)
+        is_new &= said[i] != name;
+    int can_say = is_new ? error_can_say() : 0;
+    if (can_say > 0) {
+        char line[1024];
+        int written = snprintf(line, sizeof(line), "lokma: %.*s\n", length, start);
+        if (written >= (int)sizeof(line)) {
+            written = sizeof(line) - 1;
+            line[written - 1] = '\n';
+        }
+        if (write(STDERR_FILENO, line, written) < 0 && errno == EAGAIN)
+            can_say = 0;
+    }
+    if (can_say && count == size) {
+        uint64_t *more = realloc(said, (size ? size * 2 : 16) * sizeof(*said));
+        if (more) {
+            said = more;
+            size = size ? size * 2 : 16;
+        }
+    }
+    if (can_say && count < size)
+        said[count++] = name;
+    pthread_mutex_unlock(&lock);
+}
+
+/// Sees every error that is made, at the one place that all of them pass. So nobody who catches one about a missing part, in
+/// the runtime or in the program, can hide it: the program may go another way then than it goes with that part.
+static void error_note_missing_part(JSContext *ctx, JSValueConst error)
+{
+    lokma_tell_error(ctx, error);
+    if (!atomic_load_explicit(&error_says_missing_parts, memory_order_relaxed))
+        return;
+    int before = errno;
+    const char *message = lk_message_about_a_missing_part(ctx, error);
+    if (message)
+        error_say_missing_part(message);
+    JS_FreeCString(ctx, message);
+    errno = before;
+}
+
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
-    lokma_tell_error(ctx, error);
+    error_note_missing_part(ctx, error);
     size_t limit;
     JSValue holder = JS_NULL;
     object->u.object_data = js_int32(error_type_when_made(ctx, object, skip_first));

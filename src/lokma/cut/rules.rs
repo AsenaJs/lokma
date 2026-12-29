@@ -19,6 +19,8 @@ pub(crate) mod flag {
     pub(crate) const ZEROED: u8 = 4;
     /// What stands in its place does nothing. `silentFunctions` in `scripts/build/lokma/cut-rules.ts` has them all.
     pub(crate) const SILENT: u8 = 16;
+    /// It never reads the data that it refers to and that is left out.
+    pub(crate) const READS_NO_LEFT_OUT_DATA: u8 = 32;
 }
 
 /// Lists of numbers, one for each node.

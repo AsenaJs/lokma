@@ -127,6 +127,17 @@ pub fn bytes_of_languages(rules: &Rules, tables: &Tables, needs: &Needs) -> u64 
     weight(true).saturating_sub(weight(false))
 }
 
+/// Each built-in module that a program can load by a name which is only known at run time. No cut executable has the test
+/// runner or the development server: a half of them would end the program where an error that says so can be caught.
+pub fn loadable_modules(rules: &Rules) -> Vec<Box<[u8]>> {
+    let is_left_out = |name: &[u8]| asks_for_test_runner(name) || matches!(name, b"*" | b"bun:bake" | b"bun:internal-for-testing");
+    (rules.words())
+        .filter_map(|word| word.strip_prefix(b"i:"))
+        .filter(|name| !is_left_out(name))
+        .map(Box::from)
+        .collect()
+}
+
 /// The modules that a computed name could have meant and that `needs` does not keep as a whole, the largest first, each as
 /// `--keep` takes it, and how many there are beside the ones given.
 pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<Vec<u8>>, usize) {
@@ -163,9 +174,31 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
 }
 
 impl Needs {
-    /// The bytes that TLS takes in a program that has it only for options which the build cannot read. `None` for any other.
-    pub fn bytes_of_unread_tls(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
-        self.bytes_of(b"q:tls", crate::words::TLS_OF_OPTIONS, rules, tables)
+    /// The parts that the program has only for options which the build cannot read, such as `tls`, and the bytes that they
+    /// take. `None` for a program without such a part.
+    pub fn parts_of_unread_options(&self, rules: &Rules, tables: &Tables) -> Option<(Vec<&[u8]>, u64)> {
+        let words = self.words.iter().map(|word| &word[..]);
+        let brought: Vec<&[u8]> = (words.clone())
+            .filter_map(|word| word.strip_prefix(crate::words::FOR_OPTIONS))
+            .collect();
+        let weight = |words: &[&[u8]]| weight_of(tables, &rules.keep(tables, words.iter().copied()));
+        let all: Vec<&[u8]> = words.collect();
+        let whole = weight(&all);
+        let without = |left_out: &[&[u8]]| {
+            let rest: Vec<&[u8]> = all.iter().copied().filter(|word| !left_out.contains(word)).collect();
+            whole.saturating_sub(weight(&rest))
+        };
+        let bytes = without(&brought);
+        let mut parts = brought;
+        parts.retain(|word| without(&[word]) > 0);
+        let names = parts.into_iter().map(|word| word.strip_prefix(b"q:").unwrap_or(word));
+        (bytes > 0).then(|| (names.collect(), bytes))
+    }
+
+    /// The bytes that the program has beside those of `less`.
+    pub fn bytes_beside(&self, less: &Needs, rules: &Rules, tables: &Tables) -> u64 {
+        let weight = |needs: &Needs| weight_of(tables, &rules.keep(tables, needs.words.iter().map(|word| &word[..])));
+        weight(self).saturating_sub(weight(less))
     }
 
     /// The bytes of what reads a socket or a server that a child sends, in a program that has it only for the `ipc` of
@@ -173,13 +206,6 @@ impl Needs {
     pub fn bytes_of_handles_of_children(&self, rules: &Rules, tables: &Tables) -> Option<u64> {
         let handles = [b"p:", crate::words::TAKES_HANDLES].concat();
         self.bytes_of(&handles, crate::words::HANDLES_OF_CHILDREN, rules, tables)
-    }
-
-    /// Whether the program would have more with `word`.
-    pub fn lack(&self, word: &[u8], rules: &Rules, tables: &Tables) -> bool {
-        let words = self.words.iter().map(|word| &word[..]);
-        let with = words.clone().chain([word]);
-        weight_of(tables, &rules.keep(tables, with)) > weight_of(tables, &rules.keep(tables, words))
     }
 
     /// The bytes that stay for `word` alone. `None` without `reason`, the word that says why it is there.
@@ -329,6 +355,7 @@ mod tests {
         let rules = Rules::decode(&bytes, 8).unwrap();
         let mut needs = Needs {
             words: Vec::new(),
+            loads_any_module: false,
             names_without_prefix: [&b"fs"[..], b"path", b"fs"].map(Box::from).to_vec(),
             unread_options: Vec::new(),
             language_from_program: None,
@@ -350,6 +377,7 @@ mod tests {
             words: [&b"w:useBoth"[..], b"x:read", b"x:write"]
                 .map(<[u8]>::to_vec)
                 .into(),
+            loads_any_module: false,
             names_without_prefix: [Box::from(&b"fs"[..])].into(),
             unread_options: Vec::new(),
             language_from_program: None,

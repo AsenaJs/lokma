@@ -8,7 +8,7 @@ use bun_hash::FxHashSet;
 use crate::{code_text, languages};
 
 /// The words of a program, gathered use by use.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Words {
     words: Vec<Vec<u8>>,
     /// Each global by its name, and whether more happens with it than a look at its constants.
@@ -20,6 +20,10 @@ pub struct Words {
     /// The text runs in the place of the program where it is evaluated, which has a `require`.
     evaluates_in_place: bool,
     loads_by_computed_name: bool,
+    /// The name can be that of any built-in module: no piece of it that the program writes out says otherwise.
+    loads_any_module: bool,
+    /// All modules that such a name can mean, until they are added. Empty where only those count that a text names.
+    modules: Vec<Box<[u8]>>,
     unread_options: Vec<Box<[u8]>>,
     reason_to_keep_all: Option<String>,
     /// The program can ask for any language.
@@ -34,6 +38,8 @@ pub struct Words {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Needs {
     pub words: Vec<Vec<u8>>,
+    /// The program loads a module by a name that can be that of any built-in one.
+    pub loads_any_module: bool,
     /// Texts such as `http` that can be the names of modules, of a program that computes the name of one. Only a name with
     /// its prefix (`node:http`) counts there: `http`, `url` and `path` are everyday words.
     pub names_without_prefix: Vec<Box<[u8]>>,
@@ -67,8 +73,11 @@ const LISTENS: [&[u8]; 5] = [
     b"p:process.prependListener",
     b"p:process.prependOnceListener",
 ];
-/// `q:tls` is there only because the program hands on options that the build cannot read.
-pub(crate) const TLS_OF_OPTIONS: &[u8] = b"build:tls-of-options";
+/// Stands in front of a word that is there only because the program hands on options that the build cannot read.
+pub(crate) const FOR_OPTIONS: &[u8] = b"build:for-options:";
+/// What such options of any function that takes a `tls` can ask for, and what those of `Bun.serve` can beside it.
+const PARTS_OF_OPTIONS: [&[u8]; 1] = [b"tls"];
+const PARTS_OF_SERVER_OPTIONS: [&[u8]; 3] = [b"http2", b"http3", b"perMessageDeflate"];
 /// The reader of handles is there only because the program gives `Bun.spawn` an `ipc`.
 pub(crate) const HANDLES_OF_CHILDREN: &[u8] = b"build:handles-of-children";
 /// What the reader calls a default export that the file does not write out. Only that of the entry point is served, so whoever
@@ -207,7 +216,8 @@ impl Words {
             0 => self.add_path(name, false),
             1 => self.add_all_of(name),
             2 => self.add_module(name),
-            3 | 4 => self.loads_by_computed_name = true,
+            3 | 4 => self.load_any_module(),
+            13 => self.loads_by_computed_name = true,
             5 => self.texts.push(name.into()),
             7 => self.add_path(name, true),
             8 => {
@@ -231,10 +241,29 @@ impl Words {
         }
     }
 
+    fn load_any_module(&mut self) {
+        self.loads_by_computed_name = true;
+        self.loads_any_module = true;
+    }
+
+    /// A module that the program loads by a name which is only known at run time can be each of `modules`. Without this call it
+    /// can be each one that a text names with its prefix: `--only-named-modules`.
+    pub fn can_load(&mut self, modules: Vec<Box<[u8]>>) {
+        self.modules = modules;
+    }
+
+    fn add_any_module(&mut self) {
+        if self.loads_any_module {
+            for name in core::mem::take(&mut self.modules) {
+                self.add_module(&name);
+            }
+        }
+    }
+
     /// Every word of the program, or why it can use everything.
     ///
     /// Code that is made from text (`eval`, `Function`) can name what a text of the program says as code would
-    /// (`code_text.rs`). A module whose name is only known at run time can be each one that a text names with its prefix.
+    /// (`code_text.rs`).
     pub fn finish(mut self) -> Result<Needs, String> {
         if let Some(reason) = self.reason_to_keep_all.take() {
             return Err(reason);
@@ -246,6 +275,7 @@ impl Words {
         if has_read_code {
             self.add_code(&texts);
         }
+        self.add_any_module();
         let mut names_without_prefix = match self.loads_by_computed_name {
             true => self.add_loadable(&texts),
             false => Vec::new(),
@@ -267,10 +297,12 @@ impl Words {
             let without_prefix = |name: &&Box<[u8]>| can_be_module(name) && !has_prefix(name) && !needs_command_line(name);
             names_without_prefix.extend(names_in_objects.iter().filter(without_prefix).cloned());
         }
+        self.add_any_module();
         self.runs_text |= self.loads_text_as_module(&texts);
         if self.runs_text && !has_read_code {
             self.add_code(&texts);
         }
+        self.add_any_module();
         if (self.runs_text || self.loads_by_computed_name)
             && texts.iter().chain(&names_in_objects).any(|text| is_add_on(text))
         {
@@ -320,9 +352,15 @@ impl Words {
         if self.has_one_of(&[b"w:upgradeTLS"]) {
             self.add(b"q:", b"tls");
         }
-        if !self.unread_options.is_empty() && !self.has_one_of(&[b"q:tls"]) {
-            self.add(b"q:", b"tls");
-            self.words.push(TLS_OF_OPTIONS.to_vec());
+        let has_options_of_server = self.unread_options.iter().any(|function| **function == *b"Bun.serve");
+        let of_server = PARTS_OF_SERVER_OPTIONS.iter().filter(|_| has_options_of_server);
+        let of_any = PARTS_OF_OPTIONS.iter().filter(|_| !self.unread_options.is_empty());
+        for part in of_any.chain(of_server).copied().collect::<Vec<_>>() {
+            let word = [b"q:", part].concat();
+            if !self.has_one_of(&[&word]) {
+                self.words.push([FOR_OPTIONS, &word].concat());
+                self.words.push(word);
+            }
         }
         if self.has_one_of(&[b"i:http"]) && self.has_one_of(&[b"q:WebSocket"]) {
             self.add(b"n:", b"WebSocket");
@@ -330,6 +368,7 @@ impl Words {
         let from_program = self.takes_any_language && !self.keeps_every_language;
         Ok(Needs {
             words: self.words,
+            loads_any_module: self.loads_any_module,
             names_without_prefix,
             unread_options: self.unread_options,
             language_from_program: from_program.then(|| self.any_language_place.unwrap_or_default()),
@@ -456,7 +495,7 @@ impl Words {
                         self.note_command_line(name);
                         self.add_module(name);
                     }
-                    None => self.loads_by_computed_name = true,
+                    None => self.load_any_module(),
                 }
             }
         }
@@ -506,7 +545,9 @@ impl Words {
         }
         let name = without_node(name);
         self.runs_text |= matches!(name, b"vm" | b"worker_threads");
-        self.loads_by_computed_name |= name == b"module";
+        if name == b"module" {
+            self.load_any_module();
+        }
         if name == b"bun" {
             self.add_global(b"Bun", false);
         }
@@ -675,6 +716,7 @@ mod tests {
     const MODULE: u32 = 2;
     const ANY_MODULE: u32 = 3;
     const ANY_IMPORT: u32 = 4;
+    const COMPUTED_FILE: u32 = 13;
     const TEXT: u32 = 5;
     const KEY: u32 = 12;
     const EVERYTHING: u32 = 6;
@@ -755,6 +797,38 @@ mod tests {
                 [Box::from(&b"http"[..]), Box::from(&b"child_process"[..])]
             );
         }
+    }
+
+    #[test]
+    fn a_name_that_can_be_any_module_keeps_them_all() {
+        let modules = || [&b"zlib"[..], b"vm", b"bun:sqlite"].map(Box::from).to_vec();
+        let read = |uses: &[(u32, &str)], can_load: Vec<Box<[u8]>>| {
+            let mut words = Words::default();
+            words.can_load(can_load);
+            for &(kind, name) in uses {
+                words.note(kind, name.as_bytes());
+            }
+            let needs = words.finish().unwrap();
+            let words = needs.words.into_iter().map(|word| String::from_utf8(word).unwrap());
+            (needs.loads_any_module, words.collect::<Vec<_>>())
+        };
+        let in_a_text = [(PATH, "Function"), (TEXT, "return import(name)")];
+        for loads in [&[(ANY_MODULE, "")][..], &[(ANY_IMPORT, "")], &[(MODULE, "node:module")], &in_a_text] {
+            let (loads_any, words) = read(loads, modules());
+            assert!(loads_any, "{loads:?}");
+            for word in ["i:zlib", "i:vm", "i:bun:sqlite", "build:computed", "g:RegExp"] {
+                assert!(says(&words, word), "{loads:?} {word}");
+            }
+            assert!(!says(&read(loads, Vec::new()).1, "i:zlib"), "{loads:?}");
+        }
+        let (_, runs_text) = read(&[(ANY_IMPORT, ""), (TEXT, "new File([], 'x')")], modules());
+        assert!(says(&runs_text, "g:File"));
+        let (loads_any, file) = read(&[(COMPUTED_FILE, "import"), (TEXT, "node:os")], modules());
+        assert!(!loads_any);
+        assert!(says(&file, "build:computed"));
+        assert!(says(&file, "i:os"));
+        assert!(!says(&file, "i:zlib"));
+        assert!(!read(&[(MODULE, "node:zlib")], modules()).0);
     }
 
     #[test]
@@ -1163,12 +1237,19 @@ mod tests {
     }
 
     #[test]
-    fn options_that_nobody_can_read_are_told_and_bring_tls() {
+    fn options_that_nobody_can_read_are_told_and_bring_what_they_can_ask_for() {
         let with = needs(&[(CALL, "Bun.serve"), (9, "Bun.serve")]);
         let without = needs(&[(CALL, "Bun.serve")]);
         assert_eq!(with.unread_options, [Box::from(&b"Bun.serve"[..])]);
-        let brought = [&b"q:tls"[..], TLS_OF_OPTIONS].map(<[u8]>::to_vec);
-        assert_eq!(with.words, [without.words, brought.to_vec()].concat());
+        let brought = |parts: &[&str]| -> Vec<Vec<u8>> {
+            let words = parts.iter().flat_map(|part| [format!("build:for-options:q:{part}"), format!("q:{part}")]);
+            words.map(String::into_bytes).collect()
+        };
+        let of_server = brought(&["tls", "http2", "http3", "perMessageDeflate"]);
+        assert_eq!(with.words, [without.words, of_server].concat());
+        let listens = needs(&[(CALL, "Bun.listen"), (9, "Bun.listen")]);
+        let without = needs(&[(CALL, "Bun.listen")]);
+        assert_eq!(listens.words, [without.words, brought(&["tls"])].concat());
     }
 
     #[test]
@@ -1177,7 +1258,7 @@ mod tests {
         words.add(b"q:", b"tls");
         words.note(9, b"Bun.serve");
         let words = words.finish().unwrap().words;
-        assert!(!words.contains(&TLS_OF_OPTIONS.to_vec()));
+        assert!(!words.contains(&b"build:for-options:q:tls".to_vec()));
     }
 
     #[test]

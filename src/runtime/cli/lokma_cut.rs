@@ -151,7 +151,7 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" | b"tell" => {
-            let (mut words, computed_load) = words_of(options, output_files, maps);
+            let (mut words, loads) = words_of(options, output_files, maps);
             if setting == b"tell" {
                 words.add(b"build:", b"tell");
             }
@@ -195,6 +195,10 @@ fn make_runtime(
                 }
                 words.add_run_options(&argv);
             }
+            let only_named = words.clone();
+            if !options.trim.only_named_modules {
+                words.can_load(lokma_cut::loadable_modules(&rules));
+            }
             let needs = match words.finish() {
                 Ok(needs) => needs,
                 Err(reason) if variable.is_none() => {
@@ -223,12 +227,14 @@ fn make_runtime(
             }
             tell_every_language(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
-            if let Some(place) = computed_load {
+            if needs.loads_any_module && !options.trim.only_named_modules {
+                let bytes = only_named.finish().map_or(0, |less| needs.bytes_beside(&less, &rules, &tables));
+                tell_any_module(output_files, loads.any, bytes);
+            } else if let Some(place) = loads.any.or(loads.file) {
                 let modules = modules_in_doubt(&rules, &tables, &needs);
                 tell_computed_load(output_files, place, rules.reads_no_code(&kept), modules);
             }
-            tell_unread_options(&needs, &rules, &tables);
-            tell_tls_of_options(&needs.unread_options, needs.bytes_of_unread_tls(&rules, &tables));
+            tell_parts_of_options(&needs, &rules, &tables);
             tell_handles_of_children(needs.bytes_of_handles_of_children(&rules, &tables));
             super::lokma_compile::warn_of_unread_bunfig(output_files, !rules.reads_no_code(&kept));
             let texts = rules
@@ -277,42 +283,40 @@ fn make_runtime(
         .map_err(|error| error.to_string())
 }
 
-/// One line on stderr, if a function gets options that the program does not write out, and parts of the runtime are left out
-/// that such options can ask for.
-fn tell_unread_options(needs: &Needs, rules: &Rules, tables: &Tables) {
-    let functions = &needs.unread_options;
-    if functions.is_empty() {
-        return;
-    }
-    let is_server = functions.iter().any(|name| **name == *b"Bun.serve");
-    let of_servers: &[&[u8]] = &[b"q:http2", b"q:http3", b"q:perMessageDeflate"];
-    let words: Vec<&[u8]> = [&b"q:tls"[..]]
-        .into_iter()
-        .chain(of_servers.iter().copied().filter(|_| is_server))
-        .filter(|word| needs.lack(word, rules, tables))
-        .collect();
-    if words.is_empty() {
-        return;
-    }
-    let mut functions: Vec<&[u8]> = functions.iter().map(|name| &name[..]).collect();
-    functions.shared_sort_unstable();
-    functions.dedup();
-    let names: Vec<&[u8]> = words.iter().map(|word| &word[2..]).collect();
-    bun_core::note!(
-        "the program does not write out the options of {} where it calls it. If they ask for one of these parts, it is missing: {}. To keep them, build with --keep={}",
-        bstr::BStr::new(&bstr::join(" and ", functions)),
-        bstr::BStr::new(&bstr::join(", ", names)),
-        bstr::BStr::new(&bstr::join(",", words))
-    );
-    Output::flush();
-}
-
 /// Where a file of the program loads a module whose name the build cannot read.
 #[derive(Clone, Copy)]
 struct Place {
     file: usize,
     line: u32,
     column: u32,
+}
+
+/// The first places where the program loads a module by a computed name.
+#[derive(Clone, Copy, Default)]
+struct Loads {
+    /// It can be any module.
+    any: Option<Place>,
+    /// It is a file: a piece of the name that the program writes out says so.
+    file: Option<Place>,
+}
+
+/// One line on stderr, if every built-in module stays because the program computes the name of one: where, what that costs, and
+/// the option that takes it back.
+fn tell_any_module(output_files: &[OutputFile], place: Option<Place>, bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let loads = "the program loads a module by a computed name";
+    let loads = match place {
+        Some(place) => super::lokma_compile::with_place(loads, output_files, place.file, place.line, place.column),
+        None => "the program imports node:module, which loads a module by any name".to_owned(),
+    };
+    bun_core::note!(
+        "{}, which can be any built-in one, so all of them stay: {} more. If it never is one, --only-named-modules leaves out those that the program does not name",
+        loads,
+        bun_core::fmt::size(bytes as usize, Default::default())
+    );
+    Output::flush();
 }
 
 /// One line on stderr, if the program computes the name of a module, with the first place: what cannot be loaded there, and
@@ -368,14 +372,14 @@ fn tell_every_language(rules: &Rules, tables: &Tables, needs: &Needs) {
     Output::flush();
 }
 
-/// The words of the program, and the first place where it computes the name of a module.
+/// The words of the program, and the first places where it computes the name of a module.
 fn words_of(
     options: &BundlerOptions,
     output_files: &[OutputFile],
     maps: Maps,
-) -> (Words, Option<Place>) {
+) -> (Words, Loads) {
     let mut words = Words::default();
-    let mut computed_load = None;
+    let mut loads = Loads::default();
     if options.compile_autoload_bunfig {
         words.add(b"build:", b"bunfig");
         words.add(b"build:", b"transpiler");
@@ -385,13 +389,11 @@ fn words_of(
     }
     for (index, file) in output_files.iter().enumerate() {
         let found = add_file(&mut words, file, output_files, maps, options.compile_autoload_bunfig);
-        computed_load = computed_load.or(found.map(|(line, column)| Place {
-            file: index,
-            line,
-            column,
-        }));
+        let place = |found: Option<(u32, u32)>| found.map(|(line, column)| Place { file: index, line, column });
+        loads.any = loads.any.or(place(found.any));
+        loads.file = loads.file.or(place(found.file));
     }
-    (words, computed_load)
+    (words, loads)
 }
 
 /// The words in lines, or behind a `!` the reason why they say nothing. A word with a line break would be read as several
@@ -409,13 +411,19 @@ fn describe(words: Words) -> Vec<u8> {
     }
 }
 
-/// One line on stderr, if TLS stays only because options that the program does not write out can ask for it.
-fn tell_tls_of_options(functions: &[Box<[u8]>], bytes: Option<u64>) {
-    let (Some(function), Some(bytes)) = (functions.first(), bytes) else {
+/// One line on stderr, if parts stay only because options that the program does not write out can ask for them.
+fn tell_parts_of_options(needs: &Needs, rules: &Rules, tables: &Tables) {
+    let functions = &needs.unread_options;
+    let is_server = |name: &&Box<[u8]>| ***name == *b"Bun.serve";
+    let (Some(function), Some((parts, bytes))) = (
+        functions.iter().find(is_server).or(functions.first()),
+        needs.parts_of_unread_options(rules, tables),
+    ) else {
         return;
     };
     bun_core::note!(
-        "TLS stays in the program ({}), because {} gets options that are not written out where it is called, and they can ask for it. Write them out there, as in {}, to leave it out",
+        "{} stay in the program ({}), because {} gets options that are not written out where it is called, and they can ask for them. Write them out there, as in {}, to leave them out",
+        bstr::BStr::new(&bstr::join(", ", parts)),
         bun_core::fmt::size(bytes as usize, Default::default()),
         bstr::BStr::new(function),
         format_args!("{}({{ port, … }})", bstr::BStr::new(function))
@@ -438,14 +446,14 @@ fn tell_handles_of_children(bytes: Option<u64>) {
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
 /// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 ///
-/// Gives the line and column of the first load of a module by a computed name.
+/// Gives the first loads of a module by a computed name.
 fn add_file(
     words: &mut Words,
     file: &OutputFile,
     output_files: &[OutputFile],
     maps: Maps,
     reads_bunfig: bool,
-) -> Option<(u32, u32)> {
+) -> LoadsOfFile {
     for loader in [file.input_loader, file.loader] {
         match loader {
             bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
@@ -469,7 +477,7 @@ fn add_file(
         && file.loader.is_javascript_like()
         && file.side != Some(Side::Client);
     if !is_run {
-        return None;
+        return LoadsOfFile::default();
     }
     let serves = file.output_kind == OutputKind::EntryPoint && may_serve(file, reads_bunfig);
     if serves {
@@ -482,20 +490,20 @@ fn add_file(
     let mut uses = Uses {
         words,
         file: &file.dest_path,
-        computed_load: None,
+        loads: LoadsOfFile::default(),
         serves,
     };
     let is_read = output_files
         .get(file.bytecode_index as usize)
         .is_some_and(|bytecode| uses.read(bytecode.value.as_slice()));
-    let computed_load = uses.computed_load;
+    let loads = uses.loads;
     if !is_read {
         words.keep_all(format!(
             "{} has no bytecode to read",
             bstr::BStr::new(&file.dest_path)
         ));
     }
-    computed_load
+    loads
 }
 
 /// The number of `LK_USE_UNREAD_OPTIONS` in `src/quickjs/uses.h`.
@@ -530,12 +538,18 @@ fn may_serve(file: &OutputFile, reads_bunfig: bool) -> bool {
     export && named
 }
 
+/// As [`Loads`], by line and column. The first in the text of the file, for the reader does not report in that order.
+#[derive(Clone, Copy, Default)]
+struct LoadsOfFile {
+    any: Option<(u32, u32)>,
+    file: Option<(u32, u32)>,
+}
+
 /// What [`note_use`] writes to: the words, and the file whose uses are read.
 struct Uses<'a> {
     words: &'a mut Words,
     file: &'a [u8],
-    /// The first place in the text of the file. The reader does not report in that order.
-    computed_load: Option<(u32, u32)>,
+    loads: LoadsOfFile,
     /// Its default export is what `bun:main` hands to `Bun.serve`.
     serves: bool,
 }
@@ -582,14 +596,20 @@ unsafe extern "C" fn note_use(
 ) {
     const ANY_MODULE: u32 = 3;
     const ANY_IMPORT: u32 = 4;
+    const COMPUTED_FILE: u32 = 13;
     let (uses, name) = unsafe {
         (
             &mut *uses.cast::<Uses<'_>>(),
             core::slice::from_raw_parts(name, length),
         )
     };
-    if matches!(kind, ANY_MODULE | ANY_IMPORT) {
-        uses.computed_load = [uses.computed_load, Some((line, column))]
+    let first = match kind {
+        ANY_MODULE | ANY_IMPORT => Some(&mut uses.loads.any),
+        COMPUTED_FILE => Some(&mut uses.loads.file),
+        _ => None,
+    };
+    if let Some(first) = first {
+        *first = [*first, Some((line, column))]
             .into_iter()
             .flatten()
             .min_by_key(|&(line, column)| (line == 0, line, column));

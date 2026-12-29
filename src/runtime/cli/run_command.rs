@@ -1203,6 +1203,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
         let bunfig_path = ::core::mem::take(&mut ctx.args.bunfig_path);
         let skips_env_files = graph.flags.contains(GraphFlags::DISABLE_DEFAULT_ENV_FILES);
         super::lokma_start::tell_whether_defines_are_read();
+        super::lokma_start::say_missing_parts();
         let defines_ok = (vm.transpiler).configure_with_defines(skips_env_files, move |b| {
             configure_from_ctx(b);
             b.options.serve_plugins = serve_plugins;

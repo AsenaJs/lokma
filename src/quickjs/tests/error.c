@@ -5,6 +5,7 @@ size_t Bun__stringSyntheticAllocationLimit = UINT32_MAX;
 #include "../glue/language.c"
 
 #include <pthread.h>
+#include <signal.h>
 
 JSContext *lk_realm_create_shadow(JSContext *from)
 {
@@ -2076,6 +2077,75 @@ static void an_error_about_a_missing_part_is_told(void)
     unlink(told_path);
 }
 
+/// What the program writes to stderr while `source` runs.
+static char *said_by(const char *source, int stream)
+{
+    int before = dup(STDERR_FILENO), ends[2];
+    CHECK(!pipe(ends));
+    dup2(stream < 0 ? ends[1] : stream, STDERR_FILENO);
+    js(source);
+    dup2(before, STDERR_FILENO);
+    close(before);
+    close(ends[1]);
+    char *text = calloc(1, 8192);
+    (void)!read(ends[0], text, 8191);
+    close(ends[0]);
+    return text;
+}
+
+static bool says(const char *source, const char *expected)
+{
+    char *text = said_by(source, -1);
+    bool is_same = !strcmp(text, expected);
+    if (!is_same)
+        printf("     in: %s\n     said: %s\n", source, text);
+    free(text);
+    return is_same;
+}
+
+static void an_error_about_a_missing_part_is_said_once(void)
+{
+    const char *zlib = "try { throw new TypeError('node:zlib was left out of this executable. To keep it, build with --keep=node:zlib') } catch {}";
+    CHECK(says(zlib, ""));
+    lk_error_say_missing_parts();
+    setenv("NODE_NO_WARNINGS", "1", 1);
+    CHECK(says(zlib, "lokma: node:zlib was left out of this executable. To keep it, build with --keep=node:zlib\n"));
+    CHECK(says(zlib, ""));
+    CHECK(says("try { throw new Error('https://user:secret@host failed: node:zlib was left out of this executable. To keep it, build with --keep=node:zlib') } catch {}", ""));
+    CHECK(says("try { throw new Error('secret: node:os was left out of this executable. To keep it, build with --keep=node:os\\nsecret') } catch {}",
+        "lokma: node:os was left out of this executable. To keep it, build with --keep=node:os\n"));
+    CHECK(says("for (const part of ['a', 'b', 'a']) try { throw new Error(part + ' was left out of this executable. To keep it, build with --no-cut') } catch {}",
+        "lokma: a was left out of this executable. To keep it, build with --no-cut\nlokma: b was left out of this executable. To keep it, build with --no-cut\n"));
+    CHECK(says("try { throw new Error('my own error') } catch {} try { throw new Error(`Cannot load './x': it isn't in this executable`) } catch {}", ""));
+
+    const char *tls = "globalThis.caught = 0; for (let i = 0; i < 40; i++) try { throw new Error('tls was left out of this executable. To keep it, build with --keep=q:tls') } catch { caught++ }";
+    int full[2];
+    CHECK(!pipe(full));
+    fcntl(full[1], F_SETFL, O_NONBLOCK);
+    char room[4096] = { 0 };
+    while (write(full[1], room, sizeof(room)) > 0) { }
+    fcntl(full[1], F_SETFL, 0);
+    free(said_by(tls, full[1]));
+    CHECK(holds("caught === 40"));
+    close(full[0]);
+    close(full[1]);
+    CHECK(says(tls, "lokma: tls was left out of this executable. To keep it, build with --keep=q:tls\n"));
+
+    signal(SIGPIPE, SIG_DFL);
+    int broken[2];
+    CHECK(!pipe(broken));
+    close(broken[0]);
+    free(said_by("try { throw new Error('dns was left out of this executable. To keep it, build with --keep=node:dns') } catch {}", broken[1]));
+    close(broken[1]);
+    int before = dup(STDERR_FILENO);
+    close(STDERR_FILENO);
+    js("globalThis.caught = 0; try { throw new Error('net was left out of this executable. To keep it, build with --keep=node:net') } catch { caught++ }");
+    dup2(before, STDERR_FILENO);
+    close(before);
+    CHECK(holds("caught === 1"));
+    js("delete globalThis.caught");
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -2154,4 +2224,5 @@ RUN_TESTS(
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
     { "an error about a missing part is told", an_error_about_a_missing_part_is_told },
+    { "an error about a missing part is said once", an_error_about_a_missing_part_is_said_once },
     { "errors hold nothing back", errors_hold_nothing_back })

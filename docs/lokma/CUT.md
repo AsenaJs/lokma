@@ -49,20 +49,33 @@ lokma: tls was left out of this executable, because nothing in the program names
 
 `--keep` takes what the message says. It takes a list with commas and can be repeated: `--keep=node:http,Bun.serve,q:tls`. A value that names nothing ends the build.
 
+The same sentence goes to stderr as well, once for each part in the whole process, as soon as the error is made:
+
+```txt
+lokma: node:http was left out of this executable. To keep it, build with --keep=node:http
+```
+
+So nobody can hide it. A program that catches the error goes another way than it would with the part, and without this line it would do so without a word. No switch turns the line off. It throws nothing itself, does not wait for a pipe that is full, and is not written where stderr is closed.
+
 ### What says nothing
 
-Nothing that a program asks for is missing in silence, and this does not rest on anybody's care:
+A missing part can answer without an error only in these places, and the build of Lokma or of the program ends at a new one:
 
 - **The release of a value always stays.** Only what it calls can be left out: an empty value is released as in the whole runtime, and one that should not exist ends with the name of its part.
 - **A closed list of functions has a stub that does nothing** (`silentFunctions` in `scripts/build/lokma/cut-rules.ts`). Most of them only answer whether a part is there, and whoever asks says the sentence. The build of Lokma ends at a function that is not in the list.
-- **An error that somebody catches and does not show** is found by the tests: a program that is built with `LOKMA_CUT=tell` writes each error about a missing part to the file in `LOKMA_CUT_TOLD`, whoever makes it. `src/lokma/cut/programs/run.py --tell` compares that with what the program has printed.
+- **Data that is left out would be read as zeros.** Code that stays may refer to such data only where it never reads it: the question whether a value has a class that nothing makes, and the arm of a task that nothing makes. The build of a program ends at any other (`check_data` in `src/lokma/cut/compact.rs`).
+
+What no guard can see is a difference that nobody asks for, such as another name of a function in a stack. Only the comparison with the whole runtime finds that: `src/lokma/cut/programs`.
 
 ## What the build cannot see
 
 | In the program | What happens |
 |---|---|
-| `import(name)`, `require(name)` with a computed name | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build names the first such place in the source, says that code from disk needs `--keep=build:transpiler`, and which other modules could be meant |
-| Options of `Bun.serve`, `Bun.listen` or `Bun.connect` that come from a file or another function | The build says which parts are missing if the options ask for them: `tls`, `http2`, `http3`, `perMessageDeflate` |
+| `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.7 MB then instead of 3.1, the AsenaJS example 19.7 instead of 11.4 |
+| The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")` | No module stays for it. The build names the first such place and says that code from disk needs `--keep=build:transpiler` |
+| The same with `--only-named-modules` | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build says which other modules could be meant. One that is not there gives the error above |
+| Options of `Bun.serve` that come from a file or another function | `tls`, `http2`, `http3` and `perMessageDeflate` stay, and the build says what they cost: 2 MB for a small server. Whoever writes the options out where the function is called has only what they name |
+| The same for `Bun.listen` and `Bun.connect` | `tls` stays |
 | A module that only the text of a Worker names: `new Worker('require("node:dns")', { eval: true })` | The build says nothing. The Worker gets the error above, `--keep=node:dns`. A Worker that is a file of its own has what it names |
 | `buffer["read" + kind]()` | Every member stays whose name begins with such a text |
 | `process.on(name, …)` in a child process, with the names from the keys of an object | The program ends with the line above, `--keep=p:Bun.spawn` |

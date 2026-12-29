@@ -322,6 +322,7 @@ impl<'c> Layout<'c> {
                 }
             }
         }
+        layout.check_data(image, tables)?;
         let wanted = layout.wanted_stubs(image, tables);
         let stubs = layout.collect_data(tables, &wanted);
         (layout.data_start, layout.read_only_end) = layout.place(
@@ -413,6 +414,30 @@ impl<'c> Layout<'c> {
         } else {
             Aim::Stub(self.stubs[target].unwrap_or(0))
         }
+    }
+
+    /// An error if anything that stays refers to data that is left out. Zeros stand in the place of that, and whoever reads them
+    /// takes them for an answer: code that is left out says so, data cannot. What reads none is marked in
+    /// `scripts/build/lokma/cut-rules.ts`: a question for a class that nothing makes, and the arm of a task that nothing makes.
+    fn check_data(&self, image: &Image<'_>, tables: &Tables) -> Result<(), Error> {
+        let Some(choice) = self.choice else {
+            return Ok(());
+        };
+        for (source, _) in self.sources(image, tables) {
+            if choice.rules.has_flag(source, flag::READS_NO_LEFT_OUT_DATA) {
+                continue;
+            }
+            let left_out = tables.references_of(source).iter().find(|reference| {
+                self.aim(tables, source, reference, false) == Aim::Stub(self.addresses[choice.rules.stubs.data])
+            });
+            if let Some(reference) = left_out {
+                return Err(Error::LeftOutData {
+                    source_address: tables.sections[source].address,
+                    target: tables.sections[reference.target as usize].address,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The functions that are left out and that something still needs: an address that is stored or compared has a stub of its
@@ -1522,7 +1547,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_name_that_leads_nowhere_leaves_every_table() {
-        let cut_with = |behind| {
+        let cut_with = |behind, of_code| {
             let (file, tables) = runtime_with_every_table(behind);
             let stubs = Stubs {
                 call: 2,
@@ -1531,14 +1556,14 @@ pub(crate) mod tests {
                 data: 1,
             };
             let rules = Rules::of(
-                &[0, 0, flag::ROOT | flag::EXPLICIT, 0, flag::ROOT],
+                &[0, 0, flag::ROOT | flag::EXPLICIT | of_code, 0, flag::ROOT],
                 &[],
                 stubs,
             );
             let kept = rules.keep(&tables, []);
             cut(&file, &tables, &rules, &kept, &[], Order::AsLinked)
         };
-        let result = cut_with(".bun_trim").unwrap();
+        let result = cut_with(".bun_trim", flag::READS_NO_LEFT_OUT_DATA).unwrap();
         let image = Image::read(&result).unwrap();
         let bytes_of = |name: &[u8]| image.bytes_of(image.section(name).unwrap()).unwrap();
         assert_eq!(bytes_of(b".dynsym").len(), 2 * SYMBOL_BYTES);
@@ -1548,7 +1573,14 @@ pub(crate) mod tests {
         let names = image.section(b".dynstr").unwrap().address;
         assert_eq!(u64_at(dynamic, 8), Ok(names));
         assert_eq!(u64_at(dynamic, 24), Ok(3));
-        assert!(matches!(cut_with(".strange"), Err(Error::Damaged(_))));
+        assert!(matches!(
+            cut_with(".strange", flag::READS_NO_LEFT_OUT_DATA),
+            Err(Error::Damaged(_))
+        ));
+        assert!(matches!(
+            cut_with(".bun_trim", 0),
+            Err(Error::LeftOutData { .. })
+        ));
     }
 
     #[test]

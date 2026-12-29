@@ -63,6 +63,12 @@ export const SectionFlag = {
   Named: 8,
   /** One of `silentFunctions`: what stands in its place does nothing. */
   Silent: 16,
+  /**
+   * It never reads the data that it refers to and that is left out: a question for a class that nothing makes, or the arm
+   * of a task that nothing makes. A program with any other code that refers to such data is not built (`check_data` in
+   * `src/lokma/cut/compact.rs`), because it would read zeros and take them for an answer.
+   */
+  ReadsNoLeftOutData: 32,
 } as const;
 
 export interface Condition {
@@ -857,8 +863,10 @@ class RuleBuilder {
 
   #addQuestionsForClasses(): void {
     for (let node = 0; node < this.#graph.count; node++)
-      if (this.#isCode(node) && asksForClass.test(this.#label[node]!))
+      if (this.#isCode(node) && asksForClass.test(this.#label[node]!)) {
         this.#makeExplicit(node, ({ target }) => !this.#label[target]!.startsWith("bindgen_class_"));
+        this.#flags[node]! |= SectionFlag.ReadsNoLeftOutData;
+      }
   }
 
   #functionNamed(name: string): number {
@@ -899,6 +907,7 @@ class RuleBuilder {
       else tagsOf.set(target, new Set([...(before ?? []), ...tags]));
     }
     this.#makeExplicit(node, ({ target }) => tagsOf.get(target) === "always");
+    this.#flags[node]! |= SectionFlag.ReadsNoLeftOutData;
     for (const [target, tags] of tagsOf)
       if (tags !== "always")
         this.#when(

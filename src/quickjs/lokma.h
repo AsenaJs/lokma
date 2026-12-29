@@ -515,6 +515,9 @@ BunString lk_to_bun(JSContext *ctx, JSValueConst v);
 void BunString__wipe(const BunString *string);
 
 void lk_error_install(JSContext *ctx);
+/// From here on every error about a part that the build left out is also a line on stderr, whoever catches it. For an executable
+/// whose runtime was cut for its program (`src/lokma/cut`), called once before the first realm.
+void lk_error_say_missing_parts(void);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 LkValue lk_exception_value(LkValue v);
 /// The async context in which an exception was thrown, `LK_EMPTY` if `v` is not one that was pending.
