@@ -416,6 +416,11 @@ void lk_module_clear(JSContext *ctx)
         JS_ThrowTypeError(ctx, "no");
 }
 
+void lk_module_let_go_of_deleted(JSContext *ctx)
+{
+    (void)ctx;
+}
+
 void lk_module_let_go_of_old(JSContext *ctx)
 {
     note("let go;");

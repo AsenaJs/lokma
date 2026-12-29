@@ -345,6 +345,8 @@ typedef struct ModuleState {
     bool keeps_old;
     /// Set for good by lk_module_let_go_of_old() when it has freed a module.
     bool has_let_go;
+    /// `require.cache` or `Loader.registry` has lost a module since the last sweep.
+    bool has_deleted;
     bool has_mock_modules;
     bool has_left_mocks;
     bool must_restore_loaded;
@@ -6165,6 +6167,7 @@ void lk_module_let_go_of_old(JSContext *ctx)
         JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
+    state->has_deleted = false;
     struct list_head *el, *next;
     list_for_each_safe(el, next, &state->evicted) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
@@ -6194,6 +6197,14 @@ static bool module_evict_atom(JSContext *ctx, ModuleState *state, JSAtom key)
         module_entry_evict(ctx, state, entry);
     module_cache_did_unload(JS_GetRuntime(ctx), key);
     return found;
+}
+
+/// Sweeps what a program has deleted itself. It costs a look at a flag while there is nothing to do, and waits like a reload for
+/// a moment at which nothing is loaded and no script runs.
+void lk_module_let_go_of_deleted(JSContext *ctx)
+{
+    if (module_state(module_file_ctx(ctx))->has_deleted)
+        lk_module_let_go_of_old(module_file_ctx(ctx));
 }
 
 bool lk_module_evict(JSContext *ctx, JSValueConst key)
@@ -8402,6 +8413,7 @@ static bool module_delete_settled(JSContext *ctx, JSValueConst name)
         if (entry->key == key && !module_entry_is_settled(entry))
             is_settled = false;
     bool is_deleted = is_settled && module_evict_atom(ctx, state, key);
+    state->has_deleted |= is_deleted;
     JS_FreeAtom(ctx, key);
     return is_deleted;
 }

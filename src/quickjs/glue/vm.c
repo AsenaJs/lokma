@@ -83,6 +83,7 @@ bool intl_format_install(JSContext *ctx);
 void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
 void lk_module_let_go_of_old(JSContext *ctx);
+void lk_module_let_go_of_deleted(JSContext *ctx);
 
 JSValue lk_module_require_map(JSContext *ctx);
 bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname);
@@ -1377,6 +1378,8 @@ void JSC__VM__releaseAPILock(JSRuntime *rt)
 void JSC__VM__drainMicrotasks(JSRuntime *rt)
 {
     lk_run_jobs(rt);
+    if (vm_runtime(rt)->realm)
+        lk_module_let_go_of_deleted(vm_runtime(rt)->realm);
 }
 
 /// No script of this thread runs from now on.

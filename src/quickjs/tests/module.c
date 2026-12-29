@@ -2427,6 +2427,21 @@ static void a_reload_lets_go_of_the_old_copy(void)
     CHECK(holds("told === 60"));
 }
 
+static void a_module_deleted_from_the_registry_is_let_go(void)
+{
+    reset();
+    reload();
+    reload();
+    file("/app/main.js", ESM, "export const main = () => 1");
+    load_and_run("/app/main.js", "ns.main()");
+    int before = old_entries(), modules = modules_of_the_realm();
+    require_from("/app/x.js");
+    js("delete require.cache['/app/main.js']");
+    CHECK(old_entries() == before + 1 && module_state(ctx)->has_deleted);
+    lk_module_let_go_of_deleted(ctx);
+    CHECK(old_entries() == before && modules_of_the_realm() == modules - 1 && !module_state(ctx)->has_deleted);
+}
+
 /// An answer that is still being made while its file is saved twice.
 static void an_old_closure_goes_on(void)
 {
@@ -3900,6 +3915,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
     { "a reload lets go of the old copy", a_reload_lets_go_of_the_old_copy },
+    { "a module deleted from the registry is let go", a_module_deleted_from_the_registry_is_let_go },
     { "an old closure goes on", an_old_closure_goes_on },
     { "a hundred reloads leave nothing behind", a_hundred_reloads_leave_nothing_behind },
     { "what still runs or loads stays", what_still_runs_or_loads_stays },
