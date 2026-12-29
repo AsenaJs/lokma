@@ -822,6 +822,17 @@ static JSValue intl_format_to_locale_case(JSContext *ctx, JSValueConst this_val,
     return result;
 }
 
+bool Bun__offsetFromZoneFiles(int64_t time, int32_t *seconds);
+
+static bool intl_format_zone_offset(int64_t time, int *offset)
+{
+    int32_t seconds;
+    if (!Bun__offsetFromZoneFiles(time, &seconds))
+        return false;
+    *offset = -seconds;
+    return true;
+}
+
 static size_t intl_format_zone_name(double ms, char *out, size_t capacity)
 {
     size_t length = Bun__intlDateZoneName(ms, (uint8_t *)out, capacity);
@@ -871,6 +882,8 @@ static bool intl_format_replace(JSContext *ctx, JSClassID class_id, const JSCFun
 bool intl_format_install(JSContext *ctx)
 {
     JS_SetLocaleSupport(JS_GetRuntime(ctx), intl_format_zone_name);
+    if (getenv("ICU_DATA") || getenv("ICU_TIMEZONE_FILES_DIR"))
+        js_zone_offset_source = intl_format_zone_offset;
     return intl_format_replace(ctx, JS_CLASS_NUMBER, intl_format_number_functions, countof(intl_format_number_functions))
         && intl_format_replace(ctx, JS_CLASS_BIG_INT, intl_format_bigint_functions, countof(intl_format_bigint_functions))
         && intl_format_replace(ctx, JS_CLASS_DATE, intl_format_date_functions, countof(intl_format_date_functions))

@@ -83,14 +83,15 @@ unsafe extern "C" fn Bun__isTimeZoneFile(path: *const u8, length: usize) -> bool
     time_zone::read(path).is_some()
 }
 
-/// Whether there is a zone with this name, whatever files the system has.
+/// Whether there is a zone with this name, whatever files the system has: also one that only the data of `ICU_DATA` or
+/// `ICU_TIMEZONE_FILES_DIR` know.
 ///
 /// # Safety
 /// `name` has `length` bytes.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__isTimeZoneName(name: *const u8, length: usize) -> bool {
     let name = unsafe { core::slice::from_raw_parts(name, length) };
-    bun_intl::zone::canonical_name(name).is_some()
+    bun_intl::zone::canonical_name(name).is_some() || matches!(time_zone::zone_of_files(name), Some(Some(_)))
 }
 
 /// The zone that `TZ` names. It stays for as long as the process runs.
