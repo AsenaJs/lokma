@@ -20,7 +20,7 @@ static char places[1 << 16];
 
 static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~', [LK_USE_COMPUTED_CALL] = '#', [LK_USE_KEY] = '%' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$', [LK_USE_UNREAD_OPTIONS] = '~', [LK_USE_LOCALE] = '~', [LK_USE_COMPUTED_CALL] = '#', [LK_USE_KEY] = '%', [LK_USE_COMPUTED_FILE] = '&' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
@@ -374,6 +374,37 @@ static void a_computed_import_is_told_apart(void)
         uses_of(programs[i]);
         HAS("^");
         HAS_NOT("?");
+    }
+}
+
+static void a_name_of_a_file_is_no_module_of_ours(void)
+{
+    const char *const files[] = {
+        "export default name => import('./parts/' + name)", "export default name => import(`../${name}`)", "export default name => import('/srv/' + name)",
+        "export default name => import(`file://${name}`)", "export default (a, b) => import(a + '/' + b + '.js')", "export default name => import(name + '/index.json')",
+        "export default name => { const file = `./${name}`; return import(file) }", "export default name => import('' + ('/' + name))",
+        "const load = file => import(file); export default name => load('./' + name)",
+    };
+    for (size_t i = 0; i < countof(files); i++) {
+        uses_of(files[i]);
+        if (!has("&import") || has("^"))
+            printf("     in: %s\n", files[i]);
+        HAS("&import");
+        HAS_NOT("^");
+    }
+    uses_of("const r = import.meta.require; export default name => r(`./a/${name}`)");
+    HAS("&require");
+    HAS_NOT("?");
+    const char *const any[] = {
+        "export default name => import('fs' + ('/' + name))", "export default name => import(name + '/promises')", "export default name => import(`node:${name}`)",
+        "export default name => import('file' + name)", "export default (name, a) => import(a ? './' + name : name)", "export default (a, b) => import(a + b)",
+        "const load = file => import(file); export default name => { load('./' + name); load(name) }", "export default name => { let file = './'; file = name; return import(file) }",
+    };
+    for (size_t i = 0; i < countof(any); i++) {
+        uses_of(any[i]);
+        if (!has("^"))
+            printf("     in: %s\n", any[i]);
+        HAS("^");
     }
 }
 
@@ -1579,6 +1610,7 @@ RUN_TESTS({ "a default export that is not written out is told", a_default_export
     { "finds modules", finds_modules },
     { "a computed module can be any", a_computed_module_can_be_any },
     { "a computed import is told apart", a_computed_import_is_told_apart },
+    { "a name of a file is no module of ours", a_name_of_a_file_is_no_module_of_ours },
     { "an import of process is process", an_import_of_process_is_process },
     { "texts are listed for eval", texts_are_listed_for_eval },
     { "a rest or arguments still fills the parameters", a_rest_or_arguments_still_fills_the_parameters },

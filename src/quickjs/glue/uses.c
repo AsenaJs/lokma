@@ -28,7 +28,8 @@ typedef enum UsesKind {
 /// `USES_LIST` is an array of constant texts, `USES_METHOD` a method that takes a language, of an object without a path.
 /// `USES_LIST_ITEM` is one of the texts of a list and `USES_OBJECT_KEY` one of the keys of an object, in a loop over it, with the
 /// number of the list or the object. `USES_FOR_EACH` is the method `forEach` of a list.
-/// The number 1 of `USES_OTHER` is a member under a name that is not known. `USES_MAKER` is the global `Function` among
+/// The number 1 of `USES_OTHER` is a member under a name that is not known, and a higher one a text that names no
+/// built-in module (`uses_sum`). `USES_MAKER` is the global `Function` among
 /// other values, an array that has it (the number 1), or a class that may be one of `uses_generators` (from 2 on, see
 /// `UsesCandidate`). To call it, or to hand it to somebody who may, is to use `Function`. The kinds are in the order in which knowledge
 /// gets lost, so a variable changes a few times at most.
@@ -202,6 +203,9 @@ typedef struct UsesReader {
     const char *lost;
     UsesPlace here;
     UsesPlace any_module_at;
+    /// By `require`, and by `import()`.
+    bool loads_computed_file[2];
+    UsesPlace computed_file_at[2];
     UsesPlace any_import_at;
     UsesPlace lost_at;
     UsesPlace *module_places;
@@ -442,6 +446,15 @@ static UsesValue uses_plain(void)
 static UsesValue uses_unknown_member(void)
 {
     return (UsesValue){ USES_OTHER, 1 };
+}
+
+/// The numbers of `USES_OTHER` for a text that names no built-in module, by what is known of it. What begins as the name of a
+/// file does so only as long as nothing stands in front of it.
+enum { USES_HAS_POINT = 2, USES_BEGINS_AS_FILE };
+
+static bool uses_is_no_builtin(UsesValue value)
+{
+    return value.kind == USES_OTHER && value.index >= USES_HAS_POINT;
 }
 
 static bool uses_is_unknown_member(UsesValue value)
@@ -853,10 +866,38 @@ static void uses_note_module(UsesReader *reader, UsesValue name, bool *unread, U
 {
     if (name.kind == USES_TEXT) {
         uses_add_module(reader, reader->texts[name.index], reader->here);
+    } else if (uses_is_no_builtin(name)) {
+        bool is_import = unread == &reader->imports_any_module;
+        reader->loads_computed_file[is_import] = true;
+        uses_note_first(&reader->computed_file_at[is_import], reader->here);
     } else if (name.kind != USES_NOTHING) {
         *unread = true;
         uses_note_first(at, reader->here);
     }
+}
+
+/// What `left + right` gives. The names of the built-in modules have letters, digits, `_`, `-`, `:` and `/`, and none begins
+/// with `/` or `file:`. So a text is none of them if a piece of it that the program writes out has a point, or begins it so.
+static UsesValue uses_sum(UsesReader *reader, UsesValue left, UsesValue right)
+{
+    if (uses_is_no_builtin(left))
+        return left;
+    if (uses_is_no_builtin(right) && right.index == USES_HAS_POINT)
+        return right;
+    UsesValue sum = uses_other();
+    const char *text = left.kind == USES_TEXT ? JS_AtomToCString(reader->ctx, reader->texts[left.index]) : NULL;
+    if (text && strchr(text, '.'))
+        sum.index = USES_HAS_POINT;
+    else if (text && (*text == '/' || !strncmp(text, "file:", 5)))
+        sum.index = USES_BEGINS_AS_FILE;
+    else if (text && !*text && uses_is_no_builtin(right))
+        sum = right;
+    JS_FreeCString(reader->ctx, text);
+    text = right.kind == USES_TEXT ? JS_AtomToCString(reader->ctx, reader->texts[right.index]) : NULL;
+    if (text && strchr(text, '.'))
+        sum.index = USES_HAS_POINT;
+    JS_FreeCString(reader->ctx, text);
+    return sum;
 }
 
 /// `require` itself, and whatever is named like a function that loads modules, wherever it was found.
@@ -1813,9 +1854,18 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_dec_loc:
         uses_assign(reader, uses_local(walk, at[1], false), uses_other());
         return true;
+    case OP_add:
+        key = uses_pop(walk);
+        object = uses_pop(walk);
+        value = uses_sum(reader, object, key);
+        uses_let_go(reader, key);
+        uses_let_go(reader, object);
+        uses_push(walk, value);
+        return true;
     case OP_add_loc:
-        uses_let_go(reader, uses_pop(walk));
-        uses_assign(reader, uses_local(walk, at[1], false), uses_other());
+        value = uses_pop(walk);
+        uses_let_go(reader, value);
+        uses_assign(reader, uses_local(walk, at[1], false), uses_sum(reader, *uses_local(walk, at[1], false), value));
         return true;
     case OP_get_arg: uses_push(walk, *uses_local(walk, get_u16(at + 1), true)); return true;
     case OP_get_arg0 ... OP_get_arg3: uses_push(walk, *uses_local(walk, operation - OP_get_arg0, true)); return true;
@@ -2396,6 +2446,10 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
         uses_report_at(reader, reader->any_module_at, LK_USE_ANY_MODULE, "", 0, use, opaque);
     if (reader->imports_any_module)
         uses_report_at(reader, reader->any_import_at, LK_USE_ANY_IMPORT, "", 0, use, opaque);
+    if (reader->loads_computed_file[false])
+        uses_report_at(reader, reader->computed_file_at[false], LK_USE_COMPUTED_FILE, "require", 7, use, opaque);
+    if (reader->loads_computed_file[true])
+        uses_report_at(reader, reader->computed_file_at[true], LK_USE_COMPUTED_FILE, "import", 6, use, opaque);
     for (uint32_t i = 0; i < reader->text_run_count; i++)
         uses_report_at(reader, reader->texts_run[i].at, LK_USE_RUNS_TEXT, reader->texts_run[i].how, strlen(reader->texts_run[i].how), use, opaque);
     for (uint32_t i = 0; i < reader->option_count; i++) {

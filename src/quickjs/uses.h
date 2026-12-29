@@ -45,6 +45,9 @@ typedef enum LkUseKind {
     /// `handlers.message = f`, or a name that a module exports or imports. A program can read the keys of an object and use one
     /// where another has a text.
     LK_USE_KEY,
+    /// A module is loaded by a name that is only known at run time and that is none of the runtime's own: a piece of it that the
+    /// program writes out says so, as in `import("./parts/" + name)`. `name` is `import` or `require`.
+    LK_USE_COMPUTED_FILE,
 } LkUseKind;
 
 /// `line` and `column` count from 1 and name the first place of the use in the compiled text. Both are 0 where the reader
