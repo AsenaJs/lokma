@@ -1718,6 +1718,7 @@ static void t2_free_code(JSRuntime *rt, T2Code *code)
         t2_empty_way(rt, &code->ics[i].way);
     for (uint32_t i = 0; i < code->met_count; i++)
         t2_empty_met(rt, &code->mets[i]);
+    j2_free_past(rt, code);
     list_del(&code->link);
 #ifdef T2_NATIVE
     t2_native_freed(rt, code->block);
@@ -1751,7 +1752,7 @@ static bool t2_list(T2Builder *t)
     memset(t->places, 0xff, sizeof(uint32_t) * n);
     t2_find_facts(t);
     bool falls = false;
-    if (!b->parts)
+    if (!b->parts || t->has_notes)
         t2_emit(t, OP_WORD(count), 0, 0, 0, 0, b);
     for (int i = 0; i < b->arg_count; i++)
         t2_note(t, VARIABLE_AT(i));
@@ -1848,11 +1849,12 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!code)
         goto done;
     uint32_t refs_at = (b->arg_count + b->var_count + b->stack_size + T2_ROOM) * sizeof(JSValue);
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
+    *code = (T2Code){ .b = b, .j2_entry = j2_entry_in_c(), .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
         .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
-    if (!b->parts) {
-        code->runs_left = t2_runs_before;
+    if (!b->parts || t->has_notes) {
+        code->runs_left = b->parts ? j2_runs_before : t2_runs_before;
+        code->waits_for_second = b->parts != NULL;
         t->words[T2_WORDS - 1] = (uint64_t)(uintptr_t)&code->runs_left;
     }
     code->fits_small_frame = code->small_frame;
@@ -1976,6 +1978,13 @@ static void t2_read_switches_once(void)
         if (t2_runs_before < 100)
             t2_runs_watched = t2_runs_apart = 1, t2_runs_waited = 4;
     }
+    const char *second = getenv("LOKMA_JIT2");
+    if (second) {
+        j2_is_on = J2_IS_BUILT && atoi(second) > 0;
+        if (atoi(second) > 1)
+            j2_runs_before = atoi(second);
+    }
+    j2_read_log();
     if (log)
         t2_log = fopen(log, "a");
     if (calls && !strcmp(calls, "all")) {

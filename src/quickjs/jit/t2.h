@@ -149,6 +149,8 @@ typedef struct T2Code {
     bool takes_rest;
     /// There was no room for a second listing when the function had run often enough.
     bool waits_for_room;
+    /// The runs are counted for the second compiler.
+    bool waits_for_second;
     /// A second listing has taken the function in.
     bool is_taken;
     /// Whether an answer of this function was ever kept. Else nobody looks for its answers when it stops being asked.
@@ -157,11 +159,17 @@ typedef struct T2Code {
     T2Met *mets;
     uint32_t *notes;
     uint32_t met_count, note_count;
+    /// What the second compiler has made of the listing, and what it remembers of earlier times (jit2/run.h).
+    struct J2Code *j2;
+    struct J2Past *past;
+    /// Where code of the second compiler enters the function: the code in `j2`, or a function in C as long as there is none.
+    void *j2_entry;
     uint64_t words[];
 } T2Code;
 _Static_assert(offsetof(T2Code, look_func) == 56, "what a call reads of the code lies within 64 bytes");
 
-enum { T2_THROWN = 1, T2_LEFT = 2 };
+/// T2_ROUND: the frame stands at the start of a loop, which the second compiler has made (j2_go_round).
+enum { T2_THROWN = 1, T2_LEFT = 2, T2_ROUND = 3 };
 
 /// Which functions a call has met in watched runs. A call says nothing about that by itself, and it costs nothing that somebody wants to know: each call
 /// asks anyway whether the counter of interrupts is at its end, and in a watched run it always is. So all calls take the rare way then, where they leave
@@ -223,11 +231,22 @@ static int t2_most_copy = 90;
 #endif
 static size_t t2_second_room = T2_SECOND_ROOM;
 
-/// Whether the second compiler is on. The listings get notes for it then.
+/// Whether the second compiler is on (jit2/). The listings get notes for it then. A function has run so often with notes before it is compiled.
 #ifndef J2_IS_ON
 #define J2_IS_ON 0
 #endif
+/// Whether this program has the second compiler. It writes code for x64 only, and nobody has tried it on another system than Linux.
+#if defined(T2_NATIVE) && defined(__x86_64__) && defined(__linux__) && !defined(J2_NONE)
+#define J2_IS_BUILT 1
+#else
+#define J2_IS_BUILT 0
+#endif
+#ifndef J2_RUNS_BEFORE
+#define J2_RUNS_BEFORE 300
+#endif
+static void *j2_entry_in_c(void);
 static bool j2_is_on = J2_IS_ON;
+static uint32_t j2_runs_before = J2_RUNS_BEFORE;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);
@@ -242,6 +261,20 @@ static no_inline void t2_make_second(T2Code *code);
 static no_inline void t2_watch_on(T2Code *code, const JSStackFrame *sf);
 static void t2_watch_no_more(JSRuntime *rt, const JSAsyncFunctionState *s);
 static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+
+static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
+static void j2_forget_names(JSRuntime *rt);
+static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
+static void j2_judge(T2Code *code);
+static void j2_looks_no_more(T2Code *code);
+#ifdef J2_TALLY
+static const char *j2_say_frames(const JSStackFrame *sf);
+#endif
+static void j2_read_log(void);
+static void j2_free_past(JSRuntime *rt, T2Code *code);
+static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc);
+static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf);
+static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.
 static inline __attribute__((always_inline, no_sanitize("function"))) JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf)

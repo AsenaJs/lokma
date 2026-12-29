@@ -25,6 +25,7 @@ extern int T2_HOLE_CALL(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uin
 #endif
 #include "t2_build.h"
 #include "t2_inline.h"
+#include "../jit2/jit2.h"
 #ifdef T2_MAKE_STENCILS
 #include "t2_layout.h"
 #define X_(expression) (int32_t)(expression),

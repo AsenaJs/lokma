@@ -1103,9 +1103,13 @@ static void second_after(uint32_t runs)
     t2_runs_waited = runs < 100 ? 4 : 512;
 }
 
+/// What is said here of listings, and when a function gets one, holds for the first JIT alone. The second compiler asks for each listing once more, with notes in it.
+static void second_compiler_is_on(bool is_on) { j2_is_on = is_on && J2_IS_ON; }
+
 /// What stands in place of a call belongs to another function, and everybody who asks is told so. The listing goes with its function.
 static void a_function_stands_in_place_of_its_call(void)
 {
+    second_compiler_is_on(false);
     second_after(3);
     translate_after(1);
     listings_made = 0;
@@ -1133,6 +1137,7 @@ static void a_function_stands_in_place_of_its_call(void)
     t2_makes_second = true;
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['sum', 'twice', 'text', 'plus', 'uses', 'gives', 'sloppy', 'closure', 'long', 'own', 'waits', 'many', 'never']) delete globalThis[name]; 0");
+    second_compiler_is_on(true);
 }
 
 static int seen_counters[3];
@@ -1286,6 +1291,7 @@ static void a_watched_run_gives_the_counter_back(void)
 /// Second listings come out of one purse. When it is empty nobody gets one, and when a function goes, the others are asked again.
 static void second_listings_have_one_purse(void)
 {
+    second_compiler_is_on(false);
     second_after(3);
     translate_after(1);
     JS_RunGC(rt);
@@ -1312,6 +1318,7 @@ static void second_listings_have_one_purse(void)
     CHECK(bytecode_of("long")->t2_own->is_taken && !bytecode_of("again")->second && bytecode_of("turns")->second && holds("again(1) === 201 && turns(1) === 1608"));
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['small', 'first', 'late', 'other', 'long', 'often', 'seldom', 'again', 'turns']) delete globalThis[name]; 0");
+    second_compiler_is_on(true);
 }
 
 /// Listings with loops take a quarter of the room at most, so that long callbacks leave some for the functions beside them.
@@ -1453,9 +1460,10 @@ static void note_operations(const T2Builder *t)
     };
     char *at = operations;
     *at = 0;
-    CHECK((t->words[0] == T2O_count) == !t->b->parts);
+    const bool counts = t->words[0] == T2O_count;
+    CHECK(counts == (!t->b->parts || (j2_is_on && t->b->func_kind == JS_FUNC_NORMAL)));
     listings_made += t->b->parts != NULL;
-    for (uint32_t i = t->b->parts ? 0 : T2_WORDS; i + T2_WORDS < t->word_count; i += T2_WORDS) {
+    for (uint32_t i = counts ? T2_WORDS : 0; i + T2_WORDS < t->word_count; i += T2_WORDS) {
         const uint64_t *word = t->words + i;
         if ((word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread) || word[0] == T2O_note || word[0] == T2O_note_call)
             continue;

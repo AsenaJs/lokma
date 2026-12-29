@@ -852,6 +852,7 @@ static T2_SMALL void t2_stop_looking(JSRuntime *rt, T2Code *code)
         else
             slot++;
     }
+    j2_looks_no_more(code);
 }
 
 /// Counts answers that were missed. False if the function has missed too many.
