@@ -2519,6 +2519,18 @@ static void a_regexp_is_text_as_in_bun(void)
     CHECK(holds("[0x2028, 0x2029, 10, 13].every(code => { const c = String.fromCharCode(code); return new RegExp(new RegExp('^\\\\' + c + '$').source).test(c) })"));
 }
 
+/// More marks behind one letter than are sorted by moving each to its place. Those of one class keep their order, and the first of the last class
+/// still reaches its letter, over all the others.
+static void many_marks_are_put_in_order(void)
+{
+    CHECK(holds("(() => { const n = 100, made = ('e' + '\\u0301\\u0300\\u0316\\u0327'.repeat(n) + 'o\\u0308').normalize('NFD');"
+                " return made === 'e' + '\\u0327'.repeat(n) + '\\u0316'.repeat(n) + '\\u0301\\u0300'.repeat(n) + 'o\\u0308' })()"));
+    CHECK(holds("(() => { const n = 100, made = ('e' + '\\u0301\\u0300\\u0316'.repeat(n) + 'o\\u0308').normalize();"
+                " return made === '\\u00e9' + '\\u0316'.repeat(n) + '\\u0300' + '\\u0301\\u0300'.repeat(n - 1) + '\\u00f6' })()"));
+    CHECK(holds("[31, 32, 33, 34].every(n => ('e' + '\\u0301'.repeat(n - 1) + '\\u0316').normalize('NFD') === 'e\\u0316' + '\\u0301'.repeat(n - 1))"));
+    CHECK(holds("('\\u0301'.repeat(40) + 'e\\u0301').normalize() === '\\u0301'.repeat(40) + '\\u00e9' && '\\u1fb7'.repeat(9000).normalize('NFD').normalize() === '\\u1fb7'.repeat(9000)"));
+}
+
 static void a_name_after_a_name_is_found(void)
 {
     CHECK(holds("/\\k<n>(?<m>(?<n>a))/.exec('a').groups.n === 'a' && /(?:\\k<n>x)?(?<m>(?<n>a))\\2/.exec('aa')[2] === 'a'"));
@@ -3297,6 +3309,7 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a method can be named static", a_method_can_be_named_static },
     { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },
     { "a regexp is text as in Bun", a_regexp_is_text_as_in_bun },
+    { "many marks are put in order", many_marks_are_put_in_order },
     { "a name after a name is found", a_name_after_a_name_is_found },
     { "a list that gets shorter stays fast", a_list_that_gets_shorter_stays_fast },
     { "numbers are those of Bun", numbers_are_those_of_bun },

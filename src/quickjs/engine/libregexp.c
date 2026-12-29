@@ -102,6 +102,10 @@ typedef struct {
     void *opaque;
     DynBuf group_names;
     REDisjunction *disjunction;
+    /// Steps since the host was asked (re_poll).
+    uint64_t work;
+    /// The host wants a stop, no other error takes its place.
+    bool is_stopped;
     union {
         char error_msg[TMP_BUF_SIZE];
         char tmp_buf[TMP_BUF_SIZE];
@@ -372,10 +376,12 @@ static int re_string_list_op(REStringList *a, REStringList *b, int op)
     return 0;
 }
 
+static int re_poll(REParseState *s, uint64_t work);
+
 static int re_string_list_canonicalize(REParseState *s1,
                                        REStringList *s, bool is_unicode)
 {
-    if (cr_regexp_canonicalize(&s->cr, is_unicode))
+    if (re_poll(s1, 1024) || cr_regexp_canonicalize(&s->cr, is_unicode))
         return -1;
     if (s->n_strings != 0) {
         REStringList a_s, *a = &a_s;
@@ -699,6 +705,8 @@ static void re_emit_op_u16(REParseState *s, int op, uint32_t val)
 static int JS_PRINTF_FORMAT_ATTR(2, 3) re_parse_error(REParseState *s, JS_PRINTF_FORMAT const char *fmt, ...)
 {
     va_list ap;
+    if (s->is_stopped)
+        return -1;
     va_start(ap, fmt);
     vsnprintf(s->u.error_msg, sizeof(s->u.error_msg), fmt, ap);
     va_end(ap);
@@ -708,6 +716,20 @@ static int JS_PRINTF_FORMAT_ATTR(2, 3) re_parse_error(REParseState *s, JS_PRINTF
 static int re_parse_out_of_memory(REParseState *s)
 {
     return re_parse_error(s, "out of memory");
+}
+
+/// Counts `work` steps of reading a pattern and asks the host now and then whether to go on. Returns -1 with the error "interrupted" if not.
+static int re_poll(REParseState *s, uint64_t work)
+{
+    s->work += 1 + work;
+    if (likely(s->work < 4096))
+        return 0;
+    s->work = 0;
+    if (!lre_check_timeout(s->opaque))
+        return 0;
+    re_parse_error(s, "interrupted");
+    s->is_stopped = true;
+    return -1;
 }
 
 /* If allow_overflow is false, return -1 in case of
@@ -1038,7 +1060,7 @@ static int parse_class_string_disjunction(REParseState *s, REStringList *cr,
     for(;;) {
         str.size = 0;
         while (*p != '}' && *p != '|') {
-            c = get_class_atom(s, NULL, &p, true);
+            c = re_poll(s, 0) ? -1 : get_class_atom(s, NULL, &p, true);
             if (c < 0)
                 goto fail;
             if (dbuf_put_u32(&str, c)) {
@@ -1465,6 +1487,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
     /* handle unions */
     is_first = true;
     for(;;) {
+        if (re_poll(s, cr->cr.len / 4))
+            goto fail;
         if (*p == ']')
             break;
         if (*p == '[' && s->unicode_sets) {
@@ -1511,7 +1535,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                 if (s->ignore_case) {
                     CharRange cr2_s, *cr2 = &cr2_s;
                     cr_init(cr2, s->opaque, lre_realloc);
-                    if (cr_add_interval(cr2, c1, c2 + 1) ||
+                    if (re_poll(s, 1024) || cr_add_interval(cr2, c1, c2 + 1) ||
                         cr_regexp_canonicalize(cr2, s->is_unicode) ||
                         cr_op1(&cr->cr, cr2->points, cr2->len, CR_OP_UNION)) {
                         cr_free(cr2);
@@ -1550,7 +1574,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                     } else {
                         goto invalid_operation;
                     }
-                    if (re_parse_class_set_operand(s, cr1, &p))
+                    if (re_poll(s, cr->cr.len / 4) || re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
                     ret = re_string_list_op(cr, cr1, CR_OP_INTER);
                     re_string_list_free(cr1);
@@ -1569,7 +1593,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                         re_parse_error(s, "invalid operation in regular expression");
                         goto fail;
                     }
-                    if (re_parse_class_set_operand(s, cr1, &p))
+                    if (re_poll(s, cr->cr.len / 4) || re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
                     ret = re_string_list_op(cr, cr1, CR_OP_SUB);
                     re_string_list_free(cr1);
@@ -1926,6 +1950,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
     // 'buf' can be NULL after an allocation failure
     if (dbuf_error(&s->byte_code))
         return re_parse_out_of_memory(s);
+    if (re_poll(s, 0))
+        return -1;
 
     last_atom_start = -1;
     last_capture_count = 0;
@@ -2142,6 +2168,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 if (n == 0) {
                     /* no capture name parsed before, try to look
                        after (inefficient, but hopefully not common */
+                    if (re_poll(s, (s->buf_end - s->buf_start) / 4))
+                        return -1;
                     n = re_parse_captures(s, &dummy_res, s->u.tmp_buf, false);
                     if (n == 0) {
                         if (s->is_unicode || re_has_named_captures(s))
@@ -2334,7 +2362,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 bool need_capture_init, add_zero_advance_check;
                 int len, pos;
                 
-                if (dbuf_error(&s->byte_code))
+                if (dbuf_error(&s->byte_code) || re_poll(s, (s->byte_code.size - last_atom_start) / 8))
                     goto out_of_memory;
                 /* the spec tells that if there is no advance when
                    running the atom after the first quant_min times,
@@ -2501,6 +2529,8 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
         s->buf_ptr++;
 
         len = s->byte_code.size - start;
+        if (re_poll(s, len / 64))
+            return -1;
 
         /* insert a split before the first alternative */
         if (dbuf_insert(&s->byte_code, start, 5)) {

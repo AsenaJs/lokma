@@ -10684,15 +10684,18 @@ static bool js_ran_out_of_memory(JSContext *ctx)
 }
 
 /// Gives an error its stack. An error that says out of memory, and one that ends the script, do without it when there is no memory for it. In
-/// place of any other error stands one of out of memory then, and the answer is -1.
+/// place of any other error stands one of out of memory then, and the answer is -1. So it is when the host wants a stop meanwhile.
 static int build_backtrace(JSContext *ctx, JSValueConst error_val,
                            JSValueConst filter_func, const char *filename,
                            int line_num, int col_num, int backtrace_flags)
 {
     JSRuntime *rt = ctx->rt;
     uint32_t count = rt->out_of_memory_count;
+    bool was_stopped = JS_IsUncatchableError(rt->current_exception);
 
     js_make_backtrace(ctx, error_val, filter_func, filename, line_num, col_num, backtrace_flags);
+    if (unlikely(JS_IsUncatchableError(rt->current_exception)) && !was_stopped)
+        return -1;
     if (likely(rt->out_of_memory_count == count) || JS_IsUncatchableError(rt->current_exception)
     ||  js_is_out_of_memory_error(rt->current_exception))
         return 0;
@@ -10742,7 +10745,10 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
     // Extract stack trace limit.
     // Ignore error since it sets d to NAN anyway.
     // coverity[check_return]
-    JS_ToFloat64(ctx, &d, ctx->error_stack_trace_limit);
+    if (JS_IsUncatchableError(error_val) && !JS_IsNumber(ctx->error_stack_trace_limit))
+        d = 10;
+    else
+        JS_ToFloat64(ctx, &d, ctx->error_stack_trace_limit);
     if (isnan(d) || d < 0.0)
         stack_trace_limit = 0;
     else if (d > INT32_MAX)
@@ -10756,7 +10762,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
     has_filter_func = backtrace_flags & JS_BACKTRACE_FLAG_FILTER_FUNC;
     i = 0;
 
-    if (!JS_IsNull(ctx->error_ctor)) {
+    if (!JS_IsNull(ctx->error_ctor) && !JS_IsUncatchableError(error_val)) {
         has_prepare = JS_IsFunction(ctx, ctx->error_prepare_stack);
         if (has_prepare)
             prepare = js_dup(ctx->error_prepare_stack);
@@ -10923,7 +10929,12 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
     } else {
         JS_FreeValue(ctx, stack);
     }
-    js_throw_from(ctx, saved_exception, saved_context);
+    if (unlikely(JS_IsUncatchableError(rt->current_exception)) && !JS_IsUncatchableError(saved_exception)) {
+        JS_FreeValue(ctx, saved_exception);
+        JS_FreeValue(ctx, saved_context);
+    } else {
+        js_throw_from(ctx, saved_exception, saved_context);
+    }
 
     JS_FreeValue(ctx, error_obj);
     rt->in_build_stack_trace = false;
@@ -11320,12 +11331,19 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
     return JS_ThrowTypeErrorAtom(ctx, "%s object expected", name);
 }
 
+/// The error of a stop. It is made in the middle of a built-in function, which goes on for a while with what it holds, so no script runs for it: it
+/// gets its stack in the function of the script that called.
 static void JS_ThrowInterrupted(JSContext *ctx)
 {
+    JSRuntime *rt = ctx->rt;
+    bool before = rt->in_build_stack_trace;
+
     if (JS_HasException(ctx))
         return;
+    rt->in_build_stack_trace = true;
     JS_ThrowInternalError(ctx, "interrupted");
-    JS_SetUncatchableError(ctx, ctx->rt->current_exception);
+    rt->in_build_stack_trace = before;
+    JS_SetUncatchableError(ctx, rt->current_exception);
 }
 
 static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { return ctx->interrupt_counter <= JS_INTERRUPT_NOW + JS_INTERRUPT_COUNTER_INIT; }
@@ -12601,6 +12619,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
         if (p->fast_array) {
             if (flags & JS_GPN_STRING_MASK) {
                 num_keys_count += p->u.array.count;
+                js_count_quietly(ctx, p->u.array.count / 4);
             }
         } else if (p->class_id == JS_CLASS_STRING) {
             if (flags & JS_GPN_STRING_MASK) {
@@ -30969,8 +30988,8 @@ static bool is_regexp_allowed(int tok)
 /* XXX: no longer works if regexps are present. Could use previous
    regexp parsing heuristics to handle most cases */
 /// Drops an error of a look at the tokens ahead, which the parser finds again when it comes there. Running out of memory is not dropped:
-/// it says so to the parser, which stops at its next token. A stop that the host wants stays as it is.
-static void js_parse_forget_error(JSParseState *s)
+/// it says so to the parser, which stops at its next token. A stop that the host wants stays as it is, and the look is over: returns true.
+static bool js_parse_forget_error(JSParseState *s)
 {
     bool is_stopped = js_is_stopped(s->ctx);
 
@@ -30978,6 +30997,7 @@ static void js_parse_forget_error(JSParseState *s)
         dbuf_set_error(&s->cur_func->byte_code);
     if (!is_stopped)
         JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+    return is_stopped;
 }
 
 static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_terminator)
@@ -31067,7 +31087,8 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
                 const uint8_t *next = s->buf_ptr;
                 s->buf_ptr -= tok_len;
                 if (js_parse_regexp(s)) {
-                    js_parse_forget_error(s);
+                    if (js_parse_forget_error(s))
+                        goto done;
                     s->buf_ptr = next;
                 }
             }
@@ -52502,6 +52523,8 @@ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
         }
         if (js_get_fast_array(ctx, obj, &arrp, &count)) {
             for (; n < count; n++) {
+                if (js_poll_round(ctx, n))
+                    goto exception;
                 if (js_strict_eq2(ctx, argv[0], arrp[n],
                                   JS_EQ_SAME_VALUE_ZERO)) {
                     goto done;
@@ -52551,6 +52574,8 @@ static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
         }
         if (js_get_fast_array(ctx, obj, &arrp, &count)) {
             for (; n < count; n++) {
+                if (js_poll_round(ctx, n))
+                    goto exception;
                 if (js_strict_eq2(ctx, argv[0], arrp[n], JS_EQ_STRICT)) {
                     goto done;
                 }
@@ -52602,6 +52627,8 @@ static JSValue js_array_lastIndexOf(JSContext *ctx, JSValueConst this_val,
         }
         if (js_get_fast_array(ctx, obj, &arrp, &count) && count == len) {
             for (; n >= 0; n--) {
+                if (js_poll_round(ctx, n))
+                    goto exception;
                 if (js_strict_eq2(ctx, argv[0], arrp[n],
                                   JS_EQ_STRICT)) {
                     goto done;
@@ -53522,7 +53549,7 @@ static int js_array_sort_texts(JSContext *ctx, JSValue *values, size_t count)
     if (!slots)
         return -1;
     for (; texts < count; texts++) {
-        JSValue text = JS_ToString(ctx, values[texts]);
+        JSValue text = js_poll_round(ctx, texts) ? JS_EXCEPTION : JS_ToString(ctx, values[texts]);
         if (JS_IsException(text))
             goto done;
         slots[texts].val = values[texts];
@@ -56157,7 +56184,9 @@ static no_inline __attribute__((cold)) int js_long_indexof(JSContext *ctx, JSStr
     first = string_get(p2, 0);
     for (; from + len2 <= len1; from = at + 1) {
         at = string_indexof_char(p1, first, from);
-        if (at < 0 || at + len2 > len1)
+        if (at < 0)
+            return js_poll_work(ctx, (len1 - from) / 256) ? -2 : -1;
+        if (at + len2 > len1)
             break;
         if (js_poll_work(ctx, 1 + (at - from) / 256 + len2 / 256) || js_poll_round(ctx, ++tries))
             return -2;
@@ -56693,6 +56722,7 @@ static no_inline JSValue js_string_replace_usual(JSContext *ctx, JSValueConst th
     searchp = JS_VALUE_GET_STRING(search_str);
     endOfLastMatch = 0;
     is_first = true;
+    uint32_t found = 0;
     for(;;) {
         if (unlikely(searchp->len == 0)) {
             if (is_first)
@@ -56704,7 +56734,7 @@ static no_inline JSValue js_string_replace_usual(JSContext *ctx, JSValueConst th
         } else {
             pos = js_string_indexof(ctx, sp, searchp, endOfLastMatch);
         }
-        if (unlikely(pos == -2)) {
+        if (unlikely(pos == -2) || js_poll_round(ctx, found++)) {
             string_buffer_free(b);
             JS_FreeValue(ctx, search_str);
             JS_FreeValue(ctx, replaceValue_str);
@@ -56820,7 +56850,7 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
     }
     q = p;
     for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
-        e = js_string_indexof(ctx, sp, rp, q);
+        e = js_poll_round(ctx, lengthA) ? -2 : js_string_indexof(ctx, sp, rp, q);
         if (e == -2)
             goto exception;
         if (e < 0)
@@ -57172,6 +57202,18 @@ static int to_utf32_buf(JSContext *ctx, JSString *p, uint32_t **pbuf)
     return j;
 }
 
+/// `unicode_normalize()` for a script, which the host can stop. Returns -1 if exception.
+static int js_normalize(JSContext *ctx, uint32_t **pdst, const uint32_t *src, int src_len, UnicodeNormalizationEnum n_type)
+{
+    int len = unicode_normalize_or_stop(pdst, src, src_len, n_type, ctx, js_dbuf_realloc, lre_check_timeout);
+
+    if (len == -2) {
+        JS_ThrowInterrupted(ctx);
+        return -1;
+    }
+    return len;
+}
+
 static JSValue js_string_localeCompare(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv)
 {
@@ -57202,14 +57244,14 @@ static JSValue js_string_localeCompare(JSContext *ctx, JSValueConst this_val,
         goto exception;
 
     // TODO(bnoordhuis) skip normalization when input is latin1
-    an = unicode_normalize(&ts, as, an, UNICODE_NFC, ctx, js_dbuf_realloc);
+    an = js_normalize(ctx, &ts, as, an, UNICODE_NFC);
     if (an == -1)
         goto exception;
     js_free(ctx, as);
     as = ts;
 
     // TODO(bnoordhuis) skip normalization when input is latin1
-    bn = unicode_normalize(&ts, bs, bn, UNICODE_NFC, ctx, js_dbuf_realloc);
+    bn = js_normalize(ctx, &ts, bs, bn, UNICODE_NFC);
     if (bn == -1)
         goto exception;
     js_free(ctx, bs);
@@ -57354,8 +57396,7 @@ static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,
         JS_FreeCString(ctx, form);
     }
 
-    out_len = unicode_normalize(&out_buf, buf, buf_len, n_type,
-                                ctx, js_dbuf_realloc);
+    out_len = js_normalize(ctx, &out_buf, buf, buf_len, n_type);
     js_free(ctx, buf);
     if (out_len < 0)
         return JS_EXCEPTION;
@@ -58335,6 +58376,10 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
     if (!re_bytecode_buf) {
         if (!strcmp(error_msg, "out of memory"))
             return JS_ThrowOutOfMemory(ctx);
+        if (!strcmp(error_msg, "interrupted")) {
+            JS_ThrowInterrupted(ctx);
+            return JS_EXCEPTION;
+        }
         JS_ThrowSyntaxError(ctx, "Invalid regular expression: %s", js_regexp_error_text(error_msg));
         return JS_EXCEPTION;
     }
@@ -59871,6 +59916,8 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     for(j = 0; j < results->len; j++) {
         JSValue result;
         result = results->arr[j];
+        if (js_poll_round(ctx, j))
+            goto exception;
         if (js_get_length32(ctx, &nCaptures, result) < 0)
             goto exception;
         JS_FreeValue(ctx, matched);
@@ -61441,7 +61488,7 @@ JSValue JS_JSONStringify(JSContext *ctx, JSValueConst obj,
                 goto exception;
             for (i = j = 0; i < n; i++) {
                 JSValue present;
-                v = JS_GetPropertyInt64(ctx, replacer, i);
+                v = js_poll_round(ctx, i) ? JS_EXCEPTION : JS_GetPropertyInt64(ctx, replacer, i);
                 if (JS_IsException(v))
                     goto exception;
                 if (JS_IsObject(v)) {
@@ -62488,7 +62535,7 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
     if (js_get_length32(ctx, &target_len, prop_array))
         goto fail;
     for(i = 0; i < target_len; i++) {
-        val = JS_GetPropertyUint32(ctx, prop_array, i);
+        val = js_poll_round(ctx, i) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, prop_array, i);
         if (JS_IsException(val))
             goto fail;
         if (!JS_IsString(val) && !JS_IsSymbol(val)) {
@@ -71760,7 +71807,7 @@ static JSValue js_typed_array_slice(JSContext *ctx, JSValueConst this_val,
             space = max_int(0, p->u.array.count - start);
             count = min_int(count, space);
             for (n = 0; n < count; n++) {
-                val = JS_GetPropertyValue(ctx, this_val, js_int32(start + n));
+                val = js_poll_round(ctx, n) ? JS_EXCEPTION : JS_GetPropertyValue(ctx, this_val, js_int32(start + n));
                 if (JS_IsException(val))
                     goto exception;
                 if (JS_SetPropertyValue(ctx, arr, js_int32(n), val,

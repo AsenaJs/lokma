@@ -116,6 +116,33 @@
       for (let i = 0; i < 2000; i++) { find("abc", "bc"); has("abc", "bc"); }
       for (;;) { find(text, needle); has(text, "b"); }
     },
+    "includes over long texts": () => Array(1 << 14).fill(text + "a").includes(text + "b"),
+    "indexOf over long texts": () => Array(1 << 14).fill(text + "a").indexOf(text + "b"),
+    "lastIndexOf over long texts": () => Array(1 << 14).fill(text + "a").lastIndexOf(text + "b"),
+    "a text that is not there": () => { const long = "a".repeat(1 << 26); for (;;) long.indexOf("zz"); },
+    "replaceAll by nothing": () => { const long = "a".repeat(1 << 24); for (;;) long.replaceAll("a", ""); },
+    "replaceAll of nothing": () => { const long = "a".repeat(1 << 24); for (;;) long.replaceAll("", ""); },
+    "split into letters": () => { const long = "a".repeat(1 << 21); for (;;) long.split(""); },
+    "JSON.stringify with a list of names": () => JSON.stringify({}, holes()),
+    "Object.keys of a list": () => { const a = Array(1 << 17).fill(1); for (;;) Object.keys(a); },
+    "sort with a prepared stack": () => {
+      Error.prepareStackTrace = () => { globalThis.ran = true; };
+      Error.stackTraceLimit = { valueOf() { globalThis.ran = true; return 5; } };
+      const t = new Float64Array(1 << 20).map((_, i) => Math.sin(i));
+      for (;;) t.toSorted();
+    },
+    "a loop with a prepared stack": () => { Error.prepareStackTrace = () => { globalThis.ran = true; }; for (;;); },
+    "stacks with a long name": () => { const f = () => new Error("e").stack; Object.defineProperty(f, "name", { value: "n".repeat(1 << 16) }); for (;;) f(); },
+    "normalize of many marks": () => { const marks = "a" + "\u0301\u0316".repeat(1 << 18); for (;;) marks.normalize("NFC"); },
+    "localeCompare of many marks": () => { const marks = "a" + "\u0301\u0316".repeat(1 << 18); for (;;) marks.localeCompare("b"); },
+    "normalize of one long text": () => { ("\u1fb7".repeat(1 << 23)).normalize("NFC"); },
+    "a class of many parts": () => { new RegExp("[" + "\\p{L}\\p{N}".repeat(1 << 17) + "]", "iv"); },
+    "a class of many parts without a difference of case": () => { new RegExp("[" + "\\p{L}\\p{N}".repeat(1 << 20) + "]", "u"); },
+    "a class of many texts": () => { new RegExp("[" + "\\q{ab|cd}".repeat(1 << 21) + "]", "v"); },
+    "a class of many differences": () => { new RegExp("[\\p{L}" + "--\\p{N}".repeat(1 << 20) + "]", "v"); },
+    "a pattern of many ways": () => { new RegExp("a|".repeat(1 << 21)); },
+    "a pattern that names a group ahead": () => { new RegExp("\\k<a>".repeat(1 << 20) + "(?<a>b)"); },
+    "a deep pattern with long loops": () => { const t = "(?:".repeat(200) + "ab".repeat(1 << 20) + ")*".repeat(200); for (;;) new RegExp(t); },
     "JSON.stringify": () => JSON.stringify(holes()),
     "JSON.stringify of an object": () => { const o = many(); for (;;) JSON.stringify(o); },
     "JSON.parse": () => { const t = JSON.stringify(Array(200000).fill(1)); for (;;) JSON.parse(t); },
