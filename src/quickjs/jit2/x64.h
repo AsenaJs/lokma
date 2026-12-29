@@ -13,33 +13,17 @@ enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, 
 #define B2_REGISTERS ((uint32_t)(B2_SURVIVES | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10))
 #define B2_FLOATS 0x3fff
 #define B2_KEPT_BYTES 40
+enum { B2_FRAME_REGISTER = RBP, B2_SPARE = RAX, B2_SPARE_FLOAT = XMM14, B2_PASSING = XMM15 };
+/// Where an exit goes on, among its registers (b2_take_exit).
+enum { B2_GOES_ON = RSP };
 enum { B2_ARGUMENTS = 6 };
 static const uint8_t b2_param_registers[B2_ARGUMENTS] = { RDI, RSI, RDX, RCX, R8, R9 };
 
 #include "registers.h"
 #include "verify.h"
+#include "write.h"
 
-/// A place in memory. `base` is a register, B2_DATA for the data beside the code.
-enum { B2_DATA = -1, B2_NO_INDEX = -1 };
-typedef struct B2At {
-    int8_t base, index;
-    uint8_t scale;
-    int32_t at;
-} B2At;
-
-static void b2_byte(B2 *b, int value)
-{
-    if (likely(b->code_count < b->code_size || b2_grow(b, (void **)&b->code, &b->code_size, b->code_count + 1, 1)))
-        b->code[b->code_count++] = value;
-}
-static void b2_bytes(B2 *b, const void *bytes, int count)
-{
-    if (likely(b->code_count + count <= b->code_size || b2_grow(b, (void **)&b->code, &b->code_size, b->code_count + count, 1))) {
-        memcpy(b->code + b->code_count, bytes, count);
-        b->code_count += count;
-    }
-}
-static void b2_word(B2 *b, int32_t value) { b2_bytes(b, &value, 4); }
+static bool b2_is_float(int r) { return r >= 16; }
 
 /// An instruction with a register and a register or memory. `opcode` holds in its upper bytes 0x0f and what stands in front: 0x66, 0xf2 or 0xf3.
 static void b2_opcode(B2 *b, int opcode, int wide, int reg, int index, int base, bool narrow)
@@ -86,12 +70,6 @@ static void b2_rm(B2 *b, int opcode, int wide, int reg, B2At m, int behind, bool
     else if (mode == 2)
         b2_word(b, m.at);
 }
-
-static B2At b2_at(int base, int32_t at) { return (B2At){ .base = base, .index = B2_NO_INDEX, .scale = 1, .at = at }; }
-static int32_t b2_spill_at(const B2 *b, int place) { return -(int32_t)(B2_KEPT_BYTES + b->frame_bytes + 8 * (place - B2_SPILL + 1)); }
-static B2At b2_spill(const B2 *b, int place) { return b2_at(RBP, b2_spill_at(b, place)); }
-static int32_t b2_stack_bytes(const B2 *b) { return (B2_KEPT_BYTES + b->frame_bytes + 8 * (b->spills + 32) + 15) & ~15; }
-static B2At b2_save(const B2 *b, int r) { return b2_spill(b, B2_SPILL + b->spills + r); }
 
 static void b2_put_number(B2 *b, int r, int64_t value)
 {
@@ -151,34 +129,15 @@ static void b2_store_spill(B2 *b, B2At m, int r)
         b2_rm(b, 0x89, 1, r, m, 0, false);
 }
 
-static inline int b2_type_of(const B2 *b, B2V v) { return v == B2_FRAME || b2_is_constant(v) ? B2_I64 : b2_class(&b->ops[v]); }
-
-/// The register that holds `v`: its own, or `scratch` after it was read into it.
-static int b2_in(B2 *b, B2V v, int scratch)
+static void b2_put_into_spill(B2 *b, B2At m, int64_t value)
 {
-    if (v == B2_FRAME)
-        return RBP;
-    if (b2_is_constant(v)) {
-        if (scratch >= 16)
-            b2_put_fraction(b, scratch, b2_value_of(b, v));
-        else
-            b2_put_number(b, scratch, b2_value_of(b, v));
-        return scratch;
+    if (value == (int32_t)value) {
+        b2_rm(b, 0xc7, 1, 0, m, 4, false);
+        b2_word(b, value);
+    } else {
+        b2_put_number(b, RAX, value);
+        b2_store_spill(b, m, RAX);
     }
-    int place = b->place[v];
-    assert(place >= 0);
-    if (place < B2_SPILL)
-        return place;
-    b2_load_spill(b, scratch, b2_spill(b, place), true);
-    return scratch;
-}
-
-/// Where an operation writes its value: into its register, or into `scratch`, and then b2_out() puts it into the frame.
-static int b2_to(const B2 *b, B2V v, int scratch) { return b->place[v] >= 0 && b->place[v] < B2_SPILL ? b->place[v] : scratch; }
-static void b2_out(B2 *b, B2V v, int r)
-{
-    if (b->place[v] >= B2_SPILL)
-        b2_store_spill(b, b2_spill(b, b->place[v]), r);
 }
 
 /// Whether a constant fits into an instruction.
@@ -208,8 +167,6 @@ static B2At b2_memory_of(B2 *b, const B2Op *op)
     }
     return m;
 }
-
-enum { B2_TO_BLOCK, B2_TO_EXIT, B2_TO_TAIL, B2_TO_EPILOGUE };
 
 static bool b2_is_near(int64_t distance) { return distance >= -120 && distance <= 120; }
 
@@ -250,87 +207,6 @@ static void b2_go_out(B2 *b, int opcode, uintptr_t to)
     b2_put_number(b, RAX, to);
     b2_byte(b, 0xff);
     b2_byte(b, opcode == 0xe8 ? 0xd0 : 0xe0);
-}
-
-/// Moves that happen at once. A source is a place, or a constant.
-typedef struct B2Move {
-    int16_t to, from;
-    B2V v;
-    bool wide;
-} B2Move;
-
-static void b2_move_place(B2 *b, int to, int from, bool wide)
-{
-    if (to < B2_SPILL && from < B2_SPILL)
-        b2_move_register(b, to, from, wide);
-    else if (to < B2_SPILL)
-        b2_load_spill(b, to, b2_spill(b, from), true);
-    else if (from < B2_SPILL)
-        b2_store_spill(b, b2_spill(b, to), from);
-    else {
-        b2_load_spill(b, XMM15, b2_spill(b, from), true);
-        b2_store_spill(b, b2_spill(b, to), XMM15);
-    }
-}
-
-enum { B2_MOST_MOVES = 256 };
-static void b2_move_all(B2 *b, B2Move *moves, int count)
-{
-    int left = 0;
-    B2Move constants[B2_MOST_MOVES];
-    int constant_count = 0;
-    for (int i = 0; i < count; i++) {
-        if (moves[i].to < 0)
-            continue;
-        if (b2_is_constant(moves[i].v) || moves[i].v == B2_FRAME)
-            constants[constant_count++] = moves[i];
-        else if (moves[i].to != moves[i].from)
-            moves[left++] = moves[i];
-    }
-    while (left) {
-        bool moved = false;
-        for (int i = 0; i < left; i++) {
-            bool is_read = false;
-            for (int j = 0; j < left && !is_read; j++)
-                is_read = j != i && moves[j].from == moves[i].to;
-            if (is_read)
-                continue;
-            b2_move_place(b, moves[i].to, moves[i].from, moves[i].wide);
-            moves[i--] = moves[--left];
-            moved = true;
-        }
-        if (moved || !left)
-            continue;
-        int from = moves[0].from, kept = from < 16 || from >= B2_SPILL ? RAX : XMM14;
-        b2_move_place(b, kept, from, true);
-        for (int j = 0; j < left; j++)
-            if (moves[j].from == from)
-                moves[j].from = kept;
-    }
-    for (int i = 0; i < constant_count; i++) {
-        int to = constants[i].to;
-        if (constants[i].v == B2_FRAME) {
-            b2_move_place(b, to, RBP, true);
-            continue;
-        }
-        int64_t value = b2_value_of(b, constants[i].v);
-        if (to < 16) {
-            b2_put_number(b, to, value);
-        } else if (to < B2_SPILL) {
-            b2_put_fraction(b, to, value);
-        } else if (value == (int32_t)value) {
-            b2_rm(b, 0xc7, 1, 0, b2_spill(b, to), 4, false);
-            b2_word(b, value);
-        } else {
-            b2_put_number(b, RAX, value);
-            b2_store_spill(b, b2_spill(b, to), RAX);
-        }
-    }
-}
-
-static B2Move b2_move_to(const B2 *b, int to, B2V v)
-{
-    return (B2Move){ .to = to, .from = b2_is_constant(v) || v == B2_FRAME ? -1 : b->place[v], .v = v, .wide = b2_type_of(b, v) != B2_I32 };
 }
 
 static const uint8_t b2_condition[] = { [B2_EQ] = 4, [B2_NE] = 5, [B2_LT] = 0xc, [B2_GE] = 0xd, [B2_LE] = 0xe, [B2_GT] = 0xf, [B2_ULT] = 2, [B2_UGE] = 3, [B2_ULE] = 6, [B2_UGT] = 7 };
@@ -827,47 +703,6 @@ static void b2_write_kept(B2 *b, bool stores)
             b2_rm(b, stores ? 0x89 : 0x8b, 1, kept[i], b2_at(RBP, -8 * (i + 1)), 0, false);
 }
 
-/// Where a jump to a block ends that only jumps on.
-static uint32_t b2_thread(const B2 *b, uint32_t k)
-{
-    for (int steps = 0; steps < 8; steps++) {
-        const B2Block *block = &b->blocks[k];
-        uint32_t i = block->first;
-        while (i < block->end && (b->ops[i].op == B2_NOP || (b->ops[i].op == B2_SET && (b->place[b->ops[i].a] < 0 || (!b2_is_constant(b->ops[i].b) && b->ops[i].b != B2_FRAME && b->place[b->ops[i].a] == b->place[b->ops[i].b])))))
-            i++;
-        if (i + 1 != block->end || b->ops[i].op != B2_JMP || b->ops[i].d == (int32_t)k)
-            break;
-        k = b->ops[i].d;
-    }
-    return k;
-}
-
-static void b2_write_block(B2 *b, uint32_t k, uint32_t next)
-{
-    B2Block *block = &b->blocks[k];
-    block->at = b->code_count;
-    for (uint32_t i = block->first; i < block->end && !b->failed; i++) {
-        if (b->ops[i].op == B2_SET || b->ops[i].op == B2_PARAM) {
-            B2Move moves[B2_MOST_MOVES];
-            int count = 0, op = b->ops[i].op;
-            for (; i < block->end && (b->ops[i].op == op || b->ops[i].op == B2_NOP); i++) {
-                if (b->ops[i].op == B2_NOP)
-                    continue;
-                if (count == B2_MOST_MOVES) {
-                    b->failed = true;
-                    return;
-                }
-                moves[count++] = op == B2_SET ? b2_move_to(b, b->place[b->ops[i].a], b->ops[i].b) : (B2Move){ .to = b->place[i], .from = b2_param_registers[b->ops[i].d], .v = i, .wide = true };
-            }
-            i--;
-            b2_move_all(b, moves, count);
-            continue;
-        }
-        b2_write_op(b, i, next);
-    }
-}
-
-/// One round of writing. The first one finds out how long everything is, the second one knows where it lies.
 static void b2_write_all(B2 *b)
 {
     static const uint8_t begin[] = { 0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xec };
@@ -882,7 +717,7 @@ static void b2_write_all(B2 *b)
     b2_byte(b, 0xc9);
     b2_byte(b, 0xc3);
     b->tail_at = b->code_count;
-    b2_put_number(b, R11, (int64_t)(uintptr_t)b->owner);
+    b2_put_number(b, R11, b->is_final ? (int64_t)(uintptr_t)b->owner : INT64_MAX);
     static const uint8_t where[] = { 0x48, 0x8d, 0x0d }, keep[] = { 0x41, 0x53, 0x50 };
     b2_bytes(b, where, sizeof(where));
     b2_word(b, b->is_final ? (int32_t)b->epilogue_at - (int32_t)(b->code_count + 4) : 0);
@@ -907,57 +742,6 @@ static void b2_write_all(B2 *b)
             put_u32(b->code + at, goal - (at + 4));
         }
     }
-}
-
-/// Finds registers and writes the code once, to know how much room it needs.
-static bool b2_compile(B2 *b)
-{
-    if (!b2_allocate(b))
-        return false;
-#ifdef B2_VERIFIES
-    b2_verify(b);
-#endif
-    if (!b2_resize(b, (void **)&b->exit_at, (b->exit_count + 1) * sizeof(uint32_t)))
-        return false;
-    for (uint32_t i = 2; i < b->op_count; i++) {
-        B2Op *op = &b->ops[i];
-        if (op->op == B2_JMP || op->op == B2_BR || op->op == B2_BRDEC) {
-            op->d = b2_thread(b, op->d);
-            b->blocks[op->d].is_wanted = true;
-        }
-        if (op->op == B2_BR || op->op == B2_BRDEC) {
-            op->c = b2_thread(b, op->c);
-            b->blocks[op->c].is_wanted = true;
-        }
-    }
-    for (uint32_t k = 0; k < b->block_count; k++)
-        if (b->blocks[k].is_wanted && !b->blocks[k].is_begun) {
-            assert(!"a jump leads to a block that nobody has written");
-            b->failed = true;
-            return false;
-        }
-    uint32_t count = 0;
-    if (!b2_resize(b, (void **)&b->order, b->begun_count * sizeof(uint32_t)))
-        return false;
-    for (int cold = 0; cold < 2; cold++)
-        for (uint32_t k = 0; k < b->begun_count; k++)
-            if (b->blocks[b->beguns[k]].is_cold == cold && (k == 0 || b->blocks[b->beguns[k]].is_wanted))
-                b->order[count++] = b->beguns[k];
-    b->order_count = count;
-    b->is_final = false;
-    b2_write_all(b);
-    return !b->failed;
-}
-
-/// Writes the code for the place where it will lie. It is at most as long as in the first round, if `owner` was set before that one. False if the data is further away than
-/// 2 GB.
-static bool b2_write_for(B2 *b, uintptr_t code, uintptr_t data)
-{
-    b->code_home = code;
-    b->data_home = data;
-    b->is_final = true;
-    b2_write_all(b);
-    return !b->failed;
 }
 
 #ifdef __APPLE__
