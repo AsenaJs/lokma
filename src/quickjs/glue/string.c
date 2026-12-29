@@ -355,6 +355,21 @@ static JSValue string_new_from_utf8(JSContext *ctx, const void *bytes, size_t le
     return lk_new_utf8(ctx, bytes, length);
 }
 
+/// A part of the long text that native code asked for last shares its characters with that string, as in the stock Bun.
+/// `JS_UNINITIALIZED` for every other one.
+static JSValue string_part_of_kept_text(JSContext *ctx, const LkStringImpl *impl)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    const LkStringImpl *whole = runtime->text_impl;
+    if (!whole || runtime->text->kind == JS_STRING_KIND_SLICE || string_ownership(impl) != LK_IMPL_SUBSTRING || ((const StringImplOwner *)impl)->owner.base != whole)
+        return JS_UNINITIALIZED;
+    bool is_wide = !(string_flags(whole) & LK_IMPL_8_BIT);
+    if (is_wide != runtime->text->is_wide_char)
+        return JS_UNINITIALIZED;
+    size_t start = ((const uint8_t *)impl->characters - (const uint8_t *)whole->characters) >> is_wide;
+    return js_sub_string(ctx, runtime->text, start, start + impl->length);
+}
+
 static JSValue string_new_from_bun(JSContext *ctx, const BunString *string)
 {
     switch (string->tag) {
@@ -362,8 +377,10 @@ static JSValue string_new_from_bun(JSContext *ctx, const BunString *string)
         return string_throw_too_long(ctx);
     case LK_BUN_STRING_OUT_OF_MEMORY:
         return string_throw_code(ctx, LK_ERR_MEMORY_ALLOCATION_FAILED, "Failed to allocate memory");
-    case LK_BUN_STRING_IMPL:
-        return string_new_value(ctx, string_view_of_impl(string->impl.wtf));
+    case LK_BUN_STRING_IMPL: {
+        JSValue part = string_part_of_kept_text(ctx, string->impl.wtf);
+        return JS_IsUninitialized(part) ? string_new_value(ctx, string_view_of_impl(string->impl.wtf)) : part;
+    }
     case LK_BUN_STRING_SLICE:
     case LK_BUN_STRING_STATIC:
         if (string_slice_is_utf8(string->impl.encoded))

@@ -582,6 +582,9 @@ static bool native_modules_is_mark(JSContext *ctx, JSAtom name)
 }
 
 /// What JavaScriptCore calls a structure is a shape here: objects that have the same one share its number.
+JSAtom lk_lazy_made_name(JSContext *ctx, JSValueConst object, uint32_t *index);
+JSValueConst lk_process_properties(JSContext *ctx, JSValueConst object);
+
 static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, const JSObject *object)
 {
     JSShape *shape = object->shape;
@@ -602,6 +605,14 @@ static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, c
         native_modules_write(text, "%s", separator);
         native_modules_write_atom(ctx, text, name);
         native_modules_write(text, ":%d", i);
+        separator = ", ";
+    }
+    JSValueConst holder = lk_process_properties(ctx, JS_MKPTR(JS_TAG_OBJECT, (void *)object));
+    uint32_t index = 0;
+    for (JSAtom name; (name = lk_lazy_made_name(ctx, holder, &index)) != JS_ATOM_NULL;) {
+        native_modules_write(text, "%s", separator);
+        native_modules_write_atom(ctx, text, name);
+        native_modules_write(text, ":%" PRIu32, shape->prop_count + index - 1);
         separator = ", ";
     }
     native_modules_write(text, "}");

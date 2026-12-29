@@ -319,6 +319,38 @@ static void a_call_is_where_its_callee_ends(void)
     IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:36");
 }
 
+static void the_files_of_an_executable_report_the_columns_of_compiled_text(void)
+{
+    static const char *const sources[] = { "new Error('x').stack", "((o) => o.m())({ m: () => new Error('x').stack })" };
+    static const char *const places[][2] = { { "1:5", "1:10" }, { "1:31", "1:36" } };
+    static const char *const files[] = { "/srv/app.js", "/$bunfs/root/app.js" };
+
+    for (size_t source = 0; source < 2; source++) {
+        for (size_t file = 0; file < 2; file++) {
+            JSValue stack = JS_Eval(ctx, sources[source], strlen(sources[source]), files[file], JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(files[file]));
+            give("compiled", lk_own(ctx, stack));
+            IS("/app\\.js:(\\d+:\\d+)/.exec(compiled)[1]", places[source][file]);
+        }
+    }
+}
+
+static void every_line_terminator_counts_a_line(void)
+{
+    static const char *const forms[] = {
+        "'/*' + s + '*/new Error()'", "'//x' + s + 'new Error()'", "'`' + s + '`;new Error()'",
+        "\"'a\\\\\" + s + \"';new Error()\"", "'1;' + s + 'new Error()'",
+    };
+    js("globalThis.lines = make => ['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+)/.exec((0, eval)(make(s)).stack)[1]).join()");
+    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
+        char source[200];
+        snprintf(source, sizeof(source), "lines(s => %s)", forms[i]);
+        IS(source, "2,2,2,2,2");
+    }
+    IS("lines(s => \"'a\" + (s.charCodeAt(0) > 99 ? s : '') + \"';\\nnew Error()\")", "2,2,2,3,3");
+    IS("['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+:\\d+)/.exec((0, eval)('new Error/*' + s + '*/()').stack)[1]).join()", "1:10,1:10,1:10,1:10,1:10");
+    IS("['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+:\\d+)/.exec((0, eval)('1;' + s + 'new Error/*' + s + '*/()').stack)[1]).join()", "2:10,2:10,2:10,2:10,2:10");
+}
+
 static void frames_are_named_as_in_node(void)
 {
     js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
@@ -422,6 +454,17 @@ static void a_tail_call_of_strict_code_leaves_no_frame(void)
     IS("named(leaf => { 'use strict'; class C { constructor() { leaf() } } function a(l) { return new C(...l) } function keep() { const r = a([1]); return r } keep() })",
         "new,a,keep");
     js("delete globalThis.named");
+}
+
+static void tail_frames_can_be_kept(void)
+{
+    lk_error_keep_tail_frames();
+    js("globalThis.named = f => { const o = {}; f(() => { Error.captureStackTrace(o); return 1 }); "
+       "return o.stack.split('\\n').slice(1).map(l => l.trim().split(' ')[1]).filter(n => !n.includes(':') && n !== '<anonymous>').join() }");
+    IS("named(leaf => { 'use strict'; function a() { return leaf() } function b(x) { return x ? a() : 0 } function keep() { const r = b(1); return r } keep() })",
+        "a,b,keep");
+    js("delete globalThis.named");
+    error_keeps_tail_frames = false;
 }
 
 static void appends_the_frames_of_one_error_to_another(void)
@@ -1986,11 +2029,14 @@ RUN_TESTS(
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "a call is where its name is", a_call_is_where_its_callee_ends },
+    { "every line terminator counts a line", every_line_terminator_counts_a_line },
+    { "the files of an executable report the columns of compiled text", the_files_of_an_executable_report_the_columns_of_compiled_text },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },
     { "captures a stack for any object", captures_a_stack_for_any_object },
     { "a tail call of strict code leaves no frame", a_tail_call_of_strict_code_leaves_no_frame },
+    { "tail frames can be kept", tail_frames_can_be_kept },
     { "native code that emits leaves no frame", native_code_that_emits_leaves_no_frame },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
