@@ -22,6 +22,7 @@ bool lk_module_is_require_cache(JSRuntime *of, JSClassID class_id) { return fals
 static void translate_after(uint32_t calls)
 {
     t2_enabled = calls != 0;
+    t2_makes_second = false;
     t2_calls_before = calls ? calls : 1;
 }
 
