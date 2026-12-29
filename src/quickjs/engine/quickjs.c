@@ -1172,6 +1172,11 @@ typedef enum JSFrameRole {
 /// For JS_EvalInternal(): the code is the text that a script gave to `eval` or `Function`, so it belongs to the script that runs.
 #define JS_EVAL_FLAG_OF_SCRIPT (1 << 8)
 
+#define JS_EVAL_BITS(join) (JS_EVAL_TYPE_MASK join JS_EVAL_FLAG_STRICT join JS_EVAL_FLAG_COMPLETION join JS_EVAL_FLAG_COMPILE_ONLY \
+    join JS_EVAL_FLAG_BACKTRACE_BARRIER join JS_EVAL_FLAG_ASYNC join JS_EVAL_FLAG_OF_SCRIPT join JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END)
+_Static_assert(JS_EVAL_BITS(+) == JS_EVAL_BITS(|), "two JS_EVAL_ flags share a bit");
+#undef JS_EVAL_BITS
+
 typedef struct JSSourceText {
     int ref_count;
     int len;
