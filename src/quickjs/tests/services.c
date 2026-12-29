@@ -330,6 +330,9 @@ static void changes_the_time_zone(void)
     static const char *const refused[] = { "Nowhere/City", "america/new_york", "../etc/passwd", "/etc/localtime", ":/etc/localtime", "Europe/", "Europe", "a b", "Asia/../UTC" };
     for (size_t i = 0; i < countof(refused); i++)
         CHECK(!uses_zone(refused[i]) && holds("new Date(2024, 0, 1).getTimezoneOffset() === -60"));
+    CHECK(uses_zone("US:Pacific") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
+    CHECK(!uses_zone("Europe:Paris") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
+    CHECK(JSGlobalObject__setTimeZone(ctx, &slice));
     setenv("TZDIR", "/nowhere", 1);
     CHECK(!uses_zone("Asia/Tokyo") && holds("new Date(2024, 0, 1).getTimezoneOffset() === -60"));
     setenv("TZDIR", "", 1);
@@ -344,8 +347,6 @@ static void changes_the_time_zone(void)
         "GMT+5:30:0", "GMT+5:30:00:00", "GMT+1234567" };
     for (size_t i = 0; i < countof(malformed); i++)
         CHECK(uses_zone("Asia/Tokyo") && !uses_zone(malformed[i]) && holds("new Date(0).getHours() === 9"));
-    CHECK(uses_zone("US:Pacific") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
-    CHECK(!uses_zone("Europe:Paris") && !strcmp(getenv("TZ"), "America/Los_Angeles"));
     CHECK(uses_zone("") && !strcmp(getenv("TZ"), at_start));
 }
 

@@ -345,9 +345,9 @@ static bool services_is_gmt_offset(EncodedSlice slice)
 }
 
 #if !defined(_WIN32)
+size_t Bun__timeZoneOfAlias(const char *name, size_t length, char *out, size_t capacity);
 bool Bun__isTimeZoneFile(const char *path, size_t length);
 bool Bun__isTimeZoneName(const char *name, size_t length);
-size_t Bun__timeZoneOfAlias(const char *name, size_t length, char *out, size_t capacity);
 const void *Bun__ownTimeZoneOfProcess(void);
 int Bun__offsetInOwnTimeZone(const void *zone, int64_t time);
 
