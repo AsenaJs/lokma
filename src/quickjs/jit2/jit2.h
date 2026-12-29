@@ -25,4 +25,10 @@ static void j2_read_log(void) {}
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc) { return false; }
 static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf) { return false; }
 static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed) { return JS_UNDEFINED; }
+#ifdef J2_ASKS
+static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size) {}
+#endif
+#ifdef J2_TALLY
+static const char *j2_say_frames(const JSStackFrame *sf) { return ""; }
+#endif
 #endif

@@ -757,14 +757,19 @@ static const char *j2_say_frames(const JSStackFrame *sf)
 #endif
 
 #ifdef J2_TALLY
-/// For whoever looks for what is worth to be done in the code itself: how often each operation came here.
+/// For whoever looks for what is worth to be done in the code itself: how often each operation came here. For programs with one thread: workers count into the same
+/// numbers and lose some. When the table of exits is full, new ones are left out.
 static uint64_t j2_counts[T2O_COUNT], j2_counts_of_helpers[T2H_COUNT];
 static struct { char name[40]; uint32_t line, word; const char *op; uint64_t times; } j2_exits_at[4096];
 static void j2_count_exit(const char *name, uint32_t line, uint32_t word, const char *op)
 {
     uint32_t i = (line * 31 + word * 7919 + (uint8_t)name[0]) % 4096;
-    while (j2_exits_at[i].times && (j2_exits_at[i].line != line || j2_exits_at[i].word != word || strncmp(j2_exits_at[i].name, name, 39)))
+    int steps = 0;
+    while (j2_exits_at[i].times && (j2_exits_at[i].line != line || j2_exits_at[i].word != word || strncmp(j2_exits_at[i].name, name, 39))) {
+        if (++steps == 4096)
+            return;
         i = (i + 1) % 4096;
+    }
     if (!j2_exits_at[i].times++) {
         strncpy(j2_exits_at[i].name, name, 39);
         j2_exits_at[i].line = line, j2_exits_at[i].word = word, j2_exits_at[i].op = op;
