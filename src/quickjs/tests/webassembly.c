@@ -50,7 +50,17 @@ LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *context, void 
     return task;
 }
 
-void Bun__Bindgen__DomContextNative__postTask(const void *context, LkEventLoopTask *task)
+const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *context)
+{
+    return context;
+}
+
+void Bun__Bindgen__DomContextNative__postTask(const void *context, void *task)
+{
+    posted[posted_count++] = task;
+}
+
+void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *task)
 {
     posted[posted_count++] = task;
 }

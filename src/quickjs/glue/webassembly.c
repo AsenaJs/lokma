@@ -37,7 +37,8 @@ typedef struct WebAssemblyBytes {
 LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *ctx, LkValue response, WebAssemblyBytes *bytes);
 const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *ctx);
 const void *Bun__Bindgen__DomContextNative__current(JSContext *ctx);
-void Bun__Bindgen__DomContextNative__postTask(const void *context, LkEventLoopTask *task);
+void Bun__Bindgen__DomContextNative__postTask(const void *context, void *task);
+void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *task);
 LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *ctx, void *data), void (*destroy)(void *data), void *data);
 
 void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssemblySlice slice)
@@ -372,13 +373,18 @@ static void web_assembly_task_free(void *data)
     free(task);
 }
 
-/// Runs nothing for a `Bun.ModuleGraph` that has been disposed meanwhile.
+/// Whether nothing of these may run any more: the realm is retired, or the `Bun.ModuleGraph` of the frame is disposed.
+static bool web_assembly_is_over(JSContext *ctx, JSValueConst async_context)
+{
+    const LkModuleGraphHooks *graphs = lk_promise_module_graph_hooks(JS_GetRuntime(ctx));
+    return lk_realm_is_retired(ctx) || (graphs && graphs->is_stopped(ctx, lk_peek(async_context)));
+}
+
 static void web_assembly_task_run(JSContext *ctx, void *data)
 {
     WebAssemblyTask *task = data;
     JSRuntime *rt = JS_GetRuntime(task->ctx);
-    const LkModuleGraphHooks *graphs = lk_promise_module_graph_hooks(rt);
-    if (lk_realm_is_retired(task->ctx) || (graphs && graphs->is_stopped(task->ctx, lk_peek(task->async_context))))
+    if (web_assembly_is_over(task->ctx, task->async_context))
         return;
     JSValue previous = JS_GetAsyncContext(rt);
     JS_SetAsyncContext(rt, js_dup(task->async_context));
@@ -389,18 +395,50 @@ static void web_assembly_task_run(JSContext *ctx, void *data)
     JS_SetAsyncContext(rt, previous);
 }
 
+/// How many of these may run before the immediates of one turn of the event loop.
+enum { WEB_ASSEMBLY_BEFORE_IMMEDIATES = 64 };
+
+/// How many have been posted to run that way, until the event loop has come around.
+static _Thread_local unsigned web_assembly_posted;
+
+static void web_assembly_came_around(JSContext *ctx, void *data)
+{
+}
+
+static void web_assembly_count_again(void *data)
+{
+    web_assembly_posted = 0;
+}
+
 /// The stock `bun` settles these promises from its event loop, after the microtasks and before an immediate that was
-/// queued first. The task goes to the context of the running `Bun.ModuleGraph`, if it is one's.
+/// queued first. A task that a task posts runs in the same drain, so a loop that awaits `instantiate` would keep the
+/// timers and immediates waiting for good: past the count the tasks wait for them, until a task that was posted the same
+/// way says that they have had their turn. The task goes to the context of the running `Bun.ModuleGraph`, if it is one's.
+/// What a disposed graph asks for is taken and never run.
 bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv)
 {
     WebAssemblyTask *task = malloc(sizeof(*task) + argc * sizeof(JSValue));
     if (!task)
         return false;
-    *task = (WebAssemblyTask){ .ctx = JS_DupContext(ctx), .job = job, .async_context = JS_GetAsyncContext(JS_GetRuntime(ctx)), .argc = argc };
+    JSValue async_context = JS_GetAsyncContext(JS_GetRuntime(ctx));
+    if (web_assembly_is_over(ctx, async_context)) {
+        JS_FreeValue(ctx, async_context);
+        free(task);
+        return true;
+    }
+    *task = (WebAssemblyTask){ .ctx = JS_DupContext(ctx), .job = job, .async_context = async_context, .argc = argc };
     for (int i = 0; i < argc; i++)
         task->argv[i] = js_dup(argv[i]);
-    Bun__Bindgen__DomContextNative__postTask(Bun__Bindgen__DomContextNative__current(lk_realm_default(ctx)),
-        lk_event_loop_task_create(web_assembly_task_run, web_assembly_task_free, task));
+    const void *context = Bun__Bindgen__DomContextNative__current(lk_realm_default(ctx));
+    LkEventLoopTask *queued = lk_event_loop_task_create(web_assembly_task_run, web_assembly_task_free, task);
+    if (web_assembly_posted >= WEB_ASSEMBLY_BEFORE_IMMEDIATES) {
+        Bun__Bindgen__DomContextNative__postTaskAfterYield(context, queued);
+        return true;
+    }
+    if (!web_assembly_posted++)
+        Bun__Bindgen__DomContextNative__postTaskAfterYield(Bun__Bindgen__DomContextNative__ofRealm(lk_realm_default(ctx)),
+            lk_event_loop_task_create(web_assembly_came_around, web_assembly_count_again, NULL));
+    Bun__Bindgen__DomContextNative__postTask(context, queued);
     return true;
 }
 

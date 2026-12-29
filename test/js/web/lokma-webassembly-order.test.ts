@@ -48,6 +48,17 @@ describe.concurrent("the order in which WebAssembly promises settle", () => {
     ).toEqual(["unhandled", "immediate"]);
   });
 
+  test("a loop that awaits instantiate leaves the timers and immediates their turn", async () => {
+    const all = await lines(`
+      const module = new WebAssembly.Module(${empty});
+      let done = false;
+      setTimeout(() => { console.log("timer"); done = true; }, 5);
+      setImmediate(() => console.log("immediate"));
+      while (!done) await WebAssembly.instantiate(module);
+    `);
+    expect(all.sort()).toEqual(["immediate", "timer"]);
+  });
+
   test("values and CompileErrors come after the microtasks and before the immediates", async () => {
     const all = await lines(`
       const say = name => () => console.log(name);
