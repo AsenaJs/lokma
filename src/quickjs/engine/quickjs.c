@@ -436,6 +436,12 @@ static void t2_let_go(JSRuntime *rt, JSObject *p);
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
 static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
 
+/// The shapes that are held for a while, and the hashes of those that were made a short time ago.
+typedef struct JSShapeHistory {
+    JSShape *kept[JS_KEPT_SHAPES];
+    uint32_t seen[JS_KEPT_SHAPES];
+} JSShapeHistory;
+
 struct JSRuntime {
     JSMallocFunctions mf;
     JSMallocState malloc_state;
@@ -607,9 +613,9 @@ struct JSRuntime {
     uint8_t bound_walks;
     bool binds_at_once;
     uint8_t t2_copies;
-    JSShape *kept_shapes[JS_KEPT_SHAPES];
+    /// NULL until a layout is written down for the first time, so a runtime that keeps none has no room for them.
+    JSShapeHistory *shape_history;
     uint32_t kept_shape_index;
-    uint32_t seen_shapes[JS_KEPT_SHAPES];
     uint32_t seen_coin;
     bool keeps_shapes;
     struct JsonMemory *json_memory;
@@ -3778,6 +3784,7 @@ void JS_FreeRuntime(JSRuntime *rt)
         }
     }
     js_free_rt(rt, rt->class_array);
+    js_free_rt(rt, rt->shape_history);
     t2_close(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
@@ -7055,16 +7062,25 @@ static void js_shape_link(JSShape *sh, JSShape *next)
 }
 
 /// The pair of places where the hash of a shape stands since it was made.
-static inline uint32_t *js_seen_places(JSRuntime *rt, uint32_t hash)
+static inline uint32_t *js_seen_places(JSShapeHistory *history, uint32_t hash)
 {
-    return &rt->seen_shapes[hash % (JS_KEPT_SHAPES / 2) * 2];
+    return &history->seen[hash % (JS_KEPT_SHAPES / 2) * 2];
+}
+
+/// NULL without memory.
+static no_inline JSShapeHistory *js_new_shape_history(JSRuntime *rt)
+{
+    return rt->shape_history = js_mallocz_rt(rt, sizeof(JSShapeHistory));
 }
 
 /// Whether a shape with this hash was made not long ago. Writes nothing down.
 static inline bool js_shape_was_seen(JSRuntime *rt, uint32_t hash)
 {
-    const uint32_t *seen = js_seen_places(rt, hash);
+    const uint32_t *seen;
 
+    if (!rt->shape_history)
+        return false;
+    seen = js_seen_places(rt->shape_history, hash);
     return seen[0] == hash || seen[1] == hash;
 }
 
@@ -7073,10 +7089,13 @@ static inline bool js_shape_was_seen(JSRuntime *rt, uint32_t hash)
 /// birth, and none would ever be kept. So each is still there at some birth, however many there are.
 static bool js_shape_comes_again(JSRuntime *rt, uint32_t hash)
 {
-    uint32_t *seen = js_seen_places(rt, hash);
+    uint32_t *seen;
 
+    if (!rt->keeps_shapes || (!rt->shape_history && !js_new_shape_history(rt)))
+        return false;
     if (js_shape_was_seen(rt, hash))
-        return rt->keeps_shapes;
+        return true;
+    seen = js_seen_places(rt->shape_history, hash);
     rt->seen_coin = rt->seen_coin * 1664525 + 1013904223;
     if (rt->seen_coin >> 31)
         seen[1] = seen[0];
@@ -7087,9 +7106,12 @@ static bool js_shape_comes_again(JSRuntime *rt, uint32_t hash)
 /// Holds a new shape for a while, so that the next object that is built the same way finds it. The collector drops them all.
 static void js_keep_shape(JSRuntime *rt, JSShape *sh)
 {
-    JSShape **slot = &rt->kept_shapes[rt->kept_shape_index++ % JS_KEPT_SHAPES];
-    JSShape *old = *slot;
+    JSShape **slot, *old;
 
+    if (!rt->shape_history && !js_new_shape_history(rt))
+        return;
+    slot = &rt->shape_history->kept[rt->kept_shape_index++ % JS_KEPT_SHAPES];
+    old = *slot;
     JS_REF_COUNT_INC(sh);
     *slot = sh;
     js_free_shape_null(rt, old);
@@ -7100,9 +7122,11 @@ static void js_drop_kept_shapes(JSRuntime *rt)
     t2_forget(rt, false);
     if (rt->json_memory)
         rt->forget_json(rt);
+    if (!rt->shape_history)
+        return;
     for (int i = 0; i < JS_KEPT_SHAPES; i++) {
-        JSShape *sh = rt->kept_shapes[i];
-        rt->kept_shapes[i] = NULL;
+        JSShape *sh = rt->shape_history->kept[i];
+        rt->shape_history->kept[i] = NULL;
         js_free_shape_null(rt, sh);
     }
 }
