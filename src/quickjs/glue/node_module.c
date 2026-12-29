@@ -380,12 +380,78 @@ static bool node_module_move_to_end(JSContext *ctx, JSValueConst object, JSAtom 
     return JS_DefinePropertyValue(ctx, object, name, value, JS_PROP_CONFIGURABLE) >= 0;
 }
 
+static JSValue node_module_make(JSContext *ctx, JSAtom atom)
+{
+    const char *name = JS_AtomToCString(ctx, atom);
+    if (!name)
+        return JS_EXCEPTION;
+    JSValue value;
+    if (!strcmp(name, "_cache")) {
+        value = lk_module_require_cache(ctx);
+    } else if (!strcmp(name, "_extensions")) {
+        value = lk_module_extensions(ctx);
+    } else if (!strcmp(name, "constants")) {
+        value = node_module_constants(ctx);
+    } else if (!strcmp(name, "globalPaths")) {
+        value = JS_NewArray(ctx);
+    } else {
+        LkValue made = !strcmp(name, "builtinModules") ? Bun__NodeModule__builtinModules(ctx) : js2native_bindgen_sourcemap_SourceMap(ctx);
+        value = made == LK_EMPTY ? JS_EXCEPTION : js_dup(lk_decode(made));
+    }
+    JS_FreeCString(ctx, name);
+    return value;
+}
+
+static int node_module_materialize(JSContext *ctx, JSValueConst object, JSAtom atom);
+
+/// Makes the property one that is made again at the next read, because this one failed. Returns -1.
+static int node_module_leave_lazy(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    JSObject *target = JS_VALUE_GET_OBJ(object);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, target, atom);
+    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || js_shape_prepare_update(ctx, target, &shape) < 0)
+        return -1;
+    property = &target->prop[shape - get_shape_prop(target->shape)];
+    JS_FreeValue(ctx, property->u.value);
+    shape->flags |= JS_PROP_AUTOINIT;
+    target->shape->has_other_kinds = 1;
+    property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
+    property->u.init.opaque = (void *)node_module_materialize;
+    return -1;
+}
+
+static int node_module_materialize(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    JSValue value = node_module_make(ctx, atom);
+    if (JS_IsException(value))
+        return node_module_leave_lazy(ctx, object, atom);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), atom);
+    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL) {
+        JS_FreeValue(ctx, value);
+        return 0;
+    }
+    js_write_value(ctx, JS_VALUE_GET_OBJ(object), property, value);
+    return 0;
+}
+
+static bool node_module_define_lazy(JSContext *ctx, JSValueConst object, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    if (atom == JS_ATOM_NULL)
+        return false;
+    bool succeeded = JS_DefineAutoInitProperty(ctx, object, atom, JS_AUTOINIT_ID_HOST, (void *)node_module_materialize, JS_PROP_C_W_E) >= 0;
+    JS_FreeAtom(ctx, atom);
+    return succeeded;
+}
+
 static bool node_module_fill(JSContext *ctx, JSValueConst module)
 {
     JSValue prototype;
-    bool succeeded = node_module_define(ctx, module, "_cache", lk_module_require_cache(ctx))
+    bool succeeded = node_module_define_lazy(ctx, module, "_cache")
         && node_module_define(ctx, module, "_debug", JS_NewObject(ctx))
-        && node_module_define(ctx, module, "_extensions", lk_module_extensions(ctx))
+        && node_module_define_lazy(ctx, module, "_extensions")
         && node_module_define_function(ctx, module, "_findPath", 3, jsFunctionFindPath)
         && node_module_define_made(ctx, module, "_initPaths", lk_builtin_function(ctx, "_initPaths"))
         && node_module_define_function(ctx, module, "_load", 1, node_module_do_nothing)
@@ -395,14 +461,14 @@ static bool node_module_fill(JSContext *ctx, JSValueConst module)
         && node_module_define_accessor(ctx, module, "_resolveFilename", node_module_get_resolve_filename, node_module_set_resolve_filename, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)
         && node_module_define_function(ctx, module, "_resolveLookupPaths", 2, jsFunctionResolveLookupPaths)
         && node_module_define_made(ctx, module, "_stat", js2native_bindgen_NodeModuleModule__stat(ctx))
-        && node_module_define_made(ctx, module, "builtinModules", Bun__NodeModule__builtinModules(ctx))
-        && node_module_define(ctx, module, "constants", node_module_constants(ctx))
+        && node_module_define_lazy(ctx, module, "builtinModules")
+        && node_module_define_lazy(ctx, module, "constants")
         && node_module_define_function(ctx, module, "createRequire", 1, jsFunctionNodeModuleCreateRequire)
         && node_module_define_function(ctx, module, "enableCompileCache", 1, jsFunctionEnableCompileCache)
         && node_module_define_made(ctx, module, "findSourceMap", js2native_bindgen_sourcemap_findSourceMap(ctx))
         && node_module_define_function(ctx, module, "flushCompileCache", 0, jsFunctionFlushCompileCache)
         && node_module_define_function(ctx, module, "getCompileCacheDir", 0, jsFunctionGetCompileCacheDir)
-        && node_module_define(ctx, module, "globalPaths", JS_NewArray(ctx))
+        && node_module_define_lazy(ctx, module, "globalPaths")
         && node_module_define_function(ctx, module, "isBuiltin", 1, jsFunctionIsBuiltinModule);
     if (!succeeded)
         return false;
@@ -411,7 +477,7 @@ static bool node_module_fill(JSContext *ctx, JSValueConst module)
         return false;
     return node_module_define_function(ctx, module, "register", 1, node_module_do_nothing)
         && node_module_define_accessor(ctx, module, "runMain", node_module_get_run_main, node_module_set_run_main, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)
-        && node_module_define_made(ctx, module, "SourceMap", js2native_bindgen_sourcemap_SourceMap(ctx))
+        && node_module_define_lazy(ctx, module, "SourceMap")
         && node_module_define_function(ctx, module, "syncBuiltinESMExports", 0, node_module_sync_builtin_esm_exports)
         && node_module_define_function(ctx, module, "wrap", 1, jsFunctionWrap)
         && node_module_define_accessor(ctx, module, "wrapper", node_module_get_wrapper, node_module_set_wrapper, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)

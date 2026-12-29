@@ -2083,11 +2083,12 @@ static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
     file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
     load("/app/main.js");
     CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
-    CHECK(holds("Object.keys(ns.all).join() === ns.names && log.join() === 'eager,later'"));
+    js("globalThis.thrown = f => { try { f(); return false } catch (error) { return true } }");
+    CHECK(holds("thrown(() => Object.keys(ns.all)) && log.join() === 'eager'"));
     CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
     CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
-    CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
-    CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && Object.isFrozen(ns.all) === false) && ns.all.later === 2"));
+    CHECK(holds("ns.all.eager === 1 && thrown(() => ns.all.bad) && thrown(() => ns.all.bad) && ns.all.default === builtin1 && log.join() === 'eager,later'"));
+    CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && thrown(() => Object.isFrozen(ns.all))) && ns.all.later === 2"));
     js("globalThis.first = ns.all");
     load("/app/again.js");
     CHECK(holds("ns.inner === first"));
@@ -2095,7 +2096,7 @@ static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
     jobs();
     CHECK(holds("loaded === first"));
     collect();
-    CHECK(holds("({ ...first }).later === 2"));
+    CHECK(holds("first.later === 2 && thrown(() => ({ ...first }))"));
 }
 
 static void a_namespace_that_nobody_reads_reads_nothing(void)
@@ -2109,18 +2110,28 @@ static void a_namespace_that_nobody_reads_reads_nothing(void)
     CHECK(holds("Reflect.set(loaded, 'later', 5) === false && Reflect.deleteProperty(loaded, 'later') === false && loaded.later === 2"));
 }
 
+static void reads_a_lazy_export_through_a_chain_of_modules(void)
+{
+    reset();
+    file("/app/inner.js", ESM, "export * from 'lazy'");
+    file("/app/barrel.js", ESM, "export * from './inner.js'");
+    file("/app/main.js", ESM, "import { later } from './barrel.js'; export { later }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.later === 2 && log.join() === 'later'"));
+}
+
 static void reads_lazy_exports_when_they_are_asked_for(void)
 {
     reset();
     file("/app/main.js", ESM, "import { eager } from 'lazy'; export { eager }");
     file("/app/more.js", ESM, "export { later } from 'lazy'");
-    file("/app/all.js", ESM, "import * as all from 'lazy'; export const names = Object.keys(all).join(); export const bad = all.bad; export const d = all.default");
+    file("/app/all.js", ESM, "import * as all from 'lazy'; export const names = Reflect.ownKeys(all).filter(key => typeof key === 'string').join(); export let refused; try { all.bad } catch (error) { refused = true } export const d = all.default");
     load("/app/main.js");
     CHECK(holds("ns.eager === 1 && log.join() === 'eager'"));
     load("/app/more.js");
     CHECK(holds("ns.later === 2 && log.join() === 'eager,later'"));
     load("/app/all.js");
-    CHECK(holds("ns.names === 'bad,default,eager,later' && ns.bad === undefined && ns.d === builtin1"));
+    CHECK(holds("ns.names === 'bad,default,eager,later' && ns.refused === true && ns.d === builtin1"));
 }
 
 static void runs_a_builtin_as_the_program(void)
@@ -3893,6 +3904,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
+    { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
