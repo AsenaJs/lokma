@@ -1,7 +1,7 @@
 /// The back end of the second compiler by itself (jit2/back.h). There is no JavaScript in this program, and no engine: random lists of operations are run by a small
 /// interpreter and as machine code, and both have to leave the same behind: what comes back, the memory, and at every exit the values that it names.
 ///
-///     back [first] [count]     the programs from `first` on, of which each is made out of its number alone
+///     back [first] [count]     the programs from `first` on, of which each is made out of its number alone, and a third as many flow graphs (back/graphs.h)
 #include "../engine/cutils.h"
 #include "../engine/libregexp.h"
 #include <math.h>
@@ -773,12 +773,20 @@ static void fill(Maker *m, Outcome *out, uint64_t *args)
 
 static int returns, exits_seen, behinds;
 
-static void one_program(Maker *m, uint64_t number)
+#include "back/graphs.h"
+
+static int graphs, with_spills, refused;
+
+/// Runs one program both ways. A graph may have more loops inside of each other than the back end takes: that one is refused, and nothing runs.
+static void one_program(Maker *m, uint64_t number, bool is_graph)
 {
     static Outcome wanted[INPUTS], seen;
     uint64_t args[INPUTS][6], state[INPUTS];
     program = number;
-    make_program(m, number, false);
+    if (is_graph)
+        make_graph(m, number);
+    else
+        make_program(m, number, false);
     if (m->b.failed) {
         CHECK(!"a program that was not made");
         return;
@@ -789,9 +797,13 @@ static void one_program(Maker *m, uint64_t number)
         interpret(&m->b, args[i], &wanted[i]);
     }
     if (!put_down(&m->b)) {
-        CHECK(!"a program that was not compiled");
+        CHECK(is_graph);
+        refused++;
+        m->b.failed = false;
         return;
     }
+    graphs += is_graph;
+    with_spills += is_graph && m->b.spills;
     for (int i = 0; i < INPUTS; i++) {
         const Outcome *w = &wanted[i];
         m->state = state[i];
@@ -928,9 +940,14 @@ int main(int argc, char **argv)
     the_bottom_is_the_bottom(&maker);
     uint64_t done = 0;
     for (; done < count && failures < 5; done++)
-        one_program(&maker, first + done);
+        one_program(&maker, first + done, false);
+    uint64_t drawn = 0;
+    for (; drawn < count / 3 && failures < 5; drawn++)
+        one_program(&maker, first + drawn, true);
+    CHECK(argc > 2 || (graphs > 1900 && with_spills > 1000));
     CHECK(argc > 2 || (returns > 2000 && exits_seen > 2000 && behinds > 500));
     printf("ok   %llu programs, %d runs came back, %d of them behind an exit, %d ended at one\n", (unsigned long long)done, returns, behinds, exits_seen);
+    printf("ok   %d graphs, %d of them with too few registers, %d refused\n", graphs, with_spills, refused);
     b2_free(&maker.b);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
