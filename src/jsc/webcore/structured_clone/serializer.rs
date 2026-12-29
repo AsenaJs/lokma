@@ -2163,7 +2163,7 @@ impl<'a> Serializer<'_, 'a> {
                 }
             }
             _ if let Some(number) = value.to_js().get_number() => {
-                let bits = number.to_bits();
+                let bits = JSValue::purify_nan(number).to_bits();
                 self.out.writer.tagged_u64(tag::NUMBER_OBJECT, bits);
             }
             _ if value.to_js().as_boolean() => self.out.writer.u8(tag::TRUE_OBJECT),

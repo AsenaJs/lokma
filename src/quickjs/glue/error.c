@@ -103,6 +103,8 @@ enum {
     ERROR_TYPE_STACK_OVERFLOW = 253,
 };
 
+extern size_t Bun__stringSyntheticAllocationLimit;
+
 #define ERROR_DEFAULT_LIMIT 10
 #define ERROR_THROW_LIMIT 100
 #define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded."
@@ -2413,12 +2415,13 @@ static JSValue error_stack_overflow(JSContext *ctx)
     return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT, ERROR_TYPE_STACK_OVERFLOW);
 }
 
-/// The caller throws or rejects with the result, so a text that is too long is replaced.
+/// The caller throws or rejects with the result, so a text that is too long is replaced. Tests lower what is too long.
 static JSValue error_message_of(JSContext *ctx, const BunString *message)
 {
     JSValue text = message->tag == LK_BUN_STRING_DEAD || message->tag == LK_BUN_STRING_OUT_OF_MEMORY ? JS_EXCEPTION : lk_from_bun(ctx, message);
-    if (!JS_IsException(text))
+    if (!JS_IsException(text) && (!JS_IsString(text) || JS_VALUE_GET_STRING(text)->len <= __atomic_load_n(&Bun__stringSyntheticAllocationLimit, __ATOMIC_RELAXED)))
         return text;
+    JS_FreeValue(ctx, text);
     if (JS_HasException(ctx))
         error_drop_pending(ctx);
     return JS_NewString(ctx, ERROR_TOO_LONG_TEXT);
@@ -4294,16 +4297,21 @@ static bool error_is_class(JSValueConst function)
 __attribute__((weak)) bool lk_is_compiled_text(JSContext *ctx, const JSFunctionBytecode *function);
 
 /// Lines of the function that `frame` is in, from the text that the engine keeps of it. Code outside of a function has no such text,
-/// and that of a class starts before the constructor. Of a text that was compiled at run time the stock Bun leaves out the line
+/// except that of an `eval`, whose whole text the engine keeps. That of a class starts before the constructor. Of a text that was compiled at run time the stock Bun leaves out the line
 /// directly above, and so does this.
 static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int line, ErrorZigTrace *to)
 {
     JSFunctionBytecode *code = error_code_of(frame->function);
-    if (!code || !code->source || line < code->line_num || !to->source_lines_to_collect)
+    if (!code || line < code->line_num || !to->source_lines_to_collect)
+        return;
+    LkStringView source = { .characters = code->source, .length = code->source_len };
+    if (!code->source && code->text && code->func_name == JS_ATOM__eval_ && error_atom_is(ctx, code->filename, "<input>"))
+        source = (LkStringView){ .characters = code->text->buf, .length = code->text->len };
+    if (!source.characters)
         return;
     if (error_is_class(frame->function))
         return;
-    LkStringView source = { .characters = code->source, .length = code->source_len };
+    const char *text = source.characters;
     size_t start = 0;
     for (int i = code->line_num; i < line; i++) {
         size_t end = error_find(&source, "\n", start, source.length);
@@ -4318,20 +4326,20 @@ static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int lin
     for (uint8_t i = 0; i < to->source_lines_to_collect; i++) {
         if (!start && code->col_num > 1)
             return;
-        error_fill_text(ctx, &to->source_lines[i], lk_new_utf8(ctx, code->source + start, end - start));
+        error_fill_text(ctx, &to->source_lines[i], lk_new_utf8(ctx, text + start, end - start));
         to->source_line_numbers[i] = line - 1 - i;
         if (!start)
             return;
         end = start - 1;
         start = end;
-        while (start && code->source[start - 1] != '\n')
+        while (start && text[start - 1] != '\n')
             start--;
         if (skips_one && !i) {
             if (!start)
                 return;
             end = start - 1;
             start = end;
-            while (start && code->source[start - 1] != '\n')
+            while (start && text[start - 1] != '\n')
                 start--;
         }
     }
