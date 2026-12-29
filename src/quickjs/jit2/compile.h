@@ -548,6 +548,41 @@ static void j2_heed_caches(J2 *j)
     }
 }
 
+/// A function that is merged into a listing several times has its operations there as often, and what one copy has learned by leaving holds for the others: they do
+/// the same work with the same kinds of things. Else each of them would have to leave and be compiled anew by itself. So all copies of an operation take the way
+/// of the one that trusts the least.
+static void j2_share_steps(J2 *j)
+{
+    const JSParts *parts = j->function->parts;
+    typedef struct { uint32_t word, position; const JSFunctionBytecode *code; } Origin;
+    uint8_t *steps = j2_steps_of(j->code);
+    int count = 0;
+
+    if (!parts || parts->count < 3)
+        return;
+    Origin *origins = j2_take(j, (j->t->length + 1) * sizeof(Origin));
+    if (!origins)
+        return;
+    for (int at = 0; at < j->t->length; at++) {
+        if (j->t->places[at] == T2_NO_PLACE)
+            continue;
+        Origin *o = &origins[count++];
+        o->word = j->t->places[at] / T2_WORDS;
+        o->code = parts->list[js_part_of(parts, at, &o->position)].code;
+    }
+    origins[count].word = j->word_count;
+    for (int i = 0; i < count; i++) {
+        for (uint32_t w = origins[i].word; w < origins[i + 1].word; w++) {
+            for (int k = 0; steps[w] && origins[i].code && k < count; k++) {
+                const uint32_t copy = origins[k].word + w - origins[i].word;
+                if (origins[k].code == origins[i].code && origins[k].position == origins[i].position && copy < origins[k + 1].word && steps[copy] < steps[w]
+                    && j->t->words[copy * T2_WORDS] == j->t->words[w * T2_WORDS])
+                    steps[copy] = steps[w];
+            }
+        }
+    }
+}
+
 /// Compiles a listing from its beginning, or from the loop whose jump back ends at `round` in the bytecode. NULL if it cannot be done.
 static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
 {
@@ -594,6 +629,7 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     j->now = j2_take(j, sizeof(J2State) + j->count * sizeof(J2Val));
     if (!j->now || !j2_survey(j))
         goto done;
+    j2_share_steps(j);
     j2_heed_caches(j);
     j->v = j->now->v;
 #ifdef J2_SHOWS

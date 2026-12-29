@@ -358,4 +358,20 @@ const warm = 30;
   }
 }
 
+/** A small function that is merged several times into another one: what one copy learns by leaving holds for all of them. Each copy gets things of its own, some usual ones, then others, and the answers stay those of the function itself. */
+{
+  let made = 0;
+  const piece = (o, list, k) => { made++; let sum = 0; for (const [i, x] of list.entries()) sum += i * x; const at = o.x; o.y = k; return at + sum + o.y + (Object.getPrototypeOf(o) === null ? 1000 : 0) + (list instanceof Array ? 0.5 : 0); };
+  const whole = (a, b, c, d, list) => { let r = piece(a, list, 1); if (b) r = r * 3 + piece(b, list, 2); if (c) r = r * 3 + piece(c, [r % 7, 2], 3); if (d) r = r * 3 + piece(d, list, 4); return r; };
+  const alone = (o, list, k) => { let sum = 0; for (let i = 0; i < list.length; i++) sum += i * list[i]; return (o.x ?? undefined) + sum + k + (Reflect.getPrototypeOf(o) === null ? 1000 : 0) + (Array.isArray(list) ? 0.5 : 0); };
+  const expects = (a, b, c, d, list) => { let r = alone(a, list, 1); if (b) r = r * 3 + alone(b, list, 2); if (c) r = r * 3 + alone(c, [r % 7, 2], 3); if (d) r = r * 3 + alone(d, list, 4); return r; };
+  const bare = x => Object.assign(Object.create(null), { x }), things = [i => ({ x: i }), i => ({ w: 0, x: i }), i => bare(i), i => ({ x: i, y: 9 }), i => ({ get x() { return i * 2; } }), i => ({ v: 0, w: 1, x: i + 0.25 }), i => Object.create({ x: i })];
+  for (let i = 0; i < 260 * warm; i++) {
+    const k = i >> 8, pick = n => things[(k * n + (i % 50 < 40 ? 0 : i)) % things.length](i), list = i % 97 ? [1, 2, i] : [0.5, i, 3, 4], all = [pick(1), i % 3 ? pick(2) : null, i % 5 ? pick(3) : null, pick(4)];
+    const wanted = expects(...all, list), told = whole(...all, list);
+    if (!Object.is(told, wanted)) { check("copies of a merged function " + i, told, wanted); break; }
+  }
+  check("its calls", made > 500 * warm, true);
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");
