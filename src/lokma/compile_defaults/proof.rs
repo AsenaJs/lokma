@@ -1,16 +1,6 @@
 //! Whether code can arrive at run time that the build has not seen: text that is run as code, a module or a file whose
 //! name is only known then, or native code. The reader of the bytecode (`src/quickjs/glue/uses.c`) says what each file
 //! of the program does. **In doubt, it can.**
-//!
-//! One thing counts as proved that a program could still turn into code: `Function` as the type of a decorated member. The
-//! transpiler writes `__legacyMetadataTS("design:type", Function)` for every decorated method, and `Reflect.metadata` only
-//! stores it. A program that fetches it with `Reflect.getMetadata` and calls it with a text gets the function that the text
-//! says: the parser is in every executable that names `Function`. If the text names a part that was left out, the call
-//! throws an error with the code `ERR_FEATURE_REMOVED` that names the part. The parts whose absence has no error stay in
-//! such an executable (`FOR_EVALUATED_TEXT` in `src/trim/services.rs`).
-//!
-//! Code from text that a library makes of its own pieces, as Zod does for a schema, is no code from outside. The reader knows
-//! such a library by the shape of its code, and only the ones in `src/quickjs/glue/uses_generators.h`.
 
 use bun_paths::Path;
 use bun_trim::{is_data_file, is_known_module};
@@ -166,7 +156,6 @@ impl<'a> Proof<'a> {
                 Some(what) => what.to_string(),
                 None => return,
             },
-            Seen::AllOf(b"Function.prototype") => "the constructor of a function".to_string(),
             Seen::AllOf(path) => match makes_code(path).or_else(|| whole_object(path)) {
                 Some(what) => what.to_string(),
                 None => return,
@@ -257,7 +246,6 @@ mod tests {
                 Seen::Path(b"Function"),
                 Seen::Path(b"eval"),
                 Seen::Call(b"Function.prototype.call.bind"),
-                Seen::Call(b"Function.return this"),
                 Seen::AllOf(b"Bun.env"),
                 Seen::Module(b"node:fs"),
                 Seen::Module(b"bun:sqlite"),
@@ -276,7 +264,6 @@ mod tests {
             Seen::Call(b"eval"),
             Seen::Call(b"Function"),
             Seen::AllOf(b"Function"),
-            Seen::AllOf(b"Function.prototype"),
             Seen::Call(b"Function.prototype.constructor"),
             Seen::Call(b"Worker"),
             Seen::Call(b"ShadowRealm"),

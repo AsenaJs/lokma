@@ -380,7 +380,7 @@ class RuleBuilder {
     const loads = this.#readAsked();
     for (let node = 0; node < graph.count; node++) {
       if (graph.isRoot[node]) this.#flags[node]! |= SectionFlag.Root;
-      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
+      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit;
       if (this.#isCode(node)) this.#noteSilent(node);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);

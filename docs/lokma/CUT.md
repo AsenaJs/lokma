@@ -6,11 +6,12 @@ lokma build --compile --sealed app.ts --outfile app
 
 `--sealed` is a promise: the program loads no code from disk, and what it makes from text (`eval`, `new Function`) uses only what its own texts name. In return the build writes a runtime for this one program. It reads what the program uses from its bytecode and leaves out the rest, down to single functions.
 
-| Linux x64, measured on 24 December 2026, bytes | `--sealed --no-cut` | `--sealed` | Time of the build | Its memory |
+| Linux x64, measured on 30 December 2026, bytes | `--sealed --no-cut` | `--sealed` | Time of the build | Its memory |
 |---|---|---|---|---|
-| `console.log("hello")` | 20,091,480 | 2,951,696 | 0.09 s instead of 0.05 | 121 MB instead of 79 |
-| A small server with `Bun.serve` and `fetch` | 20,091,480 | 7,318,032 | 0.11 s instead of 0.04 | 126 MB instead of 82 |
-| The AsenaJS example | 21,111,448 | 9,124,368 | 0.24 s instead of 0.09 | 142 MB instead of 110 |
+| `console.log("hello")` | 16,774,000 | 3,148,304 | 0.09 s instead of 0.05 | 122 MB instead of 80 |
+| A small server with `Bun.serve` and `fetch` | 18,220,528 | 7,580,176 | 0.13 s instead of 0.06 | 126 MB instead of 79 |
+| A small server with AsenaJS, which loads files by a computed name | 29,761,328 | 24,394,256 | 0.59 s instead of 0.15 | 149 MB instead of 92 |
+| The same with `--only-named-modules` | 29,761,328 | 12,208,656 | 0.43 s instead of 0.15 | 142 MB instead of 92 |
 
 Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 
@@ -22,8 +23,8 @@ Bun makes 161,147,408 bytes of the first one with `bun build --compile`.
 - Loading code from disk: `import(path)`, `require(path)` and a `Worker` from a file that the build has not seen. Data still loads by its whole path, see below.
 - The resolver and the transpiler, unless the program names `Bun.resolve`, `Bun.Transpiler`, `Bun.build` or `Bun.plugin`, or loads code that it makes from text.
 - Variants of functions for processors with AVX-512, in programs that name neither files nor network. They help with large data, and such a program has hardly any.
-- `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 9.8 MB instead of 3 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
-- `tsconfig.json` and `package.json` at the start, as in every `--compile`. With `--compile-autoload-tsconfig` or `--compile-autoload-package-json` the program has the resolver, which reads them for a name that is only known when it runs: 3,963,408 bytes instead of 3,037,712 for `console.log("hello")`.
+- `bunfig.toml` at the start. The build says so, and it warns of a file in the folder of the build or of the entry point with a setting that the program would follow, such as `preload`. With `--compile-autoload-bunfig` the program reads the file of the folder that it is started in, and has the transpiler for what a `preload` loads: 10.3 MB instead of 3.1 for `console.log("hello")`. A preloaded file finds the parts that the program itself uses. For any other it gets the error below.
+- `tsconfig.json` and `package.json` at the start, as in every `--compile`. With `--compile-autoload-tsconfig` or `--compile-autoload-package-json` the program has the resolver, which reads them for a name that is only known when it runs: 4,205,072 bytes instead of 3,148,304 for `console.log("hello")`.
 - `GET /bun:info` of a server in development, which needs the transpiler. The server answers with 501 and says so.
 - The reader of `BUN_OPTIONS`. A program that is started with this variable says so and ends. `--no-install` in it is ignored.
 
@@ -75,6 +76,7 @@ A missing part can answer without an error only in these places, and the build o
 
 - **The release of a value always stays.** Only what it calls can be left out: an empty value is released as in the whole runtime, and one that should not exist ends with the name of its part.
 - **A closed list of functions has a stub that does nothing** (`silentFunctions` in `scripts/build/lokma/cut-rules.ts`). Most of them only answer whether a part is there, and whoever asks says the sentence. The build of Lokma ends at a function that is not in the list.
+- **One of them changes an answer: the widths of characters** (`lokma_columns_use`). Without their tables each character counts as one column, for the mark under a line of source in an error. They are left out only where no part of the program reads a text whose errors show such a line (`src/ast/lokma_columns.rs`).
 - **Data that is left out would be read as zeros.** Code that stays may refer to such data only where it never reads it: the question whether a value has a class that nothing makes, and the arm of a task that nothing makes. The build of a program ends at any other (`check_data` in `src/lokma/cut/compact.rs`).
 
 What no guard can see is a difference that nobody asks for, such as another name of a function in a stack. Only the comparison with the whole runtime finds that: `src/lokma/cut/programs`.
@@ -83,11 +85,12 @@ What no guard can see is a difference that nobody asks for, such as another name
 
 | In the program | What happens |
 |---|---|
-| `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.7 MB then instead of 3.1, the AsenaJS example 19.7 instead of 11.4 |
+| `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.3 MB then instead of 3.3, the AsenaJS server 24.4 instead of 12.2 |
 | The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")`; or a name that is only looked for: `require.resolve(name)` | No module stays for it. The build names the first such place and says that data loads there from disk and code needs `--keep=build:transpiler` |
 | The same with `--only-named-modules` | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build says which other modules could be meant. One that is not there gives the error above |
 | Options of `Bun.serve` that come from a file or another function | `tls`, `http2`, `http3` and `perMessageDeflate` stay, and the build says what they cost: 2 MB for a small server. Whoever writes the options out where the function is called has only what they name |
 | The same for `Bun.listen` and `Bun.connect` | `tls` stays |
+| A name that something else leads to a built-in module when the program runs: an import map (`"#dep.js": "node:os"` in a `package.json` that `--compile-autoload-package-json` reads), or `onResolve` of a `Bun.plugin` | The error above, `--keep=node:os`. A name of the program itself is what the build sees |
 | A module that only the text of a Worker names: `new Worker('require("node:dns")', { eval: true })` | The build says nothing. The Worker gets the error above, `--keep=node:dns`. A Worker that is a file of its own has what it names |
 | `buffer["read" + kind]()` | Every member stays whose name begins with such a text |
 | `process.on(name, …)` in a child process, with the names from the keys of an object | The program ends with the line above, `--keep=p:Bun.spawn` |

@@ -657,9 +657,8 @@ impl Sealed {
         let kept = read_names_to_keep(trim);
         let reads_bunfig = !flags.contains(StandaloneFlags::DISABLE_AUTOLOAD_BUNFIG);
         let sealed = if trim.sealed && !reads_bunfig {
-            let reader = match trim.only_named_modules {
-                true => Reader::ByName,
-                false => Reader::Plain,
+            let reader = Reader::Sealed {
+                goes_by_name: trim.only_named_modules,
             };
             Sealed::Promised(read_program(output_files, format, &kept, reader))
         } else if trim.seals_if_proven {
@@ -668,7 +667,12 @@ impl Sealed {
             let may_leave = !trim.is_template && trim.locales.is_none();
             Sealed::No {
                 leaves_languages: may_leave
-                    && leaves_languages(&read_program(output_files, format, &kept, Reader::Plain)),
+                    && leaves_languages(&read_program(
+                        output_files,
+                        format,
+                        &kept,
+                        Reader::Sealed { goes_by_name: false },
+                    )),
                 breaks_promise: true,
             }
         } else {
@@ -981,7 +985,9 @@ fn names_testing_module(output_files: &[OutputFile]) -> bool {
 
 /// What the uses of a program are read for.
 enum Reader<'r, 'p> {
-    Plain,
+    /// For `--sealed`, with the reader of the bytecode that the cut has (`src/quickjs/glue/uses.c`). The others have the one
+    /// that a build without `--sealed` has always had (`uses_plain.c`).
+    Sealed { goes_by_name: bool },
     /// A module whose name is computed counts as none.
     ByName,
     Proves(&'r mut Proof<'p>),
@@ -995,10 +1001,11 @@ fn read_program(
     kept: &[KeptName<'_>],
     reader: Reader<'_, '_>,
 ) -> SealedProgram {
-    let goes_by_name = matches!(reader, Reader::ByName);
+    let goes_by_name = matches!(reader, Reader::ByName | Reader::Sealed { goes_by_name: true });
+    let is_sealed = matches!(reader, Reader::Sealed { .. });
     let mut proof = match reader {
         Reader::Proves(proof) => Some(proof),
-        Reader::Plain | Reader::ByName => None,
+        Reader::Sealed { .. } | Reader::ByName => None,
     };
     let mut program = SealedProgram::default();
     let mut words = lokma_cut::Words::default();
@@ -1049,6 +1056,7 @@ fn read_program(
             words: &mut words,
             proof: proof.as_deref_mut(),
             goes_by_name,
+            is_sealed,
             file: index,
         };
         if !bytecode.is_some_and(|bytecode| read_uses(bytecode, &mut reading)) {
@@ -1074,10 +1082,17 @@ struct Reading<'a, 'p> {
     words: &'a mut lokma_cut::Words,
     proof: Option<&'a mut Proof<'p>>,
     goes_by_name: bool,
+    is_sealed: bool,
     file: usize,
 }
 
 unsafe extern "C" {
+    fn lk_uses_of_compiled_plain(
+        bytes: *const u8,
+        length: usize,
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize, u32, u32),
+        reading: *mut core::ffi::c_void,
+    ) -> bool;
     fn lk_uses_of_compiled(
         bytes: *const u8,
         length: usize,
@@ -1085,6 +1100,10 @@ unsafe extern "C" {
         reading: *mut core::ffi::c_void,
     ) -> bool;
 }
+
+/// Code that a program makes from text can listen to the parent process, and would hear nothing without a word if the channel
+/// was left out.
+const LISTENS_TO_PARENT: &[u8] = b"process.channel";
 
 /// The `LkUseFunction` of `src/quickjs/uses.h`, with its kinds in their order there.
 ///
@@ -1115,7 +1134,7 @@ unsafe extern "C" fn note_use(
             Some(Seen::AnyModule),
         ),
         4 => (
-            (!reading.goes_by_name).then_some(ProgramUse::AnyImport),
+            (reading.is_sealed && !reading.goes_by_name).then_some(ProgramUse::AnyImport),
             Some(Seen::AnyImport),
         ),
         5 => (Some(ProgramUse::Text(name)), None),
@@ -1133,6 +1152,9 @@ unsafe extern "C" fn note_use(
     if let Some(used) = used {
         reading.program.add(used);
     }
+    if reading.is_sealed && kind == 0 && matches!(name, b"eval" | b"Function") {
+        reading.program.add(ProgramUse::Path(LISTENS_TO_PARENT));
+    }
     if let (Some(proof), Some(seen)) = (reading.proof.as_deref_mut(), seen) {
         proof.see(reading.file, seen, line, column);
     }
@@ -1140,8 +1162,12 @@ unsafe extern "C" fn note_use(
 
 /// The reader only borrows the bytes, and calls `note_use` before it returns.
 fn read_uses(bytecode: &[u8], reading: &mut Reading<'_, '_>) -> bool {
+    let read = match reading.is_sealed {
+        true => lk_uses_of_compiled,
+        false => lk_uses_of_compiled_plain,
+    };
     let reading = core::ptr::from_mut(reading).cast();
-    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, reading) }
+    unsafe { read(bytecode.as_ptr(), bytecode.len(), note_use, reading) }
 }
 
 /// `what` with the place in the source where it stands, or with the file of the program if no map leads there. `line` and

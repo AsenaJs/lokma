@@ -2,6 +2,7 @@
 //! AST visitor pass: visits statements, expressions, bindings, function bodies,
 //! classes, and declarations. This is the second pass after parsing.
 
+mod lokma_left_out;
 mod mangle_expr;
 mod mangle_stmts;
 pub(crate) mod substitute;
@@ -1788,19 +1789,7 @@ impl<'a, const TYPESCRIPT: bool> P<'a, '_, TYPESCRIPT> {
         // if this fails it means that scope pushing/popping is not balanced
         debug_assert!(p.current_scope.visit_span[0] == initial_scope);
 
-        if let Some(pending) = &rc_pending
-            && p.react_compiler_may_replace_body
-            && p.react_compiler.is_some()
-            && bun_react_compiler::lokma_left_out::is_left_out()
-        {
-            p.react_compiler = None;
-            p.log().add_error(
-                Some(p.source),
-                pending.body_loc,
-                bun_react_compiler::lokma_left_out::MESSAGE,
-            );
-        }
-
+        p.refuse_left_out_react_compiler(rc_pending.as_ref());
         if let Some(pending) = rc_pending
             && p.react_compiler_may_replace_body
             && let Some(mut rc) = p.react_compiler.take()
