@@ -187,6 +187,7 @@ static bool t2_measure(T2Builder *t)
     const uint8_t *code = t->code;
     int *work = js_malloc_rt(t->ctx->rt, sizeof(int) * (t->length + 1)), count = 0;
 
+    assert(code != js_unread_listing);
     if (!work)
         return false;
     memset(t->level, 0xff, sizeof(uint16_t) * t->length);

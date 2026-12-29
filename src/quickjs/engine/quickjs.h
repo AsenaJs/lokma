@@ -1530,12 +1530,15 @@ JS_EXTERN JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_
 /// of it is left or reading has failed. So an image is for a layer that all runtimes have, and not for the changing scripts of one of them:
 /// those are read with JS_ReadObject(), which gives back their memory.
 typedef struct JSCodeImage JSCodeImage;
+/// IMPORTANT: the bytes are trusted, as those of JS_ReadObject(). Never make an image of untrusted input. Damage in the body of a function can show
+/// up only at its first call, long after JS_NewCodeImage() and JS_ReadCodeImage() have succeeded.
 /// With JS_WRITE_OBJ_IMAGE a runtime reads the outermost function of an image, and every other one when it is first called. That call throws if there
 /// is no memory for it, and a later one tries again. Until then the function costs its head.
 /// Copies the bytes, which JS_WriteObject() has written with JS_WRITE_OBJ_BYTECODE. NULL without memory. JS_FreeCodeImage() lets go of it, as soon
 /// as the host reads it into no further runtime.
 JS_EXTERN JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len);
 JS_EXTERN void JS_FreeCodeImage(JSCodeImage *image);
+/// IMPORTANT: trusts the image, see above.
 /// Like `JS_ReadObject` with `JS_READ_OBJ_BYTECODE`; of the other flags only `JS_READ_OBJ_BUILTIN` counts.
 JS_EXTERN JSValue JS_ReadCodeImage(JSContext *ctx, JSCodeImage *image, int flags);
 /* instantiate and evaluate a bytecode function. Only used when

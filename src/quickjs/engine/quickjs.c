@@ -25044,6 +25044,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (js_read_body(b))
                     goto exception;
                 pc = b->byte_code_buf;
+                sf->cur_pc = flags & JS_CALL_FLAG_GENERATOR ? pc : NULL;
                 if (T2_IS_BUILT && !b->t2 && ++b->t2_calls == t2_calls_before)
                     t2_translate(ctx, b);
                 goto enter;

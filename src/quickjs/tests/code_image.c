@@ -782,6 +782,44 @@ static void a_runtime_has_two_images(void)
     free(bytes.at);
 }
 
+/// The first instruction that can run a script stands in front of every one that writes down where the frame is. The stack that this script sees is the
+/// one of a function that was read at once, also in the first call. Machine code always writes the place down, so nothing is translated here before its
+/// fortieth call, as outside of the tests.
+static void a_first_instruction_sees_the_right_stack(void)
+{
+    static const char source[] =
+        "(() => {\n"
+        "const seen = [], P = new Proxy(function () {}, { get(t, k) { if (k === 'prototype') seen.push(new Error('here').stack); return Reflect.get(t, k); } });\n"
+        "function make(a) {\n  const C = class extends a {};\n  let n = 0;\n  for (const x of [1, 2]) {\n    n += x.valueOf();\n  }\n\n  return n.toString() + C.name;\n}\n"
+        "function* gives(a, b = class extends a {}) {\n  let n = 0;\n  for (const x of [1, 2]) {\n    n += x.valueOf();\n  }\n  yield n.toString() + typeof b;\n}\n"
+        "async function later(a) {\n  const C = class extends a {};\n  let n = 0;\n  for (const x of [1, 2]) {\n    n += x.valueOf();\n  }\n  return n.toString() + C.name;\n}\n"
+        "globalThis.stacks = which => { seen.length = 0; const f = { make, gives, later }[which]; f(P); f(P); return seen.join('---'); };\n"
+        "})()";
+#ifdef LOKMA_JIT
+    const uint32_t before = t2_calls_before;
+    t2_calls_before = 40;
+#endif
+    static const char *const asks[] = { "stacks('make')", "stacks('gives')", "stacks('later')" };
+    Bytes bytes = compiled_text(source, sizeof(source) - 1, JS_WRITE_OBJ_IMAGE, JS_EVAL_TYPE_GLOBAL);
+    JSCodeImage *image = JS_NewCodeImage(bytes.at, bytes.size);
+    Guest own = born(NULL), shares = born(NULL);
+    CHECK(runs(&own, JS_ReadObject(own.ctx, bytes.at, bytes.size, JS_READ_OBJ_BYTECODE)) && runs(&shares, JS_ReadCodeImage(shares.ctx, image, 0)));
+    CHECK(unread_functions(&shares) >= 4);
+    for (int i = 0; i < countof(asks); i++) {
+        char *text = answer(&own, asks[i]);
+        CHECK(strstr(text, "---") && strstr(text, "layer.js"));
+        CHECK(answers(&shares, asks[i], text));
+        free(text);
+    }
+    ends(&own);
+    ends(&shares);
+    JS_FreeCodeImage(image);
+    free(bytes.at);
+#ifdef LOKMA_JIT
+    t2_calls_before = before;
+#endif
+}
+
 static int stops_after;
 
 static int stops(JSContext *asks, void *opaque)
@@ -1179,6 +1217,7 @@ int main(void)
         { "closures are made of unread functions", closures_are_made_of_unread_functions },
         { "a runtime has two contexts", a_runtime_has_two_contexts },
         { "a runtime has two images", a_runtime_has_two_images },
+        { "a first instruction sees the right stack", a_first_instruction_sees_the_right_stack },
         { "machine code calls an unread function", machine_code_calls_an_unread_function },
         { "a first call can be stopped", a_first_call_can_be_stopped },
         { "each request of a first call can fail", each_request_of_a_first_call_can_fail },
