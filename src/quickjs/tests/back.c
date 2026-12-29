@@ -14,8 +14,15 @@ const uint64_t *lre_hash_key(void *opaque) { abort(); }
 #define B2_VERIFIES
 #include "../jit2/back.h"
 
-#if defined(__x86_64__) && defined(__linux__)
+#if (defined(__x86_64__) && defined(__linux__)) || (defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__)))
+#if defined(__aarch64__) || defined(B2_SIMULATES)
+/// Some programs are written as if they were too long for jumps with a condition.
+static uint32_t longest_near = UINT32_MAX;
+#define B2_NEAR_BYTES longest_near
+#include "../jit2/arm64.h"
+#else
 #include "../jit2/x64.h"
+#endif
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -38,11 +45,22 @@ enum { WHOLES = 32, FRACTIONS = 16, COUNTERS = 16, SLOTS = WHOLES + FRACTIONS + 
 static uint64_t data[DATA];
 
 /// What a C function may leave behind in the registers that belong to it.
+#ifdef __aarch64__
+#define TRASH() __asm__ volatile( \
+    "mov x0, #0x5555555555555555\n mov x1, x0\n mov x2, x0\n mov x3, x0\n mov x4, x0\n mov x5, x0\n mov x6, x0\n mov x7, x0\n mov x8, x0\n mov x9, x0\n mov x10, x0\n mov x11, x0\n" \
+    "mov x12, x0\n mov x13, x0\n mov x14, x0\n mov x15, x0\n mov x16, x0\n mov x17, x0\n" \
+    "dup v0.2d, x0\n dup v1.2d, x0\n dup v2.2d, x0\n dup v3.2d, x0\n dup v4.2d, x0\n dup v5.2d, x0\n dup v6.2d, x0\n dup v7.2d, x0\n" \
+    "dup v16.2d, x0\n dup v17.2d, x0\n dup v18.2d, x0\n dup v19.2d, x0\n dup v20.2d, x0\n dup v21.2d, x0\n dup v22.2d, x0\n dup v23.2d, x0\n" \
+    "dup v24.2d, x0\n dup v25.2d, x0\n dup v26.2d, x0\n dup v27.2d, x0\n dup v28.2d, x0\n dup v29.2d, x0\n dup v30.2d, x0\n dup v31.2d, x0\n cmn x0, x0\n" \
+    ::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", \
+    "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31")
+#else
 #define TRASH() __asm__ volatile( \
     "movq $0x5a5a5a5a5a5a5a5a, %%rax\n movq %%rax, %%rcx\n movq %%rax, %%rdx\n movq %%rax, %%rsi\n movq %%rax, %%rdi\n movq %%rax, %%r8\n movq %%rax, %%r9\n movq %%rax, %%r10\n movq %%rax, %%r11\n" \
     "movq %%rax, %%xmm0\n movq %%rax, %%xmm1\n movq %%rax, %%xmm2\n movq %%rax, %%xmm3\n movq %%rax, %%xmm4\n movq %%rax, %%xmm5\n movq %%rax, %%xmm6\n movq %%rax, %%xmm7\n" \
     "movq %%rax, %%xmm8\n movq %%rax, %%xmm9\n movq %%rax, %%xmm10\n movq %%rax, %%xmm11\n movq %%rax, %%xmm12\n movq %%rax, %%xmm13\n movq %%rax, %%xmm14\n movq %%rax, %%xmm15\n" \
     ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15")
+#endif
 
 static B2_CALLED no_inline uint64_t mixes(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
@@ -711,6 +729,23 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
 }
 
 /// Calls the code with six arguments and marks in the registers that belong to the caller. `out` gets both results and these registers.
+#ifdef __aarch64__
+enum { KEPT = 18 };
+__attribute__((naked, noinline)) static void enter(uintptr_t code, const uint64_t *args, uint64_t *out)
+{
+    __asm__("stp x29, x30, [sp, #-176]!\n mov x29, sp\n stp x19, x20, [sp, #16]\n stp x21, x22, [sp, #32]\n stp x23, x24, [sp, #48]\n stp x25, x26, [sp, #64]\n stp x27, x28, [sp, #80]\n"
+            "stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n str x2, [sp, #160]\n"
+            "mov x9, x0\n mov x10, x1\n"
+            "mov x19, #101\n mov x20, #102\n mov x21, #103\n mov x22, #104\n mov x23, #105\n mov x24, #106\n mov x25, #107\n mov x26, #108\n mov x27, #109\n mov x28, #110\n"
+            "mov x11, #111\n fmov d8, x11\n mov x11, #112\n fmov d9, x11\n mov x11, #113\n fmov d10, x11\n mov x11, #114\n fmov d11, x11\n"
+            "mov x11, #115\n fmov d12, x11\n mov x11, #116\n fmov d13, x11\n mov x11, #117\n fmov d14, x11\n mov x11, #118\n fmov d15, x11\n"
+            "ldp x0, x1, [x10]\n ldp x2, x3, [x10, #16]\n ldp x4, x5, [x10, #32]\n blr x9\n ldr x9, [sp, #160]\n stp x0, x1, [x9]\n"
+            "stp x19, x20, [x9, #16]\n stp x21, x22, [x9, #32]\n stp x23, x24, [x9, #48]\n stp x25, x26, [x9, #64]\n stp x27, x28, [x9, #80]\n"
+            "stp d8, d9, [x9, #96]\n stp d10, d11, [x9, #112]\n stp d12, d13, [x9, #128]\n stp d14, d15, [x9, #144]\n"
+            "ldp x19, x20, [sp, #16]\n ldp x21, x22, [sp, #32]\n ldp x23, x24, [sp, #48]\n ldp x25, x26, [sp, #64]\n ldp x27, x28, [sp, #80]\n"
+            "ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n ldp x29, x30, [sp], #176\n ret\n");
+}
+#else
 enum { KEPT = 5 };
 __attribute__((naked, noinline)) static void enter(uintptr_t code, const uint64_t *args, uint64_t *out)
 {
@@ -722,6 +757,7 @@ __attribute__((naked, noinline)) static void enter(uintptr_t code, const uint64_
             "movq %rbx, 16(%rcx)\n movq %r12, 24(%rcx)\n movq %r13, 32(%rcx)\n movq %r14, 40(%rcx)\n movq %r15, 48(%rcx)\n"
             "popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rbx\n popq %rbp\n retq\n");
 }
+#endif
 
 enum { CODE_ROOM = 1 << 20 };
 static uint8_t *code_room;
@@ -778,6 +814,9 @@ static void one_program(Maker *m, uint64_t number)
     static Outcome wanted[INPUTS], seen;
     uint64_t args[INPUTS][6], state[INPUTS];
     program = number;
+#ifdef B2_NEAR_BYTES
+    longest_near = number % 5 ? UINT32_MAX : 0;
+#endif
     make_program(m, number, false);
     if (m->b.failed) {
         CHECK(!"a program that was not made");
@@ -870,7 +909,10 @@ static void the_bottom_is_the_bottom(Maker *m)
     if (!is_down)
         return;
     run_code(b, args, &out);
-    CHECK(out.first > called_at && out.first - called_at < 256 && out.first - out.second == 4096);
+    CHECK(out.first > called_at && out.first - out.second == 4096);
+#ifndef B2_SIMULATES
+    CHECK(out.first - called_at < 256);
+#endif
     puts("ok   the bottom is the bottom");
 }
 

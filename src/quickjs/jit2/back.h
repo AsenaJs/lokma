@@ -173,6 +173,10 @@ typedef struct B2 {
     uint32_t epilogue_at, tail_at;
     uint32_t *exit_at;
     bool is_final;
+    /// For a processor whose jumps with a condition do not reach everything in long code.
+    bool is_long;
+    /// An operation that was written together with the one in front of it, for a processor that reads and writes in pairs.
+    uint32_t paired;
 #ifdef B2_VERIFIES
     bool is_wrong;
 #endif
