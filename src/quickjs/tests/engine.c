@@ -1,6 +1,7 @@
 #include "harness.h"
 #ifndef _WIN32
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #endif
 
@@ -1637,18 +1638,24 @@ static void with_resolvers_names_its_properties_as_bun(void)
 static int polls, stop_at;
 
 #if !defined(NDEBUG) && !defined(_WIN32)
-typedef enum Deed { ANSWERS, CALLS, WRITES, COLLECTS, WRITES_AND_STOPS } Deed;
+typedef enum Deed { ANSWERS, WRITES_AND_STOPS, CALLS, WRITES, WRITES_ELEMENT, COLLECTS, DETACHES } Deed;
+/// What a deed is done to: a function that changes nothing, a list and a buffer, made before the handler is set.
+static JSValue deed_function, deed_list, deed_buffer;
 
 static int handler_with_a_deed(JSContext *asked, void *opaque)
 {
     const Deed deed = *(const Deed *)opaque;
     if (deed == CALLS)
-        JS_FreeValue(asked, JS_Eval(asked, "deeds++", 7, "handler.js", JS_EVAL_TYPE_GLOBAL));
+        JS_FreeValue(asked, JS_Call(asked, deed_function, JS_UNDEFINED, 0, NULL));
     if (deed == WRITES || deed == WRITES_AND_STOPS) {
         JSValue global = JS_GetGlobalObject(asked);
         JS_SetPropertyStr(asked, global, "deeds", js_int32(7));
         JS_FreeValue(asked, global);
     }
+    if (deed == WRITES_ELEMENT)
+        JS_SetPropertyUint32(asked, deed_list, 0, js_int32(7));
+    if (deed == DETACHES)
+        JS_DetachArrayBuffer(asked, deed_buffer);
     if (deed == COLLECTS)
         JS_RunGC(JS_GetRuntime(asked));
     return deed == WRITES_AND_STOPS;
@@ -1659,7 +1666,10 @@ static int handler_with_a_deed(JSContext *asked, void *opaque)
 static void a_handler_only_answers(void)
 {
 #if !defined(NDEBUG) && !defined(_WIN32)
-    for (Deed deed = ANSWERS; deed <= WRITES_AND_STOPS; deed++) {
+    deed_function = lk_dup(js("(() => 1)"));
+    deed_list = lk_dup(js("[1, 2, 3]"));
+    deed_buffer = lk_dup(js("new ArrayBuffer(8)"));
+    for (Deed deed = ANSWERS; deed <= DETACHES; deed++) {
         fflush(stdout);
         const pid_t child = fork();
         if (child == 0) {
@@ -1671,8 +1681,12 @@ static void a_handler_only_answers(void)
         }
         int status = 0;
         CHECK(child > 0 && waitpid(child, &status, 0) == child);
-        CHECK((WIFEXITED(status) && WEXITSTATUS(status) == 0) == (deed == ANSWERS || deed == WRITES_AND_STOPS));
+        const bool is_allowed = deed == ANSWERS || deed == WRITES_AND_STOPS;
+        CHECK(is_allowed ? WIFEXITED(status) && WEXITSTATUS(status) == 0 : WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
     }
+    JS_FreeValue(ctx, deed_function);
+    JS_FreeValue(ctx, deed_list);
+    JS_FreeValue(ctx, deed_buffer);
 #endif
 }
 
