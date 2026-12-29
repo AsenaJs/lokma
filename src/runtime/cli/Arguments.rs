@@ -757,7 +757,7 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--keep <STR>...                  Keep these parts in the executable although the build does not see that the program uses them, such as node:fs,Bun.serve. Requires --compile"
         ),
         parse_param!(
-            "--only-named-modules             With --sealed: where the program loads a module by a computed name, it is never one of the runtime's own that the program doesn't name. Smaller"
+            "--only-named-modules             With --sealed: where the program loads a module by a computed name, it is never one of the runtime's own that the program doesn't name"
         ),
         parse_param!(
             "--pack                           Compress the executable. It unpacks itself each time it starts. Linux x64. Requires --compile"
