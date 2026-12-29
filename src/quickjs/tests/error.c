@@ -319,6 +319,21 @@ static void a_call_is_where_its_callee_ends(void)
     IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:36");
 }
 
+static void the_files_of_an_executable_report_the_columns_of_compiled_text(void)
+{
+    static const char *const sources[] = { "new Error('x').stack", "((o) => o.m())({ m: () => new Error('x').stack })" };
+    static const char *const places[][2] = { { "1:5", "1:10" }, { "1:31", "1:36" } };
+    static const char *const files[] = { "/srv/app.js", "/$bunfs/root/app.js" };
+
+    for (size_t source = 0; source < 2; source++) {
+        for (size_t file = 0; file < 2; file++) {
+            JSValue stack = JS_Eval(ctx, sources[source], strlen(sources[source]), files[file], JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(files[file]));
+            give("compiled", lk_own(ctx, stack));
+            IS("/app\\.js:(\\d+:\\d+)/.exec(compiled)[1]", places[source][file]);
+        }
+    }
+}
+
 static void frames_are_named_as_in_node(void)
 {
     js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
@@ -1921,6 +1936,7 @@ RUN_TESTS(
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "a call is where its name is", a_call_is_where_its_callee_ends },
+    { "the files of an executable report the columns of compiled text", the_files_of_an_executable_report_the_columns_of_compiled_text },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },

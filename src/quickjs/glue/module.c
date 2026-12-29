@@ -1084,7 +1084,7 @@ static JSModuleDef *module_compile(JSContext *ctx, const char *text, size_t leng
     JSModuleDef *placeholder = module_placeholder(ctx, module_state(ctx));
     if (!placeholder)
         return NULL;
-    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | flags);
+    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | flags | lk_eval_flags_of_file(name));
     if (JS_IsException(compiled))
         return NULL;
     JSModuleDef *definition = JS_VALUE_GET_PTR(compiled);
@@ -2346,7 +2346,7 @@ static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueCo
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, code);
     const char *file = text ? JS_ToCString(ctx, name) : NULL;
-    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL) : JS_EXCEPTION;
+    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(file)) : JS_EXCEPTION;
     JS_FreeCString(ctx, file);
     JS_FreeCString(ctx, text);
     return result;
