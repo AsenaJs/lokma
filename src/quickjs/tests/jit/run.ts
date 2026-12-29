@@ -94,7 +94,7 @@ async function randomPrograms(from: number, count: number, script = "random.js")
 
 /** names.js sees the same with every setting. */
 async function names(number: number) {
-  const settings = [INTERPRETER, ...TRANSLATED, USUAL];
+  const settings = [INTERPRETER, ...TRANSLATED, USUAL, SECOND];
   const seen = await Promise.all(settings.map(setting => output(setting, "names.js", String(number), "14000")));
   const isRight = /^-?\d+\n$/.test(seen[0]) && seen.every(text => text === seen[0]);
   report(isRight, `names.js ${number}`, seen.map((text, i) => `LOKMA_JIT=${settings[i] ?? ""}: ${text}`).join(""));
