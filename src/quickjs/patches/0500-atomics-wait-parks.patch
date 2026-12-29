@@ -22,7 +22,7 @@
  void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func)
  {
      rt->atomics_wait_async = func;
-@@ -72375,7 +72441,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -72375,7 +72439,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
          if (!waiter->linked)
              break;
          if (deadline == UINT64_MAX && wake_at == UINT64_MAX) {
@@ -33,12 +33,16 @@
              continue;
          }
          now = js__hrtime_ns();
-@@ -72388,7 +72457,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -72388,7 +72455,13 @@ static JSValue js_atomics_wait(JSContext *ctx,
              ctx->rt->atomics_interrupted = true;
              continue;
          }
+-        js_cond_timedwait(&waiter->cond, &js_atomics_mutex, (deadline < wake_at ? deadline : wake_at) - now);
 +        bool parked = ctx->rt->atomics_park && ctx->rt->atomics_park();
-         js_cond_timedwait(&waiter->cond, &js_atomics_mutex, (deadline < wake_at ? deadline : wake_at) - now);
++        uint64_t until = deadline < wake_at ? deadline : wake_at;
++        now = js__hrtime_ns();
++        if (now < until)
++            js_cond_timedwait(&waiter->cond, &js_atomics_mutex, until - now);
 +        if (parked)
 +            ctx->rt->atomics_unpark();
      }
@@ -50,8 +54,8 @@
                                   int col_num, bool skip_first_level);
  JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
  JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
-+/* `park` is asked right before a thread blocks in Atomics.wait. Where it returns true, `unpark` follows the block.
-+   Between the two the thread allocates and frees nothing. */
++/// `park` is asked right before a thread blocks in Atomics.wait. Where it returns true, `unpark` follows the block.
++/// Between the two the thread allocates and frees nothing.
 +JS_EXTERN void JS_SetAtomicsWaitParking(JSRuntime *rt, bool (*park)(void), void (*unpark)(void));
  /* if can_block is true, Atomics.wait() can be used */
  JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);

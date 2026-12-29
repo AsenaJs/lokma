@@ -88,6 +88,11 @@ static void a_builtin_defines_properties_by_the_own_keys_of_its_literal(void)
     CHECK(holds("const made = define({}); made.a === 1 && made.b === 2 && made.c === 3"));
     CHECK(holds("let thrown; try { Object.defineProperty({}, 'a', { value: 1 }) } catch (e) { thrown = e.name } thrown === 'TypeError'"));
     js("delete Object.prototype.get; delete Object.prototype.value; delete Object.prototype.writable; delete globalThis.define");
+    CHECK(through_bytecode("globalThis.look = (o, k) => Object.getOwnPropertyDescriptor(o, k); undefined",
+                           JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
+    CHECK(holds("const trap = () => Object.create({ value: 42, configurable: true });"
+                "look(new Proxy({ a: 1 }, { getOwnPropertyDescriptor: trap }), 'a').value === 42"));
+    js("delete globalThis.look");
 }
 
 static void a_native_function_still_looks_native(void)

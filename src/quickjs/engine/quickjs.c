@@ -48650,18 +48650,16 @@ static int js_descriptor_has(JSContext *ctx, JSValueConst desc, JSAtom name, boo
 }
 
 static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
-                          JSValueConst desc)
+                          JSValueConst desc, bool own_only)
 {
     JSValue val, getter, setter;
     int present;
     int flags;
-    bool own_only;
 
     if (!JS_IsObject(desc)) {
         JS_ThrowTypeError(ctx, "Property description must be an object");
         return -1;
     }
-    own_only = js_is_called_by_a_builtin(ctx);
     flags = 0;
     val = JS_UNDEFINED;
     getter = JS_UNDEFINED;
@@ -48759,7 +48757,7 @@ static __exception int JS_DefinePropertyDesc(JSContext *ctx, JSValueConst obj,
     JSPropertyDescriptor d;
     int ret;
 
-    if (js_obj_to_desc(ctx, &d, desc) < 0)
+    if (js_obj_to_desc(ctx, &d, desc, js_is_called_by_a_builtin(ctx)) < 0)
         return -1;
 
     ret = JS_DefineProperty(ctx, obj, prop,
@@ -61401,7 +61399,7 @@ static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc
             JS_FreeValue(ctx, trap_result_obj);
             return -1;
         }
-        res = js_obj_to_desc(ctx, &result_desc, trap_result_obj);
+        res = js_obj_to_desc(ctx, &result_desc, trap_result_obj, false);
         JS_FreeValue(ctx, trap_result_obj);
         if (res < 0)
             return -1;
@@ -72458,7 +72456,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
             continue;
         }
         bool parked = ctx->rt->atomics_park && ctx->rt->atomics_park();
-        js_cond_timedwait(&waiter->cond, &js_atomics_mutex, (deadline < wake_at ? deadline : wake_at) - now);
+        uint64_t until = deadline < wake_at ? deadline : wake_at;
+        now = js__hrtime_ns();
+        if (now < until)
+            js_cond_timedwait(&waiter->cond, &js_atomics_mutex, until - now);
         if (parked)
             ctx->rt->atomics_unpark();
     }

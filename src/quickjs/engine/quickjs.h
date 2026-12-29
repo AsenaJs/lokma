@@ -1347,8 +1347,8 @@ typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,
                                  int col_num, bool skip_first_level);
 JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
 JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
-/* `park` is asked right before a thread blocks in Atomics.wait. Where it returns true, `unpark` follows the block.
-   Between the two the thread allocates and frees nothing. */
+/// `park` is asked right before a thread blocks in Atomics.wait. Where it returns true, `unpark` follows the block.
+/// Between the two the thread allocates and frees nothing.
 JS_EXTERN void JS_SetAtomicsWaitParking(JSRuntime *rt, bool (*park)(void), void (*unpark)(void));
 /* if can_block is true, Atomics.wait() can be used */
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);

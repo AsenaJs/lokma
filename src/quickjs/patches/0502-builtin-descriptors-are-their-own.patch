@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -48585,22 +48628,45 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
+@@ -48585,8 +48628,29 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
      return obj;
  }
  
@@ -26,19 +26,12 @@
 +}
 +
  static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
-                           JSValueConst desc)
+-                          JSValueConst desc)
++                          JSValueConst desc, bool own_only)
  {
      JSValue val, getter, setter;
      int present;
-     int flags;
-+    bool own_only;
- 
-     if (!JS_IsObject(desc)) {
-         JS_ThrowTypeError(ctx, "Property description must be an object");
-         return -1;
-     }
-+    own_only = js_is_called_by_a_builtin(ctx);
-     flags = 0;
+@@ -48600,7 +48664,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
      val = JS_UNDEFINED;
      getter = JS_UNDEFINED;
      setter = JS_UNDEFINED;
@@ -47,7 +40,7 @@
      if (present < 0)
          goto fail;
      if (present) {
-@@ -48611,7 +48677,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+@@ -48611,7 +48675,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
          if (JS_ToBoolFree(ctx, prop))
              flags |= JS_PROP_ENUMERABLE;
      }
@@ -56,7 +49,7 @@
      if (present < 0)
          goto fail;
      if (present) {
-@@ -48622,7 +48688,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+@@ -48622,7 +48686,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
          if (JS_ToBoolFree(ctx, prop))
              flags |= JS_PROP_CONFIGURABLE;
      }
@@ -65,7 +58,7 @@
      if (present < 0)
          goto fail;
      if (present) {
-@@ -48631,7 +48697,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+@@ -48631,7 +48695,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
          if (JS_IsException(val))
              goto fail;
      }
@@ -74,7 +67,7 @@
      if (present < 0)
          goto fail;
      if (present) {
-@@ -48642,7 +48708,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+@@ -48642,7 +48706,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
          if (JS_ToBoolFree(ctx, prop))
              flags |= JS_PROP_WRITABLE;
      }
@@ -83,7 +76,7 @@
      if (present < 0)
          goto fail;
      if (present) {
-@@ -48655,7 +48721,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+@@ -48655,7 +48719,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
              goto fail;
          }
      }
@@ -92,3 +85,21 @@
      if (present < 0)
          goto fail;
      if (present) {
+@@ -48693,7 +48757,7 @@ static __exception int JS_DefinePropertyDesc(JSContext *ctx, JSValueConst obj,
+     JSPropertyDescriptor d;
+     int ret;
+ 
+-    if (js_obj_to_desc(ctx, &d, desc) < 0)
++    if (js_obj_to_desc(ctx, &d, desc, js_is_called_by_a_builtin(ctx)) < 0)
+         return -1;
+ 
+     ret = JS_DefineProperty(ctx, obj, prop,
+@@ -61335,7 +61399,7 @@ static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc
+             JS_FreeValue(ctx, trap_result_obj);
+             return -1;
+         }
+-        res = js_obj_to_desc(ctx, &result_desc, trap_result_obj);
++        res = js_obj_to_desc(ctx, &result_desc, trap_result_obj, false);
+         JS_FreeValue(ctx, trap_result_obj);
+         if (res < 0)
+             return -1;
