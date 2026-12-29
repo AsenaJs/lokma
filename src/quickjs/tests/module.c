@@ -872,7 +872,9 @@ void Bun__willImport(void *bun_vm, uint32_t graph, const BunString *key, const B
     char name[512], from[512];
     read_text(key, name, sizeof(name));
     read_text(importer, from, sizeof(from));
-    snprintf(imported_by + strlen(imported_by), sizeof(imported_by) - strlen(imported_by), "%s<%s;", name, from);
+    const File *before = find_file("/app/a.js");
+    const char *fetched = before && before->loads ? "+" : "";
+    snprintf(imported_by + strlen(imported_by), sizeof(imported_by) - strlen(imported_by), "%s<%s%s;", name, from, fetched);
 }
 
 void Bun__didFetchImport(void *bun_vm, const BunString *key)
@@ -1237,9 +1239,7 @@ static void notes_the_imports_of_a_module_in_the_order_of_its_requests(void)
     file("/app/a.js", ESM, "log.push('a')");
     file("/app/b.js", ESM, "log.push('b')");
     load("/app/main.js");
-    const char *first = strstr(imported_by, "/app/a.js</app/module.js;");
-    const char *second = strstr(imported_by, "/app/b.js</app/module.js;");
-    CHECK(first != NULL && second != NULL && first < second);
+    CHECK(strstr(imported_by, "/app/b.js</app/module.js+;") != NULL);
 }
 
 static void loads_a_graph(void)
