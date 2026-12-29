@@ -184,16 +184,9 @@ static bool b2_allocate(B2 *b)
 
     if (b->failed)
         return false;
-    b->end = b->grow(b->opaque, b->end, n * sizeof(uint32_t));
-    b->weight = b->grow(b->opaque, b->weight, n * sizeof(float));
-    b->place = b->grow(b->opaque, b->place, n * sizeof(int16_t));
-    b->saves = b->grow(b->opaque, b->saves, n * sizeof(uint32_t));
-    uses = b->grow(b->opaque, NULL, n * sizeof(uint32_t));
-    hints = b->grow(b->opaque, NULL, n * sizeof(B2V));
-    if (!b->end || !b->weight || !b->place || !b->saves || !uses || !hints) {
-        b->failed = true;
+    if (!b2_resize(b, (void **)&b->end, n * sizeof(uint32_t)) || !b2_resize(b, (void **)&b->weight, n * sizeof(float)) || !b2_resize(b, (void **)&b->place, n * sizeof(int16_t))
+        || !b2_resize(b, (void **)&b->saves, n * sizeof(uint32_t)) || !b2_resize(b, (void **)&uses, n * sizeof(uint32_t)) || !b2_resize(b, (void **)&hints, n * sizeof(B2V)))
         goto done;
-    }
     b2_drop_unused(b, uses);
     memset(b->end, 0, n * sizeof(uint32_t));
     memset(b->weight, 0, n * sizeof(float));

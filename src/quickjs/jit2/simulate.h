@@ -3,9 +3,9 @@
 /// followed here, one instruction after the other, on the stack of the thread. C is called with the convention of this processor.
 ///
 /// Only what the writer writes is known, and nothing else goes on. An instruction is taken apart by the numbers in the manual of the processor.
-/// `B2_WORDS` names a file that gets each different instruction once with how it was understood, in the words of `llvm-mc --disassemble -M no-aliases`:
-/// tests/back/words.ts compares the two. After each call all registers that a function may change are changed. At the end those that it may not
-/// change have to be as before.
+/// `B2_WORDS` names a file that gets each different instruction once with how it was understood: `llvm-mc --triple=aarch64 --show-encoding` has to make the
+/// same bits out of these words. After each call all registers that a function may change are changed. At the end those that it may not change have to be as
+/// before. The assembly of b2_exit_thunk(), the memory for code and the calls themselves are not tried here, only on arm64.
 #if !defined(__x86_64__) || !defined(__linux__)
 #error "the simulator runs on Linux on x64"
 #endif

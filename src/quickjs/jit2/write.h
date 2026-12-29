@@ -203,11 +203,8 @@ static bool b2_compile(B2 *b)
 #ifdef B2_VERIFIES
     b2_verify(b);
 #endif
-    b->exit_at = b->grow(b->opaque, b->exit_at, (b->exit_count + 1) * sizeof(uint32_t));
-    if (!b->exit_at) {
-        b->failed = true;
+    if (!b2_resize(b, (void **)&b->exit_at, (b->exit_count + 1) * sizeof(uint32_t)))
         return false;
-    }
     for (uint32_t i = 2; i < b->op_count; i++) {
         B2Op *op = &b->ops[i];
         if (op->op == B2_JMP || op->op == B2_BR || op->op == B2_BRDEC) {
@@ -226,11 +223,8 @@ static bool b2_compile(B2 *b)
             return false;
         }
     uint32_t count = 0;
-    b->order = b->grow(b->opaque, b->order, b->begun_count * sizeof(uint32_t));
-    if (!b->order) {
-        b->failed = true;
+    if (!b2_resize(b, (void **)&b->order, b->begun_count * sizeof(uint32_t)))
         return false;
-    }
     for (int cold = 0; cold < 2; cold++)
         for (uint32_t k = 0; k < b->begun_count; k++)
             if (b->blocks[b->beguns[k]].is_cold == cold && (k == 0 || b->blocks[b->beguns[k]].is_wanted))
@@ -241,7 +235,8 @@ static bool b2_compile(B2 *b)
     return !b->failed;
 }
 
-/// Writes the code for the place where it will lie. It is at most as long as in the first round.
+/// Writes the code for the place where it will lie. It is at most as long as in the first round. False if the data is further away than an instruction reaches: 2 GB on x64,
+/// 4 GB on arm64.
 static bool b2_write_for(B2 *b, uintptr_t code, uintptr_t data)
 {
     b->code_home = code;

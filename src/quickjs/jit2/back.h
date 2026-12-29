@@ -24,18 +24,20 @@ typedef uint32_t B2V;
 #define B2_FRAME 1u
 #define B2_CONSTANT 0x80000000u
 
+/// A value of 32 bits has zeros above them, in its register and in its place in the frame. Every operation leaves it so, and whoever gives a constant does too: -1 is
+/// 0xffffffff.
 enum { B2_I32, B2_I64, B2_F64 };
 
 /// Conditions. With numbers that have a fraction every one but NE is false for NaN.
 enum { B2_EQ, B2_NE, B2_LT, B2_GE, B2_LE, B2_GT, B2_ULT, B2_UGE, B2_ULE, B2_UGT };
 
-/// How wide a place in memory is. The narrow ones fill the upper bits with zeros, or with the sign.
+/// How wide a place in memory is. The narrow ones fill the upper bits with zeros, or with the sign. B2_MF32 is only read.
 enum { B2_M8, B2_M8S, B2_M16, B2_M16S, B2_M32, B2_M32S, B2_M64, B2_MF64, B2_MF32 };
 
 /// What each operation does with `a`, `b`, `c` and `d` stands in front of its name. `exit` is the number of an exit.
 enum {
     B2_NOP,
-    /// The argument with the number d.
+    /// The argument with the number d, below B2_ARGUMENTS: 64 bits out of a register for whole numbers.
     B2_PARAM,
     B2_PHI,
     /// The phi a becomes b. Those that stand side by side happen at once. One that becomes itself is only kept alive until here.
@@ -74,7 +76,8 @@ enum {
     B2_ADDM,
     /// 1 if a cc b, else 0.
     B2_SETC,
-    /// The function a with c arguments, from b on in the list of arguments. scale is 1 on a rare way: then all registers are kept.
+    /// The function a with c arguments, at most B2_ARGUMENTS, from b on in the list of arguments. All go in registers for whole numbers, one with a fraction as its
+    /// 64 bits: C takes a uint64_t for it. The result is where C leaves one of the type. scale is 1 on a rare way: then all registers are kept.
     B2_CALL,
     /// Right behind a call: the second half of its result.
     B2_RESULT2,
@@ -198,6 +201,17 @@ static bool b2_grow(B2 *b, void **array, uint32_t *size, uint32_t wanted, size_t
     *size = bigger;
     return true;
 }
+/// Room for exactly `size` bytes. If there is none the old block stays where it was.
+static bool b2_resize(B2 *b, void **array, size_t size)
+{
+    void *grown = b->failed ? NULL : b->grow(b->opaque, *array, size);
+    if (!grown) {
+        b->failed = true;
+        return false;
+    }
+    *array = grown;
+    return true;
+}
 #define B2_MORE(b, name, count) b2_grow(b, (void **)&(b)->name##s, &(b)->name##_size, (count), sizeof((b)->name##s[0]))
 
 static void b2_free(B2 *b)
@@ -255,6 +269,7 @@ static B2V b2_emit(B2 *b, B2Op op)
     return b->op_count++;
 }
 
+/// The first block that is begun is where the code is entered, so it must not be a cold one.
 static uint32_t b2_new_block(B2 *b, bool is_cold)
 {
     if (!B2_MORE(b, block, b->block_count + 1))
@@ -269,7 +284,7 @@ static void b2_begin(B2 *b, uint32_t block)
     if (b->failed || !B2_MORE(b, begun, b->begun_count + 1))
         return;
     b->beguns[b->begun_count++] = block;
-    assert(!b->blocks[block].is_begun);
+    assert(!b->blocks[block].is_begun && !(b->begun_count == 1 && b->blocks[block].is_cold));
     b->current = block;
     b->blocks[block].first = b->op_count;
     b->blocks[block].is_begun = true;

@@ -51,7 +51,10 @@ static void b2_rm(B2 *b, int opcode, int wide, int reg, B2At m, int behind, bool
     if (m.base == B2_DATA) {
         b2_opcode(b, opcode, wide, reg, 0, 0, narrow);
         b2_byte(b, 5 | (reg & 7) << 3);
-        b2_word(b, b->is_final ? (int32_t)(b->data_home + m.at - (b->code_home + b->code_count + 4 + behind)) : 0);
+        const int64_t distance = b->is_final ? (int64_t)(b->data_home + m.at - (b->code_home + b->code_count + 4 + behind)) : 0;
+        if (distance != (int32_t)distance)
+            b->failed = true;
+        b2_word(b, distance);
         return;
     }
     int index = m.index < 0 ? 0 : m.index, mode = m.at == 0 && (m.base & 7) != RBP ? 0 : m.at == (int8_t)m.at ? 1 : 2;
@@ -151,7 +154,7 @@ static B2At b2_memory_of(B2 *b, const B2Op *op)
 {
     B2At m = b2_at(0, op->d);
     if (b2_is_constant(op->a)) {
-        int64_t whole = b2_value_of(b, op->a) + op->d;
+        const int64_t whole = (int64_t)((uint64_t)b2_value_of(b, op->a) + (int64_t)op->d);
         b2_put_number(b, RAX, whole);
         m.at = 0;
         m.base = RAX;
@@ -347,6 +350,7 @@ static void b2_write_store(B2 *b, const B2Op *op)
 {
     B2At m = b2_memory_of(b, op);
     bool wide = op->cc == B2_M64;
+    assert(op->cc != B2_MF32);
     if (op->cc == B2_MF64) {
         if (b2_is_constant(op->c)) {
             int64_t bits = b2_value_of(b, op->c);
@@ -404,7 +408,10 @@ static void b2_write_call(B2 *b, uint32_t i)
             b2_store_spill(b, b2_save(b, r), r);
     if (!is_direct)
         b2_move_register(b, R11, b2_in(b, op->a, R11), true);
-    assert(op->c <= B2_ARGUMENTS);
+    if (op->c > B2_ARGUMENTS) {
+        b->failed = true;
+        return;
+    }
     for (uint32_t k = 0; k < op->c; k++)
         moves[k] = b2_move_to(b, b2_param_registers[k], b->args[op->b + k]);
     b2_move_all(b, moves, op->c);
@@ -654,6 +661,7 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
                 b->jumps[b->jump_count][1] = B2_TO_EXIT;
                 b->jumps[b->jump_count++][2] = op->d;
             }
+            b->exits[op->d].behind = b->code_count;
             break;
         }
         b2_exit_if(b, cc ^ 1, op->d);
@@ -709,7 +717,7 @@ static void b2_write_all(B2 *b)
     b2_byte(b, 0xc9);
     b2_byte(b, 0xc3);
     b->tail_at = b->code_count;
-    b2_put_number(b, R11, (int64_t)(uintptr_t)b->owner);
+    b2_put_number(b, R11, b->is_final ? (int64_t)(uintptr_t)b->owner : INT64_MAX);
     static const uint8_t where[] = { 0x48, 0x8d, 0x0d }, keep[] = { 0x41, 0x53, 0x50 };
     b2_bytes(b, where, sizeof(where));
     b2_word(b, b->is_final ? (int32_t)b->epilogue_at - (int32_t)(b->code_count + 4) : 0);

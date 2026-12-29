@@ -132,6 +132,15 @@ static void b2_add_number(B2 *b, int to, int from, int64_t value)
         b2_rr(b, opcode | (uint32_t)(size & 0xfff) << 10, to, from);
 }
 
+/// `adrp`: the page of `goal`, which reaches 4 GB. In the first round nobody knows where it lies.
+static void b2_put_page(B2 *b, int to, uintptr_t goal)
+{
+    const int64_t pages = b->is_final ? (int64_t)(goal >> 12) - (int64_t)((b->code_home + b->code_count) >> 12) : 0;
+    if (pages < -(1 << 20) || pages >= 1 << 20)
+        b->failed = true;
+    b2_word(b, 0x90000000 | (uint32_t)(pages & 3) << 29 | (uint32_t)(pages >> 2 & 0x7ffff) << 5 | b2_number_of(to));
+}
+
 /// Reads or writes 1 << `width` bytes. `opcode` is the instruction with a distance of twelve bits, less the width. x16 and x17 are for addresses
 /// that no instruction holds.
 static void b2_memory(B2 *b, uint32_t opcode, int width, int r, B2At m)
@@ -140,9 +149,8 @@ static void b2_memory(B2 *b, uint32_t opcode, int width, int r, B2At m)
     int base = m.base;
     opcode |= (uint32_t)width << 30;
     if (base == B2_DATA) {
-        const uintptr_t goal = b->data_home + at, from = b->code_home + b->code_count;
-        const uint64_t pages = b->is_final ? (goal >> 12) - (from >> 12) : 0;
-        b2_word(b, 0x90000000 | (pages & 3) << 29 | (pages >> 2 & 0x7ffff) << 5 | b2_number_of(X16));
+        const uintptr_t goal = b->data_home + at;
+        b2_put_page(b, X16, goal);
         assert(!b->is_final || !(goal & ((1u << width) - 1)));
         b2_rr(b, opcode | (b->is_final ? (goal & 0xfff) >> width : 0) << 10, r, X16);
         return;
@@ -220,7 +228,7 @@ static B2At b2_memory_of(B2 *b, const B2Op *op)
 {
     B2At m = b2_at(X9, op->d);
     if (b2_is_constant(op->a)) {
-        b2_put_number(b, X9, b2_value_of(b, op->a) + op->d);
+        b2_put_number(b, X9, (int64_t)((uint64_t)b2_value_of(b, op->a) + (int64_t)op->d));
         m.at = 0;
     } else {
         m.base = b2_in(b, op->a, X9);
@@ -236,9 +244,8 @@ static B2At b2_memory_of(B2 *b, const B2Op *op)
 static void b2_put_address(B2 *b, int to, B2At m)
 {
     if (m.base == B2_DATA) {
-        const uintptr_t goal = b->data_home + m.at, from = b->code_home + b->code_count;
-        const uint64_t pages = b->is_final ? (goal >> 12) - (from >> 12) : 0;
-        b2_word(b, 0x90000000 | (pages & 3) << 29 | (pages >> 2 & 0x7ffff) << 5 | b2_number_of(to));
+        const uintptr_t goal = b->data_home + m.at;
+        b2_put_page(b, to, goal);
         b2_rr(b, 0x91000000 | (b->is_final ? goal & 0xfff : 0) << 10, to, to);
         return;
     }
@@ -479,7 +486,10 @@ static void b2_write_call(B2 *b, uint32_t i)
             b2_store_spill(b, b2_save(b, r), r);
     if (!is_direct)
         b2_move_register(b, X17, b2_in(b, op->a, X17), true);
-    assert(op->c <= B2_ARGUMENTS);
+    if (op->c > B2_ARGUMENTS) {
+        b->failed = true;
+        return;
+    }
     for (uint32_t k = 0; k < op->c; k++)
         moves[k] = b2_move_to(b, b2_param_registers[k], b->args[op->b + k]);
     b2_move_all(b, moves, op->c);
