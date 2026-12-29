@@ -123,20 +123,20 @@ fn load(
                 .map(|value| of_value(value, Tag::ExportDefaultOnly))
         }
         Loader::Text => {
-            let text = match read(global, path)? {
+            let text = match read_text(global, path)? {
                 Ok(text) => text,
                 Err(error) => return Some(error),
             };
-            bun_core::String::clone_utf8(without_mark(&text))
+            bun_core::String::clone_utf8(&text)
                 .into_js(global)
                 .map(|value| of_value(value, Tag::ExportDefaultOnly))
         }
         Loader::Json | Loader::Jsonc => {
-            let text = match read(global, path)? {
+            let text = match read_text(global, path)? {
                 Ok(text) => text,
                 Err(error) => return Some(error),
             };
-            let mut json = without_mark(&text).to_vec();
+            let mut json = text.clone();
             if loader == Loader::Json || blank_comments(&mut json) {
                 return Some(ErrorableResolvedSource::ok(ResolvedSource {
                     source_code: bun_core::String::clone_utf8(&json),
@@ -145,15 +145,15 @@ fn load(
                     ..Default::default()
                 }));
             }
-            parse(global, loader, path, without_mark(&text))?
+            parse(global, loader, path, &text)?
                 .map(|value| of_value(value, Tag::ExportsObject))
         }
         Loader::Toml | Loader::Yaml | Loader::Json5 | Loader::Xml => {
-            let text = match read(global, path)? {
+            let text = match read_text(global, path)? {
                 Ok(text) => text,
                 Err(error) => return Some(error),
             };
-            parse(global, loader, path, without_mark(&text))?
+            parse(global, loader, path, &text)?
                 .map(|value| of_value(value, Tag::ExportsObject))
         }
         _ => return None,
@@ -183,8 +183,14 @@ fn read(global: &JSGlobalObject, path: &[u8]) -> Option<Result<Vec<u8>, Errorabl
     Some(Err(ErrorableResolvedSource::err(thrown)))
 }
 
-fn without_mark(text: &[u8]) -> &[u8] {
-    text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text)
+/// The same as UTF-8 without a byte order mark. A file in UTF-16 with the little end first counts as text, as in the transpiler
+/// (`ByteOrderMark::Converted` in `src/resolver/fs.rs`).
+fn read_text(global: &JSGlobalObject, path: &[u8]) -> Option<Result<Vec<u8>, ErrorableResolvedSource>> {
+    let contents = read(global, path)?;
+    Some(contents.map(|bytes| match strings::BOM::detect(&bytes) {
+        Some(mark) => mark.remove_and_convert_to_utf8_and_free(bytes),
+        None => bytes,
+    }))
 }
 
 /// What the file has, or None if its parser was left out.
