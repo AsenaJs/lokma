@@ -3226,6 +3226,15 @@ static void module_entry_accept_source(JSContext *ctx, ModuleState *state, Modul
         module_entry_finish_source(ctx, state, entry, has_module_source);
 }
 
+/// While `build.module()` or a mock stands for a module, no CommonJS file waits for its turn, as in Bun.
+static bool module_has_virtual_modules(JSContext *ctx)
+{
+    JSValue modules = lk_plugins_virtual_modules(ctx, false);
+    bool has_some = JS_IsObject(modules);
+    JS_FreeValue(ctx, modules);
+    return has_some;
+}
+
 static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry *entry, ModuleSourceResult *result, bool is_synchronous, bool can_wait, bool is_of_plugin)
 {
     if (!result->success) {
@@ -3260,7 +3269,8 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
             return;
         }
         entry->status = MODULE_FETCHING;
-        if (can_wait && JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) && Bun__waitsForOtherImports(bun_vm, &key)) {
+        if (can_wait && JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) && !module_has_virtual_modules(ctx)
+            && Bun__waitsForOtherImports(bun_vm, &key)) {
             ModuleHeldFile *file = malloc(sizeof(*file));
             if (!file)
                 abort();
