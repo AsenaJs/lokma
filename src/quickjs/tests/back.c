@@ -846,6 +846,42 @@ static void the_verifier_sees_a_lost_value(Maker *m)
     printf("ok   the verifier sees a value that was lost, %d times\n", planted);
 }
 
+/// -1 as 64 bits where a value of 32 bits is wanted: once in front of the operation that makes 64 of them, once on the way into a phi.
+static void the_verifier_sees_a_wide_constant(Maker *m)
+{
+    fflush(stderr);
+    const int err = dup(STDERR_FILENO), nowhere = open("/dev/null", O_WRONLY);
+    dup2(nowhere, STDERR_FILENO);
+    program = 0;
+    for (int i = 0; i < 4; i++) {
+        B2 *b = &m->b;
+        const B2V one = (b2_reset(b), b2_constant(b, i & 1 ? -1 : (int64_t)UINT32_MAX));
+        b->frame_bytes = 64;
+        b2_begin(b, b2_new_block(b, false));
+        B2V v = one;
+        if (i & 2) {
+            const uint32_t next = b2_new_block(b, false), set = b2_emit(b, (B2Op){ .op = B2_SET, .b = one });
+            b2_jump(b, next);
+            b2_begin(b, next);
+            v = b2_emit(b, (B2Op){ .op = B2_PHI, .type = B2_I32 });
+            b->ops[set].a = v;
+        } else {
+            v = b2_one(b, B2_ZEXT, B2_I64, one);
+        }
+        b2_finish(b, (B2Op){ .op = B2_RET, .a = v, .b = v });
+        const bool is_there = b2_allocate(b);
+        CHECK(is_there);
+        if (is_there)
+            b2_verify(b);
+        CHECK(b->is_wrong == (i & 1));
+    }
+    fflush(stderr);
+    dup2(err, STDERR_FILENO);
+    close(err);
+    close(nowhere);
+    puts("ok   the verifier sees a constant with something above 32 bits");
+}
+
 /// The lowest address that the code uses by itself lies above everything that a function uses which it calls.
 static uintptr_t called_at;
 static B2_CALLED no_inline uint64_t says_where(uint64_t bottom)
@@ -888,6 +924,7 @@ int main(int argc, char **argv)
     if (code_room == MAP_FAILED)
         abort();
     the_verifier_sees_a_lost_value(&maker);
+    the_verifier_sees_a_wide_constant(&maker);
     the_bottom_is_the_bottom(&maker);
     uint64_t done = 0;
     for (; done < count && failures < 5; done++)
