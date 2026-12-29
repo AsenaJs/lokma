@@ -495,6 +495,7 @@ static J2Code *j2_install(J2 *j)
         J2Exit *exit = &exits[i];
         if (!from->is_used)
             continue;
+        assert(from->count <= UINT16_MAX && (uintptr_t)from->place <= UINT16_MAX);
         *exit = (J2Exit){ .first = used, .count = from->count, .what = from->what, .at = from->what == J2_THROWS ? from->aux : j->native_at[from->aux], .word = from->what == J2_THROWS ? 0 : from->aux,
             .op = from->what == J2_THROWS ? 0 : j->t->words[from->aux * T2_WORDS], .place = (uintptr_t)from->place, .behind = from->behind, .note = from->note, .noted = from->noted };
         exit->asked = -1;
@@ -583,6 +584,7 @@ static no_inline J2Code *j2_compile(T2Code *code, const uint8_t *round)
     j->args = b->arg_count;
     j->first_stack = b->arg_count + b->var_count;
     j->count = j->first_stack + b->stack_size + T2_ROOM + 1;
+    assert(j->count <= J2_MOST_VALUES && j->word_count <= J2_MOST_WORDS);
     j->b.frame_bytes = J2_FRAME_SIZE(b);
     j->frame_at = -(int)(B2_KEPT_BYTES + j->b.frame_bytes);
     j->now = j2_take(j, sizeof(J2State) + j->count * sizeof(J2Val));

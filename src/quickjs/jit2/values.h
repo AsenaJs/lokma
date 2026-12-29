@@ -43,6 +43,7 @@ typedef struct J2Fact {
 } J2Fact;
 enum { J2_FACTS = 12, J2_MOST_PASSES = 14 };
 
+
 typedef struct J2State {
     struct J2State *next;
     uint32_t block;
@@ -157,6 +158,12 @@ static J2Val j2_anything(B2V payload, B2V kind, int own) { return (J2Val){ .tag 
 static B2V j2_ctx(J2 *j) { return b2_address(&j->b, j->ctx); }
 static B2V j2_sf(J2 *j) { return b2_emit(&j->b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = B2_FRAME, .d = j->frame_at }); }
 
+#ifdef J2_ASKS
+static void j2_ask_tag(J2 *j, B2V base, int32_t at, int tag);
+#else
+#define j2_ask_tag(j, base, at, tag) ((void)0)
+#endif
+
 /// Reads a value from its home into registers.
 static void j2_bring_value(J2 *j, J2Val *v, int slot)
 {
@@ -175,6 +182,7 @@ static void j2_bring_value(J2 *j, J2Val *v, int slot)
         v->kind = b2_load(b, B2_M64, base, at + offsetof(JSValue, tag));
         v->payload = b2_load(b, B2_M64, base, at);
     } else {
+        j2_ask_tag(j, base, at, v->tag);
         v->payload = b2_load(b, v->tag == JS_TAG_FLOAT64 ? B2_MF64 : j2_is_ref(v->tag) ? B2_M64 : B2_M32, base, at);
     }
 }
@@ -184,6 +192,16 @@ static J2Val *j2_bring(J2 *j, int slot)
     j2_bring_value(j, &j->v[slot], slot);
     return &j->v[slot];
 }
+
+/// The payload of a value, for whoever can do something with one kind only. The kind has to be known here: asked for by a guard, or made by the code itself.
+/// Code that believes it without that is not made. Behind a branch that has asked for the tag the field itself is read.
+static B2V j2_payload_of(J2 *j, const J2Val *v, int tag)
+{
+    assert(v->tag == tag || j->b.failed);
+    j->b.failed |= v->tag != tag;
+    return v->payload;
+}
+static B2V j2_payload(J2 *j, int slot, int tag) { return j2_payload_of(j, j2_bring(j, slot), tag); }
 
 /// The payload and the tag as 64 bits each, as C takes them.
 static B2V j2_bits_of(J2 *j, const J2Val *v)
@@ -206,7 +224,11 @@ static void j2_write(J2 *j, B2V base, int32_t at, const J2Val *v)
 }
 
 /// Exits. A line of one keeps a value alive and says what the frame needs.
-static void j2_line(J2 *j, int what, int slot, int from, B2V v) { b2_line(&j->b, what, slot | (from & 0xff) << 16, v); }
+static void j2_line(J2 *j, int what, int slot, int from, B2V v)
+{
+    assert(slot >= 0 && slot < j->count && from == (int8_t)from);
+    b2_line(&j->b, what, slot | (from & 0xff) << 16, v);
+}
 
 static void j2_lines_of(J2 *j, int slot, const J2Val *v)
 {

@@ -65,6 +65,12 @@ enum {
     J2_COUNTS = 16,
 };
 
+/// What a function may have at most: operations, and values in its frame (arguments, variables, stack, references to captured variables). `j2_may_compile` asks once,
+/// before anything is made. The narrow fields rest on it: the slot of a line and of a lender, the depth of the stack, the number of a note, the lines of an exit,
+/// of which a value takes two at most. J2_MOST_PLACES and J2_MOST_NAMES are asked where a place beside the code is made (j2_new_place).
+enum { J2_MOST_WORDS = 4000, J2_MOST_VALUES = 4000, J2_MOST_PLACES = UINT16_MAX - 1, J2_MOST_NAMES = 1 << 24 };
+static_assert(2 * J2_MOST_VALUES + 2 <= UINT16_MAX && J2_MOST_WORDS < UINT16_MAX && (int64_t)J2_MOST_NAMES * (int64_t)sizeof(JSProperty) <= INT32_MAX / 2, "too narrow");
+
 typedef struct J2Exit {
     uint32_t first;
     uint16_t count;
@@ -1110,7 +1116,8 @@ static void *j2_entry_in_c(void) { return (void *)j2_enter_any; }
 static bool j2_may_compile(const T2Code *code)
 {
     const JSFunctionBytecode *b = code->b;
-    return j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier && code->word_count <= 4000 * T2_WORDS;
+    return j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier && code->word_count <= J2_MOST_WORDS * T2_WORDS
+        && b->arg_count + b->var_count + b->stack_size + b->var_ref_count + T2_ROOM + 1 <= J2_MOST_VALUES;
 }
 
 /// A listing has run often enough with notes.

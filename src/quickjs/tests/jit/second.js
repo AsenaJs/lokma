@@ -122,4 +122,25 @@ const warm = 30;
   for (let k = 0; k < 20; k++) { try { down(40000); } catch {} check("handlers near the end of the stack", open, 0); open = 0; }
 }
 
+/** From 2^31 on the length of a list is a number with a fraction, whose lower half is 0 like the count of a list without elements. */
+{
+  const count = l => { let n = 0; for (const x of l) if (++n > 3) break; return n; }, pair = l => { const [a, b] = l; return String(a) + b; }, both = v => { let n = 0; for (let i = 0; i < 2; i++) n += v.length; return n; };
+  for (let i = 0; i < warm; i++) { count([1, 2]); pair([1, 2]); both(i % 2 ? "ab" : [1, 2]); }
+  for (const length of [2 ** 31 - 1, 2 ** 31, 2 ** 31 + 1, 3 * 2 ** 30, 2 ** 32 - 1]) for (let i = 0; i < 6; i++) {
+    const list = [];
+    list.length = length;
+    check("turns of a long list", count(list), 4); check("a long list taken apart", pair(list), "undefinedundefined"); check("its length", both(list), 2 * length);
+  }
+}
+
+/** More values in a frame than the tables of the exits can number. */
+{
+  const names = Array.from({ length: 5e3 }, (_, i) => "v" + i);
+  for (const some of [900, 3990, 4100, 5e3]) {
+    const f = new Function("a", `let ${names.slice(0, some).join()}; v0 = a; v${some - 1} = a + 1; let s = 0; for (let i = 0; i < 3; i++) s = s + v0 * v${some - 1}; return s`);
+    for (let i = 0; i < 8; i++) check(some + " variables", f(i), 3 * i * (i + 1));
+    check(some + " variables that leave", f("2"), 126); check(some + " variables and fractions", f(1.5), 11.25);
+  }
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");

@@ -3,6 +3,7 @@
 ///
 /// - What a guard or a fact says of an object still holds where it is used, for the very name that is read behind it (j2_ask_claim).
 /// - A value whose count changes is alive (j2_ask_alive).
+/// - What is read from memory as a value of one kind has its tag there (j2_ask_tag). For values in registers the compiler asks itself (j2_payload_of).
 /// - The frame of the code is the current one wherever C is entered (j2_ask_frame).
 /// - Everything that the places remember may go at any call: every few calls it does (j2_ask_shaken, J2_SHAKES says how often).
 /// - Whoever holds what an address in the code points to does so as long as the code can be entered (j2_ask_freed, j2_ask_entry).
@@ -79,6 +80,21 @@ static void j2_ask_alive(J2 *j, B2V p)
 {
     const B2V args[] = { b2_address(&j->b, j2_new_asked(j)), p };
     b2_call(&j->b, B2_I64, b2_address(&j->b, j2_do_ask_alive), 2, args, true);
+}
+
+static B2_CALLED no_inline void j2_do_ask_tag(const J2Asked *asked, const JSValue *v, int64_t tag)
+{
+    if (v->tag == tag)
+        return;
+    char text[128];
+    snprintf(text, sizeof(text), "a value is read as one of the kind %d, and the tag in memory is %lld", (int)tag, (long long)v->tag);
+    j2_ask_failed(asked, text);
+}
+static void j2_ask_tag(J2 *j, B2V base, int32_t at, int tag)
+{
+    B2 *b = &j->b;
+    const B2V args[] = { b2_address(b, j2_new_asked(j)), b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = base, .d = at }), b2_constant(b, tag) };
+    b2_call(b, B2_I64, b2_address(b, j2_do_ask_tag), 3, args, true);
 }
 
 static B2_CALLED no_inline void j2_do_ask_frame(const J2Asked *asked, const JSStackFrame *sf)
