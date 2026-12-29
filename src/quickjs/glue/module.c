@@ -3974,6 +3974,7 @@ static void module_entry_ask_everyone(JSContext *ctx, ModuleState *state, Module
 static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSAtom importer, bool is_synchronous)
 {
     void *bun_vm = lk_context(ctx)->bun_vm;
+    module_hold(entry);
     JSValue name = JS_AtomToString(ctx, entry->key);
     LkStringView view;
     bool is_addon = lk_view(ctx, name, &view) && module_has_suffix(&view, view.length, ".node");
@@ -3981,6 +3982,7 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
     if (is_addon) {
         JS_ThrowTypeError(ctx, "To load Node-API modules, use require() or process.dlopen instead of import.");
         module_entry_forget(ctx, entry);
+        module_unhold(entry);
         return;
     }
     BunString key = module_string_of_atom(ctx, entry->key);
@@ -3997,6 +3999,7 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
         module_string_free(&by);
     }
     module_string_free(&key);
+    module_unhold(entry);
 }
 
 static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSValue *query)

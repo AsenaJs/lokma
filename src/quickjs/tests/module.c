@@ -2665,7 +2665,26 @@ static void a_module_that_the_loader_has_in_hand_stays(void)
        " const made = { loader: 'object', exports: { get x() { const value = get(); drop('/app/two.js'); return value } } }; return depth ? made : Promise.resolve().then(() => made) } }");
     load("/app/two.js");
     CHECK(holds("error.message === 'refused' && depth > 1 && log[0] === true"));
+
+    file("/app/beside.wasm", ESM, "export default 1");
+    file("/app/asks-source.js", ESM, "export const p = import.source('./beside.wasm').then(o => o.key, e => e.message)");
+    js("depth = 0; log.length = 0; plugin = key => { if (key !== '/app/beside.wasm') return; if (++depth > 2) return { loader: 'object', exports: { __esModule: true, x: 1 } };"
+       " if (depth === 2) { delete require.cache[key]; log.push(require(key).x); drop(key) } }");
+    load("/app/asks-source.js");
+    js("ns.p.then(value => { log.push(value) })");
+    jobs();
+    CHECK(holds("log.join() === '1,/app/beside.wasm' && depth === 3"));
     has_plugins = false;
+
+    js("forget('node:lazy'); times = 0; builtin = require('node:lazy'); original = Object.getOwnPropertyDescriptor(builtin, 'eager')");
+    file("/app/uses-lazy.js", ESM, "import { later } from 'node:lazy'; export const n = later");
+    file("/app/plain.cjs", CJS, "module.exports = 6");
+    js("log.length = 0; Object.defineProperty(builtin, 'eager', { configurable: true, enumerable: true, get() {"
+       " if (!times++) { log.push(require('/app/uses-lazy.js').n); forget('node:lazy'); drop('/app/uses-lazy.js') } return 5 } })");
+    file("/app/waits-for-lazy.js", ESM, "const late = import('node:lazy'); log.push(require('/app/plain.cjs'), times > 0); log.push((await late).eager)");
+    load("/app/waits-for-lazy.js");
+    CHECK(holds("log.join() === 'later,2,6,true,5'"));
+    js("Object.defineProperty(builtin, 'eager', original)");
     js("plugin = builtin = original = ns = error = undefined; drop(...Object.keys(require.cache)); drop = forget = undefined; delete globalThis.require");
     collect();
     jobs();
