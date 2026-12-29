@@ -506,6 +506,14 @@ static bool error_returns_at(const JSFunctionBytecode *code, int64_t pc)
     return false;
 }
 
+static bool error_keeps_tail_frames;
+
+/// `BUN_JSC_useTailCalls=0`, for the whole process: a stack keeps the frames that wait for a call whose value they return.
+void lk_error_keep_tail_frames(void)
+{
+    error_keeps_tail_frames = true;
+}
+
 /// A frame of strict code that waits for a call whose value it returns. JavaScriptCore has removed it from the stack by
 /// then, so the stock Bun shows none. A constructor keeps its frame, and so does `return new C(...list)`, which is an
 /// `OP_apply` with an operand that is not 0. Only a frame that has a callee can be asked: the frame on top runs the
@@ -513,7 +521,7 @@ static bool error_returns_at(const JSFunctionBytecode *code, int64_t pc)
 static bool error_left_by_a_tail_call(const JSWalk *walk)
 {
     const JSFunctionBytecode *code = walk->code;
-    if (!code || !code->is_strict_mode || walk->is_constructor || !walk->pc)
+    if (error_keeps_tail_frames || !code || !code->is_strict_mode || walk->is_constructor || !walk->pc)
         return false;
     const uint8_t *bytes = code->byte_code_buf;
     int at = walk->pc - bytes;
@@ -1027,6 +1035,26 @@ static BunString error_text_for_rust(JSContext *ctx, JSValueConst v)
     return (BunString){ .tag = LK_BUN_STRING_EMPTY };
 }
 
+/// Whether the query makes a module of another kind of the file, with code of its own: `?worker` and `?sharedworker`.
+/// The stock Bun names such a module with its query.
+static bool error_query_makes_a_module(const LkStringView *view, size_t query)
+{
+    static const char *const kinds[] = { "worker", "sharedworker" };
+    for (size_t start = query + 1, end = start; end <= view->length; end++) {
+        if (end < view->length && error_unit_at(view, end) != '&')
+            continue;
+        for (size_t i = 0; i < countof(kinds); i++) {
+            size_t length = strlen(kinds[i]), at = 0;
+            while (at < length && at < end - start && error_unit_at(view, start + at) == (uint8_t)kinds[i][at])
+                at++;
+            if (at == length && end - start == length)
+                return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
 /// A module that was imported with a query is compiled under its key, which is the path and the query. A stack names the
 /// file, and the source map is kept under it.
 static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *code, JSValue text)
@@ -1037,7 +1065,7 @@ static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *cod
     size_t query = 1;
     while (query < view.length && error_unit_at(&view, query) != '?')
         query++;
-    if (query == view.length)
+    if (query == view.length || error_query_makes_a_module(&view, query))
         return text;
     struct list_head *el;
     JSValue name = JS_AtomToString(ctx, code->filename);

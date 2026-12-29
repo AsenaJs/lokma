@@ -842,6 +842,15 @@ void lk_module_install(JSContext *ctx)
 {
 }
 
+void lk_node_vm_name_sources(JSContext *ctx)
+{
+    (void)ctx;
+}
+
+void lk_error_keep_tail_frames(void)
+{
+}
+
 void lk_module_let_go_of_old(JSContext *ctx)
 {
 }

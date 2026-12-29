@@ -59,6 +59,16 @@ BunString URL__getFileURLString(const BunString *path)
     return result;
 }
 
+JSAtom lk_lazy_made_name(JSContext *ctx, JSValueConst object, uint32_t *index)
+{
+    return JS_ATOM_NULL;
+}
+
+JSValueConst lk_process_properties(JSContext *ctx, JSValueConst object)
+{
+    return object;
+}
+
 LkValue lk_heap_snapshot(JSContext *realm, LkCallFrame *frame)
 {
     return js("'snapshot'");

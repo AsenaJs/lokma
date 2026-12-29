@@ -315,6 +315,13 @@ void lk_atomics_install(JSRuntime *runtime)
 {
 }
 
+static int tail_frames_kept;
+
+void lk_error_keep_tail_frames(void)
+{
+    tail_frames_kept++;
+}
+
 void lk_error_install(JSContext *ctx)
 {
     note("error;");
@@ -405,6 +412,11 @@ bool lk_script_is_running(JSRuntime *rt)
 void lk_module_install(JSContext *ctx)
 {
     note("module;");
+}
+
+void lk_node_vm_name_sources(JSContext *ctx)
+{
+    (void)ctx;
 }
 
 static bool clearing_fails;
@@ -1211,6 +1223,7 @@ static void console_is_an_object(void)
     CHECK(holds("console._stdout === 'the stdout' && console._stderr === undefined && console.write() === 'written'"));
     CHECK(holds("console.Console() && console.Console === console.Console && console[Symbol.asyncIterator].name === 'asyncIterator'"));
     CHECK(holds("console.log.name === 'log' && console.log.length === 0 && Reflect.ownKeys(console).slice(-2).every(key => typeof key === 'symbol')"));
+    CHECK(holds("console[Symbol('own')] = 1, (keys => keys.findIndex(key => typeof key === 'symbol') === keys.filter(key => typeof key === 'string').length)(Reflect.ownKeys(console))"));
 }
 
 static void custom_inspect_functions(void)
@@ -1863,6 +1876,19 @@ static void note_invalid(VmText entry)
     invalid += entry.length;
 }
 
+static void unowned_memory_is_external_until_a_collection(void)
+{
+    JSC__VM__runGC(rt, true);
+    size_t external = JSC__VM__extraMemorySize(rt), outside = lk_vm_heap_size(rt) - vm_used(rt);
+    JSC__VM__deprecatedReportExtraMemory(rt, 4096);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + 4096);
+    JSC__VM__reportExtraMemory(rt, 4096);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
+    JSC__VM__runGC(rt, true);
+    CHECK(JSC__VM__extraMemorySize(rt) == external);
+}
+
 static void options_come_from_the_environment(void)
 {
     static const char *const none[] = { "PATH=/bin", "BUN_JSC_useJIT=0", "BUN_JSC_useGC=false", "BUN_JSC_maxPerThreadStackUsage=1048576" };
@@ -1885,6 +1911,10 @@ static void options_come_from_the_environment(void)
     JSCInitialize(usual, countof(usual), note_invalid, false, false, false, false, false, false);
     CHECK(!vm_option_keeps_garbage && vm_option_stack_usage == 0);
     static const char *const sampling[] = { "BUN_JSC_useSamplingProfiler=1", "BUN_JSC_samplingProfilerPath=some/where", "BUN_JSC_sampleInterval=250" };
+    invalid = 0;
+    static const char *const framed[] = { "BUN_JSC_useTailCalls=1", "BUN_JSC_useTailCalls=0", "BUN_JSC_useTailCalls=no?" };
+    JSCInitialize(framed, countof(framed), note_invalid, false, false, false, false, false, false);
+    CHECK(tail_frames_kept == 1 && invalid == strlen(framed[2]));
     invalid = 0;
     JSCInitialize(sampling, countof(sampling), note_invalid, false, false, false, false, false, false);
     CHECK(!invalid && vm_option_samples && vm_option_sample_interval_us == 250 && !strcmp(vm_option_samples_directory, "some/where"));
@@ -1932,6 +1962,7 @@ static const LkTest tests[] = {
     { "the first request of the timer brings a full one", the_first_request_of_the_timer_brings_a_full_one },
     { "native memory counts", native_memory_counts },
     { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
+    { "memory that no object holds is external until a collection", unowned_memory_is_external_until_a_collection },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
     { "the translation of the JIT can be put off", the_translation_of_the_jit_can_be_put_off },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },

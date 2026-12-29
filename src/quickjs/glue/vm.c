@@ -73,6 +73,7 @@ LK_JS_CALL void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx);
 
 void JSC__VM__notifyNeedTermination(JSRuntime *rt);
 void lk_error_install(JSContext *ctx);
+void lk_error_keep_tail_frames(void);
 void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
@@ -81,6 +82,7 @@ bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
 
 void lk_module_install(JSContext *ctx);
+void lk_node_vm_name_sources(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
 void lk_module_let_go_of_old(JSContext *ctx);
 
@@ -292,6 +294,7 @@ typedef struct VmRuntime {
     size_t used_at_collection;
     size_t allowance;
     size_t extra;
+    size_t unowned;
     size_t threshold;
     JSValue kept_targets;
 } VmRuntime;
@@ -890,6 +893,7 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
     size_t room = js_room_after_collection(rt);
     vm->allowance = room > minimum ? room : minimum;
     vm->extra = 0;
+    vm->unowned = 0;
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
     JS_SetGCThreshold(rt, vm->threshold);
@@ -944,6 +948,17 @@ bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name)
     VmHolder *holder = vm_holder(ctx->rt, object);
     VmSlot *slot = holder ? vm_slot(holder, name) : NULL;
     return slot && slot->state == VM_SLOT_MADE;
+}
+
+JSAtom lk_lazy_made_name(JSContext *ctx, JSValueConst object, uint32_t *index)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    while (holder && *index < holder->count) {
+        VmSlot *slot = &holder->slots[(*index)++];
+        if (slot->state == VM_SLOT_MADE)
+            return slot->name;
+    }
+    return JS_ATOM_NULL;
 }
 
 bool lk_lazy_has_waiting(JSContext *ctx, JSValueConst object)
@@ -1122,6 +1137,15 @@ void JSC__VM__reportExtraMemory(JSRuntime *rt, size_t size)
     vm_report_extra(rt, size);
 }
 
+/// Native memory that no object holds. As in the stock Bun it is part of `process.memoryUsage().external` until the next
+/// collection of everything.
+void JSC__VM__deprecatedReportExtraMemory(JSRuntime *rt, size_t size)
+{
+    VmRuntime *vm = vm_current_cycle(rt);
+    vm->unowned = size > SIZE_MAX - vm->unowned ? SIZE_MAX : vm->unowned + size;
+    vm_report_extra(rt, size);
+}
+
 void JSC__VM__reportExtraMemoryAllocated(JSRuntime *rt, LkValue owner, size_t size)
 {
     vm_report_extra(rt, size);
@@ -1175,13 +1199,13 @@ static size_t vm_memory_of_instances(JSRuntime *rt)
 /// since the last collection.
 size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 {
-    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
+    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
 /// `heapSize` as Bun reports it to a program: it contains the external memory. Of the buffers `vm_used` has those that the engine's allocator holds.
 size_t lk_vm_heap_size(JSRuntime *rt)
 {
-    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
+    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)
@@ -2447,7 +2471,7 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useWasm`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
+/// `BUN_JSC_useGC`, `BUN_JSC_useTailCalls`, `BUN_JSC_useTemporal`, `BUN_JSC_useWasm`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
 /// `BUN_JSC_samplingProfilerPath` and `BUN_JSC_sampleInterval`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
@@ -2469,6 +2493,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
                 vm_option_keeps_garbage = !collects;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useTailCalls", &value)) {
+            bool uses;
+            if (!vm_parse_bool(value, &uses))
+                on_invalid((VmText){ entry, strlen(entry) });
+            else if (!uses)
+                lk_error_keep_tail_frames();
         } else if (vm_option_value(entry + 8, "useTemporal", &value)) {
             bool uses;
             if (vm_parse_bool(value, &uses))
@@ -2642,6 +2672,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_de
     }
     lk_error_install(ctx);
     lk_module_install(ctx);
+    lk_node_vm_name_sources(ctx);
     if (is_default) {
         vm_runtime(rt)->realm = ctx;
         Bun__setDefaultGlobalObject(ctx);
