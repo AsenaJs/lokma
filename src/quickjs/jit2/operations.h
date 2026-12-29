@@ -1786,7 +1786,7 @@ static void j2_construct(J2 *j)
     enum { MOST = 16 };
     const int first = J2_SLOT(J2_A), argc = J2_B, from = first - 2;
     const T2Met *met = j2_met(j);
-    J2Val temporaries[MOST];
+    J2Val temporaries[MOST + 1];
 
     if (j2_seen_behind(j, from) == J2_NEVER) {
         j2_leave_unseen(j);
