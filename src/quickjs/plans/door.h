@@ -391,3 +391,45 @@ static P_SMALL PTicket door_compute(PDesk *d, int op, PTicket a, PTicket b)
     d->known[t].slot = line->to;
     return t;
 }
+
+#include "evaluate.h"
+
+/// Runs a function on paper. NULL if it gets no plan for this call, and `why` says for what reason.
+static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, const char **why)
+{
+    JSRuntime *rt = ctx->rt;
+    PDesk *d = js_malloc_rt(rt, sizeof(PDesk));
+    PPlan *volatile plan = NULL;
+
+    *why = P_WHY("no memory");
+    if (!d)
+        return NULL;
+    d->ctx = ctx;
+    d->b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
+    d->argc = argc;
+    d->steps = d->known_count = d->slot_count = d->line_count = d->settled_count = d->held_count = d->passport_count = 0;
+    d->why = P_WHY("no memory");
+    memset(d->heads, 0xff, sizeof(d->heads));
+    memset(d->constants, 0xff, sizeof(d->constants));
+    if (!setjmp(d->out)) {
+        if (argc > P_MOST_SLOTS / 2)
+            door_refuse(d, P_WHY("very many arguments"));
+        for (int i = 0; i < argc + 2; i++) {
+            JSValue v = i == 0 ? function : unsafe_unconst(i == 1 ? this_obj : argv[i - 2]);
+            p_ticket(d, v, p_new_slot(d, v, i), false);
+        }
+        PTicket given = ev_run(d);
+        p_write(d, (PLine){ P_GIVE, 0, p_slot_of(d, given), 0, 0 });
+        plan = p_new_plan(rt, argc, d->slot_count, d->held, d->held_count, d->passports, d->passport_count, d->lines, d->line_count, d->settled, d->settled_count);
+    }
+    for (int i = 0; i < d->line_count; i++)
+        if (d->lines[i].op == P_COMPUTE)
+            JS_FreeValue(ctx, d->slots[d->lines[i].to]);
+    for (int i = 0; i < d->held_count; i++)
+        JS_FreeValue(ctx, d->held[i]);
+    for (int i = 0; i < d->passport_count; i++)
+        js_free_shape(rt, d->passports[i].shape);
+    *why = d->why;
+    js_free_rt(rt, d);
+    return plan;
+}

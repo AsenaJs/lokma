@@ -1,1 +1,1 @@
--Wno-c23-extensions
+-Wno-c23-extensions -DLOKMA_PLANS

@@ -9,17 +9,24 @@
 #define P_IS_ON 0
 #endif
 static int p_setting = P_IS_ON;
-/// After so many calls a function may have plans.
+/// A function is rehearsed after so many calls, and again after as many calls without an answer, until it has had P_MOST_TRIES rehearsals.
 static uint32_t p_calls_before = 60;
 static uint32_t p_probation = 4;
-enum { P_MOST_SENT_BACK = 8, P_EACH = 4096 };
+enum { P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8, P_EACH = 4096 };
 
 #ifdef P_COUNTS
 /// What happened, for the tests.
-static struct PCounts { uint64_t answers, misses, compared, differ, given_up; } p_counts;
+static struct PCounts { uint64_t rehearsals, plans, answers, misses, compared, differ, given_up; const char *why; } p_counts;
 #define P_COUNT_ONE(what) (p_counts.what++)
+#define P_SAY_WHY(text) (p_counts.why = (text))
 #else
 #define P_COUNT_ONE(what) ((void)0)
+#define P_SAY_WHY(text) ((void)0)
+#endif
+
+/// What a test does with a plan that was just made.
+#ifndef P_PLAN_MADE
+#define P_PLAN_MADE(ctx, function, this_obj, argc, argv, plan)
 #endif
 
 /// Whether the function and its plan have given the same. An object has to be the very same one, because nothing is born in a plan.
@@ -78,6 +85,44 @@ static P_SMALL JSValue p_run_beside(JSContext *ctx, JSPlans *plans, JSValue func
     return real;
 }
 
+/// Makes one more plan, if the function has been asked often enough without an answer. The call that it was made on is the first that it answers on probation.
+static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret)
+{
+    JSFunctionBytecode *b = function->u.func.function_bytecode;
+    JSPlans *plans = b->plans;
+    JSRuntime *rt = caller->rt;
+    JSValue self = JS_MKPTR(JS_TAG_OBJECT, function), answer;
+    const char *why;
+
+    P_COUNT_ONE(misses);
+    if (++b->plan_calls < p_calls_before || plans->count == P_MOST_PLANS)
+        return false;
+    b->plan_calls = 0;
+    if (plans->rehearsals++ == P_MOST_TRIES) {
+        p_give_up(rt, plans);
+        return false;
+    }
+    rt->plans->is_shut = true;
+    PPlan *plan = p_rehearse(caller, self, this_obj, argc, argv, &why);
+    rt->plans->is_shut = false;
+    P_COUNT_ONE(rehearsals);
+    P_SAY_WHY(why);
+    if (!plan)
+        return false;
+    P_COUNT_ONE(plans);
+    plan->next = plans->first;
+    plans->first = plan;
+    plans->count++;
+    plan->on_probation = p_probation;
+    P_PLAN_MADE(caller, function, this_obj, argc, argv, plan);
+    if (!p_probation || js_check_stack_overflow(rt, p_stack_of(plan)) || !p_replay(caller, plan, self, this_obj, argv, &answer))
+        return false;
+    plan->hits++;
+    plan->on_probation--;
+    *ret = p_run_beside(caller, plans, self, this_obj, argc, argv, answer, true);
+    return true;
+}
+
 /// A plan has given `answer`, and it is not known whether it can be trusted by now. False if the function gets no plans any more and has to run.
 static P_SMALL bool p_doubt(JSContext *caller, JSPlans *plans, PPlan *plan, bool has_moved, JSValue self, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *answer)
 {
@@ -121,8 +166,7 @@ static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueCon
         plan->hits++;
         return likely(before == plan->surroundings && !plan->on_probation && plan->hits % P_EACH) || p_doubt(caller, plans, plan, before != plan->surroundings, self, this_obj, argc, argv, ret);
     }
-    P_COUNT_ONE(misses);
-    return false;
+    return p_try(caller, function, this_obj, argc, argv, ret);
 }
 
 /// Whether a call has to ask p_answer().
