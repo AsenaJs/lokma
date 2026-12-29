@@ -6354,7 +6354,7 @@ void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, 
             if (entry->key != atom)
                 continue;
             has_entry = true;
-            if (entry->is_source && entry->status == MODULE_READY)
+            if (entry->is_source && entry->has_source)
                 continue;
             count = module_list_twin(gone, count, entry);
             if (keeps_module || module_evict_or_wait(ctx, state, entry, waiting, keeps_required))
@@ -6872,7 +6872,7 @@ static bool module_entry_imports_exports_of(const ModuleEntry *entry, JSAtom key
         return false;
     for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
         const ModuleEntry *dependency = entry->dependencies[i];
-        if (dependency && dependency->key == key && !(dependency->is_source && dependency->status == MODULE_READY))
+        if (dependency && dependency->key == key && !(dependency->is_source && dependency->has_source))
             return true;
     }
     return false;
@@ -6933,7 +6933,7 @@ void lk_module_evict_importers(JSContext *ctx, JSValueConst key, bool keeps_modu
             if (entry->key != gone.atoms[i])
                 continue;
             has_entry = true;
-            if (!(entry->is_source && entry->status == MODULE_READY))
+            if (!(entry->is_source && entry->has_source))
                 module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);
         }
         if (!has_entry) {
