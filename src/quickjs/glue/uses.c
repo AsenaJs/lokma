@@ -120,6 +120,7 @@ struct UsesFrame {
     UsesValue **captured;
     uint32_t index;
     bool is_open;
+    UsesFrame *next_to_open;
     bool reads_all_arguments;
 };
 
@@ -140,6 +141,9 @@ typedef struct UsesReader {
     uint32_t frame_count;
     uint32_t frame_size;
     bool is_changed;
+    bool opens_frames;
+    bool is_incomplete;
+    UsesFrame *frames_to_open;
     bool uses_any_module;
     bool imports_any_module;
     const char *lost;
@@ -376,8 +380,17 @@ static void uses_open(UsesReader *reader, UsesFrame *frame)
         return;
     frame->is_open = true;
     reader->is_changed = true;
-    for (int i = 0; i < frame->code->arg_count; i++)
-        uses_assign(reader, &frame->locals[i], uses_other());
+    frame->next_to_open = reader->frames_to_open;
+    reader->frames_to_open = frame;
+    if (reader->opens_frames)
+        return;
+    reader->opens_frames = true;
+    while ((frame = reader->frames_to_open)) {
+        reader->frames_to_open = frame->next_to_open;
+        for (int i = 0; i < frame->code->arg_count; i++)
+            uses_assign(reader, &frame->locals[i], uses_other());
+    }
+    reader->opens_frames = false;
 }
 
 /// Somebody may add members to the object that the reader does not see.
@@ -610,22 +623,21 @@ static bool uses_is_main_module(const UsesReader *reader, uint32_t path)
 /// `require.cache` or `module.children` is one.
 static bool uses_hands_out_modules(const UsesReader *reader, uint32_t path)
 {
-    if (path < USES_FIRST_NAMED)
-        return false;
-    if (uses_is_main_module(reader, path))
-        return true;
-    uint32_t holder = reader->paths[path].parent;
-    if (holder >= USES_FIRST_NAMED && (uses_atom_is(reader->ctx, reader->paths[holder].name, "cache") || uses_atom_is(reader->ctx, reader->paths[holder].name, "children"))
-        && uses_hands_out_modules(reader, holder))
-        return true;
-    JSAtom name = reader->paths[path].name;
-    if (!uses_atom_is(reader->ctx, name, "constructor") && !uses_atom_is(reader->ctx, name, "parent") && !uses_atom_is(reader->ctx, name, "main")
-        && !uses_atom_is(reader->ctx, name, "children") && !uses_atom_is(reader->ctx, name, "cache"))
-        return false;
-    for (uint32_t above = reader->paths[path].parent; above != USES_ROOT; above = reader->paths[above].parent)
-        if (above == USES_MODULE || uses_is_require(reader, above) || uses_is_main_module(reader, above))
+    for (;;) {
+        if (path < USES_FIRST_NAMED)
+            return false;
+        if (uses_is_main_module(reader, path))
             return true;
-    return false;
+        JSAtom name = reader->paths[path].name;
+        if (uses_atom_is(reader->ctx, name, "constructor") || uses_atom_is(reader->ctx, name, "parent") || uses_atom_is(reader->ctx, name, "main")
+            || uses_atom_is(reader->ctx, name, "children") || uses_atom_is(reader->ctx, name, "cache"))
+            for (uint32_t above = reader->paths[path].parent; above != USES_ROOT; above = reader->paths[above].parent)
+                if (above == USES_MODULE || uses_is_require(reader, above) || uses_is_main_module(reader, above))
+                    return true;
+        path = reader->paths[path].parent;
+        if (path < USES_FIRST_NAMED || (!uses_atom_is(reader->ctx, reader->paths[path].name, "cache") && !uses_atom_is(reader->ctx, reader->paths[path].name, "children")))
+            return false;
+    }
 }
 
 /// A function that loads modules is called with `argument`, or handed on.
@@ -1530,17 +1542,31 @@ static void uses_report_atom(UsesReader *reader, JSAtom atom, LkUseKind kind, Us
     JS_FreeCString(reader->ctx, name);
 }
 
-static void uses_write_path(UsesReader *reader, uint32_t path, DynBuf *text)
+static bool uses_write_path(UsesReader *reader, uint32_t path, DynBuf *text)
 {
-    const UsesPath *found = &reader->paths[path];
-    if (path != USES_ROOT && found->parent != USES_ROOT) {
-        uses_write_path(reader, found->parent, text);
-        dbuf_putc(text, '.');
+    uint32_t *chain = NULL;
+    int count = 0, size = 0;
+    for (;;) {
+        if (js_resize_array(reader->ctx, (void **)&chain, sizeof(*chain), &size, count + 1)) {
+            js_free(reader->ctx, chain);
+            reader->is_incomplete = true;
+            return false;
+        }
+        chain[count++] = path;
+        if (path == USES_ROOT || reader->paths[path].parent == USES_ROOT)
+            break;
+        path = reader->paths[path].parent;
     }
-    const char *name = JS_AtomToCString(reader->ctx, found->name);
-    if (name)
-        dbuf_putstr(text, name);
-    JS_FreeCString(reader->ctx, name);
+    while (count--) {
+        const char *name = JS_AtomToCString(reader->ctx, reader->paths[chain[count]].name);
+        if (name)
+            dbuf_putstr(text, name);
+        JS_FreeCString(reader->ctx, name);
+        if (count)
+            dbuf_putc(text, '.');
+    }
+    js_free(reader->ctx, chain);
+    return true;
 }
 
 /// A template string has its parts in an array, and the raw ones in another beside it.
@@ -1649,7 +1675,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             continue;
         DynBuf text;
         js_dbuf_init(reader->ctx, &text);
-        uses_write_path(reader, i, &text);
+        if (!uses_write_path(reader, i, &text))
+            continue;
         const char *path = text.size ? (const char *)text.buf : "";
         if (reader->paths[i].is_read)
             uses_report_at(reader, reader->paths[i].read_at, LK_USE_PATH, path, text.size, use, opaque);
@@ -1676,7 +1703,8 @@ static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
             continue;
         DynBuf text;
         js_dbuf_init(reader->ctx, &text);
-        uses_write_path(reader, options->path, &text);
+        if (!uses_write_path(reader, options->path, &text))
+            continue;
         uses_report_at(reader, options->at, LK_USE_UNREAD_OPTIONS, (const char *)text.buf, text.size, use, opaque);
         dbuf_free(&text);
     }
@@ -1827,7 +1855,7 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
     if (is_module)
         js_free_module_def(ctx, definition);
     JS_FreeValue(ctx, read);
-    return true;
+    return !reader.is_incomplete;
 }
 
 bool lk_uses_of_compiled(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)

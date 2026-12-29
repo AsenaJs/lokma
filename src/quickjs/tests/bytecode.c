@@ -86,7 +86,27 @@ static void a_native_function_still_looks_native(void)
     CHECK(holds("String(new Proxy(class A {}, {})).includes('[native code]')"));
 }
 
+static void a_property_without_a_name_is_refused(void)
+{
+    JSValue object = lk_decode(js("({ null: 1 })"));
+    size_t size;
+    uint8_t *bytes = JS_WriteObject(ctx, &size, object, 0);
+    CHECK(bytes != NULL);
+    size_t at = 0;
+    while (at + 2 < size && !(bytes[at] == BC_TAG_OBJECT && bytes[at + 1] == 1 && bytes[at + 2] == JS_ATOM_null << 1))
+        at++;
+    CHECK(at + 2 < size);
+    if (at + 2 >= size)
+        return;
+    bytes[at + 2] = 0;
+    memset(bytes + 1, 0xff, 4);
+    CHECK(JS_IsException(JS_ReadObject(ctx, bytes, size, 0)));
+    CHECK(threw("SyntaxError"));
+    js_free(ctx, bytes);
+}
+
 RUN_TESTS({ "a stripped class does not look native", a_stripped_class_does_not_look_native },
     { "source that is there is printed", source_that_is_there_is_printed },
     { "a builtin looks native in every mode", a_builtin_looks_native_in_every_mode },
-    { "a native function still looks native", a_native_function_still_looks_native })
+    { "a native function still looks native", a_native_function_still_looks_native },
+    { "a property without a name is refused", a_property_without_a_name_is_refused })
