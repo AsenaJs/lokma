@@ -1,5 +1,5 @@
 /// For tests: walks all ways through the code and asks whether each value lies where the operation that reads it looks for it. It knows nothing of how the
-/// places were chosen, only what each operation writes and what a call destroys.
+/// places were chosen, only what each operation writes, what a call destroys, and that the registers which a call on a rare way keeps are written again behind its results.
 #ifdef B2_VERIFIES
 typedef struct B2Check {
     B2 *b;
@@ -75,7 +75,9 @@ static void b2_follow_block(B2Check *c, uint32_t k, uint32_t *held)
             if (b->place[i] >= 0)
                 b2_look_for(c, held, i, i, "a phi");
         } else if (b2_gives(op->op) && b->place[i] >= 0) {
-            held[b->place[i]] = i;
+            const uint32_t call = op->op == B2_RESULT2 ? i - 1 : i;
+            const bool is_written_over = b->ops[call].op == B2_CALL && b->place[i] < B2_SPILL && b->saves[call] >> b->place[i] & 1;
+            held[b->place[i]] = is_written_over ? 0 : i;
         }
         if (b2_can_exit(op))
             for (uint32_t n = 0; n < b->exits[op->d].count; n++)

@@ -293,8 +293,10 @@ static bool b2_allocate(B2 *b)
                     r = k;
                 }
             }
-            if (r >= 0)
+            if (r >= 0) {
                 b->place[holder[r]] = B2_SPILL + b->spills++;
+                b->saves[op->op == B2_RESULT2 ? i - 1 : i] &= ~(1u << r);
+            }
         }
         if (r < 0) {
             b->place[i] = B2_SPILL + b->spills++;

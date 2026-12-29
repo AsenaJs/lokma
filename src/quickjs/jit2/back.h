@@ -152,6 +152,7 @@ typedef struct B2 {
     uint32_t *end;
     float *weight;
     int16_t *place;
+    /// For a call on a rare way the registers that it keeps: they are written again behind it, so none of them may be the place of its results.
     uint32_t *saves;
     uint32_t spills;
     uint32_t used;
