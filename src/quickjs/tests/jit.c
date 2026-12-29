@@ -1104,7 +1104,13 @@ static void second_after(uint32_t runs)
 }
 
 /// What is said here of listings, and when a function gets one, holds for the first JIT alone. The second compiler asks for each listing once more, with notes in it.
-static void second_compiler_is_on(bool is_on) { j2_is_on = is_on && J2_IS_ON; }
+static void second_compiler_is_on(bool is_on)
+{
+    static bool was_on;
+    if (!is_on)
+        was_on = j2_is_on;
+    j2_is_on = is_on && was_on;
+}
 
 /// What stands in place of a call belongs to another function, and everybody who asks is told so. The listing goes with its function.
 static void a_function_stands_in_place_of_its_call(void)
@@ -1543,6 +1549,7 @@ static bool are_same_operations(const char *seen, const char *wanted, bool but_f
 
 static void functions_become(bool with_notes)
 {
+    const bool was_on = j2_is_on;
     j2_is_on = with_notes;
     translate_after(NEVER);
     for (size_t i = 0; i < countof(becomes); i++) {
@@ -1562,7 +1569,7 @@ static void functions_become(bool with_notes)
         JS_FreeValue(ctx, function);
     }
     translate_after(1);
-    j2_is_on = J2_IS_ON;
+    j2_is_on = was_on;
 }
 
 /// Notes stand between the operations and change none of them, but for a `move`.
