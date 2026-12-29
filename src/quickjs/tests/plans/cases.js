@@ -1,10 +1,8 @@
-/**
- * What a plan has to ask, as programs: each warms a function up, changes one thing and says what comes. The same has to come with plans and without.
- * The letters are the rows of the list that these programs were written from. The first half has the form in which each mistake was seen first. In `bare` the function
- * makes no object, so that it gets a plan already from an evaluator that only reads. They run first, because some of the others leave `Array.prototype` with a hole.
- *
- * `../plans.c` gives `print`, `script` (runs a text as a script of its own), `realm` (the global object of another realm) and `answers` (how often a plan has answered).
- */
+/// What a plan has to ask, as programs: each warms a function up, changes one thing and says what comes. The same has to come with plans and without.
+/// The letters are the rows of the list that these programs were written from. The first half has the form in which each mistake was seen first. In `bare` the function
+/// makes no object, so that it gets a plan already from an evaluator that only reads. They run first, because some of the others leave `Array.prototype` with a hole.
+///
+/// `../plans.c` gives `print`, `script` (runs a text as a script of its own), `realm` (the global object of another realm) and `answers` (how often a plan has answered).
 const ROUNDS = 12;
 const hot = (f, ...args) => {
     for (let i = 0; i < ROUNDS; i++) f(...args);
@@ -22,6 +20,20 @@ const vm = {
     runInNewContext: text => realm().eval(text),
     runInThisContext: script,
 };
+
+/// What comes, how often the setter was called, and with what at last. The setter fills no list, because that would call it again.
+const with_setter_for_zero = f => {
+    let count = 0, last, r;
+    Object.defineProperty(Array.prototype, 0, { set(v) { count++; last = v; }, get() { return "g"; }, configurable: true });
+    try {
+        r = said(f);
+    } finally {
+        delete Array.prototype[0];
+    }
+    return { r, count, last };
+};
+/// JSON has no word for these.
+const exact = (k, v) => (typeof v === "bigint" ? v + "n" : v === undefined ? "undefined" : Object.is(v, -0) ? "-0" : typeof v === "number" && !Number.isFinite(v) ? String(v) : v);
 
 const cases = {
     B1_same_value_zero() {
@@ -208,20 +220,12 @@ const cases = {
     C12_setter_in_array_prototype() {
         function f(x) { const l = []; l[0] = x; return { l, n: l.length }; }
         hot(f, 1);
-        const got = [];
-        Object.defineProperty(Array.prototype, 0, { set(v) { got.push(v); }, get() { return "g"; }, configurable: true });
-        const r = f(7), n = r.n, own = Object.hasOwn(r.l, 0), count = got.length;
-        delete Array.prototype[0];
-        return [n, own, count];
+        return with_setter_for_zero(() => { const r = f(7); return [r.n, Object.hasOwn(r.l, 0)]; });
     },
     C12_push_meets_setter() {
         function f(x) { const l = []; l.push(x); return { l }; }
         hot(f, 1);
-        const got = [];
-        Object.defineProperty(Array.prototype, 0, { set(v) { got.push(v); }, get() { return "g"; }, configurable: true });
-        const r = f(7), own = Object.hasOwn(r.l, 0), count = got.length;
-        delete Array.prototype[0];
-        return [own, count];
+        return with_setter_for_zero(() => [Object.hasOwn(f(7).l, 0)]);
     },
     C12_end_of_a_subclass_list() {
         class L extends Array {}
@@ -502,12 +506,6 @@ const cases = {
         hot(f, 1);
         return [f(1), f(5)];
     },
-    plant() {
-        const wrong = process.env.PLANT && process.env.LOKMA_REHEARSE === "2";
-        function f(x) { return { x }; }
-        hot(f, 1);
-        return wrong ? "planted" : f(1);
-    },
 };
 
 const bare = {
@@ -515,6 +513,34 @@ const bare = {
         function f(x) { switch (x) { case 0: let a = 1; return a; default: return a; } }
         hot(f, 0);
         return [f(0), said(() => f(1))];
+    },
+    B2_global_that_is_not_there_yet() {
+        vm.runInThisContext("function peek() { return _late; } function pass() { _late; return 1; } function kind(o) { return o._late2 === undefined ? 1 : 2; }");
+        globalThis._early = [];
+        globalThis._ask = () => { for (let i = 0; i < ROUNDS; i++) globalThis._early.push(said(peek), said(pass)); return 5; };
+        vm.runInThisContext("let _late = _ask();");
+        hot(peek);
+        hot(pass);
+        return [new Set(globalThis._early).size, globalThis._early[0], globalThis._early.at(-1), peek(), pass()];
+    },
+    B5_very_many_texts() {
+        function many() { let s = ""; for (let i = 0; i < 2500; i++) s += "a"; return s.length; }
+        function few() { let s = ""; for (let i = 0; i < 3; i++) s += "a"; return s.length; }
+        hot(many);
+        hot(few);
+        return [many(), few()];
+    },
+    C12_list_as_prototype() {
+        const above = [], o = Object.create(above);
+        function f(o) { return o[0]; }
+        hot(f, o);
+        const before = f(o);
+        above[0] = "first";
+        const between = f(o);
+        above[0] = "second";
+        const again = f(o);
+        above.length = 0;
+        return [before, between, again, f(o)];
     },
     B3_truth() {
         function f(o) { return o.v ? "yes" : "no"; }
@@ -704,7 +730,7 @@ const run = (name, f, isBare) => {
     const before = answers();
     let text;
     try {
-        text = JSON.stringify(f());
+        text = JSON.stringify(f(), exact);
     } catch (e) {
         text = "threw " + e;
     }
