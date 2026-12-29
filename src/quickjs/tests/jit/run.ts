@@ -14,6 +14,8 @@ const INTERPRETER = "0";
 const TRANSLATED = ["1", "2", "7"];
 /** Everything at once: the first JIT after one call, functions into their callers after two runs, the second compiler after two more. */
 const SECOND = "1 2 2";
+/** The first JIT alone, also where the second compiler is on by itself. */
+const FIRST_ALONE = "1 2 0";
 const DEFAULT = undefined;
 const isOnBySwitch = jitIsOnBySwitch({ darwin: process.platform === "darwin" });
 /** What a system does where the JIT is on by itself. */
@@ -76,7 +78,7 @@ function difference(expected: string, seen: string): string {
 }
 
 async function randomPrograms(from: number, count: number, script = "random.js") {
-  const settings = [...TRANSLATED, SECOND];
+  const settings = [...TRANSLATED, FIRST_ALONE, SECOND];
   const groups = Array.from({ length: Math.ceil(count / GROUP) }, (_, i) => from + i * GROUP);
   const wrong = await Promise.all(
     groups.map(async start => {
@@ -131,7 +133,7 @@ const count = Number(programs);
 const fresh = first === undefined ? Math.floor(Date.now() / 1000) % 1_000_000_000 : Number(first);
 await Promise.all([
   hasSwitches(),
-  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", USUAL, SECOND].map(setting => says(script, setting))),
+  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", USUAL, FIRST_ALONE, SECOND].map(setting => says(script, setting))),
   ...[1, 2, 3, 4, fresh].map(names),
   randomPrograms(0, count),
   randomPrograms(fresh, count),
