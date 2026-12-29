@@ -968,7 +968,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
     JSRuntime *rt = base->b->realm->rt;
 
 #define J2_VALUE_AT(place) ((place) < B2_SPILL ? registers[place] : *(uint64_t *)(frame + code->spill_at - 8 * ((place) - B2_SPILL)))
-    registers[RSP] = 0;
+    registers[B2_GOES_ON] = 0;
     if (exit->place && !code->places[exit->place - 1].shape && !code->places[exit->place - 1].function && !code->is_dead) {
         J2Place *place = &code->places[exit->place - 1];
         JSContext *ctx = base->b->realm;
@@ -980,7 +980,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
             place->shape = (JSShape *)born;
         }
         if (place->kind == J2_OBJECT ? place->shape != NULL : j2_fill(rt, place, p)) {
-            registers[RSP] = (uintptr_t)code->entry + exit->behind;
+            registers[B2_GOES_ON] = (uintptr_t)code->entry + exit->behind;
             return (B2Pair){ 0 };
         }
     }
