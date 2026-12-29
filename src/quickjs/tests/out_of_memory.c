@@ -206,7 +206,8 @@ static JSValue careless(JSContext *c, JSValueConst self, int argc, JSValueConst 
     return JS_NewInt32(c, block ? n : n + 1);
 }
 
-/// For a program whose name ends with `late`: from here on allocations count and fail, what comes before has all the memory it wants.
+/// For a program whose name ends with `late`: from here on allocations count and fail, what comes before has all the memory it wants. A program
+/// that has run before has its modules and does not come here again, so everything counts then.
 static JSValue late(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
     faults.is_early = false;
@@ -444,7 +445,7 @@ static bool try_case(int index, Way way, int number)
     } else if (!birth) {
         faults.fails_at = number;
         faults.rest = way == COLD_REST || way == WARM_REST;
-        faults.is_early = begins_late(program);
+        faults.is_early = begins_late(program) && !warm;
         faults.on = true;
     }
     stage(1);
