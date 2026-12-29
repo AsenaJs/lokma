@@ -1957,6 +1957,8 @@ static bool uses_step(UsesWalk *walk, int position)
             uses_open(reader, frame);
             for (int i = 0; i < frame->code->arg_count + frame->code->var_count; i++)
                 uses_assign(reader, &frame->locals[i], uses_other());
+            for (int i = 0; i < frame->code->closure_var_count; i++)
+                uses_assign(reader, frame->captured[i], uses_other());
         }
         uses_take_arguments(walk, get_u16(at + 1), uses_other());
         uses_pop(walk);

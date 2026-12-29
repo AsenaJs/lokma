@@ -62,7 +62,7 @@ pub(crate) fn load_any(
 }
 
 /// The module for the file of data at the absolute path `specifier`, with or without a query behind it. None for a file of another
-/// kind and for one that cannot be read. `type` is what an import has in `with`, `loader` what it is forced to, and `?raw` or
+/// kind and where there is none. `type` is what an import has in `with`, `loader` what it is forced to, and `?raw` or
 /// `?url` counts where there is no `type`.
 fn load(
     global: &JSGlobalObject,
@@ -115,18 +115,27 @@ fn load(
                 .map(|value| of_value(value, Tag::ExportDefaultObject))
         }
         Loader::Binary => {
-            let bytes = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            let bytes = match read(global, path)? {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(error),
+            };
             JSUint8Array::from_bytes_copy(global, &bytes)
                 .map(|value| of_value(value, Tag::ExportDefaultOnly))
         }
         Loader::Text => {
-            let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            let text = match read(global, path)? {
+                Ok(text) => text,
+                Err(error) => return Some(error),
+            };
             bun_core::String::clone_utf8(without_mark(&text))
                 .into_js(global)
                 .map(|value| of_value(value, Tag::ExportDefaultOnly))
         }
         Loader::Json | Loader::Jsonc => {
-            let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            let text = match read(global, path)? {
+                Ok(text) => text,
+                Err(error) => return Some(error),
+            };
             let mut json = without_mark(&text).to_vec();
             if loader == Loader::Json || blank_comments(&mut json) {
                 return Some(ErrorableResolvedSource::ok(ResolvedSource {
@@ -140,13 +149,38 @@ fn load(
                 .map(|value| of_value(value, Tag::ExportsObject))
         }
         Loader::Toml | Loader::Yaml | Loader::Json5 | Loader::Xml => {
-            let text = bun_sys::File::read_from(bun_sys::Fd::cwd(), path).ok()?;
+            let text = match read(global, path)? {
+                Ok(text) => text,
+                Err(error) => return Some(error),
+            };
             parse(global, loader, path, without_mark(&text))?
                 .map(|value| of_value(value, Tag::ExportsObject))
         }
         _ => return None,
     };
     Some(made.unwrap_or_else(|error| ErrorableResolvedSource::err(global.take_error(error))))
+}
+
+/// What the file has. None if there is no file, and for one that cannot be read the error of the whole runtime.
+fn read(global: &JSGlobalObject, path: &[u8]) -> Option<Result<Vec<u8>, ErrorableResolvedSource>> {
+    let error = match bun_sys::File::read_from(bun_sys::Fd::cwd(), path) {
+        Ok(contents) => return Some(Ok(contents)),
+        Err(error) if matches!(error.get_errno(), bun_sys::E::ENOENT | bun_sys::E::ENOTDIR) => return None,
+        Err(error) => error,
+    };
+    let log = bun_ast::Log::init();
+    log.add_error_fmt(
+        None,
+        bun_ast::Loc::EMPTY,
+        format_args!(
+            "Could not read \"{}\": {}",
+            bstr::BStr::new(path),
+            bun_core::coreutils_error_map::Described(error.name()),
+        ),
+    );
+    let message = format_args!("{} cannot be read", bstr::BStr::new(path));
+    let thrown = log.to_js(global, message).unwrap_or_else(|error| global.take_error(error));
+    Some(Err(ErrorableResolvedSource::err(thrown)))
 }
 
 fn without_mark(text: &[u8]) -> &[u8] {
