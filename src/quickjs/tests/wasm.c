@@ -449,39 +449,38 @@ static void shared_while_asked(void)
     js("for (const name of ['asked', 'share', 'fresh', 'given', 'answers']) delete globalThis[name]; 0");
 }
 
-/// A handler that makes the memory larger while a loop runs in it: the loop goes on in the new block. It does so a few times and not inside of itself,
-/// because growing asks the handler too.
-static int grow_in_handler(JSContext *ctx, void *opaque)
+/// An imported function that makes the memory larger while a loop runs in it and calls it: the loop goes on in the larger memory. It does so a few times, at
+/// every five thousandth call.
+static JSValue grow_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    static bool is_inside;
-    if (is_inside || asked_to_stop % 10 == 9)
-        return 0;
-    is_inside = true;
+    static int calls;
+    if (calls++ % 5000 || asked_to_stop % 10 == 9)
+        return JS_UNDEFINED;
     JSValue result = JS_Eval(ctx, "m.grow(40)", 10, "", JS_EVAL_TYPE_GLOBAL);
     asked_to_stop += JS_VALUE_GET_TAG(result) == JS_TAG_INT;
     JS_FreeValue(ctx, result);
-    is_inside = false;
-    return 0;
+    return JS_UNDEFINED;
 }
 
-static void grown_in_the_handler(void)
+static void grown_by_an_import_under_a_loop(void)
 {
     helpers();
-    js("globalThis.x = make(mod(sec(1, vec([type([I], [I]), type([], [])])), sec(3, vec([[0], [0], [1]])), sec(4, vec([[FR, 0, 1]])), sec(5, vec([[0, 1]])),"
-       " sec(7, vec([[...str('loop'), 0, 0], [...str('calls'), 0, 1], [...str('m'), 2, 0]])), sec(9, vec([[0, 0x41, 0, 0x0b, ...vec([[2]])]])), sec(10, vec(["
-       " body(0x03, 0x40, 0x41, 0, 0x41, 0, 0x28, 2, 0, 0x41, 1, 0x6a, 0x36, 2, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x41, 0, 0x28, 2, 0),"
-       " body(0x03, 0x40, 0x10, 2, 0x41, 0, 0x11, 1, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x41, 0, 0x28, 2, 0),"
-       " body(0x41, 0, 0x41, 0, 0x28, 2, 0, 0x41, 1, 0x6a, 0x36, 2, 0)])))); globalThis.m = x.m; 0");
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "growNow", JS_NewCFunction(ctx, grow_now, "growNow", 0));
+    JS_FreeValue(ctx, global);
+    js("globalThis.x = make(mod(sec(1, vec([type([I], [I]), type([], [])])), sec(2, vec([[...str('h'), ...str('grow'), 0, 1]])), sec(3, vec([[0], [0], [1]])), sec(4, vec([[FR, 0, 1]])), sec(5, vec([[0, 1]])),"
+       " sec(7, vec([[...str('loop'), 0, 1], [...str('calls'), 0, 2], [...str('m'), 2, 0]])), sec(9, vec([[0, 0x41, 0, 0x0b, ...vec([[3]])]])), sec(10, vec(["
+       " body(0x03, 0x40, 0x10, 0, 0x41, 0, 0x41, 0, 0x28, 2, 0, 0x41, 1, 0x6a, 0x36, 2, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x41, 0, 0x28, 2, 0),"
+       " body(0x03, 0x40, 0x10, 0, 0x10, 3, 0x41, 0, 0x11, 1, 0, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x41, 0, 0x28, 2, 0),"
+       " body(0x41, 0, 0x41, 0, 0x28, 2, 0, 0x41, 1, 0x6a, 0x36, 2, 0)]))), { h: { grow: growNow } }); globalThis.m = x.m; 0");
     CHECK(!has_thrown(ctx));
     asked_to_stop = 0;
-    JS_SetInterruptHandler(rt, grow_in_handler, NULL);
     CHECK(holds("x.loop(100000) === 100000"));
     CHECK(asked_to_stop == 9);
     asked_to_stop = 10;
     CHECK(holds("x.calls(60000) === 220000"));
     CHECK(asked_to_stop == 19);
-    JS_SetInterruptHandler(rt, NULL, NULL);
-    js("delete globalThis.x; delete globalThis.m; 0");
+    js("delete globalThis.x; delete globalThis.m; delete globalThis.growNow; 0");
 }
 
 /// The host compiles bytes of a buffer in a realm in which a script has put a getter in the place of `WebAssembly`: nobody asks it.
@@ -1360,7 +1359,7 @@ RUN_TESTS({ "the interface", interface_lines },
 #ifndef FORCE_GC_AT_MALLOC
           { "vectors", vectors },
 #endif
-          { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "strings as constants", strings_as_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping }, { "costly modules", costly_modules }, { "jumps with values", jumps_with_values }, { "shared while asked", shared_while_asked }, { "grown in the handler", grown_in_the_handler }, { "getter for the name", getter_for_the_name },
+          { "random modules", random_modules }, { "nothing is remembered", nothing_is_remembered }, { "given constants", given_constants }, { "strings as constants", strings_as_constants }, { "blocks behind a jump", blocks_behind_a_jump }, { "compiled programs", compiled_programs }, { "stopping", stopping }, { "costly modules", costly_modules }, { "jumps with values", jumps_with_values }, { "shared while asked", shared_while_asked }, { "a memory grows by an imported function under a loop", grown_by_an_import_under_a_loop }, { "getter for the name", getter_for_the_name },
           { "endless iterations", endless_iterations },
           { "deep recursion", deep_recursion }, { "buffers", buffers }, { "growing under native code", growing_under_native_code }, { "whose buffer", whose_buffer }, { "nobody's buffer", nobodys_buffer }, { "bytes go with the last buffer", bytes_go_with_the_last_buffer }, { "a memory never moves", a_memory_never_moves },
           { "a stale address", a_stale_address }, { "growing costs what is touched", growing_costs_what_is_touched }, { "reused addresses are clear", reused_addresses_are_clear },

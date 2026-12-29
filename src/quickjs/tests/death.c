@@ -206,15 +206,15 @@ static void other_kinds_let_go_of_what_they_hold(void)
 {
     js("globalThis.kinds = i => { const big = { i }, o = { v: big, get a() { return big }, set a(v) { big.v = v } }; o.__defineGetter__('v', () => big); const p = Object.defineProperty({ held: o }, 'late', { get: () => o, configurable: true });"
        "Object.defineProperty(p, 'late', { value: [big, o] }); return { first: p, f: function () { return big }, g: function* () { yield big }, date: new Date(i), map: new Map([[big, o]]) } }; undefined");
-    int64_t left[3];
-    static const char *const turns[] = { "for (let i = 0; i < 500; i++) kinds(i)", "for (let i = 0; i < 005; i++) kinds(i)", "for (let i = 0; i < 500; i++) kinds(i)" };
-    for (int i = 0; i < 3; i++) {
+    int64_t left[4];
+    static const char *const turns[] = { "for (let i = 0; i < 500; i++) kinds(i)", "for (let i = 0; i < 500; i++) kinds(i)", "for (let i = 0; i < 005; i++) kinds(i)", "for (let i = 0; i < 500; i++) kinds(i)" };
+    for (int i = 0; i < 4; i++) {
         int64_t blocks = rt->malloc_state.malloc_count;
         js(turns[i]);
         collect();
         left[i] = rt->malloc_state.malloc_count - blocks;
     }
-    CHECK(left[1] == left[2]);
+    CHECK(left[2] == left[3]);
     js("delete globalThis.kinds");
 }
 
