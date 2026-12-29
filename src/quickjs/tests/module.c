@@ -4014,6 +4014,54 @@ static void looks_again_at_a_file_that_a_graph_has_loaded(void)
     CHECK(holds("log.join() === 'one,one,two'"));
 }
 
+static JSValue drop_the_jobs(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    lk_drop_jobs(JS_GetRuntime(context));
+    return JS_UNDEFINED;
+}
+
+/// A getter of a built-in that a `require()` fetches for an `import()` lets go of the jobs: of the one whose module is fetched, of those after it.
+static void a_getter_runs_the_jobs_of_waiting_imports(void)
+{
+    static const struct {
+        const char *getter, *expected;
+    } cases[] = {
+        { "drain()", "other,6,1,5,1" },
+        { "import('/app/more.js').then(() => log.push('then')); drain()", "other,more,then,6,1,5,1" },
+        { "import('/app/more.js'); drain(); import('/app/last.js')", "other,more,6,1,last,5,1" },
+        { "drain(); delete require.cache['/app/other.js']; drain()", "other,6,1,5,1" },
+        { "require('/app/nested.cjs'); drain()", "nested,other,6,1,5,1" },
+        { "import('/app/more.js'); drop()", "6,1" },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        reset();
+        require_from("/app/x.js");
+        JSValue global = JS_GetGlobalObject(ctx);
+        JS_SetPropertyStr(ctx, global, "drain", JS_NewCFunction(ctx, run_the_jobs, "drain", 0));
+        JS_SetPropertyStr(ctx, global, "drop", JS_NewCFunction(ctx, drop_the_jobs, "drop", 0));
+        JS_FreeValue(ctx, global);
+        char getter[512];
+        snprintf(getter, sizeof(getter), "globalThis.hits = 0; globalThis.builtin = require('node:lazy'); globalThis.original = Object.getOwnPropertyDescriptor(builtin, 'eager');"
+            "Object.defineProperty(builtin, 'eager', { configurable: true, enumerable: true, get() { if (!hits++) { %s } return 5 } })", cases[i].getter);
+        js(getter);
+        file("/app/plain.cjs", CJS, "module.exports = 6");
+        file("/app/nested.cjs", CJS, "log.push('nested'); import('./other.js')");
+        file("/app/other.js", ESM, "log.push('other'); export const n = 1");
+        file("/app/more.js", ESM, "log.push('more')");
+        file("/app/last.js", ESM, "log.push('last')");
+        file("/app/main.js", ESM, "const late = import('node:lazy'), other = import('./other.js'); log.push(require('/app/plain.cjs'), hits); log.push((await late).eager, (await other).n)");
+        load("/app/main.js");
+        char expected[128];
+        snprintf(expected, sizeof(expected), "log.join() === '%s'", cases[i].expected);
+        CHECK(holds(expected));
+        JSAtom key = JS_NewAtom(ctx, "/app/other.js");
+        const ModuleEntry *entry = module_entry_of_key(module_state(ctx), key);
+        CHECK(!strstr(getter, "delete require.cache") || !entry);
+        JS_FreeAtom(ctx, key);
+        js("Object.defineProperty(builtin, 'eager', original); builtin = original = undefined; delete globalThis.require");
+    }
+}
+
 static void asks_for_a_waiting_import_before_a_require_waits(void)
 {
     for (int with_plugins = 0; with_plugins < 2; with_plugins++) {
@@ -4240,6 +4288,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a late answer does not replace what is kept", a_late_answer_does_not_replace_what_is_kept },
     { "looks again at a file that a graph has loaded", looks_again_at_a_file_that_a_graph_has_loaded },
     TEST_MODULE_MORE_TESTS
+    { "a getter runs the jobs of waiting imports", a_getter_runs_the_jobs_of_waiting_imports },
     { "asks for a waiting import before a require waits", asks_for_a_waiting_import_before_a_require_waits },
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif
