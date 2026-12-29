@@ -350,7 +350,7 @@ static void b2_follow(B2Machine *m, uint32_t w)
         return;
     }
     if ((w & 0x1f000000) == 0x10000000) {
-        const int64_t distance = ((int64_t)(int32_t)(w << 8) >> 13 << 2) | (w >> 29 & 3);
+        const int64_t distance = ((int64_t)(int32_t)(w << 8) >> 13) * 4 + (w >> 29 & 3);
         if (wide) {
             b2_tell(w, "adrp x%d, #%lld", d, (long long)distance * 4096);
             m->x[d] = ((uintptr_t)m->pc & ~4095ull) + distance * 4096;
@@ -498,11 +498,11 @@ static __attribute__((noinline)) void b2_run_code(B2Machine *m, const uint8_t *e
                 m->pc += distance;
             }
         } else if ((w & 0xff000010) == 0x54000000) {
-            const int64_t distance = (int64_t)(int32_t)(w << 8) >> 13 << 2;
+            const int64_t distance = ((int64_t)(int32_t)(w << 8) >> 13) * 4;
             b2_tell(w, "b.%s #%lld", names[w & 15], (long long)distance);
             m->pc += b2_is_true(m, w & 15) ? distance : 4;
         } else if ((w & 0x7e000000) == 0x34000000) {
-            const int64_t distance = (int64_t)(int32_t)(w << 8) >> 13 << 2;
+            const int64_t distance = ((int64_t)(int32_t)(w << 8) >> 13) * 4;
             const uint64_t v = (w & 31) == 31 ? 0 : w >> 31 ? m->x[w & 31] : (uint32_t)m->x[w & 31];
             b2_tell(w, "%s %c%d, #%lld", w >> 24 & 1 ? "cbnz" : "cbz", w >> 31 ? 'x' : 'w', w & 31, (long long)distance);
             m->pc += (v == 0) != (w >> 24 & 1) ? distance : 4;
