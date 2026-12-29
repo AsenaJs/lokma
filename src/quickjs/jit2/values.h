@@ -247,6 +247,8 @@ static void j2_line(J2 *j, int what, int slot, int from, B2V v)
     b2_line(&j->b, what, slot | (from & 0xff) << 16, v);
 }
 
+/// What an exit does for the value of a place. One that is not in a register is in the frame or an argument: what was read from anywhere else (J2_HERE) is loaded before
+/// it gets a place, because an exit cannot read it again. Code that breaks this is not made.
 static void j2_lines_of(J2 *j, int slot, const J2Val *v)
 {
     bool counts = v->own >= J2_HEAP && v->own != J2_LENT && (v->tag == J2_ANYTHING || j2_is_ref(v->tag));
@@ -257,6 +259,8 @@ static void j2_lines_of(J2 *j, int slot, const J2Val *v)
     } else if (!j2_has_payload(v->tag)) {
         j2_line(j, J2_IS_NUMBER, slot, v->tag, b2_constant(&j->b, 0));
     } else if (!v->payload) {
+        assert(v->home == J2_IN_ARGS || j->b.failed);
+        j->b.failed |= v->home != J2_IN_ARGS;
         j2_line(j, J2_IS_ARGUMENT | more, slot, 0, b2_constant(&j->b, v->at));
     } else if (v->tag != J2_ANYTHING) {
         j2_line(j, J2_IS_PAYLOAD | more, slot, v->tag, v->payload);

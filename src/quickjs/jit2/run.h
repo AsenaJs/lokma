@@ -757,14 +757,19 @@ static const char *j2_say_frames(const JSStackFrame *sf)
 #endif
 
 #ifdef J2_TALLY
-/// For whoever looks for what is worth to be done in the code itself: how often each operation came here.
+/// For whoever looks for what is worth to be done in the code itself: how often each operation came here. For programs with one thread: workers count into the same
+/// numbers and lose some. When the table of exits is full, new ones are left out.
 static uint64_t j2_counts[T2O_COUNT], j2_counts_of_helpers[T2H_COUNT];
 static struct { char name[40]; uint32_t line, word; const char *op; uint64_t times; } j2_exits_at[4096];
 static void j2_count_exit(const char *name, uint32_t line, uint32_t word, const char *op)
 {
     uint32_t i = (line * 31 + word * 7919 + (uint8_t)name[0]) % 4096;
-    while (j2_exits_at[i].times && (j2_exits_at[i].line != line || j2_exits_at[i].word != word || strncmp(j2_exits_at[i].name, name, 39)))
+    int steps = 0;
+    while (j2_exits_at[i].times && (j2_exits_at[i].line != line || j2_exits_at[i].word != word || strncmp(j2_exits_at[i].name, name, 39))) {
+        if (++steps == 4096)
+            return;
         i = (i + 1) % 4096;
+    }
     if (!j2_exits_at[i].times++) {
         strncpy(j2_exits_at[i].name, name, 39);
         j2_exits_at[i].line = line, j2_exits_at[i].word = word, j2_exits_at[i].op = op;
@@ -963,7 +968,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
     JSRuntime *rt = base->b->realm->rt;
 
 #define J2_VALUE_AT(place) ((place) < B2_SPILL ? registers[place] : *(uint64_t *)(frame + code->spill_at - 8 * ((place) - B2_SPILL)))
-    registers[RSP] = 0;
+    registers[B2_GOES_ON] = 0;
     if (exit->place && !code->places[exit->place - 1].shape && !code->places[exit->place - 1].function && !code->is_dead) {
         J2Place *place = &code->places[exit->place - 1];
         JSContext *ctx = base->b->realm;
@@ -975,7 +980,7 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
             place->shape = (JSShape *)born;
         }
         if (place->kind == J2_OBJECT ? place->shape != NULL : j2_fill(rt, place, p)) {
-            registers[RSP] = (uintptr_t)code->entry + exit->behind;
+            registers[B2_GOES_ON] = (uintptr_t)code->entry + exit->behind;
             return (B2Pair){ 0 };
         }
     }
