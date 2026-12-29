@@ -7,6 +7,9 @@
 #define V8_NODE_ABI 147
 
 /// Exported under the C++ name of the interface, which an addon binds to.
+///
+/// A constructor and a destructor (`C1`, `C2`, `D1`, `D2` in the name) give back `this`. On macOS with arm64 C++ promises that to every caller, and clang goes on
+/// with the address that comes back. On the other systems nobody looks at it.
 #define V8_EXPORT __attribute__((used, retain, visibility("default")))
 
 /// Exports a method whose result is a class that C++ does not copy byte by byte, as `std::unique_ptr` and `v8::ScriptOrigin`. The caller has memory for it. On x64 the

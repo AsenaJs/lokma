@@ -446,6 +446,60 @@ static void shortens_the_interval_for_a_second_profiler(void)
     v8_close(isolate, mark);
 }
 
+#define GIVES_BACK(at, call) CHECK((void *)(call) == (void *)(at))
+
+/// All 24 constructors and destructors give back `this`. Only macOS with arm64 asks for it, so it is asked here, where every system can see it.
+static void constructors_give_back_what_they_made(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t opened = lk_scope_open(runtime);
+    size_t mark = v8_open(isolate);
+    V8Scope scope;
+    GIVES_BACK(&scope, _ZN2v811HandleScopeC1EPNS_7IsolateE(&scope, isolate));
+    GIVES_BACK(&scope, _ZN2v811HandleScopeD1Ev(&scope));
+    GIVES_BACK(&scope, _ZN2v811HandleScopeC2EPNS_7IsolateE(&scope, isolate));
+    GIVES_BACK(&scope, _ZN2v811HandleScopeD2Ev(&scope));
+    GIVES_BACK(&scope, _ZN2v824EscapableHandleScopeBaseC1EPNS_7IsolateE(&scope, isolate));
+    GIVES_BACK(&scope, _ZN2v811HandleScopeD1Ev(&scope));
+    GIVES_BACK(&scope, _ZN2v824EscapableHandleScopeBaseC2EPNS_7IsolateE(&scope, isolate));
+    GIVES_BACK(&scope, _ZN2v811HandleScopeD2Ev(&scope));
+    GIVES_BACK(&scope, _ZN2v820EscapableHandleScopeC1EPNS_7IsolateE(&scope, isolate));
+    GIVES_BACK(&scope, _ZN2v820EscapableHandleScopeD1Ev(&scope));
+    GIVES_BACK(&scope, _ZN2v820EscapableHandleScopeC2EPNS_7IsolateE(&scope, isolate));
+    GIVES_BACK(&scope, _ZN2v820EscapableHandleScopeD2Ev(&scope));
+    V8Scope empty = { 0 };
+    GIVES_BACK(&empty, _ZN2v811HandleScopeD1Ev(&empty));
+
+    V8Local value = v8_local(isolate, js_int32(12));
+    V8Characters characters;
+    GIVES_BACK(&characters, _ZN2v86String9Utf8ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(&characters, isolate, value));
+    GIVES_BACK(&characters, _ZN2v86String9Utf8ValueD1Ev(&characters));
+    GIVES_BACK(&characters, _ZN2v86String5ValueC1EPNS_7IsolateENS_5LocalINS_5ValueEEE(&characters, isolate, value));
+    GIVES_BACK(&characters, _ZN2v86String5ValueD1Ev(&characters));
+
+    V8Descriptor *descriptor;
+    GIVES_BACK(&descriptor, _ZN2v818PropertyDescriptorC1Ev(&descriptor));
+    GIVES_BACK(&descriptor, _ZN2v818PropertyDescriptorD1Ev(&descriptor));
+    GIVES_BACK(&descriptor, _ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEE(&descriptor, value));
+    _ZN2v818PropertyDescriptorD1Ev(&descriptor);
+    GIVES_BACK(&descriptor, _ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEEb(&descriptor, value, true));
+    _ZN2v818PropertyDescriptorD1Ev(&descriptor);
+    GIVES_BACK(&descriptor, _ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEES3_(&descriptor, value, value));
+    _ZN2v818PropertyDescriptorD1Ev(&descriptor);
+
+    V8TryCatch caught;
+    GIVES_BACK(&caught, _ZN2v88TryCatchC1EPNS_7IsolateE(&caught, isolate));
+    GIVES_BACK(&caught, _ZN2v88TryCatchD1Ev(&caught));
+    V8HeapStatistics heap;
+    GIVES_BACK(&heap, _ZN2v814HeapStatisticsC1Ev(&heap));
+    V8ObjectStatistics object;
+    GIVES_BACK(&object, _ZN2v820HeapObjectStatisticsC1Ev(&object));
+    V8Store store = { 0 };
+    GIVES_BACK(&store, _ZN2v812BackingStoreD1Ev(&store));
+    v8_close(isolate, mark);
+    lk_scope_close(runtime, opened);
+}
+
 static void count_deletion(void *data, size_t length, void *count)
 {
     ++*(int *)count;
@@ -759,6 +813,7 @@ RUN_TESTS(
     { "runs an interrupt from the event loop", runs_an_interrupt_from_the_event_loop },
     { "profiles a program", profiles_a_program },
     { "shortens the interval for a second profiler", shortens_the_interval_for_a_second_profiler },
+    { "constructors give back what they made", constructors_give_back_what_they_made },
     { "keeps the bytes of a detached store", keeps_the_bytes_of_a_detached_store },
     { "gives many slots back", gives_many_slots_back },
     { "runs the hooks at the end", runs_the_hooks_at_the_end })

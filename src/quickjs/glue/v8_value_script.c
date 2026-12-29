@@ -31,7 +31,7 @@ static void v8_try_forget(V8TryCatch *this)
 
 /// `v8::TryCatch::TryCatch(v8::Isolate*)`. An exception that is pending already is not one that it catches: it is set
 /// aside, and thrown again at the end unless another one was caught.
-V8_EXPORT void _ZN2v88TryCatchC1EPNS_7IsolateE(V8TryCatch *this, V8Isolate *isolate)
+V8_EXPORT V8TryCatch *_ZN2v88TryCatchC1EPNS_7IsolateE(V8TryCatch *this, V8Isolate *isolate)
 {
     *this = (V8TryCatch){ .isolate = isolate, .next = isolate->try_catch, .frame = isolate->frame };
     isolate->try_catch = this;
@@ -40,10 +40,11 @@ V8_EXPORT void _ZN2v88TryCatchC1EPNS_7IsolateE(V8TryCatch *this, V8Isolate *isol
         v8_cell_of_value(isolate, JS_GetException(isolate->env->ctx), &this->exception);
         this->holds_earlier = true;
     }
+    return this;
 }
 
 /// `v8::TryCatch::~TryCatch()`: drops what it caught, or throws it on.
-V8_EXPORT void _ZN2v88TryCatchD1Ev(V8TryCatch *this)
+V8_EXPORT V8TryCatch *_ZN2v88TryCatchD1Ev(V8TryCatch *this)
 {
     V8Isolate *isolate = this->isolate;
     if (!this->is_rethrown)
@@ -59,6 +60,7 @@ V8_EXPORT void _ZN2v88TryCatchD1Ev(V8TryCatch *this)
             v8_cell_release(isolate, earlier);
     }
     v8_try_forget(this);
+    return this;
 }
 
 /// `v8::TryCatch::HasCaught() const`.
@@ -387,9 +389,10 @@ typedef struct V8HeapStatistics {
 } V8HeapStatistics;
 
 /// `v8::HeapStatistics::HeapStatistics()`.
-V8_EXPORT void _ZN2v814HeapStatisticsC1Ev(V8HeapStatistics *this)
+V8_EXPORT V8HeapStatistics *_ZN2v814HeapStatisticsC1Ev(V8HeapStatistics *this)
 {
     *this = (V8HeapStatistics){ 0 };
+    return this;
 }
 
 /// `v8::Isolate::GetHeapStatistics(v8::HeapStatistics*)`. What the engine does not know stays 0.

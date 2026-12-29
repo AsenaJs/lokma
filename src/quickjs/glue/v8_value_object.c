@@ -430,35 +430,40 @@ static void v8_descriptor_new(V8Descriptor **this, V8Descriptor content)
 }
 
 /// `v8::PropertyDescriptor::PropertyDescriptor()`.
-V8_EXPORT void _ZN2v818PropertyDescriptorC1Ev(V8Descriptor **this)
+V8_EXPORT V8Descriptor **_ZN2v818PropertyDescriptorC1Ev(V8Descriptor **this)
 {
     v8_descriptor_new(this, (V8Descriptor){ 0 });
+    return this;
 }
 
 /// `v8::PropertyDescriptor::PropertyDescriptor(v8::Local<v8::Value>)`.
-V8_EXPORT void _ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEE(V8Descriptor **this, V8Local value)
+V8_EXPORT V8Descriptor **_ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEE(V8Descriptor **this, V8Local value)
 {
     v8_descriptor_new(this, (V8Descriptor){ .value = value, .flags = value ? JS_PROP_HAS_VALUE : 0 });
+    return this;
 }
 
 /// `v8::PropertyDescriptor::PropertyDescriptor(v8::Local<v8::Value>, bool)`.
-V8_EXPORT void _ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEEb(V8Descriptor **this, V8Local value, bool writable)
+V8_EXPORT V8Descriptor **_ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEEb(V8Descriptor **this, V8Local value, bool writable)
 {
     int flags = (value ? JS_PROP_HAS_VALUE : 0) | JS_PROP_HAS_WRITABLE | (writable ? JS_PROP_WRITABLE : 0);
     v8_descriptor_new(this, (V8Descriptor){ .value = value, .flags = flags });
+    return this;
 }
 
 /// `v8::PropertyDescriptor::PropertyDescriptor(v8::Local<v8::Value>, v8::Local<v8::Value>)`: a getter and a setter.
-V8_EXPORT void _ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEES3_(V8Descriptor **this, V8Local getter, V8Local setter)
+V8_EXPORT V8Descriptor **_ZN2v818PropertyDescriptorC1ENS_5LocalINS_5ValueEEES3_(V8Descriptor **this, V8Local getter, V8Local setter)
 {
     int flags = (getter ? JS_PROP_HAS_GET : 0) | (setter ? JS_PROP_HAS_SET : 0);
     v8_descriptor_new(this, (V8Descriptor){ .getter = getter, .setter = setter, .flags = flags });
+    return this;
 }
 
 /// `v8::PropertyDescriptor::~PropertyDescriptor()`.
-V8_EXPORT void _ZN2v818PropertyDescriptorD1Ev(V8Descriptor **this)
+V8_EXPORT V8Descriptor **_ZN2v818PropertyDescriptorD1Ev(V8Descriptor **this)
 {
     free(*this);
+    return this;
 }
 
 static void v8_descriptor_flag(V8Descriptor *descriptor, int has, int flag, bool value)
