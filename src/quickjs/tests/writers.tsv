@@ -34,6 +34,7 @@ layout	glue/lint_plugins.c	lint_plugins_make_lazy	1	tells
 layout	glue/misc.c	Bun__JSValue__setPrototypeDirect	1	tells
 layout	glue/module.c	module_leave_unread	1	tells
 layout	glue/module.c	module_namespace_read	1	tells
+layout	glue/node_module.c	node_module_leave_lazy	1	tells
 layout	glue/property.c	property_delete_keeping_slots	2	tells
 layout	glue/test_mock.c	test_mock_force	1	tells
 layout	glue/test_runner.c	jsFunctionDeleteOwnProperty	1	tells

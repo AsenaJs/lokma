@@ -1380,8 +1380,12 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
     ModuleEntry *entry = module_entry_of_namespace(state, namespace);
     JSModuleDef *holder;
     JSExportEntry *exported;
-    if (!entry || js_resolve_export(ctx, &holder, &exported, entry->definition, name) != JS_RESOLVE_RES_FOUND
-        || exported->export_type != JS_EXPORT_TYPE_LOCAL)
+    if (!entry)
+        return 0;
+    JSResolveResultEnum resolved = js_resolve_export(ctx, &holder, &exported, entry->definition, name);
+    if (resolved == JS_RESOLVE_RES_EXCEPTION)
+        return module_leave_unread(ctx, namespace, name);
+    if (resolved != JS_RESOLVE_RES_FOUND || exported->export_type != JS_EXPORT_TYPE_LOCAL)
         return 0;
     ModuleEntry *source = module_entry_of_definition(state, holder);
     int index = exported - holder->export_entries;
@@ -1407,8 +1411,10 @@ static int module_fill_named(JSContext *ctx, ModuleEntry *entry, JSAtom name)
     JSExportEntry *exported;
     if (name == JS_ATOM__star_)
         return 0;
-    if (js_resolve_export(ctx, &holder, &exported, entry->definition, name) != JS_RESOLVE_RES_FOUND
-        || !holder->read_export || exported->export_type != JS_EXPORT_TYPE_LOCAL)
+    JSResolveResultEnum resolved = js_resolve_export(ctx, &holder, &exported, entry->definition, name);
+    if (resolved == JS_RESOLVE_RES_EXCEPTION)
+        return -1;
+    if (resolved != JS_RESOLVE_RES_FOUND || !holder->read_export || exported->export_type != JS_EXPORT_TYPE_LOCAL)
         return 0;
     ModuleEntry *source = module_entry_of_definition(module_state(ctx), holder);
     return source ? module_read_export(ctx, source, exported - holder->export_entries) : 0;

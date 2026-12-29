@@ -402,11 +402,30 @@ static JSValue node_module_make(JSContext *ctx, JSAtom atom)
     return value;
 }
 
+static int node_module_materialize(JSContext *ctx, JSValueConst object, JSAtom atom);
+
+/// Makes the property one that is made again at the next read, because this one failed. Returns -1.
+static int node_module_leave_lazy(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    JSObject *target = JS_VALUE_GET_OBJ(object);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, target, atom);
+    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || js_shape_prepare_update(ctx, target, &shape) < 0)
+        return -1;
+    property = &target->prop[shape - get_shape_prop(target->shape)];
+    JS_FreeValue(ctx, property->u.value);
+    shape->flags |= JS_PROP_AUTOINIT;
+    target->shape->has_other_kinds = 1;
+    property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
+    property->u.init.opaque = (void *)node_module_materialize;
+    return -1;
+}
+
 static int node_module_materialize(JSContext *ctx, JSValueConst object, JSAtom atom)
 {
     JSValue value = node_module_make(ctx, atom);
     if (JS_IsException(value))
-        return -1;
+        return node_module_leave_lazy(ctx, object, atom);
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), atom);
     if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL) {

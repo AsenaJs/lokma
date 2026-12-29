@@ -29,6 +29,7 @@ lint_plugins.c	lint_plugins_materialize_required	trusts	1	asked before whether i
 module.c	module_holds	trusts	1	whether it is there
 module.c	module_leave_unread	leaves	1
 module.c	module_namespace_read	trusts	1	a namespace, whose export is tied to its variable here
+node_module.c	node_module_leave_lazy	leaves	1
 napi.c	napi_hidden_get	trusts	1	a private name
 napi.c	napi_hidden_set	trusts	1	a private name
 native_modules.c	native_modules_describe_array	trusts	1	the length of a list
