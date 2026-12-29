@@ -1,5 +1,7 @@
 #include "harness.h"
 #include "../glue/error.c"
+
+size_t Bun__stringSyntheticAllocationLimit = UINT32_MAX;
 #include "../glue/node_vm.c"
 #include "../glue/language.c"
 
