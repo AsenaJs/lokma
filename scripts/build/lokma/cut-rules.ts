@@ -231,6 +231,7 @@ export const silentFunctions = new Set([
   "lk_collation_use",
   "lk_crypto_use",
   "lk_file_class_use",
+  "lk_node_vm_name_sources",
   "lk_parser_use",
   "lk_profiler_use",
   "lk_stream_of_errors_use",

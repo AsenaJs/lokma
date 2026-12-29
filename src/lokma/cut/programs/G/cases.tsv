@@ -17,3 +17,5 @@ wasm-source-without-its-name	g15.mjs	-	78	same	P1
 wasm-source-and-path	g16.mjs	-	78	same	P1
 wasm-source-from-disk	g17.mjs	g17-driver.js	78	same	-
 wasm-source-in-a-url	g18.mjs	-	78	same	P2
+bun-by-a-made-name	g19.mjs	-	-	error	P1
+commonjs-getter-from-disk	g20.mjs	g20-driver.js	-	error	P1

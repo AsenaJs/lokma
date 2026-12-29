@@ -1294,11 +1294,12 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
         }
         JSValue exported = observer ? observer->exported(ctx, value, name) : JS_GetProperty(ctx, value, name);
         if (JS_IsException(exported)) {
+            bool waits = JS_HasException(ctx) && lk_is_about_a_missing_part(ctx, ctx->rt->current_exception);
             if (!module_swallow(ctx)) {
                 succeeded = false;
                 continue;
             }
-            exported = JS_UNDEFINED;
+            exported = waits ? JS_UNINITIALIZED : JS_UNDEFINED;
         }
         succeeded = module_exports_add(ctx, exports, name, exported);
     }

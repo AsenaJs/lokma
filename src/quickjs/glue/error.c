@@ -1,5 +1,6 @@
 #include "../builtins.h"
 #include "../module_env.h"
+#include "../left_out.h"
 #include "ErrorCode.generated.h"
 
 typedef struct ErrorZigPosition {
@@ -920,21 +921,6 @@ static ErrorWalk error_walk_of_new(JSContext *ctx, const JSObject *error, bool s
     return start;
 }
 
-/// Whether `text` says that this executable lacks something: the sentences that `src/lokma/cut/programs/run.py` knows.
-static bool error_tells_of_a_missing_part(const char *text)
-{
-    static const char *const sentences[] = {
-        " left out of this executable",
-        "it isn't in this executable",
-        "removed the feature it needs",
-        "it doesn't include the Bun command line",
-    };
-    for (size_t i = 0; i < countof(sentences); i++)
-        if (strstr(text, sentences[i]))
-            return true;
-    return false;
-}
-
 /// Writes one line for an error to the end of the file at `path`: the process, the message, and the functions that ran, the
 /// innermost first.
 static void error_write_told(JSContext *ctx, const char *path, const char *message)
@@ -981,16 +967,10 @@ __attribute__((noinline)) void lokma_tell_error(JSContext *ctx, JSValueConst err
     if (!*path)
         return;
     int before = errno;
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(error), JS_ATOM_message);
-    if (shape && !(shape->flags & JS_PROP_TMASK) && JS_IsString(property->u.value)) {
-        const char *message = JS_ToCString(ctx, property->u.value);
-        if (!message)
-            error_drop_pending(ctx);
-        else if (error_tells_of_a_missing_part(message))
-            error_write_told(ctx, path, message);
-        JS_FreeCString(ctx, message);
-    }
+    const char *message = lk_message_about_a_missing_part(ctx, error);
+    if (message)
+        error_write_told(ctx, path, message);
+    JS_FreeCString(ctx, message);
     errno = before;
 }
 

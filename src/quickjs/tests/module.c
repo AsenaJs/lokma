@@ -2636,6 +2636,26 @@ static void imports_commonjs(void)
     CHECK(holds("require('./null.cjs') === null && require.cache['/app/fn.cjs'].id === '/app/fn.cjs'"));
 }
 
+static void an_export_that_lacks_a_part_throws_when_it_is_read(void)
+{
+    reset();
+    file("/app/parts.cjs", CJS, "exports.a = 1; Object.defineProperty(exports, 'os', { enumerable: true, get() { log.push('os'); throw new TypeError('node:os was left out of this executable. To keep it') } }); Object.defineProperty(exports, 'g', { enumerable: true, get() { throw new Error('other') } })");
+    file("/app/main.js", ESM, "import * as parts from './parts.cjs'; export const read = name => parts[name]; export const names = () => Object.keys(parts)");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.read('a') === 1 && ns.read('g') === undefined"));
+    js("ns.names()");
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message.startsWith('node:os was left out')"));
+    js("ns.read('os')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message.startsWith('node:os was left out')"));
+    js("ns.read('os')");
+    CHECK(threw("TypeError"));
+    file("/app/named.js", ESM, "import { os } from './parts.cjs'; export { os }");
+    load("/app/named.js");
+    CHECK(holds("error.message.startsWith('node:os was left out')"));
+}
+
 static void an_import_that_throws_is_not_run_again(void)
 {
     reset();
@@ -3966,6 +3986,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "tells the inspector what a module is", tells_the_inspector_what_a_module_is },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
+    { "an export that lacks a part throws when it is read", an_export_that_lacks_a_part_throws_when_it_is_read },
     { "a reload lets go of the old copy", a_reload_lets_go_of_the_old_copy },
     { "an old closure goes on", an_old_closure_goes_on },
     { "a hundred reloads leave nothing behind", a_hundred_reloads_leave_nothing_behind },
