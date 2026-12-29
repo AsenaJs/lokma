@@ -93,7 +93,7 @@ static bool keeps_stacks, shows_stack;
 static struct {
     long count;
     long fails_at;
-    bool rest, on, hit;
+    bool rest, on, hit, is_early;
     long outstanding;
     int depth;
     void *stack[STACK_DEPTH];
@@ -109,7 +109,7 @@ const char *__asan_default_options(void)
 
 static bool refused(void)
 {
-    if (!faults.on)
+    if (!faults.on || faults.is_early)
         return false;
     long number = faults.count++;
     if (number < faults.fails_at || (number > faults.fails_at && !faults.rest))
@@ -159,9 +159,29 @@ static size_t test_usable_size(const void *ptr)
 
 static const JSMallocFunctions test_functions = { test_calloc, test_malloc, test_free, test_realloc, test_usable_size };
 
+/// Modules that import each other in a ring, over one that waits. `late` counts the allocations only from the last step of the lowest one on.
+static const struct { const char *name, *source; } graph[] = {
+    { "graph-top", "import { sum, d, fromA } from 'graph-a'; import c from 'graph-c'; export default [sum(), d, fromA, c()].join()" },
+    { "graph-a", "import { b } from 'graph-b'; import * as c from 'graph-c'; export let a = 1; export function sum() { return b + c.c } export * from 'graph-c'; export { d } from 'graph-d'" },
+    { "graph-b", "import { sum } from 'graph-a'; export const b = 2, later = () => sum(); export { d } from 'graph-d'" },
+    { "graph-c", "export { a as fromA } from 'graph-a'; export const c = 3; export default function () { return c }" },
+    { "graph-d", "import { t } from 'graph-wait'; export const d = t + 1; export * as inner from 'graph-b'" },
+    { "graph-side", "import { t } from 'graph-wait'; import { d } from 'graph-d'; export default t + d" },
+    { "graph-wait", "await null; export let t = 10; await Promise.resolve(); late(); t++" },
+};
+
 static JSModuleDef *load_module(JSContext *c, const char *name, void *opaque)
 {
     char source[600];
+    for (size_t i = 0; i < countof(graph); i++)
+        if (!strcmp(name, graph[i].name)) {
+            JSValue known = JS_Eval(c, graph[i].source, strlen(graph[i].source), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            if (JS_IsException(known))
+                return NULL;
+            JSModuleDef *m = JS_VALUE_GET_PTR(known);
+            JS_FreeValue(c, known);
+            return m;
+        }
     if (!strncmp(name, "top", 3))
         snprintf(source, sizeof(source), "import * as below from 'two%s'; import Other from 'two%s'; export const name = '%s'; export let value = 7; export function up() { return below.up() ? ++value : 0 } export { value as other }; export default class { x = new Other().x }", name + 3, name + 3, name);
     else if (!strncmp(name, "two", 3))
@@ -186,7 +206,21 @@ static JSValue careless(JSContext *c, JSValueConst self, int argc, JSValueConst 
     return JS_NewInt32(c, block ? n : n + 1);
 }
 
+/// For a program whose name ends with `late`: from here on allocations count and fail, what comes before has all the memory it wants.
+static JSValue late(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    faults.is_early = false;
+    return JS_UNDEFINED;
+}
+
+static bool begins_late(const Program *program)
+{
+    size_t length = strlen(program->name);
+    return length > 4 && !strcmp(program->name + length - 4, "late");
+}
+
 static const JSCFunctionListEntry host_functions[] = {
+    JS_CFUNC_DEF("late", 0, late),
     JS_CFUNC_DEF("careless", 1, careless),
 };
 
@@ -364,7 +398,7 @@ static void end_runtime(JSRuntime *r, JSContext *c, int index, Way way, int numb
 /// A module that could not be evaluated keeps its error, as the language has it.
 static bool may_stay_out_of_memory(const Program *program, const Outcome *outcome)
 {
-    return !strcmp(program->name, "modules-kept") && is_out_of_memory(outcome);
+    return !strncmp(program->name, "modules-kept", 12) && is_out_of_memory(outcome);
 }
 
 /// One run of a program with a fault, and what comes after it. Whether the fault was reached.
@@ -410,6 +444,7 @@ static bool try_case(int index, Way way, int number)
     } else if (!birth) {
         faults.fails_at = number;
         faults.rest = way == COLD_REST || way == WARM_REST;
+        faults.is_early = begins_late(program);
         faults.on = true;
     }
     stage(1);
@@ -520,7 +555,7 @@ static void try_places(int task, int first)
 /// Every allocation, or for the making of a context in the short form some of them.
 static int next_number(int task, int number)
 {
-    return tries_all ? number + 1 : number + 1 + (task + number * 7) % (4000 / PLACES);
+    return tries_all || begins_late(&listed[task / WAYS]) ? number + 1 : number + 1 + (task + number * 7) % (4000 / PLACES);
 }
 
 /// Ends a program that never ends. The time of the processor counts, for a busy machine is no fault.
@@ -540,7 +575,7 @@ static void work(int index, int task, int number)
     do {
         atomic_store(&shared->workers[index].task, task);
         bool birth = task % WAYS == BIRTH_ONE || task % WAYS == BIRTH_REST;
-        bool alone = !strcmp(listed[task / WAYS].name, "modules-kept");
+        bool alone = !strncmp(listed[task / WAYS].name, "modules-kept", 12);
         if (!tries_all && !birth && !alone) {
             start_clock();
             try_places(task, number);
@@ -665,6 +700,33 @@ static void read_programs(void)
     JS_FreeRuntime(r);
 }
 
+static JSValue fails(JSContext *c, JSValueConst self, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    return JS_ThrowOutOfMemory(c);
+}
+
+/// An inner handler that waits for a promise with nobody behind it to reject: its error is the one of the job. No program reaches this today,
+/// since the handlers of the modules tell those who wait themselves.
+static void a_job_tells_of_its_handler(void)
+{
+    JSContext *c, *job;
+    JSRuntime *r = new_runtime(&c, -1, false);
+    JSValue promise = JS_Eval(c, "Promise.resolve(1)", 18, "p.js", JS_EVAL_TYPE_GLOBAL);
+    JSValue handler = JS_NewCFunctionData(c, fails, 1, 0, 0, NULL);
+    JSValueConst handlers[2] = { handler, handler };
+    CHECK(js_promise_wait_for(c, promise, handlers) == 0);
+    CHECK(JS_ExecutePendingJob(r, &job) == -1);
+    Outcome *outcome = calloc(1, sizeof(*outcome));
+    take_error(c, JS_GetException(c), outcome);
+    CHECK(is_out_of_memory(outcome));
+    CHECK(JS_ExecutePendingJob(r, &job) == 0);
+    free(outcome);
+    JS_FreeValue(c, handler);
+    JS_FreeValue(c, promise);
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+}
+
 static int by_place(const void *a, const void *b)
 {
     const Finding *x = a, *y = b;
@@ -685,6 +747,7 @@ int main(void)
         return 1;
     }
     read_programs();
+    a_job_tells_of_its_handler();
     if (getenv("LOKMA_OOM_SECONDS"))
         seconds = atoi(getenv("LOKMA_OOM_SECONDS"));
     if (only) {

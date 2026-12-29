@@ -10692,8 +10692,10 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
     uint32_t i;
     double d;
     int stack_trace_limit;
+    uint32_t count;
 
     rt = ctx->rt;
+    count = rt->out_of_memory_count;
     if (rt->in_build_stack_trace)
         return;
     if (rt->host_backtrace) {
@@ -10857,7 +10859,9 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
             error_obj,
             stack,
         };
-        JSValue stack2 = JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
+        is_lost = rt->out_of_memory_count != count;
+        JSValue stack2 = is_lost ? JS_EXCEPTION : JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
+        is_lost = rt->out_of_memory_count != count;
         JS_FreeValue(ctx, stack);
         if (JS_IsException(stack2))
             stack = JS_NULL;
@@ -38095,22 +38099,26 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
     return -1;
 }
 
+/// A module that is marked as created has everything that it imports created too, also when memory ran out on the way: then the marks of this
+/// walk are taken back, and the next one goes over the same modules again and makes what is missing.
 /* must be done before js_link_module() because of cyclic references */
 static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 {
     JSModuleDef **waiting = NULL;
-    int count = 0, size = 0, i, res = -1;
+    int count = 0, size = 0, at, i, res = -1;
     JSVarRef *var_ref;
 
     if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1))
         return -1;
     waiting[count++] = m;
-    while (count) {
-        m = waiting[--count];
+    for (at = 0; at < count; at++) {
+        m = waiting[at];
+        if (m->func_created) {
+            waiting[at] = NULL;
+            continue;
+        }
         if (js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, count + m->req_module_entries_count))
             goto done;
-        if (m->func_created)
-            continue;
 
         if (m->init_func != NULL) {
             /* initialize the exported variables */
@@ -38123,7 +38131,7 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
                     me->u.local.var_ref = var_ref;
                 }
             }
-        } else {
+        } else if (JS_VALUE_GET_TAG(m->func_obj) == JS_TAG_FUNCTION_BYTECODE) {
             if (js_create_module_bytecode_function(ctx, m))
                 goto done;
         }
@@ -38131,7 +38139,7 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 
         /* do it on the dependencies */
 
-        for(i = m->req_module_entries_count - 1; i >= 0; i--) {
+        for(i = 0; i < m->req_module_entries_count; i++) {
             JSReqModuleEntry *rme = &m->req_module_entries[i];
             if (rme->phase != JS_IMPORT_PHASE_SOURCE)
                 waiting[count++] = rme->module;
@@ -38139,6 +38147,9 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
     }
     res = 0;
 done:
+    for(i = 0; res < 0 && i < at; i++)
+        if (waiting[i])
+            waiting[i]->func_created = false;
     js_free(ctx, waiting);
     return res;
 }
@@ -39073,12 +39084,30 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
     }
 }
 
+/// The turn of the modules that wait for `module` could not be prepared. They hear of the error that is pending, those from `first` on in its list
+/// of parents and those that were ready, from `next` on in `exec_list`. Nobody would come back to them, and they would wait for ever.
+static void js_reject_waiting_modules(JSContext *ctx, JSModuleDef *module, int first, ExecModuleList *exec_list, int next)
+{
+    JSValue error = JS_GetException(ctx);
+    int i;
+
+    for(i = first; i < module->async_parent_modules_count + exec_list->count - next; i++) {
+        JSModuleDef *m = i < module->async_parent_modules_count ? module->async_parent_modules[i] :
+            exec_list->tab[next + i - module->async_parent_modules_count];
+        JSValue m_obj = JS_NewModuleValue(ctx, m);
+        js_async_module_execution_rejected(ctx, JS_UNDEFINED, 1, vc(&error), 0, vc(&m_obj));
+        JS_FreeValue(ctx, m_obj);
+    }
+    JS_FreeValue(ctx, error);
+}
+
 static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst this_val,
                                                    int argc, JSValueConst *argv, int magic,
                                                    JSValueConst *func_data)
 {
     JSModuleDef *module = JS_VALUE_GET_PTR(func_data[0]);
     ExecModuleList exec_list_s, *exec_list = &exec_list_s;
+    bool is_told = true;
     int i;
 
     js_free_module_body(ctx, module);
@@ -39098,8 +39127,9 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
     exec_list->size = 0;
 
     if (gather_available_ancestors(ctx, module, exec_list) < 0) {
+        js_reject_waiting_modules(ctx, module, 0, exec_list, 0);
         js_free(ctx, exec_list->tab);
-        return JS_EXCEPTION;
+        return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
     }
 
     /* sort by increasing async_evaluation timestamp */
@@ -39124,17 +39154,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
                                                                  0, vc(&m_obj));
                 JS_FreeValue(ctx, m_obj);
                 JS_FreeValue(ctx, error);
-                if (JS_IsException(ret)) {
-                    js_free(ctx, exec_list->tab);
-                    return JS_EXCEPTION;
-                }
+                is_told &= !JS_IsException(ret);
             } else {
                 m->async_evaluation = false;
                 js_set_module_evaluated(ctx, m);
                 if (m->async_parent_modules_count > parents) {
                     if (gather_available_ancestors_from(ctx, m, parents, exec_list) < 0) {
-                        js_free(ctx, exec_list->tab);
-                        return JS_EXCEPTION;
+                        js_reject_waiting_modules(ctx, m, parents, exec_list, i + 1);
+                        break;
                     }
                     rqsort(exec_list->tab + i + 1, exec_list->count - i - 1, sizeof(exec_list->tab[0]),
                            exec_module_list_cmp, NULL);
@@ -39143,7 +39170,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
         }
     }
     js_free(ctx, exec_list->tab);
-    return JS_UNDEFINED;
+    return is_told && !JS_HasException(ctx) ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
 static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)

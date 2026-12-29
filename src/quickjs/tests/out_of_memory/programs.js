@@ -48,6 +48,12 @@
     try { Error.captureStackTrace(target); } catch (e) { if ("stack" in target) return "a stack that is none: " + String(target.stack); throw e; }
     return typeof target.stack;
   },
+  "prepared-stack": () => {
+    const before = Error.prepareStackTrace, target = {}, counts = [];
+    Error.prepareStackTrace = (error, sites) => { counts.push(sites.length); return "made of " + sites.length; };
+    const deep = (n) => { if (n) return deep(n - 1); try { Error.captureStackTrace(target); } catch (e) { if ("stack" in target) return "a stack that is none: " + String(target.stack); throw e; } };
+    try { return (deep(3) ?? "") + (counts[0] >= 4) + target.stack.startsWith("made of "); } finally { Error.prepareStackTrace = before; }
+  },
   "async-dispose": async () => {
     const log = [];
     { await using a = { async [Symbol.asyncDispose]() { log.push("a"); await null; log.push("a2"); } }; log.push("in"); }
@@ -561,6 +567,15 @@
     const m = await import("kept"), before = m.value;
     return [m.name, m.up() - before, m.other === m.value, new m.default().x, Object.keys(m).join()].join();
   },
+  "modules-kept-graph": async () => {
+    const top = await import("graph-top"), a = await import("graph-a");
+    return top.default + Object.keys(a).join() + (await import("graph-d")).inner.later();
+  },
+  "modules-kept-late": async () => {
+    const [top, side] = await Promise.all([import("graph-top"), import("graph-side")]);
+    return top.default + side.default;
+  },
+  "powers": () => [3n ** 201n, 7n ** 15n, (-5n) ** 77n].join(),
   "proxy-keys": () => {
     const log = [], p = new Proxy([1, 2, 3], { get(t, k) { log.push(typeof k === "symbol" ? k.description : k); return t[k]; }, has(t, k) { log.push("?" + String(k)); return k in t; }, defineProperty(t, k, d) { log.push("=" + k + Object.keys(d)); return Reflect.defineProperty(t, k, d); } });
     p[3] = 4;

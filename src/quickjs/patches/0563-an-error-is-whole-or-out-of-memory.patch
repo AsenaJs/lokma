@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index c0743a9..58d7a62 100644
+index c0743a9..ea60a54 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -10592,11 +10592,57 @@ static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
@@ -63,7 +63,7 @@ index c0743a9..58d7a62 100644
  {
      JSStackFrame *sf_async;
      JSWalk walk, next;
-@@ -10606,7 +10652,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+@@ -10606,15 +10652,17 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
      const char *str1;
      JSObject *p;
      JSFunctionBytecode *b;
@@ -72,7 +72,17 @@ index c0743a9..58d7a62 100644
      bool is_async, in_async;
      JSRuntime *rt;
      JSCallSiteData csd[64];
-@@ -10640,10 +10686,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     uint32_t i;
+     double d;
+     int stack_trace_limit;
++    uint32_t count;
+ 
+     rt = ctx->rt;
++    count = rt->out_of_memory_count;
+     if (rt->in_build_stack_trace)
+         return;
+     if (rt->host_backtrace) {
+@@ -10640,10 +10688,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
      else
          stack_trace_limit = fabs(d);
  
@@ -83,7 +93,7 @@ index c0743a9..58d7a62 100644
      stack_trace_limit = min_int(stack_trace_limit, countof(csd));
      stack_trace_limit = max_int(stack_trace_limit, 0);
      has_prepare = false;
-@@ -10657,8 +10699,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+@@ -10657,8 +10701,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
      }
  
      if (has_prepare) {
@@ -92,7 +102,17 @@ index c0743a9..58d7a62 100644
          if (stack_trace_limit == 0)
              goto done;
          if (filename)
-@@ -10791,33 +10831,33 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+@@ -10784,40 +10826,42 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+             error_obj,
+             stack,
+         };
+-        JSValue stack2 = JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
++        is_lost = rt->out_of_memory_count != count;
++        JSValue stack2 = is_lost ? JS_EXCEPTION : JS_Call(ctx, prepare, ctx->error_ctor, countof(args), args);
++        is_lost = rt->out_of_memory_count != count;
+         JS_FreeValue(ctx, stack);
+         if (JS_IsException(stack2))
+             stack = JS_NULL;
          else
              stack = stack2;
          JS_FreeValue(ctx, prepare);
@@ -135,7 +155,7 @@ index c0743a9..58d7a62 100644
  
      JS_FreeValue(ctx, error_obj);
      rt->in_build_stack_trace = false;
-@@ -10828,7 +10868,10 @@ JSValue JS_NewError(JSContext *ctx)
+@@ -10828,7 +10872,10 @@ JSValue JS_NewError(JSContext *ctx)
      JSValue obj = JS_NewObjectClass(ctx, JS_CLASS_ERROR);
      if (JS_IsException(obj))
          return JS_EXCEPTION;
@@ -147,7 +167,7 @@ index c0743a9..58d7a62 100644
      return obj;
  }
  
-@@ -10847,14 +10890,13 @@ static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
+@@ -10847,14 +10894,13 @@ static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
      if (JS_IsException(obj))
          return JS_EXCEPTION;
      msg = JS_NewStringLen(ctx, message, len);
@@ -168,7 +188,7 @@ index c0743a9..58d7a62 100644
      return obj;
  }
  
-@@ -10884,8 +10926,12 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
+@@ -10884,8 +10930,12 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
  {
      JSValue obj;
  
@@ -181,7 +201,7 @@ index c0743a9..58d7a62 100644
          /* out of memory: throw JS_NULL to avoid recursing */
          obj = JS_NULL;
      }
-@@ -10987,6 +11033,7 @@ static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom a
+@@ -10987,6 +11037,7 @@ static JSValue JS_ThrowSyntaxErrorAtom(JSContext *ctx, const char *fmt, JSAtom a
  #pragma GCC diagnostic pop // ignored "-Wformat-nonliteral"
  #endif // __GNUC__
  
@@ -189,7 +209,7 @@ index c0743a9..58d7a62 100644
  static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf, size_t size)
  {
      JSProperty *pr;
-@@ -11000,10 +11047,8 @@ static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf,
+@@ -11000,10 +11051,8 @@ static void js_copy_function_name(JSContext *ctx, JSValueConst func, char *buf,
      if (!prs || (prs->flags & JS_PROP_TMASK) || !JS_IsString(pr->u.value))
          return;
      str = JS_ToCString(ctx, pr->u.value);
@@ -201,7 +221,7 @@ index c0743a9..58d7a62 100644
      js__pstrcpy(buf, size, strncmp(str, "get ", 4) ? str : str + 4);
      JS_FreeCString(ctx, str);
  }
-@@ -26747,7 +26792,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
+@@ -26747,7 +26796,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
                              (const char *)message->buf, message->size);
      dbuf_free(message);
      if (unlikely(JS_IsException(obj)))
@@ -210,7 +230,7 @@ index c0743a9..58d7a62 100644
      return JS_Throw(ctx, obj);
  }
  
-@@ -27344,6 +27389,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+@@ -27344,6 +27393,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
          if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
              if (JS_AutoInitProperty(ctx, p1, JS_ATOM_Symbol_toStringTag, pr, prs)) {
                  JS_FreeValue(ctx, JS_GetException(ctx));
@@ -218,7 +238,7 @@ index c0743a9..58d7a62 100644
                  break;
              }
              prs = find_own_property(&pr, p1, JS_ATOM_Symbol_toStringTag);
-@@ -27354,6 +27400,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+@@ -27354,6 +27404,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
          name = JS_ToCString(ctx, pr->u.value);
          if (!name) {
              JS_FreeValue(ctx, JS_GetException(ctx));
@@ -226,7 +246,7 @@ index c0743a9..58d7a62 100644
              break;
          }
          dbuf_putstr(out, name);
-@@ -27384,6 +27431,8 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
+@@ -27384,6 +27435,8 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
      }
      str = JS_ToCStringLen(ctx, &len, val);
      if (!str) {
@@ -235,7 +255,7 @@ index c0743a9..58d7a62 100644
          JS_FreeValue(ctx, JS_GetException(ctx));
          return;
      }
-@@ -27560,6 +27609,8 @@ static JSValue JS_ThrowTypeErrorNotAFunction(JSContext *ctx, JSValueConst func)
+@@ -27560,6 +27613,8 @@ static JSValue JS_ThrowTypeErrorNotAFunction(JSContext *ctx, JSValueConst func)
              dbuf_free(&text);
              return js_throw_type_error_text(ctx, &message);
          }
@@ -244,7 +264,7 @@ index c0743a9..58d7a62 100644
          dbuf_free(&text);
      }
      js_put_value(ctx, &message, func);
-@@ -50981,8 +51032,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+@@ -50981,8 +51036,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
          msg = JS_ToString(ctx, message);
          if (unlikely(JS_IsException(msg)))
              goto exception;
@@ -256,7 +276,7 @@ index c0743a9..58d7a62 100644
      }
  
      if (argc > opts && JS_VALUE_GET_TAG(argv[opts]) == JS_TAG_OBJECT) {
-@@ -50993,8 +51045,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+@@ -50993,8 +51049,9 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
              cause = JS_GetProperty(ctx, argv[opts], JS_ATOM_cause);
              if (unlikely(JS_IsException(cause)))
                  goto exception;
@@ -268,7 +288,7 @@ index c0743a9..58d7a62 100644
          }
      }
  
-@@ -51002,21 +51055,24 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+@@ -51002,21 +51059,24 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
          JSValue error_list = iterator_to_array(ctx, argv[0]);
          if (JS_IsException(error_list))
              goto exception;
@@ -302,7 +322,7 @@ index c0743a9..58d7a62 100644
      return obj;
   exception:
      JS_FreeValue(ctx, obj);
-@@ -51150,7 +51206,8 @@ static JSValue js_error_capture_stack_trace(JSContext *ctx, JSValueConst this_va
+@@ -51150,7 +51210,8 @@ static JSValue js_error_capture_stack_trace(JSContext *ctx, JSValueConst this_va
      JSValueConst v = argv[0];
      if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
          return JS_ThrowTypeErrorNotAnObject(ctx);
@@ -312,7 +332,7 @@ index c0743a9..58d7a62 100644
      return JS_UNDEFINED;
  }
  
-@@ -51174,8 +51231,11 @@ static JSValue js_aggregate_error_constructor(JSContext *ctx,
+@@ -51174,8 +51235,11 @@ static JSValue js_aggregate_error_constructor(JSContext *ctx,
                                   JS_CLASS_ERROR);
      if (JS_IsException(obj))
          return obj;
@@ -326,7 +346,7 @@ index c0743a9..58d7a62 100644
      return obj;
  }
  
-@@ -64192,12 +64252,15 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
+@@ -64192,12 +64256,15 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
                                   JS_CLASS_ERROR);
      if (JS_IsException(obj))
          return JS_EXCEPTION;
@@ -348,7 +368,7 @@ index c0743a9..58d7a62 100644
      return obj;
  }
  
-@@ -74108,7 +74171,8 @@ static JSValue js_domexception_constructor0(JSContext *ctx, JSValueConst new_tar
+@@ -74108,7 +74175,8 @@ static JSValue js_domexception_constructor0(JSContext *ctx, JSValueConst new_tar
      s->message = message;
      s->code = -1;
      JS_SetOpaqueInternal(obj, s);

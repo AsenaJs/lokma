@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index 2dcae36..fe53c86 100644
+index 1936bd3..bc69556 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -30642,8 +30642,8 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
+@@ -30646,8 +30646,8 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
   done:
      if (call) {
          /* Seal the objects */
@@ -13,7 +13,7 @@ index 2dcae36..fe53c86 100644
          *argc = depth + 1;
      }
   done1:
-@@ -30880,6 +30880,15 @@ static bool is_regexp_allowed(int tok)
+@@ -30884,6 +30884,15 @@ static bool is_regexp_allowed(int tok)
  /* XXX: improve speed with early bailout */
  /* XXX: no longer works if regexps are present. Could use previous
     regexp parsing heuristics to handle most cases */
@@ -29,7 +29,7 @@ index 2dcae36..fe53c86 100644
  static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_terminator)
  {
      char state[256];
-@@ -30923,7 +30932,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+@@ -30927,7 +30936,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
                  s->last_line_num = s->token.line_num;
                  s->last_col_num = s->token.col_num;
                  if (js_parse_template_part(s, s->buf_ptr)) {
@@ -38,7 +38,7 @@ index 2dcae36..fe53c86 100644
                      goto done;
                  }
                  goto handle_template;
-@@ -30967,7 +30976,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+@@ -30971,7 +30980,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
                  const uint8_t *next = s->buf_ptr;
                  s->buf_ptr -= tok_len;
                  if (js_parse_regexp(s)) {
@@ -47,7 +47,7 @@ index 2dcae36..fe53c86 100644
                      s->buf_ptr = next;
                  }
              }
-@@ -30986,7 +30995,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+@@ -30990,7 +30999,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
              last_tok = s->token.val;
          }
          if (next_token(s)) {
@@ -56,7 +56,7 @@ index 2dcae36..fe53c86 100644
              break;
          }
          if (level <= 1) {
-@@ -41430,6 +41439,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+@@ -41457,6 +41466,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
          }
          if (idx >= 0) {
          has_idx:
@@ -65,7 +65,7 @@ index 2dcae36..fe53c86 100644
              if ((op == OP_scope_put_var || op == OP_scope_make_ref) &&
                  s->closure_var[idx].is_const) {
                  put_constant_error(ctx, bc, var_name, s->closure_var[idx].is_lexical ? OP_get_var_ref_check : 0, idx);
-@@ -44630,7 +44641,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+@@ -44657,7 +44668,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
      if (fd->has_compile_error)
          goto fail;
  
@@ -74,7 +74,7 @@ index 2dcae36..fe53c86 100644
          goto fail;
  
      function_size = sizeof(*b);
-@@ -58038,6 +58049,8 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+@@ -58065,6 +58076,8 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
                                    sizeof(error_msg), str, len, re_flags, ctx);
      JS_FreeCString(ctx, str);
      if (!re_bytecode_buf) {
