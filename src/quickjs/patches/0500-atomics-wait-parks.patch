@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -502,6 +502,8 @@ struct JSRuntime {
+@@ -504,6 +504,8 @@ struct JSRuntime {
  
      JSHostBacktraceFunc *host_backtrace;
      JSCFunction *atomics_wait_async;
@@ -9,7 +9,7 @@
      bool atomics_interrupted;
      struct JSAtomicsWaiter *atomics_waiter;
      uint64_t atomics_wake_at;
-@@ -10286,6 +10288,12 @@ static const char *js_name_of_running(JSContext *ctx, const JSWalk *walk)
+@@ -10300,6 +10302,12 @@ static const char *js_name_of_running(JSContext *ctx, const JSWalk *walk)
      return walk->code->func_name ? JS_AtomToCString(ctx, walk->code->func_name) : NULL;
  }
  
@@ -22,7 +22,7 @@
  void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func)
  {
      rt->atomics_wait_async = func;
-@@ -72375,7 +72439,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -72444,7 +72510,10 @@ static JSValue js_atomics_wait(JSContext *ctx,
          if (!waiter->linked)
              break;
          if (deadline == UINT64_MAX && wake_at == UINT64_MAX) {
@@ -33,7 +33,7 @@
              continue;
          }
          now = js__hrtime_ns();
-@@ -72388,7 +72455,13 @@ static JSValue js_atomics_wait(JSContext *ctx,
+@@ -72457,7 +72526,13 @@ static JSValue js_atomics_wait(JSContext *ctx,
              ctx->rt->atomics_interrupted = true;
              continue;
          }

@@ -26943,7 +26943,6 @@ static bool js_put_operand(JSOperandReader *r, int at, int depth)
     }
 }
 
-/// Writes the expression of a site: its text, or what the instructions tell when the function has none.
 /// The arguments of a call whose text is not there, if each is a name or a short constant, else `(...)`.
 static void js_put_call_arguments(JSOperandReader *r, int at, int count)
 {
@@ -26979,6 +26978,7 @@ static void js_put_call_arguments(JSOperandReader *r, int at, int count)
     dbuf_putstr(r->out, "(...)");
 }
 
+/// Writes the expression of a site: its text, or what the instructions tell when the function has none.
 static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
                              DynBuf *out)
 {
@@ -48693,9 +48693,10 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
     return obj;
 }
 
-/// Whether a built-in module has called the native function that runs. Its descriptors are object literals, and what a program has put on
-/// `Object.prototype` is no part of them.
-static bool js_is_called_by_a_builtin(JSContext *ctx)
+/// Whether a built-in module has called the native function that runs with an object literal as the descriptor. What a program has put on
+/// `Object.prototype` is no part of such a literal. An object with another prototype is the program's, which a built-in can hand on when
+/// it calls `defineProperty` as a callback.
+static bool js_is_a_literal_of_a_builtin(JSContext *ctx, JSValueConst desc)
 {
     JSStackFrame *frame = ctx->rt->current_stack_frame;
     JSFunctionBytecode *b = NULL;
@@ -48704,7 +48705,8 @@ static bool js_is_called_by_a_builtin(JSContext *ctx)
         frame = frame->prev_frame;
     if (frame)
         b = JS_GetFunctionBytecode(frame->cur_func);
-    return b && b->is_builtin;
+    return b && b->is_builtin && JS_IsObject(desc)
+        && JS_VALUE_GET_OBJ(desc)->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
 }
 
 static int js_descriptor_has(JSContext *ctx, JSValueConst desc, JSAtom name, bool own_only)
@@ -48822,7 +48824,7 @@ static __exception int JS_DefinePropertyDesc(JSContext *ctx, JSValueConst obj,
     JSPropertyDescriptor d;
     int ret;
 
-    if (js_obj_to_desc(ctx, &d, desc, js_is_called_by_a_builtin(ctx)) < 0)
+    if (js_obj_to_desc(ctx, &d, desc, js_is_a_literal_of_a_builtin(ctx, desc)) < 0)
         return -1;
 
     ret = JS_DefineProperty(ctx, obj, prop,

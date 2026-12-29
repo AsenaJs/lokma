@@ -1,9 +1,9 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -26902,6 +26910,41 @@ static bool js_put_operand(JSOperandReader *r, int at, int depth)
+@@ -26935,6 +26943,41 @@ static bool js_put_operand(JSOperandReader *r, int at, int depth)
+     }
  }
  
- /// Writes the expression of a site: its text, or what the instructions tell when the function has none.
 +/// The arguments of a call whose text is not there, if each is a name or a short constant, else `(...)`.
 +static void js_put_call_arguments(JSOperandReader *r, int at, int count)
 +{
@@ -39,10 +39,10 @@
 +    dbuf_putstr(r->out, "(...)");
 +}
 +
+ /// Writes the expression of a site: its text, or what the instructions tell when the function has none.
  static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
                               DynBuf *out)
- {
-@@ -26932,7 +26975,7 @@ static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
+@@ -26966,7 +27009,7 @@ static bool js_put_site_text(JSContext *ctx, const JSThrowSite *site,
              (site->op == OP_call_method || site->op == OP_tail_call_method);
          if (!js_put_operand(&reader, at, count))
              break;
