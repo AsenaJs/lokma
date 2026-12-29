@@ -61,8 +61,4 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
 /// `lk_compiled_uses` in a runtime of its own, for the build, which has none at hand.
 bool lk_uses_of_compiled(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque);
 
-/// The same two of the reader that a build without `--sealed` uses: `glue/uses_plain.c`.
-bool lk_compiled_uses_plain(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque);
-bool lk_uses_of_compiled_plain(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque);
-
 #endif

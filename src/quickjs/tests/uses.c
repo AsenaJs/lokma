@@ -712,6 +712,19 @@ static void knows_functions_that_do_nothing(void)
     HAS("(Function.prototype.constructor");
     uses_of("const P = Object.getPrototypeOf(Function); log(P.constructor)");
     HAS("*Function.prototype.constructor");
+    uses_of("function make() { const f = () => {}; Object.setPrototypeOf(f, make.prototype); return f } Object.setPrototypeOf(make.prototype, Function.prototype); Reflect.setPrototypeOf(x, Function.prototype)");
+    HAS("=Function.prototype");
+    HAS_NOT("*Function.prototype");
+    HAS_NOT("*Function");
+    static const char *const asked[] = {
+        "const o = {}; Object.setPrototypeOf(o, Function.prototype); o.constructor(x)()", "const o = {}; Object.setPrototypeOf(o, Function.prototype); const { constructor: c } = o; c(x)()",
+        "const o = {}; const p = Object.setPrototypeOf(o, Function.prototype); p.constructor(x)()", "function F() {} Object.setPrototypeOf(F.prototype, Function.prototype); new F().constructor(x)()",
+        "class F {} Object.setPrototypeOf(F.prototype, Function.prototype); F.prototype.constructor(x)()", "Object.setPrototypeOf(Math, Function.prototype); Math.constructor(x)()",
+    };
+    for (size_t i = 0; i < countof(asked); i++) {
+        uses_of(asked[i]);
+        HAS("*Function.prototype");
+    }
 }
 
 #define METADATA_HELPER "var meta = (k, v) => { if (typeof Reflect === 'object' && typeof Reflect.metadata === 'function') return Reflect.metadata(k, v); }; "
@@ -818,6 +831,11 @@ static void sees_a_stored_function_that_may_be_called(void)
         { "*Function.prototype", "const p = Object.getPrototypeOf(Function); p[y](x)()" },
         { "*Function.prototype", "y(Object.getPrototypeOf(Function))" },
         { "*Function.prototype", "y(new Function(''))" },
+        { "*Function.prototype", "Function.prototype[y](x)()" },
+        { "*Function", "Object.setPrototypeOf = (o, p) => p[y](x)(); Object.setPrototypeOf({}, Function.prototype)" },
+        { "*Function", "Reflect.setPrototypeOf = (o, p) => p[y](x)(); Reflect.setPrototypeOf({}, Function.prototype)" },
+        { "*Function.prototype", "Object.setPrototypeOf(Function.prototype, y)" },
+        { "*Function.prototype", "y.setPrototypeOf({}, Function.prototype)" },
         { "(Function.prototype.constructor", "new Function('').constructor(x)()" },
         { "(Function.prototype.constructor", "Function().constructor(x)()" },
         { "(Function.prototype.constructor", "new Function('')['constructor'](x)()" },

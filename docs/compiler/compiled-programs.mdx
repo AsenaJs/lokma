@@ -22,7 +22,7 @@ A compiled program carries no tools. Without a flag, the build leaves out what o
 
 ```txt
 trim: left out Bun's command line (build, test, install and running a script on disk, also for fork()), bunfig.toml and BUN_BE_BUN=1; --no-trim keeps them
-trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: Function at node_modules/zod/v4/core/util.js:225. --sealed promises that none does and leaves them out
+trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: Function at src/template.ts:12. --sealed promises that none does and leaves them out
 ```
 
 The command line is what runs a script that lies on disk, for `fork()` and for `BUN_BE_BUN=1`. A program that can do that keeps the command line, and nothing that it doesn't reach is removed: only the test runner, the linter, the formatter, the type checker and `bunfig.toml` at the start are out, so it is larger. The test runner stays where the program reaches it, as with `mock` of `node:test`, and the other three stay where it reaches `Bun.build`. A program that names `Bun.build` keeps the command line in the same way, so that `check: true` still works. The build decides by the words in the files that the executable runs: `BUN_BE_BUN`, or `fork` where one of the files also says `child_process` or `cluster`. In doubt it keeps the command line, so a word in a text counts too. `--trim` leaves the command line out of such a program as well, and then `fork()` starts only files that are in the executable.
@@ -41,7 +41,9 @@ The proof fails, and the build names the file and the line, where the program ha
 - a native addon or an HTML page
 - an option of `--compile-exec-argv` that loads code, or `--compile-autoload-bunfig`
 
-The proof doesn't see a `Function` that is taken from the `constructor` of a value whose kind it doesn't know, such as what a call returns or an element of an array, unless the program asks for `constructor.constructor`. Such text still runs. It gets `ERR_FEATURE_REMOVED` if it names a part that is out.
+The proof doesn't see a `Function` that is taken from the `constructor` of a value whose kind it doesn't know, such as what a call returns or an element of an array, unless the program asks for `constructor.constructor`. Nor does it count a `Function` that a decorator stored as a type, `design:type` and its two kin, because every program with `emitDecoratorMetadata` has one. Such text still runs. It gets `ERR_FEATURE_REMOVED` if it names a part that is out.
+
+Code that Zod makes from a schema is no obstacle: the build knows its generator by its shape.
 
 ## A program that loads no code: `--sealed`
 
