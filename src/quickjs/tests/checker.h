@@ -439,6 +439,9 @@ static bool checker_keeps_house(uintptr_t pc)
     static const void *const house[] = {
         js_malloc_rt, js_calloc_rt, js_malloc_slow, js_free_rt, js_realloc_rt, js_arena_malloc, js_arena_calloc, js_arena_free, js_arena_realloc, js_trigger_gc,
         JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del,
+#ifdef LOKMA_PLANS
+        p_asks, p_answer, p_open_plans,
+#endif
     };
     uintptr_t function = checker_function_of(pc);
     for (size_t i = 0; i < countof(house); i++)
