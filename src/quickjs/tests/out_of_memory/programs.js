@@ -581,7 +581,8 @@
     p[3] = 4;
     const o = { 5: "five", 12345: "many", 4294967295: "most" };
     with_keys: for (const k in o) { if (k === "5") continue with_keys; log.push(k); }
-    return log.join() + [...p].join() + Object.entries(o).join() + p.map((x) => x * 2).join() + (2 in p) + JSON.stringify(p) + Reflect.has(o, 5);
+    const seen = [...p].join() + Object.entries(o).join() + p.map((x) => x * 2).join() + (2 in p) + JSON.stringify(p) + Reflect.has(o, 5);
+    return seen + log.join();
   },
   "revocable": () => {
     const out = [];
