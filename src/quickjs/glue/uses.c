@@ -942,7 +942,8 @@ static bool uses_hands_out_modules(const UsesReader *reader, uint32_t path)
     }
 }
 
-/// A function that loads modules is called with `argument`, or handed on.
+/// A function that loads modules is called with `argument`, or handed on. `require.resolve` loads none: it answers with a path, or
+/// with the name of a built-in module, and whoever loads that calls `require`.
 static void uses_call(UsesReader *reader, UsesValue function, UsesValue argument)
 {
     if (uses_candidate_of(reader, function) || (uses_may_make_code(reader, function) && uses_is_in_known_generator(reader)))
@@ -956,6 +957,11 @@ static void uses_call(UsesReader *reader, UsesValue function, UsesValue argument
     if (uses_is_require(reader, function.index))
         uses_note_module(reader, argument, &reader->uses_any_module, &reader->any_module_at);
     else if (function.index >= USES_FIRST_NAMED && uses_is_require(reader, reader->paths[function.index].parent)) {
+        if (uses_atom_is(reader->ctx, reader->paths[function.index].name, "resolve")) {
+            reader->loads_computed_file[false] = true;
+            uses_note_first(&reader->computed_file_at[false], reader->here);
+            return;
+        }
         reader->uses_any_module = true;
         uses_note_first(&reader->any_module_at, reader->here);
     }

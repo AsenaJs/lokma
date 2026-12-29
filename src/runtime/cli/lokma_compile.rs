@@ -1126,7 +1126,7 @@ unsafe extern "C" fn note_use(
         9 => (Some(ProgramUse::UnreadOptions(name)), None),
         11 => (Some(ProgramUse::ComputedCall), None),
         13 if name == b"import" => (None, Some(Seen::AnyImport)),
-        13 => (None, Some(Seen::AnyModule)),
+        13 => (Some(ProgramUse::Path(b"Bun.resolveSync")), Some(Seen::AnyModule)),
         _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),
     };
     reading.words.note(kind, name);

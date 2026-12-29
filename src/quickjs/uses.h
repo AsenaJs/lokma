@@ -46,7 +46,8 @@ typedef enum LkUseKind {
     /// where another has a text.
     LK_USE_KEY,
     /// A module is loaded by a name that is only known at run time and that is none of the runtime's own: a piece of it that the
-    /// program writes out says so, as in `import("./parts/" + name)`. `name` is `import` or `require`.
+    /// program writes out says so, as in `import("./parts/" + name)`, or it is only looked for, by `require.resolve`. `name` is `import`
+    /// or `require`.
     LK_USE_COMPUTED_FILE,
 } LkUseKind;
 

@@ -72,7 +72,7 @@ What no guard can see is a difference that nobody asks for, such as another name
 | In the program | What happens |
 |---|---|
 | `import(name)`, `require(name)`, `process.getBuiltinModule(name)` with a computed name | The name can be that of any built-in module, so all of them stay, but not those of the test runner. The build says where the first such place is, what it costs and how to take it back: `--only-named-modules`. A small program has 18.7 MB then instead of 3.1, the AsenaJS example 19.7 instead of 11.4 |
-| The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")` | No module stays for it. The build names the first such place and says that code from disk needs `--keep=build:transpiler` |
+| The same, but a piece of the name that the program writes out says that it is a file: `import("./parts/" + name)`, `` import(`file://${path}`) ``, `require(name + ".json")`; or a name that is only looked for: `require.resolve(name)` | No module stays for it. The build names the first such place and says that code from disk needs `--keep=build:transpiler` |
 | The same with `--only-named-modules` | Each built-in module stays that a text of the program names with its prefix, such as `"node:http"`. The build says which other modules could be meant. One that is not there gives the error above |
 | Options of `Bun.serve` that come from a file or another function | `tls`, `http2`, `http3` and `perMessageDeflate` stay, and the build says what they cost: 2 MB for a small server. Whoever writes the options out where the function is called has only what they name |
 | The same for `Bun.listen` and `Bun.connect` | `tls` stays |

@@ -395,6 +395,9 @@ static void a_name_of_a_file_is_no_module_of_ours(void)
     uses_of("const r = import.meta.require; export default name => r(`./a/${name}`)");
     HAS("&require");
     HAS_NOT("?");
+    uses_of("const r = import.meta.require; export default name => [r.resolve(name), r.resolve('zod')]");
+    HAS("&require");
+    HAS_NOT("?");
     const char *const any[] = {
         "export default name => import('fs' + ('/' + name))", "export default name => import(name + '/promises')", "export default name => import(`node:${name}`)",
         "export default name => import('file' + name)", "export default (name, a) => import(a ? './' + name : name)", "export default (a, b) => import(a + b)",

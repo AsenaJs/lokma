@@ -91,6 +91,21 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
     expect(named.exitCode).toBe(0);
   });
 
+  test("a name that is only looked for keeps no module", async () => {
+    const { build, stdout } = await buildAndRun(`
+      const find = (name: string) => {
+        try {
+          return require.resolve(name);
+        } catch (error: any) {
+          return error.code;
+        }
+      };
+      console.log(find(["node", "zlib"].join(":")), find("_nowhere"));
+    `);
+    expect(build.stderr).not.toContain("--only-named-modules");
+    expect(stdout).toBe("node:zlib MODULE_NOT_FOUND\n");
+  });
+
   test("a computed name that can only be a file keeps no module", async () => {
     const { build, stdout } = await buildAndRun(`
       const load = (name: string) => import("./parts/" + name).then(() => "there", () => "not there");
