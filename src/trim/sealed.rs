@@ -185,8 +185,9 @@ readableStreamToText registerMacro resolve resolveSync revision s3 secrets semve
 spawn spawnSync stderr stdin stdout stringWidth unsafe version version_with_sha which write";
 
 /// What opens the channel to the parent. A message of the parent can carry a socket or a server, which the runtime makes
-/// before it asks any listener, so [`Feature::Sockets`] stays.
-const OPENS_CHANNEL: &str = "process.channel process.connected process.disconnect process.send";
+/// before it asks any listener, so [`Feature::Sockets`] stays. `process.anyEvent` is a listener for an event whose name the
+/// reader does not know.
+const OPENS_CHANNEL: &str = "process.anyEvent process.channel process.connected process.disconnect process.send";
 
 /// What opens that channel if the event is one of [`CHANNEL_EVENTS`].
 const LISTENS_ON_PROCESS: &str = "process.addListener process.on process.once process.prependListener process.prependOnceListener";
@@ -292,7 +293,10 @@ pub enum ProgramUse<'a> {
     /// A method is called by a name that is only known at run time: `response[type]()`.
     ComputedCall,
     Module(&'a [u8]),
+    /// `require` or `process.getBuiltinModule` of a computed name.
     AnyModule,
+    /// `import()` of a computed name. It can be `node:zlib` as well as a file of the program.
+    AnyImport,
     Everything(&'a [u8]),
     /// A constant text of the program.
     Text(&'a [u8]),
@@ -382,6 +386,7 @@ pub struct SealedProgram {
     names_compression: bool,
     calls_fetch: bool,
     calls_by_computed_name: bool,
+    loads_by_computed_name: bool,
     spawns: bool,
     says_ipc: bool,
     opens_channel: bool,
@@ -448,10 +453,20 @@ impl SealedProgram {
             ProgramUse::ComputedCall => self.calls_by_computed_name = true,
             ProgramUse::AllOf(path) => self.add_all_of(path),
             ProgramUse::Module(name) => self.add_module(name),
-            ProgramUse::AnyModule => self.keep(
-                &any_module(),
-                "every built-in module (require of a computed name)".into(),
-            ),
+            ProgramUse::AnyModule => {
+                self.loads_by_computed_name = true;
+                self.keep(
+                    &any_module(),
+                    "every built-in module (require of a computed name)".into(),
+                );
+            }
+            ProgramUse::AnyImport => {
+                self.loads_by_computed_name = true;
+                self.keep(
+                    &any_module(),
+                    "every built-in module (import() of a computed name)".into(),
+                );
+            }
             ProgramUse::Everything(why) => {
                 self.keep_all(format!("everything ({})", String::from_utf8_lossy(why)))
             }
@@ -590,6 +605,11 @@ impl SealedProgram {
     /// What kept features in because the reader could not tell what is used.
     pub fn unread(&self) -> &[String] {
         &self.unread
+    }
+
+    /// Whether a module that is loaded by a computed name kept the runtime's own in.
+    pub fn loads_by_computed_name(&self) -> bool {
+        self.loads_by_computed_name
     }
 
     /// Whether another process can send the program a socket or a server: the program has a child with a channel, or
@@ -922,6 +942,7 @@ mod tests {
             "process.channel",
             "process.connected",
             "process.disconnect",
+            "process.anyEvent",
         ] {
             assert!(
                 keeps_sockets(&[ProgramUse::Path(path.as_bytes())]),
@@ -1075,6 +1096,7 @@ mod tests {
         }
         for used in [
             ProgramUse::AnyModule,
+            ProgramUse::AnyImport,
             ProgramUse::AllOf(b"process"),
             ProgramUse::Module(b"node:vm"),
         ] {
