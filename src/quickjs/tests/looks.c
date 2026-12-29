@@ -164,6 +164,46 @@ static void a_chain_of_classes_is_answered(void)
     JS_FreeValue(ctx, holder);
 }
 
+/// Of a value that is no object a function that does not compare it, does not use it as a key and does not hand it back sees only the kind and whether
+/// it counts as true. So a question about another one of the same kind is no new question, whatever kind that is.
+static void another_value_of_a_kind_is_no_new_question(void)
+{
+    static const char *const kinds[] = { "i + 1", "-1 - i", "i + 0.5", "2 ** 40 + i", "BigInt(i + 1)", "2n ** 70n + BigInt(i)", "'text' + i", "'a long text that is not copied any more '.repeat(300) + i", "Symbol(i)" };
+    translate_after(1);
+    t2_forget(rt, false);
+    for (size_t i = 0; i < countof(kinds); i++) {
+        char source[512];
+        snprintf(source, sizeof(source), "globalThis.looksAt = { is(v, w) { if (!v || typeof v !== 'object') return !1; return v instanceof w; } }; globalThis.asks = v => looksAt.is(v, Array); globalThis.values = Array.from({ length: 50 }, (_, i) => %s); undefined", kinds[i]);
+        js(source);
+        js("values.every(v => v); asks(values[0]); asks(values[0]); undefined");
+        JSValue holder = JS_GetPropertyStr(ctx, ctx->global_obj, "looksAt"), is = JS_GetPropertyStr(ctx, holder, "is");
+        uint32_t before = answered(is);
+        CHECK(holds("values.every(v => asks(v) === false)"));
+        CHECK(answered(is) - before == 50);
+        if (answered(is) - before != 50)
+            printf("     only %u of 50 questions about %s were answered\n", answered(is) - before, kinds[i]);
+        JS_FreeValue(ctx, is);
+        JS_FreeValue(ctx, holder);
+    }
+}
+
+/// A number that was compared is known by itself from then on. The objects in its place are still known by their prototype.
+static void a_compared_number_says_nothing_about_objects(void)
+{
+    translate_after(1);
+    t2_forget(rt, false);
+    js("globalThis.looksAt = { is(v, w) { if (v === 1) return 'one'; return v instanceof w; } }; globalThis.asks = v => looksAt.is(v, Map); globalThis.values = Array.from({ length: 50 }, () => new Map()); values.every(v => v); for (let i = 0; i < 3; i++) asks(1), asks(8), asks(values[0]); undefined");
+    JSValue holder = JS_GetPropertyStr(ctx, ctx->global_obj, "looksAt"), is = JS_GetPropertyStr(ctx, holder, "is");
+    uint32_t before = answered(is);
+    CHECK(holds("values.every(v => asks(v) === true) && asks(1) === 'one' && asks(8) === false && asks(1) === 'one'"));
+    CHECK(answered(is) - before == 53);
+    if (answered(is) - before != 53)
+        printf("     only %u of 53 questions were answered\n", answered(is) - before);
+    CHECK(holds("asks(9) === false && asks(1.5) === false && asks(1) === 'one'"));
+    JS_FreeValue(ctx, is);
+    JS_FreeValue(ctx, holder);
+}
+
 /// A function that has stopped to look leaves nothing behind.
 static void what_stops_looking_lets_go(void)
 {
@@ -231,6 +271,8 @@ RUN_TESTS(
     { "an answer holds nothing that would die", an_answer_holds_nothing_that_would_die },
     { "what stops looking lets go", what_stops_looking_lets_go },
     { "a chain of classes is answered", a_chain_of_classes_is_answered },
+    { "another value of a kind is no new question", another_value_of_a_kind_is_no_new_question },
+    { "a compared number says nothing about objects", a_compared_number_says_nothing_about_objects },
     { "the table stays small", the_table_stays_small },
     { "the key tells answers apart", the_key_tells_answers_apart },
     { "a later let hides a global", a_later_let_hides_a_global },

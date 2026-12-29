@@ -215,6 +215,7 @@ static void errors_have_the_positions_of_bun(void)
         { "'use strict'; const o = Object.freeze({ a: 0 }); o.a ||= 3", "54" },
         { "'use strict'; const o = Object.freeze({ a: 1 }), c = { d: 1 }; o.a &&= c.d", "68" },
         { "let { a } =\\n  null; function f({ a }) {\\n  return a } f()", "3:15" },
+        { "{\\n  using d = { [Symbol.dispose]() { null.x } };\\n}", "2:40 3:1" },
     };
     js("globalThis.columns = program => { try { (0, eval)(program) } catch (error) {"
        "  return error.stack.split('\\n').map(line => /<input>:([1-9]\\d*:\\d+)/.exec(line)?.[1].replace(/^1:/, '')).filter(Boolean).join(' ') } }; undefined");
@@ -223,6 +224,9 @@ static void errors_have_the_positions_of_bun(void)
         snprintf(check, sizeof(check), "columns(\"%s\") === '%s'", places[i].program, places[i].columns);
         CHECK(holds(check));
     }
+    CHECK(holds("(() => { try { (0, eval)('{\\n  using d = { [Symbol.dispose]() { globalThis.disposed = new Error().stack } };\\n  null.x\\n}') } catch {}"
+                "  return /<input>:(\\d+:\\d+)\\)?\\n.*<input>:4:1/.test(disposed) })()"));
+    js("delete globalThis.disposed");
     js("delete globalThis.columns");
 }
 
