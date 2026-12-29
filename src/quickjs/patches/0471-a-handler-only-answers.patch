@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index afe777b..21fede3 100644
+index 3be2194..61ba23e 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -626,6 +626,8 @@ struct JSRuntime {
+@@ -631,6 +631,8 @@ struct JSRuntime {
  #ifndef NDEBUG
      /// How many counts of captured variables the frames hold.
      int64_t var_refs_held;
@@ -11,7 +11,7 @@ index afe777b..21fede3 100644
  #endif
      /// What a frame says about the script that runs, a JSFrameRole.
      int (*role_of_frame)(const JSWalk *walk);
-@@ -800,7 +802,9 @@ enum {
+@@ -805,7 +807,9 @@ enum {
  
  /* must be large enough to have a negligible runtime cost and small
     enough to call the interrupt callback often. */
@@ -21,7 +21,7 @@ index afe777b..21fede3 100644
  /// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
  #define JS_INTERRUPT_NOW (INT32_MIN / 2)
  
-@@ -4032,9 +4036,18 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
+@@ -4048,9 +4052,18 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
      JS_FreeValue(ctx, old_val);
  }
  
@@ -40,7 +40,7 @@ index afe777b..21fede3 100644
      if (unlikely(p->shape->is_watched))
          t2_tell(rt, p);
  }
-@@ -9564,6 +9577,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
+@@ -9586,6 +9599,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
      struct list_head *el, *el1, *first, set, younger;
      JSGCObjectHeader *p;
  
@@ -48,7 +48,7 @@ index afe777b..21fede3 100644
      init_list_head(&set);
      init_list_head(&younger);
      init_list_head(&rt->tmp_obj_list);
-@@ -9624,6 +9638,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
+@@ -9646,6 +9660,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
  
  void JS_RunGC(JSRuntime *rt)
  {
@@ -56,7 +56,7 @@ index afe777b..21fede3 100644
      rt->forgotten = 0;
      rt->forgets = true;
      js_drop_kept_shapes(rt);
-@@ -11178,6 +11193,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
+@@ -11200,6 +11215,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
  static bool t2_is_only_watched(JSContext *ctx);
  static void t2_leave_watched_run(JSContext *ctx);
  
@@ -80,7 +80,7 @@ index afe777b..21fede3 100644
  /// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
  static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
  {
-@@ -11186,7 +11218,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+@@ -11208,7 +11240,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
          t2_leave_watched_run(ctx);
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
      if (rt->interrupt_handler) {
@@ -89,7 +89,15 @@ index afe777b..21fede3 100644
              JS_ThrowInterrupted(ctx);
              return -1;
          }
-@@ -13571,6 +13603,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
+@@ -12736,6 +12768,7 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
+ {
+     JSObject *p;
+ 
++    js_note_change(ctx->rt);
+     if (unlikely(JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT))
+         return false;
+     p = JS_VALUE_GET_OBJ(obj);
+@@ -13593,6 +13626,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
      int desc_flags;
      int ret;
  
@@ -97,7 +105,7 @@ index afe777b..21fede3 100644
      switch(JS_VALUE_GET_TAG(this_obj)) {
      case JS_TAG_NULL:
          if (JS_IsObject(obj)) {
-@@ -13868,6 +13901,7 @@ static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst ke
+@@ -13890,6 +13924,7 @@ static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst ke
  int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
                          JSValue prop, JSValue val, int flags)
  {
@@ -105,7 +113,7 @@ index afe777b..21fede3 100644
      if (likely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT &&
                 JS_VALUE_GET_TAG(prop) == JS_TAG_INT)) {
          JSObject *p;
-@@ -14323,6 +14357,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
+@@ -14345,6 +14380,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
      JSProperty *pr;
      int mask, res;
  
@@ -113,7 +121,7 @@ index afe777b..21fede3 100644
      if (JS_VALUE_GET_TAG(this_obj) != JS_TAG_OBJECT) {
          JS_ThrowTypeErrorNotAnObject(ctx);
          return -1;
-@@ -21609,6 +21644,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+@@ -21635,6 +21671,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
      int arg_count, i;
      JSCFunctionEnum cproto;
  
@@ -121,7 +129,7 @@ index afe777b..21fede3 100644
      p = JS_VALUE_GET_OBJ(func_obj);
      cproto = p->u.cfunc.cproto;
      arg_count = p->u.cfunc.length;
-@@ -21833,6 +21869,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -21859,6 +21896,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
  #define BREAK           SWITCH(pc)
  #endif
  
@@ -129,7 +137,7 @@ index afe777b..21fede3 100644
      if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
          return JS_EXCEPTION;
      if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
-@@ -24958,6 +24995,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
+@@ -24986,6 +25024,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
  static inline __attribute__((always_inline)) JSValue js_call_directly(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                                                                        int argc, JSValueConst *argv)
  {
@@ -137,7 +145,7 @@ index afe777b..21fede3 100644
      if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT)) {
          JSObject *p = JS_VALUE_GET_OBJ(func_obj);
          if (T2_IS_BUILT && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
-@@ -58033,8 +58071,7 @@ int lre_check_timeout(void *opaque)
+@@ -58061,8 +58100,7 @@ int lre_check_timeout(void *opaque)
  {
      JSContext *ctx = opaque;
      JSRuntime *rt = ctx->rt;
@@ -147,7 +155,31 @@ index afe777b..21fede3 100644
  }
  
  void *lre_realloc(void *opaque, void *ptr, size_t size)
-@@ -69167,6 +69204,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
+@@ -62552,6 +62590,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+ {
+     JSMapRecord *mr;
+ 
++    js_note_change(ctx->rt);
+     mr = js_malloc(ctx, sizeof(*mr));
+     if (!mr)
+         return NULL;
+@@ -62607,6 +62646,7 @@ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
+ {
+     if (mr->empty)
+         return;
++    js_note_change(rt);
+     map_unlink_record(s, mr);
+     if (s->is_weak) {
+         delete_map_weak_ref(rt, mr);
+@@ -62647,6 +62687,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
+ 
+     if (!s)
+         return JS_EXCEPTION;
++    js_note_change(ctx->rt);
+     is_set = (magic & MAGIC_SET);
+     key = map_normalize_key_const(ctx, argv[0]);
+     if (s->is_weak && !is_valid_weakref_target(key))
+@@ -69195,6 +69236,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
  
      if (!abuf || abuf->detached)
          return;
