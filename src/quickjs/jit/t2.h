@@ -237,12 +237,6 @@ static size_t t2_second_room = T2_SECOND_ROOM;
 #ifndef J2_IS_ON
 #define J2_IS_ON 0
 #endif
-/// Whether this program has the second compiler. It writes code for x64 only, and nobody has tried it on another system than Linux.
-#if defined(T2_NATIVE) && defined(__x86_64__) && defined(__linux__) && !defined(J2_NONE)
-#define J2_IS_BUILT 1
-#else
-#define J2_IS_BUILT 0
-#endif
 #ifndef J2_RUNS_BEFORE
 #define J2_RUNS_BEFORE 300
 #endif
