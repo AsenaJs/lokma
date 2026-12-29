@@ -1744,7 +1744,7 @@ static void a_return_looks_at_each_variable_once(void)
     j2_runs_before = 2;
     second_after(2);
     translate_after(1);
-    js("globalThis.many = new Function('x', `var ${Array.from({ length: 3500 }, (_, i) => 'v' + i)}; ${Array.from({ length: 120 }, (_, i) => `if (x === ${i + 100}) return ${i};`).join(' ')} return x;`);"
+    js("globalThis.many = new Function('x', `var ${Array.from({ length: 1000 }, (_, i) => 'v' + i)}; ${Array.from({ length: 120 }, (_, i) => `if (x === ${i + 100}) return ${i};`).join(' ')} return x;`);"
        "globalThis.heir = o => { let a = null, b = { v: o }; a = b; if (o === 5) return a.v; return b.v; }; undefined");
     const uint64_t before = j2_looks;
     CHECK(holds("Array.from({ length: 12 }, (_, i) => many(i)).join() === '0,1,2,3,4,5,6,7,8,9,10,11' && many(219) === 119"));

@@ -107,7 +107,6 @@ const program = number => {
   const strikes = [${strikes.map(s => `() => { ${s} }`).join(", ")}];
   const strike = () => { if (++struck > 5000) { struck = 0; throw new RangeError("enough"); } if (armed-- !== 0 || !strikes.length) return; used.push(strikes.length); const s = strikes[current]; if (s) s(); };
   let current = 0;
-  /** Adding a text to itself in a loop doubles it each time. */
   const see = v => { if (typeof total === "string" && total.length > 1e5) total = total.length; return say(v); };
   ${many(hots, (_, i) => make(i)).join("\n  ")}
   const HOT = [${many(hots, (_, i) => `hot${i}`).join()}];
