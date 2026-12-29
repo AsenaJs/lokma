@@ -944,7 +944,6 @@ static bool j2_prototype(J2 *j)
     return true;
 }
 
-/// What `ic` knows of a property of an object, whichever operation has asked.
 /// C has answered for a read: the operands go, and the answer comes with a count of its own.
 static void j2_give_answer(J2 *j, const void *function, const B2V *args, int count, int d)
 {

@@ -1679,6 +1679,34 @@ static size_t bytes_for(int vars, int loops, int conditions, bool in_the_second,
 }
 #endif
 
+/// A full collection empties the places beside the code. The next guard fills its place again and goes on, also where the object is no value of the program but one that stands in the
+/// code: the list of a tagged template, which is always the same.
+static void a_constant_fills_its_place_again(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.asked = 0; globalThis.named = x => { asked++; return (list => list.raw)`a${x}b`; }; for (let i = 0; i < 60; i++) named(i); undefined");
+    const JSFunctionBytecode *b = bytecode_of("named");
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2);
+    for (int i = 0; i < 6; i++) {
+        JS_RunGC(rt);
+        const uint64_t before = rt->j2->exits;
+        CHECK(holds("named(1)[1] === 'b' && named(2).length === 2"));
+        CHECK(rt->j2->exits == before);
+    }
+    js("delete globalThis.named; delete globalThis.asked; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
 /// Generated programs have functions with thousands of variables and conditions. The second compiler refuses what would take more memory or time than one compile may, for good, and
 /// the first JIT goes on. A usual one is compiled.
 static void one_compile_has_a_limit(void)
@@ -1724,6 +1752,7 @@ RUN_TESTS(
     { "functions become these operations", functions_become_these_operations },
     { "notes say what came by", notes_say_what_came_by },
     { "one compile has a limit", one_compile_has_a_limit },
+    { "a constant fills its place again", a_constant_fills_its_place_again },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
