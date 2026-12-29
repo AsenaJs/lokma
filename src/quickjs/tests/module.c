@@ -879,7 +879,7 @@ void Bun__didFetchImport(void *bun_vm, const BunString *key)
 {
 }
 
-static bool holds_files;
+static bool holds_files, has_virtual_modules;
 static ModuleHeldFile *held[8];
 static int held_count;
 
@@ -917,6 +917,11 @@ bool lk_plugins_resolve_statement(JSContext *realm, bool is_statement)
 
 void lk_plugin_hurry(JSContext *realm, JSValueConst answer)
 {
+}
+
+JSValue lk_plugins_virtual_modules(JSContext *realm, bool makes_it)
+{
+    return has_virtual_modules ? JS_NewObject(realm) : JS_UNDEFINED;
 }
 
 JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *type, bool is_import, bool *is_mock)
@@ -1118,7 +1123,7 @@ static void reset(void)
     file_count = 0;
     imported_by[0] = 0;
     extension_log[0] = 0;
-    has_plugins = holds_files = isBunTest = isolates = is_unchanged = false;
+    has_plugins = holds_files = has_virtual_modules = isBunTest = isolates = is_unchanged = false;
     held_count = 0;
     main_path = "/app/main.js";
     js("globalThis.log = []; globalThis.process = { env: { A: 'a' }, dlopen(module, file) { module.exports = { addon: file } } };"
@@ -2693,6 +2698,9 @@ static void holds_commonjs_files_back(void)
     CHECK(held_count == 4);
     while (held_count > 3)
         Bun__HeldCommonJSFile__destroy(held[--held_count]);
+    has_virtual_modules = true;
+    load("/app/two.cjs?more");
+    CHECK(held_count == 3 && holds("error === undefined"));
 }
 
 static void requires_es_modules(void)
