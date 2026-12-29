@@ -12,7 +12,7 @@
  * out no call: it names a question that only this tool holds, because no test reaches it.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const argv = process.argv.slice(2);
 const option = (name: string) => {
@@ -39,7 +39,7 @@ function compile() {
   writeFileSync(join(out, "units.h"), units.map(name => `#include "glue/${name}"\n`).join(""));
   const sources = ["lokma.c", "regexp.c", "engine/libregexp.c", "engine/libunicode.c", "engine/dtoa.c"];
   return sources.map(source => {
-    const ir = join(out, source.replace(/.*\//, "").replace(/\.c$/, ".ll"));
+    const ir = join(out, basename(source, ".c") + ".ll");
     const command = ["clang", "-S", "-emit-llvm", "-O0", "-fno-discard-value-names", "-std=gnu17", "-D_GNU_SOURCE", "-DLOKMA_WASM", "-funsigned-char", "-w"];
     if (source === "lokma.c") command.push("-DLOKMA_JIT", `-I${engine}`, `-I${out}`, ...(codegen ? [`-I${codegen}`] : []));
     const { exitCode, stderr } = Bun.spawnSync([...command, join(engine, source), "-o", ir], { stderr: "pipe" });
@@ -187,7 +187,7 @@ const shapeOf = (list: string[]) => list.map(p => p.split(" ")[0]).join(" ");
 function read(files: string[]) {
   const modules = files.map(file => {
     const text = readFileSync(file, "utf8").split("\n");
-    const prefix = file.replace(/.*\//, "").replace(/\.ll$/, "");
+    const prefix = basename(file, ".ll");
     const internal = new Set<string>();
     for (const line of text) {
       const m = /^(?:define (?:internal|private)[^@]*|)@([\w.$]+)(?: = (?:internal|private)|\()/.exec(line);
