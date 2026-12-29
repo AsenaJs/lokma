@@ -1,0 +1,993 @@
+diff --git a/quickjs.c b/quickjs.c
+index bc69556..37d6adb 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -3691,9 +3691,38 @@ static JSString *js_alloc_string_rt(JSRuntime *rt, int max_len, int is_wide_char
+     return str;
+ }
+ 
++static no_inline __exception int js_count_work(JSContext *ctx, uint64_t work);
++
++/// Counts `work` steps of a built-in function, each about as long as a turn of a loop in a script, and asks the host when it is time. A function
++/// that goes over memory which is there in one pass says so before it, so that many such calls are stopped between two of them. Little work is
++/// not counted: the call itself is.
++static inline __exception int js_poll_work(JSContext *ctx, uint64_t work)
++{
++    return unlikely(work >= 16) ? js_count_work(ctx, work) : 0;
++}
++
++static inline void js_count_quietly(JSContext *ctx, uint32_t work);
++
++/// From this length on the making of a text counts as work of the script that asks for it (js_poll_work).
++#define JS_LONG_TEXT 4096
++
++static no_inline __attribute__((cold)) JSString *js_alloc_long_string(JSContext *ctx, int max_len, int is_wide_char)
++{
++    JSString *p;
++
++    if (ctx->rt->current_stack_frame && js_poll_work(ctx, max_len / 16))
++        return NULL;
++    p = js_alloc_string_rt(ctx->rt, max_len, is_wide_char);
++    if (!p)
++        JS_ThrowOutOfMemory(ctx);
++    return p;
++}
++
+ static JSString *js_alloc_string(JSContext *ctx, int max_len, int is_wide_char)
+ {
+     JSString *p;
++    if (unlikely(max_len >= JS_LONG_TEXT))
++        return js_alloc_long_string(ctx, max_len, is_wide_char);
+     p = js_alloc_string_rt(ctx->rt, max_len, is_wide_char);
+     if (unlikely(!p)) {
+         JS_ThrowOutOfMemory(ctx);
+@@ -11335,6 +11364,34 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
+     }
+ }
+ 
++/// A watched run is not over for a little work.
++static no_inline __exception int js_count_work(JSContext *ctx, uint64_t work)
++{
++    ctx->interrupt_counter -= work < JS_INTERRUPT_COUNTER_INIT ? (int)work : JS_INTERRUPT_COUNTER_INIT;
++    if (likely(ctx->interrupt_counter > 0))
++        return 0;
++    return work < 1024 ? js_counter_is_out(ctx) : __js_poll_interrupts(ctx);
++}
++
++/// Counts work that is done, where no error can be given: the next place that asks does it sooner.
++static inline void js_count_quietly(JSContext *ctx, uint32_t work)
++{
++    if (unlikely(work >= 16) && ctx->interrupt_counter > 1)
++        ctx->interrupt_counter = max_int(1, ctx->interrupt_counter - min_int(work, JS_INTERRUPT_COUNTER_INIT));
++}
++
++/// A loop that has gone on for 65536 rounds asks also in a watched run, which would let it go on for ever.
++static no_inline __exception int js_poll_rounds(JSContext *ctx, uint64_t round)
++{
++    return (round & 0xffff) == 0xffff ? __js_poll_interrupts(ctx) : js_count_work(ctx, 64);
++}
++
++/// The one means by which a loop in a built-in function lets itself be stopped, when a script says how long it is: `round` counts its rounds.
++static inline __exception int js_poll_round(JSContext *ctx, uint64_t round)
++{
++    return unlikely((round & 63) == 63) ? js_poll_rounds(ctx, round) : 0;
++}
++
+ /// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
+ /// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
+ /// back, as in Bun.
+@@ -12501,6 +12558,9 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+     *ptab = NULL;
+     *plen = 0;
+ 
++    if (unlikely(p->shape->prop_count >= 256) && js_poll_work(ctx, p->shape->prop_count))
++        return -1;
++
+     /* compute the number of returned properties */
+     num_keys_count = 0;
+     str_keys_count = 0;
+@@ -13651,6 +13711,8 @@ static JSValue js_allocate_fast_array(JSContext *ctx, int64_t len)
+ 
+     if (len > INT32_MAX)
+         return JS_ThrowRangeError(ctx, "Invalid array length");
++    if (js_poll_work(ctx, len / 8))
++        return JS_EXCEPTION;
+     arr = JS_NewArray(ctx);
+     if (JS_IsException(arr))
+         return arr;
+@@ -16263,6 +16325,8 @@ static JSBigInt *js_bigint_mul(JSContext *ctx, const JSBigInt *a,
+ {
+     JSBigInt *r;
+ 
++    if (js_poll_work(ctx, (uint64_t)a->len * b->len / 64))
++        return NULL;
+     r = js_bigint_new(ctx, a->len + b->len);
+     if (!r)
+         return NULL;
+@@ -16294,6 +16358,8 @@ static JSBigInt *js_bigint_divrem(JSContext *ctx, const JSBigInt *a,
+     b_sign = js_bigint_sign(b);
+     na = a->len;
+     nb = b->len;
++    if (na >= nb && js_poll_work(ctx, (uint64_t)(na - nb + 1) * nb / 64))
++        return NULL;
+ 
+     r = js_bigint_new(ctx, na + 2);
+     if (!r)
+@@ -16887,6 +16953,10 @@ static JSBigInt *js_bigint_from_string(JSContext *ctx,
+             if (len == 1 && r->tab[0] == 0) {
+                 r->tab[0] = v;
+             } else {
++                if (js_poll_work(ctx, 1 + len / 16)) {
++                    js_free(ctx, r);
++                    return NULL;
++                }
+                 h = js_mp_mul1(r->tab, r->tab, len, js_pow_dec[i], v);
+                 if (h != 0) {
+                     r->tab[len++] = h;
+@@ -17064,6 +17134,11 @@ static JSValue js_bigint_to_string1(JSContext *ctx, JSValueConst val, int radix)
+                     }
+                     break;
+                 } else {
++                    if (js_poll_work(ctx, 1 + len / 16)) {
++                        js_free(ctx, tmp);
++                        js_free(ctx, buf);
++                        return JS_EXCEPTION;
++                    }
+                     v = js_mp_div1(r->tab, r->tab, len, radix_base, 0);
+                     q = js_limb_to_a(q, v, radix, js_digits_per_limb_table[radix - 2]);
+                 }
+@@ -19491,6 +19566,7 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
+ 
+     if (tag_is_string(tag1) && tag_is_string(tag2)) {
+         if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) {
++            js_count_quietly(ctx, JS_VALUE_GET_STRING(op1)->len / 256);
+             res = js_string_compare(JS_VALUE_GET_STRING(op1),
+                                     JS_VALUE_GET_STRING(op2));
+         } else {
+@@ -19795,8 +19871,12 @@ static bool js_strict_eq2(JSContext *ctx, JSValueConst op1, JSValueConst op2,
+             if (!tag_is_string(tag2)) {
+                 res = false;
+             } else if (tag1 == JS_TAG_STRING && tag2 == JS_TAG_STRING) {
+-                res = js_string_eq(JS_VALUE_GET_STRING(op1),
+-                                   JS_VALUE_GET_STRING(op2));
++                JSString *text1 = JS_VALUE_GET_STRING(op1), *text2 = JS_VALUE_GET_STRING(op2);
++                res = text1->len == text2->len;
++                if (res) {
++                    js_count_quietly(ctx, text1->len / 256);
++                    res = js_string_memcmp(text1, text2, text1->len) == 0;
++                }
+             } else {
+                 res = (js_string_rope_compare(op1, op2, true) == 0);
+             }
+@@ -20596,6 +20676,8 @@ static JSValue JS_IteratorNext1(JSContext *ctx, JSValueConst enum_obj,
+     return JS_EXCEPTION;
+ }
+ 
++/// A loop of a built-in function over an iterator asks nothing itself. The function of a script counts as a call, and an iterator of the engine
++/// lets itself be stopped (js_array_iterator_next) or counts its steps at its end.
+ static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,
+                                JSValueConst method,
+                                int argc, JSValueConst *argv, int *pdone)
+@@ -21189,6 +21271,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
+         pexcl = JS_VALUE_GET_OBJ(excluded);
+ 
+     p = JS_VALUE_GET_OBJ(source);
++    if (unlikely(p->shape->prop_count >= 256) && js_poll_work(ctx, p->shape->prop_count))
++        return -1;
+ 
+     if (likely(!p->is_exotic && !pexcl &&
+                p->class_id == JS_CLASS_OBJECT &&
+@@ -28518,7 +28602,7 @@ static __exception int next_token(JSParseState *s)
+         JS_ThrowStackOverflow(s->ctx);
+         return -1;
+     }
+-    if (js_parse_has_no_room(s))
++    if (js_parse_has_no_room(s) || js_poll_interrupts(s->ctx))
+         return -1;
+ 
+     free_token(s, &s->token);
+@@ -30885,12 +30969,15 @@ static bool is_regexp_allowed(int tok)
+ /* XXX: no longer works if regexps are present. Could use previous
+    regexp parsing heuristics to handle most cases */
+ /// Drops an error of a look at the tokens ahead, which the parser finds again when it comes there. Running out of memory is not dropped:
+-/// it says so to the parser, which stops at its next token.
++/// it says so to the parser, which stops at its next token. A stop that the host wants stays as it is.
+ static void js_parse_forget_error(JSParseState *s)
+ {
+-    if (js_ran_out_of_memory(s->ctx) && s->cur_func)
++    bool is_stopped = js_is_stopped(s->ctx);
++
++    if ((is_stopped || js_ran_out_of_memory(s->ctx)) && s->cur_func)
+         dbuf_set_error(&s->cur_func->byte_code);
+-    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
++    if (!is_stopped)
++        JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+ }
+ 
+ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_terminator)
+@@ -49305,6 +49392,8 @@ static __exception int JS_ObjectDefineProperties(JSContext *ctx,
+     //      modifying the object. This would require allocating an array
+     //      JSPropertyDescriptor and use 2 separate loops.
+     for(i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         JS_FreeValue(ctx, desc);
+         desc = JS_GetProperty(ctx, props, atoms[i].atom);
+         if (JS_IsException(desc))
+@@ -49576,6 +49665,8 @@ static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst
+     if (JS_IsException(r))
+         goto exception;
+     for(i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         JSValue atomValue, desc;
+         JSValueConst args[2];
+ 
+@@ -49650,6 +49741,8 @@ static no_inline __attribute__((minsize)) JSValue js_list_plain_object(JSContext
+ 
+     if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || (kind != JS_ITERATOR_KIND_KEY && sh->has_other_kinds))
+         return JS_UNINITIALIZED;
++    if (unlikely(sh->prop_count >= 256) && js_poll_work(ctx, sh->prop_count))
++        return JS_EXCEPTION;
+     if (sh->prop_count > 0) {
+         list = js_malloc(ctx, sizeof(JSValue) * (size_t)sh->prop_count);
+         if (unlikely(!list))
+@@ -49747,6 +49840,8 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
+     if (JS_IsException(r) || js_reserve_elements(ctx, r, len))
+         goto exception;
+     for(j = i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         JSAtom atom = atoms[i].atom;
+         if (flags & JS_GPN_ENUM_ONLY) {
+             int desc_flags, res;
+@@ -50204,6 +50299,8 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+ 
+     for(i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         int prop_flags;
+         JSAtom prop = props[i].atom;
+ 
+@@ -50247,6 +50344,8 @@ static JSValue js_object_isSealed(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+ 
+     for(i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         int prop_flags;
+         JSAtom prop = props[i].atom;
+ 
+@@ -50796,7 +50895,7 @@ static JSValue *build_arg_list(JSContext *ctx, uint32_t *plen,
+         }
+     } else {
+         for(i = 0; i < len; i++) {
+-            ret = JS_GetPropertyUint32(ctx, array_arg, i);
++            ret = js_poll_round(ctx, i) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, array_arg, i);
+             if (JS_IsException(ret)) {
+                 free_arg_list(ctx, tab, i);
+                 return NULL;
+@@ -51400,6 +51499,8 @@ static int JS_CopySubArray(JSContext *ctx,
+     }
+ 
+     for (i = 0; i < count; ) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         if (dir < 0) {
+             from = from_pos + count - i - 1;
+             to = to_pos + count - i - 1;
+@@ -51431,6 +51532,8 @@ static int JS_CopySubArray(JSContext *ctx,
+                 }
+             }
+             i += l;
++            if (js_poll_work(ctx, l / 8))
++                goto exception;
+         } else {
+             fromPresent = JS_TryGetPropertyInt64(ctx, obj, from, &val);
+             if (fromPresent < 0)
+@@ -51576,6 +51679,8 @@ static JSValue js_array_from(JSContext *ctx, JSValueConst this_val,
+         if (JS_IsException(r))
+             goto exception;
+         for(k = 0; k < len; k++) {
++            if (js_poll_round(ctx, k))
++                goto exception;
+             v = JS_GetPropertyInt64(ctx, arrayLike, k);
+             if (JS_IsException(v))
+                 goto exception;
+@@ -51816,11 +51921,16 @@ static JSValue js_array_with(JSContext *ctx, JSValueConst this_val,
+         for (i++, pval++; i < len; i++, pval++)
+             *pval = js_dup(arrp[i]);
+     } else {
+-        for (; i < idx; i++, pval++)
++        for (; i < idx; i++, pval++) {
++            if (js_poll_round(ctx, i))
++                goto exception;
+             if (-1 == JS_TryGetPropertyInt64(ctx, obj, i, pval))
+                 goto exception;
++        }
+         *pval = js_dup(argv[1]);
+         for (i++, pval++; i < len; i++, pval++) {
++            if (js_poll_round(ctx, i))
++                goto exception;
+             if (-1 == JS_TryGetPropertyInt64(ctx, obj, i, pval))
+                 goto exception;
+         }
+@@ -51869,6 +51979,8 @@ static JSValue js_array_concat(JSContext *ctx, JSValueConst this_val,
+                 goto exception;
+             }
+             for (k = 0; k < len; k++, n++) {
++                if (js_poll_round(ctx, k))
++                    goto exception;
+                 res = JS_TryGetPropertyInt64(ctx, e, k, &val);
+                 if (res < 0)
+                     goto exception;
+@@ -52355,6 +52467,8 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
+ 
+     /* XXX: should special case fast arrays */
+     while (start < end) {
++        if (js_poll_round(ctx, start))
++            goto exception;
+         if (JS_SetPropertyInt64(ctx, obj, start, js_dup(argv[0])) < 0)
+             goto exception;
+         start++;
+@@ -52669,6 +52783,8 @@ static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
+     string_buffer_init(ctx, b, 0);
+ 
+     for(i = 0; i < n; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         if (i > 0) {
+             if (c >= 0) {
+                 string_buffer_putc8(b, c);
+@@ -52862,6 +52978,9 @@ static JSValue js_array_reverse(JSContext *ctx, JSValueConst this_val,
+     if (js_get_fast_array(ctx, obj, &arrp, &count32) && count32 == len) {
+         uint32_t ll, hh;
+ 
++        if (js_poll_work(ctx, count32 / 8))
++            goto exception;
++
+         if (count32 > 1) {
+             for (ll = 0, hh = count32 - 1; ll < hh; ll++, hh--) {
+                 lval = arrp[ll];
+@@ -52873,6 +52992,8 @@ static JSValue js_array_reverse(JSContext *ctx, JSValueConst this_val,
+     }
+ 
+     for (l = 0, h = len - 1; l < h; l++, h--) {
++        if (js_poll_round(ctx, l))
++            goto exception;
+         l_present = JS_TryGetPropertyInt64(ctx, obj, l, &lval);
+         if (l_present < 0)
+             goto exception;
+@@ -52946,6 +53067,8 @@ static JSValue js_array_toReversed(JSContext *ctx, JSValueConst this_val,
+         } else {
+             // Query order is observable; test262 expects descending order.
+             for (; i >= 0; i--, pval++) {
++                if (js_poll_round(ctx, i))
++                    goto exception;
+                 if (-1 == JS_TryGetPropertyInt64(ctx, obj, i, pval))
+                     goto exception;
+             }
+@@ -53023,12 +53146,16 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
+         if (js_reserve_elements(ctx, arr, min_int64(final, count32) - k))
+             goto exception;
+         for (; k < final && k < count32; k++, n++) {
++            if (js_poll_round(ctx, n))
++                goto exception;
+             if (JS_CreateDataPropertyUint32Const(ctx, arr, n, arrp[k], JS_PROP_THROW) < 0)
+                 goto exception;
+         }
+     }
+     /* Copy the remaining elements if any (handle case of inherited properties) */
+     for (; k < final; k++, n++) {
++        if (js_poll_round(ctx, n))
++            goto exception;
+         kPresent = JS_TryGetPropertyInt64(ctx, obj, k, &val);
+         if (kPresent < 0)
+             goto exception;
+@@ -53049,6 +53176,8 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
+                 goto exception;
+ 
+             for (k = len; k-- > new_len; ) {
++                if (js_poll_round(ctx, len - k))
++                    goto exception;
+                 if (JS_DeletePropertyInt64(ctx, obj, k, JS_PROP_THROW) < 0)
+                     goto exception;
+             }
+@@ -53125,14 +53254,20 @@ static JSValue js_array_toSpliced(JSContext *ctx, JSValueConst this_val,
+         for (i += del; i < len; i++, pval++)
+             *pval = js_dup(arrp[i]);
+     } else {
+-        for (i = 0; i < start; i++, pval++)
++        for (i = 0; i < start; i++, pval++) {
++            if (js_poll_round(ctx, i))
++                goto exception;
+             if (-1 == JS_TryGetPropertyInt64(ctx, obj, i, pval))
+                 goto exception;
++        }
+         for (j = 0; j < add; j++, pval++)
+             *pval = js_dup(argv[2 + j]);
+-        for (i += del; i < len; i++, pval++)
++        for (i += del; i < len; i++, pval++) {
++            if (js_poll_round(ctx, i))
++                goto exception;
+             if (-1 == JS_TryGetPropertyInt64(ctx, obj, i, pval))
+                 goto exception;
++        }
+     }
+ 
+     assert(pval == last);
+@@ -53198,6 +53333,8 @@ static int64_t JS_FlattenIntoArray(JSContext *ctx, JSValueConst target,
+     }
+ 
+     for (sourceIndex = 0; sourceIndex < sourceLen; sourceIndex++) {
++        if (js_poll_round(ctx, sourceIndex))
++            return -1;
+         present = JS_TryGetPropertyInt64(ctx, source, sourceIndex, &element);
+         if (present < 0)
+             return -1;
+@@ -53300,6 +53437,41 @@ typedef struct ValueSlot {
+     int64_t pos;
+ } ValueSlot;
+ 
++/// A comparison of the engine for rqsort() with the counting of its work around it. After a stop everything counts as equal, so the rest of the
++/// sort is over soon.
++typedef struct JSCountedSort {
++    int (*compare)(const void *a, const void *b, void *opaque);
++    JSContext *ctx;
++    uint32_t work, compared;
++    bool is_stopped;
++} JSCountedSort;
++
++static int js_compare_counted(const void *a, const void *b, void *opaque)
++{
++    JSCountedSort *sort = opaque;
++
++    if (unlikely(sort->is_stopped))
++        return 0;
++    if (js_poll_work(sort->ctx, sort->work) || js_poll_round(sort->ctx, ++sort->compared)) {
++        sort->is_stopped = true;
++        return 0;
++    }
++    return sort->compare(a, b, NULL);
++}
++
++/// rqsort() for what a script gives. `size` is how long an element is, or its text. A small list is sorted without counting.
++static int js_sort_counted(JSContext *ctx, void *base, size_t count, size_t width, int (*compare)(const void *, const void *, void *), uint64_t size)
++{
++    JSCountedSort sort = { compare, ctx, 1 + min_int64(size / 256, JS_INTERRUPT_COUNTER_INIT), 0, false };
++
++    if (count < JS_LONG_TEXT && count * size < JS_LONG_TEXT * 256) {
++        rqsort(base, count, width, compare, NULL);
++        return 0;
++    }
++    rqsort(base, count, width, js_compare_counted, &sort);
++    return sort.is_stopped ? -1 : 0;
++}
++
+ static int js_array_cmp_text(const void *a, const void *b, void *opaque)
+ {
+     const ValueSlot *ap = a, *bp = b;
+@@ -53341,6 +53513,7 @@ static int js_array_sort_texts(JSContext *ctx, JSValue *values, size_t count)
+ {
+     ValueSlot *slots;
+     size_t i, texts = 0;
++    uint32_t longest = 0;
+     int ret = -1;
+ 
+     if (count == 0)
+@@ -53355,8 +53528,10 @@ static int js_array_sort_texts(JSContext *ctx, JSValue *values, size_t count)
+         slots[texts].val = values[texts];
+         slots[texts].str = JS_VALUE_GET_STRING(text);
+         slots[texts].pos = texts;
++        longest = max_uint32(longest, slots[texts].str->len);
+     }
+-    rqsort(slots, count, sizeof(*slots), js_array_cmp_text, NULL);
++    if (js_sort_counted(ctx, slots, count, sizeof(*slots), js_array_cmp_text, longest))
++        goto done;
+     for (i = 0; i < count; i++)
+         values[i] = slots[i].val;
+     ret = 0;
+@@ -53388,7 +53563,7 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+         return obj;
+ 
+     if (js_get_fast_array(ctx, obj, &elements, &count) && count == len) {
+-        array = js_malloc(ctx, len * sizeof(*array));
++        array = js_poll_work(ctx, len / 8) ? NULL : js_malloc(ctx, len * sizeof(*array));
+         if (!array)
+             goto exception;
+         for (i = 0; i < len; i++) {
+@@ -53398,6 +53573,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+                 array[pos++] = js_dup(elements[i]);
+         }
+     } else for (i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         if (pos >= array_size) {
+             size_t new_size;
+             JSValue *new_array;
+@@ -53424,6 +53601,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+ 
+     /* XXX: should special case fast arrays */
+     while (n < pos) {
++        if (js_poll_round(ctx, n))
++            goto exception;
+         if (JS_SetPropertyInt64(ctx, obj, n, array[n]) < 0) {
+             n++;
+             goto exception;
+@@ -53432,10 +53611,14 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+     }
+     js_free(ctx, array);
+     for (i = n; undefined_count-- > 0; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         if (JS_SetPropertyInt64(ctx, obj, i, JS_UNDEFINED) < 0)
+             goto fail;
+     }
+     for (; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         if (JS_DeletePropertyInt64(ctx, obj, i, JS_PROP_THROW) < 0)
+             goto fail;
+     }
+@@ -53485,6 +53668,8 @@ static JSValue js_array_toSorted(JSContext *ctx, JSValueConst this_val,
+                 *pval = js_dup(arrp[i]);
+         } else {
+             for (; i < len; i++, pval++) {
++                if (js_poll_round(ctx, i))
++                    goto exception;
+                 if (-1 == JS_TryGetPropertyInt64(ctx, obj, i, pval))
+                     goto exception;
+             }
+@@ -53629,7 +53814,10 @@ static JSValue js_array_iterator_next(JSContext *ctx, JSValueConst this_val,
+             return JS_EXCEPTION;
+         }
+     }
++    if (unlikely(idx >= 0x10000) && js_poll_round(ctx, idx))
++        goto fail2;
+     if (idx >= len) {
++        js_count_quietly(ctx, idx);
+         JS_FreeValue(ctx, held);
+         JS_FreeValue(ctx, it->obj);
+         it->obj = JS_UNDEFINED;
+@@ -54800,6 +54988,8 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
+             if (magic == GEN_MAGIC_RETURN)
+                 goto close;
+             while (it->count > 0) {
++                if (js_poll_interrupts(ctx))
++                    goto step_fail;
+                 it->count--;
+                 item = JS_IteratorNext1(ctx, it->obj, it->next, 0, NULL, pdone,
+                                         JS_ITERATOR_NEXT_DROP_VALUE);
+@@ -55696,6 +55886,8 @@ static JSValue js_string_raw(JSContext *ctx, JSValueConst this_val,
+         goto exception;
+ 
+     for (i = 0; i < n; i++) {
++        if (js_poll_round(ctx, i))
++            goto exception;
+         val = JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, raw, i));
+         if (JS_IsException(val))
+             goto exception;
+@@ -55950,6 +56142,37 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
+     return -1;
+ }
+ 
++/// string_indexof() in a long text, which can be stopped: -2 then. Each place where the search begins to compare counts by the length of what is
++/// looked for.
++static no_inline __attribute__((cold)) int js_long_indexof(JSContext *ctx, JSString *p1, JSString *p2, int from)
++{
++    int first, at, len1 = p1->len, len2 = p2->len;
++    uint32_t tries = 0;
++
++    if (len2 < 2) {
++        at = string_indexof(p1, p2, from);
++        first = ((at < 0 ? len1 : at) - from) / 256;
++        return unlikely(first > 0) && js_poll_work(ctx, first) ? -2 : at;
++    }
++    first = string_get(p2, 0);
++    for (; from + len2 <= len1; from = at + 1) {
++        at = string_indexof_char(p1, first, from);
++        if (at < 0 || at + len2 > len1)
++            break;
++        if (js_poll_work(ctx, 1 + (at - from) / 256 + len2 / 256) || js_poll_round(ctx, ++tries))
++            return -2;
++        if (!string_cmp(p1, p2, at + 1, 1, len2 - 1))
++            return at;
++    }
++    return -1;
++}
++
++/// string_indexof() for the methods of a script. -2: the host wants a stop.
++static inline int js_string_indexof(JSContext *ctx, JSString *p1, JSString *p2, int from)
++{
++    return likely(p1->len - from < JS_LONG_TEXT) ? string_indexof(p1, p2, from) : js_long_indexof(ctx, p1, p2, from);
++}
++
+ static int64_t string_advance_index(JSString *p, int64_t index, bool unicode)
+ {
+     if (!unicode || index >= p->len || !p->is_wide_char) {
+@@ -55976,6 +56199,10 @@ static JSValue js_string_isWellFormed(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+ 
+     p = JS_VALUE_GET_STRING(str);
++    if (js_poll_work(ctx, p->len / 16)) {
++        JS_FreeValue(ctx, str);
++        return JS_EXCEPTION;
++    }
+     if (!p->is_wide_char || p->len == 0)
+         goto done; // by definition well-formed
+ 
+@@ -56059,7 +56286,8 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+     if (!lastIndexOf && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+         p = JS_VALUE_GET_STRING(this_val);
+         pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+-        return js_int32(string_indexof(p, JS_VALUE_GET_STRING(argv[0]), pos));
++        int found = js_string_indexof(ctx, p, JS_VALUE_GET_STRING(argv[0]), pos);
++        return found == -2 ? JS_EXCEPTION : js_int32(found);
+     }
+     str = JS_ToStringCheckObject(ctx, this_val);
+     if (JS_IsException(str))
+@@ -56100,9 +56328,13 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+     ret = -1;
+     if (inc > 0) {
+         if (len >= v_len && start <= stop)
+-            ret = string_indexof(p, p1, start);
++            ret = js_string_indexof(ctx, p, p1, start);
++        if (ret == -2)
++            goto fail;
+     } else if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
++            if (js_poll_work(ctx, 1 + v_len / 256) || js_poll_round(ctx, start - i))
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = i;
+                 break;
+@@ -56136,8 +56368,10 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+         p = JS_VALUE_GET_STRING(this_val);
+         p1 = JS_VALUE_GET_STRING(argv[0]);
+         pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+-        if (magic == 0)
+-            return js_bool(string_indexof(p, p1, pos) >= 0);
++        if (magic == 0) {
++            int found = js_string_indexof(ctx, p, p1, pos);
++            return found == -2 ? JS_EXCEPTION : js_bool(found >= 0);
++        }
+         return js_bool(p1->len <= p->len - pos && !string_cmp(p, p1, pos, 0, p1->len));
+     }
+     str = JS_ToStringCheckObject(ctx, this_val);
+@@ -56177,9 +56411,12 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+         start = stop = pos;
+     }
+     if (start >= 0 && start <= stop) {
+-        if (magic == 0)
+-            ret = string_indexof(p, p1, start) >= 0;
+-        else
++        if (magic == 0) {
++            ret = js_string_indexof(ctx, p, p1, start);
++            if (ret == -2)
++                goto fail;
++            ret = ret >= 0;
++        } else
+             ret = !string_cmp(p, p1, start, 0, v_len);
+     }
+  done:
+@@ -56465,7 +56702,14 @@ static no_inline JSValue js_string_replace_usual(JSContext *ctx, JSValueConst th
+             else
+                 pos = endOfLastMatch + 1;
+         } else {
+-            pos = string_indexof(sp, searchp, endOfLastMatch);
++            pos = js_string_indexof(ctx, sp, searchp, endOfLastMatch);
++        }
++        if (unlikely(pos == -2)) {
++            string_buffer_free(b);
++            JS_FreeValue(ctx, search_str);
++            JS_FreeValue(ctx, replaceValue_str);
++            JS_FreeValue(ctx, str);
++            return JS_EXCEPTION;
+         }
+         if (pos < 0) {
+             if (is_first) {
+@@ -56576,7 +56820,9 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
+     }
+     q = p;
+     for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
+-        e = string_indexof(sp, rp, q);
++        e = js_string_indexof(ctx, sp, rp, q);
++        if (e == -2)
++            goto exception;
+         if (e < 0)
+             break;
+         T = js_sub_string(ctx, sp, p, e);
+@@ -56839,6 +57085,10 @@ static JSValue js_string_trim(JSContext *ctx, JSValueConst this_val,
+     if (JS_IsException(str))
+         return str;
+     p = JS_VALUE_GET_STRING(str);
++    if (unlikely(p->len >= JS_LONG_TEXT) && js_poll_work(ctx, p->len / 16)) {
++        JS_FreeValue(ctx, str);
++        return JS_EXCEPTION;
++    }
+     a = 0;
+     b = len = p->len;
+     if (magic & 1) {
+@@ -56941,6 +57191,8 @@ static JSValue js_string_localeCompare(JSContext *ctx, JSValueConst this_val,
+     if (JS_IsException(b))
+         goto exception;
+ 
++    if (js_poll_work(ctx, ((uint64_t)JS_VALUE_GET_STRING(a)->len + JS_VALUE_GET_STRING(b)->len) / 2))
++        goto exception;
+     an = to_utf32_buf(ctx, JS_VALUE_GET_STRING(a), &as);
+     if (an == -1)
+         goto exception;
+@@ -57067,6 +57319,10 @@ static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,
+     JS_FreeValue(ctx, val);
+     if (buf_len < 0)
+         return JS_EXCEPTION;
++    if (js_poll_work(ctx, buf_len / 2)) {
++        js_free(ctx, buf);
++        return JS_EXCEPTION;
++    }
+ 
+     if (argc == 0 || JS_IsUndefined(argv[0])) {
+         n_type = UNICODE_NFC;
+@@ -57135,6 +57391,7 @@ static JSValue js_string_iterator_next(JSContext *ctx, JSValueConst this_val,
+     p = JS_VALUE_GET_STRING(it->obj);
+     idx = it->idx;
+     if (idx >= p->len) {
++        js_count_quietly(ctx, idx);
+         JS_FreeValue(ctx, it->obj);
+         it->obj = JS_UNDEFINED;
+     done:
+@@ -60422,6 +60679,8 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
+     if (js_check_stack_overflow(ctx->rt, 0)) {
+         return JS_ThrowStackOverflow(ctx);
+     }
++    if (js_poll_interrupts(ctx))
++        return JS_EXCEPTION;
+ 
+     if (pr) {
+         pr->value = JS_UNDEFINED;
+@@ -60707,6 +60966,8 @@ static JSValue internalize_json_property(JSContext *ctx, JSValueConst holder,
+                 goto fail;
+         }
+         for(i = 0; i < len; i++) {
++            if (js_poll_round(ctx, i))
++                goto fail;
+             if (is_array) {
+                 prop = JS_NewAtomUInt32(ctx, i);
+                 if (prop == JS_ATOM_NULL)
+@@ -61019,6 +61280,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
+                 goto exception;
+             string_buffer_putc8(jsc->b, '[');
+             for(i = 0; i < len; i++) {
++                if (js_poll_round(ctx, i))
++                    goto exception;
+                 if (i > 0)
+                     string_buffer_putc8(jsc->b, ',');
+                 string_buffer_concat_value(jsc->b, sep);
+@@ -61059,6 +61322,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
+             string_buffer_putc8(jsc->b, '{');
+             has_content = false;
+             for(i = 0; i < len; i++) {
++                if (js_poll_round(ctx, i))
++                    goto exception;
+                 JS_FreeValue(ctx, prop);
+                 prop = JS_GetPropertyInt64(ctx, tab, i);
+                 if (JS_IsException(prop))
+@@ -62260,6 +62525,8 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
+     /* check duplicate properties (XXX: inefficient, could store the
+      * properties an a temporary object to use the hash) */
+     for(i = 1; i < len; i++) {
++        if (js_poll_work(ctx, i / 16))
++            goto fail;
+         if (find_prop_key(tab, i, tab[i].atom) >= 0) {
+             JS_ThrowTypeError(ctx, "proxy: duplicate property");
+             goto fail;
+@@ -62291,6 +62558,8 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
+                 goto fail;
+             if (res) {  /* safety, property should be found */
+                 if (!(desc_flags & JS_PROP_CONFIGURABLE) || !is_extensible) {
++                    if (js_poll_work(ctx, len / 16))
++                        goto fail;
+                     idx = find_prop_key(tab, len, tab2[i].atom);
+                     if (idx < 0) {
+                         JS_ThrowTypeErrorAtom(ctx, (desc_flags & JS_PROP_CONFIGURABLE)
+@@ -63520,6 +63789,7 @@ static JSValue js_map_iterator_next(JSContext *ctx, JSValueConst this_val,
+     for(;;) {
+         if (el == &s->records) {
+             /* no more record  */
++            js_count_quietly(ctx, s->record_count);
+             it->cur_record = NULL;
+             JS_FreeValue(ctx, it->obj);
+             it->obj = JS_UNDEFINED;
+@@ -63764,7 +64034,7 @@ static JSValue js_set_isDisjointFrom(JSContext *ctx, JSValueConst this_val,
+             goto exception;
+         found = false;
+         do {
+-            item = js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
++            item = js_poll_interrupts(ctx) ? JS_EXCEPTION : js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
+             if (JS_IsException(item))
+                 goto exception;
+             if (done) // item is JS_UNDEFINED
+@@ -63813,7 +64083,7 @@ static JSValue js_set_isSubsetOf(JSContext *ctx, JSValueConst this_val,
+         goto exception;
+     found = true;
+     do {
+-        item = js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
++        item = js_poll_interrupts(ctx) ? JS_EXCEPTION : js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
+         if (JS_IsException(item))
+             goto exception;
+         if (done) // item is JS_UNDEFINED
+@@ -63949,7 +64219,7 @@ static JSValue js_set_intersection(JSContext *ctx, JSValueConst this_val,
+             goto exception;
+         t = JS_GetOpaque(newset, JS_CLASS_SET);
+         for (;;) {
+-            item = js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
++            item = js_poll_interrupts(ctx) ? JS_EXCEPTION : js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
+             if (JS_IsException(item))
+                 goto exception;
+             if (done) // item is JS_UNDEFINED
+@@ -64040,7 +64310,7 @@ static JSValue js_set_difference(JSContext *ctx, JSValueConst this_val,
+             goto exception;
+         t = JS_GetOpaque(newset, JS_CLASS_SET);
+         for (;;) {
+-            item = js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
++            item = js_poll_interrupts(ctx) ? JS_EXCEPTION : js_map_iterator_next(ctx, iter, 0, NULL, &done, MAGIC_SET);
+             if (JS_IsException(item))
+                 goto exception;
+             if (done) // item is JS_UNDEFINED
+@@ -70341,6 +70611,8 @@ static JSValue js_typed_array_set_internal(JSContext *ctx,
+         /* copying between typed objects */
+         if (src_p->class_id == p->class_id) {
+             /* same type, use memmove */
++            if (js_poll_work(ctx, src_len / 64))
++                goto fail;
+             memmove(dest_abuf->data + dest_ta->offset + (offset << shift),
+                     src_abuf->data + src_ta->offset, src_len << shift);
+             goto done;
+@@ -70362,6 +70634,8 @@ static JSValue js_typed_array_set_internal(JSContext *ctx,
+         }
+     }
+     for(i = 0; i < src_len; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         val = JS_GetPropertyUint32(ctx, src_obj, i);
+         if (JS_IsException(val))
+             goto fail;
+@@ -70509,7 +70783,7 @@ static JSValue js_typed_array_with(JSContext *ctx, JSValueConst this_val,
+                (size_t)copy_len << size_log2);
+     }
+     for (; copy_len < len; copy_len++) {
+-        if (JS_SetPropertyInt64(ctx, arr, copy_len, JS_UNDEFINED) < 0) {
++        if (js_poll_round(ctx, copy_len) || JS_SetPropertyInt64(ctx, arr, copy_len, JS_UNDEFINED) < 0) {
+             JS_FreeValue(ctx, val);
+             JS_FreeValue(ctx, arr);
+             return JS_EXCEPTION;
+@@ -70689,6 +70963,8 @@ static JSValue js_typed_array_from(JSContext *ctx, JSValueConst this_val,
+     if (JS_IsException(r))
+         goto exception;
+     for(k = 0; k < len; k++) {
++        if (js_poll_round(ctx, k))
++            goto exception;
+         v = JS_GetPropertyInt64(ctx, arr, k);
+         if (JS_IsException(v))
+             goto exception;
+@@ -70776,6 +71052,8 @@ static JSValue js_typed_array_copyWithin(JSContext *ctx, JSValueConst this_val,
+     count = min_int(final - from, len - to);
+     count = min_int(count, space);
+     if (count > 0) {
++        if (js_poll_work(ctx, count / 64))
++            return JS_EXCEPTION;
+         shift = typed_array_size_log2(p->class_id);
+         memmove(p->u.array.u.uint8_ptr + (to << shift),
+                 p->u.array.u.uint8_ptr + (from << shift),
+@@ -70834,6 +71112,8 @@ static JSValue js_typed_array_fill(JSContext *ctx, JSValueConst this_val,
+         }
+     }
+ 
++    if (js_poll_work(ctx, len / 64))
++        return JS_EXCEPTION;
+     k = 0;
+     if (argc > 1) {
+         if (JS_ToInt32Clamp(ctx, &k, argv[1], 0, len, len))
+@@ -70910,6 +71190,8 @@ static JSValue js_typed_array_find(JSContext *ctx, JSValueConst this_val,
+     }
+ 
+     for(; k != end; k += dir) {
++        if (js_poll_round(ctx, k))
++            goto exception;
+         index_val = js_int32(k);
+         val = JS_GetPropertyValue(ctx, this_val, index_val);
+         if (JS_IsException(val))
+@@ -70960,6 +71242,8 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+     if (typed_array_is_oob(p))
+         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+     len = p->u.array.count;
++    if (js_poll_work(ctx, len / 16))
++        return JS_EXCEPTION;
+ 
+     if (len == 0)
+         goto done;
+@@ -71281,6 +71565,8 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
+ 
+     /* XXX: optimize with direct access */
+     for(i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         if (i > 0) {
+             if (c >= 0) {
+                 if (string_buffer_putc8(b, c))
+@@ -71306,6 +71592,8 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
+     // add extra separators in case RAB was resized by evil .valueOf method
+     i = max_int(1, newlen);
+     for(/*empty*/; i < oldlen; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         if (c >= 0) {
+             if (string_buffer_putc8(b, c))
+                 goto fail;
+@@ -71332,7 +71620,7 @@ static JSValue js_typed_array_reverse(JSContext *ctx, JSValueConst this_val,
+     int len;
+ 
+     len = js_typed_array_get_length_unsafe(ctx, this_val);
+-    if (len < 0)
++    if (len < 0 || js_poll_work(ctx, len / 16))
+         return JS_EXCEPTION;
+     p = JS_VALUE_GET_OBJ(this_val);
+     if (typed_array_is_immutable(p))
+@@ -71432,6 +71720,8 @@ static JSValue js_typed_array_slice(JSContext *ctx, JSValueConst this_val,
+             goto exception;
+     }
+     count = max_int(final - start, 0);
++    if (js_poll_work(ctx, count / 64))
++        goto exception;
+ 
+     args[0] = this_val;
+     args[1] = js_int32(count);
+@@ -71688,6 +71978,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+ 
+     len = p->u.array.count;
++    if (js_poll_work(ctx, len))
++        return JS_EXCEPTION;
+     if (len > 1) {
+         switch (p->class_id) {
+         case JS_CLASS_INT8_ARRAY:
+@@ -71789,7 +72081,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+             js_free(ctx, array_tmp);
+             js_free(ctx, array_idx);
+         } else {
+-            rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, NULL);
++            if (js_sort_counted(ctx, p->u.array.u.ptr, len, elt_size, cmpfun, 1))
++                return JS_EXCEPTION;
+         }
+     }
+     return js_dup(this_val);
+@@ -71989,6 +72282,8 @@ static JSValue js_typed_array_constructor_obj(JSContext *ctx,
+         goto fail;
+ 
+     for(i = 0; i < len; i++) {
++        if (js_poll_round(ctx, i))
++            goto fail;
+         val = JS_GetPropertyUint32(ctx, arr, i);
+         if (JS_IsException(val))
+             goto fail;
+@@ -72058,6 +72353,8 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx,
+         memcpy(abuf->data, src_abuf->data + ta->offset, abuf->byte_length);
+     } else {
+         for(i = 0; i < len; i++) {
++            if (js_poll_round(ctx, i))
++                goto fail;
+             JSValue val;
+             val = JS_GetPropertyUint32(ctx, src_obj, i);
+             if (JS_IsException(val))
+@@ -75276,6 +75573,10 @@ static JSValue js_uint8array_from_base64(JSContext *ctx, JSValueConst this_val,
+     if (!str)
+         return JS_EXCEPTION;
+ 
++    if (js_poll_work(ctx, str_len / 16)) {
++        JS_FreeCString(ctx, str);
++        return JS_EXCEPTION;
++    }
+     options = argc > 1 ? unsafe_unconst(argv[1]) : JS_UNDEFINED;
+     if (check_options_object(ctx, options)) {
+         JS_FreeCString(ctx, str);
