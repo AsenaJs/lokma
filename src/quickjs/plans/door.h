@@ -66,14 +66,19 @@ static P_SMALL PTicket p_constant(PDesk *d, JSValue v)
     d->known[t].next = *head;
     return *head = t;
 }
+/// Asked in front of whatever makes a value that is held next: p_hold() leaves the rehearsal when there is no room, and nobody would let go of the value.
+static P_SMALL void p_need_room_to_hold(PDesk *d)
+{
+    if (d->held_count == P_MOST_HELD)
+        door_refuse(d, P_WHY("too large"));
+}
 /// Holds a value for the plan. Whoever writes down a place has to have been here.
 static P_SMALL uint16_t p_hold(PDesk *d, JSValue v)
 {
     for (int i = 0; i < d->held_count; i++)
         if (p_is_same(d->held[i], v))
             return i;
-    if (d->held_count == P_MOST_HELD)
-        door_refuse(d, P_WHY("too large"));
+    p_need_room_to_hold(d);
     d->held[d->held_count] = js_dup(v);
     return d->held_count++;
 }
@@ -169,7 +174,12 @@ static P_SMALL PTicket door_text(PDesk *d, PName name)
         door_refuse(d, P_WHY("a text of a rare kind"));
     return p_constant(d, JS_MKPTR(JS_TAG_STRING, d->ctx->rt->atom_array[name]));
 }
-static P_SMALL PTicket door_constant(PDesk *d, uint32_t i) { return p_constant(d, d->b->cpool[i]); }
+static P_SMALL PTicket door_constant(PDesk *d, uint32_t i)
+{
+    if (!p_is_value(d->b->cpool[i]))
+        door_refuse(d, P_WHY("a constant that is no value"));
+    return p_constant(d, d->b->cpool[i]);
+}
 static P_SMALL PTicket door_globals(PDesk *d, bool declared) { return p_constant(d, declared ? d->b->realm->global_var_obj : d->b->realm->global_obj); }
 
 static P_SMALL PKind door_kind(PDesk *d, PTicket t)
@@ -329,6 +339,7 @@ static P_SMALL PName door_name(PDesk *d, PTicket t)
         return __JS_AtomFromUInt32(JS_VALUE_GET_INT(known->v));
     if (JS_VALUE_GET_TAG(known->v) != JS_TAG_STRING)
         door_refuse(d, P_WHY("a key of a rare kind"));
+    p_need_room_to_hold(d);
     JSAtom name = JS_ValueToAtom(d->ctx, known->v);
     if (name == JS_ATOM_NULL) {
         JS_FreeValue(d->ctx, JS_GetException(d->ctx));
@@ -370,9 +381,12 @@ static P_SMALL bool door_compare(PDesk *d, int how, PTicket a, PTicket b)
 }
 static P_SMALL PTicket door_compute(PDesk *d, int op, PTicket a, PTicket b)
 {
+    if (p_is_unary(op))
+        b = a;
     if (d->known[a].constant && d->known[b].constant) {
         if (!p_is_simple(d->known[a].v) || !p_is_simple(d->known[b].v))
             door_refuse(d, P_WHY("an operation that has to convert"));
+        p_need_room_to_hold(d);
         JSValue v = p_operate(d->ctx, op, d->known[a].v, d->known[b].v);
         if (JS_IsException(v))
             door_refuse(d, P_WHY("an exception"));
@@ -416,6 +430,8 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
             door_refuse(d, P_WHY("very many arguments"));
         for (int i = 0; i < argc + 2; i++) {
             JSValue v = i == 0 ? function : unsafe_unconst(i == 1 ? this_obj : argv[i - 2]);
+            if (!p_is_value(v))
+                door_refuse(d, P_WHY("an argument that is no value"));
             p_ticket(d, v, p_new_slot(d, v, i), false);
         }
         PTicket given = ev_run(d);
