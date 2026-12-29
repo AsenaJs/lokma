@@ -3197,11 +3197,27 @@ static void the_sum_of_the_buffers_is_right(void)
     CHECK(sums_of_the_buffers_are_right());
 }
 
+/// The value that only a weak key held can hold the last reference to a `WeakRef` or a registry that knows that key.
+static void a_weak_ref_that_dies_with_its_target(void)
+{
+    js("globalThis.kept = new WeakMap(); globalThis.key = Symbol(); kept.set(key, new WeakRef(key)); undefined");
+    js("key = 0; undefined");
+    js("key = Symbol(); kept.set(key, { inner: [new WeakRef(key), new WeakRef(key)] }); key = 0; undefined");
+    js("globalThis.told = 0; key = Symbol(); (() => { const registry = new FinalizationRegistry(() => told++); registry.register(key, 1); kept.set(key, [registry, new WeakRef(key)]) })(); key = 0; undefined");
+    js("globalThis.outer = new WeakRef(globalThis.key = Symbol()); kept.set(key, outer); key = 0; undefined");
+    CHECK(holds("outer.deref() === undefined"));
+    jobs();
+    collect();
+    CHECK(holds("told === 1"));
+    js("delete globalThis.kept; delete globalThis.key; delete globalThis.told; delete globalThis.outer");
+}
+
 RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "the sum of the buffers is right", the_sum_of_the_buffers_is_right },
     { "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "a registry does not hold its tokens", a_registry_does_not_hold_its_tokens },
+    { "a weak ref that dies with its target", a_weak_ref_that_dies_with_its_target },
     { "entries are found by a living token", entries_are_found_by_a_living_token },
     { "a dead token is never found again", a_dead_token_is_never_found_again },
     { "a registry that dies before its tokens", a_registry_that_dies_before_its_tokens },
