@@ -14,9 +14,10 @@
  * - `open`: one pass over a long value that nobody counts. One call ends soon, but a script that makes such calls again and again is stopped
  *   seconds late or never.
  *
- * These are open too and have no row, as their pass is no loop in these functions: `new ArrayBuffer`, `slice` and `resize` of one, a typed array
- * made from another, `parseFloat`, `parseInt` and `Number` of a long text, `JSON.parse` of one long text, number or gap, `JSON.rawJSON`, `eval` of
- * a long comment, `test` of an expression over a long text that has no match, `==`, `<` and `startsWith` of long texts, and `[...array]`.
+ * These are open too and have no row, as their pass is no loop in these functions: `new ArrayBuffer`, `slice` and `resize` of one, `slice` of a
+ * `SharedArrayBuffer`, a typed array made from another, `with` of a typed array, `parseFloat`, `parseInt` and `Number` of a long text, `Symbol`
+ * and `String.raw` of one, `JSON.parse` of one long text, number or gap, `JSON.rawJSON`, `eval` of a long comment, `test` of an expression over a
+ * long text that has no match, `==`, `<`, `startsWith` and `endsWith` of long texts, `[...array]`, and a call with a list, `Math.max(...array)`.
  *
  * `bun prepare.ts --found` prints the loops. `../deadline.c` runs the functions against a deadline.
  */

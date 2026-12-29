@@ -204,6 +204,136 @@ static void stop_at_the_questions(void)
     }
 }
 
+/// Asks again at the next chance, so that a stop can fall on every token.
+static int is_the_dense_question(JSContext *c, void *opaque)
+{
+    c->interrupt_counter = 1;
+    return ++questions == stop_at_question;
+}
+
+static JSContext *new_dense_context(int question)
+{
+    JSContext *c = JS_NewContext(JS_NewRuntime());
+    c->interrupt_counter = 1;
+    questions = 0;
+    stop_at_question = question;
+    JS_SetInterruptHandler(JS_GetRuntime(c), is_the_dense_question, NULL);
+    return c;
+}
+
+static bool has_run(JSContext *c)
+{
+    JSValue global = JS_GetGlobalObject(c), ran = JS_GetPropertyStr(c, global, "ran");
+    bool has = !JS_IsUndefined(ran);
+    JS_FreeValue(c, ran);
+    JS_FreeValue(c, global);
+    return has;
+}
+
+static void free_dense_context(JSContext *c)
+{
+    JSRuntime *r = JS_GetRuntime(c);
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+}
+
+/// Stops the reading of these at every token. The host says it once, and the parser looks ahead and goes back at many places: a stop that one of
+/// them forgets leaves it at the wrong token, and what it has misread runs (`(1) - 5` was -6). While a program is read nothing of it may run, and
+/// each stop has to come out as one, whoever catches errors.
+static void stop_at_every_token(void)
+{
+    static const struct { const char *source, *result; } read[] = {
+        { "(1) - 5", "-4" },
+        { "(8) / 2 / 2", "2" },
+        { "(() => 9) - 1; 5", "5" },
+        { "globalThis.k = (2) - 1; k", "1" },
+        { "(0, eval)('(1) - 5')", "-4" },
+        { "eval('(1) - 5')", "-4" },
+        { "try { (6) - 5 } catch (e) { 'caught ' + e }", "1" },
+        { "try { (0, eval)('(6) - 5') } catch (e) { 'caught ' + e }", "1" },
+        { "new Function('a', '{ b } = {}', 'return (a) - 5')(1)", "-4" },
+        { "((a, b = 2) => a - b)(1)", "-1" },
+        { "(async (a = 1) => a)(), async (4), 7; function async(x) { return x }", "7" },
+        { "[(1), [2], { a: (3) }].length - 1", "2" },
+        { "let a, b; [a, [b]] = [1, [2]]; a - b", "-1" },
+        { "let a, b; ({ a, c: { b = 5 } } = { a: 1, c: {} }); a - b", "-4" },
+        { "var { a, c: [b, ...d], ...e } = { a: 1, c: [2, 3], f: 4 }; a - b - d.length - e.f", "-6" },
+        { "function f({ a }, [b] = [3], ...{ length }) { 'use strict'.length; return a - b - length } f({ a: 1 })", "-2" },
+        { "function f(a) { 'use strict'; return (a) - 5 } f(1)", "-4" },
+        { "let s = 0; for (const [a, b] of [[1, 2]]) s = a - b; s", "-1" },
+        { "let s = 0; for (let i = (0); i < 3; i++) s -= (i); s", "-3" },
+        { "let s = 0; for (let in { a: 1 }) s--; var let; s", "-1" },
+        { "let s = 0, a; for ([a] of [[1]]) s -= a; for ({ a } of [{ a: 2 }]) s -= a; s", "-3" },
+        { "let using = 9, let_ = 1; using - 5", "4" },
+        { "class A { #a = (1); static b = (2); static { this.c = (3) } get [(4)]() { return this.#a } } new A()[4] - A.b - A.c", "-4" },
+        { "`${(1) - `${(2)}`}` - 5", "-6" },
+        { "((a, b) => a`x${(1)}y`)((t, v) => t.raw.length - v, 0)", "1" },
+        { "(/[/)]/.source.length, /a\\/b/g) - 5; (/`${/).source.length - 5", "-2" },
+        { "(1, { a: `}${'}'}` }).a.length - 5", "-3" },
+        { "a: { (2) - 1; break a } 6 - 5", "1" },
+        { "switch ((1) - 1) { case (0): 4 - 5; break; default: 9 }", "-1" },
+        { "let f = async function* () { for await (const [a] of [[1]]) yield (a) - 5 }; typeof f().next() + (1)", "object1" },
+        { "if ((1) - 1) 8; else (3) - 4", "-1" },
+        { "(x => (y => (x) - (y)))(1)(5)", "-4" },
+        { "(function (a = (1), { b } = { b: (2) }) { return (a) - (b) })()", "-1" },
+    };
+    static const char *const modules[] = {
+        "export const { a, b: [c] } = { a: (1), b: [2] }; globalThis.ran = 1; export default (a) - 5",
+        "globalThis.ran = 1; await (1); export default async (a = 1) => { await using b = null; return (a) - 5 }",
+        "globalThis.ran = 1; export default class { a = (1) - 5 } export function f({ a }) { return (a) - 5 }",
+    };
+    for (int i = 0; i < countof(read); i++) {
+        char source[400];
+        snprintf(source, sizeof(source), "globalThis.ran = 1; %s", read[i].source);
+        JSContext *c = new_dense_context(0);
+        JSValue code = JS_Eval(c, source, strlen(source), "read.js", JS_EVAL_FLAG_COMPILE_ONLY);
+        int reading = questions, stops = 0;
+        CHECK(!JS_IsException(code) && reading > 5);
+        JS_FreeValue(c, code);
+        free_dense_context(c);
+        for (int question = 1;; question++) {
+            c = new_dense_context(question);
+            JSValue result = JS_Eval(c, source, strlen(source), "read.js", JS_EVAL_TYPE_GLOBAL);
+            JS_SetInterruptHandler(JS_GetRuntime(c), NULL, NULL);
+            bool was_asked = questions >= question, is_pending = JS_HasException(c);
+            JSValue error = JS_GetException(c);
+            const char *text = JS_ToCString(c, JS_IsException(result) ? error : result);
+            bool fine = was_asked ? JS_IsException(result) && JS_IsUncatchableError(error) && (question > reading || !has_run(c))
+                                  : !is_pending && text && !strcmp(text, read[i].result);
+            checks++;
+            if (!fine) {
+                failures++;
+                printf("FAIL %s, stopped at token %d of %d: %s%s\n", read[i].source, question, reading, text ? text : "?", has_run(c) ? ", and it ran" : "");
+            }
+            JS_FreeCString(c, text);
+            JS_FreeValue(c, error);
+            JS_FreeValue(c, result);
+            free_dense_context(c);
+            stops += was_asked;
+            if (!was_asked)
+                break;
+        }
+        CHECK(stops >= reading);
+    }
+    for (int i = 0; i < countof(modules); i++) {
+        for (int question = 1;; question++) {
+            JSContext *c = new_dense_context(question);
+            JSValue result = JS_Eval(c, modules[i], strlen(modules[i]), "module.js", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            JS_SetInterruptHandler(JS_GetRuntime(c), NULL, NULL);
+            bool was_asked = questions >= question;
+            JSValue error = JS_GetException(c);
+            CHECK(!has_run(c) && (was_asked ? JS_IsException(result) && JS_IsUncatchableError(error) : !JS_IsException(result)));
+            JS_FreeValue(c, error);
+            JS_FreeValue(c, result);
+            free_dense_context(c);
+            if (!was_asked) {
+                CHECK(question > 20);
+                break;
+            }
+        }
+    }
+}
+
 int main(void)
 {
     outcomes = mmap(NULL, sizeof(Outcome) * 512, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -254,8 +384,10 @@ int main(void)
             printf("     %4d ms  %s\n", o->late, o->name);
         }
     }
-    if (!only || is_about_questions)
+    if (!only || is_about_questions) {
         stop_at_the_questions();
+        stop_at_every_token();
+    }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

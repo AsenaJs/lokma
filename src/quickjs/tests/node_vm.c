@@ -1039,6 +1039,52 @@ static void a_then_that_waits_is_not_the_one_of_the_engine(void)
     js("delete globalThis.Asked; delete globalThis.asked");
 }
 
+static int reading_questions, reading_stop;
+
+static int is_the_reading_stop(JSContext *c, void *opaque)
+{
+    c->interrupt_counter = 1;
+    return ++reading_questions == reading_stop;
+}
+
+/// `node:vm` has its own ways into the parser. A stop at any token must leave no code behind: what the parser has misread would run.
+static void a_stop_while_reading_leaves_no_code(void)
+{
+    static const char script[] = "globalThis.k = (2) - 1; [(1), (a = 1) => a].length - 5";
+    static const char module[] = "export const { a } = { a: (1) - 5 }; export default (a) - 5";
+    JSInterruptHandler *handler = rt->interrupt_handler;
+    void *opaque = rt->interrupt_opaque;
+    int stops[2] = { 0, 0 };
+    bool was_asked = true;
+    for (int kind = 0; kind < 2; kind++, was_asked = true) {
+        for (reading_stop = 1; was_asked && reading_stop < 1000; reading_stop++) {
+            LkStringView url;
+            JSAtom name = JS_NewAtom(ctx, "stopped.js");
+            reading_questions = 0;
+            ctx->interrupt_counter = 1;
+            JS_SetInterruptHandler(rt, is_the_reading_stop, NULL);
+            JSValue code = JS_EXCEPTION;
+            JSModuleDef *made = NULL;
+            if (kind)
+                made = node_vm_parse_module(ctx, module, strlen(module), name, 1);
+            else
+                code = node_vm_parse(ctx, script, strlen(script), "stopped.js", 1, JS_EVAL_TYPE_GLOBAL, -1, NULL, &url);
+            JS_SetInterruptHandler(rt, NULL, NULL);
+            was_asked = reading_questions >= reading_stop;
+            stops[kind] += was_asked;
+            JSValue error = JS_GetException(ctx);
+            CHECK((made || !JS_IsException(code)) == !was_asked && JS_IsUncatchableError(error) == was_asked);
+            JS_FreeValue(ctx, error);
+            JS_FreeValue(ctx, code);
+            if (made)
+                js_free_module_def(ctx, made);
+            JS_FreeAtom(ctx, name);
+        }
+    }
+    CHECK(stops[0] > 20 && stops[1] > 20);
+    JS_SetInterruptHandler(rt, handler, opaque);
+}
+
 RUN_TESTS({ "setup", setup }, { "eval is named without node:vm", eval_is_named_without_node_vm }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
@@ -1047,4 +1093,5 @@ RUN_TESTS({ "setup", setup }, { "eval is named without node:vm", eval_is_named_w
     { "errors without frames", errors_without_frames },
     { "errors out of loops", errors_out_of_loops },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage },
+    { "a stop while reading leaves no code", a_stop_while_reading_leaves_no_code })
