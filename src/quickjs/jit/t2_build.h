@@ -100,9 +100,9 @@ typedef struct T2Builder {
     uint32_t *literals;
     /// How many notes there are for the second compiler, of calls and of values.
     uint32_t met_count, note_count;
-    /// How deep the stack is behind each instruction and at the start of each block: a number of words, a depth, and whether a block starts there. Only if
-    /// somebody asks for it.
-    uint32_t (*depths)[3];
+    /// How deep the stack is behind each instruction and at the start of each block: a number of words, a depth, whether a block starts there, and how
+    /// much of the stack there is up to the mark of the innermost handler. Only if somebody asks for it.
+    uint32_t (*depths)[4];
     uint32_t depth_count, depth_size;
     bool wants_depths;
     /// Whether the second compiler may ever have a use for the listing. Only then it has notes.
@@ -502,11 +502,14 @@ static void t2_note_after(T2Builder *t, const uint8_t *pc)
         t2_note(t, STACK_AT(t->depth - below));
 }
 
-static void t2_note_depth(T2Builder *t, bool is_start)
+/// `at` is the instruction that comes next.
+static void t2_note_depth(T2Builder *t, bool is_start, int at)
 {
     if (t->wants_depths && t2_grow(t, (void **)&t->depths, &t->depth_size, t->depth_count + 1, sizeof(t->depths[0]))) {
         t->depths[t->depth_count][0] = t->word_count;
         t->depths[t->depth_count][1] = t->depth;
+        const int handler = at < t->length && t->level[at] != 0xffff ? t->catch_at[at] : -1;
+        t->depths[t->depth_count][3] = handler < 0 ? 0 : t->level[handler] + (t->code[handler] != OP_catch) + 1;
         t->depths[t->depth_count++][2] = is_start;
     }
 }
@@ -1769,7 +1772,7 @@ static bool t2_list(T2Builder *t)
             t->block_word = t->word_count;
             t->starts[at] |= T2_IS_START;
             t->entries++;
-            t2_note_depth(t, true);
+            t2_note_depth(t, true, at);
         }
         t->places[at] = t->word_count;
         int next = t2_instruction(t, at), last = at;
@@ -1781,7 +1784,7 @@ static bool t2_list(T2Builder *t)
         }
         if (t->has_notes && last == at)
             t2_note_after(t, t->code + at);
-        t2_note_depth(t, false);
+        t2_note_depth(t, false, next);
         if (t->code[last] == OP_gosub)
             t->now = (T2Facts){ 0 };
         falls = !t2_ends_block(t->code[last]);
@@ -1791,7 +1794,7 @@ static bool t2_list(T2Builder *t)
         T2End *end = &t->ends[i];
         end->place = t->word_count;
         t->depth = t->level[end->target] - 1;
-        t2_note_depth(t, true);
+        t2_note_depth(t, true, end->target);
         t2_emit(t, OP_WORD(imm), end->value, JS_TAG_BOOL, STACK_AT(t->level[end->target] - 1), 0, NULL);
         t2_emit_jump(t, OP_WORD(goto), 0, 0, 0, NULL, end->target);
     }

@@ -1140,8 +1140,8 @@ static void j2_store_over(J2 *j, B2V base, int32_t at, int from, uint32_t was_se
 }
 
 /// Gives an object a new property, whose name leads from its shape to `next`, and nobody else has to be asked. If its properties have no room for one more, C
-/// gives them some.
-static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, int value)
+/// gives them some, or an exception: then the object goes from its place `owned` on the stack, if it lies there.
+static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, int value, int owned)
 {
     B2 *b = &j->b;
     const int32_t count_at = (int)offsetof(JSMallocBlockHeader, ref_count) - (int)offsetof(JSMallocBlockHeader, user_data);
@@ -1161,7 +1161,16 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
         B2V args[] = { j2_ctx(j), object, to, j2_bits_of(j, &v), j2_tag_of(j, &v) };
         B2V failed = b2_call(b, B2_I32, b2_address(b, j2_add_with_room), 5, args, false);
         j->v[value] = (J2Val){ .is_gone = true };
-        b2_guard(b, B2_I32, B2_GE, failed, b2_constant(b, 0), j2_exit_thrown(j, J2_X));
+        uint32_t thrown = b2_new_block(b, true), goes_on = b2_new_block(b, false);
+        b2_branch(b, B2_I32, B2_LT, failed, b2_constant(b, 0), thrown, goes_on);
+        J2State *behind = j2_keep(j);
+        b2_begin(b, thrown);
+        if (owned >= 0)
+            j2_let_go(j, owned);
+        b2_finish(b, (B2Op){ .op = B2_EXIT, .d = j2_exit_thrown(j, J2_X) });
+        if (behind)
+            j2_restore(j, behind);
+        b2_begin(b, goes_on);
     }
     J2Fact *fact = j2_fact(j, object, true);
     fact->shape = next;
@@ -1230,7 +1239,7 @@ static void j2_set(J2 *j, bool defines)
     if (adds) {
         j2_ask_steps(j, object, shape, next, ic->atom, defines);
         j2_forget_shape(j, shape);
-        j2_add_property(j, object, shape, next, value);
+        j2_add_property(j, object, shape, next, value, !defines && J2_X & T2_X_OWNS_A ? a : -1);
     } else {
         j2_ask_shape(j, object, shape, NULL, ic->atom, ic->way.offset, J2_WRITES);
         j2_settle(j);
@@ -2366,13 +2375,6 @@ static void j2_operation(J2 *j)
         break;
     }
     case T2O_increment: {
-        if (j2_is_captured(j, a) && J2_STEP < 1) {
-            const int32_t at = j2_slot_at(j, a);
-            j2_part_with(j, a);
-            b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, B2_FRAME, at + offsetof(JSValue, tag)), b2_constant(b, JS_TAG_INT), j2_exit(j));
-            b2_store(b, B2_M32, B2_FRAME, at, b2_emit(b, (B2Op){ .op = B2_ADDO, .type = B2_I32, .a = b2_load(b, B2_M32, B2_FRAME, at), .b = b2_constant(b, (uint32_t)J2_B), .d = j2_exit(j) }));
-            break;
-        }
         if (j->v[a].tag == J2_ANYTHING && !j->v[a].seen && J2_STEP < 1)
             j2_want_kind(j, a, JS_TAG_INT);
         int kind = j2_is_captured(j, a) ? J2_NO_NUMBER : j2_number_of(j, a);

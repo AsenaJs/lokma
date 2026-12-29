@@ -468,6 +468,8 @@ static void j2_arrive(J2 *j)
                 if (count == 1) {
                     j2_kind_of(j, i);
                     met->v[i] = *j2_bring(j, i);
+                    if (known->loses_root)
+                        met->v[i].root = met->v[i].root_kind = 0;
                 }
             }
         }

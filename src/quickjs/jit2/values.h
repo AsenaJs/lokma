@@ -108,6 +108,8 @@ typedef struct J2 {
     J2State **edges;
     J2Loop **loops;
     uint16_t *levels;
+    /// For the check at exceptions: how much of the stack there is up to the mark of the innermost handler, 0 without one.
+    uint16_t *handlers;
     uint32_t *native_at;
     /// Where blocks of the listing begin, in the order in which they are gone through: each behind all ways that lead to it but for the ways back of loops.
     uint32_t *order;
@@ -287,11 +289,46 @@ static uint32_t j2_exit(J2 *j)
     return exit;
 }
 
+#ifndef NDEBUG
+/// The interpreter goes down from this depth until it finds the mark of a handler, and lets go of all that lies above it. So the mark of the right one lies within the
+/// depth, none of another lies above it, and above the depth nothing is left that has a count: nobody would let go of it.
+static void j2_ask_depth(const J2 *j, int depth)
+{
+    uint32_t w = j->w;
+    while (w && j->handlers[w] == 0xffff)
+        w--;
+    const int handler = j->handlers[w] == 0xffff ? 0 : j->handlers[w];
+    const char *what = NULL;
+    int at = j->first_stack + handler - 1;
+    if (handler > depth)
+        what = "the handler lies above it";
+    else if (handler && !j->b.failed && (j->v[at].is_gone || (j->v[at].tag != JS_TAG_CATCH_OFFSET && j->v[at].tag != J2_ANYTHING)))
+        what = "there is no mark of the handler";
+    for (int i = j->first_stack + handler; !what && !j->b.failed && i < j->count - 1; i++) {
+        const J2Val *v = &j->v[i];
+        at = i;
+        if (!v->is_gone && i < j->first_stack + depth && v->tag == JS_TAG_CATCH_OFFSET)
+            what = "another handler lies above the right one";
+        if (!v->is_gone && i >= j->first_stack + depth && v->own == J2_OWNED && !v->is_loose && j2_may_count(v))
+            what = "something that has a count lies above it";
+    }
+    if (what) {
+        char name[128];
+        fprintf(stderr, "jit2: an exception in %s:%d at operation %u, %s, finds the stack %d deep, handler %d: %s, place %d; operands %d %d %d, x %x\n", JS_AtomGetStrRT(j->rt, name, sizeof(name), j->function->func_name), j->function->line_num, j->w, t2_names[j->word[0]], depth, handler, what, at - j->first_stack,
+            (int32_t)j->word[1] / 16 - j->first_stack, (int32_t)(j->word[1] >> 32) / 16 - j->first_stack, (int32_t)j->word[2] / 16 - j->first_stack, (uint32_t)(j->word[2] >> 32));
+        abort();
+    }
+}
+#else
+#define j2_ask_depth(j, depth) ((void)0)
+#endif
+
 /// The exit after an exception. `x` is what the operation knows about it: its lowest bits say how deep the stack is, the next ones which values on it
 /// the first JIT has only named, so that nothing lies in their places.
 static uint32_t j2_exit_thrown(J2 *j, uint32_t x)
 {
     int depth = x & ((1u << T2_X_LAZY_SHIFT) - 1);
+    j2_ask_depth(j, depth);
     uint32_t exit = b2_new_exit(&j->b, J2_THROWS, depth, NULL);
     for (int i = 0; i < j->first_stack + depth; i++) {
         const int below = j->first_stack + depth - 1 - i;

@@ -134,14 +134,18 @@ static bool j2_survey(J2 *j)
     j->edges = j2_take(j, sizeof(J2State *) * (n + 1));
     j->loops = j2_take(j, sizeof(J2Loop *) * (n + 1));
     j->levels = j2_take(j, sizeof(uint16_t) * (n + 1));
+    j->handlers = j2_take(j, sizeof(uint16_t) * (n + 1));
     j->native_at = j2_take(j, sizeof(uint32_t) * (n + 1));
     j->is_leader = j2_take(j, n + 2);
     j->is_passed = j2_take(j, n + 2);
     if (j->b.failed)
         return false;
     memset(j->levels, 0xff, sizeof(uint16_t) * (n + 1));
-    for (uint32_t i = 0; i < t->depth_count; i++)
+    memset(j->handlers, 0xff, sizeof(uint16_t) * (n + 1));
+    for (uint32_t i = 0; i < t->depth_count; i++) {
         j->levels[t->depths[i][0] / T2_WORDS] = t->depths[i][1];
+        j->handlers[t->depths[i][0] / T2_WORDS] = t->depths[i][3];
+    }
     for (uint32_t i = 0; i < t->depth_count; i++)
         if (t->depths[i][2])
             j->levels[t->depths[i][0] / T2_WORDS] = t->depths[i][1];
