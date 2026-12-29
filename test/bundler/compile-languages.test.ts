@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, tempDir } from "harness";
 import { statSync } from "node:fs";
+import { join } from "node:path";
 import { canTrim } from "./compile-trim-features";
 
 const german = "1.234,5";
@@ -61,6 +62,27 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
       const result = await buildAndRun(sorts, flags, [], { ICU_DATA: "/nonexistent" });
       expect(result.stdout).toBe("a,ä,z a,ä,z\n");
       expect(result.exitCode).toBe(0);
+    },
+  );
+
+  test.each(ways.map(flags => [flags.join(" ") || "no flag", flags] as const))(
+    "%s: files that would replace the data of ICU are not ignored without a word",
+    async (_, flags) => {
+      const zones = join(import.meta.dir, "../js/web/intl/intl-golden/zone-files");
+      const inIstanbul = `console.log(new Date(0).toLocaleString("en", { timeZone: "Europe/Istanbul" }));`;
+      const files = { ICU_TIMEZONE_FILES_DIR: zones };
+      const [without, nowhere, kept, whole] = await Promise.all([
+        buildAndRun(inIstanbul, flags, [], files),
+        buildAndRun(inIstanbul, flags, [], { ICU_TIMEZONE_FILES_DIR: "/_nonexistent" }),
+        buildAndRun(inIstanbul, [...flags, "--keep=locale:en"], [], files),
+        buildAndRun(inIstanbul, ["--no-trim"], [], files),
+      ]);
+      expect(without.stderr).toContain("ICU_TIMEZONE_FILES_DIR is ignored by this executable");
+      expect(without.stderr).toContain("--keep=locale:en");
+      expect(nowhere.stderr).not.toContain("is ignored");
+      expect(kept.stderr).not.toContain("is ignored");
+      expect(kept.stdout).toBe(whole.stdout);
+      expect(whole.stdout).not.toBe(without.stdout);
     },
   );
 
