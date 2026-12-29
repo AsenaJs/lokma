@@ -470,6 +470,17 @@ Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MO
 - A method of the interface that is called while an exception is pending works, and the exception stays (`V8_UNGATED`).
 - Callbacks and scopes of Node-API call `lk_v8_open` and `lk_v8_close`, so an addon may use both interfaces.
 
+## Built-in names that runtimes share
+
+`JS_NewRuntimeWithSharedNames()` makes a runtime that reads the texts of the built-in names from pages that all such runtimes of a
+process read and nobody can write. A shared text is never a value: a runtime copies a name, from the C library, when it first turns it
+into one. The sum of all those copies is charged to its memory limit at birth (`JS_GetHeldBackBytes()`), so copying cannot fail and no
+runtime takes more than its limit. Without that function, and in Lokma, every runtime has all names of its own. `-DJS_SHARES_NAMES=true`
+makes every runtime share: the units run both ways (`UNIT_FLAGS=-DJS_SHARES_NAMES=true src/quickjs/tests/run.sh`).
+
+**Who may reach into `atom_array`** is listed in `tests/names.tsv`, with the reason of each, and `tests/names.ts` checks the list against
+the source. A value of a name is made with `js_atom_string()`.
+
 ## Changing the engine
 
 A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
@@ -669,3 +680,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0458-shape-history-when-written.patch` | The two tables of layouts, 12 KiB of the structure of a runtime, are made when a layout is first written down. A runtime that keeps no layouts, as lokma-core's, never has them, and nothing is written down while `keeps_shapes` is off. Test: `memory.c` |
 | `0474-weak-ref-dies-with-its-target.patch` | A weak key that dies lets its `WeakRef`s go before any value that it held is freed. A value could hold the last reference to a `WeakRef` of the key, which then found itself half reset, and the process ended with `abort()`. Test: `engine.c` |
 | `0475-recursion-asks-the-stack.patch` | No script ends the process by recursion in the engine's C: questions on the stack where rings had none, `JS_GetFunctionRealm` as a loop, values that die with a weak key are freed from a list, and `JS_ReadObject` refuses a property named by atom 0, which it leaked. Tests: `recursion.c`, `bytecode.c`, `rings.ts` |
+| `0520-shared-built-in-names.patch` | A runtime can read the texts of the built-in names together with the others of its process: 95 KiB instead of 118 per runtime with a context, and it opens in 50 µs instead of 63 (10,000 runtimes, the flags of lokma-core). The names have a hash and a table of their own, the key of a runtime stays its own. The hash of a built-in name is no part of the hash of a shape any more: its number is never given to another. Test: `memory.c` |

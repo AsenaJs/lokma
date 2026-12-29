@@ -1,5 +1,6 @@
 #include "harness.h"
 
+#include <pthread.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -307,6 +308,61 @@ static void layouts_have_no_room_until_one_is_written_down(void)
     JS_FreeRuntime(other);
 }
 
+/// A limit just above what the runtime holds at its birth is kept when every built-in name is turned into a value, and it would not
+/// be without the bytes that are held back: the copies come from the C library, past the allocator of the runtime.
+static void every_built_in_name_fits_under_the_limit(void)
+{
+    JSRuntime *other = JS_NewRuntimeWithSharedNames(NULL, NULL);
+    JSContext *context = JS_NewContext(other);
+    size_t held_back = JS_GetHeldBackBytes(other), limit;
+    static JSValue kept[JS_ATOM_END];
+    size_t copies = 0;
+    CHECK(other && context && other->shared_names && held_back > 8192);
+    JS_RunGC(other);
+    limit = other->malloc_state.malloc_size + 4096;
+    JS_SetMemoryLimit(other, limit);
+    for (JSAtom atom = 1; atom < JS_ATOM_END; atom++) {
+        kept[atom] = JS_AtomToValue(context, atom);
+        CHECK(!JS_IsException(kept[atom]) && !js_atom_is_shared(other, atom));
+    }
+    for (JSAtom atom = 1; atom < JS_ATOM_END; atom++)
+        copies += js_malloc_usable_size_rt(other, other->atom_array[atom]) + sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+    CHECK(copies <= held_back);
+    CHECK(other->malloc_state.malloc_size - held_back + copies <= limit);
+    CHECK(other->malloc_state.malloc_size - held_back + copies > limit - held_back);
+    for (JSAtom atom = 1; atom < JS_ATOM_END; atom++)
+        JS_FreeValue(context, kept[atom]);
+    JS_FreeContext(context);
+    JS_FreeRuntime(other);
+}
+
+static void *use_the_names(void *self)
+{
+    static const char source[] = "Object.keys({ length: 1, name: 2, message: 3 }).join() + typeof Symbol.iterator + Math[Symbol.toStringTag] + Reflect.ownKeys(globalThis).length";
+    bool right = true;
+    for (int round = 0; round < 20; round++) {
+        JSRuntime *other = JS_NewRuntimeWithSharedNames(NULL, NULL);
+        JSContext *context = JS_NewContext(other);
+        JSValue value = JS_Eval(context, source, sizeof(source) - 1, "names.js", JS_EVAL_TYPE_GLOBAL);
+        right &= !JS_IsException(value);
+        JS_FreeValue(context, value);
+        JS_FreeContext(context);
+        JS_FreeRuntime(other);
+    }
+    return right ? self : NULL;
+}
+
+static void threads_share_the_names(void)
+{
+    pthread_t threads[8];
+    for (size_t i = 0; i < countof(threads); i++)
+        CHECK(!pthread_create(&threads[i], NULL, use_the_names, &threads[i]));
+    for (size_t i = 0; i < countof(threads); i++) {
+        void *right = NULL;
+        CHECK(!pthread_join(threads[i], &right) && right);
+    }
+}
+
 static void an_empty_list_takes_a_batch(void)
 {
     static const size_t sizes[] = { 8, 16, 48, 72, 104, 248, 504 };
@@ -407,6 +463,8 @@ RUN_TESTS(
     { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
     { "a second free of a start block stops the process", a_second_free_of_a_start_block_stops_the_process },
     { "layouts have no room until one is written down", layouts_have_no_room_until_one_is_written_down },
+    { "every built-in name fits under the limit", every_built_in_name_fits_under_the_limit },
+    { "threads share the names", threads_share_the_names },
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },

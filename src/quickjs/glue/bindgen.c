@@ -898,13 +898,7 @@ static LkValue bindgen_atom_string(JSContext *ctx, LkValue v)
         bindgen_throw_out_of_memory(ctx);
         return LK_EMPTY;
     }
-    JSString *text = js_atom_string(ctx->rt, atom);
-    if (!text) {
-        JS_FreeAtom(ctx, atom);
-        bindgen_throw_out_of_memory(ctx);
-        return LK_EMPTY;
-    }
-    LkValue string = lk_own(ctx, js_dup(JS_MKPTR(JS_TAG_STRING, text)));
+    LkValue string = lk_own(ctx, js_dup(JS_MKPTR(JS_TAG_STRING, js_atom_string(ctx->rt, atom))));
     JS_FreeAtom(ctx, atom);
     return string;
 }
