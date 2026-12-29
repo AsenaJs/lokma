@@ -128,6 +128,7 @@ typedef struct ErrorTrace {
     int parsed_line;
     int parsed_column;
     uint8_t type;
+    bool stays_without_position;
     uint32_t count;
     ErrorFrame frames[];
 } ErrorTrace;
@@ -833,8 +834,8 @@ static void error_set_type(JSContext *ctx, JSValueConst v, uint8_t type)
         error->u.object_data = js_int32(type);
 }
 
-/// `adds_position` is false where a stack is captured again: what an error has of a position stays where it is, and one that has
-/// none, of native code or deleted by the program, gets none.
+/// `adds_position` is false where the stack of an error that had frames is captured again: what it has of a position stays where
+/// it is, and what the program or a constructor has deleted does not come back.
 static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, bool shows_empty_stack, bool adds_position)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
@@ -878,7 +879,8 @@ static JSValue error_shown_file(JSContext *ctx, JSValue text)
     return name;
 }
 
-/// For an error of native code that shows none of the frames it was made under. The first read makes `stack`.
+/// For an error of native code that shows none of the frames it was made under. The first read makes `stack`. A later capture gives it
+/// no position: these are errors of a database, whose constructor deletes `line` and `column`.
 void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
 {
     JSValue holder = error_trace_create(ctx, (ErrorWalk){ 0 }, 0);
@@ -886,6 +888,7 @@ void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
         error_drop_pending(ctx);
         return;
     }
+    error_trace_of(ctx->rt, holder)->stays_without_position = true;
     error_set_trace(ctx, error, holder, true, true);
 }
 
@@ -1832,6 +1835,26 @@ static JSContext *error_realm_of_object(JSContext *ctx, const JSObject *object)
     return ctx;
 }
 
+/// As in the stock Bun, a captured stack is put on an object also if that is frozen, sealed or takes no new properties. Takes `stack`.
+static int error_put_captured_stack(JSContext *ctx, JSValueConst target, JSValue stack)
+{
+    JSObject *object = JS_VALUE_GET_OBJ(target);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, object, JS_ATOM_stack);
+    if (prs && !(prs->flags & JS_PROP_CONFIGURABLE)) {
+        if (js_shape_prepare_update(ctx, object, &prs)) {
+            JS_FreeValue(ctx, stack);
+            return -1;
+        }
+        prs->flags |= JS_PROP_CONFIGURABLE;
+    }
+    bool is_extensible = object->extensible;
+    object->extensible = true;
+    int result = JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, stack, ERROR_HIDDEN | JS_PROP_THROW);
+    object->extensible = is_extensible;
+    return result;
+}
+
 static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValueConst target = argv[0];
@@ -1855,13 +1878,15 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
     if (JS_IsException(holder))
         return holder;
     JSObject *object = error_object(target);
-    if (object && error_trace_of(ctx->rt, object->u.object_data)) {
-        error_set_trace(ctx, target, holder, true, false);
+    const ErrorTrace *old = object ? error_trace_of(ctx->rt, object->u.object_data) : NULL;
+    if (old) {
+        bool was_born_without_frames = !old->count && JS_IsUndefined(old->parsed_file) && !old->stays_without_position;
+        error_set_trace(ctx, target, holder, true, was_born_without_frames);
         return JS_UNDEFINED;
     }
     JSValue stack = error_compute_stack(error_realm_of_object(ctx, JS_VALUE_GET_OBJ(target)), target, error_trace_of(ctx->rt, holder), NULL, 0);
     JS_FreeValue(ctx, holder);
-    if (JS_IsException(stack) || JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, stack, ERROR_HIDDEN | JS_PROP_THROW) < 0)
+    if (JS_IsException(stack) || error_put_captured_stack(ctx, target, stack) < 0)
         return JS_EXCEPTION;
     return JS_UNDEFINED;
 }

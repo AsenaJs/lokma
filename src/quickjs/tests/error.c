@@ -217,6 +217,14 @@ static void a_position_of_the_program_stays_when_the_stack_is_made(void)
     IS("(() => { const e = new Error('m'); delete e.line; delete e.sourceURL; (function f() { Error.captureStackTrace(e) })(); return [e.line, e.sourceURL, e.stack.includes('at f')].join() })()", ",,true");
 }
 
+static void a_stack_is_captured_again_as_in_the_stock_bun(void)
+{
+    IS("(() => { const made = []; for (const lock of [Object.freeze, Object.seal, Object.preventExtensions]) {"
+       " for (const o of [new Error('m'), {}, { stack: 1 }, Object.defineProperty({}, 'stack', { value: 1, enumerable: true })]) {"
+       " lock(o); (function f() { Error.captureStackTrace(o) })(); made.push(o.stack.includes('at f') && flags(o, 'stack') === 'w-c' && !Object.isExtensible(o)) } }"
+       " return String(made.every(Boolean)) })()", "true");
+}
+
 static void the_header_is_made_when_the_stack_is_read(void)
 {
     IS("(() => { const e = new Error('m'); e.message = 'changed'; return head(e) })()", "Error: changed");
@@ -379,8 +387,6 @@ static void captures_a_stack_for_any_object(void)
     CHECK(js("Error.captureStackTrace(1)") == LK_EMPTY);
     CHECK(threw("TypeError") && holds("thrown.message === 'invalid_argument'"));
     CHECK(js("Error.captureStackTrace(new Proxy({}, {}))") == LK_EMPTY);
-    CHECK(threw("TypeError"));
-    CHECK(js("Error.captureStackTrace(Object.freeze({}))") == LK_EMPTY);
     CHECK(threw("TypeError"));
     JSClassID view = 0;
     JS_NewClassID(JS_GetRuntime(ctx), &view);
@@ -1819,6 +1825,23 @@ static void gives_an_error_a_stack_without_frames(void)
     js("delete Error.prepareStackTrace; error = proto = seen = undefined");
 }
 
+static void an_error_born_without_frames_gets_the_position_of_a_capture(void)
+{
+    static const char *const touches[] = { "0", "delete born.line", "born.added = 1" };
+    for (size_t i = 0; i < countof(touches); i++) {
+        give("born", lk_own(ctx, JS_NewError(ctx)));
+        js(touches[i]);
+        js("(function h() { Error.captureStackTrace(born) })()");
+        CHECK(holds("born.line === 1 && born.column > 0 && born.sourceURL === 'test.js' && born.stack.includes('at h')"));
+    }
+    JSValue made = JS_NewError(ctx);
+    lk_error_give_empty_stack(ctx, made);
+    give("born", lk_own(ctx, made));
+    js("(function h() { Error.captureStackTrace(born) })()");
+    CHECK(holds("!('line' in born) && !('column' in born) && !('sourceURL' in born) && born.stack.includes('at h')"));
+    js("born = undefined");
+}
+
 static void check_name(const char *source, const char *header, const char *name)
 {
     size_t mark = lk_scope_open(runtime);
@@ -1924,6 +1947,7 @@ RUN_TESTS(
     { "errors have the properties of JavaScriptCore", errors_have_the_properties_of_javascriptcore },
     { "the position stands where it is first asked for", the_position_stands_where_it_is_first_asked_for },
     { "a position of the program stays when the stack is made", a_position_of_the_program_stays_when_the_stack_is_made },
+    { "a stack is captured again as in the stock Bun", a_stack_is_captured_again_as_in_the_stock_bun },
     { "the header is made when the stack is read", the_header_is_made_when_the_stack_is_read },
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
@@ -1984,6 +2008,7 @@ RUN_TESTS(
     { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
     { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },
     { "gives an error a stack without frames", gives_an_error_a_stack_without_frames },
+    { "an error born without frames gets the position of a capture", an_error_born_without_frames_gets_the_position_of_a_capture },
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
