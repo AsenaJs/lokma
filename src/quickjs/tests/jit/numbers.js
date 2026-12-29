@@ -1,7 +1,7 @@
 /**
  * Random programs about numbers alone, at the edges where processors differ: NaN and -0 in comparisons, sums and products that leave 32 bits, fractions that become whole numbers and those that do not,
  * shifts by more than there are bits, remainders with a sign, numbers that no instruction holds. Every program has functions without parameters over lists of one kind of number each, so the
- * compiler trusts the kind and works in registers. Then the lists get numbers of another kind, and the same code goes on.
+ * compiler trusts the kind and works in registers. Then the lists get numbers of another kind, and the same code goes on. No program throws: one that does ends the run.
  *
  * numbers.js <first> <count> prints a line for each program. The interpreter says what is right: run it with LOKMA_JIT=0 and with everything compiled, and compare.
  */
@@ -50,7 +50,7 @@ function program(seed) {
     const turns = 1 + below(5);
     for (let k = 0; k < turns; k++) {
       switch (below(5)) {
-        case 0: body.push(`if ${condition(names, 1)} s = ${expression([...names, "s"], 1)}; else n++;`); break;
+        case 0: body.push(`if (${condition(names, 1)}) s = ${expression([...names, "s"], 1)}; else n++;`); break;
         case 1: body.push(`n = (n + ${expression(names, 1)}) | 0;`); break;
         case 2: body.push(`s += ${expression(names, 2)};`); break;
         case 3: body.push(`if (${condition(names, 2)}) n += ${k + 1};`); break;
@@ -71,12 +71,7 @@ function program(seed) {
 for (let seed = first; seed < first + count; seed++) {
   const text = program(seed);
   if (process.env.SHOW) console.log(text);
-  let result;
-  try {
-    result = new Function(text)();
-  } catch (error) {
-    result = String(error);
-  }
+  const result = new Function(text)();
   let hash = 0;
   for (let i = 0; i < result.length; i++) hash = (Math.imul(hash, 31) + result.charCodeAt(i)) | 0;
   console.log(`${seed} ${result.length} ${hash}`);
