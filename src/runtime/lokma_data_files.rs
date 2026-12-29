@@ -40,10 +40,31 @@ fn loader_of_type(r#type: &[u8]) -> Option<Loader> {
     })
 }
 
+/// What [`load`] gives, or [`load_web_assembly`] in a program that has WebAssembly.
+pub(crate) fn load_any(
+    global: &JSGlobalObject,
+    specifier: &bun_core::String,
+    r#type: Option<&bun_core::String>,
+    loader: Option<Loader>,
+) -> Option<ErrorableResolvedSource> {
+    load(global, specifier, r#type, loader).or_else(|| {
+        bun_removable_features::call_removable_or!(
+            WebAssembly,
+            ReturnDefault,
+            { None },
+            load_web_assembly,
+            global,
+            specifier,
+            r#type,
+            loader
+        )
+    })
+}
+
 /// The module for the file of data at the absolute path `specifier`, with or without a query behind it. None for a file of another
 /// kind and for one that cannot be read. `type` is what an import has in `with`, `loader` what it is forced to, and `?raw` or
 /// `?url` counts where there is no `type`.
-pub(crate) fn load(
+fn load(
     global: &JSGlobalObject,
     specifier: &bun_core::String,
     r#type: Option<&bun_core::String>,
@@ -183,7 +204,7 @@ fn parse_text(global: &JSGlobalObject, loader: Loader, path: &[u8], text: &[u8])
 /// its default export, and `import source` takes the module source of the bytes there. None for any other file and for one that
 /// neither the executable nor the disk has. Out of line: a cut leaves it out together with WebAssembly.
 #[inline(never)]
-pub(crate) fn load_web_assembly(
+fn load_web_assembly(
     global: &JSGlobalObject,
     specifier: &bun_core::String,
     r#type: Option<&bun_core::String>,

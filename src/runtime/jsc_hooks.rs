@@ -3810,20 +3810,7 @@ pub(crate) extern "C" fn Bun__transpileFile(
                 Throw,
                 {
                     let loader = force_loader_from_api_u8(force_loader);
-                    let web_assembly = || {
-                        bun_removable_features::call_removable_or!(
-                            WebAssembly,
-                            ReturnDefault,
-                            { None },
-                            crate::lokma_data_files::load_web_assembly,
-                            global,
-                            specifier,
-                            type_attribute,
-                            loader
-                        )
-                    };
-                    let loaded = crate::lokma_data_files::load(global, specifier, type_attribute, loader);
-                    if let Some(loaded) = loaded.or_else(web_assembly) {
+                    if let Some(loaded) = crate::lokma_data_files::load_any(global, specifier, type_attribute, loader) {
                         *ret = loaded;
                         return ptr::null_mut();
                     }
