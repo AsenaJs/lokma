@@ -34888,6 +34888,7 @@ static __exception int js_parse_block(JSParseState *s)
             pop_break_entry(fd);
 
             if (js_is_live_code(s)) {
+                emit_source_loc(s);
                 emit_op(s, OP_drop);  /* drop catch_offset */
                 emit_op(s, OP_using_dispose_init);  /* initial error_state: no error */
                 emit_op(s, OP_dispose_scope);
@@ -34898,6 +34899,7 @@ static __exception int js_parse_block(JSParseState *s)
 
             emit_label(s, label_catch);
             /* Stack: exception_value (= initial error_state) */
+            emit_source_loc(s);
             emit_op(s, OP_keep_thrown);
             emit_op(s, OP_dispose_scope);
             emit_u16(s, scope_level);
