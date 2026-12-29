@@ -27915,6 +27915,12 @@ static __exception int js_parse_template_part(JSParseState *s,
                 goto fail;
             }
             p = p_next;
+            if (c == CP_LS || c == CP_PS) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -28025,8 +28031,15 @@ static __exception int js_parse_string(JSParseState *s, int sep,
                     }
                     p = p_next;
                     /* LS or PS are skipped */
-                    if (c == CP_LS || c == CP_PS)
+                    if (c == CP_LS || c == CP_PS) {
+                        if (sep != '`') {
+                            s->line_num++;
+                            s->line_start = p;
+                            s->eol = &p[-1];
+                            s->mark = p;
+                        }
                         continue;
+                    }
                 } else {
                     ret = lre_parse_escape(&p, true);
                     if (ret == -1) {
@@ -28049,6 +28062,12 @@ static __exception int js_parse_string(JSParseState *s, int sep,
             if (p_next == p)
                 goto invalid_utf8;
             p = p_next;
+            if (sep != '`' && (c == CP_LS || c == CP_PS)) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -28412,13 +28431,20 @@ static __exception int next_token(JSParseState *s)
                     s->mark = p;
                 } else if (*p == '\r') {
                     s->got_lf = true; /* considered as LF for ASI */
-                    p++;
+                    if (p[1] != '\n')
+                        s->line_num++;
+                    s->eol = p++;
                     s->line_start = p;
+                    s->mark = p;
                 } else if (*p >= 0x80) {
                     c = utf8_decode(p, &p);
                     /* ignore invalid UTF-8 in comments */
                     if (c == CP_LS || c == CP_PS) {
                         s->got_lf = true; /* considered as LF for ASI */
+                        s->line_num++;
+                        s->eol = p - 1;
+                        s->line_start = p;
+                        s->mark = p;
                     }
                 } else {
                     p++;
@@ -28442,7 +28468,7 @@ static __exception int next_token(JSParseState *s)
                     /* ignore invalid UTF-8 in comments */
                     /* LS or PS are considered as line terminator */
                     if (c == CP_LS || c == CP_PS) {
-                        break;
+                        goto line_terminator;
                     }
                 } else {
                     p++;
@@ -29301,6 +29327,14 @@ static JSSourceLoc js_token_loc(JSParseState *s)
     return (JSSourceLoc){ s->token.line_num, s->token.col_num };
 }
 
+/// Whether the byte at `p` is the last one of a line terminator: LF, a CR without one, U+2028 or U+2029.
+static bool js_ends_a_line(JSParseState *s, const uint8_t *p)
+{
+    if (*p == '\n' || (*p == '\r' && p[1] != '\n'))
+        return true;
+    return (*p == 0xa8 || *p == 0xa9) && p - s->buf_start >= 2 && p[-1] == 0x80 && p[-2] == 0xe2;
+}
+
 /// Where the token before this one ends. A `throw` is there, as in JavaScriptCore.
 static JSSourceLoc js_last_token_end(JSParseState *s)
 {
@@ -29309,12 +29343,12 @@ static JSSourceLoc js_last_token_end(JSParseState *s)
     int breaks = 0;
 
     for (p = end; p < s->token.ptr; p++)
-        breaks += *p == '\n';
+        breaks += js_ends_a_line(s, p);
     if (!breaks) {
         loc.col_num -= s->token.ptr - end - js_utf8_surplus(end, s->token.ptr);
         return loc;
     }
-    for (p = end; p > s->buf_start && p[-1] != '\n'; p--)
+    for (p = end; p > s->buf_start && !js_ends_a_line(s, p - 1); p--)
         continue;
     loc.line_num -= breaks;
     loc.col_num = end - p + 1 - js_utf8_surplus(p, end);
@@ -45567,7 +45601,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     skip_shebang(&s->buf_ptr, s->buf_end);
 
     eval_type = flags & JS_EVAL_TYPE_MASK;
-    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT;
+    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT
+        || (flags & JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END);
     m = NULL;
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
         JSObject *p;

@@ -1086,7 +1086,7 @@ static JSModuleDef *module_compile(JSContext *ctx, const char *text, size_t leng
     JSModuleDef *placeholder = module_placeholder(ctx, module_state(ctx));
     if (!placeholder)
         return NULL;
-    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | flags);
+    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | flags | lk_eval_flags_of_file(name));
     if (JS_IsException(compiled))
         return NULL;
     JSModuleDef *definition = JS_VALUE_GET_PTR(compiled);
@@ -2411,7 +2411,7 @@ static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueCo
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, code);
     const char *file = text ? JS_ToCString(ctx, name) : NULL;
-    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL) : JS_EXCEPTION;
+    JSValue result = file ? JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(file)) : JS_EXCEPTION;
     JS_FreeCString(ctx, file);
     JS_FreeCString(ctx, text);
     return result;
@@ -4089,11 +4089,6 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
         JS_FreeValue(ctx, from);
     }
     JSAtom key = JS_HasException(ctx) || JS_IsException(resolved) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, resolved);
-    if (key != JS_ATOM_NULL && is_statement) {
-        BunString name = lk_to_bun(ctx, resolved);
-        Bun__willImport(lk_context(ctx)->bun_vm, module_state(ctx)->graph, &name, &importer);
-        module_string_free(&name);
-    }
     module_string_free(&importer);
     JS_FreeValue(ctx, resolved);
     return key;
@@ -4533,6 +4528,17 @@ static void module_load_remember(JSContext *ctx, const ModuleLoad *load, const M
     js_free(ctx, gone);
 }
 
+/// Says that `importer` asks for a module, which may be on its way already. In the order of the requests, not of the
+/// resolving, which the engine does for all of a module at once: the order of CommonJS files is found from it.
+static void module_note_import(JSContext *ctx, const ModuleState *state, const ModuleEntry *entry, const ModuleEntry *importer)
+{
+    BunString name = module_string_of_atom(ctx, entry->key);
+    BunString by = module_string_of_atom(ctx, importer->key);
+    Bun__willImport(lk_context(ctx)->bun_vm, state->graph, &name, &by);
+    module_string_free(&name);
+    module_string_free(&by);
+}
+
 static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
     while (!load->is_done && (load->stack_count || module_load_take_turn(ctx, load))) {
@@ -4560,6 +4566,8 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
             entry->question++;
             entry->status = MODULE_NEW;
         }
+        if (step.importer && !step.is_wakeup && !load->is_synchronous)
+            module_note_import(ctx, state, entry, step.importer);
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
         if (load->is_synchronous && entry->status == MODULE_READY && JS_HasException(ctx)) {

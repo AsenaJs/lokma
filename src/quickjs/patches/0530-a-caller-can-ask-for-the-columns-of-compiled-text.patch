@@ -1,0 +1,26 @@
+diff --git a/quickjs.c b/quickjs.c
+index 393f0df903a..66c8bc2e16b 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -45409,7 +45409,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+     skip_shebang(&s->buf_ptr, s->buf_end);
+ 
+     eval_type = flags & JS_EVAL_TYPE_MASK;
+-    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT;
++    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT
++        || (flags & JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END);
+     m = NULL;
+     if (eval_type == JS_EVAL_TYPE_DIRECT) {
+         JSObject *p;
+diff --git a/quickjs.h b/quickjs.h
+index b9389d693f8..c8e17dcecd7 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -464,6 +464,7 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
+ /* allow top-level await in normal script. JS_Eval() returns a
+    promise. Only allowed with JS_EVAL_TYPE_GLOBAL */
+ #define JS_EVAL_FLAG_ASYNC (1 << 7)
++#define JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END (1 << 8)
+ 
+ typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+ typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
