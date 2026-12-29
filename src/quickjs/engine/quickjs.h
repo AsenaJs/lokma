@@ -1507,6 +1507,8 @@ typedef struct JSSABTab {
 #define JS_WRITE_OBJ_STRIP_DEBUG   (1 << 5) /* do not write debug information */
 /// Write where the text of each function lies in the text of the file, and not the text. For `JS_ReadProgram`.
 #define JS_WRITE_OBJ_SOURCE_PLACES (1 << 6)
+/// For `JS_NewCodeImage`: every function says where it ends, in four bytes, so that a runtime can leave it unread.
+#define JS_WRITE_OBJ_IMAGE         (1 << 7)
 JS_EXTERN uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj, int flags);
 JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
                                    int flags, JSSABTab *psab_tab);
@@ -1528,6 +1530,8 @@ JS_EXTERN JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_
 /// of it is left or reading has failed. So an image is for a layer that all runtimes have, and not for the changing scripts of one of them:
 /// those are read with JS_ReadObject(), which gives back their memory.
 typedef struct JSCodeImage JSCodeImage;
+/// With JS_WRITE_OBJ_IMAGE a runtime reads the outermost function of an image, and every other one when it is first called. That call throws if there
+/// is no memory for it, and a later one tries again. Until then the function costs its head.
 /// Copies the bytes, which JS_WriteObject() has written with JS_WRITE_OBJ_BYTECODE. NULL without memory. JS_FreeCodeImage() lets go of it, as soon
 /// as the host reads it into no further runtime.
 JS_EXTERN JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len);

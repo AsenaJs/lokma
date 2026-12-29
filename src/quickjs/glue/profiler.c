@@ -620,8 +620,8 @@ static uint64_t profiler_bytecode_size(const JSFunctionBytecode *code)
 {
     if (code->parts)
         return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts);
-    return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->arg_count + code->var_count) * sizeof(JSVarDef)
-        + code->closure_var_count * sizeof(JSClosureVar) + code->source_len + js_pc2line_len(code);
+    return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->vardefs ? code->arg_count + code->var_count : 0) * sizeof(JSVarDef)
+        + (code->closure_var ? code->closure_var_count : 0) * sizeof(JSClosureVar) + code->source_len + js_pc2line_len(code);
 }
 
 static void profiler_describe_cell(ProfilerGraph *graph, ProfilerNode *node, JSGCObjectHeader *cell)
@@ -689,7 +689,7 @@ static void profiler_name_variables(ProfilerGraph *graph, const JSObject *object
     const JSFunctionBytecode *code = object->u.func.function_bytecode;
     for (int i = 0; i < code->closure_var_count; i++) {
         uint32_t index = profiler_node_of_cell(graph, object->u.func.var_refs[i]);
-        if (index)
+        if (index && code->closure_var)
             graph->nodes[index].variable = code->closure_var[i].var_name;
     }
 }
