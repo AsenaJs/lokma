@@ -8,6 +8,8 @@
 ///                   spilled values, 8 bytes each, then the registers that a call on a rare way keeps
 
 enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, XMM0, XMM14 = 30, XMM15 = 31 };
+/// Where b2_take_exit() puts the address at which the code goes on, among the registers that it gets: the place of the stack pointer.
+enum { B2_GOES_ON = RSP };
 
 #define B2_SURVIVES ((uint32_t)(1 << RBX | 1 << R12 | 1 << R13 | 1 << R14 | 1 << R15))
 #define B2_REGISTERS ((uint32_t)(B2_SURVIVES | 1 << RSI | 1 << RDI | 1 << R8 | 1 << R9 | 1 << R10))
@@ -882,7 +884,7 @@ static void b2_write_all(B2 *b)
     b2_byte(b, 0xc9);
     b2_byte(b, 0xc3);
     b->tail_at = b->code_count;
-    b2_put_number(b, R11, (int64_t)(uintptr_t)b->owner);
+    b2_put_number(b, R11, b->is_final ? (int64_t)(uintptr_t)b->owner : INT64_MIN);
     static const uint8_t where[] = { 0x48, 0x8d, 0x0d }, keep[] = { 0x41, 0x53, 0x50 };
     b2_bytes(b, where, sizeof(where));
     b2_word(b, b->is_final ? (int32_t)b->epilogue_at - (int32_t)(b->code_count + 4) : 0);
@@ -949,14 +951,18 @@ static bool b2_compile(B2 *b)
     return !b->failed;
 }
 
-/// Writes the code for the place where it will lie. It is at most as long as in the first round, if `owner` was set before that one. False if the data is further away than
-/// 2 GB.
+/// Writes the code for the place where it will lie, with `owner` in it. The room was taken for the length of the first round, so it must not be longer. False if it is, or if the
+/// data is further away than 2 GB.
 static bool b2_write_for(B2 *b, uintptr_t code, uintptr_t data)
 {
     b->code_home = code;
     b->data_home = data;
     b->is_final = true;
+    const uint32_t room = b->code_count;
     b2_write_all(b);
+    assert(b->failed || b->code_count <= room);
+    if (b->code_count > room)
+        b->failed = true;
     return !b->failed;
 }
 
