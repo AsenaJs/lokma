@@ -1,0 +1,228 @@
+diff --git a/quickjs.c b/quickjs.c
+index eaa24a0a692..c63d57e4897 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11333,14 +11333,16 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
+ }
+ 
+ /// The error of a stop. It is made in the middle of a built-in function, which goes on for a while with what it holds, so no script runs for it: it
+-/// gets its stack in the function of the script that called.
++/// gets its stack in the function of the script that called. It takes the place of an error that is on its way: `throw()` of a generator and an
++/// `await` whose promise was rejected go into their function with one, and that function has not run then, so its error says nothing true.
+ static void JS_ThrowInterrupted(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
+     bool before = rt->in_build_stack_trace;
+ 
+-    if (JS_HasException(ctx))
++    if (js_is_stopped(ctx))
+         return;
++    JS_FreeValue(ctx, JS_GetException(ctx));
+     rt->in_build_stack_trace = true;
+     JS_ThrowInternalError(ctx, "interrupted");
+     rt->in_build_stack_trace = before;
+@@ -14224,7 +14226,7 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+         case JS_CLASS_FLOAT64_ARRAY:
+             if (JS_ToFloat64Free(ctx, &d, val)) {
+             ta_cvt_fail:
+-                if ((flags & JS_PROP_REFLECT_DEFINE_PROPERTY) && !js_ran_out_of_memory(ctx)) {
++                if ((flags & JS_PROP_REFLECT_DEFINE_PROPERTY) && !js_ran_out_of_memory(ctx) && !js_is_stopped(ctx)) {
+                     JS_FreeValue(ctx, JS_GetException(ctx));
+                     return false;
+                 }
+@@ -18651,7 +18653,7 @@ static JSValue js_string_to_compared_bigint(JSContext *ctx, JSValue val)
+ {
+     JSValue text = js_dup(val);
+     JSValue result = JS_StringToBigInt(ctx, val);
+-    if (JS_IsException(result)) {
++    if (JS_IsException(result) && !js_is_stopped(ctx)) {
+         JSValue beyond = js_text_beyond_bigint(ctx, text);
+         if (!JS_IsUninitialized(beyond)) {
+             JS_FreeValue(ctx, JS_GetException(ctx));
+@@ -23628,6 +23630,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 } else {
+                     JS_FreeValue(ctx, ret);
+                 }
++                if (unlikely(JS_IsUncatchableError(sp[-1])))
++                    goto using_is_over;
+             }
+             BREAK;
+ 
+@@ -23679,6 +23683,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             BREAK;
+ 
+         CASE(OP_using_dispose_end):
++        using_is_over:
+             {
+                 JSValue error_state = sp[-1];
+                 sp--;
+@@ -26896,8 +26901,6 @@ typedef struct JSParseState {
+     const uint8_t *chain_start;
+     /// Behind the `=` of the last comment `//# sourceURL=` that the parser has read, or NULL.
+     const uint8_t *source_url;
+-    /// A stop was on its way out already when the reading began.
+-    bool begins_stopped;
+ } JSParseState;
+ 
+ typedef struct JSOpCode {
+@@ -28022,10 +28025,10 @@ static int js_utf8_surplus(const uint8_t *p, const uint8_t *end)
+ 
+ /// Whether the parser has to end without a result. There was no room for the code of the function that is being read: the rest of it would lie
+ /// where nobody looks for it. Or the host wants a stop: it is told once, so nobody would ask again, and what was misread behind it would run. No
+-/// token is read then, and no syntax error thrown. A stop from before is none of the parser: the host may still have something evaluated.
++/// token is read then, and no syntax error thrown.
+ static bool js_parse_must_end(JSParseState *s)
+ {
+-    if (unlikely(js_is_stopped(s->ctx)) && !s->begins_stopped)
++    if (unlikely(js_is_stopped(s->ctx)))
+         return true;
+     if (likely(!s->cur_func || !dbuf_error(&s->cur_func->byte_code)))
+         return false;
+@@ -30998,7 +31001,7 @@ static bool is_regexp_allowed(int tok)
+ static bool js_parse_forget_error(JSParseState *s)
+ {
+     if (js_is_stopped(s->ctx))
+-        return !s->begins_stopped;
++        return true;
+     if (js_ran_out_of_memory(s->ctx) && s->cur_func)
+         dbuf_set_error(&s->cur_func->byte_code);
+     JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+@@ -45863,7 +45866,7 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
+     return 0;
+ }
+ 
+-static __exception int js_parse_program(JSParseState *s)
++static __exception int js_parse_whole_program(JSParseState *s)
+ {
+     if (js_count_script(s, s->cur_func->eval_type))
+         return -1;
+@@ -45871,6 +45874,23 @@ static __exception int js_parse_program(JSParseState *s)
+     return js_count_finish(s, !err && !s->counting_failed);
+ }
+ 
++/// A host may have something evaluated while a stop is still on its way out. That stop is none of the parser and stands aside while it reads, so
++/// that a new one ends the reading like any other. The old one is pending again behind it, also in place of an error of the source.
++static __exception int js_parse_program(JSParseState *s)
++{
++    JSContext *ctx = s->ctx;
++    JSValue stop, async_context;
++    int err;
++
++    if (likely(!js_is_stopped(ctx)))
++        return js_parse_whole_program(s);
++    async_context = JS_GetExceptionAsyncContext(ctx->rt);
++    stop = JS_GetException(ctx);
++    err = js_parse_whole_program(s);
++    js_throw_from(ctx, stop, async_context);
++    return err;
++}
++
+ #endif // QJS_DISABLE_PARSER
+ 
+ static void js_parse_init(JSContext *ctx, JSParseState *s,
+@@ -45879,7 +45899,6 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
+ {
+     memset(s, 0, sizeof(*s));
+     s->ctx = ctx;
+-    s->begins_stopped = js_is_stopped(ctx);
+     s->filename = filename;
+     s->line_num = line;
+     s->col_num = 1;
+@@ -54838,6 +54857,8 @@ static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
+ 
+     method = JS_GetProperty(ctx, this_val, JS_ATOM_return);
+     if (JS_IsException(method)) {
++        if (js_is_stopped(ctx))
++            return JS_EXCEPTION;
+         JSValue exc = JS_GetException(ctx);
+         JSValue p = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&exc), 1);
+         JS_FreeValue(ctx, exc);
+@@ -54849,6 +54870,8 @@ static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
+     ret = JS_Call(ctx, method, this_val, 0, NULL);
+     JS_FreeValue(ctx, method);
+     if (JS_IsException(ret)) {
++        if (js_is_stopped(ctx))
++            return JS_EXCEPTION;
+         JSValue exc = JS_GetException(ctx);
+         JSValue p = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&exc), 1);
+         JS_FreeValue(ctx, exc);
+@@ -64740,11 +64763,15 @@ typedef struct JSDisposableStack {
+     JSDisposableResource *resources;
+ } JSDisposableStack;
+ 
++/// A stop is no error of a resource. It stays what it is, and the error before it is forgotten.
+ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
+                                        JSValueConst suppressed)
+ {
+     JSValue obj;
+ 
++    if (JS_IsUncatchableError(error))
++        return js_dup(error);
++
+     if (JS_IsObject(suppressed) && JS_VALUE_GET_OBJ(suppressed)->class_id == JS_CLASS_THROWN)
+         suppressed = ((JSThrown *)JS_VALUE_GET_OBJ(suppressed)->u.opaque)->value;
+ 
+@@ -64769,7 +64796,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
+ 
+ /* Perform DisposeResources. Returns 0 on success, -1 on exception.
+    completion_error is the pending error (JS_UNDEFINED if none).
+-   It is consumed (freed) by this function. */
++   It is consumed (freed) by this function. A stop is no error of a
++   resource: the ones that are left are not disposed of. */
+ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
+                                 JSValue completion_error)
+ {
+@@ -64818,6 +64846,10 @@ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
+                 error = new_error;
+                 has_error = true;
+             }
++            if (JS_IsUncatchableError(error)) {
++                JS_Throw(ctx, error);
++                return -1;
++            }
+         } else {
+             JS_FreeValue(ctx, ret);
+         }
+@@ -65122,6 +65154,8 @@ static JSValue js_async_dispose_step(JSContext *ctx, JSValueConst this_val,
+     }
+ 
+     if (JS_IsException(ret)) {
++        if (js_is_stopped(ctx))
++            return JS_EXCEPTION;
+         JSValue new_err = JS_GetException(ctx);
+         if (has_prev_err) {
+             JSValue se = js_new_suppressed_error(ctx, new_err, argv[0]);
+@@ -65226,7 +65260,9 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
+                     ret = JS_Call(ctx, res->method, res->value, 0, NULL);
+                     break;
+                 }
+-                if (JS_IsException(ret)) {
++                if (JS_IsException(ret) && js_is_stopped(ctx)) {
++                    chain = JS_EXCEPTION;
++                } else if (JS_IsException(ret)) {
+                     JSValue err = JS_GetException(ctx);
+                     chain = js_promise_resolve(ctx, ctx->promise_ctor, 1,
+                                                vc(&err), /*is_reject*/1);
+@@ -65507,6 +65543,13 @@ static void js_leave_async_context(JSContext *ctx)
+         JS_SetAsyncContext(ctx->rt, js_dup(ctx->rt->async_context_of_jobs));
+ }
+ 
++/// Whether a promise was rejected with a stop, as that of a module whose body was stopped. It goes on as a stop then: no function of a script hears
++/// of it. What the engine itself has waiting is told, a module behind another one would wait for ever.
++static bool js_is_reaction_to_stop(JSValueConst handler, JSValueConst error)
++{
++    return unlikely(JS_IsUncatchableError(error)) && JS_GetFunctionBytecode(handler);
++}
++
+ static JSValue promise_reaction_job(JSContext *ctx, int argc,
+                                     JSValueConst *argv)
+ {
+@@ -65527,7 +65570,7 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
+     if (JS_IsUninitialized(handler))
+         return js_promise_settle(ctx, argv[0], arg, is_reject);
+ 
+-    if (JS_IsUndefined(handler)) {
++    if (JS_IsUndefined(handler) || (is_reject && js_is_reaction_to_stop(handler, arg))) {
+         if (is_reject) {
+             res = JS_Throw(ctx, js_dup(arg));
+         } else {
