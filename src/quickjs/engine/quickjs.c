@@ -27772,6 +27772,12 @@ static __exception int js_parse_template_part(JSParseState *s,
                 goto fail;
             }
             p = p_next;
+            if (c == CP_LS || c == CP_PS) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -27882,8 +27888,15 @@ static __exception int js_parse_string(JSParseState *s, int sep,
                     }
                     p = p_next;
                     /* LS or PS are skipped */
-                    if (c == CP_LS || c == CP_PS)
+                    if (c == CP_LS || c == CP_PS) {
+                        if (sep != '`') {
+                            s->line_num++;
+                            s->line_start = p;
+                            s->eol = &p[-1];
+                            s->mark = p;
+                        }
                         continue;
+                    }
                 } else {
                     ret = lre_parse_escape(&p, true);
                     if (ret == -1) {
@@ -27906,6 +27919,12 @@ static __exception int js_parse_string(JSParseState *s, int sep,
             if (p_next == p)
                 goto invalid_utf8;
             p = p_next;
+            if (sep != '`' && (c == CP_LS || c == CP_PS)) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -28269,13 +28288,20 @@ static __exception int next_token(JSParseState *s)
                     s->mark = p;
                 } else if (*p == '\r') {
                     s->got_lf = true; /* considered as LF for ASI */
-                    p++;
+                    if (p[1] != '\n')
+                        s->line_num++;
+                    s->eol = p++;
                     s->line_start = p;
+                    s->mark = p;
                 } else if (*p >= 0x80) {
                     c = utf8_decode(p, &p);
                     /* ignore invalid UTF-8 in comments */
                     if (c == CP_LS || c == CP_PS) {
                         s->got_lf = true; /* considered as LF for ASI */
+                        s->line_num++;
+                        s->eol = p - 1;
+                        s->line_start = p;
+                        s->mark = p;
                     }
                 } else {
                     p++;
@@ -28297,7 +28323,7 @@ static __exception int next_token(JSParseState *s)
                     /* ignore invalid UTF-8 in comments */
                     /* LS or PS are considered as line terminator */
                     if (c == CP_LS || c == CP_PS) {
-                        break;
+                        goto line_terminator;
                     }
                 } else {
                     p++;

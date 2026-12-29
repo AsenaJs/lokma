@@ -334,6 +334,22 @@ static void the_files_of_an_executable_report_the_columns_of_compiled_text(void)
     }
 }
 
+static void every_line_terminator_counts_a_line(void)
+{
+    static const char *const forms[] = {
+        "'/*' + s + '*/new Error()'", "'//x' + s + 'new Error()'", "'`' + s + '`;new Error()'",
+        "\"'a\\\\\" + s + \"';new Error()\"", "'1;' + s + 'new Error()'",
+    };
+    js("globalThis.lines = make => ['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+)/.exec((0, eval)(make(s)).stack)[1]).join()");
+    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
+        char source[200];
+        snprintf(source, sizeof(source), "lines(s => %s)", forms[i]);
+        IS(source, "2,2,2,2,2");
+    }
+    IS("lines(s => \"'a\" + (s.charCodeAt(0) > 99 ? s : '') + \"';\\nnew Error()\")", "2,2,2,3,3");
+    IS("(0, eval)('let a = 1 //' + '\\u2028' + '(2)'.repeat(0) + 'a')", "1");
+}
+
 static void frames_are_named_as_in_node(void)
 {
     js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
@@ -1936,6 +1952,7 @@ RUN_TESTS(
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "a call is where its name is", a_call_is_where_its_callee_ends },
+    { "every line terminator counts a line", every_line_terminator_counts_a_line },
     { "the files of an executable report the columns of compiled text", the_files_of_an_executable_report_the_columns_of_compiled_text },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
