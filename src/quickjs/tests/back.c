@@ -3,7 +3,14 @@
 ///
 ///     back [first] [count]     the programs from `first` on, of which each is made out of its number alone
 #include "../engine/cutils.h"
+#include "../engine/libregexp.h"
 #include <math.h>
+
+/// `run.sh` links every unit with the regular expressions, which want these of the engine. Nobody calls them here.
+bool lre_check_stack_overflow(void *opaque, size_t size) { abort(); }
+int lre_check_timeout(void *opaque) { abort(); }
+void *lre_realloc(void *opaque, void *block, size_t size) { abort(); }
+const uint64_t *lre_hash_key(void *opaque) { abort(); }
 #define B2_VERIFIES
 #include "../jit2/back.h"
 
