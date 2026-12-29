@@ -1,0 +1,100 @@
+diff --git a/quickjs.c b/quickjs.c
+index 404f9f4..2981629 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -410,6 +410,13 @@ static void t2_read_switches(void);
+ struct JSStackFrame;
+ static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
+ static void t2_forget(JSRuntime *rt, bool only_prototypes);
++#ifdef LOKMA_PLANS
++struct JSPlans;
++static void p_forget_unused(JSRuntime *rt);
++static void p_close(JSRuntime *rt);
++static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
++static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
++#endif
+ static void t2_close(JSRuntime *rt);
+ /// The addresses that all runtimes of the process hold for machine code, and the most that they may hold.
+ static size_t js_jit_reserved_bytes, js_jit_reserved_limit = SIZE_MAX;
+@@ -648,6 +655,8 @@ struct JSRuntime {
+     /// Counts what everybody takes for granted: grows whenever the layout of a prototype or of a constructor of the engine changes, or arrays are not walked
+     /// or filled in the usual way any more. It says nothing about the values that lie there.
+     uint64_t surroundings;
++    /// The plans of rehearsed calls (../plans), NULL before the first one.
++    struct JSPlanRoom *plans;
+ #endif
+     /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
+     size_t forgotten;
+@@ -1251,6 +1260,10 @@ typedef struct JSFunctionBytecode {
+     struct JSFunctionBytecode *second;
+     /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
+     struct JSParts *parts;
++#ifdef LOKMA_PLANS
++    /// The plans of its calls. They belong to it.
++    struct JSPlans *plans;
++#endif
+ } JSFunctionBytecode;
+ 
+ /// One function of a second listing. Part 0 is the function that the listing belongs to. The others stand in place of a call and run in its frame.
+@@ -3745,6 +3758,9 @@ void JS_FreeRuntime(JSRuntime *rt)
+ 
+     rt->in_free = true;
+     js_forget_self_held(rt);
++#ifdef LOKMA_PLANS
++    p_close(rt);
++#endif
+     t2_forget(rt, false);
+     js_free_rt(rt, rt->t2_lookups);
+     rt->t2_lookups = NULL;
+@@ -3806,6 +3822,9 @@ void JS_FreeRuntime(JSRuntime *rt)
+ #endif
+ 
+     assert(list_empty(&rt->gc_obj_list));
++#ifdef LOKMA_PLANS
++    js_free_rt(rt, rt->plans);
++#endif
+     assert(rt->var_refs_held == 0);
+ 
+     /* free the classes */
+@@ -9389,6 +9408,10 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+             for(i = 0; i < b->cpool_count; i++) {
+                 JS_MarkValue(rt, b->cpool[i], mark_func);
+             }
++#ifdef LOKMA_PLANS
++            if (b->plans)
++                p_mark(rt, b->plans, mark_func);
++#endif
+             if (b->realm)
+                 mark_func(rt, &b->realm->header);
+         }
+@@ -9668,6 +9691,9 @@ void JS_RunGC(JSRuntime *rt)
+     rt->forgets = true;
+     js_drop_kept_shapes(rt);
+     rt->forgets = false;
++#ifdef LOKMA_PLANS
++    p_forget_unused(rt);
++#endif
+     /* decrement the reference of the children of each object. mark =
+        1 after this pass. */
+     gc_decref(rt);
+@@ -44608,6 +44634,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+     }
+     if (b->second)
+         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->second));
++#ifdef LOKMA_PLANS
++    if (b->plans)
++        p_free_all(rt, b->plans);
++#endif
+ 
+     if (b->byte_code_buf)
+         free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
+@@ -75353,6 +75383,9 @@ uintptr_t js_std_cmd(int cmd, ...) {
+ #undef free
+ #undef realloc
+ 
++#ifdef LOKMA_PLANS
++#include "../plans/plans.h"
++#endif
+ #ifdef LOKMA_JIT
+ #include "../jit/t2_end.h"
+ #endif

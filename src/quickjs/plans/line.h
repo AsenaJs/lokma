@@ -1,0 +1,469 @@
+/// Plans of rehearsed calls. A function that runs often is run once by an evaluator (evaluate.h), on its real arguments, which changes nothing and writes
+/// down what the function has looked at. What is left is a plan: a list of lines, each of which asks for something or reads something, and at the
+/// end what the function gives back. The next call goes through the plan. If a line has another answer than in the rehearsal, nothing has happened and the
+/// function runs as always.
+///
+/// This file knows what a line means. The rehearsal (door.h) and the replay run the same code for it, so nothing can be asked in one way and
+/// answered in another. A line has no room for an address: it names a place in the list of what the plan holds, and so nothing can be compared that could
+/// have died meanwhile.
+///
+/// A plan lies in one block that belongs to the bytecode of its function, and it is shown to the collector as a part of that. It holds what it compares,
+/// so a collection of everything lets go of each plan that has answered nothing since the one before.
+#ifndef PLANS_LINE_H
+#define PLANS_LINE_H
+#include "words.h"
+
+/// `a` and `b` are slots, unless a line says something else. The first slots are the function, `this` and the arguments.
+typedef enum PLineOp {
+    /// Questions. The answer has to be `k`.
+    P_KIND,    /// which kind of value, a PKind
+    P_TRUTH,   /// whether it counts as true
+    P_PASS,    /// whether it is an object like passport `b`: layout, class and flags
+    P_COUNT,   /// whether the list, which has its passport, has `b` elements and no other length
+    P_SAME,    /// whether it is the held value `b`
+    P_TEXT,    /// whether it is the text in the held value `b`
+    P_CODE,    /// whether it is a function of a script with the held bytecode `b`
+    P_GETTER,  /// whether the getter of property `b` is the held function `to`, or none if that is P_NOTHING
+    P_COMPARE, /// what the comparison `to`, a PCompare or an opcode, says to `a` and `b`
+    /// From here on a line fills slot `to`, and goes on as long as there is a value.
+    P_FILLS,
+    P_LET = P_FILLS, /// the held value `b`
+    P_LOAD,    /// the value of property `b`
+    P_BOUND,   /// the value of the captured variable that is property `b`
+    P_ITEM,    /// element `b` of a list
+    P_CELL,    /// the captured variable `b` of a function
+    P_COMPUTE, /// the operation `k` on `a` and `b`. The slot owns what comes out
+    P_GIVE,    /// the end: the function gives back `a`
+} PLineOp;
+typedef struct PLine {
+    uint8_t op, k;
+    uint16_t a, b, to;
+} PLine;
+_Static_assert(sizeof(PLine) == 8, "a line has no room for an address");
+
+/// What the lines name beside the slots. `word` are the class and the flags of an object as they lie in it.
+typedef struct PPassport {
+    JSShape *shape;
+    uint32_t word;
+} PPassport;
+typedef struct PHeld {
+    const JSValue *values;
+    const PPassport *passports;
+} PHeld;
+
+typedef struct PPlan {
+    struct PPlan *next;
+    const JSValue *held;
+    const PPassport *passports;
+    const PLine *lines, *settled;
+    uint32_t bytes;
+    uint16_t line_count, settled_count, slot_count, held_count, passport_count, argc;
+    /// So many of the next answers are compared with what the function says.
+    uint8_t on_probation;
+    /// How often the surroundings have sent it back there.
+    uint8_t sent_back;
+    /// The slots of some lines own what is in them.
+    bool computes;
+    bool is_playing;
+    /// JSRuntime.surroundings when it was made or last put on probation.
+    uint64_t surroundings;
+    uint32_t hits;
+    /// Answers since the last collection of everything.
+    uint32_t used;
+} PPlan;
+
+/// What a function has: its plans, or that it gets none.
+typedef struct JSPlans {
+    struct list_head link;
+    JSFunctionBytecode *b;
+    PPlan *first;
+    uint8_t count, rehearsals;
+    bool is_given_up;
+} JSPlans;
+
+/// What a runtime has.
+typedef struct JSPlanRoom {
+    struct list_head all;
+    size_t bytes;
+    uint32_t collections;
+    /// Meanwhile no function asks for a plan. For the first comparison of a plan, and for a rehearsal.
+    bool is_shut;
+    /// The function that runs itself the next time that it is called.
+    const JSFunctionBytecode *runs_itself;
+} JSPlanRoom;
+
+enum { P_NOTHING = 0xffff, P_MOST_PLANS = 16, P_MOST_BYTES = 1 << 20, P_SHARE = 32, P_MOST_COMPARED_NAMES = 64 };
+
+static inline __attribute__((always_inline)) PKind p_kind(JSValueConst v)
+{
+    static const uint8_t kinds[] = {
+#define P_AT(tag) [(tag) - JS_TAG_FIRST]
+        P_AT(JS_TAG_OBJECT) = P_OBJECT, P_AT(JS_TAG_STRING) = P_STRING, P_AT(JS_TAG_STRING_ROPE) = P_STRING, P_AT(JS_TAG_INT) = P_NUMBER, P_AT(JS_TAG_FLOAT64) = P_NUMBER,
+        P_AT(JS_TAG_BOOL) = P_BOOL, P_AT(JS_TAG_UNDEFINED) = P_UNDEFINED, P_AT(JS_TAG_NULL) = P_NULL, P_AT(JS_TAG_SYMBOL) = P_SYMBOL,
+#undef P_AT
+    };
+    uint32_t at = JS_VALUE_GET_NORM_TAG(v) - JS_TAG_FIRST;
+
+    if (at == JS_TAG_OBJECT - JS_TAG_FIRST && unlikely(JS_VALUE_GET_OBJ(v)->is_HTMLDDA))
+        return P_ODD;
+    return at < countof(kinds) ? kinds[at] : P_ODD;
+}
+
+/// Whether two values are the same one. A small number and the same number as a double are not, and nothing goes wrong by that.
+static inline bool p_is_same(JSValueConst a, JSValueConst b)
+{
+    int tag = JS_VALUE_GET_TAG(a);
+
+    if (tag != JS_VALUE_GET_TAG(b))
+        return false;
+    if (tag == JS_TAG_UNDEFINED || tag == JS_TAG_NULL)
+        return true;
+    return tag == JS_TAG_INT || tag == JS_TAG_BOOL ? JS_VALUE_GET_INT(a) == JS_VALUE_GET_INT(b) : a.u.ptr == b.u.ptr;
+}
+
+/// Class and flags of an object as they lie in it, side by side, as far as something that is asked of it depends on them.
+_Static_assert(offsetof(JSObject, shape) - offsetof(JSObject, class_id) >= 2 && offsetof(JSObject, class_id) == sizeof(JSGCObjectHeader) + 2, "the class lies behind the flags");
+static inline __attribute__((always_inline)) uint32_t p_word(const JSObject *p)
+{
+    static const union {
+        JSObject object;
+        uint32_t words[sizeof(JSObject) / 4];
+    } asked = { .object = { .is_exotic = 1, .fast_array = 1, .is_constructor = 1, .is_HTMLDDA = 1, .extensible = 1, .class_id = 0xffff } };
+    uint32_t word;
+
+    memcpy(&word, (const char *)p + sizeof(JSGCObjectHeader), sizeof(word));
+    return word & asked.words[sizeof(JSGCObjectHeader) / 4];
+}
+
+/// Whether two layouts are one in all that a plan reads in them. They can lie at different places: a frozen object has a layout of its own, and
+/// objects of one class are born with more or less room.
+static no_inline bool p_same_layout(JSShape *a, JSShape *b)
+{
+    const JSShapeProperty *x = get_shape_prop(a), *y = get_shape_prop(b);
+
+    if (a->proto != b->proto || a->prop_count != b->prop_count || a->prop_count > P_MOST_COMPARED_NAMES || a->deleted_prop_count || b->deleted_prop_count || a->answers_names || b->answers_names)
+        return false;
+    for (int i = 0; i < a->prop_count; i++)
+        if (x[i].atom != y[i].atom || x[i].flags != y[i].flags)
+            return false;
+    return true;
+}
+
+/// Neither script nor conversion of an object is ever reached from here: only these kinds are taken.
+static inline bool p_is_simple(JSValueConst v)
+{
+    PKind kind = p_kind(v);
+    return kind == P_STRING || kind == P_NUMBER || kind == P_BOOL || kind == P_UNDEFINED || kind == P_NULL;
+}
+
+/// Runs an operation of the engine that finds its operands on a stack and leaves the result in place of the first one.
+static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSValueConst b)
+{
+    const bool is_unary = op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not;
+    JSValue two[2] = { js_dup(a), is_unary ? JS_UNDEFINED : js_dup(b) };
+    int failed;
+
+    switch (op) {
+    case OP_neg: case OP_plus: case OP_inc: case OP_dec: failed = js_unary_arith_slow(ctx, two + 1, op); break;
+    case OP_not: failed = js_not_slow(ctx, two + 1); break;
+    case OP_add: failed = js_add_slow(ctx, two + 2); break;
+    case OP_shr: failed = js_shr_slow(ctx, two + 2); break;
+    case OP_shl: case OP_sar: case OP_and: case OP_or: case OP_xor: failed = js_binary_logic_slow(ctx, two + 2, op); break;
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte: failed = js_relational_slow(ctx, two + 2, op); break;
+    default: failed = js_binary_arith_slow(ctx, two + 2, op); break;
+    }
+    if (likely(!failed))
+        return two[0];
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return JS_EXCEPTION;
+}
+
+/// The answer to a comparison, or -1 where nobody can tell without converting an object or joining a text.
+static no_inline int p_compare_slow(JSContext *ctx, int how, JSValueConst a, JSValueConst b)
+{
+    if (JS_VALUE_GET_TAG(a) == JS_TAG_STRING_ROPE || JS_VALUE_GET_TAG(b) == JS_TAG_STRING_ROPE || p_kind(a) == P_ODD || p_kind(b) == P_ODD)
+        return -1;
+    if (how == P_STRICT)
+        return js_strict_eq(ctx, a, b);
+    if (!p_is_simple(a) || !p_is_simple(b))
+        return -1;
+    JSValue answer = p_operate(ctx, how, a, b);
+    return JS_IsException(answer) ? -1 : JS_VALUE_GET_BOOL(answer);
+}
+
+/// The same with a short way for what the interpreter decides by itself too: two small numbers, values of different kinds, and which object it is.
+static inline __attribute__((always_inline)) int p_compare(JSContext *ctx, int how, JSValueConst a, JSValueConst b)
+{
+    if (JS_VALUE_GET_TAG(a) == JS_TAG_INT && JS_VALUE_GET_TAG(b) == JS_TAG_INT) {
+        int32_t x = JS_VALUE_GET_INT(a), y = JS_VALUE_GET_INT(b);
+        return how == P_STRICT ? x == y : how == OP_lt ? x < y : how == OP_lte ? x <= y : how == OP_gt ? x > y : x >= y;
+    }
+    if (how == P_STRICT) {
+        PKind x = p_kind(a), y = p_kind(b);
+        if (x != y)
+            return x == P_ODD || y == P_ODD ? -1 : 0;
+        if (x == P_OBJECT || (x == P_STRING && JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b)))
+            return JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);
+    }
+    return p_compare_slow(ctx, how, a, b);
+}
+
+/// Answers a question, with a number that fits into `k`, or 0xff if there is no answer. `op` is that of the line; the replay says it as a constant.
+static inline __attribute__((always_inline)) uint8_t p_ask(JSContext *ctx, PHeld held, PLineOp op, const PLine *line, const JSValue *s)
+{
+    JSValueConst v = s[line->a];
+    const JSObject *p = JS_VALUE_GET_OBJ(v);
+
+    switch (op) {
+    case P_KIND: return p_kind(v);
+    case P_TRUTH:
+        if (likely((uint32_t)JS_VALUE_GET_TAG(v) <= JS_TAG_UNDEFINED))
+            return JS_VALUE_GET_INT(v) != 0;
+        return p_kind(v) == P_ODD ? 0xff : JS_ToBool(ctx, v);
+    case P_PASS:
+        return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && p_word(p) == held.passports[line->b].word && (likely(p->shape == held.passports[line->b].shape) || p_same_layout(p->shape, held.passports[line->b].shape));
+    case P_COUNT: return p->u.array.count == line->b && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(p->prop[0].u.value) == line->b;
+    case P_SAME: return p_is_same(v, held.values[line->b]);
+    case P_TEXT:
+        return JS_VALUE_GET_TAG(v) == JS_TAG_STRING && (JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(held.values[line->b]) || !js_string_compare(JS_VALUE_GET_STRING(v), JS_VALUE_GET_STRING(held.values[line->b])));
+    case P_CODE: return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode == JS_VALUE_GET_PTR(held.values[line->b]);
+    case P_GETTER: return p->prop[line->b].u.getset.getter == (line->to == P_NOTHING ? NULL : JS_VALUE_GET_OBJ(held.values[line->to]));
+    case P_COMPARE: return (uint8_t)p_compare(ctx, line->to, v, s[line->b]);
+    default: return 0xff;
+    }
+}
+
+/// Fills a slot. False if there is no value.
+static inline __attribute__((always_inline)) bool p_fill(JSContext *ctx, PHeld held, PLineOp op, const PLine *line, JSValue *s)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(s[line->a]);
+
+    switch (op) {
+    case P_LET: s[line->to] = held.values[line->b]; return true;
+    case P_LOAD: s[line->to] = p->prop[line->b].u.value; return true;
+    case P_ITEM: s[line->to] = p->u.array.u.values[line->b]; return true;
+    case P_BOUND: s[line->to] = *p->prop[line->b].u.var_ref->pvalue; return JS_VALUE_GET_TAG(s[line->to]) != JS_TAG_UNINITIALIZED;
+    case P_CELL: s[line->to] = *p->u.func.var_refs[line->b]->pvalue; return JS_VALUE_GET_TAG(s[line->to]) != JS_TAG_UNINITIALIZED;
+    case P_COMPUTE:
+        if (!p_is_simple(s[line->a]) || !p_is_simple(s[line->b]))
+            return false;
+        s[line->to] = p_operate(ctx, line->k, s[line->a], s[line->b]);
+        return !JS_IsException(s[line->to]);
+    default: return false;
+    }
+}
+
+/// Asks again for the layouts of the prototypes and of the constructors of the engine that the plan has met. As long as JSRuntime.surroundings stands still none of them
+/// has changed, so they are no lines of their own: these ones name the held object in `a`.
+static no_inline bool p_settle(JSContext *ctx, PPlan *plan)
+{
+    const PHeld held = { plan->held, plan->passports };
+
+    for (int i = 0; i < plan->settled_count; i++)
+        if (p_ask(ctx, held, P_PASS, &plan->settled[i], plan->held) != 1)
+            return false;
+    plan->surroundings = ctx->rt->surroundings;
+    return true;
+}
+
+/// Goes through a plan. False if a line had another answer: then nothing has happened. The caller has asked for the room on the stack (p_stack_of).
+static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst this_obj, JSValueConst *argv, JSValue *answer)
+{
+    const PHeld held = { plan->held, plan->passports };
+    const PLine *line = plan->lines;
+    JSValue *s = alloca(plan->slot_count * sizeof(JSValue));
+    bool is_right = false;
+
+    if (unlikely(plan->surroundings != ctx->rt->surroundings) && !p_settle(ctx, plan))
+        return false;
+#ifndef NDEBUG
+    if (!p_settle(ctx, plan)) {
+        fprintf(stderr, "plans: the layout of a prototype has changed and nobody has counted it\n");
+        abort();
+    }
+#endif
+    s[0] = function;
+    s[1] = unsafe_unconst(this_obj);
+    for (int i = 0; i < plan->argc; i++)
+        s[2 + i] = unsafe_unconst(argv[i]);
+    plan->is_playing = true;
+    for (;; line++) {
+        switch ((PLineOp)line->op) {
+#define P_ASKS(op) case op: if (unlikely(p_ask(ctx, held, op, line, s) != line->k)) goto ends; continue;
+#define P_FILL(op) case op: if (unlikely(!p_fill(ctx, held, op, line, s))) goto ends; continue;
+        P_ASKS(P_KIND) P_ASKS(P_TRUTH) P_ASKS(P_PASS) P_ASKS(P_COUNT) P_ASKS(P_SAME) P_ASKS(P_TEXT) P_ASKS(P_CODE) P_ASKS(P_GETTER) P_ASKS(P_COMPARE)
+        P_FILL(P_LET) P_FILL(P_LOAD) P_FILL(P_BOUND) P_FILL(P_ITEM) P_FILL(P_CELL) P_FILL(P_COMPUTE)
+#undef P_ASKS
+#undef P_FILL
+        case P_GIVE:
+            *answer = js_dup(s[line->a]);
+            is_right = true;
+            goto ends;
+        }
+        __builtin_unreachable();
+    }
+ends:
+    if (plan->computes)
+        for (const PLine *before = plan->lines; before < line; before++)
+            if (before->op == P_COMPUTE)
+                JS_FreeValue(ctx, s[before->to]);
+    plan->is_playing = false;
+    return is_right;
+}
+static size_t p_stack_of(const PPlan *plan) { return plan->slot_count * sizeof(JSValue); }
+
+static P_SMALL void p_free_plan(JSRuntime *rt, PPlan *plan)
+{
+    rt->plans->bytes -= plan->bytes;
+    for (int i = 0; i < plan->held_count; i++)
+        JS_FreeValueRT(rt, plan->held[i]);
+    for (int i = 0; i < plan->passport_count; i++)
+        js_free_shape(rt, plan->passports[i].shape);
+    js_free_rt(rt, plan);
+}
+
+/// Lets go of the plans of a function, or only of those that have answered nothing since the last collection. A plan that is at work stays.
+static P_SMALL void p_let_go(JSRuntime *rt, JSPlans *plans, bool only_unused)
+{
+    PPlan *gone = NULL, **place = &plans->first;
+
+    while (*place) {
+        PPlan *plan = *place;
+        if (plan->is_playing || (only_unused && plan->used)) {
+            plan->used = 0;
+            place = &plan->next;
+            continue;
+        }
+        *place = plan->next;
+        plan->next = gone;
+        gone = plan;
+        plans->count--;
+    }
+    for (PPlan *next; gone; gone = next) {
+        next = gone->next;
+        p_free_plan(rt, gone);
+    }
+}
+
+/// Before a collection of everything. A build that collects at each allocation would never see a plan answer: there it is every P_COLLECTIONS-th one.
+#ifdef FORCE_GC_AT_MALLOC
+#define P_COLLECTIONS 20000
+#else
+#define P_COLLECTIONS 1
+#endif
+static P_SMALL void p_forget_unused(JSRuntime *rt)
+{
+    struct list_head *el;
+
+    if (rt->plans && ++rt->plans->collections % P_COLLECTIONS == 0)
+        list_for_each(el, &rt->plans->all)
+            p_let_go(rt, list_entry(el, JSPlans, link), true);
+}
+
+/// Before a runtime ends: a plan may hold its own function.
+static P_SMALL void p_close(JSRuntime *rt)
+{
+    struct list_head *el;
+
+    if (rt->plans)
+        list_for_each(el, &rt->plans->all) {
+            list_entry(el, JSPlans, link)->is_given_up = true;
+            p_let_go(rt, list_entry(el, JSPlans, link), false);
+        }
+}
+
+/// The bytecode goes.
+static P_SMALL void p_free_all(JSRuntime *rt, JSPlans *plans)
+{
+    plans->b->plans = NULL;
+    list_del(&plans->link);
+    p_let_go(rt, plans, false);
+    js_free_rt(rt, plans);
+}
+
+static P_SMALL void p_mark(JSRuntime *rt, const JSPlans *plans, JS_MarkFunc *mark)
+{
+    for (const PPlan *plan = plans->first; plan; plan = plan->next) {
+        for (int i = 0; i < plan->held_count; i++)
+            JS_MarkValue(rt, plan->held[i], mark);
+        for (int i = 0; i < plan->passport_count; i++)
+            mark(rt, &plan->passports[i].shape->header);
+    }
+}
+
+/// How much all plans of a runtime may take together.
+static P_SMALL size_t p_most_bytes(const JSRuntime *rt)
+{
+    size_t limit = rt->malloc_state.malloc_limit;
+    return limit && limit / P_SHARE < P_MOST_BYTES ? limit / P_SHARE : P_MOST_BYTES;
+}
+
+/// Makes room for a plan: the one that has answered least goes first. False if it is larger than all the room.
+static P_SMALL bool p_make_room(JSRuntime *rt, size_t bytes)
+{
+    while (rt->plans->bytes + bytes > p_most_bytes(rt)) {
+        struct list_head *el;
+        PPlan **least = NULL;
+        JSPlans *owner = NULL;
+        list_for_each(el, &rt->plans->all) {
+            JSPlans *plans = list_entry(el, JSPlans, link);
+            for (PPlan **place = &plans->first; *place; place = &(*place)->next)
+                if (!(*place)->is_playing && (!least || (*place)->hits < (*least)->hits)) {
+                    least = place;
+                    owner = plans;
+                }
+        }
+        if (!least)
+            return false;
+        PPlan *plan = *least;
+        *least = plan->next;
+        owner->count--;
+        p_free_plan(rt, plan);
+    }
+    return true;
+}
+
+/// From now on a function may have plans.
+static P_SMALL void p_open_plans(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    if (!rt->plans) {
+        rt->plans = js_mallocz_rt(rt, sizeof(JSPlanRoom));
+        if (!rt->plans)
+            return;
+        init_list_head(&rt->plans->all);
+    }
+    JSPlans *plans = js_mallocz_rt(rt, sizeof(JSPlans));
+    if (!plans)
+        return;
+    plans->b = b;
+    plans->is_given_up = b->func_kind != JS_FUNC_NORMAL || b->var_ref_count || b->parts;
+    list_add_tail(&plans->link, &rt->plans->all);
+    b->plans = plans;
+}
+/// Makes a plan of what was written down. The plan counts what it holds, and `held` and `passports` stay with the caller. NULL without memory.
+static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const JSValue *held, int held_count, const PPassport *passports, int passport_count, const PLine *lines, int line_count, const PLine *settled, int settled_count)
+{
+    size_t bytes = sizeof(PPlan) + held_count * sizeof(JSValue) + passport_count * sizeof(PPassport) + (line_count + settled_count) * sizeof(PLine);
+    PPlan *plan = p_make_room(rt, bytes) ? js_malloc_rt(rt, bytes) : NULL;
+
+    if (!plan)
+        return NULL;
+    JSValue *values = (JSValue *)(plan + 1);
+    PPassport *own = (PPassport *)(values + held_count);
+    *plan = (PPlan){ .held = values, .passports = own, .lines = (PLine *)(own + passport_count), .settled = (PLine *)(own + passport_count) + line_count, .bytes = (uint32_t)bytes, .line_count = line_count, .settled_count = settled_count, .slot_count = slot_count,
+        .held_count = held_count, .passport_count = passport_count, .argc = argc, .surroundings = rt->surroundings };
+    for (int i = 0; i < held_count; i++)
+        values[i] = js_dup(held[i]);
+    for (int i = 0; i < passport_count; i++) {
+        own[i] = passports[i];
+        js_dup_shape(own[i].shape);
+    }
+    memcpy((PLine *)plan->lines, lines, line_count * sizeof(PLine));
+    if (settled_count)
+        memcpy((PLine *)plan->settled, settled, settled_count * sizeof(PLine));
+    for (int i = 0; i < line_count; i++)
+        plan->computes |= lines[i].op == P_COMPUTE;
+    rt->plans->bytes += bytes;
+    return plan;
+}
+#endif

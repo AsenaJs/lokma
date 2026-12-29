@@ -1,0 +1,251 @@
+#include "harness.h"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+/// Plans that are written here by hand, for `f`, so that what a line means is tested without the evaluator that writes lines.
+static JSValue function;
+static JSPlans *plans;
+
+static JSObject *object_of(const char *source) { return JS_VALUE_GET_OBJ(lk_decode(js(source))); }
+static JSValue value_of(const char *source) { return lk_decode(js(source)); }
+static PPassport passport_of(const char *source)
+{
+    JSObject *p = object_of(source);
+    return (PPassport){ p->shape, p_word(p) };
+}
+
+static void begin(void)
+{
+    js("globalThis.f = function (o) { return o; }; globalThis.o = { a: 1, b: 'text' }; undefined");
+    function = value_of("f");
+    JSFunctionBytecode *b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
+    if (!b->plans)
+        p_open_plans(rt, b);
+    plans = b->plans;
+    CHECK(plans != NULL);
+}
+static PPlan *plan(const JSValue *held, int held_count, const PPassport *passports, int passport_count, const PLine *lines, int line_count, const PLine *settled, int settled_count)
+{
+    PPlan *made = p_new_plan(rt, 1, 8, held, held_count, passports, passport_count, lines, line_count, settled, settled_count);
+    CHECK(made != NULL);
+    made->next = plans->first;
+    plans->first = made;
+    plans->count++;
+    return made;
+}
+/// What a plan of one argument says to a value: its text, or NULL for no answer.
+static const char *says(PPlan *made, const char *source)
+{
+    static char text[200];
+    JSValue argument = value_of(source), answer;
+    if (!p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer))
+        return NULL;
+    const char *said = JS_ToCString(ctx, answer);
+    snprintf(text, sizeof(text), "%s", said);
+    JS_FreeCString(ctx, said);
+    JS_FreeValue(ctx, answer);
+    return text;
+}
+#define SAYS(made, source, expected) CHECK(says(made, source) && !strcmp(says(made, source), expected))
+#define IS_SILENT(made, source) CHECK(says(made, source) == NULL)
+
+/// `o => o.a` for objects like `o`.
+static void a_passport_knows_layout_class_and_flags(void)
+{
+    begin();
+    PPassport passport = passport_of("o");
+    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_LOAD, 0, 2, 0, 3 }, { P_GIVE, 0, 3, 0, 0 } };
+    PPlan *made = plan(NULL, 0, &passport, 1, lines, countof(lines), NULL, 0);
+    SAYS(made, "o", "1");
+    SAYS(made, "({ a: 5, b: 0 })", "5");
+    SAYS(made, "(() => { const q = { a: 6 }; q.b = 1; return q; })()", "6");
+    IS_SILENT(made, "({ a: 5 })");
+    IS_SILENT(made, "({ b: 5, a: 1 })");
+    IS_SILENT(made, "({ a: 5, b: 0, c: 1 })");
+    IS_SILENT(made, "Object.freeze({ a: 5, b: 0 })");
+    IS_SILENT(made, "Object.preventExtensions({ a: 5, b: 0 })");
+    IS_SILENT(made, "({ get a() { return 5; }, b: 0 })");
+    IS_SILENT(made, "Object.setPrototypeOf({ a: 5, b: 0 }, null)");
+    IS_SILENT(made, "new Proxy({ a: 5, b: 0 }, {})");
+    IS_SILENT(made, "7");
+    IS_SILENT(made, "undefined");
+}
+
+/// A question with the held value 0, and what it says to all these values.
+static void check_question(PLine question, const char *held, const char *const *right, const char *const *wrong)
+{
+    JSValue value = value_of(held);
+    const PLine lines[] = { question, { P_LET, 0, 0, 0, 3 }, { P_GIVE, 0, 3, 0, 0 } };
+    PPlan *made = plan(&value, 1, NULL, 0, lines, countof(lines), NULL, 0);
+    for (; *right; right++)
+        if (!says(made, *right)) {
+            CHECK(!"no answer to a value that is right");
+            printf("     line %d, %s\n", question.op, *right);
+        }
+    for (; *wrong; wrong++)
+        if (says(made, *wrong)) {
+            CHECK(!"an answer to a value that is wrong");
+            printf("     line %d, %s\n", question.op, *wrong);
+        }
+}
+#define LIST(...) (const char *const[]) { __VA_ARGS__, NULL }
+
+static void each_question_knows_its_values(void)
+{
+    begin();
+    check_question((PLine){ P_KIND, P_NUMBER, 2 }, "1", LIST("1", "1.5", "NaN", "-0"), LIST("'1'", "true", "null", "undefined", "1n", "({})", "Symbol.iterator"));
+    check_question((PLine){ P_KIND, P_OBJECT, 2 }, "1", LIST("({})", "[]", "() => 1", "new Proxy({}, {})"), LIST("'1'", "null", "undefined", "Symbol.iterator"));
+    check_question((PLine){ P_KIND, P_NULL, 2 }, "1", LIST("null"), LIST("undefined", "0", "''", "false", "({})"));
+    check_question((PLine){ P_TRUTH, 1, 2 }, "1", LIST("1", "'a'", "({})", "true", "Symbol.iterator", "Infinity"), LIST("0", "-0", "NaN", "''", "null", "undefined", "false", "0n", "1n"));
+    check_question((PLine){ P_TRUTH, 0, 2 }, "1", LIST("0", "-0", "NaN", "''", "null", "undefined", "false"), LIST("1", "'a'", "({})", "0n"));
+    check_question((PLine){ P_SAME, 1, 2, 0 }, "o", LIST("o"), LIST("({ a: 1, b: 'text' })", "f", "1", "undefined"));
+    check_question((PLine){ P_SAME, 1, 2, 0 }, "7", LIST("7"), LIST("8", "'7'", "7n", "true", "NaN"));
+    check_question((PLine){ P_SAME, 1, 2, 0 }, "-0", LIST("-0"), LIST("0"));
+    check_question((PLine){ P_SAME, 1, 2, 0 }, "true", LIST("true"), LIST("false", "1"));
+    check_question((PLine){ P_TEXT, 1, 2, 0 }, "'text'", LIST("'text'", "'te' + String('xt')", "o.b"), LIST("'texT'", "'tex'", "'textt'", "new String('text')", "1", "'t\\u20ac'"));
+    check_question((PLine){ P_COMPARE, 1, 2, 2, P_STRICT }, "1", LIST("1", "'a'", "o", "null", "Symbol.iterator"), LIST("NaN", "1n"));
+    check_question((PLine){ P_COMPARE, 0, 2, 2, P_STRICT }, "1", LIST("NaN"), LIST("1", "'a'", "1n"));
+    check_question((PLine){ P_COMPARE, 1, 2, 2, OP_lte }, "1", LIST("1", "'a'", "1.5", "null", "true"), LIST("NaN", "undefined", "({})", "Symbol.iterator", "1n"));
+}
+
+static void a_list_is_its_elements(void)
+{
+    begin();
+    PPassport passport = passport_of("[1, 2]");
+    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_COUNT, 1, 2, 2, 0 }, { P_ITEM, 0, 2, 1, 3 }, { P_GIVE, 0, 3, 0, 0 } };
+    PPlan *made = plan(NULL, 0, &passport, 1, lines, countof(lines), NULL, 0);
+    SAYS(made, "[7, 8]", "8");
+    SAYS(made, "['x', 'y']", "y");
+    IS_SILENT(made, "[1]");
+    IS_SILENT(made, "[1, 2, 3]");
+    IS_SILENT(made, "[1, , 2]");
+    IS_SILENT(made, "(() => { const l = [1, 2]; l.length = 5; return l; })()");
+    IS_SILENT(made, "(() => { const l = [1, 2, 3]; l.length = 2; l.name = 1; return l; })()");
+    IS_SILENT(made, "new (class L extends Array {})(1, 2)");
+    IS_SILENT(made, "Object.freeze([1, 2])");
+    IS_SILENT(made, "(function () { return arguments; })(1, 2)");
+}
+
+/// `o => o.a + 1`: what a line has made belongs to the plan, also when a later line has another answer.
+static void what_is_computed_is_let_go(void)
+{
+    begin();
+    PPassport passport = passport_of("o");
+    JSValue one = js_int32(1), text = value_of("'long enough to be a text of its own'");
+    const PLine lines[] = { { P_PASS, 1, 2, 0, 0 }, { P_LOAD, 0, 2, 0, 3 }, { P_LET, 0, 0, 1, 4 }, { P_COMPUTE, OP_add, 3, 4, 5 }, { P_LET, 0, 0, 0, 6 }, { P_COMPUTE, OP_add, 5, 6, 7 }, { P_TRUTH, 1, 3, 0, 0 }, { P_GIVE, 0, 7, 0, 0 } };
+    PPlan *made = plan((JSValue[]){ one, text }, 2, &passport, 1, lines, countof(lines), NULL, 0);
+    SAYS(made, "({ a: 5, b: 0 })", "5long enough to be a text of its own1");
+    SAYS(made, "({ a: 'x', b: 0 })", "xlong enough to be a text of its own1");
+    IS_SILENT(made, "({ a: 0, b: 0 })");
+    IS_SILENT(made, "({ a: Symbol(), b: 0 })");
+    IS_SILENT(made, "({ a: { valueOf: () => { throw 1; } }, b: 0 })");
+    CHECK(!JS_HasException(ctx));
+}
+
+/// The layout of a prototype is asked again only when some layout of that kind has changed anywhere.
+static void prototypes_are_settled(void)
+{
+    begin();
+    js("globalThis.Kind = class { m() {} }; new Kind(); undefined");
+    PPassport passport = passport_of("Kind.prototype");
+    JSValue proto = value_of("Kind.prototype");
+    const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } }, settled[] = { { P_PASS, 1, 0, 0, 0 } };
+    PPlan *made = plan(&proto, 1, &passport, 1, lines, 1, settled, 1);
+    SAYS(made, "1", "1");
+    js("(class { }).prototype.x = 1; Object.create(Kind); Kind.z = 5; undefined");
+    CHECK(made->surroundings != rt->surroundings);
+    SAYS(made, "2", "2");
+    CHECK(made->surroundings == rt->surroundings);
+    js("Kind.prototype.more = 1; undefined");
+    IS_SILENT(made, "3");
+}
+
+/// A collection that lets go of plans.
+static void collect_everything(void)
+{
+    rt->plans->collections = P_COLLECTIONS - 1;
+    collect();
+}
+
+/// A plan holds what it compares, and goes with a collection that nobody has asked it before.
+static void who_holds_a_plan(void)
+{
+    begin();
+    p_let_go(rt, plans, false);
+    CHECK(plans->count == 0 && rt->plans->bytes == 0);
+    js("globalThis.kept = { q: 1 }; globalThis.dies = new WeakRef(kept); undefined");
+    size_t mark = lk_scope_open(runtime);
+    JSValue held = value_of("dies.deref()");
+    PPassport passport = passport_of("dies.deref()");
+    const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } };
+    PPlan *made = plan(&held, 1, &passport, 1, lines, 1, NULL, 0);
+    CHECK(rt->plans->bytes == made->bytes);
+    lk_scope_close(runtime, mark);
+    js("kept = null; undefined");
+    jobs();
+    made->used = 1;
+    collect_everything();
+    CHECK(plans->count == 1 && holds("dies.deref() !== undefined"));
+    jobs();
+    collect_everything();
+    CHECK(plans->count == 0 && rt->plans->bytes == 0);
+    CHECK(holds("dies.deref() === undefined"));
+}
+
+/// A plan that holds its own function is found by the collector.
+static void a_ring_through_a_plan_is_found(void)
+{
+    begin();
+    js("globalThis.ring = new WeakRef(f); undefined");
+    JSValue self = js_dup(function);
+    const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } };
+    size_t mark = lk_scope_open(runtime);
+    PPlan *made = plan(&self, 1, NULL, 0, lines, 1, NULL, 0);
+    made->used = 1;
+    JS_FreeValue(ctx, self);
+    js("f = null; undefined");
+    lk_scope_close(runtime, mark);
+}
+static void the_ring_is_gone(void)
+{
+    jobs();
+    collect_everything();
+    CHECK(holds("ring.deref() === undefined"));
+    CHECK(rt->plans->bytes == 0);
+}
+
+/// All plans together stay below their limit, and the one that has answered least goes first.
+static void there_is_a_limit(void)
+{
+    enum { MANY = 3000 };
+    static PLine lines[MANY];
+    begin();
+    p_let_go(rt, plans, false);
+    for (int i = 0; i < MANY; i++)
+        lines[i] = (PLine){ P_KIND, P_NUMBER, 2, 0, 0 };
+    lines[MANY - 1] = (PLine){ P_GIVE, 0, 2, 0, 0 };
+    PPlan *first = plan(NULL, 0, NULL, 0, lines, MANY, NULL, 0);
+    first->hits = 10;
+    for (int i = 0; i < 100; i++) {
+        plan(NULL, 0, NULL, 0, lines, MANY, NULL, 0)->hits = 1;
+        CHECK(rt->plans->bytes <= P_MOST_BYTES);
+    }
+    bool is_there = false;
+    for (PPlan *at = plans->first; at; at = at->next)
+        is_there |= at == first;
+    CHECK(is_there);
+    p_let_go(rt, plans, false);
+    size_t limit = rt->malloc_state.malloc_limit;
+    rt->malloc_state.malloc_limit = 64 << 20 > rt->malloc_state.malloc_size * 2 ? 64 << 20 : rt->malloc_state.malloc_size * 2;
+    CHECK(p_most_bytes(rt) == P_MOST_BYTES);
+    rt->malloc_state.malloc_limit = 16 << 20;
+    CHECK(p_most_bytes(rt) == (16 << 20) / P_SHARE);
+    rt->malloc_state.malloc_limit = limit;
+}
+
+RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
+    { "what is computed is let go", what_is_computed_is_let_go }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
+    { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "there is a limit", there_is_a_limit })
