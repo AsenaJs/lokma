@@ -1696,6 +1696,12 @@ static void t2_ask_later(JSFunctionBytecode *b)
 #else
 static void t2_close(JSRuntime *rt) {}
 #endif
+/// Whether this program has the second compiler. t2_target.h says for which systems there is one, and a form without machine code has none.
+#if defined(J2_HAS_WRITER) && !defined(J2_NONE)
+#define J2_IS_BUILT 1
+#else
+#define J2_IS_BUILT 0
+#endif
 
 /// Whether a loop of the engine stands in a second listing.
 static bool t2_has_loop(const JSFunctionBytecode *b)

@@ -82,7 +82,7 @@ static void j2_leave_behind(J2 *j, int i)
     if (!v->is_gone && v->own == J2_OWNED && !v->is_loose && j2_may_count(v)) {
         if (j->round) {
             j2_let_go(j, i);
-        } else {
+        } else if (!j->b.failed) {
 #ifndef NDEBUG
             char name[128], file[256];
             fprintf(stderr, "\njit2: %s:%d of %s, operation %u, %s, leaves something at place %d of %d, tag %d own %d home %d\n", JS_AtomGetStrRT(j->rt, name, sizeof(name), j->function->func_name), j->function->line_num, JS_AtomGetStrRT(j->rt, file, sizeof(file), j->function->filename), j->w, t2_names[j->word[0]], i, j->first_stack, v->tag, v->own, v->home);
@@ -626,6 +626,8 @@ static void j2_turn(J2 *j, uint32_t to)
         const bool is_given = !was->payload || j2_is_header_phi(j, loop, was->payload);
         if (j2_is_as(was, v, v, is_given, is_given && (known->changes || known->in_frame || known->is_fraction || known->is_written)))
             continue;
+        if (j->b.failed)
+            return;
 #ifndef NDEBUG
         fprintf(stderr, "jit2: the turn at operation %u, place %d: began with tag %d own %d home %d payload %d root %d loose %d stamp %u, comes back with %d %d %d %d %d %d %u, known: changes %d in_frame %d owned %d loses_home %d loses_kind %d names %d root %d written %d wants_loaded %d fraction %d\n", j->w, i,
             was->tag, was->own, was->home, (int)was->payload, (int)was->root, was->is_loose, was->stamp, v->tag, v->own, v->home, (int)v->payload, (int)v->root, v->is_loose, v->stamp,
