@@ -107,7 +107,6 @@ pub(crate) const CONFIG_MULTITHREAD: c_int = 2;
 #[cfg(not(bun_asan))]
 pub(crate) const CONFIG_MALLOC: c_int = 4;
 pub(crate) const CONFIG_MEMSTATUS: c_int = 9;
-#[cfg(not(bun_asan))]
 pub(crate) const STMTSTATUS_REPREPARE: c_int = 5;
 pub(crate) const STMTSTATUS_RUN: c_int = 6;
 pub(crate) const STMTSTATUS_MEMUSED: c_int = 99;

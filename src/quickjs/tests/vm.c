@@ -1866,9 +1866,10 @@ static void note_invalid(VmText entry)
 static void unowned_memory_is_external_until_a_collection(void)
 {
     JSC__VM__runGC(rt, true);
-    size_t external = JSC__VM__extraMemorySize(rt);
+    size_t external = JSC__VM__extraMemorySize(rt), outside = lk_vm_heap_size(rt) - vm_used(rt);
     JSC__VM__deprecatedReportExtraMemory(rt, 4096);
     CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + 4096);
     JSC__VM__reportExtraMemory(rt, 4096);
     CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
     JSC__VM__runGC(rt, true);

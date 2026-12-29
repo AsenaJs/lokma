@@ -1192,7 +1192,7 @@ size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 /// `heapSize` as Bun reports it to a program: it contains the external memory. Of the buffers `vm_used` has those that the engine's allocator holds.
 size_t lk_vm_heap_size(JSRuntime *rt)
 {
-    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
+    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt) + vm_current_cycle(rt)->unowned;
 }
 
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)
