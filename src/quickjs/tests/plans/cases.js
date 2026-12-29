@@ -491,8 +491,8 @@ const cases = {
         const like = Object.create(Function.prototype);
         like.prototype = Object.prototype;
         function f(x) { return { i: x instanceof like }; }
-        hot(f, {});
-        return f({});
+        for (let i = 0; i < ROUNDS; i++) said(() => f({}));
+        return [said(() => f({})), said(() => f(1))];
     },
     B2_super_twice_in_an_arrow() {
         class A { constructor() { this.a = 1; } }
