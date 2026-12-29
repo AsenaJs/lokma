@@ -752,6 +752,7 @@ static void machine_code_calls_an_unread_function(void)
     CHECK(answers(&guest, "rarely(i => i, 3000) + rarely(i => i, 3000)", "8997000"));
     CHECK(!T2_IS_BUILT || code_of(&guest, "rarely")->t2);
     CHECK(js_is_unread(code) && answers(&guest, "String(rarely(kinds.arrow[0], 3000))", "NaN") && !js_is_unread(code));
+    CHECK(!T2_IS_BUILT || t2_calls_before != 1 || code->t2);
     CHECK(answers(&guest, "maps([1, 2, 3], kinds.calls[0])", "2,3,4"));
     CHECK(answers(&guest, "let t = 0; for (let i = 0; i < 5000; i++) t += kinds.arrow[0](i, 1); t", "87487500"));
     CHECK(!T2_IS_BUILT || code->t2);
