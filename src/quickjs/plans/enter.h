@@ -201,15 +201,19 @@ static P_SMALL bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b)
     return p_asks(rt, b);
 }
 
-/// Every runtime of a process reads the same, so only the first one writes.
-static P_SMALL void p_read_switch(void)
+static P_SMALL void p_read_switch_once(void)
 {
-    const char *text = getenv("LOKMA_REHEARSE");
-    const int setting = text ? atoi(text) : P_IS_ON;
+    const char *setting = getenv("LOKMA_REHEARSE");
 
-    if (!text || setting == p_setting)
-        return;
-    p_calls_before = setting == 2 ? 1 : 60;
-    p_probation = setting == 2 ? 0 : 4;
-    p_setting = setting;
+    if (setting)
+        p_setting = atoi(setting);
+    if (p_setting == 2) {
+        p_calls_before = 1;
+        p_probation = 0;
+    }
+}
+static void p_read_switch(void)
+{
+    static js_once_t once = JS_ONCE_INIT;
+    js_once(&once, p_read_switch_once);
 }

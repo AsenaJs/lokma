@@ -408,7 +408,7 @@ static P_SMALL PTicket door_compute(PDesk *d, int op, PTicket a, PTicket b)
 
 #include "evaluate.h"
 
-/// Runs a function on paper. NULL if it gets no plan for this call, and `why` says for what reason.
+/// Runs a function on paper. The steps are taken off the counter of interrupts, as those of a function are, so that a time limit is asked as often as without plans. NULL if it gets no plan for this call, and `why` says for what reason.
 static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst this_obj, int argc, JSValueConst *argv, const char **why)
 {
     JSRuntime *rt = ctx->rt;
@@ -445,6 +445,7 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
         JS_FreeValue(ctx, d->held[i]);
     for (int i = 0; i < d->passport_count; i++)
         js_free_shape(rt, d->passports[i].shape);
+    ctx->interrupt_counter -= d->steps;
     *why = d->why;
     js_free_rt(rt, d);
     return plan;

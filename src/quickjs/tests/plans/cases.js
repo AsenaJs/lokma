@@ -530,6 +530,21 @@ const bare = {
         hot(few);
         return [many(), few()];
     },
+    A3_sloppy_this() {
+        const f = new Function("o", "return this === o;"), g = new Function("o", "return typeof this;"), o = {};
+        for (let i = 0; i < ROUNDS; i++) f.call(o, o), g.call(o);
+        return [f.call(5, 5), f.call("a", "a"), f.call(undefined, undefined), g.call(5), g.call("a"), g.call(undefined), f.call(o, o)];
+    },
+    C5_same_layout_another_class() {
+        const like = v => Object.create(Object.getPrototypeOf(v), Object.getOwnPropertyDescriptors(v));
+        const real = [(function f() {}).bind(null), Math.max, () => 1, new Date(0), new Map(), new String("ab"), new Uint8Array(3), new Proxy({ a: 1 }, {}), (function () { return arguments; })(1)];
+        const forms = ["x => typeof x", "x => typeof x === 'function'", "x => x.a", "x => x[0]", "x => 0 in x", "x => x.length", "x => x instanceof Object", "(x, o) => o instanceof x"];
+        return real.map(v => forms.map(form => {
+            const f = new Function("return " + form)(), seen = [];
+            for (const x of [like(v), v, like(v)]) for (let k = 0; k < 4; k++) seen.push(said(() => { const r = f(x, {}); return typeof r === "function" ? "function" : r; }));
+            return seen.join();
+        }));
+    },
     C12_list_as_prototype() {
         const above = [], o = Object.create(above);
         function f(o) { return o[0]; }

@@ -56,7 +56,8 @@ typedef struct PPlan {
     const JSValue *held;
     const PPassport *passports;
     const PLine *lines, *settled;
-    uint32_t bytes;
+    /// What counts for the limit: the block, and the texts that nobody else may hold any more.
+    size_t bytes;
     uint16_t line_count, settled_count, slot_count, held_count, passport_count, argc;
     /// So many of the next answers are compared with what the function says.
     uint8_t on_probation;
@@ -470,17 +471,33 @@ static P_SMALL void p_open_plans(JSRuntime *rt, JSFunctionBytecode *b)
     list_add_tail(&plans->link, &rt->plans->all);
     b->plans = plans;
 }
+/// The characters of a text that a plan would keep in memory. A plan holds texts of the program and of its data, and nobody knows whether anybody else still does.
+static P_SMALL size_t p_text_bytes(JSValueConst v)
+{
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
+        return (size_t)JS_VALUE_GET_STRING_ROPE(v)->len << JS_VALUE_GET_STRING_ROPE(v)->is_wide_char;
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING)
+        return 0;
+    const JSString *p = JS_VALUE_GET_STRING(v);
+    if (p->kind == JS_STRING_KIND_SLICE)
+        p = ((const JSStringSlice *)(p + 1))->parent;
+    return (size_t)p->len << p->is_wide_char;
+}
+
 /// Makes a plan of what was written down. The plan counts what it holds, and `held` and `passports` stay with the caller. NULL without memory.
 static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const JSValue *held, int held_count, const PPassport *passports, int passport_count, const PLine *lines, int line_count, const PLine *settled, int settled_count)
 {
-    size_t bytes = sizeof(PPlan) + held_count * sizeof(JSValue) + passport_count * sizeof(PPassport) + (line_count + settled_count) * sizeof(PLine);
-    PPlan *plan = p_make_room(rt, bytes) ? js_malloc_rt(rt, bytes) : NULL;
+    const size_t block = sizeof(PPlan) + held_count * sizeof(JSValue) + passport_count * sizeof(PPassport) + (line_count + settled_count) * sizeof(PLine);
+    size_t bytes = block;
+    for (int i = 0; i < held_count; i++)
+        bytes += p_text_bytes(held[i]);
+    PPlan *plan = p_make_room(rt, bytes) ? js_malloc_rt(rt, block) : NULL;
 
     if (!plan)
         return NULL;
     JSValue *values = (JSValue *)(plan + 1);
     PPassport *own = (PPassport *)(values + held_count);
-    *plan = (PPlan){ .held = values, .passports = own, .lines = (PLine *)(own + passport_count), .settled = (PLine *)(own + passport_count) + line_count, .bytes = (uint32_t)bytes, .line_count = line_count, .settled_count = settled_count, .slot_count = slot_count,
+    *plan = (PPlan){ .held = values, .passports = own, .lines = (PLine *)(own + passport_count), .settled = (PLine *)(own + passport_count) + line_count, .bytes = bytes, .line_count = line_count, .settled_count = settled_count, .slot_count = slot_count,
         .held_count = held_count, .passport_count = passport_count, .argc = argc, .surroundings = rt->surroundings };
     for (int i = 0; i < held_count; i++)
         values[i] = js_dup(held[i]);

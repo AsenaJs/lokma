@@ -150,9 +150,9 @@ static void a_plan_needs_its_room_on_the_stack(void)
 {
     js("globalThis.f = function (x) { return 7; }; undefined");
     JSPlans *plans = plan_that_gives("5", 0);
-    plans->first->slot_count = 8000;
+    plans->first->slot_count = 30000;
     uintptr_t limit = rt->stack_limit;
-    rt->stack_limit = (uintptr_t)__builtin_frame_address(0) - (64 << 10);
+    rt->stack_limit = (uintptr_t)__builtin_frame_address(0) - (300 << 10);
     CHECK(holds("f(1) === 7"));
     rt->stack_limit = limit;
     CHECK(holds("f(1) === 5"));
