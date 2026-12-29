@@ -402,24 +402,53 @@ static void b2_write_fraction(B2 *b, uint32_t i, uint32_t opcode)
     b2_out(b, i, to);
 }
 
+/// Whether the operation behind `i` does the same with the eight bytes behind those of `i`, close enough for one instruction, and at which distance.
+static bool b2_is_pair(B2 *b, uint32_t i, B2At *m)
+{
+    const B2Op *op = &b->ops[i], *next = op + 1;
+    if (i + 1 >= b->op_count || next->op != op->op || next->a != op->a || op->b || next->b || b2_is_constant(op->a) || (int64_t)next->d != (int64_t)op->d + 8)
+        return false;
+    int64_t at = op->d + (op->a == B2_FRAME ? b2_stack_bytes(b) : 0);
+    if (at & 7 || at < -512 || at > 504)
+        return false;
+    *m = b2_at(0, at);
+    return true;
+}
+/// `m` comes from b2_is_pair(), and its base is still to be found.
+static void b2_write_pair(B2 *b, uint32_t i, bool stores, int first, int second, B2At m)
+{
+    const int base = b->ops[i].a == B2_FRAME ? SP : b2_in(b, b->ops[i].a, X9);
+    b2_word(b, (b2_is_float(first) ? 0x6d000000 : 0xa9000000) | (uint32_t)!stores << 22 | (m.at / 8 & 0x7f) << 15 | b2_number_of(second) << 10 | b2_number_of(base) << 5 | b2_number_of(first));
+    b->paired = i + 1;
+}
+
 /// The register that a store reads: a zero needs none.
-static int b2_stored(B2 *b, const B2Op *op)
+static int b2_stored(B2 *b, const B2Op *op, int scratch)
 {
     if (b2_is_constant(op->c)) {
         int64_t value = b2_value_of(b, op->c);
         if (!value)
             return ZERO;
-        b2_put_number(b, X11, value);
-        return X11;
+        b2_put_number(b, scratch, value);
+        return scratch;
     }
-    return b2_in(b, op->c, op->cc == B2_MF64 ? D31 : X11);
+    return b2_in(b, op->c, scratch);
 }
+static bool b2_stores_float(const B2 *b, const B2Op *op) { return !b2_is_constant(op->c) && b2_type_of(b, op->c) == B2_F64; }
 
-static void b2_write_store(B2 *b, const B2Op *op)
+static void b2_write_store(B2 *b, uint32_t i)
 {
+    const B2Op *op = &b->ops[i];
+    B2At m;
     assert(op->cc != B2_MF32);
-    B2At m = b2_memory_of(b, op);
-    int r = b2_stored(b, op);
+    if (op->cc >= B2_M64 && b2_is_pair(b, i, &m) && op[1].cc >= B2_M64 && b2_stores_float(b, op) == b2_stores_float(b, op + 1)) {
+        const bool is_float = b2_stores_float(b, op);
+        const int first = b2_stored(b, op, is_float ? D30 : X11);
+        b2_write_pair(b, i, true, first, b2_stored(b, op + 1, is_float ? D31 : X10), m);
+        return;
+    }
+    m = b2_memory_of(b, op);
+    int r = b2_stored(b, op, b2_stores_float(b, op) ? D31 : X11);
     b2_memory(b, b2_is_float(r) ? B2_STORES_FLOAT : B2_STORES, op->cc <= B2_M8S ? 0 : op->cc <= B2_M16S ? 1 : op->cc <= B2_M32S ? 2 : 3, r, m);
 }
 
@@ -429,6 +458,11 @@ static void b2_write_load(B2 *b, uint32_t i)
         [B2_M32S] = { B2_LOADS_SIGN, 2 }, [B2_M64] = { B2_LOADS, 3 }, [B2_MF64] = { B2_LOADS_FLOAT, 3 }, [B2_MF32] = { B2_LOADS_FLOAT, 2 } };
     const B2Op *op = &b->ops[i];
     int to = b2_to(b, i, op->type == B2_F64 ? D30 : X9);
+    B2At m;
+    if ((op->cc == B2_M64 || op->cc == B2_MF64) && to >= 0 && b2_is_pair(b, i, &m) && op[1].cc == op->cc && b->place[i + 1] >= 0 && b->place[i + 1] < B2_SPILL && b->place[i + 1] != to) {
+        b2_write_pair(b, i, false, to, b->place[i + 1], m);
+        return;
+    }
     b2_memory(b, loads[op->cc].opcode, loads[op->cc].width, to, b2_memory_of(b, op));
     if (op->cc == B2_MF32)
         b2_rr(b, 0x1e22c000, to, to);
@@ -587,10 +621,13 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
         b2_out(b, i, to);
         break;
     case B2_LD:
-        if (b->place[i] != B2_FOLDED)
+        if (b->place[i] != B2_FOLDED && b->paired != i)
             b2_write_load(b, i);
         break;
-    case B2_ST: b2_write_store(b, op); break;
+    case B2_ST:
+        if (b->paired != i)
+            b2_write_store(b, i);
+        break;
     case B2_LDD:
         to = b2_to(b, i, X9);
         b2_memory(b, B2_LOADS, 3, to, (B2At){ .base = B2_DATA, .at = op->d });
@@ -694,7 +731,7 @@ static void b2_put_goals(B2 *b)
 
 static void b2_write_round(B2 *b)
 {
-    b->code_count = b->jump_count = 0;
+    b->code_count = b->jump_count = b->paired = 0;
 #ifdef B2_SIMULATES
     b2_write_simulated_entry(b);
 #endif

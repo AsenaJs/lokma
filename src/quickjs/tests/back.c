@@ -192,9 +192,28 @@ static void make_load(Maker *m)
     keep(m, v, types[width], width != B2_MF64 && width != B2_MF32);
 }
 
+/// Two halves side by side, which a processor may read or write at once.
+static void make_pair(Maker *m)
+{
+    const bool is_frame = below(m, 3) == 0, is_float = !is_frame && below(m, 3) == 0;
+    const B2V base = is_frame ? B2_FRAME : m->memory;
+    const int at = is_frame ? -B2_KEPT_BYTES - 8 * (2 + below(m, FRAME_SLOTS - 1)) : is_float ? 8 * (WHOLES + below(m, FRACTIONS - 1)) : 8 * below(m, WHOLES - 1);
+    const int width = is_float ? B2_MF64 : B2_M64, type = is_float ? B2_F64 : B2_I64;
+    if (below(m, 2)) {
+        const B2V first = pick(m, type), second = pick(m, type);
+        b2_store(&m->b, width, base, at, first);
+        b2_store(&m->b, width, base, at + 8, second);
+    } else {
+        const B2V first = b2_load(&m->b, width, base, at), second = b2_load(&m->b, width, base, at + 8);
+        keep(m, first, type, !is_float);
+        keep(m, second, type, !is_float);
+    }
+}
+
 static void make_store(Maker *m)
 {
-    switch (below(m, 6)) {
+    switch (below(m, 8)) {
+    case 6: case 7: make_pair(m); break;
     case 0: b2_store(&m->b, B2_MF64, m->memory, 8 * (WHOLES + below(m, FRACTIONS)), pick(m, B2_F64)); break;
     case 1: b2_store(&m->b, B2_M64, m->memory, 8 * below(m, WHOLES), pick(m, B2_I64)); break;
     case 2: b2_store(&m->b, B2_M64, B2_FRAME, -B2_KEPT_BYTES - 8 * (1 + below(m, FRAME_SLOTS)), pick(m, B2_I64)); break;
