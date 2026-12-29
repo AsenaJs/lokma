@@ -118,6 +118,9 @@ if [ -n "$translating" ] && [ -z "$quick" ]; then
     echo "skip  the machine code of the JIT is not compared with its operations: opt or zig is not here"
   fi
 fi
+if [ -n "$translating" ] && [ -z "$quick" ] && [ "$(uname -sm)" = "Linux x86_64" ]; then
+  within free bun "$here/rings.ts" "$out/rings" --codegen "$out/codegen" || : > "$out/failed"
+fi
 for mode in $modes; do prepare "$mode"; done
 for name in "$@"; do
   if [ -f "$here/$name/prepare.ts" ] && ! within free bun "$here/$name/prepare.ts" "$out/$name" > "$out/$name.out" 2>&1; then
