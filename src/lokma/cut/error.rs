@@ -24,6 +24,10 @@ pub enum Error {
     NoRoom(u64),
     #[error("the reference at {0:#x} does not reach its target any more")]
     OutOfReach(u64),
+    #[error(
+        "the code at {source_address:#x} reads the data at {target:#x}, which no rule lets stay. It would read zeros, and nobody would know"
+    )]
+    LeftOutData { source_address: u64, target: u64 },
     #[error("the reference at {place:#x} leads to {actual:#x} and not to {expected:#x}")]
     WrongReference {
         place: u64,

@@ -1,6 +1,8 @@
 //! What lets a part of the runtime stay: `scripts/build/lokma/cut-rules.ts` works it out for every program, and says there
 //! what the nodes and the words are.
 
+use std::collections::BTreeSet;
+
 use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
 use crate::words::Parts;
@@ -15,8 +17,10 @@ pub(crate) mod flag {
     pub(crate) const EXPLICIT: u8 = 2;
     /// A reference from it to what is left out becomes zero.
     pub(crate) const ZEROED: u8 = 4;
-    /// It releases a value. Where no such value can be, it has nothing to do.
-    pub(crate) const RELEASE: u8 = 16;
+    /// What stands in its place does nothing. `silentFunctions` in `scripts/build/lokma/cut-rules.ts` has them all.
+    pub(crate) const SILENT: u8 = 16;
+    /// It never reads the data that it refers to and that is left out.
+    pub(crate) const READS_NO_LEFT_OUT_DATA: u8 = 32;
 }
 
 /// Lists of numbers, one for each node.
@@ -98,17 +102,48 @@ fn name_of_export(member: &[u8]) -> Option<&[u8]> {
         .fold(member, |rest, word| {
             rest.strip_prefix(*word).unwrap_or(rest)
         });
-    let end = member.iter().position(|byte| matches!(byte, b':' | b'('));
-    let name = &member[..end.unwrap_or(member.len())];
-    let is_name = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
-    (!name.is_empty() && name != b"__esModule" && name.iter().all(is_name)).then_some(name)
+    let is_name = |byte: &&u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
+    let (name, behind) = member.split_at(member.iter().take_while(is_name).count());
+    let ends = matches!(behind.first(), None | Some(b':' | b'('));
+    (ends && !name.is_empty() && name != b"__esModule").then_some(name)
 }
 
-/// The beginning of a method, a getter or a setter of a class as in its text, without its parameters, and its name. An
-/// `async` one stays that: it rejects, and prints itself, as the whole one does.
+/// The `length` of a function whose text goes on with `behind`, from the parenthesis of its parameters on: how many of
+/// them stand before the first one with a value of its own, or that takes the rest.
+fn length_of_function(behind: &[u8]) -> usize {
+    let (mut length, mut depth, mut is_open, mut quote) = (0, 0, false, None);
+    let mut bytes = behind.iter().skip(1);
+    while let Some(&byte) = bytes.next() {
+        match (quote, byte) {
+            (Some(_), b'\\') => _ = bytes.next(),
+            (Some(mark), _) => quote = (byte != mark).then_some(mark),
+            (None, b'"' | b'\'' | b'`') => quote = Some(byte),
+            (None, b',') if depth == 0 => {
+                length += usize::from(is_open);
+                is_open = false;
+            }
+            (None, b'=' | b'.') if depth == 0 => return length,
+            (None, b')' | b']' | b'}') if depth == 0 => break,
+            (None, b'(' | b'[' | b'{') => (depth, is_open) = (depth + 1, true),
+            (None, b')' | b']' | b'}') => depth -= 1,
+            (None, _) => is_open |= !byte.is_ascii_whitespace(),
+        }
+    }
+    length + usize::from(is_open)
+}
+
+/// The beginning of a method, a getter or a setter of a class as in its text, with as many parameters as its `length` says,
+/// and its name. An `async` one stays that: it rejects, and prints itself, as the whole one does.
 fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let (mut head, mut rest) = (Vec::new(), member);
-    for word in [&b"static "[..], b"async ", b"async*", b"*", b"get ", b"set "] {
+    for word in [
+        &b"static "[..],
+        b"async ",
+        b"async*",
+        b"*",
+        b"get ",
+        b"set ",
+    ] {
         if let Some(behind) = rest.strip_prefix(word) {
             head.extend_from_slice(word);
             rest = behind;
@@ -116,21 +151,31 @@ fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     }
     let name = name_of_export(rest)?;
     head.extend_from_slice(name);
-    head.extend_from_slice(match head.windows(4).any(|word| word == b"set ") {
-        true => b"(_)",
-        false => b"()",
-    });
+    let length = match rest.get(name.len()) {
+        Some(b'(') => length_of_function(&rest[name.len()..]),
+        _ => 0,
+    };
+    let is_setter = head.windows(4).any(|word| word == b"set ");
+    let parameters: Vec<String> = match is_setter && length == 0 {
+        true => vec!["_0=0".to_owned()],
+        false => (0..length).map(|index| format!("_{index}")).collect(),
+    };
+    head.extend_from_slice(format!("({})", parameters.join(",")).as_bytes());
     Some((head, name))
 }
+
+/// What `hideFromStack` of `internal:shared` does.
+const HIDES_FROM_STACK: &[u8] = b"function $hideFromStack(...all){for(const one of all)Object.defineProperty(one,\"name\",{value:\"::bunternal::\"})}\n";
 
 impl Builtin {
     /// The text with the pieces and the members that stay. An export that is left out throws an error with its name when it is
     /// read, and a method of a class when it is called: a program or native code can take one by a name that the build does
-    /// not see.
+    /// not see. Functions that hide from a stack do so without the module that hides them for the whole runtime.
     fn text(&self, lives: &[bool]) -> Vec<u8> {
         let mut text = self.open.to_vec();
         let mut has_missing_export = false;
         let mut has_missing_method = false;
+        let mut hides_alone = false;
         for piece in &self.pieces {
             if let Some(((_, declaring), names)) = piece.hidden.split_last() {
                 let is_there = |nodes: &[u32]| nodes.iter().any(|&node| lives[node as usize]);
@@ -139,8 +184,13 @@ impl Builtin {
                     .filter(|(_, declaring)| declaring.is_empty() || is_there(declaring))
                     .map(|(name, _)| &name[..])
                     .collect();
-                if !names.is_empty() && is_there(declaring) {
-                    text.extend_from_slice(b"hideFromStack(");
+                if !names.is_empty() {
+                    let has_helper = is_there(declaring);
+                    hides_alone |= !has_helper;
+                    text.extend_from_slice(match has_helper {
+                        true => b"hideFromStack(",
+                        false => b"$hideFromStack(",
+                    });
                     text.extend_from_slice(&names.join(&b","[..]));
                     text.extend_from_slice(b");\n");
                 }
@@ -188,6 +238,9 @@ impl Builtin {
             }
             text.extend_from_slice(&piece.end);
             text.push(b'\n');
+        }
+        if hides_alone {
+            text.extend_from_slice(HIDES_FROM_STACK);
         }
         if has_missing_export {
             text.extend_from_slice(b"function $leftOut(name){throw new TypeError(name+\" of ");
@@ -330,6 +383,12 @@ impl Rules {
             .map(|(name, _)| &name[..])
     }
 
+    /// Whether the program can load no code but its own: it was cut without the transpiler.
+    pub fn reads_no_code(&self, kept: &Kept) -> bool {
+        self.gone_features(kept)
+            .any(|name| name == b"RuntimeTranspiler")
+    }
+
     /// The sections come first, then the further nodes.
     pub fn node_count(&self) -> usize {
         self.node_count
@@ -338,6 +397,20 @@ impl Rules {
     /// Every word that a condition of the rules has: those that a program can add are among them.
     pub fn words(&self) -> impl Iterator<Item = &[u8]> {
         self.words.iter().map(|word| &word[..])
+    }
+
+    /// Those of the words of a program that say something here, each once, and the parts of names (`w:read*`). A large program
+    /// has a hundred times as many.
+    pub fn known_of(&self, words: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let mut known: BTreeSet<&[u8]> = self.words().collect();
+        let mut parts = BTreeSet::new();
+        let mut says_something = |word: &[u8]| {
+            let name = word.strip_prefix(b"w:");
+            let is_part = name.is_some_and(|name| name.starts_with(b"*") || name.ends_with(b"*"));
+            known.remove(word) || is_part && parts.insert(word.to_vec())
+        };
+        let words = words.iter().filter(|word| says_something(word));
+        words.cloned().collect()
     }
 }
 
@@ -606,19 +679,9 @@ impl Rules {
         Some(&self.words[self.words_to_keep[index].1 as usize])
     }
 
-    /// Whether something that stays refers to a part that is left out and that `word` would keep, as the errors name it.
-    pub fn leaves_out(&self, kept: &Kept, word: &[u8]) -> bool {
-        let mut nodes = self.words_to_keep.iter();
-        nodes.any(|&(node, own)| {
-            *self.words[own as usize] == *word
-                && kept.reasons[node as usize].is_some()
-                && !kept.has_node(node as usize)
-        })
-    }
-
     /// What the error says for a section that is left out and is needed after all (`lokma_cut_call` in
-    /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it. Empty if no word keeps
-    /// the section.
+    /// `src/quickjs/glue/cut.c`): the name of its part and, behind a tab, what `--keep` takes for it, if a word keeps the
+    /// section. A word that begins with `no:` is only the name of a part that nothing keeps.
     pub(crate) fn part_of(&self, kept: &Kept, section: usize) -> Vec<u8> {
         let word = self.word_to_keep(section).or_else(|| {
             if self.is_guarded[section] {
@@ -635,6 +698,9 @@ impl Rules {
         let Some(word) = word else {
             return Vec::new();
         };
+        if let Some(name) = word.strip_prefix(b"no:") {
+            return name.to_vec();
+        }
         const NAMES: [&[u8]; 9] = [
             b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:",
         ];
@@ -643,11 +709,16 @@ impl Rules {
         [name, b"\t", word].concat()
     }
 
-    /// Whether a section releases a value. A cut leaves something in its place that does nothing.
-    pub fn is_release(&self, section: usize) -> bool {
+    /// Whether a cut leaves something in the place of a section that does nothing and says nothing.
+    pub fn is_silent(&self, section: usize) -> bool {
         self.flags
             .get(section)
-            .is_some_and(|flags| flags & flag::RELEASE != 0)
+            .is_some_and(|flags| flags & flag::SILENT != 0)
+    }
+
+    /// Whether the references of a section to what is left out become zero.
+    pub fn is_zeroed(&self, section: usize) -> bool {
+        self.has_flag(section, flag::ZEROED)
     }
 
     /// The references and edges of the rules, turned around.
@@ -884,7 +955,7 @@ pub(crate) mod tests {
 
     /// Eight sections and a module of three pieces. Section 0 is a root with an explicit list: it leads to nothing by
     /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`, and with `g:fetch` to 9, which is guarded and has no
-    /// word. Section 1 refers to 2, which `x:read` guards. The module declares
+    /// word but the name `a tool`. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
     pub(crate) fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
@@ -901,7 +972,7 @@ pub(crate) mod tests {
             .collect();
         let tables = Tables::of(&[".text"], &sections);
         let mut out = Writer::default();
-        out.number(15).number(6);
+        out.number(15).number(7);
         for word in [
             "g:fetch",
             "i:fs",
@@ -909,6 +980,7 @@ pub(crate) mod tests {
             "x:write",
             "x:node:fs:*",
             "w:useBoth",
+            "no:a tool",
         ] {
             out.text(word);
         }
@@ -934,7 +1006,7 @@ pub(crate) mod tests {
         }
         out.number(2);
         out.number(2).number(3).list(0, &[2]);
-        out.number(9).number(0).list(0, &[]);
+        out.number(9).number(7).list(0, &[]);
         out.number(1).number(1).text("fetch");
         out.number(4).number(5).number(6).number(7);
         out.number(1).text("FileResolution").list(0, &[2]);
@@ -1001,6 +1073,7 @@ pub(crate) mod tests {
     #[test]
     fn a_module_has_the_pieces_that_are_taken() {
         const LEFT_OUT: &str = "function $leftOut(name){throw new TypeError(name+\" of node:fs was left out of this executable. To keep it, build with --keep=x:node:fs:\"+name)}\n";
+        let alone = String::from_utf8_lossy(HIDES_FROM_STACK);
         assert!(kept(&["x:read"]).1.is_empty());
         assert_eq!(
             kept(&["i:fs", "x:read"]).1,
@@ -1011,7 +1084,7 @@ pub(crate) mod tests {
         assert_eq!(
             kept(&["i:fs", "x:write"]).1,
             [format!(
-                "(function(){{function write(){{}}\nvar $={{get read(){{return $leftOut(\"read\")}},write}};\n{LEFT_OUT}return $;}})"
+                "(function(){{function write(){{}}\nvar $={{get read(){{return $leftOut(\"read\")}},write}};\n$hideFromStack(write);\n{alone}{LEFT_OUT}return $;}})"
             )]
         );
         assert_eq!(
@@ -1047,18 +1120,23 @@ pub(crate) mod tests {
     #[test]
     fn a_method_that_is_left_out_says_its_name() {
         for (member, stub) in [
-            ("run(store){return 1}", "run()"),
+            ("run(store){return 1}", "run(_0)"),
             ("async*glob(){}", "async*glob()"),
             ("async *glob(){}", "async *glob()"),
             ("async close(){}", "async close()"),
             ("*all(){}", "*all()"),
-            ("static async close(a){}", "static async close()"),
-            ("static bind(fn){}", "static bind()"),
+            ("static async close(a){}", "static async close(_0)"),
+            ("static bind(fn){}", "static bind(_0)"),
             ("get size(){return 1}", "get size()"),
             ("static get size(){return 1}", "static get size()"),
-            ("set size(to){}", "set size(_)"),
-            ("get(key){}", "get()"),
-            ("set(key){}", "set()"),
+            ("set size(to){}", "set size(_0)"),
+            ("set size(to=1){}", "set size(_0=0)"),
+            ("get(key){}", "get(_0)"),
+            ("set(key){}", "set(_0)"),
+            ("push(one,two=1,three){}", "push(_0)"),
+            ("push(one,...rest){}", "push(_0)"),
+            ("push({one,two=\")\"},[three],four){}", "push(_0,_1,_2)"),
+            ("push({one:{two=f(1,2)}}={},three){}", "push()"),
         ] {
             let (head, _) = head_of_method(member.as_bytes()).unwrap();
             assert_eq!(String::from_utf8(head).unwrap(), stub, "{member}");
@@ -1087,10 +1165,53 @@ pub(crate) mod tests {
         };
         assert_eq!(
             String::from_utf8(builtin.text(&[true, false])).unwrap(),
-            "(function(){class A{\nstays(){}\nstatic async goes(){return $leftOutMethod(\"goes\")}}\n\
+            "(function(){class A{\nstays(){}\nstatic async goes(_0){return $leftOutMethod(\"goes\")}}\n\
              function $leftOutMethod(name){throw new TypeError(name+\" of node:some was left out of this executable. To \
              keep it, build with --keep=w:\"+name)}\n})"
         );
+    }
+
+    #[test]
+    fn functions_hide_from_a_stack_without_the_module_that_hides_them() {
+        let piece = |node, text: &[u8], hidden| Piece {
+            node,
+            text: Box::from(text),
+            members: Vec::new(),
+            separator: Box::default(),
+            end: Box::default(),
+            hidden,
+        };
+        let name = |name: &[u8], node| (Box::from(name), vec![node]);
+        let builtin = Builtin {
+            is_module: true,
+            name: Box::from(*b"node:some"),
+            node: 0,
+            table: 0,
+            row: 0,
+            open: Box::from(*b"(function(){"),
+            close: Box::from(*b"})"),
+            pieces: vec![
+                piece(0, b"function a(){}", Vec::new()),
+                piece(1, b"function b(){}", Vec::new()),
+                piece(2, b"let{hideFromStack}=c;", Vec::new()),
+                piece(
+                    3,
+                    b"",
+                    vec![name(b"a", 0), name(b"b", 1), name(b"hideFromStack", 2)],
+                ),
+            ],
+        };
+        let text = |lives: &[bool]| String::from_utf8(builtin.text(lives)).unwrap();
+        assert_eq!(
+            text(&[true, false, true, true]),
+            "(function(){function a(){}\nlet{hideFromStack}=c;\nhideFromStack(a);\n})"
+        );
+        let alone = String::from_utf8_lossy(HIDES_FROM_STACK);
+        assert_eq!(
+            text(&[true, false, false, true]),
+            format!("(function(){{function a(){{}}\n$hideFromStack(a);\n{alone}}})")
+        );
+        assert_eq!(text(&[false, false, false, true]), "(function(){})");
     }
 
     #[test]
@@ -1151,13 +1272,7 @@ pub(crate) mod tests {
         assert_eq!(part(2), "read\tx:read");
         assert_eq!(part(1), "fetch\tg:fetch");
         assert_eq!(part(3), "");
-        assert_eq!(part(9), "");
-        assert!(!rules.leaves_out(&nothing, b"x:read"));
-        let fetches = rules.keep(&tables, [&b"g:fetch"[..]]);
-        assert!(rules.leaves_out(&fetches, b"x:read"));
-        assert!(!rules.leaves_out(&fetches, b"g:fetch"));
-        let all = rules.keep(&tables, [&b"g:fetch"[..], b"x:read"]);
-        assert!(!rules.leaves_out(&all, b"x:read"));
+        assert_eq!(part(9), "a tool");
     }
 
     #[test]

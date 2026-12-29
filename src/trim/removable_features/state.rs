@@ -132,6 +132,13 @@ pub fn removal_of(feature: Feature) -> Removal {
     removal_from_byte(state().removal[feature.index() as usize])
 }
 
+/// Whether `src/lokma/cut` wrote this executable for one program.
+pub fn is_cut() -> bool {
+    state()
+        .removal
+        .contains(&RemovableFeatureState::LEFT_OUT_BY_CUT)
+}
+
 pub fn is_trimmed() -> bool {
     state().is_trimmed != 0
 }

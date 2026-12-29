@@ -4,7 +4,7 @@ import { canTrim } from "./compile-trim-features";
 
 async function buildAndRun(
   source: string,
-  { flags = ["--sealed"], files = {} as Record<string, string>, runner = [] as string[] } = {},
+  { flags = ["--sealed", "--no-cut"], files = {} as Record<string, string>, runner = [] as string[] } = {},
 ) {
   using dir = tempDir("compile-sealed", { ...files, "app.ts": source });
   const cwd = String(dir);
@@ -63,6 +63,7 @@ describe.skipIf(!canTrim)("a handle that another process sends", () => {
   describe.each([
     ["--compile", []],
     ["--compile --sealed", ["--sealed"]],
+    ["--compile --sealed --no-cut", ["--sealed", "--no-cut"]],
   ])("%s", (_, flags) => {
     test.each([
       [
@@ -133,7 +134,7 @@ describe.skipIf(!canTrim)("a handle that another process sends", () => {
   });
 });
 
-describe.skipIf(!canTrim)("build --compile --sealed", () => {
+describe.skipIf(!canTrim)("build --compile --sealed --no-cut", () => {
   test("hello leaves out every part that it does not name", async () => {
     const result = await buildAndRun(`console.log("hello");`);
     expect(result.stdout).toBe("hello\n");
@@ -209,6 +210,16 @@ describe.skipIf(!canTrim)("build --compile --sealed", () => {
     expect(result.leftOut).not.toContain("Dns");
     expect(result.leftOut).toContain("HtmlRewriter");
     expect(result.keptBecause).toContain("require of a computed name");
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("an import() of a computed name keeps every built-in module", async () => {
+    const result = await buildAndRun(`
+      const load = (name: string) => import(name).then(module => typeof module.default, () => "missing");
+      console.log(await load(["node", "crypto"].join(":")), await load(["bun", "sqlite"].join(":")));
+    `);
+    expect(result.stdout).toBe("object function\n");
+    expect(result.keptBecause).toContain("import() of a computed name");
     expect(result.exitCode).toBe(0);
   });
 

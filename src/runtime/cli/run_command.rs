@@ -811,6 +811,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
         if preconnect.is_empty() {
             return;
         }
+        super::lokma_start::refuse_preconnect_without_fetch();
         // `--fetch-preconnect` is refused at start where `--trim` removed `fetch`.
         bun_removable_features::removable_body!(Fetch, Abort, {
             bun_http::http_thread::init(&Default::default());
@@ -1180,6 +1181,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             ) as u8,
             ..Default::default()
         };
+        super::lokma_start::refuse_debugger(&ctx.runtime_options.debugger);
         let vm = VirtualMachine::init_with_module_graph(ctx.log, graph, options)?;
         crate::cli::run_compiled::decode_requested_crash_report();
         if graph.runtime_options.jit_policy > 1.0 {
@@ -1200,6 +1202,8 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
         let serve_plugins = ctx.args.serve_plugins.take().map(Vec::into_boxed_slice);
         let bunfig_path = ::core::mem::take(&mut ctx.args.bunfig_path);
         let skips_env_files = graph.flags.contains(GraphFlags::DISABLE_DEFAULT_ENV_FILES);
+        super::lokma_start::tell_whether_defines_are_read();
+        super::lokma_start::say_missing_parts();
         let defines_ok = (vm.transpiler).configure_with_defines(skips_env_files, move |b| {
             configure_from_ctx(b);
             b.options.serve_plugins = serve_plugins;

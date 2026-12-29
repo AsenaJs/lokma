@@ -488,6 +488,7 @@ pub(crate) fn post_process_js_chunk<'r, 'a>(
                 Some(items) => items.slice(),
                 None => &[],
             };
+            crate::lokma_entries::note(c, chunk.entry_point.source_index());
             break 'brk generate_entry_point_tail_js(
                 c,
                 to_common_js_ref,
