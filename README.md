@@ -56,7 +56,7 @@ lokma build --compile hello.ts --outfile hello
 
 On Linux x64, Lokma 0.1.2 compiles `console.log("hello")` to **16.68 MB** by default and **3.06 MB** with experimental `LOKMA_CUT=mark` and `--sealed`. The same program with Bun 1.5.0 measures 19.4 MB with `bun compile --trim` and 161 MB with `bun build --compile`.
 
-- Linux builds omit unused runtime features by default. Dynamic code such as `new Function` can increase the file size. Use `--no-trim` to keep the full runtime.
+- Linux builds omit unused runtime features by default. Dynamic code such as `new Function` can increase the file size. Use `--no-trim` to keep the full runtime. A program without the data of languages says so if `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` names files that it can't read; `--keep=locale:en` keeps the data.
 - Use `--sealed` only if your program never loads or generates code the build has not seen.
 - macOS builds currently include the full runtime. Cross-compilation is unavailable.
 
