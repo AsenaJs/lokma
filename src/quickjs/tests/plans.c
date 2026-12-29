@@ -42,18 +42,7 @@ static void same_with_plans(const char *name, const char *source, int part, int 
         p_calls_before = 2;
         p_probation = probation;
         memset(&p_counts, 0, sizeof(p_counts));
-        JSValue ran = JS_Eval(of, source, strlen(source), name, JS_EVAL_TYPE_MODULE);
-        bool threw = JS_IsException(ran);
-        if (threw) {
-            JSValue error = JS_GetException(of);
-            const char *text = JS_ToCString(of, error);
-            printf("     %s threw %s\n", name, text);
-            JS_FreeCString(of, text);
-            JS_FreeValue(of, error);
-        }
-        CHECK(!threw);
-        JS_FreeValue(of, ran);
-        jobs();
+        CHECK(ran_to_its_end(of, source, name));
         p_setting = 0;
         while (realm_count)
             lk_context_destroy(realms[--realm_count]);
@@ -69,6 +58,7 @@ static void same_with_plans(const char *name, const char *source, int part, int 
     }
     CHECK(wrong == 0);
     CHECK(!has_plans || p_counts.answers > 0);
+    CHECK(p_counts.differ == 0);
 #ifndef LOKMA_JIT
     CHECK(!silent.length);
     if (silent.length)

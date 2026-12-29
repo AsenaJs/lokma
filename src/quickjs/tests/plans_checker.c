@@ -1,4 +1,4 @@
-#if defined(__linux__) && !defined(FORCE_GC_AT_MALLOC)
+#ifdef __linux__
 #define P_COUNTS
 static void plan_made(void *in, void *function, const void *this_obj, int argc, const void *argv, void *plan);
 #define P_PLAN_MADE(ctx, function, this_obj, argc, argv, plan) plan_made(ctx, function, &(this_obj), argc, argv, plan)
@@ -29,7 +29,7 @@ static const char kinds[] = {
     , 0
 };
 
-#if defined(__linux__) && !defined(FORCE_GC_AT_MALLOC)
+#ifdef __linux__
 static uint64_t answers_so_far(void) { return p_counts.answers; }
 #include "plans/run.h"
 
@@ -52,6 +52,9 @@ typedef struct Question {
     PPlan *plan;
 } Question;
 
+/// How many places a plan has read, and in how many of them a mark of the engine was taken for a value.
+static int marked, trusted;
+
 /// What lies in the slots of a plan, as far as it was there before the call.
 static CHECKER_QUIET JSValue *slots_of(const Question *q, const JSValue *argv)
 {
@@ -72,7 +75,7 @@ static CHECKER_QUIET JSValue *slots_of(const Question *q, const JSValue *argv)
 static CHECKER_QUIET void read_text(JSValueConst v)
 {
     if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING)
-        checker_note((uintptr_t)(JS_VALUE_GET_STRING(v) + 1), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
+        checker_note((uintptr_t)strv(JS_VALUE_GET_STRING(v)), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
 }
 
 /// Goes through a plan as a call does. Nothing is born in it, so letting its answer go changes nothing.
@@ -108,6 +111,32 @@ static bool can_be_forgotten(const Question *q, const PLine *line, const JSValue
     return asked == 1 && (line->op == P_PASS || line->op == P_COUNT || line->op == P_GETTER);
 }
 
+/// Puts a mark of the engine for a moment where a plan reads a value, one place after the other: a variable that is not there yet, a place to catch at, an exception. No plan may play with one.
+/// The function has read the same memory and would have thrown, so nobody sees this by what was read.
+static void marks_are_no_values(const Question *q, const JSValue *argv)
+{
+    static const int marks[] = { JS_TAG_UNINITIALIZED, JS_TAG_CATCH_OFFSET, JS_TAG_EXCEPTION };
+    JSValue *s = slots_of(q, argv), given;
+
+    for (int i = 0; i < q->plan->line_count; i++) {
+        const PLine *line = &q->plan->lines[i];
+        if (line->op != P_LOAD && line->op != P_BOUND && line->op != P_ITEM && line->op != P_CELL)
+            continue;
+        JSObject *p = JS_VALUE_GET_OBJ(s[line->a]);
+        JSValue *place = line->op == P_LOAD ? &p->prop[line->b].u.value : line->op == P_BOUND ? p->prop[line->b].u.var_ref->pvalue : line->op == P_ITEM ? &p->u.array.u.values[line->b]
+            : p->u.func.var_refs[line->b]->pvalue;
+        const JSValue was = *place;
+        for (size_t k = 0; k < countof(marks); k++) {
+            *place = JS_MKVAL(marks[k], 0);
+            marked++;
+            if (p_replay(q->ctx, q->plan, q->function, q->this_obj, vc((JSValue *)argv), &given))
+                trusted++;
+        }
+        *place = was;
+    }
+    free(s);
+}
+
 static void plan_made(void *in, void *function, const void *this_obj, int argc, const void *argv, void *plan)
 {
     Question q = { in, JS_MKPTR(JS_TAG_OBJECT, function), *(const JSValueConst *)this_obj, plan };
@@ -116,7 +145,10 @@ static void plan_made(void *in, void *function, const void *this_obj, int argc, 
         return;
     is_busy = true;
     q.ctx->rt->plans->is_shut = true;
-    checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q);
+    JSValue given = JS_UNDEFINED;
+    CHECK(p_replay(q.ctx, q.plan, q.function, q.this_obj, vc((JSValue *)argv), &given));
+    checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q, given);
+    marks_are_no_values(&q, argv);
     int found = checker_found, checks = checker_checks;
     checker_is_planted = true;
     for (int i = 0; i < q.plan->line_count && has_plants; i++) {
@@ -125,9 +157,10 @@ static void plan_made(void *in, void *function, const void *this_obj, int argc, 
             continue;
         *line = (PLine){ P_KIND, P_OBJECT, line->a, 0, 0 };
         planted[was.op]++;
-        noticed[was.op] += checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q) != 0;
+        noticed[was.op] += checker_run(in, function, q.this_obj, argc, argv, plan_holds, &q, given) != 0;
         *line = was;
     }
+    JS_FreeValue(q.ctx, given);
     checker_is_planted = false;
     checker_found = found;
     checker_checks = checks;
@@ -152,12 +185,9 @@ static void look_beside(const char *name, const char *source, int parts)
     JS_FreeValue(of, JS_Eval(of, "globalThis.console = { log: print };", 36, "before.js", JS_EVAL_TYPE_GLOBAL));
     JS_FreeValue(of, global);
     is_on = true;
-    JSValue ran = JS_Eval(of, source, strlen(source), name, JS_EVAL_TYPE_MODULE);
+    CHECK(ran_to_its_end(of, source, name));
     is_on = false;
     p_setting = 0;
-    CHECK(!JS_IsException(ran));
-    JS_FreeValue(of, ran);
-    jobs();
     while (realm_count)
         lk_context_destroy(realms[--realm_count]);
     lk_context_destroy(of);
@@ -175,6 +205,8 @@ static void plans_ask_for_all_that_is_read(void)
     look_beside("cases.js", cases, 1);
     look_beside("attack.js", attack, 1);
     look_beside("kinds.js", kinds, 199);
+    printf("     a mark of the engine in %d places, taken for a value in %d\n", marked, trusted);
+    CHECK(marked > 500 && trusted == 0);
 }
 static void what_is_forgotten_is_found(void)
 {
@@ -188,10 +220,12 @@ static void what_is_forgotten_is_found(void)
         CHECK(planted[ops[i]] && noticed[ops[i]] == planted[ops[i]]);
     }
 }
-#else
-/// Another linker cannot put the reports of the address sanitizer into other hands, and a build that collects at every allocation has nothing to add here.
-static void plans_ask_for_all_that_is_read(void) {}
-static void what_is_forgotten_is_found(void) {}
-#endif
 
 RUN_TESTS({ "plans ask for all that is read", plans_ask_for_all_that_is_read }, { "what is forgotten is found", what_is_forgotten_is_found })
+#else
+int main(void)
+{
+    printf("nothing is checked here: only the linker of Linux puts the reports of the address sanitizer into other hands\n");
+    return 0;
+}
+#endif
