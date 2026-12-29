@@ -1112,6 +1112,9 @@ pub(crate) fn dispatch_on_before_exit(global: &JSGlobalObject, code: u8) -> JsRe
     })
 }
 
+/// Does not return to a script in a worker that ends. If the parent asks for the end right before `reallyExit` is called, that
+/// call is dropped as every other in a thread that is stopping, and the engine would look for the request some thousand
+/// steps later.
 pub(crate) fn exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> bindgen::Result<'a, ()> {
     set_exit_code(cx, code)?;
     let cx = cx.default_realm();
@@ -1129,6 +1132,11 @@ pub(crate) fn exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> bindgen::Resu
     }
     let code = JSValue::js_number_from_int32(exit_code(cx).into());
     really_exit.call_for_running_script(cx.global(), process.to_js(), &[code])?;
+    let vm = cx.global().bun_vm();
+    if vm.worker_ref().is_some() && !vm.script_allowed() {
+        cx.global().vm().notify_need_termination();
+        cx.heap.check_termination()?;
+    }
     Ok(())
 }
 

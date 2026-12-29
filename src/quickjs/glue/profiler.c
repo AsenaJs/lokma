@@ -618,6 +618,8 @@ static void profiler_describe_object(ProfilerGraph *graph, ProfilerNode *node, c
 
 static uint64_t profiler_bytecode_size(const JSFunctionBytecode *code)
 {
+    if (code->parts)
+        return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts);
     return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->arg_count + code->var_count) * sizeof(JSVarDef)
         + code->closure_var_count * sizeof(JSClosureVar) + code->source_len + code->pc2line_len;
 }
@@ -803,7 +805,7 @@ static void profiler_cell_edges(ProfilerGraph *graph, JSGCObjectHeader *cell)
         break;
     case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE: {
         const JSFunctionBytecode *code = (const JSFunctionBytecode *)cell;
-        for (int i = 0; i < code->cpool_count; i++)
+        for (int i = 0; !code->parts && i < code->cpool_count; i++)
             profiler_named_value_edge(graph, "constant", code->cpool[i]);
         break;
     }
@@ -1634,11 +1636,12 @@ static const JSString *profiler_displayed_name(JSContext *ctx, ProfilerState *st
 }
 
 /// The number of a sampled function. One with bytecode is found by it, and by its `displayName` too if it has one: the
-/// closures of one function may differ in that name. Without one, a function that is known is found with no text made.
-static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state, const JSObject *object)
+/// closures of one function may differ in that name. Without one, a function that is known is found with no text made. A callback
+/// inside of a loop of the engine has `code` and no object.
+static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state, const JSObject *object, JSFunctionBytecode *code)
 {
-    const JSString *displayed = profiler_displayed_name(ctx, state, object);
-    if (!js_class_has_bytecode(object->class_id)) {
+    const JSString *displayed = object ? profiler_displayed_name(ctx, state, object) : NULL;
+    if (object && !js_class_has_bytecode(object->class_id)) {
         const JSString *given = displayed ? NULL : profiler_own_string(object, JS_ATOM_name);
         uint32_t name = displayed ? profiler_intern_displayed_name(ctx->rt, state, displayed)
             : given               ? profiler_intern_engine_string(&state->names, given)
@@ -1646,7 +1649,8 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
         uint32_t file = profiler_intern(&state->names, "");
         return profiler_add_function(state, (uint64_t)name << 1 | 1, (ProfilerFunction){ .code = JS_UNDEFINED, .name = name, .file = file, .is_native = true });
     }
-    JSFunctionBytecode *code = object->u.func.function_bytecode;
+    if (object)
+        code = object->u.func.function_bytecode;
     uint64_t key = (uintptr_t)code;
     uint32_t name = 0;
     if (displayed) {
@@ -1659,7 +1663,7 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
     if (found)
         return *found;
     if (!displayed) {
-        const JSString *given = profiler_own_string(object, JS_ATOM_name);
+        const JSString *given = object ? profiler_own_string(object, JS_ATOM_name) : NULL;
         name = given && given->len ? profiler_intern_engine_string(&state->names, given)
                                    : profiler_intern_atom(ctx->rt, &state->names, "", code->func_name, "");
     }
@@ -1681,18 +1685,17 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
 static size_t profiler_capture(JSContext *ctx, ProfilerState *state, ProfilerFrame *frames)
 {
     size_t depth = 0;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame && depth < PROFILER_MOST_FRAMES; frame = frame->prev_frame) {
-        if (JS_VALUE_GET_TAG(frame->cur_func) != JS_TAG_OBJECT)
+    for (JSWalk walk = js_walk_begin(ctx->rt); walk.frame && depth < PROFILER_MOST_FRAMES; js_walk_next(&walk)) {
+        const JSObject *object = JS_IsObject(walk.function) ? JS_VALUE_GET_OBJ(walk.function) : NULL;
+        if (!object && !walk.code)
             continue;
-        const JSObject *object = JS_VALUE_GET_OBJ(frame->cur_func);
-        ProfilerFrame sampled = { .function = profiler_function_of_frame(ctx, state, object) };
-        if (js_class_has_bytecode(object->class_id)) {
-            JSFunctionBytecode *code = object->u.func.function_bytecode;
-            sampled.line = code->line_num;
-            sampled.column = code->col_num;
-            if (frame->cur_pc && frame->cur_pc > code->byte_code_buf) {
+        ProfilerFrame sampled = { .function = profiler_function_of_frame(ctx, state, object, walk.code) };
+        if (walk.code) {
+            sampled.line = walk.code->line_num;
+            sampled.column = walk.code->col_num;
+            if (walk.pc && walk.pc > walk.code->byte_code_buf) {
                 int column;
-                sampled.line = find_line_num(ctx, code, frame->cur_pc - code->byte_code_buf - 1, &column);
+                sampled.line = find_line_num(ctx, walk.code, js_walk_position(&walk), &column);
                 sampled.column = column;
                 sampled.is_placed = true;
             }

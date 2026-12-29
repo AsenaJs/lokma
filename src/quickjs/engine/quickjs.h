@@ -417,6 +417,8 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 #define JS_PROP_NORMAL         (0 << 4)
 #define JS_PROP_GETSET         (1 << 4)
 #define JS_PROP_VARREF         (2 << 4) /* used internally */
+/// The value is made when somebody asks for it first. That does not say whose it is: an ordinary object of a script can have such a property too, one
+/// that waits for a method to be bound. js_is_made_by_host() tells.
 #define JS_PROP_AUTOINIT       (3 << 4) /* used internally */
 
 /* flags for JS_DefineProperty */
@@ -551,6 +553,19 @@ JS_EXTERN void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
    used to check stack overflow. */
 JS_EXTERN void JS_UpdateStackTop(JSRuntime *rt);
+/// The most bytes of machine code that the functions of `rt` share, rounded to what the system can reserve: SIZE_MAX, which a runtime begins with,
+/// for the usual sizes, and 0 for no machine code. A region that is there keeps its size until its last function has died.
+JS_EXTERN void JS_SetJITCodeSize(JSRuntime *rt, size_t size);
+/// The most addresses that all runtimes of the process reserve for machine code together. A runtime that gets no region stays with the
+/// interpreter, and asks again at its next translation. SIZE_MAX, which the process begins with, is no limit.
+JS_EXTERN void JS_SetJITProcessLimit(size_t bytes);
+/// Gives the memory of machine code two addresses for the whole process, one to run it and one to write it, so that a new function changes no
+/// right and stops no other thread. Only on Linux, and only where the system gives it; elsewhere it changes nothing. On one condition: a child
+/// that the process makes with fork() and without exec() runs no script. A child that does all the same ends with SIGSEGV at its first call of
+/// a translated function. False if it is too late: a runtime of the process has asked for memory for machine code already.
+JS_EXTERN bool JS_UseTwoJITAddresses(void);
+/// The addresses that are reserved for machine code now.
+JS_EXTERN size_t JS_GetJITReservedBytes(void);
 JS_EXTERN JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 // |options| can be NULL. Returns NULL when the version of |options| is not
 // JS_RUNTIME_OPTIONS_VERSION, and when no random bytes can be obtained.
@@ -627,6 +642,32 @@ JS_EXTERN int JS_AddIntrinsicBigInt(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);
+#ifdef LOKMA_WASM
+/// Gives the global object a property `WebAssembly`, which is made when a script reads it for the first time. JS_NewContext() does this.
+JS_EXTERN int JS_AddIntrinsicWebAssembly(JSContext *ctx);
+/// A compiled module that belongs to no runtime. Any thread can hold it and make a `WebAssembly.Module` of it, without compiling again.
+typedef struct JSWasmModule JSWasmModule;
+/// A `WebAssembly.Module` out of the bytes of a file, which are not needed afterwards. A wrong one is a `WebAssembly.CompileError`.
+JS_EXTERN JSValue JS_CompileWasmModule(JSContext *ctx, const uint8_t *bytes, size_t size);
+/// The same with `{ builtins: ["js-string"], importedStringConstants: string_constants }`, or without options if it is NULL.
+JS_EXTERN JSValue JS_CompileWasmModule2(JSContext *ctx, const uint8_t *bytes, size_t size, const char *string_constants);
+/// The module of a `WebAssembly.Module` to share, or NULL with an exception. The caller holds it until JS_FreeWasmModule(). It leaves the
+/// memory of the runtime, unless an instance uses it already: then it is copied, so share it before.
+JS_EXTERN JSWasmModule *JS_ShareWasmModule(JSContext *ctx, JSValueConst object);
+/// A `WebAssembly.Module` for a module that is shared. The caller still holds his own count.
+JS_EXTERN JSValue JS_NewWasmModule(JSContext *ctx, JSWasmModule *module);
+JS_EXTERN void JS_FreeWasmModule(JSWasmModule *module);
+/// Whether scripts of this realm may make code. If not, `new WebAssembly.Module`, `new WebAssembly.Instance`, `compile` and `instantiate` fail with a
+/// `CompileError`. The functions above are the host's own and ask nobody.
+JS_EXTERN void JS_SetWasmCodeGeneration(JSContext *ctx, bool allowed);
+/// The most addresses that the memories of this runtime may reserve, so that they stay where they are while they grow; 0 for none at all. All
+/// runtimes together have a bound as well. A memory without a reservation may move when it grows. Returns -1 if there is no memory for the setting.
+JS_EXTERN int JS_SetWasmReservationLimit(JSRuntime *rt, uint64_t bytes);
+/// The `WebAssembly.Memory` that gave this `ArrayBuffer`, also after growing has detached it. `undefined` for every other value, and if the memory is
+/// gone. A memory also grows while its buffer is pinned: the buffer is detached, but the bytes that native code uses stay where they are, until the
+/// buffer is freed, or until the host frees them, if it has put a function of its own behind the buffer.
+JS_EXTERN JSValue JS_GetWasmMemory(JSContext *ctx, JSValueConst buffer);
+#endif
 JS_EXTERN int JS_AddIntrinsicAToB(JSContext *ctx);
 
 /* for equality comparisons and sameness */
@@ -1306,6 +1347,9 @@ typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,
                                  int col_num, bool skip_first_level);
 JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
 JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
+/// `park` is asked right before a thread blocks in Atomics.wait. Where it returns true, `unpark` follows the block.
+/// Between the two the thread allocates and frees nothing.
+JS_EXTERN void JS_SetAtomicsWaitParking(JSRuntime *rt, bool (*park)(void), void (*unpark)(void));
 /* if can_block is true, Atomics.wait() can be used */
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
 /// Any thread. The `Atomics.wait` that blocks `rt`, or else the next one, calls the interrupt handler, and throws if the

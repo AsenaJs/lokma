@@ -953,6 +953,7 @@ pub mod serializable {
         BlockList,
         Histogram,
         KeyObject,
+        WebAssemblyModule,
         X509Certificate,
     }
 

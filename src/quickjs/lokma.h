@@ -1,6 +1,7 @@
 #ifndef LOKMA_H
 #define LOKMA_H
 
+#include "engine/list.h"
 #include "engine/quickjs.h"
 
 #include <stdatomic.h>
@@ -75,6 +76,7 @@ typedef enum LkUnit {
     LK_UNIT_INTL,
     LK_UNIT_BAKE,
     LK_UNIT_V8,
+    LK_UNIT_WEBASSEMBLY,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -124,6 +126,8 @@ typedef struct LkRuntime {
     JSClassID module_env_class;
     LkInstance *dead;
     LkInstance *ending;
+    /// The living objects of the generated classes that say how much memory they hold, by `LkInstance.reporting`.
+    struct list_head reporting;
     LkClass *classes;
     LkAfterCall *after_call;
     /// The last long string that native code asked for and what it got, until the outermost scope closes: a text that a
@@ -157,6 +161,8 @@ struct LkClass {
 };
 
 struct LkInstance {
+    /// Its place in `LkRuntime.reporting`, for an object of a generated class that says how much memory it holds.
+    struct list_head reporting;
     LkValue died_as;
     void *native;
     LkValue wrapper;
@@ -333,6 +339,12 @@ static inline JSValue lk_decode(LkValue v)
     abort();
 }
 
+/// As lk_peek(), for what is nearly always an object.
+static inline LkValue lk_peek_object(JSValueConst v)
+{
+    return __builtin_expect(!!(JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT), 1) ? (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_OBJECT : lk_peek(v);
+}
+
 static inline JSValue lk_dup(LkValue v)
 {
     return JS_DupValueRT(NULL, lk_decode(v));
@@ -499,8 +511,10 @@ JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message
 LkValue lk_exception_value(LkValue v);
 /// The async context in which an exception was thrown, `LK_EMPTY` if `v` is not one that was pending.
 LkValue lk_exception_async_context(LkValue v);
-/// The function that threw `error`, which has just been taken, and the place in it, counted from 1 and not remapped. The place
-/// is 0 in native code. False if nobody noted it. The function is borrowed.
-bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column);
+struct JSFunctionBytecode;
+/// The code of the function that threw `error`, which has just been taken, and the place in it, counted from 1 and not remapped. In
+/// native code there is none, and the place is 0. The code and not the function, because a callback inside of a loop has no function
+/// object. False if nobody noted it. The code is borrowed.
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, const struct JSFunctionBytecode **code, int *line, int *column);
 
 #endif

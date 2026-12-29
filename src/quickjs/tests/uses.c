@@ -2,6 +2,8 @@
 #include "../glue/compiled.c"
 #include "../glue/uses.c"
 
+#include <pthread.h>
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -93,6 +95,40 @@ static bool has(const char *entry)
         HAS_NOT("?");         \
         CHECK(!strchr(report, '!')); \
     } while (0)
+
+static char long_program[1 << 22];
+
+static void *read_long_programs(void *unused)
+{
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 160 << 10);
+    size_t length = 0;
+    for (int i = 0; i < 4000; i++)
+        length += snprintf(long_program + length, sizeof(long_program) - length, "function f%d(next) { next(f%d) }\n", i, i);
+    for (int i = 0; i < 3999; i++)
+        length += snprintf(long_program + length, sizeof(long_program) - length, "f%d(f%d);\n", i, i + 1);
+    snprintf(long_program + length, sizeof(long_program) - length, "globalThis.kept = f0;\n");
+    uses_of(long_program);
+    length = snprintf(long_program, sizeof(long_program), "require('x')");
+    for (int i = 0; i < 4000; i++)
+        length += snprintf(long_program + length, sizeof(long_program) - length, ".cache");
+    uses_of(long_program);
+    return NULL;
+}
+
+static void a_chain_as_long_as_the_program_likes(void)
+{
+    size_t limit = rt->stack_size;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 256 << 10);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, &attributes, read_long_programs, NULL));
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, limit);
+}
 
 static void constant_names_are_paths(void)
 {
@@ -1517,6 +1553,7 @@ RUN_TESTS({ "a default export that is not written out is told", a_default_export
     { "the keys of objects and classes are told", the_keys_of_objects_and_classes_are_told },
     { "a listener for messages may take a handle", a_listener_for_messages_may_take_a_handle },
     { "constant names are paths", constant_names_are_paths },
+    { "a chain as long as the program likes", a_chain_as_long_as_the_program_likes },
     { "a local name is not a global", a_local_name_is_not_a_global },
     { "follows variables", follows_variables },
     { "looking at an object does not use it", looking_at_an_object_does_not_use_it },

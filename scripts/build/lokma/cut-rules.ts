@@ -175,6 +175,7 @@ const objectOf: Record<string, string> = {
   vm_globals: "g:",
   vm_more_globals: "g:",
   "lk_intl_define.intl": "g:",
+  "lk_wasm_define.webassembly": "g:",
   "vm_define_natives.natives": "g:",
 };
 
@@ -1018,6 +1019,7 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
   ["ServeHttp2", /^uws_h2_create_app$/],
   ["Http3", /^<bun_uws_sys::h3::Endpoint>::listen$/],
   ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
+  ["WebAssembly", /^bun_runtime::(webcore::web_assembly::create|jsc_hooks::compile_web_assembly_module_source)\b/],
 ];
 
 /** What a value is released with that lies in one of these is released with it. */

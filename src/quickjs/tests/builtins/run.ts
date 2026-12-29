@@ -71,7 +71,7 @@ async function generate(): Promise<void> {
 
 /** Two programs that differ in their table of built-ins only: the texts, and what builtins/compile.c makes of them. */
 async function compile(): Promise<Record<"text" | "bytecode", string>> {
-  const common = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-O0", "-g1", "-w", "-fsanitize=address"];
+  const common = ["-std=gnu17", "-D_GNU_SOURCE", "-DLOKMA_WASM", "-funsigned-char", "-O0", "-g1", "-w", "-fsanitize=address"];
   const objectOf = async (source: string) => {
     const object = at(`${basename(source, ".c")}.o`);
     await must(["clang", ...common, "-I", at("include"), "-I", quickjs, "-c", source, "-o", object]);

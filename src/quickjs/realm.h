@@ -2,6 +2,7 @@
 #define LOKMA_REALM_H
 
 #include "lokma.h"
+#include "webassembly.h"
 
 /// What other units use of `glue/vm.c`: the realm, the objects that it makes once, and properties that are made when
 /// they are first read.
@@ -61,6 +62,8 @@ bool lk_temporal_define_date(JSContext *ctx);
 LkValue lk_intl_object(JSContext *ctx);
 /// Unit `vm`. Gives the global of `ctx` its `Intl`, made at the first read. False with an exception.
 bool lk_intl_define(JSContext *ctx);
+/// Unit `vm`. The same for `WebAssembly`.
+bool lk_wasm_define(JSContext *ctx);
 
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);

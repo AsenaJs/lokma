@@ -1,0 +1,108 @@
+what	file	function	places	why
+bytes	engine/quickjs.c	js_props_are_inside	1	reads
+bytes	engine/quickjs.c	js_resize_props	1	because: the same values move to a larger block, the notes of an answer find them from the object (T2ValueSeen)
+bytes	jit/t2_looks.h	t2_let_go	1	reads
+bytes	jit/t2_looks.h	t2_look_up	1	reads
+bytes	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
+bytes	jit/t2_ops.h	get_var	1	reads
+bytes	jit/t2_ops.h	in	1	reads
+bytes	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
+bytes	jit/t2_run.h	t2_bind_late	1	because: only a hashed shape reaches the fast path and watched shapes are never hashed
+bytes	jit/t2_run.h	t2_found_at	1	reads
+bytes	jit/t2_run.h	t2_prototype_of	1	reads
+bytes	jit/t2_run.h	t2_write_known	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
+layout	engine/quickjs.c	JS_AutoInitProperty	2	tells
+layout	engine/quickjs.c	JS_CopyDataProperties	1	because: only if the target is not watched, which `exact_cwe` asks for
+layout	engine/quickjs.c	JS_DefineProperty	3	tells
+layout	engine/quickjs.c	JS_NewObjectFromShape	1	new
+layout	engine/quickjs.c	JS_SetPrototypeInternal	1	tells
+layout	engine/quickjs.c	add_property	4	tells
+layout	engine/quickjs.c	add_shape_property	2	because: whoever has an object calls it through `add_property()`, which tells. Else the shape is new
+layout	engine/quickjs.c	compact_properties	3	because: only `delete_property()` calls it, after it has told
+layout	engine/quickjs.c	convert_fast_array_to_array	1	tells
+layout	engine/quickjs.c	delete_property	2	tells
+layout	engine/quickjs.c	free_object	1	because: nobody has the object any more, an answer that rested on it would hold it
+layout	engine/quickjs.c	js_birth	1	new
+layout	engine/quickjs.c	js_end_object	1	because: nobody has the object any more, an answer that rested on it would hold it
+layout	engine/quickjs.c	js_make_bound	2	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
+layout	engine/quickjs.c	js_new_shape_nohash	1	new
+layout	engine/quickjs.c	js_shape_comes_back	1	because: the object gets an equal layout in place of its own, and a watched one does not come here (JS_CopyDataProperties)
+layout	engine/quickjs.c	js_shape_prepare_update	1	tells
+layout	engine/quickjs.c	js_shape_with_flags	1	new
+layout	engine/quickjs.c	js_update_property_flags	1	tells
+layout	glue/lint_plugins.c	lint_plugins_make_lazy	1	tells
+layout	glue/misc.c	Bun__JSValue__setPrototypeDirect	1	tells
+layout	glue/module.c	module_lazy_namespace	1	tells
+layout	glue/module.c	module_namespace_read	1	tells
+layout	glue/property.c	property_delete_keeping_slots	2	tells
+layout	glue/test_mock.c	test_mock_force	1	tells
+layout	glue/test_runner.c	jsFunctionDeleteOwnProperty	1	tells
+layout	jit/t2_looks.h	t2_watch	1	because: the layout stays as it is, only the shape becomes the own one of the object
+layout	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
+layout	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
+layout	jit/t2_run.h	t2_add_known	1	because: leads from a shape that `t2_keep_write()` has learned, which is never a watched one
+layout	jit/t2_run.h	t2_bind_late	1	because: only a hashed shape reaches the fast path and watched shapes are never hashed
+value	engine/quickjs.c	JS_AddBrand	2	tells
+value	engine/quickjs.c	JS_AutoInitProperty	2	tells
+value	engine/quickjs.c	JS_CallInternal	1	length
+value	engine/quickjs.c	JS_CopyDataProperties	1	because: only if the target is not watched, which `exact_cwe` asks for
+value	engine/quickjs.c	JS_CreateProperty	3	tells, length
+value	engine/quickjs.c	JS_DefineGlobalVar	1	tells
+value	engine/quickjs.c	JS_DefinePrivateField	1	tells
+value	engine/quickjs.c	JS_DefineProperty	2	tells
+value	engine/quickjs.c	JS_NewObjectFromShape	3	new
+value	engine/quickjs.c	JS_SetPropertyInternal2	1	tells
+value	engine/quickjs.c	add_fast_array_element	1	length
+value	engine/quickjs.c	compact_properties	1	because: only `delete_property()` calls it, after it has told
+value	engine/quickjs.c	convert_fast_array_to_array	1	tells
+value	engine/quickjs.c	delete_property	1	tells
+value	engine/quickjs.c	js_allocate_fast_array	1	length
+value	engine/quickjs.c	js_append_enumerate	1	length
+value	engine/quickjs.c	js_array_constructor	1	length
+value	engine/quickjs.c	js_array_map	1	length
+value	engine/quickjs.c	js_array_push	1	length
+value	engine/quickjs.c	js_assign_plain	1	tells
+value	engine/quickjs.c	js_build_arguments	2	new
+value	engine/quickjs.c	js_build_mapped_arguments	3	new
+value	engine/quickjs.c	js_closure	2	new
+value	engine/quickjs.c	js_create_array	1	length
+value	engine/quickjs.c	js_create_resolving_functions	2	new
+value	engine/quickjs.c	js_function_bind	4	new
+value	engine/quickjs.c	js_make_bound	1	because: a watched object has an unhashed shape and goes through js_shape_prepare_update before the write
+value	engine/quickjs.c	js_new_array_around	1	new
+value	engine/quickjs.c	js_new_array_of_values	1	new
+value	engine/quickjs.c	js_new_object_of_values	2	new
+value	engine/quickjs.c	js_regexp_constructor_internal	1	new
+value	engine/quickjs.c	js_regexp_exec	4	new
+value	engine/quickjs.c	js_regexp_match_plain	4	length
+value	engine/quickjs.c	js_regexp_place	2	length
+value	engine/quickjs.c	js_regexp_replace_found	4	length
+value	engine/quickjs.c	js_regexp_replace_plain	1	length
+value	engine/quickjs.c	js_set_length64	1	length
+value	engine/quickjs.c	js_write_value	1	tells
+value	engine/quickjs.c	set_array_length	2	length
+value	glue/collections.c	JSC__JSArray__lengthenWithHoles	1	length
+value	glue/collections.c	collections_new_array	1	length
+value	glue/json.c	json_array_from	1	length
+value	glue/module.c	module_react	1	because: the values are two handlers and no property
+value	glue/module_live.c	lk_module_live_variable	1	because: the value is a mark that is only compared, and no property
+value	glue/napi.c	napi_hidden_set	1	tells
+value	glue/node-fs.c	node_fs_put_direct	1	tells
+value	glue/node_vm.c	node_vm_attach	1	tells
+value	glue/property.c	property_delete_keeping_slots	1	tells
+value	glue/property.c	property_from_shape	1	new
+value	glue/property.c	property_put_direct	2	tells
+value	glue/streams_bun.c	streams_bun_set_field	1	tells
+value	glue/structured_clone.c	structured_clone_set_mark	1	tells
+value	glue/vm.c	vm_slot_settle	1	tells
+value	jit/t2_ops.h	define	1	because: the shape is one that `t2_keep_write()` has learned, or that of a literal which nobody has seen yet
+value	jit/t2_ops.h	set	1	because: the shape is one that `t2_keep_write()` has learned, which is never a watched one
+value	jit/t2_ops.h	set_element	1	because: the shape is one that `t2_keep_write()` has learned under a key for writing, which is never a watched one
+value	jit/t2_run.h	push_spread	1	length
+value	jit/t2_run.h	t2_add_known	1	because: leads from a shape that `t2_keep_write()` has learned, which is never a watched one
+value	jit/t2_run.h	t2_define_in_literal	1	new
+value	jit/t2_run.h	t2_enter_answer	1	length
+value	jit/t2_run.h	t2_far_literal	1	new
+value	jit/t2_run.h	t2_find_getter	1	reads
+value	jit/t2_run.h	t2_set_element_slow	1	length
+value	jit/t2_run.h	t2_write_named	2	tells

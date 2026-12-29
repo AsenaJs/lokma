@@ -125,9 +125,9 @@ void JSC__JSPromise__setHandled(LkValue promise)
     promise_of(promise)->is_handled = true;
 }
 
-bool lk_error_throw_site(JSContext *context, JSValueConst error, JSValueConst *function, int *line, int *column)
+bool lk_error_throw_site(JSContext *context, JSValueConst error, const JSFunctionBytecode **code, int *line, int *column)
 {
-    *function = lk_decode(js("globalThis.wide"));
+    *code = JS_GetFunctionBytecode(lk_decode(js("globalThis.wide")));
     *line = 37;
     *column = 5;
     return true;

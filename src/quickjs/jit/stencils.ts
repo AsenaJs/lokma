@@ -198,6 +198,12 @@ function withoutBasePointer(assembly: string): { assembly: string } {
   return { assembly: assembly.replace(/\b([xw])19\b/g, (_, size) => `${size}28`) };
 }
 
+/**
+ * A move of 16 bytes between memory and a register. A processor cannot hand on what two writes of 8 bytes have left to one read of 16, nor cheaply the
+ * other way round, and an operation often reads what the one before it has just written.
+ */
+const WHOLE = /^\t(?:v?mov(?:[au]p[sd]|dq[au])\t.*\(|v?p(?!ush|op|refetch)[a-z]+\t.*\(|(?:ldu?r|stu?r|ldn?p|stn?p)\tq|(?:ld|st)[1-4]r?\t).*$/m;
+
 /** Only the operations are compiled to the end, the engine around them is needed for its declarations. */
 async function compile(target: Target, list: string): Promise<Compiled> {
   const folder = mkdtempSync(join(tmpdir(), "stencils-"));
@@ -213,6 +219,7 @@ async function compile(target: Target, list: string): Promise<Compiled> {
     await run(["clang", ...flags, "-x", "ir", "-S", small, "-o", assembly]);
     const text = readFileSync(assembly, "utf8");
     if (/^\.?L_?\.str/m.test(text)) throw new Error("an operation has a text in it");
+    if (WHOLE.test(text)) throw new Error(`an operation moves 16 bytes at once: ${WHOLE.exec(text)![0].trim()}. A value moves in two halves`);
     const adapted = target.adapt?.(text);
     if (adapted) writeFileSync(assembly, adapted.assembly);
     await run(["clang", ...flags, "-c", assembly, "-o", object]);

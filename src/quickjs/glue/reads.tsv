@@ -109,3 +109,5 @@ sql_jsc/node_sqlite.rs	options	prototype rate source target	the options of `back
 sql_jsc/node_sqlite/database.rs	options	db dbName href length limits protocol start step table timeout	the options of `node:sqlite`, and a `URL` with the path, whose accessors no cut takes away
 sql_jsc/shared/ServerIdentity.rs	options	checkServerIdentity	the option `tls` of a connection to a database
 sql_jsc/sqlite/statement.rs	ours	prototype	a constructor that native code has made
+quickjs/glue/webassembly.c	ours	Module length message module name prototype	`WebAssembly`, which the engine makes whole, the list of its imports and exports, the pieces of a stream and an error made here
+runtime/lokma_removed_parts.rs	options	secureContext	the option `tls` of a server

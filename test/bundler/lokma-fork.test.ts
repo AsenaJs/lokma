@@ -290,3 +290,66 @@ test.concurrent(
   },
   TIMEOUT,
 );
+
+test.concurrent(
+  "an --aot build says once for each module that can fork that the file has to be an entry point",
+  async () => {
+    using source = tempDir("lokma-fork-note", {
+      "main.mjs": `
+        import { fork } from "node:child_process";
+        import "./cluster.cjs";
+        import "./spawns.mjs";
+        if (process.argv[2]) fork(process.argv[2]), fork(process.argv[3]);
+      `,
+      "cluster.cjs": `const cluster = require("cluster"); if (process.argv[4]) cluster.setupPrimary({ exec: process.argv[4] });`,
+      "spawns.mjs": `import { spawn } from "node:child_process"; if (process.argv[5]) spawn(process.argv[5]);`,
+    });
+    const notes = async (flags: string[]) => {
+      await using proc = Bun.spawn({
+        cmd: [bunExe(), "build", "--compile", ...flags, "./main.mjs", "--outfile", join(String(source), "app")],
+        cwd: String(source),
+        env: bunEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
+      expect(exitCode).toBe(0);
+      return stderr
+        .split(/\r?\n/)
+        .filter(line => line.includes(" calls "))
+        .map(line => line.slice(line.indexOf(":") + 2).split(": a file")[0])
+        .sort();
+    };
+    expect(await notes(["--aot"])).toEqual(["cluster.cjs calls cluster.setupPrimary()", "main.mjs calls fork()"]);
+    expect(await notes([])).toEqual([]);
+  },
+  TIMEOUT,
+);
+
+test.concurrent(
+  "a build doesn't record the files that an earlier build of the same process has read",
+  async () => {
+    using first = tempDir("lokma-fork-earlier", {
+      "main.ts": `import { own } from "./own.cjs"; console.log(own);`,
+      "own.cjs": program["lib/own.cjs"],
+    });
+    using second = tempDir("lokma-fork-later", program);
+    const builds = `
+      for (const root of ${JSON.stringify([String(first), String(second)])}) {
+        const built = await Bun.build({ entrypoints: [root + "/main.ts"], compile: { outfile: root + "/app" }, target: "bun" });
+        if (!built.success) throw new AggregateError(built.logs);
+      }
+    `;
+    await using proc = Bun.spawn({ cmd: [bunExe(), "-e", builds], env: bunEnv, stdout: "pipe", stderr: "pipe" });
+    const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
+    expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 });
+    const gone = join(String(first), "own.cjs");
+    await Bun.file(gone).delete();
+    const ran = await run(join(String(second), isWindows ? "app.exe" : "app"), String(second), {
+      LOKMA_WAY: "given",
+      LOKMA_FILE: gone,
+    });
+    expect(ran.lines).toEqual(["main 0", "exit 0 1"]);
+  },
+  TIMEOUT,
+);

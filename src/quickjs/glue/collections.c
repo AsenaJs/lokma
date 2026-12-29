@@ -1,3 +1,4 @@
+#include "../webassembly_memory.h"
 #define COLLECTIONS_QUICK_ENTRIES 32u
 #define COLLECTIONS_SPARSE_GAP 100000u
 #define COLLECTIONS_KEPT_VECTOR (1u << 16)
@@ -376,7 +377,8 @@ int32_t Bun__JSArray__collectBufferSpans(JSContext *ctx, LkValue value, bool pin
             uint8_t *data;
             size_t byte_length;
             collections_view_bytes(view, &data, &byte_length);
-            append(context, lk_own(ctx, elements[handed++]), data, byte_length, false);
+            bool is_wasm = lk_wasm_memory_buffer(lk_peek(elements[handed])) != NULL;
+            append(context, lk_own(ctx, elements[handed++]), data, byte_length, is_wasm);
         }
     }
     while (handed < read)
@@ -445,7 +447,7 @@ static bool collections_iterator_is_unchanged(JSContext *realm)
     entry = find_own_property(&property, JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY_ITERATOR]), JS_ATOM_next);
     if (!entry)
         return false;
-    if ((entry->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT)
+    if (js_is_made_by_host(property, entry->flags))
         return true;
     JSCFunctionType next = { .iterator_next = js_array_iterator_next };
     return (entry->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsCFunction(realm, property->u.value, next.generic, 0);
@@ -785,28 +787,36 @@ uint32_t JSC__JSObject__copySparseIndices(LkValue object, bool only_enumerable, 
 
 static JSContext *collections_realm_of_function(JSObject *object)
 {
-    switch (object->class_id) {
-    case JS_CLASS_C_FUNCTION:
-        return object->u.cfunc.realm;
-    case JS_CLASS_BYTECODE_FUNCTION:
-    case JS_CLASS_GENERATOR_FUNCTION:
-    case JS_CLASS_ASYNC_FUNCTION:
-    case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
-        return object->u.func.function_bytecode->realm;
-    case JS_CLASS_BOUND_FUNCTION: {
-        JSValue target = object->u.bound_function->func_obj;
-        return JS_IsObject(target) ? collections_realm_of_function(JS_VALUE_GET_OBJ(target)) : NULL;
-    }
-    case JS_CLASS_PROXY: {
-        JSProxyData *proxy = object->u.opaque;
-        return proxy && JS_IsObject(proxy->target) ? collections_realm_of_function(JS_VALUE_GET_OBJ(proxy->target)) : NULL;
-    }
-    default:
-        if (object->class_id == lk_thread_runtime->host_function_class) {
-            LkHostFunctionData *data = object->u.opaque;
-            return data ? data->realm : NULL;
+    for (;;) {
+        JSValue target;
+        switch (object->class_id) {
+        case JS_CLASS_C_FUNCTION:
+            return object->u.cfunc.realm;
+        case JS_CLASS_BYTECODE_FUNCTION:
+        case JS_CLASS_GENERATOR_FUNCTION:
+        case JS_CLASS_ASYNC_FUNCTION:
+        case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
+            return object->u.func.function_bytecode->realm;
+        case JS_CLASS_BOUND_FUNCTION:
+            target = object->u.bound_function->func_obj;
+            break;
+        case JS_CLASS_PROXY: {
+            JSProxyData *proxy = object->u.opaque;
+            if (!proxy)
+                return NULL;
+            target = proxy->target;
+            break;
         }
-        return NULL;
+        default:
+            if (object->class_id == lk_thread_runtime->host_function_class) {
+                LkHostFunctionData *data = object->u.opaque;
+                return data ? data->realm : NULL;
+            }
+            return NULL;
+        }
+        if (!JS_IsObject(target))
+            return NULL;
+        object = JS_VALUE_GET_OBJ(target);
     }
 }
 

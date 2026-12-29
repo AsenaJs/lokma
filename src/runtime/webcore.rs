@@ -172,7 +172,10 @@ impl HasAutoFlusher for file_sink::FileSink {
     /// See [`HasAutoFlusher::on_auto_flush`].
     unsafe fn on_auto_flush(this: *mut Self) -> bool {
         // SAFETY: fn contract.
-        unsafe { !(*this).end_unneeded_auto_flush() && (*this).ref_guard().on_auto_flush() }
+        let sink = unsafe { (*this).ref_guard() };
+        let keeps_entry = !sink.end_unneeded_auto_flush() && sink.on_auto_flush();
+        sink.release_auto_flush_ref();
+        keeps_entry
     }
 }
 
@@ -250,6 +253,9 @@ pub(crate) mod encoding;
 
 #[path = "webcore/wasm_streaming.rs"]
 pub(crate) mod wasm_streaming;
+
+#[path = "webcore/web_assembly.rs"]
+pub(crate) mod web_assembly;
 
 #[path = "webcore/TextDecoder.rs"]
 pub(crate) mod text_decoder;

@@ -1,4 +1,5 @@
 #include "../realm.h"
+#include "../webassembly_memory.h"
 #include "promise.h"
 
 #ifdef _WIN32
@@ -243,6 +244,13 @@ static const LkLazyProperty vm_more_globals[] = {
 };
 #undef L
 
+/// Defines `WebAssembly`, whose object is made when a script reads it.
+bool lk_wasm_define(JSContext *ctx)
+{
+    static const LkLazyProperty webassembly = { "WebAssembly", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = Bun__WebAssembly__object };
+    return lk_wasm_is_off() || lk_lazy_define(ctx, ctx->global_obj, &webassembly, 1) >= 0;
+}
+
 bool lk_intl_define(JSContext *ctx)
 {
     static const LkLazyProperty intl = { "Intl", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_intl_object };
@@ -253,10 +261,16 @@ bool lk_intl_define(JSContext *ctx)
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
 static _Atomic bool vm_option_without_temporal;
+static _Atomic bool vm_option_without_wasm;
 static _Atomic bool vm_option_without_await_dictionary;
 static _Atomic bool vm_option_samples;
 static _Atomic uint32_t vm_option_sample_interval_us;
 static char *vm_option_samples_directory;
+
+bool lk_wasm_is_off(void)
+{
+    return vm_option_without_wasm;
+}
 
 bool Bun__Temporal__isDisabled(void)
 {
@@ -795,7 +809,7 @@ static int vm_set_on_receiver(JSContext *ctx, JSValueConst receiver, JSAtom name
         return JS_ThrowTypeErrorOrFalse(ctx, flags, "setter is forbidden");
     if (!(own_flags & JS_PROP_WRITABLE))
         return JS_ThrowTypeErrorReadOnly(ctx, flags, name);
-    return JS_DefineProperty(ctx, receiver, name, value, JS_UNDEFINED, JS_UNDEFINED, JS_PROP_HAS_VALUE);
+    return JS_DefineProperty(ctx, receiver, name, value, JS_UNDEFINED, JS_UNDEFINED, JS_PROP_HAS_VALUE | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
 }
 
 static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
@@ -874,7 +888,8 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
 {
     size_t minimum = vm->is_small ? VM_CYCLE_MINIMUM_SMALL : VM_CYCLE_MINIMUM;
     vm->used_after_collection = vm_used(rt);
-    vm->allowance = vm->used_after_collection / 2 > minimum ? vm->used_after_collection / 2 : minimum;
+    size_t room = js_room_after_collection(rt);
+    vm->allowance = room > minimum ? room : minimum;
     vm->extra = 0;
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
@@ -1052,19 +1067,27 @@ static VmRuntime *vm_current_cycle(JSRuntime *rt)
     return vm;
 }
 
-/// Collects the young objects only. False if that is not possible before the first full collection, or if it is the turn of a
-/// full one, which also finds old garbage.
-static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
+/// Collects the young objects only, no matter whose turn it is. False if that is not possible, as before the first full collection.
+static bool vm_run_young(JSRuntime *rt, VmRuntime *vm)
 {
-    if (rt->young_threshold == SIZE_MAX || rt->gc_phase != JS_GC_PHASE_NONE || vm->small_collections >= VM_SMALL_COLLECTIONS)
+    if (rt->young_threshold == SIZE_MAX || rt->gc_phase != JS_GC_PHASE_NONE)
         return false;
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
     js_collect_young(rt);
     lk_scope_close(runtime, mark);
+    vm->used_at_collection = vm_used(rt);
+    return true;
+}
+
+/// Collects the young objects only. False if that is not possible before the first full collection, or if it is the turn of a
+/// full one, which also finds old garbage.
+static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
+{
+    if (vm->small_collections >= VM_SMALL_COLLECTIONS || !vm_run_young(rt, vm))
+        return false;
     vm->small_collections++;
     vm->extra = 0;
-    vm->used_at_collection = vm_used(rt);
     return true;
 }
 
@@ -1138,45 +1161,28 @@ size_t JSC__VM__heapSize(JSRuntime *rt)
     return vm_used(rt) + vm_current_cycle(rt)->extra;
 }
 
-/// The bytes of the `ArrayBuffer`s that live, and what the generated classes report. `*counted` gets those that the
-/// engine's allocator holds, which `vm_used` has, `*uncounted` all others. Shared memory is never the allocator's, see
-/// `lk_engine_shared_alloc`. It walks the heap.
-static void vm_external_memory(JSRuntime *rt, size_t *counted, size_t *uncounted)
+/// What the generated classes report for their living objects. Only those that can say something are asked: a server asks for its memory every few
+/// seconds, and a walk through the heap holds everything still.
+static size_t vm_memory_of_instances(JSRuntime *rt)
 {
-    *counted = *uncounted = 0;
+    size_t size = 0;
     struct list_head *el;
-    list_for_each(el, &rt->gc_obj_list) {
-        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
-            continue;
-        const JSObject *object = (const JSObject *)header;
-        if (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
-            const JSArrayBuffer *buffer = object->u.array_buffer;
-            if (!buffer)
-                continue;
-            bool is_of_engine = buffer->realloc_func == js_array_buffer_realloc && !(buffer->shared && rt->sab_funcs.sab_alloc);
-            *(is_of_engine ? counted : uncounted) += (size_t)buffer->byte_length;
-        } else if (object->class_id >= JS_CLASS_INIT_COUNT) {
-            *uncounted += lk_instance_memory(object);
-        }
-    }
+    list_for_each(el, &lk_runtime_of(rt)->reporting)
+        size += lk_instance_memory(JS_VALUE_GET_OBJ(lk_decode(list_entry(el, LkInstance, reporting)->wrapper)));
+    return size;
 }
 
 /// The memory outside of the engine's cells that live objects hold. `vm_report_extra` counts something else, what is new
 /// since the last collection.
 size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 {
-    size_t counted, uncounted;
-    vm_external_memory(rt, &counted, &uncounted);
-    return counted + uncounted;
+    return rt->buffer_bytes[0] + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
 }
 
-/// `heapSize` as Bun reports it to a program: it contains the external memory. It walks the heap.
+/// `heapSize` as Bun reports it to a program: it contains the external memory. Of the buffers `vm_used` has those that the engine's allocator holds.
 size_t lk_vm_heap_size(JSRuntime *rt)
 {
-    size_t counted, uncounted;
-    vm_external_memory(rt, &counted, &uncounted);
-    return vm_used(rt) + uncounted;
+    return vm_used(rt) + rt->buffer_bytes[1] + vm_memory_of_instances(rt);
 }
 
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)
@@ -1216,7 +1222,9 @@ size_t lk_vm_used_at_collection(JSRuntime *rt)
 }
 
 /// A request without `full` gets a collection of the young objects. Where that is not possible, one that the garbage collection
-/// timer asks for waits until the heap has grown by a quarter.
+/// timer asks for waits until the heap has grown by a quarter. Until then the timer gets one more of the young objects each time, which counts
+/// for nothing: a program that is quiet may have left something open in a cycle, a transaction for example. Before the first full collection there are
+/// none of the young objects, so the timer brings that one, once, while the heap is small. An executable that has asked for a larger first cycle keeps it.
 void JSC__VM__collectAsync(JSRuntime *rt, bool full)
 {
     VmRuntime *vm = vm_current_cycle(rt);
@@ -1224,6 +1232,8 @@ void JSC__VM__collectAsync(JSRuntime *rt, bool full)
         return;
     size_t used = vm_used(rt) + (vm->extra >> vm->patience);
     if (full || lk_script_is_running(rt) || used > vm->used_after_collection + vm->allowance / 2)
+        vm_collect(rt);
+    else if (!vm_option_keeps_garbage && !vm_run_young(rt, vm) && vm->allowance <= VM_CYCLE_MINIMUM)
         vm_collect(rt);
 }
 
@@ -1431,19 +1441,10 @@ bool JSC__JSValue__isLiveCell(LkValue value)
     return true;
 }
 
-/// There is no WebAssembly on quickjs-ng, so no buffer is a view of a `WebAssembly.Memory`.
-bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
-{
-    return false;
-}
-
-LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
-{
-    return LK_EMPTY;
-}
-
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
 {
+    if (lk_wasm_memory_buffer(value))
+        return true;
     if (!lk_is_heap(value) || (value & LK_KIND_MASK) != LK_KIND_OBJECT)
         return false;
     JSObject *object = JS_VALUE_GET_OBJ(lk_decode(value));
@@ -2478,7 +2479,7 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
+/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useWasm`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
 /// `BUN_JSC_samplingProfilerPath` and `BUN_JSC_sampleInterval`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
@@ -2504,6 +2505,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
             bool uses;
             if (vm_parse_bool(value, &uses))
                 vm_option_without_temporal = !uses;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useWasm", &value)) {
+            bool uses;
+            if (vm_parse_bool(value, &uses))
+                vm_option_without_wasm = !uses;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
         } else if (vm_option_value(entry + 8, "useAwaitDictionary", &value)) {
@@ -2607,6 +2614,7 @@ static bool vm_define_globals(JSContext *ctx)
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
         && lk_intl_define(ctx)
+        && lk_wasm_define(ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
         && vm_define_temporal_date(ctx);
 }

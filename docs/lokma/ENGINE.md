@@ -109,7 +109,8 @@ The table is the design as it was written before the port. The patches that exis
 | `console`, `URL`, `setTimeout`, `TextEncoder` | None | Comes from Bun |
 | Memory figures | `JS_ComputeMemoryUsage` | No count per type |
 | `Intl`, Temporal, ShadowRealm, `Atomics.waitAsync`, heap snapshot | None in the original | Written by us, in `src/quickjs/glue/`, `src/temporal/` and the patches. What is open: [LOSSES.md](LOSSES.md) |
-| `WebAssembly`, inspector | None | Given up: V14 and V3 in [LOSSES.md](LOSSES.md) |
+| `WebAssembly` | None | Written by us inside of the engine, `src/quickjs/wasm/`: V14 in [LOSSES.md](LOSSES.md) |
+| Inspector | None | Given up: V3 in [LOSSES.md](LOSSES.md) |
 
 ## 4. Traps
 

@@ -117,7 +117,7 @@ async function compile(): Promise<string> {
     ...engine,
   ];
   const mode = flags.includes("--fast") ? ["-O2"] : ["-O0", "-g1", "-fsanitize=address"];
-  const common = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-w", ...mode];
+  const common = ["-std=gnu17", "-D_GNU_SOURCE", "-DLOKMA_WASM", "-funsigned-char", "-w", ...mode];
   const cache = objectFolder();
   const included = [".", "engine", "glue", "tests", "tests/streams"].flatMap(folder =>
     readdirSync(join(quickjs, folder))

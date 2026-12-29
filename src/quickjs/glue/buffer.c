@@ -1,4 +1,5 @@
 #include "../bindgen.h"
+#include "../webassembly_memory.h"
 
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -707,7 +708,7 @@ BufferContents *JSC__JSArrayBuffer__tryTransferContents(LkValue buffer, JSContex
     BufferGuard *guard = buffer_guard_of(storage);
     JSReallocArrayBufferDataFunc *realloc_func = guard ? guard->realloc_func : storage->realloc_func;
     BufferBacking *backing = realloc_func == buffer_backing_realloc ? (guard ? guard->opaque : storage->opaque) : NULL;
-    if ((guard && guard->pins) || storage->immutable || (backing && backing->release == buffer_release_block))
+    if ((guard && guard->pins) || storage->immutable || storage->wasm_memory || (backing && backing->release == buffer_release_block))
         return buffer_contents_owned(storage->data, storage->byte_length, -1);
     buffer_guard_remove(storage);
     BufferContents *contents;
@@ -1035,6 +1036,12 @@ static void buffer_remove_pin(BufferState *state, BufferPin *pin)
     state->pin_count--;
 }
 
+/// Whether a guard stands in front of memory that is still the engine's. It is moved away when the buffer changes its size while somebody holds it.
+static bool buffer_holds_engine_memory(JSReallocArrayBufferDataFunc *realloc_func, void *opaque)
+{
+    return realloc_func == buffer_guard_realloc && ((BufferGuard *)opaque)->realloc_func == js_array_buffer_realloc;
+}
+
 static BufferGuard *buffer_guard_install(BufferState *state, JSArrayBuffer *storage)
 {
     BufferGuard *guard = buffer_guard_of(storage);
@@ -1046,6 +1053,7 @@ static BufferGuard *buffer_guard_install(BufferState *state, JSArrayBuffer *stor
     guard->size = storage->byte_length;
     list_add_tail(&guard->link, &state->guards);
     storage->realloc_func = buffer_guard_realloc;
+    lk_thread_runtime->rt->holds_engine_memory = buffer_holds_engine_memory;
     storage->opaque = guard;
     return guard;
 }
@@ -1098,6 +1106,8 @@ void JSC__JSValue__unpinArrayBuffer(LkValue value)
 
 void JSC__JSValue__arrayBufferExtent(LkValue value, uint8_t **out_bytes, size_t *out_length)
 {
+    if (lk_wasm_memory_extent(value, out_bytes, out_length))
+        return;
     JSObject *view = buffer_view_of(value);
     if (view) {
         BufferRange range = buffer_view_range(view);

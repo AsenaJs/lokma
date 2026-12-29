@@ -89,6 +89,7 @@ loads	node:worker_threads
 loads	offset
 loads	parent
 loads	parseHandle
+loads	consumeStream
 loads	peek
 loads	peekStatus
 loads	renderRoutesForProdStatic

@@ -874,6 +874,31 @@ static void unwraps(void)
     CHECK(!JSC__JSWrapperObject__isInstance(LK_EMPTY));
 }
 
+/// Objects that the host makes one after the other with the same names have one shape, whatever room was asked for. The engine keeps a layout from its second time on. An object
+/// with very many names has a shape of its own and leaves none behind.
+static void objects_of_the_host_share_their_shape(void)
+{
+    JSShape *shapes[6];
+    FOR_EACH_IN_A_SCOPE(i, 6) {
+        give("made", JSC__JSValue__createEmptyObject(ctx, i % 2 ? 5 : 3));
+        js("for (const name of ['id', 'name', 'mail', 'age', 'city']) made[name] = name; (globalThis.all ??= []).push(made); 0");
+        shapes[i] = JS_VALUE_GET_OBJ(lk_decode(js("made")))->shape;
+    }
+    CHECK(shapes[5]->is_hashed && shapes[2] == shapes[3] && shapes[3] == shapes[4] && shapes[4] == shapes[5]);
+    CHECK(holds("all.every(o => JSON.stringify(o) === '{\"id\":\"id\",\"name\":\"name\",\"mail\":\"mail\",\"age\":\"age\",\"city\":\"city\"}') && (all[4].id = 'other', all[5].id === 'id')"));
+    CHECK(holds("delete all[5].name && Object.keys(all[5]).join() === 'id,mail,age,city' && Object.keys(all[4]).join() === 'id,name,mail,age,city'"));
+    js("delete globalThis.all; made = undefined; 0");
+    JS_RunGC(rt);
+    int before = rt->shape_hash_count;
+    FOR_EACH_IN_A_SCOPE(i, 3) {
+        give("made", JSC__JSValue__createEmptyObject(ctx, 1000));
+        js("for (let i = 0; i < 5000; i++) made['of' + (globalThis.turn ??= 0) + '_' + i] = i; turn++; 0");
+        CHECK(rt->shape_hash_count - before < 8);
+        CHECK(holds("Object.keys(made).length === 5000 && made['of' + (turn - 1) + '_4999'] === 4999"));
+    }
+    js("delete globalThis.turn; made = undefined; 0");
+}
+
 static void makes_empty_objects(void)
 {
     size_t capacities[] = { 0, 1, 3, 1000 };
@@ -1400,7 +1425,7 @@ RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated
     { "makes and reads iterator results", makes_and_reads_iterator_results },
     { "converts", converts },
     { "unwraps", unwraps },
-    { "makes empty objects", makes_empty_objects },
+    { "makes empty objects", makes_empty_objects }, { "objects of the host share their shape", objects_of_the_host_share_their_shape },
     { "handles dates", handles_dates },
     { "handles symbols", handles_symbols },
     { "tells the type of", tells_the_type_of },

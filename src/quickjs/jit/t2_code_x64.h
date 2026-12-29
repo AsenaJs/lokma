@@ -5,9 +5,9 @@ enum { T2_HOLE_NUMBER, T2_HOLE_DISTANCE };
 #define T2_REACH (((uintptr_t)1 << 31) - 1)
 #define T2_WAY_SIZE 16
 
-static void t2_put_hole(uint8_t *at, uint8_t kind, uint64_t value)
+static void t2_put_hole(uint8_t *into, uintptr_t at, uint8_t kind, uint64_t value)
 {
-    put_u32(at, kind == T2_HOLE_DISTANCE ? value - (uintptr_t)at : value);
+    put_u32(into, kind == T2_HOLE_DISTANCE ? value - at : value);
 }
 
 /// `jmp *0(%rip)`, and the address behind it.

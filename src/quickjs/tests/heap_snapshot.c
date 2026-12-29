@@ -113,6 +113,35 @@ static void tells_the_roots_apart(void)
     js("heap = undefined");
 }
 
+/// What the variables of a running function hold is no root. That is so too for one that stands in the listing of its caller and has no frame.
+static void a_function_without_a_frame_holds_no_root(void)
+{
+    install();
+#ifdef LOKMA_JIT
+    const uint32_t before = t2_runs_before, watched = t2_runs_watched, apart = t2_runs_apart, calls = t2_calls_before;
+    const bool translates = t2_enabled, makes = t2_makes_second;
+    t2_enabled = t2_makes_second = true;
+    t2_calls_before = 1;
+    t2_runs_before = 3;
+    t2_runs_watched = t2_runs_apart = 1;
+#endif
+    js("'use strict'; globalThis.Kept = class Kept {}; globalThis.inner = reads => { const local = new Kept(); local.reads = reads; if (!reads) return true; const found = read(), here = found.of('Kept'); return local !== undefined && here.length === 1 && !found.reached.has(here[0]); };"
+       "globalThis.outer = reads => inner(reads) === true; 0");
+    CHECK(holds("[1, 2, 3, 4, 5, 6].every(() => outer(false))"));
+#ifdef LOKMA_JIT
+    const JSFunctionBytecode *second = JS_VALUE_GET_OBJ(lk_decode(js("outer")))->u.func.function_bytecode->second;
+    CHECK(second && heap_snapshot_size(&second->header) >= sizeof(*second) + second->byte_code_len + sizeof(JSParts) + 2 * sizeof(JSPart));
+    t2_enabled = translates;
+    t2_makes_second = makes;
+    t2_calls_before = calls;
+    t2_runs_before = before;
+    t2_runs_watched = watched;
+    t2_runs_apart = apart;
+#endif
+    CHECK(holds("outer(true)"));
+    js("for (const name of ['Kept', 'inner', 'outer']) delete globalThis[name]; 0");
+}
+
 static void names_functions_without_running_anything(void)
 {
     js("globalThis.ran = 0; globalThis.f = function namedByMe() {}; globalThis.g = class { static get name() { ran++ } }; globalThis.heap = read()");
@@ -156,5 +185,6 @@ RUN_TESTS({ "tells the size of a string", tells_the_size_of_a_string },
     { "counts every snapshot", counts_every_snapshot },
     { "follows what holds a cell", follows_what_holds_a_cell },
     { "tells the roots apart", tells_the_roots_apart },
+    { "a function without a frame holds no root", a_function_without_a_frame_holds_no_root },
     { "names functions without running anything", names_functions_without_running_anything },
     { "gives the native object", gives_the_native_object })

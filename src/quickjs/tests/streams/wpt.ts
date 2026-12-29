@@ -16,15 +16,6 @@ declare const takeUncaughtErrors: () => unknown[];
 
 /** `<file> :: <subtest>`: why quickjs-ng cannot run it. */
 const notApplicable: Record<string, string> = {};
-const needsWebAssembly = "there is no WebAssembly";
-for (const name of [
-  "ReadableStream with byte source: read() with a non-transferable buffer",
-  "ReadableStream with byte source: fill() with a non-transferable buffer",
-  "ReadableStream with byte source: enqueue() with a non-transferable buffer",
-  "ReadableStream with byte source: respondWithNewView() with a non-transferable buffer",
-]) {
-  notApplicable[`streams/readable-byte-streams/non-transferable-buffers.any.js :: ${name}`] = needsWebAssembly;
-}
 
 type Run = () => Promise<void>;
 const describe = (error: any) =>

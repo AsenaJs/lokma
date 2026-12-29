@@ -1,4 +1,5 @@
 #include "harness.h"
+#include <pthread.h>
 #include "../glue/compiled.c"
 #include "../glue/module.c"
 #include "../glue/module_live.c"
@@ -58,7 +59,7 @@ typedef struct File {
     int loads;
 } File;
 
-static File files[64];
+static File files[1024];
 static int file_count;
 
 static void file(const char *path, FileKind kind, const char *text)
@@ -746,6 +747,19 @@ typedef struct Delivery {
 static Delivery deliveries[32];
 static int delivery_count;
 
+bool lk_wasm_is_off(void)
+{
+    return false;
+}
+
+LkValue Bun__webAssemblyModuleSourceOfFile(JSContext *ctx, const BunString *key)
+{
+    JSValue name = lk_from_bun(ctx, key);
+    JSValue source = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, source, "key", name);
+    return lk_own(ctx, source);
+}
+
 void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specifier, const BunString *referrer, const BunString *type, ModuleSourceResult *result, bool allow_promise, bool is_commonjs_require, uint8_t force_loader, LkValue module_loader)
 {
     char path[512], kind[64] = "";
@@ -769,6 +783,9 @@ void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specif
         return JS_VALUE_GET_PTR(delivery->promise);
     }
     fill_result(path, type ? kind : NULL, result);
+    size_t length = strlen(path);
+    if (result->success && length > 5 && !strcmp(path + length - 5, ".wasm"))
+        result->result.value.has_module_source = true;
     return NULL;
 }
 
@@ -1254,6 +1271,35 @@ static void requires_while_a_deferred_module_runs(void)
     require_from("/app/main.js");
     load("/app/main.js");
     CHECK(holds("ns.ns.r === 26"));
+}
+
+static void binds_module_sources(void)
+{
+    reset();
+    file("/app/add.wasm", ESM, "log.push('ran'); export default '/app/add.wasm'");
+    file("/app/main.js", ESM, "import { seen } from './cycle.js'; import source mod from './add.wasm'; import { again } from './other.js'; export { mod }; log.push(seen, mod === again, mod.key)");
+    file("/app/cycle.js", ESM, "import { mod } from './main.js'; export const seen = typeof mod");
+    file("/app/other.js", ESM, "import source again from './add.wasm'; export { again }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && log.join() === 'object,true,/app/add.wasm'"));
+    js("log.length = 0");
+    file("/app/asks.js", ESM, "import source mod from './add.wasm'; export const p = import.source('./add.wasm').then(o => o === mod)");
+    load("/app/asks.js");
+    js("keep(ns.p)");
+    jobs();
+    CHECK(holds("ns === true && log.length === 0"));
+    file("/app/path.js", ESM, "import path from './add.wasm'; import source mod from './add.wasm'; log.push(path, mod.key)");
+    load("/app/path.js");
+    CHECK(holds("log.join() === 'ran,/app/add.wasm,/app/add.wasm'"));
+    js("log.length = 0");
+    file("/app/slow.js", ESM, "log.push('slow ran')");
+    find_file("/app/slow.js")->is_async = true;
+    file("/app/waits.js", ESM, "export const p = import.source('./slow.js').then(() => 'bound', e => e.code)");
+    load("/app/waits.js");
+    js("keep(ns.p)");
+    jobs();
+    deliver(0);
+    CHECK(holds("ns === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
 }
 
 static void has_no_module_sources(void)
@@ -3502,6 +3548,28 @@ static void an_import_call_comes_from_the_file_without_its_query(void)
     CHECK(holds("ns.n === 1"));
 }
 
+/// The code of `eval` and `new Function` has no file. It imports from the file that made it, whoever calls it and however long after.
+static void an_import_call_of_an_eval_comes_from_its_file(void)
+{
+    reset();
+    for (int i = 0; i < 2; i++) {
+        file(i ? "/lib/beside.js" : "/app/beside.js", ESM, i ? "export const at = 'lib'" : "export const at = 'app'");
+        file(i ? "/lib/common.cjs" : "/app/common.cjs", CJS, "exports.ways = [() => eval(\"import('./beside.js')\"), () => new Function(\"return import('./beside.js')\")()]");
+    }
+    file("/lib/caller.js", ESM, "export const call = f => { const r = f(); return r }; export const make = code => { const f = new Function(code); return f }; export const direct = code => { const r = eval(code); return r }");
+    file("/app/main.js", ESM, "import { call, make, direct } from '/lib/caller.js'; import common from './common.cjs'; import lib from '/lib/common.cjs';"
+        "const code = \"import('./beside.js')\", Async = (async () => {}).constructor;"
+        "const ways = [() => eval(code), () => (0, eval)(code), () => new Function('return ' + code)(), () => new Async('await 1; return ' + code)(), () => [code].map(eval)[0], () => Reflect.construct(Function, ['return ' + code])(),"
+        " () => eval('eval(' + JSON.stringify(code) + ')'), () => call(new Function('return ' + code)), () => call(eval('() => ' + code)), async () => { await 1; return (0, eval)(code) }, () => new (eval('(class { at = ' + code + ' })'))().at, ...common.ways,"
+        " () => make('return ' + code)(), () => direct(code), ...lib.ways];"
+        "export const seen = []; for (const way of ways) seen.push((await way()).at);"
+        "export const stack = (() => { try { eval('null.x') } catch (e) { return e.stack } })()");
+    load("/app/main.js");
+    jobs();
+    CHECK(holds("ns.seen.join() === 'app,app,app,app,app,app,app,app,app,app,app,app,app,lib,lib,lib,lib'"));
+    CHECK(holds("ns.stack.includes('<input>')"));
+}
+
 static void a_file_of_the_executable_is_one_module(void)
 {
     reset();
@@ -3764,7 +3832,73 @@ static void leaves_loads_unfinished_at_exit(void)
 #ifndef TEST_MODULE_MORE_TESTS
 #define TEST_MODULE_MORE_TESTS
 #endif
+/// An export whose function waits to be bound is a value of the program and not one that the host makes when somebody asks.
+static void an_export_that_a_program_has_bound_is_read_at_once(void)
+{
+    js("globalThis.Held = class { constructor() { this.mine = this.mine.bind(this) } mine() {} }; for (let i = 0; i < 60; i++) new Held(); globalThis.held = new Held(); undefined");
+    CHECK(waits_if_translated("held", "mine"));
+    JSAtom mine = JS_NewAtom(ctx, "mine");
+    CHECK(!module_export_waits(ctx, lk_decode(js("held")), mine));
+    JS_FreeAtom(ctx, mine);
+    js("delete globalThis.Held; delete globalThis.held");
+}
+
+static void *load_a_long_chain(void *unused)
+{
+    static char paths[1000][32], texts[1000][48];
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 128 << 10);
+    for (int i = 0; i < 1000; i++) {
+        snprintf(paths[i], sizeof(paths[i]), "/app/chain%d.js", i);
+        if (i < 999)
+            snprintf(texts[i], sizeof(texts[i]), "export * from './chain%d.js'", i + 1);
+        else
+            snprintf(texts[i], sizeof(texts[i]), "export const end = 1");
+        file(paths[i], ESM, texts[i]);
+    }
+    load("/app/chain0.js");
+    return NULL;
+}
+
+static void a_chain_longer_than_the_stack_is_refused(void)
+{
+    reset();
+    size_t limit = rt->stack_size;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 256 << 10);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, &attributes, load_a_long_chain, NULL));
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, limit);
+    CHECK(holds("error instanceof RangeError || ns.end === 1"));
+    CHECK(holds("1 + 1 === 2"));
+}
+
+static void a_walk_with_no_stack_left_does_not_say_no(void)
+{
+    reset();
+    file("/app/a.js", ESM, "export * from './b.js'");
+    file("/app/b.js", ESM, "export * from './c.js'");
+    file("/app/c.js", ESM, "export const end = 1");
+    load("/app/a.js");
+    CHECK(holds("ns.end === 1"));
+    JSValue names = lk_decode(js("ns"));
+    JSValue key = lk_decode(js("'/app/c.js'"));
+    size_t limit = rt->stack_size;
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 64);
+    bool re_exports = lk_module_re_exports(ctx, names, key);
+    JS_SetMaxStackSize(rt, limit);
+    CHECK(re_exports);
+}
+
 RUN_TESTS({ "loads a graph", loads_a_graph },
+    { "a chain longer than the stack is refused", a_chain_longer_than_the_stack_is_refused },
+    { "a walk with no stack left does not say no", a_walk_with_no_stack_left_does_not_say_no },
+    { "an export that a program has bound is read at once", an_export_that_a_program_has_bound_is_read_at_once },
     { "nothing runs before the jobs", nothing_runs_before_the_jobs },
     { "waits for the transpiler", waits_for_the_transpiler },
     { "an evicted module still arrives", an_evicted_module_still_arrives },
@@ -3852,12 +3986,13 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "gives functions to the builtins", gives_functions_to_the_builtins },
     { "defers a module", defers_a_module },
     { "requires while a deferred module runs", requires_while_a_deferred_module_runs },
+    { "binds module sources", binds_module_sources },
     { "has no module sources", has_no_module_sources },
     { "reads text in every encoding", reads_text_in_every_encoding },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
-    { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query },
+    { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query }, { "an import call of an eval comes from its file", an_import_call_of_an_eval_comes_from_its_file },
     { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     { "keeps the text of a file for the next test file", keeps_the_text_of_a_file_for_the_next_test_file },

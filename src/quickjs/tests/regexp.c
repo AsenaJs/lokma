@@ -1,6 +1,20 @@
+#define lre_realloc lre_realloc_of_the_engine
 #include "harness.h"
+#undef lre_realloc
 #include "../regexp.c"
 #include <pthread.h>
+
+static _Thread_local long requests, failing;
+static _Thread_local bool all_behind_fail;
+
+/// The memory of the compiler and of the matcher. The request with the number `failing` finds none.
+void *lre_realloc(void *opaque, void *ptr, size_t size)
+{
+    if (size && failing && (++requests == failing || (all_behind_fail && requests > failing)))
+        return NULL;
+    requests += size && !failing;
+    return lre_realloc_of_the_engine(opaque, ptr, size);
+}
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -249,11 +263,47 @@ static void searches_on_many_threads(void)
     }
 }
 
+/// Each request for memory fails once alone, and once with all behind it. An expression is refused with these words, or it is the same program that it is with enough memory.
+static void an_expression_is_whole_or_refused(void)
+{
+    static const struct { const char *text; int flags; } expressions[] = {
+        { "[b-dx]+", 0 }, { ".{2,5}[b-dx]{3}(?:a|bc)*", 0 }, { "(?<!a)[^b]+$|\\bz??", 0 }, { "(z)(z)(z)(?<a>x)(z)(?<longer_than_all_the_others>y)\\k<a>", 0 },
+        { "[\\u0100-\\u0200q]+\\s", LRE_FLAG_IGNORECASE }, { "\\D[\\W\\d]\\S+", LRE_FLAG_IGNORECASE | LRE_FLAG_UNICODE }, { "\\p{Lu}\\P{Script=Greek}", LRE_FLAG_IGNORECASE | LRE_FLAG_UNICODE },
+        { "\\p{RGI_Emoji_Flag_Sequence}", LRE_FLAG_UNICODE_SETS }, { "\\p{Emoji_Keycap_Sequence}+", LRE_FLAG_UNICODE_SETS | LRE_FLAG_IGNORECASE },
+        { "[\\q{abc|D|ef|}\\d]", LRE_FLAG_UNICODE_SETS | LRE_FLAG_IGNORECASE }, { "[[a-z]--c][[a-z]&&\\q{a|bc}]", LRE_FLAG_UNICODE_SETS },
+    };
+    char words[64];
+    for (size_t i = 0; i < countof(expressions); i++) {
+        const char *text = expressions[i].text;
+        int whole_length, length, refused = 0, other = 0, wordless = 0;
+        requests = 0;
+        uint8_t *whole = lre_compile(&whole_length, words, sizeof(words), text, strlen(text), expressions[i].flags, ctx);
+        long all = requests;
+        CHECK(whole && all > 1);
+        for (long at = 1; whole && at <= 2 * all; at++) {
+            requests = 0;
+            failing = (at + 1) / 2;
+            all_behind_fail = at % 2;
+            uint8_t *made = lre_compile(&length, words, sizeof(words), text, strlen(text), expressions[i].flags, ctx);
+            failing = 0;
+            refused += !made;
+            wordless += !made && strcmp(words, "out of memory");
+            other += made && (length != whole_length || memcmp(made, whole, length));
+            lre_realloc(ctx, made, 0);
+        }
+        CHECK(refused > 0 && !other && !wordless);
+        if (other || wordless)
+            printf("     %s: %ld requests, %d times another program, %d times other words\n", text, all, other, wordless);
+        lre_realloc(ctx, whole, 0);
+    }
+}
+
 RUN_TESTS(
     { "matches and captures", matches_and_captures },
     { "follows the flags", follows_the_flags },
     { "reads both widths", reads_both_widths },
     { "says why it refuses", says_why_it_refuses },
+    { "an expression is whole or refused", an_expression_is_whole_or_refused },
     { "keeps many groups", keeps_many_groups },
     { "resets many groups in a loop", resets_many_groups_in_a_loop },
     { "gives up on a match that takes too long", gives_up_on_a_match_that_takes_too_long },

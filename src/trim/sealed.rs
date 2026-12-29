@@ -99,6 +99,7 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::NodeUtil,
     Feature::NodeSmallModules,
     Feature::StringWidth,
+    Feature::WebAssembly,
 ];
 
 const BUNDLER: &[Feature] = &[
@@ -119,6 +120,7 @@ const GLOBALS: &[(&str, &[Feature])] = &[
     ("WebSocket", &[Feature::WebSocket]),
     ("HTMLRewriter", &[Feature::HtmlRewriter]),
     ("Temporal", &[Feature::Temporal]),
+    ("WebAssembly", &[Feature::WebAssembly]),
 ];
 
 /// The methods of objects that lead to a feature of [`CUTTABLE`], as `Blob.prototype.image` does. The reader of the bytecode
@@ -229,6 +231,7 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("tls", NET),
     ("undici", &[Feature::WebSocket]),
     ("vitest", &[Feature::Test]),
+    ("wasi", &[Feature::WebAssembly]),
     ("ws", HTTP),
 ];
 
@@ -239,7 +242,7 @@ const MODULES_WITHOUT_FEATURES: &str = "_http_common _http_incoming _http_outgoi
 _stream_readable _stream_transform _stream_wrap _stream_writable assert assert/strict async_hooks buffer \
 console constants crypto domain events isomorphic-fetch node-fetch os perf_hooks process punycode \
 querystring readline readline/promises stream stream/consumers stream/promises stream/web string_decoder sys timers \
-timers/promises trace_events tty url util util/types v8 wasi worker_threads zlib";
+timers/promises trace_events tty url util util/types v8 worker_threads zlib";
 
 /// The files that the runtime reads and does not run, by their extension, and what reading one leads to.
 const DATA_FILES: &[(&str, &[Feature])] = &[
@@ -252,6 +255,7 @@ const DATA_FILES: &[(&str, &[Feature])] = &[
     (".yml", &[Feature::Yaml]),
     (".sqlite", &[Feature::Sqlite]),
     (".db", &[Feature::Sqlite]),
+    (".wasm", &[Feature::WebAssembly]),
 ];
 
 /// What keeps the loader of modules on the disk. A database that is imported is made by code that it writes.

@@ -3,8 +3,10 @@
 
 use bun_sort::SharedSort as _;
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use bun_ast::Loader;
+use bun_bundler::BundleV2;
 use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Fd, Global, Ordinal, Output, ZBox, strings};
 use bun_jsc::{JSGlobalObject, JSValue, JsResult};
@@ -12,7 +14,7 @@ use bun_options_types::aot_options::{AotOptions, CompiledOutput};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
 use bun_resolve_builtins::Alias;
-use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
+use bun_standalone_graph::StandaloneModuleGraph::{CompileResult, Flags as StandaloneFlags};
 use bun_standalone_graph::with_executable_image;
 use bun_trim::{
     KeptName, ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, UnseenCodeCause, UsedFeature, UsedFeatures,
@@ -24,7 +26,7 @@ use lokma_compile_defaults::{
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::api::js_bundler::js_bundler::CompileOptions;
+use crate::api::js_bundler::js_bundler::{CompileOptions, Config};
 use crate::cli::command::Context;
 use crate::cli::compile_command::{CompileFailure, RequestOrigin, exit_with_failure};
 use crate::cli::compile_options::{self, OptionError};
@@ -173,6 +175,70 @@ fn flags_of_aot(aot: &AotOptions) -> StandaloneFlags {
     flags
 }
 
+/// For a `Bun.build` with `compile`, what the thread of the bundler notes for the thread that writes the executable. `None`
+/// for every other build.
+pub(crate) type OwnFiles = Option<FilesOfBuild>;
+
+/// What the files of one build are.
+pub(crate) struct FilesOfBuild {
+    is_aot: bool,
+    /// For `aot`, the files that the build was read from: its executable must not replace one of them.
+    read: OnceLock<Vec<Box<[u8]>>>,
+    /// The files that use their own `__filename`.
+    own_sources: OnceLock<Vec<Box<[u8]>>>,
+}
+
+/// Notes the files of the build of `bundle`, if it keeps them.
+pub(crate) fn note_own_files(config: &Config, bundle: &BundleV2<'_>) {
+    let compile = config.compile.as_ref();
+    if let Some(files) = compile.and_then(|compile| compile.own_files.as_ref()) {
+        let _ = files.own_sources.set(bun_bundler::lokma_own_sources::take());
+        if files.is_aot {
+            let _ = files.read.set(bun_bundler::lokma_keeps::files_of(bundle));
+        }
+    }
+}
+
+/// The failure of a `Bun.build` whose executable at `outfile` would replace a file of its program: one that the build
+/// read, or one of a folder of `compile.assets`.
+pub(crate) fn refusal_to_replace(
+    config: &Config,
+    outfile: &[u8],
+    output_files: &[OutputFile],
+) -> Option<CompileResult> {
+    let compile = config.compile.as_ref()?;
+    let files = compile.own_files.as_ref()?;
+    let own_sources = files.own_sources.get().cloned().unwrap_or_default();
+    bun_bundler::lokma_own_sources::hand_on(own_sources);
+    let read = files.read.get()?;
+    let entry_points = output_files
+        .iter()
+        .filter(|file| file.output_kind == options::OutputKind::EntryPoint);
+    let written = config.entry_points.keys().iter().map(|path| &path[..]);
+    let checked = crate::cli::compile_command::check_entry_points_are_kept(
+        outfile,
+        written,
+        entry_points.map(|file| &*file.src_path),
+    );
+    let sources = read.iter().map(|path| &**path);
+    let assets = compile.assets.iter().map(|path| &**path);
+    let failure = match checked {
+        Err(failure) => failure,
+        Ok(())
+            if bun_bundler::lokma_keeps::is_one_of(outfile, sources)
+                || bun_bundler::lokma_keeps::is_at_or_below_one_of(outfile, assets) =>
+        {
+            let outfile = outfile.to_vec();
+            CompileFailure::OverwritesSource { outfile }
+        }
+        Ok(()) => return None,
+    };
+    let mut message = Vec::new();
+    failure.write_message(RequestOrigin::BuildApi, &compile.compile_target, &mut message);
+    let message = bstr::BStr::new(&message);
+    Some(CompileResult::fail_fmt(format_args!("{message}")))
+}
+
 /// What the program has to know about how `Bun.build` built it.
 pub(crate) fn flags_of_options(compile: &CompileOptions) -> StandaloneFlags {
     packed_flags(compile.pack) | compile.aot_flags
@@ -241,6 +307,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ctx.bundler_options.trim = aot.trim;
         ctx.bundler_options.keeps_entry_points = true;
         bun_bundler::lokma_keeps::keep_sources();
+        bun_bundler::lokma_keeps::tell_forks();
     }
     let asks_for_a_cut = [
         ("--trim", args.flag(b"--trim")),
@@ -383,6 +450,11 @@ pub(crate) fn apply_api_defaults(
     let Some(compile) = compile else {
         return Ok(());
     };
+    compile.own_files = Some(FilesOfBuild {
+        is_aot: compile.aot.is_some(),
+        read: OnceLock::new(),
+        own_sources: OnceLock::new(),
+    });
     if let Some(aot) = compile.aot.take_if(|aot| does_without_machine_code(aot)) {
         if bytecode {
             return Err(OptionError::Bytecode);

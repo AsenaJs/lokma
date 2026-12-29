@@ -54,6 +54,7 @@ export function jitIsOnBySwitch(cfg: Pick<Config, "darwin">): boolean {
 function definesOf(cfg: Config): Record<string, string | number | true> {
   return {
     _GNU_SOURCE: true,
+    LOKMA_WASM: true,
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
     ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
@@ -79,7 +80,7 @@ export const quickjs: Dependency = {
     includes: [".", cfg.codegenDir],
     headers: { "units.h": includesOfUnits(cfg) },
     defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
-    cflags: ["-funsigned-char", "-w"],
+    cflags: ["-funsigned-char", "-w", "-mno-implicit-float"],
     steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
 

@@ -280,7 +280,7 @@ LkValue streamsRememberReadableBrand(JSContext *ctx, LkCallFrame *frame)
 }
 
 /// The place of a data property that the object itself has.
-static JSValue *streams_bun_place(JSObject *object, JSAtom name)
+static const JSValue *streams_bun_place(JSObject *object, JSAtom name)
 {
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, object, name);
@@ -294,7 +294,7 @@ static JSObject *streams_bun_internal(LkValue value)
     if (!object)
         return NULL;
     for (StreamsBunRealm *realm = streams_bun_runtime(lk_thread_runtime->rt)->realms; realm; realm = realm->next) {
-        JSValue *internal = streams_bun_place(object, realm->brand);
+        const JSValue *internal = streams_bun_place(object, realm->brand);
         if (internal && JS_IsObject(*internal))
             return JS_VALUE_GET_OBJ(*internal);
     }
@@ -306,7 +306,7 @@ static JSValueConst streams_bun_field(JSObject *internal, StreamsBunName name)
 {
     JSAtom atom = streams_bun_runtime(lk_thread_runtime->rt)->names[name];
     for (JSObject *object = internal; object; object = object->shape->proto) {
-        JSValue *place = streams_bun_place(object, atom);
+        const JSValue *place = streams_bun_place(object, atom);
         if (place)
             return *place;
     }
@@ -319,17 +319,17 @@ static void streams_bun_set_field(JSObject *internal, StreamsBunName name, JSVal
 {
     JSRuntime *rt = lk_thread_runtime->rt;
     JSAtom atom = streams_bun_runtime(rt)->names[name];
-    JSValue *place = streams_bun_place(internal, atom);
-    if (!place) {
-        JSProperty *property = add_property(list_entry(rt->context_list.next, JSContext, link), internal, atom, JS_PROP_C_W_E);
-        if (!property)
-            abort();
-        property->u.value = value;
+    JSContext *ctx = list_entry(rt->context_list.next, JSContext, link);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, internal, atom);
+    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL) {
+        js_write_value(ctx, internal, property, value);
         return;
     }
-    JSValue before = *place;
-    *place = value;
-    JS_FreeValueRT(rt, before);
+    property = add_property(ctx, internal, atom, JS_PROP_C_W_E);
+    if (!property)
+        abort();
+    property->u.value = value;
 }
 
 static bool streams_bun_flag(JSObject *internal, StreamsBunName name)

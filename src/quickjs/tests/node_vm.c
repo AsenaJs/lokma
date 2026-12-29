@@ -101,6 +101,11 @@ bool lk_intl_define(JSContext *context)
     return true;
 }
 
+bool lk_wasm_define(JSContext *context)
+{
+    return true;
+}
+
 JSContext *lk_realm_default(JSContext *context)
 {
     return ctx;
@@ -158,9 +163,15 @@ void Bun__ensureSignalHandler(void)
 {
 }
 
+/// The file that the last `import()` came from.
+static char imported_from[64];
+
 static int test_import(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     JSValue text = JS_NewString(context, "default loader");
+    const char *from = JS_ToCString(context, referrer);
+    snprintf(imported_from, sizeof(imported_from), "%s", from ? from : "?");
+    JS_FreeCString(context, from);
     CHECK(context == ctx);
     JS_FreeValue(context, JS_Call(context, resolving_functions[0], JS_UNDEFINED, 1, vc(&text)));
     JS_FreeValue(context, text);
@@ -896,6 +907,39 @@ static void waiting_modules(void)
     IS("weak.deref()", "undefined");
 }
 
+static bool imports_from(const char *source, const char *file)
+{
+    imported_from[0] = 0;
+    JSValue result = JS_Eval(ctx, source, strlen(source), "/made/here.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(result));
+    JS_FreeValue(ctx, result);
+    jobs();
+    bool is_same = !strcmp(imported_from, file);
+    if (!is_same)
+        printf("     from: %s\n", imported_from);
+    return is_same;
+}
+
+/// Code made from text imports from the script that made it. A frame that only returns the value of another call does not count, a constructor that nobody wrote is code of the
+/// host and has no file, and `<input>` may be the name of a script like any other.
+static void code_from_text_imports_from_its_script(void)
+{
+    CHECK(imports_from("eval('import(\"t\")')", "/made/here.js") && imports_from("(0, eval)('import(\"t\")')", "/made/here.js") && imports_from("new Function('import(\"t\")')()", "/made/here.js"));
+    CHECK(imports_from("eval('eval(\"import(1)\")')", "/made/here.js") && imports_from("['import(1)'].map(eval)", "/made/here.js") && imports_from("new (class extends Function { constructor(code) { super(code) } })('import(1)')()", "/made/here.js"));
+    CHECK(imports_from("new (class extends Function {})('import(1)')()", "<input>") && imports_from("Promise.resolve('import(1)').then(eval)", "<input>"));
+    js("var made = JSON.stringify('import(1)'), other = USE_MAIN_CONTEXT_DEFAULT_LOADER");
+    CHECK(imports_from("runInThisContext('eval(' + made + ')', { filename: '/other/file.js', importModuleDynamically: other })", "/other/file.js"));
+    CHECK(imports_from("runInThisContext('eval(' + made + ')', { filename: '<input>', importModuleDynamically: other })", "<input>"));
+    CHECK(imports_from("runInThisContext('import(1)\\n//# sourceURL=/named/so.js', { filename: '/other/file.js', importModuleDynamically: other })", "/other/file.js"));
+    CHECK(imports_from("runInThisContext('eval(' + made + ')\\n//# sourceURL=/named/so.js', { filename: '/other/file.js', importModuleDynamically: other })", "/other/file.js"));
+    CHECK(imports_from("runInNewContext('eval(' + made + ')\\n//# sourceURL=/named/so.js', {}, { filename: '/other/file.js', importModuleDynamically: other })", "/other/file.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; return (0, eval)(' + made + ') })', { filename: '/other/file.js', importModuleDynamically: other })()", "/made/here.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; return (0, eval)(' + made + ') })', { filename: '/other/file.js' })()", "/made/here.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; return Function(' + made + ') })', { filename: '/other/file.js' })()()", "/made/here.js"));
+    CHECK(imports_from("runInThisContext('(function strict() { \"use strict\"; const made = (0, eval)(' + made + '); return made })', { filename: '/other/file.js' })().catch(() => {})", ""));
+    js("delete globalThis.made; delete globalThis.other");
+}
+
 static void module_imports_and_cache(void)
 {
     js("var out = []; var target = linked(source('export var here = 1')); target.native.evaluate()");
@@ -935,6 +979,27 @@ static void module_imports_with_an_own_queue(void)
     IS("var e = failure(() => source('a b', { context: c })); e.stack === 'SyntaxError: ' + e.message", "true");
 }
 
+/// A callback inside of a loop of the engine has no function object, only code. An error from it gets the place in front of its stack all the same.
+static void errors_out_of_loops(void)
+{
+    js("globalThis.looping = (body, rounds) => { const c = createContext({ bad: -1, rounds });"
+       "const error = failure(() => runInContext(`'use strict';\\nfunction each(list) {\\n  return ${body};\\n}\\nfor (let i = 0; i < rounds; i++) each([1, 2, 3]);\\nbad = 2;\\neach([1, 2, 3]);`, c, { filename: 'loop.js' }));"
+       "globalThis.each = runInContext('each', c); return top(error, 5) }");
+    static const char *const bodies[] = { "list.map(x => { if (x === bad) throw new Error(1); return x + 1 })", "list.reduce((sum, x) => { if (x === bad) throw new Error(1); return sum + x }, 0)", "list.map(x => x === bad ? undefined.a : x)" };
+    for (int i = 0; i < countof(bodies); i++) {
+        char code[512];
+        snprintf(code, sizeof(code), "var few = looping('%s', 0), many = looping('%s', 2000); 0", bodies[i], bodies[i]);
+        js(code);
+        IS("few.split('|')[0]", "loop.js:3");
+        IS("many === few ? 'the same' : many", "the same");
+#ifdef LOKMA_JIT
+        const JSFunctionBytecode *each = JS_GetFunctionBytecode(lk_decode(js("each")));
+        CHECK(each && each->second && t2_has_loop(each->second));
+#endif
+    }
+    js("delete globalThis.looping; delete globalThis.each; few = many = undefined");
+}
+
 static void garbage(void)
 {
     Bun__NodeVM__setNewContextsHaveGC(true);
@@ -947,10 +1012,24 @@ static void garbage(void)
     JS_FreeValue(ctx, buffer_prototype);
 }
 
+/// A promise whose `then` comes from an object that a script has made is no ordinary one, also as long as nobody has read that `then` and it is not made.
+static void a_then_that_waits_is_not_the_one_of_the_engine(void)
+{
+    js("globalThis.Asked = class { constructor() { this.then = this.then.bind(this) } then() {} }; for (let i = 0; i < 60; i++) new Asked(); globalThis.asked = new Asked(); undefined");
+    CHECK(waits_if_translated("asked", "then"));
+    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), asked)"))));
+    CHECK(!node_vm_is_ordinary_promise(ctx, lk_decode(js("Object.setPrototypeOf(Promise.resolve(1), Object.create(asked))"))));
+    CHECK(node_vm_is_ordinary_promise(ctx, lk_decode(js("Promise.resolve(1)"))));
+    CHECK(waits_if_translated("asked", "then"));
+    js("delete globalThis.Asked; delete globalThis.asked");
+}
+
 RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
-    { "imports with an own queue", imports_with_an_own_queue }, { "errors without frames", errors_without_frames },
+    { "imports with an own queue", imports_with_an_own_queue }, { "a then that waits is not the one of the engine", a_then_that_waits_is_not_the_one_of_the_engine },
+    { "errors without frames", errors_without_frames },
+    { "errors out of loops", errors_out_of_loops },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })

@@ -12,7 +12,7 @@ if [ "${1:-}" = --quick ]; then
   shift
 fi
 [ $# -gt 0 ] || set -- $(cd "$here" && ls *.c | sed 's/\.c$//')
-common="-std=gnu17 -D_GNU_SOURCE -funsigned-char"
+common="-std=gnu17 -D_GNU_SOURCE -DLOKMA_WASM -funsigned-char"
 libraries="-lm -lpthread"
 suffix=
 case $(uname -s) in
@@ -26,9 +26,11 @@ sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 stress="-O1 -g1 -fsanitize=address -DFORCE_GC_AT_MALLOC"
+tsan="-O1 -g1 -fsanitize=thread"
 translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
+tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
 out=$(mktemp -d "${LOKMA_UNITS:-${TMPDIR:-/tmp}}/units.XXXXXX")
@@ -46,6 +48,8 @@ within() {
 
 bun "$sources/codegen/generate-node-errors.ts" --codegen-path="$out/codegen" --types-path="$out/codegen"
 within free bun "$here/asked.ts"
+within free bun "$here/not-made-yet.ts"
+within free bun "$here/writers.ts" "$out/codegen"
 
 prepare() {
   mode=${1%_jit}
@@ -63,6 +67,7 @@ unit() {
   name=$1
   mode=$2
   eval "flags=\$$mode"
+  [ "${mode%_jit}" != tsan ] || export LIMIT_SYMBOLS=1
   case $mode in
     fast*) lane=free ;;
     *) lane=glue-${mode%_jit} ;;
@@ -76,7 +81,14 @@ unit() {
     rm -f "$out/$name-$mode$suffix"
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else
-    echo "FAIL  $name ($mode)"
+    code=$?
+    case $code in
+      1) said= ;;
+      124) said=": stopped by the clock" ;;
+      137) said=": killed from outside, most often by a guard of the memory" ;;
+      *) said=": it ended with $code" ;;
+    esac
+    echo "FAIL  $name ($mode)$said"
     head -80 "$out/$name-$mode.out"
     [ "$(wc -l < "$out/$name-$mode.out")" -le 80 ] || { echo "..." && tail -40 "$out/$name-$mode.out"; }
     : > "$out/failed"
@@ -106,6 +118,9 @@ if [ -n "$translating" ] && [ -z "$quick" ]; then
     echo "skip  the machine code of the JIT is not compared with its operations: opt or zig is not here"
   fi
 fi
+if [ -n "$translating" ] && [ -z "$quick" ] && [ "$(uname -sm)" = "Linux x86_64" ]; then
+  within free bun "$here/rings.ts" "$out/rings" --codegen "$out/codegen" || : > "$out/failed"
+fi
 for mode in $modes; do prepare "$mode"; done
 for name in "$@"; do
   if [ -f "$here/$name/prepare.ts" ] && ! within free bun "$here/$name/prepare.ts" "$out/$name" > "$out/$name.out" 2>&1; then
@@ -116,6 +131,17 @@ for name in "$@"; do
   fi
   only=$modes
   [ "$name" = jit ] && only=$translating
+  if [ "$name" = jit_threads ]; then
+    only=$translating
+    case $(uname -s) in
+      Linux | Darwin)
+        if [ -n "$translating" ] && [ -z "$quick" ]; then
+          prepare tsan_jit
+          only="$translating tsan_jit"
+        fi
+        ;;
+    esac
+  fi
   for mode in $only; do unit "$name" "$mode" & done
   wait
   for mode in $only; do

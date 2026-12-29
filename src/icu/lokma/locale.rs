@@ -353,7 +353,8 @@ fn without_sighting(calendar: &str) -> &str {
     if calendar == "islamic" { "islamic-tbla" } else { calendar }
 }
 
-/// The locale of a call that names none which is there: `en-US`, unless native code of the program has set another one.
+/// The locale of a call that names none which is there: `en-US`, unless native code of the program has set another one. A
+/// name of `setlocale` that is no language stands for ICU's own default, that of the variables of the process.
 pub(super) fn default_tag() -> Result<String, UErrorCode> {
     let name = locale_of_process().unwrap_or_default();
     let (name, _) = split_once(&name, b'.');
@@ -361,7 +362,14 @@ pub(super) fn default_tag() -> Result<String, UErrorCode> {
         return owned("en-US");
     }
     let tag = to_text(try_collect(name.iter().map(|&byte| if byte == b'_' { b'-' } else { byte }))?);
-    match canonical(&tag).filter(|tag| !tag.is_empty() && tag != "und") {
+    let language = tag.split('-').next().unwrap_or_default();
+    let is_language = matches!(language.len(), 2 | 3 | 5..=8) && language.bytes().all(|byte| byte.is_ascii_alphabetic());
+    let found = if is_language {
+        canonical(&tag)
+    } else {
+        std::str::from_utf8(Locale::get_default().get_name()).ok().and_then(|id| to_tag(id.as_bytes()).ok())
+    };
+    match found.filter(|tag| !tag.is_empty()) {
         Some(tag) => Ok(tag),
         None => owned("en-US"),
     }

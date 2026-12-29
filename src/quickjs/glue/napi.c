@@ -735,9 +735,7 @@ static void napi_hidden_set(JSContext *ctx, JSValueConst object, JSAtom key, JSV
 {
     JSProperty *property;
     if (find_own_property(&property, JS_VALUE_GET_OBJ(object), key)) {
-        JSValue previous = property->u.value;
-        property->u.value = value;
-        JS_FreeValue(ctx, previous);
+        js_write_value(ctx, JS_VALUE_GET_OBJ(object), property, value);
         return;
     }
     property = add_property(ctx, JS_VALUE_GET_OBJ(object), key, JS_PROP_CONFIGURABLE);
@@ -3575,7 +3573,7 @@ napi_status napi_detach_arraybuffer(napi_env env, napi_value value)
     NAPI_CHECK_ARG(env, value);
     JSArrayBuffer *storage = JS_GetOpaque(napi_get(value), JS_CLASS_ARRAY_BUFFER);
     NAPI_REQUIRE(env, storage, napi_arraybuffer_expected);
-    NAPI_REQUIRE(env, storage->detached || !storage->immutable, napi_detachable_arraybuffer_expected);
+    NAPI_REQUIRE(env, storage->detached || (!storage->immutable && !storage->wasm_memory), napi_detachable_arraybuffer_expected);
     if (!storage->detached)
         JS_DetachArrayBuffer(env->ctx, napi_get(value));
     NAPI_OK(env);

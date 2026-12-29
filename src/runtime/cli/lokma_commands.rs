@@ -3,14 +3,14 @@
 use bun_core::lokma_name::{ISSUES, VERSION, has_name_of_bun};
 use bun_core::{Global, Output, pretty, pretty_errorln};
 
-const NEW_VERSIONS: &str = "https://github.com/AsenaJs/lokma";
+const UPDATE: &str = "npm install -g @asenajs/lokma@latest";
 
 /// `lokma upgrade`: the command of Bun would fetch Bun and put it in the place of Lokma.
 pub(crate) fn say_how_to_update() {
     pretty_errorln!(
-        "<r><red>error<r><d>:<r> Lokma {} does not update itself, and it is not published at npm yet. New versions:\n\n  <b><cyan>{}<r>\n\nThe packages of a project are updated by <b><cyan>lokma update<r>.\n",
+        "<r><red>error<r><d>:<r> Lokma {} does not update itself. To get the latest version, run:\n\n  <b><cyan>{}<r>\n\nThe packages of a project are updated by <b><cyan>lokma update<r>.\n",
         VERSION,
-        NEW_VERSIONS,
+        UPDATE,
     );
     Global::exit(1);
 }
@@ -18,8 +18,8 @@ pub(crate) fn say_how_to_update() {
 /// `lokma upgrade --help`, under the name `bun` too: the help of Bun promises an update that never comes.
 pub(crate) fn print_help_of_upgrade() {
     pretty!(
-        "<b>Usage<r>: <b><green>lokma upgrade<r>\n  Lokma does not update itself, and it is not published at npm yet. New versions:\n\n  <b><cyan>{}<r>\n",
-        NEW_VERSIONS,
+        "<b>Usage<r>: <b><green>lokma upgrade<r>\n  Say how Lokma is updated. It does not update itself:\n\n  <b><cyan>{}<r>\n",
+        UPDATE,
     );
     Output::flush();
 }

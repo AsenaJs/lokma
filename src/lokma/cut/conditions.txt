@@ -75,6 +75,7 @@ build:options build:bunfig build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.p
 p:Bun.Archive m:node:zlib	^bun_runtime::api::archive::(error_to_js|dos_time_to_ms|ms_to_dos_time)$
 p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter p:Bun.build build:transpiler p:Bun.Transpiler p:Bun.plugin	^<?lol_html::|^<?bun_runtime::api::html_rewriter
+g:WebAssembly m:node:wasi build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin i:*	^bun_runtime::(webcore::web_assembly::create|jsc_hooks::compile_web_assembly_module_source)\b|^(lk_web_assembly_create|Bun__createWebAssemblyModuleFromBytes)$
 q:http2 q:h2 q:http3 q:h3 m:node:quic	^<bun_uws_sys::h3::Request>::|^uws_h3_re[qs]_
 q:http3 q:h3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
 q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic	^bun_http::h2_client::dispatch::(is_malformed_response_field|trim_response_value)$
