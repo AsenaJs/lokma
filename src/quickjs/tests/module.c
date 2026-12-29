@@ -2608,6 +2608,69 @@ static void a_deleted_module_that_somebody_needs_stays(void)
     jobs();
 }
 
+/// A script deletes a module, and enough others to have them swept, while a function of the loader works with it outside of a load.
+static void a_module_that_the_loader_has_in_hand_stays(void)
+{
+    reset();
+    reload();
+    require_from("/app/x.js");
+    js("globalThis.drop = (...names) => { for (const name of names) delete require.cache[name];"
+       " for (let i = 0; i < 60; i++) { require('/app/fresh.js'); delete require.cache['/app/fresh.js'] } }");
+    file("/app/fresh.js", ESM, "export const x = {}");
+
+    give("forget", lk_own(ctx, lk_new_host_function(ctx, "forget", 1, functionEsmRegistryDelete, false)));
+    file("/app/clears.js", ESM, "drop(...Object.keys(require.cache))");
+    file("/app/runs.js", ESM, "require('/app/clears.js'); log.push('runs'); export const v = 42");
+    file("/app/after.js", ESM, "log.push('after')");
+    file("/app/main.js", ESM, "import './runs.js'; import './after.js'; log.push('main')");
+    load_and_run("/app/main.js", "drop('/app/main.js')");
+    CHECK(holds("log.join() === 'runs,after,main'"));
+    file("/app/reads.js", ESM, "export { v } from './runs.js'");
+    file("/app/fails.js", ESM, "import defer * as late from './reads.js'; globalThis.late = late; throw new Error('of another module')");
+    file("/app/root.js", ESM, "import './runs.js'; import './fails.js'");
+    load("/app/root.js");
+    CHECK(holds("error.message === 'of another module' && late.v === 42"));
+    js("drop(...Object.keys(require.cache)); late = error = undefined; log.length = 0");
+
+    file("/app/lazy.js", ESM, "export { later, bad } from 'node:lazy'");
+    load_and_run("/app/lazy.js", "globalThis.lazy = ns");
+    js("globalThis.times = 0; globalThis.builtin = require('node:lazy'); globalThis.original = Object.getOwnPropertyDescriptors(builtin)");
+    js("Object.defineProperty(builtin, 'bad', { configurable: true, enumerable: true, get() { drop('/app/lazy.js'); if (!times++) throw new Error('not yet'); return 4 } });"
+       "Object.defineProperty(builtin, 'later', { configurable: true, enumerable: true, get() { drop('/app/lazy.js'); return 3 } })");
+    CHECK(holds("lazy.later === 3"));
+    CHECK(holds("(() => { try { return lazy.bad } catch (e) { return e.message } })() === 'not yet'"));
+    js("drop()");
+    CHECK(holds("lazy.bad === 4 && times === 2"));
+    js("Object.defineProperties(builtin, original); forget('node:lazy'); lazy = undefined");
+
+    file("/app/synced.js", ESM, "import * as lazy from 'node:lazy'; export const read = lazy.eager");
+    load_and_run("/app/synced.js", "0");
+    js("times = 0; globalThis.builtin = require('node:lazy'); globalThis.original = Object.getOwnPropertyDescriptor(builtin, 'eager')");
+    js("Object.defineProperty(builtin, 'eager', { configurable: true, enumerable: true, get() { times++; forget('node:lazy'); drop('/app/synced.js'); return 5 } })");
+    CHECK(lk_module_sync_builtin_exports(ctx));
+    CHECK(holds("times > 0"));
+    js("Object.defineProperty(builtin, 'eager', original)");
+
+    has_plugins = true;
+    file("/app/made.js", ESM, "0");
+    file("/app/made-late.js", ESM, "0");
+    js("log.length = 0; globalThis.depth = 0; plugin = key => key.startsWith('/app/made') ? { loader: 'object', exports: { get x() {"
+       " if (!depth++) { delete require.cache[key]; log.push(require(key).x > 0); drop(key) } return depth } } } : undefined");
+    js("log.push(require('/app/made.js').x)");
+    CHECK(holds("depth > 1 && log[0] === true && log.length === 2"));
+    file("/app/made-throws.js", ESM, "0");
+    file("/app/two.js", ESM, "import './made-late.js'; import './made-throws.js'");
+    js("log.length = depth = 0; { const answer = plugin; plugin = key => { if (key === '/app/made-throws.js') throw new Error('refused');"
+       " if (!key.startsWith('/app/made')) return; const { get } = Object.getOwnPropertyDescriptor(answer(key).exports, 'x');"
+       " const made = { loader: 'object', exports: { get x() { const value = get(); drop('/app/two.js'); return value } } }; return depth ? made : Promise.resolve().then(() => made) } }");
+    load("/app/two.js");
+    CHECK(holds("error.message === 'refused' && depth > 1 && log[0] === true"));
+    has_plugins = false;
+    js("plugin = builtin = original = ns = error = undefined; drop(...Object.keys(require.cache)); drop = forget = undefined; delete globalThis.require");
+    collect();
+    jobs();
+}
+
 /// An answer that is still being made while its file is saved twice.
 static void an_old_closure_goes_on(void)
 {
@@ -4089,6 +4152,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "frees a deleted module", frees_a_deleted_module },
     { "frees a deleted module while the program waits", frees_a_deleted_module_while_the_program_waits },
     { "a deleted module that somebody needs stays", a_deleted_module_that_somebody_needs_stays },
+    { "a module that the loader has in hand stays", a_module_that_the_loader_has_in_hand_stays },
     { "an old closure goes on", an_old_closure_goes_on },
     { "a hundred reloads leave nothing behind", a_hundred_reloads_leave_nothing_behind },
     { "what still runs or loads stays", what_still_runs_or_loads_stays },

@@ -272,6 +272,8 @@ struct ModuleEntry {
     int waiting_size;
     /// How many `onLoad()` calls for this module are on the stack. A call may load the module again.
     int asking;
+    /// How many functions have it in hand, see module_hold().
+    int holders;
 };
 
 typedef struct ModuleStep {
@@ -865,6 +867,20 @@ static void module_value_set(JSContext *ctx, ModuleState *state, ModuleValue ind
     JS_FreeValue(ctx, previous);
 }
 
+/// Whoever has an entry in hand outside of a load while a script can run holds it, or the script may delete it and module_sweep() free it. What
+/// it is linked to stays with it. The same for a definition without its entry is a reference, `JS_NewModuleValue()`.
+static void module_hold(ModuleEntry *entry)
+{
+    if (entry)
+        entry->holders++;
+}
+
+static void module_unhold(ModuleEntry *entry)
+{
+    if (entry)
+        entry->holders--;
+}
+
 static ModuleEntry *module_entry_find(ModuleState *state, JSAtom key, JSAtom type)
 {
     ModuleEntry *entry = state->table[key & (state->table_size - 1)];
@@ -1398,8 +1414,13 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
         return 0;
     ModuleEntry *source = module_entry_of_definition(state, holder);
     int index = exported - holder->export_entries;
-    if (source && module_read_export(ctx, source, index) < 0)
-        return module_leave_unread(ctx, namespace, name);
+    module_hold(entry);
+    bool is_read = !source || module_read_export(ctx, source, index) >= 0;
+    if (!is_read)
+        module_leave_unread(ctx, namespace, name);
+    module_unhold(entry);
+    if (!is_read)
+        return -1;
     JSObject *object = JS_VALUE_GET_OBJ(namespace);
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, object, name);
@@ -1676,11 +1697,15 @@ bool lk_module_sync_builtin_exports(JSContext *ctx)
             succeeded = false;
         if (!succeeded)
             break;
-        if (is_node)
+        if (is_node) {
+            module_hold(entry);
             entries[count++] = entry;
+        }
     }
-    for (int i = 0; succeeded && i < count; i++)
-        succeeded = module_sync_entry(ctx, entries[i]);
+    for (int i = 0; i < count; i++) {
+        succeeded = succeeded && module_sync_entry(ctx, entries[i]);
+        module_unhold(entries[i]);
+    }
     js_free(ctx, entries);
     return succeeded;
 }
@@ -2943,6 +2968,7 @@ static JSValue module_arrival_job(JSContext *ctx, int argc, JSValueConst *argv)
     ModuleEntry *entry = list_entry(state->arrivals.next, ModuleEntry, arrival);
     list_del(&entry->arrival);
     entry->has_arrived = false;
+    module_hold(entry);
     if (entry->status == MODULE_FETCHING) {
         if (entry->has_failed) {
             entry->has_failed = false;
@@ -2959,6 +2985,7 @@ static JSValue module_arrival_job(JSContext *ctx, int argc, JSValueConst *argv)
     } else {
         module_source_free(&entry->source);
     }
+    module_unhold(entry);
     lk_scope_close(runtime, mark);
     return JS_UNDEFINED;
 }
@@ -3769,6 +3796,7 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
     uint32_t question = 0;
     JS_ToUint32(ctx, &question, data[1]);
     entry->addresses_out--;
+    module_hold(entry);
     if (question == entry->question)
         module_value_clear(JS_GetRuntime(ctx), &entry->promise);
     if (question == entry->question && entry->status == MODULE_FETCHING && !entry->has_arrived) {
@@ -3785,6 +3813,7 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
         if (entry->status != MODULE_FETCHING)
             module_entry_wake(ctx, state, entry);
     }
+    module_unhold(entry);
     lk_scope_close(runtime, mark);
     return JS_UNDEFINED;
 }
@@ -5038,6 +5067,8 @@ typedef struct ModuleSuspended {
     JSModuleDef *cycle_root;
 } ModuleSuspended;
 
+/// The modules that run look evaluated until module_resume_running(), so a script can delete them. Each gets a reference: a sweep leaves it and its
+/// `dfs_index` alone.
 static ModuleSuspended *module_suspend_running(JSContext *ctx, ModuleState *state, int *count)
 {
     ModuleSuspended *suspended = NULL;
@@ -5053,6 +5084,7 @@ static ModuleSuspended *module_suspend_running(JSContext *ctx, ModuleState *stat
         if (js_resize_array(ctx, (void **)&suspended, sizeof(*suspended), &size, *count + 1))
             abort();
         suspended[(*count)++] = (ModuleSuspended){ definition, definition->cycle_root };
+        JS_NewModuleValue(ctx, definition);
         definition->status = JS_MODULE_STATUS_EVALUATED;
         definition->cycle_root = definition;
     }
@@ -5064,6 +5096,7 @@ static void module_resume_running(JSContext *ctx, ModuleSuspended *suspended, in
     for (int i = 0; i < count; i++) {
         suspended[i].definition->status = JS_MODULE_STATUS_EVALUATING;
         suspended[i].definition->cycle_root = suspended[i].cycle_root;
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, suspended[i].definition));
     }
     js_free(ctx, suspended);
 }
@@ -6123,7 +6156,7 @@ static bool module_is_unheld(const JSRuntime *rt, const JSModuleDef *definition)
 static bool module_entry_may_go(const JSRuntime *rt, const ModuleEntry *entry)
 {
     const JSModuleDef *definition = entry->definition;
-    if (entry->status == MODULE_FETCHING || entry->status == MODULE_RUNNING || entry->waiting_count || entry->addresses_out || entry->has_arrived)
+    if (entry->status == MODULE_FETCHING || entry->status == MODULE_RUNNING || entry->waiting_count || entry->addresses_out || entry->has_arrived || entry->holders)
         return false;
     if (!definition)
         return true;
@@ -6300,8 +6333,8 @@ void lk_module_let_go_of_old(JSContext *ctx)
         module_sweep(ctx, state);
 }
 
-/// Scripts can be on the stack, and modules can be loaded or run. Whoever works with a module while a script runs has a load for it, a
-/// reference to it or an importer of it, or its `status` says so.
+/// Scripts can be on the stack, and modules can be loaded or run. Whoever works with a module while a script runs has a load for it or holds it,
+/// see module_hold().
 static void module_sweep_deleted(JSContext *ctx, ModuleState *state)
 {
     if (module_brings_back(state))
@@ -7375,10 +7408,12 @@ bool lk_module_provide(JSContext *ctx, JSValueConst key, JSValueConst exports)
         entry = module_entry_get(ctx, state, atom, JS_ATOM_empty_string);
     }
     JS_FreeAtom(ctx, atom);
-    if (!entry || !module_entry_set_object(ctx, entry, exports))
-        return false;
-    entry->status = MODULE_READY;
-    return true;
+    module_hold(entry);
+    bool succeeded = entry && module_entry_set_object(ctx, entry, exports);
+    if (succeeded)
+        entry->status = MODULE_READY;
+    module_unhold(entry);
+    return succeeded;
 }
 
 bool lk_module_is_loaded(JSContext *ctx, JSValueConst key)
@@ -7903,6 +7938,7 @@ static ModuleRequired module_provide_entry(JSContext *ctx, ModuleState *state, J
         module_result_free(result);
         return MODULE_REQUIRED_ESM;
     }
+    module_hold(entry);
     module_entry_accept(ctx, state, entry, result, true, false, false);
     bool is_failed = entry->status == MODULE_FAILED;
     if (is_failed)
@@ -7913,6 +7949,7 @@ static ModuleRequired module_provide_entry(JSContext *ctx, ModuleState *state, J
         if (is_failed)
             JS_Throw(ctx, pending);
     }
+    module_unhold(entry);
     return is_failed ? MODULE_REQUIRED_NOTHING : MODULE_REQUIRED_ESM;
 }
 
@@ -8072,13 +8109,15 @@ static ModuleRequired module_ask_plugins_for_require(JSContext *ctx, ModuleState
     JSAtom atom = JS_ValueToAtom(ctx, key);
     ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, atom, JS_ATOM_empty_string);
     JS_FreeAtom(ctx, atom);
+    module_hold(entry);
     succeeded = entry && (entry->definition || module_entry_set_object(ctx, entry, answer.object));
     JS_FreeValue(ctx, answer.object);
-    if (!succeeded)
-        return MODULE_REQUIRED_NOTHING;
-    entry->status = MODULE_READY;
-    module_entry_wake(ctx, state, entry);
-    return MODULE_REQUIRED_ESM;
+    if (succeeded) {
+        entry->status = MODULE_READY;
+        module_entry_wake(ctx, state, entry);
+    }
+    module_unhold(entry);
+    return succeeded ? MODULE_REQUIRED_ESM : MODULE_REQUIRED_NOTHING;
 }
 
 /// `import()` loads in a job, and in Bun its file is with the transpiler from the call on. A `require()` that is about to wait
