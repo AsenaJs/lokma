@@ -425,7 +425,7 @@
  static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
  {
      JSWeakRefRecord *wr, *wr_next, **pwr;
-@@ -73326,19 +73415,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+@@ -73330,13 +73419,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
  
      /* second pass to free the values to avoid modifying the weak
         reference list while traversing it. */
@@ -438,17 +438,9 @@
 -            JS_FreeValueRT(rt, mr->value);
 -            js_free_rt(rt, mr);
              break;
-         case JS_WEAK_REF_KIND_WEAK_REF:
-             wrd = wr->u.weak_ref_data;
-             JS_SetOpaqueInternal(wrd->obj, &js_weakref_sentinel);
-             js_free_rt(rt, wrd);
--            break;
-+            js_free_rt(rt, wr);
-+            continue;
          case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY: {
              fre = wr->u.fin_rec_entry;
-             /**
-@@ -73365,14 +73453,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+@@ -73364,14 +73451,18 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
                  args[1] = fre->held_val;
                  js_enqueue_job(fre->ctx, js_finrec_job, 2, args, JS_UNDEFINED);
              }

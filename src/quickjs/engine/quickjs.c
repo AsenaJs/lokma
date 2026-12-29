@@ -73388,6 +73388,14 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
             js_finrec_forget_token(rt, wr->u.fin_rec_token);
             continue;
         }
+        if (wr->kind == JS_WEAK_REF_KIND_WEAK_REF) {
+            *pwr = wr->next_weak_ref;
+            wrd = wr->u.weak_ref_data;
+            JS_SetOpaqueInternal(wrd->obj, &js_weakref_sentinel);
+            js_free_rt(rt, wrd);
+            js_free_rt(rt, wr);
+            continue;
+        }
         pwr = &wr->next_weak_ref;
         switch(wr->kind) {
         case JS_WEAK_REF_KIND_MAP:
@@ -73398,10 +73406,6 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
             map_unlink_record(s, mr);
             list_del(&mr->link);
             s->record_count--;
-            break;
-        case JS_WEAK_REF_KIND_WEAK_REF:
-            wrd = wr->u.weak_ref_data;
-            wrd->target = JS_UNDEFINED;
             break;
         case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY:
             fre = wr->u.fin_rec_entry;
@@ -73421,12 +73425,6 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
         switch(wr->kind) {
         case JS_WEAK_REF_KIND_MAP:
             break;
-        case JS_WEAK_REF_KIND_WEAK_REF:
-            wrd = wr->u.weak_ref_data;
-            JS_SetOpaqueInternal(wrd->obj, &js_weakref_sentinel);
-            js_free_rt(rt, wrd);
-            js_free_rt(rt, wr);
-            continue;
         case JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY: {
             fre = wr->u.fin_rec_entry;
             /**
