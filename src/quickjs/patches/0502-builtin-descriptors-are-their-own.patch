@@ -1,0 +1,94 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -48585,22 +48628,45 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
+     return obj;
+ }
+ 
++/// Whether a built-in module has called the native function that runs. Its descriptors are object literals, and what a program has put on
++/// `Object.prototype` is no part of them.
++static bool js_is_called_by_a_builtin(JSContext *ctx)
++{
++    JSStackFrame *frame = ctx->rt->current_stack_frame;
++    JSFunctionBytecode *b = NULL;
++
++    if (frame && !JS_GetFunctionBytecode(frame->cur_func))
++        frame = frame->prev_frame;
++    if (frame)
++        b = JS_GetFunctionBytecode(frame->cur_func);
++    return b && b->is_builtin;
++}
++
++static int js_descriptor_has(JSContext *ctx, JSValueConst desc, JSAtom name, bool own_only)
++{
++    if (own_only)
++        return JS_GetOwnPropertyInternal(ctx, NULL, JS_VALUE_GET_OBJ(desc), name);
++    return JS_HasProperty(ctx, desc, name);
++}
++
+ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+                           JSValueConst desc)
+ {
+     JSValue val, getter, setter;
+     int present;
+     int flags;
++    bool own_only;
+ 
+     if (!JS_IsObject(desc)) {
+         JS_ThrowTypeError(ctx, "Property description must be an object");
+         return -1;
+     }
++    own_only = js_is_called_by_a_builtin(ctx);
+     flags = 0;
+     val = JS_UNDEFINED;
+     getter = JS_UNDEFINED;
+     setter = JS_UNDEFINED;
+-    present = JS_HasProperty(ctx, desc, JS_ATOM_enumerable);
++    present = js_descriptor_has(ctx, desc, JS_ATOM_enumerable, own_only);
+     if (present < 0)
+         goto fail;
+     if (present) {
+@@ -48611,7 +48677,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+         if (JS_ToBoolFree(ctx, prop))
+             flags |= JS_PROP_ENUMERABLE;
+     }
+-    present = JS_HasProperty(ctx, desc, JS_ATOM_configurable);
++    present = js_descriptor_has(ctx, desc, JS_ATOM_configurable, own_only);
+     if (present < 0)
+         goto fail;
+     if (present) {
+@@ -48622,7 +48688,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+         if (JS_ToBoolFree(ctx, prop))
+             flags |= JS_PROP_CONFIGURABLE;
+     }
+-    present = JS_HasProperty(ctx, desc, JS_ATOM_value);
++    present = js_descriptor_has(ctx, desc, JS_ATOM_value, own_only);
+     if (present < 0)
+         goto fail;
+     if (present) {
+@@ -48631,7 +48697,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+         if (JS_IsException(val))
+             goto fail;
+     }
+-    present = JS_HasProperty(ctx, desc, JS_ATOM_writable);
++    present = js_descriptor_has(ctx, desc, JS_ATOM_writable, own_only);
+     if (present < 0)
+         goto fail;
+     if (present) {
+@@ -48642,7 +48708,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+         if (JS_ToBoolFree(ctx, prop))
+             flags |= JS_PROP_WRITABLE;
+     }
+-    present = JS_HasProperty(ctx, desc, JS_ATOM_get);
++    present = js_descriptor_has(ctx, desc, JS_ATOM_get, own_only);
+     if (present < 0)
+         goto fail;
+     if (present) {
+@@ -48655,7 +48721,7 @@ static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
+             goto fail;
+         }
+     }
+-    present = JS_HasProperty(ctx, desc, JS_ATOM_set);
++    present = js_descriptor_has(ctx, desc, JS_ATOM_set, own_only);
+     if (present < 0)
+         goto fail;
+     if (present) {
