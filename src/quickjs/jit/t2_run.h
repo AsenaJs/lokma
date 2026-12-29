@@ -448,7 +448,8 @@ static void t2_empty_met(JSRuntime *rt, T2Met *met)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, what));
 }
 
-/// The call meets another function than the one that it has met most.
+/// The call meets another function than the one that is noted. One that only the note still holds stays until the next full collection: a note frees nothing, because
+/// what goes with a function could run a finalizer in the middle of an operation that says it runs no script.
 static no_inline void t2_note_other(T2Met *met, JSObject *p)
 {
     const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = met->what && met->what != &t2_no_script;

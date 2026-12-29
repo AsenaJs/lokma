@@ -57,8 +57,10 @@ typedef struct T2IC {
 #define T2_MOST_HIDES_LOST 32
 #define T2_HIDES_FORGIVEN 8
 
-/// Which function a call has met most: the bytecode of one of a script, which the place holds until the next full collection, or for any other one the address of
-/// `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note.
+/// Which function a call has met, a guess at the one that it meets most: the bytecode of one of a script, which the place holds until the next full collection, or for
+/// any other one the address of `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
+/// calls of another function since then and is kept when one of these takes the place, so that the compiler sees a call that meets several. A guess that is
+/// wrong costs an exit and no result.
 typedef struct T2Met {
     void *what;
     uint32_t times, others;
