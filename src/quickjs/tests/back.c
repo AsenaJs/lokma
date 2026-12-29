@@ -16,6 +16,7 @@ const uint64_t *lre_hash_key(void *opaque) { abort(); }
 
 #if defined(__x86_64__) && defined(__linux__)
 #include "../jit2/x64.h"
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -32,7 +33,7 @@ static void *grow(void *opaque, void *block, size_t size)
 }
 
 /// The memory that a program works on: whole numbers, numbers with a fraction, and counters of loops.
-enum { WHOLES = 32, FRACTIONS = 16, COUNTERS = 16, SLOTS = WHOLES + FRACTIONS + COUNTERS, FRAME_SLOTS = 8, DATA = 16, INPUTS = 3 };
+enum { WHOLES = 32, FRACTIONS = 16, COUNTERS = 16, SLOTS = WHOLES + FRACTIONS + COUNTERS, FRAME_SLOTS = 8, LARGE_FRAME = 40000, DATA = 16, INPUTS = 3 };
 /// The numbers beside the code. The first ones are the addresses of the functions.
 static uint64_t data[DATA];
 
@@ -59,11 +60,12 @@ static B2_CALLED no_inline double gives_fraction(uint64_t a, uint64_t b)
     TRASH();
     return (double)(int32_t)a / 8 + (double)(int32_t)b;
 }
-static B2_CALLED no_inline uint32_t gives_half(uint64_t a)
+/// Its caller takes it for a function that gives 32 bits. What stands above them belongs to nobody.
+static B2_CALLED no_inline uint64_t gives_half(uint64_t a)
 {
     uint64_t all = a * 0x9e3779b97f4a7c15u;
     TRASH();
-    return all >> 32;
+    return all ^ all >> 32;
 }
 enum { MIXES, GIVES_TWO, GIVES_FRACTION, GIVES_HALF, FUNCTIONS };
 static const int function_args[] = { 6, 2, 2, 1 };
@@ -172,9 +174,28 @@ static void make_load(Maker *m)
     keep(m, v, types[width], width != B2_MF64 && width != B2_MF32);
 }
 
+/// Two halves side by side, which a processor may read or write at once.
+static void make_pair(Maker *m)
+{
+    const bool is_frame = below(m, 3) == 0, is_float = !is_frame && below(m, 3) == 0;
+    const B2V base = is_frame ? B2_FRAME : m->memory;
+    const int at = is_frame ? -B2_KEPT_BYTES - 8 * (2 + below(m, FRAME_SLOTS - 1)) : is_float ? 8 * (WHOLES + below(m, FRACTIONS - 1)) : 8 * below(m, WHOLES - 1);
+    const int width = is_float ? B2_MF64 : B2_M64, type = is_float ? B2_F64 : B2_I64;
+    if (below(m, 2)) {
+        const B2V first = pick(m, type), second = pick(m, type);
+        b2_store(&m->b, width, base, at, first);
+        b2_store(&m->b, width, base, at + 8, second);
+    } else {
+        const B2V first = b2_load(&m->b, width, base, at), second = b2_load(&m->b, width, base, at + 8);
+        keep(m, first, type, !is_float);
+        keep(m, second, type, !is_float);
+    }
+}
+
 static void make_store(Maker *m)
 {
-    switch (below(m, 6)) {
+    switch (below(m, 8)) {
+    case 6: case 7: make_pair(m); break;
     case 0: b2_store(&m->b, B2_MF64, m->memory, 8 * (WHOLES + below(m, FRACTIONS)), pick(m, B2_F64)); break;
     case 1: b2_store(&m->b, B2_M64, m->memory, 8 * below(m, WHOLES), pick(m, B2_I64)); break;
     case 2: b2_store(&m->b, B2_M64, B2_FRAME, -B2_KEPT_BYTES - 8 * (1 + below(m, FRAME_SLOTS)), pick(m, B2_I64)); break;
@@ -429,7 +450,7 @@ static void make_program(Maker *m, uint64_t number, bool is_straight)
     m->count = m->depth = 0;
     m->left = 200;
     b2_reset(b);
-    b->frame_bytes = 8 * FRAME_SLOTS;
+    b->frame_bytes = 8 * FRAME_SLOTS + (number % 7 ? 0 : LARGE_FRAME);
     b2_begin(b, b2_new_block(b, false));
     m->memory = b2_emit(b, (B2Op){ .op = B2_PARAM, .type = B2_I64, .d = 0 });
     for (int i = 1; i < 6; i++)
@@ -685,11 +706,12 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
         log_value(running.out, plain(line->kind, b2_is_constant(line->v) ? (uint64_t)b2_value_of(b, line->v) : place < 0 ? 0 : place < B2_SPILL ? registers[place] : *(uint64_t *)(frame + b2_spill_at(b, place))));
     }
     if (exit->aux)
-        registers[RSP] = running.code + exit->behind;
+        registers[B2_GOES_ON] = running.code + exit->behind;
     return exit->aux ? (B2Pair){ 0 } : ends_at(number);
 }
 
 /// Calls the code with six arguments and marks in the registers that belong to the caller. `out` gets both results and these registers.
+enum { KEPT = 5 };
 __attribute__((naked, noinline)) static void enter(uintptr_t code, const uint64_t *args, uint64_t *out)
 {
     __asm__("pushq %rbp\n movq %rsp, %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n pushq %rdx\n"
@@ -706,11 +728,12 @@ static uint8_t *code_room;
 
 static bool put_down(B2 *b)
 {
-    b->owner = &running;
+    b->owner = NULL;
     if (!b2_compile(b))
         return false;
     CHECK(!b->is_wrong);
     const uint32_t most = b->code_count;
+    b->owner = &running;
     const bool is_written = most + sizeof(data) < CODE_ROOM && b2_write_for(b, (uintptr_t)code_room, (uintptr_t)code_room + CODE_ROOM - sizeof(data)) && b->code_count <= most;
     CHECK(is_written);
     if (!is_written)
@@ -718,6 +741,7 @@ static bool put_down(B2 *b)
     if (mprotect(code_room, CODE_ROOM, PROT_READ | PROT_WRITE))
         abort();
     memcpy(code_room, b->code, b->code_count);
+    __builtin___clear_cache((char *)code_room, (char *)code_room + b->code_count);
     memcpy(code_room + CODE_ROOM - sizeof(data), data, sizeof(data));
     if (mprotect(code_room, CODE_ROOM, PROT_READ | PROT_EXEC))
         abort();
@@ -726,12 +750,12 @@ static bool put_down(B2 *b)
 
 static void run_code(const B2 *b, const uint64_t *args, Outcome *out)
 {
-    uint64_t left[7];
+    uint64_t left[2 + KEPT];
     running.b = b;
     running.out = out;
     running.code = (uintptr_t)code_room;
     enter(running.code, args, left);
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < KEPT; i++)
         CHECK(left[2 + i] == (uint64_t)(101 + i));
     out->first = left[0];
     out->second = left[1];
@@ -791,7 +815,7 @@ static void the_verifier_sees_a_lost_value(Maker *m)
 {
     int planted = 0;
     fflush(stderr);
-    const int err = dup(STDERR_FILENO), nowhere = memfd_create("nowhere", 0);
+    const int err = dup(STDERR_FILENO), nowhere = open("/dev/null", O_WRONLY);
     dup2(nowhere, STDERR_FILENO);
     for (uint64_t number = 0; number < 400; number++) {
         program = number;
