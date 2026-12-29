@@ -2466,6 +2466,18 @@ static no_inline void js_start_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
         js_start_drop_page(rt, page);
 }
 
+/// What the start pages hold that a block can still be made of: what was given back, and the rest of the open page.
+static size_t js_start_pages_room(JSRuntime *rt)
+{
+    JSStartPage *open = rt->start_pages.open;
+    size_t room = open ? JS_ARENA_SIZE - open->end : 0;
+
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
+        for (void *next = rt->start_pages.free[i]; next; next = *(void **)next)
+            room += arena_block_sizes[i];
+    return room;
+}
+
 static inline void arena_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
 {
     unsigned int block_idx = b->u.block_idx, block_size_idx = b->block_size_idx, used;

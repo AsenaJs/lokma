@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 94d3508f020..2ca53448349 100644
+index 94d3508f020..522fc9f3423 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -281,6 +281,11 @@ typedef struct JSMallocState {
@@ -53,7 +53,7 @@ index 94d3508f020..2ca53448349 100644
      for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
          init_list_head(&s->arena_list[i]);
          init_list_head(&s->free_arena_list[i]);
-@@ -2373,11 +2396,86 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
+@@ -2373,11 +2396,98 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
      return arena_malloc_large(rt, size);
  }
  
@@ -127,6 +127,18 @@ index 94d3508f020..2ca53448349 100644
 +        js_start_drop_page(rt, page);
 +}
 +
++/// What the start pages hold that a block can still be made of: what was given back, and the rest of the open page.
++static size_t js_start_pages_room(JSRuntime *rt)
++{
++    JSStartPage *open = rt->start_pages.open;
++    size_t room = open ? JS_ARENA_SIZE - open->end : 0;
++
++    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
++        for (void *next = rt->start_pages.free[i]; next; next = *(void **)next)
++            room += arena_block_sizes[i];
++    return room;
++}
++
  static inline void arena_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
  {
      unsigned int block_idx = b->u.block_idx, block_size_idx = b->block_size_idx, used;
@@ -141,7 +153,7 @@ index 94d3508f020..2ca53448349 100644
      assert(!(ar->free_bits[block_idx / 64] >> block_idx % 64 & 1));
      ar->free_bits[block_idx / 64] |= (uint64_t)1 << block_idx % 64;
      used = ar->n_used_blocks--;
-@@ -2460,6 +2558,13 @@ static void js_arena_free_all(JSRuntime *rt)
+@@ -2460,6 +2570,13 @@ static void js_arena_free_all(JSRuntime *rt)
      int i;
  
      memset(s->cache, 0, sizeof(s->cache));
@@ -155,7 +167,7 @@ index 94d3508f020..2ca53448349 100644
      for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
          list_for_each_safe(el, el1, &s->arena_list[i]) {
              JSArena *ar = list_entry(el, JSArena, link);
-@@ -2535,7 +2640,8 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
+@@ -2535,7 +2652,8 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
  
  #define JS_ARENA_BATCH 16
  
@@ -165,7 +177,7 @@ index 94d3508f020..2ca53448349 100644
  static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
  {
      JSMallocState *s = &rt->malloc_state;
-@@ -2550,6 +2656,12 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
+@@ -2550,6 +2668,12 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
      assert(!cache->head && cache->count == 0);
      if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
          return NULL;
@@ -178,7 +190,7 @@ index 94d3508f020..2ca53448349 100644
      ar = arena_with_room(rt, block_size_idx);
      if (unlikely(!ar))
          return NULL;
-@@ -7104,9 +7216,16 @@ static inline JSProperty *js_props_inside(JSObject *p)
+@@ -7104,9 +7228,16 @@ static inline JSProperty *js_props_inside(JSObject *p)
      return props;
  }
  
@@ -196,7 +208,7 @@ index 94d3508f020..2ca53448349 100644
  }
  
  /* The shape is cloned. The new shape is not inserted in the shape
-@@ -7628,7 +7747,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
+@@ -7628,7 +7759,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
                      pr = add_property(ctx, p, JS_ATOM_length,
                                        JS_PROP_WRITABLE | JS_PROP_LENGTH);
                      if (unlikely(!pr)) {

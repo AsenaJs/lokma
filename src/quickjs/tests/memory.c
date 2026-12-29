@@ -244,6 +244,25 @@ static void start_pages_that_are_empty_go_back(void)
     JS_FreeRuntime(other);
 }
 
+static void the_room_of_start_pages_counts_the_open_one(void)
+{
+    JSRuntime *other = JS_NewRuntime();
+    static void *blocks[200];
+    int count = 0;
+    JSStartPage *page = other->start_pages.open;
+    while (other->start_pages.open == page)
+        blocks[count++] = js_malloc_rt(other, 200);
+    size_t whole = other->malloc_state.malloc_size + js_start_pages_room(other);
+    for (int i = 0; i < 3; i++)
+        blocks[count++] = js_malloc_rt(other, 40);
+    CHECK(other->malloc_state.malloc_size + js_start_pages_room(other) == whole);
+    while (count)
+        js_free_rt(other, blocks[--count]);
+    js_flush_block_caches(other);
+    CHECK(start_pages_are_right(other));
+    JS_FreeRuntime(other);
+}
+
 static void an_empty_list_takes_a_batch(void)
 {
     static const size_t sizes[] = { 8, 16, 48, 72, 104, 248, 504 };
@@ -341,6 +360,7 @@ RUN_TESTS(
     { "a list has an end, in bytes and in blocks", a_list_has_an_end },
     { "a runtime starts in pages for all sizes", a_runtime_starts_in_pages_for_all_sizes },
     { "start pages that are empty go back", start_pages_that_are_empty_go_back },
+    { "the room of start pages counts the open one", the_room_of_start_pages_counts_the_open_one },
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },
