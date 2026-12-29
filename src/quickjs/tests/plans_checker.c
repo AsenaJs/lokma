@@ -75,7 +75,7 @@ static CHECKER_QUIET JSValue *slots_of(const Question *q, const JSValue *argv)
 static CHECKER_QUIET void read_text(JSValueConst v)
 {
     if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING)
-        checker_note((uintptr_t)(JS_VALUE_GET_STRING(v) + 1), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
+        checker_note((uintptr_t)strv(JS_VALUE_GET_STRING(v)), (size_t)JS_VALUE_GET_STRING(v)->len << JS_VALUE_GET_STRING(v)->is_wide_char, false, NULL);
 }
 
 /// Goes through a plan as a call does. Nothing is born in it, so letting its answer go changes nothing.
