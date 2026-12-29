@@ -19,6 +19,7 @@ use crate::resolver_jsc::path_without_query;
 use crate::uuid::UUID;
 use crate::virtual_machine::{ResolveMode, VirtualMachine, runtime_hooks};
 use crate::web_worker::Unresolved;
+use crate::zig_stack_trace::{SOURCE_LINES_COUNT, ZigStackTrace};
 use crate::{JSGlobalObject, JSValue, ResolveMessage};
 
 /// Specifiers that name a module by themselves. The loader reads them, or says what is wrong with them.
@@ -199,6 +200,33 @@ pub(crate) fn text_of(vm: &VirtualMachine, path: &bun_core::String) -> Utf8Bytes
     match graph.and_then(|graph| graph.find(path.slice())) {
         Some(file) => file.to_wtf_string().into_utf8(),
         None => Utf8Bytes::EMPTY,
+    }
+}
+
+/// The engine has no text of a module that is in the executable, so the lines that a printed error shows above itself
+/// are read from there. Frames that a source map in the executable answers for do not come here.
+pub(crate) fn show_lines_of_module<'a>(
+    vm: &VirtualMachine,
+    stack: &mut ZigStackTrace<'a>,
+    top: usize,
+    source_code: &'a mut Utf8Bytes<'static>,
+) {
+    let Some(frame) = stack.frames().get(top) else {
+        return;
+    };
+    let line = frame.position.line.zero_based();
+    if stack.source_lines_numbers[0] != -1
+        || line < 0
+        || !is_bun_standalone_file_path(frame.source_url.to_utf8().slice())
+    {
+        return;
+    }
+    *source_code = text_of(vm, &frame.source_url);
+    let code: &'a [u8] = source_code.slice();
+    if let Some(lines) =
+        bun_core::strings::get_lines_in_text::<SOURCE_LINES_COUNT>(code, line as u32)
+    {
+        stack.set_source_lines(&lines, line);
     }
 }
 

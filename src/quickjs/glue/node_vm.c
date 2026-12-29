@@ -1099,16 +1099,24 @@ static bool node_vm_reserve(JSParseState *parser, JSFunctionDef *function)
     return cpool_add(parser, JS_NULL) >= 0;
 }
 
+/// Whether a line of the source ends at `at`: the end of the text, CR, LF, U+2028 or U+2029.
+static bool node_vm_line_ends(const char *text, size_t length, size_t at)
+{
+    if (at == length || text[at] == '\n' || text[at] == '\r')
+        return true;
+    return length - at >= 3 && !memcmp(text + at, "\xe2\x80", 2) && (text[at + 2] == '\xa8' || text[at + 2] == '\xa9');
+}
+
 /// The value that starts at `start`, if only blanks follow it in its line.
 static LkStringView node_vm_directive_value(const char *text, size_t length, size_t start)
 {
     size_t end = start;
-    while (end < length && !strchr(" \t\r\n\"'`", text[end]))
+    while (end < length && !strchr(" \t\r\n\"'`", text[end]) && !node_vm_line_ends(text, length, end))
         end++;
     size_t rest = end;
-    while (rest < length && (text[rest] == ' ' || text[rest] == '\t' || text[rest] == '\r'))
+    while (rest < length && (text[rest] == ' ' || text[rest] == '\t'))
         rest++;
-    if (end > start && (rest == length || text[rest] == '\n'))
+    if (end > start && node_vm_line_ends(text, length, rest))
         return (LkStringView){ text + start, end - start, false };
     return (LkStringView){ NULL, 0, false };
 }

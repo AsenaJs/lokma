@@ -351,11 +351,19 @@ static inline JSValue lk_dup(LkValue v)
     return JS_DupValueRT(NULL, lk_decode(v));
 }
 
-/// How a file is compiled: the flags that `JS_Eval` gets besides its type. The text of an executable reaches the engine as the
-/// bundler printed it, with no source map in between, so its positions are the ones the stock Bun shows for compiled text.
-static inline int lk_eval_flags_of_file(const char *name)
+/// How a file is compiled: the flags that `JS_Eval` gets besides its type. The text of an executable, and that of a file
+/// that begins with `// @bun`, reaches the engine as the bundler printed it, with no transpiler and no source map in between,
+/// so its positions are the ones the stock Bun shows for compiled text.
+static inline int lk_eval_flags_of_file(const char *name, const char *text, size_t length)
 {
-    return strncmp(name, "/$bunfs/", 8) ? 0 : JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END;
+    if (!strncmp(name, "/$bunfs/", 8))
+        return JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END;
+    if (length > 1 && text[0] == '#' && text[1] == '!') {
+        const char *end = memchr(text, '\n', length);
+        length -= end ? (size_t)(end + 1 - text) : length;
+        text = end ? end + 1 : text;
+    }
+    return length >= 7 && !memcmp(text, "// @bun", 7) ? JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END : 0;
 }
 
 static inline LkValue lk_bool(bool value)

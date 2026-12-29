@@ -6050,6 +6050,7 @@ impl VirtualMachine {
             }
         } else if shows_first_frame {
             exception.collect_source_lines(error_instance, global);
+            crate::embedded_modules::show_lines_of_module(self, &mut exception.stack, top, source_code);
         }
 
         let frames = exception.stack.frames_mut();
