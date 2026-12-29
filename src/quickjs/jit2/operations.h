@@ -1177,6 +1177,48 @@ static void j2_add_property(J2 *j, B2V object, JSShape *shape, JSShape *next, in
     fact->atom = JS_ATOM_NULL;
 }
 
+/// What the first JIT asks in machine code before it calls C for a write: whether the object has the layout that the place knows at this moment, and then the value
+/// goes to its property, or the object takes the step to the new name if it has room. Nothing leaves here, so a place whose layouts change now and then stays
+/// quick. The code goes on where none of this holds. `sets` gets what the two ways that are done give to `next`.
+static void j2_write_by_place(J2 *j, const J2Val *object, const J2Val *v, uint32_t *sets, uint32_t next)
+{
+    B2 *b = &j->b;
+    const int32_t count_at = (int)offsetof(JSMallocBlockHeader, ref_count) - (int)offsetof(JSMallocBlockHeader, user_data);
+    const uint32_t known = b2_new_block(b, false), plain = b2_new_block(b, false), steps = b2_new_block(b, false), fits = b2_new_block(b, false), adds = b2_new_block(b, false), other = b2_new_block(b, false);
+    const B2V way = b2_address(b, &j2_ic(j)->way), p = j2_bits_of(j, object);
+    if (object->tag == J2_ANYTHING) {
+        const uint32_t asks = b2_new_block(b, false);
+        b2_branch(b, B2_I64, B2_EQ, object->kind, b2_constant(b, JS_TAG_OBJECT), asks, other);
+        b2_begin(b, asks);
+    }
+    const B2V shape = b2_load(b, B2_M64, p, offsetof(JSObject, shape));
+    b2_branch(b, B2_I64, B2_EQ, shape, b2_load(b, B2_M64, way, offsetof(T2Way, shape)), known, other);
+    b2_begin(b, known);
+    const B2V to = b2_load(b, B2_M64, way, offsetof(T2Way, next_shape));
+    b2_branch(b, B2_I64, B2_EQ, to, b2_constant(b, 0), plain, steps);
+    b2_begin(b, plain);
+    const B2V at = b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, p, offsetof(JSObject, prop)), b2_one(b, B2_ZEXT, B2_I64, b2_load(b, B2_M32, way, offsetof(T2Way, offset))));
+    J2Val old = { .tag = J2_ANYTHING, .own = J2_OWNED, .home = J2_HERE, .base = at };
+    j2_bring_value(j, &old, 0);
+    j2_write(j, at, 0, v);
+    j2_drop(j, &old);
+    sets[0] = j2_set_later(j, b2_constant(b, 0));
+    b2_jump(b, next);
+    b2_begin(b, steps);
+    b2_branch(b, B2_I32, B2_EQ, b2_two(b, B2_AND, B2_I32, b2_load(b, B2_M16, p, T2_FLAGS_AT), b2_constant(b, T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE)), b2_constant(b, T2_IS_EXTENSIBLE), fits, other);
+    b2_begin(b, fits);
+    b2_branch(b, B2_I32, B2_EQ, b2_load(b, B2_M32, to, offsetof(JSShape, prop_size)), b2_load(b, B2_M32, shape, offsetof(JSShape, prop_size)), adds, other);
+    b2_begin(b, adds);
+    const B2V behind = b2_two(b, B2_SHL, B2_I64, b2_one(b, B2_ZEXT, B2_I64, b2_load(b, B2_M32, to, offsetof(JSShape, prop_count))), b2_constant(b, 4));
+    j2_write(j, b2_two(b, B2_ADD, B2_I64, b2_load(b, B2_M64, p, offsetof(JSObject, prop)), behind), -(int)sizeof(JSProperty), v);
+    b2_emit(b, (B2Op){ .op = B2_ADDM, .a = to, .c = b2_constant(b, 1), .d = count_at });
+    b2_store(b, B2_M64, p, offsetof(JSObject, shape), to);
+    b2_emit(b, (B2Op){ .op = B2_ADDM, .a = shape, .c = b2_constant(b, -1), .d = count_at });
+    sets[1] = j2_set_later(j, b2_constant(b, 0));
+    b2_jump(b, next);
+    b2_begin(b, other);
+}
+
 /// A write to any value, with all that the first JIT would do for it. A method that is bound late stands in the object already, and what comes here is only the
 /// mark that says so.
 static void j2_write_all(J2 *j, bool defines)
@@ -1190,23 +1232,31 @@ static void j2_write_all(J2 *j, bool defines)
     const J2Val object = *j2_bring(j, a), v = *j2_bring(j, value);
     const B2V args[] = { j2_ctx(j), j2_bits_of(j, &object), j2_tag_of(j, &object), b2_constant(b, (int64_t)(uintptr_t)j2_ic(j) + defines), j2_bits_of(j, &v), j2_tag_of(j, &v) };
     const bool may_be_done = v.tag == J2_ANYTHING && v.seen & J2_KIND(JS_TAG_UNINITIALIZED);
-    uint32_t writes = 0, next = 0, sets[2];
+    uint32_t writes = 0, next = 0, was_there = 0, sets[4];
+    int count = 0;
     if (may_be_done) {
         const uint32_t there = b2_new_block(b, false);
         writes = b2_new_block(b, false), next = b2_new_block(b, false);
         b2_branch(b, B2_I64, B2_EQ, args[5], b2_constant(b, JS_TAG_UNINITIALIZED), there, writes);
         b2_begin(b, there);
-        sets[0] = j2_set_later(j, b2_constant(b, 0));
+        was_there = j2_set_later(j, b2_constant(b, 0));
         b2_jump(b, next);
         b2_begin(b, writes);
     }
+    if (j2_ic(j)->key && !j2_ic(j)->back && (object.tag == J2_ANYTHING || object.tag == JS_TAG_OBJECT)) {
+        next = next ? next : b2_new_block(b, false);
+        j2_write_by_place(j, &object, &v, sets, next);
+        count = 2;
+    }
     j2_ask_frame(j);
     B2V done = b2_call(b, B2_I32, b2_address(b, j2_set_all), 6, args, false);
-    if (may_be_done) {
-        sets[1] = j2_set_later(j, done);
+    if (may_be_done || count) {
+        sets[count++] = j2_set_later(j, done);
+        if (may_be_done)
+            sets[count++] = was_there;
         b2_jump(b, next);
         b2_begin(b, next);
-        done = j2_phi(j, B2_I32, 2, sets);
+        done = j2_phi(j, B2_I32, count, sets);
     }
     j->v[value] = (J2Val){ .is_gone = true };
     j2_effect(j);

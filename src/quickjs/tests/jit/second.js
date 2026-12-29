@@ -218,4 +218,38 @@ const warm = 30;
   for (let i = 0; i < 10 * warm; i++) check("the last holder", held([new Text(i), new Piece(i), new Late(i)], asks), `true:${i}:true false:${i}:true false:${i}:true `);
 }
 
+/** A place that has left too often does not trust its layout any more, but asks its memory first. A constructor whose objects are born with one room and then with another, names that lead to a new layout, objects that take nothing new, prototypes, values that die when they are written over. */
+{
+  class Small { constructor(n) { this.a = n; this.b = n + 1; this.c = "c" + n; } }
+  class Large extends Small { constructor(n, more) { super(n); this.d = { n }; if (more) for (let i = 0; i < more; i++) this["m" + i] = i; this.e = this.d; this.d = null; } }
+  const say = o => o.a + "," + o.b + "," + o.c + "," + o.d + "," + (o.e && o.e.n) + "," + Object.keys(o).length;
+  for (let i = 0; i < 9000; i++) {
+    const more = i % 700 < 80 ? i % 13 : 0, o = new Large(i, more);
+    if (say(o) !== `${i},${i + 1},c${i},null,${i},${5 + more}`) { check("a constructor and its rooms " + i, say(o), `${i},${i + 1},c${i},null,${i},${5 + more}`); break; }
+  }
+  const put = (o, v) => { "use strict"; o.first = v; o.second = v; o.first = null; return o; };
+  const kinds = [() => ({}), () => ({ x: 1 }), () => ({ x: 1, y: 2, z: 3, w: 4, v: 5 }), () => new Small(1), () => ({ second: { old: 1 } }), () => [], () => Object.create(null)];
+  for (let i = 0; i < 60 * warm; i++) {
+    const value = { i }, o = put(kinds[i % 50 < 40 ? 0 : i % kinds.length](), value);
+    check("names in a new object", o.first === null && o.second === value && value.i === i, true);
+  }
+  const refused = o => { try { put(o, 1); return "taken"; } catch (e) { return e.name; } };
+  const shut = Object.preventExtensions({}), below = Object.create(shut), cold = Object.freeze({ first: 1, second: 2 });
+  for (let i = 0; i < 3 * warm; i++) {
+    check("an object that takes nothing new", refused(shut), "TypeError"); check("a frozen object", refused(cold), "TypeError");
+    check("a number", refused(5), "TypeError"); check("nothing", refused(undefined), "TypeError"); check("an empty object", refused({}), "taken");
+  }
+  check("an object above one that takes nothing", refused(below), "taken");
+  const above = {}, child = Object.create(above); child.x = 1;
+  const read = o => o.second;
+  for (let i = 0; i < 2 * warm; i++) check("a name before the prototype has it", read(child), undefined);
+  put(above, "from above");
+  check("a name that the prototype got from such a place", read(child), "from above");
+  let set = 0;
+  Object.defineProperty(Object.prototype, "first", { set(v) { set++; }, configurable: true });
+  const late = put({}, 7);
+  delete Object.prototype.first;
+  check("a setter that a prototype got", set + ":" + Object.keys(late).join() + ":" + late.second, "2:second:7");
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");
