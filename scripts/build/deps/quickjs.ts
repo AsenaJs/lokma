@@ -63,6 +63,15 @@ function definesOf(cfg: Config): Record<string, string | number | true> {
   };
 }
 
+/**
+ * This branch is built for one run of the test suite: plans of rehearsed calls are on, and the checker (`src/quickjs/plans/checked.h`) ends a process that has forgotten a question.
+ * Every block is one of the system's allocator, so that the checker knows whose memory it sees, and no function stands inside of another one, so that it knows who reads.
+ */
+const checked = {
+  defines: { LOKMA_PLANS: true, LOKMA_CHECKED: true, P_IS_ON: 1, JS_ARENA_LARGE_BLOCKS_ONLY: 1 } as const,
+  cflags: ["-fno-inline", "-fsanitize-coverage=func,trace-pc-guard,pc-table,trace-loads,trace-stores"],
+};
+
 export const quickjs: Dependency = {
   name: "quickjs",
   enabled: cfg => cfg.engine === "quickjs",
@@ -79,8 +88,8 @@ export const quickjs: Dependency = {
     ],
     includes: [".", cfg.codegenDir],
     headers: { "units.h": includesOfUnits(cfg) },
-    defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
-    cflags: ["-funsigned-char", "-w", "-mno-implicit-float"],
+    defines: { ...definesOf(cfg), ...checked.defines, ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
+    cflags: ["-funsigned-char", "-w", "-mno-implicit-float", ...checked.cflags],
     steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
 

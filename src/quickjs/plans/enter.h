@@ -10,8 +10,13 @@
 #endif
 static int p_setting = P_IS_ON;
 /// A function is rehearsed after so many calls, and again after as many calls without an answer, until it has had P_MOST_TRIES rehearsals.
+#ifdef LOKMA_CHECKED
+static uint32_t p_calls_before = 2;
+static uint32_t p_probation = 16;
+#else
 static uint32_t p_calls_before = 60;
 static uint32_t p_probation = 4;
+#endif
 enum { P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8, P_EACH = 4096 };
 
 #ifdef P_COUNTS
@@ -78,6 +83,9 @@ static P_SMALL JSValue p_run_beside(JSContext *ctx, JSPlans *plans, JSValue func
     P_COUNT_ONE(compared);
     if (!p_is_alike(ctx, answer, real)) {
         P_COUNT_ONE(differ);
+#ifdef LOKMA_CHECKED
+        checked_ends(ctx, b, "a plan says something else than its function");
+#endif
         p_give_up(rt, plans);
     }
     JS_FreeValue(ctx, answer);
@@ -172,6 +180,10 @@ static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueCon
 /// Whether a call has to ask p_answer().
 static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b)
 {
+#ifdef LOKMA_CHECKED
+    if (checked_phase != CHECKED_REST)
+        return false;
+#endif
     if (likely(b->plans != NULL))
         return !b->plans->is_given_up;
     if (p_setting && ++b->plan_calls == p_calls_before) {
