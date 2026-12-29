@@ -1568,7 +1568,7 @@ static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
         break;
     }
     bool succeeded = !JS_IsException(object);
-    JSValue key = succeeded && module_state(ctx)->has_mock_modules ? JS_AtomToString(ctx, entry->key) : JS_UNDEFINED;
+    JSValue key = succeeded ? JS_AtomToString(ctx, entry->key) : JS_UNDEFINED;
     for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
         JSAtom name = definition->export_entries[i].export_name;
         if (name == JS_ATOM_default || (JS_IsString(key) && lk_module_mock_holds(ctx, key, definition, name)))
@@ -2952,9 +2952,22 @@ void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
     module_entry_arrive(file->ctx, module_state(file->ctx), entry);
 }
 
+static bool module_is_ascii(const void *characters, size_t length)
+{
+    const uint8_t *bytes = characters;
+    size_t i = 0;
+    while (i < length && !(bytes[i] & 0x80))
+        i++;
+    return i == length;
+}
+
 static JSValue module_parse_json(JSContext *ctx, const BunString *source)
 {
     JSValue text = lk_from_bun(ctx, source);
+    LkStringView view;
+    if (!JS_IsException(text) && lk_view(ctx, text, &view) && !view.is_16_bit
+        && !module_is_ascii(view.characters, view.length))
+        text = lk_widen(ctx, text);
     JSValue value = JS_IsException(text) ? JS_EXCEPTION : json_parse(ctx, text);
     JS_FreeValue(ctx, text);
     return value;
