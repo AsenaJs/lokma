@@ -464,7 +464,7 @@ static J2Code *j2_install(J2 *j)
         return NULL;
     }
     *code = (J2Code){ .base = j->code, .block = block, .entry = (J2Entry *)(uintptr_t)at, .exits = exits, .round = j->round, .is_framed = j->is_framed, .frame_at = j->frame_at,
-        .spill_at = b2_spill_at(b, B2_SPILL), .place_count = j->place_count, .code_size = b->code_count };
+        .spill_at = b2_spill_at(b, B2_SPILL), .place_count = j->place_count, .code_size = b->code_count, .stack_bytes = b2_stack_bytes(b) + J2_BELOW };
     code->constants = (int64_t *)(code + 1);
     code->lines = (J2Line *)(code->constants + b->constant_count);
     if (b->constant_count)

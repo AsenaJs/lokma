@@ -107,6 +107,8 @@ typedef struct J2Code {
     bool is_dead;
     int32_t frame_at;
     int32_t spill_at;
+    /// So much of the stack has to be free when the code begins.
+    uint32_t stack_bytes;
 #ifdef J2_ASKS
     /// An address in the code whose block has been freed.
     uintptr_t dead_address;
@@ -138,10 +140,25 @@ enum { J2_NAMES = 64 };
 /// What `j2_add` is told: which of its texts go over to it, and that the first one is a variable that gets the sum.
 enum { J2_OWNS_A = 1, J2_OWNS_B = 2, J2_REPLACES = 4 };
 
+/// A frame whose rest runs in the code of loops, one after the other. Whoever leaves such code and comes to a loop again puts the values back here and ends:
+/// if it went on by itself, each time would lie on the stack above the one before, and a loop that leaves often would run out of it.
+typedef struct J2Round {
+    struct J2Round *outer;
+    /// The values, the arguments first. Those are not to be freed if `borrowed`.
+    JSValue *home, *end;
+    bool borrowed;
+    /// The frame that has left the code and goes on in the first JIT or in the interpreter.
+    JSStackFrame *left;
+} J2Round;
+
+/// What code of a loop gives back if the frame goes on in the next one (J2Round). No value has this tag.
+enum { J2_AGAIN = 100 };
+
 typedef struct J2Runtime {
     /// The frame that goes on in the code of a loop, and that code.
     JSStackFrame *round_frame;
     J2Code *round_code;
+    J2Round *in_round;
     /// Code that nobody calls any more. Some of it may still be running.
     struct list_head dead;
     size_t bytes;
@@ -914,6 +931,8 @@ B2_CALLED B2Pair b2_take_exit(uint64_t *registers, void *owner, uint32_t number,
     }
     if (!code->is_framed)
         j2_link(code, sf);
+    if (code->round)
+        rt->j2->in_round->left = sf;
     for (const J2Line *line = &code->lines[exit->first], *end = line + exit->count; line < end; line++) {
         JSValue *to = &fp[line->slot];
         bool counts = line->what & J2_COUNTS;
@@ -1119,7 +1138,7 @@ static void j2_judge(T2Code *code)
 /// The host was asked in a loop of the first JIT and lets it go on. After some such times the loop itself is compiled, and the frame goes over to it.
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
-    enum { POLLS_BEFORE = 2, MOST_ROUNDS = 8 };
+    enum { POLLS_BEFORE = 2, MOST_ROUNDS = 8, ROOM = 4096 };
     T2Code *code = sf->t2_code;
     JSRuntime *rt = ctx->rt;
     J2Past *past;
@@ -1143,6 +1162,8 @@ static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
         round->next = past->rounds;
         past->rounds = round;
     }
+    if (js_check_stack_overflow(rt, round->stack_bytes + ROOM))
+        return false;
     rt->j2->round_frame = sf;
     rt->j2->round_code = round;
     return true;
@@ -1151,22 +1172,36 @@ static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf) { return rt->j2 && rt->j2->round_frame == sf; }
 
 /// The rest of a function, from the start of a loop on. Its arguments stay in the old frame, the code takes everything else over. Then the old frame ends.
-/// If `borrowed` the arguments are those of the caller.
+/// If `borrowed` the arguments are those of the caller. A frame that has left the code of a loop itself only hands its values over (J2Round).
 static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed)
 {
     const T2Code *base = sf->t2_code;
     const JSFunctionBytecode *b = base->b;
     JSRuntime *rt = b->realm->rt;
-    JSValue *fp = sf->var_buf - b->arg_count, *end = sf->cur_sp, ret;
-    J2Entry *entry = rt->j2->round_code->entry;
+    JSValue *fp = sf->var_buf - b->arg_count, ret;
+    J2Round *outer = rt->j2->in_round, own = { .outer = outer, .home = fp, .end = sf->cur_sp, .borrowed = borrowed };
 
     rt->j2->round_frame = NULL;
     rt->current_stack_frame = sf->prev_frame;
-    ret = j2_go(entry, vc(fp), sf->t2_argc, sf->t2_this, JS_VALUE_GET_OBJ(sf->cur_func), sf->t2_caller);
-    for (JSValue *at = borrowed ? sf->var_buf : fp; at < end; at++) {
+    sf->cur_sp = NULL;
+    if (outer && outer->left == sf) {
+        assert(!borrowed);
+        for (int i = outer->borrowed ? b->arg_count : 0; i < outer->end - outer->home; i++)
+            JS_FreeValueRT(rt, outer->home[i]);
+        memcpy(outer->home, fp, (own.end - fp) * sizeof(JSValue));
+        outer->end = outer->home + (own.end - fp);
+        outer->borrowed = false;
+        return JS_MKVAL(J2_AGAIN, 0);
+    }
+    rt->j2->in_round = &own;
+    do {
+        own.left = NULL;
+        ret = j2_go(rt->j2->round_code->entry, vc(fp), sf->t2_argc, sf->t2_this, JS_VALUE_GET_OBJ(sf->cur_func), sf->t2_caller);
+    } while (T2_TAG(ret) == J2_AGAIN);
+    rt->j2->in_round = outer;
+    for (JSValue *at = own.borrowed ? fp + b->arg_count : fp; at < own.end; at++) {
         JS_FreeValueRT(rt, *at);
         *at = JS_UNDEFINED;
     }
-    sf->cur_sp = NULL;
     return ret;
 }

@@ -3,7 +3,7 @@
  *
  * Its functions are calm: every variable keeps its kind and every object its layout, so that they are compiled with short ways that trust what they have seen. Then something happens in the middle of one of them, behind a getter, a
  * setter, `valueOf`, a callback, the iterator of a loop, a trap: the variables of the caller change, layouts, prototypes, global names, lists, how lists are gone through; functions and classes die and new ones take their addresses; a
- * function of another realm is called; something throws. The calm calls go on behind it. With `host` (spikes/jit2/host) functions are also stopped from outside, and what comes after has to be right. SHOW=1 prints the program.
+ * function of another realm is called; something throws. Texts also grow by long pieces, and sums overflow in loops of thousands of turns. The calm calls go on behind it. With `host` (spikes/jit2/host) functions are also stopped from outside, and what comes after has to be right. SHOW=1 prints the program.
  */
 const [first, count] = process.argv.slice(2).map(Number), SHOW = process.env.SHOW, collect = globalThis.std?.gc ?? (() => globalThis.Bun?.gc(true)), host = globalThis.host;
 let state = 0;
@@ -54,7 +54,7 @@ function statement() {
     () => { const s = `const ${name} = [${many(1 + below(3), () => number(2)).join()}];`; scope.push({ name, kind: "l" }); return s; },
     () => { const v = of("n"); return v ? `${v} ${one(["=", "+=", "-=", "="])} ${e()};` : `total = ${e()};`; }, () => { const v = of("n"); return v ? `const set${name} = m => { ${v} = m; }; ${maybe(0.5) ? `set${name}(${e()});` : `hooks.push(set${name});`}` : `see(total);`; },
     () => `total ${one(["=", "+=", "-="])} ${e()};`, () => `${object(1)}.${one(["x", "y"])} ${one(["=", "+="])} ${e()};`, () => `shared.held = ${object(1)};`, () => `${list()}[${below(3)}] ${one(["=", "=", "+="])} ${e()};`, () => `list.push(${e()});`, () => `if (list.length > 6) list.length = 3;`,
-    () => `see(${e()});`, () => `see(${e()});`, () => `see(${object(1)}.x);`, () => `text += ${one(["'z'", "key", `${below(9)}`])}; if (text.length > 60) text = "abcd";`, () => `${object(1)}.set = ${e()};`, () => `w${below(3)}.put = ${e()};`, () => `list[keys[${below(3)}]] = ${e()};`,
+    () => `see(${e()});`, () => `see(${e()});`, () => `see(${object(1)}.x);`, () => `text += ${one(["'z'", "key", `${below(9)}`])}; if (text.length > 60) text = "abcd";`, () => `{ let ${name} = ${one(["''", "text", "LETTERS"])}; for (let i = 0; i < ${20 + below(30)}; i++) { ${name} += LETTERS.slice(i, i + ${one([below(20), 200 + below(200), 470 + below(43), 470 + below(43)])}${maybe(0.3) ? " + i" : ""}); ${maybe(0.3) ? `${name} += ${one(["i", "'z'", "key"])};` : ""} } see(${name}.length); see(sum(${name})); }`, () => `${object(1)}.set = ${e()};`, () => `w${below(3)}.put = ${e()};`, () => `list[keys[${below(3)}]] = ${e()};`,
     () => `if (${question()}) ${block()}${maybe(0.4) ? ` else ${block()}` : ""}`, () => `if (${question()}) ${block()}`,
     () => { loops++; const s = `for (let ${name} = 0; ${name} < ${2 + below(5)} && fuel-- > 0; ${name}++) ${inner(() => block(), { name, kind: "n" })}`; loops--; return s; }, () => { loops++; const s = `for (let ${name} = 0; ${name} < ${2 + below(5)} && fuel-- > 0; ${name}++) ${inner(() => block(), { name, kind: "n" })}`; loops--; return s; },
     () => { loops++; const s = `for (const ${name} of ${one(["things", "things", "asks()"])}) ${burning(() => inner(() => block(), { name, kind: "o" }))}`; loops--; return s; }, () => { loops++; const s = `for (const ${name} of [...list, 1]) ${burning(() => inner(() => block(), { name, kind: "n" }))}`; loops--; return s; },
@@ -88,6 +88,7 @@ const program = number => {
   let total, limit, text, key, p, q, t, list, things, shared, keys, w0, w1, w2, late, call, Pair, Three, Late, kept, hooks, budget = 0, fuel = 0, armed = -1, struck = 0, hot, f0, f1, f2, f3; const garbage = [], used = [];
   ${RESTORE}
   const restore = () => { Object.defineProperty(Array.prototype, Symbol.iterator, { value: keep.iterator, writable: true, configurable: true }); Array.prototype.map = keep.map; delete Array.prototype[1]; Object.prototype.hasOwnProperty = keep.has; Function.prototype.call = keep.call; keep.way.next = keep.next; delete keep.way.return; delete Object.prototype.nobody; delete globalThis.GLOBAL; globalThis.GLOBAL = 3; globalThis.globalAdd = m => m + 1; };
+  const LETTERS = Array.from({ length: 600 }, (_, i) => String.fromCharCode(33 + i * 7 % 90)).join(""), sum = v => { const l = String(v); let r = l.length; for (let i = 0; i < l.length; i += 1 + i % 7) r = (r * 31 + l.charCodeAt(i)) | 0; return r; };
   const sort = l => { const r = []; for (let i = 0; i < l.length; i++) r[i] = l[i]; return r.length; };
   const reset = () => {
     Pair = class Pair { constructor(x, y) { this.x = x; this.y = y; } add(m) { return this.x + m; } get() { return this.y; } get area() { return this.x * 2; } set set(m) { this.y = m; } };

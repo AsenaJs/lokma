@@ -25,6 +25,7 @@ static bool j2_put_behind(JSContext *ctx, JSString *p, const JSString *q, const 
 /// A copy of a text with others behind it and room for more. NULL if there is no memory, without an exception.
 static JSString *j2_with_room(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count, uint32_t room)
 {
+    assert(p->len + count <= room);
     JSString *text = js_alloc_string_rt(ctx->rt, room, false);
     if (!text)
         return NULL;
@@ -78,7 +79,7 @@ static JSValue j2_grow(JSContext *ctx, JSValue a, JSValue b)
         return JS_UNDEFINED;
     JSString *last = JS_VALUE_GET_STRING(rope->right);
     if (!j2_put_behind(ctx, last, q, (uint8_t *)digits, count)) {
-        if (last->len > JS_STRING_ROPE_SHORT_LEN || last->is_wide_char || (q && q->is_wide_char))
+        if (last->len > JS_STRING_ROPE_SHORT_LEN || last->len + count > J2_PART || last->is_wide_char || (q && q->is_wide_char))
             return JS_UNDEFINED;
         JSString *text = j2_with_room(ctx, last, q, (uint8_t *)digits, count, J2_PART);
         if (!text)

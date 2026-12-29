@@ -73,4 +73,53 @@ const warm = 30;
   for (let i = 0; i < 40; i++) { const o = i % 3 ? { v: i } : i % 2 ? { w: 1, v: i } : { v: String(i), z: 1 }; check("code under a frame " + i, deep(i % 4, o), (i % 4 + 1) * 3 * (i + (i % 3 === 0 && i % 2 ? 1 : 0))); }
 }
 
+/** A rope that grows in its variable by pieces, whose last part has room for some of them only. The functions have no parameters: else the first JIT remembers their answers and nobody compiles them. */
+{
+  const source = Array.from({ length: 1100 }, (_, i) => String.fromCharCode(33 + i * 7 % 90)).join("");
+  let size = 0, step = 1, count = 0, first = "";
+  const grow = () => { let s = ""; for (let i = 0; i < count; i++) s += source.slice(i, i + size + i % step); return s; };
+  const apart = () => { let s = source.repeat(9) + first; for (let i = 0; i < 9; i++) s += source.slice(i, i + size); return s; };
+  const list = n => Array.from({ length: n }, (_, i) => source.slice(i, i + size + i % step)).join("");
+  for (let turn = 0; turn < 3; turn++) for (size of [1, 60, 255, 256, 300, 479, 480, 481, 490, 495, 496, 497, 500, 511, 512, 513]) {
+    count = Math.ceil(12000 / size) + 40;
+    for (step of [1, 2, 33]) check(`pieces of ${size} and ${step}`, grow() === list(count), true);
+    step = 1;
+    for (const length of [480, 496, 512]) { first = source.slice(0, length); check(`${length} and pieces of ${size}`, apart() === source.repeat(9) + first + list(9), true); }
+  }
+}
+
+/** A loop that leaves its code hundreds of times and comes back to it: each time takes the place of the one before, and the stack stays as deep as it was. */
+{
+  let sum = 0;
+  for (let turn = 0; turn < 12; turn++) {
+    const hot = new Function(`const see = v => v + 1;
+      return n => { let r = 1, q = 1, w = 1, x = 1, y = 1; see(n); for (let i = 0; i < n; i++) {
+        r = (r * 31 + i) | 0; if (i > 300) q = (q * 31 + i) | 0; if (i > 900) w = (w * 31 + i) | 0; if (i > 1900) x = (x * 31 + i) | 0; if (i > 3300) y = (y * 31 + i) | 0; } return see(r ^ q ^ w ^ x ^ y); };`)();
+    try { for (let i = 0; i < turn; i++) sum = (sum * 31 + hot(i % 3)) | 0; for (let i = 0; i < 3; i++) sum = (sum + hot(6000 + i)) | 0; } catch (e) { check("a loop that leaves " + turn, e.name, "no error"); }
+  }
+  check("a loop that leaves", sum, -517835744);
+}
+
+/** What such a loop holds goes from one time to the next and is let go of once: arguments that only the frame holds, new ones in their place, variables, a list that is gone through. */
+{
+  const refs = [], keep = o => { refs.push(new WeakRef(o)); return o; };
+  const make = kind => new Function("keep", `const see = v => v, body = (i, r) => (r * 31 + i) | 0;
+    return (n, o, t) => { let r = 1, q = 1, w = 1, x = 1, last = keep({ at: 0 }); see(n); for (const step of [keep([1]), keep([2])]) for (let i = 0; i < n; i++) {
+      r = (r * 31 + i + o.x + t.length + step[0]) | 0; if (i > 300) q = (q * 31 + i) | 0; if (i > 900) w = (w * 31 + i) | 0; if (i > 1900) x = (x * 31 + i) | 0;
+      if (i % 97 === 5) { last = keep({ at: last.at + 1 }); ${kind ? "o = keep({ x: o.x + 1 }); t = t + 'a';" : ""} } } return see((r ^ q ^ w ^ x) + last.at + o.x + t.length) | 0; };`)(keep);
+  let sum = 0;
+  for (let turn = 0; turn < 14; turn++) { const hot = make(turn & 1); for (let i = 0; i < turn; i++) sum = (sum * 31 + hot(i % 3, keep({ x: i }), "b" + i)) | 0; for (let i = 0; i < 2; i++) sum = (sum * 31 + hot(3000 + i, keep({ x: i }), "c" + i)) | 0; }
+  check("what a loop that leaves has seen", sum, 742831652);
+  if (globalThis.std) { std.gc(); check("what it holds in the end", refs.filter(r => r.deref()).length, 0); }
+}
+
+/** Near the end of the stack the code of a loop is not begun: its question for room would throw past the handlers of its own function. */
+{
+  let open = 0;
+  const loop = n => { let r = 0; try { open++; for (let i = 0; i < n; i++) r = (r * 3 + i) | 0; } catch (e) { return "caught"; } finally { open--; } return r; };
+  const down = n => { let r; try { r = down(n); } catch (e) { return loop(n); } return r; };
+  for (let k = 0; k < 6; k++) loop(30);
+  for (let k = 0; k < 20; k++) { try { down(40000); } catch {} check("handlers near the end of the stack", open, 0); open = 0; }
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");
