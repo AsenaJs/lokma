@@ -192,7 +192,7 @@ static void t2_ask_again(JSRuntime *rt)
 
 /// A function has run often enough to be worth a thought: whether it gets a second listing (t2_inline.h). Before that some of its runs are watched.
 /// Then its runs are not counted any more: a call begins behind the operation that counts, or in the code of the second listing. Whoever is in the
-/// code already goes on in it.
+/// code already goes on in it. While modules are linked the async function of one is called like any other: then its frame belongs to no JSAsyncFunctionState.
 static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
 {
     T2Code *code = sf->t2_code;
@@ -205,7 +205,7 @@ static no_inline __attribute__((cold)) void t2_judge(JSStackFrame *sf)
         code->runs_left = t2_runs_apart;
         if (t2_begin_watched_run(code, sf, (uintptr_t)__builtin_frame_address(0))) {
             code->watched++;
-            if (code->b->func_kind == JS_FUNC_ASYNC) {
+            if (code->b->func_kind == JS_FUNC_ASYNC && sf->cur_gc_obj) {
                 container_of(sf, JSAsyncFunctionState, frame)->t2_near = T2_WATCHED_FRAME;
                 if (code->watched >= t2_runs_watched)
                     code->runs_left = t2_runs_waited;
