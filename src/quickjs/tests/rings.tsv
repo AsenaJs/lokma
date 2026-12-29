@@ -1,19 +1,19 @@
-# caller	callee	why no script can choose how deep this goes
-js_free_value_slow	js_free_first	the same
-js_free_value_slow	free_zero_refcount	the same
+# caller	callee	why no script can choose how deep this goes	what the tool asks for, see rings.ts
+js_free_value_slow	js_free_first	the same	js_free_value_slow.gc_phase
+js_free_value_slow	free_zero_refcount	the same	js_free_value_slow.gc_phase
 js_free_value_slow	JS_FreeValueRT	the two halves of a rope, which is at most JS_STRING_ROPE_MAX_DEPTH high
 js_free_value_slow	js_async_function_free0	the data of an async call is held by its resolving functions, which are objects and go on the list
 js_release_coro	js_async_function_free	a variable of a frame holds the call of that frame and no other
 js_free_string0	js_free_string	a slice has a parent that is no slice
 Bun__WTFStringImpl__destroy	lk_impl_deref	the base of a substring is no substring
-lk_settle	lk_instance_destroy	only the outermost, a flag of the runtime says which that is
-reset_weak_ref	js_free_dead_weak_values	only the outermost, a flag of the runtime says which that is
-build_backtrace	JS_Call	not while a backtrace is being built, a flag of the runtime says so
-js_make_error_len	build_backtrace	the same
+lk_settle	lk_instance_destroy	only the outermost, a flag of the runtime says which that is	lk_settle.settling
+reset_weak_ref	js_free_dead_weak_values	only the outermost, a flag of the runtime says which that is	reset_weak_ref.frees_dead_weak_values
+build_backtrace	JS_Call	not while a backtrace is being built, a flag of the runtime says so	build_backtrace.in_build_stack_trace
+js_make_error_len	build_backtrace	the same	build_backtrace.in_build_stack_trace
 js_make_error_len	JS_DefinePropertyValue	on the error it has just made
 js_make_error_len	JS_NewStringLen	a message of less than 256 bytes
 JS_ThrowStringTooLong	JS_ThrowRangeError	a constant message
-JS_ThrowOutOfMemory	JS_ThrowRangeError	not while out of memory is being thrown, a flag of the runtime says so
+JS_ThrowOutOfMemory	JS_ThrowRangeError	not while out of memory is being thrown, a flag of the runtime says so	JS_ThrowOutOfMemory.in_out_of_memory
 add_shape_property	JS_ThrowRangeError	only for an object with more properties than a layout holds, which an error is not
 JS_DefineProperty	JS_AutoInitProperty	a property is made once, by a function that defines on new objects
 JS_DefineProperty	JS_ThrowTypeErrorOrFalse	on the new error, which refuses nothing that is defined on it
@@ -30,7 +30,7 @@ napi_wrap_of	JS_ToFloat64	only a number, which is not converted
 napi_env_queue	napi_env_run_one_queued	kept for a later turn of the event loop
 napi_drain_one_ref_finalizer	napi_drain_one_ref_finalizer	the same
 promise_was_handled	js_map_has	the map it has just made itself, which is no wrong receiver
-uses_let_go	uses_open	only the outermost opens: a frame to open is put on a list
+uses_let_go	uses_open	only the outermost opens: a frame to open is put on a list	uses_open.opens_frames
 napi_env_call_finalizer	napi_wrap_cleanup	a hook of the environment, not the finalizer of a reference
 lk_realm_object	vm_create_object	the objects of a realm are a fixed table
 v8_template_apply_inherited	v8_template_apply_inherited	as deep as an addon has made its templates inherit
@@ -99,3 +99,11 @@ js_parse_expr_binary	js_parse_expr_binary	a level of precedence lower each time
 js_parse_logical_and_or	js_parse_logical_and_or	a level of precedence lower each time
 language_call	language_call_imported	a reaction of importValue, which is given to `then` and which no script holds
 language_call	language_call_not_imported	the same
+module_load_advance	module_load_take_steps	only the outermost does not ask, and a count of the loads that advance says which that is	module_load_advance.advances module_load_advance()
+js_get_local_export_var_ref1	-	reached while a cycle of modules that export on what they import is linked; only this tool holds its question	js_get_local_export_var_ref1()
+module_settle_ambiguous	-	reached by a long chain of `export *` under a test that mocks; only this tool holds its question	module_settle_ambiguous()
+module_load_advance	-	reached by mocks that are loaded from each other and by modules that wake each other; only this tool holds its question	module_load_advance()
+v8_function_call	-	reached by an addon that calls a function of its own from a function; only this tool holds its question	v8_function_call()
+v8_accessor_call	-	the same for an accessor; only this tool holds its question	v8_accessor_call()
+promise_handler_call	-	a reaction of native code, which no script holds; only this tool holds its question	promise_handler_call()
+js_resolve_module	-	a loader parses or reads each module of the walk and asks there first; only this tool holds its question	js_resolve_module()

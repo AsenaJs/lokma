@@ -115,7 +115,8 @@ static void forwarder_finalizer(JSRuntime *engine, JSValueConst object)
 
 static void forwarder_mark(JSRuntime *engine, JSValueConst object, JS_MarkFunc *mark)
 {
-    JS_MarkValue(engine, forwards_to(object), mark);
+    if (JS_GetOpaque(object, forwarder))
+        JS_MarkValue(engine, forwards_to(object), mark);
 }
 
 static JSValue forwarder_get(JSContext *realm, JSValueConst object, JSAtom name, JSValueConst receiver)
@@ -169,16 +170,21 @@ static JSClassExoticMethods forwarding = {
     .prevent_extensions = forwarder_prevent,
 };
 
-static void host_objects_that_forward(void)
+static void define_the_forwarder(void)
 {
     if (!forwarder) {
         JS_NewClassID(rt, &forwarder);
         JS_NewClass(rt, forwarder, &(JSClassDef){ .class_name = "Forwarder", .finalizer = forwarder_finalizer, .gc_mark = forwarder_mark, .exotic = &forwarding });
     }
+}
+
+static void host_objects_that_forward(void)
+{
+    define_the_forwarder();
     JSValue object = JS_NewObject(ctx);
     for (int i = 0; i < CHAIN; i++) {
-        JSValue outer = JS_NewObjectClass(ctx, forwarder);
         JSValue *target = js_malloc(ctx, sizeof(JSValue));
+        JSValue outer = JS_NewObjectClass(ctx, forwarder);
         *target = object;
         JS_SetOpaque(outer, target);
         object = outer;
@@ -319,6 +325,37 @@ static void a_chain_loaded_in_pieces(void)
 /// Nothing is parsed while these are linked, so nothing that parses asks for the walks over the chain.
 static bool is_on_the_thread;
 
+typedef struct Retry {
+    const char *source;
+    bool runs;
+} Retry;
+
+static void *run_on_a_large_stack(void *opaque)
+{
+    Retry *retry = opaque;
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 192 << 20);
+    retry->runs = module_runs(retry->source);
+    return NULL;
+}
+
+/// Linking goes as deep as the chain is long, and takes kilobytes a module without optimization and with the sanitizer.
+static bool runs_with_the_stack_it_needs(const char *source)
+{
+    Retry retry = { .source = source };
+    size_t limit = rt->stack_size;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 256 << 20);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, &attributes, run_on_a_large_stack, &retry));
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, limit);
+    return retry.runs;
+}
+
 static void modules_compiled_before(void)
 {
     static int round;
@@ -334,12 +371,8 @@ static void modules_compiled_before(void)
     snprintf(source, sizeof(source), "import 'plain0?c%d';", round);
     CHECK(!module_runs(source));
     CHECK(threw("RangeError"));
-    if (!is_on_the_thread) {
-        size_t limit = rt->stack_size;
-        JS_SetMaxStackSize(rt, 6 << 20);
-        CHECK(module_runs(source));
-        JS_SetMaxStackSize(rt, limit);
-    }
+    if (!is_on_the_thread)
+        CHECK(runs_with_the_stack_it_needs(source));
     CHECK(holds("1 + 1 === 2"));
 }
 
@@ -382,11 +415,50 @@ static void what_a_script_can_nest(void)
 }
 #endif
 
+static LkValue host_that_returns(JSContext *realm, LkCallFrame *frame)
+{
+    return lk_own(realm, js_int32(1));
+}
+
+/// The host reports an error, makes a global for the first time or settles a promise where a script has just overflowed.
+/// Nothing of that may be refused by a question that keeps C from calling itself.
+static void the_host_works_where_a_script_overflowed(void)
+{
+    define_the_forwarder();
+    JSValue *target = js_malloc(ctx, sizeof(JSValue));
+    *target = JS_NewObject(ctx);
+    JSValue object = JS_NewObjectClass(ctx, forwarder);
+    JS_SetOpaque(object, target);
+    JSValue host = lk_dup(lk_own(ctx, lk_new_host_function(ctx, "host", 0, host_that_returns, false)));
+    JSValue data = JS_NewCFunctionData(ctx, call_the_first, 0, 0, 0, NULL);
+    size_t limit = rt->stack_size;
+    JS_UpdateStackTop(rt);
+    JS_SetMaxStackSize(rt, 64);
+    JSAtom name = JS_NewAtom(ctx, "x");
+    int set = JS_SetProperty(ctx, object, name, js_int32(1));
+    int has = JS_HasProperty(ctx, object, name);
+    int deleted = JS_DeleteProperty(ctx, object, name, 0);
+    JSValue read = JS_GetProperty(ctx, object, name);
+    JSValue called = JS_Call(ctx, host, JS_UNDEFINED, 0, NULL);
+    JSValue forwarded = JS_Call(ctx, data, JS_UNDEFINED, 0, NULL);
+    JS_SetMaxStackSize(rt, limit);
+    CHECK(set == 1 && has == 1 && deleted == 1);
+    CHECK(JS_IsUndefined(read) && !JS_IsException(called) && !JS_IsException(forwarded));
+    CHECK(!JS_HasException(ctx));
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeAtom(ctx, name);
+    JS_FreeValue(ctx, data);
+    JS_FreeValue(ctx, host);
+    JS_FreeValue(ctx, object);
+}
+
 static const LkTest recursions[] = {
     { "iterator helpers", iterator_helpers },
     { "function realms", function_realms },
     { "native functions that call each other", native_functions_that_call_each_other },
     { "host objects that forward", host_objects_that_forward },
+    { "the host works where a script overflowed", the_host_works_where_a_script_overflowed },
     { "symbols that hold each other", symbols_that_hold_each_other },
     { "long chains are freed", long_chains_are_freed },
     { "long chains of modules", long_chains_of_modules },

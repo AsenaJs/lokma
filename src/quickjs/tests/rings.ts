@@ -6,7 +6,10 @@
  * The C of the engine, the JIT, WebAssembly and every unit is compiled to LLVM IR. A call through a pointer may reach what
  * is stored in the same field of the same struct (or passed on to it). A call is guarded when a question on the stack lies
  * on every way to it. What is left after the guarded calls and the calls of `rings.tsv` are taken out has to be free of
- * rings; a ring that is left is printed and the check fails.
+ * rings; a ring that is left is printed and the check fails. A row whose reason is a flag or a question that the tool
+ * cannot follow names it in a fourth column: `function.field` for a field that the function reads and branches on,
+ * `function()` for one that asks the stack. A row whose need is gone fails the check. A row with `-` for the callee takes
+ * out no call: it names a question that only this tool holds, because no test reaches it.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +31,7 @@ const dump = flag("--dump");
 const out = argv[0] ?? join(process.env.TMPDIR ?? "/tmp", "rings");
 const engine = join(import.meta.dir, "..");
 
-const asks = new Set(["js_check_stack_overflow", "lre_check_stack_overflow", "next_token", "json_next_token", "js_parse_expect", "get_proxy_method", "lk_quadratic_work_is_too_deep", "async_func_resume"]);
+const asks = new Set(["js_check_stack_overflow", "js_check_native_recursion", "lre_check_stack_overflow", "next_token", "json_next_token", "js_parse_expect", "get_proxy_method", "lk_quadratic_work_is_too_deep", "async_func_resume"]);
 
 function compile() {
   mkdirSync(out, { recursive: true });
@@ -46,7 +49,7 @@ function compile() {
 }
 
 type Call = { callee?: string; pointer?: string; isTail?: boolean; shape: string; args: string[]; result?: string; block: number; at: number };
-type Fn = { name: string; shape: string; params: string[]; calls: Call[]; successors: number[][]; asked: [number, number][] };
+type Fn = { name: string; shape: string; params: string[]; calls: Call[]; successors: number[][]; asked: [number, number][]; branchesOn: Set<string> };
 
 const functions = new Map<string, Fn>();
 const structs = new Map<string, string>();
@@ -198,7 +201,7 @@ function read(files: string[]) {
       if (!define) continue;
       const open = line.indexOf("(", line.indexOf(`@${define[1]}`));
       const params = split(line.slice(open + 1, closing(line, open)));
-      functions.set(module(define[1]!), { name: module(define[1]!), shape: shapeOf(params), params: params.map(p => p.split(" ").at(-1)!), calls: [], successors: [], asked: [] });
+      functions.set(module(define[1]!), { name: module(define[1]!), shape: shapeOf(params), params: params.map(p => p.split(" ").at(-1)!), calls: [], successors: [], asked: [], branchesOn: new Set() });
     }
     return { text, module };
   });
@@ -219,7 +222,24 @@ function read(files: string[]) {
       const fn = functions.get(module(define[1]!))!;
       const start = i + 1;
       while (text[i] !== "}") i++;
+      flags(fn, text.slice(start, i));
       body(fn, text.slice(start, i), module);
+    }
+  }
+}
+
+function flags(fn: Fn, lines: string[]) {
+  const from = new Map<string, string>();
+  for (const line of lines) {
+    const field = /^\s+(%([\w]+?)\d*) = getelementptr /.exec(line);
+    if (field) from.set(field[1]!, field[2]!);
+    else {
+      const used = [...line.matchAll(/%[\w.$-]+/g)].map(m => m[0]);
+      const result = /^\s+(%[\w.$-]+) = /.exec(line)?.[1];
+      const flag = used.slice(result ? 1 : 0).map(name => from.get(name)).find(Boolean);
+      if (!flag) continue;
+      if (result) from.set(result, flag);
+      else if (/^\s+(br i1|switch) /.test(line)) fn.branchesOn.add(flag);
     }
   }
 }
@@ -514,11 +534,18 @@ if (edgesOf) {
 
 const answered = join(import.meta.dir, "rings.tsv");
 const stale: string[] = [];
+const unmet: string[] = [];
 if (existsSync(answered)) {
   for (const line of readFileSync(answered, "utf8").split("\n")) {
     if (!line || line.startsWith("#")) continue;
-    const [from, to] = line.split("\t");
-    if (!edges.get(from!)?.delete(to!)) stale.push(`${from} -> ${to}`);
+    const [from, to, , needs] = line.split("\t");
+    for (const need of needs?.split(" ") ?? []) {
+      const asking = need.endsWith("()");
+      const [name, field] = asking ? [need.slice(0, -2)] : need.split(".");
+      const fn = functions.get(name!);
+      if (!fn || (asking ? !fn.asked.length : !fn.branchesOn.has(field!))) unmet.push(`${from} -> ${to} rests on ${need}`);
+    }
+    if (to !== "-" && !edges.get(from!)?.delete(to!)) stale.push(`${from} -> ${to}`);
   }
 }
 if (dump) writeFileSync(join(out, "edges.tsv"), [...edges].flatMap(([from, to]) => [...to].map(t => `${from}\t${t}\n`)).join(""));
@@ -529,5 +556,6 @@ for (const members of open.slice(0, list ? open.length : 20)) {
 }
 if (list) console.log("calls through a pointer that nothing was seen to fill:", [...new Set(unresolved)].sort().join(" "));
 if (stale.length) console.log(`rings.tsv names calls that are not there (any more): ${stale.join(", ")}`);
+if (unmet.length) console.log(`rings.tsv rests on what is not there: ${unmet.join(", ")}`);
 console.log(`rings: ${functions.size} functions, ${open.length} rings without a question and without an answer`);
-process.exit(open.length || stale.length ? 1 : 0);
+process.exit(open.length || stale.length || unmet.length ? 1 : 0);

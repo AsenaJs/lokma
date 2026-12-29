@@ -309,7 +309,7 @@ no_inline bool lk_after_call_run(JSContext *ctx, const JSStackFrame *frame)
 static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
     LkRuntime *runtime = lk_runtime(realm);
-    if (js_check_stack_overflow(realm->rt, 0))
+    if (js_check_native_recursion(realm->rt, 0))
         return JS_ThrowStackOverflow(realm);
     LkValue inline_arguments[8];
     LkValue *arguments = argc <= 8 ? inline_arguments : js_malloc(realm, sizeof(LkValue) * argc);

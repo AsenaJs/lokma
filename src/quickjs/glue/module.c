@@ -374,6 +374,7 @@ typedef struct ModuleState {
     int old_meta_count;
     int old_meta_size;
     JSValue values[MODULE_VALUE_COUNT];
+    int advances;
 } ModuleState;
 
 /// The text of a file as `bun test --isolate` has transpiled it, for the realms after the one that loaded it first.
@@ -4529,13 +4530,15 @@ static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoa
 
 static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
-    if (js_check_stack_overflow(ctx->rt, MODULE_STACK_TO_FAIL_A_LOAD)) {
+    if (state->advances && js_check_stack_overflow(ctx->rt, MODULE_STACK_TO_FAIL_A_LOAD)) {
         JS_ThrowStackOverflow(ctx);
         module_load_fail(ctx, load);
         return;
     }
+    state->advances++;
     if (JS_IsUndefined(load->context)) {
         module_load_take_steps(ctx, state, load);
+        state->advances--;
         return;
     }
     JSValue previous = JS_GetAsyncContext(ctx->rt);
@@ -4544,6 +4547,7 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
     module_load_take_steps(ctx, state, load);
     module_load_release(ctx->rt, load);
     JS_SetAsyncContext(ctx->rt, previous);
+    state->advances--;
 }
 
 /// Whether the module has a default export that its own code knows by `name`. A module read from bytecode keeps the name
@@ -4781,7 +4785,7 @@ static bool module_detour(JSContext *ctx, ModuleState *state, ModuleDetours *det
 /// ambiguous here too. False with an exception.
 static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition, ModuleSeen *seen)
 {
-    if (js_check_stack_overflow(ctx->rt, 0)) {
+    if (js_check_native_recursion(ctx->rt, 0)) {
         JS_ThrowStackOverflow(ctx);
         return false;
     }

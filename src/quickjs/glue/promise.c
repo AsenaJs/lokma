@@ -349,7 +349,7 @@ static JSValue promise_handler_create(JSContext *ctx, LkHostFunction *function, 
 
 static JSValue promise_handler_call(JSContext *ctx, JSValueConst callee, JSValueConst this_value, int argc, JSValueConst *argv, int flags)
 {
-    if (js_check_stack_overflow(ctx->rt, 0))
+    if (js_check_native_recursion(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
     LkRuntime *runtime = lk_runtime(ctx);
     PromiseState *state = promise_state(runtime->rt);

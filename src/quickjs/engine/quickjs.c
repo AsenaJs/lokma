@@ -2965,6 +2965,18 @@ static inline bool js_check_stack_overflow(JSRuntime *rt, size_t alloca_size)
     return unlikely(sp < rt->stack_limit);
 }
 
+enum { JS_STACK_KEPT_FOR_THE_HOST = 32 * 1024 };
+
+/// The question of a C function that may call itself. It is refused only this far below the limit of JavaScript, so that
+/// what the host does at the depth where a script overflowed (reporting the error, making something for the first time,
+/// settling, finalizing) is not refused too.
+static inline bool js_check_native_recursion(JSRuntime *rt, size_t alloca_size)
+{
+    uintptr_t sp;
+    sp = js_get_stack_pointer() - alloca_size;
+    return unlikely(sp + JS_STACK_KEPT_FOR_THE_HOST < rt->stack_limit);
+}
+
 static int js_random_bytes(JSRuntime *rt, void *buf, size_t len)
 {
     if (!rt->random_bytes)
@@ -8336,7 +8348,7 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
     arg_buf = argv;
     arg_count = s->length;
     stack_size = argc < arg_count ? arg_count * sizeof(arg_buf[0]) : 0;
-    if (js_check_stack_overflow(rt, stack_size))
+    if (js_check_native_recursion(rt, stack_size))
         return JS_ThrowStackOverflow(ctx);
     if (unlikely(argc < arg_count)) {
         arg_buf = alloca(stack_size);
@@ -8474,7 +8486,7 @@ static JSValue js_call_c_closure(JSContext *ctx, JSValueConst func_obj,
     arg_buf = argv;
     arg_count = s->length;
     stack_size = argc < arg_count ? arg_count * sizeof(arg_buf[0]) : 0;
-    if (js_check_stack_overflow(rt, stack_size))
+    if (js_check_native_recursion(rt, stack_size))
         return JS_ThrowStackOverflow(ctx);
     if (unlikely(argc < arg_count)) {
         arg_buf = alloca(stack_size);
@@ -11875,7 +11887,7 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
             } else {
                 const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
                 if (em) {
-                    if (js_check_stack_overflow(ctx->rt, 0))
+                    if (js_check_native_recursion(ctx->rt, 0))
                         return JS_ThrowStackOverflow(ctx);
                     if (em->get_property) {
                         JSValue obj1, retval;
@@ -12265,7 +12277,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property_names) {
-                if (js_check_stack_overflow(ctx->rt, 0)) {
+                if (js_check_native_recursion(ctx->rt, 0)) {
                     JS_ThrowStackOverflow(ctx);
                     return -1;
                 }
@@ -12492,7 +12504,7 @@ retry:
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property) {
-                if (js_check_stack_overflow(ctx->rt, 0)) {
+                if (js_check_native_recursion(ctx->rt, 0)) {
                     JS_ThrowStackOverflow(ctx);
                     return -1;
                 }
@@ -12574,7 +12586,7 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
     if (unlikely(p->is_exotic)) {
         const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
         if (em && em->prevent_extensions) {
-            if (js_check_stack_overflow(ctx->rt, 0)) {
+            if (js_check_native_recursion(ctx->rt, 0)) {
                 JS_ThrowStackOverflow(ctx);
                 return -1;
             }
@@ -12608,7 +12620,7 @@ int JS_HasProperty(JSContext *ctx, JSValueConst obj, JSAtom prop)
         if (p->is_exotic) {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->has_property) {
-                if (js_check_stack_overflow(ctx->rt, 0)) {
+                if (js_check_native_recursion(ctx->rt, 0)) {
                     JS_ThrowStackOverflow(ctx);
                     return -1;
                 }
@@ -13150,7 +13162,7 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->delete_property) {
-                if (js_check_stack_overflow(ctx->rt, 0)) {
+                if (js_check_native_recursion(ctx->rt, 0)) {
                     JS_ThrowStackOverflow(ctx);
                     return -1;
                 }
@@ -13558,7 +13570,7 @@ retry:
                 const JSClassExoticMethods *em = ctx->rt->class_array[p1->class_id].exotic;
                 if (em) {
                     JSValue obj1;
-                    if (js_check_stack_overflow(ctx->rt, 0)) {
+                    if (js_check_native_recursion(ctx->rt, 0)) {
                         JS_ThrowStackOverflow(ctx);
                         goto fail;
                     }
@@ -14021,7 +14033,7 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em) {
                 if (em->define_own_property) {
-                    if (js_check_stack_overflow(ctx->rt, 0)) {
+                    if (js_check_native_recursion(ctx->rt, 0)) {
                         JS_ThrowStackOverflow(ctx);
                         return -1;
                     }
@@ -36924,7 +36936,7 @@ static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
     *pme = NULL;
     if (find_resolve_entry(s, m, export_name) >= 0)
         return JS_RESOLVE_RES_CIRCULAR;
-    if (js_check_stack_overflow(ctx->rt, 0)) {
+    if (js_check_native_recursion(ctx->rt, 0)) {
         JS_ThrowStackOverflow(ctx);
         return JS_RESOLVE_RES_EXCEPTION;
     }
@@ -37043,7 +37055,7 @@ static JSVarRef *js_get_local_export_var_ref1(JSContext *ctx, JSModuleDef *m,
         if (js_resolve_export1(ctx, &res_m, &res_me, m1, mi->import_name, s) ==
                 JS_RESOLVE_RES_FOUND &&
             res_me->local_name != JS_ATOM__star_) {
-            if (js_check_stack_overflow(ctx->rt, 0)) {
+            if (js_check_native_recursion(ctx->rt, 0)) {
                 JS_ThrowStackOverflow(ctx);
                 return NULL;
             }
@@ -37150,7 +37162,7 @@ static __exception int get_exported_names(JSContext *ctx,
         if (s->modules[i] == m)
             return 0;
     }
-    if (js_check_stack_overflow(ctx->rt, 0)) {
+    if (js_check_native_recursion(ctx->rt, 0)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
@@ -37534,7 +37546,7 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *m)
 
     if (m->resolved)
         return 0;
-    if (js_check_stack_overflow(ctx->rt, 0)) {
+    if (js_check_native_recursion(ctx->rt, 0)) {
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
@@ -53162,7 +53174,7 @@ static JSValue js_iterator_wrap_next(JSContext *ctx, JSValueConst this_val,
 {
     JSIteratorWrapData *it;
     JSValue method, ret;
-    if (js_check_stack_overflow(ctx->rt, 0))
+    if (js_check_native_recursion(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_WRAP);
     if (!it)
@@ -53277,8 +53289,6 @@ static JSValue js_iterator_concat_next(JSContext *ctx, JSValueConst this_val,
     JSIteratorConcatData *it;
     int done;
 
-    if (js_check_stack_overflow(ctx->rt, 0))
-        return JS_ThrowStackOverflow(ctx);
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_CONCAT);
     if (!it)
         return JS_EXCEPTION;
@@ -54175,7 +54185,7 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
     bool finished;
     JSValue ret;
 
-    if (js_check_stack_overflow(ctx->rt, 0))
+    if (js_check_native_recursion(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
     *pdone = false;
     finished = false;
@@ -66226,11 +66236,6 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
     s = JS_GetOpaque(this_val, JS_CLASS_ASYNC_FROM_SYNC_ITERATOR);
     if (!s) {
         JS_ThrowTypeError(ctx, "not an Async-from-Sync Iterator");
-        goto reject;
-    }
-
-    if (js_check_stack_overflow(ctx->rt, 0)) {
-        JS_ThrowStackOverflow(ctx);
         goto reject;
     }
 

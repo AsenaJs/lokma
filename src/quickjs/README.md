@@ -381,14 +381,16 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 
 ## Recursion in the engine
 
-No script may end the process by making the C of the engine call itself. `tests/rings.ts` compiles the engine, the JIT, WebAssembly and every unit to LLVM IR, builds the graph of calls (a call through a pointer reaches what was stored in the same field, with the same parameters), and takes out every call that a question on the stack lies before on every way. What is left must have no ring but one made of tail calls alone: a ring is either repaired, or one of its calls stands in `tests/rings.tsv` with the reason why no script can choose how deep it goes. A new ring fails `tests/run.sh`, and so does a line of `rings.tsv` whose call is gone.
+No script may end the process by making the C of the engine call itself. `tests/rings.ts` compiles the engine, the JIT, WebAssembly and every unit to LLVM IR, builds the graph of calls (a call through a pointer reaches what was stored in the same field, with the same parameters), and takes out every call that a question on the stack lies before on every way. What is left must have no ring but one made of tail calls alone: a ring is either repaired, or one of its calls stands in `tests/rings.tsv` with the reason why no script can choose how deep it goes. A new ring fails `tests/run.sh`, and so does a line of `rings.tsv` whose call is gone. A line that rests on a flag or on a question names it in a fourth column, and fails when it is gone. A line with `-` for the callee names a question that only the tool holds, because no test reaches it.
+
+A question that keeps C from calling itself is `js_check_native_recursion`. It is refused only 32 KiB below the limit of JavaScript, of the 128 KiB and more of real stack that lie under it. What the host does at the depth where a script overflowed (reporting the error, making `process` or another global for the first time, settling a promise, finalizing) is therefore not refused. `js_check_stack_overflow` here would end the process where such work cannot fail. `tests/recursion/program.js` shows it on a whole Lokma and must pass on the stock `bun` too.
 
 Rings that ask, and throw a `RangeError`:
 
 | Ring | Where it is asked |
 |---|---|
 | A call of anything | `JS_CallInternal` for a function with bytecode; every other kind of function itself: C functions, bound functions, proxies, functions with data and closures, host functions (`lk_call_native`), generator and async functions, reactions of native promise handlers, functions of `v8::` addons |
-| Iterator helpers, `Iterator.from`, `Iterator.concat`, the iterator that makes a sync one async | their `next` |
+| Iterator helpers, `Iterator.from`, `Iterator.concat` | the `next` of a helper and of a wrapper |
 | Host objects whose hooks go on to another object (proxies, `process.env`, `import.meta`, globals of `node:vm`, module namespaces, those of a program that embeds the engine) | where the engine calls a hook of `JSClassExoticMethods` |
 | Chains of modules: imports, `export * from`, `export { x } from`, imports that are exported on | resolving, the walks over exported names, and in `glue/module.c` settling ambiguous names and each step of a load |
 | Parsers of JavaScript, JSON and regular expressions, the writer and reader of `JS_WriteObject`, `JSON.parse` and `stringify`, deep equality, `flat` | at each level |
@@ -410,6 +412,7 @@ What the check cannot see:
 - What a pointer holds that only Rust or an addon fills, and whether Rust calls back into C.
 - A failed question that somebody swallows. A caller that goes on after the error of a callee is as deep as before.
 - A question that stands in front of a call but looks at too little room.
+- What a host object of a program that embeds the engine does beyond its hooks.
 
 ## What no linker sees
 
