@@ -536,11 +536,13 @@ static void counts_the_heap(void)
     CHECK(holds("stats.globalObjectCount === 1 && stats.protectedGlobalObjectCount === 1"));
     JSValue record = JS_Eval(ctx, "export const one = 1", strlen("export const one = 1"), "one-record.js", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     CHECK(!JS_IsException(record) && holds("jsc.heapStats().objectTypeCounts.ModuleRecord === 1"));
-    JS_FreeValue(ctx, JS_EvalFunction(ctx, JS_DupValue(ctx, record)));
-    jobs();
-    give("namespace", lk_own(ctx, JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(record))));
-    CHECK(holds("jsc.heapStats().objectTypeCounts.ModuleNamespaceObject === 1"));
-    js("globalThis.namespace = undefined");
+    if (!JS_IsException(record)) {
+        JS_FreeValue(ctx, JS_EvalFunction(ctx, JS_DupValue(ctx, record)));
+        jobs();
+        give("namespace", lk_own(ctx, JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(record))));
+        CHECK(holds("jsc.heapStats().objectTypeCounts.ModuleNamespaceObject === 1"));
+        js("globalThis.namespace = undefined");
+    }
     JS_FreeValue(ctx, record);
     JSContext *shared = lk_context_share(ctx, JS_UNDEFINED);
     CHECK(holds("(globalThis.stats = jsc.heapStats()).objectTypeCounts.GlobalObject === 1 && stats.globalObjectCount === 1"));
