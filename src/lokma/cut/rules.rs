@@ -106,8 +106,32 @@ fn name_of_export(member: &[u8]) -> Option<&[u8]> {
     (ends && !name.is_empty() && name != b"__esModule").then_some(name)
 }
 
-/// The beginning of a method, a getter or a setter of a class as in its text, without its parameters, and its name. An
-/// `async` one stays that: it rejects, and prints itself, as the whole one does.
+/// The `length` of a function whose text goes on with `behind`, from the parenthesis of its parameters on: how many of
+/// them stand before the first one with a value of its own, or that takes the rest.
+fn length_of_function(behind: &[u8]) -> usize {
+    let (mut length, mut depth, mut is_open, mut quote) = (0, 0, false, None);
+    let mut bytes = behind.iter().skip(1);
+    while let Some(&byte) = bytes.next() {
+        match (quote, byte) {
+            (Some(_), b'\\') => _ = bytes.next(),
+            (Some(mark), _) => quote = (byte != mark).then_some(mark),
+            (None, b'"' | b'\'' | b'`') => quote = Some(byte),
+            (None, b',') if depth == 0 => {
+                length += usize::from(is_open);
+                is_open = false;
+            }
+            (None, b'=' | b'.') if depth == 0 => return length,
+            (None, b')' | b']' | b'}') if depth == 0 => break,
+            (None, b'(' | b'[' | b'{') => (depth, is_open) = (depth + 1, true),
+            (None, b')' | b']' | b'}') => depth -= 1,
+            (None, _) => is_open |= !byte.is_ascii_whitespace(),
+        }
+    }
+    length + usize::from(is_open)
+}
+
+/// The beginning of a method, a getter or a setter of a class as in its text, with as many parameters as its `length` says,
+/// and its name. An `async` one stays that: it rejects, and prints itself, as the whole one does.
 fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let (mut head, mut rest) = (Vec::new(), member);
     for word in [&b"static "[..], b"async ", b"async*", b"*", b"get ", b"set "] {
@@ -118,10 +142,16 @@ fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     }
     let name = name_of_export(rest)?;
     head.extend_from_slice(name);
-    head.extend_from_slice(match head.windows(4).any(|word| word == b"set ") {
-        true => b"(_)",
-        false => b"()",
-    });
+    let length = match rest.get(name.len()) {
+        Some(b'(') => length_of_function(&rest[name.len()..]),
+        _ => 0,
+    };
+    let is_setter = head.windows(4).any(|word| word == b"set ");
+    let parameters: Vec<String> = match is_setter && length == 0 {
+        true => vec!["_0=0".to_owned()],
+        false => (0..length).map(|index| format!("_{index}")).collect(),
+    };
+    head.extend_from_slice(format!("({})", parameters.join(",")).as_bytes());
     Some((head, name))
 }
 
@@ -1068,18 +1098,23 @@ pub(crate) mod tests {
     #[test]
     fn a_method_that_is_left_out_says_its_name() {
         for (member, stub) in [
-            ("run(store){return 1}", "run()"),
+            ("run(store){return 1}", "run(_0)"),
             ("async*glob(){}", "async*glob()"),
             ("async *glob(){}", "async *glob()"),
             ("async close(){}", "async close()"),
             ("*all(){}", "*all()"),
-            ("static async close(a){}", "static async close()"),
-            ("static bind(fn){}", "static bind()"),
+            ("static async close(a){}", "static async close(_0)"),
+            ("static bind(fn){}", "static bind(_0)"),
             ("get size(){return 1}", "get size()"),
             ("static get size(){return 1}", "static get size()"),
-            ("set size(to){}", "set size(_)"),
-            ("get(key){}", "get()"),
-            ("set(key){}", "set()"),
+            ("set size(to){}", "set size(_0)"),
+            ("set size(to=1){}", "set size(_0=0)"),
+            ("get(key){}", "get(_0)"),
+            ("set(key){}", "set(_0)"),
+            ("push(one,two=1,three){}", "push(_0)"),
+            ("push(one,...rest){}", "push(_0)"),
+            ("push({one,two=\")\"},[three],four){}", "push(_0,_1,_2)"),
+            ("push({one:{two=f(1,2)}}={},three){}", "push()"),
         ] {
             let (head, _) = head_of_method(member.as_bytes()).unwrap();
             assert_eq!(String::from_utf8(head).unwrap(), stub, "{member}");
@@ -1108,7 +1143,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             String::from_utf8(builtin.text(&[true, false])).unwrap(),
-            "(function(){class A{\nstays(){}\nstatic async goes(){return $leftOutMethod(\"goes\")}}\n\
+            "(function(){class A{\nstays(){}\nstatic async goes(_0){return $leftOutMethod(\"goes\")}}\n\
              function $leftOutMethod(name){throw new TypeError(name+\" of node:some was left out of this executable. To \
              keep it, build with --keep=w:\"+name)}\n})"
         );

@@ -1,4 +1,9 @@
-console.log(typeof Bun.version);
-const held = await import(["b", "un"].join(""));
+const modules = ["bun"];
+const held = await import(modules[0]);
 const names = [["s", "ql"], ["TO", "ML"], ["ver", "sion"]].map(parts => parts.join(""));
-for (const name of names) console.log(name, typeof held[name]);
+for (const name of names)
+  try {
+    console.log(name, typeof held[name]);
+  } catch (error) {
+    console.log(name, error.message);
+  }
