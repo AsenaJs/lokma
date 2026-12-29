@@ -146,9 +146,54 @@ static bool j2_same_value(const J2Val *a, const J2Val *b)
 {
     return a->payload == b->payload && a->kind == b->kind && a->tag == b->tag;
 }
+/// Whether a value has this name here, so that it has its value on the way that leads here.
+static bool j2_is_named(const J2Val *v, B2V payload, B2V kind)
+{
+    return b2_is_constant(payload) || (v->payload == payload && v->kind == kind) || (v->root == payload && v->root_kind == kind);
+}
 static bool j2_same_home(const J2Val *a, const J2Val *b)
 {
     return a->home == b->home && (a->home == J2_IN_FRAME || (a->home == J2_IN_ARGS && a->at == b->at));
+}
+
+/// Whether the value of a place is what the operation that this way leads to begins with (`was`): at the end of a turn, and where ways meet. All of the two values is
+/// compared but for what this function names, so a field that comes later is compared until somebody says here that it may differ:
+///
+/// - `seen` and `note` are only hints. `lender`, `base` and `at` say nothing unless the value is borrowed, or lies there.
+/// - A number has no count, whoever holds it, and neither has what can only be a number, `null` or a truth value (J2_FREE with an unknown kind).
+/// - The loop may know less than this turn: whether somebody has looked into a place, and of which kind a value is.
+/// - A value in registers needs no home. What `was` does not have in registers is read from the home, or this way gives it to a phi (`is_given`).
+/// - A name that `was` uses has to be one of the value here as well, or nobody has filled its register on this way. `before` is the same value where the way began:
+///   what has been asked since then gave it a new name, and the old ones still hold.
+/// - It may be another value if `was` says that it does not know which one comes (`is_open`).
+static bool j2_is_as(const J2Val *was, const J2Val *is, const J2Val *before, bool is_given, bool is_open)
+{
+    J2Val v = *is;
+
+    if (was->is_gone)
+        return v.is_gone || v.is_loose;
+    v.seen = was->seen;
+    v.note = was->note;
+    if (!j2_may_count(&v) || v.own == J2_FREE)
+        v.own = was->own, v.lender = was->lender;
+    if (v.own != J2_LOCAL && was->own != J2_LOCAL)
+        v.lender = was->lender;
+    if (v.home != J2_HERE && was->home != J2_HERE)
+        v.base = was->base;
+    if (was->home == J2_IN_FRAME || was->home == J2_NO_HOME)
+        v.at = was->at;
+    v.is_loose |= was->is_loose;
+    if (was->tag == J2_ANYTHING)
+        v.tag = J2_ANYTHING;
+    if (was->home == J2_NO_HOME)
+        v.home = J2_NO_HOME;
+    if (is_given || j2_is_named(is, was->payload, was->kind) || j2_is_named(before, was->payload, was->kind))
+        v.payload = was->payload, v.kind = was->kind;
+    if (!was->root || j2_is_named(is, was->root, was->root_kind) || j2_is_named(before, was->root, was->root_kind))
+        v.root = was->root, v.root_kind = was->root_kind;
+    if (is_open)
+        v.stamp = was->stamp;
+    return !memcmp(&v, was, sizeof(v));
 }
 
 /// What a place can be where two ways meet.
@@ -166,6 +211,11 @@ static J2Val j2_meet(J2 *j, const J2Val *a, const J2Val *b)
     } else if (a->tag == J2_ANYTHING) {
         v.seen = a->seen && b->seen ? a->seen | b->seen : 0;
     }
+    v.root = v.root_kind = 0;
+    if (a->root && j2_is_named(b, a->root, a->root_kind))
+        v.root = a->root, v.root_kind = a->root_kind;
+    else if (b->root && j2_is_named(a, b->root, b->root_kind))
+        v.root = b->root, v.root_kind = b->root_kind;
     if (!j2_same_value(a, b) || v.tag != a->tag)
         v.payload = v.kind = 0;
     if (!j2_same_home(a, b) || (v.tag != a->tag && v.tag != J2_ANYTHING))
@@ -252,6 +302,36 @@ static void j2_find_depth(J2 *j)
     j->depth = depth - j->first_stack;
 }
 
+/// Whether what was known of an object at the start of a loop is still known here. Only what the start does not use may differ, everything else is compared.
+static bool j2_keeps_fact(const J2 *j, J2Fact was, bool asks_shape, bool asks_array)
+{
+    if (!asks_shape || !was.shape)
+        was.shape = NULL, was.atom = JS_ATOM_NULL;
+    was.is_array &= asks_array;
+    if (!was.shape && !was.is_array)
+        return true;
+    for (int i = 0; i < J2_FACTS; i++) {
+        J2Fact now = j->now->facts[i];
+        if (!was.shape)
+            now.shape = NULL;
+        if (!was.atom)
+            now.atom = JS_ATOM_NULL;
+        if (!was.is_array)
+            now.is_array = false;
+        if (!memcmp(&now, &was, sizeof(now)))
+            return true;
+    }
+    return false;
+}
+
+static bool j2_keeps_facts(const J2 *j, const J2State *start, bool asks_shape, bool asks_array)
+{
+    for (int i = 0; i < J2_FACTS; i++)
+        if (!j2_keeps_fact(j, start->facts[i], asks_shape, asks_array))
+            return false;
+    return true;
+}
+
 /// All ways that lead to the operation `w` are known, but for the way back of a loop. Makes one state of them.
 static void j2_arrive(J2 *j)
 {
@@ -330,8 +410,11 @@ static void j2_arrive(J2 *j)
         }
         if (known->loses_home)
             v->home = J2_NO_HOME;
-        if (known->changes || known->in_frame || known->is_fraction)
+        if (known->changes || known->in_frame || known->is_fraction || known->is_written)
             v->stamp = ++j->stamp;
+        v->is_loose |= known->is_loose;
+        if (known->loses_names && !b2_is_constant(v->payload))
+            v->payload = v->kind = 0;
         if (known->loses_kind && v->tag != J2_ANYTHING) {
             v->tag = J2_ANYTHING;
             v->seen = 0;
@@ -352,6 +435,10 @@ static void j2_arrive(J2 *j)
             if (known->owned && (v->tag == J2_ANYTHING || j2_is_ref(v->tag)))
                 v->own = J2_OWNED;
         }
+        if (known->owned && j2_may_count(v))
+            v->own = J2_OWNED;
+        if (!v->payload || known->loses_names || known->loses_root)
+            v->root = v->root_kind = 0;
     }
     for (int i = 0; i < j->count; i++)
         if (!met->v[i].is_gone && met->v[i].own == J2_LOCAL && (met->v[met->v[i].lender].is_gone || met->v[met->v[i].lender].own != J2_OWNED))
@@ -377,12 +464,27 @@ static void j2_arrive(J2 *j)
             const J2Header *known = loop ? &loop->places[i] : NULL;
             if (i < j->first_stack + depth || i == j->count - 1)
                 j2_conform(j, i, &met->v[i]);
-            if (known && known->wants_loaded && !known->in_frame && !known->changes && !met->v[i].is_gone && met->v[i].home != J2_NO_HOME && !j2_is_captured(j, i)) {
+            if (known && known->wants_loaded && !known->loses_names && !known->in_frame && !known->changes && !met->v[i].is_gone && met->v[i].home != J2_NO_HOME && !j2_is_captured(j, i)) {
                 if (count == 1) {
                     j2_kind_of(j, i);
                     met->v[i] = *j2_bring(j, i);
                 }
             }
+        }
+        for (int i = 0; i < j->count && !b->failed; i++) {
+            if (met->v[i].is_gone || j2_is_as(&met->v[i], &j->v[i], &edge->v[i], !met->v[i].payload, true))
+                continue;
+#ifndef NDEBUG
+            const J2Val *was = &met->v[i], *v = &j->v[i];
+            fprintf(stderr, "jit2: at operation %u, place %d, ways meet with tag %d own %d home %d payload %d root %d loose %d, and one brings %d %d %d %d %d %d\n", j->w, i, was->tag, was->own, was->home, (int)was->payload, (int)was->root, was->is_loose, v->tag, v->own,
+                v->home, (int)v->payload, (int)v->root, v->is_loose);
+            abort();
+#endif
+            j2_give_up(j);
+        }
+        if (count > 1 && !b->failed && !j2_keeps_facts(j, met, true, true)) {
+            assert(false);
+            j2_give_up(j);
         }
         j2_prepare_bits(j, met->v, ready);
         J2Val *whole = j->v;
@@ -415,28 +517,15 @@ static void j2_arrive(J2 *j)
     }
     assert(b->failed || at == each);
     if (loop) {
-        if (loop->loses_shapes)
-            for (int i = 0; i < J2_FACTS; i++)
-                j->now->facts[i].shape = NULL;
+        for (int i = 0; i < J2_FACTS; i++) {
+            if (loop->loses_shapes)
+                j->now->facts[i].shape = NULL, j->now->facts[i].atom = JS_ATOM_NULL;
+            if (loop->loses_arrays)
+                j->now->facts[i].is_array = false;
+        }
         loop->header = block;
         loop->state = j2_keep(j);
     }
-}
-
-/// Whether everything that was known of shapes at the start of a loop is still known here.
-static bool j2_keeps_facts(const J2 *j, const J2State *start)
-{
-    for (int i = 0; i < J2_FACTS; i++) {
-        const J2Fact *was = &start->facts[i];
-        bool is_kept = !was->shape;
-        for (int k = 0; k < J2_FACTS && !is_kept; k++) {
-            const J2Fact *fact = &j->now->facts[k];
-            is_kept = fact->object == was->object && fact->shape == was->shape && (!was->atom || fact->atom == was->atom);
-        }
-        if (!is_kept)
-            return false;
-    }
-    return true;
 }
 
 /// Whether an operation is a phi at the start of a loop. Each of them gets its value at the end of each turn, also where the loop leaves the value alone: it need not
@@ -461,10 +550,10 @@ static void j2_turn(J2 *j, uint32_t to)
         return;
     for (int i = j->first_stack + depth; i < j->count - 1; i++)
         j2_leave_behind(j, i);
-    if (!loop->loses_shapes && !j2_keeps_facts(j, start)) {
-        loop->loses_shapes = true;
-        j->again = true;
-    }
+    if (!j2_keeps_facts(j, start, true, false))
+        loop->loses_shapes = j->again = true;
+    if (!j2_keeps_facts(j, start, false, true))
+        loop->loses_arrays = j->again = true;
     for (int i = 0; i < j->count; i++)
         if (!start->v[i].is_gone && start->v[i].own == J2_OWNED)
             j2_count(j, i);
@@ -504,6 +593,14 @@ static void j2_turn(J2 *j, uint32_t to)
         }
         if (!is_same && was->payload)
             known->changes = true;
+        else if (!is_same && !known->in_frame && !known->is_fraction)
+            known->is_written = true;
+        if (is_same && was->payload && !j2_is_header_phi(j, loop, was->payload) && !j2_is_named(v, was->payload, was->kind))
+            known->loses_names = true;
+        if (was->root && !j2_is_named(v, was->root, was->root_kind))
+            known->loses_root = true;
+        if (v->is_loose && !was->is_loose)
+            known->is_loose = true;
         if (is_same && was->home != J2_NO_HOME && !was->payload && v->payload && !known->in_frame && !known->changes)
             known->wants_loaded = true;
         if (was->tag == J2_ANYTHING && was->home == J2_NO_HOME && known->changes)
@@ -520,22 +617,21 @@ static void j2_turn(J2 *j, uint32_t to)
             j2_bring(j, i);
         }
     for (int i = 0; i < j->count; i++) {
-        const J2Val *was = &start->v[i], *v = &j->v[i];
-        if (was->is_gone || (i >= j->first_stack + depth && i < j->count - 1))
+        if (i >= j->first_stack + depth && i < j->count - 1)
             continue;
-        const bool is_kind = was->tag == J2_ANYTHING || was->tag == v->tag, is_value = v->stamp == was->stamp || !was->payload || (loop->places[i].changes && was->home == J2_NO_HOME);
+        const J2Val *was = &start->v[i], *v = &j->v[i];
+        const J2Header *known = &loop->places[i];
+        const bool is_given = !was->payload || j2_is_header_phi(j, loop, was->payload);
+        if (j2_is_as(was, v, v, is_given, is_given && (known->changes || known->in_frame || known->is_fraction || known->is_written)))
+            continue;
 #ifndef NDEBUG
-        if (!is_kind || !is_value) {
-            const J2Header *known = &loop->places[i];
-            fprintf(stderr, "jit2: the turn at operation %u, place %d: began with tag %d own %d home %d payload %d, comes back with %d %d %d %d, same %d, known: changes %d in_frame %d owned %d loses_home %d loses_kind %d wants_loaded %d fraction %d\n", j->w, i, was->tag, was->own, was->home, (int)was->payload, v->tag, v->own, v->home, (int)v->payload, v->stamp == was->stamp,
-                known->changes, known->in_frame, known->owned, known->loses_home, known->loses_kind, known->wants_loaded, known->is_fraction);
-            abort();
-        }
+        fprintf(stderr, "jit2: the turn at operation %u, place %d: began with tag %d own %d home %d payload %d root %d loose %d stamp %u, comes back with %d %d %d %d %d %d %u, known: changes %d in_frame %d owned %d loses_home %d loses_kind %d names %d root %d written %d wants_loaded %d fraction %d\n", j->w, i,
+            was->tag, was->own, was->home, (int)was->payload, (int)was->root, was->is_loose, was->stamp, v->tag, v->own, v->home, (int)v->payload, (int)v->root, v->is_loose, v->stamp,
+            known->changes, known->in_frame, known->owned, known->loses_home, known->loses_kind, known->loses_names, known->loses_root, known->is_written, known->wants_loaded, known->is_fraction);
+        abort();
 #endif
-        if (!is_kind || !is_value) {
-            j2_give_up(j);
-            return;
-        }
+        j2_give_up(j);
+        return;
     }
     int count = 0;
     B2V phis[2 * B2_MOST_MOVES];

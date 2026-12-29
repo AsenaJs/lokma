@@ -143,4 +143,21 @@ const warm = 30;
   }
 }
 
+/** The code of a loop that begins at an inner one: the outer one is entered twice, behind its `break` and through the end of the inner one, and only the first way has read `options`. */
+{
+  let used = 0;
+  const use = (first, options) => { try { return first + options.n; } finally { used++; } };
+  const firsts = (groups, turns, given) => {
+    let options = given ?? { n: 1 }, total = 0;
+    try { total = groups.length - groups.length; } catch {}
+    for (let i = 0; i < turns; i++) {
+      for (const first of groups[i < 9000 ? 0 : 1]) { if (first < 0) total--; else { try { total += use(first, options); break; } finally {} } }
+      total++;
+    }
+    return total + ":" + options.n;
+  };
+  for (let k = 0; k < 6; k++) check("a round that begins in an inner loop", firsts([[1, 2], [-1, -2]], 50000), "-14000:1");
+  for (let k = 0; k < 6; k++) check("a round in an inner loop, and an object of the caller", firsts([[1, 2], [-1, -2]], 50000, { n: k + .5 }), `${-23000 + 9000 * (k + .5)}:${k + .5}`);
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");

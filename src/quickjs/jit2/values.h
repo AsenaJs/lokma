@@ -12,21 +12,27 @@ enum { J2_FREE, J2_OWNED, J2_HEAP, J2_LOCAL, J2_FOREVER, J2_LENT };
 /// Where a value can be read again: nowhere, in its place of the frame, at `base` + `at`, which holds for J2_HERE only until something is written.
 enum { J2_NO_HOME, J2_IN_FRAME, J2_IN_ARGS, J2_HERE };
 
+/// What is known of a value is compared as a whole at the end of a turn (j2_comes_back). So these two have no holes, and `none` stands where one would be.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
 typedef struct J2Val {
     int8_t tag;
     uint8_t own;
     uint8_t home;
     /// The place holds nothing that counts.
     bool is_gone;
-    /// What lies there after an operation in C that nobody has looked into. If the stack gets lower it was taken.
-    bool is_loose;
     uint16_t lender;
     /// The number of the note plus one, for a guard that fails to add what it has found.
     uint16_t note;
+    /// What lies there after an operation in C that nobody has looked into. If the stack gets lower it was taken.
+    bool is_loose;
+    uint8_t none[3];
     /// The kinds that have been seen here, a bit for each, 0 if nobody knows.
     uint32_t seen;
     /// Not 0 if the value is in a register, or a constant. `kind` is only needed for J2_ANYTHING.
     B2V payload, kind;
+    /// Another name of the same value, from before its kind was asked for, or 0. Like every name that stands here it has its value on each way that leads here.
+    B2V root, root_kind;
     B2V base;
     int32_t at;
     /// Changes with each value that the place gets, so two values with the same number are the same.
@@ -36,13 +42,14 @@ typedef struct J2Val {
 /// A shape that an object surely has, or that it is an array, which it stays. A shape says where the names of the object itself lie. What a name leads to in a
 /// prototype, or that it leads nowhere, is not in it and changes without it: this is only known of the one name `atom`, for which it was asked last.
 typedef struct J2Fact {
-    B2V object;
     const JSShape *shape;
+    B2V object;
     JSAtom atom;
     bool is_array;
+    uint8_t none[7];
 } J2Fact;
+#pragma clang diagnostic pop
 enum { J2_FACTS = 12, J2_MOST_PASSES = 14 };
-
 
 typedef struct J2State {
     struct J2State *next;
@@ -67,12 +74,20 @@ typedef struct J2Header {
     bool is_fraction;
     /// The kind that it has on the way in does not hold.
     bool loses_kind;
+    /// It is the same value at the end of some turn, but the register that it has on the way in was never filled on that way: a loop with two entrances.
+    bool loses_names;
+    /// ... and this is so of the other name (J2Val.root).
+    bool loses_root;
+    /// Another value lies in its home at the end of some turn.
+    bool is_written;
+    /// At the end of some turn nobody has looked into it.
+    bool is_loose;
 } J2Header;
 
 typedef struct J2Loop {
     J2Header *places;
-    /// A shape that is known on the way in is not known any more at the end of some turn.
-    bool loses_shapes;
+    /// A shape that is known on the way in is not known any more at the end of some turn, or that something is an array.
+    bool loses_shapes, loses_arrays;
     uint32_t header;
     J2State *state;
 } J2Loop;
@@ -495,6 +510,8 @@ static void j2_becomes(J2 *j, J2Val *v, int tag)
         if (it->is_gone || it->tag != J2_ANYTHING || (i >= 0 && (!old.payload || it->payload != old.payload)))
             continue;
         it->tag = tag;
+        it->root = old.payload;
+        it->root_kind = old.payload ? old.kind : 0;
         it->payload = payload;
         it->kind = 0;
         if (!j2_is_ref(tag))
@@ -599,6 +616,8 @@ static int j2_number_of(J2 *j, int slot)
         if (!j->v[i].is_gone && j->v[i].tag == J2_ANYTHING && j->v[i].payload == old.payload) {
             j->v[i].tag = JS_TAG_FLOAT64;
             j->v[i].own = J2_FREE;
+            j->v[i].root = old.payload;
+            j->v[i].root_kind = old.kind;
             j->v[i].payload = phi;
             j->v[i].kind = 0;
             j->v[i].home = J2_NO_HOME;

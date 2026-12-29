@@ -194,6 +194,12 @@ typedef struct J2Runtime {
 /// taken for the reason.
 enum { J2_ROOM = 12 << 20, J2_MOST_TRIES = 16, J2_MOST_EXITS = 20, J2_LEAST_FAILS = 3, J2_RUNS_AGAIN = 60 };
 
+/// So often has the host been asked in the loops of a listing before one of them gets code of its own. A test build takes 0, with a short JS_INTERRUPT_COUNTER_INIT:
+/// then frames go from round to round all the time.
+#ifndef J2_POLLS_BEFORE
+#define J2_POLLS_BEFORE 2
+#endif
+
 static bool j2_is_write(int kind) { return kind == J2_WRITES || kind == J2_STEPS_FROM || kind == J2_STEPS_TO; }
 
 static FILE *j2_log;
@@ -1021,15 +1027,15 @@ go_on:
 }
 
 #ifdef J2_TALLY
-__attribute__((used)) void *volatile j2_entered;
-__attribute__((used)) volatile uint64_t j2_changed;
+__attribute__((used)) _Thread_local void *volatile j2_entered;
+__attribute__((used)) _Thread_local volatile uint64_t j2_changed;
 /// Enters code and looks whether it brings back the registers that belong to the caller.
 __attribute__((naked, used)) static JSValue j2_enter_watched(JSValueConst *argv, uint64_t argc, JSValueConst this_obj, JSObject *function, JSContext *caller)
 {
     __asm__("pushq %rbp\n movq %rsp, %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n subq $8, %rsp\n"
-        "movq $0x1111, %rbx\n movq $0x2222, %r12\n movq $0x3333, %r13\n movq $0x4444, %r14\n movq $0x5555, %r15\n movq j2_entered(%rip), %rax\n call *%rax\n"
+        "movq $0x1111, %rbx\n movq $0x2222, %r12\n movq $0x3333, %r13\n movq $0x4444, %r14\n movq $0x5555, %r15\n movq %fs:j2_entered@tpoff, %rax\n call *%rax\n"
         "xorl %ecx, %ecx\n cmpq $0x1111, %rbx\n je 1f\n orl $1, %ecx\n 1: cmpq $0x2222, %r12\n je 1f\n orl $2, %ecx\n 1: cmpq $0x3333, %r13\n je 1f\n orl $4, %ecx\n"
-        "1: cmpq $0x4444, %r14\n je 1f\n orl $8, %ecx\n 1: cmpq $0x5555, %r15\n je 1f\n orl $16, %ecx\n 1: movq %rcx, j2_changed(%rip)\n"
+        "1: cmpq $0x4444, %r14\n je 1f\n orl $8, %ecx\n 1: cmpq $0x5555, %r15\n je 1f\n orl $16, %ecx\n 1: movq %rcx, %fs:j2_changed@tpoff\n"
         "leaq -40(%rbp), %rsp\n popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rbx\n popq %rbp\n ret\n");
 }
 #endif
@@ -1145,7 +1151,7 @@ static void j2_judge(T2Code *code)
 /// The host was asked in a loop of the first JIT and lets it go on. After some such times the loop itself is compiled, and the frame goes over to it.
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
-    enum { POLLS_BEFORE = 2, MOST_ROUNDS = 8, ROOM = 4096 };
+    enum { MOST_ROUNDS = 8, ROOM = 4096 };
     T2Code *code = sf->t2_code;
     JSRuntime *rt = ctx->rt;
     J2Past *past;
@@ -1154,7 +1160,7 @@ static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 
     if (!j2_is_on || !code || !j2_may_compile(code) || code->b->var_ref_count || code->uses_arguments || sf->is_constructor || !j2_runtime(rt) || !(past = j2_past(rt, code)))
         return false;
-    if (++past->polls <= POLLS_BEFORE)
+    if (++past->polls <= J2_POLLS_BEFORE)
         return false;
     for (round = past->rounds; round && round->round != pc; round = round->next)
         count++;

@@ -42,7 +42,7 @@ async function output(setting: string | undefined, script: string, ...rest: stri
     env: {
       ...env,
       BUN_DEBUG_QUIET_LOGS: "1",
-      ...(script === "random.js" || script === "interrupted.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
       ...(calls ? { LOKMA_JIT: calls } : {}),
       ...(runs ? { LOKMA_INLINE: runs, LOKMA_JIT2: second } : {}),
     },
@@ -137,6 +137,8 @@ await Promise.all([
   randomPrograms(fresh, count),
   randomPrograms(1, count, "interrupted.js"),
   randomPrograms(fresh, count, "interrupted.js"),
+  randomPrograms(1, count, "rounds.js"),
+  randomPrograms(fresh, count, "rounds.js"),
 ]);
 console.log(failures ? `${failures} of the checks failed` : "the same with the JIT and without it");
 process.exitCode = failures ? 1 : 0;
