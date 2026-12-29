@@ -71,7 +71,7 @@ NO_DATABASE = {"DATABASE_URL": "postgres://u:p@127.0.0.1:1/d", "REDIS_URL": "red
 ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY)\w*URL")
 FOLDER_PREFIX = "lokma-cut-"
 REFUSALS = ("which needs the command line of Bun", "in --compile-exec-argv needs the whole runtime")
-MINIFIED = {("B", "module-by-computed-name"): "same", ("D", "inspect"): "differs"}
+MINIFIED = {("B", "module-by-computed-name-only-named"): "same", ("D", "inspect"): "differs"}
 EXPECTED = ("same", "error", "ends", "refused", "red:same", "red:error")
 ENDED_BY_CUT = 134
 AT_ONCE = 4
@@ -233,6 +233,9 @@ class Runner:
             return build, None, None
         return build, cut, self.stock(case, folder)
 
+    def hears_stderr(self, case):
+        return case.driver == "-" or 'stderr: "ignore"' not in (self.root / "parts" / case.part / case.driver).read_text()
+
     def removing_its_folders(self, case, folder):
         """Cases that make folders under /tmp run one after the other, so that a new one is known to be theirs."""
         source = self.root / "parts" / case.part / case.program
@@ -269,7 +272,7 @@ class Runner:
                 return Outcome(case, "wrong", "no program", error="the file of the table is not in the folder")
             build, cut, stock = self.removing_its_folders(case, folder)
             outcome = judge(case, build, cut, stock)
-            return outcome if cut is None else dataclasses.replace(outcome, unseen=unseen_errors(cut))
+            return outcome if cut is None else dataclasses.replace(outcome, unseen=unseen_errors(cut, self.hears_stderr(case)))
         except Exception as failure:
             return Outcome(case, "wrong", "runner failed", error=repr(failure))
         finally:
@@ -280,10 +283,10 @@ def names_a_limit(line):
     return any(limit in line for limit in LIMITS)
 
 
-def unseen_errors(cut):
+def unseen_errors(cut, hears_stderr=True):
     """The errors about a missing part that the program made and did not print, each with the functions that ran. The line that
     the runtime writes by itself (`error_say_missing_part` in `src/quickjs/glue/error.c`) does not count as the program's, and
-    one that is missing is told as `NOT SAID`."""
+    one that is missing is told as `NOT SAID`, unless the driver of the case does not listen to it."""
     said = re.compile(r"\blokma: .*")
     text = cut.err + "\n" + cut.out.decode(errors="replace")
     by_itself = " ".join(said.findall(text))
@@ -294,7 +297,7 @@ def unseen_errors(cut):
         message = " ".join(message.split())
         sentence = message.split(". ")[0]
         keep = re.search(r"--keep=\S+", message)
-        if " left out of this executable" in message and (keep[0] if keep else sentence) not in by_itself:
+        if hears_stderr and " left out of this executable" in message and (keep[0] if keep else sentence) not in by_itself:
             message = "NOT SAID: " + message
         elif sentence in printed:
             continue

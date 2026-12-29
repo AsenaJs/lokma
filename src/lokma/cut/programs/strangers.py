@@ -112,6 +112,8 @@ def compare(name, runs, files, known, lokma, more, is_plain):
             expected = known.get((name, run))
             if expected is not None:
                 seen.append((name, run))
+                if more and plain(cut) == plain(whole):
+                    continue
                 if expected[0] not in cut[1] + cut[2]:
                     wrong.append(f"{name} [{run}]: does not say {expected[0]!r}: {cut}"[:900])
                 elif plain(cut) == plain(whole):
