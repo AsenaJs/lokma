@@ -602,8 +602,8 @@ unsafe extern "C" fn Bun__timeZoneOfAlias(name: *const u8, length: usize, out: *
     if !languages::has_icu() {
         return 0;
     }
-    match languages::ask_icu(b"en", || lokma::info::zone_of_alias(name)) {
-        Some(Ok(Some(zone))) if zone.len() < capacity => unsafe { give(&zone, out, capacity) },
+    match languages::with_icu(|| lokma::info::zone_of_alias(name)) {
+        Ok(Some(zone)) if zone.len() < capacity => unsafe { give(&zone, out, capacity) },
         _ => 0,
     }
 }

@@ -114,6 +114,13 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
     expect(result.stdout).toBe(german + "\n");
   });
 
+  test("TZ written with a colon does not end a program without English", async () => {
+    const offset = `console.log(new Date(0).getTimezoneOffset());`;
+    const result = await buildAndRun(offset, ["--trim-locales=tr"], [], { TZ: "US:Pacific" });
+    expect(result.stdout).toBe("480\n");
+    expect(result.exitCode).toBe(0);
+  });
+
   test("--no-trim keeps all", async () => {
     const [none, whole] = await Promise.all([buildAndRun(plain, []), buildAndRun(plain, ["--no-trim"])]);
     expect(whole.size - none.size).toBeGreaterThan(8_000_000);
