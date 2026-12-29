@@ -33,6 +33,7 @@ typedef struct WebAssemblyBytes {
 } WebAssemblyBytes;
 
 LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *ctx, LkValue response, WebAssemblyBytes *bytes);
+LkValue Bun__Timer__setImmediate(JSContext *ctx, LkValue callback, LkValue arguments);
 
 void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssemblySlice slice)
 {
@@ -345,6 +346,67 @@ static bool web_assembly_add_abstract_source(JSContext *ctx, JSValueConst namesp
     return is_done;
 }
 
+/// Settles the promise of `web_assembly_deferred`: `data` is the function of the promise and what it gets.
+static JSValue web_assembly_arrive(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    return JS_Call(ctx, data[0], JS_UNDEFINED, 1, data + 1);
+}
+
+/// What `compile` or `instantiate` of the engine made goes on from the event loop. `data` is what resolves and rejects.
+static JSValue web_assembly_later(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSValueConst settling[] = { data[magic], argv[0] };
+    JSValue callback = JS_NewCFunctionData(ctx, web_assembly_arrive, 0, 0, 2, settling);
+    if (JS_IsException(callback))
+        return callback;
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkValue scheduled = Bun__Timer__setImmediate(ctx, lk_peek(callback), LK_UNDEFINED);
+    lk_scope_close(runtime, mark);
+    JS_FreeValue(ctx, callback);
+    return scheduled == LK_EMPTY ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+/// `compile` and `instantiate`, settled by the event loop as in the stock `bun`: after the microtasks, and never for a
+/// `Bun.ModuleGraph` that has been disposed meanwhile. `data` is the function of the engine.
+static JSValue web_assembly_deferred(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSValue inner = JS_Call(ctx, data[0], this_value, argc, argv);
+    if (JS_IsException(inner))
+        return inner;
+    JSValue functions[2];
+    JSValue promise = JS_NewPromiseCapability(ctx, functions);
+    if (!JS_IsException(promise)) {
+        JSValue handlers[2] = { JS_NewCFunctionData(ctx, web_assembly_later, 1, 0, 2, functions),
+            JS_NewCFunctionData(ctx, web_assembly_later, 1, 1, 2, functions) };
+        JSValue nobody[2] = { JS_UNDEFINED, JS_UNDEFINED };
+        if (JS_IsException(handlers[0]) || JS_IsException(handlers[1]) || perform_promise_then(ctx, inner, vc(handlers), vc(nobody)) < 0) {
+            JS_FreeValue(ctx, promise);
+            promise = JS_EXCEPTION;
+        }
+        JS_FreeValue(ctx, handlers[0]);
+        JS_FreeValue(ctx, handlers[1]);
+        JS_FreeValue(ctx, functions[0]);
+        JS_FreeValue(ctx, functions[1]);
+    }
+    JS_FreeValue(ctx, inner);
+    return promise;
+}
+
+static bool web_assembly_defer(JSContext *ctx, JSValueConst namespace, const char *name)
+{
+    JSValue original = JS_GetPropertyStr(ctx, namespace, name);
+    JSValue function = JS_IsException(original) ? JS_EXCEPTION : JS_NewCFunctionData(ctx, web_assembly_deferred, 1, 0, 1, vc(&original));
+    JS_FreeValue(ctx, original);
+    if (JS_IsException(function))
+        return false;
+    if (JS_DefinePropertyValueStr(ctx, function, "name", JS_NewString(ctx, name), JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, function);
+        return false;
+    }
+    return JS_DefinePropertyValueStr(ctx, namespace, name, function, JS_PROP_C_W_E) >= 0;
+}
+
 static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, const char *name, const char *original_name, int magic)
 {
     JSValue original = JS_GetPropertyStr(ctx, namespace, original_name);
@@ -373,7 +435,9 @@ LkValue lk_web_assembly_create(JSContext *ctx)
     if (!JS_IsException(namespace)
         && (!web_assembly_add_streaming(ctx, namespace, "compileStreaming", "compile", WEB_ASSEMBLY_COMPILE)
             || !web_assembly_add_streaming(ctx, namespace, "instantiateStreaming", "instantiate", WEB_ASSEMBLY_INSTANTIATE)
-            || !web_assembly_add_abstract_source(ctx, namespace))) {
+            || !web_assembly_add_abstract_source(ctx, namespace)
+            || !web_assembly_defer(ctx, namespace, "compile")
+            || !web_assembly_defer(ctx, namespace, "instantiate"))) {
         JS_FreeValue(ctx, namespace);
         namespace = JS_EXCEPTION;
     }

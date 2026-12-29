@@ -24,14 +24,39 @@ LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *conte
     return LK_NULL;
 }
 
+/// The event loop: what was scheduled runs in `turn`, when no job is left.
+LkValue Bun__Timer__setImmediate(JSContext *context, LkValue callback, LkValue arguments)
+{
+    JSValueConst function = lk_decode(callback);
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue queue = JS_GetPropertyStr(context, global, "immediates");
+    JSValue push = JS_GetPropertyStr(context, queue, "push");
+    JSValue pushed = JS_Call(context, push, queue, 1, &function);
+    JS_FreeValue(context, pushed);
+    JS_FreeValue(context, push);
+    JS_FreeValue(context, queue);
+    JS_FreeValue(context, global);
+    return JS_IsException(pushed) ? LK_EMPTY : LK_UNDEFINED;
+}
+
 LkValue lk_builtin_function(JSContext *context, const char *name)
 {
     static const char consume[] = "(function (chunks) { try { for (const chunk of chunks) this.addBytes(chunk) } catch (error) { this.fail(error); return } this.finalize() })";
     return strcmp(name, "consumeStream") ? LK_EMPTY : lk_own(context, JS_Eval(context, consume, sizeof(consume) - 1, "consume.js", JS_EVAL_TYPE_GLOBAL));
 }
 
+static void turn(void)
+{
+    jobs();
+    while (holds("immediates.length > 0")) {
+        js("immediates.shift()()");
+        jobs();
+    }
+}
+
 static void install(void)
 {
+    js("globalThis.immediates = []");
     js("delete globalThis.WebAssembly");
     LkValue namespace = lk_web_assembly_create(ctx);
     CHECK(namespace != LK_EMPTY);
@@ -45,7 +70,7 @@ static bool settles(const char *promise, const char *expression)
     char source[512];
     snprintf(source, sizeof(source), "settled(%s)", promise);
     js(source);
-    jobs();
+    turn();
     return holds(expression);
 }
 
@@ -63,6 +88,18 @@ static void the_object(void)
     CHECK(js("Source()") == LK_EMPTY && threw("TypeError"));
     CHECK(js("new Source()") == LK_EMPTY && threw("TypeError"));
     CHECK(holds("!('AbstractModuleSource' in globalThis)"));
+}
+
+static void settles_from_the_event_loop(void)
+{
+    install();
+    js("globalThis.order = []; WebAssembly.compile(bytes).then(() => order.push('compile'));"
+       "WebAssembly.instantiate(bytes).then(() => order.push('instantiate'));"
+       "WebAssembly.compile(new Uint8Array(1)).catch(() => order.push('refused'));"
+       "(async () => { for (let i = 0; i < 100; i++) await null; order.push('microtasks') })()");
+    turn();
+    CHECK(holds("order[0] === 'microtasks' && order.length === 4"));
+    CHECK(holds("WebAssembly.compile.name === 'compile' && WebAssembly.instantiate.length === 1"));
 }
 
 static void streaming(void)
@@ -201,6 +238,7 @@ static void a_realm_without_code(void)
 }
 
 RUN_TESTS({ "the object", the_object },
+    { "compile and instantiate settle from the event loop", settles_from_the_event_loop },
     { "compileStreaming and instantiateStreaming", streaming },
     { "the module of import source", module_sources },
     { "the memory of a buffer", memory_of_buffers },
