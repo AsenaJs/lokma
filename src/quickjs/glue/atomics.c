@@ -27,6 +27,8 @@ typedef struct AtomicsWait {
     double time_left;
 } AtomicsWait;
 
+bool mi_on_thread_idle_start(void);
+void mi_on_thread_idle_end(void);
 void Bun__queueJSCDeferredWorkTaskConcurrently(const void *vm_handle, AtomicsWait *wait);
 
 typedef struct AtomicsState {
@@ -255,4 +257,5 @@ static JSValue atomics_wait_async(JSContext *ctx, JSValueConst this_value, int a
 void lk_atomics_install(JSRuntime *rt)
 {
     JS_SetAtomicsWaitAsync(rt, atomics_wait_async);
+    JS_SetAtomicsWaitParking(rt, mi_on_thread_idle_start, mi_on_thread_idle_end);
 }
