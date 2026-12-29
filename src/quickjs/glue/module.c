@@ -339,11 +339,6 @@ typedef struct ModuleOldMeta {
     JSValue meta;
 } ModuleOldMeta;
 
-typedef struct ModuleLeftImport {
-    ModuleEntry *entry;
-    int index;
-} ModuleLeftImport;
-
 typedef struct ModuleState {
     bool is_ready;
     /// Set for good by lk_module_linked(): a mock has asked for a module and may bring it back.
@@ -351,9 +346,9 @@ typedef struct ModuleState {
     /// Set for good by lk_module_let_go_of_old() when it has freed a module.
     bool has_let_go;
     bool has_mock_modules;
-    /// Imports of lazy exports that are read when the linking is over.
-    struct ModuleLeftImport *left_imports;
-    int left_import_count, left_import_size;
+    /// The export that has stopped a linking, because reading it runs code of the program.
+    ModuleEntry *read_first;
+    int read_first_index;
     bool has_left_mocks;
     bool must_restore_loaded;
     uint32_t factories;
@@ -822,7 +817,6 @@ static void module_state_destroy(JSRuntime *rt, void *opaque)
     for (int i = 0; i < state->old_meta_count; i++)
         JS_FreeAtomRT(rt, state->old_metas[i].name);
     js_free_rt(rt, state->old_metas);
-    js_free_rt(rt, state->left_imports);
     free(state->table);
 }
 
@@ -1419,21 +1413,22 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
 
 static bool module_getter_is_ours(JSContext *ctx, const JSObject *getter);
 
-/// Whether reading the export now would call a getter of the program, which must not happen in the middle of a linking.
-/// Only a property that was redefined after its module was made can be one.
+/// Whether reading the export now can run code of the program, which must not happen in the middle of a linking. Only a
+/// property that was redefined or deleted after its module was made can.
 static int module_read_runs_program_code(JSContext *ctx, const ModuleEntry *entry, int index)
 {
     JSPropertyDescriptor property;
     int found = JS_GetOwnProperty(ctx, &property, entry->definition->private_value, entry->definition->export_entries[index].export_name);
     if (found <= 0)
-        return found;
+        return found < 0 ? -1 : 1;
     bool runs = (property.flags & JS_PROP_GETSET) && JS_IsObject(property.getter) && !module_getter_is_ours(ctx, JS_VALUE_GET_OBJ(property.getter));
     js_free_desc(ctx, &property);
     return runs;
 }
 
 /// The linker has bound an import to an export of a lazy module that nobody has read: it is read here, so that a getter
-/// that throws fails the linking.
+/// that throws fails the linking. One that runs code of the program stops the linking instead, is read with nothing in
+/// progress, and the linking is done again.
 static int module_import_read(JSContext *ctx, JSModuleDef *definition, int index)
 {
     ModuleState *state = module_state(ctx);
@@ -1441,25 +1436,26 @@ static int module_import_read(JSContext *ctx, JSModuleDef *definition, int index
     if (!entry || !entry->is_lazy)
         return 0;
     int runs = module_read_runs_program_code(ctx, entry, index);
-    if (runs < 0)
-        return -1;
-    if (!runs)
-        return module_read_export(ctx, entry, index);
-    if (js_resize_array(ctx, (void **)&state->left_imports, sizeof(*state->left_imports), &state->left_import_size, state->left_import_count + 1))
-        return -1;
-    state->left_imports[state->left_import_count++] = (ModuleLeftImport){ entry, index };
-    return 0;
+    if (runs <= 0)
+        return runs < 0 ? -1 : module_read_export(ctx, entry, index);
+    state->read_first = entry;
+    state->read_first_index = index;
+    JS_ThrowInternalError(ctx, "an export has to be read before the linking");
+    return -1;
 }
 
-/// Reads what `module_import_read` has left, or forgets it if the linking has failed. False with an exception.
-static bool module_read_left_imports(JSContext *ctx, ModuleState *state, bool is_linked)
+static int module_link(JSContext *ctx, ModuleState *state, JSModuleDef *definition)
 {
-    bool succeeded = true;
-    for (int i = 0; i < state->left_import_count; i++)
-        if (is_linked && succeeded)
-            succeeded = module_fill_export(ctx, state->left_imports[i].entry, state->left_imports[i].index) >= 0;
-    state->left_import_count = 0;
-    return succeeded;
+    while (js_link_module(ctx, definition) < 0) {
+        ModuleEntry *entry = state->read_first;
+        if (!entry)
+            return -1;
+        state->read_first = NULL;
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        if (module_read_export(ctx, entry, state->read_first_index) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 /// Puts the captured exports of a lazy module into their variables. Its array has them, `JS_UNINITIALIZED` for one that
@@ -5129,7 +5125,7 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_left_out(ctx, state, &detours, load->visited[i]->definition);
-    if (succeeded && js_link_module(ctx, definition) < 0) {
+    if (succeeded && module_link(ctx, state, definition) < 0) {
         succeeded = false;
         for (int i = load ? load->visited_count - 1 : -1; i >= 0; i--) {
             JSValue saved = JS_GetException(ctx);
@@ -5142,8 +5138,6 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
         }
     }
     module_detours_end(ctx, &detours);
-    if (!module_read_left_imports(ctx, state, succeeded))
-        succeeded = false;
     for (int i = 0; holders && i < load->visited_count; i++)
         if (holders[i])
             js_free_module_def(ctx, holders[i]);

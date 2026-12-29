@@ -2133,7 +2133,7 @@ static void reads_a_lazy_export_through_a_chain_of_modules(void)
     CHECK(holds("error === undefined && ns.later === 2 && log.join() === 'later'"));
 }
 
-static void reads_a_getter_of_the_program_after_the_linking(void)
+static void reads_a_getter_of_the_program_outside_of_the_linking(void)
 {
     reset();
     file("/app/first.js", ESM, "export const load = () => import('lazy')");
@@ -2146,6 +2146,25 @@ static void reads_a_getter_of_the_program_after_the_linking(void)
     file("/app/main.js", ESM, "import { later } from 'lazy'; export { later }");
     load("/app/main.js");
     CHECK(holds("error === undefined && ns.later === 3 && log.join() === 'mine'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void throws_what_a_getter_of_the_program_throws_at_every_import(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { log.push('mine'); throw new Error('theirs') } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; export { later }");
+    for (int i = 0; i < 2; i++) {
+        load("/app/main.js");
+        CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    }
+    CHECK(holds("log.join() === 'mine,mine'"));
     js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
 }
 
@@ -3945,8 +3964,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
-    { "reads a getter of the program after the linking", reads_a_getter_of_the_program_after_the_linking },
+    { "reads a getter of the program outside of the linking", reads_a_getter_of_the_program_outside_of_the_linking },
     { "fails an import of a throwing export again", fails_an_import_of_a_throwing_export_again },
+    { "throws what a getter of the program throws at every import", throws_what_a_getter_of_the_program_throws_at_every_import },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
