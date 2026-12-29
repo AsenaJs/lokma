@@ -92,7 +92,7 @@ static void answer_made(void *in, void *func, int argc, const void *argv, void *
     if (!is_on || is_busy || checker_checks >= MOST_CHECKS)
         return;
     is_busy = true;
-    checker_run(in, func, JS_UNDEFINED, argc, argv, still_holds, answer);
+    checker_run(in, func, JS_UNDEFINED, argc, argv, still_holds, answer, ((T2Answer *)answer)->answer);
     int found = checker_found, checks = checker_checks;
     T2Evaluation e = { .ctx = in, .func = func, .argc = argc, .argv = argv };
     JSValue again;
@@ -105,7 +105,7 @@ static void answer_made(void *in, void *func, int argc, const void *argv, void *
                 break;
             if (is_needed(&e, answer, kind, which)) {
                 planted[kind]++;
-                noticed[kind] += checker_run(in, func, JS_UNDEFINED, argc, argv, still_holds, less) != 0;
+                noticed[kind] += checker_run(in, func, JS_UNDEFINED, argc, argv, still_holds, less, less->answer) != 0;
             }
             free(less);
         }
@@ -125,10 +125,7 @@ static void look_beside(const char *source, const char *name, int least)
     checker_found = checker_kept = checker_checks = 0;
     js("globalThis.lines = []; globalThis.process = { argv: [], env: {} }; globalThis.console = { log: (...words) => { lines.push(words.join(' ')); } }; undefined");
     is_on = true;
-    JSValue ran = JS_Eval(ctx, source, strlen(source), name, JS_EVAL_TYPE_MODULE);
-    CHECK(!JS_IsException(ran));
-    JS_FreeValue(ctx, ran);
-    jobs();
+    CHECK(ran_to_its_end(ctx, source, name));
     is_on = false;
     CHECK(checker_checks >= least);
     CHECK(checker_found == 0);
@@ -153,10 +150,12 @@ static void what_is_forgotten_is_found(void)
         CHECK(noticed[i] == planted[i]);
     }
 }
-#else
-/// Without a JIT nothing is remembered, and another linker cannot put the reports of the address sanitizer into other hands.
-static void answers_rest_on_all_that_is_read(void) {}
-static void what_is_forgotten_is_found(void) {}
-#endif
 
 RUN_TESTS({ "answers rest on all that is read", answers_rest_on_all_that_is_read }, { "what is forgotten is found", what_is_forgotten_is_found })
+#else
+int main(void)
+{
+    printf("nothing is checked here: without the JIT nothing is remembered, and only the linker of Linux puts the reports of the address sanitizer into other hands\n");
+    return 0;
+}
+#endif
