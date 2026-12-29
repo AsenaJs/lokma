@@ -131,7 +131,10 @@ for name in "$@"; do
     continue
   fi
   only=$modes
-  [ "$name" = jit ] && only=$translating
+  case $name in
+    jit | checker) only=$translating ;;
+    plans_checker) only=$(echo "$modes" | sed 's/stress//') ;;
+  esac
   if [ "$name" = jit_threads ]; then
     only=$translating
     case $(uname -s) in
