@@ -745,6 +745,7 @@ fn resolve_trim<'a>(flags: &CompileFlags<'a>) -> Result<TrimRequest, OptionError
         sealed: trim.sealed,
         seals_if_proven: false,
         keep: Vec::new(),
+        only_named_modules: false,
     })
 }
 

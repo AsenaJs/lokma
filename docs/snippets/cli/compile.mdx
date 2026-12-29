@@ -109,6 +109,11 @@ The entry point is a file, or the name of a command-line tool of an installed pa
   removed. Implies <code>--trim</code> and <code>--bytecode</code>. Experimental
 </ParamField>
 
+<ParamField path="--only-named-modules" type="boolean">
+  With <code>--sealed</code>: a module that the program loads by a computed name is never a built-in one that it doesn't
+  name, so those are removed
+</ParamField>
+
 <ParamField path="--trim-locales" type="string">
   Keep only these locales, such as <code>en,de-AT</code>. Implies <code>--trim</code>
 </ParamField>

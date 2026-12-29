@@ -213,6 +213,16 @@ describe.skipIf(!canTrim)("build --compile --sealed --no-cut", () => {
     expect(result.exitCode).toBe(0);
   });
 
+  test("an import() of a computed name keeps every built-in module", async () => {
+    const result = await buildAndRun(`
+      const load = (name: string) => import(name).then(module => typeof module.default, () => "missing");
+      console.log(await load(["node", "crypto"].join(":")), await load(["bun", "sqlite"].join(":")));
+    `);
+    expect(result.stdout).toBe("object function\n");
+    expect(result.keptBecause).toContain("import() of a computed name");
+    expect(result.exitCode).toBe(0);
+  });
+
   test("a part that was left out throws an error that names it", async () => {
     const result = await buildAndRun(`
       try {

@@ -16,6 +16,8 @@ pub struct TrimRequest {
     pub seals_if_proven: bool,
     /// What stays although the build does not see that the program uses it: the values of `--keep`.
     pub keep: Vec<Box<[u8]>>,
+    /// A module that the program loads by a computed name is none of the runtime's own: `--only-named-modules`.
+    pub only_named_modules: bool,
 }
 
 impl TrimRequest {
