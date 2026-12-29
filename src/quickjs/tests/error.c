@@ -398,6 +398,29 @@ static void a_file_that_begins_with_the_pragma_of_a_bundle_reports_the_columns_o
     }
 }
 
+static LkValue jsFunctionCompileFileOfExecutable(JSContext *context, LkCallFrame *call)
+{
+    static const char file[] = "/$bunfs/root/inner.js";
+    static const char source[] = "(() => scriptName())()";
+    return lk_own(context, JS_Eval(context, source, strlen(source), file, JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(file, source, strlen(source))));
+}
+
+static LkValue jsFunctionScriptName(JSContext *context, LkCallFrame *call)
+{
+    JSAtom name = JS_GetScriptOrModuleName(context, 1);
+    JSValue text = JS_AtomToString(context, name);
+    JS_FreeAtom(context, name);
+    return lk_own(context, text);
+}
+
+static void a_file_compiled_under_a_script_is_not_text_of_that_script(void)
+{
+    give_function("compileFileOfExecutable", jsFunctionCompileFileOfExecutable);
+    give_function("scriptName", jsFunctionScriptName);
+    give("outer", run("/srv/outer.js", "compileFileOfExecutable()"));
+    IS("outer", "/$bunfs/root/inner.js");
+}
+
 static void frames_are_named_as_in_node(void)
 {
     js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
@@ -2040,6 +2063,7 @@ RUN_TESTS(
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "a call is where its name is", a_call_is_where_its_callee_ends },
     { "every line terminator counts a line", every_line_terminator_counts_a_line },
+    { "a file compiled under a script is not text of that script", a_file_compiled_under_a_script_is_not_text_of_that_script },
     { "a file that begins with the pragma of a bundle reports the columns of compiled text", a_file_that_begins_with_the_pragma_of_a_bundle_reports_the_columns_of_compiled_text },
     { "the files of an executable report the columns of compiled text", the_files_of_an_executable_report_the_columns_of_compiled_text },
     { "frames are named as in Node", frames_are_named_as_in_node },
