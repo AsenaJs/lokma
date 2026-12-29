@@ -281,6 +281,11 @@ typedef struct JSMallocState {
 #define JS_ARENA_BLOCK_SIZE_COUNT  31
 #define JS_ARENA_MAX_SMALL_SIZE    512
 #define JS_ARENA_FREE_NIL          0xffff
+/// In `block_idx`, unless it is JS_ARENA_FREE_NIL: the block stands in a start page, and the other bits say how many steps of 8 bytes
+/// behind the head of that page.
+#define JS_ARENA_IN_START_PAGE     0x8000
+/// How many start pages a runtime may hold at a time. A runtime, its context and a small first request fit in them.
+#define JS_START_PAGES             26
 
 // gcc defines __SANITIZE_ADDRESS__ under -fsanitize=address, clang only
 // answers __has_feature(address_sanitizer)
@@ -325,6 +330,22 @@ typedef struct JSArena {
     uint16_t n_blocks;
     uint64_t free_bits[];
 } JSArena;
+
+/// A page of blocks of all sizes, one behind the other, for what a runtime starts with: an arena for each size would mostly stay empty.
+/// `n_used_blocks` counts the blocks that are not in a list of JSStartPages, `end` is the first byte that no block has taken.
+typedef struct JSStartPage {
+    struct list_head link;
+    uint16_t n_used_blocks;
+    uint16_t end;
+} JSStartPage;
+
+/// `open` is the page that new blocks are cut from, or NULL. `free` holds what was given back, a list for each size.
+typedef struct JSStartPages {
+    struct list_head pages;
+    JSStartPage *open;
+    uint32_t count;
+    void *free[JS_ARENA_BLOCK_SIZE_COUNT];
+} JSStartPages;
 
 /// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
 typedef struct JSBlockCache {
@@ -414,6 +435,12 @@ static void t2_tell(JSRuntime *rt, JSObject *p);
 static void t2_let_go(JSRuntime *rt, JSObject *p);
 static bool t2_copies_whole(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
 static void t2_learn_copy(JSRuntime *rt, JSShape *from, JSShape *empty, bool assigns);
+
+/// The shapes that are held for a while, and the hashes of those that were made a short time ago.
+typedef struct JSShapeHistory {
+    JSShape *kept[JS_KEPT_SHAPES];
+    uint32_t seen[JS_KEPT_SHAPES];
+} JSShapeHistory;
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -590,9 +617,9 @@ struct JSRuntime {
     uint8_t bound_walks;
     bool binds_at_once;
     uint8_t t2_copies;
-    JSShape *kept_shapes[JS_KEPT_SHAPES];
+    /// NULL until a layout is written down for the first time, so a runtime that keeps none has no room for them.
+    JSShapeHistory *shape_history;
     uint32_t kept_shape_index;
-    uint32_t seen_shapes[JS_KEPT_SHAPES];
     uint32_t seen_coin;
     bool keeps_shapes;
     struct JsonMemory *json_memory;
@@ -629,6 +656,7 @@ struct JSRuntime {
     int (*load_wasm)(JSContext *ctx);
 #endif
 #endif
+    JSStartPages start_pages;
 };
 
 typedef struct JSStackFrame {
@@ -1469,6 +1497,7 @@ struct JSModuleDef {
     JSValue deferred_ns;
     JSValue func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
+    JSHostAutoInitFunc *read_export;
     bool has_tla; /* true if func_obj contains await */
     bool has_import_meta;
     bool resolved;
@@ -2299,6 +2328,7 @@ static void js_arena_init(JSRuntime *rt)
     JSArenaState *s = &rt->arena_state;
     int i;
     arena_zero_block(rt)->u.block_idx = JS_ARENA_FREE_NIL;
+    init_list_head(&rt->start_pages.pages);
     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
         init_list_head(&s->arena_list[i]);
         init_list_head(&s->free_arena_list[i]);
@@ -2377,11 +2407,103 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
     return arena_malloc_large(rt, size);
 }
 
+static inline JSStartPage *start_page_of(JSMallocBlockHeader *b)
+{
+    return (JSStartPage *)((uint8_t *)b - (size_t)(b->u.block_idx & ~JS_ARENA_IN_START_PAGE) * 8);
+}
+
+/// A block of the size from a start page, given back or new. NULL when no page may be added, or without memory.
+static void *js_start_block(JSRuntime *rt, int block_size_idx)
+{
+    JSStartPages *start = &rt->start_pages;
+    size_t block_size = arena_block_sizes[block_size_idx];
+    JSStartPage *page = start->open;
+    JSMallocBlockHeader *b;
+    void *ptr = start->free[block_size_idx];
+
+    if (ptr) {
+        start->free[block_size_idx] = *(void **)ptr;
+        start_page_of(container_of(ptr, JSMallocBlockHeader, user_data))->n_used_blocks++;
+        return ptr;
+    }
+    if (!page || page->end + block_size > JS_ARENA_SIZE) {
+        if (start->count >= JS_START_PAGES)
+            return NULL;
+        page = rt->mf.js_malloc(rt->malloc_state.opaque, JS_ARENA_SIZE);
+        if (!page)
+            return NULL;
+        page->n_used_blocks = 0;
+        page->end = (sizeof(JSStartPage) + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1);
+        list_add(&page->link, &start->pages);
+        start->open = page;
+        start->count++;
+    }
+    b = (JSMallocBlockHeader *)((uint8_t *)page + page->end);
+    b->u.block_idx = JS_ARENA_IN_START_PAGE | page->end / 8;
+    b->block_size_idx = block_size_idx;
+    page->end += block_size;
+    page->n_used_blocks++;
+    return b->user_data;
+}
+
+/// Takes a page that holds no block in use out of the lists and frees it.
+static no_inline void js_start_drop_page(JSRuntime *rt, JSStartPage *page)
+{
+    JSStartPages *start = &rt->start_pages;
+
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+        void **from = &start->free[i];
+        while (*from) {
+            if ((uintptr_t)*from - (uintptr_t)page < JS_ARENA_SIZE)
+                *from = *(void **)*from;
+            else
+                from = (void **)*from;
+        }
+    }
+    if (start->open == page)
+        start->open = NULL;
+    start->count--;
+    list_del(&page->link);
+    rt->mf.js_free(rt->malloc_state.opaque, page);
+}
+
+/// A build with assertions stops at a block that is in the list already, which a second js_free() of it would put there again.
+static no_inline void js_start_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
+{
+    JSStartPage *page = start_page_of(b);
+
+#ifndef NDEBUG
+    for (void *next = rt->start_pages.free[b->block_size_idx]; next; next = *(void **)next)
+        assert(next != b->user_data);
+#endif
+    *(void **)b->user_data = rt->start_pages.free[b->block_size_idx];
+    rt->start_pages.free[b->block_size_idx] = b->user_data;
+    if (unlikely(--page->n_used_blocks == 0))
+        js_start_drop_page(rt, page);
+}
+
+/// What the start pages hold that a block can still be made of: what was given back, and the rest of the open page.
+static size_t js_start_pages_room(JSRuntime *rt)
+{
+    JSStartPage *open = rt->start_pages.open;
+    size_t room = open ? JS_ARENA_SIZE - open->end : 0;
+
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
+        for (void *next = rt->start_pages.free[i]; next; next = *(void **)next)
+            room += arena_block_sizes[i];
+    return room;
+}
+
 static inline void arena_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
 {
     unsigned int block_idx = b->u.block_idx, block_size_idx = b->block_size_idx, used;
-    JSArena *ar = (JSArena *)((uint8_t *)b - (size_t)arena_block_sizes[block_size_idx] * block_idx - arena_blocks_at[block_size_idx]);
+    JSArena *ar;
 
+    if (unlikely(block_idx & JS_ARENA_IN_START_PAGE)) {
+        js_start_give_back(rt, b);
+        return;
+    }
+    ar = (JSArena *)((uint8_t *)b - (size_t)arena_block_sizes[block_size_idx] * block_idx - arena_blocks_at[block_size_idx]);
     assert(!(ar->free_bits[block_idx / 64] >> block_idx % 64 & 1));
     ar->free_bits[block_idx / 64] |= (uint64_t)1 << block_idx % 64;
     used = ar->n_used_blocks--;
@@ -2464,6 +2586,13 @@ static void js_arena_free_all(JSRuntime *rt)
     int i;
 
     memset(s->cache, 0, sizeof(s->cache));
+    list_for_each_safe(el, el1, &rt->start_pages.pages) {
+        rt->mf.js_free(rt->malloc_state.opaque, list_entry(el, JSStartPage, link));
+    }
+    init_list_head(&rt->start_pages.pages);
+    rt->start_pages.open = NULL;
+    rt->start_pages.count = 0;
+    memset(rt->start_pages.free, 0, sizeof(rt->start_pages.free));
     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
         list_for_each_safe(el, el1, &s->arena_list[i]) {
             JSArena *ar = list_entry(el, JSArena, link);
@@ -2539,7 +2668,8 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
 
 #define JS_ARENA_BATCH 16
 
-/// A block for a size whose list is empty, and up to 15 more into the list. Nothing is read from a block that nobody has used for long.
+/// A block for a size whose list is empty: one of a start page, or one of an arena and up to 15 more into the list. A size that has
+/// an arena with room is past its start and takes from there, where its blocks lie together. Nothing is read from a block that nobody has used for long.
 static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
 {
     JSMallocState *s = &rt->malloc_state;
@@ -2554,6 +2684,12 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
     assert(!cache->head && cache->count == 0);
     if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
         return NULL;
+    ptr = list_empty(&rt->arena_state.free_arena_list[block_size_idx]) ? js_start_block(rt, block_size_idx) : NULL;
+    if (ptr) {
+        s->malloc_count++;
+        s->malloc_size += size;
+        return ptr;
+    }
     ar = arena_with_room(rt, block_size_idx);
     if (unlikely(!ar))
         return NULL;
@@ -3670,6 +3806,7 @@ void JS_FreeRuntime(JSRuntime *rt)
         }
     }
     js_free_rt(rt, rt->class_array);
+    js_free_rt(rt, rt->shape_history);
     t2_close(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_ATOM_LEAKS
@@ -6947,16 +7084,25 @@ static void js_shape_link(JSShape *sh, JSShape *next)
 }
 
 /// The pair of places where the hash of a shape stands since it was made.
-static inline uint32_t *js_seen_places(JSRuntime *rt, uint32_t hash)
+static inline uint32_t *js_seen_places(JSShapeHistory *history, uint32_t hash)
 {
-    return &rt->seen_shapes[hash % (JS_KEPT_SHAPES / 2) * 2];
+    return &history->seen[hash % (JS_KEPT_SHAPES / 2) * 2];
+}
+
+/// NULL without memory.
+static no_inline JSShapeHistory *js_new_shape_history(JSRuntime *rt)
+{
+    return rt->shape_history = js_mallocz_rt(rt, sizeof(JSShapeHistory));
 }
 
 /// Whether a shape with this hash was made not long ago. Writes nothing down.
 static inline bool js_shape_was_seen(JSRuntime *rt, uint32_t hash)
 {
-    const uint32_t *seen = js_seen_places(rt, hash);
+    const uint32_t *seen;
 
+    if (!rt->shape_history)
+        return false;
+    seen = js_seen_places(rt->shape_history, hash);
     return seen[0] == hash || seen[1] == hash;
 }
 
@@ -6965,10 +7111,13 @@ static inline bool js_shape_was_seen(JSRuntime *rt, uint32_t hash)
 /// birth, and none would ever be kept. So each is still there at some birth, however many there are.
 static bool js_shape_comes_again(JSRuntime *rt, uint32_t hash)
 {
-    uint32_t *seen = js_seen_places(rt, hash);
+    uint32_t *seen;
 
+    if (!rt->keeps_shapes || (!rt->shape_history && !js_new_shape_history(rt)))
+        return false;
     if (js_shape_was_seen(rt, hash))
-        return rt->keeps_shapes;
+        return true;
+    seen = js_seen_places(rt->shape_history, hash);
     rt->seen_coin = rt->seen_coin * 1664525 + 1013904223;
     if (rt->seen_coin >> 31)
         seen[1] = seen[0];
@@ -6979,9 +7128,12 @@ static bool js_shape_comes_again(JSRuntime *rt, uint32_t hash)
 /// Holds a new shape for a while, so that the next object that is built the same way finds it. The collector drops them all.
 static void js_keep_shape(JSRuntime *rt, JSShape *sh)
 {
-    JSShape **slot = &rt->kept_shapes[rt->kept_shape_index++ % JS_KEPT_SHAPES];
-    JSShape *old = *slot;
+    JSShape **slot, *old;
 
+    if (!rt->shape_history && !js_new_shape_history(rt))
+        return;
+    slot = &rt->shape_history->kept[rt->kept_shape_index++ % JS_KEPT_SHAPES];
+    old = *slot;
     JS_REF_COUNT_INC(sh);
     *slot = sh;
     js_free_shape_null(rt, old);
@@ -6992,9 +7144,11 @@ static void js_drop_kept_shapes(JSRuntime *rt)
     t2_forget(rt, false);
     if (rt->json_memory)
         rt->forget_json(rt);
+    if (!rt->shape_history)
+        return;
     for (int i = 0; i < JS_KEPT_SHAPES; i++) {
-        JSShape *sh = rt->kept_shapes[i];
-        rt->kept_shapes[i] = NULL;
+        JSShape *sh = rt->shape_history->kept[i];
+        rt->shape_history->kept[i] = NULL;
         js_free_shape_null(rt, sh);
     }
 }
@@ -7120,9 +7274,16 @@ static inline JSProperty *js_props_inside(JSObject *p)
     return props;
 }
 
+/// In a debug build the place asked for is also where the block behind that of the object can begin, in a start page, so the head in front
+/// of it has to say that it is none.
 static inline bool js_props_are_inside(const JSObject *p)
 {
-    return (const uint8_t *)p->prop == (const uint8_t *)p + JS_PROPS_AT;
+    bool here = (const uint8_t *)p->prop == (const uint8_t *)p + JS_PROPS_AT;
+#ifndef NDEBUG
+    return here && js_rc(p->prop)->block_size_idx == JS_NOT_A_BLOCK;
+#else
+    return here;
+#endif
 }
 
 /* The shape is cloned. The new shape is not inserted in the shape
@@ -7644,7 +7805,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
                     pr = add_property(ctx, p, JS_ATOM_length,
                                       JS_PROP_WRITABLE | JS_PROP_LENGTH);
                     if (unlikely(!pr)) {
-                        if (p->prop != js_props_inside(p))
+                        if (!js_props_are_inside(p))
                             js_free(ctx, p->prop);
                         js_free_shape(ctx->rt, p->shape);
                         js_free(ctx, p);
@@ -12394,14 +12555,18 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
                 }
             }
             js_free(ctx, tab_exotic);
+            if (sym_keys_count) {
+                uint32_t first_symbol = num_keys_count + str_keys_count;
+                for (uint32_t at = first_symbol; at < atom_count; at++) {
+                    JSPropertyEnum key = tab_atom[at];
+                    if (JS_AtomGetKind(ctx, key.atom) != JS_ATOM_KIND_STRING)
+                        continue;
+                    memmove(&tab_atom[first_symbol + 1], &tab_atom[first_symbol],
+                            (at - first_symbol) * sizeof(tab_atom[0]));
+                    tab_atom[first_symbol++] = key;
+                }
+            }
         }
-    }
-
-    if (p->class_id == JS_CLASS_DEFERRED_MODULE_NS && sym_keys_count) {
-        JSPropertyEnum tag = tab_atom[str_index];
-        memmove(&tab_atom[str_index], &tab_atom[str_index + 1],
-                exotic_keys_count * sizeof(tab_atom[0]));
-        tab_atom[atom_count - 1] = tag;
     }
 
     assert(num_index == num_keys_count);
@@ -26493,6 +26658,8 @@ typedef struct JSParseState {
     bool counting_failed;
     bool left;
     const uint8_t *chain_start;
+    /// Behind the `=` of the last comment `//# sourceURL=` that the parser has read, or NULL.
+    const uint8_t *source_url;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -27772,6 +27939,12 @@ static __exception int js_parse_template_part(JSParseState *s,
                 goto fail;
             }
             p = p_next;
+            if (c == CP_LS || c == CP_PS) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -27882,8 +28055,15 @@ static __exception int js_parse_string(JSParseState *s, int sep,
                     }
                     p = p_next;
                     /* LS or PS are skipped */
-                    if (c == CP_LS || c == CP_PS)
+                    if (c == CP_LS || c == CP_PS) {
+                        if (sep != '`') {
+                            s->line_num++;
+                            s->line_start = p;
+                            s->eol = &p[-1];
+                            s->mark = p;
+                        }
                         continue;
+                    }
                 } else {
                     ret = lre_parse_escape(&p, true);
                     if (ret == -1) {
@@ -27906,6 +28086,12 @@ static __exception int js_parse_string(JSParseState *s, int sep,
             if (p_next == p)
                 goto invalid_utf8;
             p = p_next;
+            if (sep != '`' && (c == CP_LS || c == CP_PS)) {
+                s->line_num++;
+                s->line_start = p;
+                s->eol = &p[-1];
+                s->mark = p;
+            }
         }
         if (string_buffer_putc(b, c))
             goto fail;
@@ -28269,13 +28455,20 @@ static __exception int next_token(JSParseState *s)
                     s->mark = p;
                 } else if (*p == '\r') {
                     s->got_lf = true; /* considered as LF for ASI */
-                    p++;
+                    if (p[1] != '\n')
+                        s->line_num++;
+                    s->eol = p++;
                     s->line_start = p;
+                    s->mark = p;
                 } else if (*p >= 0x80) {
                     c = utf8_decode(p, &p);
                     /* ignore invalid UTF-8 in comments */
                     if (c == CP_LS || c == CP_PS) {
                         s->got_lf = true; /* considered as LF for ASI */
+                        s->line_num++;
+                        s->eol = p - 1;
+                        s->line_start = p;
+                        s->mark = p;
                     }
                 } else {
                     p++;
@@ -28286,6 +28479,8 @@ static __exception int next_token(JSParseState *s)
         } else if (p[1] == '/') {
             /* line comment */
             p += 2;
+            if ((*p == '#' || *p == '@') && !strncmp((const char *)p + 1, " sourceURL=", 11) && p + 12 > s->source_url)
+                s->source_url = p + 12;
         skip_line_comment:
             for(;;) {
                 if (*p == '\0' && p >= s->buf_end)
@@ -28297,7 +28492,7 @@ static __exception int next_token(JSParseState *s)
                     /* ignore invalid UTF-8 in comments */
                     /* LS or PS are considered as line terminator */
                     if (c == CP_LS || c == CP_PS) {
-                        break;
+                        goto line_terminator;
                     }
                 } else {
                     p++;
@@ -29156,6 +29351,14 @@ static JSSourceLoc js_token_loc(JSParseState *s)
     return (JSSourceLoc){ s->token.line_num, s->token.col_num };
 }
 
+/// Whether the byte at `p` is the last one of a line terminator: LF, a CR without one, U+2028 or U+2029.
+static bool js_ends_a_line(JSParseState *s, const uint8_t *p)
+{
+    if (*p == '\n' || (*p == '\r' && p[1] != '\n'))
+        return true;
+    return (*p == 0xa8 || *p == 0xa9) && p - s->buf_start >= 2 && p[-1] == 0x80 && p[-2] == 0xe2;
+}
+
 /// Where the token before this one ends. A `throw` is there, as in JavaScriptCore.
 static JSSourceLoc js_last_token_end(JSParseState *s)
 {
@@ -29164,12 +29367,12 @@ static JSSourceLoc js_last_token_end(JSParseState *s)
     int breaks = 0;
 
     for (p = end; p < s->token.ptr; p++)
-        breaks += *p == '\n';
+        breaks += js_ends_a_line(s, p);
     if (!breaks) {
         loc.col_num -= s->token.ptr - end - js_utf8_surplus(end, s->token.ptr);
         return loc;
     }
-    for (p = end; p > s->buf_start && p[-1] != '\n'; p--)
+    for (p = end; p > s->buf_start && !js_ends_a_line(s, p - 1); p--)
         continue;
     loc.line_num -= breaks;
     loc.col_num = end - p + 1 - js_utf8_surplus(p, end);
@@ -37163,6 +37366,7 @@ typedef enum {
     EXPORTED_NAME_AMBIGUOUS,
     EXPORTED_NAME_NORMAL,
     EXPORTED_NAME_NS,
+    EXPORTED_NAME_UNREAD,
 } ExportedNameEntryEnum;
 
 typedef struct ExportedNameEntry {
@@ -37171,7 +37375,7 @@ typedef struct ExportedNameEntry {
     union {
         JSExportEntry *me; /* using when the list is built */
         JSVarRef *var_ref; /* EXPORTED_NAME_NORMAL */
-        JSModuleDef *module; /* for EXPORTED_NAME_NS */
+        JSModuleDef *module; /* for EXPORTED_NAME_NS and EXPORTED_NAME_UNREAD */
     } u;
 } ExportedNameEntry;
 
@@ -37363,6 +37567,10 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 en->u.var_ref = js_get_local_export_var_ref(ctx, res_m, res_me);
                 if (!en->u.var_ref && JS_HasException(ctx))
                     goto fail;
+                if (res_m->read_export && en->u.var_ref && JS_IsUninitialized(*en->u.var_ref->pvalue)) {
+                    en->export_type = EXPORTED_NAME_UNREAD;
+                    en->u.module = res_m;
+                }
             }
         }
     }
@@ -37390,6 +37598,12 @@ static JSValue js_build_module_ns(JSContext *ctx, JSModuleDef *m)
                 JS_REF_COUNT_INC(var_ref);
                 pr->u.var_ref = var_ref;
             }
+            break;
+        case EXPORTED_NAME_UNREAD:
+            if (JS_DefineAutoInitProperty(ctx, obj, en->export_name, JS_AUTOINIT_ID_HOST,
+                                          (void *)en->u.module->read_export,
+                                          JS_PROP_ENUMERABLE | JS_PROP_WRITABLE) < 0)
+                goto fail;
             break;
         case EXPORTED_NAME_NS:
             /* the exported namespace must be created on demand */
@@ -45409,7 +45623,8 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     skip_shebang(&s->buf_ptr, s->buf_end);
 
     eval_type = flags & JS_EVAL_TYPE_MASK;
-    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT;
+    s->columns_at_callee_end = eval_type == JS_EVAL_TYPE_DIRECT || eval_type == JS_EVAL_TYPE_INDIRECT
+        || (flags & JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END);
     m = NULL;
     if (eval_type == JS_EVAL_TYPE_DIRECT) {
         JSObject *p;

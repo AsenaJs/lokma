@@ -963,6 +963,7 @@ static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
 
 static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueConst text, JSValueConst filename, int line_offset, int padding);
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
+static JSValue node_vm_eval_named(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
 static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque);
 static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque);
 static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque);
@@ -990,7 +991,7 @@ static void node_vm_hook(JSContext *ctx)
         hooks.ensure_can_compile = node_vm_ensure_can_compile;
         JS_SetDynamicCodeHooks(rt, &hooks, state->default_hooks_opaque);
     }
-    if (ctx->eval_internal == __JS_EvalInternal)
+    if (ctx->eval_internal == __JS_EvalInternal || ctx->eval_internal == node_vm_eval_named)
         ctx->eval_internal = node_vm_eval;
 }
 
@@ -1098,6 +1099,20 @@ static bool node_vm_reserve(JSParseState *parser, JSFunctionDef *function)
     return cpool_add(parser, JS_NULL) >= 0;
 }
 
+/// The value that starts at `start`, if only blanks follow it in its line.
+static LkStringView node_vm_directive_value(const char *text, size_t length, size_t start)
+{
+    size_t end = start;
+    while (end < length && !strchr(" \t\r\n\"'`", text[end]))
+        end++;
+    size_t rest = end;
+    while (rest < length && (text[rest] == ' ' || text[rest] == '\t' || text[rest] == '\r'))
+        rest++;
+    if (end > start && (rest == length || text[rest] == '\n'))
+        return (LkStringView){ text + start, end - start, false };
+    return (LkStringView){ NULL, 0, false };
+}
+
 /// The value of the last comment `//# name=value` of a source, or an empty view.
 static LkStringView node_vm_directive(const char *text, size_t length, const char *name)
 {
@@ -1108,21 +1123,15 @@ static LkStringView node_vm_directive(const char *text, size_t length, const cha
         const char *before = text + at - 4;
         if (memcmp(before, "//# ", 4) && memcmp(before, "//@ ", 4))
             continue;
-        size_t start = at + name_length;
-        size_t end = start;
-        while (end < length && !strchr(" \t\r\n\"'`", text[end]))
-            end++;
-        size_t rest = end;
-        while (rest < length && (text[rest] == ' ' || text[rest] == '\t' || text[rest] == '\r'))
-            rest++;
-        if (end > start && (rest == length || text[rest] == '\n'))
-            return (LkStringView){ text + start, end - start, false };
+        LkStringView value = node_vm_directive_value(text, length, at + name_length);
+        if (value.length)
+            return value;
     }
     return (LkStringView){ NULL, 0, false };
 }
 
 /// `__JS_EvalInternal` for a script or an `eval`, up to the bytecode, with room for the last constant of each function.
-static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, NodeVmFailure *failure)
+static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, NodeVmFailure *failure, LkStringView *url)
 {
     JSParseState parser, *s = &parser;
     int type = flags & JS_EVAL_TYPE_MASK;
@@ -1159,6 +1168,7 @@ static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, c
     }
     if (!node_vm_reserve(s, function))
         goto fail;
+    *url = s->source_url ? node_vm_directive_value(input, length, s->source_url - (const uint8_t *)input) : (LkStringView){ NULL, 0, false };
     return js_create_function(ctx, function);
 fail:
     free_token(s, &s->token);
@@ -1169,11 +1179,11 @@ fail:
 /// Compiles a source whose functions refer to `code`. A comment `//# sourceURL=` gives them the name of their file, `import()` still starts from the real one.
 static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, JSValueConst code, NodeVmFailure *failure)
 {
-    JSValue program = node_vm_parse(ctx, input, length, filename, line, flags, scope, failure);
+    LkStringView url;
+    JSValue program = node_vm_parse(ctx, input, length, filename, line, flags, scope, failure, &url);
     if (JS_IsException(program))
         return program;
     JSFunctionBytecode *function = JS_VALUE_GET_PTR(program);
-    LkStringView url = node_vm_directive(input, length, "sourceURL=");
     JSAtom name = url.length ? JS_NewAtomLen(ctx, url.characters, url.length) : JS_ATOM_NULL;
     if (name != JS_ATOM_NULL) {
         if (function->text->script == JS_ATOM_NULL)
@@ -1209,6 +1219,47 @@ static JSValue node_vm_code_for_eval(JSContext *ctx)
     return is_from_outside ? node_vm_new_code(ctx, JS_NULL, JS_UNDEFINED, JS_UNDEFINED, 0, 0) : JS_UNDEFINED;
 }
 
+/// Runs what `__JS_EvalFunctionInternal` needs of a compiled `eval` to see the variables of the function around it.
+static JSValue node_vm_run_eval(JSContext *ctx, JSValue program, JSValueConst this_value, int flags)
+{
+    JSStackFrame *frame = (flags & JS_EVAL_TYPE_MASK) == JS_EVAL_TYPE_DIRECT ? ctx->rt->current_stack_frame : NULL;
+    JSVarRef **variables = frame ? JS_VALUE_GET_OBJ(frame->cur_func)->u.func.var_refs : NULL;
+    return JS_EvalFunctionInternal(ctx, program, this_value, variables, frame);
+}
+
+/// The parser of a program that has not used `node:vm`: an `eval` or a `new Function` with a comment `//# sourceURL=` is
+/// shown in a stack under that name.
+static JSValue node_vm_eval_named(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
+{
+    int type = flags & JS_EVAL_TYPE_MASK;
+    bool is_eval = type == JS_EVAL_TYPE_DIRECT || type == JS_EVAL_TYPE_INDIRECT;
+    LkStringView url = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_directive(input, length, "sourceURL=") : (LkStringView){ NULL, 0, false };
+    if (!url.length)
+        return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
+    JSValue program = node_vm_parse(ctx, input, length, filename, line, flags, scope, NULL, &url);
+    if (JS_IsException(program))
+        return program;
+    if (!url.length)
+        return node_vm_run_eval(ctx, program, this_value, flags);
+    JSValue text = JS_NewStringLen(ctx, url.characters, url.length);
+    JSValue shown = JS_IsException(text) ? text : JS_NewSymbolInternal(ctx, JS_VALUE_GET_STRING(text), JS_ATOM_TYPE_SYMBOL);
+    if (JS_IsException(shown)) {
+        JS_FreeValue(ctx, program);
+        return shown;
+    }
+    node_vm_adopt(ctx, JS_VALUE_GET_PTR(program), shown);
+    JS_FreeValue(ctx, shown);
+    return node_vm_run_eval(ctx, program, this_value, flags);
+}
+
+/// Stands in front of the parser of a new global object. A program that was cut without the parser has nothing in the
+/// place of this function (`src/lokma/cut/conditions.txt`).
+__attribute__((noinline)) void lk_node_vm_name_sources(JSContext *ctx)
+{
+    if (ctx->eval_internal == __JS_EvalInternal)
+        ctx->eval_internal = node_vm_eval_named;
+}
+
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
 {
     int type = flags & JS_EVAL_TYPE_MASK;
@@ -1216,31 +1267,13 @@ static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char 
     JSValue holder = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_code_for_eval(ctx) : JS_UNDEFINED;
     if (JS_IsException(holder))
         return holder;
-    JSValue program;
-    if (JS_IsUndefined(holder)) {
-        LkStringView url = is_eval && !(flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)) ? node_vm_directive(input, length, "sourceURL=") : (LkStringView){ NULL, 0, false };
-        if (!url.length)
-            return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
-        program = node_vm_parse(ctx, input, length, filename, line, flags, scope, NULL);
-        if (JS_IsException(program))
-            return program;
-        JSValue text = JS_NewStringLen(ctx, url.characters, url.length);
-        JSValue shown = JS_IsException(text) ? text : JS_NewSymbolInternal(ctx, JS_VALUE_GET_STRING(text), JS_ATOM_TYPE_SYMBOL);
-        if (JS_IsException(shown)) {
-            JS_FreeValue(ctx, program);
-            return shown;
-        }
-        node_vm_adopt(ctx, JS_VALUE_GET_PTR(program), shown);
-        JS_FreeValue(ctx, shown);
-    } else {
-        program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
-        JS_FreeValue(ctx, holder);
-        if (JS_IsException(program))
-            return program;
-    }
-    JSStackFrame *frame = type == JS_EVAL_TYPE_DIRECT ? ctx->rt->current_stack_frame : NULL;
-    JSVarRef **variables = frame ? JS_VALUE_GET_OBJ(frame->cur_func)->u.func.var_refs : NULL;
-    return JS_EvalFunctionInternal(ctx, program, this_value, variables, frame);
+    if (JS_IsUndefined(holder))
+        return node_vm_eval_named(ctx, this_value, input, length, filename, line, flags, scope);
+    JSValue program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
+    JS_FreeValue(ctx, holder);
+    if (JS_IsException(program))
+        return program;
+    return node_vm_run_eval(ctx, program, this_value, flags);
 }
 
 static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque)
