@@ -103,6 +103,8 @@ enum {
     ERROR_TYPE_STACK_OVERFLOW = 253,
 };
 
+extern size_t Bun__stringSyntheticAllocationLimit;
+
 #define ERROR_DEFAULT_LIMIT 10
 #define ERROR_THROW_LIMIT 100
 #define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded."
@@ -503,6 +505,14 @@ static bool error_returns_at(const JSFunctionBytecode *code, int64_t pc)
     return false;
 }
 
+static bool error_keeps_tail_frames;
+
+/// `BUN_JSC_useTailCalls=0`, for the whole process: a stack keeps the frames that wait for a call whose value they return.
+void lk_error_keep_tail_frames(void)
+{
+    error_keeps_tail_frames = true;
+}
+
 /// A frame of strict code that waits for a call whose value it returns. JavaScriptCore has removed it from the stack by
 /// then, so the stock Bun shows none. A constructor keeps its frame, and so does `return new C(...list)`, which is an
 /// `OP_apply` with an operand that is not 0. Only a frame that has a callee can be asked: the frame on top runs the
@@ -510,7 +520,7 @@ static bool error_returns_at(const JSFunctionBytecode *code, int64_t pc)
 static bool error_left_by_a_tail_call(const JSWalk *walk)
 {
     const JSFunctionBytecode *code = walk->code;
-    if (!code || !code->is_strict_mode || walk->is_constructor || !walk->pc)
+    if (error_keeps_tail_frames || !code || !code->is_strict_mode || walk->is_constructor || !walk->pc)
         return false;
     const uint8_t *bytes = code->byte_code_buf;
     int at = walk->pc - bytes;
@@ -1021,6 +1031,26 @@ static BunString error_text_for_rust(JSContext *ctx, JSValueConst v)
     return (BunString){ .tag = LK_BUN_STRING_EMPTY };
 }
 
+/// Whether the query makes a module of another kind of the file, with code of its own: `?worker` and `?sharedworker`.
+/// The stock Bun names such a module with its query.
+static bool error_query_makes_a_module(const LkStringView *view, size_t query)
+{
+    static const char *const kinds[] = { "worker", "sharedworker" };
+    for (size_t start = query + 1, end = start; end <= view->length; end++) {
+        if (end < view->length && error_unit_at(view, end) != '&')
+            continue;
+        for (size_t i = 0; i < countof(kinds); i++) {
+            size_t length = strlen(kinds[i]), at = 0;
+            while (at < length && at < end - start && error_unit_at(view, start + at) == (uint8_t)kinds[i][at])
+                at++;
+            if (at == length && end - start == length)
+                return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
 /// A module that was imported with a query is compiled under its key, which is the path and the query. A stack names the
 /// file, and the source map is kept under it.
 static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *code, JSValue text)
@@ -1031,7 +1061,7 @@ static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *cod
     size_t query = 1;
     while (query < view.length && error_unit_at(&view, query) != '?')
         query++;
-    if (query == view.length)
+    if (query == view.length || error_query_makes_a_module(&view, query))
         return text;
     struct list_head *el;
     JSValue name = JS_AtomToString(ctx, code->filename);
@@ -2407,12 +2437,13 @@ static JSValue error_stack_overflow(JSContext *ctx)
     return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT, ERROR_TYPE_STACK_OVERFLOW);
 }
 
-/// The caller throws or rejects with the result, so a text that is too long is replaced.
+/// The caller throws or rejects with the result, so a text that is too long is replaced. Tests lower what is too long.
 static JSValue error_message_of(JSContext *ctx, const BunString *message)
 {
     JSValue text = message->tag == LK_BUN_STRING_DEAD || message->tag == LK_BUN_STRING_OUT_OF_MEMORY ? JS_EXCEPTION : lk_from_bun(ctx, message);
-    if (!JS_IsException(text))
+    if (!JS_IsException(text) && (!JS_IsString(text) || JS_VALUE_GET_STRING(text)->len <= __atomic_load_n(&Bun__stringSyntheticAllocationLimit, __ATOMIC_RELAXED)))
         return text;
+    JS_FreeValue(ctx, text);
     if (JS_HasException(ctx))
         error_drop_pending(ctx);
     return JS_NewString(ctx, ERROR_TOO_LONG_TEXT);
@@ -4288,16 +4319,21 @@ static bool error_is_class(JSValueConst function)
 __attribute__((weak)) bool lk_is_compiled_text(JSContext *ctx, const JSFunctionBytecode *function);
 
 /// Lines of the function that `frame` is in, from the text that the engine keeps of it. Code outside of a function has no such text,
-/// and that of a class starts before the constructor. Of a text that was compiled at run time the stock Bun leaves out the line
+/// except that of an `eval`, whose whole text the engine keeps. That of a class starts before the constructor. Of a text that was compiled at run time the stock Bun leaves out the line
 /// directly above, and so does this.
 static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int line, ErrorZigTrace *to)
 {
     JSFunctionBytecode *code = error_code_of(frame->function);
-    if (!code || !code->source || line < code->line_num || !to->source_lines_to_collect)
+    if (!code || line < code->line_num || !to->source_lines_to_collect)
+        return;
+    LkStringView source = { .characters = code->source, .length = code->source_len };
+    if (!code->source && code->text && code->func_name == JS_ATOM__eval_ && error_atom_is(ctx, code->filename, "<input>"))
+        source = (LkStringView){ .characters = code->text->buf, .length = code->text->len };
+    if (!source.characters)
         return;
     if (error_is_class(frame->function))
         return;
-    LkStringView source = { .characters = code->source, .length = code->source_len };
+    const char *text = source.characters;
     size_t start = 0;
     for (int i = code->line_num; i < line; i++) {
         size_t end = error_find(&source, "\n", start, source.length);
@@ -4312,20 +4348,20 @@ static void error_collect_lines(JSContext *ctx, const ErrorFrame *frame, int lin
     for (uint8_t i = 0; i < to->source_lines_to_collect; i++) {
         if (!start && code->col_num > 1)
             return;
-        error_fill_text(ctx, &to->source_lines[i], lk_new_utf8(ctx, code->source + start, end - start));
+        error_fill_text(ctx, &to->source_lines[i], lk_new_utf8(ctx, text + start, end - start));
         to->source_line_numbers[i] = line - 1 - i;
         if (!start)
             return;
         end = start - 1;
         start = end;
-        while (start && code->source[start - 1] != '\n')
+        while (start && text[start - 1] != '\n')
             start--;
         if (skips_one && !i) {
             if (!start)
                 return;
             end = start - 1;
             start = end;
-            while (start && code->source[start - 1] != '\n')
+            while (start && text[start - 1] != '\n')
                 start--;
         }
     }

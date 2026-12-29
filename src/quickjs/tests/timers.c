@@ -1,6 +1,8 @@
 #include "harness.h"
 #include "../glue/collections.c"
 #include "../glue/error.c"
+
+size_t Bun__stringSyntheticAllocationLimit = UINT32_MAX;
 #include "../glue/promise.c"
 #include "../glue/timers.c"
 

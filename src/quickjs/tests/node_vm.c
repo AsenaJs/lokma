@@ -1,5 +1,7 @@
 #include "harness.h"
 #include "../glue/error.c"
+
+size_t Bun__stringSyntheticAllocationLimit = UINT32_MAX;
 #include "../glue/node_vm.c"
 #include "../glue/language.c"
 
@@ -403,6 +405,17 @@ static void shadow_realms_of_contexts(void)
     strings_mode = 1;
     IS("String(failure(() => runInNewContext('new ShadowRealm()').evaluate('1')))", "EvalError: Code generation from strings disallowed for this context");
     strings_mode = 0;
+}
+
+static void eval_is_named_without_node_vm(void)
+{
+    ctx->eval_internal = __JS_EvalInternal;
+    lk_node_vm_name_sources(ctx);
+    CHECK(holds("(0, eval)('(function a() { return new Error().stack })\\n//# sourceURL=one.js')().includes('at a (one.js:1:')"));
+    CHECK(holds("new Function('return new Error().stack\\n//# sourceURL=a://b/c.ts')().includes('a://b/c.ts:3:')"));
+    CHECK(holds("!(0, eval)('var t = `\\n//# sourceURL=no.js\\n`; new Error().stack').includes('no.js')"));
+    CHECK(holds("(0, eval)('//# sourceURL=yes.js\\nvar t = `\\n//# sourceURL=no.js\\n`; new Error().stack').includes('yes.js:4:')"));
+    CHECK(holds("(() => { const here = 1; return eval('here + 1\\n//# sourceURL=two.js') })() === 2"));
 }
 
 static void errors_of_scripts(void)
@@ -1024,7 +1037,7 @@ static void a_then_that_waits_is_not_the_one_of_the_engine(void)
     js("delete globalThis.Asked; delete globalThis.asked");
 }
 
-RUN_TESTS({ "setup", setup }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
+RUN_TESTS({ "setup", setup }, { "eval is named without node:vm", eval_is_named_without_node_vm }, { "compiled text is told from files", compiled_text_is_told_from_files }, { "names", names },
     { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },

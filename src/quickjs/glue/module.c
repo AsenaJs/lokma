@@ -1567,7 +1567,7 @@ static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
         break;
     }
     bool succeeded = !JS_IsException(object);
-    JSValue key = succeeded && module_state(ctx)->has_mock_modules ? JS_AtomToString(ctx, entry->key) : JS_UNDEFINED;
+    JSValue key = succeeded ? JS_AtomToString(ctx, entry->key) : JS_UNDEFINED;
     for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
         JSAtom name = definition->export_entries[i].export_name;
         if (name == JS_ATOM_default || (JS_IsString(key) && lk_module_mock_holds(ctx, key, definition, name)))
@@ -2951,9 +2951,22 @@ void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
     module_entry_arrive(file->ctx, module_state(file->ctx), entry);
 }
 
+static bool module_is_ascii(const void *characters, size_t length)
+{
+    const uint8_t *bytes = characters;
+    size_t i = 0;
+    while (i < length && !(bytes[i] & 0x80))
+        i++;
+    return i == length;
+}
+
 static JSValue module_parse_json(JSContext *ctx, const BunString *source)
 {
     JSValue text = lk_from_bun(ctx, source);
+    LkStringView view;
+    if (!JS_IsException(text) && lk_view(ctx, text, &view) && !view.is_16_bit
+        && !module_is_ascii(view.characters, view.length))
+        text = lk_widen(ctx, text);
     JSValue value = JS_IsException(text) ? JS_EXCEPTION : json_parse(ctx, text);
     JS_FreeValue(ctx, text);
     return value;
@@ -3213,6 +3226,15 @@ static void module_entry_accept_source(JSContext *ctx, ModuleState *state, Modul
         module_entry_finish_source(ctx, state, entry, has_module_source);
 }
 
+/// While `build.module()` or a mock stands for a module, no CommonJS file waits for its turn, as in Bun.
+static bool module_has_virtual_modules(JSContext *ctx)
+{
+    JSValue modules = lk_plugins_virtual_modules(ctx, false);
+    bool has_some = JS_IsObject(modules);
+    JS_FreeValue(ctx, modules);
+    return has_some;
+}
+
 static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry *entry, ModuleSourceResult *result, bool is_synchronous, bool can_wait, bool is_of_plugin)
 {
     if (!result->success) {
@@ -3247,7 +3269,8 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
             return;
         }
         entry->status = MODULE_FETCHING;
-        if (can_wait && JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) && Bun__waitsForOtherImports(bun_vm, &key)) {
+        if (can_wait && JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) && !module_has_virtual_modules(ctx)
+            && Bun__waitsForOtherImports(bun_vm, &key)) {
             ModuleHeldFile *file = malloc(sizeof(*file));
             if (!file)
                 abort();
@@ -3274,6 +3297,11 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
     } else {
         ModuleSource source = module_source_take(ctx, value);
         succeeded = module_entry_compile(ctx, entry, &source);
+        if (!succeeded && is_of_plugin && !is_synchronous) {
+            module_result_free(result);
+            module_entry_fail(ctx, entry);
+            return;
+        }
     }
     module_result_free(result);
     if (succeeded)
@@ -3598,7 +3626,7 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
     module_string_free(&type);
     module_string_free(&key);
     if (succeeded && !answer.is_object) {
-        module_entry_accept(ctx, state, entry, &answer.result, is_synchronous, false, true);
+        module_entry_accept(ctx, state, entry, &answer.result, is_synchronous, !is_synchronous && !is_mock, true);
         return;
     }
     bool is_live = succeeded && is_mock && lk_module_mock_is(ctx, answer.object);

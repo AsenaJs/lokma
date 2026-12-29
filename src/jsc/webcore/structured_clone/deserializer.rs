@@ -1299,7 +1299,10 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
             let (index, tag, payload) = (ahead.u32()?, ahead.u8()?, ahead.u64()?);
             let (is_done, used) = match tag {
                 tag::INT => (array.try_put_int32(index, payload as i32), 9),
-                tag::DOUBLE => (array.try_put_double(index, f64::from_bits(payload)), 13),
+                tag::DOUBLE => (
+                    array.try_put_double(index, JSValue::purify_nan(f64::from_bits(payload))),
+                    13,
+                ),
                 tag::ZERO => (array.try_put_int32(index, 0), 5),
                 tag::ONE => (array.try_put_int32(index, 1), 5),
                 _ => break,

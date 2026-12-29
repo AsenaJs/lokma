@@ -290,7 +290,7 @@ static inline LkValue lk_peek(JSValueConst v)
         return LK_BIGINT32 | (uint32_t)JS_VALUE_GET_SHORT_BIG_INT(v);
     case JS_TAG_FLOAT64: {
         union { double number; uint64_t bits; } u = { .number = JS_VALUE_GET_FLOAT64(v) };
-        if (u.number != u.number)
+        if (u.number != u.number && u.bits != 0xfff8000000000000ull)
             u.bits = 0x7ff8000000000000ull;
         return u.bits + LK_DOUBLE_OFFSET;
     }

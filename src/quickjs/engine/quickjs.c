@@ -26943,11 +26943,15 @@ typedef struct JSParseState {
     bool columns_at_callee_end;
     bool keeps_completion;
     bool allow_html_comments;
+    /// JSON from a string of 16-bit characters: a longer value keeps that width.
+    bool keeps_wide;
     JSCountedScript *counted;
     int counted_index, counted_function;
     bool counting_failed;
     bool left;
     const uint8_t *chain_start;
+    /// Behind the `=` of the last comment `//# sourceURL=` that the parser has read, or NULL.
+    const uint8_t *source_url;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -28741,6 +28745,8 @@ static __exception int next_token(JSParseState *s)
         } else if (p[1] == '/') {
             /* line comment */
             p += 2;
+            if ((*p == '#' || *p == '@') && !strncmp((const char *)p + 1, " sourceURL=", 11) && p + 12 > s->source_url)
+                s->source_url = p + 12;
         skip_line_comment:
             for(;;) {
                 if (*p == '\0' && p >= s->buf_end)
@@ -60536,6 +60542,18 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
         break;
     case TOK_STRING:
         val = js_dup(s->token.u.str.str);
+        if (s->keeps_wide && JS_VALUE_GET_STRING(val)->len > 16 && !JS_VALUE_GET_STRING(val)->is_wide_char) {
+            JSString *narrow = JS_VALUE_GET_STRING(val);
+            JSString *wide = js_alloc_string(ctx, narrow->len, 1);
+            JS_FreeValue(ctx, val);
+            if (!wide) {
+                val = JS_NULL;
+                goto fail;
+            }
+            for (uint32_t i = 0; i < narrow->len; i++)
+                str16(wide)[i] = str8(narrow)[i];
+            val = JS_MKPTR(JS_TAG_STRING, wide);
+        }
         if (pr) {
             json_parse_record_init_primitive(ctx, pr, val,
                                              s->token.ptr - s->buf_start,
@@ -60594,12 +60612,14 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
 }
 
 static JSValue JS_ParseJSON_internal(JSContext *ctx, const char *buf, size_t buf_len,
-                                     const char *filename, JSONParseRecord *pr)
+                                     const char *filename, JSONParseRecord *pr,
+                                     bool keeps_wide)
 {
     JSParseState s1, *s = &s1;
     JSValue val = JS_UNDEFINED;
 
     js_parse_init(ctx, s, buf, buf_len, filename, 1);
+    s->keeps_wide = keeps_wide;
     if (json_next_token(s))
         goto fail;
     val = json_parse_value(s, pr);
@@ -60621,7 +60641,7 @@ static JSValue JS_ParseJSON_internal(JSContext *ctx, const char *buf, size_t buf
 /* 'buf' must be zero terminated i.e. buf[buf_len] = '\0'. */
 JSValue JS_ParseJSON(JSContext *ctx, const char *buf, size_t buf_len, const char *filename)
 {
-    return JS_ParseJSON_internal(ctx, buf, buf_len, filename, NULL);
+    return JS_ParseJSON_internal(ctx, buf, buf_len, filename, NULL, false);
 }
 
 /* if pr != NULL, then pr->value = holder by construction */
@@ -60762,7 +60782,9 @@ static JSValue js_json_parse(JSContext *ctx, JSValueConst this_val,
         if (!pr1)
             goto fail1;
 
-        obj = JS_ParseJSON_internal(ctx, str, len, "<input>", pr1);
+        obj = JS_ParseJSON_internal(ctx, str, len, "<input>", pr1,
+                                    JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING_ROPE ? JS_VALUE_GET_STRING_ROPE(argv[0])->is_wide_char
+                                    : JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING && JS_VALUE_GET_STRING(argv[0])->is_wide_char);
         if (JS_IsException(obj))
             goto fail1;
 
@@ -60779,7 +60801,7 @@ static JSValue js_json_parse(JSContext *ctx, JSValueConst this_val,
         json_free_parse_record(ctx, pr);
         JS_FreeValue(ctx, root);
     } else {
-        obj = JS_ParseJSON_internal(ctx, str, len, "<input>", NULL);
+        obj = JS_ParseJSON_internal(ctx, str, len, "<input>", NULL, false);
     }
     JS_FreeCString(ctx, str);
     return obj;
