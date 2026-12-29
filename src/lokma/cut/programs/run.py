@@ -281,13 +281,24 @@ def names_a_limit(line):
 
 
 def unseen_errors(cut):
-    """The errors about a missing part that the program made and did not print, each with the functions that ran."""
-    printed = " ".join((cut.err + "\n" + cut.out.decode(errors="replace")).split())
+    """The errors about a missing part that the program made and did not print, each with the functions that ran. The line that
+    the runtime writes by itself (`error_say_missing_part` in `src/quickjs/glue/error.c`) does not count as the program's, and
+    one that is missing is told as `NOT SAID`."""
+    said = re.compile(r"\blokma: .*")
+    text = cut.err + "\n" + cut.out.decode(errors="replace")
+    by_itself = " ".join(said.findall(text))
+    printed = " ".join(said.sub("", text).split())
     found = []
     for line in cut.told.splitlines():
         _, message, functions = [*line.split("\t"), "", ""][:3]
-        sentence = " ".join(message.split()).split(". ")[0]
-        if sentence not in printed and (message, functions) not in found:
+        message = " ".join(message.split())
+        sentence = message.split(". ")[0]
+        keep = re.search(r"--keep=\S+", message)
+        if " left out of this executable" in message and (keep[0] if keep else sentence) not in by_itself:
+            message = "NOT SAID: " + message
+        elif sentence in printed:
+            continue
+        if (message, functions) not in found:
             found.append((message, functions))
     return tuple(found)
 
@@ -370,7 +381,7 @@ def run_planted(lokma, bun, root):
     rows = [line.split("\t") for line in (folder / "planted.tsv").read_text().splitlines()[1:] if line]
     (root / "parts").mkdir(parents=True)
     shutil.copytree(folder, root / "parts" / "planted")
-    runner = Runner(lokma, bun, "tell", False, [], root)
+    runner = Runner(lokma, bun, "tell", False, ["--only-named-modules"], root)
     failed = False
     for number, (program, wanted) in enumerate(rows):
         case = Case("planted", program, program, "-", "-", "same", "", "")

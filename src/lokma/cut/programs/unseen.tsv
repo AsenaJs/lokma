@@ -15,3 +15,4 @@ B/import-of-a-macro-by-a-name-from-data	Cannot load 'macro:	the program prints t
 B/module-that-is-not-there-in-a-trimmed-build		the program catches it and says that it goes on
 C/mark-with-a-detail-out-of-data	structuredClone was left out	the program looks for `--keep=` in it
 D/data-computed	Cannot load '	the program prints the name and the code of the error
+G/wasm-source-in-a-url	Cannot load 'data:text/plain	the program prints that there is an error, as with the stock Bun

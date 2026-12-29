@@ -1,1 +1,12 @@
 program	run	the cut program says	why
+c03-create-require.ts		lokma: bun:test and node:test was left out	no sealed program has the test runner
+c04-builtins-loop.ts		[ "bun:test" ]	the same
+a14-get-builtin-module.ts	zlib,dns,http2,child_process,node:test,sqlite,_none,fs/promises,util/types	TypeError: node:test was left out of this executable	the same
+c05-worker-by-text.ts	"postMessage(new TextDecoder('shift_jis').encoding)"	said shift_jis	the cut program is right, the one with --no-cut lacks TextDecoder
+c05-worker-by-text.ts	"import('node:zlib').then(z => postMessage(typeof z.gzipSync), e => postMessage(e.message))"	said node:zlib was left out of this executable	code out of the arguments: the build cannot see what it names
+c06-worker-without-listener.ts	"require('worker_threads').parentPort.postMessage(require('zlib').gzipSync('a').length)"	error node:zlib was left out of this executable	the same
+c34-repl-like-loop.ts	< 1+1\nnew Intl.NumberFormat("de").format(1234.5)\nrequire\nnew WebAssembly.Memory({initial:1}).buffer.byteLength\nBun.gzipSync("a").length\nnew TextDecoder("big5").encoding\nprocess.getBuiltinModule("zlib") !== undefined	TypeError: Intl was left out of this executable	the same, code out of what the program reads
+c35-eval-direct.ts	"1+2" "typeof Bun.serve" "new Date(0).toLocaleDateString('de')" "crypto.subtle !== undefined" "typeof Bun.Archive"	Bun was left out of this executable	the same
+e05.ts		Error Bun was left out of this executable	the same, a text for the constructor of a function
+b43-fetch-other-schemes.ts	data:text/plain;base64,aGk= file:///etc/hosts ftp://a.b/ s3://bucket/key about:blank data:,x http://127.0.0.1:9/	Bun.s3, Bun.S3Client and s3: URLs was left out of this executable	an address out of the arguments
+a40-dynamic-method.ts		TypeError: crc32 was left out of this executable	a name out of two pieces, both shorter than four letters

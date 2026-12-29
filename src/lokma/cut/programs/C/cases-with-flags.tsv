@@ -1,0 +1,2 @@
+name	program	driver	line	expected	finding	flags
+builtin-listed-only-named	c22.js	-	114	error	P3	--only-named-modules

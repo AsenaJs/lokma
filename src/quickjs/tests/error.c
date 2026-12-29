@@ -2152,6 +2152,8 @@ static void an_error_about_a_missing_part_is_said_once(void)
         "lokma: node:os was left out of this executable. To keep it, build with --keep=node:os\n"));
     CHECK(says("for (const part of ['a', 'b', 'a']) try { throw new Error(part + ' was left out of this executable. To keep it, build with --no-cut') } catch {}",
         "lokma: a was left out of this executable. To keep it, build with --no-cut\nlokma: b was left out of this executable. To keep it, build with --no-cut\n"));
+    CHECK(says("try { throw new Error(\"Bun.s3, Bun.S3Client and s3: URLs was left out of this executable. To keep it, build with --keep=Bun.s3\") } catch {}",
+        "lokma: Bun.s3, Bun.S3Client and s3: URLs was left out of this executable. To keep it, build with --keep=Bun.s3\n"));
     CHECK(says("try { throw new Error('my own error') } catch {} try { throw new Error(`Cannot load './x': it isn't in this executable`) } catch {}", ""));
 
     const char *tls = "globalThis.caught = 0; for (let i = 0; i < 40; i++) try { throw new Error('tls was left out of this executable. To keep it, build with --keep=q:tls') } catch { caught++ }";

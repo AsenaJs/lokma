@@ -998,7 +998,8 @@ static int error_can_say(void)
 
 /// Writes the sentence about a missing part in `message` to stderr, once for each part in the whole process, Workers included.
 /// The part is what `--keep` takes for it, or its name. A line that finds no room is tried again with the next error about it.
-/// An error that the program has made around ours has other text in front, which is not written.
+/// An error that the program has made around ours has other text in front, up to a colon, which is not written. The colon of
+/// `s3: URLs` belongs to the name of a part.
 static void error_say_missing_part(const char *message)
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1009,7 +1010,7 @@ static void error_say_missing_part(const char *message)
         return;
     const char *start = message;
     for (const char *at = message; at < sentence; at++)
-        if (*at == '\n' || (at[0] == ':' && at[1] == ' '))
+        if (*at == '\n' || (at[0] == ':' && at[1] == ' ' && !(at - message > 1 && !strncmp(at - 2, "s3", 2))))
             start = at + (*at == '\n' ? 1 : 2);
     int length = strcspn(start, "\n");
     const char *keep = strstr(sentence, "--keep=");

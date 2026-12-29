@@ -17,7 +17,7 @@ function-by-computed-key	b16.ts	-	64	red:same	P3
 resolve-with-paths	b17.cjs	-	39	error	P3
 resolve-from-created-require	b18.ts	-	39	error	P3
 bucket-from-outside	b19.ts	-	34	error	P3
-module-by-computed-name	b20.ts	-	39	error	-
+module-by-computed-name	b20.ts	-	39	same	-
 hello	b21.ts	-	12	same	-
 print-keys	b22.ts	-	27	same	-
 transpiler	b23.ts	-	14	same	-

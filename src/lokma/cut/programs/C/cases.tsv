@@ -19,7 +19,7 @@ handle-ignored	c18.js	parent-server.js	93	same	P2
 channel-computed	c19.js	parent-json.js	79	same	P3
 handle-invalid	c20.js	parent-json.js	93	same	P3
 inspect-computed	c21.js	-	100	error	P3
-builtin-listed	c22.js	-	114	error	P3
+builtin-listed	c22.js	-	114	same	P3
 channel-json	c23.js	parent-json.js	79	same	-
 channel-raw	c24.js	parent-raw.js	79	same	-
 channel-unused	c25.js	parent-advanced.js	79	same	-
