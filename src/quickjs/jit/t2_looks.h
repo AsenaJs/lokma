@@ -6,7 +6,8 @@
 /// nothing has happened and the function runs as usual. Beside the answer it notes what that rests on:
 ///
 /// - Of an argument the prototype and the class, if that is all that was asked for, else its shape, or the object itself once a value of its
-///   own was read or it was compared. Of a text only whether it is empty. These are the key.
+///   own was read or it was compared. Of a value that is no object the kind and whether it counts as true, and which one it is only once it was
+///   compared, was a key or was handed back (T2_BY_VALUE). These are the key.
 /// - The shape of each object that was asked for a name. An object that is a prototype has t2_forget() for that, which empties the table.
 /// - Each value that was read, with its place.
 ///
@@ -23,7 +24,9 @@
 /// written all the time is not watched any more (t2_tell). Who writes such a value in C without telling makes answers wrong:
 /// `tests/writers.ts` finds that, and a debug build compares all at every hit.
 
-enum { T2_BY_PROTO, T2_BY_SHAPE, T2_BY_SELF };
+/// How an answer knows an argument, three bits for each: an object in one of three ways, and whether it matters which one a value is that is no
+/// object. The two are apart, so that a number that was compared says nothing about the objects that stand in the same place.
+enum { T2_BY_PROTO, T2_BY_SHAPE, T2_BY_SELF, T2_BY_VALUE = 4 };
 enum { T2_MOST_ARGS = 4, T2_MOST_LOOKED = 24, T2_MOST_STEPS = 600, T2_MOST_VARS = 12, T2_MOST_DEPTH = 24 };
 /// The slots of the table, and how many bytes its answers may take. A test has one slot, so that every question meets every answer.
 #ifndef T2_LOOK_SLOTS
@@ -44,7 +47,8 @@ enum { T2_FOR_NOTHING = 32 };
 enum { T2_LARGEST_SHAPE = 64 };
 
 /// Two keys that were made in different ways are never the same: the prototype and the shape are counted, so they lie at different addresses.
-/// `kind` is the tag, or for an object that is not known by itself its class and the flag that makes it look like nothing.
+/// `kind` is the tag, or for an object that is not known by itself its class and the flag that makes it look like nothing. JS_TAG_EXCEPTION, which
+/// no argument has, says that `bits` has the tag and whether the value counts as true.
 enum { T2_KIND_OF_OBJECT = 1 << 20 };
 typedef struct T2Key {
     uint64_t bits;
@@ -70,7 +74,7 @@ typedef struct T2Answer {
     JSObject *func;
     JSValue answer;
     uint8_t argc, shape_count, value_count, ref_count;
-    uint8_t modes;
+    uint16_t modes;
     /// Whatever it rests on tells of every change, but for one captured variable at most.
     bool is_told;
     T2Key keys[];
@@ -118,7 +122,7 @@ static size_t t2_answer_size(int argc, int shapes, int values)
 {
     return sizeof(T2Answer) + argc * sizeof(T2Key) + shapes * sizeof(T2ShapeSeen) + values * sizeof(T2ValueSeen);
 }
-static int t2_mode_of(int modes, int i) { return modes >> 2 * i & 3; }
+static int t2_mode_of(int modes, int i) { return modes >> 3 * i & 3; }
 
 #define T2_SMALL __attribute__((minsize))
 
@@ -166,7 +170,22 @@ typedef struct T2Evaluation {
 static void t2_look_at_arg(T2Evaluation *e, int from, int mode)
 {
     if (from >= 0 && t2_mode_of(e->modes, from) < mode)
-        e->modes = (e->modes & ~(3 << 2 * from)) | mode << 2 * from;
+        e->modes = (e->modes & ~(3 << 3 * from)) | mode << 3 * from;
+}
+
+/// A text or a large integer lies elsewhere, and no key knows what is in it.
+static bool t2_is_long(JSValueConst v) { return JS_VALUE_HAS_REF_COUNT(v) && T2_TAG(v) != JS_TAG_SYMBOL && T2_TAG(v) != JS_TAG_OBJECT; }
+
+/// Notes that an answer rests on which value this is, if it is an argument. False if no key can say that.
+static T2_SMALL bool t2_look_at_self(T2Evaluation *e, T2Looked v)
+{
+    if (v.from < 0)
+        return true;
+    if (T2_TAG(v.v) == JS_TAG_OBJECT)
+        t2_look_at_arg(e, v.from, T2_BY_SELF);
+    else
+        e->modes |= T2_BY_VALUE << 3 * v.from;
+    return !t2_is_long(v.v);
 }
 
 /// The value of an ordinary property of the object itself, if that is an object.
@@ -294,7 +313,7 @@ static T2_SMALL bool t2_look_up(T2Evaluation *e, T2Looked object, JSAtom atom, T
 /// The name that a key is. A text of an argument is none, because the key of an answer does not know it.
 static JSAtom t2_look_at_key(T2Evaluation *e, T2Looked key)
 {
-    return key.from >= 0 && T2_TAG(key.v) != JS_TAG_SYMBOL ? JS_ATOM_NULL : t2_name_of_key(e->ctx, key.v);
+    return t2_look_at_self(e, key) ? t2_name_of_key(e->ctx, key.v) : JS_ATOM_NULL;
 }
 
 static bool t2_look_at_proto(T2Evaluation *e, T2Looked object, JSObject **proto)
@@ -309,32 +328,37 @@ static bool t2_look_at_proto(T2Evaluation *e, T2Looked object, JSObject **proto)
 static T2_SMALL int t2_look_at_truth(T2Looked s)
 {
     switch (T2_TAG(s.v)) {
-    case JS_TAG_INT: case JS_TAG_BOOL: case JS_TAG_NULL: case JS_TAG_UNDEFINED: return T2_INT(s.v) != 0;
+    case JS_TAG_INT: case JS_TAG_BOOL: case JS_TAG_NULL: case JS_TAG_UNDEFINED: case JS_TAG_SHORT_BIG_INT: return T2_INT(s.v) != 0;
+    case JS_TAG_FLOAT64: return JS_VALUE_GET_FLOAT64(s.v) != 0 && !isnan(JS_VALUE_GET_FLOAT64(s.v));
     case JS_TAG_STRING: return JS_VALUE_GET_STRING(s.v)->len != 0;
+    case JS_TAG_STRING_ROPE: return JS_VALUE_GET_STRING_ROPE(s.v)->len != 0;
+    case JS_TAG_BIG_INT: {
+        const JSBigInt *p = JS_VALUE_GET_PTR(s.v);
+        for (int i = p->len - 1; i >= 0; i--)
+            if (p->tab[i])
+                return 1;
+        return 0;
+    }
     case JS_TAG_SYMBOL: return 1;
     case JS_TAG_OBJECT: return JS_VALUE_GET_OBJ(s.v)->is_HTMLDDA ? -1 : 1;
     default: return -1;
     }
 }
 
+/// The tag of a value, one for the two of a number, of a text and of a large integer.
+static T2_SMALL int t2_type_of(JSValueConst v)
+{
+    int tag = T2_TAG(v);
+    return tag == JS_TAG_FLOAT64 ? JS_TAG_INT : tag == JS_TAG_STRING_ROPE ? JS_TAG_STRING : tag == JS_TAG_BIG_INT ? JS_TAG_SHORT_BIG_INT : tag;
+}
+
 static T2_SMALL int t2_look_if_same(T2Evaluation *e, T2Looked a, T2Looked b)
 {
-    int tag = T2_TAG(a.v);
     if (t2_look_at_truth(a) < 0 || t2_look_at_truth(b) < 0)
         return -1;
-    if (tag != T2_TAG(b.v))
+    if (t2_type_of(a.v) != t2_type_of(b.v))
         return 0;
-    switch (tag) {
-    case JS_TAG_STRING:
-        return a.from >= 0 || b.from >= 0 ? -1 : js_string_eq(JS_VALUE_GET_STRING(a.v), JS_VALUE_GET_STRING(b.v));
-    case JS_TAG_OBJECT:
-        t2_look_at_arg(e, a.from, T2_BY_SELF);
-        t2_look_at_arg(e, b.from, T2_BY_SELF);
-    case JS_TAG_SYMBOL:
-        return JS_VALUE_GET_PTR(a.v) == JS_VALUE_GET_PTR(b.v);
-    default:
-        return T2_INT(a.v) == T2_INT(b.v);
-    }
+    return t2_look_at_self(e, a) && t2_look_at_self(e, b) ? js_strict_eq(e->ctx, a.v, b.v) : -1;
 }
 
 /// `==` where no value has to be converted.
@@ -535,9 +559,8 @@ static T2_SMALL bool t2_evaluate(T2Evaluation *e, JSValue *answer)
                 break;
         }
         case OP_return:
-            if (sp[-1].from >= 0 && JS_VALUE_HAS_REF_COUNT(sp[-1].v) && T2_TAG(sp[-1].v) != JS_TAG_OBJECT)
+            if (!t2_look_at_self(e, sp[-1]))
                 return false;
-            t2_look_at_arg(e, sp[-1].from, T2_BY_SELF);
             *answer = sp[-1].v;
             goto answered;
         case OP_return_undef: *answer = JS_UNDEFINED; goto answered;
@@ -750,12 +773,30 @@ static bool t2_is_same_key(const T2Key *a, const T2Key *b, int count)
     return true;
 }
 
+/// The key of all values of one kind that count as true, or of all that do not.
+static T2Key t2_key_of_kind(int32_t tag, bool truth) { return (T2Key){ (uint8_t)tag << 1 | truth, JS_TAG_EXCEPTION }; }
+
+/// The key of an argument that is no object. The halves of a double change places: 1.5 and 2.5 differ only in its upper bits, and a slot is found by the
+/// lower ones.
+static no_inline T2_SMALL bool t2_key_of_value(int modes, JSValueConst v, T2Key *key)
+{
+    int32_t tag = T2_TAG(v);
+    uint64_t bits = *(const uint64_t *)&v.u;
+    int truth = t2_look_at_truth((T2Looked){ v, -1 });
+
+    if (modes & T2_BY_VALUE && !t2_is_long(v))
+        *key = (T2Key){ (unsigned)tag <= JS_TAG_UNDEFINED ? (uint32_t)bits : tag == JS_TAG_FLOAT64 ? bits << 32 | bits >> 32 : bits, tag };
+    else
+        *key = t2_key_of_kind(tag, truth);
+    return truth >= 0;
+}
+
 /// The keys of the arguments. False if one of them is something that no answer knows.
 static inline __attribute__((always_inline)) bool t2_keys_of(int modes, int argc, const JSValue *argv, T2Key *keys, uint32_t *slot)
 {
     uint32_t h = 0;
     #pragma clang loop unroll(disable) vectorize(disable)
-    for (int i = 0; i < argc; i++, modes >>= 2) {
+    for (int i = 0; i < argc; i++, modes >>= 3) {
         int32_t tag = T2_TAG(argv[i]);
         T2Key key = { (uintptr_t)JS_VALUE_GET_PTR(argv[i]), tag };
         if (likely(tag == JS_TAG_OBJECT)) {
@@ -764,11 +805,11 @@ static inline __attribute__((always_inline)) bool t2_keys_of(int modes, int argc
                 key.kind = p->class_id | (T2_FLAGS_OF(p) & T2_IS_HTMLDDA) << 16 | T2_KIND_OF_OBJECT;
                 key.bits = modes & 3 ? (uintptr_t)p->shape : (uintptr_t)p->shape->proto;
             }
+        } else if ((unsigned)tag <= JS_TAG_UNDEFINED && !(modes & T2_BY_VALUE)) {
+            key = t2_key_of_kind(tag, T2_INT(argv[i]) != 0);
         } else if (tag == JS_TAG_STRING) {
-            key = (T2Key){ JS_VALUE_GET_STRING(argv[i])->len != 0, JS_TAG_EXCEPTION };
-        } else if ((unsigned)tag <= JS_TAG_UNDEFINED) {
-            key.bits = (uint32_t)T2_INT(argv[i]);
-        } else if (tag != JS_TAG_SYMBOL) {
+            key = t2_key_of_kind(tag, JS_VALUE_GET_STRING(argv[i])->len != 0);
+        } else if (!t2_key_of_value(modes, argv[i], &key)) {
             return false;
         }
         h = (h ^ (uint32_t)(key.bits >> 4) ^ (uint32_t)key.bits << 9) * 0x9e3779b1u;
@@ -1013,7 +1054,7 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
         else if (T2_TAG(argv[i]) == JS_TAG_OBJECT && mode == T2_BY_SHAPE)
             is_known = JS_VALUE_GET_OBJ(argv[i])->shape->prop_count <= T2_LARGEST_SHAPE;
         if (is_known)
-            code->look_modes = (code->look_modes & ~(3 << 2 * i)) | mode << 2 * i;
+            code->look_modes = (code->look_modes & ~(3 << 3 * i)) | mode << 3 * i | (e.modes & T2_BY_VALUE << 3 * i);
     }
     is_known &= code->is_worth_looking;
     if (unlikely(e.is_refused))

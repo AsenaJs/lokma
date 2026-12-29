@@ -109,11 +109,11 @@ typedef struct T2Code {
     bool small_frame;
     /// Whether a call asks t2_looks.h for the answer first. Such a function has no small frame for the calls, so that nobody else is asked.
     bool only_looks;
-    bool fits_small_frame;
-    bool is_worth_looking;
-    uint8_t look_modes;
+    bool fits_small_frame : 1;
+    bool is_worth_looking : 1;
     /// How many answers in a row were none for the table in front. From T2_FRONT_TRIES on that one is not asked, until there is one again.
     uint8_t look_behind;
+    uint16_t look_modes;
     uint32_t look_hits;
     uint32_t look_misses;
     /// The one function object with this code that has answers. Where a second one comes, functions are made anew all the time.
