@@ -661,9 +661,13 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
     case B2_ADDM: {
         B2At m = b2_memory_of(b, op);
         int64_t value = (int32_t)b2_value_of(b, op->c);
-        assert(b2_is_short(value));
         b2_memory(b, B2_LOADS, 2, X11, m);
-        b2_add_short(b, 0, false, X11, X11, value);
+        if (b2_is_short(value)) {
+            b2_add_short(b, 0, false, X11, X11, value);
+        } else {
+            b2_put_number(b, X17, value);
+            b2_rrr(b, 0x0b000000, X11, X11, X17);
+        }
         b2_memory(b, B2_STORES, 2, X11, m);
         break;
     }
