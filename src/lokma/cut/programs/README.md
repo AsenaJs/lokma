@@ -41,6 +41,16 @@ python3 src/lokma/cut/programs/run.py <lokma binary> --tell
 
 The first one comes first: the programs in `planted/` swallow such an error on purpose, and the search has to find each. `unseen.tsv` has the errors that somebody has judged: the message, the innermost function, and why the answer is right all the same.
 
+## Programs of a stranger
+
+The set grew out of the conditions and out of faults that were found, so it is weak where nobody has looked. `strangers/` has 215 programs of ordinary kinds, tools, servers, streams, dates, errors, optional features, written without a look at the conditions. `strangers.py` compares each with the same program on the whole runtime:
+
+```sh
+python3 src/lokma/cut/programs/strangers.py <lokma binary>
+```
+
+`strangers/known.tsv` has the runs that differ on purpose, with the text that the cut program has to print. A run that is not in it and differs is a fault, and so is one that is in it and does not differ any more. Whoever adds a program writes it first and looks at the conditions afterwards.
+
 ## Sizes
 
 Every report of a linked build has the table of `sizes.py`: ten small programs, one for each thing that nearly every program uses, and one with an option that changes nothing, beside the build before.
