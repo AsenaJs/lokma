@@ -1,21 +1,27 @@
 """Runs the cases of the cut set against a Lokma binary, see README.md beside this file.
 
     . $LOKMA/tools/env.sh
-    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark] [--tsv <file>]
+    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark | --tell] [--minify]
+        [--also=<options>] [--tsv <file>]
 
 The tables and the programs of a part are read once, at the start, and each case runs on a copy of that in
 /tmp/lokma-read/cut-set/. Every program goes through `tools/limited run`. A case is compared with the stock `bun` by
 standard output and exit code:
 
-    same        both alike
+    same        both alike, and the built program names no limit as it fails
     error       the built program names a limit and the stock `bun` does not, and it ends with another code than 0 or
                 its output is not that of the stock `bun`; a limit is named by "was left out of this executable",
-                "--trim removed the feature it needs", "it isn't in this executable", `ERR_FEATURE_REMOVED` or
-                `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in what it prints of one that it caught
-    refused     the build ends because the program needs the command line of Bun; right only where the table says so
+                "--trim removed the feature it needs", "it isn't in this executable", "it doesn't include the Bun
+                command line", `ERR_FEATURE_REMOVED` or `ERR_MODULE_NOT_FOUND`, in an error that ends the program or in
+                what it prints of one that it caught
+    ends        the same, but the program could not catch it: native code came to the part and ended it with 134
+    refused     the build ends because the program needs the command line of Bun, or has an option built in that needs the whole runtime;
+                right only where the table says so. Without `--mark` the program gets the whole runtime
     differs     anything else
 
-A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects.
+A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects. So is a case
+in which the stock `bun` fails or prints nothing: it measures nothing. Where it ends with another code on purpose, the table
+says so, as in `same=3`.
 
 No program can reach a database of this computer: each runs in a network of its own (`LIMIT_NET=0`), has
 `DATABASE_URL` and `REDIS_URL` set to a port where nothing listens, and no other variable with an address of a
@@ -24,7 +30,18 @@ database.
 A warning names each program whose file name holds a word that the conditions of the cut ask for and that the program
 itself does not hold: the bundle carries the file name, so that word keeps a part which the case may be meant to miss.
 
-Exit code 1 when a case is wrong.
+With `--tell` a program writes each error about a missing part to a file, whoever makes it. Those whose sentence stands
+nowhere in what the program printed are listed as `unseen`, with the functions that ran: somebody caught the error and said
+nothing. `unseen.tsv` beside this file has those that somebody has judged: the case, how the message
+begins, and who caught it.
+
+With `--planted` it runs the programs in `planted/` instead, each of which swallows such an error, and one that says it aloud:
+the search is worth something only if it finds exactly the first ones.
+
+With `--minify` every program is built that way too. Two cases expect something else then, see `MINIFIED`: the minifier
+gives a class that the program prints another name, and joins the parts of a module's name, so that the build sees it.
+
+Exit code 1 when a case is wrong, or an unseen error is not judged.
 """
 
 import argparse
@@ -46,14 +63,17 @@ LIMITS = (
     "was left out of this executable",
     "--trim removed the feature it needs",
     "it isn't in this executable",
+    "it doesn't include the Bun command line",
     "ERR_FEATURE_REMOVED",
     "ERR_MODULE_NOT_FOUND",
 )
 NO_DATABASE = {"DATABASE_URL": "postgres://u:p@127.0.0.1:1/d", "REDIS_URL": "redis://127.0.0.1:1"}
 ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY)\w*URL")
 FOLDER_PREFIX = "lokma-cut-"
-REFUSAL = "which needs the command line of Bun"
-EXPECTED = ("same", "error", "refused", "red:same", "red:error")
+REFUSALS = ("which needs the command line of Bun", "in --compile-exec-argv needs the whole runtime")
+MINIFIED = {("B", "module-by-computed-name-only-named"): "same", ("D", "inspect"): "differs"}
+EXPECTED = ("same", "error", "ends", "refused", "red:same", "red:error")
+ENDED_BY_CUT = 134
 AT_ONCE = 4
 RUN_SECONDS = 10
 BUILD_SECONDS = 60
@@ -79,6 +99,7 @@ class Answer:
     out: bytes
     err: str
     no_end: bool
+    told: str = ""
 
 
 @dataclasses.dataclass
@@ -89,6 +110,7 @@ class Outcome:
     code: str = "-"
     stock_code: str = "-"
     error: str = ""
+    unseen: tuple = ()
 
 
 def read_cases(parts):
@@ -104,18 +126,21 @@ def read_cases(parts):
                     continue
                 if len(row) < 6:
                     sys.exit(f"{part}/{table}: a line with {len(row)} columns: {row}")
-                if row[4] not in EXPECTED:
+                if row[4].partition("=")[0] not in EXPECTED:
                     sys.exit(f"{part}/{table}: {row[0]} expects {row[4]}, not one of {', '.join(EXPECTED)}")
                 cases.append(Case(part, *row[:6], row[6] if len(row) > 6 else ""))
     return cases
 
 
 class Runner:
-    def __init__(self, lokma, bun, mark, root):
+    def __init__(self, lokma, bun, cut, minify, also, root, is_plain=False):
         self.lokma = lokma
         self.bun = bun
-        self.mark = mark
+        self.cut = cut
+        self.minify = minify
+        self.also = also
         self.root = root
+        self.is_plain = is_plain
         self.stock_answers = {}
         self.folders_lock = threading.Lock()
         self.deleted = []
@@ -155,7 +180,9 @@ class Runner:
                 str(self.lokma),
                 "build",
                 "--compile",
-                "--sealed",
+                *([] if self.is_plain else ["--sealed"]),
+                *(["--minify"] if self.minify else []),
+                *self.also,
                 *[word for word in shlex.split(case.flags) if not word.startswith("./")],
                 "./" + case.program,
                 *[word for word in shlex.split(case.flags) if word.startswith("./")],
@@ -164,32 +191,40 @@ class Runner:
             ],
             source,
             BUILD_SECONDS,
-            dict(extra, LOKMA_CUT="mark") if self.mark else extra,
+            dict(extra, LOKMA_CUT=self.cut) if self.cut else extra,
         )
         if build.code != 0 or not program.exists():
             return build, None
         command = [str(program)] if case.driver == "-" else [self.bun, "--no-install", "./" + case.driver, str(program)]
+        told = folder / "told"
         try:
-            return build, self.limited(command, source, RUN_SECONDS, extra)
+            answer = self.limited(command, source, RUN_SECONDS, dict(extra, LOKMA_CUT_TOLD=str(told)))
+            if told.exists():
+                answer = dataclasses.replace(answer, told=told.read_text(errors="replace"))
+            return build, answer
         finally:
             program.unlink(missing_ok=True)
 
     def stock(self, case, folder):
-        key = (case.part, case.program, case.driver)
+        key = (case.part, case.program, case.driver, case.flags)
         if key not in self.stock_answers:
             source = self.fresh_copy(case, folder)
-            command = [self.bun, "--no-install", "./" + case.program]
+            prefix = "--compile-exec-argv="
+            options = [word.removeprefix(prefix) for word in shlex.split(case.flags) if word.startswith(prefix)]
+            given = [word for option in options for word in shlex.split(option)]
+            command = [self.bun, "--no-install", *given, "./" + case.program]
             if case.driver != "-":
-                command = [self.bun, "--no-install", "./" + case.driver, *self.started_by(source, case)]
+                command = [self.bun, "--no-install", "./" + case.driver, *self.started_by(source, case, given)]
             self.stock_answers[key] = self.limited(command, source, RUN_SECONDS, {"TMPDIR": str(folder / "tmp")})
         return self.stock_answers[key]
 
-    def started_by(self, source, case):
+    def started_by(self, source, case, given):
         """What the driver is given to start the source with. One that passes all its arguments on to `spawn` gets a
-        whole command. The others get the one path, and see by its ending that it is not a built program."""
+        whole command, with the options that the case gives the built program. The others get the one path, and see by its
+        ending that it is not a built program."""
         program = str(source / case.program)
         if "argv.slice(2)" in (source / case.driver).read_text(errors="replace"):
-            return [self.bun, "--no-install", "run", program]
+            return [self.bun, "--no-install", *given, "run", program]
         return [program]
 
     def answers(self, case, folder):
@@ -197,6 +232,9 @@ class Runner:
         if cut is None:
             return build, None, None
         return build, cut, self.stock(case, folder)
+
+    def hears_stderr(self, case):
+        return case.driver == "-" or 'stderr: "ignore"' not in (self.root / "parts" / case.part / case.driver).read_text()
 
     def removing_its_folders(self, case, folder):
         """Cases that make folders under /tmp run one after the other, so that a new one is known to be theirs."""
@@ -233,7 +271,8 @@ class Runner:
             if not (self.root / "parts" / case.part / case.program).exists():
                 return Outcome(case, "wrong", "no program", error="the file of the table is not in the folder")
             build, cut, stock = self.removing_its_folders(case, folder)
-            return judge(case, build, cut, stock)
+            outcome = judge(case, build, cut, stock)
+            return outcome if cut is None else dataclasses.replace(outcome, unseen=unseen_errors(cut, self.hears_stderr(case)))
         except Exception as failure:
             return Outcome(case, "wrong", "runner failed", error=repr(failure))
         finally:
@@ -242,6 +281,52 @@ class Runner:
 
 def names_a_limit(line):
     return any(limit in line for limit in LIMITS)
+
+
+def unseen_errors(cut, hears_stderr=True):
+    """The errors about a missing part that the program made and did not print, each with the functions that ran. The line that
+    the runtime writes by itself (`error_say_missing_part` in `src/quickjs/glue/error.c`) does not count as the program's, and
+    one that is missing is told as `NOT SAID`, unless the driver of the case does not listen to it."""
+    said = re.compile(r"\blokma: .*")
+    text = cut.err + "\n" + cut.out.decode(errors="replace")
+    by_itself = " ".join(said.findall(text))
+    printed = " ".join(said.sub("", text).split())
+    found = []
+    for line in cut.told.splitlines():
+        _, message, functions = [*line.split("\t"), "", ""][:3]
+        message = " ".join(message.split())
+        sentence = message.split(". ")[0]
+        keep = re.search(r"--keep=\S+", message)
+        if hears_stderr and " left out of this executable" in message and (keep[0] if keep else sentence) not in by_itself:
+            message = "NOT SAID: " + message
+        elif sentence in printed:
+            continue
+        if (message, functions) not in found:
+            found.append((message, functions))
+    return tuple(found)
+
+
+def judged_errors():
+    """For each case, the beginnings of the messages that somebody has judged."""
+    path = SET / "unseen.tsv"
+    judged = {}
+    for line in path.read_text().splitlines()[1:] if path.exists() else []:
+        if line:
+            case, message, _ = line.split("\t")
+            judged.setdefault(case, []).append(message)
+    return judged
+
+
+def in_the_plain_form(expected):
+    """A plain build leaves out nothing that a program can ask for, so all is as on the stock Bun."""
+    kind, _, ends_with = expected.partition("=")
+    return "same" + (f"={ends_with}" if kind == "same" and ends_with else "")
+
+
+def known_in_the_plain_form():
+    path = SET / "plain.tsv"
+    rows = [line.split("\t") for line in path.read_text().splitlines()[1:] if line] if path.exists() else []
+    return {case: came for case, came, _ in rows}
 
 
 def first_error(err, out):
@@ -255,8 +340,9 @@ def first_error(err, out):
 
 
 def judge(case, build, cut, stock):
+    expected, _, ends_with = case.expected.partition("=")
     if cut is None:
-        came = "refused" if REFUSAL in build.err else "build failed"
+        came = "refused" if any(reason in build.err for reason in REFUSALS) else "build failed"
         code, stock_code = str(build.code), "-"
         error = first_error(build.err, build.out)
     else:
@@ -268,24 +354,46 @@ def judge(case, build, cut, stock):
         error = first_error(cut.err, cut.out)
         if stock.no_end:
             came, error = "no end on the stock bun", first_error(stock.err, stock.out)
+        elif stock.code != int(ends_with or 0):
+            came, error = f"no measure: the stock bun ends with {stock.code}", first_error(stock.err, stock.out)
+        elif not stock.out.strip():
+            came, error = "no measure: the stock bun prints nothing", ""
         elif cut.no_end:
             came = "no end"
-        elif alike:
-            came = "same"
         elif said and (cut.code != 0 or cut.out != stock.out):
-            came = "error"
+            came = "ends" if cut.code == ENDED_BY_CUT else "error"
             if not any(limit in error for limit in said):
                 line = next(line for line in text.splitlines() if any(limit in line for limit in said))
                 error = first_error(line, b"")
+        elif alike:
+            came = "same"
         else:
             came = "differs"
-    if came not in ("same", "error", "differs") and came != case.expected:
+    if came not in ("same", "error", "ends", "differs") and came != expected:
         result = "wrong"
-    elif case.expected.startswith("red:"):
-        result = "repaired" if came == case.expected.removeprefix("red:") else "still red"
+    elif expected.startswith("red:"):
+        result = "repaired" if came == expected.removeprefix("red:") else "still red"
     else:
-        result = "as expected" if came == case.expected else "wrong"
+        result = "as expected" if came == expected else "wrong"
     return Outcome(case, result, came, code, stock_code, error)
+
+
+def run_planted(lokma, bun, root):
+    """Whether the search for unseen errors finds each one that a program of `planted/` swallows, and no other."""
+    folder = SET / "planted"
+    rows = [line.split("\t") for line in (folder / "planted.tsv").read_text().splitlines()[1:] if line]
+    (root / "parts").mkdir(parents=True)
+    shutil.copytree(folder, root / "parts" / "planted")
+    runner = Runner(lokma, bun, "tell", False, ["--only-named-modules"], root)
+    failed = False
+    for number, (program, wanted) in enumerate(rows):
+        case = Case("planted", program, program, "-", "-", "same", "", "")
+        build, cut = runner.build_and_run(case, root / f"case-{number}")
+        found = [message for message, _ in unseen_errors(cut)] if cut else [first_error(build.err, build.out)]
+        is_right = cut is not None and (found == [] if wanted == "-" else any(wanted in message for message in found))
+        failed |= not is_right
+        print(f"{'found' if is_right else 'WRONG'}: {program}: {' | '.join(found) or 'nothing unseen'}")
+    return failed
 
 
 def condition_words():
@@ -341,6 +449,11 @@ def main():
     parser.add_argument("--part", action="append", help="only this part, may be given more than once")
     parser.add_argument("--only", help="only the cases with this name")
     parser.add_argument("--mark", action="store_true", help="build with LOKMA_CUT=mark")
+    parser.add_argument("--tell", action="store_true", help="build with LOKMA_CUT=tell, and list the errors that nobody saw")
+    parser.add_argument("--planted", action="store_true", help="see that --tell finds errors that were swallowed on purpose")
+    parser.add_argument("--minify", action="store_true", help="build with --minify")
+    parser.add_argument("--plain", action="store_true", help="build without --sealed, as nearly everybody does")
+    parser.add_argument("--also", default="", help="more options for every build, such as --also=--no-compile-autoload-dotenv")
     parser.add_argument("--tsv", help="write all results to this file")
     args = parser.parse_args()
 
@@ -358,6 +471,11 @@ def main():
     started = time.monotonic()
     folders_before = set(Path("/tmp").glob(FOLDER_PREFIX + "*"))
     shutil.rmtree(root, ignore_errors=True)
+    if args.planted:
+        try:
+            sys.exit(1 if run_planted(lokma, bun, root) else 0)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
     (root / "parts").mkdir(parents=True)
     try:
         for part in parts:
@@ -365,9 +483,14 @@ def main():
                 sys.exit(f"no such part: {part}")
             shutil.copytree(SET / part, root / "parts" / part)
         cases = [c for c in read_cases(parts) if args.only in (None, c.name)]
+        if args.plain:
+            known = known_in_the_plain_form()
+            cases = [dataclasses.replace(c, expected=known.get(f"{c.part}/{c.name}") or in_the_plain_form(c.expected)) for c in cases]
+        if args.minify and not args.plain:
+            cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]
         if not cases:
             sys.exit("no case")
-        runner = Runner(lokma, bun, args.mark, root)
+        runner = Runner(lokma, bun, "tell" if args.tell else "mark" if args.mark else None, args.minify, shlex.split(args.also), root, args.plain)
         outcomes = []
         pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
         try:
@@ -403,8 +526,17 @@ def main():
             print(f"folder new during this run, not known to be of a case, left: {path}")
     if args.tsv:
         write_tsv(args.tsv, outcomes)
+    judged = judged_errors()
+    open_errors = {}
+    for outcome in outcomes:
+        for message, functions in outcome.unseen:
+            case = f"{outcome.case.part}/{outcome.case.name}"
+            if not any(message.startswith(begin) for begin in judged.get(case, [])):
+                open_errors.setdefault((message, functions), []).append(case)
+    for (message, functions), names in open_errors.items():
+        print(f"unseen: {message}\t{functions}\tin {', '.join(names)}")
     print(f"{time.monotonic() - started:.0f} s")
-    sys.exit(1 if any(o.result == "wrong" for o in outcomes) else 0)
+    sys.exit(1 if open_errors or any(o.result == "wrong" for o in outcomes) else 0)
 
 
 if __name__ == "__main__":

@@ -30,8 +30,8 @@ sqlite-module-require	d27.cjs	-	67	same	-
 sqlite	d28.js	-	67	same	-
 node-sqlite	d29.js	-	67	same	-
 database-embedded	d30.js	-	67	same	P1
-database-beside	d31.js	-	67	red:same	P2
-database-dynamic	d32.js	-	67	red:same	P2
+database-beside	d31.js	-	67	same	P2
+database-dynamic	d32.js	-	67	same	P2
 image	d33.js	-	68	same	-
 image-of-blob	d34.js	-	68	same	-
 shell	d35.js	-	69	same	-

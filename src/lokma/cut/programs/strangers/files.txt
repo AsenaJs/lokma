@@ -1,0 +1,19 @@
+=== a37c.json
+{"kdf":"sha512","rounds":1000,"iv":12,"cipher":"chacha20-poly1305","mac":"sha224"}
+=== a49.toml
+name = "x"
+[t]
+when = [1, 2]
+=== a49.txt
+plain
+=== a49.yaml
+a: [1, two]
+=== a49p.ts
+export default (n: number) => n * 2;
+export const other = 1;
+=== c40.html
+<html><body><h1>Hi</h1><script type="module" src="./c40p.ts"></script></body></html>
+=== c40p.ts
+document.title = "x";
+=== d35p.cjs
+exports.x = typeof require("fs").readFileSync + typeof module.paths + (require.main === module) + typeof process.mainModule;
