@@ -73,6 +73,7 @@ LK_JS_CALL void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx);
 
 void JSC__VM__notifyNeedTermination(JSRuntime *rt);
 void lk_error_install(JSContext *ctx);
+void lk_error_keep_tail_frames(void);
 void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
@@ -81,6 +82,7 @@ bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
 
 void lk_module_install(JSContext *ctx);
+void lk_node_vm_name_sources(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
 void lk_module_let_go_of_old(JSContext *ctx);
 
@@ -2447,7 +2449,7 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useWasm`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
+/// `BUN_JSC_useGC`, `BUN_JSC_useTailCalls`, `BUN_JSC_useTemporal`, `BUN_JSC_useWasm`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
 /// `BUN_JSC_samplingProfilerPath` and `BUN_JSC_sampleInterval`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
@@ -2469,6 +2471,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
                 vm_option_keeps_garbage = !collects;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useTailCalls", &value)) {
+            bool uses;
+            if (!vm_parse_bool(value, &uses))
+                on_invalid((VmText){ entry, strlen(entry) });
+            else if (!uses)
+                lk_error_keep_tail_frames();
         } else if (vm_option_value(entry + 8, "useTemporal", &value)) {
             bool uses;
             if (vm_parse_bool(value, &uses))
@@ -2642,6 +2650,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_de
     }
     lk_error_install(ctx);
     lk_module_install(ctx);
+    lk_node_vm_name_sources(ctx);
     if (is_default) {
         vm_runtime(rt)->realm = ctx;
         Bun__setDefaultGlobalObject(ctx);

@@ -26493,6 +26493,8 @@ typedef struct JSParseState {
     bool counting_failed;
     bool left;
     const uint8_t *chain_start;
+    /// Behind the `=` of the last comment `//# sourceURL=` that the parser has read, or NULL.
+    const uint8_t *source_url;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -28286,6 +28288,8 @@ static __exception int next_token(JSParseState *s)
         } else if (p[1] == '/') {
             /* line comment */
             p += 2;
+            if ((*p == '#' || *p == '@') && !strncmp((const char *)p + 1, " sourceURL=", 11) && p + 12 > s->source_url)
+                s->source_url = p + 12;
         skip_line_comment:
             for(;;) {
                 if (*p == '\0' && p >= s->buf_end)
