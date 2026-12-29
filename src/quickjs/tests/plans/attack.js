@@ -1,6 +1,7 @@
 /// Tries to make a rehearsed call answer with something old. Every case warms a function up, changes one thing and writes what comes; the same script without rehearsals and in the stock bun has to write the same.
-const out = [], say = (name, v) => out.push(name + ": " + (typeof v === "string" ? v : JSON.stringify(v)));
-const warm = (f, n = 30) => { let last; for (let i = 0; i < n; i++) last = f(i); return last; };
+const out = [], exact = (k, v) => (typeof v === "bigint" ? v + "n" : v === undefined ? "undefined" : Object.is(v, -0) ? "-0" : typeof v === "number" && !Number.isFinite(v) ? String(v) : v),
+  say = (name, v) => out.push(name + ": " + (typeof v === "string" ? v : JSON.stringify(v, exact)));
+const warm = (f, n = 60) => { let last; for (let i = 0; i < n; i++) last = f(i); return last; };
 const attempt = f => { try { return f(); } catch (e) { return e.constructor.name; } };
 class Piece { constructor(name) { this.name = name; this.parts = []; } text() { return "<" + this.name + ">"; } }
 class Sub extends Piece { text() { return "[" + this.name + "]"; } }
@@ -14,7 +15,7 @@ const walk = node => { const r = { text: node.text(), list: [] }; for (const p o
 { let calls = 0; const count = o => { calls++; return { v: o.a + o.b + o.a + o.b + [o.a, o.b].map(x => x + 1).join() }; }; warm(i => count({ a: 1, b: 2 })); say("counts its calls", calls); }
 { let k = 0; const f = o => ({ n: ++o.n, s: [1, 2, 3].map(x => x * 2).join() }); const o = { n: 0 }; warm(() => f(o)); say("writes its argument", o.n); }
 { let word = "x"; const f = o => ({ s: [1, 2, 3, 4].map(x => word + x + o.a).join("") }); say("captured", warm(() => f({ a: 1 }))); word = "y"; say("captured changed", f({ a: 1 })); word = 5; say("captured kind", f({ a: 1 })); }
-{ const f = o => ({ s: [1, 2, 3, 4].map(x => x + (o.v > 10 ? "big" : "small")).join(), v: o.v }); const r = []; warm(i => { const x = f({ v: i % 20 }); if (i > 2980) r.push(x.s.length, x.v); }); say("compared", r); }
+{ const f = o => ({ s: [1, 2, 3, 4].map(x => x + (o.v > 10 ? "big" : "small")).join(), v: o.v }); const r = []; warm(i => { const x = f({ v: i % 20 }); if (i > 40) r.push(x.s.length, x.v); }); say("compared", r); }
 { const f = o => ({ a: o.x, b: o.y, same: o.x === o.y, t: [o.x, o.y].map(z => typeof z).join() }); const p = {}, q = {}; warm(() => f({ x: p, y: q })); say("two that are one", [f({ x: p, y: p }).same, f({ x: p, y: q }).same]); }
 { const f = (a, b) => ({ l: a.concat(b).map(x => x + 1), n: a.length + b.length }); say("lists", [warm(() => f([1, 2], [3])), f([], []), f([1], [2, 3, 4]), attempt(() => f([1, , 3], []))]); }
 { const f = o => { const r = {}; for (const [k, v] of Object.entries(o)) r[k + "!"] = v; return { ...r, ...o }; }; say("entries", [warm(() => f({ a: 1, b: 2 })), f({ b: 2, a: 1 }), f({ a: 1, b: 2, c: 3 }), f({ 2: 1, 1: 2 })]); }
@@ -45,7 +46,7 @@ const walk = node => { const r = { text: node.text(), list: [] }; for (const p o
 { const look = () => new Error("x").stack.split("\n").length > 2, f = o => ({ v: [1, 2].map(x => look() && x + o.a).join() }); say("a stack is read", [warm(() => f({ a: 1 })), f({ a: 2 })]); }
 { const refs = [], f = o => { const made = { l: [o.a, 1].map(x => x * 2) }; refs.push(new WeakRef(made)); return made; }; let r; for (let i = 0; i < 3000; i++) { r = f({ a: i }); if (refs.length > 10) refs.length = 0; } say("WeakRef", [r.l[0], refs.at(-1).deref() === r]); }
 { function* g(n) { for (let i = 0; i < n; i++) yield { i }; } const f = n => ({ s: [...g(n)].map(x => x.i + 1).join() }); say("generators", [warm(() => f(3)), f(5)]); }
-{ const f = function (a) { return { n: arguments.length, s: [1, 2].map(x => x + a).join() }; }; say("arguments", [warm(() => f(1, 2, 3)), f(1), f()]); const g = function (a) { arguments[0] = 9; return { s: [a, 1].map(x => x + 1).join() }; }; say("mapped arguments", [warm(() => g(1)), g(5)]); const h = (...r) => ({ s: r.map(x => x + 1).join(), n: r.length }); say("rest", [warm(() => h(1, 2)), h(1), h(), h(1, 2, 3)]); }
+{ const f = function (a) { return { n: arguments.length, s: [1, 2].map(x => x + a).join() }; }; say("arguments", [warm(() => f(1, 2, 3)), f(1), f()]); const g = new Function("a", "arguments[0] = 9; return { s: [a, 1].map(x => x + 1).join() };"); say("mapped arguments", [warm(() => g(1)), g(5)]); const h = (...r) => ({ s: r.map(x => x + 1).join(), n: r.length }); say("rest", [warm(() => h(1, 2)), h(1), h(), h(1, 2, 3)]); }
 { const build = n => (n ? { n, in: build(n - 1), t: [n, n].map(x => x + 1).join() } : null); const r = [JSON.stringify(warm(() => build(4))).length]; r.push(JSON.stringify(build(7)).length, JSON.stringify(build(1)), JSON.stringify(build(4)).length); say("inside itself", r); }
 { const f = o => { const x = { z: 1, a: 2, [o.k]: 3, 5: 1, 1: 2 }; const y = { b: 1, ...o, b: 2 }; return { x: [1].map(() => 1).length, k: Object.keys(y).join(), j: Object.keys(x).join() }; }; say("order of keys", [warm(() => f({ k: "q", b: 5 })), f({ k: "a", c: 1 }), f({ k: "9", a: 1, b: 2 })]); }
 { const f = o => ({ v: [o.a, o.b].map(x => (Object.is(x, -0) ? "minus" : String(x))).join(), d: o.a / o.b, s: o.a === o.b, l: o.a < o.b }); say("numbers", [warm(() => f({ a: 1, b: 2 })), f({ a: 0, b: -0 }), f({ a: NaN, b: NaN }), f({ a: 1.5, b: 1 }), f({ a: 2 ** 31, b: 1 })]); }

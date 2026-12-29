@@ -62,7 +62,7 @@ static P_SMALL void p_give_up(JSRuntime *rt, JSPlans *plans)
     if (plans->b->t2 && !plans->b->t2->only_looks)
         plans->b->t2->small_frame = plans->b->t2->fits_small_frame;
 #endif
-    p_let_go(rt, plans, false);
+    p_let_go(rt, plans);
 }
 
 /// Runs the function beside a plan that has answered already, and hands out what the function says. The first comparison of a plan is made without any
@@ -132,9 +132,10 @@ static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst th
 }
 
 /// A plan has given `answer`, and it is not known whether it can be trusted by now. False if the function gets no plans any more and has to run.
-static P_SMALL bool p_doubt(JSContext *caller, JSPlans *plans, PPlan *plan, bool has_moved, JSValue self, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *answer)
+static P_SMALL bool p_doubt(JSContext *caller, JSPlans *plans, PPlan *plan, JSValue self, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *answer)
 {
-    if (has_moved) {
+    if (plan->has_moved) {
+        plan->has_moved = false;
         plan->on_probation = p_probation;
         if (++plan->sent_back > P_MOST_SENT_BACK) {
             JS_FreeValue(caller, *answer);
@@ -166,13 +167,11 @@ static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueCon
     if (unlikely(room->is_shut || plans->is_given_up || b->realm != caller || rt->counts_blocks))
         return false;
     for (PPlan *plan = plans->first; plan; plan = plan->next) {
-        const uint64_t before = plan->surroundings;
         if (plan->argc != argc || js_check_stack_overflow(rt, p_stack_of(plan)) || !p_replay(caller, plan, self, this_obj, argv, ret))
             continue;
         P_COUNT_ONE(answers);
-        plan->used++;
         plan->hits++;
-        return likely(before == plan->surroundings && !plan->on_probation && plan->hits % P_EACH) || p_doubt(caller, plans, plan, before != plan->surroundings, self, this_obj, argc, argv, ret);
+        return likely(!plan->has_moved && !plan->on_probation && plan->hits % P_EACH) || p_doubt(caller, plans, plan, self, this_obj, argc, argv, ret);
     }
     return p_try(caller, function, this_obj, argc, argv, ret);
 }
@@ -202,14 +201,15 @@ static P_SMALL bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b)
     return p_asks(rt, b);
 }
 
+/// Every runtime of a process reads the same, so only the first one writes.
 static P_SMALL void p_read_switch(void)
 {
-    const char *setting = getenv("LOKMA_REHEARSE");
+    const char *text = getenv("LOKMA_REHEARSE");
+    const int setting = text ? atoi(text) : P_IS_ON;
 
-    if (setting)
-        p_setting = atoi(setting);
-    if (p_setting == 2) {
-        p_calls_before = 1;
-        p_probation = 0;
-    }
+    if (!text || setting == p_setting)
+        return;
+    p_calls_before = setting == 2 ? 1 : 60;
+    p_probation = setting == 2 ? 0 : 4;
+    p_setting = setting;
 }

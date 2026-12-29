@@ -121,6 +121,33 @@ static void it_moves_when_machine_code_changes_a_prototype(void)
     }
 }
 
+/// The host can make a function a constructor, or none, and nothing moves where nothing changes.
+static void flags_belong_to_a_layout(void)
+{
+    js("globalThis.C = class {}; new C(); undefined");
+    JSValue proto = lk_decode(js("C.prototype")), array = ctx->array_ctor;
+    uint64_t before = rt->surroundings;
+    JS_SetConstructorBit(ctx, proto, true);
+    CHECK(rt->surroundings != before);
+    JS_SetConstructorBit(ctx, proto, false);
+    before = rt->surroundings;
+    JS_SetConstructorBit(ctx, array, false);
+    CHECK(rt->surroundings != before);
+    before = rt->surroundings;
+    JS_SetConstructorBit(ctx, array, true);
+    CHECK(rt->surroundings != before);
+    CHECK(moves("Object.preventExtensions(C.prototype)"));
+    CHECK(!moves("Object.preventExtensions(C.prototype)"));
+}
+
+/// The elements of a list without holes stand in no layout, also if the list is a prototype.
+static void elements_are_values(void)
+{
+    js("globalThis.list = []; globalThis.child = Object.create(list); undefined");
+    CHECK(!moves("list[0] = 1"));
+    CHECK(moves("list[7] = 1"));
+}
+
 /// The prototypes of texts and symbols are none for the engine before some object has them as its own. Whoever rests on one of them has to ask for it each time.
 static void it_does_not_know_the_prototypes_of_simple_values(void)
 {
@@ -132,4 +159,5 @@ static void it_does_not_know_the_prototypes_of_simple_values(void)
 }
 
 RUN_TESTS({ "warm programs do not move it", warm_programs_do_not_move_it }, { "it moves when a loop means something else", it_moves_when_a_loop_means_something_else },
-    { "it moves when machine code changes a prototype", it_moves_when_machine_code_changes_a_prototype }, { "it does not know the prototypes of simple values", it_does_not_know_the_prototypes_of_simple_values }, { "it moves with each layout", it_moves_with_each_layout })
+    { "it moves when machine code changes a prototype", it_moves_when_machine_code_changes_a_prototype }, { "flags belong to a layout", flags_belong_to_a_layout },
+    { "elements are values", elements_are_values }, { "it does not know the prototypes of simple values", it_does_not_know_the_prototypes_of_simple_values }, { "it moves with each layout", it_moves_with_each_layout })

@@ -654,7 +654,7 @@ struct JSRuntime {
     bool learns_step;
 #ifdef LOKMA_PLANS
     /// Counts what everybody takes for granted: grows whenever the layout of a prototype or of a constructor of the engine changes, or arrays are not walked
-    /// or filled in the usual way any more. It says nothing about the values that lie there.
+    /// or filled in the usual way any more. It says nothing about the values that lie there, and the elements of an array without holes are values.
     uint64_t surroundings;
     /// The plans of rehearsed calls (../plans), NULL before the first one.
     struct JSPlanRoom *plans;
@@ -12832,7 +12832,8 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
             return false;
         }
     }
-    js_tell_layout(ctx->rt, p);
+    if (p->extensible)
+        js_tell_layout(ctx->rt, p);
     p->extensible = false;
     return true;
 }
@@ -15310,7 +15311,9 @@ bool JS_SetConstructorBit(JSContext *ctx, JSValueConst func_obj, bool val)
     if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
         return false;
     p = JS_VALUE_GET_OBJ(func_obj);
+    js_tell_layout(ctx->rt, p);
     p->is_constructor = val;
+    js_tell_layout(ctx->rt, p);
     return true;
 }
 
