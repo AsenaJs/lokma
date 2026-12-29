@@ -73,6 +73,7 @@ ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY
 FOLDER_PREFIX = "lokma-cut-"
 REFUSALS = ("which needs the command line of Bun", "in --compile-exec-argv needs the whole runtime")
 MINIFIED = {("B", "module-by-computed-name-only-named"): "same", ("D", "inspect"): "differs"}
+NEEDS_SEALED = {"--only-named-modules", "--no-cut"}
 FALLS_BACK = "so the executable is only trimmed"
 EXPECTED = ("same", "error", "ends", "refused", "red:same", "red:error")
 ENDED_BY_CUT = 134
@@ -488,6 +489,7 @@ def main():
         cases = [c for c in read_cases(parts) if args.only in (None, c.name)]
         if args.plain:
             known = known_in_the_plain_form()
+            cases = [c for c in cases if not NEEDS_SEALED.intersection(c.flags.split())]
             cases = [dataclasses.replace(c, expected=known.get(f"{c.part}/{c.name}") or in_the_plain_form(c.expected)) for c in cases]
         if args.minify and not args.plain:
             cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]

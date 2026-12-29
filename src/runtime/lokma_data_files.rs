@@ -193,11 +193,11 @@ fn parse(global: &JSGlobalObject, loader: Loader, path: &[u8], text: &[u8]) -> O
     HAS_PARSERS.load(Ordering::Relaxed).then(|| parse_text(global, loader, path, text))
 }
 
-/// Out of line, and a cut leaves it out together with the parsers.
+/// Out of line, and a cut leaves it out together with the parsers. What counts as an empty file is the rule of the transpiler
+/// (`Transpiler::parse_maybe_return_file_only`).
 #[inline(never)]
 fn parse_text(global: &JSGlobalObject, loader: Loader, path: &[u8], text: &[u8]) -> JsResult<JSValue> {
-    let is_empty = text.iter().all(u8::is_ascii_whitespace);
-    if is_empty && loader != Loader::Xml {
+    if text.is_empty() || (text.len() < 33 && strings::trim(text, b"\n\r ").is_empty()) {
         return Ok(JSValue::create_empty_object(global, 0));
     }
     if i32::try_from(text.len()).is_err() {
