@@ -86,7 +86,7 @@ static void a_builtin_defines_properties_by_the_own_keys_of_its_literal(void)
     CHECK(through_bytecode(builtin, JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
     js("Object.prototype.get = function () {}; Object.prototype.value = 7; Object.prototype.writable = true");
     CHECK(holds("const made = define({}); made.a === 1 && made.b === 2 && made.c === 3"));
-    CHECK(holds("let thrown; try { Object.defineProperty({}, 'a', { value: 1 }) } catch (e) { thrown = e.name } thrown === 'TypeError'"));
+    CHECK(holds("let refused; try { Object.defineProperty({}, 'a', { value: 1 }) } catch (e) { refused = e.name } refused === 'TypeError'"));
     js("delete Object.prototype.get; delete Object.prototype.value; delete Object.prototype.writable; delete globalThis.define");
     CHECK(through_bytecode("globalThis.look = (o, k) => Object.getOwnPropertyDescriptor(o, k); undefined",
                            JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
