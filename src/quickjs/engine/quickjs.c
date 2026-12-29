@@ -795,6 +795,8 @@ typedef enum {
 } JSAutoInitIDEnum;
 
 typedef int JSHostAutoInitFunc(JSContext *ctx, JSValueConst obj, JSAtom atom);
+/// An import has been bound to an export of `m` that nobody has read. -1 with an exception fails the linking.
+typedef int JSHostReadImportFunc(JSContext *ctx, JSModuleDef *m, int export_index);
 
 enum {
     JS_BUILTIN_ARRAY_FROMASYNC = 1,
@@ -1498,6 +1500,7 @@ struct JSModuleDef {
     JSValue func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
     JSHostAutoInitFunc *read_export;
+    JSHostReadImportFunc *read_import;
     bool has_tla; /* true if func_obj contains await */
     bool has_import_meta;
     bool resolved;
@@ -38176,6 +38179,9 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                             JS_AtomGetStr(ctx, buf3, sizeof(buf3), res_m->module_name));
                         goto fail;
                     }
+                    if (res_m->read_import && JS_IsUninitialized(*var_ref->pvalue)
+                        && res_m->read_import(ctx, res_m, (int)(res_me - res_m->export_entries)) < 0)
+                        goto fail;
                     JS_REF_COUNT_INC(var_ref);
                     js_replace_var_ref(ctx, &var_refs[mi->var_idx], var_ref);
 
