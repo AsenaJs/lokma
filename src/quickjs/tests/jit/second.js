@@ -160,4 +160,24 @@ const warm = 30;
   for (let k = 0; k < 6; k++) check("a round in an inner loop, and an object of the caller", firsts([[1, 2], [-1, -2]], 50000, { n: k + .5 }), `${-23000 + 9000 * (k + .5)}:${k + .5}`);
 }
 
+/** A place that has seen several layouts writes through C. The layout that it knows itself comes again and again there: the value is written where it was, the old one goes once, and a new name, a setter and a refused write are still seen. */
+{
+  const write = (o, v) => { "use strict"; o.x = v; return o.x; };
+  const makes = [() => ({ x: 0 }), () => ({ a: 1, x: 0 }), () => ({ a: 1, b: 2, x: 0 }), () => ({ b: 2, x: 0 }), () => ({ c: 3 }), () => ({ d: 1, c: 3, x: "" })], kept = makes.map(make => make());
+  for (let i = 0; i < 40 * warm; i++) {
+    const at = i % 7 < 4 ? 0 : i % makes.length, value = { n: i, text: "value " + i };
+    check("a write to one of several layouts", write(kept[at], value), value);
+    check("the names beside it", JSON.stringify(kept[1].a) + kept[2].b + kept[3].b + kept[4].c + kept[5].d, "12231");
+    check("a write to a new object", write(makes[at](), i), i);
+  }
+  const shared = { n: 1 };
+  for (let i = 0; i < 100; i++) for (const o of kept) write(o, shared);
+  for (const o of kept) write(o, null);
+  check("a value that many have held", shared.n, 1);
+  let set = 0;
+  check("a setter", write({ a: 1, set x(v) { set = v; }, get x() { return set * 2; } }, 21), 42);
+  check("a frozen object", (() => { const o = Object.freeze({ x: 5 }); try { write(o, 6); return "written"; } catch (e) { return e.name + o.x; } })(), "TypeError5");
+  check("the layout that the place knows, once more", write(kept[0], 7), 7);
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");

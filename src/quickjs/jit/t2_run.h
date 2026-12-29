@@ -1028,7 +1028,11 @@ static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst 
     if (T2_TAG(object) == JS_TAG_OBJECT && ic->key) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         if (p->shape == ic->way.shape) {
-            if (likely(ic->way.next_shape && p->extensible && !p->is_prototype))
+            if (!ic->way.next_shape) {
+                set_value(ctx, (JSValue *)((char *)p->prop + ic->way.offset), value);
+                return 0;
+            }
+            if (likely(p->extensible && !p->is_prototype))
                 return t2_add_known(ctx, p, ic->way.next_shape, value);
         } else {
             int ret = t2_write_known(ctx, p, t2_key(ic->key, kind), value, ic);
