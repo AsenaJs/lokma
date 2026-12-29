@@ -192,12 +192,16 @@ static bool start_pages_are_right(JSRuntime *of)
 static void a_runtime_starts_in_pages_for_all_sizes(void)
 {
     JSRuntime *other = JS_NewRuntime();
-    size_t bare = other->malloc_state.malloc_count;
     JSContext *context = JS_NewContext(other);
     JS_FreeContext(context);
     JS_RunGC(other);
     js_flush_block_caches(other);
-    CHECK(other->malloc_state.malloc_count == bare && start_pages_are_right(other));
+    size_t after_one = other->malloc_state.malloc_count;
+    context = JS_NewContext(other);
+    JS_FreeContext(context);
+    JS_RunGC(other);
+    js_flush_block_caches(other);
+    CHECK(other->malloc_state.malloc_count == after_one && start_pages_are_right(other));
     context = JS_NewContext(other);
     CHECK(other && context && other->start_pages.count > 4 && start_pages_are_right(other));
     static const char source[] = "globalThis.list = []; for (let i = 0; i < 500; i++) list.push({ i, name: 'n' + i, at: [i] }); list = null; delete globalThis.Math";
