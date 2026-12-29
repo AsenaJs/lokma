@@ -134,7 +134,14 @@ fn length_of_function(behind: &[u8]) -> usize {
 /// and its name. An `async` one stays that: it rejects, and prints itself, as the whole one does.
 fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let (mut head, mut rest) = (Vec::new(), member);
-    for word in [&b"static "[..], b"async ", b"async*", b"*", b"get ", b"set "] {
+    for word in [
+        &b"static "[..],
+        b"async ",
+        b"async*",
+        b"*",
+        b"get ",
+        b"set ",
+    ] {
         if let Some(behind) = rest.strip_prefix(word) {
             head.extend_from_slice(word);
             rest = behind;
@@ -155,14 +162,18 @@ fn head_of_method(member: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     Some((head, name))
 }
 
+/// What `hideFromStack` of `internal:shared` does.
+const HIDES_FROM_STACK: &[u8] = b"function $hideFromStack(...all){for(const one of all)Object.defineProperty(one,\"name\",{value:\"::bunternal::\"})}\n";
+
 impl Builtin {
     /// The text with the pieces and the members that stay. An export that is left out throws an error with its name when it is
     /// read, and a method of a class when it is called: a program or native code can take one by a name that the build does
-    /// not see.
+    /// not see. Functions that hide from a stack do so without the module that hides them for the whole runtime.
     fn text(&self, lives: &[bool]) -> Vec<u8> {
         let mut text = self.open.to_vec();
         let mut has_missing_export = false;
         let mut has_missing_method = false;
+        let mut hides_alone = false;
         for piece in &self.pieces {
             if let Some(((_, declaring), names)) = piece.hidden.split_last() {
                 let is_there = |nodes: &[u32]| nodes.iter().any(|&node| lives[node as usize]);
@@ -171,8 +182,13 @@ impl Builtin {
                     .filter(|(_, declaring)| declaring.is_empty() || is_there(declaring))
                     .map(|(name, _)| &name[..])
                     .collect();
-                if !names.is_empty() && is_there(declaring) {
-                    text.extend_from_slice(b"hideFromStack(");
+                if !names.is_empty() {
+                    let has_helper = is_there(declaring);
+                    hides_alone |= !has_helper;
+                    text.extend_from_slice(match has_helper {
+                        true => b"hideFromStack(",
+                        false => b"$hideFromStack(",
+                    });
                     text.extend_from_slice(&names.join(&b","[..]));
                     text.extend_from_slice(b");\n");
                 }
@@ -220,6 +236,9 @@ impl Builtin {
             }
             text.extend_from_slice(&piece.end);
             text.push(b'\n');
+        }
+        if hides_alone {
+            text.extend_from_slice(HIDES_FROM_STACK);
         }
         if has_missing_export {
             text.extend_from_slice(b"function $leftOut(name){throw new TypeError(name+\" of ");
@@ -1052,6 +1071,7 @@ pub(crate) mod tests {
     #[test]
     fn a_module_has_the_pieces_that_are_taken() {
         const LEFT_OUT: &str = "function $leftOut(name){throw new TypeError(name+\" of node:fs was left out of this executable. To keep it, build with --keep=x:node:fs:\"+name)}\n";
+        let alone = String::from_utf8_lossy(HIDES_FROM_STACK);
         assert!(kept(&["x:read"]).1.is_empty());
         assert_eq!(
             kept(&["i:fs", "x:read"]).1,
@@ -1062,7 +1082,7 @@ pub(crate) mod tests {
         assert_eq!(
             kept(&["i:fs", "x:write"]).1,
             [format!(
-                "(function(){{function write(){{}}\nvar $={{get read(){{return $leftOut(\"read\")}},write}};\n{LEFT_OUT}return $;}})"
+                "(function(){{function write(){{}}\nvar $={{get read(){{return $leftOut(\"read\")}},write}};\n$hideFromStack(write);\n{alone}{LEFT_OUT}return $;}})"
             )]
         );
         assert_eq!(
@@ -1147,6 +1167,49 @@ pub(crate) mod tests {
              function $leftOutMethod(name){throw new TypeError(name+\" of node:some was left out of this executable. To \
              keep it, build with --keep=w:\"+name)}\n})"
         );
+    }
+
+    #[test]
+    fn functions_hide_from_a_stack_without_the_module_that_hides_them() {
+        let piece = |node, text: &[u8], hidden| Piece {
+            node,
+            text: Box::from(text),
+            members: Vec::new(),
+            separator: Box::default(),
+            end: Box::default(),
+            hidden,
+        };
+        let name = |name: &[u8], node| (Box::from(name), vec![node]);
+        let builtin = Builtin {
+            is_module: true,
+            name: Box::from(*b"node:some"),
+            node: 0,
+            table: 0,
+            row: 0,
+            open: Box::from(*b"(function(){"),
+            close: Box::from(*b"})"),
+            pieces: vec![
+                piece(0, b"function a(){}", Vec::new()),
+                piece(1, b"function b(){}", Vec::new()),
+                piece(2, b"let{hideFromStack}=c;", Vec::new()),
+                piece(
+                    3,
+                    b"",
+                    vec![name(b"a", 0), name(b"b", 1), name(b"hideFromStack", 2)],
+                ),
+            ],
+        };
+        let text = |lives: &[bool]| String::from_utf8(builtin.text(lives)).unwrap();
+        assert_eq!(
+            text(&[true, false, true, true]),
+            "(function(){function a(){}\nlet{hideFromStack}=c;\nhideFromStack(a);\n})"
+        );
+        let alone = String::from_utf8_lossy(HIDES_FROM_STACK);
+        assert_eq!(
+            text(&[true, false, false, true]),
+            format!("(function(){{function a(){{}}\n$hideFromStack(a);\n{alone}}})")
+        );
+        assert_eq!(text(&[false, false, false, true]), "(function(){})");
     }
 
     #[test]
