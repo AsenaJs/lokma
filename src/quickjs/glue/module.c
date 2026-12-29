@@ -2928,7 +2928,6 @@ typedef struct ModuleHeldFile {
     ModuleEntry *entry;
     JSContext *ctx;
     ModuleSource source;
-    bool is_of_plugin;
 } ModuleHeldFile;
 
 void Bun__HeldCommonJSFile__destroy(ModuleHeldFile *file)
@@ -2946,10 +2945,7 @@ void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
     module_source_free(&entry->source);
     entry->source = file->source;
     file->source = (ModuleSource){ 0 };
-    if (file->is_of_plugin)
-        module_entry_arrive_late(file->ctx, entry);
-    else
-        module_entry_arrive(file->ctx, module_state(file->ctx), entry);
+    module_entry_arrive(file->ctx, module_state(file->ctx), entry);
 }
 
 static JSValue module_parse_json(JSContext *ctx, const BunString *source)
@@ -3252,7 +3248,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
             ModuleHeldFile *file = malloc(sizeof(*file));
             if (!file)
                 abort();
-            *file = (ModuleHeldFile){ .entry = entry, .ctx = ctx, .source = source, .is_of_plugin = is_of_plugin };
+            *file = (ModuleHeldFile){ .entry = entry, .ctx = ctx, .source = source };
             entry->addresses_out++;
             Bun__holdCommonJSFile(bun_vm, file);
         } else {
