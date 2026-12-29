@@ -416,6 +416,8 @@ static void eval_is_named_without_node_vm(void)
     CHECK(holds("!(0, eval)('var t = `\\n//# sourceURL=no.js\\n`; new Error().stack').includes('no.js')"));
     CHECK(holds("(0, eval)('//# sourceURL=yes.js\\nvar t = `\\n//# sourceURL=no.js\\n`; new Error().stack').includes('yes.js:4:')"));
     CHECK(holds("(() => { const here = 1; return eval('here + 1\\n//# sourceURL=two.js') })() === 2"));
+    CHECK(holds("['', '\\n', '\\r', '\\r//x', '\\u2028', '\\u2028//x', ' \\u2029'].every(end => (0, eval)('(() => new Error().stack)\\n//# sourceURL=ls.js' + end)().includes('(ls.js:1:'))"));
+    CHECK(holds("!(0, eval)('(() => new Error().stack)\\n//# sourceURL=ls.js x')().includes('(ls.js:1:')"));
 }
 
 static void errors_of_scripts(void)

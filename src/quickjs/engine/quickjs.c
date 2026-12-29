@@ -1172,6 +1172,11 @@ typedef enum JSFrameRole {
 /// For JS_EvalInternal(): the code is the text that a script gave to `eval` or `Function`, so it belongs to the script that runs.
 #define JS_EVAL_FLAG_OF_SCRIPT (1 << 8)
 
+#define JS_EVAL_BITS(join) (JS_EVAL_TYPE_MASK join JS_EVAL_FLAG_STRICT join JS_EVAL_FLAG_COMPLETION join JS_EVAL_FLAG_COMPILE_ONLY \
+    join JS_EVAL_FLAG_BACKTRACE_BARRIER join JS_EVAL_FLAG_ASYNC join JS_EVAL_FLAG_OF_SCRIPT join JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END)
+_Static_assert(JS_EVAL_BITS(+) == JS_EVAL_BITS(|), "two JS_EVAL_ flags share a bit");
+#undef JS_EVAL_BITS
+
 typedef struct JSSourceText {
     int ref_count;
     int len;
@@ -34888,6 +34893,7 @@ static __exception int js_parse_block(JSParseState *s)
             pop_break_entry(fd);
 
             if (js_is_live_code(s)) {
+                emit_source_loc(s);
                 emit_op(s, OP_drop);  /* drop catch_offset */
                 emit_op(s, OP_using_dispose_init);  /* initial error_state: no error */
                 emit_op(s, OP_dispose_scope);
@@ -34898,6 +34904,7 @@ static __exception int js_parse_block(JSParseState *s)
 
             emit_label(s, label_catch);
             /* Stack: exception_value (= initial error_state) */
+            emit_source_loc(s);
             emit_op(s, OP_keep_thrown);
             emit_op(s, OP_dispose_scope);
             emit_u16(s, scope_level);

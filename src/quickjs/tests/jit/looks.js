@@ -106,6 +106,20 @@ const settled = (what, ask, ...args) => { for (let i = 0; i < 6; i++) { const [x
   settled("a class with something above it", has, Leaf, "mark");
   settled("a value above a class", marks, leaf, Leaf);
   for (const v of ["", "a", "", "bc", 0, 1, -1, 0.5, NaN, 0n, 1n, true, false, null, undefined, Symbol.iterator]) settled("plain values", both("v, t", "if (v instanceof t) return 1; return v ? typeof v : 'nothing';"), v, Object);
+  const half = 1.5, zero = half - half, rope = "a text that is long enough to be put together later ".repeat(200), sign = Symbol("sign"), other = Symbol("other");
+  class Named { static [sign] = "sign"; static [other] = -0; }
+  const plain = [1, 2, 0, -1, half - 0.5, 1, half, 2.5, -half, NaN, zero, -zero, 0, 2 ** 32 + half, 2 ** 33 + half, 1n, 2n, 0n, 1n, 2n ** 64n, 2n ** 64n + 1n, "1", "2", "", "1", rope + 1, rope + 2, true, false, true, null, undefined, null, sign, other, sign, Named, () => 1, [], {}];
+  const ways = {
+    "a value that is compared": "return v === 1 ? 'one' : v === t ? 'it' : 'none';", "a value that is not another one": "return v !== 1.5 && v != true;", "a value that is handed back": "return v;", "a value that is handed back later": "const kept = v; return typeof kept === 'string' ? 'text' : kept;",
+    "a value that is chosen": "switch (v) { case 0: return 'zero'; case 1: return 'one'; case 1.5: return 'half'; case true: return 'true'; } return typeof v;", "a value that is a key": "return typeof v === 'symbol' ? v in t : 'none';", "the value of a key": "return typeof v === 'symbol' ? t[v] : 'none';",
+    "a value that counts as true": "return v ? 'yes' : !t;", "a value or another one": "return (v || t) === t;", "the kind of a value": "return typeof v;", "a value that is computed with": "return typeof v === 'number' ? v + 1 : 'none';", "a value that becomes a text": "return typeof v === 'number' ? `${v}` : 'none';", "a value that ends a loop": "for (let i = 0; i !== v; i = 1) if (i === 1) return 'not zero'; return 'zero';",
+  };
+  for (const [what, body] of Object.entries(ways)) {
+    const ask = both("v, t", `if (v instanceof Array) return "list"; ${body}`), second = both("t, v", `if (v instanceof Array) return "list"; ${body}`);
+    for (const v of plain) settled(what, ask, v, Named);
+    for (const v of plain) settled(what + ", behind", second, Named, v);
+    for (const v of plain) settled(what + ", both", ask, v, v);
+  }
 }
 
 const question = () => [pick(names), pick([values, values, classes])[random(10)], random(3) ? pick([...classes, ...values]) : name()];
