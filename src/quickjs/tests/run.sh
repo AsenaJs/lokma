@@ -31,6 +31,7 @@ translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1"
 fast_jit="$fast $translated"
 asan_jit="$asan $translated"
 asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS -DJ2_ASKS -DT2_ASKS_HELD -fno-omit-frame-pointer"
+case $(uname -m) in aarch64 | arm64) asan_jit2="$asan_jit2 -DJ2_HAS_WRITER" ;; esac
 tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
