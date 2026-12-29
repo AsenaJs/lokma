@@ -916,6 +916,66 @@ static void the_bottom_is_the_bottom(Maker *m)
     puts("ok   the bottom is the bottom");
 }
 
+/// One address in every form that a writer may have for it: with an index and without, close, far, and at the edges of what an instruction holds. A program reads or writes
+/// there, adds to the 32 bits there, and gives the address.
+static void every_address_is_found(Maker *m)
+{
+    static const int32_t distances[] = { 0, 8, 248, 255, 256, 257, 32760, 32761, 32768, 40000, 65535, 262144, -1, -256, -257, -4096, -40000 };
+    static const int32_t added[] = { 1, -1, 4095, 4096, 4097, -4097, 0xfff000, 0x1000000, 0x12345678, INT32_MIN };
+    static uint8_t room[1 << 20];
+    enum { MIDDLE = 500000, INDEX = 1003 };
+    B2 *b = &m->b;
+    int count = 0;
+    for (int i = 0; i < countof(room); i++)
+        room[i] = i * 131 >> 3;
+    for (int width = 0; width < B2_MF32; width++) {
+        for (int k = 0; k < countof(distances) * 16; k++) {
+            const int32_t distance = distances[k / 16], more = added[count % countof(added)];
+            const int scale = 1 << (k & 3), type = width == B2_MF64 ? B2_F64 : width == B2_M64 || width == B2_M32S ? B2_I64 : B2_I32;
+            const bool has_index = k & 4, stores = k & 8;
+            const int bytes = width <= B2_M8S ? 1 : width <= B2_M16S ? 2 : width <= B2_M32S ? 4 : 8;
+            const uint64_t args[6] = { (uintptr_t)room + MIDDLE, INDEX, 0x1122334455667788 };
+            uint8_t *at = room + MIDDLE + (has_index ? INDEX * scale : 0) + distance, wanted[8];
+            static Outcome out;
+            uint32_t number;
+            B2V params[3];
+            program = count++;
+            b2_reset(b);
+            b->frame_bytes = 64;
+            b2_begin(b, b2_new_block(b, false));
+            for (int i = 0; i < countof(params); i++)
+                params[i] = b2_emit(b, (B2Op){ .op = B2_PARAM, .type = B2_I64, .d = i });
+            const B2V index = has_index ? params[1] : B2_NONE;
+            B2V v = params[2];
+            memcpy(wanted, at, sizeof(wanted));
+            if (stores) {
+                const B2V given = type == B2_F64 ? b2_one(b, B2_B2F, B2_F64, v) : type == B2_I32 ? b2_one(b, B2_LOW, B2_I32, v) : v;
+                b2_emit(b, (B2Op){ .op = B2_ST, .cc = width, .a = params[0], .b = index, .c = given, .scale = scale, .d = distance });
+                memcpy(wanted, &args[2], bytes);
+            } else {
+                v = b2_load(b, width, params[0], distance);
+                b->ops[v].b = index;
+                b->ops[v].scale = scale;
+                v = type == B2_F64 ? b2_one(b, B2_F2B, B2_I64, v) : type == B2_I32 ? b2_one(b, B2_ZEXT, B2_I64, v) : v;
+            }
+            const uint64_t first = stores ? args[2] : load_from(width, (uintptr_t)at);
+            const B2V address = b2_emit(b, (B2Op){ .op = B2_LEA, .type = B2_I64, .a = params[0], .b = index, .scale = scale, .d = distance });
+            b2_emit(b, (B2Op){ .op = B2_ADDM, .a = has_index ? address : params[0], .c = b2_constant(b, (uint32_t)more), .d = has_index ? 0 : distance });
+            memcpy(&number, wanted, 4);
+            number += (uint32_t)more;
+            memcpy(wanted, &number, 4);
+            b2_finish(b, (B2Op){ .op = B2_RET, .a = v, .b = address });
+            const bool is_down = put_down(b);
+            CHECK(is_down);
+            if (!is_down)
+                return;
+            run_code(b, args, &out);
+            CHECK(out.first == first && out.second == (uintptr_t)at && !memcmp(at, wanted, sizeof(wanted)));
+        }
+    }
+    printf("ok   every address is found, %d of them\n", count);
+}
+
 int main(int argc, char **argv)
 {
     static Maker maker = { .b = { .grow = grow } };
@@ -931,6 +991,7 @@ int main(int argc, char **argv)
         abort();
     the_verifier_sees_a_lost_value(&maker);
     the_bottom_is_the_bottom(&maker);
+    every_address_is_found(&maker);
     uint64_t done = 0;
     for (; done < count && failures < 5; done++)
         one_program(&maker, first + done);
