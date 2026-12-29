@@ -413,6 +413,8 @@ static void eval_is_named_without_node_vm(void)
     lk_node_vm_name_sources(ctx);
     CHECK(holds("(0, eval)('(function a() { return new Error().stack })\\n//# sourceURL=one.js')().includes('at a (one.js:1:')"));
     CHECK(holds("new Function('return new Error().stack\\n//# sourceURL=a://b/c.ts')().includes('a://b/c.ts:3:')"));
+    CHECK(holds("!(0, eval)('var t = `\\n//# sourceURL=no.js\\n`; new Error().stack').includes('no.js')"));
+    CHECK(holds("(0, eval)('//# sourceURL=yes.js\\nvar t = `\\n//# sourceURL=no.js\\n`; new Error().stack').includes('yes.js:4:')"));
     CHECK(holds("(() => { const here = 1; return eval('here + 1\\n//# sourceURL=two.js') })() === 2"));
 }
 
