@@ -5,7 +5,10 @@ arguments, `NAME=value` in front of them for the environment, or `< text` for wh
 program is built from a file that is called by its number alone, because the name of a file counts as words of the program.
 
 A program is built cut and with `--no-cut`, and both have to end the same with the same output. `strangers/known.tsv` has the
-runs that differ on purpose, each with a text that the cut program has to print."""
+runs that differ on purpose, each with a text that the cut program has to print.
+
+With `--plain` it is the build without `--sealed` that is compared, with the stock Bun: output and exit code, for the two print
+their errors with other places. `strangers/plain.tsv` has what differs there on purpose."""
 
 import argparse
 import concurrent.futures
@@ -44,8 +47,8 @@ def file_of(name):
     return re.sub(r"^(\w+?\d+)-.*(\.\w+)$", r"\1\2", name)
 
 
-def read_known():
-    rows = (FOLDER / "known.tsv").read_text().splitlines()[1:]
+def read_known(name):
+    rows = (FOLDER / name).read_text().splitlines()[1:]
     return {(name, run): (text, reason) for name, run, text, reason in (row.split("\t") for row in rows if row)}
 
 
@@ -73,7 +76,7 @@ def plain(answer):
     return code, sorted(out.split("\n")), sorted(line for line in err.split("\n") if not line.startswith("lokma: "))
 
 
-def compare(name, runs, files, known, lokma, more):
+def compare(name, runs, files, known, lokma, more, is_plain):
     wrong, seen = [], []
     with tempfile.TemporaryDirectory(prefix="lokma-strangers-") as room:
         room = Path(room)
@@ -88,10 +91,11 @@ def compare(name, runs, files, known, lokma, more):
             check=True,
         ) if any("@cert" in run for run in runs) else None
         sizes = {}
-        for kind, flags in (("cut", []), ("whole", ["--no-cut"])):
+        forms = (("cut", []),) if is_plain else (("cut", ["--sealed"]), ("whole", ["--sealed", "--no-cut"]))
+        for kind, flags in forms:
             (room / kind).mkdir()
             program = room / kind / "program"
-            build = limited([lokma, "build", "--compile", "--sealed", *more, *flags, "--outfile", program, "./" + file_of(name)], source, 60)
+            build = limited([lokma, "build", "--compile", *more, *flags, "--outfile", program, "./" + file_of(name)], source, 60)
             if build[0] or not program.exists():
                 return name, [f"{name}: the {kind} build fails: {' '.join(build[2].split())[:300]}"], [], {}
             sizes[kind] = program.stat().st_size
@@ -100,14 +104,18 @@ def compare(name, runs, files, known, lokma, more):
         for run in runs:
             words, env, given = split(run)
             words = [str(room / (word[1:] + ".pem")) if word in ("@cert", "@key") else word for word in words]
-            cut, whole = (limited([room / kind / "program", *words], empty, 10, env, given) for kind in ("cut", "whole"))
+            cut = limited([room / "cut/program", *words], empty, 10, env, given)
+            other = ["bun", "--no-install", source / file_of(name)] if is_plain else [room / "whole/program"]
+            whole = limited([*other, *words], empty, 10, env, given)
+            if is_plain:
+                cut, whole = (*cut[:2], ""), (*whole[:2], "")
             expected = known.get((name, run))
             if expected is not None:
                 seen.append((name, run))
                 if expected[0] not in cut[1] + cut[2]:
                     wrong.append(f"{name} [{run}]: does not say {expected[0]!r}: {cut}"[:900])
                 elif plain(cut) == plain(whole):
-                    wrong.append(f"{name} [{run}]: is the same now, so its line in known.tsv can go")
+                    wrong.append(f"{name} [{run}]: is the same now, so its line in the table can go")
             elif plain(cut) != plain(whole):
                 wrong.append(f"{name} [{run}]:\n  cut   {cut}\n  whole {whole}"[:1800])
     return name, wrong, seen, sizes
@@ -119,18 +127,19 @@ def main():
     parser.add_argument("--only", action="append", default=[], help="only the programs whose name begins with this")
     parser.add_argument("--also", action="append", default=[], help="more options for every build, such as --also=--minify")
     parser.add_argument("--sizes", type=Path, help="write the size of each program to this file")
+    parser.add_argument("--plain", action="store_true", help="the build without --sealed, compared with the stock Bun")
     args = parser.parse_args()
     programs, files = read_programs()
-    known = read_known()
+    known = read_known("plain.tsv" if args.plain else "known.tsv")
     chosen = {name: runs for name, runs in programs.items() if not args.only or name.startswith(tuple(args.only))}
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        tasks = [pool.submit(compare, name, runs, files, known, args.lokma.resolve(), args.also) for name, runs in chosen.items()]
+        tasks = [pool.submit(compare, name, runs, files, known, args.lokma.resolve(), args.also, args.plain) for name, runs in chosen.items()]
         results = [task.result() for task in tasks]
     wrong = [line for _, lines, _, _ in results for line in lines]
     print("\n".join(wrong))
     unknown = [key for key in known if key[0] not in programs or key[1] not in programs[key[0]]]
     for name, run in unknown:
-        print(f"known.tsv has {name} [{run}], and there is no such run")
+        print(f"the table of known runs has {name} [{run}], and there is no such run")
     if args.sizes:
         args.sizes.write_text("".join(f"{name}\t{sizes.get('cut')}\t{sizes.get('whole')}\n" for name, _, _, sizes in results))
     runs = sum(len(runs) for runs in chosen.values())

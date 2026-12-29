@@ -51,6 +51,17 @@ python3 src/lokma/cut/programs/strangers.py <lokma binary>
 
 `strangers/known.tsv` has the runs that differ on purpose, with the text that the cut program has to print. A run that is not in it and differs is a fault, and so is one that is in it and does not differ any more. Whoever adds a program writes it first and looks at the conditions afterwards.
 
+## The build without `--sealed`
+
+Nearly everybody builds without it, so both run on every binary that is to be released in that form too, less than two minutes together:
+
+```sh
+python3 src/lokma/cut/programs/run.py <lokma binary> --plain
+python3 src/lokma/cut/programs/strangers.py <lokma binary> --plain
+```
+
+Every case has to be as on the stock Bun then. `plain.tsv` and `strangers/plain.tsv` have what is not, each with its reason: by nature, on purpose, or a fault that is known. On 29 December 2026 this found an embedded database that no compiled program could read any more, an hour before a release.
+
 ## Sizes
 
 Every report of a linked build has the table of `sizes.py`: ten small programs, one for each thing that nearly every program uses, and one with an option that changes nothing, beside the build before.

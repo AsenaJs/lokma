@@ -1,0 +1,9 @@
+case	came	why
+B/starts-itself-as-bun	error	by nature: a compiled program is no bun, and says so
+B/preconnect-from-outside	error	by nature: the option is refused with its name
+B/settings-that-install	error	by nature: a compiled program installs nothing, and says so
+B/installer-from-outside	error	by nature: the option is refused with its name
+D/range-before-1582	differs	fault of Lokma, not of the build: ranges of dates before 1582
+F/english-in-another-calendar	error	on purpose: the data of languages leave a plain build too, with a named error
+F/rejection-as-a-warning	error	fault since 0.1.2: --compile-exec-argv=--unhandled-rejections=warn needs a part that a plain build leaves out
+F/rejection-as-a-warning-with-an-object	error	the same

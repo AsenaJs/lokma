@@ -133,13 +133,14 @@ def read_cases(parts):
 
 
 class Runner:
-    def __init__(self, lokma, bun, cut, minify, also, root):
+    def __init__(self, lokma, bun, cut, minify, also, root, is_plain=False):
         self.lokma = lokma
         self.bun = bun
         self.cut = cut
         self.minify = minify
         self.also = also
         self.root = root
+        self.is_plain = is_plain
         self.stock_answers = {}
         self.folders_lock = threading.Lock()
         self.deleted = []
@@ -179,7 +180,7 @@ class Runner:
                 str(self.lokma),
                 "build",
                 "--compile",
-                "--sealed",
+                *([] if self.is_plain else ["--sealed"]),
                 *(["--minify"] if self.minify else []),
                 *self.also,
                 *[word for word in shlex.split(case.flags) if not word.startswith("./")],
@@ -300,6 +301,18 @@ def judged_errors():
             case, message, _ = line.split("\t")
             judged.setdefault(case, []).append(message)
     return judged
+
+
+def in_the_plain_form(expected):
+    """A plain build leaves out nothing that a program can ask for, so all is as on the stock Bun."""
+    kind, _, ends_with = expected.partition("=")
+    return "same" + (f"={ends_with}" if kind == "same" and ends_with else "")
+
+
+def known_in_the_plain_form():
+    path = SET / "plain.tsv"
+    rows = [line.split("\t") for line in path.read_text().splitlines()[1:] if line] if path.exists() else []
+    return {case: came for case, came, _ in rows}
 
 
 def first_error(err, out):
@@ -425,6 +438,7 @@ def main():
     parser.add_argument("--tell", action="store_true", help="build with LOKMA_CUT=tell, and list the errors that nobody saw")
     parser.add_argument("--planted", action="store_true", help="see that --tell finds errors that were swallowed on purpose")
     parser.add_argument("--minify", action="store_true", help="build with --minify")
+    parser.add_argument("--plain", action="store_true", help="build without --sealed, as nearly everybody does")
     parser.add_argument("--also", default="", help="more options for every build, such as --also=--no-compile-autoload-dotenv")
     parser.add_argument("--tsv", help="write all results to this file")
     args = parser.parse_args()
@@ -455,11 +469,14 @@ def main():
                 sys.exit(f"no such part: {part}")
             shutil.copytree(SET / part, root / "parts" / part)
         cases = [c for c in read_cases(parts) if args.only in (None, c.name)]
-        if args.minify:
+        if args.plain:
+            known = known_in_the_plain_form()
+            cases = [dataclasses.replace(c, expected=known.get(f"{c.part}/{c.name}") or in_the_plain_form(c.expected)) for c in cases]
+        if args.minify and not args.plain:
             cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]
         if not cases:
             sys.exit("no case")
-        runner = Runner(lokma, bun, "tell" if args.tell else "mark" if args.mark else None, args.minify, shlex.split(args.also), root)
+        runner = Runner(lokma, bun, "tell" if args.tell else "mark" if args.mark else None, args.minify, shlex.split(args.also), root, args.plain)
         outcomes = []
         pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
         try:
