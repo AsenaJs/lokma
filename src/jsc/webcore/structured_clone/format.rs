@@ -181,7 +181,7 @@ impl Tagged {
             if f64::from(int).to_bits() == double.to_bits() {
                 return Self::int32(int);
             }
-            return Self::new(tag::DOUBLE, double.to_bits(), 8);
+            return Self::new(tag::DOUBLE, JSValue::purify_nan(double).to_bits(), 8);
         }
         let tag = if let Some(boolean) = value.get_boolean() {
             tag::FALSE + u8::from(boolean)
@@ -764,7 +764,7 @@ impl bun_io::Write for Writer {
 pub(super) fn decode_immediate<'a>(tag: u8, payload: u64) -> Option<(JsLocal<'a>, usize)> {
     Some(match tag {
         tag::INT => (JsLocal::int32(payload as i32), 5),
-        tag::DOUBLE => (JsLocal::number(f64::from_bits(payload)), 9),
+        tag::DOUBLE => (JsLocal::number(JSValue::purify_nan(f64::from_bits(payload))), 9),
         tag::UNDEFINED => (JsLocal::UNDEFINED, 1),
         tag::NULL => (JsLocal::NULL, 1),
         tag::ZERO => (JsLocal::int32(0), 1),

@@ -31,6 +31,9 @@ static void numbers_keep_their_bits(void)
     CHECK(js("-1") == (LK_NUMBER | 0xffffffffull));
     CHECK(js("1.5") == 0x3ff8000000000000ull + LK_DOUBLE_OFFSET);
     CHECK(js("NaN") == 0x7ff8000000000000ull + LK_DOUBLE_OFFSET);
+    CHECK(js("-Infinity * 0") == 0xfff8000000000000ull + LK_DOUBLE_OFFSET);
+    CHECK(js("new Float64Array(new BigUint64Array([0x7ff0000000000001n]).buffer)[0]") == 0x7ff8000000000000ull + LK_DOUBLE_OFFSET);
+    CHECK(js("new Float64Array(new BigUint64Array([0xffffffffffffffffn]).buffer)[0]") == 0x7ff8000000000000ull + LK_DOUBLE_OFFSET);
     CHECK(js("null") == LK_NULL && js("undefined") == LK_UNDEFINED);
     CHECK(js("true") == LK_TRUE && js("false") == LK_FALSE);
     give("value", js("-0"));
