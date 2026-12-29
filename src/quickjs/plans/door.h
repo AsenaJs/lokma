@@ -1,0 +1,393 @@
+/// The other side of the wall (wall.h): writes the lines of a plan while the evaluator asks, and answers each question by running its line.
+#include <setjmp.h>
+#include "line.h"
+#include "wall.h"
+
+/// What is behind a ticket. A `constant` is the same in every call, because it stands in the program or was asked for (door_same), and gets a slot only
+/// when a line needs one.
+typedef struct PKnown {
+    JSValue v;
+    int32_t slot;
+    uint8_t kind, truth;
+    bool constant, has_kind, has_truth, is_coded;
+    /// The passport that it was let in with, or P_NOTHING, and for a list the number of its elements.
+    uint16_t passport, count;
+    /// The next constant in the same place of `constants`.
+    PTicket next;
+    PPass pass;
+} PKnown;
+
+enum { P_MOST_TICKETS = 6000, P_MOST_SLOTS = 3000, P_MOST_LINES = 4000, P_MOST_HELD = 2000, P_MOST_PASSPORTS = 1000, P_MOST_STEPS = 50000, P_HEADS = 256 };
+struct PDesk {
+    JSContext *ctx;
+    const JSFunctionBytecode *b;
+    int argc, steps, known_count, slot_count, line_count, settled_count, held_count, passport_count;
+    const char *why;
+    jmp_buf out;
+    PKnown known[P_MOST_TICKETS];
+    JSValue slots[P_MOST_SLOTS];
+    /// The ticket of each slot, and where the search for a line that fills one begins and goes on.
+    PTicket ticket_of[P_MOST_SLOTS];
+    PLine lines[P_MOST_LINES], settled[P_MOST_PASSPORTS];
+    uint16_t heads[P_HEADS], before[P_MOST_LINES];
+    PTicket constants[P_HEADS];
+    JSValue held[P_MOST_HELD];
+    PPassport passports[P_MOST_PASSPORTS];
+};
+
+static P_SMALL _Noreturn void door_refuse(PDesk *d, const char *why)
+{
+    d->why = why;
+    longjmp(d->out, 1);
+}
+static P_SMALL void door_step(PDesk *d)
+{
+    if (++d->steps > P_MOST_STEPS)
+        door_refuse(d, P_WHY("too long"));
+}
+
+static P_SMALL PTicket p_ticket(PDesk *d, JSValue v, int slot, bool constant)
+{
+    if (d->known_count == P_MOST_TICKETS)
+        door_refuse(d, P_WHY("too large"));
+    d->known[d->known_count] = (PKnown){ .v = v, .slot = slot, .constant = constant, .passport = P_NOTHING };
+    return d->known_count++;
+}
+/// A value that is the same in every call has one ticket, however often it is met, so that nothing is asked of it twice.
+static P_SMALL PTicket p_constant(PDesk *d, JSValue v)
+{
+    const uint64_t bits = JS_VALUE_HAS_REF_COUNT(v) ? (uintptr_t)JS_VALUE_GET_PTR(v) >> 4 : (uint32_t)JS_VALUE_GET_INT(v);
+    PTicket *head = &d->constants[(bits ^ bits >> 8 ^ JS_VALUE_GET_TAG(v) * 37u) % P_HEADS];
+
+    for (PTicket t = *head; t != P_NO_TICKET; t = d->known[t].next)
+        if (p_is_same(d->known[t].v, v))
+            return t;
+    PTicket t = p_ticket(d, v, -1, true);
+    d->known[t].next = *head;
+    return *head = t;
+}
+/// Holds a value for the plan. Whoever writes down a place has to have been here.
+static P_SMALL uint16_t p_hold(PDesk *d, JSValue v)
+{
+    for (int i = 0; i < d->held_count; i++)
+        if (p_is_same(d->held[i], v))
+            return i;
+    if (d->held_count == P_MOST_HELD)
+        door_refuse(d, P_WHY("too large"));
+    d->held[d->held_count] = js_dup(v);
+    return d->held_count++;
+}
+static P_SMALL uint16_t p_new_slot(PDesk *d, JSValue v, PTicket ticket)
+{
+    if (d->slot_count == P_MOST_SLOTS)
+        door_refuse(d, P_WHY("too large"));
+    d->slots[d->slot_count] = v;
+    d->ticket_of[d->slot_count] = ticket;
+    return d->slot_count++;
+}
+static P_SMALL PLine *p_write(PDesk *d, PLine line)
+{
+    if (d->line_count == P_MOST_LINES)
+        door_refuse(d, P_WHY("too large"));
+    d->lines[d->line_count] = line;
+    return &d->lines[d->line_count++];
+}
+/// The lines run here with the code of the replay, which has a copy of it for each operation.
+static P_SMALL uint8_t p_ask_once(PDesk *d, const PLine *line, const JSValue *s) { return p_ask(d->ctx, (PHeld){ d->held, d->passports }, line->op, line, s); }
+static P_SMALL bool p_fill_once(PDesk *d, const PLine *line) { return p_fill(d->ctx, (PHeld){ d->held, d->passports }, line->op, line, d->slots); }
+
+static P_SMALL uint16_t p_slot_of(PDesk *d, PTicket t)
+{
+    PKnown *known = &d->known[t];
+    if (known->slot < 0) {
+        PLine line = { P_LET, 0, 0, p_hold(d, known->v), p_new_slot(d, JS_UNDEFINED, t) };
+        p_fill_once(d, p_write(d, line));
+        known->slot = line.to;
+    }
+    return known->slot;
+}
+/// Writes a question and answers it by running the line. What is asked of a constant that never changes is answered in the same way, and the line is not
+/// kept: its answer is the same in every call. Which kind a value is needs no line of its own either if the next one asks for more.
+static P_SMALL uint8_t p_question(PDesk *d, PLineOp op, PTicket a, uint16_t b, uint16_t to, bool is_fixed)
+{
+    uint8_t answer;
+
+    if (is_fixed && d->known[a].constant)
+        answer = p_ask_once(d, &(PLine){ op, 0, 0, b, to }, &d->known[a].v);
+    else {
+        const uint16_t slot = p_slot_of(d, a);
+        if (d->line_count && d->lines[d->line_count - 1].op == P_KIND && d->lines[d->line_count - 1].a == slot && (op == P_PASS || op == P_SAME || op == P_TEXT || op == P_CODE))
+            d->line_count--;
+        PLine *line = p_write(d, (PLine){ op, 0, slot, b, to });
+        answer = line->k = p_ask_once(d, line, d->slots);
+    }
+    if (answer == 0xff)
+        door_refuse(d, P_WHY("a question without an answer"));
+    return answer;
+}
+/// Asks what is known already, and what has to be so in each call that the plan answers.
+static P_SMALL void p_insist(PDesk *d, PLineOp op, PTicket a, uint16_t b, uint16_t to, bool is_fixed)
+{
+    if (p_question(d, op, a, b, to, is_fixed) != 1)
+        door_refuse(d, P_WHY("something was not as it looked"));
+}
+/// Reads something that was there, or finds the slot where it was read already.
+static P_SMALL PTicket p_read(PDesk *d, PLineOp op, PTicket from, uint16_t place)
+{
+    const uint16_t a = p_slot_of(d, from);
+    uint16_t *head = &d->heads[(a * 31u + place * 7u + op) % P_HEADS];
+
+    for (int i = *head; i != P_NOTHING; i = d->before[i])
+        if (d->lines[i].op == op && d->lines[i].a == a && d->lines[i].b == place)
+            return d->ticket_of[d->lines[i].to];
+    PTicket t = p_ticket(d, JS_UNDEFINED, -1, false);
+    PLine *line = p_write(d, (PLine){ op, 0, a, place, p_new_slot(d, JS_UNDEFINED, t) });
+    if (!p_fill_once(d, line))
+        door_refuse(d, P_WHY("a variable that is not there yet"));
+    d->before[d->line_count - 1] = *head;
+    *head = d->line_count - 1;
+    d->known[t].v = d->slots[line->to];
+    d->known[t].slot = line->to;
+    return t;
+}
+
+static P_SMALL PCode door_own_code(PDesk *d)
+{
+    const JSFunctionBytecode *b = d->b;
+    if (b->func_kind != JS_FUNC_NORMAL || b->var_ref_count || b->is_derived_class_constructor)
+        door_refuse(d, P_WHY("a function of a rare kind"));
+    return (PCode){ b->byte_code_buf, b->byte_code_len, b->arg_count, b->var_count, b->stack_size, b->is_strict_mode };
+}
+static P_SMALL PTicket door_function(PDesk *d) { return 0; }
+static P_SMALL PTicket door_this(PDesk *d) { return 1; }
+static P_SMALL PTicket door_argument(PDesk *d, int i) { return i < d->argc ? 2 + i : door_simple(d, P_UNDEFINED, false); }
+static P_SMALL PTicket door_number(PDesk *d, int32_t n) { return p_constant(d, js_int32(n)); }
+static P_SMALL PTicket door_simple(PDesk *d, PKind kind, bool truth) { return p_constant(d, kind == P_NULL ? JS_NULL : kind == P_BOOL ? js_bool(truth) : JS_UNDEFINED); }
+static P_SMALL PTicket door_text(PDesk *d, PName name)
+{
+    if (__JS_AtomIsTaggedInt(name) || d->ctx->rt->atom_array[name]->atom_type != JS_ATOM_TYPE_STRING)
+        door_refuse(d, P_WHY("a text of a rare kind"));
+    return p_constant(d, JS_MKPTR(JS_TAG_STRING, d->ctx->rt->atom_array[name]));
+}
+static P_SMALL PTicket door_constant(PDesk *d, uint32_t i) { return p_constant(d, d->b->cpool[i]); }
+static P_SMALL PTicket door_globals(PDesk *d, bool declared) { return p_constant(d, declared ? d->b->realm->global_var_obj : d->b->realm->global_obj); }
+
+static P_SMALL PKind door_kind(PDesk *d, PTicket t)
+{
+    if (!d->known[t].has_kind) {
+        d->known[t].kind = p_question(d, P_KIND, t, 0, 0, true);
+        d->known[t].has_kind = true;
+    }
+    if (d->known[t].kind == P_ODD)
+        door_refuse(d, P_WHY("a value of a rare kind"));
+    return d->known[t].kind;
+}
+static P_SMALL bool door_truth(PDesk *d, PTicket t)
+{
+    if (!d->known[t].has_truth) {
+        d->known[t].truth = p_question(d, P_TRUTH, t, 0, 0, true);
+        d->known[t].has_truth = true;
+    }
+    return d->known[t].truth;
+}
+
+/// The closed list of what anybody may look into.
+static P_SMALL PPass p_let_in(PDesk *d, const JSObject *p)
+{
+    if ((p->is_exotic && p->class_id != JS_CLASS_ARRAY) || p->is_HTMLDDA || p->shape->answers_names)
+        door_refuse(d, P_WHY("an object that answers for its names itself"));
+    switch (p->class_id) {
+    case JS_CLASS_OBJECT: return P_PLAIN;
+    case JS_CLASS_ARRAY: return P_LIST;
+    case JS_CLASS_BYTECODE_FUNCTION: return P_SCRIPT;
+    case JS_CLASS_C_FUNCTION: return P_ENGINE;
+    default: door_refuse(d, P_WHY("an object of a rare class"));
+    }
+}
+static P_SMALL PPass door_pass(PDesk *d, PTicket t)
+{
+    if (d->known[t].passport != P_NOTHING)
+        return d->known[t].pass;
+    if (JS_VALUE_GET_TAG(d->known[t].v) != JS_TAG_OBJECT)
+        door_refuse(d, P_WHY("no object"));
+    const JSObject *p = JS_VALUE_GET_OBJ(d->known[t].v);
+    const PPassport own = { p->shape, p_word(p) };
+    const PPass pass = p_let_in(d, p);
+    int i = 0;
+    while (i < d->passport_count && (d->passports[i].shape != own.shape || d->passports[i].word != own.word))
+        i++;
+    if (i == d->passport_count) {
+        if (i == P_MOST_PASSPORTS)
+            door_refuse(d, P_WHY("too large"));
+        js_dup_shape(own.shape);
+        d->passports[d->passport_count++] = own;
+    }
+    if (d->known[t].constant && js_is_surrounding(p)) {
+        if (d->settled_count == P_MOST_PASSPORTS)
+            door_refuse(d, P_WHY("too large"));
+        PLine *line = &d->settled[d->settled_count++];
+        *line = (PLine){ P_PASS, 1, p_hold(d, d->known[t].v), i, 0 };
+        if (p_ask_once(d, line, d->held) != 1)
+            door_refuse(d, P_WHY("something was not as it looked"));
+    } else {
+        p_insist(d, P_PASS, t, i, 0, false);
+    }
+    if (pass == P_LIST) {
+        if (!p->fast_array || p->u.array.count >= P_NOTHING)
+            door_refuse(d, P_WHY("a list with holes or a very long one"));
+        p_insist(d, P_COUNT, t, p->u.array.count, 0, false);
+        d->known[t].count = p->u.array.count;
+    }
+    d->known[t].pass = pass;
+    d->known[t].passport = i;
+    d->known[t].kind = P_OBJECT;
+    d->known[t].has_kind = true;
+    return pass;
+}
+/// The object behind a ticket that was let in.
+static P_SMALL JSObject *p_open(PDesk *d, PTicket t)
+{
+    if (d->known[t].passport == P_NOTHING)
+        door_refuse(d, P_WHY("nobody has asked for the passport"));
+    return JS_VALUE_GET_OBJ(d->known[t].v);
+}
+
+static P_SMALL PFound door_own(PDesk *d, PTicket t, PName name, PTicket *value)
+{
+    JSObject *p = p_open(d, t);
+    JSProperty *pr;
+
+    if (d->known[t].pass == P_LIST) {
+        if (name == JS_ATOM_length) {
+            *value = door_number(d, d->known[t].count);
+            return P_VALUE;
+        }
+        if (__JS_AtomIsTaggedInt(name)) {
+            if (__JS_AtomToUInt32(name) >= d->known[t].count)
+                return P_NOT_THERE;
+            *value = p_read(d, P_ITEM, t, __JS_AtomToUInt32(name));
+            return P_VALUE;
+        }
+    }
+    JSShapeProperty *prs = find_own_property(&pr, p, name);
+    if (!prs)
+        return P_NOT_THERE;
+    const ptrdiff_t place = pr - p->prop;
+    if (place >= P_NOTHING)
+        door_refuse(d, P_WHY("an object with very many names"));
+    switch (prs->flags & JS_PROP_TMASK) {
+    case JS_PROP_NORMAL: *value = p_read(d, P_LOAD, t, place); return P_VALUE;
+    case JS_PROP_VARREF: *value = p_read(d, P_BOUND, t, place); return P_VALUE;
+    case JS_PROP_GETSET: {
+        JSObject *getter = pr->u.getset.getter;
+        p_insist(d, P_GETTER, t, place, getter ? p_hold(d, JS_MKPTR(JS_TAG_OBJECT, getter)) : P_NOTHING, false);
+        *value = getter ? p_constant(d, JS_MKPTR(JS_TAG_OBJECT, getter)) : door_simple(d, P_UNDEFINED, false);
+        return getter ? P_GETS : P_VALUE;
+    }
+    default: door_refuse(d, P_WHY("a value that is made when it is read"));
+    }
+}
+/// The layout says which prototype it is, and the plan holds the layout.
+static P_SMALL PTicket door_proto(PDesk *d, PTicket t)
+{
+    JSObject *proto = p_open(d, t)->shape->proto;
+    return proto ? p_constant(d, JS_MKPTR(JS_TAG_OBJECT, proto)) : P_NO_TICKET;
+}
+static P_SMALL bool door_is_engine(PDesk *d, PTicket t, PEngine which)
+{
+    static const void *const functions[] = { [P_HAS_INSTANCE] = js_function_hasInstance };
+    PTicket same = door_same(d, t);
+    const JSObject *p = JS_VALUE_GET_OBJ(d->known[same].v);
+    return door_kind(d, same) == P_OBJECT && p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == d->b->realm && (const void *)p->u.cfunc.c_function.generic == functions[which];
+}
+static P_SMALL PTicket door_cell(PDesk *d, PTicket function, int i)
+{
+    if (function != door_function(d))
+        door_refuse(d, P_WHY("a captured variable of another function"));
+    return p_read(d, P_CELL, function, i);
+}
+
+static P_SMALL PTicket door_same(PDesk *d, PTicket t)
+{
+    PKnown *known = &d->known[t];
+    if (known->constant)
+        return t;
+    if (JS_VALUE_GET_TAG(known->v) == JS_TAG_STRING_ROPE)
+        door_refuse(d, P_WHY("a text in pieces"));
+    p_insist(d, JS_VALUE_GET_TAG(known->v) == JS_TAG_STRING ? P_TEXT : P_SAME, t, p_hold(d, known->v), 0, false);
+    known->constant = true;
+    return t;
+}
+static P_SMALL PName door_name(PDesk *d, PTicket t)
+{
+    const PKnown *known = &d->known[t];
+    if (!known->constant)
+        door_refuse(d, P_WHY("nobody has asked which value it is"));
+    if (JS_VALUE_GET_TAG(known->v) == JS_TAG_SYMBOL)
+        return js_symbol_to_atom(d->ctx, known->v);
+    if (JS_VALUE_GET_TAG(known->v) == JS_TAG_INT && JS_VALUE_GET_INT(known->v) >= 0)
+        return __JS_AtomFromUInt32(JS_VALUE_GET_INT(known->v));
+    if (JS_VALUE_GET_TAG(known->v) != JS_TAG_STRING)
+        door_refuse(d, P_WHY("a key of a rare kind"));
+    JSAtom name = JS_ValueToAtom(d->ctx, known->v);
+    if (name == JS_ATOM_NULL) {
+        JS_FreeValue(d->ctx, JS_GetException(d->ctx));
+        door_refuse(d, P_WHY("no memory"));
+    }
+    if (!__JS_AtomIsTaggedInt(name)) {
+        p_hold(d, JS_MKPTR(JS_TAG_STRING, d->ctx->rt->atom_array[name]));
+        JS_FreeAtom(d->ctx, name);
+    }
+    return name;
+}
+static P_SMALL PName door_word(PDesk *d, PWord word)
+{
+    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance,
+        [P_WORD_OBJECT] = JS_ATOM_object, [P_WORD_FUNCTION] = JS_ATOM_function, [P_WORD_STRING] = JS_ATOM_string, [P_WORD_NUMBER] = JS_ATOM_number, [P_WORD_BOOLEAN] = JS_ATOM_boolean,
+        [P_WORD_UNDEFINED] = JS_ATOM_undefined, [P_WORD_SYMBOL] = JS_ATOM_symbol };
+    return words[word];
+}
+static P_SMALL int32_t door_text_length(PDesk *d, PTicket t)
+{
+    if (!d->known[t].constant || JS_VALUE_GET_TAG(d->known[t].v) != JS_TAG_STRING)
+        door_refuse(d, P_WHY("nobody has asked which text it is"));
+    return JS_VALUE_GET_STRING(d->known[t].v)->len;
+}
+
+static P_SMALL bool door_compare(PDesk *d, int how, PTicket a, PTicket b)
+{
+    int answer;
+
+    if (d->known[a].constant && d->known[b].constant) {
+        answer = p_compare(d->ctx, how, d->known[a].v, d->known[b].v);
+    } else {
+        const uint16_t other = p_slot_of(d, b);
+        return p_question(d, P_COMPARE, a, other, how, false);
+    }
+    if (answer < 0)
+        door_refuse(d, P_WHY("a comparison that has to convert"));
+    return answer;
+}
+static P_SMALL PTicket door_compute(PDesk *d, int op, PTicket a, PTicket b)
+{
+    if (d->known[a].constant && d->known[b].constant) {
+        if (!p_is_simple(d->known[a].v) || !p_is_simple(d->known[b].v))
+            door_refuse(d, P_WHY("an operation that has to convert"));
+        JSValue v = p_operate(d->ctx, op, d->known[a].v, d->known[b].v);
+        if (JS_IsException(v))
+            door_refuse(d, P_WHY("an exception"));
+        const uint16_t place = JS_VALUE_HAS_REF_COUNT(v) ? p_hold(d, v) : P_NOTHING;
+        JS_FreeValue(d->ctx, v);
+        return p_constant(d, place == P_NOTHING ? v : d->held[place]);
+    }
+    const uint16_t x = p_slot_of(d, a), y = p_slot_of(d, b);
+    PTicket t = p_ticket(d, JS_UNDEFINED, -1, false);
+    PLine *line = p_write(d, (PLine){ P_COMPUTE, op, x, y, p_new_slot(d, JS_UNDEFINED, t) });
+    if (!p_fill_once(d, line)) {
+        d->line_count--;
+        door_refuse(d, P_WHY("an operation that throws or has to convert"));
+    }
+    d->known[t].v = d->slots[line->to];
+    d->known[t].slot = line->to;
+    return t;
+}
