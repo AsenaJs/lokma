@@ -109,27 +109,37 @@ impl bun_time_zone::Source for FromData {
     }
 }
 
+/// Whether `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` names files whose zones this program can follow. A program without the data
+/// of English, which was trimmed or cut for other languages, stays with the zones of the system, as one without ICU does, and
+/// says so where such a file is.
 pub(crate) fn reads_files() -> bool {
-    languages::reads_files()
+    if !languages::reads_files() {
+        return false;
+    }
+    let has_english = languages::has_data(b"en");
+    if !has_english {
+        bun_icu::say_once_which_files_are_ignored();
+    }
+    has_english
 }
 
 /// As `time_zone::zone_of_files`, but it makes the zone each time: `time_zone` keeps them.
 pub(crate) fn rules_from_files(name: &[u8]) -> Option<Option<(String, bun_time_zone::Zone)>> {
-    if !languages::reads_files() {
+    if !reads_files() {
         return None;
     }
     let find = || {
         let (spelled, rules) = lokma::info::zone_rules(name).ok()??;
         Some((spelled, bun_time_zone::Zone::of_source(Box::leak(Box::new(FromData(rules))))))
     };
-    Some(languages::ask_icu(b"en", find).flatten())
+    Some(languages::with_icu(find))
 }
 
 /// What `Date` adds to UTC at `time`, in milliseconds since 1970, if `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` names files.
 /// Without them the C library answers, and this says `false`.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__offsetFromZoneFiles(time: i64, seconds: &mut i32) -> bool {
-    if !languages::reads_files() {
+    if !reads_files() {
         return false;
     }
     let Some(zone) = time_zone::zone_of_process() else {
@@ -629,7 +639,7 @@ unsafe extern "C" fn Bun__intlZone(name: *const u8, length: usize) -> i64 {
     if name.eq_ignore_ascii_case(b"z") {
         return NO_ZONE;
     }
-    if languages::reads_files() && !matches!(languages::ask_icu(b"en", || lokma::info::has_zone(name)), Some(Ok(true))) {
+    if reads_files() && !matches!(languages::with_icu(|| lokma::info::has_zone(name)), Ok(true)) {
         return NO_ZONE;
     }
     time_zone::resolve(name).map_or(NO_ZONE, i64::from)

@@ -19,13 +19,18 @@ const builds = `console.log((await Bun.build({ entrypoints: ["/_nowhere.js"], th
 /** The data of all languages take 8.4 MB, the code that reads them 1 MB: a smaller difference means that the data stayed. */
 const dataOfLanguages = 5_000_000;
 
-async function run(cmd: string[], cwd: string, env: Record<string, string> = {}) {
+async function run(cmd: string[], cwd: string, env: Record<string, string | undefined> = {}) {
   await using child = Bun.spawn({ cmd, cwd, env: { ...bunEnv, ...env }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
   return { stdout, stderr, exitCode };
 }
 
-async function buildAndRun(source: string, flags: string[], args: string[] = [], env: Record<string, string> = {}) {
+async function buildAndRun(
+  source: string,
+  flags: string[],
+  args: string[] = [],
+  env: Record<string, string | undefined> = {},
+) {
   using dir = tempDir("compile-languages", {
     "app.ts": source,
     "plugin.js": `try { console.log((1234.5).toLocaleString("de-DE")); } catch (error) { console.log(error.message); }`,
@@ -87,6 +92,28 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
       expect([without.exitCode, nowhere.exitCode, kept.exitCode, whole.exitCode]).toEqual([0, 0, 0, 0]);
     },
   );
+
+  test.each(
+    [
+      ["--trim-locales=tr"],
+      ["--trim-locales=tr", "--sealed"],
+    ].map(flags => [flags.join(" "), flags] as const),
+  )("%s: files that replace time zones do not end a program without English", async (_, flags) => {
+    const zones = join(import.meta.dir, "../js/web/intl/intl-golden/zone-files");
+    const offset = `console.log("hello", new Date(0).getTimezoneOffset());`;
+    for (const TZ of ["America/Chicago", undefined]) {
+      const [plainly, there, nowhere] = await Promise.all([
+        buildAndRun(offset, flags, [], { TZ }),
+        buildAndRun(offset, flags, [], { TZ, ICU_TIMEZONE_FILES_DIR: zones }),
+        buildAndRun(offset, flags, [], { TZ, ICU_TIMEZONE_FILES_DIR: "/_nonexistent", ICU_DATA: "/_nonexistent" }),
+      ]);
+      expect(there.stdout).toBe(plainly.stdout);
+      expect(nowhere.stdout).toBe(plainly.stdout);
+      expect(there.stderr).toContain("ICU_TIMEZONE_FILES_DIR is ignored by this executable");
+      expect(nowhere.stderr).not.toContain("is ignored");
+      expect([plainly.exitCode, there.exitCode, nowhere.exitCode]).toEqual([0, 0, 0]);
+    }
+  });
 
   test.each([
     ["the folder around the package", "", true],
