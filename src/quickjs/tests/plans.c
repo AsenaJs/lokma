@@ -42,18 +42,7 @@ static void same_with_plans(const char *name, const char *source, int part, int 
         p_calls_before = 2;
         p_probation = probation;
         memset(&p_counts, 0, sizeof(p_counts));
-        JSValue ran = JS_Eval(of, source, strlen(source), name, JS_EVAL_TYPE_MODULE);
-        bool threw = JS_IsException(ran);
-        if (threw) {
-            JSValue error = JS_GetException(of);
-            const char *text = JS_ToCString(of, error);
-            printf("     %s threw %s\n", name, text);
-            JS_FreeCString(of, text);
-            JS_FreeValue(of, error);
-        }
-        CHECK(!threw);
-        JS_FreeValue(of, ran);
-        jobs();
+        CHECK(ran_to_its_end(of, source, name));
         p_setting = 0;
         while (realm_count)
             lk_context_destroy(realms[--realm_count]);
@@ -69,6 +58,7 @@ static void same_with_plans(const char *name, const char *source, int part, int 
     }
     CHECK(wrong == 0);
     CHECK(!has_plans || p_counts.answers > 0);
+    CHECK(p_counts.differ == 0);
 #ifndef LOKMA_JIT
     CHECK(!silent.length);
     if (silent.length)
@@ -116,4 +106,21 @@ static void the_mechanical_list(void)
         sscanf(getenv("LOKMA_KINDS"), "%d/%d", &part, &parts);
     same_with_plans("kinds.js", kinds, part, parts, 0, true);
 }
-RUN_TESTS({ "the second list", the_second_list }, { "the attack", the_attack }, { "the changing world", the_changing_world }, { "the mechanical list", the_mechanical_list })
+/// A time limit is asked as often as without plans, also while a function is rehearsed.
+static void a_rehearsal_takes_its_steps_off_the_counter(void)
+{
+    js("globalThis.f = function (x) { let n = 0; for (let i = 0; i < 300; i++) n += i; return n + x; }; undefined");
+    JSValue function = lk_decode(js("f")), one = js_int32(1);
+    const char *why;
+    if (!rt->plans)
+        p_open_plans(rt, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode);
+    ctx->interrupt_counter = 10000;
+    PPlan *made = p_rehearse(ctx, function, JS_UNDEFINED, 1, vc(&one), &why);
+    CHECK(made != NULL);
+    CHECK(ctx->interrupt_counter < 10000 - 300 * 5);
+    if (made)
+        p_free_plan(rt, made);
+}
+
+RUN_TESTS({ "the second list", the_second_list }, { "the attack", the_attack }, { "the changing world", the_changing_world }, { "the mechanical list", the_mechanical_list },
+    { "a rehearsal takes its steps off the counter", a_rehearsal_takes_its_steps_off_the_counter })

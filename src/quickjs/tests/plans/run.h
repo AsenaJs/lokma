@@ -36,6 +36,8 @@ static JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValue
 static JSValue js_script(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     const char *text = JS_ToCString(ctx, argv[0]);
+    if (!text)
+        return JS_EXCEPTION;
     JSValue v = JS_Eval(ctx, text, strlen(text), "script.js", JS_EVAL_TYPE_GLOBAL);
     JS_FreeCString(ctx, text);
     return v;

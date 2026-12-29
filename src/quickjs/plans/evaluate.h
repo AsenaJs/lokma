@@ -187,10 +187,12 @@ static P_SMALL PTicket ev_run(PDesk *d)
 {
     enum { MOST_PLACES = 200 };
     const PCode f = door_own_code(d);
-    PTicket places[MOST_PLACES], *vars = places + f.arg_count, *sp = vars + f.var_count;
+    PTicket places[MOST_PLACES], *vars, *sp;
 
     if (f.arg_count + f.var_count + f.stack_size + 2 > MOST_PLACES)
         door_refuse(d, P_WHY("a large frame"));
+    vars = places + f.arg_count;
+    sp = vars + f.var_count;
     for (int i = 0; i < f.arg_count; i++)
         places[i] = door_argument(d, i);
     for (int i = 0; i < f.var_count; i++)
