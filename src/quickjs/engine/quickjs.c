@@ -48530,6 +48530,8 @@ static int JS_ReadObjectAtom(BCReaderState *s, JSAtom *patom)
     return 0;
 }
 
+#define JS_MOST_NAMES (1000 * 1000)
+
 static int JS_ReadObjectAtoms(BCReaderState *s)
 {
     uint8_t v8;
@@ -48556,7 +48558,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
         return -1;
     if (s->idx_to_atom_count > s->buf_end - s->ptr)
         return bc_read_error_end(s);
-    if (s->idx_to_atom_count > 1000*1000) {
+    if (s->idx_to_atom_count > JS_MOST_NAMES) {
         JS_ThrowInternalError(s->ctx, "unreasonable atom count: %u",
                               s->idx_to_atom_count);
         return -1;
@@ -48727,11 +48729,13 @@ JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len)
 {
     JSCodeImage *image;
     uint32_t name_count = 0;
+    bool has_names;
     size_t size;
 
     if (buf_len > SIZE_MAX / 8)
         return NULL;
-    if (buf_len < 5 || buf_len > UINT32_MAX || get_leb128(&name_count, buf + 5, buf + buf_len) < 0 || name_count > buf_len)
+    has_names = buf_len > 5 && buf_len <= UINT32_MAX && get_leb128(&name_count, buf + 5, buf + buf_len) > 0 && name_count <= min_int64(buf_len, JS_MOST_NAMES);
+    if (!has_names)
         name_count = 0;
     size = js_image_room(buf_len, name_count);
 #ifdef _WIN32
@@ -48748,7 +48752,7 @@ JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len)
     image->size = buf_len;
     image->name_count = name_count;
     image->bytes = memcpy((uint8_t *)image + JS_IMAGE_HEAD, buf, buf_len);
-    if (name_count)
+    if (has_names)
         js_find_names(image, (uint32_t *)((uint8_t *)image + size) - name_count);
 #ifdef _WIN32
     if (!VirtualProtect((void *)image->bytes, size - JS_IMAGE_HEAD, PAGE_READONLY, &before)) {

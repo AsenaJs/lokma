@@ -469,7 +469,7 @@ static void each_request_for_memory_can_fail(void)
     each_request_for_memory_can_fail_with(JS_WRITE_OBJ_IMAGE);
 }
 
-/// The checksum is switched off. The length of a table has 31 bits in the head of a function.
+/// The checksum is switched off. The length of a table has 31 bits in the head of a function, in which this one would be the zero that can be read.
 static void a_length_that_does_not_fit_is_refused(void)
 {
     static const uint8_t huge[] = { 0x80, 0x80, 0x80, 0x80, 0x08 };
@@ -483,13 +483,20 @@ static void a_length_that_does_not_fit_is_refused(void)
     CHECK(length > 0 && length < 128 && front + 2 + length < size);
     uint8_t changed[256];
     CHECK(size < 200);
-    memcpy(changed, bytes, front);
-    memcpy(changed + front, huge, sizeof(huge));
-    changed[front + sizeof(huge)] = 0;
-    memset(changed + 1, 0xff, 4);
-    JSValue read = JS_ReadObject(ctx, changed, front + sizeof(huge) + 1, JS_READ_OBJ_BYTECODE);
-    CHECK(JS_IsException(read));
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    for (int is_huge = 0; is_huge < 2; is_huge++) {
+        const uint8_t none = 0, *said = is_huge ? huge : &none;
+        size_t end = front, rest = front + 2 + length;
+        memcpy(changed, bytes, front);
+        memcpy(changed + end, said, is_huge ? sizeof(huge) : 1);
+        end += is_huge ? sizeof(huge) : 1;
+        changed[end++] = 0;
+        memcpy(changed + end, bytes + rest, size - rest);
+        memset(changed + 1, 0xff, 4);
+        JSValue read = JS_ReadObject(ctx, changed, end + size - rest, JS_READ_OBJ_BYTECODE);
+        CHECK(JS_IsException(read) == is_huge);
+        JS_FreeValue(ctx, read);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
     js_free(ctx, bytes);
     JS_FreeValue(ctx, code);
 }
@@ -1086,6 +1093,50 @@ static void a_body_that_is_too_long_is_refused(void)
     free(bytes.at);
 }
 
+/// Every name in it is one that the engine has from birth, so its own list of names is empty.
+static void an_image_can_have_no_names(void)
+{
+    static const char source[] = "(() => () => 42)";
+    Bytes bytes = compiled_text(source, sizeof(source) - 1, JS_WRITE_OBJ_IMAGE | JS_WRITE_OBJ_STRIP_DEBUG, JS_EVAL_TYPE_GLOBAL);
+    JSCodeImage *image = JS_NewCodeImage(bytes.at, bytes.size);
+    CHECK(image->name_count == 0 && image->names);
+    Guest guest = born(NULL);
+    JSValue code = JS_ReadCodeImage(guest.ctx, image, 0);
+    CHECK(unread_functions(&guest) == 1);
+    JSValue outer = JS_EvalFunction(guest.ctx, code), inner = JS_Call(guest.ctx, outer, JS_UNDEFINED, 0, NULL);
+    CHECK(unread_functions(&guest) == 1);
+    JSValue result = JS_Call(guest.ctx, inner, JS_UNDEFINED, 0, NULL);
+    CHECK(JS_VALUE_GET_TAG(result) == JS_TAG_INT && JS_VALUE_GET_INT(result) == 42 && unread_functions(&guest) == 0);
+    JS_FreeValue(guest.ctx, inner);
+    JS_FreeValue(guest.ctx, outer);
+    ends(&guest);
+    JS_FreeCodeImage(image);
+    free(bytes.at);
+}
+
+/// The reader of ordinary bytecode refuses it, so an image of it is refused as well.
+static void an_image_can_have_too_many_names(void)
+{
+    enum { NAMES = 1000 * 1000 + 1 };
+    uint8_t *bytes = calloc(NAMES + 64, 1), *end = bytes + 5;
+    bytes[0] = BC_VERSION;
+    memset(bytes + 1, 0xff, 4);
+    for (uint32_t left = NAMES; left; left >>= 7)
+        *end++ = (left & 0x7f) | (left > 0x7f ? 0x80 : 0);
+    memset(end, 0x80 | JS_ATOM_null, NAMES);
+    JSCodeImage *image = JS_NewCodeImage(bytes, NAMES + 64);
+    JSValue read = JS_ReadCodeImage(ctx, image, 0);
+    CHECK(JS_IsException(read));
+    JSValue error = JS_GetException(ctx), message = JS_GetPropertyStr(ctx, error, "message");
+    const char *text = JS_ToCString(ctx, message);
+    CHECK(strstr(text, "unreasonable atom count"));
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, message);
+    JS_FreeValue(ctx, error);
+    JS_FreeCodeImage(image);
+    free(bytes);
+}
+
 /// Memory is counted without a body and with one, and a runtime that calls little pays little.
 static void what_is_not_called_costs_its_head(void)
 {
@@ -1138,6 +1189,8 @@ int main(void)
         { "names go with the functions", names_go_with_the_functions },
         { "a name can find no memory", a_name_can_find_no_memory },
         { "a body that is too long is refused", a_body_that_is_too_long_is_refused },
+        { "an image can have no names", an_image_can_have_no_names },
+        { "an image can have too many names", an_image_can_have_too_many_names },
         { "what is not called costs its head", what_is_not_called_costs_its_head },
         { "threads read and free at the same time", threads_read_and_free_at_the_same_time },
     };

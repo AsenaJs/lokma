@@ -1125,7 +1125,7 @@ index 591f6d21db5..c1f9442ec55 100644
  };
  
 diff --git a/quickjs.c b/quickjs.c
-index 20698ac74cd..3b44cfd1d97 100644
+index 20698ac74cd..6f67a13f0be 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -1202,6 +1202,10 @@ struct JSCodeImage {
@@ -2032,10 +2032,10 @@ index 20698ac74cd..3b44cfd1d97 100644
  #endif
 -    if (bc_get_leb128_int(s, &i))
 +    if (has_debug_info && JS_ReadFunctionDebug(s, &bc))
-+        goto fail;
-+    if (says_size && bc_get_u32(s, &size))
          goto fail;
 -    if (i < 0) {
++    if (says_size && bc_get_u32(s, &size))
++        goto fail;
 +    if (size > s->buf_end - s->ptr) {
          bc_read_error_end(s);
          goto fail;
@@ -2078,7 +2078,7 @@ index 20698ac74cd..3b44cfd1d97 100644
      return JS_EXCEPTION;
  }
  
-@@ -48297,10 +48494,45 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
+@@ -48297,10 +48494,47 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
      return obj;
  }
  
@@ -2120,13 +2120,24 @@ index 20698ac74cd..3b44cfd1d97 100644
 +    return 0;
 +}
 +
++#define JS_MOST_NAMES (1000 * 1000)
++
 +static int JS_ReadObjectAtoms(BCReaderState *s)
 +{
 +    uint8_t v8;
      uint32_t h;
      int i;
      JSAtom atom;
-@@ -48339,30 +48571,8 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+@@ -48324,7 +48558,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+         return -1;
+     if (s->idx_to_atom_count > s->buf_end - s->ptr)
+         return bc_read_error_end(s);
+-    if (s->idx_to_atom_count > 1000*1000) {
++    if (s->idx_to_atom_count > JS_MOST_NAMES) {
+         JS_ThrowInternalError(s->ctx, "unreasonable atom count: %u",
+                               s->idx_to_atom_count);
+         return -1;
+@@ -48339,30 +48573,8 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
              return s->error_state = -1;
      }
      for(i = 0; i < s->idx_to_atom_count; i++) {
@@ -2158,7 +2169,7 @@ index 20698ac74cd..3b44cfd1d97 100644
          s->idx_to_atom[i] = atom;
          if (atom != i + s->first_atom)
              s->is_rom_data = false; // atoms must be relocated
-@@ -48389,7 +48599,7 @@ static void bc_reader_free(BCReaderState *s)
+@@ -48389,7 +48601,7 @@ static void bc_reader_free(BCReaderState *s)
  
  static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
                                size_t buf_len, int flags, JSSABTab *psab_tab,
@@ -2167,7 +2178,7 @@ index 20698ac74cd..3b44cfd1d97 100644
  {
      BCReaderState ss, *s = &ss;
      JSValue obj;
-@@ -48403,7 +48613,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
+@@ -48403,7 +48615,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
      s->buf_end = buf + buf_len;
      s->ptr = buf;
      s->program = program;
@@ -2176,7 +2187,7 @@ index 20698ac74cd..3b44cfd1d97 100644
      s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
      s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
      s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
-@@ -48413,7 +48623,10 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
+@@ -48413,7 +48625,10 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
          s->first_atom = JS_ATOM_END;
      else
          s->first_atom = 1;
@@ -2188,7 +2199,7 @@ index 20698ac74cd..3b44cfd1d97 100644
          obj = JS_EXCEPTION;
      } else {
          obj = JS_ReadObjectRec(s);
-@@ -48432,7 +48645,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
+@@ -48432,7 +48647,7 @@ static JSValue js_read_object(JSContext *ctx, const uint8_t *buf,
  JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                         int flags, JSSABTab *psab_tab)
  {
@@ -2197,7 +2208,7 @@ index 20698ac74cd..3b44cfd1d97 100644
  }
  
  JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
-@@ -48440,19 +48653,87 @@ JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+@@ -48440,19 +48655,89 @@ JSValue JS_ReadProgram(JSContext *ctx, const uint8_t *buf, size_t buf_len,
  {
      return js_read_object(ctx, buf, buf_len, flags, NULL,
                            JS_VALUE_GET_TAG(text) == JS_TAG_STRING ?
@@ -2277,24 +2288,26 @@ index 20698ac74cd..3b44cfd1d97 100644
      JSCodeImage *image;
 -    size_t size = JS_IMAGE_HEAD + buf_len;
 +    uint32_t name_count = 0;
++    bool has_names;
 +    size_t size;
  
 -    if (size < buf_len)
 +    if (buf_len > SIZE_MAX / 8)
          return NULL;
-+    if (buf_len < 5 || buf_len > UINT32_MAX || get_leb128(&name_count, buf + 5, buf + buf_len) < 0 || name_count > buf_len)
++    has_names = buf_len > 5 && buf_len <= UINT32_MAX && get_leb128(&name_count, buf + 5, buf + buf_len) > 0 && name_count <= min_int64(buf_len, JS_MOST_NAMES);
++    if (!has_names)
 +        name_count = 0;
 +    size = js_image_room(buf_len, name_count);
  #ifdef _WIN32
      DWORD before;
      image = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-@@ -48465,11 +48746,14 @@ JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len)
+@@ -48465,11 +48750,14 @@ JSCodeImage *JS_NewCodeImage(const uint8_t *buf, size_t buf_len)
  #endif
      image->uses = 1;
      image->size = buf_len;
 +    image->name_count = name_count;
      image->bytes = memcpy((uint8_t *)image + JS_IMAGE_HEAD, buf, buf_len);
-+    if (name_count)
++    if (has_names)
 +        js_find_names(image, (uint32_t *)((uint8_t *)image + size) - name_count);
  #ifdef _WIN32
 -    if (!VirtualProtect((void *)image->bytes, buf_len, PAGE_READONLY, &before)) {
@@ -2305,7 +2318,7 @@ index 20698ac74cd..3b44cfd1d97 100644
  #endif
          JS_FreeCodeImage(image);
          return NULL;
-@@ -48484,7 +48768,7 @@ void JS_FreeCodeImage(JSCodeImage *image)
+@@ -48484,7 +48772,7 @@ void JS_FreeCodeImage(JSCodeImage *image)
  #ifdef _WIN32
      VirtualFree(image, 0, MEM_RELEASE);
  #else
@@ -2314,7 +2327,7 @@ index 20698ac74cd..3b44cfd1d97 100644
  #endif
  }
  
-@@ -48502,7 +48786,7 @@ JSValue JS_ReadCodeImage(JSContext *ctx, JSCodeImage *image, int flags)
+@@ -48502,7 +48790,7 @@ JSValue JS_ReadCodeImage(JSContext *ctx, JSCodeImage *image, int flags)
          rt->images[rt->image_count++] = image;
      }
      flags = (flags & JS_READ_OBJ_BUILTIN) | JS_READ_OBJ_BYTECODE;

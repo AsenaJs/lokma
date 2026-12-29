@@ -616,12 +616,15 @@ static void profiler_describe_object(ProfilerGraph *graph, ProfilerNode *node, c
     node->name = constructor ? constructor : node->class_name;
 }
 
+/// What the runtime has for it alone: the text and the positions of a function of an image stand once in the process.
 static uint64_t profiler_bytecode_size(const JSFunctionBytecode *code)
 {
+    if (js_is_unread(code))
+        return sizeof(*code);
     if (code->parts)
         return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + js_parts_size(code->parts);
-    return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->vardefs ? code->arg_count + code->var_count : 0) * sizeof(JSVarDef)
-        + (code->closure_var ? code->closure_var_count : 0) * sizeof(JSClosureVar) + code->source_len + js_pc2line_len(code);
+    return sizeof(*code) + code->byte_code_len + code->cpool_count * sizeof(JSValue) + (code->arg_count + code->var_count) * sizeof(JSVarDef)
+        + code->closure_var_count * sizeof(JSClosureVar) + (code->in_image ? 0 : code->source_len + js_pc2line_len(code));
 }
 
 static void profiler_describe_cell(ProfilerGraph *graph, ProfilerNode *node, JSGCObjectHeader *cell)
@@ -766,7 +769,7 @@ static void profiler_object_edges(ProfilerGraph *graph, const JSObject *object)
         const JSFunctionBytecode *code = object->u.func.function_bytecode;
         profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "shared", code);
         for (int i = 0; object->u.func.var_refs && i < code->closure_var_count; i++)
-            profiler_add_edge(graph, PROFILER_EDGE_CONTEXT, profiler_intern_atom(rt, &graph->strings, "", code->closure_var[i].var_name, ""),
+            profiler_add_edge(graph, PROFILER_EDGE_CONTEXT, profiler_intern_atom(rt, &graph->strings, "", code->closure_var ? code->closure_var[i].var_name : JS_ATOM_empty_string, ""),
                 profiler_node_of_cell(graph, object->u.func.var_refs[i]));
         profiler_cell_edge(graph, PROFILER_EDGE_INTERNAL, "home_object", object->u.func.home_object);
     } else if (object->class_id == JS_CLASS_BOUND_FUNCTION) {
