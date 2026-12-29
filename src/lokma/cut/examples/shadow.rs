@@ -9,7 +9,9 @@
 //! A report has the name of its words. `<symbols>` is what `nm -C` prints for the runtime before its symbols were taken
 //! out. Calls that a report of `<baseline folder>` has too are left out: they belong to the test runner.
 //!
-//! `not released` in front of what is missing: a value would stay in memory, and the program goes on.
+//! `shadow silent <runtime> <symbols> <words folder>`: what says nothing in the place of what such programs leave out.
+//!
+//! `says nothing` in front of what is missing: the function only answers whether a part is there.
 //!
 //! `perhaps a jump` in front of what is missing: the same place called another function that would be gone before, and
 //! that one refers to this one. When a function ends with a jump to another one, the return address is still that of its
@@ -46,6 +48,7 @@ fn main() {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match arguments[..] {
         ["list", runtime, words, list] => write_lists(runtime, words.as_ref(), list.as_ref()),
+        ["silent", runtime, symbols, words] => print_silent(runtime, symbols, words.as_ref()),
         ["table", runtime, symbols, words, reports] => {
             print_table(runtime, symbols, words.as_ref(), reports.as_ref(), None);
         }
@@ -54,7 +57,7 @@ fn main() {
             print_table(runtime, symbols, words.as_ref(), reports.as_ref(), baseline);
         }
         _ => panic!(
-            "shadow list <runtime> <words> <list> | shadow table <runtime> <symbols> <words folder> <reports folder> [<baseline folder>]"
+            "shadow list <runtime> <words> <list> | shadow table <runtime> <symbols> <words folder> <reports folder> [<baseline folder>] | shadow silent <runtime> <symbols> <words folder>"
         ),
     }
 }
@@ -101,6 +104,53 @@ fn write_lists(runtime: &str, words: &Path, list: &Path) {
             shadow(&bytes, &tables, &rules, &kept).unwrap_or_else(|error| panic!("{error}"));
         std::fs::write(&list, watched)
             .unwrap_or_else(|error| panic!("{}: {error}", list.display()));
+    }
+}
+
+/// What stands in the place of what is left out and says nothing, for each file of `words`, and all of it once behind that.
+fn print_silent(runtime: &str, symbols: &str, words: &Path) {
+    let (_, tables, rules) = open(runtime);
+    let symbols = Symbols::read(symbols);
+    let is_code = |section: usize| {
+        *tables.outputs[tables.sections[section].output as usize] == *b".text"
+    };
+    let sections = 0..tables.sections.len();
+    let silent = sections.clone().filter(|&section| rules.is_silent(section));
+    let zeroed = sections.filter(|&section| rules.is_zeroed(section));
+    say(1, format_args!("runtime\tsilent {}\tzeroed {}", silent.count(), zeroed.count()));
+    let mut all: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
+    for file in files_in(words) {
+        let text = read(&file);
+        let kept = rules.keep(&tables, text.lines().map(str::as_bytes));
+        let mut targets: BTreeMap<&str, HashSet<usize>> = BTreeMap::new();
+        let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+        for source in (0..tables.sections.len()).filter(|&section| kept.has_node(section)) {
+            for reference in tables.references_of(source) {
+                let target = reference.target as usize;
+                if reference.kind.width() == 0 || kept.has_node(target) {
+                    continue;
+                }
+                let kind = match () {
+                    () if rules.is_zeroed(source) => "zero",
+                    () if !is_code(target) => "data",
+                    () if rules.is_silent(target) => "nothing",
+                    () => "loud",
+                };
+                *places.entry(kind).or_default() += 1;
+                if targets.entry(kind).or_default().insert(target) && kind != "loud" {
+                    let holder = if kind == "nothing" { "" } else { symbols.at(tables.sections[source].address) };
+                    let name = if kind == "zero" { "" } else { symbols.at(tables.sections[target].address) };
+                    *all.entry((kind, holder, name)).or_default() += 1;
+                }
+            }
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        for (kind, targets) in &targets {
+            say(1, format_args!("{name}\t{kind}\t{} parts\t{} places", targets.len(), places[kind]));
+        }
+    }
+    for ((kind, holder, name), count) in all {
+        say(1, format_args!("all\t{kind}\t{holder}\t{name}\t{count}"));
     }
 }
 
@@ -299,8 +349,8 @@ fn print_table(
                 None => symbols.at(to).to_owned(),
             };
             let caller = if from == 0 { "" } else { symbols.at(from) };
-            let harmless = if node.is_some_and(|node| rules.is_release(node)) {
-                "not released, "
+            let harmless = if node.is_some_and(|node| rules.is_silent(node)) {
+                "says nothing, "
             } else {
                 ""
             };

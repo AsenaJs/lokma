@@ -6,6 +6,7 @@
 //! | `LOKMA_CUT` | The runtime of the program |
 //! |---|---|
 //! | `mark` | what the program can reach, as without the variable, but a build that cannot cut ends |
+//! | `tell` | the same, and with `LOKMA_CUT_TOLD` it writes each error about a missing part to that file, also one that nobody shows |
 //! | `linked` | every section in the order of the linker |
 //! | a number | every section, mixed by the number |
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
@@ -149,8 +150,11 @@ fn make_runtime(
     let (tables, rules) = Tables::read(&runtime).map_err(|error| error.to_string())?;
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
-        b"mark" => {
+        b"mark" | b"tell" => {
             let (mut words, computed_load) = words_of(options, output_files, maps);
+            if setting == b"tell" {
+                words.add(b"build:", b"tell");
+            }
             for file in output_files {
                 if [file.input_loader, file.loader].contains(&bun_ast::Loader::Napi) {
                     words.add_add_on(&rules, file.value.as_slice());
@@ -251,7 +255,7 @@ fn make_runtime(
                 .ok()
                 .and_then(|text| text.parse().ok())
                 .ok_or(
-                    "LOKMA_CUT is neither `linked`, `mark`, `words=` with a path nor a number",
+                    "LOKMA_CUT is neither `linked`, `mark`, `tell`, `words=` with a path nor a number",
                 )?;
             compact(&runtime, &tables, Order::Shuffled(number))
         }

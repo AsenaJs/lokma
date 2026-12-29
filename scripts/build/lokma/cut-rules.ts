@@ -61,8 +61,8 @@ export const SectionFlag = {
   Zeroed: 4,
   /** A function that it refers to and that is left out throws an error that can be caught. */
   Named: 8,
-  /** It releases a value, or says that a part is there. Where no such value or part can be, it has nothing to do. */
-  Release: 16,
+  /** One of `silentFunctions`: what stands in its place does nothing. */
+  Silent: 16,
 } as const;
 
 export interface Condition {
@@ -215,10 +215,54 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases =
-  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_\w+_use(_fast)?$|^lk_\w+_use$|::fix_dead_code_elimination$|^bun_jsc::node_compile_cache::persist_(pass|now|at_exit)$|^bun_jsc::bytecode_order_recorder::write_at_exit$|::(start_profilers|write_profiles)$|^JS_AddIntrinsicRegExp$/;
+/**
+ * The release of a value. None is left out, only what it calls: one without anything in it is released as in the whole
+ * runtime, and one that no program should have runs into a stub that says its part.
+ */
+export const isRelease = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop/;
 /** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
 const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
+/**
+ * Everything whose stub does nothing and says nothing. The first ones answer whether a part is there, and whoever asks says
+ * the sentence. A name that is not here ends the build, and so does one that no function has.
+ */
+export const silentFunctions = new Set([
+  "lk_bun_object_use",
+  "lk_collation_use",
+  "lk_crypto_use",
+  "lk_file_class_use",
+  "lk_parser_use",
+  "lk_profiler_use",
+  "lk_stream_of_errors_use",
+  "lk_temporal_use",
+  "lokma_bundler_use",
+  "lokma_channel_use",
+  "lokma_clone_use",
+  "lokma_columns_use",
+  "lokma_command_line_use",
+  "lokma_compression_use",
+  "lokma_fetch_use",
+  "lokma_highway_use_fast",
+  "lokma_http2_use",
+  "lokma_icu_use",
+  "lokma_options_use",
+  "lokma_packers_use",
+  "lokma_preloads_use",
+  "lokma_react_compiler_use",
+  "lokma_simdutf_use_fast",
+  "lokma_source_maps_use",
+  "lokma_tls_use",
+  "lokma_transpiler_use",
+  "lokma_zones_use",
+  "lokma_tell_error",
+  "JS_AddIntrinsicRegExp",
+  "bun_jsc::bytecode_order_recorder::write_at_exit",
+  "bun_jsc::node_compile_cache::persist_now",
+  "bun_jsc::node_compile_cache::persist_pass",
+  "bun_runtime::cli::run_command::start_profilers",
+  "bun_runtime::napi::napi_body::fix_dead_code_elimination",
+  "<bun_jsc::virtual_machine::VirtualMachine>::write_profiles",
+]);
 /** One object for each kind of processor, which has all methods whether the program calls them or not. */
 const simdutf = {
   table: /^vtable for simdutf::\w+::\w*implementation\w*$/,
@@ -295,6 +339,8 @@ class RuleBuilder {
   readonly #builtins = new Map<string, BuiltinRule>();
   /** Functions of the built-in modules that take `process` or `Bun` as a parameter of that name. */
   readonly #takers = new Set<string>();
+  /** Those of `silentFunctions` that the runtime has. */
+  readonly #silent = new Set<string>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
   #nodeCount: number;
 
@@ -326,11 +372,7 @@ class RuleBuilder {
     for (let node = 0; node < graph.count; node++) {
       if (graph.isRoot[node]) this.#flags[node]! |= SectionFlag.Root;
       if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
-      if (this.#isCode(node) && this.#allNames[node]!.every(name => releases.test(name)))
-        this.#flags[node]! |= SectionFlag.Release;
-      const own = new Set(this.#allNames[node]);
-      if (own.size > 1 && [...own].some(name => saysThatPartIsThere.test(name)))
-        this.#fail(`one function has the names ${[...own].join(", ")}: the linker found the same code`);
+      if (this.#isCode(node)) this.#noteSilent(node);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
       for (const { mark } of this.#references[node]!) {
@@ -338,6 +380,8 @@ class RuleBuilder {
         if (prefix !== undefined) this.#learn(node, prefix + mark!.number);
       }
     }
+    const gone = [...silentFunctions].filter(name => !this.#silent.has(name));
+    if (gone.length > 0) this.#fail(`no function has the name ${gone.join(", ")} of \`silentFunctions\``);
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
     this.#checkClassesByNumber();
     this.#addQuestionsForClasses();
@@ -350,6 +394,16 @@ class RuleBuilder {
     this.#addMethodTables(simdutf);
     this.#addGuards();
     return this.#finish();
+  }
+
+  #noteSilent(node: number): void {
+    const names = [...new Set(this.#allNames[node])];
+    const silent = names.filter(name => silentFunctions.has(name) || saysThatPartIsThere.test(name));
+    if (silent.length === 0) return;
+    if (names.length > 1) this.#fail(`one function has the names ${names.join(", ")}: the linker found the same code`);
+    if (!silentFunctions.has(silent[0]!)) this.#fail(`${silent[0]} says that a part is there and is not in \`silentFunctions\``);
+    this.#silent.add(silent[0]!);
+    this.#flags[node]! |= SectionFlag.Silent;
   }
 
   get graph(): SectionGraph {
@@ -923,11 +977,11 @@ class RuleBuilder {
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
       const object = this.#graph.object[node]!.replace(/^.*[/]obj[/]/, "");
-      const subjects = this.#allNames[node]!.map(name => {
-        const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
-        return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
-      });
-      add(node, subjects.map(conditionOf));
+      const names = this.#allNames[node]!;
+      const conditions = names.some(name => isRelease.test(name))
+        ? ["always"]
+        : names.map(name => conditionOf(`${name}\nobj:${object}`));
+      add(node, conditions);
       for (const [pattern, word] of bringsWord)
         if (this.#allNames[node]!.some(name => pattern.test(name))) {
           this.#learn(node, word);
@@ -1021,10 +1075,6 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
   ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
   ["WebAssembly", /^bun_runtime::(webcore::web_assembly::create|jsc_hooks::compile_web_assembly_module_source)\b/],
 ];
-
-/** What a value is released with that lies in one of these is released with it. */
-const containers =
-  /^((core::option::Option|alloc::boxed::Box|alloc::rcs::(rc::Rc|arc::Arc)|bun_ptr::[a-z_:]+[A-Za-z]+|alloc::vec::Vec)<)+/;
 
 /**
  * A module that native code makes, and behind a tab what `--keep` takes for it: its name, as for every module. No `--keep`

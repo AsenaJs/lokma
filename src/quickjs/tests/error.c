@@ -1909,6 +1909,71 @@ static void an_error_is_named_as_in_bun(void)
     lk_context_destroy(other);
 }
 
+static char told_path[] = "/tmp/lokma-told-XXXXXX";
+
+/// Before the first error of the process, which reads the variable once.
+__attribute__((constructor)) static void errors_are_told(void)
+{
+    int file = mkstemp(told_path);
+    if (file >= 0)
+        close(file);
+    setenv("LOKMA_CUT_TOLD", told_path, 1);
+}
+
+/// What was told since the last call. The caller frees it.
+static char *told(void)
+{
+    char *text = NULL;
+    size_t size = 0;
+    FILE *file = fopen(told_path, "r");
+    if (file) {
+        if (getdelim(&text, &size, '\0', file) < 0 && text)
+            text[0] = '\0';
+        fclose(file);
+    }
+    (void)!truncate(told_path, 0);
+    return text ? text : strdup("");
+}
+
+static bool tells(const char *first, const char *second)
+{
+    char *text = told();
+    bool found = strstr(text, first) && strstr(text, second) && strchr(text, '\n') == text + strlen(text) - 1;
+    if (!found)
+        printf("     told: %s\n", text);
+    free(text);
+    return found;
+}
+
+static void an_error_about_a_missing_part_is_told(void)
+{
+    free(told());
+    js("function swallows() { try { throw new TypeError('os was left out of this executable. To keep it\\nbuild') } catch {} }\nfunction outer() { swallows() }");
+    js("outer()");
+    CHECK(tells("\tos was left out of this executable. To keep it build\t", "\tswallows@"));
+    js("outer()");
+    CHECK(tells("swallows@", " < outer@"));
+
+    JS_ThrowTypeError(ctx, "%s was left out of this executable", "net");
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(tells("\tnet was left out of this executable\t", "\t"));
+
+    BunString message = { .tag = LK_BUN_STRING_DEAD };
+    LkValue made = BunString__toErrorInstance(&message, ctx, 1);
+    CHECK(made != LK_EMPTY);
+    char *text = told();
+    CHECK(!*text);
+    free(text);
+
+    js("try { null.x } catch {} try { throw new Error('left out') } catch {} new Error()");
+    js("Object.defineProperty(TypeError.prototype, 'message', { get() { throw 1 }, configurable: true }); try { throw new TypeError } catch {}");
+    text = told();
+    CHECK(!*text);
+    free(text);
+    js("delete TypeError.prototype.message; TypeError.prototype.message = ''");
+    unlink(told_path);
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -1977,4 +2042,5 @@ RUN_TESTS(
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
+    { "an error about a missing part is told", an_error_about_a_missing_part_is_told },
     { "errors hold nothing back", errors_hold_nothing_back })

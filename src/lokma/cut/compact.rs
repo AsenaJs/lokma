@@ -59,7 +59,8 @@ pub fn compact(runtime: &[u8], tables: &Tables, order: Order) -> Result<Vec<u8>,
 /// [`Kept::texts`] gives them: bytecode, or the texts themselves where the runtime has texts.
 ///
 /// In the place of what is left out stands one of the functions of `src/quickjs/glue/cut.c`: what a program can name
-/// throws an error, what releases a value does nothing, and everything else ends the process with a message. The result is
+/// throws an error, the few functions that only answer whether a part is there do nothing, and everything else ends the
+/// process with a message. The result is
 /// checked as in [`compact`].
 pub fn cut(
     runtime: &[u8],
@@ -405,7 +406,7 @@ impl<'c> Layout<'c> {
             Aim::Nothing
         } else if !is_code {
             at(rules.stubs.data)
-        } else if rules.has_flag(target, flag::RELEASE) {
+        } else if rules.has_flag(target, flag::SILENT) {
             at(rules.stubs.nothing)
         } else if is_call {
             Aim::Stub(self.calls[target].unwrap_or(0))
@@ -1327,8 +1328,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_that_is_left_out_does_nothing() {
-        let result = without_second_function(flag::RELEASE, &[], Order::AsLinked);
+    fn a_silent_function_that_is_left_out_does_nothing() {
+        let result = without_second_function(flag::SILENT, &[], Order::AsLinked);
         let image = Image::read(&result).unwrap();
         assert_eq!(word(&image, follow(&image, image.entry)), image.entry);
     }

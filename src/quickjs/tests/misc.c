@@ -107,7 +107,7 @@ void *Bun__Bindgen__Blob__fromJS(LkValue value)
 }
 
 static const char *left_out_module;
-const LkBuiltin lk_builtin_modules[] = { { .name = "a module that was left out" } };
+const LkBuiltin lk_builtin_modules[] = { { .name = "a module that was left out", .text = "q:word" } };
 
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {

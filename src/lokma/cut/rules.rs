@@ -17,8 +17,8 @@ pub(crate) mod flag {
     pub(crate) const EXPLICIT: u8 = 2;
     /// A reference from it to what is left out becomes zero.
     pub(crate) const ZEROED: u8 = 4;
-    /// It releases a value. Where no such value can be, it has nothing to do.
-    pub(crate) const RELEASE: u8 = 16;
+    /// What stands in its place does nothing. `silentFunctions` in `scripts/build/lokma/cut-rules.ts` has them all.
+    pub(crate) const SILENT: u8 = 16;
 }
 
 /// Lists of numbers, one for each node.
@@ -658,11 +658,16 @@ impl Rules {
         [name, b"\t", word].concat()
     }
 
-    /// Whether a section releases a value. A cut leaves something in its place that does nothing.
-    pub fn is_release(&self, section: usize) -> bool {
+    /// Whether a cut leaves something in the place of a section that does nothing and says nothing.
+    pub fn is_silent(&self, section: usize) -> bool {
         self.flags
             .get(section)
-            .is_some_and(|flags| flags & flag::RELEASE != 0)
+            .is_some_and(|flags| flags & flag::SILENT != 0)
+    }
+
+    /// Whether the references of a section to what is left out become zero.
+    pub fn is_zeroed(&self, section: usize) -> bool {
+        self.has_flag(section, flag::ZEROED)
     }
 
     /// The references and edges of the rules, turned around.

@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isRelease, silentFunctions } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
   armsIn,
@@ -116,6 +117,15 @@ for (const [code, places] of [
   ["ff", []],
 ] as const)
   assert.deepEqual([...methodsCalledIn(Buffer.from(code.replaceAll(" ", ""), "hex"))], [...places], code);
+for (const name of [
+  "core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<bun_runtime::bake::dev_server::DevServer>>>",
+  "core::mem::drop::<bun_watcher::watcher_impl::WatchItem>",
+  "<bun_http::ssl_config::SSLConfig as core::ops::drop::Drop>::drop",
+])
+  assert.ok(isRelease.test(name), name);
+for (const name of ["bun_bundler::transpiler::drop_all", "<bun_io::Pipe>::drop_reader", "lokma_tls_use"])
+  assert.ok(!isRelease.test(name), name);
+for (const name of silentFunctions) assert.ok(!isRelease.test(name), `${name} releases something`);
 assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
 assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");

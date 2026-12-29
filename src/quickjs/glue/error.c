@@ -910,9 +910,84 @@ static ErrorWalk error_walk_of_new(JSContext *ctx, const JSObject *error, bool s
     return start;
 }
 
+/// Whether `text` says that this executable lacks something: the sentences that `src/lokma/cut/programs/run.py` knows.
+static bool error_tells_of_a_missing_part(const char *text)
+{
+    static const char *const sentences[] = {
+        " left out of this executable",
+        "it isn't in this executable",
+        "removed the feature it needs",
+        "it doesn't include the Bun command line",
+    };
+    for (size_t i = 0; i < countof(sentences); i++)
+        if (strstr(text, sentences[i]))
+            return true;
+    return false;
+}
+
+/// Writes one line for an error to the end of the file at `path`: the process, the message, and the functions that ran, the
+/// innermost first.
+static void error_write_told(JSContext *ctx, const char *path, const char *message)
+{
+    DynBuf line;
+    js_dbuf_init(ctx, &line);
+    dbuf_printf(&line, "%d\t%s\t", (int)getpid(), message);
+    const char *between = "";
+    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame) {
+        JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->cur_func);
+        if (!code)
+            continue;
+        const char *name = JS_AtomToCString(ctx, code->func_name);
+        const char *file = JS_AtomToCString(ctx, code->filename);
+        dbuf_printf(&line, "%s%s@%s:%d", between, name ? name : "", file ? file : "", code->line_num);
+        between = " < ";
+        JS_FreeCString(ctx, name);
+        JS_FreeCString(ctx, file);
+    }
+    for (size_t i = 0; i < line.size; i++)
+        if (line.buf[i] == '\n')
+            line.buf[i] = ' ';
+    dbuf_putc(&line, '\n');
+    int file = dbuf_error(&line) ? -1 : open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (file >= 0) {
+        (void)!write(file, line.buf, line.size);
+        close(file);
+    }
+    dbuf_free(&line);
+}
+
+/// For the tests of a cut: writes each error about a missing part to the file that `LOKMA_CUT_TOLD` names, whoever makes it
+/// and whether or not somebody shows it. Only an executable that was built with `LOKMA_CUT=tell` or `--keep=build:tell` has
+/// this function (`src/lokma/cut/conditions.txt`), and what stands in its place in others does nothing.
+__attribute__((noinline)) void lokma_tell_error(JSContext *ctx, JSValueConst error)
+{
+    static _Atomic(const char *) known;
+    const char *path = atomic_load_explicit(&known, memory_order_relaxed);
+    if (!path) {
+        path = getenv("LOKMA_CUT_TOLD");
+        path = path ? path : "";
+        atomic_store_explicit(&known, path, memory_order_relaxed);
+    }
+    if (!*path)
+        return;
+    int before = errno;
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(error), JS_ATOM_message);
+    if (shape && !(shape->flags & JS_PROP_TMASK) && JS_IsString(property->u.value)) {
+        const char *message = JS_ToCString(ctx, property->u.value);
+        if (!message)
+            error_drop_pending(ctx);
+        else if (error_tells_of_a_missing_part(message))
+            error_write_told(ctx, path, message);
+        JS_FreeCString(ctx, message);
+    }
+    errno = before;
+}
+
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
+    lokma_tell_error(ctx, error);
     size_t limit;
     JSValue holder = JS_NULL;
     object->u.object_data = js_int32(error_type_when_made(ctx, object, skip_first));

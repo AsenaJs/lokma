@@ -1,8 +1,8 @@
 """Runs the cases of the cut set against a Lokma binary, see README.md beside this file.
 
     . $LOKMA/tools/env.sh
-    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark] [--minify] [--also=<options>]
-        [--tsv <file>]
+    python3 src/lokma/cut/programs/run.py <lokma binary> [--part A] [--only <name>] [--mark | --tell] [--minify]
+        [--also=<options>] [--tsv <file>]
 
 The tables and the programs of a part are read once, at the start, and each case runs on a copy of that in
 /tmp/lokma-read/cut-set/. Every program goes through `tools/limited run`. A case is compared with the stock `bun` by
@@ -30,10 +30,17 @@ database.
 A warning names each program whose file name holds a word that the conditions of the cut ask for and that the program
 itself does not hold: the bundle carries the file name, so that word keeps a part which the case may be meant to miss.
 
+With `--tell` a program writes each error about a missing part to a file, whoever makes it. Those whose sentence stands
+nowhere in what the program printed are listed as `unseen`, with the functions that ran: somebody caught the error and said
+nothing. `unseen.tsv` beside this file has those that somebody has judged, by the message and the innermost function.
+
+With `--planted` it runs the programs in `planted/` instead, each of which swallows such an error, and one that says it aloud:
+the search is worth something only if it finds exactly the first ones.
+
 With `--minify` every program is built that way too. Two cases expect something else then, see `MINIFIED`: the minifier
 gives a class that the program prints another name, and joins the parts of a module's name, so that the build sees it.
 
-Exit code 1 when a case is wrong.
+Exit code 1 when a case is wrong, or an unseen error is not judged.
 """
 
 import argparse
@@ -91,6 +98,7 @@ class Answer:
     out: bytes
     err: str
     no_end: bool
+    told: str = ""
 
 
 @dataclasses.dataclass
@@ -101,6 +109,7 @@ class Outcome:
     code: str = "-"
     stock_code: str = "-"
     error: str = ""
+    unseen: tuple = ()
 
 
 def read_cases(parts):
@@ -123,10 +132,10 @@ def read_cases(parts):
 
 
 class Runner:
-    def __init__(self, lokma, bun, mark, minify, also, root):
+    def __init__(self, lokma, bun, cut, minify, also, root):
         self.lokma = lokma
         self.bun = bun
-        self.mark = mark
+        self.cut = cut
         self.minify = minify
         self.also = also
         self.root = root
@@ -180,13 +189,17 @@ class Runner:
             ],
             source,
             BUILD_SECONDS,
-            dict(extra, LOKMA_CUT="mark") if self.mark else extra,
+            dict(extra, LOKMA_CUT=self.cut) if self.cut else extra,
         )
         if build.code != 0 or not program.exists():
             return build, None
         command = [str(program)] if case.driver == "-" else [self.bun, "--no-install", "./" + case.driver, str(program)]
+        told = folder / "told"
         try:
-            return build, self.limited(command, source, RUN_SECONDS, extra)
+            answer = self.limited(command, source, RUN_SECONDS, dict(extra, LOKMA_CUT_TOLD=str(told)))
+            if told.exists():
+                answer = dataclasses.replace(answer, told=told.read_text(errors="replace"))
+            return build, answer
         finally:
             program.unlink(missing_ok=True)
 
@@ -253,7 +266,8 @@ class Runner:
             if not (self.root / "parts" / case.part / case.program).exists():
                 return Outcome(case, "wrong", "no program", error="the file of the table is not in the folder")
             build, cut, stock = self.removing_its_folders(case, folder)
-            return judge(case, build, cut, stock)
+            outcome = judge(case, build, cut, stock)
+            return outcome if cut is None else dataclasses.replace(outcome, unseen=unseen_errors(cut))
         except Exception as failure:
             return Outcome(case, "wrong", "runner failed", error=repr(failure))
         finally:
@@ -262,6 +276,24 @@ class Runner:
 
 def names_a_limit(line):
     return any(limit in line for limit in LIMITS)
+
+
+def unseen_errors(cut):
+    """The errors about a missing part that the program made and did not print, each with the functions that ran."""
+    printed = " ".join((cut.err + "\n" + cut.out.decode(errors="replace")).split())
+    found = []
+    for line in cut.told.splitlines():
+        _, message, functions = [*line.split("\t"), "", ""][:3]
+        sentence = " ".join(message.split()).split(". ")[0]
+        if sentence not in printed and (message, functions) not in found:
+            found.append((message, functions))
+    return tuple(found)
+
+
+def judged_errors():
+    path = SET / "unseen.tsv"
+    rows = [line.split("\t") for line in path.read_text().splitlines()[1:] if line] if path.exists() else []
+    return {(row[0], row[1]) for row in rows}
 
 
 def first_error(err, out):
@@ -311,6 +343,24 @@ def judge(case, build, cut, stock):
     else:
         result = "as expected" if came == expected else "wrong"
     return Outcome(case, result, came, code, stock_code, error)
+
+
+def run_planted(lokma, bun, root):
+    """Whether the search for unseen errors finds each one that a program of `planted/` swallows, and no other."""
+    folder = SET / "planted"
+    rows = [line.split("\t") for line in (folder / "planted.tsv").read_text().splitlines()[1:] if line]
+    (root / "parts").mkdir(parents=True)
+    shutil.copytree(folder, root / "parts" / "planted")
+    runner = Runner(lokma, bun, "tell", False, [], root)
+    failed = False
+    for number, (program, wanted) in enumerate(rows):
+        case = Case("planted", program, program, "-", "-", "same", "", "")
+        build, cut = runner.build_and_run(case, root / f"case-{number}")
+        found = [message for message, _ in unseen_errors(cut)] if cut else [first_error(build.err, build.out)]
+        is_right = cut is not None and (found == [] if wanted == "-" else any(wanted in message for message in found))
+        failed |= not is_right
+        print(f"{'found' if is_right else 'WRONG'}: {program}: {' | '.join(found) or 'nothing unseen'}")
+    return failed
 
 
 def condition_words():
@@ -366,6 +416,8 @@ def main():
     parser.add_argument("--part", action="append", help="only this part, may be given more than once")
     parser.add_argument("--only", help="only the cases with this name")
     parser.add_argument("--mark", action="store_true", help="build with LOKMA_CUT=mark")
+    parser.add_argument("--tell", action="store_true", help="build with LOKMA_CUT=tell, and list the errors that nobody saw")
+    parser.add_argument("--planted", action="store_true", help="see that --tell finds errors that were swallowed on purpose")
     parser.add_argument("--minify", action="store_true", help="build with --minify")
     parser.add_argument("--also", default="", help="more options for every build, such as --also=--no-compile-autoload-dotenv")
     parser.add_argument("--tsv", help="write all results to this file")
@@ -385,6 +437,11 @@ def main():
     started = time.monotonic()
     folders_before = set(Path("/tmp").glob(FOLDER_PREFIX + "*"))
     shutil.rmtree(root, ignore_errors=True)
+    if args.planted:
+        try:
+            sys.exit(1 if run_planted(lokma, bun, root) else 0)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
     (root / "parts").mkdir(parents=True)
     try:
         for part in parts:
@@ -396,7 +453,7 @@ def main():
             cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]
         if not cases:
             sys.exit("no case")
-        runner = Runner(lokma, bun, args.mark, args.minify, shlex.split(args.also), root)
+        runner = Runner(lokma, bun, "tell" if args.tell else "mark" if args.mark else None, args.minify, shlex.split(args.also), root)
         outcomes = []
         pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
         try:
@@ -432,8 +489,16 @@ def main():
             print(f"folder new during this run, not known to be of a case, left: {path}")
     if args.tsv:
         write_tsv(args.tsv, outcomes)
+    judged = judged_errors()
+    open_errors = {}
+    for outcome in outcomes:
+        for message, functions in outcome.unseen:
+            if (message, functions.split(" < ")[0]) not in judged:
+                open_errors.setdefault((message, functions), []).append(f"{outcome.case.part}/{outcome.case.name}")
+    for (message, functions), names in open_errors.items():
+        print(f"unseen: {message}\t{functions}\tin {', '.join(names)}")
     print(f"{time.monotonic() - started:.0f} s")
-    sys.exit(1 if any(o.result == "wrong" for o in outcomes) else 0)
+    sys.exit(1 if open_errors or any(o.result == "wrong" for o in outcomes) else 0)
 
 
 if __name__ == "__main__":

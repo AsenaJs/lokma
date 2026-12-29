@@ -30,6 +30,17 @@ Rules for a case: it ends by itself within ten seconds, needs no network but its
 
 `F/exit-3/` and `F/exit-4/` are `signal-exit` 3.0.7 and 4.1.0 without their comments, each with its licence: how libraries listen to signals.
 
+## Errors that nobody sees
+
+A part that is missing throws an error with its name, and that helps only if somebody reads it. `--tell` builds each program with `LOKMA_CUT=tell`: such a program writes every error about a missing part to a file, with the functions that ran, whether C, Rust or a built-in module makes it. The runner lists those whose sentence the program has printed nowhere.
+
+```sh
+python3 src/lokma/cut/programs/run.py <lokma binary> --planted
+python3 src/lokma/cut/programs/run.py <lokma binary> --tell
+```
+
+The first one comes first: the programs in `planted/` swallow such an error on purpose, and the search has to find each. `unseen.tsv` has the errors that somebody has judged: the message, the innermost function, and why the answer is right all the same.
+
 ## Sizes
 
 Every report of a linked build has the table of `sizes.py`: ten small programs, one for each thing that nearly every program uses, and one with an option that changes nothing, beside the build before.

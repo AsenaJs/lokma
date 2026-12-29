@@ -249,7 +249,7 @@ enum {
 static LkValue misc_is_stream(JSContext *ctx, const char *module, const char *brand_name, LkValue value)
 {
     int32_t id = lk_builtin_module_id(module, strlen(module));
-    if (id >= 0 && !lk_builtin_modules[id].text)
+    if (id >= 0 && !lk_builtin_modules[id].length)
         return LK_FALSE;
     LkValue brand = lk_streams_export(ctx, module, brand_name);
     if (brand == LK_EMPTY)
