@@ -46220,8 +46220,10 @@ static int bc_put_atom(BCWriterState *s, JSAtom atom)
     if (__JS_AtomIsTaggedInt(atom)) {
         v = (__JS_AtomToUInt32(atom) << 1) | 1;
     } else {
-        if (bc_atom_to_idx(s, &v, atom))
+        if (bc_atom_to_idx(s, &v, atom)) {
+            dbuf_set_error(&s->dbuf);
             return -1;
+        }
         v <<= 1;
     }
     bc_put_leb128(s, v);
@@ -46900,7 +46902,8 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
             JS_WriteString(s, p);
         }
     }
-    /* XXX: should check for OOM in above phase */
+    if (dbuf_error(&dbuf1) || dbuf_error(&s->dbuf))
+        goto fail;
 
     /* move the atoms at the start */
     /* XXX: could just append dbuf1 data, but it uses more memory if
@@ -46916,6 +46919,7 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
     return 0;
  fail:
     dbuf_free(&dbuf1);
+    JS_ThrowOutOfMemory(s->ctx);
     return -1;
 }
 
@@ -48252,7 +48256,7 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
         {
             uint32_t size;
             int place = s->objects_count;
-            if (!ctx->rt->host_objects.read)
+            if (s->allow_bytecode || !ctx->rt->host_objects.read)
                 goto invalid_tag;
             if (bc_get_leb128(s, &size))
                 return JS_EXCEPTION;

@@ -194,11 +194,12 @@ static int write_box(JSContext *context, JSValueConst object, uint8_t **bytes, s
     if (JS_IsException(said))
         return -1;
     JS_FreeValue(context, said);
-    *bytes = js_malloc(context, 1);
+    int number = (intptr_t)JS_GetOpaque(object, box_class);
+    *size = number > 255 ? number : 1;
+    *bytes = js_malloc(context, *size);
     if (!*bytes)
         return -1;
-    **bytes = (intptr_t)JS_GetOpaque(object, box_class);
-    *size = 1;
+    memset(*bytes, number, *size);
     return 0;
 }
 
@@ -206,8 +207,43 @@ static JSValue read_box(JSContext *context, const uint8_t *bytes, size_t size, v
 {
     CHECK(opaque == &box_class);
     if (size != 1)
-        return JS_ThrowTypeError(context, "not a box");
+        return size > 255 ? new_box(context, size) : JS_ThrowTypeError(context, "not a box");
     return *bytes == 255 ? JS_NewInt32(context, 1) : new_box(context, *bytes);
+}
+
+/// With any limit of memory a value is written whole or not at all, and then there is an error.
+static void a_value_is_written_whole_or_not_at_all(const char *source)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JSValue value = JS_Eval(ctx, source, strlen(source), "whole.js", JS_EVAL_TYPE_GLOBAL);
+    size_t size, whole;
+    uint8_t *bytes = JS_WriteObject(ctx, &whole, value, JS_WRITE_OBJ_REFERENCE);
+    int refused = 0, written = 0;
+    CHECK(bytes != NULL);
+    for (size_t room = 1; bytes && written < 3 && room < 1 << 20; room += room < 4096 ? 24 : 512) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        uint8_t *tried = JS_WriteObject(ctx, &size, value, JS_WRITE_OBJ_REFERENCE);
+        JS_SetMemoryLimit(rt, 0);
+        if (tried) {
+            written++;
+            CHECK(size == whole && !memcmp(tried, bytes, whole));
+            js_free(ctx, tried);
+        } else {
+            refused++;
+            CHECK(JS_HasException(ctx));
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+    CHECK(refused > 0 && written == 3);
+    js_free(ctx, bytes);
+    JS_FreeValue(ctx, value);
+}
+
+static void what_does_not_fit_is_not_written_in_part(void)
+{
+    a_value_is_written_whole_or_not_at_all("['x'.repeat(5000), { a: 'y'.repeat(700) }, 1, 2]");
+    a_value_is_written_whole_or_not_at_all("[new Uint8Array(3000), 1]");
+    a_value_is_written_whole_or_not_at_all("({ ['name'.repeat(500)]: 1, ['other'.repeat(300)]: [2] })");
 }
 
 static void objects_of_the_host_are_written_and_read_by_it(void)
@@ -231,6 +267,8 @@ static void objects_of_the_host_are_written_and_read_by_it(void)
                 "var c = clone(o); delete globalThis.whileWriting; Object.keys(c).join() === 'a,b,c' && c.b.n === 2 && numberIn(c.c[0]) === 3"));
     CHECK(holds("globalThis.whileWriting = () => { throw new Error('stop') }; var said = '';"
                 "try { clone([box(1)]) } catch (e) { said = e.message } delete globalThis.whileWriting; said === 'stop'"));
+    CHECK(holds("numberIn(clone([box(5000)])[0]) === 5000"));
+    a_value_is_written_whole_or_not_at_all("[box(1), box(5000), 1, 2]");
     a_stream_that_was_damaged("(b => [b, { b }, box(9), b])(box(4))");
 
     JSValue value = JS_Eval(ctx, "[box(1)]", 8, "box.js", JS_EVAL_TYPE_GLOBAL);
@@ -240,6 +278,8 @@ static void objects_of_the_host_are_written_and_read_by_it(void)
     uint8_t *bytes = JS_WriteObject(ctx, &size, value, 0);
     CHECK(bytes != NULL);
     JS_FreeValue(ctx, value);
+    CHECK(JS_IsException(JS_ReadObject(ctx, bytes, size, JS_READ_OBJ_BYTECODE)));
+    JS_FreeValue(ctx, JS_GetException(ctx));
     JS_SetHostObjects(rt, NULL);
     CHECK(JS_IsException(JS_ReadObject(ctx, bytes, size, 0)));
     JS_FreeValue(ctx, JS_GetException(ctx));
@@ -262,4 +302,5 @@ RUN_TESTS({ "the clone is there", the_clone_is_there },
     { "a write that fails keeps nothing", a_write_that_fails_keeps_nothing },
     { "a stream that was damaged is refused or read", a_stream_that_was_damaged_is_refused_or_read },
     { "a symbol tag names a symbol", a_symbol_tag_names_a_symbol },
+    { "what does not fit is not written in part", what_does_not_fit_is_not_written_in_part },
     { "objects of the host are written and read by it", objects_of_the_host_are_written_and_read_by_it })
