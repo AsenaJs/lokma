@@ -797,6 +797,25 @@ static void one_region_is_large(void)
 #endif
 }
 
+/// While modules are linked the async function of one is called like any other. Its frame belongs to no JSAsyncFunctionState, and a watched run must not write into one.
+static void a_module_is_linked_in_a_watched_run(void)
+{
+    const uint32_t runs = t2_runs_before, watched = t2_runs_watched;
+    translate_after(1);
+    t2_runs_before = 1;
+    t2_runs_watched = 1;
+    for (int i = 0; i < 4; i++) {
+        static const char text[] = "export let v = 1; export function f() { return v; } export default class { x = f(); } let s = 0; for (let i = 0; i < 9; i++) s += f() + new (class { y = f(); })().y; globalThis.linked = s; await null; s++;";
+        JSValue module = JS_Eval(ctx, text, sizeof(text) - 1, "linked", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        CHECK(!JS_IsException(module));
+        JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
+        CHECK(holds("linked === 18"));
+    }
+    js("delete globalThis.linked");
+    t2_runs_before = runs;
+    t2_runs_watched = watched;
+}
+
 static bool is_translated(JSValueConst function) { return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL; }
 
 /// A joined text that finds no room: an error as always, whatever the places hold is let go of once, and every text has as many holders as before.
@@ -1572,4 +1591,5 @@ RUN_TESTS(
     { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
     { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },
+    { "a module is linked in a watched run", a_module_is_linked_in_a_watched_run },
     { "programs that no run had before", programs_that_no_run_had_before })
