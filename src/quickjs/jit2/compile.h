@@ -496,9 +496,12 @@ static J2Code *j2_install(J2 *j)
         assert(from->count <= UINT16_MAX && (uintptr_t)from->place <= UINT16_MAX);
         *exit = (J2Exit){ .first = used, .count = from->count, .what = from->what, .at = from->what == J2_THROWS ? from->aux : j->native_at[from->aux], .word = from->what == J2_THROWS ? 0 : from->aux,
             .op = from->what == J2_THROWS ? 0 : j->t->words[from->aux * T2_WORDS], .place = (uintptr_t)from->place, .behind = from->behind, .note = from->note, .noted = from->noted };
-        exit->asked = -1;
+        const uint32_t constant = from->asked & ~B2_CONSTANT;
+        exit->asked = J2_NOT_ASKED;
         if (from->place && !b2_is_constant(from->asked))
             exit->asked = b->place[from->asked];
+        else if (from->place && constant < INT16_MAX)
+            exit->asked = J2_ASKED_CONSTANT - (int)constant;
         for (uint32_t k = 0; k < from->count; k++) {
             const B2Line *line = &b->lines[from->first + k];
             J2Line *to = &code->lines[used++];
