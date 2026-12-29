@@ -219,6 +219,8 @@ struct ModuleEntry {
     /// For lk_module_let_go_of_old().
     bool goes;
     bool is_lazy;
+    /// Whether a name of this module can be an export of a lazy one: 0 while nobody has asked, else `ModuleReach`.
+    uint8_t reaches_lazy;
     bool is_prepared;
     bool threw_in_require;
     bool can_retry;
@@ -1406,13 +1408,77 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
     return 0;
 }
 
+typedef struct ModuleSeen {
+    const JSModuleDef **definitions;
+    int count;
+    int size;
+} ModuleSeen;
+
+static bool module_seen_add(JSContext *ctx, ModuleSeen *seen, const JSModuleDef *definition)
+{
+    for (int i = 0; i < seen->count; i++)
+        if (seen->definitions[i] == definition)
+            return false;
+    if (js_resize_array(ctx, (void **)&seen->definitions, sizeof(*seen->definitions), &seen->size, seen->count + 1))
+        return false;
+    seen->definitions[seen->count++] = definition;
+    return true;
+}
+
+typedef enum ModuleReach {
+    MODULE_REACH_UNKNOWN,
+    MODULE_REACHES_LAZY,
+    MODULE_REACHES_NO_LAZY,
+} ModuleReach;
+
+/// Whether `entry` is a lazy module or exports one again, through any number of modules. Looked for once, so that an
+/// import is not resolved a second time in a program whose modules export no lazy one.
+static bool module_reaches_lazy(JSContext *ctx, ModuleEntry *entry)
+{
+    if (entry->is_lazy)
+        return true;
+    if (entry->reaches_lazy != MODULE_REACH_UNKNOWN)
+        return entry->reaches_lazy == MODULE_REACHES_LAZY;
+    ModuleSeen seen = { 0 };
+    const ModuleEntry **waiting = NULL;
+    int count = 0, size = 0;
+    bool reaches = false, is_complete = !js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, 1);
+    if (is_complete)
+        waiting[count++] = entry;
+    while (count && !reaches && is_complete) {
+        const ModuleEntry *from = waiting[--count];
+        JSModuleDef *definition = from->definition;
+        reaches = from->is_lazy;
+        if (reaches || !definition || !from->dependencies || !module_seen_add(ctx, &seen, definition))
+            continue;
+        int most = count + definition->star_export_entries_count + definition->export_entries_count;
+        is_complete = !js_resize_array(ctx, (void **)&waiting, sizeof(*waiting), &size, most);
+        for (int i = 0; is_complete && i < definition->star_export_entries_count; i++) {
+            const ModuleEntry *dependency = from->dependencies[definition->star_export_entries[i].req_module_idx];
+            if (dependency)
+                waiting[count++] = dependency;
+        }
+        for (int i = 0; is_complete && i < definition->export_entries_count; i++) {
+            const JSExportEntry *exported = &definition->export_entries[i];
+            const ModuleEntry *dependency = exported->export_type == JS_EXPORT_TYPE_INDIRECT ? from->dependencies[exported->u.req_module_idx] : NULL;
+            if (dependency)
+                waiting[count++] = dependency;
+        }
+    }
+    js_free(ctx, waiting);
+    js_free(ctx, seen.definitions);
+    if (reaches || is_complete)
+        entry->reaches_lazy = reaches ? MODULE_REACHES_LAZY : MODULE_REACHES_NO_LAZY;
+    return reaches || !is_complete;
+}
+
 /// Reads the export that an import of `name` from `entry` is bound to, if it is one of a lazy module that nobody has read.
 /// `import *` reads none: the engine makes the namespace with the unread ones left open.
 static int module_fill_named(JSContext *ctx, ModuleEntry *entry, JSAtom name)
 {
     JSModuleDef *holder;
     JSExportEntry *exported;
-    if (name == JS_ATOM__star_)
+    if (name == JS_ATOM__star_ || !module_reaches_lazy(ctx, entry))
         return 0;
     JSResolveResultEnum resolved = js_resolve_export(ctx, &holder, &exported, entry->definition, name);
     if (resolved == JS_RESOLVE_RES_EXCEPTION)
@@ -4015,23 +4081,6 @@ static JSAtom module_type_of(JSContext *ctx, JSValueConst attributes)
     JSAtom atom = JS_IsUndefined(type) ? JS_DupAtom(ctx, JS_ATOM_empty_string) : JS_ValueToAtom(ctx, type);
     JS_FreeValue(ctx, type);
     return atom;
-}
-
-typedef struct ModuleSeen {
-    const JSModuleDef **definitions;
-    int count;
-    int size;
-} ModuleSeen;
-
-static bool module_seen_add(JSContext *ctx, ModuleSeen *seen, const JSModuleDef *definition)
-{
-    for (int i = 0; i < seen->count; i++)
-        if (seen->definitions[i] == definition)
-            return false;
-    if (js_resize_array(ctx, (void **)&seen->definitions, sizeof(*seen->definitions), &seen->size, seen->count + 1))
-        return false;
-    seen->definitions[seen->count++] = definition;
-    return true;
 }
 
 static bool module_is_asked_by_its_factory(JSContext *ctx, JSAtom key)

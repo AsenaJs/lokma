@@ -2105,6 +2105,16 @@ static void a_namespace_that_nobody_reads_reads_nothing(void)
     CHECK(holds("Reflect.set(loaded, 'later', 5) === false && Reflect.deleteProperty(loaded, 'later') === false && loaded.later === 2"));
 }
 
+static void reads_a_lazy_export_through_a_chain_of_modules(void)
+{
+    reset();
+    file("/app/inner.js", ESM, "export * from 'lazy'");
+    file("/app/barrel.js", ESM, "export * from './inner.js'");
+    file("/app/main.js", ESM, "import { later } from './barrel.js'; export { later }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.later === 2 && log.join() === 'later'"));
+}
+
 static void reads_lazy_exports_when_they_are_asked_for(void)
 {
     reset();
@@ -3886,6 +3896,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "the marker of a namespace can be set", the_marker_of_a_namespace_can_be_set },
     { "a refused require leaves what waits for its caller to whoever imports it", a_refused_require_leaves_what_waits_for_its_caller_to_whoever_imports_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
+    { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
