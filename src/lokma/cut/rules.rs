@@ -100,10 +100,10 @@ fn name_of_export(member: &[u8]) -> Option<&[u8]> {
         .fold(member, |rest, word| {
             rest.strip_prefix(*word).unwrap_or(rest)
         });
-    let end = member.iter().position(|byte| matches!(byte, b':' | b'('));
-    let name = &member[..end.unwrap_or(member.len())];
-    let is_name = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
-    (!name.is_empty() && name != b"__esModule" && name.iter().all(is_name)).then_some(name)
+    let is_name = |byte: &&u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
+    let (name, behind) = member.split_at(member.iter().take_while(is_name).count());
+    let ends = matches!(behind.first(), None | Some(b':' | b'('));
+    (ends && !name.is_empty() && name != b"__esModule").then_some(name)
 }
 
 /// The beginning of a method, a getter or a setter of a class as in its text, without its parameters, and its name. An

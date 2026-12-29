@@ -32,7 +32,8 @@ itself does not hold: the bundle carries the file name, so that word keeps a par
 
 With `--tell` a program writes each error about a missing part to a file, whoever makes it. Those whose sentence stands
 nowhere in what the program printed are listed as `unseen`, with the functions that ran: somebody caught the error and said
-nothing. `unseen.tsv` beside this file has those that somebody has judged, by the message and the innermost function.
+nothing. `unseen.tsv` beside this file has those that somebody has judged: the case, how the message
+begins, and who caught it.
 
 With `--planted` it runs the programs in `planted/` instead, each of which swallows such an error, and one that says it aloud:
 the search is worth something only if it finds exactly the first ones.
@@ -291,9 +292,14 @@ def unseen_errors(cut):
 
 
 def judged_errors():
+    """For each case, the beginnings of the messages that somebody has judged."""
     path = SET / "unseen.tsv"
-    rows = [line.split("\t") for line in path.read_text().splitlines()[1:] if line] if path.exists() else []
-    return {(row[0], row[1]) for row in rows}
+    judged = {}
+    for line in path.read_text().splitlines()[1:] if path.exists() else []:
+        if line:
+            case, message, _ = line.split("\t")
+            judged.setdefault(case, []).append(message)
+    return judged
 
 
 def first_error(err, out):
@@ -493,8 +499,9 @@ def main():
     open_errors = {}
     for outcome in outcomes:
         for message, functions in outcome.unseen:
-            if (message, functions.split(" < ")[0]) not in judged:
-                open_errors.setdefault((message, functions), []).append(f"{outcome.case.part}/{outcome.case.name}")
+            case = f"{outcome.case.part}/{outcome.case.name}"
+            if not any(message.startswith(begin) for begin in judged.get(case, [])):
+                open_errors.setdefault((message, functions), []).append(case)
     for (message, functions), names in open_errors.items():
         print(f"unseen: {message}\t{functions}\tin {', '.join(names)}")
     print(f"{time.monotonic() - started:.0f} s")

@@ -4,7 +4,7 @@ const bytes = new Uint8Array([
 ]);
 const { instance, module } = await WebAssembly.instantiate(bytes);
 console.log(instance.exports.add(2, 40), instance.exports.mem.buffer.byteLength, WebAssembly.validate(bytes));
-console.log(WebAssembly.Module.exports(module), String(module), instance.exports);
+console.log(WebAssembly.Module.exports(module), String(module), Object.keys(instance.exports));
 instance.exports.mem.grow(1);
 console.log(instance.exports.mem.buffer.byteLength);
 for (const broken of [bytes.slice(0, 9), new Uint8Array(4), bytes.map((byte, at) => (at === 47 ? 255 : byte))]) {
