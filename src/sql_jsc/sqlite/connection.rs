@@ -314,7 +314,7 @@ pub extern "C" fn Bun__sqlite3_version() -> *const c_char {
     unsafe { ffi::sqlite3_libversion() }
 }
 
-/// SQLite on mimalloc, the allocator of the program.
+/// SQLite on mimalloc, the allocator of the program. Each connection keeps SQLite's lookaside slots, as in the stock Bun.
 #[cfg(not(bun_asan))]
 mod memory {
     use core::ffi::{c_int, c_void};
@@ -364,7 +364,6 @@ mod memory {
             data: core::ptr::null_mut(),
         };
         unsafe {
-            ffi::config_integers(ffi::CONFIG_LOOKASIDE, 0, 0);
             ffi::config_memory(ffi::CONFIG_MALLOC, &raw const methods);
         }
     }

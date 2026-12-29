@@ -1863,6 +1863,18 @@ static void note_invalid(VmText entry)
     invalid += entry.length;
 }
 
+static void unowned_memory_is_external_until_a_collection(void)
+{
+    JSC__VM__runGC(rt, true);
+    size_t external = JSC__VM__extraMemorySize(rt);
+    JSC__VM__deprecatedReportExtraMemory(rt, 4096);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
+    JSC__VM__reportExtraMemory(rt, 4096);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + 4096);
+    JSC__VM__runGC(rt, true);
+    CHECK(JSC__VM__extraMemorySize(rt) == external);
+}
+
 static void options_come_from_the_environment(void)
 {
     static const char *const none[] = { "PATH=/bin", "BUN_JSC_useJIT=0", "BUN_JSC_useGC=false", "BUN_JSC_maxPerThreadStackUsage=1048576" };
@@ -1932,6 +1944,7 @@ static const LkTest tests[] = {
     { "the first request of the timer brings a full one", the_first_request_of_the_timer_brings_a_full_one },
     { "native memory counts", native_memory_counts },
     { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
+    { "memory that no object holds is external until a collection", unowned_memory_is_external_until_a_collection },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
     { "the translation of the JIT can be put off", the_translation_of_the_jit_can_be_put_off },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },
