@@ -3,4 +3,4 @@ commonjs-getter-from-disk	g21.mjs	g21-driver.js	-	same	P1	--keep=build:transpile
 commonjs-getter-from-disk-only-named	g21.mjs	g21-driver.js	-	error	P1	--keep=build:transpiler --only-named-modules
 files-of-data-from-disk-only-named	g22.cjs	g22-driver.js	-	same	P1	--only-named-modules
 files-of-data-from-disk-whole	g22.cjs	g22-driver.js	-	same	P1	--no-cut
-file-of-code-that-is-there-whole	g23.cjs	g23-driver.js	-	error	P1	--no-cut
+file-of-code-that-is-there-whole	g23.cjs	g23-driver.js	-	same	P1	--no-cut
