@@ -59,9 +59,9 @@ pub(crate) fn load(
     }))
 }
 
-/// The module for the WebAssembly file at the absolute path `specifier`, as the file loader gives it: the path is its default export,
-/// and `import source` takes the module source of the bytes there. None for any other file and for one that neither the executable
-/// nor the disk has. Out of line: a cut leaves it out together with WebAssembly.
+/// The module for the WebAssembly file at the absolute path `specifier`, or in a `data:` URL, as the file loader gives it: the path is
+/// its default export, and `import source` takes the module source of the bytes there. None for any other file and for one that
+/// neither the executable nor the disk has. Out of line: a cut leaves it out together with WebAssembly.
 #[inline(never)]
 pub(crate) fn load_web_assembly(
     global: &JSGlobalObject,
@@ -71,14 +71,24 @@ pub(crate) fn load_web_assembly(
 ) -> Option<ErrorableResolvedSource> {
     let specifier_utf8 = specifier.to_utf8();
     let path = specifier_utf8.slice();
-    let path = strings::split_once_char(path, b'?').map_or(path, |(path, _)| path);
+    let is_in_url = path.starts_with(b"data:");
+    let path = match strings::split_once_char(path, b'?') {
+        Some((path, _)) if !is_in_url => path,
+        _ => path,
+    };
     let is_web_assembly = match (r#type, loader) {
         (Some(r#type), _) => r#type.to_utf8().slice() == b"wasm",
         (None, Some(loader)) => loader == Loader::Wasm,
+        (None, None) if is_in_url => bun_resolver::data_url::DataURL::parse_without_check(path)
+            .is_ok_and(|url| url.decode_mime_type().category == bun_http_types::MimeType::Category::Wasm),
         (None, None) => path.ends_with(b".wasm"),
     };
-    let is_there = || crate::jsc_hooks::has_web_assembly_file(path) || bun_sys::exists(path);
-    if !is_web_assembly || !path.starts_with(b"/") || !is_there() {
+    let is_there = || {
+        is_in_url
+            || path.starts_with(b"/")
+                && (crate::jsc_hooks::has_web_assembly_file(path) || bun_sys::exists(path))
+    };
+    if !is_web_assembly || !is_there() {
         return None;
     }
     Some(match bun_jsc::bun_string_jsc::create_utf8_for_js(global, path) {

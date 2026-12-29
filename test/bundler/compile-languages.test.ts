@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, tempDir } from "harness";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { canTrim } from "./compile-trim-features";
 
@@ -13,6 +13,7 @@ const fromOutside = `console.log((1234.5).toLocaleString(process.argv[2]));`;
 const loadsPlugin = `await import(process.argv[2]);`;
 const sorts = `const letters = () => ["z", "ä", "a"];
 console.log(letters().sort((a, b) => a.localeCompare(b)).join(), letters().sort(new Intl.Collator("en-US").compare).join());`;
+const inChicago = `console.log(new Date(0).toLocaleString("en", { timeZone: "America/Chicago" }));`;
 const makesCode = `console.log(typeof Function("return this;")());`;
 const builds = `console.log((await Bun.build({ entrypoints: ["/_nowhere.js"], throw: false })).success);`;
 /** The data of all languages take 8.4 MB, the code that reads them 1 MB: a smaller difference means that the data stayed. */
@@ -69,22 +70,44 @@ describe.skipIf(!canTrim)("languages in a compiled program", () => {
     "%s: files that would replace the data of ICU are not ignored without a word",
     async (_, flags) => {
       const zones = join(import.meta.dir, "../js/web/intl/intl-golden/zone-files");
-      const inIstanbul = `console.log(new Date(0).toLocaleString("en", { timeZone: "Europe/Istanbul" }));`;
       const files = { ICU_TIMEZONE_FILES_DIR: zones };
       const [without, nowhere, kept, whole] = await Promise.all([
-        buildAndRun(inIstanbul, flags, [], files),
-        buildAndRun(inIstanbul, flags, [], { ICU_TIMEZONE_FILES_DIR: "/_nonexistent" }),
-        buildAndRun(inIstanbul, [...flags, "--keep=locale:en"], [], files),
-        buildAndRun(inIstanbul, ["--no-trim"], [], files),
+        buildAndRun(inChicago, flags, [], files),
+        buildAndRun(inChicago, flags, [], { ICU_TIMEZONE_FILES_DIR: "/_nonexistent" }),
+        buildAndRun(inChicago, [...flags, "--keep=locale:en"], [], files),
+        buildAndRun(inChicago, ["--no-trim"], [], files),
       ]);
       expect(without.stderr).toContain("ICU_TIMEZONE_FILES_DIR is ignored by this executable");
       expect(without.stderr).toContain("--keep=locale:en");
       expect(nowhere.stderr).not.toContain("is ignored");
       expect(kept.stderr).not.toContain("is ignored");
-      expect(kept.stdout).toBe(whole.stdout);
-      expect(whole.stdout).not.toBe(without.stdout);
+      expect(without.stdout).toBe("12/31/1969, 6:00:00 PM\n");
+      expect(kept.stdout).toBe("12/31/1969, 6:09:24 PM\n");
+      expect(whole.stdout).toBe(kept.stdout);
+      expect([without.exitCode, nowhere.exitCode, kept.exitCode, whole.exitCode]).toEqual([0, 0, 0, 0]);
     },
   );
+
+  test.each([
+    ["the folder around the package", "", true],
+    ["the folder of the package", "/icudt79l", true],
+    ["the folder of the package with a slash behind it", "/icudt79l/", false],
+  ])("ICU_DATA: %s", async (_, behind, isRead) => {
+    using data = tempDir("icu-data", {
+      "icudt79l/zoneinfo64.res": readFileSync(
+        join(import.meta.dir, "../js/web/intl/intl-golden/zone-files/zoneinfo64.res"),
+      ),
+    });
+    const files = { ICU_DATA: String(data) + behind };
+    const [without, whole] = await Promise.all([
+      buildAndRun(inChicago, [], [], files),
+      buildAndRun(inChicago, ["--no-trim"], [], files),
+    ]);
+    expect(without.stdout).toBe("12/31/1969, 6:00:00 PM\n");
+    expect(whole.stdout).toBe(isRead ? "12/31/1969, 6:09:24 PM\n" : "12/31/1969, 6:00:00 PM\n");
+    expect(without.stderr.includes("ICU_DATA is ignored by this executable")).toBe(isRead);
+    expect([without.exitCode, whole.exitCode]).toEqual([0, 0]);
+  });
 
   test("a language from outside keeps all", async () => {
     const result = await buildAndRun(fromOutside, [], ["de-DE"]);

@@ -16,3 +16,4 @@ broken-data	g14.js	-	-	same	-
 wasm-source-without-its-name	g15.mjs	-	78	same	P1
 wasm-source-and-path	g16.mjs	-	78	same	P1
 wasm-source-from-disk	g17.mjs	g17-driver.js	78	same	-
+wasm-source-in-a-url	g18.mjs	-	78	same	P2
