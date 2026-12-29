@@ -4,7 +4,7 @@ const check = (name, value, expected) => { if (!Object.is(value, expected)) wron
 const warm = 30;
 
 /** A layout says where the names of the object itself lie, and nothing of its prototypes. The first name is asked for, the second one leads elsewhere later. */
-{
+function layoutsSayNothingOfPrototypes() {
   class Base { m() { return 1; } }
   class Own extends Base { constructor() { super(); this.x = 7; } }
   const method = o => o.x + o.m(), absent = o => o.x + (o.late === undefined ? 100 : 200), both = o => o.m() + (o.later === undefined ? 0 : 50), o = new Own();
@@ -19,24 +19,27 @@ const warm = 30;
   Base.prototype.later = 1;
   check("the second name, where the first stays", both(o), 51);
 }
+layoutsSayNothingOfPrototypes();
 
 /** What a loop knows at its beginning has to hold in its second turn. */
-{
+function loopsBeginAgainWithWhatHolds() {
   const gains = (o, n) => { let r = 0; const a = o.x; for (let i = 0; i < n; i++) { r = r * 3 + (o.y === undefined ? 1 : 2) + o.x; if (i === 1) o.y = 3; } return r; };
   for (let i = 0; i < warm; i++) check("a loop that adds a name", gains({ x: 1 }, 4), 84);
   const calls = (o, n) => { let r = ""; const a = o.x; for (let i = 0; i < n; i++) { r += o.x; if (i === 1) o.t(o); for (let k = 0; k < 2; k++) r += k; } return r; };
   const t = o => { delete o.x; o.z = 5; o.x = 6; };
   for (let i = 0; i < warm; i++) check("a call in front of an inner loop", calls({ y: 0, x: 1, t }, 4), "101101601601");
 }
+loopsBeginAgainWithWhatHolds();
 
 /** A function that dies leaves its address to the next one, which may want more arguments. */
-{
+function addressesAreHeld() {
   const call = (f, a) => f(a) + 1, make = i => new Function("a" + (i % 3 ? ",b,c" : ""), `return a * 2 + (typeof ${i % 3 ? "c" : "a"}).length + ${i}`);
   for (let i = 0; i < 600; i++) { const f = make(i); for (let k = 0; k < (i % 50 < 5 ? 5 : 1); k++) check("a new function " + i, call(f, i), i * 3 + (i % 3 ? 9 : 6) + 1); }
 }
+addressesAreHeld();
 
 /** `new.target` of a plain call is `undefined`, and nothing that was in its place before. */
-{
+function newTargetIsAsked() {
   const F = function (...a) { return (new.target ? { new: a.length } : a.length); }, G = function (a) { return new.target ? { new: a } : a; };
   const turns = i => [new F(1).new, F(1, 2), F`x`, new G(3).new, G(4), Reflect.construct(F, [1, 2, 3]).new, F.call(null, 1)].join();
   for (let i = 0; i < warm; i++) check("calls and births in turn", turns(i), "1,2,1,3,4,3,1");
@@ -45,9 +48,10 @@ const warm = 30;
   check("a birth that leaves", new late(9).a, "new");
   check("a call that leaves", late(9), "call");
 }
+newTargetIsAsked();
 
 /** What `new` is called with stands apart from the arguments, however many they are. */
-{
+function longListsForNew() {
   const Many = function (...a) { return { count: a.length, last: a.at(-1), target: new.target }; }, Other = function () {};
   const list = Array.from({ length: 3e5 }, (_, i) => i);
   for (let i = 0; i < 12; i++) {
@@ -55,26 +59,39 @@ const warm = 30;
     check("a long list for new", long.count + long.last, 599999); check("its target", long.target, Other); check("a short one", short.target, Many); check("missing arguments", none[0], undefined); check("their target", none[2], Other);
   }
 }
+longListsForNew();
+
+/** `new` with as many arguments as the compiler takes apart, all of them made for the call, and one more for the object itself. */
+function manyMadeForNew() {
+  const W = { List: class { constructor(...a) { this.sum = 0; for (const v of a) this.sum += v.x; } }, Named: class { constructor(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) { this.sum = a.x + n.x + (o ? o.x : 0); } } };
+  const named = i => new W.Named({ x: i }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 3 }).sum;
+  const list = i => new W.List({ x: i }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 2 }).sum;
+  const more = i => new W.Named({ x: i }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 1 }, { x: 3 }, { x: 4 }).sum;
+  for (let i = 0; i < warm; i++) { check("fourteen for new", named(i), i + 3); check("fourteen in a list", list(i), i + 14); check("fifteen for new", more(i), i + 7); }
+}
+manyMadeForNew();
 
 /** Two ways lead into a loop that leaves a value alone, one of them past its start. */
-{
+function loopsWithTwoEntrances() {
   const way = (n, k) => { let v = n > 2 ? "long" : 5, r = "", i = 0; if (n & 1) v = v + 1; for (;;) { while (i < k) { r += v; i++; if (i % 3 === n % 3) break; } if (i >= k) return r + v; for (let j = 0; j < 2; j++) if (j === n % 2) r += j; } };
   const seen = []; for (let i = 0; i < 40; i++) seen.push(way(i % 5, i % 7));
   let sum = 0; for (const s of seen.join()) sum = (sum * 31 + s.charCodeAt(0)) | 0;
   check("two entrances", sum, -488662564);
 }
+loopsWithTwoEntrances();
 
 /** Code that is made anew while a frame of the old one waits for a call. */
-{
+function codeIsReplacedUnderAFrame() {
   let made = 0;
   const fresh = k => { let r = 0; for (let j = 0; j < 3; j++) { const f = new Function("a", `let s = 0; for (let i = 0; i < 3; i++) s += a * ${made++ % 5}; return s`); for (let i = 0; i < 4; i++) r += f(k); } return r; };
   const run = (o, k) => { let r = 0; for (let i = 0; i < 3; i++) r += Number(o.v) + (o.w ? 1 : 0); return k > 0 ? r + fresh(k) * 0 : r; };
   const deep = (n, o) => n ? deep(n - 1, o) + run(o, n) : run(o, 1);
   for (let i = 0; i < 40; i++) { const o = i % 3 ? { v: i } : i % 2 ? { w: 1, v: i } : { v: String(i), z: 1 }; check("code under a frame " + i, deep(i % 4, o), (i % 4 + 1) * 3 * (i + (i % 3 === 0 && i % 2 ? 1 : 0))); }
 }
+codeIsReplacedUnderAFrame();
 
 /** A rope that grows in its variable by pieces, whose last part has room for some of them only. The functions have no parameters: else the first JIT remembers their answers and nobody compiles them. */
-{
+function ropesGrowInTheirVariable() {
   const source = Array.from({ length: 1100 }, (_, i) => String.fromCharCode(33 + i * 7 % 90)).join("");
   let size = 0, step = 1, count = 0, first = "";
   const grow = () => { let s = ""; for (let i = 0; i < count; i++) s += source.slice(i, i + size + i % step); return s; };
@@ -87,9 +104,10 @@ const warm = 30;
     for (const length of [480, 496, 512]) { first = source.slice(0, length); check(`${length} and pieces of ${size}`, apart() === source.repeat(9) + first + list(9), true); }
   }
 }
+ropesGrowInTheirVariable();
 
 /** A loop that leaves its code hundreds of times and comes back to it: each time takes the place of the one before, and the stack stays as deep as it was. */
-{
+function roundsTakeEachOthersPlace() {
   let sum = 0;
   for (let turn = 0; turn < 12; turn++) {
     const hot = new Function(`const see = v => v + 1;
@@ -99,9 +117,10 @@ const warm = 30;
   }
   check("a loop that leaves", sum, -517835744);
 }
+roundsTakeEachOthersPlace();
 
 /** What such a loop holds goes from one time to the next and is let go of once: arguments that only the frame holds, new ones in their place, variables, a list that is gone through. */
-{
+function roundsLetGoOnce() {
   const refs = [], keep = o => { refs.push(new WeakRef(o)); return o; };
   const make = kind => new Function("keep", `const see = v => v, body = (i, r) => (r * 31 + i) | 0;
     return (n, o, t) => { let r = 1, q = 1, w = 1, x = 1, last = keep({ at: 0 }); see(n); for (const step of [keep([1]), keep([2])]) for (let i = 0; i < n; i++) {
@@ -112,18 +131,20 @@ const warm = 30;
   check("what a loop that leaves has seen", sum, 742831652);
   if (globalThis.std) { std.gc(); check("what it holds in the end", refs.filter(r => r.deref()).length, 0); }
 }
+roundsLetGoOnce();
 
 /** Near the end of the stack the code of a loop is not begun: its question for room would throw past the handlers of its own function. */
-{
+function roundsNeedRoom() {
   let open = 0;
   const loop = n => { let r = 0; try { open++; for (let i = 0; i < n; i++) r = (r * 3 + i) | 0; } catch (e) { return "caught"; } finally { open--; } return r; };
   const down = n => { let r; try { r = down(n); } catch (e) { return loop(n); } return r; };
   for (let k = 0; k < 6; k++) loop(30);
   for (let k = 0; k < 20; k++) { try { down(40000); } catch {} check("handlers near the end of the stack", open, 0); open = 0; }
 }
+roundsNeedRoom();
 
 /** From 2^31 on the length of a list is a number with a fraction, whose lower half is 0 like the count of a list without elements. */
-{
+function listsOfTwoToTheThirtyOne() {
   const count = l => { let n = 0; for (const x of l) if (++n > 3) break; return n; }, pair = l => { const [a, b] = l; return String(a) + b; }, both = v => { let n = 0; for (let i = 0; i < 2; i++) n += v.length; return n; };
   for (let i = 0; i < warm; i++) { count([1, 2]); pair([1, 2]); both(i % 2 ? "ab" : [1, 2]); }
   for (const length of [2 ** 31 - 1, 2 ** 31, 2 ** 31 + 1, 3 * 2 ** 30, 2 ** 32 - 1]) for (let i = 0; i < 6; i++) {
@@ -132,9 +153,10 @@ const warm = 30;
     check("turns of a long list", count(list), 4); check("a long list taken apart", pair(list), "undefinedundefined"); check("its length", both(list), 2 * length);
   }
 }
+listsOfTwoToTheThirtyOne();
 
 /** More values in a frame than the tables of the exits can number. */
-{
+function framesWithTooManyValues() {
   const names = Array.from({ length: 5e3 }, (_, i) => "v" + i);
   for (const some of [900, 3990, 4100, 5e3]) {
     const f = new Function("a", `let ${names.slice(0, some).join()}; v0 = a; v${some - 1} = a + 1; let s = 0; for (let i = 0; i < 3; i++) s = s + v0 * v${some - 1}; return s`);
@@ -142,9 +164,10 @@ const warm = 30;
     check(some + " variables that leave", f("2"), 126); check(some + " variables and fractions", f(1.5), 11.25);
   }
 }
+framesWithTooManyValues();
 
 /** The code of a loop that begins at an inner one: the outer one is entered twice, behind its `break` and through the end of the inner one, and only the first way has read `options`. */
-{
+function roundsThatBeginAtAnInnerLoop() {
   let used = 0;
   const use = (first, options) => { try { return first + options.n; } finally { used++; } };
   const firsts = (groups, turns, given) => {
@@ -159,9 +182,10 @@ const warm = 30;
   for (let k = 0; k < 6; k++) check("a round that begins in an inner loop", firsts([[1, 2], [-1, -2]], 50000), "-14000:1");
   for (let k = 0; k < 6; k++) check("a round in an inner loop, and an object of the caller", firsts([[1, 2], [-1, -2]], 50000, { n: k + .5 }), `${-23000 + 9000 * (k + .5)}:${k + .5}`);
 }
+roundsThatBeginAtAnInnerLoop();
 
 /** A place that has seen several layouts writes through C. The layout that it knows itself comes again and again there: the value is written where it was, the old one goes once, and a new name, a setter and a refused write are still seen. */
-{
+function writesWithoutAGuard() {
   const write = (o, v) => { "use strict"; o.x = v; return o.x; };
   const makes = [() => ({ x: 0 }), () => ({ a: 1, x: 0 }), () => ({ a: 1, b: 2, x: 0 }), () => ({ b: 2, x: 0 }), () => ({ c: 3 }), () => ({ d: 1, c: 3, x: "" })], kept = makes.map(make => make());
   for (let i = 0; i < 40 * warm; i++) {
@@ -179,9 +203,10 @@ const warm = 30;
   check("a frozen object", (() => { const o = Object.freeze({ x: 5 }); try { write(o, 6); return "written"; } catch (e) { return e.name + o.x; } })(), "TypeError5");
   check("the layout that the place knows, once more", write(kept[0], 7), 7);
 }
+writesWithoutAGuard();
 
 /** The answer of a function that only looks is asked for with arguments that nobody counts for it. The last holder of an argument may be the question itself, what the answer rests on may change between two questions, another function may stand at the place, and what is no object is asked as well. */
-{
+function answersWithBorrowedArguments() {
   const kind = Symbol("kind");
   class Piece { static [kind] = "Piece"; constructor(n) { this.n = n; } }
   class Text extends Piece { static [kind] = "Text"; }
@@ -217,9 +242,10 @@ const warm = 30;
   const held = (list, is) => { let text = ""; for (let i = 0; i < list.length; i++) { const x = list[i], before = x?.n; list[i] = null; text += is(x, Text) + ":" + before + ":" + (x?.n === before) + " "; } return text; };
   for (let i = 0; i < 10 * warm; i++) check("the last holder", held([new Text(i), new Piece(i), new Late(i)], asks), `true:${i}:true false:${i}:true false:${i}:true `);
 }
+answersWithBorrowedArguments();
 
 /** A place that has left too often does not trust its layout any more, but asks its memory first. A constructor whose objects are born with one room and then with another, names that lead to a new layout, objects that take nothing new, prototypes, values that die when they are written over. */
-{
+function placesThatLostTheirTrust() {
   class Small { constructor(n) { this.a = n; this.b = n + 1; this.c = "c" + n; } }
   class Large extends Small { constructor(n, more) { super(n); this.d = { n }; if (more) for (let i = 0; i < more; i++) this["m" + i] = i; this.e = this.d; this.d = null; } }
   const say = o => o.a + "," + o.b + "," + o.c + "," + o.d + "," + (o.e && o.e.n) + "," + Object.keys(o).length;
@@ -251,11 +277,12 @@ const warm = 30;
   delete Object.prototype.first;
   check("a setter that a prototype got", set + ":" + Object.keys(late).join() + ":" + late.second, "2:second:7");
 }
+placesThatLostTheirTrust();
 
 /** A copy into an empty object that nobody holds is born whole, and `Object.assign` answers without a frame. Order, getters, setters of a prototype, names that are numbers, symbols, objects that somebody holds, large and changing layouts, and what a script sees of the stack. */
-{
+function copiesIntoNothing() {
   const show = o => Reflect.ownKeys(o).map(k => String(k) + "=" + (typeof o[k] === "object" && o[k] ? "{}" : String(o[k]))).join();
-  const spread = (a, x) => ({ ...a, x }), first = a => ({ ...a }), two = (a, b) => ({ ...a, ...b }), assign = (a, b) => Object.assign({}, a, b), alone = a => Object.assign({}, a), named = (a, n) => Object.assign({}, a, { x: n, late: { n } });
+  const spread = (a, x) => ({ ...a, x }), first = a => ({ ...a }), two = (a, b) => ({ ...a, ...b }), joined = (a, b) => Object.assign({}, a, b), alone = a => Object.assign({}, a), named = (a, n) => Object.assign({}, a, { x: n, late: { n } });
   const mark = Symbol("mark"), many = n => { const o = {}; for (let i = 0; i < n; i++) o["p" + i] = i; return o; };
   let got = 0;
   const sources = [
@@ -272,8 +299,8 @@ const warm = 30;
   const slow = { spread: (a, x) => { const o = {}; for (const k of Reflect.ownKeys(Object(a ?? {}))) if (Object.getOwnPropertyDescriptor(Object(a), k)?.enumerable) o[k] = a[k]; o.x = x; return o; } };
   for (let turn = 0; turn < 3; turn++) for (const make of sources) for (const other of sources) {
     const a = make(), b = other();
-    if (typeof a === "string" || typeof b === "string") { two(a, b); assign(a, b); continue; }
-    got = 0; const one = show(two(a, b)); got = 0; const next = show(assign(a, b)); check("spread and assign agree", one, next);
+    if (typeof a === "string" || typeof b === "string") { two(a, b); joined(a, b); continue; }
+    got = 0; const one = show(two(a, b)); got = 0; const next = show(joined(a, b)); check("spread and assign agree", one, next);
     got = 0; const quick = show(spread(a, 7)); got = 0; check("a spread by hand", quick, show(slow.spread(a, 7)));
   }
   const held = {}, into = (o, a) => Object.assign(o, a), a = sources[0]();
@@ -284,17 +311,18 @@ const warm = 30;
   for (let i = 0; i < 10 * warm; i++) check("an object that a function has captured", show(inside(a)), "a=1,x=2,c=c");
   let stack = "";
   const looks = { get x() { stack = new Error("here").stack; return 1; } };
-  named(a, 1); assign(a, looks);
-  check("a getter sees who calls it", /assign/.test(stack), true);
+  named(a, 1); joined(a, looks);
+  check("a getter sees who calls it", /\bassign\b[^]*\bjoined\b/.test(stack), true);
   let set = 0;
   Object.defineProperty(Object.prototype, "late", { set(v) { set++; }, configurable: true });
   const o = named(a, 4), s = spread({ late: 1 }, 2);
   delete Object.prototype.late;
   check("a setter of the prototype", set + ":" + show(o) + ":" + show(s), "1:a=1,x=4,c=c:late=1,x=2");
 }
+copiesIntoNothing();
 
 /** A function whose answers are remembered for a while and then no more, because it is asked about ever new things. It is judged again and gets code of its own, and a place that has asked for its answers goes over to it. */
-{
+function functionsThatOnlyLookedBefore() {
   class Seen { constructor(n) { this.n = n; } }
   const asksAgain = (value, type) => { if (!value || typeof value !== "object") return false; if (value instanceof type) return true; let at = Object.getPrototypeOf(value); for (let i = 0; at && i < 3; i++) { if (at === type.prototype) return true; at = Object.getPrototypeOf(at); } return "mark" in type; };
   const place = (value, type) => asksAgain(value, type) ? 1 : 0;
@@ -308,9 +336,10 @@ const warm = 30;
   for (let i = 0; i < 6000; i++) { yes += place(i % 3 ? new Seen(i) : { i }, Seen); asked += i % 3 ? 1 : 0; }
   check("the same questions, behind it", yes, asked);
 }
+functionsThatOnlyLookedBefore();
 
 /** Up along the prototypes to the end, and `instanceof` with many classes at one place: usual ones, bound functions, one that answers itself, a proxy, functions whose `prototype` is replaced or is no object. Each function here counts its calls: one that only looks gets its answers remembered and is never compiled. */
-{
+function prototypesUpToTheEnd() {
   const calls = { n: 0 };
   const up = o => { calls.n++; let n = 0, text = ""; for (let at = o; at; at = Object.getPrototypeOf(at)) { n++; text += at === Object.prototype ? "O" : "."; } return n + text; };
   const above = o => { calls.n++; return Object.getPrototypeOf(o); }, last = o => { calls.n++; let at = o, before; while (at !== null) { before = at; at = Object.getPrototypeOf(at); } return before; };
@@ -357,9 +386,10 @@ const warm = 30;
     if (told !== "true,true,false,false,false,true") { check("a bound function with the layout of a class " + i, told, "true,true,false,false,false,true"); break; }
   }
 }
+prototypesUpToTheEnd();
 
 /** A small function that is merged several times into another one: what one copy learns by leaving holds for all of them. Each copy gets things of its own, some usual ones, then others, and the answers stay those of the function itself. */
-{
+function mergedCopiesLearnTogether() {
   let made = 0;
   const piece = (o, list, k) => { made++; let sum = 0; for (const [i, x] of list.entries()) sum += i * x; const at = o.x; o.y = k; return at + sum + o.y + (Object.getPrototypeOf(o) === null ? 1000 : 0) + (list instanceof Array ? 0.5 : 0); };
   const whole = (a, b, c, d, list) => { let r = piece(a, list, 1); if (b) r = r * 3 + piece(b, list, 2); if (c) r = r * 3 + piece(c, [r % 7, 2], 3); if (d) r = r * 3 + piece(d, list, 4); return r; };
@@ -373,5 +403,6 @@ const warm = 30;
   }
   check("its calls", made > 500 * warm, true);
 }
+mergedCopiesLearnTogether();
 
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");

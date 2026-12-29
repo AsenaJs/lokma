@@ -20,9 +20,19 @@ typedef struct J2Asked {
 } J2Asked;
 static J2Asked *j2_all_asked;
 
+/// These checks have no way to go on without memory, so the program ends.
+static void *j2_ask_memory(void *block)
+{
+    if (!block) {
+        fprintf(stderr, "jit2 asks: no memory for a check\n");
+        abort();
+    }
+    return block;
+}
+
 static J2Asked *j2_new_asked(J2 *j)
 {
-    J2Asked *asked = calloc(1, sizeof(*asked));
+    J2Asked *asked = j2_ask_memory(calloc(1, sizeof(*asked)));
     asked->next = __atomic_load_n(&j2_all_asked, __ATOMIC_RELAXED);
     while (!__atomic_compare_exchange_n(&j2_all_asked, &asked->next, asked, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
         continue;
@@ -136,9 +146,9 @@ static void j2_note_address(J2Runtime *own, J2Code *code, const B2 *b, B2V v)
     if (!is_address)
         return;
     if (own->address_count == own->address_size)
-        own->addresses = realloc(own->addresses, (own->address_size = own->address_size * 2 + 256) * sizeof(J2Address));
+        own->addresses = j2_ask_memory(realloc(own->addresses, (own->address_size = own->address_size * 2 + 256) * sizeof(J2Address)));
     if (!own->may_have)
-        own->may_have = calloc(J2_MAY_HAVE, 1);
+        own->may_have = j2_ask_memory(calloc(J2_MAY_HAVE, 1));
     own->may_have[(at >> 3) % J2_MAY_HAVE] = 1;
     own->addresses[own->address_count++] = (J2Address){ .at = at, .code = code };
 }
