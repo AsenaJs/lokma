@@ -470,7 +470,8 @@ static void t2_join_literal(T2Builder *t, int at)
     }
 }
 
-/// Where the kinds of value at `at` are noted. The number of the note plus one stands where its address will be.
+/// Where the kinds of value at `at` are noted. Those of the parameters stand behind the counter and are passed as long as the function is counted: what compiled code finds
+/// out later it notes by itself at its exits. The number of the note plus one stands where its address will be.
 static void t2_note(T2Builder *t, int32_t at)
 {
     if (t->has_notes)
@@ -1816,10 +1817,20 @@ static void t2_list_end(T2Builder *t)
         js_free_rt(t->ctx->rt, all[i]);
 }
 
+/// Whether the listing of a function gets notes. They lie beside the machine code, so a form without that has none.
+static bool t2_takes_notes(const JSFunctionBytecode *b)
+{
+#ifdef T2_NATIVE
+    return j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier;
+#else
+    return false;
+#endif
+}
+
 static T2Builder t2_builder_for(JSContext *ctx, JSFunctionBytecode *b)
 {
     return (T2Builder){ .ctx = ctx, .b = b, .code = b->byte_code_buf, .length = b->byte_code_len, .first_stack = b->arg_count + b->var_count, .spread = -1,
-        .has_notes = j2_is_on && b->func_kind == JS_FUNC_NORMAL && !b->backtrace_barrier };
+        .has_notes = t2_takes_notes(b) };
 }
 
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
