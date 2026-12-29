@@ -78,6 +78,27 @@ static void a_builtin_looks_native_in_every_mode(void)
     js("delete globalThis.made");
 }
 
+static void a_builtin_defines_properties_by_the_own_keys_of_its_literal(void)
+{
+    static const char *const builtin = "globalThis.define = o => { Object.defineProperty(o, 'a', { value: 1 });"
+                                       " Object.defineProperties(o, { b: { get: () => 2 } });"
+                                       " Reflect.defineProperty(o, 'c', { get: () => 3 }); return o; }; undefined";
+    CHECK(through_bytecode(builtin, JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
+    js("Object.prototype.get = function () {}; Object.prototype.value = 7; Object.prototype.writable = true");
+    CHECK(holds("const made = define({}); made.a === 1 && made.b === 2 && made.c === 3"));
+    CHECK(holds("let refused; try { Object.defineProperty({}, 'a', { value: 1 }) } catch (e) { refused = e.name } refused === 'TypeError'"));
+    js("delete Object.prototype.get; delete Object.prototype.value; delete Object.prototype.writable; delete globalThis.define");
+    CHECK(through_bytecode("globalThis.look = (o, k) => Object.getOwnPropertyDescriptor(o, k); undefined",
+                           JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
+    CHECK(holds("const trap = () => Object.create({ value: 42, configurable: true });"
+                "look(new Proxy({ a: 1 }, { getOwnPropertyDescriptor: trap }), 'a').value === 42"));
+    js("delete globalThis.look");
+    CHECK(through_bytecode("globalThis.call = (f, a, b, c) => f(a, b, c); undefined", JS_WRITE_OBJ_STRIP_DEBUG, JS_READ_OBJ_BUILTIN)
+          == LK_UNDEFINED);
+    CHECK(holds("call(Object.defineProperty, {}, 'a', Object.create({ value: 42 })).a === 42"));
+    js("delete globalThis.call");
+}
+
 static void a_native_function_still_looks_native(void)
 {
     CHECK(holds("String(Array.fromAsync) === 'function fromAsync() { [native code] }'"));
@@ -109,4 +130,5 @@ RUN_TESTS({ "a stripped class does not look native", a_stripped_class_does_not_l
     { "source that is there is printed", source_that_is_there_is_printed },
     { "a builtin looks native in every mode", a_builtin_looks_native_in_every_mode },
     { "a native function still looks native", a_native_function_still_looks_native },
+    { "a builtin defines properties by the own keys of its literal", a_builtin_defines_properties_by_the_own_keys_of_its_literal },
     { "a property without a name is refused", a_property_without_a_name_is_refused })
