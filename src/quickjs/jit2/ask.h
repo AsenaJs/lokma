@@ -52,6 +52,8 @@ static __attribute__((noreturn)) void j2_ask_failed(const J2Asked *asked, const 
     abort();
 }
 
+/// A claim is asked right behind the guard for the layout. Functions of two classes can share one: for `instanceof` a second guard asks for the class next (j2_is_instance), so
+/// nothing is claimed of a function that this one turns away.
 static B2_CALLED no_inline void j2_do_ask_claim(J2Asked *asked, JSObject *p)
 {
     J2Place *place = &asked->places[1];
@@ -60,7 +62,8 @@ static B2_CALLED no_inline void j2_do_ask_claim(J2Asked *asked, JSObject *p)
     if (JS_REF_COUNT(p) <= 0)
         j2_ask_failed(asked, "the object of a claim is dead");
     asked->ctx->rt->j2->realm = asked->ctx;
-    if (!j2_still_holds(asked->ctx->rt, place, &asked->places[0], p, &next)) {
+    const bool is_refused_next = place->kind == J2_CLASS && p->class_id != place->offset >> 16;
+    if (!is_refused_next && !j2_still_holds(asked->ctx->rt, place, &asked->places[0], p, &next)) {
         char name[128], text[400];
         JSProperty *pr = NULL;
         JSObject *global = JS_VALUE_GET_OBJ(asked->ctx->global_obj);
