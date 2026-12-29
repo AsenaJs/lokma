@@ -70,8 +70,6 @@ So nobody can hide it. A program that catches the error goes another way than it
 | A folder, as in `require("/x/dir")` where `/x/dir/index.json` is there | `ERR_FEATURE_REMOVED` and a line on stderr that names `--keep=build:resolver`. For an `index.js` it takes `--keep=build:transpiler` too |
 | There is no such file | `MODULE_NOT_FOUND` or `ERR_MODULE_NOT_FOUND`, and no line, as with the stock Bun |
 
-JSONC with more behind its value, such as a second `}`, is a syntax error here. The stock Bun takes the value and leaves the rest out.
-
 An ending that Bun does not know follows the programs that the stock Bun compiles, which run such a file as code. `bun app.ts` gives its path instead.
 
 A program takes the code in the last row for "go on without it". So a file that is there never has it.

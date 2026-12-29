@@ -136,17 +136,21 @@ fn load(
                 Ok(text) => text,
                 Err(error) => return Some(error),
             };
-            let mut json = text.clone();
-            if loader == Loader::Json || blank_comments(&mut json) {
+            let mut json = text;
+            if loader == Loader::Jsonc
+                && let Some(value) = parse(global, loader, path, &json)
+            {
+                value.map(|value| of_value(value, Tag::ExportsObject))
+            } else if loader == Loader::Json || (blank_comments(&mut json) && core::str::from_utf8(&json).is_ok()) {
                 return Some(ErrorableResolvedSource::ok(ResolvedSource {
                     source_code: bun_core::String::clone_utf8(&json),
                     source_url: specifier.clone(),
                     tag: Tag::JsonForObjectLoader,
                     ..Default::default()
                 }));
+            } else {
+                return None;
             }
-            parse(global, loader, path, &text)?
-                .map(|value| of_value(value, Tag::ExportsObject))
         }
         Loader::Toml | Loader::Yaml | Loader::Json5 | Loader::Xml => {
             let text = match read_text(global, path)? {
@@ -230,6 +234,13 @@ fn parse_text(global: &JSGlobalObject, loader: Loader, path: &[u8], text: &[u8])
         }
     };
     let Some(root) = parsed else {
+        if !log.has_errors() {
+            log.add_error_fmt(
+                None,
+                bun_ast::Loc::EMPTY,
+                format_args!("ParseError while building {}", bstr::BStr::new(path)),
+            );
+        }
         let error = log.to_js(global, format_args!("{} cannot be read", bstr::BStr::new(path)))?;
         return Err(global.throw_value(error));
     };
@@ -306,7 +317,7 @@ fn loader_of_name(name: &[u8]) -> Option<Loader> {
     }
 }
 
-/// Puts blanks in the place of the comments of JSONC and of the commas behind a last member, so that what is left is JSON.
+/// For a program whose parsers were left out. Puts blanks in the place of the comments of JSONC and of the commas behind a last member, so that what is left is JSON.
 /// False if there is more that only the parser of JSONC takes: text in single quotes, or no value at all. A comment that does
 /// not end stays, so that the engine says where the error in the file is.
 fn blank_comments(text: &mut [u8]) -> bool {
