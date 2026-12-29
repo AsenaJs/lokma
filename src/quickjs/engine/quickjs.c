@@ -10685,7 +10685,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
     const char *str1;
     JSObject *p;
     JSFunctionBytecode *b;
-    bool backtrace_barrier, has_prepare, has_filter_func;
+    bool backtrace_barrier, has_prepare, has_filter_func, is_lost = false;
     bool is_async, in_async;
     JSRuntime *rt;
     JSCallSiteData csd[64];
@@ -10865,25 +10865,25 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
             stack = stack2;
         JS_FreeValue(ctx, prepare);
     } else {
-        if (dbuf_error(&dbuf))
-            stack = JS_NULL;
-        else
-            stack = JS_NewStringLen(ctx, (char *)dbuf.buf, dbuf.size);
+        stack = dbuf_error(&dbuf) ? JS_EXCEPTION : JS_NewStringLen(ctx, (char *)dbuf.buf, dbuf.size);
         dbuf_free(&dbuf);
+        is_lost = JS_IsException(stack);
+        if (is_lost)
+            stack = JS_NULL;
     }
 
-    if (JS_IsUndefined(ctx->error_back_trace))
+    if (JS_IsUndefined(ctx->error_back_trace) && !is_lost)
         ctx->error_back_trace = js_dup(stack);
-    if (has_filter_func) {
+    if (has_filter_func && !is_lost) {
         // Error.captureStackTrace(): own property, target need not be an Error
         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,
                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
-    } else if (can_store_error_stack(error_obj)) {
+    } else if (!has_filter_func && can_store_error_stack(error_obj)) {
         /* genuine Error instance: store as the [[ErrorData]] stack value */
         p = JS_VALUE_GET_OBJ(error_obj);
         JS_FreeValue(ctx, p->u.object_data);
         p->u.object_data = stack;
-    } else if (can_add_backtrace(error_obj)) {
+    } else if (!is_lost && can_add_backtrace(error_obj)) {
         /* DOMException and the like keep an own "stack" data property */
         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,
                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
@@ -65172,14 +65172,14 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
         res = JS_Call(ctx, handler, JS_UNDEFINED, 1, &arg);
     }
     is_reject = JS_IsException(res);
+    func = argv[is_reject];
     if (is_reject) {
-        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)))
+        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)) || (!JS_IsObject(func) && !JS_IsUndefined(handler)))
             return JS_EXCEPTION;
         res = JS_GetException(ctx);
     }
     if (JS_IsUninitialized(res))
         return JS_UNDEFINED;
-    func = argv[is_reject];
     /* as an extension, we support undefined as value to avoid
        creating a dummy promise in the 'await' implementation of async
        functions */

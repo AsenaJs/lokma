@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index c0743a9..0da4928 100644
+index c0743a9..58d7a62 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -10592,11 +10592,57 @@ static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
@@ -63,6 +63,15 @@ index c0743a9..0da4928 100644
  {
      JSStackFrame *sf_async;
      JSWalk walk, next;
+@@ -10606,7 +10652,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     const char *str1;
+     JSObject *p;
+     JSFunctionBytecode *b;
+-    bool backtrace_barrier, has_prepare, has_filter_func;
++    bool backtrace_barrier, has_prepare, has_filter_func, is_lost = false;
+     bool is_async, in_async;
+     JSRuntime *rt;
+     JSCallSiteData csd[64];
 @@ -10640,10 +10686,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
      else
          stack_trace_limit = fabs(d);
@@ -83,15 +92,42 @@ index c0743a9..0da4928 100644
          if (stack_trace_limit == 0)
              goto done;
          if (filename)
-@@ -10791,7 +10831,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+@@ -10791,33 +10831,33 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
          else
              stack = stack2;
          JS_FreeValue(ctx, prepare);
 -        js_throw_from(ctx, saved_exception, saved_context);
      } else {
-         if (dbuf_error(&dbuf))
-             stack = JS_NULL;
-@@ -10818,6 +10857,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+-        if (dbuf_error(&dbuf))
+-            stack = JS_NULL;
+-        else
+-            stack = JS_NewStringLen(ctx, (char *)dbuf.buf, dbuf.size);
++        stack = dbuf_error(&dbuf) ? JS_EXCEPTION : JS_NewStringLen(ctx, (char *)dbuf.buf, dbuf.size);
+         dbuf_free(&dbuf);
++        is_lost = JS_IsException(stack);
++        if (is_lost)
++            stack = JS_NULL;
+     }
+ 
+-    if (JS_IsUndefined(ctx->error_back_trace))
++    if (JS_IsUndefined(ctx->error_back_trace) && !is_lost)
+         ctx->error_back_trace = js_dup(stack);
+-    if (has_filter_func) {
++    if (has_filter_func && !is_lost) {
+         // Error.captureStackTrace(): own property, target need not be an Error
+         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,
+                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+-    } else if (can_store_error_stack(error_obj)) {
++    } else if (!has_filter_func && can_store_error_stack(error_obj)) {
+         /* genuine Error instance: store as the [[ErrorData]] stack value */
+         p = JS_VALUE_GET_OBJ(error_obj);
+         JS_FreeValue(ctx, p->u.object_data);
+         p->u.object_data = stack;
+-    } else if (can_add_backtrace(error_obj)) {
++    } else if (!is_lost && can_add_backtrace(error_obj)) {
+         /* DOMException and the like keep an own "stack" data property */
+         JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, stack,
+                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
      } else {
          JS_FreeValue(ctx, stack);
      }

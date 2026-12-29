@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index cffb937..bbfdf2f 100644
+index f5b4a54..2dcae36 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -3649,6 +3649,8 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
@@ -372,6 +372,23 @@ index cffb937..bbfdf2f 100644
          JS_FreeValue(ctx, resolve_fn);
          JS_FreeValue(ctx, reject_fn);
          JS_FreeValue(ctx, ret_promise);
+@@ -65108,14 +65159,14 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
+         res = JS_Call(ctx, handler, JS_UNDEFINED, 1, &arg);
+     }
+     is_reject = JS_IsException(res);
++    func = argv[is_reject];
+     if (is_reject) {
+-        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)))
++        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)) || (!JS_IsObject(func) && !JS_IsUndefined(handler)))
+             return JS_EXCEPTION;
+         res = JS_GetException(ctx);
+     }
+     if (JS_IsUninitialized(res))
+         return JS_UNDEFINED;
+-    func = argv[is_reject];
+     /* as an extension, we support undefined as value to avoid
+        creating a dummy promise in the 'await' implementation of async
+        functions */
 @@ -65370,8 +65421,12 @@ static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
          }
          return JS_UNDEFINED;

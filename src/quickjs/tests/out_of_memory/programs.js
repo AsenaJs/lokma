@@ -43,6 +43,11 @@
       return o.method() + "|" + typeof limited.stack;
     } finally { Error.prepareStackTrace = before; }
   },
+  "captured-stack": () => {
+    const target = {};
+    try { Error.captureStackTrace(target); } catch (e) { if ("stack" in target) return "a stack that is none: " + String(target.stack); throw e; }
+    return typeof target.stack;
+  },
   "async-dispose": async () => {
     const log = [];
     { await using a = { async [Symbol.asyncDispose]() { log.push("a"); await null; log.push("a2"); } }; log.push("in"); }
@@ -545,7 +550,7 @@
   },
   "modules": async () => {
     const out = [], turn = globalThis.turn = (globalThis.turn ?? 0) + 1;
-    for (const name of ["one", "two", "one"]) {
+    for (const name of ["one", "top", "two", "one"]) {
       const m = await import(name + turn);
       const before = m.value, after = m.up();
       out.push(m.name.slice(0, 3), after - before, m.other === m.value, new m.default().x, Object.keys(m).join());

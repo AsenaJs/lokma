@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 0da4928..00cbd69 100644
+index 58d7a62..fc98cb0 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -5035,6 +5035,15 @@ static void __JS_FreeAtom(JSRuntime *rt, uint32_t i)

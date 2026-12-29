@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 00cbd69..cffb937 100644
+index fc98cb0..f5b4a54 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -3970,8 +3970,24 @@ void JS_FreeRuntime(JSRuntime *rt)

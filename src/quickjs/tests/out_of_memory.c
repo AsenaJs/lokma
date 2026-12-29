@@ -1,5 +1,6 @@
 #include "harness.h"
 
+#include <errno.h>
 #include <execinfo.h>
 #include <limits.h>
 #include <signal.h>
@@ -161,7 +162,9 @@ static const JSMallocFunctions test_functions = { test_calloc, test_malloc, test
 static JSModuleDef *load_module(JSContext *c, const char *name, void *opaque)
 {
     char source[600];
-    if (!strncmp(name, "two", 3))
+    if (!strncmp(name, "top", 3))
+        snprintf(source, sizeof(source), "import * as below from 'two%s'; import Other from 'two%s'; export const name = '%s'; export let value = 7; export function up() { return below.up() ? ++value : 0 } export { value as other }; export default class { x = new Other().x }", name + 3, name + 3, name);
+    else if (!strncmp(name, "two", 3))
         snprintf(source, sizeof(source), "import { up as next, name as under } from 'under%s'; export * from 'last%s'; import * as all from 'last%s'; export const name = '%s'; export let value = 7; export function up() { return next() ? ++value : 0 } export { value as other }; const later = await Promise.resolve(3); export default class { x = under === 'under%s' && all.up ? later : 0 }", name + 3, name + 3, name + 3, name, name + 3);
     else
         snprintf(source, sizeof(source), "import { value as again } from '%s'; export const name = import.meta ? '%s' : ''; export let value = 7; export function up() { return ++value + (again ? 0 : 1) } export { value as other }; export default class Made { #x = 3; get x() { return this.#x } }", name, name);
@@ -537,7 +540,8 @@ static void work(int index, int task, int number)
     do {
         atomic_store(&shared->workers[index].task, task);
         bool birth = task % WAYS == BIRTH_ONE || task % WAYS == BIRTH_REST;
-        if (!tries_all && !birth) {
+        bool alone = !strcmp(listed[task / WAYS].name, "modules-kept");
+        if (!tries_all && !birth && !alone) {
             start_clock();
             try_places(task, number);
             number = 0;
@@ -566,6 +570,10 @@ static void start(pid_t *workers, int index, int task, int number)
 {
     fflush(stdout);
     workers[index] = fork();
+    if (workers[index] < 0) {
+        printf("FAIL a process cannot be started: %s\n", strerror(errno));
+        exit(1);
+    }
     if (workers[index] == 0) {
         if (!getenv("LOKMA_OOM_LOUD")) {
             int nowhere = open("/dev/null", O_WRONLY);
@@ -587,8 +595,12 @@ static void run_all(int count)
     while (running > 0) {
         int status;
         pid_t done = wait(&status);
-        if (done < 0)
-            break;
+        if (done < 0 && errno == EINTR)
+            continue;
+        if (done < 0) {
+            printf("FAIL the processes are lost: %s\n", strerror(errno));
+            exit(1);
+        }
         int index = 0;
         while (index < count && workers[index] != done)
             index++;
@@ -677,18 +689,32 @@ int main(void)
         seconds = atoi(getenv("LOKMA_OOM_SECONDS"));
     if (only) {
         char name[100], way[20];
-        int number = 0;
-        sscanf(only, "%99[^:]:%19[^:]:%d", name, way, &number);
+        int number = 0, found = 0;
+        if (sscanf(only, "%99[^:]:%19[^:]:%d", name, way, &number) != 3 || number < 0) {
+            printf("FAIL LOKMA_OOM_ONLY is <program>:<way>:<number>\n");
+            return 1;
+        }
         shows_stack = true;
         for (int i = 0; i < program_count; i++)
             for (int k = 0; k < WAYS; k++)
-                if (!strcmp(listed[i].name, name) && !strcmp(way_names[k], way))
+                if (!strcmp(listed[i].name, name) && !strcmp(way_names[k], way)) {
+                    found++;
                     printf("reached: %d\n", try_case(i, k, number));
+                }
+        if (!found) {
+            printf("FAIL there is no %s\n", only);
+            return 1;
+        }
     } else {
         for (int i = 0; named && i < program_count; i++)
             if (!strcmp(listed[i].name, named))
                 only_program = i;
-        run_all(getenv("LOKMA_OOM_WORKERS") ? atoi(getenv("LOKMA_OOM_WORKERS")) : 8);
+        if (named && only_program < 0) {
+            printf("FAIL there is no program %s\n", named);
+            return 1;
+        }
+        int workers = getenv("LOKMA_OOM_WORKERS") ? atoi(getenv("LOKMA_OOM_WORKERS")) : 8;
+        run_all(max_int(1, min_int(workers, MAX_WORKERS)));
     }
     if (getenv("LOKMA_OOM_REACH"))
         for (int i = 0; i < program_count * WAYS; i++)
@@ -698,7 +724,7 @@ int main(void)
     FILE *file = stacks ? fopen(stacks, "w") : NULL;
     for (int i = 0; i < count; i++) {
         Finding *f = &shared->findings[i];
-        if (!strcmp(listed[f->program].name, "planted")) {
+        if (!strcmp(listed[f->program].name, "planted") && !strcmp(f->text, "WRONG 2 in place of 1")) {
             planted++;
             continue;
         }
