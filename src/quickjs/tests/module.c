@@ -2554,6 +2554,13 @@ static void a_deleted_module_that_somebody_needs_stays(void)
     load_and_run("/app/defers.js", "log.push(ns.read())");
     CHECK(holds("log.at(-1) === '8,/app/deferred.js'"));
 
+    file("/app/meta.js", ESM, "export const first = import.meta.require; first.mark = 1; export const now = () => import.meta.require");
+    load_and_run("/app/meta.js", "globalThis.meta = ns; drop('/app/meta.js')");
+    file("/app/above.js", ESM, "Object.setPrototypeOf(import.meta, { x: 42 }); export const above = () => import.meta.x");
+    load_and_run("/app/above.js", "globalThis.above = ns.above; drop('/app/above.js')");
+    collect();
+    CHECK(holds("meta.now() === meta.first && meta.now().mark === 1 && above() === 42"));
+
     int late = delivery_count;
     file_async("/app/late.js", ESM, "export const late = 1");
     load("/app/late.js");
@@ -2583,7 +2590,7 @@ static void a_deleted_module_that_somebody_needs_stays(void)
     jobs();
     CHECK(holds("log.join() === 'second,fourth' && failures.join() === 'secondsecond,thirdsecond'"));
 
-    js("drop(...Object.keys(require.cache)); ns = outer = asks = parent = lazy = got = second = late = drop = failures = tick = undefined; delete globalThis.require");
+    js("drop(...Object.keys(require.cache)); ns = outer = asks = parent = lazy = got = second = meta = above = late = drop = failures = tick = undefined; delete globalThis.require");
     collect();
     jobs();
 }

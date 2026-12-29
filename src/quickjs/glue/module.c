@@ -6222,6 +6222,9 @@ static bool module_fill_old_namespaces(JSContext *ctx, ModuleState *state)
     return true;
 }
 
+static LkInstance *module_meta_instance(JSContext *ctx, JSValueConst value);
+
+/// An `import.meta` that a script could tell from a new one.
 static bool module_keep_old_metas(JSContext *ctx, ModuleState *state)
 {
     struct list_head *el;
@@ -6230,7 +6233,9 @@ static bool module_keep_old_metas(JSContext *ctx, ModuleState *state)
         if (!entry->goes || !entry->definition || !JS_IsObject(entry->definition->meta_obj))
             continue;
         const JSObject *meta = JS_VALUE_GET_OBJ(entry->definition->meta_obj);
-        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || !meta->extensible;
+        const LkInstance *instance = module_meta_instance(ctx, entry->definition->meta_obj);
+        bool is_known = JS_REF_COUNT(meta) > 1 || meta->first_weak_ref || meta->shape->prop_count || meta->shape->proto || !meta->extensible
+            || (instance && JS_IsObject(instance->slots[MODULE_META_REQUIRE]));
         if (is_known && !module_add_old_meta(ctx, state, entry->definition->module_name, entry->definition->meta_obj))
             return false;
     }
@@ -6306,16 +6311,19 @@ static JSValue module_sweep_job(JSContext *ctx, int argc, JSValueConst *argv)
 }
 
 /// The program has deleted a module from the registry. It is freed in a job, when the script that did it has let go of it too. A script that
-/// does not come back to the event loop gets a sweep now and then, seldom enough that it costs next to nothing for each module.
+/// does not come back to the event loop gets a sweep now and then, seldom enough that it costs next to nothing for each module. Without memory
+/// for the job the next deletion does it.
 static void module_note_deleted(JSContext *ctx, ModuleState *state)
 {
     if (module_brings_back(state))
         return;
     if (++state->deleted > state->entry_count / 8)
         module_sweep_deleted(ctx, state);
-    if (!state->will_sweep && JS_EnqueueJob(ctx, module_sweep_job, 0, NULL) < 0)
-        abort();
-    state->will_sweep = true;
+    if (state->will_sweep)
+        return;
+    state->will_sweep = JS_EnqueueJob(ctx, module_sweep_job, 0, NULL) >= 0;
+    if (!state->will_sweep)
+        JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
 static bool module_evict_atom(JSContext *ctx, ModuleState *state, JSAtom key)
