@@ -109,12 +109,14 @@ describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the r
       "four.json5": `{a:4}`,
       "code.js": `exports.a = 5`,
     };
-    for (const flags of [[], ["--no-cut"]]) {
+    for (const flags of [[], ["--only-named-modules"], ["--no-cut", "--only-named-modules"]]) {
       const { stdout, stderr } = await buildFilesAndRun(files, ...flags);
       expect(stdout).toBe("1,2,3,4,ERR_FEATURE_REMOVED,MODULE_NOT_FOUND,MODULE_NOT_FOUND\n");
       expect(stderr).toContain("code.js': it isn't in this executable");
       expect(stderr).not.toContain("none");
     }
+    const { stdout, stderr } = await buildFilesAndRun(files, "--no-cut");
+    expect({ stdout, stderr }).toEqual({ stdout: "1,2,3,4,5,MODULE_NOT_FOUND,MODULE_NOT_FOUND\n", stderr: "" });
   });
 
   test("a name that is only looked for keeps no module", async () => {
