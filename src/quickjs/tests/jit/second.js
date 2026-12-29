@@ -252,4 +252,61 @@ const warm = 30;
   check("a setter that a prototype got", set + ":" + Object.keys(late).join() + ":" + late.second, "2:second:7");
 }
 
+/** A copy into an empty object that nobody holds is born whole, and `Object.assign` answers without a frame. Order, getters, setters of a prototype, names that are numbers, symbols, objects that somebody holds, large and changing layouts, and what a script sees of the stack. */
+{
+  const show = o => Reflect.ownKeys(o).map(k => String(k) + "=" + (typeof o[k] === "object" && o[k] ? "{}" : String(o[k]))).join();
+  const spread = (a, x) => ({ ...a, x }), first = a => ({ ...a }), two = (a, b) => ({ ...a, ...b }), assign = (a, b) => Object.assign({}, a, b), alone = a => Object.assign({}, a), named = (a, n) => Object.assign({}, a, { x: n, late: { n } });
+  const mark = Symbol("mark"), many = n => { const o = {}; for (let i = 0; i < n; i++) o["p" + i] = i; return o; };
+  let got = 0;
+  const sources = [
+    () => ({ a: 1, x: 2, c: "c" }), () => ({ a: 1, b: 2 }), () => ({}), () => many(8), () => many(9), () => many(40), () => ({ get a() { got++; return got; }, x: 1 }), () => ({ 2: "two", b: 1, 1: "one" }), () => ({ [mark]: 1, a: 2 }),
+    () => Object.create({ below: 1 }, { a: { value: 1, enumerable: true }, hidden: { value: 2 } }), () => [1, 2], () => "text", () => null, () => undefined, () => 5, () => new Proxy({ a: 1, x: 2 }, {}), () => { const o = { a: 1, b: 2, c: 3 }; delete o.b; return o; }, () => Object.freeze({ a: 1, x: 0 }), () => new (class { a = 1; b = 2; })(),
+  ];
+  const wanted = "a=1,x=9,c=c a=1,b=2,x=9 a=1,x=2,c=c,b=2 a=1,x=3,c=c,late={}";
+  for (let i = 0; i < 40 * warm; i++) {
+    const a = sources[0](), b = sources[1]();
+    const said = [spread(a, 9), spread(b, 9), two(a, b), named(a, 3)].map(show).join(" ");
+    if (said !== wanted) { check("copies of plain objects", said, wanted); break; }
+    check("the source stays", show(a) + show(b), "a=1,x=2,c=ca=1,b=2"); check("a copy is another object", first(a) !== a && alone(a) !== a, true);
+  }
+  const slow = { spread: (a, x) => { const o = {}; for (const k of Reflect.ownKeys(Object(a ?? {}))) if (Object.getOwnPropertyDescriptor(Object(a), k)?.enumerable) o[k] = a[k]; o.x = x; return o; } };
+  for (let turn = 0; turn < 3; turn++) for (const make of sources) for (const other of sources) {
+    const a = make(), b = other();
+    if (typeof a === "string" || typeof b === "string") { two(a, b); assign(a, b); continue; }
+    got = 0; const one = show(two(a, b)); got = 0; const next = show(assign(a, b)); check("spread and assign agree", one, next);
+    got = 0; const quick = show(spread(a, 7)); got = 0; check("a spread by hand", quick, show(slow.spread(a, 7)));
+  }
+  const held = {}, into = (o, a) => Object.assign(o, a), a = sources[0]();
+  for (let i = 0; i < 10 * warm; i++) check("an object that somebody holds", into(held, a) === held && held.a === 1, true);
+  const shared = (a, keep) => { const o = {}; keep.o = o; return Object.assign(o, a); }, keep = {};
+  for (let i = 0; i < 10 * warm; i++) check("an object that a property holds", shared(a, keep) === keep.o && keep.o.c === "c", true);
+  const inside = a => { let o = {}; const read = () => o; Object.assign(o, a); return read(); };
+  for (let i = 0; i < 10 * warm; i++) check("an object that a function has captured", show(inside(a)), "a=1,x=2,c=c");
+  let stack = "";
+  const looks = { get x() { stack = new Error("here").stack; return 1; } };
+  named(a, 1); assign(a, looks);
+  check("a getter sees who calls it", /assign/.test(stack), true);
+  let set = 0;
+  Object.defineProperty(Object.prototype, "late", { set(v) { set++; }, configurable: true });
+  const o = named(a, 4), s = spread({ late: 1 }, 2);
+  delete Object.prototype.late;
+  check("a setter of the prototype", set + ":" + show(o) + ":" + show(s), "1:a=1,x=4,c=c:late=1,x=2");
+}
+
+/** A function whose answers are remembered for a while and then no more, because it is asked about ever new things. It is judged again and gets code of its own, and a place that has asked for its answers goes over to it. */
+{
+  class Seen { constructor(n) { this.n = n; } }
+  const asksAgain = (value, type) => { if (!value || typeof value !== "object") return false; if (value instanceof type) return true; let at = Object.getPrototypeOf(value); for (let i = 0; at && i < 3; i++) { if (at === type.prototype) return true; at = Object.getPrototypeOf(at); } return "mark" in type; };
+  const place = (value, type) => asksAgain(value, type) ? 1 : 0;
+  let yes = 0, asked = 0;
+  for (let i = 0; i < 3000; i++) { yes += place(i % 3 ? new Seen(i) : { i }, Seen); asked += i % 3 ? 1 : 0; }
+  check("answers that are remembered", yes, asked);
+  yes = asked = 0;
+  for (let i = 0; i < 3000; i++) { class New { } if (i % 2) New.mark = i; yes += place(i % 5 ? new New() : [i], New); asked += i % 5 || i % 2 ? 1 : 0; }
+  check("ever new classes", yes, asked);
+  yes = asked = 0;
+  for (let i = 0; i < 6000; i++) { yes += place(i % 3 ? new Seen(i) : { i }, Seen); asked += i % 3 ? 1 : 0; }
+  check("the same questions, behind it", yes, asked);
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");

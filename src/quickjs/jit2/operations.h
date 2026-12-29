@@ -1619,6 +1619,7 @@ static B2V j2_call_looking(J2 *j, bool is_method, B2V function, B2V *second)
     if (!before)
         return result;
     b2_begin(b, unknown);
+    b2_guard(b, B2_I64, B2_EQ, result, b2_constant(b, 0), j2_exit(j));
     j2_place_arguments(j, first, 2, 2);
     B2V called_tag, called = j2_call_in_c(j, is_method, &called_tag);
     sets[0] = j2_set_later(j, called);

@@ -260,6 +260,7 @@ static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
 static void j2_forget_names(JSRuntime *rt);
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static void j2_judge(T2Code *code);
+static void j2_looks_no_more(T2Code *code);
 #ifdef J2_TALLY
 static const char *j2_say_frames(const JSStackFrame *sf);
 #endif

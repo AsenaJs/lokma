@@ -670,7 +670,8 @@ static B2_CALLED no_inline JSValue j2_object_of(JSContext *ctx, JSShape *shape, 
 static B2_CALLED no_inline JSValue j2_new_object(JSContext *ctx) { return JS_NewObject(ctx); }
 static B2_CALLED no_inline JSValue j2_list_of(JSContext *ctx, const JSValue *values, int count) { return js_new_array_of_values(ctx, count, values); }
 
-/// What is remembered of the answer of a function with two arguments that only looks, or a value without a tag that a script knows. The arguments stay with the
+/// What is remembered of the answer of a function with two arguments that only looks, or a value without a tag that a script knows. Its payload is 1 if the
+/// function does not only look any more and has code of its own: then the place is better off with a direct call. The arguments stay with the
 /// caller and need no counts: nothing is let go of, made or run here.
 static B2_CALLED no_inline JSValue j2_front_answer(JSContext *ctx, JSObject *f, uint64_t first, int64_t first_tag, uint64_t second, int64_t second_tag)
 {
@@ -679,8 +680,10 @@ static B2_CALLED no_inline JSValue j2_front_answer(JSContext *ctx, JSObject *f, 
     const T2Fast *e = NULL;
     T2Code *code;
 
-    if (unlikely(f->class_id != JS_CLASS_BYTECODE_FUNCTION || !(code = f->u.func.function_bytecode->t2) || !code->only_looks || !looks))
+    if (unlikely(f->class_id != JS_CLASS_BYTECODE_FUNCTION || !(code = f->u.func.function_bytecode->t2) || !looks))
         return JS_MKVAL(JS_TAG_UNINITIALIZED, 0);
+    if (unlikely(!code->only_looks))
+        return JS_MKVAL(JS_TAG_UNINITIALIZED, code->j2 != NULL);
     if (likely(first_tag == JS_TAG_OBJECT && second_tag == JS_TAG_OBJECT))
         e = t2_ask_front_of_two(ctx->rt, looks, f, JS_VALUE_GET_OBJ(argv[0]), JS_VALUE_GET_OBJ(argv[1]));
     if (!e && !(e = t2_ask_front(ctx->rt, f, code, 2, argv)))
@@ -901,6 +904,7 @@ static B2_CALLED no_inline void j2_mark_new(JSStackFrame *sf, uint64_t argc, con
 static B2_CALLED no_inline JSValue j2_overflow(JSContext *ctx) { return JS_ThrowStackOverflow(ctx); }
 static B2_CALLED no_inline int j2_poll(JSContext *ctx) { return js_counter_is_out(ctx); }
 
+static void j2_judge_again(T2Code *code, uint32_t runs);
 /// Code has left too often. It is thrown away, and after some more runs with notes the listing is compiled anew.
 static no_inline void j2_think_again(JSRuntime *rt, J2Code *code)
 {
@@ -909,9 +913,7 @@ static no_inline void j2_think_again(JSRuntime *rt, J2Code *code)
     j2_retire(rt, code);
     if (is_round)
         return;
-    base->waits_for_second = true;
-    base->runs_left = J2_RUNS_AGAIN;
-    t2_run_from(j2_function_of(base), base, base->base);
+    j2_judge_again(base, J2_RUNS_AGAIN);
 }
 
 
@@ -1145,11 +1147,32 @@ static bool j2_may_compile(const T2Code *code)
         && b->arg_count + b->var_count + b->stack_size + b->var_ref_count + T2_ROOM + 1 <= J2_MOST_VALUES;
 }
 
+/// What a listing was judged by has changed: it is judged again after so many more runs with notes. Whoever is in it goes on in it.
+static void j2_judge_again(T2Code *code, uint32_t runs)
+{
+    code->waits_for_second = true;
+    code->runs_left = runs;
+    t2_run_from(j2_function_of(code), code, code->base);
+}
+
+/// A function does not only look any more, so nobody remembers its answers. If it was refused for that it gets another judgement.
+static void j2_looks_no_more(T2Code *code)
+{
+    if (!j2_is_on || code->b->t2 != code || code->j2 || code->runs_left || code->waits_for_second)
+        return;
+    if (unlikely(j2_log)) {
+        char name[128];
+        fprintf(j2_log, "again\t%s\t%d\n", JS_AtomGetStrRT(code->b->realm->rt, name, sizeof(name), code->b->func_name), code->b->line_num);
+    }
+    j2_judge_again(code, j2_runs_before);
+}
+
 /// A listing has run often enough with notes.
 static void j2_judge(T2Code *code)
 {
     JSRuntime *rt = code->b->realm->rt;
     J2Past *past;
+    enum { RUNS_WITHOUT_ROOM = 1 << 16 };
 
     if (!j2_may_compile(code) || code->only_looks || code->j2 || !j2_runtime(rt) || !(past = j2_past(rt, code)) || past->is_given_up) {
         if (unlikely(j2_log && j2_is_on)) {
@@ -1159,7 +1182,11 @@ static void j2_judge(T2Code *code)
         return;
     }
     j2_bury(rt);
-    if (rt->j2->bytes >= J2_ROOM || ++past->tries > J2_MOST_TRIES || !(code->j2 = j2_compile(code, NULL))) {
+    if (rt->j2->bytes >= J2_ROOM) {
+        j2_judge_again(code, RUNS_WITHOUT_ROOM);
+        return;
+    }
+    if (++past->tries > J2_MOST_TRIES || !(code->j2 = j2_compile(code, NULL))) {
         past->is_given_up = true;
         return;
     }
