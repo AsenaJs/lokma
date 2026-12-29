@@ -6,7 +6,7 @@
 //! | `LOKMA_CUT` | The runtime of the program |
 //! |---|---|
 //! | `mark` | what the program can reach, as without the variable, but a build that cannot cut ends |
-//! | `tell` | the same, and with `LOKMA_CUT_TOLD` it writes each error about a missing part to that file, also one that nobody shows |
+//! | `tell` | the same, and with `LOKMA_CUT_TOLD` it writes each error about a missing part to that file, also one that nobody shows. `bun:internal-for-testing` is a missing part there and does not end the build: the helpers of Node's tests name it |
 //! | `linked` | every section in the order of the linker |
 //! | a number | every section, mixed by the number |
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
@@ -207,7 +207,8 @@ fn make_runtime(
                 }
                 Err(reason) => return Err(format!("the program can use everything: {reason}")),
             };
-            if let Some(name) = &needs.of_command_line {
+            let is_missing_on_purpose = |name: &&String| setting == b"tell" && **name == "bun:internal-for-testing";
+            if let Some(name) = needs.of_command_line.as_ref().filter(|name| !is_missing_on_purpose(name)) {
                 if variable.is_none() {
                     bun_core::note!(
                         "the program uses {}, which needs the command line of Bun, so the executable is only trimmed",
