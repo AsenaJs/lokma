@@ -334,7 +334,7 @@ static T2_SMALL int t2_look_at_truth(T2Looked s)
     case JS_TAG_STRING_ROPE: return JS_VALUE_GET_STRING_ROPE(s.v)->len != 0;
     case JS_TAG_BIG_INT: {
         const JSBigInt *p = JS_VALUE_GET_PTR(s.v);
-        for (int i = 0; i < p->len; i++)
+        for (int i = p->len - 1; i >= 0; i--)
             if (p->tab[i])
                 return 1;
         return 0;
@@ -776,14 +776,16 @@ static bool t2_is_same_key(const T2Key *a, const T2Key *b, int count)
 /// The key of all values of one kind that count as true, or of all that do not.
 static T2Key t2_key_of_kind(int32_t tag, bool truth) { return (T2Key){ (uint8_t)tag << 1 | truth, JS_TAG_EXCEPTION }; }
 
-/// The key of an argument that is no object.
+/// The key of an argument that is no object. The halves of a double change places: 1.5 and 2.5 differ only in its upper bits, and a slot is found by the
+/// lower ones.
 static no_inline T2_SMALL bool t2_key_of_value(int modes, JSValueConst v, T2Key *key)
 {
     int32_t tag = T2_TAG(v);
+    uint64_t bits = *(const uint64_t *)&v.u;
     int truth = t2_look_at_truth((T2Looked){ v, -1 });
 
     if (modes & T2_BY_VALUE && !t2_is_long(v))
-        *key = (T2Key){ (unsigned)tag <= JS_TAG_UNDEFINED ? (uint32_t)T2_INT(v) : *(const uint64_t *)&v.u, tag };
+        *key = (T2Key){ (unsigned)tag <= JS_TAG_UNDEFINED ? (uint32_t)bits : tag == JS_TAG_FLOAT64 ? bits << 32 | bits >> 32 : bits, tag };
     else
         *key = t2_key_of_kind(tag, truth);
     return truth >= 0;
