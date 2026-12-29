@@ -4,7 +4,7 @@ Small executables from JavaScript and TypeScript, with Bun's APIs.
 
 Lokma is the source tree of [Bun](https://bun.com) with another JavaScript engine: [quickjs-ng](https://github.com/quickjs-ng/quickjs) in place of JavaScriptCore. The engine is small, so programs are small and need little memory. It is also slower. That is the trade, and this page says how large it is.
 
-**Lokma 0.1.2 is experimental and is not ready for production.** Version 0.1.0 is the first one published on npm. Lokma is an independent project, not made or supported by the makers of Bun.
+**Lokma 0.1.3 is experimental and is not ready for production.** Version 0.1.0 is the first one published on npm. Lokma is an independent project, not made or supported by the makers of Bun.
 
 ## Lokma or Bun?
 
@@ -70,7 +70,7 @@ $ lokma server.ts
 }
 ```
 
-`lokma test`, `lokma install`, `lokma run`, `lokma x` (in place of `bunx`), `lokma build`, `bun:sqlite` and the rest are there too. Of the cases in Bun's own test suite that pass with Bun on our Linux machine, 98.08 % pass with Lokma.
+`lokma test`, `lokma install`, `lokma run`, `lokma x` (in place of `bunx`), `lokma build`, `bun:sqlite` and the rest are there too. Of the cases in Bun's own test suite that pass with Bun on our Linux machine, 99.46 % pass with Lokma.
 
 ## How small
 
