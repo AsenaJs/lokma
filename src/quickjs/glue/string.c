@@ -361,7 +361,7 @@ static JSValue string_part_of_kept_text(JSContext *ctx, const LkStringImpl *impl
 {
     LkRuntime *runtime = lk_runtime(ctx);
     const LkStringImpl *whole = runtime->text_impl;
-    if (!whole || string_ownership(impl) != LK_IMPL_SUBSTRING || ((const StringImplOwner *)impl)->owner.base != whole)
+    if (!whole || runtime->text->kind == JS_STRING_KIND_SLICE || string_ownership(impl) != LK_IMPL_SUBSTRING || ((const StringImplOwner *)impl)->owner.base != whole)
         return JS_UNINITIALIZED;
     bool is_wide = !(string_flags(whole) & LK_IMPL_8_BIT);
     if (is_wide != runtime->text->is_wide_char)
