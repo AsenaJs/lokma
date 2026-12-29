@@ -327,7 +327,7 @@ static void the_files_of_an_executable_report_the_columns_of_compiled_text(void)
 
     for (size_t source = 0; source < 2; source++) {
         for (size_t file = 0; file < 2; file++) {
-            JSValue stack = JS_Eval(ctx, sources[source], strlen(sources[source]), files[file], JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(files[file]));
+            JSValue stack = JS_Eval(ctx, sources[source], strlen(sources[source]), files[file], JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file(files[file], sources[source], strlen(sources[source])));
             give("compiled", lk_own(ctx, stack));
             IS("/app\\.js:(\\d+:\\d+)/.exec(compiled)[1]", places[source][file]);
         }
@@ -349,6 +349,19 @@ static void every_line_terminator_counts_a_line(void)
     IS("lines(s => \"'a\" + (s.charCodeAt(0) > 99 ? s : '') + \"';\\nnew Error()\")", "2,2,2,3,3");
     IS("['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+:\\d+)/.exec((0, eval)('new Error/*' + s + '*/()').stack)[1]).join()", "1:10,1:10,1:10,1:10,1:10");
     IS("['\\n', '\\r', '\\r\\n', '\\u2028', '\\u2029'].map(s => /<input>:(\\d+:\\d+)/.exec((0, eval)('1;' + s + 'new Error/*' + s + '*/()').stack)[1]).join()", "2:10,2:10,2:10,2:10,2:10");
+}
+
+static void a_file_that_begins_with_the_pragma_of_a_bundle_reports_the_columns_of_compiled_text(void)
+{
+    static const char *const sources[] = { "// @bun\nnew Error('x').stack", "#!/usr/bin/env bun\n// @bun @bytecode\nnew Error('x').stack",
+        "// a\n// @bun\nnew Error('x').stack" };
+    static const char *const places[] = { "2:10", "3:10", "3:5" };
+
+    for (size_t i = 0; i < 3; i++) {
+        JSValue stack = JS_Eval(ctx, sources[i], strlen(sources[i]), "/srv/app.js", JS_EVAL_TYPE_GLOBAL | lk_eval_flags_of_file("/srv/app.js", sources[i], strlen(sources[i])));
+        give("bundled", lk_own(ctx, stack));
+        IS("/app\\.js:(\\d+:\\d+)/.exec(bundled)[1]", places[i]);
+    }
 }
 
 static void frames_are_named_as_in_node(void)
@@ -1965,6 +1978,7 @@ RUN_TESTS(
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "a call is where its name is", a_call_is_where_its_callee_ends },
     { "every line terminator counts a line", every_line_terminator_counts_a_line },
+    { "a file that begins with the pragma of a bundle reports the columns of compiled text", a_file_that_begins_with_the_pragma_of_a_bundle_reports_the_columns_of_compiled_text },
     { "the files of an executable report the columns of compiled text", the_files_of_an_executable_report_the_columns_of_compiled_text },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },

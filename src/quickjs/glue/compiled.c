@@ -178,7 +178,7 @@ static uint8_t *compiled_make(const BunString *url, const BunString *source, uin
     uint8_t *bytes = NULL;
     if (name && compiled_measure(ctx, text, &measured)) {
         int type = kind == COMPILED_MODULE ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
-        JSValue compiled = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY | lk_eval_flags_of_file(name));
+        JSValue compiled = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY | lk_eval_flags_of_file(name, code, length));
         if (!JS_IsException(compiled))
             bytes = compiled_write(ctx, compiled, kind, measured, keeps_source, size);
         JS_FreeValue(ctx, compiled);
