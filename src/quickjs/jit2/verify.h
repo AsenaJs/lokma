@@ -90,6 +90,12 @@ static void b2_verify(B2 *b)
     B2Check check = { .b = b, .places = B2_SPILL + b->spills }, *c = &check;
     const size_t size = check.places * sizeof(uint32_t);
     uint32_t *begin = malloc(b->block_count * size), *held = malloc(size);
+    if (!begin || !held) {
+        free(begin);
+        free(held);
+        b->failed = true;
+        return;
+    }
     memset(begin, 0xff, b->block_count * size);
     if (b->begun_count)
         memset(begin + b->beguns[0] * check.places, 0, size);
