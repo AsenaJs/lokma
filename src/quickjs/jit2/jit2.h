@@ -7,9 +7,9 @@
 #include "x64.h"
 #include "run.h"
 #include "names.h"
-
-/// The translation of a listing is not here yet: each is refused, and its function stays with the first JIT.
-static J2Code *j2_compile(T2Code *code, const uint8_t *round) { return NULL; }
+#include "build.h"
+#include "operations.h"
+#include "compile.h"
 #else
 static void j2_forget_names(JSRuntime *rt) {}
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes) {}

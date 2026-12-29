@@ -1486,5 +1486,3 @@ static void j2_ref_element(J2 *j, bool asks_null, bool turned)
     b2_guard(b, B2_I64, B2_NE, kind, b2_constant(b, JS_TAG_UNINITIALIZED), j2_exit(j));
     const J2Val object = j2_anything(b2_load(b, B2_M64, at, 0), kind, J2_LENT);
     j2_element_of_all(j, &object, key);
-}
-
