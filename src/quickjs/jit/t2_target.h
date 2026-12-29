@@ -11,6 +11,8 @@
 #define T2_LARGE_CODE_SIZE ((size_t)96 << 20)
 #define T2_LARGE_DATA_SIZE ((size_t)24 << 20)
 #endif
+/// There is a second compiler here (jit2/): somebody has written x64.h for the processor and tried it on this system.
+#define J2_HAS_WRITER
 #elif defined(__linux__) && defined(__aarch64__)
 #include "t2_stencils_linux_arm64.h"
 #include "t2_code_arm64.h"
