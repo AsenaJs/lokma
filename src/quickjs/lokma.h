@@ -6,6 +6,7 @@
 
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef uint64_t LkValue;
 
@@ -348,6 +349,13 @@ static inline LkValue lk_peek_object(JSValueConst v)
 static inline JSValue lk_dup(LkValue v)
 {
     return JS_DupValueRT(NULL, lk_decode(v));
+}
+
+/// How a file is compiled: the flags that `JS_Eval` gets besides its type. The text of an executable reaches the engine as the
+/// bundler printed it, with no source map in between, so its positions are the ones the stock Bun shows for compiled text.
+static inline int lk_eval_flags_of_file(const char *name)
+{
+    return strncmp(name, "/$bunfs/", 8) ? 0 : JS_EVAL_FLAG_COLUMNS_AT_CALLEE_END;
 }
 
 static inline LkValue lk_bool(bool value)
