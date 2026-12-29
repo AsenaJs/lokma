@@ -1551,6 +1551,50 @@ static void j2_place_below_bind(J2 *j, int from)
         b2_store(&j->b, B2_M64, B2_FRAME, j2_slot_at(j, from - 1) + offsetof(JSValue, tag), b2_constant(&j->b, JS_TAG_UNDEFINED));
 }
 
+/// A call of a function that only looks, with two arguments. What is remembered of its answer needs no counts and no frame, so the place asks for that first. The
+/// usual call stands on a rare way. All that is borrowed from the heap has its count already, and nobody outside borrows from what goes with the call.
+static B2V j2_call_looking(J2 *j, bool is_method, B2V function, B2V *second)
+{
+    B2 *b = &j->b;
+    enum { MOST = 4 };
+    const int first = J2_SLOT(J2_A), from = first - 1 - is_method;
+    const uint32_t known = b2_new_block(b, false), unknown = b2_new_block(b, true), next = b2_new_block(b, false);
+    const J2Val a = j->v[first], other = j->v[first + 1];
+    const B2V args[] = { j2_ctx(j), function, j2_bits_of(j, &a), j2_tag_of(j, &a), j2_bits_of(j, &other), j2_tag_of(j, &other) };
+    J2Val temporaries[MOST];
+    uint32_t sets[4];
+    B2V result = b2_call(b, B2_I64, b2_address(b, j2_front_answer), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
+    b2_branch(b, B2_I64, B2_NE, tag, b2_constant(b, JS_TAG_UNINITIALIZED), known, unknown);
+    J2State *before = j2_keep(j);
+    if (!before)
+        return result;
+    b2_begin(b, unknown);
+    j2_place_arguments(j, first, 2, 2);
+    B2V called_tag, called = j2_call_in_c(j, is_method, &called_tag);
+    sets[0] = j2_set_later(j, called);
+    sets[2] = j2_set_later(j, called_tag);
+    b2_jump(b, next);
+    j2_restore(j, before);
+    b2_begin(b, known);
+    const int count = j2_take_temporaries(j, from, first + 2, temporaries);
+    j2_effect(j);
+    for (int i = 0; i < count; i++)
+        j2_drop(j, &temporaries[i]);
+    sets[1] = j2_set_later(j, result);
+    sets[3] = j2_set_later(j, tag);
+    b2_jump(b, next);
+    b2_begin(b, next);
+    result = j2_phi(j, B2_I64, 2, sets);
+    *second = j2_phi(j, B2_I64, 2, sets + 2);
+    return result;
+}
+
+/// Whether the place has met a function that only looks and gets two arguments.
+static bool j2_only_looks(const T2Met *met, int argc)
+{
+    return met && met->what != &t2_no_script && argc == 2 && ((JSFunctionBytecode *)met->what)->t2 && ((JSFunctionBytecode *)met->what)->t2->only_looks;
+}
+
 /// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
 /// compiler and does not want more arguments than there are. For everything else there is the way through C.
 static void j2_call_function(J2 *j, bool is_method)
@@ -1594,6 +1638,8 @@ static void j2_call_function(J2 *j, bool is_method)
         for (int i = from; i < first + argc; i++)
             j->v[i] = (J2Val){ .is_gone = true };
         j2_effect(j);
+    } else if (j2_only_looks(met, argc)) {
+        result = j2_call_looking(j, is_method, function, &tag);
     } else {
         uint32_t of_script = b2_new_block(b, false), is_translated = b2_new_block(b, false), has_code = b2_new_block(b, false), direct = b2_new_block(b, false), other = b2_new_block(b, false), next = b2_new_block(b, false), sets[4];
         j2_place_arguments(j, first, argc, argc);

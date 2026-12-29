@@ -670,6 +670,25 @@ static B2_CALLED no_inline JSValue j2_object_of(JSContext *ctx, JSShape *shape, 
 static B2_CALLED no_inline JSValue j2_new_object(JSContext *ctx) { return JS_NewObject(ctx); }
 static B2_CALLED no_inline JSValue j2_list_of(JSContext *ctx, const JSValue *values, int count) { return js_new_array_of_values(ctx, count, values); }
 
+/// What is remembered of the answer of a function with two arguments that only looks, or a value without a tag that a script knows. The arguments stay with the
+/// caller and need no counts: nothing is let go of, made or run here.
+static B2_CALLED no_inline JSValue j2_front_answer(JSContext *ctx, JSObject *f, uint64_t first, int64_t first_tag, uint64_t second, int64_t second_tag)
+{
+    const JSValue argv[] = { { .u.uint64 = first, .tag = first_tag }, { .u.uint64 = second, .tag = second_tag } };
+    const T2Looks *looks = t2_look_state(ctx->rt)->looks;
+    const T2Fast *e = NULL;
+    T2Code *code;
+
+    if (unlikely(f->class_id != JS_CLASS_BYTECODE_FUNCTION || !(code = f->u.func.function_bytecode->t2) || !code->only_looks || !looks))
+        return JS_MKVAL(JS_TAG_UNINITIALIZED, 0);
+    if (likely(first_tag == JS_TAG_OBJECT && second_tag == JS_TAG_OBJECT))
+        e = t2_ask_front_of_two(ctx->rt, looks, f, JS_VALUE_GET_OBJ(argv[0]), JS_VALUE_GET_OBJ(argv[1]));
+    if (!e && !(e = t2_ask_front(ctx->rt, f, code, 2, argv)))
+        return JS_MKVAL(JS_TAG_UNINITIALIZED, 0);
+    T2_TAKES(LOOKED);
+    return t2_take_front(ctx, f, code, 2, argv, e);
+}
+
 static B2_CALLED no_inline void j2_free(JSContext *ctx, uint64_t payload, int64_t tag)
 {
     js_free_value_rt(ctx->rt, (JSValue){ .u.uint64 = payload, .tag = tag });

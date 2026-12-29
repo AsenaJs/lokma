@@ -180,4 +180,42 @@ const warm = 30;
   check("the layout that the place knows, once more", write(kept[0], 7), 7);
 }
 
+/** The answer of a function that only looks is asked for with arguments that nobody counts for it. The last holder of an argument may be the question itself, what the answer rests on may change between two questions, another function may stand at the place, and what is no object is asked as well. */
+{
+  const kind = Symbol("kind");
+  class Piece { static [kind] = "Piece"; constructor(n) { this.n = n; } }
+  class Text extends Piece { static [kind] = "Text"; }
+  class Late extends Piece { static [kind] = "Late"; }
+  class Same { static [kind] = "Text"; }
+  const asks = (value, type) => {
+    if (!value || typeof value !== "object") return false;
+    if (value instanceof type) return true;
+    if (!Object.prototype.hasOwnProperty.call(type, kind)) throw new Error("no kind");
+    let at = Object.getPrototypeOf(value).constructor;
+    while (at) { if (kind in at && at[kind] === type[kind]) return true; at = Object.getPrototypeOf(at); }
+    return false;
+  };
+  const other = (value, type) => value === type;
+  const tools = { asks };
+  const all = [new Piece(1), new Text(2), new Late(3), new Same(), {}, [], undefined, null, 0, 7, "", "text"];
+  const count = (list, is, by) => { let n = 0; for (const x of list) { if (is(x, Text)) n += 1; if (is(x, Piece)) n += 100; if (by.asks(x, Late)) n += 10000; } return n; };
+  const fresh = (n, is) => { let yes = 0; for (let i = 0; i < n; i++) { if (is(new Text(i), Text)) yes++; if (is(i % 3 ? new Late({ i }) : { i }, Text)) yes += 1000; if (is([i], Piece)) yes += 1000; } return yes; };
+  for (let i = 0; i < 20 * warm; i++) { check("questions", count(all, asks, tools), 10302); check("questions about what nobody else holds", fresh(4, asks), 4); }
+  check("another function at the place", count(all, other, { asks: other }), 0);
+  for (let i = 0; i < warm; i++) check("the first function again", count(all, asks, tools), 10302);
+  for (let turn = 0; turn < 6; turn++) {
+    Late[kind] = turn % 2 ? "Late" : "Text";
+    check("a class with another kind", count(all, asks, tools), turn % 2 ? 10302 : 30303);
+  }
+  Object.setPrototypeOf(all[4], Text.prototype);
+  check("an object with another prototype", count(all, asks, tools), 10403);
+  Object.setPrototypeOf(all[4], Object.prototype);
+  check("and back", count(all, asks, tools), 10302);
+  class None { }
+  const thrown = (value, type) => { try { return asks(value, type); } catch (e) { return e.message; } };
+  for (let i = 0; i < 10 * warm; i++) check("a question that throws", thrown(all[4], i % 2 ? None : Text), i % 2 ? "no kind" : false);
+  const held = (list, is) => { let text = ""; for (let i = 0; i < list.length; i++) { const x = list[i], before = x?.n; list[i] = null; text += is(x, Text) + ":" + before + ":" + (x?.n === before) + " "; } return text; };
+  for (let i = 0; i < 10 * warm; i++) check("the last holder", held([new Text(i), new Piece(i), new Late(i)], asks), `true:${i}:true false:${i}:true false:${i}:true `);
+}
+
 (globalThis.console?.log ?? print)(wrong.length ? wrong.slice(0, 20).join("\n") : "nothing is wrong");
