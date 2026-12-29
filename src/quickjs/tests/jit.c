@@ -1564,12 +1564,13 @@ static void functions_become_these_operations(void)
     functions_become(true);
 }
 
-/// What the second compiler reads: which kinds of value came by at a place, and which function a call has met most.
+/// What the second compiler reads: which kinds of value came by at a place, and which function a call has met most. Parameters are noted while the runs are counted.
 static void notes_say_what_came_by(void)
 {
     const bool was_on = j2_is_on;
     j2_is_on = true;
     t2_makes_second = false;
+    second_after(1 << 20);
     translate_after(1);
     js("globalThis.asked = 0; globalThis.same = v => (asked++, v); globalThis.other = v => (asked++, v); globalThis.noted = (v, f) => { asked++; return f(v); };"
        "noted(true, same); noted(true, same); undefined");
@@ -1598,6 +1599,7 @@ done:
     js("for (const name of ['asked', 'same', 'other', 'noted']) delete globalThis[name]; 0");
     j2_is_on = was_on;
     t2_makes_second = true;
+    second_after(T2_RUNS_BEFORE);
 }
 
 RUN_TESTS(
