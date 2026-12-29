@@ -363,6 +363,20 @@ static void a_part_of_the_text_that_was_asked_for_last_shares_its_characters(voi
     }
 }
 
+static void a_part_of_a_slice_is_a_copy(void)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    BunString whole;
+    CHECK(BunString__fromJS(ctx, js("('x'.repeat(4 << 20)).slice(1, 1 << 20)"), &whole));
+    BunString part = BunString__createSubstringSharingImpl(&whole, 5, 1 << 19);
+    JSValue value = lk_decode(BunString__toJS(ctx, &part));
+    CHECK(JS_VALUE_GET_STRING(value)->kind != JS_STRING_KIND_SLICE && JS_VALUE_GET_STRING(value)->len == 1 << 19);
+    drop(part);
+    drop(whole);
+    lk_scope_close(runtime, mark);
+}
+
 static void strings_cross_threads_as_copies(void)
 {
     BunString string = latin1("shared");
@@ -1196,7 +1210,7 @@ static void ropes_fail_cleanly(void)
 
 RUN_TESTS(
     { "a part of the text that was asked for last shares its characters", a_part_of_the_text_that_was_asked_for_last_shares_its_characters },
-    
+    { "a part of a slice is a copy", a_part_of_a_slice_is_a_copy },
     { "strings are made from bytes", strings_are_made_from_bytes },
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
     { "decoding stays inside what was counted", decoding_stays_inside_what_was_counted },
