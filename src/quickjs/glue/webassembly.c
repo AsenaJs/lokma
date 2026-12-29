@@ -1,5 +1,7 @@
 #include "../webassembly_memory.h"
 #include "../builtins.h"
+#include "promise.h"
+#include "../realm.h"
 
 /// What the engine's `WebAssembly` lacks of Bun's: `compileStreaming` and `instantiateStreaming`, `%AbstractModuleSource%`
 /// above `WebAssembly.Module`, the module of a `.wasm` file for `import source`, and a module that a structured clone
@@ -33,6 +35,10 @@ typedef struct WebAssemblyBytes {
 } WebAssemblyBytes;
 
 LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *ctx, LkValue response, WebAssemblyBytes *bytes);
+const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *ctx);
+const void *Bun__Bindgen__DomContextNative__current(JSContext *ctx);
+void Bun__Bindgen__DomContextNative__postTask(const void *context, LkEventLoopTask *task);
+LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *ctx, void *data), void (*destroy)(void *data), void *data);
 
 void JSC__Wasm__StreamingCompiler__addBytes(WebAssemblyBytes *bytes, WebAssemblySlice slice)
 {
@@ -343,6 +349,59 @@ static bool web_assembly_add_abstract_source(JSContext *ctx, JSValueConst namesp
     JS_FreeValue(ctx, source);
     JS_FreeValue(ctx, above);
     return is_done;
+}
+
+/// A job of `compile` or `instantiate` on its way through the event loop.
+typedef struct WebAssemblyTask {
+    JSContext *ctx;
+    JSJobFunc *job;
+    JSValue async_context;
+    int argc;
+    JSValue argv[];
+} WebAssemblyTask;
+
+static void web_assembly_task_free(void *data)
+{
+    WebAssemblyTask *task = data;
+    if (lk_thread_runtime) {
+        for (int i = 0; i < task->argc; i++)
+            JS_FreeValue(task->ctx, task->argv[i]);
+        JS_FreeValue(task->ctx, task->async_context);
+        JS_FreeContext(task->ctx);
+    }
+    free(task);
+}
+
+/// Runs nothing for a `Bun.ModuleGraph` that has been disposed meanwhile.
+static void web_assembly_task_run(JSContext *ctx, void *data)
+{
+    WebAssemblyTask *task = data;
+    JSRuntime *rt = JS_GetRuntime(task->ctx);
+    const LkModuleGraphHooks *graphs = lk_promise_module_graph_hooks(rt);
+    if (lk_realm_is_retired(task->ctx) || (graphs && graphs->is_stopped(task->ctx, lk_peek(task->async_context))))
+        return;
+    JSValue previous = JS_GetAsyncContext(rt);
+    JS_SetAsyncContext(rt, js_dup(task->async_context));
+    JSValue answer = task->job(task->ctx, task->argc, vc(task->argv));
+    if (JS_IsException(answer))
+        JS_FreeValue(task->ctx, JS_GetException(task->ctx));
+    JS_FreeValue(task->ctx, answer);
+    JS_SetAsyncContext(rt, previous);
+}
+
+/// The stock `bun` settles these promises from its event loop, after the microtasks and before an immediate that was
+/// queued first. The task goes to the context of the running `Bun.ModuleGraph`, if it is one's.
+bool lk_web_assembly_run_later(JSContext *ctx, JSJobFunc *job, int argc, JSValueConst *argv)
+{
+    WebAssemblyTask *task = malloc(sizeof(*task) + argc * sizeof(JSValue));
+    if (!task)
+        return false;
+    *task = (WebAssemblyTask){ .ctx = JS_DupContext(ctx), .job = job, .async_context = JS_GetAsyncContext(JS_GetRuntime(ctx)), .argc = argc };
+    for (int i = 0; i < argc; i++)
+        task->argv[i] = js_dup(argv[i]);
+    Bun__Bindgen__DomContextNative__postTask(Bun__Bindgen__DomContextNative__current(lk_realm_default(ctx)),
+        lk_event_loop_task_create(web_assembly_task_run, web_assembly_task_free, task));
+    return true;
 }
 
 static bool web_assembly_add_streaming(JSContext *ctx, JSValueConst namespace, const char *name, const char *original_name, int magic)

@@ -24,10 +24,59 @@ LkValue Zig__GlobalObject__getBodyStreamOrBytesForWasmStreaming(JSContext *conte
     return LK_NULL;
 }
 
+/// The event loop: a task runs in `turn`, when no job is left.
+static LkEventLoopTask *posted[16];
+static int posted_count;
+
+JSContext *lk_realm_default(JSContext *context)
+{
+    return context;
+}
+
+bool lk_realm_is_retired(JSContext *context)
+{
+    return false;
+}
+
+const void *Bun__Bindgen__DomContextNative__current(JSContext *context)
+{
+    return context;
+}
+
+LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *context, void *data), void (*destroy)(void *data), void *data)
+{
+    LkEventLoopTask *task = malloc(sizeof(*task));
+    *task = (LkEventLoopTask){ .run = run, .destroy = destroy, .data = data };
+    return task;
+}
+
+void Bun__Bindgen__DomContextNative__postTask(const void *context, LkEventLoopTask *task)
+{
+    posted[posted_count++] = task;
+}
+
+const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt)
+{
+    return NULL;
+}
+
 LkValue lk_builtin_function(JSContext *context, const char *name)
 {
     static const char consume[] = "(function (chunks) { try { for (const chunk of chunks) this.addBytes(chunk) } catch (error) { this.fail(error); return } this.finalize() })";
     return strcmp(name, "consumeStream") ? LK_EMPTY : lk_own(context, JS_Eval(context, consume, sizeof(consume) - 1, "consume.js", JS_EVAL_TYPE_GLOBAL));
+}
+
+static void turn(void)
+{
+    jobs();
+    for (int i = 0; i < posted_count; i++) {
+        LkEventLoopTask *task = posted[i];
+        task->run(ctx, task->data);
+        task->destroy(task->data);
+        free(task);
+        jobs();
+    }
+    posted_count = 0;
 }
 
 static void install(void)
@@ -45,7 +94,7 @@ static bool settles(const char *promise, const char *expression)
     char source[512];
     snprintf(source, sizeof(source), "settled(%s)", promise);
     js(source);
-    jobs();
+    turn();
     return holds(expression);
 }
 
@@ -63,6 +112,20 @@ static void the_object(void)
     CHECK(js("Source()") == LK_EMPTY && threw("TypeError"));
     CHECK(js("new Source()") == LK_EMPTY && threw("TypeError"));
     CHECK(holds("!('AbstractModuleSource' in globalThis)"));
+}
+
+static void settles_from_the_event_loop(void)
+{
+    install();
+    js("globalThis.order = []; const note = what => () => order.push(what);"
+       "WebAssembly.compile(bytes).then(note('compiled')); WebAssembly.instantiate(bytes).then(note('instantiated'));"
+       "WebAssembly.compile(new Uint8Array(9)).catch(note('bad bytes')); WebAssembly.compile(5).catch(note('no buffer'));"
+       "WebAssembly.instantiate(new WebAssembly.Module(bytes), 5).catch(note('no object'));"
+       "(async () => { for (let i = 0; i < 100; i++) await null; order.push('microtasks') })()");
+    jobs();
+    CHECK(holds("order.join() === 'no buffer,no object,microtasks'"));
+    turn();
+    CHECK(holds("order.slice(3).sort().join() === 'bad bytes,compiled,instantiated'"));
 }
 
 static void streaming(void)
@@ -201,6 +264,7 @@ static void a_realm_without_code(void)
 }
 
 RUN_TESTS({ "the object", the_object },
+    { "compile and instantiate settle from the event loop", settles_from_the_event_loop },
     { "compileStreaming and instantiateStreaming", streaming },
     { "the module of import source", module_sources },
     { "the memory of a buffer", memory_of_buffers },
