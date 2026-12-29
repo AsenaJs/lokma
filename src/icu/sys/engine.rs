@@ -43,10 +43,48 @@ pub fn has_icu() -> bool {
         HAS_ICU.load(Ordering::Relaxed)
     };
     static HAS_LOOKED: AtomicBool = AtomicBool::new(false);
-    if !has_icu && !HAS_LOOKED.load(Ordering::Relaxed) && !HAS_LOOKED.swap(true, Ordering::Relaxed) {
+    if !has_icu && !HAS_LOOKED.load(Ordering::Relaxed) && !HAS_LOOKED.swap(true, Ordering::Relaxed)
+    {
         say_which_files_are_ignored();
     }
     has_icu
+}
+
+/// The package of ICU's data, a folder or a file with `.dat` behind the name.
+const PACKAGE: &[u8] = b"icudt79l";
+const TIME_ZONE_FILES: [&[u8]; 4] = [
+    b"zoneinfo64.res",
+    b"timezoneTypes.res",
+    b"windowsZones.res",
+    b"metaZones.res",
+];
+
+/// Whether ICU would find data of its package by `ICU_DATA`, a list of directories and packages: `candidate_paths` in
+/// `common/udata.rs`. The folder of the package itself stands for the one around it.
+fn finds_package(list: &[u8]) -> bool {
+    bun_core::strings::split(list, b":").any(|directory| {
+        if let Some(stem) = directory.strip_suffix(b".dat") {
+            return bun_paths::basename(stem) == PACKAGE && bun_sys::exists(directory);
+        }
+        let parent = directory
+            .strip_suffix(PACKAGE)
+            .filter(|parent| parent.len() > 1 && parent.ends_with(b"/"));
+        let parent = parent.unwrap_or(directory);
+        let separator: &[u8] = if parent.ends_with(b"/") { b"" } else { b"/" };
+        let package = [parent, separator, PACKAGE].concat();
+        !directory.is_empty()
+            && (bun_sys::exists(&package) || bun_sys::exists(&[&package[..], b".dat"].concat()))
+    })
+}
+
+/// The same for `ICU_TIMEZONE_FILES_DIR`, a list of directories with the files themselves.
+fn finds_time_zones(list: &[u8]) -> bool {
+    bun_core::strings::split(list, b":").any(|directory| {
+        let is_there = |name: &&[u8]| bun_sys::exists(&[directory, b"/", name].concat());
+        !directory.is_empty()
+            && !directory.ends_with(b".dat")
+            && TIME_ZONE_FILES.iter().any(is_there)
+    })
 }
 
 /// Two variables name files that replace the data of ICU, such as newer rules of time zones. Nothing reads them without ICU, so an
@@ -54,20 +92,12 @@ pub fn has_icu() -> bool {
 #[cold]
 #[inline(never)]
 fn say_which_files_are_ignored() {
-    let has_one = |variable: &bun_core::ZStr, names: &[&[u8]]| {
-        let directories = bun_core::getenv_z(variable).unwrap_or_default();
-        bun_core::strings::split(directories, b":").any(|directory| {
-            let is_package = directory.ends_with(b".dat") && bun_sys::exists(directory);
-            let is_there = |name: &&[u8]| bun_sys::exists(&[directory, b"/", name].concat());
-            !directory.is_empty() && (is_package || names.iter().any(is_there))
-        })
-    };
-    let zones: &[&[u8]] = &[b"zoneinfo64.res", b"timezoneTypes.res", b"windowsZones.res", b"metaZones.res"];
-    for (variable, names) in [
-        (bun_core::zstr!("ICU_DATA"), &[&b"icudt79l"[..], b"icudt79l.dat"][..]),
-        (bun_core::zstr!("ICU_TIMEZONE_FILES_DIR"), zones),
-    ] {
-        if has_one(variable, names) {
+    let variables: [(&bun_core::ZStr, fn(&[u8]) -> bool); 2] = [
+        (bun_core::zstr!("ICU_DATA"), finds_package),
+        (bun_core::zstr!("ICU_TIMEZONE_FILES_DIR"), finds_time_zones),
+    ];
+    for (variable, finds) in variables {
+        if finds(bun_core::getenv_z(variable).unwrap_or_default()) {
             bun_core::warn!(
                 "{} is ignored by this executable, because the data of languages were left out. To keep them, build with --keep=locale:en",
                 bun_core::BStr::new(variable.as_bytes())
