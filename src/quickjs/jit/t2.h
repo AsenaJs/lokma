@@ -279,6 +279,7 @@ static no_inline bool t2_run_kind(JSContext *ctx, JSStackFrame *sf, JSValue **sp
 
 static void j2_forget(JSRuntime *rt, T2Code *code, bool only_prototypes);
 static void j2_forget_names(JSRuntime *rt);
+static void j2_free_walks(JSRuntime *rt);
 static no_inline JSValue j2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
 static void j2_judge(T2Code *code);
 #ifdef LOKMA_PLANS
