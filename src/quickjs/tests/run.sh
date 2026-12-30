@@ -77,7 +77,7 @@ unit() {
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
     "$library/${mode%_jit}-libregexp.o" "$library/${mode%_jit}-libunicode.o" "$library/${mode%_jit}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
-    && within run timeout 60 "$out/$name-$mode$suffix" >> "$out/$name-$mode.out" 2>&1; then
+    && within run timeout "${LIMIT_SECONDS:-60}" "$out/$name-$mode$suffix" >> "$out/$name-$mode.out" 2>&1; then
     rm -f "$out/$name-$mode$suffix"
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else

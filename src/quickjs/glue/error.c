@@ -2470,8 +2470,10 @@ static JSValue error_create(JSContext *ctx, JSValueConst prototype, JSValue mess
 
 static JSValue error_with_stack(JSContext *ctx, JSValue error)
 {
-    if (!JS_IsException(error))
-        build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0);
+    if (!JS_IsException(error) && build_backtrace(ctx, error, JS_UNDEFINED, NULL, 0, 0, 0)) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
     return error;
 }
 
