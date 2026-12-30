@@ -287,6 +287,14 @@ static bool is_stop_wanted;
 static JSValue want_stop(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
     is_stop_wanted = true;
+    c->interrupt_counter = JS_INTERRUPT_NOW;
+    return JS_UNDEFINED;
+}
+
+/// The counter comes to its end by itself. In a watched run that puts the question off, so only a script that goes on for long is stopped.
+static JSValue want_late_stop(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    is_stop_wanted = true;
     c->interrupt_counter = 1;
     return JS_UNDEFINED;
 }
@@ -300,7 +308,7 @@ static int is_wanted_once(JSContext *c, void *opaque)
 
 static JSModuleDef *load_stopping_module(JSContext *c, const char *name, void *opaque)
 {
-    static const char source[] = "stop(); for (let i = 0; i < 9; i++); export default 1";
+    const char *source = strcmp(name, "endless") ? "stop(); for (let i = 0; i < 9; i++); export default 1" : "stopLate(); for (;;); export default 1";
     JSValue code = JS_Eval(c, source, strlen(source), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(code))
         return NULL;
@@ -328,6 +336,7 @@ static void stop_where_errors_are_kept(void)
         { "import() of a module", "import('m').then(log, log)" },
         { "import() and a bound function", "import('m').catch(log.bind(null))" },
         { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
+        { "import() of a module that never ends", "import('endless').then(log, log)" },
         { "the stack of a SuppressedError", "Error.prepareStackTrace = () => { " STOP " }; const a = { async [Symbol.asyncDispose]() { throw 1 } }; (async () => { await using b = a, c = a, d = a; })().catch(log)" },
     };
 #undef STOP
@@ -339,6 +348,7 @@ static void stop_where_errors_are_kept(void)
         JS_SetModuleLoaderFunc(r, NULL, load_stopping_module, NULL);
         JS_SetInterruptHandler(r, is_wanted_once, NULL);
         JS_SetPropertyStr(c, global, "stop", JS_NewCFunction(c, want_stop, "stop", 0));
+        JS_SetPropertyStr(c, global, "stopLate", JS_NewCFunction(c, want_late_stop, "stopLate", 0));
         snprintf(source, sizeof(source), "globalThis.said = ''; { const log = (text) => { said += text + ' ' }; %s }", kept[i].source);
         JSValue result = JS_Eval(c, source, strlen(source), "kept.js", JS_EVAL_TYPE_GLOBAL);
         while (!JS_HasException(c) && JS_ExecutePendingJob(r, &ran) > 0) {
