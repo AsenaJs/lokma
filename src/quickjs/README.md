@@ -331,7 +331,7 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 
 - **A plan holds what it compares,** so an address never means something else than before. The evaluator sees nothing of an object but the answers of `door.h`, and each answer is a line of the plan (`wall.h`). What it does not know it refuses.
 - **What everybody takes for granted,** the layouts of prototypes and of the engine's constructors, is one number (`JSRuntime.surroundings`). Whoever changes such a layout raises it. Values are always asked.
-- **Probation.** The first four answers of a plan are compared with what the function says, and later one in 4,096 and more. One difference, and the function has no plans for good.
+- **Probation.** The first four answers of a plan are compared with what the function says, and later again each time that it has given twice as many, at the latest after 4,096. One difference, and the function has no plans for good.
 - **The rule of worth.** Plan and function run against a clock, and a function whose plans cost more than they win has none any more. A runtime below 1.4 MB makes no plans.
 - **Nothing with an effect has a plan:** no write to what was there, no clock, no random number, no call into the host.
 
