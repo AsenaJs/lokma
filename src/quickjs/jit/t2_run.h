@@ -1289,6 +1289,10 @@ static no_inline JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueCons
     if (!moves && !(flags & T2_IS_ASKED))
         return t2_call_asked(caller_ctx, p, this_obj, new_target, argc, argv, flags);
 #endif
+#ifdef LOKMA_PLANS
+    if (unlikely(b->plans) && !moves && !(flags & JS_CALL_FLAG_CONSTRUCTOR) && p_asks(rt, b) && p_answer(caller_ctx, p, this_obj, argc, vc(argv), &ret))
+        return ret;
+#endif
     if (code->j2)
         return j2_call(caller_ctx, p, this_obj, new_target, argc, argv, flags, moves);
     if (unlikely(js_check_stack_overflow(rt, size)))
@@ -1757,6 +1761,15 @@ static no_inline int t2_enter_large(JSContext *ctx, JSStackFrame *caller, JSValu
     JSStackFrame sf;
     JSValue *fp = alloca(JS_VALUE_GET_OBJ(argv[-1])->u.func.function_bytecode->t2->frame_bytes);
     T2_TAKES(LARGE);
+#ifdef LOKMA_PLANS
+    JSObject *f = JS_VALUE_GET_OBJ(argv[-1]);
+    JSValue planned;
+    if (unlikely(f->u.func.function_bytecode->plans) && p_asks(ctx->rt, f->u.func.function_bytecode)
+        && p_answer(ctx, f, is_method ? argv[-2] : JS_UNDEFINED, argc, vc(argv), &planned)) {
+        t2_free_values(ctx, argv, argc);
+        return t2_leave_call(ctx->rt, argv, is_method, planned);
+    }
+#endif
     JSValue ret = t2_enter_frame(ctx, caller, &sf, fp, argv, argc, is_method, false);
     return t2_leave_call(ctx->rt, argv, is_method, ret);
 }

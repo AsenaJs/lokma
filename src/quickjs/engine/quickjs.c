@@ -416,6 +416,14 @@ static void t2_read_switches(void);
 struct JSStackFrame;
 static bool t2_run_kind(JSContext *ctx, struct JSStackFrame *sf, JSValue **sp, const uint8_t *kind, bool *jumps);
 static void t2_forget(JSRuntime *rt, bool only_prototypes);
+#ifdef LOKMA_PLANS
+struct JSPlans;
+static void p_read_switch(void);
+static void p_forget_unused(JSRuntime *rt);
+static void p_close(JSRuntime *rt);
+static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
+static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
+#endif
 static void t2_close(JSRuntime *rt);
 static void j2_close(JSRuntime *rt);
 static void j2_mark_kept(JSRuntime *rt, JSContext *ctx, JS_MarkFunc *mark_func);
@@ -660,6 +668,13 @@ struct JSRuntime {
     } copied_shapes[64];
     /// The machine code learns the step to the name that is being added, so its shape has to be found again.
     bool learns_step;
+#ifdef LOKMA_PLANS
+    /// Counts what everybody takes for granted: grows whenever the layout of a prototype or of a constructor of the engine changes, or arrays are not walked
+    /// or filled in the usual way any more. It says nothing about the values that lie there, and the elements of an array without holes are values.
+    uint64_t surroundings;
+    /// The plans of rehearsed calls (../plans), NULL before the first one.
+    struct JSPlanRoom *plans;
+#endif
     /// The size of the layouts that the last collection of everything has let go of although a program had learned them, see js_room_after_collection(). It is counted while `forgets` is set.
     size_t forgotten;
     bool forgets;
@@ -1302,6 +1317,11 @@ typedef struct JSFunctionBytecode {
     struct JSFunctionBytecode *second;
     /// Only a second listing has parts. Its names, variables, constants and its text are those of the first one and are not counted.
     struct JSParts *parts;
+#ifdef LOKMA_PLANS
+    /// The plans of its calls. They belong to it.
+    struct JSPlans *plans;
+    uint32_t plan_calls;
+#endif
 } JSFunctionBytecode;
 
 static inline int js_pc2line_len(const JSFunctionBytecode *b)
@@ -3324,6 +3344,9 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     init_list_head(&rt->job_list);
     init_list_head(&rt->t2_codes);
     rt->t2_code_size = SIZE_MAX;
+#ifdef LOKMA_PLANS
+    p_read_switch();
+#endif
     t2_read_switches();
     rt->run_kind = t2_run_kind;
     rt->async_context = JS_UNDEFINED;
@@ -3946,6 +3969,9 @@ void JS_FreeRuntime(JSRuntime *rt)
 
     rt->in_free = true;
     js_forget_self_held(rt);
+#ifdef LOKMA_PLANS
+    p_close(rt);
+#endif
     t2_forget(rt, false);
     js_free_rt(rt, rt->t2_lookups);
     rt->t2_lookups = NULL;
@@ -4007,6 +4033,9 @@ void JS_FreeRuntime(JSRuntime *rt)
 #endif
 
     assert(list_empty(&rt->gc_obj_list));
+#ifdef LOKMA_PLANS
+    js_free_rt(rt, rt->plans);
+#endif
     assert(rt->var_refs_held == 0);
 
     /* free the classes */
@@ -4299,6 +4328,19 @@ static inline void js_note_change(JSRuntime *rt)
 {
 #ifndef NDEBUG
     rt->host_has_changed = true;
+#endif
+}
+
+/// Whether an object is one whose layout everybody takes for granted (JSRuntime.surroundings). `String.prototype` and its like are none before some object has them as
+/// its prototype.
+static inline bool js_is_surrounding(const JSObject *p) { return p->is_prototype || (p->class_id == JS_CLASS_C_FUNCTION && p->is_constructor); }
+
+/// The layout of an object is about to change.
+static inline void js_tell_layout(JSRuntime *rt, const JSObject *p)
+{
+#ifdef LOKMA_PLANS
+    if (unlikely(js_is_surrounding(p)))
+        rt->surroundings++;
 #endif
 }
 
@@ -9916,6 +9958,10 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             for(i = 0; i < b->cpool_count; i++) {
                 JS_MarkValue(rt, b->cpool[i], mark_func);
             }
+#ifdef LOKMA_PLANS
+            if (b->plans)
+                p_mark(rt, b->plans, mark_func);
+#endif
             if (b->realm)
                 mark_func(rt, &b->realm->header);
         }
@@ -10197,6 +10243,9 @@ void JS_RunGC(JSRuntime *rt)
     rt->forgets = true;
     js_drop_kept_shapes(rt);
     rt->forgets = false;
+#ifdef LOKMA_PLANS
+    p_forget_unused(rt);
+#endif
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
@@ -11972,6 +12021,9 @@ static no_inline __attribute__((cold)) void js_check_std_array_iterator(JSContex
                    p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_OBJECT])) {
             c->std_array_iterator = false;
         }
+#ifdef LOKMA_PLANS
+        ctx->rt->surroundings += !c->std_array_iterator;
+#endif
     }
 }
 
@@ -13462,6 +13514,8 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
             return false;
         }
     }
+    if (p->extensible)
+        js_tell_layout(ctx->rt, p);
     p->extensible = false;
     return true;
 }
@@ -13809,6 +13863,7 @@ static JSProperty *add_property(JSContext *ctx,
     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
         t2_forget(rt, true);
     js_tell_change(rt, p);
+    js_tell_layout(rt, p);
     sh = p->shape;
     if (sh->is_hashed) {
         JSShapeProperty *last;
@@ -15010,6 +15065,7 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
     if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
         t2_forget(ctx->rt, true);
     js_tell_change(ctx->rt, p);
+    js_tell_layout(ctx->rt, p);
     sh = p->shape;
     if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
         if (JS_REF_COUNT(sh) != 1) {
@@ -15951,7 +16007,9 @@ bool JS_SetConstructorBit(JSContext *ctx, JSValueConst func_obj, bool val)
     if (JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)
         return false;
     p = JS_VALUE_GET_OBJ(func_obj);
+    js_tell_layout(ctx->rt, p);
     p->is_constructor = val;
+    js_tell_layout(ctx->rt, p);
     return true;
 }
 
@@ -22401,6 +22459,12 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 #define JS_CALL_FLAG_GENERATOR   (1 << 2)
 #define JS_CALL_FLAG_T2_FRAME    (1 << 3)
 
+#ifdef LOKMA_PLANS
+static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b);
+static bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b);
+static bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret);
+#endif
+
 #ifdef LOKMA_JIT
 #include "../jit/t2.h"
 #else
@@ -22754,6 +22818,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
     }
 
+#ifdef LOKMA_PLANS
+    if (unlikely(p_asks(rt, b)) && !(flags & JS_CALL_FLAG_CONSTRUCTOR) && p_answer(caller_ctx, p, this_obj, argc, argv, &ret_val))
+        return ret_val;
+#endif
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
         arg_allocated_size = b->arg_count;
     } else {
@@ -45547,6 +45615,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     }
     if (b->second)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b->second));
+#ifdef LOKMA_PLANS
+    if (b->plans)
+        p_free_all(rt, b->plans);
+#endif
 
     js_free_function_body(rt, b);
     if (b->realm)
@@ -76995,6 +77067,9 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #undef free
 #undef realloc
 
+#ifdef LOKMA_PLANS
+#include "../plans/plans.h"
+#endif
 #ifdef LOKMA_JIT
 #include "../jit/t2_end.h"
 #endif

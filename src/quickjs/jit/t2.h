@@ -10,7 +10,10 @@
 #define T2_WORDS 4
 #define T2_TAG(v) JS_VALUE_GET_TAG(v)
 #define T2_INT(v) JS_VALUE_GET_INT(v)
+/// The checker of the tests runs functions in the interpreter for a while.
+#ifndef T2_IS_BUILT
 #define T2_IS_BUILT 1
+#endif
 /// Places on the stack that the second form may use beyond what the bytecode needs.
 #define T2_ROOM 2
 /// Frames with up to so many places and no captured variable have a size that the compiler knows.

@@ -1,0 +1,1 @@
+-O1 -fno-inline -fsanitize-coverage=func,trace-pc-guard,pc-table,trace-loads,trace-stores -Wl,--wrap=__asan_memcpy,--wrap=__asan_memmove,--wrap=__asan_memset,--wrap=memcmp

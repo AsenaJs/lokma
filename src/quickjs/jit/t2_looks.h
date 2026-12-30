@@ -1024,6 +1024,11 @@ static void t2_check_notes(const T2Fast *e)
 #define t2_check_notes(e)
 #endif
 
+/// What a test does with an answer that was just made (tests/checker.h).
+#ifndef T2_ANSWER_MADE
+#define T2_ANSWER_MADE(ctx, f, argc, argv, a)
+#endif
+
 /// Evaluates a call that no answer is known for, and keeps the answer. Room is made first: letting an answer go can run a script, and after the
 /// evaluation nothing may happen any more until the answer is in the table.
 static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
@@ -1112,6 +1117,7 @@ static no_inline T2_SMALL bool t2_find_answer(JSContext *ctx, JSObject *f, int a
     t2_keep_fast(rt, looks, a);
     *ret = js_dup(answer);
     t2_check_answer(ctx, f, argc, argv, answer);
+    T2_ANSWER_MADE(ctx, f, argc, argv, a);
     return true;
 }
 
