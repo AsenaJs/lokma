@@ -1,12 +1,12 @@
 /**
- * A check of the trimmable link: the executable builds five small programs with `--compile --sealed`, plain and with
+ * A check of the trimmable link: the executable builds six small programs with `--compile --sealed`, plain and with
  * `--minify`, and each has to run and print what it should. A cut that leaves out something a program needs passes every
  * check that looks at the link alone, and shows only here.
  *
  *   bun scripts/build/lokma/sealed-programs.ts <lokma executable>
  *
- * The programs: hello, `setTimeout`, a server that answers once, `node:fs`, `fetch`. Nothing goes over the network but
- * 127.0.0.1. Exit code 1 when one of the ten does not build or does not print what it should.
+ * The programs: hello, base64, `setTimeout`, a server that answers once, `node:fs`, `fetch`. Nothing goes over the network but
+ * 127.0.0.1. Exit code 1 when one of the twelve does not build or does not print what it should.
  *
  * hello is also built without `--sealed`, and neither of the two may be larger than `mostBytes`. One reference from code that
  * always stays to a table of data brings the whole table into every program, and no output shows it: on 30 December 2026 that
@@ -19,6 +19,7 @@ import { join, resolve } from "node:path";
 
 const programs = [
   { name: "hello", prints: "hello", source: 'console.log("hello");\n' },
+  { name: "base64", prints: "sealed MQ==", source: 'console.log(atob("c2VhbGVk"), btoa("1"));\n' },
   { name: "setTimeout", prints: "later", source: 'setTimeout(() => console.log("later"), 1);\n' },
   {
     name: "server",

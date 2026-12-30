@@ -1038,6 +1038,73 @@ pub(crate) mod tests {
         assert!(whole.section(b".bun_trim").is_some());
     }
 
+    /// [`runtime`] or [`runtime_for_arm64`] whose writable data are a table of addresses with one entry, for the bytes of nobody, which
+    /// nothing lets stay. The function `reader` loads the entry with a reference of `kind`, and refers to nothing else.
+    fn cut_with_a_table_of_addresses(is_arm64: bool, kind: ReferenceKind, reader: u8) -> Result<Vec<u8>, Error> {
+        let (file, tables) = if is_arm64 { runtime_for_arm64() } else { runtime() };
+        let to = |offset, kind, target| Reference {
+            offset,
+            kind,
+            target,
+            addend: 0,
+        };
+        let sections: Vec<_> = tables.sections.iter().map(|part| (part.address, part.size, part.alignment, part.output)).collect();
+        let own: [&[Reference]; 5] = [
+            &[],
+            &[],
+            &[],
+            &[to(4, kind, 1)],
+            &[to(0, ReferenceKind::Absolute64, 1)],
+        ];
+        let parts: Vec<_> = sections.into_iter().zip(own).map(|((address, size, alignment, output), own)| (address, size, alignment, output, own)).collect();
+        let tables = Tables::of(&[".rodata", ".text", ".data"], &parts);
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let stubs = Stubs {
+            call: 2,
+            throw: 2,
+            nothing: 2,
+            data: 0,
+        };
+        let table = explicit | flag::READS_NO_LEFT_OUT_DATA;
+        let rules = Rules::of(&[explicit, 0, explicit, reader, table], &[], stubs);
+        let kept = rules.keep(&tables, []);
+        cut(&file, &tables, &rules, &kept, &[], Order::AsLinked)
+    }
+
+    const LOADS_OF_AN_ENTRY: [(bool, ReferenceKind); 2] = [
+        (false, ReferenceKind::ToUnmoved32),
+        (true, ReferenceKind::ToUnmovedPage21),
+    ];
+
+    #[test]
+    fn who_reads_constants_that_are_left_out_through_the_table_of_addresses_is_refused() {
+        for (is_arm64, kind) in LOADS_OF_AN_ENTRY {
+            let result = cut_with_a_table_of_addresses(is_arm64, kind, flag::ROOT | flag::EXPLICIT);
+            let refused = Error::LeftOutData {
+                source_address: CODE + 0x20,
+                target: DATA + 0x20,
+            };
+            assert_eq!(result, Err(refused), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_load_of_an_entry_lets_its_constants_stay() {
+        for (is_arm64, kind) in LOADS_OF_AN_ENTRY {
+            let result = cut_with_a_table_of_addresses(is_arm64, kind, flag::ROOT).unwrap();
+            let image = Image::read(&result).unwrap();
+            let constants = image.offset_of(word(&image, WRITABLE) + 8).unwrap();
+            assert_eq!(&result[constants..constants + 16], b"bytes of nobody.", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_nobody_loads_leads_to_the_zeros() {
+        let result = cut_with_a_table_of_addresses(false, ReferenceKind::ToUnmoved32, 0).unwrap();
+        let image = Image::read(&result).unwrap();
+        assert_eq!(word(&image, WRITABLE), image.section(b".rodata").unwrap().address);
+    }
+
     #[test]
     fn a_silent_function_that_is_left_out_does_nothing() {
         let result = without_second_function(flag::SILENT, &[], Order::AsLinked);
