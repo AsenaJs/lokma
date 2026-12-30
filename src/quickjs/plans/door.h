@@ -203,8 +203,8 @@ static P_SMALL void door_enter(PDesk *d)
 }
 static P_SMALL void door_leave(PDesk *d) { d->depth--; }
 static P_SMALL PTicket door_function(PDesk *d) { return 0; }
-/// The functions of the engine that the evaluator knows. A row says which one it is, what evaluate.h does for it stands in ev_engine().
-static P_SMALL PEngine p_which_engine(PDesk *d, const JSObject *p)
+/// The functions of the engine that the evaluator knows, or P_NO_ENGINE. A row says which one it is, what evaluate.h does for it stands in ev_engine().
+static P_SMALL PEngine p_engine_of(const JSObject *p)
 {
     static const struct {
         const void *function;
@@ -220,10 +220,23 @@ static P_SMALL PEngine p_which_engine(PDesk *d, const JSObject *p)
         { js_string_includes, 0, P_SIMPLY }, { js_string_split, 0, P_SIMPLY }, { js_string_trim, 3, P_SIMPLY },
     };
 
-    for (size_t i = 0; i < countof(rows) && p->u.cfunc.realm == d->ctx; i++)
+    for (size_t i = 0; i < countof(rows); i++)
         if ((const void *)p->u.cfunc.c_function.generic == rows[i].function && p->u.cfunc.magic == rows[i].magic)
             return rows[i].which;
-    door_refuse(d, P_WHY("a function of the engine that is in no table"));
+    return P_NO_ENGINE;
+}
+static P_SMALL PEngine p_which_engine(PDesk *d, const JSObject *p)
+{
+    const PEngine which = p->u.cfunc.realm == d->ctx ? p_engine_of(p) : P_NO_ENGINE;
+    if (which == P_NO_ENGINE)
+        door_refuse(d, P_WHY("a function of the engine that is in no table"));
+    return which;
+}
+/// A host is about to put another function into the object of one of the engine. A plan knows it by the object, so all plans go if it is one that they know.
+static P_SMALL void p_is_exchanged(JSRuntime *rt, const JSObject *p)
+{
+    if (rt->plans && p_engine_of(p) != P_NO_ENGINE)
+        p_forget_all(rt);
 }
 static P_SMALL PCode door_code(PDesk *d, PTicket t)
 {

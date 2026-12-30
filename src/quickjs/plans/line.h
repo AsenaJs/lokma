@@ -654,7 +654,7 @@ static P_SMALL void p_forget_unused(JSRuntime *rt)
     p_clear_desk(rt);
 }
 
-/// A function of the engine has become another one in the same object. A plan knows it by the object, so all of them go.
+/// Lets go of all plans.
 static P_SMALL void p_forget_all(JSRuntime *rt)
 {
     struct list_head *el;

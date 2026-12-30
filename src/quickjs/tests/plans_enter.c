@@ -595,7 +595,11 @@ static void a_function_that_is_exchanged_has_no_plans(void)
     p_probation = 0;
     CHECK(holds("[f([]), f([]), f([]), f([])].join() === 'true,true,true,true'"));
     CHECK(p_counts.answers >= 2);
+    const JSPlans *plans = JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode->plans;
+    js_replace_c_function(rt, lk_decode(js("WeakRef.prototype.deref")), js_weakref_deref);
+    CHECK(plans->first != NULL);
     js_replace_c_function(rt, lk_decode(js("Array.isArray")), (JSCFunction *)js_object_is);
+    CHECK(plans->first == NULL);
     CHECK(holds("[f([]), f([]), f([])].join() === 'false,false,false'"));
     js_replace_c_function(rt, lk_decode(js("Array.isArray")), js_array_isArray);
     CHECK(holds("[f([]), f([]), f([])].join() === 'true,true,true'"));

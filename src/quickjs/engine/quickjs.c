@@ -421,7 +421,7 @@ struct JSPlans;
 static void p_read_switch(void);
 static void p_forget_unused(JSRuntime *rt);
 static void p_wake(JSRuntime *rt);
-static void p_forget_all(JSRuntime *rt);
+static void p_is_exchanged(JSRuntime *rt, const JSObject *p);
 static void p_close(JSRuntime *rt);
 static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
 static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
@@ -9104,7 +9104,7 @@ static void js_replace_c_function(JSRuntime *rt, JSValueConst object, JSCFunctio
 
     t2_forget(rt, true);
 #ifdef LOKMA_PLANS
-    p_forget_all(rt);
+    p_is_exchanged(rt, p);
 #endif
     p->u.cfunc.c_function.generic = func;
     p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
