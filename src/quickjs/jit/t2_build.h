@@ -861,7 +861,7 @@ static int t2_comparison(T2Builder *t, int next, const uint64_t ops[5], bool neg
 /// Notes which function lies at `index`.
 static void t2_note_call(T2Builder *t, int index) { t2_emit(t, OP_WORD(note_call), STACK_AT(index), 0, 0, 0, (const void *)(uintptr_t)++t->met_count); }
 
-/// A call through `Function.prototype.call` gets two notes: in front of the usual one stands that of the function that is meant.
+/// A call through `Function.prototype.call` or `apply` gets two notes: in front of the usual one stands that of the function that is meant.
 static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uint8_t *cur_pc)
 {
     int at = t->depth - argc - below;
@@ -870,7 +870,8 @@ static void t2_call_op(T2Builder *t, uint64_t op, int argc, int below, const uin
     for (int i = at; i < t->depth; i++)
         t2_place(t, i);
     t->has_calls |= op != OP_WORD(construct);
-    if (t->has_notes && op == OP_WORD(call_method) && argc && t->stack[t->depth - argc - 1].name == JS_ATOM_call)
+    const JSAtom name = op == OP_WORD(call_method) ? t->stack[t->depth - argc - 1].name : JS_ATOM_NULL;
+    if (t->has_notes && ((name == JS_ATOM_call && argc) || (name == JS_ATOM_apply && argc == 2)))
         t2_note_call(t, at);
     if (t->has_notes)
         t2_note_call(t, op == OP_WORD(construct) ? at : t->depth - argc - 1);

@@ -337,7 +337,7 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 | `operations.h` | What each operation of a listing becomes |
 | `compile.h` | The way through a function |
 | `run.h`, `names.h` | What compiled code calls and what calls it: places, exits, loops that are entered in the middle, texts that grow |
-| `answers.h` | Functions of the engine that answer compiled code directly: `push`, `pop`, `charCodeAt`, `codePointAt`, `Array.isArray`, `Math.clz32`, `Math.sign`, `get` and `has` of maps and sets, `hasOwnProperty` |
+| `answers.h` | Functions of the engine that answer compiled code directly: `push`, `pop`, `charCodeAt`, `codePointAt`, `Array.isArray`, `Math.clz32`, `Math.sign`, `get` and `has` of maps and sets, `hasOwnProperty`. And `f.apply(object, list)`, which hands a plain list on to a function of a script |
 | `verify.h`, `ask.h` | For tests: whether each value lies where its reader looks, and whether what is taken for granted is true |
 
 Its tests are `tests/back.c`, `tests/jit/second.js`, `tests/jit/bits.js` (operations with bits on numbers of every size, judged with BigInt), the generators `interrupted.js`, `rounds.js`, `finallies.js`, `facts.js`, `numbers.js`, `known.js`, `matrix.js`, `engine-calls.js` (functions of the engine that answer directly) and `through.js` (`f.call`, `f.apply`, `own.call`), and `tests/run.sh`, which runs every unit once more with the second compiler and all its checks (`JIT2=0`: not, `JIT2=only`: nothing else).

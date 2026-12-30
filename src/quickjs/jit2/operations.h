@@ -1533,7 +1533,7 @@ static void j2_ref_element(J2 *j, bool asks_null, bool turned)
 }
 
 /// Calls. What was met here says which function it is, and the code asks whether it still is. `back` is 1 for the function that is called, 2 for the one that lies
-/// below it if the call goes through `Function.prototype.call` (t2_call_op).
+/// below it if the call goes through `Function.prototype.call` or `apply` (t2_call_op).
 static const T2Met *j2_met_at(const J2 *j, uint32_t back)
 {
     const uint64_t *before = j->word - back * T2_WORDS;
@@ -1788,6 +1788,63 @@ static bool j2_goes_through(J2 *j, const T2Met *met)
     return j2_ask_through(j, js_function_call);
 }
 
+/// `function.apply(object, list)` without the engine's own `apply` in between. What j2_apply_list() does not take goes the usual way. Where that is known before, or one look tells it, nothing
+/// is asked: a function of the engine, something that never was a list, a list that is too long. Any object can be asked for its number of elements, a wrong one only leads to a longer way.
+static bool j2_apply(J2 *j)
+{
+    B2 *b = &j->b;
+    enum { MOST = 4 };
+    const int first = J2_SLOT(J2_A), from = first - 2;
+    const T2Met *meant = j2_met_at(j, 2);
+    J2Val temporaries[MOST];
+    uint32_t sets[4];
+    if (J2_STEP >= 2 || (meant && meant->what == &t2_no_script))
+        return false;
+    const int kind = j2_kind_of(j, first + 1);
+    if (kind == J2_ANYTHING ? j->v[first + 1].seen && !(j->v[first + 1].seen & J2_KIND(JS_TAG_OBJECT)) : kind != JS_TAG_OBJECT)
+        return false;
+    if (!j2_ask_through(j, js_function_apply))
+        return false;
+    const uint32_t applied = b2_new_block(b, false), other = b2_new_block(b, true), next = b2_new_block(b, false);
+    const B2V function = j2_payload(j, from, JS_TAG_OBJECT);
+    for (int i = from; i < first + 2; i++)
+        j2_bring(j, i);
+    j2_settle(j);
+    j2_part_with_all(j, from, first + 2);
+    const J2Val object = j->v[first], list = j->v[first + 1];
+    const B2V args[] = { j2_ctx(j), function, j2_bits_of(j, &object), j2_tag_of(j, &object), j2_bits_of(j, &list), j2_tag_of(j, &list) };
+    j2_note_position(j);
+    j2_ask_frame(j);
+    J2State *before = j2_keep(j);
+    if (!before)
+        return true;
+    if (kind == JS_TAG_OBJECT) {
+        const uint32_t is_short = b2_new_block(b, false);
+        b2_branch(b, B2_I32, B2_LE, b2_load(b, B2_M32, list.payload, offsetof(JSObject, u.array.count)), b2_constant(b, J2_MOST_APPLIED), is_short, other);
+        b2_begin(b, is_short);
+    }
+    B2V result = b2_call(b, B2_I64, b2_address(b, j2_apply_list), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
+    b2_branch(b, B2_I64, B2_NE, tag, b2_constant(b, JS_TAG_UNINITIALIZED), applied, other);
+    b2_begin(b, other);
+    B2V called_tag, called = j2_call_in_c(j, true, &called_tag);
+    sets[0] = j2_set_later(j, called);
+    sets[2] = j2_set_later(j, called_tag);
+    b2_jump(b, next);
+    j2_go_back_to(j, before);
+    b2_begin(b, applied);
+    const int count = j2_take_temporaries(j, from, first + 2, temporaries);
+    j2_effect(j);
+    j2_ask_thrown(j, tag, temporaries, count);
+    for (int i = 0; i < count; i++)
+        j2_drop(j, &temporaries[i]);
+    sets[1] = j2_set_later(j, result);
+    sets[3] = j2_set_later(j, tag);
+    b2_jump(b, next);
+    b2_begin(b, next);
+    j2_give(j, from, j2_anything(j2_phi(j, B2_I64, 2, sets), j2_phi(j, B2_I64, 2, sets + 2), J2_OWNED));
+    return true;
+}
+
 /// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
 /// compiler and does not want more arguments than there are. For everything else there is the way through C.
 /// `function.call(object, ...)` goes straight to `function`, if it is one of a script: then everything that it is given lies one place further on. The way through C finds the places as
@@ -1810,6 +1867,8 @@ static void j2_call_function(J2 *j, bool is_method)
     if (is_method && argc == 2 && j2_has_met(met, js_math_imul) && j2_multiply(j))
         return;
     if (is_method && argc == 2 && j2_has_met(met, js_function_call) && j2_has_met(j2_met_at(j, 2), js_object_hasOwnProperty) && j2_has_own(j))
+        return;
+    if (is_method && argc == 2 && j2_has_met(met, js_function_apply) && j2_apply(j))
         return;
     if (is_method && argc && argc + 2 <= MOST && j2_goes_through(j, met)) {
         met = j2_met_at(j, 2);

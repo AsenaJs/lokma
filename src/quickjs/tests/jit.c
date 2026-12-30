@@ -26,6 +26,11 @@ static const char corners[] = {
     , 0
 };
 
+static const char borrowed_values[] = {
+#embed "jit/borrow.js"
+    , 0
+};
+
 static const char literals[] = {
 #embed "jit/literals.js"
     , 0
@@ -1972,6 +1977,70 @@ static void a_call_goes_straight(void)
 #endif
 }
 
+/// `function.apply(object, list)` goes straight to the function if the list is plain: with counts of its own for the values, because the function can empty the list. Every other list goes through C.
+static void a_list_is_handed_on(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.count = 0; globalThis.item = { id: 1 }; globalThis.list = [item, 2]; globalThis.empties = false; globalThis.saved = Function.prototype.apply;"
+       "globalThis.meant = new Function('a', 'b', 'c', `count++; for (let i = 0; i < 1; i++) if (empties) { list.length = 0; list[0] = 'new'; } return [this && this.id, a && a.id, b, c].join();`);"
+       "globalThis.through = new Function('f', 'o', 'l', `count++; return f.apply(o, l);`);"
+       "globalThis.all = new Function(Array.from({ length: 17 }, (_, i) => 'p' + i).join(), `count++; let s = 0; for (const p of [${Array.from({ length: 17 }, (_, i) => 'p' + i)}]) s += p | 0; return s;`); globalThis.counted = function () { return arguments.length; }; globalThis.rested = (...r) => (count++, r.length);"
+       "for (let i = 0; i < 300; i++) { meant(i); all(i); rested(i); } for (let i = 0; i < 300; i++) through(meant, item, list); undefined");
+    const JSFunctionBytecode *b = bytecode_of("through");
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2 && code->met_count == 2 && code->mets[0].what == bytecode_of("meant") && code->mets[1].engine == js_function_apply);
+    const T2Code *entered = JS_VALUE_GET_OBJ(lk_decode(js("meant")))->u.func.function_bytecode->t2;
+    CHECK(entered && entered->j2);
+    const void *held[] = { JS_VALUE_GET_PTR(lk_decode(js("item"))), JS_VALUE_GET_PTR(lk_decode(js("list"))), JS_VALUE_GET_PTR(lk_decode(js("meant"))) };
+    int counts[countof(held)];
+    for (int i = 0; i < countof(held); i++)
+        counts[i] = JS_REF_COUNT(held[i]);
+    const uint64_t before = rt->j2->exits;
+    CHECK(holds("(() => { for (let i = 0; i < 50; i++) if (through(meant, item, list) !== '1,1,2,') return false; return true; })()") && rt->j2->exits == before);
+    CHECK(holds("through(meant, item, []) === '1,,,' && through(meant, item, [item, 2, 3, 4, 5]) === '1,1,2,3' && through(all, item, Array(16).fill(3)) === 48 && through(all, item, Array(17).fill(3)) === 51"));
+    CHECK(holds("through(meant, item, [item, , 3]) === '1,1,,3' && through(meant, item, Object.assign([item], { length: 3 })) === '1,1,,' && through(meant, item, { length: 1, 0: item }) === '1,1,,'"));
+    CHECK(holds("through(meant, item, Object.defineProperty([item, 2], 1, { get: () => 7 })) === '1,1,7,' && through(meant, item, null) === '1,,,' && through(Math.max, null, [1, 5]) === 5 && through(counted, null, [1, 5]) === 2 && through(rested, null, Object.assign([1], { length: 3 })) === 3"));
+    for (int i = 0; i < countof(held); i++)
+        CHECK(JS_REF_COUNT(held[i]) == counts[i]);
+    CHECK(holds("(() => { empties = true; list = [{ id: 'only here' }, 2]; const seen = through(meant, item, list) + list.join(); empties = false; return seen === '1,only here,2,new'; })()"));
+    CHECK(holds("[[null, []], [class { constructor() {} }, []], [meant, 5]].map(([f, l]) => { try { through(f, item, l); } catch (e) { return e.name; } }).join() === 'TypeError,TypeError,TypeError'"));
+    CHECK(holds("(() => { Function.prototype.apply = function () { return 'struck'; }; try { return through(meant, item, list) === 'struck'; } finally { Function.prototype.apply = saved; } })()"));
+    js("for (const name of ['count', 'item', 'list', 'empties', 'saved', 'meant', 'all', 'counted', 'rested', 'through']) delete globalThis[name]; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
+/// What a caller has borrowed or read stays right while a function runs that lets go of it or changes it (`borrow.js`), with everything compiled after two runs as well.
+static void nobody_loses_what_is_borrowed(void)
+{
+    same_with_each_setting(borrowed_values, "borrow.js", 0, 0);
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    char *seen = seen_by(1, borrowed_values, "borrow.js", JS_EVAL_TYPE_GLOBAL, 0, 0);
+    const bool is_right = seen && !strncmp(seen, "nobody loses", 12);
+    CHECK(is_right);
+    if (!is_right)
+        printf("     %.300s\n", seen ? seen : "nothing");
+    free(seen);
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+    translate_after(1);
+#endif
+}
+
 /// Each turn of a loop and each call takes one from the counter of interrupts. With an odd number of calls in a turn the counter is at its end at a call each time, and never at the end of a
 /// turn, where a loop gets its code. Inside of a loop that takes one as well it moves by a few steps only.
 static void a_loop_with_calls_gets_code_of_its_own(void)
@@ -2138,6 +2207,8 @@ RUN_TESTS(
     { "a borrowed question is answered", a_borrowed_question_is_answered },
     { "call and apply are not in the stack", call_and_apply_are_not_in_the_stack },
     { "a call goes straight", a_call_goes_straight },
+    { "a list is handed on", a_list_is_handed_on },
+    { "nobody loses what is borrowed", nobody_loses_what_is_borrowed },
     { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
