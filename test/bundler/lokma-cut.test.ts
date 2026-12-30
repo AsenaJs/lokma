@@ -31,7 +31,7 @@ const asksForSqlite = `
   }
 `;
 
-describe.skipIf(!canTrim || !isLinux || process.arch !== "x64" || isMusl)("the runtime that --sealed writes for a program", () => {
+describe.skipIf(!canTrim || !isLinux || isMusl)("the runtime that --sealed writes for a program", () => {
   test("is a small part of the whole one", async () => {
     const [cut, whole] = await Promise.all([
       buildAndRun(`console.log("hello");`),

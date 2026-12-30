@@ -290,6 +290,10 @@ impl<'a> Image<'a> {
 }
 
 impl Runtime for Image<'_> {
+    fn is_arm64(&self) -> bool {
+        self.is_arm64
+    }
+
     fn data(&self) -> &[u8] {
         self.data
     }

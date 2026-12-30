@@ -24,3 +24,5 @@ file-of-code-that-is-there	g23.cjs	g23-driver.js	-	error	P1
 zones-in-other-letters	g24.js	g24-driver.js	-	same	P1
 zone-with-colons	g24.js	g25-driver.js	-	error	P1
 files-of-zones-without-english	g26.js	g26-driver.js	-	same	P1
+type-of-intl	g27.js	-	65	same	P1
+global-object-as-a-whole	g28.js	-	65	same	P1
