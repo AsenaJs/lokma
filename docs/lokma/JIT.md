@@ -2,7 +2,7 @@
 
 Research and spike of 23 December 2026. Linux x64, `lokma` 84b2876bc80, next to it Bun 1.5.0. Every number is **[M]** measured or **[E]** estimate. MB = 10^6 bytes. All measurements were made on one desktop machine with an x86-64 processor.
 
-**State.** The five patches of step 1 (section 2) and the built-in modules as bytecode (section 2.5) are in the branch `lokma`, and so is the JIT (section 3): it is on by default on Linux and on Windows x64, `LOKMA_JIT=0` turns it off. A whole Lokma with it has run on Linux x64 only, on Linux arm64 and Windows x64 the engine alone was tested (`src/quickjs/tests/jit/engine.sh`). With every function translated, the test suite passes 148,139 of the cases it ran, against 148,016 on the list of passing cases. Its sources are in `src/quickjs/jit/`, its tests in `src/quickjs/tests/jit/`. The text below is the research as it was written before the merge. The scripts of the spike are not part of this repository.
+**State.** The five patches of step 1 (section 2) and the built-in modules as bytecode (section 2.5) are in the branch `lokma`, and so is the JIT (section 3): it is on by default on Linux, on macOS arm64 and on Windows x64, `LOKMA_JIT=0` turns it off. A whole Lokma with it has run on Linux x64 only, on Linux arm64 and Windows x64 the engine alone was tested (`src/quickjs/tests/jit/engine.sh`). With every function translated, the test suite passes 148,139 of the cases it ran, against 148,016 on the list of passing cases. Its sources are in `src/quickjs/jit/`, its tests in `src/quickjs/tests/jit/`. The text below is the research as it was written before the merge. The scripts of the spike are not part of this repository.
 
 ## 1. The answer
 
