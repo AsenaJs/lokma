@@ -707,7 +707,7 @@ static void fill_result(const char *path, const char *type, ModuleSourceResult *
     found->loads++;
     *result = (ModuleSourceResult){ .success = true };
     ModuleResolvedSource *value = &result->result.value;
-    FileKind kind = type && strcmp(type, "text") == 0 ? TEXT : found->kind;
+    FileKind kind = type && (strcmp(type, "text") == 0 || strcmp(type, "file") == 0) ? TEXT : found->kind;
     char clean[512];
     snprintf(clean, sizeof(clean), "%.*s", (int)strcspn(path, "?"), path);
     value->source_url = owned(clean);
@@ -1828,6 +1828,21 @@ static void makes_modules_of_data(void)
     CHECK(holds("ns.__esModule === true"));
     load("/app/bad.json");
     CHECK(holds("error instanceof SyntaxError"));
+}
+
+static void require_gives_what_an_import_of_a_file_or_a_text_has_got(void)
+{
+    reset();
+    file("/app/a.json", JSON, "{ \"a\": 1 }");
+    file("/app/b.json", JSON, "{ \"b\": 2 }");
+    file("/app/c.json", JSON, "{ \"c\": 3 }");
+    file("/app/main.js", ESM, "import raw from './a.json' with { type: 'text' }; import asset from './b.json' with { type: 'file' }; import both from './c.json' with { type: 'text' }; import parsed from './c.json'; export { raw, asset, both, parsed }");
+    load("/app/main.js");
+    require_from("/app/x.js");
+    CHECK(holds("require('/app/a.json').default === '{ \"a\": 1 }' && require('/app/b.json').default === '{ \"b\": 2 }'"));
+    CHECK(holds("require('/app/a.json') === require('/app/a.json') && require.cache['/app/a.json'].exports.default[0] === '{'"));
+    CHECK(holds("require('/app/c.json').c === 3"));
+    CHECK(holds("delete require.cache['/app/a.json']; require('/app/a.json').a === 1"));
 }
 
 static void loads_builtins(void)
@@ -4339,6 +4354,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "lists what never ends", lists_what_never_ends },
     { "evicts what never ends", evicts_what_never_ends },
     { "makes modules of data", makes_modules_of_data },
+    { "require gives what an import of a file or a text has got", require_gives_what_an_import_of_a_file_or_a_text_has_got },
     { "loads builtins", loads_builtins },
     { "process exports what it inherits", process_exports_what_it_inherits },
     { "an export of a native module is read with the module", an_export_of_a_native_module_is_read_with_the_module },
