@@ -37,6 +37,7 @@ never:/bun:info	^<?bun_runtime::server::.*::(on_bun_info_request$|BunInfo::)|^<b
 p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client	^(<*|<bun_ptr::ref_count::RefCount<)bun_s3_signing::(credentials|upload|acl|storage_class)::|::get_optional_enum_from_map::<bun_s3_signing::|^<*bun_runtime::webcore::__s3_(client|credentials_jsc|multipart|simple_request|download_stream)::
 #
 # A sealed program loads no code from disk: resolver, parser and bundler stay only for one that asks for them, and package manager, debugger and command line never.
+never:the-unwinder	^obj:.*[/]libgcc_eh\.a\b
 never:the-package-manager	^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^<bun_resolver::resolver::Resolver>::(?!import_path_names_directory\b)|^<?bun_resolver::(tsconfig_json|node_fallbacks)::|^<?bun_js_parser::lexer::
 build:resolver build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter q:preload	^lokma_preloads_use$|^<bun_jsc::lazy_transpiler::LazyTranspiler>::(new|init_deferred|make)\b|^<bun_jsc::virtual_machine::VirtualMachine>::resolve_with_resolver\b|^bun_jsc::compiled_program::find_without_plugins\b|^bun_runtime::jsc_hooks::(begin_preloads|continue_load)\b|^bun_runtime::api::bun_object::resolve_with_paths\b|^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b

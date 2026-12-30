@@ -297,6 +297,7 @@ static void names(void)
     IS("failure(() => runInContext('let let', c)).name", "SyntaxError");
     IS("c.self = c; runInContext('self === globalThis', c)", "true");
     IS("text(runInContext('Object.keys(globalThis).sort()', c))", "[\"Math\",\"a\",\"peek\",\"q\",\"self\",\"twice\",\"y\"]");
+    IS("text(runInContext('(() => { const found = []; for (const key in globalThis) found.push(key); return found.sort(); })()', c))", "[\"Math\",\"a\",\"peek\",\"q\",\"self\",\"twice\",\"y\"]");
     IS("runInContext('Object.getOwnPropertyNames(globalThis).includes(\"Array\")', c)", "true");
     IS("runInContext('Object.prototype.toString.call(globalThis) + typeof console.log(1) + typeof atob + typeof performance', c)", "[object Object]undefinedundefinedundefined");
     IS("runInContext('typeof unnamed; unnamed = Symbol(); typeof unnamed', c) + ('unnamed' in c)", "symbolfalse");
