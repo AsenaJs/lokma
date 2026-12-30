@@ -295,6 +295,15 @@ static int wasm_give_results(WasmInstance *in, const WasmFuncDef *def, const uin
 
 static int wasm_call_link(WasmInstance *in, const WasmLink *link, uint32_t index, uint64_t *slots);
 
+/// Enters the code at `ip`. The functions of wasm_table keep no register for who calls them (WASM_CC), and on arm64 clang forgets that x19 is one of them:
+/// a function whose frame has no fixed size may find its variables through it, and reads wrong ones after the call. So this one has a frame of fixed
+/// size, whatever the flags are, and it stays a function of its own.
+static no_inline int wasm_enter(WasmInstance *in, WasmRun *run, const uint64_t *ip, uint64_t *fp)
+{
+    const uint64_t w = *ip;
+    return wasm_table[(uint16_t)w](ip, fp, in->memory->data, in->memory->size, in, run, w);
+}
+
 /// Runs a function on a new piece of the stack, or an import that is called from outside. The operands come from `call`, or they lie in `slots`, where the results go then.
 static no_inline int wasm_run(WasmInstance *in, const WasmFuncDef *def, uint64_t *slots, WasmCall *call)
 {
@@ -332,9 +341,7 @@ static no_inline int wasm_run(WasmInstance *in, const WasmFuncDef *def, uint64_t
     } else {
         piece[def->locals] = (uintptr_t)&end;
         piece[def->locals + 1] = (uintptr_t)piece;
-        const uint64_t *ip = in->code + def->start;
-        uint64_t w = *ip;
-        status = wasm_table[(uint16_t)w](ip, piece, in->memory->data, in->memory->size, in, &run, w);
+        status = wasm_enter(in, &run, in->code + def->start, piece);
     }
     if (status == 0) {
         if (call)
