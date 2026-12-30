@@ -1,0 +1,80 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -54726,6 +54726,34 @@ static JSValue js_array_pop(JSContext *ctx, JSValueConst this_val,
+     return JS_EXCEPTION;
+ }
+ 
++/// Puts `count` values into a list of `length` in place of the `gone` ones at `at`, of which there are fewer: what stands behind them moves in one piece, and the list stays a fast one. Gives 1,
++/// or -1 after an exception. 0 if it is not a list that has all its elements itself and may get more: then nothing has changed.
++static int js_put_between(JSContext *ctx, JSValueConst list, int64_t length, uint32_t at, uint32_t gone, uint32_t count, JSValueConst *values)
++{
++    if (JS_VALUE_GET_TAG(list) != JS_TAG_OBJECT || count <= gone)
++        return 0;
++    JSObject *p = JS_VALUE_GET_OBJ(list);
++    if (p->class_id != JS_CLASS_ARRAY || !p->fast_array || !p->extensible || p->shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) || !ctx->std_array_prototype
++        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || !(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)
++        || p->u.array.count != length || JS_VALUE_GET_INT(p->prop[0].u.value) != length || length + (count - gone) > INT32_MAX)
++        return 0;
++    const uint32_t new_length = (uint32_t)length + (count - gone), behind = at + gone;
++    assert(behind <= length);
++    if (new_length > p->u.array.u1.size && expand_fast_array(ctx, p, new_length))
++        return -1;
++    JSValue *elements = p->u.array.u.values;
++    const size_t moved = (length - behind) * sizeof(*elements);
++    memmove(elements + at + count, elements + behind, moved);
++    for (uint32_t i = gone; i < count; i++)
++        elements[at + i] = js_dup(values[i]);
++    p->u.array.count = new_length;
++    p->prop[0].u.value = js_uint32(new_length);
++    for (uint32_t i = 0; i < gone; i++)
++        set_value(ctx, &p->u.array.u.values[at + i], js_dup(values[i]));
++    js_count_quietly(ctx, js_steps_of_bytes(moved));
++    return 1;
++}
++
+ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
+                              int argc, JSValueConst *argv, int unshift)
+ {
+@@ -54774,6 +54802,11 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
+     }
+     from = len;
+     if (unshift && argc > 0) {
++        const int put = js_put_between(ctx, obj, len, 0, 0, argc, argv);
++        if (put < 0)
++            goto exception;
++        if (put)
++            goto done;
+         if (JS_CopySubArray(ctx, obj, argc, 0, len, -1))
+             goto exception;
+         from = 0;
+@@ -54784,7 +54817,7 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
+     }
+     if (JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(newLen)) < 0)
+         goto exception;
+-
++ done:
+     JS_FreeValue(ctx, obj);
+     return js_int64(newLen);
+ 
+@@ -55002,6 +55035,13 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
+ 
+     if (splice) {
+         new_len = len + item_count - del_count;
++        if (item_count > del_count) {
++            const int put = js_put_between(ctx, obj, len, start, del_count, item_count, argv + 2);
++            if (put < 0)
++                goto exception;
++            if (put)
++                goto done;
++        }
+         if (item_count != del_count) {
+             if (JS_CopySubArray(ctx, obj, start + item_count,
+                                 start + del_count, len - (start + del_count),
+@@ -55022,6 +55062,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
+         if (js_set_length64(ctx, obj, new_len) < 0)
+             goto exception;
+     }
++ done:
+     JS_FreeValue(ctx, obj);
+     return arr;
+ 

@@ -197,7 +197,80 @@ static void an_iterator_of_another_realm(void)
     JS_FreeContext(other);
 }
 
+static JSValue is_fast(JSContext *of, JSValueConst self, int argc, JSValueConst *argv)
+{
+    return js_bool(JS_VALUE_GET_OBJ(argv[0])->fast_array);
+}
+
+/// The same steps with the array methods of the engine and with a list that is made anew each time by hand. After each step both are equal, and the list is still a fast one.
+static void a_list_that_gets_values_stays_fast(void)
+{
+    give("isFast", lk_own(ctx, JS_NewCFunction(ctx, is_fast, "isFast", 1)));
+    js("globalThis.same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]); undefined");
+    for (int i = 0; i < 2; i++) {
+        translate(i);
+        CHECK(holds("[[1], [1, 2], [1, 2, 3, 4, 5, 6, 7, 8, 9]].every(l => [0, 1, 2, 3, 9].every(n => { const a = l.slice(), more = Array.from({ length: n }, (_, i) => 'n' + i), b = [...more, ...l]; return a.unshift(...more) === b.length && same(a, b) && isFast(a) }))"));
+        CHECK(holds("(() => { const l = Array.from({ length: 7 }, (_, i) => ({ i })); for (let at = -8; at <= 8; at++) for (let gone = 0; gone < 9; gone++) for (let n = 0; n < 9; n++) {"
+                    " const a = l.slice(), more = Array.from({ length: n }, (_, i) => ({ n: i })), from = at < 0 ? Math.max(0, 7 + at) : Math.min(at, 7), rest = l.filter((_, i) => i >= from + gone), out = a.splice(at, gone, ...more);"
+                    " if (!same(a, [...l.filter((_, i) => i < from), ...more, ...rest]) || !same(out, l.filter((_, i) => i >= from && i < from + gone)) || !isFast(a) || !isFast(out)) return false } return true })()"));
+        CHECK(holds("(() => { const a = [], b = []; for (let i = 0; i < 200; i++) { a.unshift({ i }, i); b[i] = i } a.pop(); return isFast(a) && a.length === 399 && a.every((x, i) => i % 2 ? x === 199 - (i >> 1) : x.i === 199 - (i >> 1)) })()"));
+        CHECK(holds("(() => { const a = [1, 2]; a.unshift(a, a, 3); a.splice(1, 1, a, 4, a); return a.length === 7 && a[0] === a && a[1] === a && a[2] === 4 && a[3] === a && a[4] === 3 && a[6] === 2 && (a.length = 0, true) })()"));
+        CHECK(holds("[[1, 2].concat([3], 4, [5, 6]), [].concat([[1]], [2, 3]), [1, 2, 3].toSpliced(1, 0, 7, 8), [3, 4].with(0, 1), [1, 2, 3].slice(1)].every(isFast)"));
+    }
+    js("delete globalThis.isFast; delete globalThis.same");
+}
+
+/// Lists that others have a say in take the way that all take: `log` is what they see.
+static void lists_that_are_no_plain_ones(void)
+{
+    static const ListCase cases[] = {
+        { "a frozen list", "", "const a = Object.freeze([1, 2]); return said(() => a.unshift(3, 4)) + said(() => a.splice(1, 0, 3, 4)) + a", "TypeErrorTypeError1,2" },
+        { "a list that takes nothing more", "", "const a = Object.preventExtensions([1, 2]); return said(() => a.unshift(3, 4)) + a.length", "TypeError2" },
+        { "a length that stays", "", "const a = Object.defineProperty([1, 2], 'length', { writable: false }); return said(() => a.unshift(3, 4)) + a.length", "TypeError2" },
+        { "holes", "", "const a = [1, , 3]; a.unshift(8, 9); a.splice(1, 1, 6, 7, 5); return a + ' ' + Object.keys(a)", "8,6,7,5,1,,3 0,1,2,3,4,6" },
+        { "a longer length", "", "const a = [1, 2]; a.length = 4; a.unshift(8, 9); return a + ' ' + Object.keys(a)", "8,9,1,2,, 0,1,2,3" },
+        { "an accessor among them", "", "const a = [1, 2]; Object.defineProperty(a, 1, { get: () => 'g', set(v) { this.was = v }, configurable: true }); a.unshift(8, 9); return a + ' ' + a.was", "8,g,1,g 9" },
+        { "a setter above", "const seen = globalThis.seen = []; Object.defineProperty(Array.prototype, 2, { set(v) { seen.push(v) }, get: () => 'above', configurable: true });", "if (!globalThis.seen) return ''; seen.length = 0; const a = [1]; a.unshift(8, 9); return a + ' ' + seen", "8,9,above 1" },
+        { "a class of its own", "class L extends Array { } globalThis.L = L;", "if (!globalThis.L) return ''; const a = L.from([1, 2]); a.unshift(8, 9); const b = a.splice(1, 1, 5, 6, 7); return a + ' ' + b + ' ' + (b instanceof L) + a.length", "8,5,6,7,1,2 9 true6" },
+        { "a proxy", "", "const seen = [], a = new Proxy([1], { set(t, k, v) { seen.push(k); t[k] = v; return true } }); a.unshift(8, 9); return a + ' ' + seen", "8,9,1 2,0,1,length" },
+        { "an object that looks like a list", "", "const a = { length: 1, 0: 'x' }; [].unshift.call(a, 8, 9); return Object.entries(a).join(';')", "0,8;1,9;2,x;length,3" },
+        { "changed by its arguments", "", "const a = [1, 2, 3, 4]; a.splice({ valueOf() { a.length = 2; return 1 } }, 0, 8, 9); return a + ' ' + a.length", "1,8,9,2,, 6" },
+        { "changed by its class", "", "const a = [1, 2, 3]; a.constructor = { [Symbol.species]: function () { a.push(4); return [] } }; const b = a.splice(1, 1, 8, 9); return a + ' ' + b", "1,8,9,3 2" },
+        { "its class gives the list itself", "", "const a = [1, 2, 3]; a.constructor = { [Symbol.species]: function () { return a } }; const b = a.splice(1, 1, 8, 9); return (a === b) + ' ' + a.length + a", "true 42,8,9," },
+    };
+    each_in_its_realm(cases, countof(cases));
+}
+
+/// Without memory for more room the list stays as it was before the call.
+static void a_list_without_room(void)
+{
+    static const char *const calls[] = { "() => { list.unshift(7, 8, 9) }", "() => { list.splice(2, 1, 7, 8, 9, 10) }" };
+    for (int i = 0; i < countof(calls); i++) {
+        js("globalThis.list = Array.from({ length: 500 }, (_, i) => i); undefined");
+        char act[200];
+        snprintf(act, sizeof(act), "globalThis.act = %s; undefined", calls[i]);
+        js(act);
+        JSValueConst function = lk_decode(js("act"));
+        bool is_refused = false;
+        for (int times = 0; times < 1000 && !is_refused; times++) {
+            js("globalThis.before = list.join(); undefined");
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 600);
+            JSValue value = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+            JS_SetMemoryLimit(rt, 0);
+            is_refused = JS_IsException(value);
+            if (is_refused)
+                JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        CHECK(is_refused);
+        CHECK(holds("list.join() === before && list.length > 500"));
+    }
+    js("delete globalThis.list; delete globalThis.act; delete globalThis.before; undefined");
+}
+
 RUN_TESTS(
+    { "a list that gets values stays fast", a_list_that_gets_values_stays_fast },
+    { "lists that are no plain ones", lists_that_are_no_plain_ones },
+    { "a list without room", a_list_without_room },
     { "a loop over an iterator of a list", a_loop_over_an_iterator_of_a_list },
     { "the iterator of an iterator is not asked", the_iterator_of_an_iterator_is_not_asked },
     { "an iterator of another realm", an_iterator_of_another_realm },
