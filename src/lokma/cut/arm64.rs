@@ -83,6 +83,15 @@ pub(crate) fn read(kind: ReferenceKind, word: u32, place: u64) -> Result<u64, Er
     )
 }
 
+/// The bits of `word` that do not belong to its reference.
+pub(crate) fn without_address(kind: ReferenceKind, word: u32) -> Option<u32> {
+    Some(match field_of(kind, word)? {
+        Field::Instructions { low, bits } => word & !(mask(bits) << low),
+        Field::Split => word & 0x9F00_001F,
+        Field::Low { .. } => word & !(mask(12) << 10),
+    })
+}
+
 /// What [`read`] gives for an instruction that leads to `address`.
 pub(crate) fn seen(kind: ReferenceKind, address: u64) -> u64 {
     match kind {
@@ -220,6 +229,7 @@ mod tests {
                 assert_eq!(read(kind, new, place), Ok(seen(kind, address)), "{word:#x}");
                 let old = read(kind, word, PLACE).unwrap();
                 assert_eq!(write(kind, new, PLACE, old), Ok(word));
+                assert_eq!(without_address(kind, new), without_address(kind, word));
             }
         }
     }
@@ -251,6 +261,8 @@ mod tests {
         let shifted_addition = 0x9140_0400;
         assert!(read(Offset12, shifted_addition, PLACE).is_err());
         assert!(read(Page21, 0x1000_0000, PLACE).is_err());
+        assert_eq!(without_address(Branch26, nop), None);
+        assert_ne!(without_address(Offset12, 0x9102_0C41), without_address(Offset12, 0x9102_0C42));
         assert!(read(Adr21, ADRP, PLACE).is_err());
     }
 

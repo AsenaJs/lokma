@@ -436,6 +436,67 @@ impl<'c> Placement<'c> {
         self.texts.iter().map(place)
     }
 
+    /// Compares every part of the new file whose section `is_compared` names with the old one, byte by byte, apart from the
+    /// addresses in it and from what [`Placement::write_builtins`] writes.
+    pub(crate) fn check_bytes(
+        &self,
+        runtime: &impl Runtime,
+        tables: &Tables,
+        result: &impl Runtime,
+        is_compared: impl Fn(&[u8]) -> bool,
+    ) -> Result<(), Error> {
+        let mut written: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        if let Some(choice) = self.choice {
+            for builtin in &choice.rules.builtins {
+                let row = choice.rules.row_of(tables, builtin);
+                written.entry(builtin.table).or_default().extend([
+                    (row + LENGTH_IN_ROW, 4),
+                    (row + TEXT_IN_ROW, 8),
+                    (row + IS_PARTIAL_IN_ROW, 1),
+                ]);
+            }
+        }
+        for (index, section) in tables.sections.iter().enumerate() {
+            let is_there = self.stays(index) || runtime.keeps_all_at(section.address);
+            if !is_there || section.size == 0 || !is_compared(&tables.outputs[section.output as usize]) {
+                continue;
+            }
+            let Some(old) = runtime.offset_of(section.address) else {
+                continue;
+            };
+            let new_address = self.addresses[index];
+            if !new_address.is_multiple_of(section.alignment) {
+                return Err(Error::Damaged("a part of the new file is not aligned"));
+            }
+            let wrong = Error::OtherBytes(new_address);
+            let size = section.size as usize;
+            let new = result.offset_of(new_address).ok_or(Error::UnknownAddress(new_address))?;
+            let old = runtime.data().get(old..old + size).ok_or(Error::NotAnExecutable)?;
+            let new = result.data().get(new..new + size).ok_or(Error::NotAnExecutable)?;
+            let mut fields = written.remove(&index).unwrap_or_default();
+            let references = tables.references_of(index).iter();
+            for reference in references.filter(|reference| reference.kind.width() > 0) {
+                let at = reference.offset as usize;
+                if reference.kind.is_in_instruction() {
+                    let rest = |data| Ok(arm64::without_address(reference.kind, u32_at(data, at)?));
+                    if rest(old)? != rest(new)? {
+                        return Err(wrong);
+                    }
+                }
+                fields.push((at, reference.kind.width()));
+            }
+            fields.sort_unstable();
+            let mut start = 0;
+            for (at, width) in fields.into_iter().chain([(size, 0)]) {
+                if start < at && old[start..at] != new[start..at] {
+                    return Err(wrong);
+                }
+                start = start.max(at + width);
+            }
+        }
+        Ok(())
+    }
+
     /// Follows each reference of `result`, the new file, by its own headers, as the kernel and the processor would.
     pub(crate) fn check(
         &self,
