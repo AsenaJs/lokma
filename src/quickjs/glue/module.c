@@ -1,3 +1,4 @@
+#include "../url.h"
 #include "../bake.h"
 #include "../builtins.h"
 #include "../compiled.h"
@@ -103,10 +104,6 @@ typedef struct ModuleStringResult {
 _Static_assert(sizeof(ModuleResolvedSource) == 136 && offsetof(ModuleResolvedSource, has_module_source) == 49 && offsetof(ModuleResolvedSource, is_static) == 79 && offsetof(ModuleResolvedSource, bytecode) == 80 && offsetof(ModuleResolvedSource, module_info) == 104, "the layout of ResolvedSource in src/jsc/ResolvedSource.rs");
 _Static_assert(sizeof(ModuleSourceResult) == 144, "the layout of ErrorableResolvedSource in src/jsc/Errorable.rs");
 _Static_assert(sizeof(ModuleStringResult) == 32, "the layout of ErrorableString in src/jsc/Errorable.rs");
-
-typedef struct ModuleUrl {
-    uint64_t storage[6];
-} ModuleUrl;
 
 extern bool isBunTest;
 
@@ -4004,7 +4001,7 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
 
 static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSValue *query)
 {
-    ModuleUrl url;
+    LkUrl url;
     if (!URL__fromString(&url, text, NULL))
         return lk_from_bun(ctx, text);
     BunString path = URL__fileSystemPath(&url);
@@ -9407,7 +9404,7 @@ static JSValue module_meta_url(JSContext *ctx, JSValueConst key)
     JS_FreeValue(ctx, path);
     BunString href = URL__getFileURLString(&file);
     module_string_free(&file);
-    ModuleUrl url;
+    LkUrl url;
     if (query < 0 || !URL__fromString(&url, &href, NULL))
         return module_string_take(ctx, &href);
     module_string_free(&href);
@@ -9600,7 +9597,7 @@ static JSValue module_join_url(JSContext *ctx, const BunString *specifier, const
         return JS_EXCEPTION;
     BunString base = module_has_prefix(&view, "file://") ? lk_to_bun(ctx, text) : URL__getFileURLString(from);
     JS_FreeValue(ctx, text);
-    ModuleUrl url;
+    LkUrl url;
     if (!URL__fromString(&url, &base, NULL)) {
         module_string_free(&base);
         return JS_ThrowTypeError(ctx, "`parent` is not a valid Filepath / URL");

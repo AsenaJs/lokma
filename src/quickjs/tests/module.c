@@ -1048,6 +1048,7 @@ bool URL__fromString(void *storage, const BunString *text, const void *base)
         return false;
     size_t length = strcspn(href + 7, "?");
     FakeUrl url = { lk_impl_create(href + 7, length, false), lk_impl_create(href + 7 + length, strlen(href + 7 + length), false) };
+    memset(storage, 0, sizeof(LkUrl));
     memcpy(storage, &url, sizeof(url));
     return true;
 }
