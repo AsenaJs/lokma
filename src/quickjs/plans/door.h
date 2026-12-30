@@ -870,7 +870,7 @@ static P_SMALL int p_model(PDesk *d, const PPaper *paper)
     door_refuse(d, P_WHY("a layout of its own"));
 }
 
-/// Writes the birth of something that was made, behind those of what hangs on it.
+/// Writes the birth of something that was made, behind those of what hangs on it. These have taken room by then, so it is asked once more whether there is enough.
 static P_SMALL void p_write_birth(PDesk *d, PTicket t, int depth)
 {
     if (!door_is_made(d, t) || d->known[t].slot >= 0)
@@ -885,6 +885,8 @@ static P_SMALL void p_write_birth(PDesk *d, PTicket t, int depth)
     paper->is_busy = true;
     for (int i = 0; i < paper->count; i++)
         p_write_birth(d, entries[i].value, depth + 1);
+    if (d->source_count + paper->count > P_MOST_SOURCES)
+        door_refuse(d, P_WHY("too large"));
     const int from = d->source_count;
     d->source_count += paper->count;
     for (int i = 0; i < paper->count; i++)
