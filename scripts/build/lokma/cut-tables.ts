@@ -20,8 +20,10 @@ import type { SectionGraph } from "../trim/graph.ts";
 import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
 import { Arm64, holdsLowBits, isForThreadLocal, lowBitsIn, pageIn, targetIn } from "./cut-arm64.ts";
+import { plainName, readMachOTables } from "./cut-macho.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
 import { tablesOf } from "./link-inputs.ts";
+import { MachOImage } from "./macho-image.ts";
 
 const tablesVersion = 5;
 const magic = "LOKMACUT";
@@ -59,7 +61,7 @@ export const Kind = {
   ToUnmovedPage21: 12,
 } as const;
 
-type Kind = (typeof Kind)[keyof typeof Kind];
+export type Kind = (typeof Kind)[keyof typeof Kind];
 
 export interface Reference {
   offset: number;
@@ -72,6 +74,11 @@ export interface Reference {
    * linker makes one section of two that are equal.
    */
   mark?: { name: string; number: number };
+}
+
+/** The bytes of the executable by their addresses. `flags` are those of ELF: 1 can be written, 4 is code. */
+export interface LinkedBytes {
+  at(address: number): { address: number; flags: number; bytes: Buffer | undefined } | undefined;
 }
 
 interface LoadedSection extends SectionHeader {
@@ -194,7 +201,7 @@ function readSymbols(elf: ElfFile): ObjectSymbols | undefined {
 }
 
 /** Collects what a build has to know before it may trust the tables. */
-class Failures {
+export class Failures {
   readonly #lines: string[] = [];
   #count = 0;
 
@@ -871,21 +878,21 @@ function encodeRules(rules: Rules): Buffer {
   return out.finish();
 }
 
-/**
- * Writes the tables of a linked executable beside it, and gives what is in them. The linker printed `log`, with
- * `--print-icf-sections`.
- */
-export function writeCutTables(
-  { executable, log }: Pick<Link, "executable" | "log">,
-  graph: SectionGraph,
-  { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
-): { rules: Rules; references: Reference[][] } | undefined {
-  if (graph.format !== "elf") return undefined;
+/** What a linked executable has for a cut: its nodes, what each of them refers to, and its bytes. */
+interface ReadLink {
+  graph: SectionGraph;
+  linked: LinkedBytes;
+  references: Reference[][];
+  failures: Failures;
+}
+
+const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
+
+function readElf({ executable, log }: Pick<Link, "executable" | "log">, graph: SectionGraph): ReadLink | undefined {
   const elf = openElf(executable, "r");
   if (elf === undefined) return undefined;
   const linked = new Linked(elf, executable);
   closeSync(elf.fd);
-  const lists = ["lk_builtin_modules", "lk_builtin_functions", "lk_natives", "lk_native_modules"];
   if (lists.every(list => linked.addressesOf(list).length === 0)) return undefined;
   const builder = new TableBuilder(graph, linked, foldedSections(log));
   const archives = new ArchiveCache();
@@ -901,13 +908,36 @@ export function writeCutTables(
   }
   builder.readLinkerSections();
   builder.checkSections();
-  builder.failures.throwIfAny();
+  return { graph, linked, references: builder.references, failures: builder.failures };
+}
+
+function readMachO({ executable, map }: Pick<Link, "executable" | "map">, graph: SectionGraph): ReadLink | undefined {
+  if (!graph.isArm64 || !graph.names.some(names => names.some(name => lists.includes(plainName(name))))) return undefined;
+  const linked = new MachOImage(executable);
+  return { linked, ...readMachOTables(linked, map, graph) };
+}
+
+/**
+ * Writes the tables of a linked executable beside it, and gives what is in them. The linker printed `log`, with
+ * `--print-icf-sections`.
+ */
+export function writeCutTables(
+  link: Pick<Link, "executable" | "log" | "map">,
+  graph: SectionGraph,
+  { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
+): { rules: Rules; references: Reference[][] } | undefined {
+  const read = graph.format === "macho" ? readMachO(link, graph) : graph.format === "elf" ? readElf(link, graph) : undefined;
+  if (read === undefined) return undefined;
+  read.failures.throwIfAny();
+  const { linked, references } = read;
+  graph = read.graph;
+  const { executable } = link;
   if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
   const names = new Demangler(demangler);
   const rules = buildRules({
     graph,
     linked,
-    references: builder.references,
+    references,
     executable,
     texts: join(dirname(linker.output), "codegen", "lokma_builtin_texts.c"),
     asked: resolve(import.meta.dirname, "../../../src/quickjs/glue/asked.tsv"),
@@ -915,7 +945,7 @@ export function writeCutTables(
     demangle: list => names.demangle(list),
     disassembler: demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump"),
   });
-  const parts = [encode(graph, builder.references), encodeRules(rules)];
+  const parts = [encode(graph, references), encodeRules(rules)];
   const lengths = Buffer.alloc(8);
   lengths.writeBigUInt64LE(BigInt(parts[0]!.length));
   const tables = Buffer.concat([lengths, ...parts]);
@@ -926,10 +956,10 @@ export function writeCutTables(
   trailer.writeUInt32LE(tablesVersion, 16);
   trailer.write(magic, trailerBytes - magic.length, "latin1");
   writeFileSync(tablesOf(executable), Buffer.concat([packed, trailer]));
-  const count = builder.references.reduce((sum, list) => sum + list.length, 0);
+  const count = references.reduce((sum, list) => sum + list.length, 0);
   console.log(
     `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${rules.guards.size} guarded functions, ${parts[1]!.length} bytes`,
   );
   console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length + trailerBytes} bytes`);
-  return { rules, references: builder.references };
+  return { rules, references };
 }
