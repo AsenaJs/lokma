@@ -1,5 +1,6 @@
 #define P_COUNTS
 #include "harness.h"
+#include <malloc.h>
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -14,6 +15,7 @@ static JSPlans *plan_that_gives(const char *held, uint32_t probation)
     const PLine lines[] = { { P_LET, 0, 0, 0, 3 }, { P_GIVE, 0, 3, 0, 0 } };
 
     p_setting = 0;
+    p_is_strict = false;
     if (!b->plans)
         p_open_plans(rt, b);
     b->plans->is_given_up = false;
@@ -23,10 +25,7 @@ static JSPlans *plan_that_gives(const char *held, uint32_t probation)
     made->on_probation = p_probation = probation;
     b->plans->first = made;
     b->plans->count = 1;
-#ifdef LOKMA_JIT
-    if (b->t2)
-        b->t2->small_frame = false;
-#endif
+    p_turn(b->plans, true);
     memset(&p_counts, 0, sizeof(p_counts));
     return b->plans;
 }
@@ -195,25 +194,241 @@ static void old_plans_are_asked_again(void)
     CHECK(p_counts.compared == 1 && plans->is_given_up);
 }
 
-/// Plans that miss more calls than they answer go for good, and until then they get a fair number of calls.
-static void plans_have_to_answer(void)
+/// A plan that has the answer to 5 and wins `wins` each time, for a function whose last rehearsal has cost 1,000 ticks.
+static JSPlans *plan_for_five(int32_t wins)
 {
-    js("globalThis.f = function (x) { return x; }; undefined");
     static const PLine only_five[] = { { P_SAME, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
     JSValue five = js_int32(5);
-    for (int answers = 0; answers < 2; answers++) {
+
+    js("globalThis.f = function (x) { return x; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    p_let_go(rt, plans);
+    plans->first = p_new_plan(rt, 1, 4, &five, 1, NULL, 0, only_five, countof(only_five), NULL, 0, NULL, 0);
+    plans->first->wins = wins;
+    plans->count = 1;
+    plans->price = 1000;
+    plans->looks = P_LOOKS;
+    plans->fruitless = p_tries;
+    p_is_strict = true;
+    return plans;
+}
+
+/// The account of a function: answers that win pay for the calls without one, and who only loses goes for good, at the price of some rehearsals.
+static void plans_have_to_be_worth_it(void)
+{
+    JSPlans *plans = plan_for_five(1000);
+    js("for (let i = 0; i < 2000; i++) f(5), f(6); undefined");
+    CHECK(!plans->is_given_up && plans->first && plans->account > 0 && plans->account <= P_DEPTH * 1000 + 1000);
+    js("for (let i = 0; i < 200; i++) f(6); undefined");
+    CHECK(plans->is_given_up && !plans->first && p_counts.given_up == 1);
+    CHECK(p_counts.answers == 2000 && p_counts.misses < 2000 + 2 * P_DEPTH * 1000 / P_WAY_IN);
+    CHECK(holds("f(5) === 5 && f(6) === 6"));
+    CHECK(p_counts.answers == 2000);
+
+    plans = plan_for_five(-100);
+    js("for (let i = 0; i < 79; i++) f(5); undefined");
+    CHECK(!plans->is_given_up && plans->account == -7900);
+    js("for (let i = 0; i < 2; i++) f(5); undefined");
+    CHECK(plans->is_given_up && !plans->first && holds("f(5) === 5"));
+
+    plans = plan_for_five(20);
+    js("for (let i = 0; i < 81; i++) f(5), f(6); undefined");
+    CHECK(plans->is_given_up);
+    p_is_strict = false;
+}
+
+/// What an answer wins is known when the probation is over, and the least time counts: a plan that takes longer than its function wins nothing.
+static void both_are_timed_on_probation(void)
+{
+    JSPlans *plans = plan_for_five(0);
+    PPlan *plan = plans->first;
+    plan->on_probation = 4;
+    plan->least_with = plan->least_without = INT32_MAX;
+    p_probation = 4;
+    js("f(5); undefined");
+    CHECK(plan->least_with == INT32_MAX && plan->least_without == INT32_MAX && plan->wins == 0);
+    js("f(5), f(5); undefined");
+    CHECK(plan->least_with < INT32_MAX && plan->least_without < INT32_MAX && plan->wins == 0);
+    plan->least_with = 0;
+    plan->least_without = 1;
+    plans->wins = 1;
+    js("f(5); undefined");
+    CHECK(!plan->on_probation && plan->wins < 0 && plan->again == 8 && plans->first == plan);
+    CHECK(p_ticks_since(p_ticks() + 1000000000) == INT32_MAX);
+    p_is_strict = false;
+}
+
+/// One with the answer further behind comes to the front if the way to it costs more than it wins.
+static void who_answers_comes_to_the_front(void)
+{
+    static const PLine only_six[] = { { P_SAME, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    JSValue six = js_int32(6);
+    JSPlans *plans = plan_for_five(1000);
+    PPlan *five = plans->first, *other = p_new_plan(rt, 1, 4, &six, 1, NULL, 0, only_six, countof(only_six), NULL, 0, NULL, 0);
+    const int64_t purse = rt->plans->purse;
+    other->wins = 1;
+    five->next = other;
+    plans->count = 2;
+    CHECK(holds("f(5) === 5 && f(6) === 6"));
+    CHECK(plans->account == 1000 + 1 - P_ASK && rt->plans->purse == purse + 1000 / P_SHARE_OF_WINS);
+    CHECK(plans->first == other && other->next == five && !five->next && plans->count == 2);
+    CHECK(holds("f(5) === 5"));
+    CHECK(plans->first == other);
+    p_is_strict = false;
+}
+
+/// Who cannot pay a rehearsal waits, and its calls cost nothing. When there is money again it may try once more.
+static void who_cannot_pay_waits(void)
+{
+    JSPlans *plans = plan_for_five(0);
+    p_let_go(rt, plans);
+    plans->fruitless = plans->refused = plans->price = 0;
+    plans->account = 0;
+    plans->is_settled = true;
+    rt->plans->purse = -P_WAGE;
+    js("for (let i = 0; i < 500; i++) f(5); undefined");
+    CHECK(plans->waits && plans->is_given_up && p_counts.rehearsals == 0 && p_counts.misses == P_PAUSE);
+    p_wake(rt);
+    CHECK(plans->waits && rt->plans->purse == 0);
+    p_wake(rt);
+    CHECK(!plans->waits && !plans->is_given_up && list_empty(&rt->plans->waiting));
+    CHECK(holds("f(5) === 5"));
+    CHECK(p_counts.rehearsals == 1 && plans->price > 0 && rt->plans->purse == P_WAGE - plans->price);
+    rt->plans->purse = -P_WAGE;
+    plans = plan_for_five(0);
+    p_let_go(rt, plans);
+    plans->fruitless = plans->refused = plans->price = 0;
+    plans->account = 0;
+    plans->is_settled = true;
+    js("for (let i = 0; i < 500; i++) f(5); undefined");
+    CHECK(plans->waits && !list_empty(&rt->plans->waiting));
+    rt->plans->purse = 1000000;
+    p_is_strict = false;
+}
+
+#ifdef LOKMA_JIT
+/// Machine code does not take a function into its caller that is known to be heavy: there nobody would ask its plans.
+static void the_heavy_stay_calls(void)
+{
+    static const bool is_heavy[] = { false, true };
+    for (int i = 0; i < 2; i++) {
+        js("globalThis.f = function (x) { return x.a + 1; }; globalThis.g = function (x) { return f(x) + 1; }; globalThis.one = { a: 1 }; undefined");
+        JSFunctionBytecode *inner = JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode, *outer = JS_VALUE_GET_OBJ(lk_decode(js("g")))->u.func.function_bytecode;
+        p_setting = 0;
+        p_open_plans(rt, inner);
+        inner->plans->looked = is_heavy[i] ? P_HEAVY + 1 : P_HEAVY;
+        js("for (let i = 0; i < 3000; i++) g(one); undefined");
+        bool is_inside = false;
+        for (int k = 1; outer->second && k < outer->second->parts->count; k++)
+            is_inside |= outer->second->parts->list[k].code == inner;
+        CHECK(is_inside == !is_heavy[i]);
+    }
+}
+#endif
+
+/// A function that is done in no time is timed and never rehearsed. One that takes long gets its plans.
+static void what_takes_no_time_is_left_alone(void)
+{
+    static const struct {
+        const char *body;
+        bool gets_plans;
+    } bodies[] = { { "return x;", false }, { "let n = 0; for (let i = 0; i < 300; i++) n += x.a; return n;", true } };
+    js("globalThis.one = { a: 1 }; undefined");
+    for (size_t i = 0; i < countof(bodies); i++) {
+        char source[300];
+        snprintf(source, sizeof(source), "globalThis.f = function (x) { %s }; undefined", bodies[i].body);
+        js(source);
         JSPlans *plans = plan_that_gives("5", 0);
         p_let_go(rt, plans);
-        plans->first = p_new_plan(rt, 1, 4, &five, 1, NULL, 0, only_five, countof(only_five), NULL, 0, NULL, 0);
-        plans->count = 1;
-        plans->rehearsals = P_MOST_TRIES;
-        plans->misses = plans->answers = 0;
-        js(answers ? "for (let i = 0; i < 2000; i++) f(5), f(6); undefined" : "for (let i = 0; i < 255; i++) f(6); f(5); undefined");
-        CHECK(!plans->is_given_up && plans->first);
-        js(answers ? "for (let i = 0; i < 600; i++) f(6); undefined" : "f(6); undefined");
-        CHECK(plans->is_given_up && !plans->first);
-        CHECK(holds("f(5) === 5 && f(6) === 6"));
+        plans->looks = plans->fruitless = plans->refused = 0;
+        plans->price = 0;
+        plans->is_settled = true;
+        if (!bodies[i].gets_plans)
+            plans->looked = 0;
+        p_is_strict = true;
+        js("for (let i = 0; i < 200; i++) f(one); undefined");
+        p_is_strict = false;
+        CHECK(plans->looks == P_LOOKS);
+        if (bodies[i].gets_plans)
+            CHECK(p_counts.rehearsals > 0 && plans->looked >= P_LEAST);
+        else if (plans->looked < P_LEAST)
+            CHECK(p_counts.rehearsals == 0 && plans->is_given_up);
     }
+}
+
+/// A host that counts what a runtime takes and refuses more than `most`, as one with many tenants does.
+static size_t host_has, host_most = SIZE_MAX, host_refused;
+static bool host_gives(size_t bytes)
+{
+    host_refused += host_has + bytes > host_most;
+    return host_has + bytes <= host_most;
+}
+static void host_free(void *opaque, void *p)
+{
+    host_has -= p ? malloc_usable_size(p) : 0;
+    free(p);
+}
+static void *host_calloc(void *opaque, size_t count, size_t size)
+{
+    void *p = host_gives(count * size) ? calloc(count, size) : NULL;
+    host_has += p ? malloc_usable_size(p) : 0;
+    return p;
+}
+static void *host_malloc(void *opaque, size_t size)
+{
+    void *p = host_gives(size) ? malloc(size) : NULL;
+    host_has += p ? malloc_usable_size(p) : 0;
+    return p;
+}
+static void *host_realloc(void *opaque, void *p, size_t size)
+{
+    const size_t old = p ? malloc_usable_size(p) : 0;
+    if (!size) {
+        host_free(opaque, p);
+        return NULL;
+    }
+    if (size > old && !host_gives(size - old))
+        return NULL;
+    p = realloc(p, size);
+    host_has += malloc_usable_size(p) - old;
+    return p;
+}
+static size_t host_size(const void *p) { return malloc_usable_size((void *)p); }
+
+/// A runtime in which the desk of a rehearsal would be a large part makes none, asks its host for nothing, and has all of its memory. A larger one gets plans.
+static void a_small_runtime_makes_no_plans(void)
+{
+    static const JSMallocFunctions host = { host_calloc, host_malloc, host_free, host_realloc, host_size };
+    static const char hot[] = "for (let i = 0; i < 4; i++) { const f = new Function('o', 'let n = ' + i + '; for (let i = 0; i < 100; i++) n += o.a; return n'), o = { a: 1 }; for (let k = 0; k < 1400; k++) f(o); } undefined";
+    size_t took[3], rehearsals[3];
+    const uint32_t before = p_calls_before;
+    for (int i = 0; i < 3; i++) {
+        host_most = SIZE_MAX;
+        JSRuntime *small = JS_NewRuntime2(&host, NULL);
+        JSContext *of = JS_NewContext(small);
+        void *filling = i == 2 ? js_malloc_rt(small, P_DESKS * sizeof(PDesk)) : NULL;
+        const size_t begin = host_has;
+        host_refused = 0;
+        host_most = i == 2 ? SIZE_MAX : begin + (600 << 10);
+        p_setting = i > 0;
+        p_calls_before = 100;
+        p_is_strict = true;
+        memset(&p_counts, 0, sizeof(p_counts));
+        JSValue v = JS_Eval(of, hot, sizeof(hot) - 1, "hot.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(!JS_IsException(v));
+        JS_FreeValue(of, v);
+        took[i] = host_has - begin;
+        rehearsals[i] = p_counts.rehearsals;
+        CHECK(!host_refused);
+        p_setting = 0;
+        p_is_strict = false;
+        js_free_rt(small, filling);
+        JS_FreeContext(of);
+        JS_FreeRuntime(small);
+        CHECK(!host_has);
+    }
+    p_calls_before = before;
+    CHECK(took[1] == took[0] && !rehearsals[1] && rehearsals[2] > 0);
 }
 
 /// A function that gets no plan stops asking after some rehearsals, and its calls count nothing any more.
@@ -222,7 +437,7 @@ static void who_gets_no_plan_stops_asking(void)
     js("globalThis.f = function (x) { globalThis.w = x; return x; }; undefined");
     JSPlans *plans = plan_that_gives("5", 0);
     p_let_go(rt, plans);
-    plans->rehearsals = plans->refused = 0;
+    plans->fruitless = plans->refused = 0;
     const uint32_t before = p_calls_before;
     p_calls_before = 1;
     js("for (let i = 0; i < 40; i++) f(i); undefined");
@@ -255,5 +470,10 @@ static void a_coverage_sees_every_call(void)
 }
 
 RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
-    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to answer", plans_have_to_answer }, { "who gets no plan stops asking", who_gets_no_plan_stops_asking }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
+    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
+    { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
+#ifdef LOKMA_JIT
+    { "the heavy stay calls", the_heavy_stay_calls },
+#endif
+    { "who gets no plan stops asking", who_gets_no_plan_stops_asking }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
     { "a coverage sees every call", a_coverage_sees_every_call })

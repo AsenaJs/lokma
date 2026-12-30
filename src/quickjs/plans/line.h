@@ -85,21 +85,34 @@ typedef struct PPlan {
     /// JSRuntime.surroundings when it was made or last put on probation.
     uint64_t surroundings;
     uint32_t hits;
+    /// The answer that is compared again.
+    uint32_t again;
     /// Answers since the last collection of everything.
     uint32_t used;
+    /// In ticks, see p_ticks(): the least that the plan and the function have taken for a call that both have answered, and what an answer of the plan saves. That is 0 until it is known.
+    int32_t least_with, least_without, wins;
+    /// The line that had another answer the last time.
+    uint16_t failed_at;
 } PPlan;
 
-/// What a function has: its plans, or that it gets none.
+/// What a function has: its plans, or that it gets none. All that is won or lost is in ticks.
 typedef struct JSPlans {
     struct list_head link;
     JSFunctionBytecode *b;
     PPlan *first;
-    uint8_t count, rehearsals;
-    /// Rehearsals in a row that gave no plan.
-    uint8_t refused;
-    bool is_given_up;
-    /// Calls with an answer and without one, since the last plan was made or since somebody has judged them.
-    uint32_t answers, misses;
+    uint8_t count;
+    /// Rehearsals in a row that gave no plan, and those since the last plan that has won something.
+    uint8_t refused, fruitless;
+    /// How often the function was timed before its first rehearsal.
+    uint8_t looks;
+    /// Its calls do not come here any more. `waits`: until somebody can pay its first rehearsal.
+    bool is_given_up, waits;
+    /// Its machine code is what it will stay.
+    bool is_settled;
+    /// The least that a call has taken without plans. What an answer has saved in the last plan that saves something. What the last rehearsal has cost.
+    int32_t looked, wins, price;
+    /// What its plans have won, less what questions without an answer and rehearsals have cost. What the calls without an answer would have won since the last rehearsal.
+    int64_t account, missed;
 } JSPlans;
 
 /// What a runtime has.
@@ -114,9 +127,12 @@ typedef struct JSPlanRoom {
     /// Where functions are run on paper. It is large, so it stays from one rehearsal to the next, until a collection of everything. NULL during a rehearsal, which has
     /// taken it. The collector does not count it: in a small heap it would be what a collection is due for, and each rehearsal would bring one that lets go of all young plans.
     struct PDesk *desk;
+    /// What rehearsals of functions that have won nothing yet may cost, in ticks, and the functions that wait until there is something in it.
+    int64_t purse;
+    struct list_head waiting;
 } JSPlanRoom;
 
-enum { P_NOTHING = 0xffff, P_MOST_PLANS = 16, P_MOST_BYTES = 1 << 20, P_SHARE = 32, P_MOST_COMPARED_NAMES = 64 };
+enum { P_NOTHING = 0xffff, P_MOST_PLANS = 16, P_MOST_BYTES = 1 << 20, P_SHARE = 32, P_MOST_COMPARED_NAMES = 64, P_EACH = 4096 };
 
 static inline __attribute__((always_inline)) PKind p_kind(JSValueConst v)
 {
@@ -401,8 +417,11 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
         __builtin_unreachable();
     }
 ends:
-    if (!is_right && plan->owns)
-        p_undo(ctx, plan, line, s);
+    if (!is_right) {
+        plan->failed_at = line - plan->lines;
+        if (plan->owns)
+            p_undo(ctx, plan, line, s);
+    }
     ctx->rt->malloc_gc_threshold = threshold;
     plan->is_playing = false;
     return is_right;
@@ -550,11 +569,15 @@ static P_SMALL bool p_make_room(JSRuntime *rt, size_t bytes)
 /// From now on a function may have plans.
 static P_SMALL void p_open_plans(JSRuntime *rt, JSFunctionBytecode *b)
 {
+    enum { P_CREDIT = 8000000 };
+
     if (!rt->plans) {
         rt->plans = js_mallocz_rt(rt, sizeof(JSPlanRoom));
         if (!rt->plans)
             return;
         init_list_head(&rt->plans->all);
+        init_list_head(&rt->plans->waiting);
+        rt->plans->purse = P_CREDIT;
     }
     JSPlans *plans = js_mallocz_rt(rt, sizeof(JSPlans));
     if (!plans)
@@ -616,7 +639,7 @@ static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const 
     JSValue *values = (JSValue *)(plan + 1);
     PPassport *own = (PPassport *)(values + held_count);
     *plan = (PPlan){ .held = values, .passports = own, .lines = (PLine *)(own + passport_count), .settled = (PLine *)(own + passport_count) + line_count, .bytes = bytes, .line_count = line_count, .settled_count = settled_count, .slot_count = slot_count,
-        .held_count = held_count, .passport_count = passport_count, .source_count = source_count, .most_values = most_values, .argc = argc, .surroundings = rt->surroundings, .used = 1 };
+        .held_count = held_count, .passport_count = passport_count, .source_count = source_count, .most_values = most_values, .argc = argc, .surroundings = rt->surroundings, .used = 1, .again = P_EACH };
     for (int i = 0; i < held_count; i++)
         values[i] = js_dup(held[i]);
     for (int i = 0; i < passport_count; i++) {

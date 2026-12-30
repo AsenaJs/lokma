@@ -301,6 +301,10 @@ static bool t2s_fits(const T2Second *s, T2Code *met, uint32_t often, int argc, b
 
     if (b->realm != s->b->realm || b->is_strict_mode != s->b->is_strict_mode || b->is_builtin != s->b->is_builtin || !t2s_goes_in(met) || !t2s_is_short_enough(s, met, often))
         return false;
+#ifdef LOKMA_PLANS
+    if (p_is_heavy(b))
+        return false;
+#endif
     int most = stack_at + b->stack_size + (met->takes_rest ? argc : 0);
     if (s->b->func_kind == JS_FUNC_ASYNC && most > s->b->stack_size + T2S_MORE_WHEN_WAITING)
         return false;

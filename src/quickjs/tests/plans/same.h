@@ -16,7 +16,8 @@ static void same_with_plans(const char *name, const char *source, int part, int 
         printed[run_index].length = silent.length = 0;
         p_setting = run_index;
         p_calls_before = 2;
-        p_refusals = P_MOST_TRIES;
+        p_refusals = p_tries = P_MOST_TRIES;
+        p_is_strict = false;
         p_probation = probation;
         memset(&p_counts, 0, sizeof(p_counts));
         CHECK(ran_to_its_end(of, source, name));

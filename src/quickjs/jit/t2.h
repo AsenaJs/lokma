@@ -113,6 +113,10 @@ typedef struct T2Code {
     /// Whether a call asks t2_looks.h for the answer first. Such a function has no small frame for the calls, so that nobody else is asked.
     bool only_looks;
     bool fits_small_frame : 1;
+#ifdef LOKMA_PLANS
+    /// Its calls ask for a plan first, see ../plans.
+    bool asks_plans : 1;
+#endif
     bool is_worth_looking : 1;
     /// How many answers in a row were none for the table in front. From T2_FRONT_TRIES on that one is not asked, until there is one again.
     uint8_t look_behind;
