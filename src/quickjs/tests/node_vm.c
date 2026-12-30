@@ -535,10 +535,13 @@ static void time_limits(void)
 }
 
 #ifndef FORCE_GC_AT_MALLOC
+static int ends;
+
 /// As `worker.terminate()` of another thread. Without a number the time of the run passes while the script unwinds, with one it has passed before.
 static LkValue end_everything(JSContext *context, LkCallFrame *frame)
 {
     bool is_late = frame->argc;
+    ends++;
     if (is_late)
         sleep_for(context, frame);
     JSC__VM__notifyNeedTermination(rt);
@@ -566,7 +569,8 @@ static void a_run_takes_no_stop_that_is_not_its_own(void)
     for (int i = 0; i < countof(runs); i++) {
         char source[400];
         snprintf(source, sizeof(source), "for (;;) { said.length = 0; try { %s } catch (e) { said.push(e.code) } finally { said.push('finally') } }", runs[i]);
-        CHECK(js(source) == LK_EMPTY && JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+        ends = 0;
+        CHECK(js(source) == LK_EMPTY && JSC__JSGlobalObject__hasPendingTerminationException(ctx) && ends == 1);
         if (i % 2)
             Bun__GlobalObject__clearExceptionsForExit(ctx);
         else
