@@ -249,7 +249,9 @@ static P_SMALL JSValue p_look(JSContext *ctx, JSPlans *plans, JSValue function, 
     int32_t ticks;
 
     js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+    plans->is_timed = true;
     JSValue answer = p_run_past(ctx, b, function, this_obj, argc, argv, &ticks);
+    plans->is_timed = false;
     plans->looked = plans->looks ? min_int(plans->looked, ticks) : ticks;
     if (++plans->looks == P_LOOKS && plans->looked < P_LEAST)
         p_give_up(ctx->rt, plans);
@@ -316,7 +318,7 @@ static P_SMALL bool p_run_beside(JSContext *ctx, JSPlans *plans, PPlan *plan, JS
 /// Whether a function that had no answer may be rehearsed on this call. A function without a plan gives up when it may not learn any more, and then its calls cost what they did before.
 static P_SMALL bool p_may_learn(JSRuntime *rt, JSPlans *plans)
 {
-    if (plans->count == P_MOST_PLANS || (p_is_strict && rt->plans->bytes > rt->malloc_state.malloc_size / 4))
+    if (plans->is_timed || plans->count == P_MOST_PLANS || (p_is_strict && rt->plans->bytes > rt->malloc_state.malloc_size / 4))
         return false;
     if (plans->fruitless >= p_tries || plans->refused >= p_refusals) {
         if (!plans->first)
