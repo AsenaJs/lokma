@@ -82,6 +82,10 @@ static const char joins[] = {
 #embed "jit/joins.js"
     , 0
 };
+static const char grown[] = {
+#embed "jit/grown.js"
+    , 0
+};
 
 static const char called_once[] = {
 #embed "jit/called-once.js"
@@ -2159,7 +2163,103 @@ static void who_has_gone_is_not_found(void)
     free(right);
 }
 
+static void nothing_is_wrong_with_texts_that_grow(void)
+{
+    says_with_each_setting(grown, "grown.js", "nothing is wrong with texts that grow");
+}
+
+/// Without memory for more room an append throws, or it finds just enough. The text is the old one or the new one, and the next append goes on with it.
+static void a_text_grows_or_stays(void)
+{
+    static const char *const starts[] = { "'0123456789'.repeat(40)", "'0123456789'.repeat(600) + 'x'.repeat(3000) + 'y'.repeat(500)" };
+    js("globalThis.append = null; globalThis.read = null; undefined");
+    for (int i = 0; i < countof(starts); i++) {
+        char source[300];
+        snprintf(source, sizeof(source), "new Function(`let g = %s; read = () => g; append = () => { g += 'abc'; };`)(); globalThis.wanted = read(); undefined", starts[i]);
+        js(source);
+        JSValueConst append = lk_decode(js("append"));
+        int refused = 0;
+        for (int room = 0; room < 14000; room += 16) {
+            JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+            JSValue value = JS_Call(ctx, append, JS_UNDEFINED, 0, NULL);
+            JS_SetMemoryLimit(rt, 0);
+            const bool is_refused = JS_IsException(value);
+            if (is_refused)
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            refused += is_refused;
+            JS_FreeValue(ctx, value);
+            if (!is_refused)
+                js("wanted = [wanted, 'abc'].join(''); undefined");
+            if (room % 256 == 0 || is_refused)
+                CHECK(holds("read() === wanted && read().length === wanted.length"));
+        }
+        CHECK(refused > 0);
+    }
+    js("for (const name of ['append', 'read', 'wanted']) delete globalThis[name]; undefined");
+}
+
+/// How many of 400 appends to the text of a captured variable gave it another address, and whether the text is right at the end. `kind` is a function that appends.
+static int moves_of_a_text(const char *kind, const char *start)
+{
+    char source[600];
+    snprintf(source, sizeof(source), "globalThis.append = null; globalThis.read = null; new Function(`let g = %s, h = ''; read = () => g; append = %s;`)(); globalThis.wanted = read(); globalThis.piece = 'abc'.slice(0); undefined", start, kind);
+    js(source);
+    int moves = 0;
+    const void *piece = JS_VALUE_GET_PTR(lk_decode(js("piece")));
+    const int holders = JS_REF_COUNT(piece);
+    const void *last = NULL;
+    const JSValue *text = JS_VALUE_GET_OBJ(lk_decode(js("read")))->u.func.var_refs[0]->pvalue;
+    for (int i = 0; i < 400; i++) {
+        js("append(piece); undefined");
+        moves += JS_VALUE_GET_PTR(*text) != last;
+        last = JS_VALUE_GET_PTR(*text);
+    }
+    CHECK(JS_REF_COUNT(piece) == holders);
+    CHECK(holds("read() === wanted + 'abc'.repeat(400) && read().length === wanted.length + 1200"));
+    return moves;
+}
+
+/// The text of a captured variable grows where it lies, in the interpreter and in both kinds of machine code. If somebody else holds it, that text stays as it was.
+static void a_captured_text_grows(void)
+{
+    static const char *const grow[] = {
+        "a => { g += a; }", "a => { g = g + a; }", "a => (g += a).length", "a => { if (a !== null) g += a; }", "a => { g += h + a; }", "function (a) { for (let i = 0; i < 1; i++) g += a; }",
+    };
+    static const char *const held[] = { "a => { h = g; g += a; }", "a => [g, g += a].length", "a => { const old = g; g += a; return old; }", "a => ((x, y) => x)(g, g += a)" };
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+#endif
+    for (int setting = 0; setting < 2 + J2_IS_BUILT; setting++) {
+        translate_after(setting ? 1 : NEVER);
+#if J2_IS_BUILT
+        j2_is_on = setting == 2;
+        second_after(setting == 2 ? 2 : T2_RUNS_BEFORE);
+#endif
+        for (int i = 0; i < countof(grow); i++) {
+            const int moves = moves_of_a_text(grow[i], "'0123456789'.repeat(4)"), wide = moves_of_a_text(grow[i], "'\\u20ac'.repeat(40)"), rope = moves_of_a_text(grow[i], "'0123456789'.repeat(600) + 'x'.repeat(3000)");
+            CHECK(moves <= 20 && rope <= 12);
+            if (moves > 20 || rope > 12)
+                printf("     setting %d, %s: a flat text moved %d times, a rope %d, a wide text %d\n", setting, grow[i], moves, rope, wide);
+        }
+        for (int i = 0; i < countof(held); i++)
+            CHECK(moves_of_a_text(held[i], "'0123456789'.repeat(4)") == 400);
+        CHECK(holds("(() => { let g = 'x'.repeat(100), kept = []; const add = a => { g += a; }; for (let i = 0; i < 60; i++) { if (i % 3 === 0) kept.push(g); add('ab'); } return kept.every((t, k) => t === 'x'.repeat(100) + 'ab'.repeat(3 * k)); })()"));
+    }
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    translate_after(1);
+    js("for (const name of ['append', 'read', 'wanted', 'piece']) delete globalThis[name]; undefined");
+}
+
 RUN_TESTS(
+    { "a captured text grows", a_captured_text_grows },
+    { "nothing is wrong with texts that grow", nothing_is_wrong_with_texts_that_grow },
+    { "a text grows or stays", a_text_grows_or_stays },
     { "a table that grows loses nothing", a_table_that_grows_loses_nothing },
     { "a table grows only for who needs it", a_table_grows_only_for_who_needs_it },
     { "every loop can be stopped", every_loop_can_be_stopped },

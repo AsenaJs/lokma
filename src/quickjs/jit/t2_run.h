@@ -324,6 +324,12 @@ static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValu
     JSValue left = *a, right = *b, made;
     JSString *p = JS_VALUE_GET_STRING(left), *q = JS_VALUE_GET_STRING(right);
     bool owns_left = x & T2_X_OWNS_A, owns_right = x & T2_X_OWNS_B;
+    if (owns_left && !JS_IsUndefined(made = js_grow_captured(ctx, left, right))) {
+        if (owns_right)
+            JS_FreeValueRT(ctx->rt, right);
+        *d = made;
+        return 0;
+    }
     if (q->len > JS_STRING_ROPE_SHORT_LEN || p->len > JS_STRING_ROPE_SHORT2_LEN || p->is_wide_char || q->is_wide_char || (owns_left && JS_REF_COUNT(p) == 1)) {
         left = owns_left ? left : js_dup(left);
         right = owns_right ? right : js_dup(right);

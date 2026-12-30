@@ -1,102 +1,11 @@
 /// Texts that grow and the names of an object: what the engine does anew each time, although the code or the layout of the object already says it.
 
-/// So much room for characters does the last part of a rope get, and up to this length parts are filled.
-enum { J2_PART = 1024 - (int)sizeof(JSString) - 8, J2_LONG_TEXT = JS_STRING_ROPE_SHORT2_LEN };
-
-/// Writes `count` characters behind a text that nobody else holds, if there is room.
-static bool j2_put_behind(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count)
-{
-    const uint32_t length = p->len;
-    const int wide = p->is_wide_char;
-    if (JS_REF_COUNT(p) != 1 || p->atom_type || p->kind != JS_STRING_KIND_NORMAL || (q && q->is_wide_char != wide) || (!q && wide)
-        || js_malloc_usable_size(ctx, p) < sizeof(*p) + ((size_t)(length + count) << wide) + 1 - wide)
-        return false;
-    p->hash = 0;
-    if (wide) {
-        memcpy(str16(p) + length, str16((JSString *)q), (size_t)count << 1);
-    } else {
-        memcpy(str8(p) + length, q ? str8((JSString *)q) : digits, count);
-        str8(p)[length + count] = '\0';
-    }
-    p->len = length + count;
-    return true;
-}
-
-/// A copy of a text with others behind it and room for more. NULL if there is no memory, without an exception.
-static JSString *j2_with_room(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count, uint32_t room)
-{
-    assert(p->len + count <= room);
-    JSString *text = js_alloc_string_rt(ctx->rt, room, false);
-    if (!text)
-        return NULL;
-    memcpy(str8(text), str8(p), p->len);
-    memcpy(str8(text) + p->len, q ? str8((JSString *)q) : digits, count);
-    text->len = p->len + count;
-    str8(text)[text->len] = '\0';
-    return text;
-}
-
-/// `a += b` where the variable holds the only count of `a` and gets the sum at once. Gives the text or rope that the variable gets, with a count of its own, or
-/// a value that is no text if this needs the way that all take.
-static JSValue j2_grow(JSContext *ctx, JSValue a, JSValue b)
-{
-    char digits[16];
-    JSString *q = NULL;
-    uint32_t count;
-
-    if (T2_TAG(b) == JS_TAG_STRING) {
-        q = JS_VALUE_GET_STRING(b);
-        count = q->len;
-        if (count > JS_STRING_ROPE_SHORT_LEN)
-            return JS_UNDEFINED;
-    } else if (T2_TAG(b) == JS_TAG_INT) {
-        count = i32toa(digits, T2_INT(b));
-    } else {
-        return JS_UNDEFINED;
-    }
-    if (JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 1)
-        return JS_UNDEFINED;
-    if (T2_TAG(a) == JS_TAG_STRING) {
-        JSString *p = JS_VALUE_GET_STRING(a);
-        const uint32_t length = p->len + count;
-        if (!count)
-            return js_dup(a);
-        if (p->len < 32 || length > J2_LONG_TEXT)
-            return JS_UNDEFINED;
-        if (j2_put_behind(ctx, p, q, (uint8_t *)digits, count))
-            return js_dup(a);
-        if (p->is_wide_char || (q && q->is_wide_char))
-            return JS_UNDEFINED;
-        JSString *text = j2_with_room(ctx, p, q, (uint8_t *)digits, count, length + length / 2);
-        return text ? JS_MKPTR(JS_TAG_STRING, text) : JS_UNDEFINED;
-    }
-    if (T2_TAG(a) != JS_TAG_STRING_ROPE)
-        return JS_UNDEFINED;
-    JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(a);
-    if (!count)
-        return js_dup(a);
-    if (T2_TAG(rope->right) != JS_TAG_STRING || rope->len > JS_STRING_LEN_MAX - count)
-        return JS_UNDEFINED;
-    JSString *last = JS_VALUE_GET_STRING(rope->right);
-    if (!j2_put_behind(ctx, last, q, (uint8_t *)digits, count)) {
-        if (last->len > JS_STRING_ROPE_SHORT_LEN || last->len + count > J2_PART || last->is_wide_char || (q && q->is_wide_char))
-            return JS_UNDEFINED;
-        JSString *text = j2_with_room(ctx, last, q, (uint8_t *)digits, count, J2_PART);
-        if (!text)
-            return JS_UNDEFINED;
-        JS_FreeValue(ctx, rope->right);
-        rope->right = JS_MKPTR(JS_TAG_STRING, text);
-    }
-    rope->len += count;
-    return js_dup(a);
-}
-
 /// `a + b`. The bits of `owns` say which of them goes over, and that `a` is a variable that gets the sum.
 static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t tag_a, uint64_t b, int64_t tag_b, uint32_t owns)
 {
     JSValue pair[2] = { { .u.uint64 = a, .tag = tag_a }, { .u.uint64 = b, .tag = tag_b } }, sum;
-    if (owns & J2_REPLACES && (tag_a == JS_TAG_STRING || tag_a == JS_TAG_STRING_ROPE)) {
-        sum = j2_grow(ctx, pair[0], pair[1]);
+    if (owns & (J2_REPLACES | J2_OWNS_A)) {
+        sum = owns & J2_REPLACES ? js_grow_text(ctx, pair[0], pair[1]) : js_grow_captured(ctx, pair[0], pair[1]);
         if (!JS_IsUndefined(sum)) {
             if (owns & J2_OWNS_B)
                 JS_FreeValueRT(ctx->rt, pair[1]);
