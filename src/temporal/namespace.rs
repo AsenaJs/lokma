@@ -32,7 +32,16 @@ pub(crate) fn system_time_zone_name() -> String {
         None => Some(bun_jsc::name_of_system_zone().to_vec()),
     };
     let known = |name: Vec<u8>| {
-        let found = CompiledNormalizer.normalized(&name).ok()?;
+        if name.is_empty() {
+            return None;
+        }
+        let of_files = bun_jsc::zone_of_files(&name);
+        if matches!(of_files, Some(None)) {
+            return None;
+        }
+        let Ok(found) = CompiledNormalizer.normalized(&name) else {
+            return of_files.flatten().and_then(|(written, _)| written).map(str::to_owned);
+        };
         let primary = CompiledNormalizer.canonicalized(found).ok()?;
         let primary = CompiledNormalizer.identifier(primary).ok()?;
         if matches!(primary, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {

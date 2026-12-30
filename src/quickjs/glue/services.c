@@ -343,6 +343,7 @@ static bool services_is_gmt_offset(EncodedSlice slice)
 #if !defined(_WIN32)
 bool Bun__isTimeZoneFile(const char *path, size_t length);
 bool Bun__isTimeZoneName(const char *name, size_t length);
+bool Bun__zoneFilesLack(const char *name, size_t length);
 const void *Bun__ownTimeZoneOfProcess(void);
 int Bun__offsetInOwnTimeZone(const void *zone, int64_t time);
 
@@ -409,6 +410,8 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
         return false;
     bool is_own = *name && !services_zone_exists(name);
     if (is_own && !Bun__isTimeZoneName(name, strlen(name)))
+        return false;
+    if (*name && Bun__zoneFilesLack(name, strlen(name)))
         return false;
     pthread_mutex_lock(&services_zone_lock);
     if (!is_known) {

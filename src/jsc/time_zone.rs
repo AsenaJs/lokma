@@ -37,12 +37,20 @@ struct Known {
     name: Vec<u8>,
     id: u32,
     zone: Zone,
+    /// The name as the files of `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` write it, if the zone is one of theirs.
+    spelled: Option<String>,
 }
 
 static KNOWN: RwLock<Vec<&'static Known>> = RwLock::new(Vec::new());
 
 pub(crate) fn read(path: &[u8]) -> Option<Zone> {
     Zone::parse(&File::read_from(Fd::cwd(), path).ok()?)
+}
+
+/// The zone with this name while `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` names files, and its name as the data write it,
+/// which a spelling of UTC does not have. `None` if neither variable names files, `Some(None)` if the data have no such zone.
+pub fn zone_of_files(name: &[u8]) -> Option<Option<(Option<&'static str>, &'static Zone)>> {
+    crate::intl_format::reads_files().then(|| find(name).map(|known| (known.spelled.as_deref(), &known.zone)))
 }
 
 /// The zone file with this name, however its letters are written.
@@ -92,7 +100,22 @@ fn find(name: &[u8]) -> Option<&'static Known> {
     if let Some(known) = known_in(&KNOWN.read(), &name) {
         return Some(known);
     }
-    let zone = if name.is_empty() {
+    let in_data: &[u8] = if rule.is_some() || UTC_NAMES.contains(&name.as_slice()) {
+        b""
+    } else if name.is_empty() {
+        name_of_system_zone()
+    } else if is_path {
+        name_in_path(&name).unwrap_or(b"")
+    } else {
+        &name
+    };
+    let from_data = (!in_data.is_empty()).then(|| crate::intl_format::rules_from_files(in_data)).flatten();
+    let mut spelled = None;
+    let zone = if let Some(found) = from_data {
+        let (written, zone) = found?;
+        spelled = Some(written);
+        zone
+    } else if name.is_empty() {
         read(SYSTEM_ZONE).unwrap_or(Zone::UTC)
     } else if is_path {
         read(&name)?
@@ -108,7 +131,7 @@ fn find(name: &[u8]) -> Option<&'static Known> {
         return Some(known);
     }
     let id = u32::try_from(zones.len()).ok()?;
-    let known: &'static Known = Box::leak(Box::new(Known { name, id, zone }));
+    let known: &'static Known = Box::leak(Box::new(Known { name, id, zone, spelled }));
     zones.push(known);
     Some(known)
 }
@@ -122,7 +145,7 @@ fn zone(id: u32) -> &'static Zone {
 /// POSIX rule, and it is UTC if it is none.
 fn of_process() -> Option<&'static Known> {
     let Some(name) = bun_core::getenv_z(bun_core::zstr!("TZ")) else {
-        return find(b"");
+        return find(b"").or_else(|| find(b"utc"));
     };
     let name = name.strip_prefix(b":").unwrap_or(name);
     let known = if name.is_empty() {
@@ -167,6 +190,7 @@ pub fn name_of_system_zone() -> &'static [u8] {
 pub(crate) fn at(id: u32, time: i64) -> (&'static [u8], i32, bool) {
     let known: &'static Known = KNOWN.read()[id as usize];
     let name = match known.name.as_slice() {
+        _ if let Some(spelled) = &known.spelled => spelled.as_bytes(),
         b"" => name_of_system_zone(),
         rule if rule.starts_with(b":") && known.zone == Zone::UTC => b"utc",
         rule if rule.starts_with(b":") => b"",

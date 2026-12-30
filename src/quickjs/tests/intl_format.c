@@ -71,6 +71,16 @@ size_t Bun__intlFormatDate(const IntlFormatDate *o, double ms, int64_t zone, uin
     return answer(line, out, capacity);
 }
 
+static int32_t given_offset;
+
+bool Bun__offsetFromZoneFiles(int64_t time, int32_t *seconds)
+{
+    if (!given_offset)
+        return false;
+    *seconds = given_offset;
+    return true;
+}
+
 size_t Bun__intlDateZoneName(double ms, uint8_t *out, size_t capacity)
 {
     return answer(ms < 0 ? "Before" : "Türkiye Standard Time", out, capacity);
@@ -96,11 +106,19 @@ static void define_helpers(void)
 
 static void replaces_the_functions(void)
 {
+    setenv("ICU_DATA", "_nowhere", 1);
     CHECK(intl_format_install(ctx));
     CHECK(!intl_format_install(ctx));
     define_helpers();
     CHECK(holds("[Number.prototype.toLocaleString, BigInt.prototype.toLocaleString, Date.prototype.toLocaleString, Date.prototype.toLocaleDateString, Date.prototype.toLocaleTimeString, String.prototype.toLocaleUpperCase, String.prototype.toLocaleLowerCase].map(f => f.name + f.length).join() === 'toLocaleString0,toLocaleString0,toLocaleString0,toLocaleDateString0,toLocaleTimeString0,toLocaleUpperCase0,toLocaleLowerCase0'"));
     CHECK(holds("var d = Object.getOwnPropertyDescriptor(Number.prototype, 'toLocaleString'); d.writable && d.configurable && !d.enumerable"));
+}
+
+static void takes_the_offset_of_the_host(void)
+{
+    given_offset = 5 * 60 * 60 + 30 * 60;
+    CHECK(holds("new Date(0).getTimezoneOffset() === -330 && new Date(0).getHours() === 5 && new Date(1970, 0, 1, 5, 30).getTime() === 0"));
+    given_offset = 0;
 }
 
 static void resolves_number_options(void)
@@ -213,6 +231,7 @@ static void arrays_pass_the_arguments_on(void)
 
 RUN_TESTS(
     { "replaces the functions", replaces_the_functions },
+    { "takes the offset of the host", takes_the_offset_of_the_host },
     { "resolves number options", resolves_number_options },
     { "refuses number options", refuses_number_options },
     { "resolves date options", resolves_date_options },

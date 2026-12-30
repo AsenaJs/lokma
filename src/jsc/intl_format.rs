@@ -88,10 +88,74 @@ const LAST_OWN_ZONE_NAME: u8 = 4;
 /// What `give` answers for a text that ICU could not make.
 const FAILED: usize = usize::MAX;
 
+/// A zone of files that replace the data of ICU, as `time_zone` uses it.
+struct FromData(lokma::info::ZoneRules);
+
+impl bun_time_zone::Source for FromData {
+    fn offset_at(&self, time: i64) -> i32 {
+        self.0.offset_at(time).0
+    }
+
+    fn is_summer_at(&self, time: i64) -> bool {
+        self.0.offset_at(time).1
+    }
+
+    fn change_after(&self, time: i64) -> Option<i64> {
+        self.0.change_after(time)
+    }
+
+    fn change_before(&self, time: i64) -> Option<i64> {
+        self.0.change_before(time)
+    }
+}
+
+/// Whether `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` names files whose zones this program can follow. A program without the data
+/// of English, which was trimmed or cut for other languages, stays with the zones of the system, as one without ICU does, and
+/// says so where such a file is.
+pub(crate) fn reads_files() -> bool {
+    if !languages::reads_files() {
+        return false;
+    }
+    let has_english = languages::has_data(b"en");
+    if !has_english {
+        bun_icu::say_once_which_files_are_ignored();
+    }
+    has_english
+}
+
+/// As `time_zone::zone_of_files`, but it makes the zone each time: `time_zone` keeps them.
+pub(crate) fn rules_from_files(name: &[u8]) -> Option<Option<(String, bun_time_zone::Zone)>> {
+    if !reads_files() {
+        return None;
+    }
+    let find = || {
+        let (spelled, rules) = lokma::info::zone_rules(name).ok()??;
+        Some((spelled, bun_time_zone::Zone::of_source(Box::leak(Box::new(FromData(rules))))))
+    };
+    Some(languages::with_icu(find))
+}
+
+/// What `Date` adds to UTC at `time`, in milliseconds since 1970, if `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` names files.
+/// Without them the C library answers, and this says `false`.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__offsetFromZoneFiles(time: i64, seconds: &mut i32) -> bool {
+    if !reads_files() {
+        return false;
+    }
+    let Some(zone) = time_zone::zone_of_process() else {
+        return false;
+    };
+    *seconds = zone.offset_at(time.div_euclid(1000));
+    true
+}
+
 /// The identifier of a zone for ICU: its name, or `GMT+03:30`.
 fn icu_zone(zone: &ZoneAt) -> Vec<u8> {
     if let Some(name) = bun_intl::zone::canonical_name(zone.name) {
         return name.as_bytes().to_vec();
+    }
+    if !zone.name.is_empty() && languages::reads_files() {
+        return zone.name.to_vec();
     }
     if !zone.name.is_empty() && !strings::contains_char(zone.name, b'/') {
         return zone.name.to_ascii_uppercase();
@@ -575,7 +639,7 @@ unsafe extern "C" fn Bun__intlZone(name: *const u8, length: usize) -> i64 {
     if name.eq_ignore_ascii_case(b"z") {
         return NO_ZONE;
     }
-    if languages::reads_files() && !matches!(languages::ask_icu(b"en", || lokma::info::has_zone(name)), Some(Ok(true))) {
+    if reads_files() && !matches!(languages::with_icu(|| lokma::info::has_zone(name)), Ok(true)) {
         return NO_ZONE;
     }
     time_zone::resolve(name).map_or(NO_ZONE, i64::from)
