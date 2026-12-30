@@ -275,6 +275,12 @@ impl Tables {
         &self.references[start..end]
     }
 
+    /// The sections that begin in `addresses`.
+    pub(crate) fn range_in(&self, addresses: core::ops::Range<u64>) -> core::ops::Range<usize> {
+        let first = |address| self.sections.partition_point(|section| section.address < address);
+        first(addresses.start)..first(addresses.end)
+    }
+
     /// The section that has the byte at `address`.
     pub fn section_at(&self, address: u64) -> Option<usize> {
         let after = self

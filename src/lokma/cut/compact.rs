@@ -10,7 +10,7 @@ use crate::dynamic::DynamicTables;
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
 use crate::placement::{Choice, Placement, stub_bytes};
 use crate::rules::{Kept, Rules};
-use crate::{Error, Tables};
+use crate::{Error, Tables, macho};
 
 const LINE: u64 = 64;
 /// How many bytes a new runtime may have beside twice those of the old one: more than padding between sections takes.
@@ -47,6 +47,9 @@ pub enum Order {
 /// Reads every reference of the result once more, through its headers, and compares where it leads with where the old one
 /// led. One that differs is an error, and there is no result.
 pub fn compact(runtime: &[u8], tables: &Tables, order: Order) -> Result<Vec<u8>, Error> {
+    if macho::is_mach_o(runtime) {
+        return macho::write(runtime, tables, None, order);
+    }
     write(&Image::read(runtime)?, tables, None, order)
 }
 
@@ -69,6 +72,9 @@ pub fn cut(
         return Err(Error::MalformedTables);
     }
     let choice = Choice { rules, kept, texts };
+    if macho::is_mach_o(runtime) {
+        return macho::write(runtime, tables, Some(choice), order);
+    }
     write(&Image::read(runtime)?, tables, Some(choice), order)
 }
 
@@ -692,7 +698,7 @@ impl<'c> Layout<'c> {
 
 /// Fisher and Yates' exchange, with the numbers of the SplitMix64 generator: seeds that are close to each other give
 /// orders that have nothing in common.
-fn shuffle(items: &mut [usize], seed: u64) {
+pub(crate) fn shuffle(items: &mut [usize], seed: u64) {
     let mut state = seed;
     for end in (1..items.len()).rev() {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);

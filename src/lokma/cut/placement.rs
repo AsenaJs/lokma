@@ -422,6 +422,13 @@ impl<'c> Placement<'c> {
         Ok(())
     }
 
+    /// The new addresses of the pointers to the new texts of built-in modules.
+    pub(crate) fn places_of_texts(&self, tables: &Tables) -> impl Iterator<Item = u64> {
+        debug_assert_eq!(self.addresses.len(), tables.sections.len());
+        let place = |text: &NewText| self.addresses[text.table] + (text.row + TEXT_IN_ROW) as u64;
+        self.texts.iter().map(place)
+    }
+
     /// Follows each reference of `result`, the new file, by its own headers, as the kernel and the processor would.
     pub(crate) fn check(
         &self,
