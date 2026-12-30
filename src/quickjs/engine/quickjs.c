@@ -19854,6 +19854,130 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
     return -1;
 }
 
+/// So much room for characters does the last part of a rope get, and flat texts below JS_TEXT_GROWS_FROM are copied: that is as quick.
+enum { JS_ROPE_PART = 1024 - (int)sizeof(JSString) - 8, JS_TEXT_GROWS_FROM = 32 };
+
+/// Writes `count` characters behind a text that nobody else holds, if there is room.
+static bool js_put_behind(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count)
+{
+    const uint32_t length = p->len;
+    const int wide = p->is_wide_char;
+    if (JS_REF_COUNT(p) != 1 || p->atom_type || p->kind != JS_STRING_KIND_NORMAL || (q && q->is_wide_char != wide) || (!q && wide)
+        || js_malloc_usable_size(ctx, p) < sizeof(*p) + ((size_t)(length + count) << wide) + 1 - wide)
+        return false;
+    p->hash = 0;
+    if (wide) {
+        memcpy(str16(p) + length, str16((JSString *)q), (size_t)count << 1);
+    } else {
+        memcpy(str8(p) + length, q ? str8((JSString *)q) : digits, count);
+        str8(p)[length + count] = '\0';
+    }
+    p->len = length + count;
+    return true;
+}
+
+/// A copy of a text with others behind it and room for more. NULL if there is no memory, without an exception.
+static JSString *js_copy_with_room(JSContext *ctx, JSString *p, const JSString *q, const uint8_t *digits, uint32_t count, uint32_t room)
+{
+    assert(p->len + count <= room);
+    JSString *text = js_alloc_string_rt(ctx->rt, room, false);
+    if (!text)
+        return NULL;
+    memcpy(str8(text), str8(p), p->len);
+    memcpy(str8(text) + p->len, q ? str8((JSString *)q) : digits, count);
+    text->len = p->len + count;
+    str8(text)[text->len] = '\0';
+    return text;
+}
+
+/// `a + b` where a variable holds the only count of `a` and gets the sum at once, before anything else runs. Gives the text or rope that the variable gets, with a count of its own, or
+/// JS_UNDEFINED if this needs the way that all take; then nothing has changed.
+static no_inline JSValue js_grow_text(JSContext *ctx, JSValue a, JSValue b)
+{
+    char digits[16];
+    JSString *q = NULL;
+    uint32_t count;
+
+    if (JS_VALUE_GET_TAG(b) == JS_TAG_STRING) {
+        q = JS_VALUE_GET_STRING(b);
+        count = q->len;
+        if (count > JS_STRING_ROPE_SHORT_LEN)
+            return JS_UNDEFINED;
+    } else if (JS_VALUE_GET_TAG(b) == JS_TAG_INT) {
+        count = i32toa(digits, JS_VALUE_GET_INT(b));
+    } else {
+        return JS_UNDEFINED;
+    }
+    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 1)
+        return JS_UNDEFINED;
+    if (JS_VALUE_GET_TAG(a) == JS_TAG_STRING) {
+        JSString *p = JS_VALUE_GET_STRING(a);
+        const uint32_t length = p->len + count;
+        if (!count)
+            return js_dup(a);
+        if (p->len < JS_TEXT_GROWS_FROM || length > JS_STRING_ROPE_SHORT2_LEN)
+            return JS_UNDEFINED;
+        if (js_put_behind(ctx, p, q, (uint8_t *)digits, count))
+            return js_dup(a);
+        if (p->is_wide_char || (q && q->is_wide_char))
+            return JS_UNDEFINED;
+        JSString *text = js_copy_with_room(ctx, p, q, (uint8_t *)digits, count, length + length / 2);
+        return text ? JS_MKPTR(JS_TAG_STRING, text) : JS_UNDEFINED;
+    }
+    JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(a);
+    if (!count)
+        return js_dup(a);
+    if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || rope->len > JS_STRING_LEN_MAX - count)
+        return JS_UNDEFINED;
+    JSString *last = JS_VALUE_GET_STRING(rope->right);
+    if (!js_put_behind(ctx, last, q, (uint8_t *)digits, count)) {
+        if (last->len > JS_STRING_ROPE_SHORT_LEN || last->len + count > JS_ROPE_PART || last->is_wide_char || (q && q->is_wide_char))
+            return JS_UNDEFINED;
+        JSString *text = js_copy_with_room(ctx, last, q, (uint8_t *)digits, count, JS_ROPE_PART);
+        if (!text)
+            return JS_UNDEFINED;
+        JS_FreeValue(ctx, rope->right);
+        rope->right = JS_MKPTR(JS_TAG_STRING, text);
+    }
+    rope->len += count;
+    return js_dup(a);
+}
+
+/// The captured variable that gets the result of the operation that runs, or NULL. `cur_pc` stands behind that operation.
+static inline JSValue *js_captured_target(const JSStackFrame *sf)
+{
+    const uint8_t *pc = sf->cur_pc;
+    int index;
+
+    if (*pc == OP_dup)
+        pc++;
+    if (*pc >= OP_put_var_ref0 && *pc <= OP_set_var_ref3)
+        index = (*pc - OP_put_var_ref0) & 3;
+    else if (*pc == OP_put_var_ref || *pc == OP_set_var_ref || *pc == OP_put_var_ref_check)
+        index = get_u16(pc + 1);
+    else
+        return NULL;
+    return JS_VALUE_GET_OBJ(sf->cur_func)->u.func.var_refs[index]->pvalue;
+}
+
+_Static_assert(OP_set_var_ref0 == OP_put_var_ref0 + 4 && OP_set_var_ref3 == OP_put_var_ref0 + 7, "the short forms stand in a row");
+
+/// `a + b` where `a` is the text of a captured variable, the operation that runs holds it once more, and its sum goes there at once: as js_grow_text(). The count of the
+/// operation goes over if there is a sum. Whoever else has the text holds a count too, so there are more than two then.
+static inline JSValue js_grow_captured(JSContext *ctx, JSValue a, JSValue b)
+{
+    if (!tag_is_string(JS_VALUE_GET_TAG(a)) || JS_REF_COUNT(JS_VALUE_GET_PTR(a)) != 2 || (JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_STRING(a)->len < JS_TEXT_GROWS_FROM))
+        return JS_UNDEFINED;
+    const JSValue *target = js_captured_target(ctx->rt->current_stack_frame);
+    if (!target || JS_VALUE_GET_TAG(*target) != JS_VALUE_GET_TAG(a) || JS_VALUE_GET_PTR(*target) != JS_VALUE_GET_PTR(a))
+        return JS_UNDEFINED;
+    JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(a));
+    const JSValue sum = js_grow_text(ctx, a, b);
+    if (JS_IsUndefined(sum))
+        JS_REF_COUNT_INC(JS_VALUE_GET_PTR(a));
+    return sum;
+}
+
 static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
 {
     JSValue op1, op2;
@@ -19907,6 +20031,12 @@ static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
     }
 
     if (tag_is_string(tag1) || tag_is_string(tag2)) {
+        const JSValue sum = js_grow_captured(ctx, op1, op2);
+        if (!JS_IsUndefined(sum)) {
+            JS_FreeValue(ctx, op2);
+            sp[-2] = sum;
+            return 0;
+        }
         sp[-2] = JS_ConcatString(ctx, op1, op2);
         if (JS_IsException(sp[-2]))
             goto exception;

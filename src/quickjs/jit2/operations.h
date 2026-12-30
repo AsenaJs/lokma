@@ -254,6 +254,10 @@ static bool j2_add_texts(J2 *j)
     if (!((left && !(left & ~texts)) || (right && !(right & ~texts))))
         return false;
     J2Val l = *j2_bring(j, a), r = is_number ? j2_number(j, JS_TAG_INT, J2_B) : *j2_bring(j, other);
+    if (x & T2_X_OWNS_A && l.own == J2_HEAP) {
+        j2_count(j, a);
+        l = j->v[a];
+    }
     const bool gives_l = x & T2_X_OWNS_A && l.own == J2_OWNED, gives_r = x & T2_X_OWNS_B && r.own == J2_OWNED;
     const bool replaces = !(x & T2_X_OWNS_A) && j2_is_replaced(j, a, d);
     if (gives_l || replaces)

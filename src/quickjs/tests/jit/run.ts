@@ -46,7 +46,7 @@ async function output(setting: string | undefined, script: string, ...rest: stri
     env: {
       ...env,
       BUN_DEBUG_QUIET_LOGS: "1",
-      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" || script === "engine-calls.js" || script === "through.js" || script === "called-once-random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" || script === "engine-calls.js" || script === "through.js" || script === "growing.js" || script === "called-once-random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
       ...(calls ? { LOKMA_JIT: calls } : {}),
       ...(runs ? { LOKMA_INLINE: runs, LOKMA_JIT2: second } : {}),
     },
@@ -125,6 +125,7 @@ const EXPECTED: Record<string, RegExp> = {
   "properties.js": /^nothing wrong with the properties\n$/,
   "returns.js": /^every return brings its value\n$/,
   "joins.js": /^nothing is wrong when texts are joined\n$/,
+  "grown.js": /^nothing is wrong with texts that grow\n$/,
   "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
   "workers.js": /: the same\n$/,
 };
@@ -160,6 +161,8 @@ await Promise.all([
   randomPrograms(fresh, count, "engine-calls.js"),
   randomPrograms(1, count, "through.js"),
   randomPrograms(fresh, count, "through.js"),
+  randomPrograms(1, count, "growing.js"),
+  randomPrograms(fresh, count, "growing.js"),
   randomPrograms(1, count, "called-once-random.js"),
   randomPrograms(fresh, count, "called-once-random.js"),
 ]);
