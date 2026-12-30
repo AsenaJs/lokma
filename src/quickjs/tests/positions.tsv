@@ -34,8 +34,10 @@ add_property	the object was just made
 close_lexical_var	moves the value of a captured variable
 eval_scope_operand_decode	reads the operand
 find_own_property	reads or writes an own slot, no trap and no accessor
+find_own_property1	reads or writes an own slot, no trap and no accessor
 fprintf	a debug build says what is wrong and stops
 free_var_ref	lets go of a value: what a finalizer does is no script and asks nobody
+get_own_value_slot	reads or writes an own slot, no trap and no accessor
 get_shape_prop	reads or writes an own slot, no trap and no accessor
 get_var_ref	finds or makes the cell of a captured variable
 js_arith_to_float64	numbers only
@@ -48,6 +50,7 @@ js_code_of	reads which listing the frame runs
 js_copy_function_name	reads the own `name`, only if it is a text
 js_create_array	makes a value of the engine, with no script and no stack in it
 js_dup	counts
+js_dup_shape	counts
 js_empty_string	makes a value of the engine, with no script and no stack in it
 js_float64	makes a value of the engine, with no script and no stack in it
 js_get_fast_array_element	reads or writes an own slot, no trap and no accessor
@@ -65,13 +68,19 @@ js_write_value	writes an own slot and lets go of the old value
 memcmp	compares bytes
 min_int	numbers only
 set_value	lets go of a value: what a finalizer does is no script and asks nobody
+t2_empty_way	picks an entry of a cache
 t2_far_literal	makes a value of the engine, with no script and no stack in it
 t2_far_object	makes a value of the engine, with no script and no stack in it
 t2_far_object_from	makes a value of the engine, with no script and no stack in it
+t2_find_shared	looks a layout up in the table of the runtime
 t2_free	lets go of a value: what a finalizer does is no script and asks nobody
 t2_judge	makes another listing, which calls no script
+t2_may_count	counts what a layout costs
+t2_name_of_key	finds the name that a text already is
+t2_prototype_of	reads the own `prototype` of a function, without an accessor
 t2_return_from_finally	looks an address up
 t2_same_text	compares bytes
 t2_throw	the operation that has failed has written the place
 t2_translate	makes machine code, which calls no script
 t2_truth	no object has a say in it
+t2k_part	reads the operand

@@ -8297,9 +8297,9 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
     *walk = (JSWalk){ .frame = frame, .function = JS_UNDEFINED };
     if (!frame)
         return;
-    assert(frame->cur_pc != js_nowhere);
     walk->function = frame->cur_func;
     walk->code = JS_GetFunctionBytecode(frame->cur_func);
+    assert(!walk->code || frame->cur_pc != js_nowhere);
     walk->pc = walk->code ? frame->cur_pc : NULL;
     walk->is_constructor = frame->is_constructor;
     if (walk->pc) {

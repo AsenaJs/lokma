@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 0767dc8..9eb83d0 100644
+index 0767dc8..549beba 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -1306,6 +1306,33 @@ static int js_part_of(const JSParts *parts, uint32_t at, uint32_t *position)
@@ -36,14 +36,14 @@ index 0767dc8..9eb83d0 100644
  typedef struct JSBoundFunction {
      JSValue func_obj;
      JSValue this_val;
-@@ -8270,6 +8297,7 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
-     *walk = (JSWalk){ .frame = frame, .function = JS_UNDEFINED };
-     if (!frame)
+@@ -8272,6 +8299,7 @@ static void js_walk_to(JSWalk *walk, JSStackFrame *frame)
          return;
-+    assert(frame->cur_pc != js_nowhere);
      walk->function = frame->cur_func;
      walk->code = JS_GetFunctionBytecode(frame->cur_func);
++    assert(!walk->code || frame->cur_pc != js_nowhere);
      walk->pc = walk->code ? frame->cur_pc : NULL;
+     walk->is_constructor = frame->is_constructor;
+     if (walk->pc) {
 @@ -21912,6 +21940,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              sp = sf->cur_sp;
              sf->cur_sp = NULL;

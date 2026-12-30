@@ -1,6 +1,7 @@
 /**
  * Something of the script runs while a function is being left: the `return` of an iterator, `finally`, a getter behind a call that has ended. By then a function that stood in place
  * of its call is gone, so nobody may find it among those that run. Prints what each case has seen, which has to be the same with every setting.
+ `away` is a function of a script in another folder, which the test makes.
  */
 const seen = [], frames = [];
 const look = () => { const e = new Error("look"), lines = String(e.stack).split("\n").filter(l => l.includes("unwound.js")).map(l => l.trim().replace(/\(?[^ (]*unwound\.js/, "")).join(" < "); return lines; };
@@ -21,7 +22,7 @@ const cases = {
   mapped: () => { const list = [1, 2, 3]; for (const x of ones) list.map(n => { throw "gone"; }); },
   reduced: () => { const list = [1, 2, 3]; for (const x of ones) list.reduce((a, n) => { if (n > 1) throw "gone"; return a + n; },
     0); },
-  spread: () => { const list = n => [...ones, thrower(n)]; let i = 0; const few = { [Symbol.iterator]: () => ({ next: () => ({ value: i, done: i++ > 2 }), return: back }) }; return [...few, thrower("gone")]; },
+  spread: () => { const few = [1, 2, 3]; for (const x of ones) few.push(...few, thrower("gone")); return few.length; },
   generator: () => { function* some() { try { yield 1; yield 2; } finally { back(); } } for (const x of some()) thrower("gone"); },
   caught: () => { try { for (const x of ones) thrower("gone"); } catch (e) { return e + look(); } },
   caughtDeep: () => { try { deeper("gone"); } catch (e) { return e + look() + site(); } },
@@ -31,7 +32,6 @@ const cases = {
 const box = { get one() { return 1; } }, calls = n => parseInt("1" + n) + box.one, spied = target => new Proxy(target, { get(t, name) { back(); return t[name]; }, set(t, name, v) { back(); t[name] = v; return true; }, has(t, name) { back(); return name in t; }, deleteProperty(t, name) { back(); return delete t[name]; }, defineProperty(t, name, d) { back(); return Reflect.defineProperty(t, name, d); }, ownKeys(t) { back(); return Reflect.ownKeys(t); }, getPrototypeOf(t) { back(); return Reflect.getPrototypeOf(t); }, apply(t, self, list) { back(); return t(...list); }, construct(t, list) { back(); return {}; } });
 class Gives { constructor() { return spied({}); } }
 const parent = spied(function () {}), key = { toString() { back(); return "k"; } }, number = { valueOf() { back(); return 2; } }, held = { [Symbol.dispose]() { back(); throw new Error("disposed"); } }, kind = { [Symbol.hasInstance]() { back(); return true; } }, named = `k`;
-const away = new Function("n", "'use strict'; return parseInt('1' + n)");
 const behind = {
   classOf: n => { const m = calls(n); class A extends parent {} return A.name + m; },
   fields: n => { const m = calls(n); class A extends Gives { a = calls(1); [named] = calls(2); #b = calls(3); static c = calls(4); } return typeof new A() + m; },
@@ -52,7 +52,6 @@ const behind = {
   made: n => { const F = spied(function () {}), m = calls(n); return typeof new F(m); },
   meta: n => { const m = calls(n); return (import.meta === own) + "" + m; },
   metaBehindAnother: n => { const m = away(n); return (import.meta === own) + "" + m; },
-  importBehindAnother: n => { const m = away(n); import("./not-there.js").catch(() => {}); return m; },
   using: n => { let m = 0; { using a = held, b = held; m = calls(n); } return m; },
   tagged: n => { const m = calls(n); return spied((l, x) => x)`a${m}`; },
 };
@@ -65,6 +64,7 @@ const later = {
   asyncDestructuring: async () => { const [a = deeper("gone")] = empty; await a; },
   forAwait: async () => { for await (const x of { [Symbol.asyncIterator]: () => ({ next: async () => ({ value: 1, done: false }), return: async () => back() }) }) thrower("gone"); },
   forAwaitSync: async () => { for await (const x of ones) deeper("gone"); },
+  importBehindAnother: async () => { const m = away(1); try { return await import("./not-there.js"); } catch (e) { return m + e.message; } },
   metaBehind: async () => { plain(1); await plain(2); return import.meta === own; },
 };
 for (const [name, run] of Object.entries(later)) { let last = ""; for (let i = 0; i < 60; i++) { const now = await waits(run); if (i && now !== last) frames.push(name + " changes at " + i); last = now; } seen.push(name + ": " + last); }
