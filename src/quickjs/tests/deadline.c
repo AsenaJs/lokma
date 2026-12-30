@@ -1,0 +1,393 @@
+#include "harness.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/// Runs every built-in function whose work a script can make as long as it likes, each in a process of its own, against a deadline that the host
+/// gives in the handler for interrupts. The host says it once, the script has to stop soon after it, and none of its functions may run behind it.
+/// A few others are stopped at one question after the other. `LOKMA_DEADLINE_ONLY=<name>` runs one, and
+/// `LOKMA_DEADLINE_ONLY=questions` those few, `LOKMA_DEADLINE_TIMES=1` prints how
+/// long each took to stop.
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static const char programs[] = {
+#embed "deadline/programs.js"
+    , 0
+};
+
+enum {
+    /// When the host wants a stop, in milliseconds of the processor.
+    DEADLINE = 60,
+    /// How much later the script may stop at most, and when it counts as one that never stops. The sanitizers make everything up to twenty times
+    /// slower, and a collection at every allocation makes it slower still.
+#ifdef FORCE_GC_AT_MALLOC
+    LATE = 9000,
+    NEVER = 20000,
+#else
+    LATE = 700,
+    NEVER = 6000,
+#endif
+    WORKERS = 3,
+};
+
+typedef struct Outcome {
+    char name[60];
+    char error[120];
+    int late;
+    bool has_ended, was_stopped;
+} Outcome;
+
+static Outcome *outcomes;
+static double wanted;
+
+static double processor_time(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+    return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
+}
+
+static int is_late(JSContext *c, void *opaque)
+{
+    if (processor_time() <= wanted)
+        return false;
+    wanted = 1e18;
+    return true;
+}
+
+static void run_one(int index)
+{
+    Outcome *outcome = &outcomes[index];
+    JSRuntime *r = JS_NewRuntime();
+    JSContext *c = JS_NewContext(r);
+    JS_SetMaxStackSize(r, 1024 * 1024);
+    JS_SetMemoryLimit(r, (size_t)200 << 20);
+    JS_SetInterruptHandler(r, is_late, NULL);
+    wanted = 1e18;
+    JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
+    JSValue function = JS_GetPropertyStr(c, all, outcome->name);
+    double begun = processor_time();
+    wanted = begun + DEADLINE;
+    JSValue result = JS_Call(c, function, JS_UNDEFINED, 0, NULL);
+    outcome->late = processor_time() - begun - DEADLINE;
+    wanted = 1e18;
+    if (JS_IsException(result)) {
+        JSValue error = JS_GetException(c);
+        const char *text = JS_ToCString(c, error);
+        snprintf(outcome->error, sizeof(outcome->error), "%s", text ? text : "?");
+        outcome->was_stopped = JS_IsUncatchableError(error);
+        JS_FreeCString(c, text);
+        JS_FreeValue(c, error);
+    }
+    JS_FreeValue(c, result);
+    static const char last[] = "globalThis.ran ? 'a function ran behind the stop' : [3, 1, 2].sort().concat([4]).join()";
+    JSValue after = JS_Eval(c, last, strlen(last), "after.js", JS_EVAL_TYPE_GLOBAL);
+    const char *text = JS_ToCString(c, after);
+    if (!text || strcmp(text, "1,2,3,4"))
+        snprintf(outcome->error, sizeof(outcome->error), "afterwards: %s", text ? text : "?");
+    else
+        outcome->has_ended = true;
+    JS_FreeCString(c, text);
+    JS_FreeValue(c, after);
+    JS_FreeValue(c, function);
+    JS_FreeValue(c, all);
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+}
+
+static int read_names(void)
+{
+    int fits = 0;
+    JSRuntime *r = JS_NewRuntime();
+    JSContext *c = JS_NewContext(r);
+    JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
+    JSPropertyEnum *names = NULL;
+    uint32_t count = 0;
+    if (JS_IsException(all) || JS_GetOwnPropertyNames(c, &names, &count, all, JS_GPN_STRING_MASK)) {
+        JSValue error = JS_GetException(c);
+        printf("FAIL the programs cannot be read: %s\n", JS_ToCString(c, error));
+        exit(1);
+    }
+    const char *only = getenv("LOKMA_DEADLINE_ONLY");
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = JS_AtomToCString(c, names[i].atom);
+        if (!only || !strcmp(only, name))
+            snprintf(outcomes[fits++].name, sizeof(outcomes[0].name), "%s", name);
+        JS_FreeCString(c, name);
+    }
+    JS_FreePropertyEnum(c, names, count);
+    JS_FreeValue(c, all);
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+    if (!fits) {
+        printf("FAIL there is no program %s\n", only ? only : "at all");
+        exit(1);
+    }
+    return fits;
+}
+
+static int questions, stop_at_question;
+
+static int is_the_question(JSContext *c, void *opaque)
+{
+    return ++questions == stop_at_question;
+}
+
+/// Stops each of these at its first question, then at its second one, from the eighth on at every eighth, until it ends before. The stop has to come out as a stop, although the
+/// script catches what it can. The functions that a script leaves for the stack of an error must not run for it: they take away the memory over
+/// which the function that is being stopped still goes.
+static void stop_at_the_questions(void)
+{
+    static const char prepare[] = "globalThis.ran = 0; globalThis.fill = [];"
+                                  "globalThis.t = new Float64Array(1 << 14).map((_, i) => i * 7919 % 16411); globalThis.a = Array.from(t);"
+                                  "globalThis.expression = '/' + 'b'.repeat(1 << 18) + \"'\\u0101\" + 'b'.repeat(5000) + '/';"
+                                  "globalThis.marks = 'a' + '\\u0301\\u0316'.repeat(1 << 13);"
+                                  "Error.prepareStackTrace = () => { ran++; if (!t.buffer.detached) t.buffer.transfer(16); a.length = 0;"
+                                  "    for (let i = 0; i < 40; i++) fill.push(new Float64Array(2000).fill(i)); return 'x'; };"
+                                  "Object.defineProperty(Error, 'stackTraceLimit', { get() { ran++; return 5; } });";
+    static const struct { const char *name, *source; int least; } asked[] = {
+        { "sort of a typed array", "t.sort()", 20 },
+        { "toSorted of a typed array", "t.toSorted()", 20 },
+        { "sort of an array", "a.sort((x, y) => x - y)", 20 },
+        { "sort of an array as texts", "a.sort()", 20 },
+        { "join of a typed array", "t.join()", 1 },
+        { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
+        { "normalize", "marks.normalize('NFC')", 5 },
+        { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
+        { "an expression in the head of an arrow", "(0, eval)('((x = ' + expression + ') => x)')", 2 },
+    };
+    for (int i = 0; i < countof(asked); i++) {
+        char source[400];
+        snprintf(source, sizeof(source), "try { %s; 'ended' } catch (error) { 'caught ' + error }", asked[i].source);
+        bool has_ended = false;
+        for (stop_at_question = 1; !has_ended && stop_at_question < 400; stop_at_question += stop_at_question < 8 ? 1 : 8) {
+            JSRuntime *r = JS_NewRuntime();
+            JSContext *c = JS_NewContext(r);
+            JS_FreeValue(c, JS_Eval(c, prepare, strlen(prepare), "prepare.js", JS_EVAL_TYPE_GLOBAL));
+            questions = 0;
+            JS_SetInterruptHandler(r, is_the_question, NULL);
+            JSValue result = JS_Eval(c, source, strlen(source), "asked.js", JS_EVAL_TYPE_GLOBAL);
+            JS_SetInterruptHandler(r, NULL, NULL);
+            has_ended = questions < stop_at_question;
+            JSValue error = JS_GetException(c);
+            static const char last[] = "ran || fill.length ? 'a function ran' : [3, 1, 2].sort().join()";
+            JSValue after = JS_Eval(c, last, strlen(last), "after.js", JS_EVAL_TYPE_GLOBAL);
+            const char *text = JS_ToCString(c, has_ended || JS_IsException(result) ? after : result);
+            checks++;
+            if (has_ended ? JS_IsException(result) : !JS_IsUncatchableError(error) || !text || strcmp(text, "1,2,3")) {
+                failures++;
+                printf("FAIL %s, stopped at question %d: %s\n", asked[i].name, stop_at_question, text ? text : "?");
+            }
+            JS_FreeCString(c, text);
+            JS_FreeValue(c, after);
+            JS_FreeValue(c, error);
+            JS_FreeValue(c, result);
+            JS_FreeContext(c);
+            JS_FreeRuntime(r);
+        }
+        checks++;
+        if (!has_ended || questions < asked[i].least) {
+            failures++;
+            printf("FAIL %s asks %d times\n", asked[i].name, questions);
+        } else if (getenv("LOKMA_DEADLINE_TIMES")) {
+            printf("     asks %3d times  %s\n", questions, asked[i].name);
+        }
+    }
+}
+
+/// Asks again at the next chance, so that a stop can fall on every token.
+static int is_the_dense_question(JSContext *c, void *opaque)
+{
+    c->interrupt_counter = 1;
+    return ++questions == stop_at_question;
+}
+
+static JSContext *new_dense_context(int question)
+{
+    JSContext *c = JS_NewContext(JS_NewRuntime());
+    c->interrupt_counter = 1;
+    questions = 0;
+    stop_at_question = question;
+    JS_SetInterruptHandler(JS_GetRuntime(c), is_the_dense_question, NULL);
+    return c;
+}
+
+static bool has_run(JSContext *c)
+{
+    JSValue global = JS_GetGlobalObject(c), ran = JS_GetPropertyStr(c, global, "ran");
+    bool has = !JS_IsUndefined(ran);
+    JS_FreeValue(c, ran);
+    JS_FreeValue(c, global);
+    return has;
+}
+
+static void free_dense_context(JSContext *c)
+{
+    JSRuntime *r = JS_GetRuntime(c);
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+}
+
+/// Stops the reading of these at every token. The host says it once, and the parser looks ahead and goes back at many places: a stop that one of
+/// them forgets leaves it at the wrong token, and what it has misread runs (`(1) - 5` was -6). While a program is read nothing of it may run, and
+/// each stop has to come out as one, whoever catches errors.
+static void stop_at_every_token(void)
+{
+    static const struct { const char *source, *result; } read[] = {
+        { "(1) - 5", "-4" },
+        { "(8) / 2 / 2", "2" },
+        { "(() => 9) - 1; 5", "5" },
+        { "globalThis.k = (2) - 1; k", "1" },
+        { "(0, eval)('(1) - 5')", "-4" },
+        { "eval('(1) - 5')", "-4" },
+        { "try { (6) - 5 } catch (e) { 'caught ' + e }", "1" },
+        { "try { (0, eval)('(6) - 5') } catch (e) { 'caught ' + e }", "1" },
+        { "new Function('a', '{ b } = {}', 'return (a) - 5')(1)", "-4" },
+        { "((a, b = 2) => a - b)(1)", "-1" },
+        { "(async (a = 1) => a)(), async (4), 7; function async(x) { return x }", "7" },
+        { "[(1), [2], { a: (3) }].length - 1", "2" },
+        { "let a, b; [a, [b]] = [1, [2]]; a - b", "-1" },
+        { "let a, b; ({ a, c: { b = 5 } } = { a: 1, c: {} }); a - b", "-4" },
+        { "var { a, c: [b, ...d], ...e } = { a: 1, c: [2, 3], f: 4 }; a - b - d.length - e.f", "-6" },
+        { "function f({ a }, [b] = [3], ...{ length }) { 'use strict'.length; return a - b - length } f({ a: 1 })", "-2" },
+        { "function f(a) { 'use strict'; return (a) - 5 } f(1)", "-4" },
+        { "let s = 0; for (const [a, b] of [[1, 2]]) s = a - b; s", "-1" },
+        { "let s = 0; for (let i = (0); i < 3; i++) s -= (i); s", "-3" },
+        { "let s = 0; for (let in { a: 1 }) s--; var let; s", "-1" },
+        { "let s = 0, a; for ([a] of [[1]]) s -= a; for ({ a } of [{ a: 2 }]) s -= a; s", "-3" },
+        { "let using = 9, let_ = 1; using - 5", "4" },
+        { "class A { #a = (1); static b = (2); static { this.c = (3) } get [(4)]() { return this.#a } } new A()[4] - A.b - A.c", "-4" },
+        { "`${(1) - `${(2)}`}` - 5", "-6" },
+        { "((a, b) => a`x${(1)}y`)((t, v) => t.raw.length - v, 0)", "1" },
+        { "(/[/)]/.source.length, /a\\/b/g) - 5; (/`${/).source.length - 5", "-2" },
+        { "(1, { a: `}${'}'}` }).a.length - 5", "-3" },
+        { "a: { (2) - 1; break a } 6 - 5", "1" },
+        { "switch ((1) - 1) { case (0): 4 - 5; break; default: 9 }", "-1" },
+        { "let f = async function* () { for await (const [a] of [[1]]) yield (a) - 5 }; typeof f().next() + (1)", "object1" },
+        { "if ((1) - 1) 8; else (3) - 4", "-1" },
+        { "(x => (y => (x) - (y)))(1)(5)", "-4" },
+        { "(function (a = (1), { b } = { b: (2) }) { return (a) - (b) })()", "-1" },
+    };
+    static const char *const modules[] = {
+        "export const { a, b: [c] } = { a: (1), b: [2] }; globalThis.ran = 1; export default (a) - 5",
+        "globalThis.ran = 1; await (1); export default async (a = 1) => { await using b = null; return (a) - 5 }",
+        "globalThis.ran = 1; export default class { a = (1) - 5 } export function f({ a }) { return (a) - 5 }",
+    };
+    for (int i = 0; i < countof(read); i++) {
+        char source[400];
+        snprintf(source, sizeof(source), "globalThis.ran = 1; %s", read[i].source);
+        JSContext *c = new_dense_context(0);
+        JSValue code = JS_Eval(c, source, strlen(source), "read.js", JS_EVAL_FLAG_COMPILE_ONLY);
+        int reading = questions, stops = 0;
+        CHECK(!JS_IsException(code) && reading > 5);
+        JS_FreeValue(c, code);
+        free_dense_context(c);
+        for (int question = 1;; question++) {
+            c = new_dense_context(question);
+            JSValue result = JS_Eval(c, source, strlen(source), "read.js", JS_EVAL_TYPE_GLOBAL);
+            JS_SetInterruptHandler(JS_GetRuntime(c), NULL, NULL);
+            bool was_asked = questions >= question, is_pending = JS_HasException(c);
+            JSValue error = JS_GetException(c);
+            const char *text = JS_ToCString(c, JS_IsException(result) ? error : result);
+            bool fine = was_asked ? JS_IsException(result) && JS_IsUncatchableError(error) && (question > reading || !has_run(c))
+                                  : !is_pending && text && !strcmp(text, read[i].result);
+            checks++;
+            if (!fine) {
+                failures++;
+                printf("FAIL %s, stopped at token %d of %d: %s%s\n", read[i].source, question, reading, text ? text : "?", has_run(c) ? ", and it ran" : "");
+            }
+            JS_FreeCString(c, text);
+            JS_FreeValue(c, error);
+            JS_FreeValue(c, result);
+            free_dense_context(c);
+            stops += was_asked;
+            if (!was_asked)
+                break;
+        }
+        CHECK(stops >= reading);
+    }
+    for (int i = 0; i < countof(modules); i++) {
+        for (int question = 1;; question++) {
+            JSContext *c = new_dense_context(question);
+            JSValue result = JS_Eval(c, modules[i], strlen(modules[i]), "module.js", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            JS_SetInterruptHandler(JS_GetRuntime(c), NULL, NULL);
+            bool was_asked = questions >= question;
+            JSValue error = JS_GetException(c);
+            CHECK(!has_run(c) && (was_asked ? JS_IsException(result) && JS_IsUncatchableError(error) : !JS_IsException(result)));
+            JS_FreeValue(c, error);
+            JS_FreeValue(c, result);
+            free_dense_context(c);
+            if (!was_asked) {
+                CHECK(question > 20);
+                break;
+            }
+        }
+    }
+}
+
+int main(void)
+{
+    outcomes = mmap(NULL, sizeof(Outcome) * 512, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    const char *only = getenv("LOKMA_DEADLINE_ONLY");
+    bool is_about_questions = only && !strcmp(only, "questions");
+    int count = is_about_questions ? 0 : read_names(), next = 0, running = 0;
+    pid_t processes[512];
+    while (next < count || running) {
+        while (running < WORKERS && next < count) {
+            fflush(stdout);
+            processes[next] = fork();
+            if (processes[next] < 0) {
+                printf("FAIL a process cannot be started: %s\n", strerror(errno));
+                return 1;
+            }
+            if (processes[next] == 0) {
+                setitimer(ITIMER_VIRTUAL, &(struct itimerval){ .it_value.tv_sec = NEVER / 1000 }, NULL);
+                run_one(next);
+                _exit(0);
+            }
+            next++;
+            running++;
+        }
+        int status, index = 0;
+        pid_t done = wait(&status);
+        if (done < 0 && errno == EINTR)
+            continue;
+        if (done < 0) {
+            printf("FAIL the processes are lost: %s\n", strerror(errno));
+            return 1;
+        }
+        while (index < next && processes[index] != done)
+            index++;
+        if (index < next && status != 0) {
+            outcomes[index].has_ended = false;
+            snprintf(outcomes[index].error, sizeof(outcomes[index].error), WIFSIGNALED(status) ? "(signal %d)" : "(code %d)", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+        }
+        running--;
+    }
+    for (int i = 0; i < count; i++) {
+        Outcome *o = &outcomes[i];
+        bool fine = o->has_ended && o->was_stopped && o->late < LATE;
+        checks++;
+        if (!fine) {
+            failures++;
+            printf("FAIL %s: %s, %d ms after the deadline %s\n", o->name, !o->has_ended ? "never stops, or not well" : o->was_stopped ? "stops late" : "is not stopped", o->late, o->error);
+        } else if (getenv("LOKMA_DEADLINE_TIMES")) {
+            printf("     %4d ms  %s\n", o->late, o->name);
+        }
+    }
+    if (!only || is_about_questions) {
+        stop_at_the_questions();
+        stop_at_every_token();
+    }
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

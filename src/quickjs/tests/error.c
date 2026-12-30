@@ -1884,6 +1884,35 @@ static void makes_a_stand_in(void)
     CHECK(threw("RangeError"));
 }
 
+static int stop_questions, stop_question;
+
+static int is_stop_question(JSContext *c, void *opaque)
+{
+    return ++stop_questions == stop_question;
+}
+
+/// The function that is stopped still goes over its memory when the error of the stop is made. A function that prepares the stack could take the
+/// memory away, so none may run then, neither from the engine nor from here.
+static void a_stop_runs_no_function_of_the_script(void)
+{
+    js("globalThis.prepared_for_a_stop = 0; globalThis.numbers = new Float64Array(1 << 16).map((_, i) => i * 7919 % 65537);"
+       "Error.prepareStackTrace = () => { prepared_for_a_stop++; numbers.buffer.transfer(16) }");
+    int stops = 0;
+    for (stop_question = 1; stop_question < 100; stop_question += 7) {
+        stop_questions = 0;
+        JS_SetInterruptHandler(rt, is_stop_question, NULL);
+        JSValue result = JS_Eval(ctx, "numbers.toSorted()", 18, "sort.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        JSValue error = JS_GetException(ctx);
+        stops += JS_IsException(result) && JS_IsUncatchableError(error);
+        JS_FreeValue(ctx, error);
+        JS_FreeValue(ctx, result);
+    }
+    CHECK(stops > 5);
+    IS("prepared_for_a_stop", "0");
+    js("Error.prepareStackTrace = undefined; delete globalThis.numbers; delete globalThis.prepared_for_a_stop");
+}
+
 static void errors_hold_nothing_back(void)
 {
     js("globalThis.weak = (() => { let target = {}; const e = new Error('x'); e.self = e; e.target = target; try { throw e } catch {} return new WeakRef(target) })()");
@@ -2126,4 +2155,5 @@ RUN_TESTS(
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
+    { "a stop runs no function of the script", a_stop_runs_no_function_of_the_script },
     { "errors hold nothing back", errors_hold_nothing_back })

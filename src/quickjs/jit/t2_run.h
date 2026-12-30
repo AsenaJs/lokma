@@ -1768,7 +1768,7 @@ static bool t2_takes_values(JSContext *realm, JSValueConst list)
 
 /// Functions of a text, with a flat text for `this`, flat texts and whole numbers for the arguments, and nothing missing but the last one: no
 /// script can run then, and nothing but the end of the memory can throw, an error that never says where it was. Everything else goes the
-/// usual way.
+/// usual way, and so does a search in a long text, which has to be stopped.
 static no_inline int t2_enter_text(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
 {
     JSObject *f = JS_VALUE_GET_OBJ(argv[-1]);
@@ -1783,7 +1783,7 @@ static no_inline int t2_enter_text(JSContext *ctx, JSStackFrame *caller, JSValue
     text = JS_VALUE_GET_STRING(argv[-2]);
     length = text->len;
     if (answer <= T2_ENDS_WITH) {
-        if (unlikely(T2_TAG(argv[0]) != JS_TAG_STRING))
+        if (unlikely(T2_TAG(argv[0]) != JS_TAG_STRING || length >= JS_LONG_TEXT))
             goto ask;
         part = JS_VALUE_GET_STRING(argv[0]);
         from = argc == 2 ? js_place_in(T2_INT(argv[1]), length) : answer == T2_ENDS_WITH ? length : 0;
