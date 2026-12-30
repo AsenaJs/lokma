@@ -461,8 +461,9 @@ ends:
 }
 
 /// Goes through a plan. False if a line had another answer: then nothing has happened. The caller has asked for the room on the stack (p_stack_of).
-/// Nothing is collected from the first birth to the end: the slots have borrowed what they found, and nobody else may do anything meanwhile. So a plan with births asks
-/// before its first line whether it is time to collect, else a program that makes everything in plans would never do it.
+/// From the first birth to the end the engine does not collect by itself, so a plan with births asks before its first line whether it is time to, else a program that makes everything in plans
+/// would never do it. Only a collection that was put off while something was being freed (JSRuntime.collection_waits) can still begin in between, and it does no harm: what the slots have
+/// borrowed hangs on the function, its arguments or the plan, which hold counts, a plan that plays stays, and what was born has a count.
 static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst this_obj, JSValueConst *argv, JSValue *answer)
 {
     const PLine *ends;
