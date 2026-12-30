@@ -3325,6 +3325,20 @@ static void a_weak_ref_that_dies_with_its_target(void)
     js("delete globalThis.kept; delete globalThis.key; delete globalThis.told; delete globalThis.outer");
 }
 
+static void an_array_is_made_of_own_elements(void)
+{
+    js("var called = 0, shown = list => JSON.stringify(Object.getOwnPropertyDescriptors(list));"
+       "class Refuses extends Array { get 0() { return 'no' } set 1(value) { called++ } }"
+       "function Fixed() {} Fixed.prototype = Object.create(Array.prototype, { 0: { value: 7 } }); undefined");
+    CHECK(holds("shown(new Refuses('a', 'b')) === shown(['a', 'b']) && shown(new Refuses('a')) === shown(['a']) && called === 0"));
+    CHECK(holds("shown(new Refuses(1, 2).map(number => number + 1)) === shown([2, 3]) && shown(new Refuses(1, 2, 3).splice(1)) === shown([2, 3])"));
+    CHECK(holds("shown(Reflect.construct(Array, [1, 2], Fixed)) === shown([1, 2])"));
+    js("Object.defineProperty(Array.prototype, 0, { set() { called++ }, configurable: true }); undefined");
+    CHECK(holds("shown(Array('a', 'b')) === shown(['a', 'b']) && shown(new Array('a')) === shown(['a']) && called === 0"));
+    CHECK(holds("Array(3).length === 3 && !(1 in Array(3)) && Array().length === 0 && new Refuses(2).length === 2"));
+    js("delete Array.prototype[0]; delete globalThis.called; delete globalThis.shown; delete globalThis.Fixed; undefined");
+}
+
 RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "the sum of the buffers is right", the_sum_of_the_buffers_is_right },
     { "prepare", prepare },
@@ -3459,4 +3473,5 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "an eval is read with too little memory", an_eval_is_read_with_too_little_memory },
     { "a builtin that is not finished leaves nothing", a_builtin_that_is_not_finished_leaves_nothing },
     { "a list without room for its length is none", a_list_without_room_for_its_length_is_none },
-    { "a handler only answers", a_handler_only_answers })
+    { "a handler only answers", a_handler_only_answers },
+    { "an array is made of own elements", an_array_is_made_of_own_elements })
