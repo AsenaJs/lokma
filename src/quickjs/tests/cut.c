@@ -59,7 +59,8 @@ static bool describes(const char *part, const char *expected)
 static void a_native_call_of_what_was_left_out_says_how_to_keep_it(void)
 {
     CHECK(describes("tls\tq:tls", "lokma: tls was left out of this executable, because nothing in the program names it, and it is needed now (called from 0x1234). To keep it, build with --keep=q:tls\n"));
-    CHECK(describes("", "lokma: a part that no sealed executable has was left out of this one, and it is needed now (called from 0x1234). Build the program without --sealed\n"));
+    CHECK(describes("the debugger", "lokma: the debugger was left out of this executable, as of every one that --sealed cuts, and it is needed now (called from 0x1234). To keep it, build with --no-cut\n"));
+    CHECK(describes("", "lokma: a part without a name was left out of this executable, as of every one that --sealed cuts, and it is needed now (called from 0x1234). To keep it, build with --no-cut\n"));
     char text[16];
     CHECK(cut_describe(text, sizeof(text), "tls\tq:tls", NULL) == 15 && !strcmp(text, "lokma: tls was "));
 }
@@ -69,7 +70,19 @@ static void what_was_left_out_throws_with_its_name(void)
     CutThrown thrown = lokma_cut_throw(ctx, NULL, "Bun.serve");
     CHECK(thrown.value == LK_EMPTY && thrown.tag == JS_TAG_EXCEPTION);
     CHECK(threw("TypeError"));
-    CHECK(holds("thrown.message === 'Bun.serve was left out of this executable'"));
+    CHECK(holds("thrown.message === 'Bun.serve was left out of this executable. To keep it, build with --no-cut'"));
+    static const char *const runners[] = { "bun:test", "bun:test\tbun:test", "bun:test/vitest", "node:test" };
+    static const char *const messages[] = {
+        "thrown.message === 'bun:test was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=bun:test'",
+        "thrown.message === 'bun:test was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=bun:test'",
+        "thrown.message === 'bun:test/vitest was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=bun:test/vitest'",
+        "thrown.message === 'node:test was left out of this executable, as of every one that --sealed cuts. To keep it, build with --no-cut --keep=node:test'",
+    };
+    for (size_t i = 0; i < countof(runners); i++) {
+        CHECK(lokma_cut_throw(ctx, NULL, runners[i]).value == LK_EMPTY);
+        CHECK(threw("TypeError"));
+        CHECK(holds(messages[i]));
+    }
     CHECK(lokma_cut_throw(ctx, NULL, "Bun.serve\tp:Bun.serve").value == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'Bun.serve was left out of this executable. To keep it, build with --keep=p:Bun.serve'"));

@@ -640,8 +640,14 @@ fn fetch_impl(
             }
             let str = protocol.to_js_string_view(global_this)?;
             if str.eq_ascii(b"http2") || str.eq_ascii(b"h2") {
+                crate::removed_feature::PartOfOptions::FetchHttp2.throw_if_left_out(global_this)?;
                 Ok(Some(http::Protocol::Http2))
             } else if str.eq_ascii(b"http3") || str.eq_ascii(b"h3") {
+                let http3 = bun_removable_features::Feature::FetchHttp3;
+                if bun_removable_features::is_removed(http3) {
+                    let error = crate::removed_feature::throw_for_removed_feature(global_this, http3);
+                    return Err(error);
+                }
                 Ok(Some(http::Protocol::Http3))
             } else if str.eq_ascii(b"http1.1") || str.eq_ascii(b"h1") {
                 Ok(Some(http::Protocol::Http1_1))
@@ -1255,6 +1261,7 @@ fn fetch_impl(
             .and_then(|h| h.get_content_encoding())
             .is_some();
         if !already_has_encoding && !body.slice().is_empty() {
+            crate::removed_feature::PartOfOptions::Compress.throw_if_left_out(global_this)?;
             headers
                 .get_or_insert_default()
                 .append(b"Content-Encoding", compress_opt.encoding.header_value());

@@ -1396,6 +1396,8 @@ fn memory_pressure_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> Js
 unsafe extern "C" {
     safe fn Bun__GlobalObject__hasIPC(global: &JSGlobalObject) -> bool;
     safe fn Bun__ensureProcessIPCInitialized(global: &JSGlobalObject);
+    safe fn Lokma__throwIfChannelIsLeftOut(global: &JSGlobalObject) -> bool;
+    safe fn Lokma__hasChannel() -> bool;
     safe fn Bun__deliverHeldIPCMessage(global: &JSGlobalObject, message: JSValue, fd: JSValue);
     safe fn Bun__refChannelUnlessOverridden(global: &JSGlobalObject);
     safe fn Bun__unrefChannelUnlessOverridden(global: &JSGlobalObject);
@@ -1413,6 +1415,9 @@ fn channel_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> JsResult<(
     if !Bun__GlobalObject__hasIPC(global) {
         return Ok(());
     }
+    if is_added && Lokma__throwIfChannelIsLeftOut(global) {
+        return Err(JsError::Thrown);
+    }
     if is_added && count == 1 {
         bun_removable_features::removable_body!(Ipc, ReturnDefault, {
             Bun__ensureProcessIPCInitialized(global);
@@ -1429,7 +1434,7 @@ fn channel_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> JsResult<(
 /// had opened it: the `Worker` of `node:cluster` adds one for 'message'.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__Process__openChannelOfClusterWorker(global: &JSGlobalObject) {
-    if bun_removable_features::is_removed(bun_removable_features::Feature::ProcessIpc) {
+    if bun_removable_features::is_removed(bun_removable_features::Feature::ProcessIpc) || !Lokma__hasChannel() {
         return;
     }
     let state = state(JsHeap::from_global(global)).payload_guard();

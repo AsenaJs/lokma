@@ -804,8 +804,8 @@ static JSValue intl_format_map_case(JSContext *ctx, JSString *text, uint32_t lan
     return result;
 }
 
-/// `magic` is 1 for `toLocaleUpperCase`.
-static JSValue intl_format_to_locale_case(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic)
+/// `is_upper` is 1 for `toLocaleUpperCase`.
+static JSValue intl_format_to_locale_case(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int is_upper)
 {
     JSValue text = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(text))
@@ -813,10 +813,10 @@ static JSValue intl_format_to_locale_case(JSContext *ctx, JSValueConst this_val,
     IntlFormatCase chosen = { 0 };
     JSValue result = JS_EXCEPTION;
     if (intl_options_read_locales(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, intl_format_case_tag, &chosen)) {
-        bool is_special = chosen.language == INTL_FORMAT_CASE_GREEK ? magic : chosen.language != INTL_FORMAT_CASE_ROOT;
+        bool is_special = chosen.language == INTL_FORMAT_CASE_GREEK ? is_upper : chosen.language != INTL_FORMAT_CASE_ROOT;
         result = is_special && JS_VALUE_GET_STRING(text)->len
-            ? intl_format_map_case(ctx, JS_VALUE_GET_STRING(text), chosen.language, magic)
-            : js_string_toLowerCase(ctx, text, 0, NULL, !magic);
+            ? intl_format_map_case(ctx, JS_VALUE_GET_STRING(text), chosen.language, is_upper)
+            : js_string_toLowerCase(ctx, text, 0, NULL, !is_upper);
     }
     JS_FreeValue(ctx, text);
     return result;
@@ -831,6 +831,17 @@ static bool intl_format_zone_offset(int64_t time, int *offset)
         return false;
     *offset = -seconds;
     return true;
+}
+
+/// Each of the two names has a function of its own, so that an error about the one that a cut left out names it.
+static JSValue intl_format_to_locale_lower_case(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return intl_format_to_locale_case(ctx, this_val, argc, argv, 0);
+}
+
+static JSValue intl_format_to_locale_upper_case(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return intl_format_to_locale_case(ctx, this_val, argc, argv, 1);
 }
 
 static size_t intl_format_zone_name(double ms, char *out, size_t capacity)
@@ -854,8 +865,8 @@ static const JSCFunctionListEntry intl_format_date_functions[] = {
 };
 
 static const JSCFunctionListEntry intl_format_string_functions[] = {
-    JS_CFUNC_MAGIC_DEF("toLocaleLowerCase", 0, intl_format_to_locale_case, 0),
-    JS_CFUNC_MAGIC_DEF("toLocaleUpperCase", 0, intl_format_to_locale_case, 1),
+    JS_CFUNC_DEF("toLocaleLowerCase", 0, intl_format_to_locale_lower_case),
+    JS_CFUNC_DEF("toLocaleUpperCase", 0, intl_format_to_locale_upper_case),
 };
 
 /// Puts these functions in the place of the engine's own, which a prototype has not made yet. False if one is not there.

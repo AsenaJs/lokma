@@ -79,6 +79,28 @@ pub(crate) fn resolve(
     }
 }
 
+/// What `require.resolve(specifier, { paths })` gives: [`resolve`] from each folder of `paths`, one after the other.
+pub fn resolve_from_folders(
+    global: &JSGlobalObject,
+    specifier: &bun_core::String,
+    source: &bun_core::String,
+    paths: &[bun_core::String],
+    mode: ResolveMode,
+) -> Option<Result<bun_core::String, JSValue>> {
+    let (specifier, source) = (specifier.to_utf8(), source.to_utf8());
+    for path in paths {
+        let path = path.to_utf8();
+        let folder = Path::resolve(&[FileSystem::get().top_level_dir(), path.slice()]);
+        match resolve(global, specifier.slice(), &folder, None, mode, false) {
+            Some(Err(_)) => {}
+            found => return found,
+        }
+    }
+    let kind = mode.import_kind();
+    let error = ResolveMessage::create_module_not_found(global, specifier.slice(), source.slice(), kind);
+    Some(Err(error))
+}
+
 enum Found {
     At(Vec<u8>),
     Nothing,
@@ -132,6 +154,7 @@ fn find_on_disk(folder: &[u8], name: &[u8]) -> Found {
         Some(ExistsAtType::File) if !bun_paths::has_trailing_sep(name) => {
             return Found::At(real_path_of(&path));
         }
+        Some(ExistsAtType::Directory) if !can_be_a_module(&path) => {}
         Some(_) => return Found::ByResolver,
         None => {}
     }
@@ -144,6 +167,12 @@ fn find_on_disk(folder: &[u8], name: &[u8]) -> Found {
         }
     }
     Found::Nothing
+}
+
+/// Whether the folder at `path` has something that the resolver would take for it.
+fn can_be_a_module(path: &bun_core::ZStr) -> bool {
+    let has = |name: &[u8]| kind_of(&Path::resolve(&[path.as_bytes(), name])).is_some();
+    has(b"package.json") || EXTENSIONS.iter().any(|extension| has(&[b"index", *extension].concat()))
 }
 
 /// Whether a `node_modules` at or above `folder` has the package of `specifier`.
@@ -253,8 +282,8 @@ unsafe extern "C" {
     safe static FEATURES: RemovableFeatureState;
 }
 
-/// For the error about a feature that a cut left out: the value of `--keep` that brings it back, or an empty text if none
-/// does. Null for a feature that is there or that something else removed.
+/// For the error about a feature that a cut left out: the value of `--keep` that brings it back, with the option that it
+/// takes beside it, or an empty text if none does. Null for a feature that is there or that something else removed.
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
     let mark = FEATURES.removal.get(usize::from(feature));
@@ -267,6 +296,8 @@ extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
         Some(Feature::Bundler) => c"Bun.build",
         Some(Feature::S3Client) => c"Bun.s3",
         Some(Feature::Http3 | Feature::FetchHttp3) => c"q:http3",
+        Some(Feature::ServeHttp2) => c"q:http2",
+        Some(Feature::Test) => c"bun:test --no-cut",
         _ => c"",
     };
     value.as_ptr()

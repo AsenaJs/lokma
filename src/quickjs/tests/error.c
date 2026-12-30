@@ -5,6 +5,7 @@ size_t Bun__stringSyntheticAllocationLimit = UINT32_MAX;
 #include "../glue/language.c"
 
 #include <pthread.h>
+#include <signal.h>
 
 JSContext *lk_realm_create_shadow(JSContext *from)
 {
@@ -2076,6 +2077,164 @@ static void an_error_is_named_as_in_bun(void)
     lk_context_destroy(other);
 }
 
+static char told_path[] = "/tmp/lokma-told-XXXXXX";
+
+/// Before the first error of the process, which reads the variable once.
+__attribute__((constructor)) static void errors_are_told(void)
+{
+    int file = mkstemp(told_path);
+    if (file >= 0)
+        close(file);
+    setenv("LOKMA_CUT_TOLD", told_path, 1);
+}
+
+/// What was told since the last call. The caller frees it.
+static char *told(void)
+{
+    char *text = NULL;
+    size_t size = 0;
+    FILE *file = fopen(told_path, "r");
+    if (file) {
+        if (getdelim(&text, &size, '\0', file) < 0 && text)
+            text[0] = '\0';
+        fclose(file);
+    }
+    (void)!truncate(told_path, 0);
+    return text ? text : strdup("");
+}
+
+static bool tells(const char *first, const char *second)
+{
+    char *text = told();
+    bool found = strstr(text, first) && strstr(text, second) && strchr(text, '\n') == text + strlen(text) - 1;
+    if (!found)
+        printf("     told: %s\n", text);
+    free(text);
+    return found;
+}
+
+static void an_error_about_a_missing_part_is_told(void)
+{
+    free(told());
+    js("function swallows() { try { throw new TypeError('os was left out of this executable. To keep it\\nbuild') } catch {} }\nfunction outer() { swallows() }");
+    js("outer()");
+    CHECK(tells("\tos was left out of this executable. To keep it build\t", "\tswallows@"));
+    js("outer()");
+    CHECK(tells("swallows@", " < outer@"));
+
+    JS_ThrowTypeError(ctx, "%s was left out of this executable", "net");
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(tells("\tnet was left out of this executable\t", "\t"));
+
+    BunString message = { .tag = LK_BUN_STRING_DEAD };
+    LkValue made = BunString__toErrorInstance(&message, ctx, 1);
+    CHECK(made != LK_EMPTY);
+    char *text = told();
+    CHECK(!*text);
+    free(text);
+
+    js("try { null.x } catch {} try { throw new Error('left out') } catch {} new Error()");
+    js("Object.defineProperty(TypeError.prototype, 'message', { get() { throw 1 }, configurable: true }); try { throw new TypeError } catch {}");
+    text = told();
+    CHECK(!*text);
+    free(text);
+    js("delete TypeError.prototype.message; TypeError.prototype.message = ''");
+    unlink(told_path);
+}
+
+/// What the program writes to stderr while `source` runs.
+static char *said_by(const char *source, int stream)
+{
+    int before = dup(STDERR_FILENO), ends[2];
+    CHECK(!pipe(ends));
+    dup2(stream < 0 ? ends[1] : stream, STDERR_FILENO);
+    js(source);
+    dup2(before, STDERR_FILENO);
+    close(before);
+    close(ends[1]);
+    char *text = calloc(1, 8192);
+    (void)!read(ends[0], text, 8191);
+    close(ends[0]);
+    return text;
+}
+
+static bool says(const char *source, const char *expected)
+{
+    char *text = said_by(source, -1);
+    bool is_same = !strcmp(text, expected);
+    if (!is_same)
+        printf("     in: %s\n     said: %s\n", source, text);
+    free(text);
+    return is_same;
+}
+
+static void an_error_about_a_missing_part_is_said_once(void)
+{
+    const char *zlib = "try { throw new TypeError('node:zlib was left out of this executable. To keep it, build with --keep=node:zlib') } catch {}";
+    CHECK(says(zlib, ""));
+    lk_error_say_missing_parts();
+    setenv("NODE_NO_WARNINGS", "1", 1);
+    CHECK(says(zlib, "lokma: node:zlib was left out of this executable. To keep it, build with --keep=node:zlib\n"));
+    CHECK(says(zlib, ""));
+    CHECK(says("try { throw new Error('https://user:secret@host failed: node:zlib was left out of this executable. To keep it, build with --keep=node:zlib') } catch {}", ""));
+    CHECK(says("try { throw new Error('secret: node:os was left out of this executable. To keep it, build with --keep=node:os\\nsecret') } catch {}",
+        "lokma: node:os was left out of this executable. To keep it, build with --keep=node:os\n"));
+    CHECK(says("for (const part of ['a', 'b', 'a']) try { throw new Error(part + ' was left out of this executable. To keep it, build with --no-cut') } catch {}",
+        "lokma: a was left out of this executable. To keep it, build with --no-cut\nlokma: b was left out of this executable. To keep it, build with --no-cut\n"));
+    CHECK(says("try { throw new Error(\"Bun.s3, Bun.S3Client and s3: URLs was left out of this executable. To keep it, build with --keep=Bun.s3\") } catch {}",
+        "lokma: Bun.s3, Bun.S3Client and s3: URLs was left out of this executable. To keep it, build with --keep=Bun.s3\n"));
+    CHECK(says("try { throw new Error('my own error') } catch {} try { throw new Error(`Cannot load './x': it isn't in this executable`) } catch {}", ""));
+
+    const char *tls = "globalThis.caught = 0; for (let i = 0; i < 40; i++) try { throw new Error('tls was left out of this executable. To keep it, build with --keep=q:tls') } catch { caught++ }";
+    int full[2];
+    CHECK(!pipe(full));
+    fcntl(full[1], F_SETFL, O_NONBLOCK);
+    char room[4096] = { 0 };
+    while (write(full[1], room, sizeof(room)) > 0) { }
+    fcntl(full[1], F_SETFL, 0);
+    free(said_by(tls, full[1]));
+    CHECK(holds("caught === 40"));
+    close(full[0]);
+    close(full[1]);
+    CHECK(says(tls, "lokma: tls was left out of this executable. To keep it, build with --keep=q:tls\n"));
+
+    char *files = calloc(1, 1);
+    int before_files = dup(STDERR_FILENO), said_files[2];
+    CHECK(!pipe(said_files));
+    dup2(said_files[1], STDERR_FILENO);
+    for (int i = 0; i < 50; i++) {
+        char message[64];
+        snprintf(message, sizeof(message), "Cannot load '/%d.js': it isn't here", i / 2);
+        lk_error_say_refused_file(message);
+    }
+    dup2(before_files, STDERR_FILENO);
+    close(before_files);
+    close(said_files[1]);
+    files = realloc(files, 4096);
+    ssize_t read_files = read(said_files[0], files, 4095);
+    files[read_files > 0 ? read_files : 0] = 0;
+    close(said_files[0]);
+    int lines = 0;
+    for (const char *at = files; (at = strchr(at, '\n')); at++)
+        lines++;
+    CHECK(lines == 20 && !strncmp(files, "lokma: Cannot load '/0.js': it isn't here\nlokma: Cannot load '/1.js'", 68));
+    free(files);
+
+    signal(SIGPIPE, SIG_DFL);
+    int broken[2];
+    CHECK(!pipe(broken));
+    close(broken[0]);
+    free(said_by("try { throw new Error('dns was left out of this executable. To keep it, build with --keep=node:dns') } catch {}", broken[1]));
+    close(broken[1]);
+    int before = dup(STDERR_FILENO);
+    close(STDERR_FILENO);
+    js("globalThis.caught = 0; try { throw new Error('net was left out of this executable. To keep it, build with --keep=node:net') } catch { caught++ }");
+    dup2(before, STDERR_FILENO);
+    close(before);
+    CHECK(holds("caught === 1"));
+    js("delete globalThis.caught");
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -2156,4 +2315,6 @@ RUN_TESTS(
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },
     { "a stop runs no function of the script", a_stop_runs_no_function_of_the_script },
+    { "an error about a missing part is told", an_error_about_a_missing_part_is_told },
+    { "an error about a missing part is said once", an_error_about_a_missing_part_is_said_once },
     { "errors hold nothing back", errors_hold_nothing_back })

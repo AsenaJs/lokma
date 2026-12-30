@@ -1261,7 +1261,7 @@ static JSValue node_vm_eval_named(JSContext *ctx, JSValueConst this_value, const
 }
 
 /// Stands in front of the parser of a new global object. A program that was cut without the parser has nothing in the
-/// place of this function (`src/lokma/cut/conditions.txt`).
+/// place of this function (`src/lokma/cut/conditions.txt`, and `silentFunctions` in `scripts/build/lokma/cut-rules.ts`).
 __attribute__((noinline)) void lk_node_vm_name_sources(JSContext *ctx)
 {
     if (ctx->eval_internal == __JS_EvalInternal)

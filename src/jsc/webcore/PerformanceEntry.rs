@@ -54,6 +54,7 @@ fn clone_detail<'a>(cx: &mut JsScope<'a>, detail: JsLocal<'a>) -> Result<'a, Det
     if detail.is_undefined_or_null() {
         return Ok(None);
     }
+    crate::lokma_clone::refuse_without_clone(cx.global())?;
     let mut message = Box::new(Message::empty());
     (message.write(cx, detail, Purpose::COPY, None))
         .map_err(|failure| failure.into_error(&cx.heap))?;

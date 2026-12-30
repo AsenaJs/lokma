@@ -1145,6 +1145,7 @@ impl ServerConfig {
                     if !bun_core::FeatureFlags::bake() {
                         break 'brk;
                     }
+                    crate::removed_feature::throw_if_cut(global, "app of Bun.serve")?;
                     if is_removed(Feature::Bundler) {
                         return Err(global.throw_invalid_arguments(format_args!(
                             "app: the bundler and the dev server were removed by --trim because your code never calls Bun.build or imports an HTML file"
@@ -1281,6 +1282,7 @@ impl ServerConfig {
                     server_names.push(ssl_config);
                 }
             } else if args.is_node_http_server
+                && crate::removed_feature::has_secure_context(global, tls)?
                 && let Some(ctx) = SecureContext::ctx_from_options(global, tls)?
             {
                 // Only node:http passes a `secureContext`, so no other server reads the key.

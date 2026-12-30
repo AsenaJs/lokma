@@ -52,6 +52,7 @@ pub mod signals;
 #[path = "ThreadSafeStreamBuffer.rs"]
 pub mod thread_safe_stream_buffer;
 mod verbose;
+pub mod lokma_left_out;
 
 // ── crate-root re-exports ──
 pub use async_http::AsyncHTTP;
@@ -377,6 +378,7 @@ pub const MIN_MOVED_BODY_LEN: usize = 16 * 1024;
 /// pinned to h1) still carries an authoritative Alt-Svc for the origin.
 pub(crate) fn h3_alt_svc_enabled() -> bool {
     if is_h3_removed() {
+        lokma_left_out::warn_of_http3_variable();
         return false;
     }
     // SAFETY: set once at startup before HTTP thread spawns; only read thereafter.
@@ -1886,9 +1888,7 @@ impl<'a> HTTPClient<'a> {
         }
         self.flags.forced_protocol == Some(Protocol::Http2)
             || EXPERIMENTAL_HTTP2_CLIENT_FROM_CLI.load(Ordering::Relaxed)
-            || bun_core::env_var::feature_flag::BUN_FEATURE_FLAG_EXPERIMENTAL_HTTP2_CLIENT
-                .get()
-                .unwrap_or(false)
+            || lokma_left_out::offers_http2_by_variable()
     }
 
     pub(crate) fn alpn_offer(&self) -> AlpnOffer {

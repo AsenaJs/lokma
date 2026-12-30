@@ -1296,7 +1296,7 @@ fn parse_worker_exec_argv_flags(
         allow_ffi_cc: true,
         invalid: None,
     };
-    if crate::cli::startup_options::may_refuse_options() {
+    if crate::cli::startup_options::may_refuse_options() && !crate::cli::lokma_start::is_cut() {
         let words = exec_argv.iter().map(|arg| arg.to_owned_slice_z());
         let words: Vec<_> = words.collect();
         let words: Vec<&[u8]> = words.iter().map(|word| word.as_bytes()).collect();
@@ -2894,7 +2894,7 @@ if (!db) {
 export default db;
 ";
 
-const SQLITE_MODULE_SOURCE: &[u8] = b"\
+pub(crate) const SQLITE_MODULE_SOURCE: &[u8] = b"\
 // Generated code
 import {Database} from 'bun:sqlite';
 export const db = new Database(import.meta.path);
@@ -3061,6 +3061,9 @@ fn __bun_fetch_builtin_module(
     // ── `macro:` namespace ──────────────────────────────────────────────
     if spec.starts_with(b"macro:") {
         use bun_bundler::entry_points::MacroEntryPoint;
+        if jsc_vm.macro_entry_points.get().is_empty() {
+            return None;
+        }
         let id = MacroEntryPoint::generate_id_from_specifier(spec);
         if let Some(entry) = jsc_vm.macro_entry_points.get().get(&id) {
             return Some(ResolvedSource {
@@ -3316,6 +3319,11 @@ fn is_module_of_graph(
 fn configured_loaders(jsc_vm: &VirtualMachine) -> Option<&bun_ast::LoaderHashTable> {
     let transpiler = jsc_vm.transpiler.get_if_made()?;
     Some(&transpiler.options.loaders)
+}
+
+/// Whether this executable has the bytes of the WebAssembly file at `path`.
+pub(crate) fn has_web_assembly_file(path: &[u8]) -> bool {
+    contents_in_executable(path, Some(Loader::Wasm), None).is_some()
 }
 
 /// The contents of the file at `path` where the executable holds them, for `loader` to read. `None`: the file is on disk.
@@ -3801,11 +3809,8 @@ pub(crate) extern "C" fn Bun__transpileFile(
                 DataFileLoaders,
                 Throw,
                 {
-                    if let Some(loaded) = crate::lokma_data_files::load(
-                        specifier,
-                        type_attribute,
-                        force_loader_from_api_u8(force_loader),
-                    ) {
+                    let loader = force_loader_from_api_u8(force_loader);
+                    if let Some(loaded) = crate::lokma_data_files::load_any(global, specifier, type_attribute, loader) {
                         *ret = loaded;
                         return ptr::null_mut();
                     }
