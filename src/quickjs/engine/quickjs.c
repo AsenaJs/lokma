@@ -533,6 +533,8 @@ struct JSRuntime {
     bool in_out_of_memory;
     /// How often JS_ThrowOutOfMemory() was called, for code that drops errors on purpose.
     uint32_t out_of_memory_count;
+    void *reserve; /// See JS_SetMemoryReserve().
+    size_t reserve_size;
     /* true if inside build_backtrace, to avoid recursing */
     bool in_build_stack_trace;
     bool frees_dead_weak_values;
@@ -2449,6 +2451,8 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
 }
 
 static no_inline void js_collect_young(JSRuntime *rt);
+static bool js_lacks_reserve(const JSRuntime *rt);
+static void js_take_reserve(JSRuntime *rt);
 
 /// The most room that forgotten layouts can ask for.
 #define JS_MOST_ROOM_FOR_LAYOUTS ((size_t)4 << 20)
@@ -2478,6 +2482,8 @@ static no_inline void js_collect_all(JSRuntime *rt)
     JS_RunGC(rt);
     if (rt->malloc_gc_threshold != SIZE_MAX)
         rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
+    if (js_lacks_reserve(rt))
+        js_take_reserve(rt);
     if (unlikely(rt->collection_hook))
         rt->collection_hook(rt, true);
 }
@@ -2586,6 +2592,31 @@ static inline JSMallocBlockHeader *arena_get_block(JSArena *ar, unsigned int idx
     return (JSMallocBlockHeader *)((uint8_t *)ar + arena_blocks_at[ar->block_size_idx] + (size_t)idx * arena_block_sizes[ar->block_size_idx]);
 }
 
+static no_inline void js_take_reserve(JSRuntime *rt)
+{
+    rt->reserve = rt->mf.js_malloc(rt->malloc_state.opaque, rt->reserve_size);
+}
+
+static inline bool js_lacks_reserve(const JSRuntime *rt)
+{
+    return unlikely(!rt->reserve && rt->reserve_size);
+}
+
+static void js_free_reserve(JSRuntime *rt)
+{
+    if (rt->reserve)
+        rt->mf.js_free(rt->malloc_state.opaque, rt->reserve);
+    rt->reserve = NULL;
+}
+
+void JS_SetMemoryReserve(JSRuntime *rt, size_t size)
+{
+    js_free_reserve(rt);
+    rt->reserve_size = size;
+    if (size)
+        js_take_reserve(rt);
+}
+
 static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
 {
     JSMallocBlockHeader *b;
@@ -2596,6 +2627,8 @@ static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
                           arena_blocks_at[block_size_idx] + (size_t)n_blocks * arena_block_sizes[block_size_idx]);
     if (!ar)
         return NULL;
+    if (js_lacks_reserve(rt))
+        js_take_reserve(rt);
     ar->block_size_idx = block_size_idx;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
@@ -4089,6 +4122,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     int i;
 
     rt->in_free = true;
+    JS_SetMemoryReserve(rt, 0);
     js_forget_self_held(rt);
 #ifdef LOKMA_PLANS
     p_close(rt);
@@ -11937,6 +11971,7 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     rt->out_of_memory_count++;
+    js_free_reserve(rt);
     if (!rt->in_out_of_memory) {
         rt->in_out_of_memory = true;
         JS_ThrowRangeError(ctx, "Out of memory");

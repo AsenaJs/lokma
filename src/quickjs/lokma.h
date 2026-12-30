@@ -83,6 +83,8 @@ typedef enum LkUnit {
 
 /// Work whose time grows with the square of the depth ends after this much stack: that is where it ends in the stock Bun.
 #define LK_STACK_FOR_QUADRATIC_WORK ((size_t)8 << 20)
+/// How large the block is that a runtime keeps for the time when memory runs out (JS_SetMemoryReserve()).
+#define LK_MEMORY_RESERVE ((size_t)1 << 20)
 
 /// Whether the stack is used up, or what quadratic work may use of it. `start` is 0 at first and keeps where the work began.
 bool lk_quadratic_work_is_too_deep(JSRuntime *rt, uintptr_t *start);

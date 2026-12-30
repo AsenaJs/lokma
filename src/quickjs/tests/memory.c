@@ -463,6 +463,70 @@ static void scripts_that_grow_and_shrink(void)
                 "right"));
 }
 
+/// All that a poor runtime may hold at a time.
+enum { POOR_BYTES = 8 << 20, POOR_RESERVE = 256 << 10 };
+static size_t poor_bytes;
+
+static void *poor_got(void *block, size_t before)
+{
+    poor_bytes += block ? malloc_usable_size(block) - before : 0;
+    return block;
+}
+
+static void *poor_malloc(void *opaque, size_t size)
+{
+    return poor_bytes + size > POOR_BYTES ? NULL : poor_got(malloc(size), 0);
+}
+
+static void *poor_calloc(void *opaque, size_t count, size_t size)
+{
+    return poor_bytes + count * size > POOR_BYTES ? NULL : poor_got(calloc(count, size), 0);
+}
+
+static void poor_free(void *opaque, void *block)
+{
+    poor_bytes -= block ? malloc_usable_size(block) : 0;
+    free(block);
+}
+
+static void *poor_realloc(void *opaque, void *block, size_t size)
+{
+    size_t before = block ? malloc_usable_size(block) : 0;
+    return poor_bytes - before + size > POOR_BYTES ? NULL : poor_got(realloc(block, size), before);
+}
+
+static void the_reserve_makes_the_error(void)
+{
+    static const JSMallocFunctions poor = { poor_calloc, poor_malloc, poor_free, poor_realloc, js__malloc_usable_size };
+    static const char source[] =
+        "(rounds => { const told = [];"
+        "  for (let round = 0; round < rounds; round++) {"
+        "    let all = [], last = null;"
+        "    try { for (;;) all.push({ a: 1, b: null }, last = { last }) } catch (error) { all = last = null; told.push(String(error)) }"
+        "  }"
+        "  return told.join() })(4)";
+    for (int has_reserve = 0; has_reserve < 2; has_reserve++) {
+        JSRuntime *poor_rt = JS_NewRuntime2(&poor, NULL);
+        JSContext *poor_ctx = JS_NewContext(poor_rt);
+        size_t before = poor_bytes, counted = poor_rt->malloc_state.malloc_size;
+        JS_SetMemoryReserve(poor_rt, has_reserve ? POOR_RESERVE : 0);
+        CHECK(poor_bytes - before >= (has_reserve ? POOR_RESERVE : 0) && poor_rt->malloc_state.malloc_size == counted);
+        JSValue told = JS_Eval(poor_ctx, source, strlen(source), "poor.js", JS_EVAL_TYPE_GLOBAL);
+        const char *text = JS_ToCString(poor_ctx, told);
+        bool has_all = text && !strcmp(text, "RangeError: Out of memory,RangeError: Out of memory,RangeError: Out of memory,RangeError: Out of memory");
+        if (has_reserve)
+            CHECK(has_all);
+        else
+            CHECK(text && strstr(text, "null"));
+        JS_FreeCString(poor_ctx, text);
+        JS_FreeValue(poor_ctx, told);
+        CHECK((poor_rt->reserve != NULL) == has_reserve);
+        JS_FreeContext(poor_ctx);
+        JS_FreeRuntime(poor_rt);
+        CHECK(poor_bytes == 0);
+    }
+}
+
 RUN_TESTS(
     { "zeroed memory comes from the list of freed blocks", zeroed_memory_comes_from_the_list },
     { "a block that grows takes a freed one and becomes one", a_block_that_grows_takes_a_freed_one },
@@ -480,4 +544,5 @@ RUN_TESTS(
     { "an empty list takes a batch", an_empty_list_takes_a_batch },
     { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },
+    { "the reserve makes the error", the_reserve_makes_the_error },
     { "scripts that grow and shrink", scripts_that_grow_and_shrink })

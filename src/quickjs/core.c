@@ -1013,6 +1013,7 @@ JSRuntime *lk_runtime_create(void *bun_vm)
     runtime->rt = JS_NewRuntime();
     if (!runtime->rt)
         abort();
+    JS_SetMemoryReserve(runtime->rt, LK_MEMORY_RESERVE);
     runtime->bun_vm = bun_vm;
     init_list_head(&runtime->reporting);
     JS_SetRuntimeOpaque(runtime->rt, runtime);
