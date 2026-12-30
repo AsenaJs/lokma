@@ -16,7 +16,8 @@ standard output and exit code:
                 what it prints of one that it caught
     ends        the same, but the program could not catch it: native code came to the part and ended it with 134
     refused     the build ends because the program needs the command line of Bun, or has an option built in that needs the whole runtime;
-                right only where the table says so. Without `--mark` the program gets the whole runtime
+                right only where the table says so. Without `--mark` or `--tell` the build says "so the executable is only
+                trimmed", and the program has to do what it does with the stock `bun`
     differs     anything else
 
 A failed build and a program that does not end within ten seconds are always wrong, whatever the case expects. So is a case
@@ -72,6 +73,8 @@ ADDRESS_VARIABLES = re.compile(r"PG|MYSQL|(TLS_)?(POSTGRES|DATABASE|REDIS|VALKEY
 FOLDER_PREFIX = "lokma-cut-"
 REFUSALS = ("which needs the command line of Bun", "in --compile-exec-argv needs the whole runtime")
 MINIFIED = {("B", "module-by-computed-name-only-named"): "same", ("D", "inspect"): "differs"}
+NEEDS_SEALED = {"--only-named-modules", "--no-cut"}
+FALLS_BACK = "so the executable is only trimmed"
 EXPECTED = ("same", "error", "ends", "refused", "red:same", "red:error")
 ENDED_BY_CUT = 134
 AT_ONCE = 4
@@ -366,7 +369,8 @@ def judge(case, build, cut, stock):
                 line = next(line for line in text.splitlines() if any(limit in line for limit in said))
                 error = first_error(line, b"")
         elif alike:
-            came = "same"
+            falls_back = expected == "refused" and FALLS_BACK in build.err + "\n" + build.out.decode(errors="replace")
+            came = "refused" if falls_back else "same"
         else:
             came = "differs"
     if came not in ("same", "error", "ends", "differs") and came != expected:
@@ -485,6 +489,7 @@ def main():
         cases = [c for c in read_cases(parts) if args.only in (None, c.name)]
         if args.plain:
             known = known_in_the_plain_form()
+            cases = [c for c in cases if not NEEDS_SEALED.intersection(c.flags.split())]
             cases = [dataclasses.replace(c, expected=known.get(f"{c.part}/{c.name}") or in_the_plain_form(c.expected)) for c in cases]
         if args.minify and not args.plain:
             cases = [dataclasses.replace(c, expected=MINIFIED.get((c.part, c.name), c.expected)) for c in cases]

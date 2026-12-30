@@ -67,6 +67,7 @@ So nobody can hide it. A program that catches the error goes another way than it
 | JSON, JSONC, JSON5, TOML, YAML, XML, text, a database, WebAssembly, and any file with `type: "text"`, `"bytes"` or `"file"` or with `?raw` or `?url` | It loads as with the stock Bun. The parsers take 86 KB, in a program that can load a file |
 | Code: `.js`, `.ts`, and every ending that Bun runs as code because it does not know it, such as `.conf`; Markdown, HTML and CSS | An error with the code `ERR_FEATURE_REMOVED`, and the same line on stderr, for the first 20 files |
 | Data that may not be read | `Could not read "…": Permission denied (EACCES)`, as with the stock Bun |
+| A folder, as in `require("/x/dir")` where `/x/dir/index.json` is there | `ERR_FEATURE_REMOVED` and a line on stderr that names `--keep=build:resolver`. For an `index.js` it takes `--keep=build:transpiler` too |
 | There is no such file | `MODULE_NOT_FOUND` or `ERR_MODULE_NOT_FOUND`, and no line, as with the stock Bun |
 
 An ending that Bun does not know follows the programs that the stock Bun compiles, which run such a file as code. `bun app.ts` gives its path instead.
