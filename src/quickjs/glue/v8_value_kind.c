@@ -7,6 +7,8 @@
 
 extern const char *Bun__reported_node_v8_version;
 
+JSValue json_stringify(JSContext *ctx, JSValueConst value, JSValueConst replacer, JSValueConst space);
+
 #define V8_KIND(symbol, class_id)                      \
     V8_EXPORT bool _ZNK2v85Value##symbol(V8Local this) \
     {                                                  \
@@ -518,7 +520,7 @@ V8_EXPORT V8Local _ZN2v84JSON9StringifyENS_5LocalINS_7ContextEEENS1_INS_5ValueEE
     V8Local gap)
 {
     JSContext *ctx = v8_context_of(context);
-    JSValue text = JS_JSONStringify(ctx, v8_get(value), JS_UNDEFINED, v8_get_or_undefined(gap));
+    JSValue text = json_stringify(ctx, v8_get(value), JS_UNDEFINED, v8_get_or_undefined(gap));
     return v8_local(v8_isolate_of(ctx), JS_IsException(text) ? text : JS_ToStringFree(ctx, text));
 }
 

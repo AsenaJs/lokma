@@ -2131,7 +2131,7 @@ static bool json_put_array(JsonWriter *w, JSValueConst v, const JsonParent *self
         return false;
     w->depth++;
     for (int64_t i = 0; i < length; i++) {
-        if ((i > 0 && !json_put(w, ',')) || !json_put_line(w))
+        if (js_poll_round(ctx, i) || (i > 0 && !json_put(w, ',')) || !json_put_line(w))
             return false;
         bool in_place = p->class_id == JS_CLASS_ARRAY && p->fast_array && i < p->u.array.count;
         if (in_place && json_is_simple(w, p->u.array.u.values[i])) {
@@ -2283,7 +2283,7 @@ static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self
 static bool json_put_listed(JsonWriter *w, JSValueConst v, const JSAtom *atoms, size_t count, const JsonParent *self, bool *has_content)
 {
     for (size_t i = 0; i < count; i++)
-        if (!json_put_member(w, v, JS_GetProperty(w->ctx, v, atoms[i]), atoms[i], self, has_content))
+        if (js_poll_round(w->ctx, i) || !json_put_member(w, v, JS_GetProperty(w->ctx, v, atoms[i]), atoms[i], self, has_content))
             return false;
     return true;
 }

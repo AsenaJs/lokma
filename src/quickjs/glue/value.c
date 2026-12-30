@@ -17,6 +17,7 @@ typedef struct ValueBytes {
 } ValueBytes;
 
 bool lk_is_process_env(LkValue value);
+JSValue json_stringify(JSContext *ctx, JSValueConst value, JSValueConst replacer, JSValueConst space);
 bool JSC__JSValue__isException(LkValue value, JSRuntime *rt);
 
 typedef void ValueIterationCallback(JSRuntime *rt, JSContext *ctx, void *context, LkValue value);
@@ -1476,7 +1477,7 @@ LkValue JSC__JSValue__jsNumberFromDouble(double number)
 
 static void value_json(JSContext *ctx, LkValue value, JSValueConst space, BunString *out)
 {
-    JSValue text = JS_JSONStringify(ctx, lk_decode(value), JS_UNDEFINED, space);
+    JSValue text = json_stringify(ctx, lk_decode(value), JS_UNDEFINED, space);
     if (JS_IsException(text))
         return;
     if (JS_IsUndefined(text)) {
