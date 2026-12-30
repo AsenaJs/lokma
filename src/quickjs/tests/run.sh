@@ -33,11 +33,7 @@ asan_jit="$asan $translated"
 asan_jit2="$asan_jit -DT2_RUNS_BEFORE=2 -DJ2_IS_ON=1 -DJ2_RUNS_BEFORE=2 -DB2_VERIFIES -DJ2_SHOWS -DJ2_ASKS -DT2_ASKS_HELD -fno-omit-frame-pointer"
 compiles_twice=
 case $(uname -sm) in
-  "Linux x86_64" | "Linux aarch64") compiles_twice=usually ;;
-  "Darwin arm64")
-    compiles_twice=asked
-    asan_jit2="$asan_jit2 -DJ2_HAS_WRITER"
-    ;;
+  "Linux x86_64" | "Linux aarch64" | "Darwin arm64") compiles_twice=usually ;;
 esac
 tsan_jit="$tsan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
@@ -122,10 +118,7 @@ case $(uname -sm) in
     if clang -dM -E -x c /dev/null | awk '$2 == "__clang_major__" { major = $3 } $2 == "__apple_build_version__" { apple = 1 } END { exit major != 23 || apple }'; then
       translating=${quick:+fast_jit}
       second=0
-      case $compiles_twice in
-        usually) second=${JIT2:-1} ;;
-        asked) second=${JIT2:-0} ;;
-      esac
+      [ -z "$compiles_twice" ] || second=${JIT2:-1}
       [ "$second" = 0 ] && second= || second=" asan_jit2"
       translating=${translating:-asan_jit$second}
       modes="$modes $translating"
