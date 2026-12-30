@@ -8324,6 +8324,31 @@ static void module_forget_after_throw(JSContext *ctx, ModuleState *state, JSValu
     JS_FreeAtom(ctx, atom);
 }
 
+/// Whether an `import` with the type "file" or "text", and none without a type, has loaded the file. The stock `bun` gives
+/// `require` what that import has got, whatever the extension says.
+static bool module_is_imported_as_asset(JSContext *ctx, ModuleState *state, JSValueConst id)
+{
+    JSAtom key = JS_ValueToAtom(ctx, id);
+    if (key == JS_ATOM_NULL)
+        return false;
+    bool is_asset = false;
+    for (ModuleEntry *entry = state->table[key & (state->table_size - 1)]; entry; entry = entry->hash_next) {
+        if (entry->key != key || entry->is_source)
+            continue;
+        if (entry->type == JS_ATOM_empty_string) {
+            is_asset = false;
+            break;
+        }
+        if (module_entry_is_evaluated(entry)) {
+            char buffer[ATOM_GET_STR_BUF_SIZE];
+            const char *type = JS_AtomGetStr(ctx, buffer, sizeof(buffer), entry->type);
+            is_asset |= !strcmp(type, "file") || !strcmp(type, "text");
+        }
+    }
+    JS_FreeAtom(ctx, key);
+    return is_asset;
+}
+
 static JSValue module_require_new(JSContext *ctx, ModuleState *state, JSValueConst id, JSValueConst parent, JSValueConst parent_filename, JSValueConst options)
 {
     JSValue module = module_object_for_key(ctx, id, JS_NewObject(ctx), false, parent);
@@ -8333,7 +8358,9 @@ static JSValue module_require_new(JSContext *ctx, ModuleState *state, JSValueCon
     JSValue type = is_listed && JS_IsObject(options) ? JS_GetPropertyStr(ctx, options, "type") : JS_UNDEFINED;
     ModuleRequired required = MODULE_REQUIRED_NOTHING;
     if (is_listed && !JS_IsException(type))
-        required = module_fetch_for_require(ctx, state, module, id, parent_filename, type);
+        required = JS_IsUndefined(type) && module_is_imported_as_asset(ctx, state, id)
+            ? MODULE_REQUIRED_ESM
+            : module_fetch_for_require(ctx, state, module, id, parent_filename, type);
     JS_FreeValue(ctx, type);
     JSValue exports = JS_EXCEPTION;
     if (required == MODULE_REQUIRED_ESM) {
