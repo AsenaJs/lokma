@@ -48,8 +48,8 @@ build:bunfig build:options	^<?bun_install_types::NodeLinker::
 q:reactCompiler	^lokma_react_compiler_use$|^bun_react_compiler::program::(maybe_)?compile_(pending|node)$
 always	^<?&?\[?bun_react_compiler::|^<bun_runtime::cli::content_mapper_process::KillSwitch>::send$
 never:a-tool-of-the-command-line-of-Bun	^<?&?\[?bun_(install|install_jsc|install_types|patch|patch_jsc|exe_format|ini|lint|format|sema|clap|watcher)::
-never:the-command-line-of-Bun	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
-never:the-development-server-or-the-test-runner	^<?bun_runtime::(bake::(?!dev_server::http::(is_allowed_host_header|has_domain_suffix|host_without_port)\b)|test_runner::(?!timers))
+never:the-command-line-of-Bun	^<?bun_runtime::cli::(?!lokma_compile::apply_api_defaults\b|run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
+never:the-development-server-or-the-test-runner	^<?bun_runtime::(bake::(?!dev_server::http::(is_allowed_host_header|has_domain_suffix|host_without_port)\b)|test_runner::(?!timers|jest::compiled_entry_point_imports_vitest\b))
 never:the-tracing-of-Node	^Bun__preExecutionBootstrap$
 never:the-command-line-of-Bun	^lokma_command_line_use$
 never:the-check-for-unnamed-modules	^bun_jsc::module_loader::unnamed_modules::error_if_unnamed\b

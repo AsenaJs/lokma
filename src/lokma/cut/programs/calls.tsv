@@ -1,0 +1,13 @@
+function	reason
+^<?bun_exe_format::(?!builtins::)	only `compile` of `Bun.build` writes an executable, and it is refused by its name before
+^bun_exe_format::builtins::find_section$|^<bun_exe_format::builtins::Builtins>::require_same_engine$	only for the executable that `compile` of `Bun.build` writes, which is refused by its name before
+^bun_runtime::cli::build_command::collect_trim_log_lines$	the same: `do_compilation` alone calls it
+^bun_runtime::cli::check_command::typed_files::warn_about_skipped_typed_files$	the same: only for declaration files, which need the checker of types
+^<bun_resolver::compiled_program::CompiledProgram>::	a value of it is only made from a program that was compiled ahead of time
+^<bun_resolver::resolver::Resolver>::enqueue_dependency_to_resolve$|^<bun_install_types::resolver_hooks::DependencyVersion as core::clone::Clone>::clone$	`load_package` asks for the package manager before, which is left out on every system
+^bun_install::dependency::parse_with_tag$|^<bun_install_types::resolver_hooks::DependencyVersionTag as bun_install::dependency::TagExt>::infer$	the resolver parses dependencies only when it has the package manager
+^<bun_runtime::cli::(filter_run::PrintBuf>::print|multi_run::Shared>::write_prefix)$	`lokma run` with several scripts makes these readers. The linker folds them with others, so their reader is there
+^<bun_runtime::test_runner::expect::expect_deferred::Settled>::of$	a promise of `expect` of the test runner
+^<bun_runtime::bake::dev_server::DevServer>::|^bun_runtime::bake::dev_server::finalize::	a handle of the development server, which nothing makes
+^<bun_install::lifecycle_script_runner::LifecycleScriptSubprocess>::maybe_finished$	a child process of the package manager
+^<bun_sema::json::Json>::unnest$	the release of a value of the checker of types
