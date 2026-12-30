@@ -756,6 +756,7 @@ static void says_whether_a_call_has_thrown(void)
     CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
     js("throw new RangeError('no')");
     CHECK(Bun__RETURN_IF_EXCEPTION(ctx) && Bun__RETURN_IF_EXCEPTION(ctx));
+    CHECK(JS_IsException(JS_Throw(ctx, JS_EXCEPTION)));
     CHECK(threw("RangeError"));
     CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
     JSC__VM__notifyNeedTermination(rt);
@@ -796,18 +797,27 @@ static LkValue ask_to_stop(JSContext *context, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
-/// The request to stop stands until the host has seen the stop. Here an iterator is closed because of an error, and the stop comes in its `return()`,
-/// where the script could take it: the next step of the script is stopped again.
+static LkValue drop_error(JSContext *context, LkCallFrame *frame)
+{
+    JSValue result = JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL);
+    if (JS_IsException(result))
+        JS_FreeValue(context, JS_GetException(context));
+    JS_FreeValue(context, result);
+    return LK_UNDEFINED;
+}
+
+/// The request to stop stands until the host has taken the termination. Here somebody drops the first one, as many places of the glue may: the next step
+/// of the script is stopped again.
 static void a_termination_comes_again_until_it_is_seen(void)
 {
     give_function("askToStop", ask_to_stop);
-    js("globalThis.rounds = 0;"
-       "for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { if (!rounds++) askToStop(); for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { if (rounds > 20) break } }");
+    give_function("dropError", drop_error);
+    js("globalThis.steps = 0; dropError(() => { askToStop(); for (;;); }); for (let i = 0; i < 30000; i++) steps++");
     CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
     JSGlobalObject__clearTerminationException(ctx);
-    IS("rounds", "1");
+    IS("steps", "0");
     IS("(() => { let n = 0; for (let i = 0; i < 30000; i++) n++; return n })()", "30000");
-    js("delete globalThis.rounds; delete globalThis.askToStop");
+    js("delete globalThis.steps; delete globalThis.askToStop; delete globalThis.dropError");
 }
 
 static void *notify(void *opaque)
