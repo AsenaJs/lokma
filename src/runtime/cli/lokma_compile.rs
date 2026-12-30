@@ -1105,6 +1105,10 @@ unsafe extern "C" {
     ) -> bool;
 }
 
+/// Code that a program makes from text can listen to the parent process, and would hear nothing without a word if the channel
+/// was left out.
+const LISTENS_TO_PARENT: &[u8] = b"process.channel";
+
 /// The `LkUseFunction` of `src/quickjs/uses.h`, with its kinds in their order there.
 ///
 /// # Safety
@@ -1151,6 +1155,9 @@ unsafe extern "C" fn note_use(
     reading.words.note(kind, name);
     if let Some(used) = used {
         reading.program.add(used);
+    }
+    if reading.is_sealed && kind == 0 && matches!(name, b"eval" | b"Function") {
+        reading.program.add(ProgramUse::Path(LISTENS_TO_PARENT));
     }
     if let (Some(proof), Some(seen)) = (reading.proof.as_deref_mut(), seen) {
         proof.see(reading.file, seen, line, column);

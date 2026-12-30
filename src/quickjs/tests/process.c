@@ -305,12 +305,16 @@ bool Bun__GlobalObject__connectedIPC(JSContext *ctx)
 
 static bool channel_is_left_out;
 
-void Bun__closeChildIPC(JSContext *ctx)
+bool Lokma__throwIfChannelIsRemoved(JSContext *ctx)
 {
     if (channel_is_left_out)
         JS_ThrowTypeError(ctx, "left out");
-    else
-        note("close;");
+    return channel_is_left_out;
+}
+
+void Bun__closeChildIPC(JSContext *ctx)
+{
+    note("close;");
 }
 
 static bool can_append;
@@ -1446,8 +1450,7 @@ static void the_channel_to_the_parent(void)
     js("process.disconnect()");
     CHECK(noted("close;"));
     channel_is_left_out = true;
-    evaluate(ctx, "process.disconnect()");
-    CHECK(threw("TypeError"));
+    CHECK(holds("(() => { try { process.disconnect(); return false } catch (error) { return error.message === 'left out' } })()"));
     CHECK(noted(""));
     channel_is_left_out = false;
     is_connected = false;

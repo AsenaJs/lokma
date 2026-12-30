@@ -129,6 +129,12 @@ extern "C" fn Lokma__throwIfChannelIsLeftOut(global: &JSGlobalObject) -> bool {
         || refuse_left_out_channel(global).is_err()
 }
 
+/// The same for `process.disconnect()`, which needs less of the channel: only what a build without a cut can leave out.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__throwIfChannelIsRemoved(global: &JSGlobalObject) -> bool {
+    refuse_left_out_channel(global).is_err()
+}
+
 /// Throws if the channel to the parent process is not in an executable that no runtime was written for. Code from text can ask
 /// for it unseen: `[f][0].constructor("process.send('a')")()`. Nobody would hear it, and nothing would say so. An executable
 /// built with `--trim-without=ipc` has no [`Feature::ProcessIpc`] either: it runs as if it had no parent, as it was asked to.

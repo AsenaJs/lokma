@@ -84,6 +84,7 @@ void Process__emitErrorEvent(JSContext *ctx, LkValue error);
 bool Bun__GlobalObject__hasIPC(JSContext *ctx);
 bool Bun__GlobalObject__connectedIPC(JSContext *ctx);
 void Bun__closeChildIPC(JSContext *ctx);
+bool Lokma__throwIfChannelIsRemoved(JSContext *ctx);
 bool Bun__Node__appendToFile(const uint8_t *path, size_t path_length, const uint8_t *bytes, size_t length);
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
 bool Bun__resolveAndFetchBuiltinModule(const BunString *specifier, ProcessFetchedModule *result);
@@ -1201,8 +1202,10 @@ static LkValue process_send(JSContext *ctx)
 static LkValue process_disconnect_channel(JSContext *ctx, LkCallFrame *frame)
 {
     if (Bun__GlobalObject__connectedIPC(ctx)) {
+        if (Lokma__throwIfChannelIsRemoved(ctx))
+            return LK_EMPTY;
         Bun__closeChildIPC(ctx);
-        return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
+        return LK_UNDEFINED;
     }
     LkValue error = lk_own(ctx, lk_error_with_code(ctx, "ERR_IPC_DISCONNECTED", "IPC channel is already disconnected"));
     if (error == LK_EMPTY)

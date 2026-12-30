@@ -139,9 +139,6 @@ pub(crate) fn note_commonjs_evaluation(this: &VirtualMachine, specifier: JSValue
 // HOST_EXPORT(Bun__closeChildIPC, c)
 pub(crate) fn close_child_ipc(global: &JSGlobalObject) {
     let vm = global.bun_vm();
-    if crate::removed_feature::refuse_left_out_channel(global).is_err() {
-        return;
-    }
     if let Some(current_ipc) = crate::ipc_host::get_ipc_instance(vm) {
         current_ipc.data().disconnect();
     }
