@@ -71,6 +71,9 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
             JSDTOATempMem *tmp_mem);
 double js_atod(const char *str, const char **pnext, int radix, int flags,
                JSATODTempMem *tmp_mem);
+/// The same for a text that can be long: asks after every 65536 letters whether it has to end, and gives NaN then.
+double js_atod_or_stop(const char *str, const char **pnext, int radix, int flags,
+                       JSATODTempMem *tmp_mem, bool (*is_stopped)(void *opaque), void *opaque);
 
 #ifdef JS_DTOA_DUMP_STATS
 void js_dtoa_dump_stats(void);

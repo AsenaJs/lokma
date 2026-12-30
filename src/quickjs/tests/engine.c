@@ -2188,6 +2188,34 @@ static void a_cut_array_with_holes_keeps_no_element(void)
     js("delete globalThis.holes; delete globalThis.cut");
 }
 
+/// `drop()` of an iterator lets go of what it goes past, also when the iterator below is one of the engine.
+static void drop_keeps_nothing(void)
+{
+    JSMemoryUsage before, after;
+    js("globalThis.pass = () => { const list = Array.from({ length: 1000 }, () => ({})), pairs = new Map(list.map(x => [x, x]));"
+       "    return list.values().drop(900).next().done || pairs.entries().drop(900).next().done || new Set(list).values().drop(2000).next().done; }; pass();");
+    JS_RunGC(rt);
+    JS_ComputeMemoryUsage(rt, &before);
+    CHECK(holds("pass()"));
+    JS_RunGC(rt);
+    JS_ComputeMemoryUsage(rt, &after);
+    CHECK(after.obj_count - before.obj_count < 100);
+    js("delete globalThis.pass");
+}
+
+/// `Reflect.defineProperty()` answers `false` for a property that cannot be, but not for a value of a typed array that cannot be converted. Whatever
+/// its `valueOf()` throws comes out, as in Bun, also `null` and an error that only says what a failed allocation says.
+static void a_typed_array_passes_on_what_a_conversion_throws(void)
+{
+    js("globalThis.define = (array, value, index = 0) => { try { return Reflect.defineProperty(array, index, { value, writable: true, enumerable: true, configurable: true }) } catch (e) { return `threw ${e}` } };"
+       "globalThis.throwing = (thrown) => ({ valueOf() { throw thrown } });");
+    CHECK(holds("[Uint8Array, Int32Array, Float16Array, Float32Array, Float64Array, BigInt64Array].every(T => define(new T(1), throwing(null)) === 'threw null' && define(new T(1), throwing(1)) === 'threw 1'"
+                " && define(new T(1), throwing(new RangeError('Out of memory'))) === 'threw RangeError: Out of memory')"));
+    CHECK(holds("define(new Uint8Array(1), 1n).startsWith('threw TypeError') && define(new BigInt64Array(1), 1).startsWith('threw TypeError')"));
+    CHECK(holds("define(new Uint8Array(1), throwing(1), 5) === false && define(new Uint8Array(1), 7) === true"));
+    js("delete globalThis.define; delete globalThis.throwing;");
+}
+
 static void a_refused_property_leaves_the_length_of_an_array(void)
 {
     CHECK(holds("[Object.preventExtensions, Object.seal, Object.freeze].every(close => { const list = close([1, 2]);"
@@ -3405,6 +3433,8 @@ RUN_TESTS({ "names what a literal lacks", names_what_a_literal_lacks },
     { "a length below zero is none", a_length_below_zero_is_none },
     { "a cut array with holes keeps no element", a_cut_array_with_holes_keeps_no_element },
     { "a refused property leaves the length of an array", a_refused_property_leaves_the_length_of_an_array },
+    { "a typed array passes on what a conversion throws", a_typed_array_passes_on_what_a_conversion_throws },
+    { "drop keeps nothing", drop_keeps_nothing },
     { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign },
     { "a parameter is one variable", a_parameter_is_one_variable },
     { "a waiting function shares its parameters", a_waiting_function_shares_its_parameters },

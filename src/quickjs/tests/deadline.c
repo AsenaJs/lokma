@@ -69,6 +69,16 @@ static int is_late(JSContext *c, void *opaque)
     return true;
 }
 
+static double begun;
+
+/// For a program that prepares something: only what comes behind this call is stopped.
+static JSValue begin(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    begun = processor_time();
+    wanted = begun + DEADLINE;
+    return JS_UNDEFINED;
+}
+
 /// A function of the host that calls each of its arguments. It takes the stop that ends one, and goes on with the next.
 static JSValue tell(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
@@ -99,6 +109,18 @@ static void give_host(JSContext *c)
     JS_FreeValue(c, global);
 }
 
+/// `structuredClone()` of a host that has only the engine.
+static JSValue copy_by_bytes(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    size_t size;
+    uint8_t *bytes = JS_WriteObject(c, &size, argv[0], JS_WRITE_OBJ_REFERENCE);
+    if (!bytes)
+        return JS_EXCEPTION;
+    JSValue copy = JS_ReadObject(c, bytes, size, JS_READ_OBJ_REFERENCE);
+    js_free(c, bytes);
+    return copy;
+}
+
 static void run_one(int index)
 {
     Outcome *outcome = &outcomes[index];
@@ -108,12 +130,19 @@ static void run_one(int index)
     JS_SetMemoryLimit(r, (size_t)200 << 20);
     JS_SetInterruptHandler(r, is_late, NULL);
     wanted = 1e18;
+    JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "begin", JS_NewCFunction(c, begin, "begin", 0));
+    JS_SetPropertyStr(c, global, "clone", JS_NewCFunction(c, copy_by_bytes, "clone", 1));
+    JS_FreeValue(c, global);
     wants_on = !strncmp(outcome->name, "host: ", 6);
     give_host(c);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSValue function = JS_GetPropertyStr(c, all, outcome->name);
-    double begun = processor_time();
-    wanted = begun + DEADLINE;
+    const char *source = JS_ToCString(c, function);
+    begun = processor_time();
+    if (source && !strstr(source, "begin()"))
+        wanted = begun + DEADLINE;
+    JS_FreeCString(c, source);
     JSValue result = JS_Call(c, function, JS_UNDEFINED, 0, NULL);
     outcome->late = processor_time() - begun - DEADLINE;
     wanted = 1e18;
@@ -146,6 +175,9 @@ static int read_names(void)
     int fits = 0;
     JSRuntime *r = JS_NewRuntime();
     JSContext *c = JS_NewContext(r);
+    JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "clone", JS_NewCFunction(c, copy_by_bytes, "clone", 1));
+    JS_FreeValue(c, global);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSPropertyEnum *names = NULL;
     uint32_t count = 0;
@@ -200,6 +232,10 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "unregister of a token that nobody has", "{ const token = {}, a = Array.from({ length: 1 << 12 }, () => new WeakRef(token)), r = new FinalizationRegistry(isNaN); for (let i = 0; i < 400; i++) r.unregister(token) }", 15 },
+        { "a long text behind (?<=", "new RegExp('(?<=' + 'a'.repeat(1 << 13) + ')b')", 20 },
+        { "resize under many views", "const b = new ArrayBuffer(8, { maxByteLength: 16 }), views = Array.from({ length: 2000 }, () => new Uint8Array(b)); for (let i = 0; i < 200; i++) { b.resize(16); b.resize(8) }", 15 },
+        { "a list of the letters of a text", "[...'a'.repeat(1 << 20)]", 50 },
         { "a call of an object with a long name", "({ [Symbol.toStringTag]: '\\u0101'.repeat(1 << 18) })()", 1 },
         { "a class with a long name called", "({ ['\\u0101'.repeat(1 << 18)]: class {} })['\\u0101'.repeat(1 << 18)]()", 1 },
         { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
@@ -252,6 +288,27 @@ static int is_the_dense_question(JSContext *c, void *opaque)
     return ++questions == stop_at_question;
 }
 
+static char said[200];
+static int said_before_the_stop;
+
+/// What a script says, for a test that wants to know what it has done behind a stop.
+static JSValue say(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *text = JS_ToCString(c, argv[0]);
+    size_t length = strlen(said);
+    snprintf(said + length, sizeof(said) - length, "%s ", text ? text : "?");
+    JS_FreeCString(c, text);
+    return JS_UNDEFINED;
+}
+
+static int is_the_heard_question(JSContext *c, void *opaque)
+{
+    bool is_wanted = is_the_dense_question(c, opaque);
+    if (is_wanted)
+        said_before_the_stop = strlen(said);
+    return is_wanted;
+}
+
 static JSContext *new_dense_context(int question)
 {
     JSContext *c = JS_NewContext(JS_NewRuntime());
@@ -291,26 +348,28 @@ static void stop_before_a_thrown_error(void)
     };
     for (int i = 0; i < countof(thrown); i++) {
         char source[500];
-        snprintf(source, sizeof(source), "globalThis.said = ''; const log = (text) => { said += text + ' ' }; %s", thrown[i].source);
+        snprintf(source, sizeof(source), "%s", thrown[i].source);
         for (int question = 1;; question++) {
             JSContext *c = new_dense_context(question), *ran;
             JSRuntime *r = JS_GetRuntime(c);
+            JSValue global = JS_GetGlobalObject(c);
+            JS_SetPropertyStr(c, global, "log", JS_NewCFunction(c, say, "log", 1));
+            JS_FreeValue(c, global);
+            JS_SetInterruptHandler(r, is_the_heard_question, NULL);
+            said[0] = 0;
+            said_before_the_stop = 0;
             JSValue result = JS_Eval(c, source, strlen(source), "thrown.js", JS_EVAL_TYPE_GLOBAL);
             while (!JS_HasException(c) && JS_ExecutePendingJob(r, &ran) > 0) {
             }
             JS_SetInterruptHandler(r, NULL, NULL);
             bool was_asked = questions >= question;
-            JSValue error = JS_GetException(c), global = JS_GetGlobalObject(c), said = JS_GetPropertyStr(c, global, "said");
-            const char *text = JS_ToCString(c, said);
-            bool is_whole = text && !strcmp(text, "cleaned thrown "), is_wrong = !text || (strstr(text, "thrown") && !is_whole);
+            JSValue error = JS_GetException(c);
+            bool goes_on = said_before_the_stop != strlen(said);
             checks++;
-            if (was_asked ? !JS_IsUncatchableError(error) || is_wrong : !is_whole) {
+            if (was_asked ? !JS_IsUncatchableError(error) || goes_on : strcmp(said, "cleaned thrown ") != 0) {
                 failures++;
-                printf("FAIL %s, stopped at question %d: %s%s\n", thrown[i].name, question, JS_IsUncatchableError(error) ? "" : "no stop came out, ", text ? text : "?");
+                printf("FAIL %s, stopped at question %d: %s%s%s\n", thrown[i].name, question, !was_asked || JS_IsUncatchableError(error) ? "" : "no stop came out, ", was_asked && goes_on ? "goes on behind the stop, " : "", said);
             }
-            JS_FreeCString(c, text);
-            JS_FreeValue(c, said);
-            JS_FreeValue(c, global);
             JS_FreeValue(c, error);
             JS_FreeValue(c, result);
             free_dense_context(c);
@@ -320,6 +379,70 @@ static void stop_before_a_thrown_error(void)
             }
         }
     }
+}
+
+static int is_always_wanted(JSContext *c, void *opaque)
+{
+    questions++;
+    return true;
+}
+
+/// Nobody is asked while a context is made: a stop would leave it half made. The host wants one all the time here, and much work is done already.
+static void a_context_is_made_whole(void)
+{
+    static const char source[] = "Object.isFrozen(Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get) && [3, 1].sort().join() === '1,3'";
+    JSRuntime *r = JS_NewRuntime();
+    JSContext *c = JS_NewContext(r);
+    JS_SetInterruptHandler(r, is_always_wanted, NULL);
+    questions = 0;
+    for (int i = 0; i < 20; i++) {
+        r->steps_done = i * 500;
+        JSContext *second = JS_NewContext(r);
+        CHECK(second && !questions && !JS_HasException(c));
+        JS_SetInterruptHandler(r, NULL, NULL);
+        JSValue result = JS_Eval(second, source, strlen(source), "whole.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_ToBool(second, result) == true);
+        JS_FreeValue(second, result);
+        JS_FreeContext(second);
+        JS_SetInterruptHandler(r, is_always_wanted, NULL);
+    }
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+}
+
+/// Whoever refers weakly to an object leaves its list without a search, however many there are. One statement lets go of 100,000 of them here, and a
+/// host could not stop it: in square time each of these takes seconds.
+static void weak_references_leave_without_a_search(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const struct { const char *name, *before, *after; } weak[] = {
+        { "WeakRef", "var a = Array.from({ length: 100000 }, () => new WeakRef(o))", "a.length = 0; o" },
+        { "WeakMap", "var a = Array.from({ length: 100000 }, () => new WeakMap([[o, 1]]))", "a.length = 0; o" },
+        { "WeakSet", "var a = Array.from({ length: 100000 }, () => new WeakSet([o]))", "a.length = 0; o" },
+        { "delete of a WeakMap", "var a = Array.from({ length: 100000 }, () => new WeakMap([[o, 1]]))", "a.every((map) => map.delete(o)) && a.every((map) => !map.has(o))" },
+        { "unregister", "var a = new FinalizationRegistry(isNaN); for (let i = 0; i < 100000; i++) a.register(o, i, i % 2 ? t : u)", "a.unregister(t) && !a.unregister(t) && a.unregister(u)" },
+        { "FinalizationRegistry", "var a = new FinalizationRegistry(isNaN); for (let i = 0; i < 100000; i++) a.register(o, i)", "a = 0; o" },
+        { "the object itself", "var a = Array.from({ length: 100000 }, (_, i) => i % 2 ? new WeakRef(o) : new WeakMap([[o, 1]]))", "o = 0; a[1].deref() === undefined" },
+        { "an object that is everything", "var f = new FinalizationRegistry(isNaN), g = new FinalizationRegistry(isNaN), a = Array.from({ length: 100000 }, (_, i) => (i % 3 || f.register(o, i, o), i % 5 || g.register(o, i, i % 2 ? o : t), i % 2 ? new WeakRef(o) : new WeakMap([[o, 1]])))", "g.unregister(t); g.register(t, 1, o); o = 0; a[1].deref() === undefined && g.unregister(t) === false" },
+    };
+    for (int i = 0; i < countof(weak); i++) {
+        JSRuntime *r = JS_NewRuntime();
+        JSContext *c = JS_NewContext(r);
+        JS_FreeValue(c, JS_Eval(c, "var o = {}, t = {}, u = {}", 26, "weak.js", JS_EVAL_TYPE_GLOBAL));
+        JS_FreeValue(c, JS_Eval(c, weak[i].before, strlen(weak[i].before), "weak.js", JS_EVAL_TYPE_GLOBAL));
+        double from = processor_time();
+        JSValue result = JS_Eval(c, weak[i].after, strlen(weak[i].after), "weak.js", JS_EVAL_TYPE_GLOBAL);
+        double taken = processor_time() - from;
+        checks++;
+        if (!JS_ToBool(c, result) || JS_HasException(c) || taken > 1000) {
+            failures++;
+            printf("FAIL %s: %.0f ms\n", weak[i].name, taken);
+        }
+        JS_FreeValue(c, result);
+        JS_FreeContext(c);
+        JS_FreeRuntime(r);
+    }
+#endif
 }
 
 static bool is_stop_wanted;
@@ -636,7 +759,9 @@ int main(void)
         stop_at_every_token();
         stop_before_a_thrown_error();
         stop_where_errors_are_kept();
+        a_context_is_made_whole();
         a_stop_comes_again();
+        weak_references_leave_without_a_search();
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

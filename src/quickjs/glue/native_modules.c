@@ -738,7 +738,7 @@ static size_t native_modules_object_size(const JSObject *object)
     case JS_CLASS_WEAKMAP:
     case JS_CLASS_WEAKSET: {
         const JSMapState *map = object->u.map_state;
-        return size + sizeof(*map) + map->record_count * sizeof(JSMapRecord) + map->hash_size * sizeof(*map->hash_table);
+        return size + sizeof(*map) + map->record_count * (map->is_weak ? sizeof(JSWeakMapRecord) : sizeof(JSMapRecord)) + map->hash_size * sizeof(*map->hash_table);
     }
     case JS_CLASS_PROMISE:
         return size;

@@ -1,0 +1,155 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3bde5bb..46dc8f2 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -692,6 +692,8 @@ struct JSRuntime {
+     /// What is left for all such functions together, in steps or in microseconds, whichever are more, and when that was counted last.
+     int stopped_hosts_left;
+     uint64_t stopped_hosts_time;
++    /// JS_RunGC() was asked for while something was being freed. The next object that is made collects.
++    bool collection_waits;
+ };
+ 
+ typedef struct JSStackFrame {
+@@ -2388,6 +2390,25 @@ static size_t js_room_after_collection(const JSRuntime *rt)
+     return half > layouts ? half : layouts;
+ }
+ 
++/// A full collection that nobody has asked for by name. It is put off while something is being freed.
++static no_inline void js_collect_all(JSRuntime *rt)
++{
++    if (rt->gc_phase != JS_GC_PHASE_NONE)
++        return;
++#ifdef ENABLE_DUMPS
++    if (check_dump_flag(rt, JS_DUMP_GC)) {
++        printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
++    }
++#endif
++    if (unlikely(rt->collection_hook))
++        rt->collection_hook(rt, false);
++    JS_RunGC(rt);
++    if (rt->malloc_gc_threshold != SIZE_MAX)
++        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
++    if (unlikely(rt->collection_hook))
++        rt->collection_hook(rt, true);
++}
++
+ /// Not while an error of out of memory is made: whoever asked for memory in vain may have taken a shape or an object apart, and puts it
+ /// together again when js_malloc() has answered.
+ static void js_trigger_gc(JSRuntime *rt, size_t size)
+@@ -2400,19 +2421,12 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
+                 rt->malloc_gc_threshold);
+ #endif
+     if (force_gc && likely(!rt->in_out_of_memory)) {
+-#ifdef ENABLE_DUMPS // JS_DUMP_GC
+-        if (check_dump_flag(rt, JS_DUMP_GC)) {
+-            printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
+-        }
+-#endif
+-        if (unlikely(rt->collection_hook))
+-            rt->collection_hook(rt, false);
+-        JS_RunGC(rt);
+-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size + js_room_after_collection(rt);
+-        if (unlikely(rt->collection_hook))
+-            rt->collection_hook(rt, true);
+-    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX && !rt->in_out_of_memory) {
+-        js_collect_young(rt);
++        js_collect_all(rt);
++    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && !rt->in_out_of_memory) {
++        if (rt->collection_waits)
++            js_collect_all(rt);
++        else if (rt->malloc_gc_threshold != SIZE_MAX)
++            js_collect_young(rt);
+     }
+ }
+ 
+@@ -3648,7 +3662,7 @@ size_t JS_GetGCThreshold(JSRuntime *rt) {
+ void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
+ {
+     rt->malloc_gc_threshold = gc_threshold;
+-    if (gc_threshold == SIZE_MAX)
++    if (gc_threshold == SIZE_MAX && !rt->collection_waits)
+         rt->young_threshold = SIZE_MAX;
+ }
+ 
+@@ -10099,19 +10113,14 @@ static void list_move_all(struct list_head *from, struct list_head *to)
+     init_list_head(from);
+ }
+ 
+-/// A finalizer can start a collection while objects that are dead already wait for their turn. They wait on: whoever empties their list
+-/// lets go of what they hold.
+ static void gc_free_cycles(JSRuntime *rt)
+ {
+-    struct list_head *el, *el1, waiting;
++    struct list_head *el, *el1;
+     JSGCObjectHeader *p;
+-    JSGCPhaseEnum phase = rt->gc_phase;
+ #ifdef ENABLE_DUMPS // JS_DUMP_GC_FREE
+     bool header_done = false;
+ #endif
+ 
+-    init_list_head(&waiting);
+-    list_move_all(&rt->gc_zero_ref_count_list, &waiting);
+     rt->gc_phase = JS_GC_PHASE_REMOVE_CYCLES;
+ 
+     for(;;) {
+@@ -10143,7 +10152,7 @@ static void gc_free_cycles(JSRuntime *rt)
+             break;
+         }
+     }
+-    rt->gc_phase = phase;
++    rt->gc_phase = JS_GC_PHASE_NONE;
+ 
+     list_for_each_safe(el, el1, &rt->gc_zero_ref_count_list) {
+         p = list_entry(el, JSGCObjectHeader, link);
+@@ -10153,12 +10162,14 @@ static void gc_free_cycles(JSRuntime *rt)
+     }
+ 
+     init_list_head(&rt->gc_zero_ref_count_list);
+-    list_move_all(&waiting, &rt->gc_zero_ref_count_list);
+ }
+ 
+ static void js_plan_young(JSRuntime *rt)
+ {
+-    rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
++    if (rt->collection_waits)
++        rt->young_threshold = 0;
++    else
++        rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
+ }
+ 
+ static void young_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
+@@ -10189,6 +10200,8 @@ static no_inline void js_collect_young(JSRuntime *rt)
+     JSGCObjectHeader *p;
+ 
+     js_note_change(rt);
++    if (rt->gc_phase != JS_GC_PHASE_NONE)
++        return;
+     init_list_head(&set);
+     init_list_head(&younger);
+     init_list_head(&rt->tmp_obj_list);
+@@ -10240,16 +10253,22 @@ static no_inline void js_collect_young(JSRuntime *rt)
+     rt->collects_young = false;
+     if (!list_empty(&rt->left_by_young)) {
+         list_move_all(&rt->left_by_young, &rt->gc_zero_ref_count_list);
+-        if (rt->gc_phase == JS_GC_PHASE_NONE)
+-            free_zero_refcount(rt);
++        free_zero_refcount(rt);
+     }
+     js_flush_block_caches(rt);
+     js_plan_young(rt);
+ }
+ 
++/// While something is being freed, which is when a finalizer asks, whoever lets go of it may still point to it. Then the collection waits.
+ void JS_RunGC(JSRuntime *rt)
+ {
+     js_note_change(rt);
++    if (rt->gc_phase != JS_GC_PHASE_NONE) {
++        rt->collection_waits = true;
++        js_plan_young(rt);
++        return;
++    }
++    rt->collection_waits = false;
+     rt->forgotten = 0;
+     rt->forgets = true;
+     js_drop_kept_shapes(rt);
