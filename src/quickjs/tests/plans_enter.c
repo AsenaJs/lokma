@@ -185,6 +185,41 @@ static void old_plans_are_asked_again(void)
     CHECK(p_counts.compared == 1 && plans->is_given_up);
 }
 
+/// Plans that miss more calls than they answer go for good, and until then they get a fair number of calls.
+static void plans_have_to_answer(void)
+{
+    js("globalThis.f = function (x) { return x; }; undefined");
+    static const PLine only_five[] = { { P_SAME, 1, 2, 0, 0 }, { P_GIVE, 0, 2, 0, 0 } };
+    JSValue five = js_int32(5);
+    for (int answers = 0; answers < 2; answers++) {
+        JSPlans *plans = plan_that_gives("5", 0);
+        p_let_go(rt, plans);
+        plans->first = p_new_plan(rt, 1, 4, &five, 1, NULL, 0, only_five, countof(only_five), NULL, 0, NULL, 0);
+        plans->count = 1;
+        plans->rehearsals = P_MOST_TRIES;
+        plans->misses = plans->answers = 0;
+        js(answers ? "for (let i = 0; i < 2000; i++) f(5), f(6); undefined" : "for (let i = 0; i < 255; i++) f(6); f(5); undefined");
+        CHECK(!plans->is_given_up && plans->first);
+        js(answers ? "for (let i = 0; i < 600; i++) f(6); undefined" : "f(6); undefined");
+        CHECK(plans->is_given_up && !plans->first);
+        CHECK(holds("f(5) === 5 && f(6) === 6"));
+    }
+}
+
+/// A function that gets no plan stops asking after some rehearsals, and its calls count nothing any more.
+static void who_gets_no_plan_stops_asking(void)
+{
+    js("globalThis.f = function (x) { globalThis.w = x; return x; }; undefined");
+    JSPlans *plans = plan_that_gives("5", 0);
+    p_let_go(rt, plans);
+    plans->rehearsals = plans->refused = 0;
+    const uint32_t before = p_calls_before;
+    p_calls_before = 1;
+    js("for (let i = 0; i < 40; i++) f(i); undefined");
+    CHECK(plans->is_given_up && p_counts.rehearsals == p_refusals && p_counts.misses == p_refusals + 1);
+    p_calls_before = before;
+}
+
 /// At the end of the stack a large plan does not begin.
 static void a_plan_needs_its_room_on_the_stack(void)
 {
@@ -210,5 +245,5 @@ static void a_coverage_sees_every_call(void)
 }
 
 RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
-    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
+    { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to answer", plans_have_to_answer }, { "who gets no plan stops asking", who_gets_no_plan_stops_asking }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
     { "a coverage sees every call", a_coverage_sees_every_call })

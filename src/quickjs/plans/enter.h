@@ -12,7 +12,9 @@ static int p_setting = P_IS_ON;
 /// A function is rehearsed after so many calls, and again after as many calls without an answer, until it has had P_MOST_TRIES rehearsals.
 static uint32_t p_calls_before = 60;
 static uint32_t p_probation = 4;
-enum { P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8, P_EACH = 4096 };
+/// So many rehearsals in a row without a plan are enough.
+static uint32_t p_refusals = 6;
+enum { P_MOST_TRIES = 24, P_MOST_SENT_BACK = 8, P_EACH = 4096, P_MOST_MISSES = 256 };
 
 #ifdef P_COUNTS
 /// What happened, for the tests.
@@ -146,6 +148,30 @@ static P_SMALL JSValue p_run_beside(JSContext *ctx, JSPlans *plans, JSValue func
     return real;
 }
 
+/// Whether a function that had no answer may learn from this call. Its plans have to answer more calls than they miss, else it loses them for good: each miss has walked through all of them for
+/// nothing. While it still learns nobody judges. A function without a plan gives up when it may not learn any more, and then its calls cost what they did before.
+static P_SMALL bool p_may_learn(JSRuntime *rt, JSPlans *plans)
+{
+    if (plans->first && ++plans->misses == P_MOST_MISSES) {
+        if (plans->answers < plans->misses) {
+            p_give_up(rt, plans);
+            return false;
+        }
+        plans->answers = plans->misses = 0;
+    }
+    if (plans->count == P_MOST_PLANS)
+        return false;
+    if (plans->rehearsals == P_MOST_TRIES || plans->refused >= p_refusals) {
+        if (!plans->first)
+            p_give_up(rt, plans);
+        return false;
+    }
+    if (++plans->b->plan_calls < p_calls_before)
+        return false;
+    plans->b->plan_calls = 0;
+    return true;
+}
+
 /// Makes one more plan, if the function has been asked often enough without an answer. The call that it was made on is the first that it answers on probation.
 static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret)
 {
@@ -156,13 +182,10 @@ static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst th
     const char *why;
 
     P_COUNT_ONE(misses);
-    if (++b->plan_calls < p_calls_before || plans->count == P_MOST_PLANS)
+    if (!p_may_learn(rt, plans))
         return false;
-    b->plan_calls = 0;
-    if (plans->rehearsals++ == P_MOST_TRIES) {
-        p_give_up(rt, plans);
-        return false;
-    }
+    plans->rehearsals++;
+    plans->refused++;
     rt->plans->is_shut = true;
     PPlan *plan = p_rehearse(caller, self, this_obj, argc, argv, &why);
     rt->plans->is_shut = false;
@@ -174,6 +197,8 @@ static P_SMALL bool p_try(JSContext *caller, JSObject *function, JSValueConst th
     plan->next = plans->first;
     plans->first = plan;
     plans->count++;
+    plans->refused = 0;
+    plans->answers = plans->misses = 0;
     plan->on_probation = p_probation;
     P_PLAN_MADE(caller, function, this_obj, argc, argv, plan);
     if (!p_probation || js_check_stack_overflow(rt, p_stack_of(plan)) || !p_replay(caller, plan, self, this_obj, argv, &answer))
@@ -224,6 +249,7 @@ static no_inline bool p_answer(JSContext *caller, JSObject *function, JSValueCon
             continue;
         P_COUNT_ONE(answers);
         plan->hits++;
+        plans->answers++;
         return likely(!plan->has_moved && !plan->on_probation && plan->hits % P_EACH) || p_doubt(caller, plans, plan, self, this_obj, argc, argv, ret);
     }
     return p_try(caller, function, this_obj, argc, argv, ret);
@@ -259,6 +285,7 @@ static P_SMALL void p_read_switch_once(void)
     if (p_setting == 2) {
         p_calls_before = 1;
         p_probation = 0;
+        p_refusals = P_MOST_TRIES;
     }
 }
 static void p_read_switch(void)

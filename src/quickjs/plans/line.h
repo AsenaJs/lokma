@@ -95,7 +95,11 @@ typedef struct JSPlans {
     JSFunctionBytecode *b;
     PPlan *first;
     uint8_t count, rehearsals;
+    /// Rehearsals in a row that gave no plan.
+    uint8_t refused;
     bool is_given_up;
+    /// Calls with an answer and without one, since the last plan was made or since somebody has judged them.
+    uint32_t answers, misses;
 } JSPlans;
 
 /// What a runtime has.
@@ -491,31 +495,37 @@ static P_SMALL size_t p_most_bytes(const JSRuntime *rt)
     return limit && limit / P_SHARE < P_MOST_BYTES ? limit / P_SHARE : P_MOST_BYTES;
 }
 
-/// Makes room for a plan: the one that has answered least goes first. False if it is larger than all the room.
+/// Makes room for a plan, and some more, so that not each new one has to look at all others. Those that have answered least go first. False if it is larger than all the room.
 static P_SMALL bool p_make_room(JSRuntime *rt, size_t bytes)
 {
-    if (bytes > p_most_bytes(rt))
+    const size_t most = p_most_bytes(rt), enough = most - most / 16;
+
+    if (bytes > most)
         return false;
-    while (rt->plans->bytes + bytes > p_most_bytes(rt)) {
+    if (rt->plans->bytes + bytes <= most)
+        return true;
+    for (uint64_t least = 0; least <= UINT32_MAX && rt->plans->bytes + bytes > enough; least = least * 2 + 1) {
         struct list_head *el;
-        PPlan **least = NULL;
-        JSPlans *owner = NULL;
+        PPlan *gone = NULL;
+        size_t left = rt->plans->bytes;
         list_for_each(el, &rt->plans->all) {
             JSPlans *plans = list_entry(el, JSPlans, link);
-            for (PPlan **place = &plans->first; *place; place = &(*place)->next)
-                if (!(*place)->is_playing && (!least || (*place)->hits < (*least)->hits)) {
-                    least = place;
-                    owner = plans;
+            for (PPlan **place = &plans->first; *place && left + bytes > enough;) {
+                PPlan *plan = *place;
+                if (plan->is_playing || plan->hits > least) {
+                    place = &plan->next;
+                    continue;
                 }
+                *place = plan->next;
+                plan->next = gone;
+                gone = plan;
+                left -= plan->bytes;
+                plans->count--;
+            }
         }
-        if (!least)
-            return false;
-        PPlan *plan = *least;
-        *least = plan->next;
-        owner->count--;
-        p_free_plan(rt, plan);
+        p_free_plans(rt, gone);
     }
-    return true;
+    return rt->plans->bytes + bytes <= most;
 }
 
 /// From now on a function may have plans.
@@ -584,7 +594,7 @@ static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const 
     JSValue *values = (JSValue *)(plan + 1);
     PPassport *own = (PPassport *)(values + held_count);
     *plan = (PPlan){ .held = values, .passports = own, .lines = (PLine *)(own + passport_count), .settled = (PLine *)(own + passport_count) + line_count, .bytes = bytes, .line_count = line_count, .settled_count = settled_count, .slot_count = slot_count,
-        .held_count = held_count, .passport_count = passport_count, .source_count = source_count, .most_values = most_values, .argc = argc, .surroundings = rt->surroundings };
+        .held_count = held_count, .passport_count = passport_count, .source_count = source_count, .most_values = most_values, .argc = argc, .surroundings = rt->surroundings, .used = 1 };
     for (int i = 0; i < held_count; i++)
         values[i] = js_dup(held[i]);
     for (int i = 0; i < passport_count; i++) {

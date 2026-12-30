@@ -258,6 +258,7 @@ static void look_beside(const char *name, const char *source, int parts)
 #endif
     p_setting = 1;
     p_calls_before = 2;
+    p_refusals = P_MOST_TRIES;
     checker_found = checker_kept = checker_checks = 0;
     printed[0].length = silent.length = 0;
     JSContext *of = new_realm();
