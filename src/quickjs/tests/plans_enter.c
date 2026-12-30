@@ -1,6 +1,5 @@
 #define P_COUNTS
 #include "harness.h"
-#include <malloc.h>
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -458,24 +457,24 @@ static bool host_gives(size_t bytes)
 }
 static void host_free(void *opaque, void *p)
 {
-    host_has -= p ? malloc_usable_size(p) : 0;
+    host_has -= p ? js__malloc_usable_size(p) : 0;
     free(p);
 }
 static void *host_calloc(void *opaque, size_t count, size_t size)
 {
     void *p = host_gives(count * size) ? calloc(count, size) : NULL;
-    host_has += p ? malloc_usable_size(p) : 0;
+    host_has += p ? js__malloc_usable_size(p) : 0;
     return p;
 }
 static void *host_malloc(void *opaque, size_t size)
 {
     void *p = host_gives(size) ? malloc(size) : NULL;
-    host_has += p ? malloc_usable_size(p) : 0;
+    host_has += p ? js__malloc_usable_size(p) : 0;
     return p;
 }
 static void *host_realloc(void *opaque, void *p, size_t size)
 {
-    const size_t old = p ? malloc_usable_size(p) : 0;
+    const size_t old = p ? js__malloc_usable_size(p) : 0;
     if (!size) {
         host_free(opaque, p);
         return NULL;
@@ -483,10 +482,10 @@ static void *host_realloc(void *opaque, void *p, size_t size)
     if (size > old && !host_gives(size - old))
         return NULL;
     p = realloc(p, size);
-    host_has += malloc_usable_size(p) - old;
+    host_has += js__malloc_usable_size(p) - old;
     return p;
 }
-static size_t host_size(const void *p) { return malloc_usable_size((void *)p); }
+static size_t host_size(const void *p) { return js__malloc_usable_size(p); }
 
 /// A runtime in which the desk of a rehearsal would be a large part makes none, asks its host for nothing, and has all of its memory. A larger one gets plans.
 static void a_small_runtime_makes_no_plans(void)

@@ -46,14 +46,14 @@ function hasJit(cfg: Config): boolean {
   return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64) || (cfg.darwin && cfg.arm64);
 }
 
-/** Where only `LOKMA_JIT=1` turns the JIT on: where it has run in virtual machines, but on no real one yet. */
-export function jitIsOnBySwitch(cfg: Pick<Config, "darwin">): boolean {
-  return cfg.darwin;
+/** Where only `LOKMA_JIT` turns the JIT on: on no system any more. A new one stays here until the JIT is proved on it. */
+export function jitIsOnBySwitch(_: Pick<Config, "darwin">): boolean {
+  return false;
 }
 
-/** Where hot functions are compiled a second time, as a whole, unless `LOKMA_JIT2=0` forbids it (`src/quickjs/jit2`): on Linux. */
+/** Where hot functions are compiled a second time, as a whole, unless `LOKMA_JIT2=0` forbids it (`src/quickjs/jit2`): on Linux and macOS. */
 function hasSecondCompiler(cfg: Config): boolean {
-  return cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64);
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.darwin && cfg.arm64);
 }
 
 /**
@@ -61,7 +61,7 @@ function hasSecondCompiler(cfg: Config): boolean {
  * forbids it (`src/quickjs/plans`). It needs neither of the two compilers. Elsewhere nobody has run it yet, so nothing of it is in the program.
  */
 function hasPlans(cfg: Config): boolean {
-  return cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64);
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.darwin && cfg.arm64);
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {

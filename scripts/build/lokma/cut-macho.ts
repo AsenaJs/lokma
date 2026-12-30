@@ -115,6 +115,9 @@ interface Aim {
   import?: string;
 }
 
+/** Whether a relocation can be for a load of an address out of a table of the linker. */
+const isTable = (type: number) =>
+  [Relocation.TablePage, Relocation.TableOffset, Relocation.ThreadPage, Relocation.ThreadOffset].some(one => one === type);
 const lowestBit = (value: number) => (value === 0 ? 1 << 30 : Number(BigInt(value) & -BigInt(value)));
 const hex = (address: number) => "0x" + address.toString(16);
 /** A name as the compiler had it, without the underscore of Mach-O. */
@@ -583,6 +586,8 @@ class MachOTables {
         const known = aim.start === undefined ? -1 : this.nodeAt(aim.start);
         const target = known >= 0 && this.#touches(known, address) ? known : this.nodeAt(address);
         if (target < 0) return fail(`no node at ${hex(address)}`);
+        const isInTable = this.nodes[target]!.output === ".got";
+        if (isInTable && !isTable(entry.type)) return fail("it leads into the table of addresses itself");
         const reference: Reference = { offset, kind, target };
         if (kind === Kind.Page21) reference.addend = address - this.nodes[target]!.address;
         node.references.push(reference);
@@ -654,10 +659,8 @@ class MachOTables {
         } else fail(`it branches to ${hex(actual)}, expected ${this.#describe(aim)}`);
         continue;
       }
-      const isTable = entry.type === Relocation.TablePage || entry.type === Relocation.TableOffset;
-      const isThread = entry.type === Relocation.ThreadPage || entry.type === Relocation.ThreadOffset;
       const isPage = [Relocation.Page, Relocation.TablePage, Relocation.ThreadPage].some(type => type === entry.type);
-      if (!isPage && !isTable && !isThread && entry.type !== Relocation.Offset) {
+      if (!isPage && !isTable(entry.type) && entry.type !== Relocation.Offset) {
         fail("this type is not known");
         continue;
       }
@@ -669,7 +672,7 @@ class MachOTables {
         continue;
       }
       const isAddition = partner !== undefined && (partner & 0x7fc00000) >>> 0 === 0x11000000;
-      if ((isTable || isThread) && !isAddition) {
+      if (isTable(entry.type) && !isAddition) {
         if (!isPage) {
           const table = tableOfPage.get(keyOf(entry));
           if (table === undefined) fail("no page of a table goes with it");
@@ -806,8 +809,9 @@ class MachOTables {
           const address = image.pointers.get(place);
           if (address === undefined) continue;
           const target = this.nodeAt(address);
-          const read = this.#targetOfEntry.get(place) ?? target;
-          if (target < 0) this.failures.add(`${section.name} + ${hex(offset)}: no node at ${hex(address)}`);
+          const read = this.#targetOfEntry.get(place);
+          if (read === undefined) this.failures.add(`${section.name} + ${hex(offset)}: nobody is known to load it`);
+          else if (target < 0) this.failures.add(`${section.name} + ${hex(offset)}: no node at ${hex(address)}`);
           else if (read !== target)
             this.failures.add(
               `${section.name} + ${hex(offset)} leads to ${this.nodes[target]!.names[0]}, and code that loads it means ${this.nodes[read]!.names[0]}`,

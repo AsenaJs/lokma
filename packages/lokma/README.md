@@ -122,7 +122,7 @@ So a server that waits for others loses a little, and work inside of JavaScript 
 - Objects with some hundred properties that are copied property by property, or filled several in turn, are slow. Use a `Map`, or `{ ...object }` for a copy.
 
 **Not there yet:**
-- The JIT is off on macOS, because it has run on virtual Macs only so far. `LOKMA_JIT=40` turns it on. On Linux it is on.
+- On macOS the JIT is on, but it has run on virtual Macs only so far. `LOKMA_JIT=0` turns it off. If that helps with a fault, please report it.
 - `lokma build --compile` makes programs for the system that it runs on, `--target` of another one is refused.
 - A compiled program that starts itself with `fork(__filename, ["child"])` starts again and again, as with Bun 1.5.0: the child finds a path in `process.argv[2]`. Write `fork(process.argv[1], ["child"])`. `fork()` of another file does the same when that file is not in the program.
 - A compiled program does not read a `bunfig.toml` that lies beside it, unless it was built with `--compile-autoload-bunfig`.
