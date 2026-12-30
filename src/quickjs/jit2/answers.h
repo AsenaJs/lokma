@@ -109,7 +109,7 @@ static B2_CALLED no_inline JSValue j2_answer_has_own(JSContext *ctx, const JSObj
 enum { J2_MOST_APPLIED = 16 };
 
 /// `f.apply(object, list)` for a function of a script that has code, and a list without holes and getters. The values are copied with counts: the function can empty the list while it reads
-/// them. Unlike the answers above this one runs a script, so whoever calls it has given its frame and its values what a call needs. "Not now" has changed nothing.
+/// them. Unlike the answers above this one runs a script, so whoever calls it has given its frame and its values what a call needs. It enters where every caller does: a function that has plans is asked for them there. "Not now" has changed nothing.
 static B2_CALLED no_inline JSValue j2_apply_list(JSContext *ctx, JSObject *f, uint64_t object, int64_t object_tag, uint64_t list, int64_t list_tag)
 {
     const JSObject *l = (const JSObject *)(uintptr_t)list;
@@ -124,7 +124,7 @@ static B2_CALLED no_inline JSValue j2_apply_list(JSContext *ctx, JSObject *f, ui
         given[i] = js_dup(l->u.array.u.values[i]);
     for (uint32_t i = count; i < b->arg_count; i++)
         given[i] = JS_UNDEFINED;
-    const JSValue ret = j2_go(b->t2->j2->entry, vc(given), count, (JSValue){ .u.uint64 = object, .tag = object_tag }, f, ctx);
+    const JSValue ret = j2_go(b->t2->j2_entry, vc(given), count, (JSValue){ .u.uint64 = object, .tag = object_tag }, f, ctx);
     for (uint32_t i = 0; i < count; i++)
         JS_FreeValueRT(ctx->rt, given[i]);
     return ret;

@@ -337,6 +337,28 @@ static void a_recursion_is_timed_once(void)
 }
 
 #ifdef LOKMA_JIT
+/// Whoever calls a function asks its plans, also compiled code that knows the function and goes straight to it: as a function, as a method, and through `call` and `apply`. The function is compiled
+/// itself before it gets a plan, as a hot one in a program is.
+static void every_way_in_asks(void)
+{
+    static const char *const ways[] = { "f(1)", "o.f(1)", "f.call(o, 1)", "f.apply(o, l)", "f.apply(null, [1])", "Reflect.apply(f, o, l)", "l.map(x => f(x))[0]" };
+    enum { CALLS = 4000 };
+
+    for (size_t i = 0; i < countof(ways); i++) {
+        char source[300];
+        js("globalThis.f = function (x) { return 7; }; globalThis.o = { f }; globalThis.l = [1]; for (let i = 0; i < 4000; i++) f(1); undefined");
+        JSPlans *plans = plan_that_gives("5", 0);
+        plans->looked = P_HEAVY + 1;
+        let_functions_go_in(true);
+        snprintf(source, sizeof(source), "globalThis.g = function (f, o, l) { return %s; }; (() => { let sum = 0; for (let i = 0; i < %d; i++) sum += g(f, o, l); return sum; })() === 5 * %d", ways[i], CALLS, CALLS);
+        CHECK(holds(source));
+        CHECK(p_counts.answers == CALLS);
+        if (p_counts.answers != CALLS)
+            printf("     %s: %d of %d calls were answered by the plan\n", ways[i], (int)p_counts.answers, CALLS);
+    }
+    let_functions_go_in(false);
+}
+
 /// Machine code does not take a function into its caller that is known to be heavy: there nobody would ask its plans.
 static void the_heavy_stay_calls(void)
 {
@@ -713,7 +735,7 @@ RUN_TESTS({ "a stop goes on", a_stop_goes_on }, { "a question of the host makes 
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "plans have to be worth it", plans_have_to_be_worth_it }, { "both are timed on probation", both_are_timed_on_probation }, { "who answers comes to the front", who_answers_comes_to_the_front },
     { "who cannot pay waits", who_cannot_pay_waits }, { "what takes no time is left alone", what_takes_no_time_is_left_alone }, { "a seed chooses the same again", a_seed_chooses_the_same_again }, { "a recursion is timed once", a_recursion_is_timed_once }, { "a small runtime makes no plans", a_small_runtime_makes_no_plans },
 #ifdef LOKMA_JIT
-    { "the heavy stay calls", the_heavy_stay_calls },
+    { "every way in asks", every_way_in_asks }, { "the heavy stay calls", the_heavy_stay_calls },
 #endif
     { "who gets no plan stops asking", who_gets_no_plan_stops_asking }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
     { "a coverage sees every call", a_coverage_sees_every_call })
