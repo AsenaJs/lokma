@@ -196,12 +196,12 @@ static inline __attribute__((always_inline)) uint32_t p_word(const JSObject *p)
 }
 
 /// Whether two layouts are one in all that a plan reads in them. They can lie at different places: a frozen object has a layout of its own, and
-/// objects of one class are born with more or less room.
+/// objects of one class are born with more or less room. A name that was deleted leaves a place without one, and that is compared as well.
 static no_inline bool p_same_layout(JSShape *a, JSShape *b)
 {
     const JSShapeProperty *x = get_shape_prop(a), *y = get_shape_prop(b);
 
-    if (a->proto != b->proto || a->prop_count != b->prop_count || a->prop_count > P_MOST_COMPARED_NAMES || a->deleted_prop_count || b->deleted_prop_count || a->answers_names || b->answers_names)
+    if (a->proto != b->proto || a->prop_count != b->prop_count || a->prop_count > P_MOST_COMPARED_NAMES || a->answers_names || b->answers_names)
         return false;
     for (int i = 0; i < a->prop_count; i++)
         if (x[i].atom != y[i].atom || x[i].flags != y[i].flags)

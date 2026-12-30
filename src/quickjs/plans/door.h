@@ -244,6 +244,8 @@ static P_SMALL PCode door_code(PDesk *d, PTicket t)
     }
     if (!b || b->func_kind != JS_FUNC_NORMAL || b->realm != d->ctx)
         door_refuse(d, P_WHY("a function of a rare kind"));
+    if (js_is_unread(b))
+        return (PCode){ .of = b };
     return (PCode){ b->byte_code_buf, b, b->arg_count, b->var_count, b->stack_size, b->closure_var_count, b->is_strict_mode, b->is_derived_class_constructor };
 }
 static P_SMALL PTicket door_this(PDesk *d) { return 1; }
@@ -436,10 +438,14 @@ static P_SMALL void p_add_entry(PDesk *d, PPaper *paper, PEntry entry)
     d->entries[paper->at + paper->count++] = entry;
 }
 static P_SMALL bool door_is_made(PDesk *d, PTicket t) { return d->known[t].paper != P_NOTHING; }
-static P_SMALL void door_put(PDesk *d, PTicket made, PName name, PTicket value)
+static P_SMALL void door_takes(PDesk *d, PTicket made)
 {
     if (!door_is_made(d, made) || d->papers[d->known[made].paper].is_frozen)
         door_refuse(d, P_WHY("a write to something that was there"));
+}
+static P_SMALL void door_put(PDesk *d, PTicket made, PName name, PTicket value)
+{
+    door_takes(d, made);
     PEntry *entry = p_entry(d, made, name);
     if (entry) {
         entry->value = value;
