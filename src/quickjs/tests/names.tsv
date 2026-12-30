@@ -54,3 +54,6 @@ glue/test_runner.c	test_runner_compare_nodes	1	reads
 glue/value.c	value_is_napi_external	1	reads
 glue/value.c	JSC__JSValue__getClassInfoName	1	reads
 jit2/names.h	j2_for_in_next	1	reads, own
+plans/door.h	door_text	1	reads
+plans/door.h	door_next	2	reads
+plans/line.h	p_layout_bytes	1	reads

@@ -938,6 +938,11 @@ static B2_CALLED no_inline int32_t j2_far_bits(uint64_t number)
 
 static B2_CALLED no_inline int j2_poll(JSContext *ctx) { return js_counter_is_out(ctx); }
 
+#ifdef LOKMA_PLANS
+/// Compiled code that calls a function enters its machine code directly. While the calls of the function ask for a plan they go through C, where that is done.
+static void j2_choose_entry(T2Code *code) { code->j2_entry = code->j2 && !code->asks_plans ? (void *)code->j2->entry : (void *)j2_enter_any; }
+#endif
+
 static void j2_judge_again(T2Code *code, uint32_t runs);
 /// Code has left too often. It is thrown away, and after some more runs with notes the listing is compiled anew.
 static no_inline void j2_think_again(JSRuntime *rt, J2Code *code)
@@ -1227,6 +1232,9 @@ static void j2_judge(T2Code *code)
     }
     code->j2->exits_allowed = past->tries < J2_MOST_TRIES ? J2_MOST_EXITS << min_int(past->tries - 1, 10) : 0;
     code->j2_entry = (void *)code->j2->entry;
+#ifdef LOKMA_PLANS
+    j2_choose_entry(code);
+#endif
 }
 
 /// The host was asked in a loop of the first JIT and lets it go on. After some such times the loop itself is compiled, and the frame goes over to it.

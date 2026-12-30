@@ -1,0 +1,31 @@
+diff --git a/quickjs.c b/quickjs.c
+index c19c886..a0edab0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -414,6 +414,7 @@ static void t2_forget(JSRuntime *rt, bool only_prototypes);
+ struct JSPlans;
+ static void p_read_switch(void);
+ static void p_forget_unused(JSRuntime *rt);
++static void p_wake(JSRuntime *rt);
+ static void p_close(JSRuntime *rt);
+ static void p_free_all(JSRuntime *rt, struct JSPlans *plans);
+ static void p_mark(JSRuntime *rt, const struct JSPlans *plans, JS_MarkFunc *mark);
+@@ -11262,6 +11263,9 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+     if (rt->t2_watch)
+         t2_leave_watched_run(ctx);
+     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
++#ifdef LOKMA_PLANS
++    p_wake(rt);
++#endif
+     if (rt->interrupt_handler) {
+         if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
+             JS_ThrowInterrupted(ctx);
+@@ -21681,6 +21685,8 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
+ #ifdef LOKMA_PLANS
+ static bool p_asks(JSRuntime *rt, JSFunctionBytecode *b);
+ static bool p_will_ask(JSRuntime *rt, JSFunctionBytecode *b);
++static void p_is_hot(JSRuntime *rt, JSFunctionBytecode *b, bool is_settled);
++static bool p_is_heavy(const JSFunctionBytecode *b);
+ static bool p_answer(JSContext *caller, JSObject *function, JSValueConst this_obj, int argc, JSValueConst *argv, JSValue *ret);
+ #endif
+ 
