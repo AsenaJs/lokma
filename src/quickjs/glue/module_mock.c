@@ -26,8 +26,9 @@ bool Bun__isESModuleByExtensionOrPackageType(JSContext *ctx, const BunString *pa
 #define MODULE_MOCK_SEPARATOR '/'
 #endif
 
+/// The memory of `Parsed` in src/url/whatwg/exports.rs, which has 48 bytes.
 typedef struct ModuleMockUrl {
-    uint64_t storage[5];
+    uint64_t storage[6];
 } ModuleMockUrl;
 
 typedef enum ModuleMockFunction {

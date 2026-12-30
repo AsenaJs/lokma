@@ -1,4 +1,4 @@
-//! What `src/quickjs/glue/module.c` calls. Its `ModuleUrl` is the memory of a [`Parsed`].
+//! What `module.c` and `module_mock.c` in `src/quickjs/glue` call. Their `ModuleUrl` and `ModuleMockUrl` are the memory of a [`Parsed`].
 
 use core::mem::MaybeUninit;
 
