@@ -49,6 +49,21 @@ static int j2_kind_given(uint64_t op)
     }
 }
 
+/// If an element or a property gets the sum of the addition that has its turn, its object goes to its place in the frame, and the key with it, where js_grow_held() finds them. Their counts stay
+/// with whoever has them. Says whether they are there.
+static bool j2_show_object(J2 *j)
+{
+    const int d = J2_SLOT(J2_D), needed = t2_needs_below((const uint8_t *)(uintptr_t)J2_P);
+    if (!needed || J2_X >> T2_X_LAZY_SHIFT & ((1u << needed) - 1))
+        return false;
+    for (int i = 1; i <= needed; i++)
+        if (d - i < j->first_stack || j->v[d - i].is_gone)
+            return false;
+    for (int i = 1; i <= needed; i++)
+        j2_flush(j, d - i, false);
+    return true;
+}
+
 /// Everything that j2_step() has to find in the frame, and what it leaves there.
 static void j2_general(J2 *j)
 {
@@ -131,6 +146,8 @@ static void j2_general(J2 *j)
     if (op == T2O_increment)
         j2_part_with(j, a);
     j2_settle(j);
+    if (op == T2O_add_ss || op == T2O_add_si)
+        j2_show_object(j);
     j2_ask_frame(j);
     B2V args[4] = { j2_ctx(j), j2_sf(j) }, result;
     const bool is_direct = op == T2O_helper;
@@ -267,8 +284,9 @@ static bool j2_add_texts(J2 *j)
     if (gives_r)
         j2_part_with(j, other);
     j2_settle(j);
+    const int behind = gives_l && j2_show_object(j) ? d : 0;
     j2_note_position(j);
-    B2V args[] = { j2_ctx(j), j2_bits_of(j, &l), j2_tag_of(j, &l), j2_bits_of(j, &r), j2_tag_of(j, &r), b2_constant(b, (gives_l ? J2_OWNS_A : 0) | (gives_r ? J2_OWNS_B : 0) | (replaces ? J2_REPLACES : 0)) };
+    B2V args[] = { j2_ctx(j), j2_bits_of(j, &l), j2_tag_of(j, &l), j2_bits_of(j, &r), j2_tag_of(j, &r), b2_constant(b, (gives_l ? J2_OWNS_A : 0) | (gives_r ? J2_OWNS_B : 0) | (replaces ? J2_REPLACES : 0) | behind << J2_BEHIND_SHIFT) };
     j2_ask_frame(j);
     B2V result = b2_call(b, B2_I64, b2_address(b, j2_add), 6, args, false), tag = b2_emit(b, (B2Op){ .op = B2_RESULT2, .type = B2_I64 });
     j2_effect(j);

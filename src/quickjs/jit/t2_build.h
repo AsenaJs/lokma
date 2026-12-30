@@ -596,6 +596,17 @@ static int32_t t2_operand(T2Builder *t, int index, bool *is_owned)
     return STACK_AT(index);
 }
 
+/// Whether the operation in front has made the value on top of the stack, and it is surely a number.
+static bool t2_is_calculated(const T2Builder *t)
+{
+    const uint64_t *last = t->word_count > t->block_word ? t->words + t->word_count - T2_WORDS : NULL;
+    if (last && last[0] == OP_WORD(note))
+        last = t->word_count > t->block_word + T2_WORDS ? last - T2_WORDS : NULL;
+    if (!last || (int32_t)last[2] != STACK_AT(t->depth - 1))
+        return false;
+    return last[0] == OP_WORD(sub_ss) || last[0] == OP_WORD(sub_si) || last[0] == OP_WORD(mul_ss) || last[0] == OP_WORD(mul_si) || last[0] == OP_WORD(div_ss) || last[0] == OP_WORD(div_si);
+}
+
 static void t2_binary(T2Builder *t, uint64_t with_slot, uint64_t with_number, const uint8_t *pc)
 {
     int at = t->depth - 2;
@@ -1347,7 +1358,11 @@ static int t2_instruction(T2Builder *t, int at)
         t2_helper(t, T2H_shuffle, pc);
         break;
 
-    case OP_add: t2_binary(t, OP_WORD(add_ss), OP_WORD(add_si), pc); break;
+    case OP_add:
+        if ((t->stack[t->depth - 1].kind != T2_IMMEDIATE || t->stack[t->depth - 1].tag != JS_TAG_INT) && !t2_is_calculated(t))
+            for (int i = 0; i < t2_needs_below(pc + 1); i++)
+                t2_place(t, t->depth - 3 - i);
+        t2_binary(t, OP_WORD(add_ss), OP_WORD(add_si), pc); break;
     case OP_sub: t2_binary(t, OP_WORD(sub_ss), OP_WORD(sub_si), pc); break;
     case OP_mul: t2_binary(t, OP_WORD(mul_ss), OP_WORD(mul_si), pc); break;
     case OP_div: t2_binary(t, OP_WORD(div_ss), OP_WORD(div_si), pc); break;

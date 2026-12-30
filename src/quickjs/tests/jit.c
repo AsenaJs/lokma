@@ -86,6 +86,10 @@ static const char grown[] = {
 #embed "jit/grown.js"
     , 0
 };
+static const char grown_elements[] = {
+#embed "jit/grown-elements.js"
+    , 0
+};
 
 static const char called_once[] = {
 #embed "jit/called-once.js"
@@ -2401,7 +2405,77 @@ static void a_walk_that_ends_holds_nothing(void)
     js("for (const name of ['leave', 'counts', 'stays', 'rounds']) delete globalThis[name]; undefined");
 }
 
+static void nothing_is_wrong_with_elements_that_grow(void)
+{
+    says_with_each_setting(grown_elements, "grown-elements.js", "nothing is wrong with elements that grow");
+}
+
+/// How many of 400 calls gave the text that `read` finds another address, and whether the text is right at the end. `kind` is a function that appends its argument to `l[0]` and `o.t`.
+static int moves_of_an_element(const char *kind, const char *start, const char *read)
+{
+    char source[900];
+    snprintf(source, sizeof(source), "new Function(`let l = [%s, 'x'], o = { n: 1, t: %s, own: 1 }, h = '', i = 0, name = Object.keys(o)[1]; read = () => %s; append = %s;`)(); globalThis.wanted = read(); globalThis.piece = 'abc'.slice(0); undefined", start, start, read, kind);
+    js("globalThis.append = null; globalThis.read = null; undefined");
+    js(source);
+    int moves = 0;
+    const void *piece = JS_VALUE_GET_PTR(lk_decode(js("piece"))), *last = NULL;
+    const int holders = JS_REF_COUNT(piece);
+    JSValueConst reader = lk_decode(js("read"));
+    for (int i = 0; i < 400; i++) {
+        js("append(piece); undefined");
+        JSValue text = JS_Call(ctx, reader, JS_UNDEFINED, 0, NULL);
+        moves += JS_VALUE_GET_PTR(text) != last;
+        last = JS_VALUE_GET_PTR(text);
+        JS_FreeValue(ctx, text);
+    }
+    CHECK(JS_REF_COUNT(piece) == holders);
+    CHECK(holds("read() === wanted + 'abc'.repeat(400) && read().length === wanted.length + 1200"));
+    return moves;
+}
+
+/// The text of an element or a property grows where it lies, in the interpreter and in both kinds of machine code. If somebody else holds it, that text stays as it was.
+static void a_text_in_an_object_grows(void)
+{
+    static const struct { const char *kind, *read; } grow[] = {
+        { "a => { l[0] += a; }", "l[0]" }, { "a => { l[i] += a; }", "l[0]" }, { "a => { l[0] = l[0] + a; }", "l[0]" }, { "a => (l[0] += a).length", "l[0]" }, { "(a, m = l) => { m[0] += a; }", "l[0]" },
+        { "a => { o.t += a; }", "o.t" }, { "a => { o.t = o.t + a; }", "o.t" }, { "a => (o.t += a).length", "o.t" }, { "a => { o[name] += a; }", "o.t" }, { "function (a) { for (let i = 0; i < 1; i++) o.t += h + a; }", "o.t" },
+        { "a => { const p = o; if (a !== null) p.t += a; }", "o.t" }, { "function (a) { return (function () { this.t += a; }).call(o); }", "o.t" }, { "a => { const add = (m, x) => { m[0] += x; }; add(l, a); }", "l[0]" },
+    };
+    static const struct { const char *kind, *read; } held[] = {
+        { "a => { h = l[0]; l[0] += a; }", "l[0]" }, { "a => { h = o.t; o.t += a; }", "o.t" }, { "a => [l[0], l[0] += a].length", "l[0]" }, { "a => { l[1] = l[0]; l[0] += a; }", "l[0]" }, { "a => ((x, y) => x)(o.t, o.t += a)", "o.t" }, { "a => { l[1] = o.t; o.t += a; }", "o.t" },
+    };
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+#endif
+    for (int setting = 0; setting < 2 + J2_IS_BUILT; setting++) {
+        translate_after(setting ? 1 : NEVER);
+#if J2_IS_BUILT
+        j2_is_on = setting == 2;
+        second_after(setting == 2 ? 2 : T2_RUNS_BEFORE);
+#endif
+        for (int i = 0; i < countof(grow); i++) {
+            const int moves = moves_of_an_element(grow[i].kind, "'0123456789'.repeat(4)", grow[i].read), rope = moves_of_an_element(grow[i].kind, "'0123456789'.repeat(600) + 'x'.repeat(3000)", grow[i].read);
+            CHECK(moves <= 45 && rope <= 12);
+            if (moves > 45 || rope > 12)
+                printf("     setting %d, %s: a flat text moved %d times, a rope %d\n", setting, grow[i].kind, moves, rope);
+        }
+        for (int i = 0; i < countof(held); i++)
+            CHECK(moves_of_an_element(held[i].kind, "'0123456789'.repeat(4)", held[i].read) == 400);
+    }
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    translate_after(1);
+    js("for (const name of ['append', 'read', 'wanted', 'piece']) delete globalThis[name]; undefined");
+}
+
 RUN_TESTS(
+    { "a text in an object grows", a_text_in_an_object_grows },
+    { "nothing is wrong with elements that grow", nothing_is_wrong_with_elements_that_grow },
     { "a walk that ends holds nothing", a_walk_that_ends_holds_nothing },
     { "every walk finds its names", every_walk_finds_its_names },
     { "a walk finds no memory", a_walk_finds_no_memory },

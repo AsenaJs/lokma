@@ -307,10 +307,24 @@ static no_inline bool t2_truth(JSContext *ctx, JSValueConst v)
     return JS_ToBool(ctx, v);
 }
 
-static no_inline int t2_operator(JSContext *ctx, JSValue *sp, int opcode)
+/// How many entries below the sum of an addition the write needs that comes next: the object, for `object[key]` the key too. 0 if no element and no property gets it.
+static inline int t2_needs_below(const uint8_t *pc)
+{
+    const uint8_t write = pc[*pc == OP_insert2 || *pc == OP_insert3];
+    return write == OP_put_field ? 1 : write == OP_put_array_el ? 2 : 0;
+}
+
+/// The place of a sum on the stack for js_grow_held(), if the entries that it needs below lie in their places, else NULL.
+static inline const JSValue *t2_behind_object(const JSValue *place, uint32_t x, const uint8_t *pc)
+{
+    const int needed = t2_needs_below(pc);
+    return needed && !(x >> T2_X_LAZY_SHIFT & ((1u << needed) - 1)) ? place : NULL;
+}
+
+static no_inline int t2_operator(JSContext *ctx, JSValue *sp, int opcode, const JSValue *behind)
 {
     switch (opcode) {
-    case OP_add: return js_add_slow(ctx, sp);
+    case OP_add: return js_add_slow(ctx, sp, behind);
     case OP_shl: case OP_sar: case OP_and: case OP_or: case OP_xor: return js_binary_logic_slow(ctx, sp, opcode);
     case OP_shr: return js_shr_slow(ctx, sp);
     default: return js_binary_arith_slow(ctx, sp, opcode);
@@ -318,13 +332,13 @@ static no_inline int t2_operator(JSContext *ctx, JSValue *sp, int opcode)
 }
 
 /// Two texts of which the second is not empty, and the first only if the second is long. Short ones of 8 bits become a new text. If nobody but its place holds the first one, it may grow where it
-/// lies: `JS_ConcatString2` decides that, and does the rest of the short ones.
-static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x)
+/// lies: `JS_ConcatString2` decides that, and does the rest of the short ones. `behind` is that of js_grow_held().
+static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x, const JSValue *behind)
 {
     JSValue left = *a, right = *b, made;
     JSString *p = JS_VALUE_GET_STRING(left), *q = JS_VALUE_GET_STRING(right);
     bool owns_left = x & T2_X_OWNS_A, owns_right = x & T2_X_OWNS_B;
-    if (owns_left && !JS_IsUndefined(made = js_grow_captured(ctx, left, right))) {
+    if (owns_left && !JS_IsUndefined(made = js_grow_held(ctx, left, right, behind))) {
         if (owns_right)
             JS_FreeValueRT(ctx->rt, right);
         *d = made;
@@ -357,13 +371,13 @@ static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValu
 
 /// Two texts are most of what `t2_binary_slow` is asked for. If one of them is empty, the other one is the answer. But a template begins with an empty text, and more
 /// comes behind its first part: a long one becomes a rope, or each step would copy it.
-static no_inline int t2_join(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x)
+static no_inline int t2_join(JSContext *ctx, JSValue *a, JSValue *b, JSValue *d, uint32_t x, const JSValue *behind)
 {
     JSValue kept = *a, gone = *b;
     bool owns_kept = x & T2_X_OWNS_A, owns_gone = x & T2_X_OWNS_B;
     if (JS_VALUE_GET_STRING(gone)->len != 0) {
         if (JS_VALUE_GET_STRING(kept)->len != 0 || JS_VALUE_GET_STRING(gone)->len > JS_STRING_ROPE_SHORT_LEN)
-            return t2_join_long(ctx, a, b, d, x);
+            return t2_join_long(ctx, a, b, d, x, behind);
         kept = *b, gone = *a;
         owns_kept = x & T2_X_OWNS_B, owns_gone = x & T2_X_OWNS_A;
     }
@@ -379,11 +393,12 @@ static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *f
 
 #define AT(offset) (*(JSValue *)((char *)fp + (offset)))
     sf->cur_pc = (uint8_t *)pc;
+    const JSValue *behind = opcode == OP_add ? t2_behind_object(&AT(d), x, pc) : NULL;
     if (opcode == OP_add && T2_TAG(AT(a)) == JS_TAG_STRING && !(x & T2_X_NUMBER_B) && T2_TAG(AT(b)) == JS_TAG_STRING)
-        return t2_join(ctx, &AT(a), &AT(b), &AT(d), x);
+        return t2_join(ctx, &AT(a), &AT(b), &AT(d), x, behind);
     pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
     pair[1] = x & T2_X_NUMBER_B ? js_int32(b) : x & T2_X_OWNS_B ? AT(b) : js_dup(AT(b));
-    if (t2_operator(ctx, pair + 2, opcode))
+    if (t2_operator(ctx, pair + 2, opcode, behind))
         return -1;
     AT(d) = pair[0];
     return 0;
@@ -397,7 +412,7 @@ static no_inline int t2_and_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, 
     sf->cur_pc = (uint8_t *)pc;
     pair[0] = x & T2_X_OWNS_A ? AT(a) : js_dup(AT(a));
     pair[1] = js_int32(b);
-    if (t2_operator(ctx, pair + 2, OP_and))
+    if (t2_operator(ctx, pair + 2, OP_and, NULL))
         return -1;
     return JS_VALUE_GET_INT(pair[0]) != 0;
 }
