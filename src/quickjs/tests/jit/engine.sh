@@ -23,6 +23,7 @@ case $(uname -s) in
     system="-DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0601"
     ;;
 esac
+case $(uname -sm) in "Darwin arm64") system="$system -DJ2_HAS_WRITER" ;; esac
 
 mkdir -p "$out/engine"
 cp "$upstream"/*.[ch] "$out/engine/"
@@ -103,6 +104,15 @@ LOKMA_JIT=1 LOKMA_JIT_LOG="$out/translated" within "$out/shell.exe" -e 'let f = 
   echo "FAIL  no function was translated, everything below would be the same and say nothing"
   exit 1
 }
+case $(uname -s) in
+  Linux | Darwin)
+    LOKMA_JIT=1 LOKMA_INLINE=2 LOKMA_JIT2=2 LOKMA_JIT2_LOG="$out/compiled" within "$out/shell.exe" -e 'const l = [1, 2, 3]; let s = 0; function f() { for (let i = 0; i < 3; i++) s += l[i]; } for (let i = 0; i < 99; i++) f();'
+    grep -a -q '^code' "$out/compiled" || {
+      echo "FAIL  the second compiler has compiled nothing, with it everything would be the same and say nothing"
+      exit 1
+    }
+    ;;
+esac
 echo "ok    functions are translated: $(wc -l < "$out/translated" | tr -d ' ')"
 suite own -c tests.conf
 random 0 0
