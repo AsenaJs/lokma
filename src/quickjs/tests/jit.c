@@ -97,6 +97,16 @@ static const char random_called_once[] = {
     , 0
 };
 
+static const char walked[] = {
+#embed "jit/walked.js"
+    , 0
+};
+
+static const char random_walks[] = {
+#embed "jit/walks.js"
+    , 0
+};
+
 static const char loops_and_closures[] = {
 #embed "jit/loops.js"
     , 0
@@ -141,6 +151,13 @@ static void show_error(JSContext *realm)
     JS_FreeValue(realm, error);
 }
 
+/// `collectAtNextBirth()`: whatever is born next starts a collection of everything.
+static JSValue collects_at_next_birth(JSContext *realm, JSValueConst receiver, int argc, JSValueConst *argv)
+{
+    JS_SetGCThreshold(rt, 0);
+    return JS_UNDEFINED;
+}
+
 /// What a script prints, in a realm of its own, or NULL. `first` and `count` are its arguments.
 static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
 {
@@ -155,6 +172,9 @@ static char *seen_by(uint32_t calls, const char *script, const char *name, int k
              first, count);
     JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
     JS_FreeValue(realm, JS_Eval(realm, away, strlen(away), "elsewhere/away.js", JS_EVAL_TYPE_GLOBAL));
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(realm, global, "collectAtNextBirth", JS_NewCFunction(realm, collects_at_next_birth, "collectAtNextBirth", 0));
+    JS_FreeValue(realm, global);
     JSValue ran = JS_Eval(realm, script, strlen(script), name, kind);
     jobs();
     if (JS_IsException(ran)) {
@@ -2256,7 +2276,70 @@ static void a_captured_text_grows(void)
     js("for (const name of ['append', 'read', 'wanted', 'piece']) delete globalThis[name]; undefined");
 }
 
+/// With the interpreter, with the first JIT and with the second compiler, which makes no list of the names.
+static void every_walk_finds_its_names(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+#endif
+    for (int setting = 0; setting < 1 + J2_IS_BUILT; setting++) {
+#if J2_IS_BUILT
+        j2_is_on = setting;
+        second_after(setting ? 2 : T2_RUNS_BEFORE);
+#endif
+        says_with_each_setting(walked, "walked.js", "every walk finds its names");
+        same_with_each_setting(random_walks, "walks.js", 1 + setting * PROGRAMS, PROGRAMS);
+    }
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    translate_after(1);
+}
+
+/// Without memory for its object a walk throws and leaves nothing behind, or it finds every name. A collection in front of each try takes the objects that wait for the next walk.
+static void a_walk_finds_no_memory(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_runs_before = 2;
+    j2_is_on = true;
+    second_after(2);
+#endif
+    js("globalThis.steps = [0]; globalThis.walks = (o, steps) => { let n = 0; for (const k in o) for (const m in o) { n += o[k] * o[m]; steps[0]++; } return n; }; globalThis.walked = { a: 1, b: 2, c: 3 }; for (let i = 0; i < 40; i++) walks(walked, steps); undefined");
+    JSValueConst walks = lk_decode(js("walks")), args[] = { lk_decode(js("walked")), lk_decode(js("steps")) };
+    int refused = 0, done = 0;
+    for (int room = 0; room < 1500; room += 8) {
+        JS_RunGC(rt);
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        JSValue value = JS_Call(ctx, walks, JS_UNDEFINED, 2, args);
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(value)) {
+            refused++;
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else {
+            done++;
+            CHECK(JS_VALUE_GET_TAG(value) == JS_TAG_INT && JS_VALUE_GET_INT(value) == 36);
+        }
+        CHECK(!JS_HasException(ctx));
+    }
+    CHECK(refused > 0 && done > 0);
+    CHECK(holds("walks(walked, steps) === 36"));
+#if J2_IS_BUILT
+    j2_is_on = was_on;
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+    js("for (const name of ['steps', 'walks', 'walked']) delete globalThis[name]; undefined");
+}
+
 RUN_TESTS(
+    { "every walk finds its names", every_walk_finds_its_names },
+    { "a walk finds no memory", a_walk_finds_no_memory },
     { "a captured text grows", a_captured_text_grows },
     { "nothing is wrong with texts that grow", nothing_is_wrong_with_texts_that_grow },
     { "a text grows or stays", a_text_grows_or_stays },
