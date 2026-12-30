@@ -20,6 +20,7 @@
  * | `task:12`, `timer:3`, `poll:5` | code that stays makes a task, a timer or a file poll with the tag (`src/lokma/marks`) |
  * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
  * | `build:computed` | the program loads a module by a name that it computes |
+ * | `build:files` | it can load a file from disk: by such a name, or by a path that it writes out |
  * | `build:texts` | the built-in modules of the runtime are texts |
  * | `locale:de`, `locale:*` | the program can ask for this language, or for any (`src/lokma/cut/languages.rs`) |
  * | `locale:any` | it asks for something that needs ICU |
@@ -61,8 +62,14 @@ export const SectionFlag = {
   Zeroed: 4,
   /** A function that it refers to and that is left out throws an error that can be caught. */
   Named: 8,
-  /** It releases a value, or says that a part is there. Where no such value or part can be, it has nothing to do. */
-  Release: 16,
+  /** One of `silentFunctions`: what stands in its place does nothing. */
+  Silent: 16,
+  /**
+   * It never reads the data that it refers to and that is left out: a question for a class that nothing makes, or the arm
+   * of a task that nothing makes. A program with any other code that refers to such data is not built (`check_data` in
+   * `src/lokma/cut/compact.rs`), because it would read zeros and take them for an answer.
+   */
+  ReadsNoLeftOutData: 32,
 } as const;
 
 export interface Condition {
@@ -145,6 +152,24 @@ const bindgenAccessors = [1, 2];
 const bringsWord: [pattern: RegExp, word: string][] = [
   [/^<bun_runtime::webview::chrome_socket::ChromeSocket>::connect$/, "n:WebSocket"],
 ];
+/**
+ * A piece of a built-in module that needs another module, which `conditions.txt` guards, brings that module along: it has
+ * the word `need:` and its name. So no piece depends on a word that something beside it happens to have.
+ *
+ * These are left out on purpose, each with the module that it does not bring. An entry needs a reason: nothing calls the
+ * module from there unless something else has brought it.
+ *
+ * - `codecDelivered` hands a result of native code to `internal:webstreams/codec`, and only a codec that this module has
+ *   made gets one. The piece itself is in every program with web streams, and the module would cost a small server almost
+ *   2 MB.
+ * - `createOnWarning` formats a warning with `internal:util/inspect` only if the channel `console.error` has a subscriber.
+ *   Only `node:diagnostics_channel` can give it one, and that module is a word of the line that guards the other. The piece
+ *   is in every program with a timer or `process.on`, and the module would cost each of them 1.5 MB.
+ */
+const broughtByOthers: { piece: [module: string, start: string]; needs: string }[] = [
+  { piece: ["internal:webstreams/entry", "codecDelivered"], needs: "internal:webstreams/codec" },
+  { piece: ["createOnWarning", "(function("], needs: "internal:util/inspect" },
+];
 /** Static accessors that look like a value: whoever prints the class reads them. */
 const readByPrinting = new Set(["supportedEntryTypes"]);
 
@@ -197,10 +222,56 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases =
-  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_\w+_use(_fast)?$|^lk_\w+_use$|::fix_dead_code_elimination$|^bun_jsc::node_compile_cache::persist_(pass|now|at_exit)$|^bun_jsc::bytecode_order_recorder::write_at_exit$|::(start_profilers|write_profiles)$|^JS_AddIntrinsicRegExp$/;
+/**
+ * The release of a value. None is left out, only what it calls: one without anything in it is released as in the whole
+ * runtime, and one that no program should have runs into a stub that says its part.
+ */
+export const isRelease = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop/;
 /** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
 const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
+/**
+ * Everything whose stub does nothing and says nothing. The first ones answer whether a part is there, and whoever asks says
+ * the sentence. A name that is not here ends the build, and so does one that no function has.
+ */
+export const silentFunctions = new Set([
+  "lk_bun_object_use",
+  "lk_collation_use",
+  "lk_crypto_use",
+  "lk_file_class_use",
+  "lk_node_vm_name_sources",
+  "lk_parser_use",
+  "lk_profiler_use",
+  "lk_stream_of_errors_use",
+  "lk_temporal_use",
+  "lokma_bundler_use",
+  "lokma_channel_use",
+  "lokma_clone_use",
+  "lokma_columns_use",
+  "lokma_command_line_use",
+  "lokma_compression_use",
+  "lokma_data_files_use",
+  "lokma_fetch_use",
+  "lokma_highway_use_fast",
+  "lokma_http2_use",
+  "lokma_icu_use",
+  "lokma_options_use",
+  "lokma_packers_use",
+  "lokma_preloads_use",
+  "lokma_react_compiler_use",
+  "lokma_simdutf_use_fast",
+  "lokma_source_maps_use",
+  "lokma_tls_use",
+  "lokma_transpiler_use",
+  "lokma_zones_use",
+  "lokma_tell_error",
+  "JS_AddIntrinsicRegExp",
+  "bun_jsc::bytecode_order_recorder::write_at_exit",
+  "bun_jsc::node_compile_cache::persist_now",
+  "bun_jsc::node_compile_cache::persist_pass",
+  "bun_runtime::cli::run_command::start_profilers",
+  "bun_runtime::napi::napi_body::fix_dead_code_elimination",
+  "<bun_jsc::virtual_machine::VirtualMachine>::write_profiles",
+]);
 /** One object for each kind of processor, which has all methods whether the program calls them or not. */
 const simdutf = {
   table: /^vtable for simdutf::\w+::\w*implementation\w*$/,
@@ -277,6 +348,8 @@ class RuleBuilder {
   readonly #builtins = new Map<string, BuiltinRule>();
   /** Functions of the built-in modules that take `process` or `Bun` as a parameter of that name. */
   readonly #takers = new Set<string>();
+  /** Those of `silentFunctions` that the runtime has. */
+  readonly #silent = new Set<string>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
   #nodeCount: number;
 
@@ -307,12 +380,8 @@ class RuleBuilder {
     const loads = this.#readAsked();
     for (let node = 0; node < graph.count; node++) {
       if (graph.isRoot[node]) this.#flags[node]! |= SectionFlag.Root;
-      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
-      if (this.#isCode(node) && this.#allNames[node]!.every(name => releases.test(name)))
-        this.#flags[node]! |= SectionFlag.Release;
-      const own = new Set(this.#allNames[node]);
-      if (own.size > 1 && [...own].some(name => saysThatPartIsThere.test(name)))
-        this.#fail(`one function has the names ${[...own].join(", ")}: the linker found the same code`);
+      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit;
+      if (this.#isCode(node)) this.#noteSilent(node);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
       for (const { mark } of this.#references[node]!) {
@@ -320,6 +389,8 @@ class RuleBuilder {
         if (prefix !== undefined) this.#learn(node, prefix + mark!.number);
       }
     }
+    const gone = [...silentFunctions].filter(name => !this.#silent.has(name));
+    if (gone.length > 0) this.#fail(`no function has the name ${gone.join(", ")} of \`silentFunctions\``);
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
     this.#checkClassesByNumber();
     this.#addQuestionsForClasses();
@@ -332,6 +403,16 @@ class RuleBuilder {
     this.#addMethodTables(simdutf);
     this.#addGuards();
     return this.#finish();
+  }
+
+  #noteSilent(node: number): void {
+    const names = [...new Set(this.#allNames[node])];
+    const silent = names.filter(name => silentFunctions.has(name) || saysThatPartIsThere.test(name));
+    if (silent.length === 0) return;
+    if (names.length > 1) this.#fail(`one function has the names ${names.join(", ")}: the linker found the same code`);
+    if (!silentFunctions.has(silent[0]!)) this.#fail(`${silent[0]} says that a part is there and is not in \`silentFunctions\``);
+    this.#silent.add(silent[0]!);
+    this.#flags[node]! |= SectionFlag.Silent;
   }
 
   get graph(): SectionGraph {
@@ -460,7 +541,7 @@ class RuleBuilder {
         if (kind === "class list" || isText) continue;
         this.#edge(text === undefined ? row.node : table, reference.target);
         if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
-          this.#names.set(reference.target, { name: row.name, prefix });
+          this.#names.set(reference.target, { name: kind === "native modules" ? withWay(row.name) : row.name, prefix });
       }
       if (kind === "members") {
         const isBuiltin = !row.fields.some(field => field.at === 16);
@@ -554,8 +635,7 @@ class RuleBuilder {
 
   /** `from` loads a built-in module or function by its name and takes `members` of what it exports. */
   #load(from: number, name: string, members: string[]): void {
-    const rule = this.#builtinByName.get(name);
-    if (rule === undefined) return;
+    const rule = this.#builtinByName.get(name) ?? this.#fail(`native code loads ${name}, and no built-in has that name`);
     this.#edge(from, rule.node);
     if (rule.builtin.kind === "module") for (const member of members) this.#learn(from, `x:${name}:${member}`);
   }
@@ -630,7 +710,13 @@ class RuleBuilder {
       };
       for (const { of, id } of uses.numbered) {
         this.#edge(node, this.#numbered(of, id));
-        if (of === "require") take(id);
+        if (of !== "require") continue;
+        take(id);
+        const needed = this.#builtins.get(`module ${id}`)?.builtin.name;
+        const isBrought = broughtByOthers.some(
+          ({ piece: [of, start], needs }) => of === builtin.name && text.startsWith(start) && needs === needed,
+        );
+        if (needed !== undefined && !isBrought) this.#learn(node, "need:" + needed);
       }
       for (const name of uses.own)
         for (const index of [...(declaring.get(name) ?? []), ...(setting.get(name) ?? [])]) {
@@ -709,6 +795,7 @@ class RuleBuilder {
     const globals = globalsIn(text, uses.words);
     for (const word of globals) this.#learn(node, "g:" + word);
     if (globals.has("*")) this.#learn(node, "n:*");
+    if (text.includes('process.binding("constants")')) this.#learn(node, "g:processBindingConstants");
     if (hasRegularExpression(text)) this.#learn(node, "g:RegExp");
     for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
       this.#learn(node, "n:" + name);
@@ -778,8 +865,10 @@ class RuleBuilder {
 
   #addQuestionsForClasses(): void {
     for (let node = 0; node < this.#graph.count; node++)
-      if (this.#isCode(node) && asksForClass.test(this.#label[node]!))
+      if (this.#isCode(node) && asksForClass.test(this.#label[node]!)) {
         this.#makeExplicit(node, ({ target }) => !this.#label[target]!.startsWith("bindgen_class_"));
+        this.#flags[node]! |= SectionFlag.ReadsNoLeftOutData;
+      }
   }
 
   #functionNamed(name: string): number {
@@ -820,6 +909,7 @@ class RuleBuilder {
       else tagsOf.set(target, new Set([...(before ?? []), ...tags]));
     }
     this.#makeExplicit(node, ({ target }) => tagsOf.get(target) === "always");
+    this.#flags[node]! |= SectionFlag.ReadsNoLeftOutData;
     for (const [target, tags] of tagsOf)
       if (tags !== "always")
         this.#when(
@@ -878,24 +968,32 @@ class RuleBuilder {
     const brings = new Set<string>();
     const add = (node: number, conditions: string[]) => {
       if (conditions.includes("always")) return;
-      const words = conditions.filter(condition => condition !== "never").flatMap(condition => condition.split(" "));
+      const isNever = (condition: string) => /^never(:|$)/.test(condition);
+      const never = conditions.find(condition => condition.startsWith("never:"));
+      const words = conditions
+        .filter(condition => !isNever(condition))
+        .flatMap(condition => condition.split(" "));
       const known = new Set(words.flatMap(word => [word, ...allOf(word)]));
       this.#guards.set(
         node,
         [...known].map(word => this.#word(word)),
       );
-      const word = words.find(word => !word.startsWith("build:")) ?? words[0];
+      const name = never && "no:" + never.slice("never:".length).replaceAll("-", " ");
+      const word = words.find(word => !word.startsWith("build:")) ?? words[0] ?? name;
       if (word !== undefined) this.#wordsToKeep.set(node, this.#word(word));
     };
-    for (const { node, builtin } of this.#builtins.values()) add(node, [conditionOf("mod:" + builtin.name)]);
+    for (const { node, builtin } of this.#builtins.values()) {
+      add(node, [conditionOf("mod:" + builtin.name)]);
+      this.#guards.get(node)?.push(this.#word("need:" + builtin.name));
+    }
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
       const object = this.#graph.object[node]!.replace(/^.*[/]obj[/]/, "");
-      const subjects = this.#allNames[node]!.map(name => {
-        const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
-        return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
-      });
-      add(node, subjects.map(conditionOf));
+      const names = this.#allNames[node]!;
+      const conditions = names.some(name => isRelease.test(name))
+        ? ["always"]
+        : names.map(name => conditionOf(`${name}\nobj:${object}`));
+      add(node, conditions);
       for (const [pattern, word] of bringsWord)
         if (this.#allNames[node]!.some(name => pattern.test(name))) {
           this.#learn(node, word);
@@ -935,6 +1033,7 @@ class RuleBuilder {
     const heard = new Set([
       ...this.#conditions.flatMap(condition => condition.words),
       ...[...this.#guards.values()].flat(),
+      ...this.#wordsToKeep.values(),
     ]);
     const words = [...this.#words.keys()];
     const kept = [...this.#words].filter(([, number]) => heard.has(number));
@@ -954,8 +1053,9 @@ class RuleBuilder {
         [...this.#names].map(([node, { name, prefix }]) => {
           const guard = this.#guards.get(node)?.map(number => words[number]!);
           const error = nameInError(name, prefix, guard);
-          const word = this.#wordsToKeep.get(node);
-          return [node, error.includes("\t") || word === undefined ? error : `${error}\t${words[word]}`];
+          const word = words[this.#wordsToKeep.get(node) ?? -1];
+          const isWhole = error.includes("\t") || word === undefined || word.startsWith("no:");
+          return [node, isWhole ? error : `${error}\t${word}`];
         }),
       ),
       builtins: [...this.#builtins.values()],
@@ -982,17 +1082,27 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
   ["BunInfo", /^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b/],
   ["Bundler", /^Bun__Bindgen__JSBundler__build$/],
   ["FetchHttp3", /^<bun_http::h3_client::client_context::ClientContext>::connect$/],
+  ["ServeHttp2", /^uws_h2_create_app$/],
   ["Http3", /^<bun_uws_sys::h3::Endpoint>::listen$/],
   ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
   ["WebAssembly", /^bun_runtime::(webcore::web_assembly::create|jsc_hooks::compile_web_assembly_module_source)\b/],
 ];
 
-/** What a value is released with that lies in one of these is released with it. */
-const containers =
-  /^((core::option::Option|alloc::boxed::Box|alloc::rcs::(rc::Rc|arc::Arc)|bun_ptr::[a-z_:]+[A-Za-z]+|alloc::vec::Vec)<)+/;
+/**
+ * A module that native code makes, and behind a tab what `--keep` takes for it: its name, as for every module. No `--keep`
+ * brings the test runner back.
+ */
+function withWay(module: string): string {
+  return module.startsWith("bun:test") ? module : `${module}\t${module}`;
+}
 
-/** `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. */
+/**
+ * `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. Not for a word
+ * such as `p:process.channel.handle`, which names no member: `words.rs` gives it to a program that holds all of `process`,
+ * and a built-in module that does, as `node:worker_threads`, would bring `node:net` to every Worker.
+ */
 function allOf(word: string): string[] {
+  if (/^p:\w+\.\w+\./.test(word)) return [];
   const path = /^(p:\w+\.|g:|i:|n:)/.exec(word)?.[1];
   return path === undefined ? [] : [path + "*"];
 }

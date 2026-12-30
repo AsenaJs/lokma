@@ -751,6 +751,9 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--sealed                         (EXPERIMENTAL) The program loads no code from disk and builds none from text, so parts it does not use are removed. Implies --trim and --bytecode"
         ),
         parse_param!(
+            "--no-cut                         With --sealed, which on Linux x64 writes a runtime of its own for each program: take the whole runtime and only trim it"
+        ),
+        parse_param!(
             "--trim-locales <STR>...          Keep only these locales, such as en,de-AT. Implies --trim"
         ),
         parse_param!(
@@ -1451,6 +1454,10 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
     }
 
     opts.drop = slice_to_owned(args.options(b"--drop"));
+    if !super::lokma_start::has_transpiler() {
+        opts.define = None;
+        opts.drop = Default::default();
+    }
     opts.feature_flags = slice_to_owned(args.options(b"--feature"));
 
     // Node added a `--loader` flag (that's kinda like `--register`). It's
@@ -1713,6 +1720,7 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
                 Global::exit(1);
             }
         }
+        super::lokma_start::refuse_installer(ctx.debug.global_cache);
 
         if let Some(script) = args.option(b"--print") {
             ctx.runtime_options.eval.script = script;

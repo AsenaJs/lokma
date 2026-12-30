@@ -381,6 +381,10 @@ Builds [a package to publish](/compiler/libraries#publish-a-package-with-its-typ
   name, so those are removed
 </ParamField>
 
+<ParamField path="--no-cut" type="boolean">
+  With <code>--sealed</code>: keep the runtime as <code>--trim</code> leaves it, for this build
+</ParamField>
+
 <ParamField path="--trim-locales" type="string">
   Keep only these locales, such as <code>en,de-AT</code>. Implies <code>--trim</code>
 </ParamField>
