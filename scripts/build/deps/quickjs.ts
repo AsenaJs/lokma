@@ -79,7 +79,7 @@ export const quickjs: Dependency = {
     ],
     includes: [".", cfg.codegenDir],
     headers: { "units.h": includesOfUnits(cfg) },
-    defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
+    defines: { ...definesOf(cfg), LOKMA_PLANS: true, P_IS_ON: 1, ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
     cflags: ["-funsigned-char", "-w", "-mno-implicit-float"],
     steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
