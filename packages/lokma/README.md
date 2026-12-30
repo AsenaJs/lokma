@@ -84,7 +84,7 @@ $ lokma server.ts
 
 The build leaves out what the program cannot reach. When it can get code that the build has not seen (`eval`, `new Function`, an `import()` of a computed name), more stays: 29 MB for the same program with one `new Function`. A program that names a language for `Intl`, or takes one from a variable, carries all languages, 9.5 MB more. `--no-trim` keeps everything.
 
-On macOS nothing is left out yet: a compiled program there is as large as the whole runtime, 63 MB.
+On macOS `console.log("hello")` has 25 MB, and 3.3 MB with `--sealed`.
 
 `--sealed` promises that no code arrives that the build has not seen. Then the parts for such code go too, also when a library in your program holds an `eval` that it never uses.
 
