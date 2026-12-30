@@ -69,12 +69,12 @@ pub(crate) struct Stub {
     called: Vec<usize>,
 }
 
-/// How many bytes the code of one stub has.
 /// How far behind its own place a distance of four bytes starts: an instruction of x86-64 counts from its end.
 fn distance_start(runtime: &impl Runtime) -> u64 {
     if runtime.is_arm64() { 0 } else { 4 }
 }
 
+/// How many bytes the code of one stub has.
 pub(crate) fn stub_bytes(is_arm64: bool) -> usize {
     if is_arm64 {
         arm64::STUB_BYTES

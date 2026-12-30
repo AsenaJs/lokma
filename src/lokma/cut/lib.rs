@@ -34,6 +34,7 @@ pub use error::Error;
 pub use features::mark_features;
 pub use keep::{asks_for_bundler, asks_for_test_runner, bytes_of_languages, loadable_modules, modules_in_doubt, served, words_to_keep};
 pub use languages::codes_of_tag;
+pub use macho::take_tables_out;
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};

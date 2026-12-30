@@ -676,7 +676,34 @@ fn keep_in_memory(runtime: &[u8]) -> bun_sys::Result<Box<[u8]>> {
     Ok(format!("/proc/self/fd/{}", fd.native()).into_bytes().into())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS has no such files. This one lies in the folder for temporary files until the build ends, on the same disk as most
+/// programs, so that the program begins as a clone of it.
+#[cfg(target_os = "macos")]
+fn keep_in_memory(runtime: &[u8]) -> bun_sys::Result<Box<[u8]>> {
+    let folder = bun_resolver::fs::RealFS::platform_temp_dir();
+    let name = format!("/lokma-runtime-{}\0", std::process::id());
+    let path = [folder, name.as_bytes()].concat();
+    let path = RUNTIME_ON_DISK.get_or_init(|| path.into());
+    let path = bun_core::ZStr::from_slice_with_nul(path);
+    let _ = bun_sys::unlink(path);
+    let flags = bun_sys::O::CREAT | bun_sys::O::EXCL | bun_sys::O::WRONLY | bun_sys::O::CLOEXEC;
+    let file = bun_sys::File::open(path, flags, 0o600)?;
+    Global::add_exit_callback(forget_runtime);
+    file.write_all(runtime)?;
+    Ok(path.as_bytes().into())
+}
+
+#[cfg(target_os = "macos")]
+static RUNTIME_ON_DISK: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+extern "C" fn forget_runtime() {
+    if let Some(path) = RUNTIME_ON_DISK.get() {
+        let _ = bun_sys::unlink(bun_core::ZStr::from_slice_with_nul(path));
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn keep_in_memory(_: &[u8]) -> bun_sys::Result<Box<[u8]>> {
     Err(bun_sys::Error::from_code(
         bun_sys::E::EOPNOTSUPP,

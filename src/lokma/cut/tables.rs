@@ -1,23 +1,31 @@
 //! What the linker knew about the runtime: its sections, and the references between them.
 
 use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, u32_at, u64_at};
-use crate::{Error, Rules};
+use crate::{Error, Rules, macho};
+use core::ops::Range;
 
 const MAGIC: &[u8] = b"LOKMACUT";
 const VERSION: u32 = 5;
 const TRAILER_BYTES: usize = 32;
 const STREAMS: usize = 10;
 
-/// How many bytes at the end of an executable are tables: nothing if it has none. No header of the executable names them,
-/// and a program that is packed into it does not need them.
+/// How many bytes of an executable are tables: nothing if it has none. No header of the executable names them, and a
+/// program that is packed into it does not need them.
 pub fn length_of_tables(executable: &[u8]) -> usize {
+    place_of_tables(executable).len()
+}
+
+/// Where an executable has its tables: at its end, or in front of the signature of a Mach-O executable, behind which nothing
+/// may stand.
+pub(crate) fn place_of_tables(executable: &[u8]) -> Range<usize> {
+    let end = macho::start_of_signature(executable).unwrap_or(executable.len());
     let length = || {
-        let start = executable.len().checked_sub(TRAILER_BYTES)?;
-        let trailer = &executable[start..];
+        let start = end.checked_sub(TRAILER_BYTES)?;
+        let trailer = &executable[start..end];
         let packed = usize::try_from(u64_at(trailer, 8).ok()?).ok()?;
         (trailer.ends_with(MAGIC) && packed <= start).then(|| packed + TRAILER_BYTES)
     };
-    length().unwrap_or(0)
+    end - length().unwrap_or(0)..end
 }
 
 /// How a place refers to its target. The numbers are those of `Kind` in `scripts/build/lokma/cut-tables.ts`.
@@ -129,12 +137,11 @@ pub struct Tables {
 impl Tables {
     /// Reads the tables that stand behind the end of `runtime`, and the rules for a cut that come with them.
     pub fn read(runtime: &[u8]) -> Result<(Self, Rules), Error> {
-        let length = length_of_tables(runtime);
-        if length == 0 {
+        let tables = &runtime[place_of_tables(runtime)];
+        if tables.is_empty() {
             return Err(Error::NoTables);
         }
-        let tables = &runtime[runtime.len() - length..];
-        let (packed, trailer) = tables.split_at(length - TRAILER_BYTES);
+        let (packed, trailer) = tables.split_at(tables.len() - TRAILER_BYTES);
         let version = u32_at(trailer, 16)?;
         if version != VERSION {
             return Err(Error::OtherVersion(version));
@@ -276,7 +283,7 @@ impl Tables {
     }
 
     /// The sections that begin in `addresses`.
-    pub(crate) fn range_in(&self, addresses: core::ops::Range<u64>) -> core::ops::Range<usize> {
+    pub(crate) fn range_in(&self, addresses: Range<u64>) -> Range<usize> {
         let first = |address| self.sections.partition_point(|section| section.address < address);
         first(addresses.start)..first(addresses.end)
     }

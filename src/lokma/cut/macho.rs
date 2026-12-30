@@ -15,6 +15,7 @@ use crate::compact::{Order, align_up, shuffle};
 use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, put, u16_at, u32_at, u64_at};
 use crate::exports::{Export, read_exports, write_exports};
 use crate::placement::{Choice, Placement, Runtime, stub_bytes};
+use crate::tables::place_of_tables;
 use crate::{Error, Tables};
 
 const MAGIC: [u8; 4] = [0xCF, 0xFA, 0xED, 0xFE];
@@ -29,6 +30,8 @@ const LINKEDIT: &[u8] = b"__LINKEDIT";
 const NO_PAGES: &[u8] = b"__PAGEZERO";
 const TEXT: &[u8] = b"__TEXT";
 const ADDED_ALIGNMENT: u64 = 16;
+const SIGNATURE_ALIGNMENT: usize = 16;
+const EMPTY_SIGNATURE_BYTES: usize = 16;
 /// The sections whose parts are placed one by one. `outputNameOf` in `scripts/build/lokma/cut-macho.ts` calls the same ones
 /// `.text` and `.rodata`.
 const PACKED: [&[u8]; 5] = [
@@ -112,6 +115,50 @@ pub(crate) struct MachO {
 
 pub(crate) fn is_mach_o(file: &[u8]) -> bool {
     file.starts_with(&MAGIC)
+}
+
+/// The place of the first command that is `wanted`, by its kind and its place, in a file that may be anything.
+fn find_command(file: &[u8], wanted: impl Fn(u32, usize) -> bool) -> Option<usize> {
+    if !is_mach_o(file) {
+        return None;
+    }
+    let mut at = HEADER_BYTES;
+    for _ in 0..u32_at(file, 16).ok()? {
+        if wanted(u32_at(file, at).ok()?, at) {
+            return Some(at);
+        }
+        at = at.checked_add(u32_at(file, at + 4).ok()?.max(8) as usize)?;
+    }
+    None
+}
+
+/// Where the signature of a Mach-O executable begins, which is the last thing in it.
+pub(crate) fn start_of_signature(file: &[u8]) -> Option<usize> {
+    let at = find_command(file, |kind, _| kind == command::SIGNATURE)?;
+    let start = u32_at(file, at + 8).ok()? as usize;
+    (start <= file.len()).then_some(start)
+}
+
+/// Moves the end of a Mach-O executable to where its tables begin, with an empty signature there for whoever signs it
+/// again. Gives the new length, behind which nothing is needed any more, or nothing if the file has no tables.
+pub fn take_tables_out(file: &mut [u8]) -> Option<usize> {
+    let tables = place_of_tables(file);
+    let signature = find_command(file, |kind, _| kind == command::SIGNATURE)?;
+    let linkedit = find_command(file, |kind, at| {
+        kind == command::SEGMENT && name_at(file, at + 8) == Ok(LINKEDIT)
+    })?;
+    let start = tables.start.next_multiple_of(SIGNATURE_ALIGNMENT);
+    let offset = u64_at(file, linkedit + 40).ok()?;
+    let size = ((start + EMPTY_SIGNATURE_BYTES) as u64).checked_sub(offset)?;
+    if tables.is_empty() || start + EMPTY_SIGNATURE_BYTES > tables.end {
+        return None;
+    }
+    put(file, signature + 8, u32::try_from(start).ok()?.to_le_bytes());
+    put(file, signature + 12, (EMPTY_SIGNATURE_BYTES as u32).to_le_bytes());
+    put(file, linkedit + 32, align_up(size, PAGE).to_le_bytes());
+    put(file, linkedit + 48, size.to_le_bytes());
+    file[start..start + EMPTY_SIGNATURE_BYTES].fill(0);
+    Some(start + EMPTY_SIGNATURE_BYTES)
 }
 
 fn name_at(data: &[u8], at: usize) -> Result<&[u8], Error> {
@@ -255,6 +302,10 @@ impl MachO {
 }
 
 impl Runtime for MachO {
+    fn is_arm64(&self) -> bool {
+        true
+    }
+
     fn data(&self) -> &[u8] {
         &self.data
     }
@@ -707,9 +758,9 @@ impl<'c> Layout<'c> {
         let exports_bytes = tail.len() - exports_at;
         tail.resize(tail.len().next_multiple_of(8), 0);
         let symbols = self.new_symbols(image, tables, &mut tail)?;
-        tail.resize(tail.len().next_multiple_of(16), 0);
+        tail.resize(tail.len().next_multiple_of(SIGNATURE_ALIGNMENT), 0);
         let signature_at = tail.len();
-        tail.resize(signature_at + 16, 0);
+        tail.resize(signature_at + EMPTY_SIGNATURE_BYTES, 0);
 
         let mut commands = Vec::new();
         let mut count = 0_u32;
