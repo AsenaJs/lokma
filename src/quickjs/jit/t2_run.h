@@ -54,14 +54,14 @@ static void t2_run_from(JSFunctionBytecode *b, T2Code *code, const char *start)
     b->t2 = code;
 }
 
-/// The counter of interrupts gets back what is left of it, but nobody takes back a stop that somebody wants. The realm of the run may have gone since.
+/// The counter of interrupts gets back what is left of it, but nobody takes back a stop that somebody wants, or steps that were counted. The realm of the run may have gone since.
 static void t2_end_watched_run(JSRuntime *rt)
 {
     T2Watch *w = rt->t2_watch;
     struct list_head *el;
     list_for_each(el, &rt->context_list) {
         JSContext *ctx = list_entry(el, JSContext, link);
-        if (ctx == w->ctx && !js_is_stop_wanted(ctx))
+        if (ctx == w->ctx && ctx->interrupt_counter > JS_INTERRUPT_STEPS)
             ctx->interrupt_counter = w->counter;
     }
     w->ctx = NULL;
@@ -75,13 +75,13 @@ static void t2_leave_watched_run(JSContext *ctx)
 }
 
 /// Whether a watched run is under way. Counts for it what a call or a turn takes from the counter of interrupts, and ends it when it is over, when it
-/// takes too long, or when somebody wants a stop.
+/// takes too long, when somebody wants a stop, or when enough steps were counted (js_count_steps).
 static no_inline bool t2_is_watched(JSContext *ctx)
 {
     T2Watch *w = ctx->rt->t2_watch;
     if (!w || w->ctx != ctx)
         return false;
-    if (!js_is_stop_wanted(ctx) && (uintptr_t)__builtin_frame_address(0) <= w->begin && --w->counter > 1 && --w->left > 0)
+    if (ctx->interrupt_counter > JS_INTERRUPT_STEPS && (uintptr_t)__builtin_frame_address(0) <= w->begin && --w->counter > 1 && --w->left > 0)
         return true;
     t2_end_watched_run(ctx->rt);
     return false;
@@ -324,6 +324,12 @@ static no_inline int t2_join_long(JSContext *ctx, JSValue *a, JSValue *b, JSValu
     JSValue left = *a, right = *b, made;
     JSString *p = JS_VALUE_GET_STRING(left), *q = JS_VALUE_GET_STRING(right);
     bool owns_left = x & T2_X_OWNS_A, owns_right = x & T2_X_OWNS_B;
+    if (owns_left && !JS_IsUndefined(made = js_grow_captured(ctx, left, right))) {
+        if (owns_right)
+            JS_FreeValueRT(ctx->rt, right);
+        *d = made;
+        return 0;
+    }
     if (q->len > JS_STRING_ROPE_SHORT_LEN || p->len > JS_STRING_ROPE_SHORT2_LEN || p->is_wide_char || q->is_wide_char || (owns_left && JS_REF_COUNT(p) == 1)) {
         left = owns_left ? left : js_dup(left);
         right = owns_right ? right : js_dup(right);
@@ -499,8 +505,8 @@ static inline void *t2_key(void *name, int kind)
     return (char *)name + kind;
 }
 
-/// Whether the address of a key is that of a name, which the table may know. A text has to be one itself: `Symbol(text)` makes the block of
-/// the text the symbol, and `description` gives it back as a text. The kind of a block does not change as long as it is a name.
+/// Whether the address of a key is that of a name, which the table may know. A text has to be one itself: `Symbol.for(text)` makes the block
+/// of the text the symbol, and `Symbol.keyFor()` gives it back as a text. The kind of a block does not change as long as it is a name.
 static inline bool t2_can_be_name(JSValueConst key)
 {
     return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && T2_IS_NAME(JS_VALUE_GET_PTR(key)));
@@ -1230,8 +1236,8 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
     return JS_GetGlobalVar(ctx, ic->atom, throws);
 }
 
-/// Whether a key is a name of the engine. A text has to be one itself: `Symbol(text)` makes the block of the text the symbol, and
-/// `description` gives it back as a text. So the address alone does not tell a text from a symbol.
+/// Whether a key is a name of the engine. A text has to be one itself: `Symbol.for(text)` makes the block of the text the symbol,
+/// and `Symbol.keyFor()` gives it back as a text. So the address alone does not tell a text from a symbol.
 static inline bool t2_is_plain_name(JSValueConst key)
 {
     return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);

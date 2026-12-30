@@ -81,6 +81,20 @@ static void holds_and_releases_references(void)
     CHECK(program("(addon.deleteRef(weak), addon.deleteRef(kept), true)"));
 }
 
+/// Also to one that is a key of a weak map of the program, whose value holds it.
+static void refers_weakly_to_symbols(void)
+{
+    CHECK(program("(globalThis.kept = Symbol('kept'), globalThis.symbol = addon.makeRef(kept, 0)) >= 0"));
+    CHECK(program("(globalThis.map = new WeakMap(), map.set(kept, { kept, x: 7 }), globalThis.second = addon.makeRef(kept, 0)) >= 0"));
+    collect_and_finalize();
+    CHECK(program("addon.refValue(symbol) === kept && addon.refValue(second) === kept && map.get(kept).x === 7"));
+    CHECK(program("(addon.deleteRef(symbol), map.delete(kept), map.set(kept, { kept }), addon.refValue(second) === kept)"));
+    CHECK(program("delete globalThis.kept"));
+    collect_and_finalize();
+    CHECK(program("addon.refValue(second) === 'gone'"));
+    CHECK(program("(addon.deleteRef(second), delete globalThis.map)"));
+}
+
 static void knows_its_externals(void)
 {
     LkValue external = js("addon.newExternal(5)");
@@ -543,6 +557,7 @@ RUN_TESTS(
     { "answers as the stock bun", answers_as_the_stock_bun },
     { "finalizes what is gone", finalizes_what_is_gone },
     { "holds and releases references", holds_and_releases_references },
+    { "refers weakly to symbols", refers_weakly_to_symbols },
     { "knows its externals", knows_its_externals },
     { "a native function that lets go of a string gets its finalizer", a_native_function_that_lets_go_of_a_string_gets_its_finalizer },
     { "runs a module that registers itself", runs_a_module_that_registers_itself },
