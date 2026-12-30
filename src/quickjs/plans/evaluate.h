@@ -575,12 +575,9 @@ static P_SMALL PTicket ev_call(PDesk *d, PTicket function, PTicket this_value, P
         case PO_iterator_close: sp -= 3; break;
         case PO_catch: *sp++ = EV_CATCH; break;
         case PO_nip_catch:
-            held = *--sp;
-            while (*--sp != EV_CATCH)
-                if (sp == f->places + first)
-                    door_refuse(d, P_WHY("a place to catch at is missing"));
-            *sp++ = held;
-            break;
+            if (sp[-2] != EV_CATCH)
+                door_refuse(d, P_WHY("something lies on a place to catch at"));
+            EV_TWO(sp[-1]);
         case PO_object: *sp++ = ev_make(d, P_PLAIN); break;
         case PO_object_from: {
             PTicket made = ev_make(d, P_PLAIN);

@@ -1104,8 +1104,9 @@ const bare = {
         class K { constructor() { this.k = 1; } }
         class S extends K { constructor(x) { if (x > 1) super(); if (x) super(); } }
         class T extends K { constructor(x) { super(); return x; } }
-        const method = { m() { return 1; } }.m, arrow = () => 1, make = (c, x) => [new c(x)], call = c => [c()];
-        return [always(make, K), always(make, arrow), always(make, method), always(make, Math.max), always(make, S, 0), always(make, S, 1), always(make, S, 2), always(make, T, 5), always(make, T, undefined), always(make, T, [7]), always(call, K), always(call, arrow), always(call, undefined)];
+        class Empty { constructor() {} }
+        const method = { m() { return 1; } }.m, arrow = () => 1, dressed = Object.assign(() => 1, { prototype: { p: 1 } }), make = (c, x) => [new c(x)], call = c => [c()];
+        return [always(make, K), always(make, arrow), always(make, dressed), always(make, Empty), always(call, Empty), always(make, method), always(make, Math.max), always(make, S, 0), always(make, S, 1), always(make, S, 2), always(make, T, 5), always(make, T, undefined), always(make, T, [7]), always(call, K), always(call, arrow), always(call, undefined)];
     },
     throws_private() {
         class P { #a = 1; #m() { return [this.#a]; } static read(o) { return [o.#a]; } static write(o) { o.#a = 2; return [1]; } static call(o) { return o.#m(); } static twice(o) { return new (class extends (class { constructor() { return o; } }) { #z = 1; z() { return [this.#z]; } })(); } }
