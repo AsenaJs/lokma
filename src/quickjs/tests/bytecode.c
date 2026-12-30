@@ -99,6 +99,16 @@ static void a_builtin_defines_properties_by_the_own_keys_of_its_literal(void)
     js("delete globalThis.call");
 }
 
+static void the_strings_of_a_tag_stay_frozen(void)
+{
+    static const int modes[] = { 0, JS_WRITE_OBJ_STRIP_SOURCE, JS_WRITE_OBJ_STRIP_DEBUG };
+    for (int i = 0; i < 3; i++) {
+        CHECK(through_bytecode("globalThis.told = (strings => strings)`a${1}\\u{zz}`; undefined", modes[i], 0) == LK_UNDEFINED);
+        CHECK(holds("Object.isFrozen(told) && Object.isFrozen(told.raw) && told.length === 2 && told[1] === undefined && told.raw[1] === '\\\\u{zz}'"));
+    }
+    js("delete globalThis.told");
+}
+
 static void a_native_function_still_looks_native(void)
 {
     CHECK(holds("String(Array.fromAsync) === 'function fromAsync() { [native code] }'"));
@@ -129,6 +139,7 @@ static void a_property_without_a_name_is_refused(void)
 RUN_TESTS({ "a stripped class does not look native", a_stripped_class_does_not_look_native },
     { "source that is there is printed", source_that_is_there_is_printed },
     { "a builtin looks native in every mode", a_builtin_looks_native_in_every_mode },
+    { "the strings of a tag stay frozen", the_strings_of_a_tag_stay_frozen },
     { "a native function still looks native", a_native_function_still_looks_native },
     { "a builtin defines properties by the own keys of its literal", a_builtin_defines_properties_by_the_own_keys_of_its_literal },
     { "a property without a name is refused", a_property_without_a_name_is_refused })
