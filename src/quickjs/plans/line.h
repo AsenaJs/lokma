@@ -78,7 +78,7 @@ typedef struct PPlan {
     /// How often the surroundings have sent it back there.
     uint8_t sent_back;
     /// The slots of some lines own what is in them.
-    bool owns;
+    bool owns, bears;
     bool is_playing;
     /// The surroundings have changed since it last gave an answer. Whoever takes the next one has to doubt it.
     bool has_moved;
@@ -246,7 +246,6 @@ static inline __attribute__((always_inline)) uint8_t p_ask(JSContext *ctx, PHeld
         return JS_VALUE_GET_TAG(v) == JS_TAG_STRING && (JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(held.values[line->b]) || !js_string_compare(JS_VALUE_GET_STRING(v), JS_VALUE_GET_STRING(held.values[line->b])));
     case P_CODE: return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode == JS_VALUE_GET_PTR(held.values[line->b]);
     case P_GETTER: return p->prop[line->b].u.getset.getter == (line->to == P_NOTHING ? NULL : JS_VALUE_GET_OBJ(held.values[line->to]));
-    case P_WALKS: return ctx->std_array_iterator;
     case P_COMPARE: return (uint8_t)p_compare(ctx, line->to, v, s[line->b]);
     default: return 0xff;
     }
@@ -285,7 +284,7 @@ static inline __attribute__((always_inline)) bool p_fill(JSContext *ctx, PHeld h
 }
 
 /// The same code for any question, for those who ask seldom. The replay has a copy of it for each kind.
-static P_SMALL uint8_t p_ask_slowly(JSContext *ctx, PHeld held, const PLine *line, const JSValue *s) { return p_ask(ctx, held, line->op, line, s); }
+static P_SMALL uint8_t p_ask_slowly(JSContext *ctx, PHeld held, const PLine *line, const JSValue *s) { return line->op == P_WALKS ? ctx->std_array_iterator : p_ask(ctx, held, line->op, line, s); }
 
 /// Asks again for the layouts of the prototypes and of the constructors of the engine that the plan has met. As long as JSRuntime.surroundings stands still none of them
 /// has changed, so they are no lines of their own: these ones name the held object in `a`.
@@ -335,17 +334,25 @@ static no_inline void p_undo(JSContext *ctx, const PPlan *plan, const PLine *end
 }
 
 /// Goes through a plan. False if a line had another answer: then nothing has happened. The caller has asked for the room on the stack (p_stack_of).
-/// Nothing is collected from the first birth to the end: the slots have borrowed what they found, and nobody else may do anything meanwhile.
+/// Nothing is collected from the first birth to the end: the slots have borrowed what they found, and nobody else may do anything meanwhile. So a plan with births asks
+/// before its first line whether it is time to collect, else a program that makes everything in plans would never do it.
 static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst this_obj, JSValueConst *argv, JSValue *answer)
 {
     const PHeld held = { plan->held, plan->passports };
     const PLine *line = plan->lines;
     JSValue *s = alloca(p_stack_of(plan));
-    const size_t threshold = ctx->rt->malloc_gc_threshold;
+    size_t threshold;
     bool is_right = false;
 
-    if (unlikely(plan->surroundings != ctx->rt->surroundings) && !p_settle(ctx, plan))
+    plan->is_playing = true;
+    if (plan->bears)
+        js_trigger_gc(ctx->rt, 0);
+    threshold = ctx->rt->malloc_gc_threshold;
+
+    if (unlikely(plan->surroundings != ctx->rt->surroundings) && !p_settle(ctx, plan)) {
+        plan->is_playing = false;
         return false;
+    }
 #ifndef NDEBUG
     if (!p_settle(ctx, plan)) {
         fprintf(stderr, "plans: the layout of a prototype has changed and nobody has counted it\n");
@@ -356,7 +363,6 @@ static bool p_replay(JSContext *ctx, PPlan *plan, JSValue function, JSValueConst
     s[1] = unsafe_unconst(this_obj);
     for (int i = 0; i < plan->argc; i++)
         s[2 + i] = unsafe_unconst(argv[i]);
-    plan->is_playing = true;
     for (;; line++) {
         switch ((PLineOp)line->op) {
 #define P_ASKS(op) case op: if (unlikely(p_ask(ctx, held, op, line, s) != line->k)) goto ends; continue;
@@ -593,8 +599,10 @@ static P_SMALL PPlan *p_new_plan(JSRuntime *rt, int argc, int slot_count, const 
     plan->sources = (uint16_t *)(plan->settled + settled_count);
     if (source_count)
         memcpy((uint16_t *)plan->sources, sources, source_count * sizeof(uint16_t));
-    for (int i = 0; i < line_count; i++)
-        plan->owns |= lines[i].op == P_COMPUTE || lines[i].op == P_BEAR_OBJECT || lines[i].op == P_BEAR_LIST;
+    for (int i = 0; i < line_count; i++) {
+        plan->bears |= lines[i].op == P_BEAR_OBJECT || lines[i].op == P_BEAR_LIST;
+        plan->owns |= plan->bears || lines[i].op == P_COMPUTE;
+    }
     rt->plans->bytes += bytes;
     return plan;
 }

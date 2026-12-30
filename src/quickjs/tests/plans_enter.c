@@ -70,6 +70,16 @@ static void each_difference_is_one(void)
     }
 }
 
+/// Values that are no new objects are compared without memory, so that a lack of it is no difference.
+static void simple_values_need_no_memory(void)
+{
+    const size_t limit = rt->malloc_state.malloc_limit;
+    JSValue old = lk_decode(js("globalThis"));
+    rt->malloc_state.malloc_limit = 1;
+    CHECK(p_is_alike(ctx, js_int32(5), js_int32(5)) && !p_is_alike(ctx, js_int32(5), js_int32(6)) && p_is_alike(ctx, old, old) && !p_is_alike(ctx, old, JS_NULL));
+    rt->malloc_state.malloc_limit = limit;
+}
+
 /// A plan of one function is asked in place of another one that gives something else. What is new has to be alike in all that can be seen of it.
 static void what_is_born_is_compared_as_a_whole(void)
 {
@@ -209,6 +219,6 @@ static void a_coverage_sees_every_call(void)
     CHECK(holds("f(1) === 5"));
 }
 
-RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
+RUN_TESTS({ "a wrong plan is caught", a_wrong_plan_is_caught }, { "each difference is one", each_difference_is_one }, { "simple values need no memory", simple_values_need_no_memory }, { "what is born is compared as a whole", what_is_born_is_compared_as_a_whole }, { "other calls get the function", other_calls_get_the_function },
     { "moved surroundings mean probation", moved_surroundings_mean_probation }, { "a miss does not end the doubt", a_miss_does_not_end_the_doubt }, { "old plans are asked again", old_plans_are_asked_again }, { "a plan needs its room on the stack", a_plan_needs_its_room_on_the_stack },
     { "a coverage sees every call", a_coverage_sees_every_call })

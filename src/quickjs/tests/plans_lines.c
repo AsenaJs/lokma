@@ -261,6 +261,22 @@ static void a_birth_can_fail(void)
     JS_FreeValue(ctx, answer);
 }
 
+/// A program that makes everything in plans collects as well, before a plan has borrowed anything.
+static void births_let_others_collect(void)
+{
+    begin();
+    PPlan *made = plan_of_births();
+    JSValue argument = value_of("({ a: 'x', b: 0 })"), answer;
+    const uint32_t collections = rt->plans->collections;
+    const size_t threshold = rt->malloc_gc_threshold;
+    rt->malloc_gc_threshold = 1;
+    CHECK(p_replay(ctx, made, function, JS_UNDEFINED, vc(&argument), &answer));
+    CHECK(rt->plans->collections > collections);
+    CHECK(rt->malloc_gc_threshold > 1 && rt->malloc_gc_threshold != SIZE_MAX);
+    JS_FreeValue(ctx, answer);
+    rt->malloc_gc_threshold = threshold;
+}
+
 /// Whether lists are walked in the usual way is asked again when the surroundings have moved.
 static void how_lists_are_walked_is_settled(void)
 {
@@ -268,6 +284,7 @@ static void how_lists_are_walked_is_settled(void)
     const PLine lines[] = { { P_GIVE, 0, 2, 0, 0 } }, settled[] = { { P_WALKS, 1, 0, 0, 0 } };
     PPlan *made = plan(NULL, 0, NULL, 0, lines, 1, settled, 1);
     SAYS(made, "1", "1");
+    CHECK(p_ask_slowly(ctx, (PHeld){ NULL, NULL }, settled, NULL) == 1);
     ctx->std_array_iterator = false;
     rt->surroundings++;
     IS_SILENT(made, "1");
@@ -430,6 +447,6 @@ static void there_is_a_limit(void)
 }
 
 RUN_TESTS({ "a passport knows layout, class and flags", a_passport_knows_layout_class_and_flags }, { "a passport forgets nothing", a_passport_forgets_nothing }, { "each question knows its values", each_question_knows_its_values }, { "a list is its elements", a_list_is_its_elements },
-    { "what is computed is let go", what_is_computed_is_let_go }, { "what is born is new", what_is_born_is_new }, { "layouts of births count", layouts_of_births_count }, { "a birth can fail", a_birth_can_fail },
+    { "what is computed is let go", what_is_computed_is_let_go }, { "what is born is new", what_is_born_is_new }, { "layouts of births count", layouts_of_births_count }, { "a birth can fail", a_birth_can_fail }, { "births let others collect", births_let_others_collect },
     { "how lists are walked is settled", how_lists_are_walked_is_settled }, { "prototypes are settled", prototypes_are_settled }, { "who holds a plan", who_holds_a_plan },
     { "a ring through a plan is made", a_ring_through_a_plan_is_found }, { "a ring through a plan is found", the_ring_is_gone }, { "a plan is the last to hold its function", a_plan_is_the_last_to_hold_its_function }, { "texts count", texts_count }, { "there is a limit", there_is_a_limit })

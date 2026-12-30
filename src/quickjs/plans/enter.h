@@ -41,7 +41,7 @@ typedef struct PPairs {
     PPair of[P_MOST_PAPERS];
 } PPairs;
 
-/// Whether two values are the same. Two objects that are not one go into the list of pairs, where their contents are compared later.
+/// Whether two values are the same. `pairs` can be NULL if they are not two objects. Two objects that are not one go into the list of pairs, where their contents are compared later.
 static P_SMALL bool p_is_alike_here(JSContext *ctx, PPairs *pairs, JSValueConst a, JSValueConst b)
 {
     PKind kind = p_kind(a);
@@ -95,9 +95,11 @@ static P_SMALL bool p_is_alike_inside(JSContext *ctx, PPairs *pairs, const JSObj
 /// connected in the same way. That they are new is seen by their counts: whoever else holds one is not on the walk.
 static P_SMALL bool p_is_alike(JSContext *ctx, JSValueConst a, JSValueConst b)
 {
-    PPairs *pairs = js_malloc_rt(ctx->rt, sizeof(PPairs));
-    bool is_same = pairs != NULL;
+    if (JS_VALUE_GET_TAG(a) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(b) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b))
+        return p_is_alike_here(ctx, NULL, a, b);
 
+    PPairs *pairs = js_malloc_rt(ctx->rt, sizeof(PPairs));
+    bool is_same;
     if (!pairs)
         return false;
     pairs->count = 0;
