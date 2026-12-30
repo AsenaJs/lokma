@@ -1363,6 +1363,12 @@ static void mpb_mul1_base(mpb_t *r, limb_t radix_base, limb_t a)
 double js_atod(const char *str, const char **pnext, int radix, int flags,
                JSATODTempMem *tmp_mem)
 {
+    return js_atod_or_stop(str, pnext, radix, flags, tmp_mem, NULL, NULL);
+}
+
+double js_atod_or_stop(const char *str, const char **pnext, int radix, int flags,
+                       JSATODTempMem *tmp_mem, bool (*is_stopped)(void *opaque), void *opaque)
+{
     uint64_t *mptr = tmp_mem->mem;
     const char *p, *p_start;
     limb_t cur_limb, radix_base, extra_digits;
@@ -1465,6 +1471,8 @@ double js_atod(const char *str, const char **pnext, int radix, int flags,
             break;
         p++;
         pos++;
+        if (unlikely((pos & 0xffff) == 0) && is_stopped && is_stopped(opaque))
+            goto fail;
     }
     
     sig_pos = pos;
@@ -1486,6 +1494,8 @@ double js_atod(const char *str, const char **pnext, int radix, int flags,
             break;
         p++;
         pos++;
+        if (unlikely((pos & 0xffff) == 0) && is_stopped && is_stopped(opaque))
+            goto fail;
         if (digit_count < max_digits) {
             /* XXX: could be faster when radix_bits != 0 */
             cur_limb = cur_limb * radix + c;
@@ -1550,6 +1560,8 @@ double js_atod(const char *str, const char **pnext, int radix, int flags,
             c = to_digit(*p);
             if (c >= 10)
                 break;
+            if (unlikely(((p - str) & 0xffff) == 0) && is_stopped && is_stopped(opaque))
+                goto fail;
             if (!expn_overflow) {
                 if (unlikely(expn > ((INT32_MAX - 2 - 9) / 10))) {
                     expn_overflow = true;
