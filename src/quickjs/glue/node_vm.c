@@ -11,6 +11,7 @@ bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
 bool lk_vm_define_temporal(JSContext *ctx);
 bool JSC__VM__executionForbidden(JSRuntime *rt);
+bool lk_must_end(JSRuntime *rt);
 bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *ctx);
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx);
 void JSC__JSGlobalObject__addGc(JSContext *ctx);
@@ -1733,7 +1734,7 @@ static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
     rt->atomics_wake_at = run->enclosing_wake_at;
     if (!state->innermost)
         JS_SetInterruptHandler(rt, state->enclosing_handler, state->enclosing_handler_opaque);
-    if ((!run->is_late && !run->is_interrupted) || JSC__VM__executionForbidden(rt))
+    if ((!run->is_late && !run->is_interrupted) || JSC__VM__executionForbidden(rt) || lk_must_end(rt))
         return false;
     JSGlobalObject__clearTerminationException(ctx);
     if (JS_HasException(ctx))
