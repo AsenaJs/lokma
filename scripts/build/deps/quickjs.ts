@@ -51,9 +51,9 @@ export function jitIsOnBySwitch(cfg: Pick<Config, "darwin">): boolean {
   return cfg.darwin;
 }
 
-/** Where hot functions are compiled a second time, as a whole, unless `LOKMA_JIT2=0` forbids it (`src/quickjs/jit2`): on Linux. */
+/** Where hot functions are compiled a second time, as a whole, unless `LOKMA_JIT2=0` forbids it (`src/quickjs/jit2`): on Linux and macOS. */
 function hasSecondCompiler(cfg: Config): boolean {
-  return cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64);
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.darwin && cfg.arm64);
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {

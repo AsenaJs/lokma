@@ -194,7 +194,7 @@ Time to translate: 4 to 8 microseconds for a function, 9 ms for the whole AsenaJ
 
 ### 3.2 The switches
 
-Read once, when the program starts. The table holds with the second compiler ([README of the engine](../../src/quickjs/README.md), Linux x64 and arm64).
+Read once, when the program starts. The table holds with the second compiler ([README of the engine](../../src/quickjs/README.md), Linux x64 and arm64, macOS arm64).
 
 | Switch | What it does |
 |---|---|
