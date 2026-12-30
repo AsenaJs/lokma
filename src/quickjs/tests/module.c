@@ -2160,6 +2160,108 @@ static void reads_a_lazy_export_through_a_chain_of_modules(void)
     CHECK(holds("error === undefined && ns.later === 2 && log.join() === 'later'"));
 }
 
+static void reads_a_getter_of_the_program_outside_of_the_linking(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { log.push('mine'); return 3 } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; export { later }");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && ns.later === 3 && log.join() === 'mine'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void throws_what_a_getter_of_the_program_throws_at_every_import(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { log.push('mine'); throw new Error('theirs') } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; export { later }");
+    for (int i = 0; i < 2; i++) {
+        load("/app/main.js");
+        CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    }
+    CHECK(holds("log.join() === 'mine,mine'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void a_getter_can_require_who_imports_its_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later'); globalThis.tries = 0;"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() {"
+       "  if (!tries++) { try { require('/app/main.js') } catch (e) { log.push(e.name) } } return 3 } })");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; log.push(typeof later); export const got = 1");
+    load("/app/main.js");
+    CHECK(holds("tries === 1 && log.join() === 'ReferenceError'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void a_getter_can_load_another_importer_of_its_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later'); globalThis.tries = 0;"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() {"
+       "  const mine = ++tries; if (mine === 1) log.push(require('/app/helper.js').seen); return mine } })");
+    file("/app/helper.js", ESM, "import { later } from 'lazy'; export const seen = later");
+    file("/app/main.js", ESM, "import { later } from 'lazy'; log.push(later); export const got = 1");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && log.join() === '2,2'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void keeps_the_error_of_a_getter_over_a_missing_export(void)
+{
+    reset();
+    file("/app/first.js", ESM, "export const load = () => import('lazy')");
+    load("/app/first.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    require_from("/app/x.js");
+    js("globalThis.own = Object.getOwnPropertyDescriptor(require('lazy'), 'later');"
+       "Object.defineProperty(require('lazy'), 'later', { configurable: true, get() { throw new Error('theirs') } })");
+    file("/app/user.js", ESM, "import { later } from 'lazy'");
+    file("/app/empty.js", ESM, "export const a = 1");
+    file("/app/lacks.js", ESM, "import { nope } from './empty.js'");
+    file("/app/main.js", ESM, "import './user.js'; import './lacks.js'");
+    load("/app/main.js");
+    CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    file("/app/other.js", ESM, "import './lacks.js?2'; import './user.js?2'");
+    load("/app/other.js");
+    CHECK(holds("ns === undefined && error.message === 'theirs'"));
+    js("Object.defineProperty(require('lazy'), 'later', own); own = undefined");
+}
+
+static void fails_an_import_of_a_throwing_export_again(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import { bad } from 'lazy'; export { bad }");
+    for (int i = 0; i < 2; i++) {
+        load("/app/main.js");
+        CHECK(holds("ns === undefined && error.message === 'bad'"));
+    }
+}
+
 static void reads_lazy_exports_when_they_are_asked_for(void)
 {
     reset();
@@ -4229,6 +4331,12 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a bundle required while another module runs keeps its own name", a_bundle_required_while_another_module_runs_keeps_its_own_name },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads a lazy export through a chain of modules", reads_a_lazy_export_through_a_chain_of_modules },
+    { "reads a getter of the program outside of the linking", reads_a_getter_of_the_program_outside_of_the_linking },
+    { "a getter can require who imports its export", a_getter_can_require_who_imports_its_export },
+    { "fails an import of a throwing export again", fails_an_import_of_a_throwing_export_again },
+    { "a getter can load another importer of its export", a_getter_can_load_another_importer_of_its_export },
+    { "keeps the error of a getter over a missing export", keeps_the_error_of_a_getter_over_a_missing_export },
+    { "throws what a getter of the program throws at every import", throws_what_a_getter_of_the_program_throws_at_every_import },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "defines the scope of the REPL", defines_the_scope_of_the_repl },
