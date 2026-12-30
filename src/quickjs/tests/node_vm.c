@@ -583,6 +583,73 @@ static void a_run_takes_no_stop_that_is_not_its_own(void)
 #endif
 }
 
+static int told;
+
+/// As the host does for the listeners of an event: it goes on with the next one when the stop has ended one.
+static LkValue tell_all(JSContext *context, LkCallFrame *frame)
+{
+    LkValue none[1];
+    ErrorArguments arguments = { none, 0 };
+    for (int i = 0; i < frame->argc; i++) {
+        bool is_stopped = false;
+        told++;
+        JSC__JSObject__callOrReport(frame->argv[i], context, LK_UNDEFINED, &arguments, &is_stopped);
+        if (JS_HasException(context))
+            CHECK(!"the host has an exception left");
+    }
+    return LK_UNDEFINED;
+}
+
+/// The stop of a `timeout` ends the scripts of the run. A function of the host that takes it finishes its work, and nothing of the script runs behind it.
+static void a_host_finishes_its_work_behind_a_stop(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const struct { const char *code, *said; } runs[] = {
+        { "tell(hang, first, second); said.push('behind')", "first,second" },
+        { "tell(hang, first, hang, second); said.push('behind')", "first,second" },
+        { "tell(hang, long, second); said.push('behind')", "second" },
+        { "tell(() => { tell(hang, first); said.push('behind') }, second)", "first,second" },
+        { "tell(() => { try { hang() } finally { said.push('finally') } }, first)", "first" },
+        { "tell(hang, () => { try { throw 1 } catch { said.push('caught') } finally { said.push('finally') } })", "caught,finally" },
+        { "tell(hang, () => [2, 1].sort().map(String).forEach((x) => said.push(x)))", "1,2" },
+        { "tell(hang, () => { runInContext('said.push(3)', other) }, second)", "3,second" },
+        { "tell(hang, () => { try { runInContext('for (;;) {}', other, { timeout: 5 }) } catch (e) { said.push(e.code) } }, second)", "second" },
+        { "[1, 2, 3].forEach(() => tell(hang, first))", "first" },
+        { "own(hang, first); said.push('behind')", "first,own" },
+        { "own(() => own(hang), first); said.push('behind')", "own,first,own" },
+        { "for (;;) { tell(hang); said.push('behind') }", "" },
+        { "for (;;) try { tell(hang) } catch { said.push('caught') } finally { said.push('finally') }", "" },
+        { "tell(hang, () => { for (;;) { try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { for (let i = 0; i < 5000; i++); throw 1 } }) }) throw 2 } catch (e) { } } }, second)", "second" },
+        { "tell(hang, function deep() { deep() }, second)", "second" },
+        { "const f = () => tell(f, f); f(); for (;;);", "" },
+        { "const f = () => { try { tell(hang, f, f) } catch { said.push('caught') } }; f(); for (;;);", "" },
+        { "const f = () => { try { runInContext('for (;;) {}', other, { timeout: 1 }) } catch { } tell(f, f) }; f(); for (;;);", "" },
+        { "const f = () => { try { runInContext('const f = () => tell(f, f); f()', other, { timeout: 1 }) } catch { } tell(f, f) }; f(); for (;;);", "" },
+        { "const f = async () => { tell(f, f); await 1 }; f(); for (;;);", "" },
+        { "tell(hang, first, second); said.push('behind')", "first,second" },
+    };
+    static const char job[] = "const f = () => tell(f, f); Promise.resolve().then(f).then(f); Promise.resolve().then(() => { for (;;); }); f()";
+    give("tell", lk_own(ctx, lk_new_host_function(ctx, "tell", 0, tell_all, false)));
+    js("var said = [], c = createContext({ tell, said, runInContext, other: createContext({ said, tell }) });"
+       "runInContext('var hang = () => { for (;;); }, first = () => { for (let i = 0; i < 100; i++) isNaN(i); said.push(\"first\") }, second = () => said.push(\"second\"), long = () => { for (let i = 0; i < 20000; i++); said.push(\"long\") }', c)");
+    js("c.own = (...all) => { tell(...all); const own = 'own'; said.push(own) }");
+    JS_GetFunctionBytecode(lk_decode(js("c.own")))->is_builtin = true;
+    for (int i = 0; i < countof(runs); i++) {
+        give("code", lk_own(ctx, JS_NewString(ctx, runs[i].code)));
+        IS("said.length = 0; failure(() => runInContext('{' + code + '}', c, { timeout: 30 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+        IS("said.join()", runs[i].said);
+        IS("(() => { let n = 0; for (let i = 0; i < 30000; i++) n++; return n })()", "30000");
+        CHECK(!rt->asks_again && ctx->interrupt_counter > 0);
+    }
+    give("code", lk_own(ctx, JS_NewString(ctx, job)));
+    IS("failure(() => runInNewContext(code, { tell }, { timeout: 30, microtaskMode: 'afterEvaluate' })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    told = 0;
+    IS("failure(() => runInContext('const one = () => { for (;;); }, all = Array(300).fill(one); tell(...all)', c, { timeout: 30 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    CHECK(told == 300);
+    js("delete globalThis.tell; delete globalThis.code; delete globalThis.said");
+#endif
+}
+
 static void own_queue(void)
 {
     js("var c = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); Promise.resolve().then(() => c.order.push('outside'))");
@@ -1053,6 +1120,10 @@ static void module_imports_with_an_own_queue(void)
 /// A callback inside of a loop of the engine has no function object, only code. An error from it gets the place in front of its stack all the same.
 static void errors_out_of_loops(void)
 {
+#ifdef LOKMA_JIT
+    const uint32_t runs = t2_runs_before;
+    t2_runs_before = 1000;
+#endif
     js("globalThis.looping = (body, rounds) => { const c = createContext({ bad: -1, rounds });"
        "const error = failure(() => runInContext(`'use strict';\\nfunction each(list) {\\n  return ${body};\\n}\\nfor (let i = 0; i < rounds; i++) each([1, 2, 3]);\\nbad = 2;\\neach([1, 2, 3]);`, c, { filename: 'loop.js' }));"
        "globalThis.each = runInContext('each', c); return top(error, 5) }");
@@ -1068,6 +1139,9 @@ static void errors_out_of_loops(void)
         CHECK(each && each->second && t2_has_loop(each->second));
 #endif
     }
+#ifdef LOKMA_JIT
+    t2_runs_before = runs;
+#endif
     js("delete globalThis.looping; delete globalThis.each; few = many = undefined");
 }
 
@@ -1149,5 +1223,6 @@ RUN_TESTS({ "setup", setup }, { "eval is named without node:vm", eval_is_named_w
     { "errors without frames", errors_without_frames },
     { "errors out of loops", errors_out_of_loops },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage },
-    { "a stop while reading leaves no code", a_stop_while_reading_leaves_no_code })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "code from text imports from its script", code_from_text_imports_from_its_script }, { "module imports with an own queue", module_imports_with_an_own_queue },
+    { "a stop while reading leaves no code", a_stop_while_reading_leaves_no_code }, { "a host finishes its work behind a stop", a_host_finishes_its_work_behind_a_stop },
+    { "garbage", garbage })

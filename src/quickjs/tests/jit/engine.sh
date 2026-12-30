@@ -29,6 +29,7 @@ cp "$upstream"/*.[ch] "$out/engine/"
 cp -r "$upstream/gen" "$out/engine/gen"
 cp "$here"/../../engine/*.[ch] "$out/engine/"
 cp -r "$here/../../jit" "$out/jit"
+cp -r "$here/../../jit2" "$out/jit2"
 build() {
   name=$1
   shift
@@ -48,11 +49,11 @@ done
 
 status=0
 compare() {
-  if cmp -s "$out/$1.0" "$out/$1.1"; then
-    echo "ok    $1: $(tail -1 "$out/$1.1")"
+  if cmp -s "$out/$1.0" "$out/$1.${2:-1}"; then
+    echo "ok    $1${2:+, with the second compiler}: $(tail -1 "$out/$1.${2:-1}")"
   else
-    echo "FAIL  $1, without the JIT and with it:"
-    diff "$out/$1.0" "$out/$1.1" | head -20
+    echo "FAIL  $1, without the JIT and with it${2:+ and the second compiler}:"
+    diff "$out/$1.0" "$out/$1.${2:-1}" | head -20
     status=1
   fi
 }
@@ -60,8 +61,9 @@ compare() {
 suite() {
   name=$1
   shift
-  for jit in 0 1; do
-    (cd "$upstream" && LOKMA_JIT=$jit within "$out/test262.exe" "$@") > "$out/$name.log" 2> "$out/$name.end" || :
+  for jit in 0 1 2; do
+    [ "$jit" -lt 2 ] && second=0 || second=2
+    (cd "$upstream" && LOKMA_JIT=$((jit > 0)) LOKMA_INLINE=2 LOKMA_JIT2=$second within "$out/test262.exe" "$@") > "$out/$name.log" 2> "$out/$name.end" || :
     cat "$out/$name.log" "$out/$name.end" | grep -a '^test.*js:' | sort > "$out/$name.$jit" || :
     cat "$out/$name.log" "$out/$name.end" | grep -a -o 'Result: [0-9]*/[0-9]* errors' | tail -1 >> "$out/$name.$jit"
     grep -q '^Result' "$out/$name.$jit" || {
@@ -70,6 +72,7 @@ suite() {
     }
   done
   compare "$name"
+  compare "$name" 2
 }
 
 cat > "$out/before.js" << 'END'

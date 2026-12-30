@@ -132,7 +132,7 @@ pub(crate) mod fuzzilli_run_comparison;
 pub(crate) mod install_command;
 #[path = "repl_command.rs"]
 pub(crate) mod repl_command;
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 #[path = "run_compiled.rs"]
 pub(crate) mod run_compiled;
 pub(crate) mod startup_options;

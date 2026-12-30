@@ -36,6 +36,11 @@ static const char properties[] = {
     , 0
 };
 
+static const char unwound[] = {
+#embed "jit/unwound.js"
+    , 0
+};
+
 static const char names[] = {
 #embed "jit/names.js"
     , 0
@@ -48,6 +53,10 @@ static const char conditions[] = {
 
 static const char captured_lists[] = {
 #embed "jit/captured.js"
+    , 0
+};
+static const char bits[] = {
+#embed "jit/bits.js"
     , 0
 };
 static const char lent[] = {
@@ -117,7 +126,7 @@ static void show_error(JSContext *realm)
 static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
 {
     char before[256];
-    static const char after[] = "lines.join('\\n')";
+    static const char after[] = "lines.join('\\n')", away[] = "globalThis.away = (() => { 'use strict'; return n => parseInt('1' + n); })()";
     char *seen = NULL;
     translate_after(calls);
     JSContext *realm = JS_NewContext(rt);
@@ -126,6 +135,7 @@ static char *seen_by(uint32_t calls, const char *script, const char *name, int k
              "globalThis.console = { log: (...words) => { lines.push(words.join(' ')); } };",
              first, count);
     JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
+    JS_FreeValue(realm, JS_Eval(realm, away, strlen(away), "elsewhere/away.js", JS_EVAL_TYPE_GLOBAL));
     JSValue ran = JS_Eval(realm, script, strlen(script), name, kind);
     jobs();
     if (JS_IsException(ran)) {
@@ -226,6 +236,11 @@ static void no_condition_goes_wrong(void)
 static void what_is_lent_stays(void)
 {
     says_with_each_setting(lent, "lent.js", "nobody takes what is lent");
+}
+
+static void every_bit_is_right(void)
+{
+    says_with_each_setting(bits, "bits.js", "every bit is right");
 }
 
 static void every_element_is_right(void)
@@ -797,6 +812,27 @@ static void one_region_is_large(void)
 #endif
 }
 
+/// While modules are linked the async function of one is called like any other. Its frame belongs to no JSAsyncFunctionState, and a watched run must not write into one.
+static void a_module_is_linked_in_a_watched_run(void)
+{
+    const uint32_t runs = t2_runs_before, watched = t2_runs_watched;
+    translate_after(1);
+    t2_runs_before = 1;
+    t2_runs_watched = 1;
+    for (int i = 0; i < 4; i++) {
+        static const char text[] = "export let v = 1; export function f() { return v; } export default class { x = f(); } let s = 0; for (let i = 0; i < 9; i++) s += f() + new (class { y = f(); })().y; globalThis.linked = s; await null; s++;";
+        JSValue module = JS_Eval(ctx, text, sizeof(text) - 1, "linked", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        CHECK(!JS_IsException(module));
+        JSValue done = JS_EvalFunction(ctx, module);
+        for (JSContext *any; JS_ExecutePendingJob(rt, &any) > 0;) { }
+        CHECK(!JS_HasException(ctx) && JS_PromiseState(ctx, done) == JS_PROMISE_FULFILLED);
+        JS_FreeValue(ctx, done);
+        CHECK(holds("linked === 18 && delete globalThis.linked"));
+    }
+    t2_runs_before = runs;
+    t2_runs_watched = watched;
+}
+
 static bool is_translated(JSValueConst function) { return JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL; }
 
 /// A joined text that finds no room: an error as always, whatever the places hold is let go of once, and every text has as many holders as before.
@@ -1082,9 +1118,19 @@ static void second_after(uint32_t runs)
     t2_runs_waited = runs < 100 ? 4 : 512;
 }
 
+/// What is said here of listings, and when a function gets one, holds for the first JIT alone. The second compiler asks for each listing once more, with notes in it.
+static void second_compiler_is_on(bool is_on)
+{
+    static bool was_on;
+    if (!is_on)
+        was_on = j2_is_on;
+    j2_is_on = is_on && was_on;
+}
+
 /// What stands in place of a call belongs to another function, and everybody who asks is told so. The listing goes with its function.
 static void a_function_stands_in_place_of_its_call(void)
 {
+    second_compiler_is_on(false);
     second_after(3);
     translate_after(1);
     listings_made = 0;
@@ -1112,6 +1158,7 @@ static void a_function_stands_in_place_of_its_call(void)
     t2_makes_second = true;
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['sum', 'twice', 'text', 'plus', 'uses', 'gives', 'sloppy', 'closure', 'long', 'own', 'waits', 'many', 'never']) delete globalThis[name]; 0");
+    second_compiler_is_on(true);
 }
 
 static int seen_counters[3];
@@ -1265,6 +1312,7 @@ static void a_watched_run_gives_the_counter_back(void)
 /// Second listings come out of one purse. When it is empty nobody gets one, and when a function goes, the others are asked again.
 static void second_listings_have_one_purse(void)
 {
+    second_compiler_is_on(false);
     second_after(3);
     translate_after(1);
     JS_RunGC(rt);
@@ -1291,6 +1339,7 @@ static void second_listings_have_one_purse(void)
     CHECK(bytecode_of("long")->t2_own->is_taken && !bytecode_of("again")->second && bytecode_of("turns")->second && holds("again(1) === 201 && turns(1) === 1608"));
     second_after(T2_RUNS_BEFORE);
     js("for (const name of ['small', 'first', 'late', 'other', 'long', 'often', 'seldom', 'again', 'turns']) delete globalThis[name]; 0");
+    second_compiler_is_on(true);
 }
 
 /// Listings with loops take a quarter of the room at most, so that long callbacks leave some for the functions beside them.
@@ -1432,11 +1481,12 @@ static void note_operations(const T2Builder *t)
     };
     char *at = operations;
     *at = 0;
-    CHECK((t->words[0] == T2O_count) == !t->b->parts);
+    const bool counts = t->words[0] == T2O_count;
+    CHECK(counts == (!t->b->parts || (j2_is_on && t->b->func_kind == JS_FUNC_NORMAL)));
     listings_made += t->b->parts != NULL;
-    for (uint32_t i = t->b->parts ? 0 : T2_WORDS; i + T2_WORDS < t->word_count; i += T2_WORDS) {
+    for (uint32_t i = counts ? T2_WORDS : 0; i + T2_WORDS < t->word_count; i += T2_WORDS) {
         const uint64_t *word = t->words + i;
-        if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
+        if ((word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread) || word[0] == T2O_note || word[0] == T2O_note_call)
             continue;
         size_t room = operations + sizeof(operations) - at;
         int length = snprintf(at, room, "%s%s", at == operations ? "" : " ", names[word[0]]);
@@ -1489,8 +1539,33 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "o => { try { return o(); } catch { return o; } }", "catch dup call move return free catch return_dup helper raise" },
 };
 
-static void functions_become_these_operations(void)
+/// Whether two lists of operations are the same. Where a note stands behind an operation, its value does not go into its variable at once but with a `move`:
+/// these do not count if `but_for_moves`.
+static bool are_same_operations(const char *seen, const char *wanted, bool but_for_moves)
 {
+    while (*seen || *wanted) {
+        const size_t length = strcspn(seen, " ");
+        if (but_for_moves && length == 4 && !strncmp(seen, "move", 4)) {
+            seen += length + (seen[length] == ' ');
+            continue;
+        }
+        const size_t other = strcspn(wanted, " ");
+        if (but_for_moves && other == 4 && !strncmp(wanted, "move", 4)) {
+            wanted += other + (wanted[other] == ' ');
+            continue;
+        }
+        if (length != other || strncmp(seen, wanted, length))
+            return false;
+        seen += length + (seen[length] == ' ');
+        wanted += other + (wanted[other] == ' ');
+    }
+    return true;
+}
+
+static void functions_become(bool with_notes)
+{
+    const bool was_on = j2_is_on;
+    j2_is_on = with_notes;
     translate_after(NEVER);
     for (size_t i = 0; i < countof(becomes); i++) {
         JSValue function = JS_Eval(ctx, becomes[i].source, strlen(becomes[i].source), "becomes.js", JS_EVAL_TYPE_GLOBAL);
@@ -1502,13 +1577,267 @@ static void functions_become_these_operations(void)
         t2_enabled = true;
         t2_translate(ctx, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode);
         t2_enabled = false;
-        bool is_right = !strcmp(operations, becomes[i].operations);
+        bool is_right = are_same_operations(operations, becomes[i].operations, with_notes);
         CHECK(is_right);
         if (!is_right)
             printf("     %s\n     becomes %s\n     and not %s\n", becomes[i].source, operations, becomes[i].operations);
         JS_FreeValue(ctx, function);
     }
     translate_after(1);
+    j2_is_on = was_on;
+}
+
+/// Notes stand between the operations and change none of them, but for a `move`.
+static void functions_become_these_operations(void)
+{
+    functions_become(false);
+    functions_become(true);
+}
+
+/// What the second compiler reads: which kinds of value came by at a place, and which function a call has met most. Parameters are noted while the runs are counted.
+static void notes_say_what_came_by(void)
+{
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    t2_makes_second = false;
+    second_after(1 << 20);
+    translate_after(1);
+    js("globalThis.asked = 0; globalThis.same = v => (asked++, v); globalThis.other = v => (asked++, v); globalThis.noted = (v, f) => { asked++; return f(v); };"
+       "noted(true, same); noted(true, same); undefined");
+    const T2Code *code = bytecode_of("noted")->t2;
+    const bool has_notes = code && code->met_count == 1 && code->note_count >= 3;
+    CHECK(has_notes);
+    if (!has_notes)
+        goto done;
+#define KIND(tag) (1u << ((tag) & 31))
+    js("noted(true, same); undefined");
+    CHECK(code->notes[0] == KIND(JS_TAG_BOOL));
+    js("for (let i = 0; i < 9; i++) { noted(1, same); noted('text', same); noted(1.5, same); } undefined");
+    CHECK(code->notes[0] == (KIND(JS_TAG_BOOL) | KIND(JS_TAG_INT) | KIND(JS_TAG_STRING) | KIND(JS_TAG_FLOAT64)));
+    CHECK(code->notes[1] == KIND(JS_TAG_OBJECT));
+    CHECK(code->mets[0].what == bytecode_of("same") && code->mets[0].times >= 27);
+    js("for (let i = 0; i < 99; i++) noted(1, other); undefined");
+    CHECK(code->mets[0].what == bytecode_of("other"));
+    js("for (let i = 0; i < 999; i++) noted(1, Math.abs); undefined");
+    CHECK(code->mets[0].what == &t2_no_script);
+    js("for (let i = 0; i < 9999; i++) noted(1, same); undefined");
+    CHECK(code->mets[0].what == bytecode_of("same"));
+    JS_RunGC(rt);
+    CHECK(!code->mets[0].what && !code->mets[0].times && code->notes[1] == KIND(JS_TAG_OBJECT));
+#undef KIND
+done:
+    js("for (const name of ['asked', 'same', 'other', 'noted']) delete globalThis[name]; 0");
+    j2_is_on = was_on;
+    t2_makes_second = true;
+    second_after(T2_RUNS_BEFORE);
+}
+
+#if J2_IS_BUILT
+#include <malloc.h>
+static size_t bytes_now, most_bytes;
+static void *counted(void *block)
+{
+    bytes_now += malloc_usable_size(block);
+    if (bytes_now > most_bytes)
+        most_bytes = bytes_now;
+    return block;
+}
+static size_t counted_size(const void *block) { return malloc_usable_size((void *)block); }
+static void *counting_calloc(void *opaque, size_t count, size_t size) { return counted(calloc(count, size)); }
+static void *counting_malloc(void *opaque, size_t size) { return counted(malloc(size)); }
+static void counting_free(void *opaque, void *block)
+{
+    bytes_now -= malloc_usable_size(block);
+    free(block);
+}
+static void *counting_realloc(void *opaque, void *block, size_t size)
+{
+    const size_t had = malloc_usable_size(block);
+    void *made = realloc(block, size);
+    if (made || !size)
+        bytes_now -= had;
+    return counted(made);
+}
+
+/// Runs a function with so many variables, loops inside of each other and conditions in each of them, and says how many bytes there were at once. `result` gets what it gave.
+static size_t bytes_for(int vars, int loops, int conditions, bool in_the_second, double *result, bool *has_code, bool *is_given_up)
+{
+    static const JSMallocFunctions functions = { counting_calloc, counting_malloc, counting_free, counting_realloc, counted_size };
+    const bool was_on = j2_is_on;
+    char text[1024];
+    j2_is_on = in_the_second;
+    bytes_now = most_bytes = 0;
+    JSRuntime *own = JS_NewRuntime2(&functions, NULL);
+    JSContext *realm = JS_NewContext(own);
+    snprintf(text, sizeof(text), "(() => { const n = %d, at = i => 'v' + i %% n; let body = ''; for (let k = 0; k < %d; k++) body = `for (let q${k} = 0; q${k} < 2; q${k}++) { ${body} ${Array.from({ length: %d }, (_, i) =>"
+             "`if (${at(i)} > 1) ${at(i * 3 + k)} = ${[at(i * 7), 'x', '1.5'][i %% 3]};`).join(' ')} }`; return globalThis.f = new Function('x', `var ${Array.from({ length: n }, (_, i) => at(i))}; v1 = x; ${body} return +v1 + +v0;`); })()", vars, loops, conditions);
+    JSValue f = JS_Eval(realm, text, strlen(text), "large.js", JS_EVAL_TYPE_GLOBAL);
+    double sum = 0;
+    for (int i = 0; i < 12; i++) {
+        JSValue arg = js_int32(i), given = JS_Call(realm, f, JS_UNDEFINED, 1, (JSValueConst *)&arg);
+        double number = 0;
+        CHECK(!JS_IsException(given) && !JS_ToFloat64(realm, &number, given));
+        sum += isnan(number) ? 1 : number;
+        JS_FreeValue(realm, given);
+    }
+    const JSFunctionBytecode *b = JS_VALUE_GET_OBJ(f)->u.func.function_bytecode;
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    *has_code = code && code->j2;
+    *is_given_up = code && code->past && code->past->is_given_up;
+    *result = sum;
+    JS_FreeValue(realm, f);
+    JS_FreeContext(realm);
+    JS_FreeRuntime(own);
+    CHECK(bytes_now == 0);
+    j2_is_on = was_on;
+    return most_bytes;
+}
+#endif
+
+/// A full collection empties the places beside the code. The next guard fills its place again and goes on, also where the object is no value of the program but one that stands in the
+/// code: the list of a tagged template, which is always the same.
+static void a_constant_fills_its_place_again(void)
+{
+#if J2_IS_BUILT
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.asked = 0; globalThis.named = x => { asked++; return (list => list.raw)`a${x}b`; }; for (let i = 0; i < 60; i++) named(i); undefined");
+    const JSFunctionBytecode *b = bytecode_of("named");
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2);
+    for (int i = 0; i < 6; i++) {
+        JS_RunGC(rt);
+        const uint64_t before = rt->j2->exits;
+        CHECK(holds("named(1)[1] === 'b' && named(2).length === 2"));
+        CHECK(rt->j2->exits == before);
+    }
+    js("delete globalThis.named; delete globalThis.asked; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
+/// Each turn of a loop and each call takes one from the counter of interrupts. With an odd number of calls in a turn the counter is at its end at a call each time, and never at the end of a
+/// turn, where a loop gets its code. Inside of a loop that takes one as well it moves by a few steps only.
+static void a_loop_with_calls_gets_code_of_its_own(void)
+{
+#if J2_IS_BUILT
+    static const char *const bodies[] = {
+        "t = (t * 31 + 'ab'.charCodeAt(i & 1)) & 65535;",
+        "t = ('ab'.charCodeAt(i & 1) + 'ab'.charCodeAt(t & 1) + 'ab'.charCodeAt(i & 1)) & 65535;",
+        "for (let k = 0; k < 1000; k++) t = (t + 'ab'.charCodeAt(k & 1)) & 65535;",
+    };
+    static const int turns[] = { 200000, 100000, 200 };
+    const bool was_on = j2_is_on;
+    const uint32_t runs = j2_runs_before;
+    j2_is_on = true;
+    j2_runs_before = 1 << 30;
+    translate_after(1);
+    for (size_t i = 0; i < 2 * countof(bodies); i++) {
+        char source[512];
+        snprintf(source, sizeof(source), "globalThis.long = n => { let t = 1; for (let i = 0; i < n; i++) { %s } return t; }; long(2); undefined", bodies[i / 2]);
+        js(source);
+        snprintf(source, sizeof(source), "long(%d) >= 0", turns[i / 2]);
+        ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT - i % 2;
+        CHECK(holds(source));
+        const T2Code *code = bytecode_of("long")->t2;
+        CHECK(code && code->past && code->past->rounds);
+    }
+    js("delete globalThis.long; undefined");
+    j2_runs_before = runs;
+    j2_is_on = was_on;
+#endif
+}
+
+/// Generated programs have functions with thousands of variables and conditions. The second compiler refuses what would take more memory or time than one compile may, for good, and
+/// the first JIT goes on. A usual one is compiled.
+static void one_compile_has_a_limit(void)
+{
+#if J2_IS_BUILT
+    static const struct { int vars, loops, conditions; bool is_too_large; } sizes[] = { { 40, 2, 20, false }, { 300, 6, 100, true }, { 3700, 6, 100, true }, { 3700, 1, 60, true }, { 60, 3, 60, false } };
+    const uint32_t runs = j2_runs_before;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    for (size_t i = 0; i < countof(sizes); i++) {
+        double alone, both;
+        bool has_code, is_given_up;
+        const size_t before = bytes_for(sizes[i].vars, sizes[i].loops, sizes[i].conditions, false, &alone, &has_code, &is_given_up);
+        const size_t with = bytes_for(sizes[i].vars, sizes[i].loops, sizes[i].conditions, true, &both, &has_code, &is_given_up);
+        CHECK(alone == both);
+        CHECK(with < before + J2_MOST_MEMORY + (4 << 20));
+        CHECK(is_given_up == sizes[i].is_too_large && has_code == !sizes[i].is_too_large);
+        if (is_given_up != sizes[i].is_too_large || with >= before + J2_MOST_MEMORY + (4 << 20))
+            printf("     %d variables, %d loops, %d conditions: %zu KB more, code %d, given up %d\n", sizes[i].vars, sizes[i].loops, sizes[i].conditions, (with - before) >> 10, has_code, is_given_up);
+    }
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+#endif
+}
+
+/// A return lets go of every variable. Nothing survives it, so it must not look through all others for each of them. And who has borrowed a value from another variable
+/// must not get its count behind everybody else: a block would be lost with each call.
+static void a_return_looks_at_each_variable_once(void)
+{
+#if J2_IS_BUILT && defined(J2_ASKS)
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.many = new Function('x', `var ${Array.from({ length: 1000 }, (_, i) => 'v' + i)}; ${Array.from({ length: 120 }, (_, i) => `if (x === ${i + 100}) return ${i};`).join(' ')} return x;`);"
+       "globalThis.heir = o => { let a = null, b = { v: o }; a = b; if (o === 5) return a.v; return b.v; }; undefined");
+    const uint64_t before = j2_looks;
+    CHECK(holds("Array.from({ length: 12 }, (_, i) => many(i)).join() === '0,1,2,3,4,5,6,7,8,9,10,11' && many(219) === 119"));
+    const JSFunctionBytecode *b = bytecode_of("many");
+    const T2Code *code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2);
+    CHECK(j2_looks > before && j2_looks - before <= J2_MOST_WORK);
+    if (j2_looks - before > J2_MOST_WORK)
+        printf("     looked at %.1f million places\n", (double)(j2_looks - before) / 1e6);
+    int64_t blocks[2];
+    for (int k = 0; k < 2; k++) {
+        JSMemoryUsage usage;
+        js("for (let i = 0; i < 200; i++) heir(i); undefined");
+        JS_RunGC(rt);
+        JS_ComputeMemoryUsage(rt, &usage);
+        blocks[k] = usage.malloc_count;
+    }
+    b = bytecode_of("heir");
+    code = b->second ? b->second->t2 : b->t2;
+    CHECK(code && code->j2);
+    CHECK(blocks[1] < blocks[0] + 100);
+    js("delete globalThis.many; delete globalThis.heir; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
+/// While a function is left, an iterator gets its `return` called, and other pieces of a script can run too. What stood in place of a call is gone by then, with the function object
+/// that a stack or a CallSite would show. The interpreter says what is right.
+static void who_has_gone_is_not_found(void)
+{
+    static const uint32_t settings[] = { 1, 2, 7 };
+    char *right = seen_by(NEVER, unwound, "unwound.js", JS_EVAL_TYPE_MODULE, 0, 0);
+    CHECK(right && strstr(right, "destructuring") && !strstr(right, "changes at"));
+    second_after(2);
+    for (size_t i = 0; i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], unwound, "unwound.js", JS_EVAL_TYPE_MODULE, 0, 0);
+        CHECK(right && seen && !strcmp(seen, right));
+        if (right && seen && strcmp(seen, right))
+            printf("     right:\n%s\n     translated after %u calls:\n%s\n", right, settings[i], seen);
+        free(seen);
+    }
+    second_after(T2_RUNS_BEFORE);
+    translate_after(1);
+    free(right);
 }
 
 RUN_TESTS(
@@ -1528,6 +1857,10 @@ RUN_TESTS(
     { "an unborn variable belongs to its realm", an_unborn_variable_belongs_to_its_realm },
     { "nothing is wrong in place of a call", nothing_is_wrong_in_place_of_a_call },
     { "functions become these operations", functions_become_these_operations },
+    { "notes say what came by", notes_say_what_came_by },
+    { "one compile has a limit", one_compile_has_a_limit },
+    { "a return looks at each variable once", a_return_looks_at_each_variable_once },
+    { "a constant fills its place again", a_constant_fills_its_place_again },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
@@ -1547,6 +1880,8 @@ RUN_TESTS(
     { "no condition goes wrong", no_condition_goes_wrong },
     { "what is lent stays", what_is_lent_stays },
     { "every element is right", every_element_is_right },
+    { "every bit is right", every_bit_is_right },
+    { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },
@@ -1562,4 +1897,6 @@ RUN_TESTS(
     { "a new property may hide one of the prototype", a_new_property_may_hide_one_of_the_prototype },
     { "what hides a name is not remembered at any price", what_hides_a_name_is_not_remembered_at_any_price },
     { "the programs of every run", the_programs_of_every_run },
-    { "programs that no run had before", programs_that_no_run_had_before })
+    { "a module is linked in a watched run", a_module_is_linked_in_a_watched_run },
+    { "programs that no run had before", programs_that_no_run_had_before },
+    { "who has gone is not found", who_has_gone_is_not_found })

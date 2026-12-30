@@ -39,6 +39,7 @@
     X(offsetof(JSObject, u.array.u.values)) X(offsetof(JSObject, u.array.u1.size)) \
     X(offsetof(JSVarRef, pvalue)) \
     X(offsetof(JSObject, u.func.function_bytecode)) X(offsetof(JSObject, u.func.var_refs)) X(offsetof(JSObject, u.func.home_object)) X(JS_CLASS_BYTECODE_FUNCTION) \
+    X(offsetof(T2Met, what)) X(offsetof(T2Met, times)) \
     X(offsetof(JSContext, interrupt_counter)) \
     X(offsetof(JSContext, global_obj)) \
     X(offsetof(JSContext, global_var_obj)) \

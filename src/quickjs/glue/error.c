@@ -631,7 +631,7 @@ static uint8_t error_code_type(JSContext *ctx, const JSWalk *walk)
 static int error_implicit_column(const JSFunctionBytecode *code)
 {
     enum { FIRST_INSTRUCTIONS = 8 };
-    if (code->func_kind != JS_FUNC_NORMAL || code->pc2line_len)
+    if (code->func_kind != JS_FUNC_NORMAL || js_pc2line_len(code))
         return 0;
     uint32_t pc = 0;
     for (int i = 0; i < FIRST_INSTRUCTIONS && pc < code->byte_code_len; i++) {
@@ -665,7 +665,7 @@ static ErrorFrame error_frame_of(JSContext *ctx, const ErrorWalk *walk)
     frame.is_constructor = frame.code_type == ERROR_CODE_CONSTRUCTOR;
     int column = error_implicit_column(code);
     frame.is_implicit = column > 0;
-    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || code->pc2line_len));
+    frame.has_position = frame.is_implicit || (walk->at.pc && (code->line_num > 0 || js_pc2line_len(code)));
     if (frame.is_implicit)
         frame.pc = column;
     else if (frame.has_position)
@@ -2336,6 +2336,7 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx)
 {
+    ctx->rt->stopped_host = NULL;
     if (error_termination_is_pending(ctx->rt))
         return;
     error_runtime(ctx->rt)->has_termination_request = true;
@@ -2388,6 +2389,8 @@ static bool error_report(JSContext *ctx, LkValue cell)
         is_termination = is_termination || error_termination_is_pending(ctx->rt);
         error_drop_pending(ctx);
     }
+    if (is_termination && !state->must_end)
+        js_host_takes_stop(ctx->rt);
     return !is_termination && !state->has_termination_request;
 }
 
@@ -2405,10 +2408,16 @@ bool WebCore__reportException(JSContext *ctx, LkValue unthrown)
     return error_report(ctx, lk_own(ctx, cell));
 }
 
+/// A stop that a script has left behind belongs to it, and not to the one that the host calls next.
+static no_inline __attribute__((cold)) bool error_asks_behind_a_call(JSContext *ctx)
+{
+    return ctx->rt->asks_again && __js_poll_interrupts(ctx);
+}
+
 LkValue JSC__JSObject__callOrReport(LkValue function, JSContext *ctx, LkValue this_value, const ErrorArguments *arguments, bool *is_stopped)
 {
     LkValue result = lk_call(ctx, function, this_value, arguments->length, arguments->values);
-    if (result != LK_EMPTY)
+    if (result != LK_EMPTY && (likely(ctx->interrupt_counter > 0) || !error_asks_behind_a_call(ctx)))
         return result;
     LkValue cell = error_pending_cell(ctx);
     *is_stopped = !error_report(ctx, cell);

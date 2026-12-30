@@ -26,6 +26,7 @@ extern int T2_FAR_t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, co
 extern int T2_FAR_t2_increment_slow(JSContext *ctx, JSStackFrame *sf, JSValue *at, int step, const uint8_t *pc);
 extern void T2_FAR_t2_judge(JSStackFrame *sf);
 extern JSValue T2_FAR_t2_leave(JSStackFrame *sf, JSValue *sp, const uint8_t *pc);
+extern void T2_FAR_t2_note_other(T2Met *met, JSObject *p);
 extern int T2_FAR_t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc);
 extern void T2_FAR_t2_raise(JSContext *ctx, JSStackFrame *sf, JSValue v, const uint8_t *pc);
 extern const uint64_t *T2_FAR_t2_return_from_finally(JSStackFrame *sf, JSValueConst position);

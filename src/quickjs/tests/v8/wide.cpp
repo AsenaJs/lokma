@@ -395,6 +395,27 @@ void Scripts(const FunctionCallbackInfo<Value>& info) {
   if (script->Run(context).ToLocal(&result)) info.GetReturnValue().Set(result);
 }
 
+void Origin(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Local<Function> function = info[0].As<Function>();
+  ScriptOrigin origin = function->GetScriptOrigin();
+  Local<Value> results[] = {origin.ResourceName(), function->Call(context, Undefined(isolate), 0, nullptr).ToLocalChecked()};
+  info.GetReturnValue().Set(Array::New(isolate, results, 2));
+}
+
+/// Objects that `new` makes: on macOS with arm64 clang goes on with the address that the constructor gives back.
+void Made(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  auto characters = std::make_unique<String::Utf8Value>(isolate, info[0]);
+  auto* descriptor = new PropertyDescriptor(info[0], true);
+  descriptor->set_enumerable(true);
+  Local<Object> object = Object::New(isolate);
+  object->DefineProperty(context, text(isolate, "made"), *descriptor).FromJust();
+  delete descriptor;
+  Local<Value> results[] = {text(isolate, **characters), Integer::New(isolate, characters->length()), object};
+  info.GetReturnValue().Set(Array::New(isolate, results, 3));
+}
+
 void Values(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
   Local<Object> handler = Object::New(isolate);
@@ -684,7 +705,7 @@ NODE_MODULE_INIT() {
                    {"externalStrings", ExternalStrings}, {"freedStrings", FreedStrings}, {"row", Row}, {"objects", Objects},
                    {"privates", Privates}, {"symbols", Symbols}, {"tryCall", Try}, {"tryNative", TryNative}, {"errors", Errors},
                    {"buffers", Buffers}, {"arrayBuffers", ArrayBuffers}, {"encodings", Encodings}, {"collections", Collections}, {"promises", Promises},
-                   {"scripts", Scripts}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks},
+                   {"scripts", Scripts}, {"origin", Origin}, {"made", Made}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks},
                    {"recorded", Recorded}, {"noWords", NoWords}, {"tooManyWords", TooManyWords}, {"wordsWhileThrown", WordsWhileThrown},
                    {"wordCount", WordCount}, {"flags", Flags}, {"proxyParts", ProxyParts}, {"attributes", Attributes}, {"keys", Keys},
                    {"messageOf", MessageOf}, {"catcherWhileThrown", CatcherWhileThrown}, {"thrownInACatcher", ThrownInACatcher}, {"storeWhileThrown", StoreWhileThrown},

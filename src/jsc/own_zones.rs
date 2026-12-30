@@ -1,5 +1,7 @@
-//! Time zones for a system that has no file for them, as in a small container without `/usr/share/zoneinfo`. The files of
-//! the system go first, what is here only answers for a zone that they do not have. The histories are in `bun_intl::history`.
+//! The time zones that the program carries, `bun_intl::history`. They go first, as the data of ICU do in the stock Bun: what
+//! the files of the system say about a zone that is here is not read, however new they are and whatever they were built with.
+//! The files only answer for what is not here, a name that is newer than the program, a file that `TZ` gives as a path
+//! outside of a `zoneinfo` folder, and an executable that was cut without the histories.
 //!
 //! `set_time_zone_from_env` in `src/runtime/cli/run_command.rs` sets the zone at the start. A compiled program goes by the `TZ` of
 //! its environment and not by one in `.env`, as in the stock Bun.
@@ -44,15 +46,23 @@ fn say_left_out(name: &str) {
     }
 }
 
-/// The zone with this name, in any case of letters, after the system was found to have no file for it. `None` for a name
-/// that no zone has.
-pub fn zone_without_file(name: &[u8]) -> Option<Zone> {
+/// The history of the zone with this name, in any case of letters. `None` for a name that is not here, and if the histories
+/// were left out.
+pub fn carried(name: &[u8]) -> Option<Zone> {
     let name = bun_intl::zone::canonical_name(name)?;
-    if !has_zones() {
-        say_left_out(name);
-        return None;
-    }
-    with_zones(|| bun_intl::history::zone_named(name.as_bytes()))
+    has_zones().then(|| with_zones(|| bun_intl::history::zone_named(name.as_bytes())))?
+}
+
+/// The same after the system was found to have no file for the name either, which says so if the histories were left out.
+pub fn zone_without_file(name: &[u8]) -> Option<Zone> {
+    carried(name).or_else(|| {
+        if !has_zones()
+            && let Some(name) = bun_intl::zone::canonical_name(name)
+        {
+            say_left_out(name);
+        }
+        None
+    })
 }
 
 /// The name of a zone whose file does not say it, from what its clocks have shown since 1970. Of the names for the same time
@@ -83,21 +93,32 @@ unsafe extern "C" fn Bun__isTimeZoneFile(path: *const u8, length: usize) -> bool
     time_zone::read(path).is_some()
 }
 
-/// Whether there is a zone with this name, whatever files the system has.
+/// Whether there is a zone with this name, whatever files the system has: also one that only the data of `ICU_DATA` or
+/// `ICU_TIMEZONE_FILES_DIR` know.
 ///
 /// # Safety
 /// `name` has `length` bytes.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__isTimeZoneName(name: *const u8, length: usize) -> bool {
     let name = unsafe { core::slice::from_raw_parts(name, length) };
-    bun_intl::zone::canonical_name(name).is_some()
+    bun_intl::zone::canonical_name(name).is_some() || matches!(time_zone::zone_of_files(name), Some(Some(_)))
 }
 
-/// The zone that `TZ` names. It stays for as long as the process runs.
+/// Whether the data of `ICU_DATA` or `ICU_TIMEZONE_FILES_DIR` replace those of the system and have no such zone.
+///
+/// # Safety
+/// `name` has `length` bytes.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__ownTimeZoneOfProcess() -> &'static Zone {
-    static UTC: Zone = Zone::UTC;
-    time_zone::zone_of_process().unwrap_or(&UTC)
+unsafe extern "C" fn Bun__zoneFilesLack(name: *const u8, length: usize) -> bool {
+    let name = unsafe { core::slice::from_raw_parts(name, length) };
+    matches!(time_zone::zone_of_files(name), Some(None))
+}
+
+/// The zone of the process if the program carries it, which `Date` then goes by. NULL leaves `Date` to the C library. It
+/// stays for as long as the process runs.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__ownTimeZoneOfProcess() -> Option<&'static Zone> {
+    time_zone::carried_zone_of_process()
 }
 
 /// Seconds east of UTC at `time`, in seconds since 1970.

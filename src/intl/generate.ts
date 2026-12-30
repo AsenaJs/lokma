@@ -242,11 +242,14 @@ function zoneLine(zone: string): string {
   let isSummer = (sample: Sample) => sample.flag === 1;
   let summerOffset = "";
   let fewest = mistakes(all, isSummer);
-  const offsets = new Set(all.filter(sample => sample.time >= Date.UTC(1971, 0, 1)).map(sample => sample.offset));
+  const recent = all.filter(sample => sample.time >= Date.UTC(1971, 0, 1));
+  const most = (flag: number) => Math.max(...recent.filter(sample => sample.flag === flag).map(sample => sample.offset));
+  const hasNegativeSummer = recent.some(sample => sample.flag === 1) && most(1) < most(0);
+  const offsets = new Set(recent.map(sample => sample.offset));
   for (const offset of [...offsets].sort((a, b) => b - a)) {
     const byOffset = (sample: Sample) => sample.offset === offset;
     const found = mistakes(all, byOffset);
-    if (found < fewest) [isSummer, summerOffset, fewest] = [byOffset, String(offset), found];
+    if (found < fewest || (hasNegativeSummer && !summerOffset && found === fewest)) [isSummer, summerOffset, fewest] = [byOffset, String(offset), found];
   }
 
   const of = [false, true].map(summer => {

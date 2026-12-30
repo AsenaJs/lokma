@@ -103,14 +103,14 @@ enum Delivery {
     Abandon,
 }
 
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 struct DeclarationOutputs {
     loaders: bun_ast::LoaderHashTable,
     typed_files: TypedFiles,
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 enum TypedFiles {
     NoTypeScriptEntryPoint,
     SkippedFor(&'static str),

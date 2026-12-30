@@ -10,7 +10,7 @@ mod kept_entry_points;
 #[cfg(not(bun_no_code_tools))]
 mod library;
 mod named_entry_points;
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 mod printing;
 #[cfg(not(bun_no_code_tools))]
 mod reports;
@@ -108,7 +108,7 @@ impl RequestOrigin {
 }
 
 #[derive(Copy, Clone)]
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 pub(crate) enum CompileProduct<'r> {
     Executable {
         outfile: &'r [u8],
@@ -159,7 +159,7 @@ pub(crate) struct CompileRequest<'r, 'a> {
     pub(crate) log: &'a bun_ast::Log,
 }
 
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 pub(crate) struct CompileOutcome {
     pub(crate) output_files: Vec<OutputFile>,
     pub(crate) graph_bytes: Option<Vec<u8>>,
@@ -187,7 +187,7 @@ pub(crate) struct CompileOutcome {
     pub(crate) check_time: Duration,
 }
 
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 pub(crate) enum AssetError {
     WorkingDirectoryUnreadable(bun_sys::Error),
     Unreadable {
@@ -204,7 +204,7 @@ pub(crate) enum AssetError {
     NotCollected(String),
 }
 
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg_attr(bun_no_code_tools, expect(dead_code))]
 pub(crate) enum CompileFailure {
     NoCompiler,
     CrossCompilation,

@@ -94,6 +94,53 @@ pub fn zones() -> Result<Vec<String>, Failed> {
     })
 }
 
+/// The history of one zone of the data.
+pub struct ZoneRules(TimeZone);
+
+impl ZoneRules {
+    /// The offset from UTC in seconds at `time` in seconds since 1970, and whether it is summer time.
+    pub fn offset_at(&self, time: i64) -> (i32, bool) {
+        let rule = self.0.get_offset(millis(time), false);
+        rule.map_or((0, false), |rule| (rule.raw_offset.wrapping_add(rule.dst_savings) / 1000, rule.dst_savings != 0))
+    }
+
+    pub fn change_after(&self, time: i64) -> Option<i64> {
+        let change = self.0.get_next_transition(millis(time))?;
+        Some((change.time / 1000.0).floor() as i64).filter(|&change| change > time && change <= LAST)
+    }
+
+    pub fn change_before(&self, time: i64) -> Option<i64> {
+        let change = self.0.get_previous_transition(millis(time), false)?;
+        Some((change.time / 1000.0).floor() as i64).filter(|&change| change < time && change >= -LAST)
+    }
+}
+
+/// `Date` knows no time further from 1970, in seconds.
+const LAST: i64 = 8_640_000_000_000;
+
+fn millis(time: i64) -> f64 {
+    time.clamp(-LAST, LAST) as f64 * 1000.0
+}
+
+/// The zone with this name, in any case of letters, and its name as the data write it. `None` if the data have none.
+pub fn zone_rules(name: &[u8]) -> Result<Option<(String, ZoneRules)>, Failed> {
+    run(|| {
+        let mut names = TZEnumeration::all()?;
+        while let Some(item) = names.next()? {
+            let spelled = item_text(item)?;
+            if !spelled.as_bytes().eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let id: Vec<u16> = try_collect(spelled.encode_utf16())?;
+            let zone = TimeZone::create_time_zone(&id);
+            let is_known = matches!(zone, TimeZone::Olson(_));
+            let spelled = owned(&spelled)?;
+            return Ok(is_known.then(|| (spelled, ZoneRules(zone))));
+        }
+        Ok(None)
+    })
+}
+
 /// Whether the data have a zone or another name of one that is `name` without regard to case.
 pub fn has_zone(name: &[u8]) -> Result<bool, Failed> {
     run(|| {
@@ -104,6 +151,17 @@ pub fn has_zone(name: &[u8]) -> Result<bool, Failed> {
             }
         }
         Ok(false)
+    })
+}
+
+/// The IANA name of the zone that `name` stands for, if the data keep that zone by another name than `name`.
+pub fn zone_of_alias(name: &str) -> Result<Option<String>, Failed> {
+    run(|| {
+        let id: Vec<u16> = try_collect(name.encode_utf16())?;
+        match TimeZone::get_canonical_id(&id) {
+            Ok(kept) if *kept != id[..] => Ok(Some(utf16_string(&TimeZone::get_iana_id(&kept)?)?)),
+            _ => Ok(None),
+        }
     })
 }
 

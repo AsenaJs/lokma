@@ -15,24 +15,26 @@ unsafe extern "C" {
     safe fn Bun__FakeTimers__overriddenDateNow(global: &JSGlobalObject) -> f64;
 }
 
-/// What the path of a zone file says after `zoneinfo/`.
-fn name_in(path: &[u8]) -> Option<&[u8]> {
-    let folder: &[u8] = b"zoneinfo/";
-    let at = bun_core::strings::index_of(path, folder)?;
-    Some(&path[at + folder.len()..])
-}
-
 /// The zone of `TZ`, or without it the one that the system is set to. UTC if that is no zone.
 pub(crate) fn system_time_zone_name() -> String {
     let name = match bun_core::getenv_z(bun_core::zstr!("TZ")) {
         Some(value) => {
             let value = value.strip_prefix(b":").unwrap_or(value);
-            if value.starts_with(b"/") { name_in(value).map(<[u8]>::to_vec) } else { Some(value.to_vec()) }
+            if value.starts_with(b"/") { bun_jsc::name_in_path(value).map(<[u8]>::to_vec) } else { Some(bun_jsc::without_variant(value).to_vec()) }
         }
         None => Some(bun_jsc::name_of_system_zone().to_vec()),
     };
     let known = |name: Vec<u8>| {
-        let found = CompiledNormalizer.normalized(&name).ok()?;
+        if name.is_empty() {
+            return None;
+        }
+        let of_files = bun_jsc::zone_of_files(&name);
+        if matches!(of_files, Some(None)) {
+            return None;
+        }
+        let Ok(found) = CompiledNormalizer.normalized(&name) else {
+            return of_files.flatten().and_then(|(written, _)| written).map(str::to_owned);
+        };
         let primary = CompiledNormalizer.canonicalized(found).ok()?;
         let primary = CompiledNormalizer.identifier(primary).ok()?;
         if matches!(primary, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {

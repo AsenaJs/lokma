@@ -99,6 +99,8 @@ function wide(addon, printLine) {
   line("scripts", () => addon.scripts("1 + 2"));
   line("scripts with a syntax error", () => addon.scripts("1 +").message);
   line("scripts that throw", () => addon.scripts("throw new RangeError('from a script')"));
+  line("origin of a function", () => addon.origin(addon.scripts("(function made() { return 7; })")));
+  line("objects that new makes", () => addon.made("w\u015f"));
   line("values", () => addon.values({ a: [1, { b: undefined }], c: "\u015f" }));
   line("function with data", () => addon.values(1)[12]());
   line("trap of a made proxy", () => addon.values(1)[13].named);

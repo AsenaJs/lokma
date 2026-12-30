@@ -1,7 +1,7 @@
 /**
  * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
- * that no run had before. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
- * timeout.js and workers.js say themselves whether they are right.
+ * that no run had before. The same with those of interrupted.js, in which something happens in the middle of functions that the second compiler trusts, those of numbers.js, at the edges where numbers change their kind, and those of finallies.js, in which one `finally` is left in the middle of another. So do the texts and symbols of names.js. calls.js, corners.js, sizes.js, conditions.js, captured.js, lent.js, literals.js, empty.js, returns.js, joins.js, leaks.js, promises.js,
+ * timeout.js, workers.js and second.js say themselves whether they are right.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
  *
@@ -12,6 +12,10 @@ import { jitIsOnBySwitch } from "../../../../scripts/build/deps/quickjs.ts";
 
 const INTERPRETER = "0";
 const TRANSLATED = ["1", "2", "7"];
+/** Everything at once: the first JIT after one call, functions into their callers after two runs, the second compiler after two more. */
+const SECOND = "1 2 2";
+/** The first JIT alone, also where the second compiler is on by itself. */
+const FIRST_ALONE = "1 2 0";
 const DEFAULT = undefined;
 const isOnBySwitch = jitIsOnBySwitch({ darwin: process.platform === "darwin" });
 /** What a system does where the JIT is on by itself. */
@@ -33,14 +37,16 @@ let running = 0;
 async function output(setting: string | undefined, script: string, ...rest: string[]): Promise<string> {
   if (running >= AT_ONCE) await new Promise<void>(go => waiting.push(go));
   running++;
-  const { LOKMA_JIT: _, ...env } = process.env;
+  const { LOKMA_JIT: _, LOKMA_INLINE: __, LOKMA_JIT2: ___, ...env } = process.env;
+  const [calls, runs, second] = setting?.split(" ") ?? [];
   const command = [binary, ...(script === "-e" ? [script] : [join(import.meta.dirname, script)]), ...rest];
   const program = Bun.spawn(limited ? [limited, "run", ...command] : command, {
     env: {
       ...env,
       BUN_DEBUG_QUIET_LOGS: "1",
-      ...(script === "random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
-      ...(setting === undefined ? {} : { LOKMA_JIT: setting }),
+      ...(script === "random.js" || script === "interrupted.js" || script === "rounds.js" || script === "finallies.js" || script === "facts.js" || script === "numbers.js" || script === "known.js" || script === "matrix.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(calls ? { LOKMA_JIT: calls } : {}),
+      ...(runs ? { LOKMA_INLINE: runs, LOKMA_JIT2: second } : {}),
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -71,25 +77,26 @@ function difference(expected: string, seen: string): string {
   return `interpreter: ${expected.split("\n")[at]}\ntranslated:  ${lines[at]}\n`;
 }
 
-async function randomPrograms(from: number, count: number) {
+async function randomPrograms(from: number, count: number, script = "random.js") {
+  const settings = [...TRANSLATED, FIRST_ALONE, SECOND];
   const groups = Array.from({ length: Math.ceil(count / GROUP) }, (_, i) => from + i * GROUP);
   const wrong = await Promise.all(
     groups.map(async start => {
       const [expected, ...seen] = await Promise.all(
-        [INTERPRETER, ...TRANSLATED].map(setting => output(setting, "random.js", String(start), String(GROUP))),
+        [INTERPRETER, ...settings].map(setting => output(setting, script, String(start), String(GROUP))),
       );
       if (expected.trimEnd().split("\n").length !== GROUP) return `the interpreter alone stopped:\n${expected.slice(-500)}`;
       return seen
-        .map((text, i) => (text === expected ? "" : `LOKMA_JIT=${TRANSLATED[i]}\n${difference(expected, text)}`))
+        .map((text, i) => (text === expected ? "" : `LOKMA_JIT=${settings[i]}\n${difference(expected, text)}`))
         .join("");
     }),
   );
-  report(wrong.every(text => !text), `${groups.length * GROUP} random programs from ${from} on`, wrong.join(""));
+  report(wrong.every(text => !text), `${groups.length * GROUP} random programs of ${script} from ${from} on`, wrong.join(""));
 }
 
 /** names.js sees the same with every setting. */
 async function names(number: number) {
-  const settings = [INTERPRETER, ...TRANSLATED, USUAL];
+  const settings = [INTERPRETER, ...TRANSLATED, USUAL, SECOND];
   const seen = await Promise.all(settings.map(setting => output(setting, "names.js", String(number), "14000")));
   const isRight = /^-?\d+\n$/.test(seen[0]) && seen.every(text => text === seen[0]);
   report(isRight, `names.js ${number}`, seen.map((text, i) => `LOKMA_JIT=${settings[i] ?? ""}: ${text}`).join(""));
@@ -105,7 +112,9 @@ const EXPECTED: Record<string, RegExp> = {
   "empty.js": /^every variable holds its value\n$/,
   "looks.js": /^every answer is still true\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
+  "second.js": /^nothing is wrong\n$/,
   "captured.js": /^every element is right\n$/,
+  "bits.js": /^every bit is right\n$/,
   "lent.js": /^nobody takes what is lent\n$/,
   "literals.js": /^nothing wrong with the literals\n$/,
   "promises.js": /^the order of Bun\n$/,
@@ -125,10 +134,24 @@ const count = Number(programs);
 const fresh = first === undefined ? Math.floor(Date.now() / 1000) % 1_000_000_000 : Number(first);
 await Promise.all([
   hasSwitches(),
-  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", USUAL].map(setting => says(script, setting))),
+  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", USUAL, FIRST_ALONE, SECOND].map(setting => says(script, setting))),
   ...[1, 2, 3, 4, fresh].map(names),
   randomPrograms(0, count),
   randomPrograms(fresh, count),
+  randomPrograms(1, count, "interrupted.js"),
+  randomPrograms(fresh, count, "interrupted.js"),
+  randomPrograms(1, count, "rounds.js"),
+  randomPrograms(fresh, count, "rounds.js"),
+  randomPrograms(1, count, "finallies.js"),
+  randomPrograms(fresh, count, "finallies.js"),
+  randomPrograms(1, count, "facts.js"),
+  randomPrograms(fresh, count, "facts.js"),
+  randomPrograms(1, count, "numbers.js"),
+  randomPrograms(fresh, count, "numbers.js"),
+  randomPrograms(1, count, "known.js"),
+  randomPrograms(fresh, count, "known.js"),
+  randomPrograms(1, count, "matrix.js"),
+  randomPrograms(fresh, count, "matrix.js"),
 ]);
 console.log(failures ? `${failures} of the checks failed` : "the same with the JIT and without it");
 process.exitCode = failures ? 1 : 0;

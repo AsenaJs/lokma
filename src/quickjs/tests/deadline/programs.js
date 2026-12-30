@@ -6,6 +6,7 @@
   const sparse = (name, ...args) => () => holes()[name](...args);
   const typed = (name, ...args) => () => { const t = new Uint8Array(1 << 25); for (;;) t[name](...args); };
   const text = "a".repeat(1 << 20), needle = "a".repeat(1 << 19) + "b", wide = "é✓".repeat(1 << 18);
+  const hang = () => { for (;;); };
   const forever = (f) => () => { for (;;) f(); };
   const over = (make, f) => () => { const value = make(); f(value); begin(); for (;;) f(value); };
   const letters = (part, length = 1 << 21) => () => { const long = part.repeat(length / part.length); long.charCodeAt(1); return long; };
@@ -247,6 +248,29 @@
     "eval of a number": over(letters("1"), eval),
     "a long name": over(letters("a"), (s) => new Function(s, "")),
     "a text of two parts in v": over(() => "[\\q{" + "|".repeat(1 << 21) + "}]", (s) => new RegExp(s, "v")),
+    "host: one that hangs": () => { tell(hang, isNaN); hang(); },
+    "host: a loop around": () => { for (;;) tell(hang); },
+    "host: one below the other": () => { const f = () => tell(hang, f); f(); hang(); },
+    "host: two for each": () => { const f = () => tell(f, f); f(); hang(); },
+    "host: two for each, caught": () => { const f = () => { try { tell(f, f); } catch { } finally { isNaN(); } }; f(); hang(); },
+    "host: one that hangs and two for each": () => { const f = () => tell(hang, f, f); f(); hang(); },
+    "host: two for each behind a deep stack": () => { const deep = (n) => { if (n) deep(n - 1); else tell(f, f); }, f = () => deep(5); f(); hang(); },
+    "host: two for each through built-in functions": () => { const f = () => [1, 2].forEach(() => tell(f)); f(); hang(); },
+    "host: two for each in a function of the host": () => { const own = asOwn((...all) => { tell(...all); isNaN(); }), f = () => own(f, f); f(); hang(); },
+    "host: a long list": () => { tell(...Array(3000).fill(hang)); hang(); },
+    "host: a long list of lists": () => { tell(...Array(3000).fill(() => tell(hang, hang, hang))); hang(); },
+    "host: a list that grows": () => { const f = () => tell(hang, f, f, f); tell(hang, f); hang(); },
+    "host: a loop inside": () => { tell(hang, () => { for (;;) tell(hang); }); hang(); },
+    "host: a generator": () => { function* g() { try { for (;;) { tell(hang); yield 1; } } finally { tell(hang, hang); } } for (const x of g()); },
+    "host: a generator that the host resumes": () => { function* g() { for (;;) yield tell(hang); } const h = g(); tell(hang, () => { for (;;) h.next(); }); hang(); },
+    "host: an async function": () => { (async () => { for (;;) { tell(hang); await 1; } })(); hang(); },
+    "host: the return() of an iterator": () => { tell(hang, () => { for (;;) try { for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { tell(hang); } }) }) throw 1; } catch { } }); hang(); },
+    "host: a getter": () => { const o = { get x() { tell(hang); return 1; } }; for (;;) o.x; },
+    "host: a comparison": () => { for (;;) [3, 2, 1].sort(() => tell(hang)); },
+    "host: an error behind it": () => { for (;;) try { tell(hang, () => { throw 1; }); throw 2; } catch { } },
+    "host: steps that are long": () => { const b = new ArrayBuffer(1 << 25), f = () => { for (;;) b.slice(); }; tell(hang, f, f, f, f); hang(); },
+    "host: a long list of long steps": () => { const b = new ArrayBuffer(1 << 25), slow = () => { b.slice(); isNaN(); }; tell(...Array(3000).fill(slow)); hang(); },
+    "host: two for each with long steps": () => { const b = new ArrayBuffer(1 << 25), f = () => { b.slice(); tell(f, f); }; tell(hang, f); hang(); },
   };
   return programs;
 })()

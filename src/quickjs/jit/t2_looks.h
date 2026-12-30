@@ -477,7 +477,7 @@ static T2_SMALL bool t2_evaluate(T2Evaluation *e, JSValue *answer)
             JSAtom atom = get_u32(pc + 1);
             if (__JS_AtomIsTaggedInt(atom) || e->ctx->rt->atom_array[atom]->atom_type != JS_ATOM_TYPE_STRING)
                 return false;
-            T2_GIVE(JS_MKPTR(JS_TAG_STRING, e->ctx->rt->atom_array[atom]));
+            T2_GIVE(JS_MKPTR(JS_TAG_STRING, js_atom_string(e->ctx->rt, atom)));
             break;
         }
         case OP_get_loc0_loc1:
@@ -852,6 +852,7 @@ static T2_SMALL void t2_stop_looking(JSRuntime *rt, T2Code *code)
         else
             slot++;
     }
+    j2_looks_no_more(code);
 }
 
 /// Counts answers that were missed. False if the function has missed too many.
@@ -1149,11 +1150,9 @@ static no_inline bool t2_ask_whole(JSContext *ctx, JSObject *f, int argc, const 
     return t2_find_answer(ctx, f, argc, argv, ret);
 }
 
-/// The same, asked in front first, where nothing that the answer rests on is compared.
-static bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
+/// What the table in front says to a question, or NULL. Nothing that the answer rests on is compared, and nothing is let go of or changed.
+static const T2Fast *t2_ask_front(JSRuntime *rt, const JSObject *f, const T2Code *code, int argc, const JSValue *argv)
 {
-    JSRuntime *rt = ctx->rt;
-    T2Code *code = f->u.func.function_bytecode->t2;
     const T2Looks *looks = t2_look_state(rt)->looks;
     T2Key keys[T2_FAST_ARGS];
     uint32_t slot;
@@ -1162,16 +1161,47 @@ static bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, J
         slot = t2_fast_slot(f, keys[0].bits, argc > 1 ? keys[1].bits : 0);
         for (int i = 0; i < 2; i++) {
             const T2Fast *e = &looks->fast[slot ^ i];
-            if (e->func != f || e->stamp != rt->t2_changed + argc || !t2_is_same_key(e->keys, keys, argc) || !t2_is_ref_same(e))
-                continue;
-            t2_check_notes(e);
-            code->look_hits++;
-            *ret = js_dup(e->answer);
-            t2_check_answer(ctx, f, argc, argv, *ret);
-            return true;
+            if (e->func == f && e->stamp == rt->t2_changed + argc && t2_is_same_key(e->keys, keys, argc) && t2_is_ref_same(e))
+                return e;
         }
     }
-    return t2_ask_whole(ctx, f, argc, argv, ret);
+    return NULL;
+}
+
+/// The same for the most frequent form of a question: two objects, the first known by its prototype and the second by itself.
+static inline __attribute__((always_inline)) const T2Fast *t2_ask_front_of_two(JSRuntime *rt, const T2Looks *looks, const JSObject *f, const JSObject *first, const JSObject *second)
+{
+    uint64_t proto = (uintptr_t)first->shape->proto;
+    uint32_t slot = t2_fast_slot(f, proto, (uintptr_t)second);
+    const T2Fast *e = &looks->fast[slot];
+
+    if (unlikely(e->keys[0].bits != proto || e->keys[1].bits != (uintptr_t)second))
+        e = &looks->fast[slot ^ 1];
+    return likely(e->keys[0].bits == proto && e->keys[1].bits == (uintptr_t)second && e->func == f && e->stamp == rt->t2_changed + 2 && e->word == t2_look_word(first)
+                  && e->keys[0].kind >= T2_KIND_OF_OBJECT && e->keys[1].kind == JS_TAG_OBJECT && t2_is_ref_same(e)) ? e : NULL;
+}
+
+/// The answer that the table in front has, with a count of its own.
+static JSValue t2_take_front(JSContext *ctx, JSObject *f, T2Code *code, int argc, const JSValue *argv, const T2Fast *e)
+{
+    JSValue answer = js_dup(e->answer);
+
+    t2_check_notes(e);
+    code->look_hits++;
+    t2_check_answer(ctx, f, argc, argv, answer);
+    return answer;
+}
+
+/// The same as t2_ask_whole(), asked in front first.
+static bool t2_ask(JSContext *ctx, JSObject *f, int argc, const JSValue *argv, JSValue *ret)
+{
+    T2Code *code = f->u.func.function_bytecode->t2;
+    const T2Fast *e = t2_ask_front(ctx->rt, f, code, argc, argv);
+
+    if (!e)
+        return t2_ask_whole(ctx, f, argc, argv, ret);
+    *ret = t2_take_front(ctx, f, code, argc, argv, e);
+    return true;
 }
 
 /// A call of a function that only looks, with the most frequent form of a question: two objects, the first known by its prototype and the
@@ -1184,18 +1214,10 @@ static no_inline int t2_enter_looking(JSContext *ctx, JSStackFrame *caller, JSVa
 
     if (likely(argc == 2 && !is_method && looks && code->look_behind < T2_FRONT_TRIES && T2_TAG(argv[0]) == JS_TAG_OBJECT && T2_TAG(argv[1]) == JS_TAG_OBJECT)) {
         JSObject *f = JS_VALUE_GET_OBJ(argv[-1]), *first = JS_VALUE_GET_OBJ(argv[0]), *second = JS_VALUE_GET_OBJ(argv[1]);
-        uint64_t proto = (uintptr_t)first->shape->proto;
-        uint32_t slot = t2_fast_slot(f, proto, (uintptr_t)second);
-        const T2Fast *e = &looks->fast[slot];
-        if (unlikely(e->keys[0].bits != proto || e->keys[1].bits != (uintptr_t)second))
-            e = &looks->fast[slot ^ 1];
-        if (likely(e->keys[0].bits == proto && e->keys[1].bits == (uintptr_t)second && e->func == f && e->stamp == ctx->rt->t2_changed + 2 && e->word == t2_look_word(first)
-                   && e->keys[0].kind >= T2_KIND_OF_OBJECT && e->keys[1].kind == JS_TAG_OBJECT && t2_is_ref_same(e) && JS_REF_COUNT(first) > 1)) {
-            JSValue answer = js_dup(e->answer);
-            t2_check_notes(e);
+        const T2Fast *e = t2_ask_front_of_two(ctx->rt, looks, f, first, second);
+        if (likely(e && JS_REF_COUNT(first) > 1)) {
+            JSValue answer = t2_take_front(ctx, f, code, argc, argv, e);
             T2_TAKES(LOOKED);
-            t2_check_answer(ctx, f, argc, argv, answer);
-            code->look_hits++;
             (void)JS_REF_COUNT_DEC(first);
             (void)JS_REF_COUNT_DEC(second);
             (void)JS_REF_COUNT_DEC(f);

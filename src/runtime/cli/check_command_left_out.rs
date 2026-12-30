@@ -43,7 +43,7 @@ pub(crate) fn command_runs_external_code() -> bool {
 /// What a check would call before it reads a file. No check runs, so there is no such function.
 pub(crate) enum BeforeRead {}
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(crate) struct EntryPoint<'a> {
     pub(crate) path: &'a [u8],
     pub(crate) loader: Option<bun_ast::Loader>,

@@ -143,7 +143,7 @@ static void an_answer_holds_nothing_that_would_die(void)
 }
 
 /// The walk up a chain of classes that libraries ask instead of `instanceof`. Every question is answered from the second time on, also about a
-/// class that nobody has made an object of.
+/// class that nobody has made an object of. No collection may come in between: it would empty the table.
 static void a_chain_of_classes_is_answered(void)
 {
     translate_after(1);
@@ -153,6 +153,8 @@ static void a_chain_of_classes_is_answered(void)
        "globalThis.looksAt = { is(value, type) { if (!value || typeof value !== 'object') return !1; if (value instanceof type) return !0; if (!Object.prototype.hasOwnProperty.call(type, mark)) return null;"
        "let cls = Object.getPrototypeOf(value).constructor; if (cls) while (cls) { if (mark in cls && cls[mark] === type[mark]) return !0; cls = Object.getPrototypeOf(cls); } return !1; } }; }"
        "globalThis.asksAll = () => { let yes = 0; for (const v of values) for (const t of types) if (looksAt.is(v, t)) yes++; return yes; }; undefined");
+    size_t threshold = rt->malloc_gc_threshold;
+    JS_SetGCThreshold(rt, SIZE_MAX);
     CHECK(holds("asksAll() === 8 && asksAll() === 8"));
     JSValue holder = JS_GetPropertyStr(ctx, ctx->global_obj, "looksAt"), is = JS_GetPropertyStr(ctx, holder, "is");
     uint32_t before = answered(is);
@@ -160,6 +162,7 @@ static void a_chain_of_classes_is_answered(void)
     CHECK(answered(is) - before == 13 * 6);
     if (answered(is) - before != 13 * 6)
         printf("     only %u of %d questions were answered\n", answered(is) - before, 13 * 6);
+    JS_SetGCThreshold(rt, threshold);
     JS_FreeValue(ctx, is);
     JS_FreeValue(ctx, holder);
 }

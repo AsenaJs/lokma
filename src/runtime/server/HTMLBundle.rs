@@ -56,7 +56,7 @@ impl HTMLBundle {
     pub(crate) fn init(global: &JSGlobalObject, path: &[u8]) -> RefPtr<HTMLBundle> {
         RefPtr::new(HTMLBundle {
             ref_count: RefCount::init(),
-            global: bun_ptr::BackRef::new(global),
+            global: bun_ptr::BackRef::new(global.bun_vm().global()),
             path: Box::<[u8]>::from(path),
         })
     }

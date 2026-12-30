@@ -42,12 +42,18 @@ pub fn has_icu() -> bool {
         lokma_icu_use();
         HAS_ICU.load(Ordering::Relaxed)
     };
-    static HAS_LOOKED: AtomicBool = AtomicBool::new(false);
-    if !has_icu && !HAS_LOOKED.load(Ordering::Relaxed) && !HAS_LOOKED.swap(true, Ordering::Relaxed)
-    {
-        say_which_files_are_ignored();
+    if !has_icu {
+        say_once_which_files_are_ignored();
     }
     has_icu
+}
+
+/// The warning of [`has_icu`], also for an executable that has ICU and cannot read the files with what was left to it.
+pub fn say_once_which_files_are_ignored() {
+    static HAS_LOOKED: AtomicBool = AtomicBool::new(false);
+    if !HAS_LOOKED.load(Ordering::Relaxed) && !HAS_LOOKED.swap(true, Ordering::Relaxed) {
+        say_which_files_are_ignored();
+    }
 }
 
 /// The package of ICU's data, a folder or a file with `.dat` behind the name.

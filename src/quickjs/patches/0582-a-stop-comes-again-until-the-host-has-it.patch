@@ -1,17 +1,17 @@
 diff --git a/quickjs.c b/quickjs.c
-index 1f4b358..3a5a815 100644
+index 4ae37d0..afc7a4e 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -659,6 +659,8 @@ struct JSRuntime {
- #endif
- #endif
-     JSStartPages start_pages;
+@@ -682,6 +682,8 @@ struct JSRuntime {
+     /// Functions point into these, so all of them stay until the runtime is freed.
+     JSCodeImage **images;
+     int image_count, image_size;
 +    /// A stop was thrown and may still be on its way to the host (js_ask_again).
 +    bool asks_again;
  };
  
  typedef struct JSStackFrame {
-@@ -10261,9 +10263,12 @@ JSValue JS_GetGlobalObject(JSContext *ctx)
+@@ -10734,9 +10736,12 @@ JSValue JS_GetGlobalObject(JSContext *ctx)
  }
  
  /* WARNING: obj is freed */
@@ -24,7 +24,7 @@ index 1f4b358..3a5a815 100644
      JS_FreeValue(ctx, rt->current_exception);
      rt->current_exception = obj;
      set_value(ctx, &rt->exception_async_context,
-@@ -10347,6 +10352,17 @@ static JSValue js_throw_kept(JSContext *ctx, JSValue kept)
+@@ -10820,6 +10825,17 @@ static JSValue js_throw_kept(JSContext *ctx, JSValue kept)
  }
  
  /* return the pending exception (cannot be called twice). */
@@ -42,7 +42,7 @@ index 1f4b358..3a5a815 100644
  JSValue JS_GetException(JSContext *ctx)
  {
      JSValue val;
-@@ -10354,6 +10370,8 @@ JSValue JS_GetException(JSContext *ctx)
+@@ -10827,6 +10843,8 @@ JSValue JS_GetException(JSContext *ctx)
      val = rt->current_exception;
      rt->current_exception = JS_UNINITIALIZED;
      set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
@@ -51,7 +51,7 @@ index 1f4b358..3a5a815 100644
      return val;
  }
  
-@@ -10896,7 +10914,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
+@@ -11380,7 +11398,7 @@ static void js_make_backtrace(JSContext *ctx, JSValueConst error_val,
              stack,
          };
          is_lost = rt->out_of_memory_count != count;
@@ -60,7 +60,7 @@ index 1f4b358..3a5a815 100644
          is_lost = rt->out_of_memory_count != count;
          JS_FreeValue(ctx, stack);
          if (JS_IsException(stack2))
-@@ -10997,6 +11015,7 @@ JS_MakeError(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
+@@ -11481,6 +11499,7 @@ JS_MakeError(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
      return JS_MakeError2(ctx, error_num, add_backtrace, buf);
  }
  
@@ -68,7 +68,7 @@ index 1f4b358..3a5a815 100644
  /* fmt and arguments may be pure ASCII or UTF-8 encoded contents */
  static JSValue JS_PRINTF_FORMAT_ATTR(4, 0)
  JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
-@@ -11004,7 +11023,7 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
+@@ -11488,7 +11507,7 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
  {
      JSValue obj;
  
@@ -77,7 +77,7 @@ index 1f4b358..3a5a815 100644
          return JS_EXCEPTION;
      obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
      if (unlikely(JS_IsException(obj))) {
-@@ -11332,25 +11351,57 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
+@@ -11816,25 +11835,57 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
      return JS_ThrowTypeErrorAtom(ctx, "%s object expected", name);
  }
  
@@ -138,7 +138,7 @@ index 1f4b358..3a5a815 100644
  static bool t2_is_only_watched(JSContext *ctx);
  static void t2_leave_watched_run(JSContext *ctx);
  
-@@ -20714,6 +20765,22 @@ static bool js_is_stopped(JSContext *ctx)
+@@ -21219,6 +21270,22 @@ static bool js_is_stopped(JSContext *ctx)
      return JS_IsUncatchableError(ctx->rt->current_exception);
  }
  
@@ -161,7 +161,7 @@ index 1f4b358..3a5a815 100644
  /* return < 0 in case of exception */
  static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
                              bool is_exception_pending)
-@@ -20752,6 +20819,7 @@ static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
+@@ -21257,6 +21324,7 @@ static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
      JS_FreeValue(ctx, ret);
   done:
      if (is_exception_pending && js_is_stopped(ctx)) {
@@ -169,7 +169,7 @@ index 1f4b358..3a5a815 100644
          JS_FreeValue(ctx, ex_obj);
          JS_FreeValue(ctx, ex_context);
      } else if (is_exception_pending) {
-@@ -26942,7 +27010,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
+@@ -27513,7 +27581,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
      bool add_backtrace;
      JSValue obj;
  
@@ -178,7 +178,7 @@ index 1f4b358..3a5a815 100644
          dbuf_free(message);
          return js_is_stopped(ctx) ? JS_EXCEPTION : JS_ThrowOutOfMemory(ctx);
      }
-@@ -27548,7 +27616,8 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+@@ -28119,7 +28187,8 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
              continue;
          if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
              if (JS_AutoInitProperty(ctx, p1, JS_ATOM_Symbol_toStringTag, pr, prs)) {
@@ -188,7 +188,7 @@ index 1f4b358..3a5a815 100644
                  dbuf_set_error(out);
                  break;
              }
-@@ -27559,7 +27628,8 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+@@ -28130,7 +28199,8 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
              break;
          name = JS_ToCString(ctx, pr->u.value);
          if (!name) {
@@ -198,7 +198,7 @@ index 1f4b358..3a5a815 100644
              dbuf_set_error(out);
              break;
          }
-@@ -38677,6 +38747,7 @@ static JSValue js_load_module_fulfilled(JSContext *ctx, JSValueConst this_val,
+@@ -39260,6 +39330,7 @@ static JSValue js_load_module_fulfilled(JSContext *ctx, JSValueConst this_val,
      return JS_UNDEFINED;
  }
  
@@ -206,7 +206,7 @@ index 1f4b358..3a5a815 100644
  static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
                                    const char *filename,
                                    JSValueConst *resolving_funcs,
-@@ -38709,6 +38780,8 @@ static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
+@@ -39292,6 +39363,8 @@ static void JS_LoadModuleInternal(JSContext *ctx, const char *basename,
      }
      if (JS_IsException(evaluate_promise)) {
      fail:
@@ -215,7 +215,7 @@ index 1f4b358..3a5a815 100644
          err = JS_GetException(ctx);
          ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
          JS_FreeValue(ctx, ret);
-@@ -38752,6 +38825,10 @@ JSValue JS_LoadModule(JSContext *ctx, const char *basename,
+@@ -39335,6 +39408,10 @@ JSValue JS_LoadModule(JSContext *ctx, const char *basename,
                            attributes, JS_IMPORT_PHASE_EVALUATION);
      JS_FreeValue(ctx, resolving_funcs[0]);
      JS_FreeValue(ctx, resolving_funcs[1]);
@@ -226,7 +226,7 @@ index 1f4b358..3a5a815 100644
      return promise;
  }
  
-@@ -38798,8 +38875,14 @@ static JSValue js_dynamic_import_job(JSContext *ctx,
+@@ -39381,8 +39458,14 @@ static JSValue js_dynamic_import_job(JSContext *ctx,
      }
      JS_FreeCString(ctx, filename);
      JS_FreeCString(ctx, basename);
@@ -242,7 +242,7 @@ index 1f4b358..3a5a815 100644
      err = JS_GetException(ctx);
      ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
      JS_FreeValue(ctx, err);
-@@ -39218,7 +39301,8 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
+@@ -39801,7 +39884,8 @@ static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
  }
  
  /// The turn of the modules that wait for `module` could not be prepared. They hear of the error that is pending, those from `first` on in its list
@@ -252,7 +252,7 @@ index 1f4b358..3a5a815 100644
  static void js_reject_waiting_modules(JSContext *ctx, JSModuleDef *module, int first, ExecModuleList *exec_list, int next)
  {
      JSValue error = JS_GetException(ctx);
-@@ -39286,8 +39370,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst
+@@ -39869,8 +39953,14 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst
                                                                   1, vc(&error),
                                                                   0, vc(&m_obj));
                  JS_FreeValue(ctx, m_obj);
@@ -268,7 +268,7 @@ index 1f4b358..3a5a815 100644
              } else {
                  m->async_evaluation = false;
                  js_set_module_evaluated(ctx, m);
-@@ -39610,6 +39700,8 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
+@@ -40193,6 +40283,8 @@ static JSValue js_evaluate_module1(JSContext *ctx, JSModuleDef *m, bool is_handl
          if (JS_IsException(ret_val))
              return JS_EXCEPTION;
          JS_FreeValue(ctx, ret_val);
@@ -277,7 +277,7 @@ index 1f4b358..3a5a815 100644
      } else {
          assert(m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
                 m->status == JS_MODULE_STATUS_EVALUATED);
-@@ -45888,7 +45980,8 @@ static __exception int js_parse_program(JSParseState *s)
+@@ -46486,7 +46578,8 @@ static __exception int js_parse_program(JSParseState *s)
      if (likely(!js_is_stopped(ctx)))
          return js_parse_whole_program(s);
      async_context = JS_GetExceptionAsyncContext(ctx->rt);
@@ -287,7 +287,7 @@ index 1f4b358..3a5a815 100644
      err = js_parse_whole_program(s);
      js_throw_from(ctx, stop, async_context);
      return err;
-@@ -64801,8 +64894,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
+@@ -65741,8 +65834,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
  
  /* Perform DisposeResources. Returns 0 on success, -1 on exception.
     completion_error is the pending error (JS_UNDEFINED if none).
@@ -298,7 +298,7 @@ index 1f4b358..3a5a815 100644
  static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
                                  JSValue completion_error)
  {
-@@ -74612,7 +74705,8 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
+@@ -75553,7 +75646,8 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, const JSWa
          csd->filename = JS_AtomToString(ctx, b->filename);
          if (JS_IsException(csd->filename)) {
              csd->filename = JS_NULL;
@@ -308,7 +308,7 @@ index 1f4b358..3a5a815 100644
          }
      } else {
          csd->native = true;
-@@ -74634,7 +74728,8 @@ static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const cha
+@@ -75575,7 +75669,8 @@ static void js_new_callsite_data2(JSContext *ctx, JSCallSiteData *csd, const cha
      csd->filename = JS_NewString(ctx, filename);
      if (JS_IsException(csd->filename)) {
          csd->filename = JS_NULL;
@@ -318,7 +318,7 @@ index 1f4b358..3a5a815 100644
      }
  }
  
-@@ -74877,6 +74972,8 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
+@@ -75818,6 +75913,8 @@ JSValue JS_PRINTF_FORMAT_ATTR(3, 4) JS_ThrowDOMException(JSContext *ctx, const c
      char buf[256];
  
      assert(JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION));

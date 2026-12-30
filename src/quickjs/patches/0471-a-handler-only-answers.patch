@@ -1,0 +1,205 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3be2194..61ba23e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -631,6 +631,8 @@ struct JSRuntime {
+ #ifndef NDEBUG
+     /// How many counts of captured variables the frames hold.
+     int64_t var_refs_held;
++    /// The handler for interrupts is being asked, and since then an object has changed or a collection has run (js_ask_host).
++    bool host_is_asked, host_has_changed;
+ #endif
+     /// What a frame says about the script that runs, a JSFrameRole.
+     int (*role_of_frame)(const JSWalk *walk);
+@@ -805,7 +807,9 @@ enum {
+ 
+ /* must be large enough to have a negligible runtime cost and small
+    enough to call the interrupt callback often. */
++#ifndef JS_INTERRUPT_COUNTER_INIT
+ #define JS_INTERRUPT_COUNTER_INIT 10000
++#endif
+ /// Whoever wants a stop at the next place that counts sets the counter to this. A watched run keeps it near zero for reasons of its own.
+ #define JS_INTERRUPT_NOW (INT32_MIN / 2)
+ 
+@@ -4048,9 +4052,18 @@ static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
+     JS_FreeValue(ctx, old_val);
+ }
+ 
++/// Something happens that a handler for interrupts must not do. js_ask_host looks at it behind the answer, with assertions only.
++static inline void js_note_change(JSRuntime *rt)
++{
++#ifndef NDEBUG
++    rt->host_has_changed = true;
++#endif
++}
++
+ /// Before a value of an object is written or its layout changes: if a remembered answer rests on it, no answer is taken without a look any more.
+ static inline void js_tell_change(JSRuntime *rt, JSObject *p)
+ {
++    js_note_change(rt);
+     if (unlikely(p->shape->is_watched))
+         t2_tell(rt, p);
+ }
+@@ -9586,6 +9599,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
+     struct list_head *el, *el1, *first, set, younger;
+     JSGCObjectHeader *p;
+ 
++    js_note_change(rt);
+     init_list_head(&set);
+     init_list_head(&younger);
+     init_list_head(&rt->tmp_obj_list);
+@@ -9646,6 +9660,7 @@ static no_inline void js_collect_young(JSRuntime *rt)
+ 
+ void JS_RunGC(JSRuntime *rt)
+ {
++    js_note_change(rt);
+     rt->forgotten = 0;
+     rt->forgets = true;
+     js_drop_kept_shapes(rt);
+@@ -11200,6 +11215,23 @@ static inline __maybe_unused bool js_is_stop_wanted(const JSContext *ctx) { retu
+ static bool t2_is_only_watched(JSContext *ctx);
+ static void t2_leave_watched_run(JSContext *ctx);
+ 
++/// Calls the handler for interrupts, and sees to it that it only answers (JSInterruptHandler).
++static int js_ask_host(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++#ifndef NDEBUG
++    const bool was_asked = rt->host_is_asked;
++    rt->host_is_asked = true;
++    rt->host_has_changed = false;
++#endif
++    const int stops = rt->interrupt_handler(ctx, rt->interrupt_opaque);
++#ifndef NDEBUG
++    rt->host_is_asked = was_asked;
++    assert(stops || !rt->host_has_changed);
++#endif
++    return stops;
++}
++
+ /// Asks the host whether the script has to stop. Whoever has a reason of his own to ask comes here, and a watched run is over then.
+ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+ {
+@@ -11208,7 +11240,7 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+         t2_leave_watched_run(ctx);
+     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     if (rt->interrupt_handler) {
+-        if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
++        if (js_ask_host(ctx)) {
+             JS_ThrowInterrupted(ctx);
+             return -1;
+         }
+@@ -12736,6 +12768,7 @@ int JS_PreventExtensions(JSContext *ctx, JSValueConst obj)
+ {
+     JSObject *p;
+ 
++    js_note_change(ctx->rt);
+     if (unlikely(JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT))
+         return false;
+     p = JS_VALUE_GET_OBJ(obj);
+@@ -13593,6 +13626,7 @@ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop
+     int desc_flags;
+     int ret;
+ 
++    js_note_change(ctx->rt);
+     switch(JS_VALUE_GET_TAG(this_obj)) {
+     case JS_TAG_NULL:
+         if (JS_IsObject(obj)) {
+@@ -13890,6 +13924,7 @@ static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst ke
+ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+                         JSValue prop, JSValue val, int flags)
+ {
++    js_note_change(ctx->rt);
+     if (likely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT &&
+                JS_VALUE_GET_TAG(prop) == JS_TAG_INT)) {
+         JSObject *p;
+@@ -14345,6 +14380,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
+     JSProperty *pr;
+     int mask, res;
+ 
++    js_note_change(ctx->rt);
+     if (JS_VALUE_GET_TAG(this_obj) != JS_TAG_OBJECT) {
+         JS_ThrowTypeErrorNotAnObject(ctx);
+         return -1;
+@@ -21635,6 +21671,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+     int arg_count, i;
+     JSCFunctionEnum cproto;
+ 
++    assert(!rt->host_is_asked);
+     p = JS_VALUE_GET_OBJ(func_obj);
+     cproto = p->u.cfunc.cproto;
+     arg_count = p->u.cfunc.length;
+@@ -21859,6 +21896,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+ #define BREAK           SWITCH(pc)
+ #endif
+ 
++    assert(!rt->host_is_asked);
+     if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
+         return JS_EXCEPTION;
+     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
+@@ -24986,6 +25024,7 @@ static no_inline JSValue js_call_held(JSContext *ctx, JSValueConst func_obj, JSV
+ static inline __attribute__((always_inline)) JSValue js_call_directly(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                                                       int argc, JSValueConst *argv)
+ {
++    assert(!ctx->rt->host_is_asked);
+     if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT)) {
+         JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+         if (T2_IS_BUILT && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+@@ -58061,8 +58100,7 @@ int lre_check_timeout(void *opaque)
+ {
+     JSContext *ctx = opaque;
+     JSRuntime *rt = ctx->rt;
+-    return (rt->interrupt_handler &&
+-            rt->interrupt_handler(ctx, rt->interrupt_opaque));
++    return rt->interrupt_handler && js_ask_host(ctx);
+ }
+ 
+ void *lre_realloc(void *opaque, void *ptr, size_t size)
+@@ -62552,6 +62590,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+ {
+     JSMapRecord *mr;
+ 
++    js_note_change(ctx->rt);
+     mr = js_malloc(ctx, sizeof(*mr));
+     if (!mr)
+         return NULL;
+@@ -62607,6 +62646,7 @@ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
+ {
+     if (mr->empty)
+         return;
++    js_note_change(rt);
+     map_unlink_record(s, mr);
+     if (s->is_weak) {
+         delete_map_weak_ref(rt, mr);
+@@ -62647,6 +62687,7 @@ static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
+ 
+     if (!s)
+         return JS_EXCEPTION;
++    js_note_change(ctx->rt);
+     is_set = (magic & MAGIC_SET);
+     key = map_normalize_key_const(ctx, argv[0]);
+     if (s->is_weak && !is_valid_weakref_target(key))
+@@ -69195,6 +69236,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
+ 
+     if (!abuf || abuf->detached)
+         return;
++    js_note_change(ctx->rt);
+     if (abuf->realloc_func) {
+         abuf->realloc_func(ctx->rt, abuf->opaque, abuf->data, 0);
+         // don't free it again in the finalizer
+diff --git a/quickjs.h b/quickjs.h
+index b6df608..de0a472 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1339,7 +1339,10 @@ JS_EXTERN void JS_SetDynamicCodeHooks(JSRuntime *rt,
+                                       const JSDynamicCodeHooks *hooks,
+                                       void *opaque);
+ 
+-/* return != 0 if the JS code needs to be interrupted */
++/// Asked from within running code, compiled code too, at any backward jump and any call: 0 lets the script go on, everything else stops it, and an exception
++/// that the handler has thrown stays. It answers and does nothing else: it runs no script, starts no collection and changes nothing that a script can see, no
++/// object and no global name. Whoever is asked in the middle of a loop goes on with what it knew before. What has to be done is noted, and done when the script
++/// has come back. With assertions a call of a function stops the program, and so does a changed object or a collection if the script goes on behind it.
+ typedef int JSInterruptHandler(JSContext *ctx, void *opaque);
+ JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
+ typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,

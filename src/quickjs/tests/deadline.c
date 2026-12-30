@@ -35,6 +35,8 @@ enum {
     LATE = 700,
     NEVER = 6000,
 #endif
+    /// All functions of the host together get a second behind a stop.
+    LATE_OF_HOST = LATE + 1300,
     WORKERS = 3,
 };
 
@@ -55,11 +57,15 @@ static double processor_time(void)
     return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
 }
 
+/// Whether the host wants its stop until it has it, as a `timeout` of `node:vm` does, and not only once.
+static bool wants_on;
+
 static int is_late(JSContext *c, void *opaque)
 {
     if (processor_time() <= wanted)
         return false;
-    wanted = 1e18;
+    if (!wants_on)
+        wanted = 1e18;
     return true;
 }
 
@@ -71,6 +77,36 @@ static JSValue begin(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
     begun = processor_time();
     wanted = begun + DEADLINE;
     return JS_UNDEFINED;
+}
+
+/// A function of the host that calls each of its arguments. It takes the stop that ends one, and goes on with the next.
+static JSValue tell(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    for (int i = 0; i < argc; i++) {
+        JSValue result = JS_Call(c, argv[i], JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(result)) {
+            JSValue error = JS_GetException(c);
+            if (JS_IsUncatchableError(error))
+                js_host_takes_stop(JS_GetRuntime(c));
+            JS_FreeValue(c, error);
+        }
+        JS_FreeValue(c, result);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue as_own(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JS_GetFunctionBytecode(argv[0])->is_builtin = true;
+    return JS_DupValue(c, argv[0]);
+}
+
+static void give_host(JSContext *c)
+{
+    JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "tell", JS_NewCFunction(c, tell, "tell", 0));
+    JS_SetPropertyStr(c, global, "asOwn", JS_NewCFunction(c, as_own, "asOwn", 1));
+    JS_FreeValue(c, global);
 }
 
 static void run_one(int index)
@@ -85,6 +121,8 @@ static void run_one(int index)
     JSValue global = JS_GetGlobalObject(c);
     JS_SetPropertyStr(c, global, "begin", JS_NewCFunction(c, begin, "begin", 0));
     JS_FreeValue(c, global);
+    wants_on = !strncmp(outcome->name, "host: ", 6);
+    give_host(c);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSValue function = JS_GetPropertyStr(c, all, outcome->name);
     const char *source = JS_ToCString(c, function);
@@ -359,6 +397,14 @@ static bool is_stop_wanted;
 static JSValue want_stop(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
     is_stop_wanted = true;
+    c->interrupt_counter = JS_INTERRUPT_NOW;
+    return JS_UNDEFINED;
+}
+
+/// The counter comes to its end by itself. In a watched run that puts the question off, so only a script that goes on for long is stopped.
+static JSValue want_late_stop(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    is_stop_wanted = true;
     c->interrupt_counter = 1;
     return JS_UNDEFINED;
 }
@@ -423,6 +469,7 @@ static JSModuleDef *load_stopping_module(JSContext *c, const char *name, void *o
         { "behind", "import 'waits'; stop(); for (let i = 0; i < 9; i++); await 0" },
         { "beside", "import 'waits'; said += 'beside '" },
         { "both", "import 'behind'; import 'beside'" },
+        { "endless", "stopLate(); for (;;); export default 1" },
     };
     int at = 0;
     while (strcmp(modules[at][0], name))
@@ -464,6 +511,7 @@ static void stop_where_errors_are_kept(void)
         { "import() of modules behind another one", "import('both').then(log, log)" },
         { "import() and a bound function", "import('m').catch(log.bind(null))" },
         { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
+        { "import() of a module that never ends", "import('endless').then(log, log)" },
         { "the stack of a SuppressedError", "Error.prepareStackTrace = () => { " STOP " }; const a = { async [Symbol.asyncDispose]() { throw 1 } }; (async () => { await using b = a, c = a, d = a; })().catch(log)" },
     };
 #undef STOP
@@ -475,6 +523,7 @@ static void stop_where_errors_are_kept(void)
         JS_SetModuleLoaderFunc(r, NULL, load_stopping_module, NULL);
         JS_SetInterruptHandler(r, is_wanted_once, NULL);
         JS_SetPropertyStr(c, global, "stop", JS_NewCFunction(c, want_stop, "stop", 0));
+        JS_SetPropertyStr(c, global, "stopLate", JS_NewCFunction(c, want_late_stop, "stopLate", 0));
         snprintf(source, sizeof(source), "globalThis.said = ''; { const log = (text) => { said += text + ' ' }; %s }", kept[i].source);
         JSValue result = JS_Eval(c, source, strlen(source), "kept.js", JS_EVAL_TYPE_GLOBAL);
         while (!JS_HasException(c) && JS_ExecutePendingJob(r, &ran) > 0) {
@@ -643,7 +692,7 @@ int main(void)
     }
     for (int i = 0; i < count; i++) {
         Outcome *o = &outcomes[i];
-        bool fine = o->has_ended && o->was_stopped && o->late < LATE;
+        bool fine = o->has_ended && o->was_stopped && o->late < (strncmp(o->name, "host: ", 6) ? LATE : LATE_OF_HOST);
         checks++;
         if (!fine) {
             failures++;
