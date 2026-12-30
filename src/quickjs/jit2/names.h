@@ -272,7 +272,7 @@ static no_inline int j2_for_in_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
             if (__JS_AtomIsTaggedInt(name) || rt->atom_array[name]->atom_type != JS_ATOM_TYPE_STRING || !find_own_property1(JS_VALUE_GET_OBJ(it->obj), name))
                 goto usual;
             it->idx++;
-            sp[0] = js_dup(JS_MKPTR(JS_TAG_STRING, rt->atom_array[name]));
+            sp[0] = js_dup(JS_MKPTR(JS_TAG_STRING, js_atom_string(rt, name)));
             sp[1] = JS_FALSE;
             return 0;
         }

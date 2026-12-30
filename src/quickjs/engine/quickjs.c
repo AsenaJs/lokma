@@ -5623,6 +5623,11 @@ int JS_NewClass(JSRuntime *rt, JSClassID class_id, const JSClassDef *class_def)
     return ret;
 }
 
+#ifndef LOKMA_SHARES_NAMES
+/// The text of a name as a string that may be counted and kept.
+#define js_atom_string(rt, atom) ((rt)->atom_array[atom])
+#endif
+
 static inline JSValue js_empty_string(JSRuntime *rt)
 {
     JSAtomStruct *p = rt->atom_array[JS_ATOM_empty_string];
