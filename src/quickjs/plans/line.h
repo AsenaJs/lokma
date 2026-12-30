@@ -229,8 +229,11 @@ static P_SMALL void p_drop_exception(JSContext *ctx)
 static bool p_is_unary(int op) { return op == OP_neg || op == OP_plus || op == OP_inc || op == OP_dec || op == OP_not; }
 
 /// Runs an operation of the engine that finds its operands on a stack and leaves the result in place of the first one.
+/// `a` is held once more meanwhile. An addition lets a text grow where it lies if the operation that comes next puts the sum into the variable that has it (js_grow_captured), and it finds that
+/// out in the frame that runs. Here that is the frame of the caller, which only waits for an answer: the text would have grown already when the plan ends without one.
 static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSValueConst b)
 {
+    const JSValue held = js_dup(a);
     JSValue two[2] = { js_dup(a), p_is_unary(op) ? JS_UNDEFINED : js_dup(b) };
     int failed;
 
@@ -243,6 +246,7 @@ static no_inline JSValue p_operate(JSContext *ctx, int op, JSValueConst a, JSVal
     case OP_lt: case OP_lte: case OP_gt: case OP_gte: failed = js_relational_slow(ctx, two + 2, op); break;
     default: failed = js_binary_arith_slow(ctx, two + 2, op); break;
     }
+    JS_FreeValue(ctx, held);
     if (likely(!failed))
         return two[0];
     p_drop_exception(ctx);
