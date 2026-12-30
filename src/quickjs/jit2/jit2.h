@@ -30,6 +30,7 @@ static void j2_free_kept(JSContext *ctx) {}
 static void j2_read_log(void) {}
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc) { return false; }
 static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf) { return false; }
+static void j2_asks_loop(JSContext *ctx, const JSStackFrame *sf) {}
 static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed) { return JS_UNDEFINED; }
 #ifdef J2_ASKS
 static void j2_ask_freed(JSRuntime *rt, void *ptr, size_t size) {}

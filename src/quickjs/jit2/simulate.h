@@ -301,6 +301,12 @@ static void b2_follow_fraction(B2Machine *m, uint32_t w)
     } else if ((w & 0xfffffc00) == 0x1e620000) {
         b2_tell(w, "scvtf d%d, w%d", d, n);
         m->d[d] = b2_as_bits((double)(int32_t)m->x[n]);
+    } else if ((w & 0xfffffc00) == 0x1e630000) {
+        b2_tell(w, "ucvtf d%d, w%d", d, n);
+        m->d[d] = b2_as_bits((double)(uint32_t)m->x[n]);
+    } else if ((w & 0xfffffc00) == 0x9e780000) {
+        b2_tell(w, "fcvtzs x%d, d%d", d, n);
+        m->x[d] = left != left ? 0 : left >= 0x1p63 ? INT64_MAX : left <= -0x1p63 ? (uint64_t)INT64_MIN : (uint64_t)(int64_t)left;
     } else if ((w & 0xfffffc00) == 0x1e780000) {
         b2_tell(w, "fcvtzs w%d, d%d", d, n);
         m->x[d] = (uint32_t)(left != left ? 0 : left >= 2147483647.0 ? INT32_MAX : left <= -2147483648.0 ? INT32_MIN : (int32_t)left);

@@ -559,6 +559,18 @@ static void b2_write_op(B2 *b, uint32_t i, uint32_t next)
         b2_rr(b, 0xf20f2a, 0, to, r);
         b2_out(b, i, to);
         break;
+    case B2_U2F:
+        to = b2_to(b, i, XMM14);
+        r = b2_in(b, op->a, RAX);
+        b2_rr(b, 0x0f57, 0, to, to);
+        b2_rr(b, 0xf20f2a, 1, to, r);
+        b2_out(b, i, to);
+        break;
+    case B2_F2L:
+        to = b2_to(b, i, RAX);
+        b2_rr(b, 0xf20f2c, 1, to, b2_in(b, op->a, XMM14));
+        b2_out(b, i, to);
+        break;
     case B2_F2I:
         r = b2_in(b, op->a, XMM14);
         b2_rr(b, 0xf20f2c, 0, RAX, r);

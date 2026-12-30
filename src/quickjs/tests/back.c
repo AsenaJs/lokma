@@ -39,6 +39,13 @@ static void *grow(void *opaque, void *block, size_t size)
     return NULL;
 }
 
+/// What B2_F2L makes of a NaN.
+#if defined(__aarch64__) || defined(B2_SIMULATES)
+#define OF_A_NAN 0
+#else
+#define OF_A_NAN (uint64_t)INT64_MIN
+#endif
+
 /// The memory that a program works on: whole numbers, numbers with a fraction, and counters of loops.
 enum { WHOLES = 32, FRACTIONS = 16, COUNTERS = 16, SLOTS = WHOLES + FRACTIONS + COUNTERS, FRAME_SLOTS = 8, LARGE_FRAME = 40000, DATA = 16, INPUTS = 3 };
 /// The numbers beside the code. The first ones are the addresses of the functions.
@@ -128,7 +135,7 @@ static B2V make_constant(Maker *m, int type)
 {
     static const int64_t wholes[] = { 0, 1, -1, 2, 7, 127, 128, -128, -129, 255, 32767, 32768, INT32_MAX, INT32_MIN, 0x7ffffffe };
     static const int64_t wides[] = { 0x80000000, 0xffffffff, 0x100000000, INT64_MAX, INT64_MIN, 0x123456789abcdef, -0x80000001ll };
-    static const double fractions[] = { 0, -0.0, 1, -1.5, 0.1, 2147483647, -2147483648.0, 2147483648.0, 1e300, INFINITY };
+    static const double fractions[] = { 0, -0.0, 1, -1.5, 0.1, 2147483647, -2147483648.0, 2147483648.0, 1e300, INFINITY, -INFINITY, 4294967296.5, -0x1p53, 0x1p63, -0x1p63, 0x1.fffffffffffffp62, 0x1.0000000000001p63, -0x1.0000000000001p63, 0x1p64 };
     if (type == B2_F64)
         return b2_constant(&m->b, (int64_t)(below(m, 12) ? bits_of(fractions[below(m, countof(fractions))]) : 0x7ff8000000000000));
     if (type == B2_I32)
@@ -275,7 +282,12 @@ static void make_operation(Maker *m)
     case 3: keep(m, b2_two(b, shifts[below(m, countof(shifts))], type, pick_value(m, type), pick(m, B2_I32)), type, true); break;
     case 4: case 5: keep(m, b2_two(b, fractions[below(m, countof(fractions))], B2_F64, pick(m, B2_F64), pick(m, B2_F64)), B2_F64, false); break;
     case 6: keep(m, b2_one(b, below(m, 3) ? B2_FNEG : B2_FSQRT, B2_F64, pick_value(m, B2_F64)), B2_F64, false); break;
-    case 7: keep(m, b2_one(b, B2_I2F, B2_F64, pick(m, B2_I32)), B2_F64, true); break;
+    case 7:
+        if (below(m, 2))
+            keep(m, b2_one(b, below(m, 2) ? B2_I2F : B2_U2F, B2_F64, pick(m, B2_I32)), B2_F64, true);
+        else
+            keep(m, b2_one(b, B2_F2L, B2_I64, pick(m, B2_F64)), B2_I64, true);
+        break;
     case 8: keep(m, b2_one(b, below(m, 2) ? B2_NEG : B2_NOT, type, pick(m, type)), type, true); break;
     case 9:
         if (below(m, 2))
@@ -623,6 +635,12 @@ static void interpret(const B2 *b, const uint64_t *args, Outcome *out)
         case B2_FNEG: v = l ^ 1ull << 63; break;
         case B2_FSQRT: v = bits_of(sqrt(number_of(l))); break;
         case B2_I2F: v = bits_of((int32_t)l); break;
+        case B2_U2F: v = bits_of((uint32_t)l); break;
+        case B2_F2L: {
+            const double d = number_of(l);
+            v = d != d ? OF_A_NAN : d >= -0x1p63 && d < 0x1p63 ? (uint64_t)(int64_t)d : (uint64_t)INT64_MIN;
+            break;
+        }
         case B2_F2I: {
             const double d = number_of(l);
             if (!(d >= INT32_MIN && d <= INT32_MAX) || bits_of((int32_t)d) != l) {

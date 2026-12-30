@@ -55,6 +55,10 @@ static const char captured_lists[] = {
 #embed "jit/captured.js"
     , 0
 };
+static const char bits[] = {
+#embed "jit/bits.js"
+    , 0
+};
 static const char lent[] = {
 #embed "jit/lent.js"
     , 0
@@ -232,6 +236,11 @@ static void no_condition_goes_wrong(void)
 static void what_is_lent_stays(void)
 {
     says_with_each_setting(lent, "lent.js", "nobody takes what is lent");
+}
+
+static void every_bit_is_right(void)
+{
+    says_with_each_setting(bits, "bits.js", "every bit is right");
 }
 
 static void every_element_is_right(void)
@@ -1713,6 +1722,38 @@ static void a_constant_fills_its_place_again(void)
 #endif
 }
 
+/// Each turn of a loop and each call takes one from the counter of interrupts. With an odd number of calls in a turn the counter is at its end at a call each time, and never at the end of a
+/// turn, where a loop gets its code. Inside of a loop that takes one as well it moves by a few steps only.
+static void a_loop_with_calls_gets_code_of_its_own(void)
+{
+#if J2_IS_BUILT
+    static const char *const bodies[] = {
+        "t = (t * 31 + 'ab'.charCodeAt(i & 1)) & 65535;",
+        "t = ('ab'.charCodeAt(i & 1) + 'ab'.charCodeAt(t & 1) + 'ab'.charCodeAt(i & 1)) & 65535;",
+        "for (let k = 0; k < 1000; k++) t = (t + 'ab'.charCodeAt(k & 1)) & 65535;",
+    };
+    static const int turns[] = { 200000, 100000, 200 };
+    const bool was_on = j2_is_on;
+    const uint32_t runs = j2_runs_before;
+    j2_is_on = true;
+    j2_runs_before = 1 << 30;
+    translate_after(1);
+    for (size_t i = 0; i < 2 * countof(bodies); i++) {
+        char source[512];
+        snprintf(source, sizeof(source), "globalThis.long = n => { let t = 1; for (let i = 0; i < n; i++) { %s } return t; }; long(2); undefined", bodies[i / 2]);
+        js(source);
+        snprintf(source, sizeof(source), "long(%d) >= 0", turns[i / 2]);
+        ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT - i % 2;
+        CHECK(holds(source));
+        const T2Code *code = bytecode_of("long")->t2;
+        CHECK(code && code->past && code->past->rounds);
+    }
+    js("delete globalThis.long; undefined");
+    j2_runs_before = runs;
+    j2_is_on = was_on;
+#endif
+}
+
 /// Generated programs have functions with thousands of variables and conditions. The second compiler refuses what would take more memory or time than one compile may, for good, and
 /// the first JIT goes on. A usual one is compiled.
 static void one_compile_has_a_limit(void)
@@ -1839,6 +1880,8 @@ RUN_TESTS(
     { "no condition goes wrong", no_condition_goes_wrong },
     { "what is lent stays", what_is_lent_stays },
     { "every element is right", every_element_is_right },
+    { "every bit is right", every_bit_is_right },
+    { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },
     { "a return leaves a try", a_return_leaves_a_try },

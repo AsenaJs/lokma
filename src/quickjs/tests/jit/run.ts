@@ -114,6 +114,7 @@ const EXPECTED: Record<string, RegExp> = {
   "leaks.js": /^no leaks in \d+ constructs\n$/,
   "second.js": /^nothing is wrong\n$/,
   "captured.js": /^every element is right\n$/,
+  "bits.js": /^every bit is right\n$/,
   "lent.js": /^nobody takes what is lent\n$/,
   "literals.js": /^nothing wrong with the literals\n$/,
   "promises.js": /^the order of Bun\n$/,

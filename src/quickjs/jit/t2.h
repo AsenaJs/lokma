@@ -58,14 +58,15 @@ typedef struct T2IC {
 #define T2_HIDES_FORGIVEN 8
 
 /// Which function a call has met, a guess at the one that it meets most: the bytecode of one of a script, which the place holds until the next full collection, or for
-/// any other one the address of `t2_no_script`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
+/// any other one the address of `t2_no_script`, or of `t2_is_imul` for `Math.imul`. That one is not held: an object that dies with the call must not live on because of a note. `others` counts all
 /// calls of another function since then and is kept when one of these takes the place, so that the compiler sees a call that meets several. A guess that is
 /// wrong costs an exit and no result.
 typedef struct T2Met {
     void *what;
     uint32_t times, others;
 } T2Met;
-static char t2_no_script;
+static char t2_no_script, t2_is_imul;
+static inline bool t2_is_script(const void *what) { return what && what != &t2_no_script && what != &t2_is_imul; }
 
 /// What the table says about a shape and a name, for every place that sees it. The address of a name ends in three zeros, so the
 /// last bits of `key` tell what for: a read, a write, a definition, a property that waits for a function to be bound, a read that finds a
@@ -270,6 +271,7 @@ static void j2_read_log(void);
 static void j2_free_past(JSRuntime *rt, T2Code *code);
 static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc);
 static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf);
+static void j2_asks_loop(JSContext *ctx, const JSStackFrame *sf);
 static no_inline JSValue j2_go_round(JSStackFrame *sf, bool borrowed);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.

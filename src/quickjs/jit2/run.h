@@ -128,6 +128,8 @@ typedef struct J2Past {
     J2Code *rounds;
     uint32_t polls;
     uint8_t tries, round_tries;
+    /// How often the counter of interrupts was at its end at a call (j2_asks_loop).
+    uint8_t asks;
     bool is_given_up;
     /// Only within j2_bury(): a frame of the listing stands on the stack.
     bool is_running;
@@ -926,6 +928,14 @@ static B2_CALLED no_inline void j2_mark_new(JSStackFrame *sf, uint64_t argc, con
 }
 
 static B2_CALLED no_inline JSValue j2_overflow(JSContext *ctx) { return JS_ThrowStackOverflow(ctx); }
+/// The bits that an operation with bits takes from a number, for the ones that do not fit into 64.
+static B2_CALLED no_inline int32_t j2_far_bits(uint64_t number)
+{
+    int32_t bits;
+    JS_ToInt32Free(NULL, &bits, (JSValue){ .u.uint64 = number, .tag = JS_TAG_FLOAT64 });
+    return bits;
+}
+
 static B2_CALLED no_inline int j2_poll(JSContext *ctx) { return js_counter_is_out(ctx); }
 
 static void j2_judge_again(T2Code *code, uint32_t runs);
@@ -1251,6 +1261,15 @@ static bool j2_wants_round(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
     rt->j2->round_frame = sf;
     rt->j2->round_code = round;
     return true;
+}
+
+/// The counter of interrupts was at its end at a call of a listing, so no loop was asked whether it wants code of its own. A loop with the same calls in each turn can
+/// go on like that for ever, so the next question comes up to seven steps earlier, each time at another distance.
+static void j2_asks_loop(JSContext *ctx, const JSStackFrame *sf)
+{
+    J2Past *past;
+    if (j2_is_on && sf->t2_code && j2_may_compile(sf->t2_code) && (past = j2_past(ctx->rt, sf->t2_code)) && ctx->interrupt_counter > 8)
+        ctx->interrupt_counter -= ++past->asks & 7;
 }
 
 static bool j2_begins_round(JSRuntime *rt, const JSStackFrame *sf) { return rt->j2 && rt->j2->round_frame == sf; }

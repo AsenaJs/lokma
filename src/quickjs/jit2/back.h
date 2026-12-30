@@ -52,8 +52,12 @@ enum {
     B2_FADD, B2_FSUB, B2_FMUL, B2_FDIV, B2_FNEG, B2_FSQRT,
     /// A whole number of 32 bits as one with a fraction.
     B2_I2F,
+    /// The same without a sign.
+    B2_U2F,
     /// The other way round, or exit d if a has a fraction, is too large or is -0.
     B2_F2I,
+    /// A without its fraction, as 64 bits. One that needs more gives INT64_MIN, and a NaN gives INT64_MIN or 0, as the processor likes.
+    B2_F2L,
     /// The same 64 bits.
     B2_F2B, B2_B2F,
     /// 32 bits as 64.

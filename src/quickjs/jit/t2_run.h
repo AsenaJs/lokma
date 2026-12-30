@@ -444,16 +444,18 @@ static void t2_empty_met(JSRuntime *rt, T2Met *met)
 {
     void *what = met->what;
     *met = (T2Met){ 0 };
-    if (what && what != &t2_no_script)
+    if (t2_is_script(what))
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, what));
 }
+
+static JSValue js_math_imul(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 
 /// The call meets another function than the one that is noted. One that only the note still holds stays until the next full collection: a note frees nothing, because
 /// what goes with a function could run a finalizer in the middle of an operation that says it runs no script.
 static no_inline void t2_note_other(T2Met *met, JSObject *p)
 {
-    const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = met->what && met->what != &t2_no_script;
-    void *what = is_script ? (void *)p->u.func.function_bytecode : &t2_no_script;
+    const bool is_script = p->class_id == JS_CLASS_BYTECODE_FUNCTION, was_script = t2_is_script(met->what);
+    void *what = is_script ? (void *)p->u.func.function_bytecode : p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.c_function.generic == js_math_imul ? &t2_is_imul : &t2_no_script;
     if (met->what == what) {
         met->times++;
         return;
@@ -2178,8 +2180,11 @@ static no_inline int j2_call_from_first(JSContext *ctx, JSObject *p, JSValue *ar
 static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc, bool is_method)
 {
     sf->cur_pc = (uint8_t *)pc;
-    if (unlikely(ctx->interrupt_counter <= 1) && !t2_call_is_watched(ctx, sf, argv[-1]))
-        return t2_call_other(ctx, argv, argc, is_method);
+    if (unlikely(ctx->interrupt_counter <= 1) && !t2_call_is_watched(ctx, sf, argv[-1])) {
+        const int throws = t2_call_other(ctx, argv, argc, is_method);
+        j2_asks_loop(ctx, sf);
+        return throws;
+    }
     if (likely(T2_TAG(argv[-1]) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
         if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {

@@ -342,17 +342,64 @@ static void j2_arithmetic(J2 *j, int opcode, bool is_number)
     j2_give(j, d, result);
 }
 
-/// A whole number for an operation with bits, or 0.
+/// The lower 32 bits of a number with a fraction that was calculated from whole ones, calculated with whole ones: 0 if that is not surely the same. It is as long as every
+/// step was exact, so as long as nothing needs more than 53 bits. `size` is how many it needs at most, `left` how many steps may still be looked at.
+static B2V j2_bits_of_sum(J2 *j, B2V v, int *size, int *left)
+{
+    B2 *b = &j->b;
+    if (b2_is_constant(v)) {
+        const union { int64_t i; double d; } u = { .i = b2_value_of(b, v) };
+        if (!(u.d >= -0x1p52 && u.d <= 0x1p52) || u.d != (double)(int64_t)u.d)
+            return 0;
+        const int64_t whole = (int64_t)u.d;
+        *size = whole ? 64 - clz64(whole < 0 ? -whole : whole) : 0;
+        return b2_constant(b, (uint32_t)whole);
+    }
+    if (b->failed || --*left < 0)
+        return 0;
+    const B2Op op = b->ops[v];
+    *size = 32;
+    if (op.op == B2_I2F || op.op == B2_U2F)
+        return op.a;
+    if (op.op == B2_FNEG) {
+        const B2V turned = j2_bits_of_sum(j, op.a, size, left);
+        return turned ? b2_one(b, B2_NEG, B2_I32, turned) : 0;
+    }
+    if (op.op != B2_FADD && op.op != B2_FSUB && op.op != B2_FMUL)
+        return 0;
+    int size_l, size_r;
+    const B2V l = j2_bits_of_sum(j, op.a, &size_l, left), r = l ? j2_bits_of_sum(j, op.b, &size_r, left) : 0;
+    if (!r || (*size = op.op == B2_FMUL ? size_l + size_r : max_int(size_l, size_r) + 1) > 53)
+        return 0;
+    return b2_two(b, op.op == B2_FADD ? B2_ADD : op.op == B2_FSUB ? B2_SUB : B2_MUL, B2_I32, l, r);
+}
+
+/// The 32 bits of a number for an operation with bits, or 0 if it is none.
 static B2V j2_bits(J2 *j, int slot)
 {
-    int kind = j2_number_of(j, slot);
+    B2 *b = &j->b;
+    enum { MOST_STEPS = 16 };
+    int kind = j2_number_of(j, slot), size, left = MOST_STEPS;
     if (kind == J2_NO_NUMBER)
         return j->v[slot].tag == JS_TAG_BOOL ? j2_payload(j, slot, JS_TAG_BOOL) : 0;
     if (j->v[slot].tag == JS_TAG_INT)
         return j2_payload(j, slot, JS_TAG_INT);
-    if (J2_STEP >= 1)
-        return 0;
-    return b2_emit(&j->b, (B2Op){ .op = B2_F2I, .type = B2_I32, .a = j2_payload(j, slot, JS_TAG_FLOAT64), .d = j2_exit(j) });
+    const B2V v = j2_payload(j, slot, JS_TAG_FLOAT64), sum = j2_bits_of_sum(j, v, &size, &left);
+    if (sum)
+        return sum;
+    const uint32_t far = b2_new_block(b, true), near = b2_new_block(b, false), next = b2_new_block(b, false);
+    uint32_t sets[2];
+    const B2V whole = b2_one(b, B2_F2L, B2_I64, v);
+    b2_branch(b, B2_I64, B2_EQ, whole, b2_constant(b, INT64_MIN), far, near);
+    b2_begin(b, far);
+    const B2V args[] = { b2_one(b, B2_F2B, B2_I64, v) };
+    sets[0] = j2_set_later(j, b2_call(b, B2_I32, b2_address(b, j2_far_bits), 1, args, true));
+    b2_jump(b, next);
+    b2_begin(b, near);
+    sets[1] = j2_set_later(j, b2_one(b, B2_LOW, B2_I32, whole));
+    b2_jump(b, next);
+    b2_begin(b, next);
+    return j2_phi(j, B2_I32, 2, sets);
 }
 
 static void j2_bitwise(J2 *j, int op, bool is_number)
@@ -365,12 +412,11 @@ static void j2_bitwise(J2 *j, int op, bool is_number)
     }
     B2V v = b2_two(b, op, B2_I32, l, r);
     J2Val result = j2_known(JS_TAG_INT, v, J2_FREE);
-    if (op == B2_SHR) {
-        if (J2_STEP >= 1) {
-            j2_general(j);
-            return;
-        }
-        b2_guard(b, B2_I32, B2_GE, v, b2_constant(b, 0), j2_exit(j));
+    if (op == B2_SHR && !(is_number && J2_B & 31)) {
+        if (J2_STEP >= 1)
+            result = j2_known(JS_TAG_FLOAT64, b2_one(b, B2_U2F, B2_F64, v), J2_FREE);
+        else
+            b2_guard(b, B2_I32, B2_GE, v, b2_constant(b, 0), j2_exit(j));
     }
     j2_release_operands(j);
     j2_give(j, J2_SLOT(J2_D), result);
@@ -1566,7 +1612,7 @@ static B2V j2_ask_callee(J2 *j, B2V function, JSFunctionBytecode *wanted)
 
 static bool j2_can_enter(const J2 *j, const T2Met *met)
 {
-    return met && J2_STEP < 1 && met->what != &t2_no_script && j2_can_be_entered(met->what);
+    return met && J2_STEP < 1 && t2_is_script(met->what) && j2_can_be_entered(met->what);
 }
 
 /// The exception of a call goes on. What the call was given goes first.
@@ -1680,7 +1726,23 @@ static B2V j2_call_looking(J2 *j, bool is_method, B2V function, B2V *second)
 /// Whether the place has met a function that only looks and gets two arguments.
 static bool j2_only_looks(const T2Met *met, int argc)
 {
-    return met && met->what != &t2_no_script && argc == 2 && ((JSFunctionBytecode *)met->what)->t2 && ((JSFunctionBytecode *)met->what)->t2->only_looks;
+    return met && t2_is_script(met->what) && argc == 2 && ((JSFunctionBytecode *)met->what)->t2 && ((JSFunctionBytecode *)met->what)->t2->only_looks;
+}
+
+/// `Math.imul(a, b)` with two numbers.
+static bool j2_multiply(J2 *j)
+{
+    B2 *b = &j->b;
+    const int first = J2_SLOT(J2_A);
+    if (J2_STEP >= 1 || j2_want_kind(j, first - 1, JS_TAG_OBJECT) != JS_TAG_OBJECT || j2_number_of(j, first) == J2_NO_NUMBER || j2_number_of(j, first + 1) == J2_NO_NUMBER)
+        return false;
+    const B2V function = j2_payload(j, first - 1, JS_TAG_OBJECT);
+    b2_guard(b, B2_I32, B2_EQ, b2_load(b, B2_M16, function, offsetof(JSObject, class_id)), b2_constant(b, JS_CLASS_C_FUNCTION), j2_exit(j));
+    b2_guard(b, B2_I64, B2_EQ, b2_load(b, B2_M64, function, offsetof(JSObject, u.cfunc.c_function)), b2_address(b, js_math_imul), j2_exit(j));
+    const B2V l = j2_bits(j, first), v = b2_two(b, B2_MUL, B2_I32, l, j2_bits(j, first + 1));
+    j2_let_go_of_call(j, first - 2, first + 2);
+    j2_give(j, first - 2, j2_known(JS_TAG_INT, v, J2_FREE));
+    return true;
 }
 
 /// A call. `wanted` is the function that was met here, or NULL. A function that nobody expects is entered directly as well if it has code of the second
@@ -1698,6 +1760,8 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_leave_unseen(j);
         return;
     }
+    if (is_method && argc == 2 && met && met->what == &t2_is_imul && j2_multiply(j))
+        return;
     if (is_method && argc == 1)
         j2_place_below_bind(j, from);
     const bool is_known = j2_can_enter(j, met) && first + ((JSFunctionBytecode *)met->what)->arg_count <= j->count - 1;
@@ -1721,7 +1785,7 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_ask_thrown(j, tag, temporaries, count);
         for (int i = 0; i < count; i++)
             j2_drop(j, &temporaries[i]);
-    } else if (met && met->what == &t2_no_script) {
+    } else if (met && !t2_is_script(met->what)) {
         result = j2_call_in_c(j, is_method, &tag);
         for (int i = from; i < first + argc; i++)
             j->v[i] = (J2Val){ .is_gone = true };
@@ -2036,11 +2100,11 @@ static bool j2_helper(J2 *j)
     case T2H_unary: case T2H_post: {
         const bool is_post = J2_B == T2H_post;
         int kind = j2_number_of(j, top - 1);
-        if (kind == J2_NO_NUMBER || J2_STEP >= 1)
+        if (kind == J2_NO_NUMBER)
             return false;
-        J2Val v = *j2_bring(j, top - 1), result;
-        const bool is_whole = v.tag == JS_TAG_INT;
-        const B2V number = j2_payload_of(j, &v, is_whole ? JS_TAG_INT : JS_TAG_FLOAT64);
+        J2Val result;
+        const bool is_whole = j2_bring(j, top - 1)->tag == JS_TAG_INT && J2_STEP < 1;
+        const B2V number = *pc == OP_not ? j2_bits(j, top - 1) : is_whole ? j2_payload(j, top - 1, JS_TAG_INT) : j2_fraction(j, top - 1);
         switch (*pc) {
         case OP_plus: return true;
         case OP_inc: case OP_post_inc: case OP_dec: case OP_post_dec: {
@@ -2062,8 +2126,6 @@ static bool j2_helper(J2 *j)
             }
             break;
         case OP_not:
-            if (!is_whole)
-                return false;
             result = j2_known(JS_TAG_INT, b2_one(b, B2_NOT, B2_I32, number), J2_FREE);
             break;
         default: return false;
@@ -2516,17 +2578,16 @@ static void j2_operation(J2 *j)
         if (j->v[a].tag == J2_ANYTHING && !j->v[a].seen && J2_STEP < 1)
             j2_want_kind(j, a, JS_TAG_INT);
         int kind = j2_is_captured(j, a) ? J2_NO_NUMBER : j2_number_of(j, a);
-        if (kind == J2_NO_NUMBER || J2_STEP >= 1) {
+        if (kind == J2_NO_NUMBER) {
             j2_general(j);
             break;
         }
         J2Val v = *j2_bring(j, a);
-        const B2V number = j2_payload_of(j, &v, v.tag == JS_TAG_INT ? JS_TAG_INT : JS_TAG_FLOAT64);
-        if (v.tag == JS_TAG_INT) {
-            v = j2_known(JS_TAG_INT, b2_emit(b, (B2Op){ .op = B2_ADDO, .type = B2_I32, .a = number, .b = b2_constant(b, (uint32_t)J2_B), .d = j2_exit(j) }), J2_FREE);
+        if (v.tag == JS_TAG_INT && J2_STEP < 1) {
+            v = j2_known(JS_TAG_INT, b2_emit(b, (B2Op){ .op = B2_ADDO, .type = B2_I32, .a = j2_payload_of(j, &v, JS_TAG_INT), .b = b2_constant(b, (uint32_t)J2_B), .d = j2_exit(j) }), J2_FREE);
         } else {
             union { double d; int64_t i; } step = { .d = J2_B };
-            v = j2_known(JS_TAG_FLOAT64, b2_two(b, B2_FADD, B2_F64, number, b2_constant(b, step.i)), J2_FREE);
+            v = j2_known(JS_TAG_FLOAT64, b2_two(b, B2_FADD, B2_F64, j2_fraction(j, a), b2_constant(b, step.i)), J2_FREE);
         }
         j2_give(j, a, v);
         break;
