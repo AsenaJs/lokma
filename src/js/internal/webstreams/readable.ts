@@ -39,6 +39,12 @@ const rememberReadableBrand: (sample: object) => void = $newCppFunction(
   "streamsRememberReadableBrand",
   1,
 );
+/** Lets native code make a stream that sleeps, and tells it what stands for one whose bytes it has taken. */
+const rememberSleeper: (sample: object, taken: object) => void = $newCppFunction(
+  "glue/streams_bun.c",
+  "streamsRememberSleeper",
+  2,
+);
 
 const { react, defer } = native;
 const { create, defineProperty } = Object;
@@ -181,12 +187,50 @@ class Readable {
     }
     return facade;
   }
+
+  /** Whether the internal part of a public object is one of these, or else what native code has put in its place. */
+  static isAwake(internal: object): internal is Readable {
+    return #facade in internal;
+  }
+
+  /**
+   * A stream of the bytes of a body sleeps until something in JavaScript wants to know more of it: native code has made
+   * the public object alone, with the object of the source in place of the internal part. If native code has taken the
+   * bytes since, `takenSleeper` stands there. No async context was there when it was made.
+   */
+  static awaken(facade: object, sleeper: object): Readable {
+    const stream = new Readable();
+    if (stream.asyncContext !== undefined) stream.asyncContext = undefined;
+    if (sleeper === takenSleeper) {
+      takeAsBody(stream);
+      stream.state = "closed";
+    } else {
+      const { attachSource } = require("internal/webstreams/native") as typeof import("./native").default;
+      attachSource(stream, sleeper, false);
+      stream.bodyFacts = bodyFactsOf(sleeper);
+    }
+    stream.#facade = facade;
+    facadeBrand.replace(facade, stream);
+    return stream;
+  }
 }
 
-const readableBrand: Brand<Readable> = createBrand();
+const takenSleeper = {};
+const bodyFactsOf: (source: object) => number = $newCppFunction("glue/streams_bun.c", "streamsBodyFactsOfSource", 1);
+const facadeBrand: Brand<object> = createBrand();
+const readableBrand: Brand<Readable> = {
+  attach: facadeBrand.attach,
+  of(value: unknown): Readable | undefined {
+    const internal = facadeBrand.of(value);
+    return internal === undefined || Readable.isAwake(internal)
+      ? internal
+      : Readable.awaken(value as object, internal);
+  },
+  replace: facadeBrand.replace,
+};
 {
   const sample = {};
-  readableBrand.attach(sample, sample as Readable);
+  facadeBrand.attach(sample, sample);
   rememberReadableBrand(sample);
 }
 const defaultReaderBrand: Brand<DefaultReader> = createBrand();
@@ -1022,6 +1066,12 @@ defineProperty(readableStreamPrototype, Symbol.asyncIterator, {
 defineNodeState("readable", stream => stream.state === "readable");
 defineNodeState("errored", stream => stream.state === "errored");
 defineNodeState("disturbed", stream => stream.isDisturbed);
+
+{
+  const sample = create(readableStreamPrototype) as object;
+  facadeBrand.attach(sample, takenSleeper);
+  rememberSleeper(sample, takenSleeper);
+}
 
 defineInterface(ReadableStream, readableStreamPrototype, value => {
   const stream = readableBrand.of(value);

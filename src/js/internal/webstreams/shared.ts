@@ -399,6 +399,8 @@ export interface Brand<Internal extends object> {
   attach(object: object, internal: Internal): void;
   /** The internal part of a public object. Nothing for any other value, also for one that inherits from such an object. */
   of(value: unknown): Internal | undefined;
+  /** Gives a public object another internal part. */
+  replace(object: object, internal: Internal): void;
 }
 
 function createBrand<Internal extends object>(): Brand<Internal> {
@@ -411,10 +413,14 @@ function createBrand<Internal extends object>(): Brand<Internal> {
     static of(value: unknown): Internal | undefined {
       return $isObject(value) && #internal in (value as object) ? (value as unknown as Branded).#internal : undefined;
     }
+    static replace(object: object, internal: Internal): void {
+      (object as Branded).#internal = internal;
+    }
   }
   return {
     attach: (object, internal) => void new Branded(object, internal),
     of: Branded.of,
+    replace: Branded.replace,
   };
 }
 

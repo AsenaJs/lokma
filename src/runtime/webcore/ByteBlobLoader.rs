@@ -21,6 +21,8 @@ pub struct ByteBlobLoader {
     /// Necessary for converting a ByteBlobLoader from a Blob -> back into a Blob
     /// Especially for DOMFormData, where the specific content-type might've been serialized into the data.
     pub(crate) content_type: JsCell<blob::BlobContentType>,
+    /// Of a stream that JavaScript has not asked for anything yet: see `createNativeReadableStream` in glue/streams_bun.c.
+    body_facts: Cell<u8>,
 }
 
 impl Default for ByteBlobLoader {
@@ -32,6 +34,7 @@ impl Default for ByteBlobLoader {
             remain: Cell::new(1024 * 1024 * 2),
             done: Cell::new(false),
             content_type: JsCell::new(blob::BlobContentType::default()),
+            body_facts: Cell::new(0),
         }
     }
 }
@@ -153,6 +156,7 @@ impl ByteBlobLoader {
             remain: Cell::new(size),
             done: Cell::new(false),
             content_type: JsCell::new(content_type),
+            body_facts: Cell::new(0),
         }
     }
 
@@ -214,4 +218,14 @@ impl ByteBlobLoader {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn Bun__ByteBlobLoader__remaining(source: &Source) -> usize {
     source.context.remaining().len()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__ByteBlobLoader__bodyFacts(source: &Source) -> u8 {
+    source.context.body_facts.get()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__ByteBlobLoader__setBodyFacts(source: &Source, facts: u8) {
+    source.context.body_facts.set(facts);
 }

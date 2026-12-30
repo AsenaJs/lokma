@@ -361,16 +361,20 @@ class NativeAdapter implements SourceAlgorithms {
   }
 }
 
-/** A stream of the bytes of `handle`, or of their text. */
-function createNativeStream(handle: object, isText: boolean): Readable {
-  const stream = new Readable();
+function attachSource(stream: Readable, handle: object, isText: boolean): void {
   const source = new NativeSource(handle as Handle, isText);
   stream.native = source;
   stream.lazySource = source;
+}
+
+/** A stream of the bytes of `handle`, or of their text. */
+function createNativeStream(handle: object, isText: boolean): Readable {
+  const stream = new Readable();
+  attachSource(stream, handle, isText);
   return stream;
 }
 
 /** `onClose` of a source. It can come out of a `pull()`, so the stream hears of it in a microtask. */
 const sourceClosed = (adapter: object): void => defer(handleClosedNow, adapter);
 
-export default { native, createNativeStream, sourceClosed };
+export default { native, attachSource, createNativeStream, sourceClosed };

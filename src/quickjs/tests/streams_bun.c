@@ -85,7 +85,7 @@ JSValue lk_error_with_code(JSContext *context, const char *code, const char *mes
 static void remembers_the_brand(void)
 {
     js("var stamp = function (object) { return object };"
-       "var Branded = class extends stamp { #internal; constructor(object, internal) { super(object); this.#internal = internal } };"
+       "var Branded = class extends stamp { #internal; constructor(object, internal) { super(object); this.#internal = internal } static replace(object, internal) { object.#internal = internal } };"
        "var create = internal => { var facade = {}; new Branded(facade, internal); return facade };"
        "var fields = more => ({ state: 'readable', reader: undefined, storedError: undefined, isDisturbed: false, isLockedWithoutReader: false,"
        "  lazySource: undefined, bodyFacts: 0, native: undefined, taker: 0, ...more });"
@@ -267,6 +267,66 @@ static void calls_the_entry(void)
     ReadableStream__empty(ctx);
     CHECK(loads == before);
     js("seen = []");
+}
+
+/// A stream over the bytes of a Blob sleeps: its public object has the source in place of the internal part until the entry wakes it.
+static void lets_streams_sleep(void)
+{
+    LkCallFrame frame = { .ctx = ctx, .callee = LK_UNDEFINED, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 2 };
+    LkValue wrong[] = { js("({ a: 1 })"), js("({})") };
+    frame.argv = wrong;
+    CHECK(streamsRememberSleeper(ctx, &frame) == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    LkValue sample[] = { js("var taken = {}; var asleep = create(taken); asleep"), js("taken") };
+    frame.argv = sample;
+    CHECK(streamsRememberSleeper(ctx, &frame) == LK_UNDEFINED && streamsRememberSleeper(ctx, &frame) == LK_UNDEFINED);
+
+    LkValue handle = js("var handle = { kind: 'blob' }; handle");
+    LkValue stream = ZigGlobalObject__createNativeReadableStream(ctx, handle);
+    give("stream", stream);
+    CHECK(holds("seen.length === 0 && Object.getPrototypeOf(stream) === Object.prototype && Reflect.ownKeys(stream).length === 0"));
+    void *source = NULL;
+    CHECK(ReadableStream__is(stream) && ReadableStreamTag__taggedStream(stream, &source) == 1 && source == JS_VALUE_GET_PTR(lk_decode(handle)));
+    source = NULL;
+    CHECK(ReadableStreamTag__unstarted(stream, &source) == 1 && source == JS_VALUE_GET_PTR(lk_decode(handle)));
+    CHECK(!ReadableStream__isDisturbed(stream, ctx) && !ReadableStream__isLocked(stream, ctx) && !ReadableStream__isClosedUnread(stream, ctx));
+    CHECK(ReadableStream__storedError(stream) == LK_EMPTY);
+    ReadableStream__setBodyFacts(stream, 5);
+    CHECK(ReadableStream__bodyFacts(stream) == 5 && holds("handle.bodyFacts === 5"));
+    LkValue fact[] = { handle };
+    frame.argc = 1;
+    frame.argv = fact;
+    CHECK(streamsBodyFactsOfSource(ctx, &frame) == lk_peek(js_int32(5)));
+
+    ReadableStream__closeConsumedAsBody(stream, ctx);
+    ReadableStream__closeConsumedAsBody(stream, ctx);
+    CHECK(holds("seen.length === 0"));
+    CHECK(ReadableStream__is(stream) && ReadableStream__isDisturbed(stream, ctx) && ReadableStream__isLocked(stream, ctx) && !ReadableStream__isClosedUnread(stream, ctx));
+    source = NULL;
+    CHECK(ReadableStreamTag__taggedStream(stream, &source) == 0 && ReadableStreamTag__unstarted(stream, &source) == 0 && !source);
+    ReadableStream__setBodyFacts(stream, 7);
+    CHECK(!ReadableStream__bodyFacts(stream) && ReadableStream__storedError(stream) == LK_EMPTY);
+
+    js("var usual = entry; entry = name => name !== 'awaken' ? usual(name) : stream => (seen.push([name]), Branded.replace(stream, internal = fields({ native: { handle } })))");
+    stream = ZigGlobalObject__createNativeReadableStream(ctx, handle);
+    give("stream", stream);
+    ReadableStream__markConsumedAsBody(stream, ctx);
+    CHECK(holds("last() === 'awaken' && internal.taker === 1 && internal.isDisturbed === true"));
+    CHECK(ReadableStream__isDisturbed(stream, ctx) && ReadableStream__isLocked(stream, ctx));
+    CHECK(!ReadableStream__tryLockNative(ZigGlobalObject__createNativeReadableStream(ctx, handle), ctx) && holds("last() === 'awaken'"));
+    js("entry = usual; handle.toString = () => 'handle'");
+
+    static const char *const others[] = { "({ kind: 'file' })", "({ kind: 'bytes' })", "({ kind: 'other' })" };
+    for (size_t i = 0; i < countof(others); i++) {
+        ZigGlobalObject__createNativeReadableStream(ctx, js(others[i]));
+        CHECK(holds("last() === 'createNativeStream [object Object] false'"));
+    }
+    ZigGlobalObject__createNativeTextReadableStream(ctx, handle);
+    CHECK(holds("last() === 'createNativeStream handle true'"));
+    JS_SetAsyncContext(ctx->rt, lk_dup(js("({})")));
+    ZigGlobalObject__createNativeReadableStream(ctx, handle);
+    JS_SetAsyncContext(ctx->rt, JS_UNDEFINED);
+    CHECK(holds("last() === 'createNativeStream handle false'"));
 }
 
 static void tees(void)
@@ -688,6 +748,7 @@ RUN_TESTS(
     { "tags streams", tags_streams },
     { "makes streams of iterables", makes_streams_of_iterables },
     { "calls the entry", calls_the_entry },
+    { "lets streams sleep", lets_streams_sleep },
     { "tees", tees },
     { "locks for native sinks", locks_for_native_sinks },
     { "hands sources to node streams", hands_sources_to_node_streams },
