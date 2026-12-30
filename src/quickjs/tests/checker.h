@@ -552,6 +552,16 @@ static bool checker_asks_filling(const CheckerArea *a, size_t off, uintptr_t pc)
     return checker_knows && a->what == CHECKER_CONTEXT && off < offsetof(JSContext, array_shape) && (function == (uintptr_t)JS_SetPropertyValue || function == (uintptr_t)js_array_push || function == (uintptr_t)JS_CallInternal);
 }
 
+/// The notes of a debug build about the handler for interrupts (js_ask_host). Only assertions look at them.
+static bool checker_notes_host(const CheckerArea *a, size_t off)
+{
+#ifndef NDEBUG
+    return a->what == CHECKER_RUNTIME && (CHECKER_IS_AT(JSRuntime, host_is_asked) || CHECKER_IS_AT(JSRuntime, host_has_changed));
+#else
+    return false;
+#endif
+}
+
 /// What a call writes and takes back or what only counts calls: the frame that runs, and the counter that says when to ask whether to stop.
 static bool checker_is_no_effect(const CheckerArea *a, size_t off)
 {
@@ -618,7 +628,7 @@ static void checker_judge(JSContext *ctx, const JSFunctionBytecode *b)
                 continue;
             if (writes && at - (uintptr_t)&js_joins < sizeof(js_joins))
                 continue;
-            if (a && (writes ? checker_is_no_effect(a, at - a->from) : checker_asks_walking(ctx, a, at - a->from) || checker_is_fixed(a, at - a->from) || checker_asks_kind(a, at - a->from, (uintptr_t)pc - 1) || checker_asks_filling(a, at - a->from, (uintptr_t)pc - 1)))
+            if (a && (checker_notes_host(a, at - a->from) || (writes ? checker_is_no_effect(a, at - a->from) : checker_asks_walking(ctx, a, at - a->from) || checker_is_fixed(a, at - a->from) || checker_asks_kind(a, at - a->from, (uintptr_t)pc - 1) || checker_asks_filling(a, at - a->from, (uintptr_t)pc - 1))))
                 continue;
             if (a)
                 checker_field(ctx, a, at - a->from, room, sizeof(room));

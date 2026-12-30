@@ -7,6 +7,14 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+/// Whether machine code may take functions into their callers, where nobody asks their plans. These tests count who asks.
+static void let_functions_go_in(bool may)
+{
+#ifdef LOKMA_JIT
+    t2_makes_second = may;
+#endif
+}
+
 /// Gives the function `f` one plan that was written by hand, and says it is right for any call with one argument: it gives back the held value.
 static JSPlans *plan_that_gives(const char *held, uint32_t probation)
 {
@@ -16,6 +24,7 @@ static JSPlans *plan_that_gives(const char *held, uint32_t probation)
 
     p_setting = 0;
     p_is_strict = false;
+    let_functions_go_in(false);
     if (!b->plans)
         p_open_plans(rt, b);
     b->plans->is_given_up = false;
@@ -332,6 +341,7 @@ static void a_recursion_is_timed_once(void)
 static void the_heavy_stay_calls(void)
 {
     static const bool is_heavy[] = { false, true };
+    let_functions_go_in(true);
     for (int i = 0; i < 2; i++) {
         js("globalThis.f = function (x) { return x.a + 1; }; globalThis.g = function (x) { return f(x) + 1; }; globalThis.one = { a: 1 }; undefined");
         JSFunctionBytecode *inner = JS_VALUE_GET_OBJ(lk_decode(js("f")))->u.func.function_bytecode, *outer = JS_VALUE_GET_OBJ(lk_decode(js("g")))->u.func.function_bytecode;
@@ -386,6 +396,7 @@ static void a_seed_chooses_the_same_again(void)
     int32_t sums[2][20];
     int others = 0;
     const uint32_t before = p_calls_before, probation = p_probation;
+    let_functions_go_in(false);
     for (int run = 0; run < 2; run++) {
         for (int i = 0; i < 20; i++) {
             JSRuntime *own = JS_NewRuntime();
@@ -460,6 +471,7 @@ static void a_small_runtime_makes_no_plans(void)
     static const JSMallocFunctions host = { host_calloc, host_malloc, host_free, host_realloc, host_size };
     static const char hot[] = "for (let i = 0; i < 4; i++) { const f = new Function('o', 'let n = ' + i + '; for (let i = 0; i < 100; i++) n += o.a; return n'), o = { a: 1 }; for (let k = 0; k < 1400; k++) f(o); } undefined";
     size_t took[3], rehearsals[3];
+    let_functions_go_in(false);
     const uint32_t before = p_calls_before;
     for (int i = 0; i < 3; i++) {
         host_most = SIZE_MAX;
