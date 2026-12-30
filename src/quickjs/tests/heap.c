@@ -288,6 +288,77 @@ static void what_is_learned_again_does_not_fill_the_room(void)
 }
 #endif
 
+/// Sets the limit of the next collection of everything as the engine does after one, `room` above what the heap has now.
+static void give_room(size_t room)
+{
+    JS_SetGCThreshold(rt, rt->malloc_state.malloc_size + room);
+    js_set_young_step(rt);
+    js_plan_young(rt);
+}
+
+static int all_collections;
+static void count_a_collection_of_everything(JSRuntime *of, bool is_after) { all_collections += is_after; }
+
+/// A heap of less than 2 MB may grow by less than JS_YOUNG_STEP before everything is collected. Its small collections come first all the same.
+static void a_small_heap_has_small_collections(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt), used;
+    collect();
+    rt->young_rest = rt->young_failures = 0;
+    used = rt->malloc_state.malloc_size;
+    give_room((size_t)600 << 10);
+    CHECK(rt->young_step == (size_t)300 << 10 && rt->young_threshold == used + ((size_t)300 << 10));
+    all_collections = 0;
+    JS_SetCollectionHook(rt, count_a_collection_of_everything);
+    js("globalThis.kept = []; for (let i = 0; i < 30000; i++) { const request = cycle(i); if (i % 1000 === 0) kept.push(request) } undefined");
+    JS_SetCollectionHook(rt, NULL);
+    CHECK(all_collections == 0 && !rt->young_rest && !rt->young_failures);
+    CHECK(rt->malloc_state.malloc_size < used + ((size_t)600 << 10));
+    CHECK(holds("kept.length === 30 && kept.every((request, i) => request.more === i * 1000 && request.done() === request.answer)"));
+    js("delete globalThis.kept");
+
+    give_room((size_t)100 << 10);
+    CHECK(rt->young_step == JS_YOUNG_LEAST_STEP);
+    give_room((size_t)8 << 20);
+    CHECK(rt->young_step == JS_YOUNG_STEP);
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+
+/// Where the small step finds next to nothing it rests, each time longer, and one that pays ends that.
+static void a_small_step_that_does_not_pay_rests(void)
+{
+    static const int rests[] = { 2, 4, 8, 16, 16 };
+    size_t threshold = JS_GetGCThreshold(rt);
+    collect();
+    rt->young_rest = rt->young_failures = 0;
+    give_room((size_t)600 << 10);
+    js("globalThis.kept = []; for (let i = 0; i < 4000; i++) kept.push({ i }); undefined");
+    CHECK(rt->young_rest == 2 && rt->young_failures == 1);
+    js("delete globalThis.kept");
+
+    rt->young_rest = rt->young_failures = 0;
+    for (size_t i = 0; i < countof(rests); i++) {
+        js_judge_young(rt, false);
+        CHECK(rt->young_rest == rests[i] && rt->young_threshold == rt->malloc_state.malloc_size + JS_YOUNG_STEP);
+        js_judge_young(rt, true);
+        CHECK(rt->young_rest == rests[i]);
+        for (int j = 1; j <= rests[i]; j++) {
+            JS_RunGC(rt);
+            CHECK(rt->young_threshold == rt->malloc_state.malloc_size + (j < rests[i] ? JS_YOUNG_STEP : rt->young_step));
+        }
+    }
+    js_judge_young(rt, true);
+    js_judge_young(rt, false);
+    CHECK(rt->young_rest == 2);
+    rt->young_rest = rt->young_failures = 0;
+    give_room((size_t)8 << 20);
+    js_judge_young(rt, false);
+    CHECK(!rt->young_rest);
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+}
+
 /// The room after a collection of everything is half of the heap, or twice of the forgotten layouts if that is more, and these ask for 4 MB at most.
 static void the_room_follows_the_forgotten_layouts(void)
 {
@@ -335,5 +406,7 @@ RUN_TESTS({ "prepare", prepare },
 #ifdef LOKMA_JIT
     { "what is learned again does not fill the room", what_is_learned_again_does_not_fill_the_room },
 #endif
+    { "a small heap has small collections", a_small_heap_has_small_collections },
+    { "a small step that does not pay rests", a_small_step_that_does_not_pay_rests },
     { "the room follows the forgotten layouts", the_room_follows_the_forgotten_layouts },
     { "what hangs on a prototype is not forgotten", what_hangs_on_a_prototype_is_not_forgotten })
