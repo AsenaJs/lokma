@@ -9,7 +9,7 @@
 //!
 //! [`shadow`] writes down what a cut would leave out, for a run that shows whether anything needs it.
 //!
-//! x86-64 ELF only.
+//! ELF for x86-64 and arm64.
 
 mod add_on;
 mod arm64;

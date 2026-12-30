@@ -1,7 +1,7 @@
 //! Marks for what no linker sees: which tags of the central dispatchers are ever made.
 //!
 //! `dispatch::run_task`, `dispatch::fire_timer` and `dispatch::__bun_run_io` have an arm for every tag,
-//! so the relocations of a link say that every arm is used. A mark is an `R_X86_64_NONE` relocation against
+//! so the relocations of a link say that every arm is used. A mark is a relocation without effect (`R_X86_64_NONE`, `R_AARCH64_NONE`) against
 //! [`lokma_made_task`], [`lokma_made_timer`] or [`lokma_made_poll`], with the tag as its addend. It stands in the section
 //! of the code that makes a value with the tag, adds no byte to that code, and survives inlining.
 //! Whoever cuts a program reads them: an arm is needed only if a section that stays marks its tag.
@@ -32,6 +32,15 @@ pub static lokma_made_poll: u8 = 0;
 #[macro_export]
 macro_rules! made {
     ($table:path, $tag:expr) => {{
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        unsafe {
+            core::arch::asm!(
+                ".reloc ., R_AARCH64_NONE, {} + {}",
+                sym $table,
+                const $tag,
+                options(nomem, nostack, preserves_flags),
+            )
+        };
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         unsafe {
             core::arch::asm!(

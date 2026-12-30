@@ -13,7 +13,6 @@ use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at,
 use crate::rules::{Kept, Rules, flag};
 use crate::{Error, Reference, ReferenceKind, Tables, arm64};
 
-const PAGE: u64 = 4096;
 const LINE: u64 = 64;
 /// How many bytes a new runtime may have beside twice those of the old one: more than padding between sections takes.
 const SPARE_BYTES: u64 = 64 << 20;
@@ -28,8 +27,10 @@ const DYNAMIC_FINI: u64 = 13;
 const DYNAMIC_ENTRY_BYTES: usize = 16;
 const SYMBOL_BYTES: usize = 24;
 const RELOCATION_BYTES: usize = 24;
-const RELATIVE: u32 = 8;
-const INDIRECT_RELATIVE: u32 = 37;
+/// The relocations with an address as their value, `R_X86_64_RELATIVE` and `R_X86_64_IRELATIVE`.
+const RELATIVE: [u32; 2] = [8, 37];
+/// `R_AARCH64_RELATIVE` and `R_AARCH64_IRELATIVE`.
+const RELATIVE_OF_ARM64: [u32; 2] = [1027, 1032];
 const THREAD_LOCAL: u8 = 6;
 const STUB_BYTES: usize = 10;
 const ADDED_ALIGNMENT: u64 = 16;
@@ -129,6 +130,10 @@ struct Stub {
     address_of: Option<usize>,
     /// The functions whose calls lead to it.
     called: Vec<usize>,
+}
+
+fn stub_bytes(image: &Image<'_>) -> usize {
+    if image.is_arm64 { arm64::STUB_BYTES } else { STUB_BYTES }
 }
 
 /// Adds a text with a zero behind it, and gives where it starts.
@@ -337,9 +342,10 @@ impl<'c> Layout<'c> {
         );
         let base = read_only.address;
         layout.code_offset = align_up(layout.read_only_end - base, LINE);
-        let start = base + layout.code_offset + PAGE;
+        let page = image.page();
+        let start = base + layout.code_offset + page;
         let is_not_text = |section: &&SectionHeader| section.address != text.address;
-        let stub_bytes = (stubs.len() * STUB_BYTES) as u64;
+        let stub_bytes = (stubs.len() * stub_bytes(image)) as u64;
         let end;
         (layout.stub_start, end) = layout.place(
             image,
@@ -352,7 +358,7 @@ impl<'c> Layout<'c> {
             is_not_text,
         );
         layout.code = start..end;
-        layout.write_stubs(&stubs)?;
+        layout.write_stubs(image, &stubs)?;
         let is_cut_off = tables.sections.iter().any(|section| {
             let part = section.address..section.address + section.size;
             layout.blocks.iter().any(|Block { old, .. }| {
@@ -363,13 +369,13 @@ impl<'c> Layout<'c> {
         if is_cut_off {
             return Err(Error::MalformedTables);
         }
-        let room = writable.address / PAGE * PAGE;
-        if align_up(end, PAGE) > room {
+        let room = writable.address / page * page;
+        if align_up(end, page) > room {
             return Err(Error::NoRoom(end - room));
         }
         let code_end = layout.code_offset + (end - start);
         layout.writable_offset =
-            code_end + (writable.address % PAGE + PAGE - code_end % PAGE) % PAGE;
+            code_end + (writable.address % page + page - code_end % page) % page;
         Ok(layout)
     }
 
@@ -526,8 +532,8 @@ impl<'c> Layout<'c> {
     }
 
     /// `mov edx, <name>` in front of a jump to the function that throws, or `mov edi, <name>` in front of one to the function
-    /// that ends the process.
-    fn write_stubs(&mut self, stubs: &[Stub]) -> Result<(), Error> {
+    /// that ends the process. For arm64 the same in three instructions.
+    fn write_stubs(&mut self, image: &Image<'_>, stubs: &[Stub]) -> Result<(), Error> {
         let Some(choice) = self.choice else {
             return Ok(());
         };
@@ -540,6 +546,15 @@ impl<'c> Layout<'c> {
                 self.calls[target] = Some(start);
             }
             let name = self.data_start + stub.name as u64;
+            if image.is_arm64 {
+                let aim = match stub.throws {
+                    true => choice.rules.stubs.throw,
+                    false => choice.rules.stubs.call,
+                };
+                let code = arm64::stub(stub.throws, start, name, self.addresses[aim])?;
+                self.stub_code.extend_from_slice(&code);
+                continue;
+            }
             let name = i32::try_from(name).map_err(|_| Error::OutOfReach(start))?;
             let (load, aim) = match stub.throws {
                 true => (0xBA, choice.rules.stubs.throw),
@@ -865,7 +880,8 @@ impl<'c> Layout<'c> {
                     _ if name == ".dynsym" => {
                         u64_at(entry, value_at)? != 0 && entry[4] & 15 != THREAD_LOCAL
                     }
-                    _ => matches!(u32_at(entry, 8)?, RELATIVE | INDIRECT_RELATIVE),
+                    _ if image.is_arm64 => RELATIVE_OF_ARM64.contains(&u32_at(entry, 8)?),
+                    _ => RELATIVE.contains(&u32_at(entry, 8)?),
                 };
                 let index = match &self.dynamic {
                     Some(tables) if name == ".dynsym" => tables.symbol(index),
@@ -1584,7 +1600,7 @@ pub(crate) mod tests {
             put(&mut file, at + 8, value.to_le_bytes());
         }
         put(&mut file, 0x400, WRITABLE.to_le_bytes());
-        put(&mut file, 0x408, u64::from(RELATIVE).to_le_bytes());
+        put(&mut file, 0x408, u64::from(RELATIVE[0]).to_le_bytes());
         put(&mut file, 0x410, (CODE + 0x20).to_le_bytes());
         put(&mut file, 0x500, DYNAMIC_INIT.to_le_bytes());
         put(&mut file, 0x508, CODE.to_le_bytes());
@@ -1651,7 +1667,7 @@ pub(crate) mod tests {
         }
         file[0x2D0..0x2D6].copy_from_slice(b"\0a\0bb\0");
         put(&mut file, 0x2D8, WRITABLE.to_le_bytes());
-        put(&mut file, 0x2E0, u64::from(RELATIVE).to_le_bytes());
+        put(&mut file, 0x2E0, u64::from(RELATIVE[0]).to_le_bytes());
         put(&mut file, 0x2E8, CODE.to_le_bytes());
         for (at, value) in [
             (0x1090, 5),

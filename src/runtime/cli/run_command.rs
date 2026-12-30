@@ -1181,7 +1181,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             ) as u8,
             ..Default::default()
         };
-        super::lokma_start::refuse_debugger(&ctx.runtime_options.debugger);
+        super::lokma_start::refuse_debugger(&ctx.runtime_options.debugger, graph.compile_exec_argv);
         let vm = VirtualMachine::init_with_module_graph(ctx.log, graph, options)?;
         crate::cli::run_compiled::decode_requested_crash_report();
         if graph.runtime_options.jit_policy > 1.0 {
