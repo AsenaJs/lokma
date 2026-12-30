@@ -1868,6 +1868,52 @@ static void the_engine_answers_directly(void)
 #endif
 }
 
+/// `own.call(object, name)` is answered in the machine code whatever the variable is called: a call through `call` notes the function that is meant as well. Everything else that can lie
+/// there leaves the code and is called.
+static void a_borrowed_question_is_answered(void)
+{
+#if J2_IS_BUILT
+    static const struct { const char *change, *right; } changes[] = {
+        { "p = Object.prototype.propertyIsEnumerable", "true,false,true" }, { "p = a => a + '!'", "a!,b!,a!" }, { "p = { call: (a, b) => b + '?' }", "a?,b?,a?" },
+        { "p = Object.assign(p.bind({ b: 1 }), {})", "false,true,false" }, { "p.call = () => 'mine'", "mine,mine,mine" }, { "Function.prototype.call = Function.prototype.apply", "TypeError" },
+    };
+    const uint32_t runs = j2_runs_before;
+    const bool was_on = j2_is_on;
+    char text[768];
+    j2_is_on = true;
+    j2_runs_before = 2;
+    second_after(2);
+    translate_after(1);
+    js("globalThis.saved = Function.prototype.call; globalThis.count = 0; 0");
+    for (int i = 0; i < countof(changes); i++) {
+        js("globalThis.p = Object.prototype.hasOwnProperty; globalThis.item = { a: 1 }; globalThis.asks = new Function('o', 'k', `count++; return p.call(o, k);`); for (let i = 0; i < 200; i++) asks(item, i & 1 ? 'a' : 'b'); undefined");
+        const JSFunctionBytecode *b = bytecode_of("asks");
+        const T2Code *code = b->second ? b->second->t2 : b->t2;
+        CHECK(code && code->j2 && code->met_count == 2 && code->mets[0].engine == js_object_hasOwnProperty && code->mets[1].engine == js_function_call);
+        const uint64_t before = rt->j2->exits;
+        CHECK(holds("(() => { for (let i = 0; i < 50; i++) if (!asks(item, 'a') || asks(item, 'b') || !asks([1], 'length') || asks(Object.create(item), 'a')) return false; return true; })()") && rt->j2->exits == before);
+        CHECK(holds("asks([1], 0) && asks([1], '0') && asks('ab', 'length') && !asks(7, 'a') && asks(new Proxy(item, {}), 'a') && (() => { try { asks(null, 'a'); } catch (e) { return e.name === 'TypeError'; } })()"));
+        snprintf(text, sizeof(text), "(() => { let seen; try { %s; seen = [asks(item, 'a'), asks(item, 'b'), asks(item, 'a')].join(); } catch (e) { seen = e.name; } finally { Function.prototype.call = saved; delete Object.prototype.hasOwnProperty.call; } return seen === '%s'; })()", changes[i].change, changes[i].right);
+        const bool is_right = holds(text);
+        CHECK(is_right);
+        if (!is_right)
+            printf("     %s\n", changes[i].change);
+    }
+    js("globalThis.p = Object.prototype.hasOwnProperty; globalThis.mark = Symbol('mark'); globalThis.item = { [mark]: 1 }; globalThis.give = v => (count++, v); globalThis.asks = new Function('o', 'k', `return p.call(give(o), give(k));`); for (let i = 0; i < 200; i++) asks(item, mark); undefined");
+    const void *kept[] = { JS_VALUE_GET_PTR(lk_decode(js("item"))), JS_VALUE_GET_PTR(lk_decode(js("mark"))), JS_VALUE_GET_PTR(lk_decode(js("p"))) };
+    int counts[countof(kept)];
+    for (int i = 0; i < countof(kept); i++)
+        counts[i] = JS_REF_COUNT(kept[i]);
+    CHECK(holds("(() => { for (let i = 0; i < 50; i++) if (!asks(item, mark)) return false; return true; })()"));
+    for (int i = 0; i < countof(kept); i++)
+        CHECK(JS_REF_COUNT(kept[i]) == counts[i]);
+    js("for (const name of ['saved', 'count', 'p', 'item', 'asks', 'mark', 'give']) delete globalThis[name]; undefined");
+    j2_runs_before = runs;
+    second_after(T2_RUNS_BEFORE);
+    j2_is_on = was_on;
+#endif
+}
+
 /// Each turn of a loop and each call takes one from the counter of interrupts. With an odd number of calls in a turn the counter is at its end at a call each time, and never at the end of a
 /// turn, where a loop gets its code. Inside of a loop that takes one as well it moves by a few steps only.
 static void a_loop_with_calls_gets_code_of_its_own(void)
@@ -2031,6 +2077,7 @@ RUN_TESTS(
     { "every element is right", every_element_is_right },
     { "every bit is right", every_bit_is_right },
     { "the engine answers directly", the_engine_answers_directly },
+    { "a borrowed question is answered", a_borrowed_question_is_answered },
     { "a loop with calls gets code of its own", a_loop_with_calls_gets_code_of_its_own },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
     { "variables hold what they get", variables_hold_what_they_get },

@@ -945,7 +945,7 @@ static void j2_let_go_of_call(J2 *j, int from, int to)
         j2_let_go(j, i);
 }
 
-/// `Object.prototype.hasOwnProperty.call(object, name)`.
+/// `Object.prototype.hasOwnProperty.call(object, name)`, whatever the function is called in the program.
 static bool j2_has_own(J2 *j)
 {
     const int first = J2_SLOT(J2_A);
@@ -1532,15 +1532,20 @@ static void j2_ref_element(J2 *j, bool asks_null, bool turned)
     j2_element_of_all(j, &object, key);
 }
 
-/// Calls. What was met here says which function it is, and the code asks whether it still is.
-static const T2Met *j2_met(const J2 *j)
+/// Calls. What was met here says which function it is, and the code asks whether it still is. `back` is 1 for the function that is called, 2 for the one that lies
+/// below it if the call goes through `Function.prototype.call` (t2_call_op).
+static const T2Met *j2_met_at(const J2 *j, uint32_t back)
 {
-    const uint64_t *before = j->word - T2_WORDS;
-    if (!j->w || before[0] != T2O_note_call)
+    const uint64_t *before = j->word - back * T2_WORDS;
+    if (j->w < back || before[0] != T2O_note_call || (back > 1 && before[T2_WORDS] != T2O_note_call))
         return NULL;
     const T2Met *met = &j->code->mets[before[3] - 1];
     return met->what && met->others * 8 <= met->times ? met : NULL;
 }
+static const T2Met *j2_met(const J2 *j) { return j2_met_at(j, 1); }
+
+/// Whether a note has met this function of the engine and nothing else.
+static bool j2_has_met(const T2Met *met, const void *function) { return met && met->what == &t2_no_script && met->engine == function; }
 
 /// The arguments lie in the frame, where the function that is called reads them. They keep the counts that they have: whoever lends them cannot lose them
 /// while the call lasts.
@@ -1770,7 +1775,9 @@ static void j2_call_function(J2 *j, bool is_method)
         j2_leave_unseen(j);
         return;
     }
-    if (is_method && argc == 2 && met && met->what == &t2_no_script && met->engine == js_math_imul && j2_multiply(j))
+    if (is_method && argc == 2 && j2_has_met(met, js_math_imul) && j2_multiply(j))
+        return;
+    if (is_method && argc == 2 && j2_has_met(met, js_function_call) && j2_has_met(j2_met_at(j, 2), js_object_hasOwnProperty) && j2_has_own(j))
         return;
     if (is_method && argc == 1)
         j2_place_below_bind(j, from);
