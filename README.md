@@ -173,7 +173,7 @@ Lokma runs TypeScript, JSX, ESM and CommonJS. It includes Bun's package manager,
 
 - **WebAssembly** · Lokma runs modules of the standard that compilers write by default, in an interpreter of its own, without machine code. SIMD is included, relaxed SIMD is not. Modules that need threads or shared memory, exceptions, tail calls, GC types, `memory64` or several memories are refused with a `CompileError`.
 - **Debugging** · CPU profiles and heap snapshots work, but `--inspect` and breakpoints are unavailable.
-- **Execution** · Compiled programs contain bytecode. The JIT is enabled by default on Linux and disabled on macOS.
+- **Execution** · Compiled programs contain bytecode. The JIT is enabled by default. On macOS it has run on virtual Macs only so far.
 - **Data limits** · A buffer must be smaller than 2 GiB. A string can hold up to 2³⁰ − 1 characters. Deep tail recursion can exhaust the stack.
 
 On 23 December 2026, Lokma passed 93% of the 165,305 cases in Bun's test suite and 98% of the cases that stock Bun passed on the same machine. See the [platform notes and known limitations](packages/lokma/README.md#limits) for details.
