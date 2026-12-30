@@ -896,6 +896,177 @@ const bare = {
         const r = f(4, 5, 6);
         return [Object.keys(r).length, r.n19, r.n0, r.l, JSON.stringify(f(1, 2, 3)).length];
     },
+    call_another_body() {
+        const f = (g, x) => [g(x), 1], twice = x => x * 2, more = k => x => x + k, a = more(1), b = more(10);
+        hot(f, twice, 5);
+        hot(f, a, 5);
+        return [f(twice, 5), f(x => x * 3, 5), f(a, 5), f(b, 5), f(more("t"), 5), said(() => f(undefined, 1)), said(() => f({}, 1)), f(Math.abs, -3), f(new Proxy(twice, { apply: () => "trap" }), 5), f(twice.bind(null, 7), 5)];
+    },
+    call_changed_captive() {
+        let n = 1;
+        const inner = () => n, f = () => ({ n: inner() });
+        hot(f);
+        const out = [f()];
+        n = 2;
+        out.push(f());
+        n = "x";
+        return [...out, f()];
+    },
+    call_method_exchanged() {
+        class A { constructor(v) { this.v = v; } get() { return this.v; } }
+        class B extends A { get() { return [super.get(), "b"]; } }
+        const f = o => ({ r: o.get() });
+        hot(f, new A(1));
+        hot(f, new B(1));
+        const own = Object.assign(new A(3), { get: () => "own" }), out = [f(new A(1)), f(new B(2)), f(own)];
+        A.prototype.get = function () { return "changed " + this.v; };
+        return [...out, f(new A(4)), f(new B(5))];
+    },
+    call_this() {
+        const g = new Function("return typeof this;"), strict = function () { "use strict"; return typeof this; }, f = o => [o.g(), (0, o.g)(), o.strict(), (0, o.strict)()], only = o => [o.strict(), (0, o.strict)()];
+        hot(only, { g, strict });
+        return [only({ g, strict }), f({ g, strict })];
+    },
+    call_getter() {
+        let k = 1;
+        class G { constructor(v) { this.v = v; } get twice() { return [this.v, k]; } }
+        const f = o => ({ t: o.twice, c: { ...o } });
+        hot(f, new G(1));
+        const out = [f(new G(2))];
+        k = 2;
+        out.push(f(new G(2)), f({ twice: "plain" }));
+        Object.defineProperty(G.prototype, "twice", { get: () => "other" });
+        return [...out, f(new G(3))];
+    },
+    call_getter_in_a_copy() {
+        const o = { a: 1, get g() { return this.a + 1; }, z: 3 }, f = o => ({ ...o });
+        hot(f, o);
+        o.a = 5;
+        return [f(o), Object.getOwnPropertyDescriptor(f(o), "g").writable];
+    },
+    close_shares_its_variables() {
+        const f = x => {
+            let n = x, m = 0;
+            const inc = () => (n += 1), read = () => n, both = () => [inc(), read(), m];
+            inc();
+            m = n;
+            const out = [n, read(), both(), n];
+            x = 9;
+            return [out, (() => x)()];
+        };
+        hot(f, 1);
+        return [f(1), f(10), f("t")];
+    },
+    close_each_turn() {
+        const f = x => {
+            const all = [];
+            for (let i = 0; i < 3; i++) { all[i] = { get: () => i, set: v => (i = v) }; if (i === 1) all[1].set(1); }
+            all[0].set(x);
+            var last = [];
+            for (var j = 0; j < 2; j++) last[j] = () => j;
+            return [all[0].get(), all[1].get(), all[2].get(), last[0](), last[1]()];
+        };
+        hot(f, 7);
+        return [f(7), f("q")];
+    },
+    close_before_it_is_there() {
+        const f = x => { const g = () => later; if (x === 1) return g(); let later = [x]; return g(); };
+        hot(f, 2);
+        return [f(2), said(() => f(1)), f(3)];
+    },
+    close_a_captive_that_changes() {
+        let word = "a";
+        const f = x => { const g = () => [word, x]; return g(); };
+        hot(f, 1);
+        const before = f(1);
+        word = "b";
+        return [before, f(1)];
+    },
+    class_fields_and_names() {
+        class P { #a; b = [1]; #n = 0; constructor(a) { this.#a = a; this.c = a; } #twice() { return [this.#a, this.#a]; } get a() { return this.#a; } step() { this.#n++; return [this.#n, this.#twice(), this.a]; } static has(o) { return #a in o; } }
+        const f = x => new P(x), g = x => new P(x).step(), r = p => p.a;
+        hot(f, 1);
+        hot(g, 1);
+        hot(r, new P(1));
+        const p = f(5), q = f(5);
+        p.b.push(2);
+        return [p, q, p.a, p.step(), p.step(), q.step(), g("x"), r(p), said(() => r({ __proto__: P.prototype })), P.has(p), Object.keys(p), p instanceof P, p.constructor === P];
+    },
+    class_above_and_below() {
+        class A { constructor(a) { this.a = a; this.kind = new.target.name; } }
+        class B extends A { constructor(a, b) { super(a); this.b = b; } }
+        class C extends B { c = 3; }
+        const f = (a, b) => new C(a, b), look = o => [Object.keys(o), o.a, o.b, o.c, Object.getPrototypeOf(o) === C.prototype];
+        const make = (T, a) => ({ made: new T(a) });
+        hot(make, B, 1);
+        const simple = (a, b) => new (b ? B2 : A2)(a), A2 = class { constructor(a) { this.a = a; } }, B2 = class extends A2 { constructor(a) { super(a); this.b = 1; } };
+        hot(simple, 1, true);
+        hot(simple, 1, false);
+        hot(f, 1, 2);
+        const out = [look(f(1, 2)), simple(1, true), simple(2, false), simple(1, true) instanceof B2];
+        A2.prototype.extra = 1;
+        Object.setPrototypeOf(B2, class { constructor(a) { this.other = a; } });
+        return [...out, simple(1, true), simple(1, true).extra];
+    },
+    class_gives_something_else() {
+        class S { constructor(x) { if (x) return x; this.own = 1; } }
+        const f = x => new S(x);
+        hot(f, null);
+        const o = { q: 1 };
+        hot(f, o);
+        return [f(null), f(o) === o, f(5), f(null) === f(null)];
+    },
+    class_is_called() {
+        class K { constructor() { this.k = 1; } }
+        const f = (k, fresh) => (fresh ? new k() : k());
+        hot(f, K, true);
+        return [f(K, true), said(() => f(K, false)), said(() => f(() => 1, true)), said(() => f({}, true)), said(() => f(Math.max, true))];
+    },
+    class_prototype_exchanged() {
+        function F(v) { this.v = v; }
+        const f = v => new F(v);
+        new F(1);
+        hot(f, 1);
+        const before = Object.getPrototypeOf(f(1)) === F.prototype;
+        F.prototype = { other: 1 };
+        const during = f(1).other;
+        F.prototype = 5;
+        return [before, during, Object.getPrototypeOf(f(1)) === Object.prototype];
+    },
+    loop_over_a_list() {
+        const f = l => { const r = []; for (const [k, v] of l) { if (k === "skip") continue; if (k === "stop") break; r[r.length] = { k, v }; } return r; };
+        hot(f, [["a", 1], ["b", 2]]);
+        return [f([["c", 3], ["d", 4]]), f([["skip", 3], ["d", 4]]), f([["a", 1], ["stop", 2]]), f([]), said(() => f([1])), f([["a"]]), f(new Map([["m", 1]]))];
+    },
+    loop_that_grows() {
+        const f = x => { const l = [x]; let n = 0; for (const v of l) { n++; if (l.length < 4) l[l.length] = [v]; } return [n, l]; };
+        hot(f, 1);
+        return [f(1), f("a")];
+    },
+    loop_left_by_return() {
+        const f = (l, x) => { for (const v of l) { for (const w of v) if (w === x) return { w }; } return null; };
+        hot(f, [[1, 2], [3]], 3);
+        return [f([[1, 2], [3]], 3), f([[1, 2], [3]], 1), f([[1, 2], [3]], 9), f([[3], [3]], 3)];
+    },
+    call_itself() {
+        const f = n => (n ? { n, in: f(n - 1) } : null);
+        hot(f, 3);
+        return [f(3), f(1), f(5), f(0)];
+    },
+    call_defaults() {
+        const f = ({ a, b = [a], ...rest } = { a: 1 }, ...more) => [a, b, rest, more];
+        hot(f, { a: 1, c: 2 }, 3);
+        return [f({ a: 1, c: 2 }, 3), f({ a: 1, b: null, c: 2 }, 3), f({ a: 1, b: undefined, c: 2 }, 3), f(), f({ a: 2, c: 2 })];
+    },
+    call_what_dies() {
+        const f = (g, x) => ({ v: g(x) }), out = [];
+        for (let i = 0; i < 40; i++) {
+            const g = new Function("x", `return x + ${i};`);
+            hot(f, g, 1);
+            out.push(f(g, 1).v === 1 + i);
+        }
+        return out.every(Boolean);
+    },
     C12_past_the_end() {
         const l = [1, 2];
         function f(l) { return l[5]; }

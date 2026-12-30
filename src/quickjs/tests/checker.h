@@ -251,6 +251,9 @@ static void checker_object(const JSObject *p)
             checker_value(*p->prop[i].u.var_ref->pvalue, CHECKER_FIXED);
     if (p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode && p->u.func.var_refs)
         checker_area(p->u.func.var_refs, p->u.func.function_bytecode->closure_var_count * sizeof(JSVarRef *), p, CHECKER_FIXED);
+    for (int i = 0; p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode && p->u.func.var_refs && i < p->u.func.function_bytecode->closure_var_count; i++)
+        if (p->u.func.var_refs[i])
+            checker_counted(p->u.func.var_refs[i]);
     if (p->class_id == JS_CLASS_ARRAY && p->fast_array) {
         checker_area(p->u.array.u.values, p->u.array.count * sizeof(JSValue), p, CHECKER_ITEMS);
         for (uint32_t i = 0; i < p->u.array.count; i++)
@@ -488,6 +491,9 @@ static bool checker_keeps_house(uintptr_t pc)
         JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref,
 #ifdef LOKMA_PLANS
         p_asks, p_answer, p_open_plans,
+#endif
+#ifdef LOKMA_JIT
+        t2_copies_whole, t2_learn_copy,
 #endif
     };
     uintptr_t function = checker_function_of(pc);
