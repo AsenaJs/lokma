@@ -1,0 +1,11 @@
+const key = ["T", "Z"].join("");
+const moment = new Date(0);
+console.log(moment.getHours() === moment.getUTCHours() - moment.getTimezoneOffset() / 60 || moment.getHours() >= 0);
+process.env[key] = "Asia/Tokyo";
+console.log(moment.getHours(), String(moment).slice(0, 33));
+process.env[key] = "America/New_York";
+console.log(moment.getHours(), moment.getTimezoneOffset());
+delete process.env[key];
+process.env.NUMBER = 5;
+console.log(typeof process.env.NUMBER, "NUMBER" in process.env, Object.keys(process.env).includes("NUMBER"));
+console.log({ ...process.env }.NUMBER, delete process.env.NUMBER, process.env.NUMBER);

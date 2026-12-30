@@ -55,7 +55,21 @@ const char *Lokma__valueThatKeeps(uint16_t feature)
     return value_that_keeps;
 }
 
+static bool trimmed_by_itself;
+
+bool Lokma__wasTrimmedByItself(void)
+{
+    return trimmed_by_itself;
+}
+
 static uint8_t code_from_disk_needs;
+
+static char refused[256];
+
+void lk_error_say_refused_file(const char *message)
+{
+    snprintf(refused, sizeof(refused), "%s", message);
+}
 
 uint8_t Lokma__whatCodeFromDiskNeeds(void)
 {
@@ -100,7 +114,7 @@ void *Bun__Bindgen__Blob__fromJS(LkValue value)
 }
 
 static const char *left_out_module;
-const LkBuiltin lk_builtin_modules[] = { { .name = "a module that was left out" } };
+const LkBuiltin lk_builtin_modules[] = { { .name = "a module that was left out", .text = "q:word" } };
 
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {
@@ -480,6 +494,11 @@ static void throws_for_a_removed_feature(void)
     CHECK(Bun__throwForRemovedFeature(ctx, 131) == LK_EMPTY);
     give("thrown", lk_own(ctx, JS_GetException(ctx)));
     CHECK(holds("thrown.message.endsWith('does not count. To keep it, add \"sql\" to compile.trim.allow in Bun.build().')"));
+    trimmed_by_itself = true;
+    CHECK(Bun__throwForRemovedFeature(ctx, 131) == LK_EMPTY);
+    trimmed_by_itself = false;
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown.code === 'ERR_FEATURE_REMOVED' && thrown.message === 'Bun.sql was left out of this executable, because nothing in the program asks for it by name. A name known only at run time, as in object[key]() or eval(text), does not count. Build with --no-trim (trim: false in Bun.build()) to keep everything, or with --keep and its name to keep this.'"));
 
     describe("s3: URLs", "s3", 1, false);
     CHECK(Bun__throwForRemovedFeature(ctx, 211) == LK_EMPTY);
@@ -507,8 +526,15 @@ static void names_the_option_that_keeps_a_feature(void)
     value_that_keeps = "";
     CHECK(Bun__throwForRemovedFeature(ctx, 133) == LK_EMPTY);
     give("thrown", lk_own(ctx, JS_GetException(ctx)));
-    CHECK(holds("thrown.message.endsWith('ask for it by name.')"));
+    CHECK(holds("thrown.message.endsWith('ask for it by name. To keep it, build with --no-trim and without --sealed.')"));
     value_that_keeps = NULL;
+}
+
+static void names_a_part_that_has_no_feature(void)
+{
+    CHECK(Lokma__throwForPart(ctx, "TLS", "q:tls") == LK_EMPTY);
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrown instanceof Error && thrown.code === 'ERR_FEATURE_REMOVED' && thrown.message === \"TLS was left out of this executable because the program doesn't ask for it by name. To keep it, build with --keep=q:tls\""));
 }
 
 static void refuses_a_removed_module(void)
@@ -547,7 +573,18 @@ static void says_that_a_module_is_not_in_the_executable(void)
     CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/a/b.js")));
     code_from_disk_needs = 1;
     CHECK(answers("result.message.endsWith('build with --keep=build:transpiler to load code from disk.')", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
+    last_code = 0;
+    CHECK(answers("result.code === undefined", not_compiled_in("/_nowhere/a.toml")) && last_code == 11 && !*refused);
+    static const char *const there[] = { "/etc/passwd", "/etc/passwd?raw", "/", "data:text/javascript,1", "blob:x" };
+    for (size_t i = 0; i < countof(there); i++) {
+        refused[0] = 0;
+        last_code = 0;
+        CHECK(answers("result.code === 'ERR_FEATURE_REMOVED' && result.message.includes('only runs code that was compiled into it')", not_compiled_in(there[i])));
+        CHECK(last_code == 0 && strstr(refused, there[i]));
+    }
+    refused[0] = 0;
     code_from_disk_needs = 2;
+    CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/etc/passwd")) && last_code == 11 && !*refused);
     CHECK(answers("result.message.endsWith('or build with --aot-allow-code-from-disk.')", not_compiled_in("/a/b.js")));
     code_from_disk_needs = 3;
     CHECK(answers("result.message.endsWith('build with --keep=build:transpiler and --aot-allow-code-from-disk to load code from disk.')", not_compiled_in("/a/b.js")));
@@ -596,6 +633,10 @@ static void ends_a_program_that_needs_removed_code(void)
     CHECK(output_of_abort(141, "BUN_OPTIONS", output, sizeof(output)) == 70);
     CHECK(!strcmp(output, "error: --trim removed the shell from this executable, but the program needs it. An option in BUN_OPTIONS may be the cause. If not, this is a bug in Bun. Please report it with this number: 141+0x1f-0x20\n"));
     Bun__placeInRemovedCode[0] = Bun__placeInRemovedCode[1] = 0;
+    trimmed_by_itself = true;
+    CHECK(output_of_abort(141, NULL, output, sizeof(output)) == 70);
+    trimmed_by_itself = false;
+    CHECK(!strcmp(output, "error: --trim removed the shell from this executable, but the program needs it. Build with --no-trim to keep everything. This is a bug in Bun. Please report it with this number: 141\n"));
     CHECK(output_of_abort(142, "BUN_BE_BUN", output, sizeof(output)) == 70);
     CHECK(!strcmp(output, "error: BUN_BE_BUN is set, but this executable doesn't include the shell. Run bun instead.\n"));
     describe("the shell", "shell", MISC_REMOVAL_REQUESTED, true);

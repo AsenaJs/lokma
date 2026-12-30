@@ -254,13 +254,19 @@ pub(crate) fn zone_of_process() -> Option<&'static Zone> {
     of_process().map(|known| &known.zone)
 }
 
+/// Whether the zone is out of the file of the system with this name, in an executable that was cut without the histories. The C
+/// library wants the name as the file is written and counts in UTC for any other, and [`read_named`] takes it in any case of letters.
+fn is_from_named_file(known: &Known) -> bool {
+    !own_zones::has_zones() && is_name(&known.name) && !UTC_NAMES.contains(&known.name.as_slice())
+}
+
 pub(crate) fn carried_zone_of_process() -> Option<&'static Zone> {
     static UTC: Zone = Zone::UTC;
     if bun_core::getenv_z(bun_core::zstr!("TZ")).is_some_and(is_spelling_of_utc) {
         return Some(&UTC);
     }
     of_process()
-        .filter(|known| known.is_carried)
+        .filter(|known| known.is_carried || is_from_named_file(known))
         .map(|known| &known.zone)
 }
 

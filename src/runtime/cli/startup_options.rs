@@ -17,6 +17,9 @@ use crate::cli::arguments::{
     INSTALL_PARAM, NODE_SHORT_ALIASES, ParamType, UNHANDLED_REJECTIONS_PARAM,
 };
 
+#[path = "lokma_startup_options.rs"]
+pub(crate) mod for_a_cut;
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum RowName {
     Long(&'static [u8]),
@@ -136,6 +139,9 @@ impl UnusableOption {
             }
         }
         let reason: &[u8] = match self.obstacle {
+            Obstacle::FeatureRemoved if bun_removable_features::is_cut() => {
+                b" because the feature it needs was left out of this executable. To keep it, build with --no-trim and without --sealed"
+            }
             Obstacle::FeatureRemoved => b" because --trim removed the feature it needs",
             Obstacle::NoCommandLine => b" because it doesn't include the Bun command line. Run bun instead",
             Obstacle::BuiltWithoutFunctionSource => {
@@ -397,7 +403,7 @@ fn find_ignored_options(
     find_options_with_obstacle(words, obstacle_to, true).collect()
 }
 
-fn uses_package_manager(cache: GlobalCache) -> bool {
+pub(crate) fn uses_package_manager(cache: GlobalCache) -> bool {
     !matches!(cache, GlobalCache::auto | GlobalCache::disable)
 }
 
@@ -601,7 +607,7 @@ pub(crate) fn reject_unusable_bunfig_settings(ctx: &mut ContextData, named_file:
     if !is_trimmed() && is_removed(Feature::Install) {
         ctx.debug.global_cache = GlobalCache::disable;
     }
-    let obstacle_to_code = obstacle_in_this_executable(RuntimeRequirement::RuntimeCode);
+    let obstacle_to_code = for_a_cut::obstacle_to_bunfig(RuntimeRequirement::RuntimeCode);
     // Somebody has named this file for this process, and hears that a part of it is lost.
     if let Some(file) = named_file.filter(|_| !ctx.preloads.is_empty())
         && obstacle_to_code == Some(Obstacle::RunsOnlyCompiledCode)
@@ -615,10 +621,7 @@ pub(crate) fn reject_unusable_bunfig_settings(ctx: &mut ContextData, named_file:
         bun_core::warn!("{}", BStr::new(&message));
     }
     ignore_code_of_bunfig(ctx, obstacle_to_code);
-    exit_if_unusable(find_unusable_bunfig_setting(
-        ctx,
-        obstacle_in_this_executable,
-    ));
+    exit_if_unusable(find_unusable_bunfig_setting(ctx, for_a_cut::obstacle_to_bunfig));
 }
 
 // The file is the one that happens to lie in the working directory, and it may be there for `bun`.

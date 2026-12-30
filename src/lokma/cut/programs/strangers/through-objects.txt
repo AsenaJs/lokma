@@ -1,0 +1,145 @@
+=== e01.ts
+const r = new Response("x");
+const S: any = r.body!.constructor;
+console.log(await new Response(S.from(["a", "b"]).pipeThrough({ readable: r.body, writable: { getWriter() {} } } as any).constructor === S ? "same" : "other").text().catch((e: any) => e.message));
+--- run
+=== e02.ts
+const c: any = new AbortController().signal.constructor;
+const s = c.timeout(3);
+await new Promise(r => (s.onabort = r));
+console.log(s.reason.name, s.reason.constructor.name, new s.reason.constructor("m", "DataCloneError").code);
+--- run
+=== e03.ts
+const E: any = Object.getPrototypeOf(Object.getPrototypeOf(process)).constructor;
+const e = new (E.EventEmitter ?? E)();
+console.log(E.name, typeof e.on);
+--- run
+=== e04.ts
+const O: any = process.stdout.constructor;
+console.log(O.name, typeof process.stdout.getColorDepth, process.stdout.writableHighWaterMark, process.stdout.fd);
+const D: any = Object.getPrototypeOf(O.prototype)?.constructor;
+console.log(D?.name, typeof D?.toWeb, typeof D?.from);
+--- run
+=== e05.ts
+const F: any = (async () => {}).constructor;
+try { console.log(await F("return 1 + 1")()); } catch (e: any) { console.log(e.name, e.message); }
+const g = (1).constructor.constructor as any;
+try { console.log(typeof g("return globalThis")().Bun); } catch (e: any) { console.log(e.name, e.message); }
+--- run
+=== e06.ts
+const r = await fetch("data:text/plain,hi");
+const b = await r.blob();
+const f = new (b.constructor as any)(["12345"]);
+console.log(f.slice(1, 3).size, await new Response(f.stream()).text(), r.headers.constructor.name, new (r.constructor as any)("z").status);
+--- run
+=== e07.ts
+const u: any = new URL("http://a.b");
+console.log(u.constructor.canParse("x:y"), u.constructor.createObjectURL ? typeof u.constructor.createObjectURL(await new Response("q").blob()) : 0, new u.searchParams.constructor([["a", "b"]]).toString());
+--- run
+=== e08.ts
+const b: any = Buffer.from("aé");
+console.log(b.constructor.poolSize, b.inspect?.(), b.toLocaleString(), b.toString("ucs2").length, b.parent.byteLength > 0, new b.constructor(3).length, b.latin1Slice?.(), b.asciiWrite?.("q"));
+--- run
+=== e09.ts
+const e: any = new Error("a");
+e.constructor.stackTraceLimit = 2;
+const o: any = {};
+e.constructor.captureStackTrace(o);
+console.log(typeof o.stack, Object.getOwnPropertyNames(e).sort(), e.line, e.column === undefined);
+--- run
+=== e10.ts
+const s = Bun.serve({ port: 0, fetch(req, server) { return Response.json([server.requestIP(req)?.family, req.constructor.name, server === this, server.pendingRequests, typeof server.timeout, req.signal.aborted]); } });
+console.log(await (await fetch(s.url)).json(), s.hostname, s.development, s.protocol, String(s.url).startsWith("http://localhost"));
+s.reload({ fetch: () => new Response("again") });
+console.log(await (await s.fetch("/x")).text(), await (await fetch(s.url)).text());
+s.unref();
+await s.stop(true);
+--- run
+=== e11.ts
+const s = Bun.serve({ port: 0, fetch(req) { const c = (req as any).cookies; c?.set?.("a", "1"); return new Response(String(typeof c)); }, routes: { "/c": (req: any) => { req.cookies.set("t", "v"); return new Response(req.cookies.get("in")); } } });
+const r = await fetch(s.url + "c", { headers: { cookie: "in=side" } });
+console.log(await r.text(), r.headers.get("set-cookie"), await (await fetch(s.url)).text());
+s.stop(true);
+--- run
+=== e12.ts
+import { readFile } from "node:fs";
+readFile("/etc/hostname", "utf8", function (err, text) { console.log(err, typeof text, this === undefined); });
+readFile("/_nowhere", err => console.log(err));
+--- run
+=== e13.ts
+import { createReadStream, createWriteStream } from "node:fs";
+const w = createWriteStream("/tmp/lokma-stranger-e13");
+w.on("finish", () => createReadStream("/tmp/lokma-stranger-e13", { encoding: "latin1", start: 1 }).on("data", d => console.log(d)));
+w.write("aé");
+w.end();
+--- run
+=== e14.ts
+import { get } from "node:https";
+get(process.argv[2]!, () => {}).on("error", (e: any) => console.log(e.code));
+--- run https://127.0.0.1:9/
+=== e15.ts
+import { connect } from "node:net";
+const c = connect({ path: "/_nowhere.sock" });
+c.on("error", (e: any) => console.log(e.message, c.destroyed));
+c.on("close", h => console.log("closed", h));
+console.log(c.constructor.name, c.connecting, c.readyState);
+--- run
+=== e16.ts
+import { randomBytes, createHash, randomUUID, timingSafeEqual, scryptSync } from "node:crypto";
+console.log(randomBytes(4).length, randomUUID().length, timingSafeEqual(Buffer.from("a"), Buffer.from("a")), scryptSync("p", "s", 16).toString("hex"));
+const h = createHash("sha1");
+h.on("readable", () => { const d = h.read(); if (d) console.log(d.toString("base64")); });
+h.write("piped");
+h.end();
+--- run
+=== e17.ts
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+createReadStream("/etc/hostname").pipe(createHash("md5")).setEncoding("hex").on("data", d => console.log(d.length));
+--- run
+=== e18.ts
+const enc = new TextEncoder();
+const key = await crypto.subtle.importKey("jwk", { kty: "oct", k: "c2VjcmV0", alg: "HS256" }, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+const head = btoa(JSON.stringify({ alg: "HS256" })).replace(/=+$/, "");
+const sig = await crypto.subtle.sign("HMAC", key, enc.encode(head + ".e30"));
+console.log(head + ".e30." + Buffer.from(sig).toString("base64url"), key);
+--- run
+=== e19.ts
+const { status, stdout } = Bun.spawnSync({ cmd: [process.execPath, "again"], env: { ...process.env, INNER: process.env.INNER ? "2" : "1" } }) as any;
+if (process.env.INNER !== "2") console.log("outer", process.argv.slice(2), stdout?.toString().trim());
+else process.exit(0);
+--- run x
+=== e20.ts
+import repl from "node:repl";
+const r = repl.start({ prompt: "> ", input: process.stdin, output: process.stdout, terminal: false });
+r.on("exit", () => console.log("bye"));
+--- run < 1+1\n[1,2].map(x=>x*2)\n.exit\n
+=== e21.ts
+import test, { describe, it } from "node:test";
+import assert from "node:assert/strict";
+test("one", () => assert.equal(1, 1));
+--- run
+=== e22.ts
+import v8 from "node:v8";
+console.log(v8.deserialize(v8.serialize({ a: new Map([[1, new Date(0)]]) })), v8.getHeapStatistics().total_heap_size > 0);
+--- run
+=== e23.ts
+const el = new EventTarget();
+el.addEventListener("x", { handleEvent(e: any) { console.log(e.type, e.target === el, e.bubbles, e.timeStamp > 0, e); } } as any, { once: true });
+el.dispatchEvent(new Event("x"));
+el.addEventListener("y", () => { throw new Error("in a listener"); });
+console.log(el.dispatchEvent(new Event("y")));
+process.on("uncaughtException", e => console.log("seen", e.message));
+--- run
+=== e24.ts
+const ws = new WebSocket(process.argv[2]!);
+ws.addEventListener("error", (e: any) => console.log(e.constructor.name, e.message));
+ws.addEventListener("close", e => console.log(e.code, e.wasClean, e.reason));
+--- run wss://127.0.0.1:9/
+--- run ws://127.0.0.1:9/
+=== e25.ts
+import { isIP, isIPv6, BlockList, SocketAddress } from "node:net";
+const l = new BlockList();
+l.addSubnet("10.0.0.0", 8);
+console.log(isIP("::1"), isIPv6("a"), l.check("10.1.1.1"), new SocketAddress({ address: "1.2.3.4", port: 5 }), l.rules);
+--- run

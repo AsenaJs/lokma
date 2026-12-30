@@ -97,6 +97,24 @@ pub fn left_out_line(parts: Option<&[&str]>, reads_bunfig: bool) -> String {
 /// the same: nothing that it can read asks for one.
 pub const NO_LANGUAGES_LINE: &str = "trim: left out the languages other than English, because nothing in the program asks for one; --keep=locale:de keeps them, for code that the build has not seen";
 
+/// What the lines of `--sealed` say of a program that does not read `bunfig.toml`.
+pub const NO_BUNFIG: &str =
+    "bunfig.toml is not read at the start, --compile-autoload-bunfig reads it";
+
+/// The same of one that reads it, with a runtime of its own.
+pub const CUT_WITH_BUNFIG: &str = "bunfig.toml is read at the start, and what it preloads from disk finds only the parts of the runtime that stay";
+
+/// The line of a `--sealed` build that trims, for a program that reads `bunfig.toml`.
+pub const SEALED_WITH_BUNFIG_LINE: &str = "sealed: left out no more than --trim does, because --compile-autoload-bunfig lets bunfig.toml load files that the build has not seen, and they can use everything else";
+
+/// The warning of a build whose program would follow `settings` of the `bunfig.toml` at `path`.
+pub fn unread_bunfig_warning(path: &str, settings: &[&str]) -> String {
+    format!(
+        "{path} sets {}, and the executable does not read it at its start; --compile-autoload-bunfig makes it read the bunfig.toml of the folder that it is started in",
+        settings.join(", ")
+    )
+}
+
 /// The name of `Bun.build`, as the proof names what stands in its way.
 pub const BUN_BUILD: &str = "Bun.build";
 

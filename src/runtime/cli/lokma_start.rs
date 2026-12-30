@@ -1,5 +1,6 @@
 //! The start of an executable whose runtime was cut for its program (`src/lokma/cut`).
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use bun_core::{Global, Output, WTFStringImplExt as _};
@@ -19,6 +20,94 @@ static READS_OPTIONS: AtomicBool = AtomicBool::new(false);
 #[inline(never)]
 extern "C" fn lokma_options_use() {
     READS_OPTIONS.store(true, Ordering::Relaxed);
+}
+
+static HAS_TRANSPILER: AtomicBool = AtomicBool::new(false);
+
+/// Says that the transpiler is there, as `lokma_options_use` does for the parser of options.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_transpiler_use() {
+    HAS_TRANSPILER.store(true, Ordering::Relaxed);
+}
+
+/// Whether this executable can transpile. `--define` and `--drop` change nothing in one that cannot, and only the
+/// transpiler could read their values.
+pub(crate) fn has_transpiler() -> bool {
+    lokma_transpiler_use();
+    HAS_TRANSPILER.load(Ordering::Relaxed)
+}
+
+static HAS_FETCH: AtomicBool = AtomicBool::new(false);
+
+/// Says that the client of `fetch` is there, as `lokma_transpiler_use` does for the transpiler.
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn lokma_fetch_use() {
+    HAS_FETCH.store(true, Ordering::Relaxed);
+}
+
+/// Ends a program that gets `--fetch-preconnect` from outside and has no client for it. The build keeps the client if the
+/// option is in the executable.
+pub(crate) fn refuse_preconnect_without_fetch() {
+    lokma_fetch_use();
+    if !HAS_FETCH.load(Ordering::Relaxed) {
+        Output::err_generic(
+            "--fetch-preconnect is set, and fetch was left out of this executable. Unset it, or build with --keep=g:fetch",
+            (),
+        );
+        Global::exit(1);
+    }
+}
+
+/// Ends a program that gets `--install` from outside: no cut runtime has the package manager, and the cut does not mark
+/// that. `startup_options::reject_unusable_bunfig_settings` does it for `install.auto`, and for a runtime that was trimmed.
+pub(crate) fn refuse_installer(asked: bun_options_types::global_cache::GlobalCache) {
+    if is_cut() && super::startup_options::uses_package_manager(asked) {
+        Output::err_generic(
+            "--install can't be used with this executable because it doesn't include the Bun command line. Run bun instead",
+            (),
+        );
+        Global::exit(1);
+    }
+}
+
+/// Says for `--inspect` and its kin what `lokma run` says. The start of a compiled program hands these options to nobody.
+pub(crate) fn refuse_debugger(asked: &bun_options_types::context::Debugger) {
+    use bun_jsc::debugger::{Debugger, Wait};
+    let bun_options_types::context::Debugger::Enable(enable) = asked else {
+        return;
+    };
+    let waits = enable.wait_for_connection;
+    let flag = match enable.set_breakpoint_on_first_line {
+        true => "--inspect-brk",
+        false if waits => "--inspect-wait",
+        false => "--inspect",
+    };
+    let debugger = Debugger {
+        wait_for_connection: Cell::new(if waits { Wait::Forever } else { Wait::Off }),
+        ..Default::default()
+    };
+    crate::lokma_absent::refuse_debugger(&debugger, flag);
+}
+
+unsafe extern "C" {
+    safe fn lk_error_say_missing_parts();
+}
+
+/// To be called before the first realm of the program is made. No switch turns it off: a program that catches such an error goes
+/// another way than with the whole runtime, and nobody else would say so.
+pub(crate) fn say_missing_parts() {
+    if is_cut() {
+        lk_error_say_missing_parts();
+    }
+}
+
+/// To be called before the transpiler of the program is configured, which the resolver needs too.
+pub(crate) fn tell_whether_defines_are_read() {
+    if !has_transpiler() {
+        bun_bundler::lokma_defines::say_that_nobody_reads_them();
+    }
 }
 
 /// Ends a program that finds options in `BUN_OPTIONS`, `count` words of them, and has no parser for them. The build keeps
@@ -75,7 +164,7 @@ pub(crate) fn refuse_to_be_bun_without_command_line() {
     lokma_command_line_use();
     if !HAS_COMMAND_LINE.load(Ordering::Relaxed) {
         Output::err_generic(
-            "BUN_BE_BUN is set, and the command line was left out of this executable. Unset it, or build with --no-trim",
+            "BUN_BE_BUN is set, and the command line was left out of this executable. Unset it, or build with --no-trim and without --sealed",
             (),
         );
         Global::exit(1);
@@ -102,7 +191,7 @@ pub(crate) fn warn_of_options_of_worker(options: &[bun_core::SharedString]) {
             && !option.starts_with(b"--trace-env-native-stack")
         {
             bun_core::warn!(
-                "{} is ignored by this executable, because the part that reads it was left out. To keep it, build with --no-trim",
+                "{} is ignored by this executable, because the part that reads it was left out. To keep it, build with --no-trim and without --sealed",
                 bstr::BStr::new(option)
             );
         }
@@ -136,6 +225,12 @@ fn has_flag(flag: StandaloneFlags) -> bool {
 /// Whether this executable was built with `--aot` and loads no code that the build has not put into it.
 pub(crate) fn runs_only_compiled_code() -> bool {
     has_flag(StandaloneFlags::RUNS_ONLY_COMPILED_CODE)
+}
+
+/// Whether the build of this executable cut it without being told to.
+#[unsafe(no_mangle)]
+extern "C" fn Lokma__wasTrimmedByItself() -> bool {
+    has_flag(StandaloneFlags::TRIMMED_BY_ITSELF)
 }
 
 /// How `fork()` goes on with `path` as seen from this process, which names no module of the executable and no file that

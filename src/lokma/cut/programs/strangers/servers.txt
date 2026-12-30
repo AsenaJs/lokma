@@ -1,0 +1,522 @@
+=== b01-http-node-client.ts
+import http from "node:http";
+const server = http.createServer((req, res) => {
+  if (req.headers.expect) return;
+  let n = 0;
+  req.on("data", c => (n += c.length));
+  req.on("end", () => {
+    res.writeHead(n ? 201 : 200, { "x-n": n, trailer: "t" });
+    res.write("part;");
+    res.addTrailers({ t: "end" });
+    res.end("done");
+  });
+}).listen(0, "127.0.0.1", () => {
+  const { port } = server.address() as any;
+  const agent = new http.Agent({ keepAlive: true });
+  const r = http.request({ port, host: "127.0.0.1", method: "POST", agent }, res => {
+    res.setEncoding("utf8");
+    let all = "";
+    res.on("data", c => (all += c)).on("end", () => {
+      console.log(res.statusCode, res.statusMessage, res.headers["x-n"], all, res.trailers);
+      agent.destroy();
+      server.close(() => console.log("closed"));
+    });
+  });
+  r.end(Buffer.alloc(100));
+});
+--- run
+=== b02-connection-refused.ts
+import net from "node:net";
+import http from "node:http";
+net.connect(9, "127.0.0.1").on("error", (e: any) => console.log("net", e.code, e.message));
+http.get("http://127.0.0.1:9/").on("error", (e: any) => console.log("http", e.code, e.message));
+await fetch("http://127.0.0.1:9/").catch(e => console.log("fetch", e.code, e.name, e.message));
+new WebSocket("ws://127.0.0.1:9/").onerror = (e: any) => console.log("ws", e.type, e.message);
+--- run
+=== b03-lookup-and-udp.ts
+import dns from "node:dns";
+import dgram from "node:dgram";
+dns.lookup("localhost", { family: 4 }, (e, a, f) => console.log(e, a, f));
+dns.promises.resolve4("_nowhere.invalid").catch((e: any) => console.log(e.code !== undefined, e.syscall));
+const s = dgram.createSocket("udp4");
+s.on("message", (m, r) => { console.log(m.toString(), r.family); s.close(); });
+s.bind(0, "127.0.0.1", () => s.send("dgram", s.address().port, "127.0.0.1"));
+--- run
+=== b04-tls-self-signed.ts
+const cert = await Bun.file(process.argv[2]!).text(), key = await Bun.file(process.argv[3]!).text();
+const server = Bun.serve({ port: 0, tls: { cert, key }, fetch: () => new Response("secure") });
+const url = `https://localhost:${server.port}/`;
+await fetch(url).then(r => r.text()).then(console.log).catch(e => console.log(e.code, e.message));
+console.log(await fetch(url, { tls: { rejectUnauthorized: false } }).then(r => r.text()));
+console.log(await fetch(url, { tls: { ca: cert } }).then(r => r.text()).catch(e => e.code));
+server.stop(true);
+--- run @cert @key
+=== b05-http2-hello.ts
+import http2 from "node:http2";
+const server = http2.createServer();
+server.on("stream", (stream, headers) => { stream.respond({ ":status": 200, "x-path": headers[":path"] }); stream.end("over two"); });
+server.listen(0, () => {
+  const c = http2.connect(`http://localhost:${(server.address() as any).port}`);
+  const r = c.request({ ":path": "/p" });
+  r.on("response", h => console.log(h[":status"], h["x-path"]));
+  r.setEncoding("utf8").on("data", d => console.log(d)).on("end", () => { c.close(); server.close(); });
+  r.end();
+});
+--- run
+=== b06-files-everywhere.ts
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), "_b06-"));
+await fs.mkdir(path.join(dir, "a/b"), { recursive: true });
+await fs.writeFile(path.join(dir, "a/b/c.txt"), "one\ntwo\n");
+await fs.symlink("b/c.txt", path.join(dir, "a/link"));
+console.log((await fs.readdir(dir, { recursive: true })).sort());
+await fs.cp(path.join(dir, "a"), path.join(dir, "z"), { recursive: true });
+const h = await fs.open(path.join(dir, "z/b/c.txt"));
+for await (const l of h.readLines()) console.log(l);
+for await (const f of fs.glob("**/*.txt", { cwd: dir })) console.log("glob", f);
+console.log((await fs.lstat(path.join(dir, "a/link"))).isSymbolicLink(), await fs.access(path.join(dir, "no")).catch(e => e.message.replace(dir, "")));
+const e: any = await fs.rmdir(path.join(dir, "a")).catch(e => e);
+console.log(e.code, e.errno, e.syscall);
+await fs.rm(dir, { recursive: true, force: true });
+--- run
+=== b07-watch.ts
+import { watch, writeFileSync, mkdirSync, rmSync } from "node:fs";
+mkdirSync("/tmp/lokma-stranger-b07", { recursive: true });
+const w = watch("/tmp/lokma-stranger-b07", (kind, name) => {
+  console.log(kind, name);
+  w.close();
+  rmSync("/tmp/lokma-stranger-b07", { recursive: true });
+});
+setTimeout(() => writeFileSync("/tmp/lokma-stranger-b07/f", "x"), 30);
+--- run
+=== b08-args-and-help.ts
+import { parseArgs, styleText, inspect, format, types, isDeepStrictEqual, deprecate, stripVTControlCharacters } from "node:util";
+try {
+  const { values, positionals } = parseArgs({ args: process.argv.slice(2), options: { verbose: { type: "boolean", short: "v" }, out: { type: "string", default: "x" } }, allowPositionals: true });
+  console.log(values, positionals);
+} catch (e: any) {
+  console.log(e.code, e.message);
+}
+console.log(JSON.stringify(styleText("red", "warm")), inspect({ a: [1, { b: new Map() }] }, { compact: false, depth: 5 }), format("%s:%j", "a", { b: 1 }));
+console.log(types.isProxy(new Proxy({}, {})), isDeepStrictEqual({ a: [1] }, { a: [1] }), stripVTControlCharacters("\x1b[31mr\x1b[0m"));
+deprecate(() => {}, "old thing", "DEP_X")();
+--- run -v --out=y file
+--- run --unknown
+=== b09-colours-by-variable.ts
+const c = Bun.color("tomato", "ansi");
+console.log(JSON.stringify(c), process.stdout.isTTY, process.stdout.hasColors?.() ?? "no function", Bun.enableANSIColors);
+console.log({ a: 1, s: "x" });
+console.error(new Error("coloured").message);
+--- run FORCE_COLOR=1
+--- run NO_COLOR=1
+--- run
+=== b10-password-and-token.ts
+const hash = await Bun.password.hash("pw", { algorithm: process.argv[2] as any, cost: 4 } as any);
+console.log(hash.split("$")[1], await Bun.password.verify("pw", hash), await Bun.password.verify("no", hash));
+const other = await Bun.password.verify("pw", process.argv[3]!).catch(e => e.name + " " + e.message);
+console.log(other);
+--- run bcrypt $argon2id$v=19$m=65536,t=2,p=1$bm9uc2Vuc2U$AAAA
+--- run argon2id $2b$04$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234
+=== b11-html-rewrite.ts
+const links: string[] = [];
+const html = '<body><a href="/x">X</a><!-- c --><p>t &amp; u</p></body>';
+const out = new HTMLRewriter().on("a[href]", { element(e) { links.push(e.getAttribute("href")!); e.setAttribute("rel", "nofollow"); }, text(t) { if (t.text) links.push(t.text); } }).on("p", { element: e => void e.after("<hr>", { html: true }) }).transform(new Response(html));
+console.log(await out.text(), links);
+--- run
+=== b12-class-extends-platform.ts
+import { EventEmitter } from "node:events";
+import { Writable } from "node:stream";
+class Reply extends Response { static ok(v: unknown) { return new Reply(JSON.stringify(v), { headers: { "content-type": "application/json" } }); } }
+class Link extends URL { get host2() { return this.host + "!"; } }
+class Bus extends EventEmitter { constructor() { super({ captureRejections: true }); } }
+class Sink extends Writable { all = ""; override _write(c: any, _: any, cb: any) { this.all += c; cb(); } }
+class Problem extends DOMException {}
+class Note extends EventTarget {}
+class Custom extends Event { constructor(readonly v: number) { super("custom"); } }
+console.log(await Reply.ok({ a: 1 }).json(), new Link("http://q.r/").host2, new Problem("m", "AbortError").code);
+const b = new Bus();
+b.on("error", e => console.log("captured", e.message));
+b.on("x", async () => { throw new Error("async"); });
+b.emit("x");
+const s = new Sink();
+s.write("ab");
+s.end("c", () => console.log(s.all));
+const n = new Note();
+n.addEventListener("custom", e => console.log((e as Custom).v));
+n.dispatchEvent(new Custom(4));
+--- run
+=== b13-reflection-on-instance.ts
+const r = new Response("abc");
+const proto = Object.getPrototypeOf(r);
+console.log(Object.getOwnPropertyNames(proto).sort().join());
+for (const k of ["te" + "xt"]) console.log(await (r as any)[k]());
+const Same = r.headers.constructor as any;
+console.log(new Same({ a: "1" }).get("a"), r.constructor.name, Object.prototype.toString.call(r));
+const Fetched: any = Reflect.getPrototypeOf(async function* () {})!.constructor;
+console.log(Fetched.name);
+--- run
+=== b14-proxy-around-global.ts
+const missing: string[] = [];
+const safe: any = new Proxy(globalThis, { get(t, k) { const v = Reflect.get(t, k); if (v === undefined) missing.push(String(k)); return typeof v === "function" && !/^[A-Z]/.test(String(k)) ? v.bind(t) : v; } });
+const job = (g: any) => [g.btoa("a"), new g.URL("http://a.b").host, typeof g.structuredClone({}), g.escape("ü"), g.encodeURIComponent("ü"), new g.Intl.NumberFormat("en").format(1e6), g.NotThere];
+console.log(job(safe), missing);
+--- run
+=== b15-wasm-by-bytes.ts
+const bytes = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 3, 2, 1, 0, 7, 7, 1, 3, 97, 100, 100, 0, 0, 10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11]);
+const g: any = globalThis;
+if (g["Web" + "Assembly"]) {
+  const { instance } = await g["Web" + "Assembly"].instantiate(bytes);
+  console.log("fast", instance.exports.add(2, 3));
+} else console.log("slow", 2 + 3);
+--- run
+=== b16-lib-feature-table.ts
+const support = {
+  arrayBuffer: typeof ArrayBuffer !== "undefined",
+  blob: (() => { try { return new Blob(["ä"]).size === 2; } catch { return false; } })(),
+  stream: (() => { try { return !!new Response(new ReadableStream()).body; } catch { return false; } })(),
+  requestStream: (() => { let duplex = false; const has = new Request("http://a.b", { body: new ReadableStream(), method: "POST", get duplex() { duplex = true; return "half"; } } as any).headers.has("content-type"); return duplex && !has; })(),
+  formData: typeof FormData === "function" && typeof new Response().formData === "function",
+  timeout: typeof (AbortSignal as any).timeout === "function",
+  bigint: typeof BigInt === "function" && typeof BigInt64Array !== "undefined",
+  weakRef: typeof WeakRef === "function", finalization: typeof FinalizationRegistry === "function",
+  hasOwn: !!(Object as any).hasOwn, segmenter: typeof (Intl as any).Segmenter === "function", temporal: typeof (globalThis as any).Temporal,
+  base64: typeof (Uint8Array as any).fromBase64 === "function", isBuffer: !!(globalThis as any).Buffer?.isBuffer, webcrypto: !!(globalThis.crypto && crypto.subtle && crypto.subtle.digest),
+};
+console.log(support);
+--- run
+=== b17-segment-and-lists.ts
+const g: any = Intl;
+const kind = process.argv[2]!;
+const has = typeof g[kind] === "function";
+const use: Record<string, () => unknown> = {
+  Segmenter: () => [...new g.Segmenter("en", { granularity: "word" }).segment("Hello big world")].filter((s: any) => s.isWordLike).length,
+  ListFormat: () => new g.ListFormat("en", { type: "conjunction" }).format(["a", "b", "c"]),
+  RelativeTimeFormat: () => new g.RelativeTimeFormat("de", { numeric: "auto" }).format(-1, "day"),
+  PluralRules: () => new g.PluralRules("en", { type: "ordinal" }).select(22),
+  DisplayNames: () => new g.DisplayNames("en", { type: "region" }).of("TR"),
+  DurationFormat: () => new g.DurationFormat("en").format({ hours: 1, minutes: 2 }),
+  Locale: () => new g.Locale("zh-Hant-TW").maximize().toString(),
+};
+console.log(kind, has ? use[kind]!() : "own");
+--- run Segmenter
+--- run ListFormat
+--- run RelativeTimeFormat
+--- run PluralRules
+--- run DisplayNames
+--- run DurationFormat
+--- run Locale
+=== b18-measure.ts
+import { performance, PerformanceObserver, monitorEventLoopDelay } from "node:perf_hooks";
+new PerformanceObserver((l, o) => { console.log(l.getEntries().map(e => e.name + e.entryType)); o.disconnect(); }).observe({ entryTypes: ["measure"] });
+performance.mark("a");
+performance.mark("b");
+performance.measure("ab", "a", "b");
+const f = performance.timerify(function add(a: number, b: number) { return a + b; });
+console.log(f(1, 2), performance.getEntriesByName("a").length, typeof performance.timeOrigin, typeof performance.eventLoopUtilization().idle);
+const h = monitorEventLoopDelay({ resolution: 5 });
+h.enable();
+setTimeout(() => { h.disable(); console.log(h.min >= 0); }, 20);
+--- run
+=== b19-own-state.ts
+const m = process.memoryUsage(), c = process.cpuUsage(), r = process.resourceUsage();
+console.log(m.rss > 0, m.heapUsed > 0, c.user >= 0, r.maxRSS > 0, typeof process.hrtime.bigint(), process.uptime() > 0);
+console.log(process.platform, process.arch, process.release.name, Object.keys(process.versions).sort().join(), process.config !== undefined, process.features);
+console.log(process.title.length > 0, process.umask().toString(8), process.getuid!() > 0, process.execArgv, process.argv.length, process.allowedNodeEnvironmentFlags.size > 0);
+process.emitWarning("careful", "Custom", "C1");
+process.on("exit", code => console.log("exit", code, process.exitCode));
+process.exitCode = 3;
+--- run
+=== b20-ini-dotenv.ts
+import { loadEnvFile } from "node:process";
+import { parseEnv } from "node:util";
+import { writeFileSync, unlinkSync } from "node:fs";
+writeFileSync("/tmp/lokma-stranger-b20.env", 'B20_A=1\nB20_B="two\nlines"\n');
+loadEnvFile("/tmp/lokma-stranger-b20.env");
+unlinkSync("/tmp/lokma-stranger-b20.env");
+console.log(process.env.B20_A, process.env.B20_B, parseEnv("X=1 # c"), Bun.env.B20_A, import.meta.env.B20_A);
+--- run
+=== b21-diagnostics.ts
+import dc from "node:diagnostics_channel";
+const ch = dc.tracingChannel("job");
+ch.subscribe({ start: () => console.log("start"), end: () => console.log("end"), error: m => console.log("error", (m as any).error.message), asyncStart() {}, asyncEnd() {} });
+ch.traceSync(() => 1);
+try { ch.traceSync(() => { throw new Error("traced"); }); } catch {}
+dc.subscribe("http.client.request.start", () => console.log("client start"));
+import http from "node:http";
+const s = http.createServer((_, r) => r.end("x")).listen(0, () => http.get({ port: (s.address() as any).port }, r => { r.resume(); s.close(); }));
+--- run
+=== b22-tests-of-truth.ts
+import assert from "node:assert";
+for (const f of [() => assert.deepStrictEqual({ a: 1, b: [1, 2] }, { a: 1, b: [1, 3] }), () => assert(0 as any), () => assert.throws(() => {}), () => assert.match("abc", /x/), () => assert.equal(1, 2, "own text"), () => assert.strictEqual("a\nb\nc", "a\nx\nc")]) {
+  try { f(); } catch (e: any) { console.log(e.name, e.code, e.message, e.generatedMessage); }
+}
+await assert.rejects(Promise.resolve(1)).catch(e => console.log(e.message));
+--- run
+=== b23-virtual-context.ts
+import vm from "node:vm";
+try {
+  console.log(vm.runInNewContext("a + 1", { a: 41 }));
+} catch (e: any) {
+  console.log(e.name, e.message);
+}
+let quick = (a: number) => a * 2;
+try {
+  quick = new Function("a", "return a * 3") as any;
+} catch (e: any) {
+  console.log("interpreted", e.name);
+}
+console.log(quick(2));
+--- run
+=== b24-query-client-offline.ts
+import { SQL, RedisClient, S3Client } from "bun";
+const sql = new SQL("postgres://u:p@127.0.0.1:9/db", { connectionTimeout: 1, max: 1 });
+await sql`select 1`.catch((e: any) => console.log("sql", e.code, e.name));
+const r = new RedisClient("redis://127.0.0.1:9", { maxRetries: 0, autoReconnect: false } as any);
+await r.get("a").catch((e: any) => console.log("redis", e.code));
+const s3 = new S3Client({ accessKeyId: "a", secretAccessKey: "b", bucket: "c", endpoint: "http://127.0.0.1:9" });
+console.log(s3.presign("k", { expiresIn: 60 }).split("?")[0]);
+await s3.file("k").text().catch((e: any) => console.log("s3", e.code));
+--- run
+=== b25-database-by-url.ts
+import { SQL } from "bun";
+const db = new SQL(process.argv[2]!);
+try {
+  await db`create table t (a int, b text)`;
+  await db`insert into t ${db([{ a: 1, b: "x" }, { a: 2, b: "y" }])}`;
+  console.log([...(await db`select * from t where a > ${1}`)]);
+} catch (e: any) {
+  console.log(e.name, e.code);
+}
+await db.close();
+--- run sqlite://:memory:
+--- run mysql://u:p@127.0.0.1:9/db
+--- run postgres://u:p@127.0.0.1:9/db
+=== b26-plugin-registry.ts
+const registry = new Map<string, () => Promise<any>>([
+  ["zip", () => import("node:zlib")],
+  ["hash", () => import("node:crypto")],
+  ["yaml", async () => (Bun as any).YAML],
+]);
+for (const n of process.argv.slice(2)) {
+  const m = await registry.get(n)?.().catch(() => null);
+  console.log(n, m ? Object.keys(m).length > 0 : "not installed");
+}
+const wanted = process.env.EXTRA;
+if (wanted) console.log(wanted, await import(wanted).then(m => Object.keys(m).length > 0, e => e.code + " " + e.message));
+--- run zip hash yaml none
+--- run EXTRA=node:tls zip
+--- run EXTRA=node:readline/promises
+--- run EXTRA=bun:sqlite
+--- run EXTRA=./_nowhere.js
+=== b27-logger-like.ts
+import os from "node:os";
+import { inspect } from "node:util";
+const levels = ["debug", "info", "warn", "error"] as const;
+const log: any = {};
+for (const l of levels) log[l] = (o: any, m = "") => (console as any)[l](`${l.toUpperCase().padEnd(5)} ${m}`, inspect(o, { breakLength: Infinity }));
+log.info({ pid: typeof process.pid, host: typeof os.hostname() }, "up");
+log.warn({ err: Object.assign(new Error("w"), { code: "E1" }).message }, "careful");
+const bound = console.log.bind(console, "[x]");
+bound("hi", os.EOL === "\n", os.platform(), os.cpus().length > 0, os.networkInterfaces().lo?.[0]?.address, os.userInfo().uid > 0, os.constants.signals.SIGINT);
+--- run
+=== b28-stdout-pipes.ts
+process.stdout.write("a");
+process.stdout.write(new Uint8Array([98, 10]));
+process.stdout.cork?.();
+process.stdout.end?.("c\n");
+await Bun.write(Bun.stderr, "to stderr\n");
+const { stdout } = Bun.spawnSync(["sh", "-c", "echo $X"], { env: { X: "ex" } });
+await Bun.write(Bun.stdout, stdout);
+const p = Bun.spawn(["cat"], { stdin: new Blob(["blobbed\n"]), stdout: "pipe", onExit: (_, c) => console.error("exit", c) });
+console.error(await p.stdout.text());
+await p.exited;
+--- run
+=== b29-binary-reader.ts
+const b = Buffer.alloc(24);
+b.writeDoubleBE(1.5, 0);
+b.writeInt32LE(-5, 8);
+b.writeBigUInt64BE(77n, 12);
+const v = new DataView(b.buffer, b.byteOffset);
+console.log(v.getFloat64(0), v.getInt32(8, true), v.getBigUint64(12), b.readUIntBE(0, 3), b.toString("hex"), b.subarray(0, 2).toJSON());
+for (const e of ["utf8", "utf16le", "latin1", "base64", "base64url", "hex", "ascii", "binary", "ucs2"] as const) console.log(e, Buffer.from("aé=", e as any).toString(e));
+console.log(Buffer.concat([Buffer.from("a"), Buffer.from("b")]).equals(Buffer.from("ab")), Buffer.from("abcabc").lastIndexOf("bc"), Buffer.compare(Buffer.from("a"), Buffer.from("b")), b.swap16().length, Buffer.byteLength("é"));
+try { b.readInt8(99); } catch (e: any) { console.log(e.code, e.message); }
+try { Buffer.from(5 as any); } catch (e: any) { console.log(e.code, e.message); }
+--- run
+=== b30-deep-recursion.ts
+function depth(n: number): number { return depth(n + 1) + 1; }
+try { depth(0); } catch (e: any) { console.log(e.name, e.message, e instanceof RangeError); }
+for (const f of [() => new Array(-1), () => (null as any).x, () => (undefined as any)(), () => BigInt(1.5), () => "a".repeat(-1), () => JSON.stringify(1n as any), () => new (class { #p = 1; static t(o: any) { return o.#p; } } as any).t({}), () => decodeURIComponent("%"), () => new RegExp("["), () => Symbol() + "", () => new Proxy({}, null as any), () => structuredClone(() => {}), () => atob("*"), () => new URL("x"), () => (1).toFixed(101), () => Reflect.construct(1 as any, [])])
+  try { f(); console.log("no error"); } catch (e: any) { console.log(e.name, e.code, e.message); }
+--- run
+=== b31-inflate-of-data.ts
+import * as zlib from "node:zlib";
+const name = process.argv[2]!;
+const z: any = zlib;
+const input = Buffer.from("text ".repeat(50));
+const packed = z[name + "Sync"](input);
+const back: Record<string, string> = { gzip: "gunzip", deflate: "inflate", deflateRaw: "inflateRaw", brotliCompress: "brotliDecompress", zstdCompress: "zstdDecompress" };
+console.log(name, packed.length < input.length, z[back[name]! + "Sync"](packed).equals(input), z.crc32("a"));
+try { z.gunzipSync(Buffer.from("not packed")); } catch (e: any) { console.log(e.code, e.message, e.errno); }
+--- run gzip
+--- run deflateRaw
+--- run brotliCompress
+--- run zstdCompress
+=== b32-render-jsx.tsx
+const h = { Fragment: "f" };
+type Node = string | { tag: any; props: any };
+const React = { createElement: (tag: any, props: any, ...children: any[]) => (typeof tag === "function" ? tag({ ...props, children }) : { tag, props: { ...props, children } }), Fragment: "" };
+const draw = (n: any): string => n == null || n === false ? "" : Array.isArray(n) ? n.map(draw).join("") : typeof n === "object" ? n.tag === "" ? draw(n.props.children) : `<${n.tag}${Object.entries(n.props).filter(([k]) => k !== "children").map(([k, v]) => ` ${k}="${Bun.escapeHTML(String(v))}"`).join("")}>${draw(n.props.children)}</${n.tag}>` : Bun.escapeHTML(String(n));
+const Item = ({ n }: { n: number }) => React.createElement("li", { class: "i<" }, n);
+console.log(draw(React.createElement("ul", null, [1, 2].map(n => React.createElement(Item, { n })))));
+--- run
+=== b33-cron-and-cookies.ts
+const jar = new Bun.CookieMap("a=1; b=%20x");
+jar.set("s", "v", { httpOnly: true, maxAge: 60, sameSite: "strict" });
+console.log(jar.get("b"), jar.toSetCookieHeaders(), Bun.Cookie.parse("n=v; Path=/; Secure").serialize());
+const token = Bun.CSRF?.generate("secret");
+console.log(typeof token, token && Bun.CSRF.verify(token, { secret: "secret" }));
+console.log(Bun.semver.satisfies("1.2.3", "^1.0.0"), Bun.semver.order("1.0.0", "2.0.0-rc.1"), Bun.randomUUIDv7().length, Bun.hash("a"), Bun.peek(Promise.resolve(1)), Bun.nanoseconds() > 0);
+--- run
+=== b34-glob-and-match.ts
+const g = new Bun.Glob("**/*.{ts,js}");
+console.log(g.match("a/b.ts"), g.match("a/b.css"));
+const found = [...new Bun.Glob("host*").scanSync({ cwd: "/etc" })].sort();
+console.log(found.includes("hostname") || found.includes("hosts"));
+import path from "node:path";
+console.log((path as any).matchesGlob?.("a/b.ts", "**/*.ts"));
+--- run
+=== b35-broadcast.ts
+const a = new BroadcastChannel("c"), b = new BroadcastChannel("c");
+b.onmessage = (e: any) => { console.log(e.data, e.constructor.name); a.close(); b.close(); port1.postMessage(new Uint8Array([1, 2]), []); };
+const { port1, port2 } = new MessageChannel();
+port2.onmessage = e => { console.log(e.data); port1.close(); };
+a.postMessage({ x: new Set([1]) });
+--- run
+=== b36-storage-of-errors.ts
+import { getSystemErrorName, getSystemErrorMap, inspect } from "node:util";
+import fs from "node:fs";
+console.log(getSystemErrorName(-2), getSystemErrorMap().get(-13));
+for (const f of [() => fs.readFileSync("/_nowhere"), () => fs.mkdirSync("/proc/_x"), () => fs.readFileSync("/"), () => fs.openSync("/etc/hosts", "zz"), () => fs.writeFileSync("/etc/_x", ""), () => fs.readFileSync({} as any)])
+  try { f(); } catch (e: any) { console.log(e.code, e.message, e.errno, e.path); }
+fs.readFile("/_nowhere", e => console.log(inspect(e, { compact: true }).split("\n")[0]));
+--- run
+=== b37-global-handlers.ts
+process.on("uncaughtException", (e, origin) => console.log("handler", e.message, origin));
+process.on("unhandledRejection", (r: any) => console.log("rejection", r.message));
+process.on("beforeExit", () => console.log("before exit"));
+Promise.reject(new Error("one"));
+setTimeout(() => { throw new Error("two"); }, 5);
+globalThis.reportError?.(new Error("three"));
+--- run
+=== b38-exit-paths.ts
+const how = process.argv[2];
+process.on("exit", c => console.log("exit", c));
+if (how === "throw") throw { plain: "object" };
+if (how === "reject") Promise.reject("text");
+if (how === "abort") setTimeout(() => process.kill(process.pid, "SIGTERM"), 5), setTimeout(() => {}, 500);
+if (how === "null") throw null;
+if (how === "frozen") throw Object.freeze(Object.assign(new Error("frozen"), { detail: { a: 1 } }));
+--- run throw
+--- run reject
+--- run abort
+--- run null
+--- run frozen
+=== b39-main-and-paths.ts
+import { fileURLToPath, pathToFileURL, format, parse, resolve } from "node:url";
+import path from "node:path";
+console.log(import.meta.main, typeof import.meta.dir, typeof import.meta.path, import.meta.url.startsWith("file:"), path.basename(fileURLToPath(import.meta.url)).length > 0);
+console.log(pathToFileURL("/a b/ü").href, format({ protocol: "http", host: "a.b", query: { q: 1 } }), parse("http://u:p@h:1/p?q#f").auth, resolve("/one/two", "../x"));
+try { console.log(import.meta.resolve("./x")); } catch (e: any) { console.log(e.code); }
+--- run
+=== b40-temporal-and-new.ts
+const T = (globalThis as any).Temporal;
+console.log(T ? T.PlainDate.from("2024-02-29").add({ years: 1 }).toString() : "none");
+console.log(Iterator.from([1, 2, 3]).map(x => x * 2).toArray(), new Set([1, 2]).union(new Set([3])), Object.groupBy([1, 2], x => (x % 2 ? "o" : "e")), Array.fromAsync ? await Array.fromAsync([Promise.resolve(1)]) : 0);
+console.log(Promise.withResolvers ? "wr" : "", (Math as any).sumPrecise?.([0.1, 0.2]), (RegExp as any).escape?.("a.b"), new Uint8Array([1]).toBase64?.(), (Error as any).isError?.(new Error()), Atomics.waitAsync ? 1 : 0);
+console.log([3, 1, 2].toSorted(), "aXbX".replaceAll("X", "-"), [1, [2, [3]]].flat(Infinity), "x".at(-1), Object.fromEntries([["a", 1]]), "ab".matchAll(/./g).next().value?.[0]);
+--- run
+=== b41-ffi-clock.ts
+import { dlopen, FFIType, suffix, CString, ptr } from "bun:ffi";
+try {
+  const { symbols } = dlopen("libc.so.6", { getpid: { args: [], returns: FFIType.i32 }, strlen: { args: [FFIType.ptr], returns: FFIType.u64 } });
+  console.log(symbols.getpid() === process.pid, symbols.strlen(ptr(Buffer.from("four\0"))), suffix);
+} catch (e: any) {
+  console.log(e.name, e.message);
+}
+--- run
+=== b42-debug-by-variable.ts
+import { debuglog } from "node:util";
+import http from "node:http";
+const log = debuglog("app");
+log("hidden or not %d", 5);
+console.log(log.enabled, http.STATUS_CODES[418], http.METHODS.length);
+--- run NODE_DEBUG=app
+--- run
+--- run NODE_OPTIONS=--throw-deprecation
+--- run BUN_CONFIG_VERBOSE_FETCH=1
+=== b43-fetch-other-schemes.ts
+for (const u of process.argv.slice(2)) {
+  const r = await fetch(u).catch(e => e);
+  console.log(u.slice(0, 20), r instanceof Error ? r.name + " " + (r as any).code + " " + r.message : r.status + " " + r.headers.get("content-type") + " " + (await r.text()).length);
+}
+const made = URL.createObjectURL(new Blob(["blob"], { type: "text/x" }));
+console.log(await (await fetch(made)).text());
+--- run data:text/plain;base64,aGk= file:///etc/hosts ftp://a.b/ s3://bucket/key about:blank data:,x http://127.0.0.1:9/
+=== b44-server-sent-events.ts
+const server = Bun.serve({ port: 0, fetch() {
+  return new Response(async function* () { for (let i = 0; i < 3; i++) { yield `data: ${i}\n\n`; await Bun.sleep(1); } } as any, { headers: { "content-type": "text/event-stream" } });
+} });
+const r = await fetch(server.url);
+let all = "";
+for await (const c of r.body!.pipeThrough(new TextDecoderStream())) all += c;
+console.log(all.split("\n\n").length, r.headers.get("transfer-encoding"));
+server.stop();
+--- run
+=== b45-unix-and-tcp.ts
+import { rmSync } from "node:fs";
+const server = Bun.serve({ unix: "/tmp/lokma-stranger-b45.sock", fetch: () => new Response("unix") });
+console.log(await (await fetch("http://x/", { unix: "/tmp/lokma-stranger-b45.sock" })).text());
+server.stop();
+rmSync("/tmp/lokma-stranger-b45.sock", { force: true });
+const tcp = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(s, d) { s.end("echo " + d); } } });
+await new Promise<void>(done => Bun.connect({ hostname: "127.0.0.1", port: tcp.port, socket: { open: s => void s.write("hi"), data: (_, d) => console.log(d.toString()), close: () => { tcp.stop(); done(); } } }));
+--- run
+=== b46-schema-library-style.ts
+const allowsEval = (() => { if (typeof navigator !== "undefined" && navigator?.userAgent?.includes("Cloudflare")) return false; try { new (Function as any)(""); return true; } catch { return false; } })();
+const isPlain = (o: any) => Object.prototype.toString.call(o) === "[object Object]" && (o.constructor === undefined || Object.prototype.hasOwnProperty.call(o.constructor.prototype, "isPrototypeOf"));
+const kind = (v: any) => (v instanceof File ? "file" : v instanceof Date ? "date" : Array.isArray(v) ? "array" : isPlain(v) ? "plain" : typeof v);
+console.log([new File([], "a"), new Date(), [], {}, 1n, null].map(kind), "eval " + typeof allowsEval);
+--- run
+=== b47-markdown-and-rest.ts
+for (const [k, a] of [["markdown", "# T"], ["TOML", "a = 1"], ["YAML", "a: 1"], ["JSONC", "{/*c*/\"a\":1,}"], ["JSON5", "{a:1}"], ["JSONL", '{"a":1}\n']] as const) {
+  const p = (Bun as any)[k];
+  const f = p && (p.parse ?? p.html);
+  console.log(k, typeof p, f ? f.call(p, a) : "no parser");
+}
+console.log(Bun.inspect.table([{ a: 1 }]), Bun.inspect({ a: 1 }), Bun.deepEquals({ a: 1 }, { a: 1 }), Bun.wrapAnsi?.("a b c", 3), Bun.stripANSI("\x1b[1mx"), Bun.indexOfLine(new Uint8Array([10]), 0));
+--- run
+=== b48-transpile-at-runtime.ts
+const t = new Bun.Transpiler({ loader: "ts" });
+console.log(t.transformSync("const a: number = 1"), t.scanImports("import 'x'"));
+const r = await Bun.build({ entrypoints: ["/_nowhere/a.ts"], throw: false }).catch(e => e);
+console.log(r.success ?? r.name, r.logs?.length);
+--- run
+=== b49-cluster-and-cpu.ts
+import cluster from "node:cluster";
+if (cluster.isPrimary) {
+  const w = cluster.fork();
+  w.on("message", m => { console.log("from worker", m); w.disconnect(); });
+  cluster.on("exit", (_, code) => console.log("exit", code));
+} else process.send!("ready");
+--- run
+=== b50-tty-questions.ts
+import readline from "node:readline/promises";
+import tty from "node:tty";
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+const a = await rl.question("Age? ");
+console.log("\n" + (Number(a) + 1), tty.isatty(0));
+rl.close();
+--- run < 41\n

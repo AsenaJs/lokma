@@ -1,6 +1,12 @@
 #include "harness.h"
 #include "../glue/collation.c"
 
+LkValue Lokma__throwForPart(JSContext *ctx, const char *part, const char *keep)
+{
+    (void)JS_ThrowTypeError(ctx, "%s %s", part, keep);
+    return LK_EMPTY;
+}
+
 size_t Bun__intlLeftOut(uint8_t *out, size_t capacity)
 {
     return 0;

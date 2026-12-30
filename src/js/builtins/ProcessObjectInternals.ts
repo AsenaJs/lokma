@@ -705,7 +705,7 @@ export function createOnWarning(
   let traceWarningHelperShown = false;
 
   function writeOut(message) {
-    if (redirectPath) {
+    if (redirectPath && redirectPath !== true) {
       // Simplification vs Node's writeToFile (single fd, async): open per-write and
       // fall back to stderr per-warning; open failures retry on the next warning.
       writeWarning(message + "\n", redirectPath);
@@ -715,14 +715,15 @@ export function createOnWarning(
     // Runtime.consoleAPICalled, and a throwing listener there is surfaced via emitWarning,
     // so console.error would re-enter and loop. Read process.stderr per call (like Node) so
     // a reassigned process.stderr is honored and stderr is not materialized when redirected.
-    const { stderr } = processObject;
+    const stderr = redirectPath ? undefined : processObject.stderr;
     const onConsoleError = require("internal/shared").builtinChannel("console.error");
     if (onConsoleError.hasSubscribers) {
       const args = [message];
       onConsoleError.publish(args);
       message = require("internal/util/inspect").format.$apply(undefined, args);
     }
-    stderr.write(message + "\n");
+    if (redirectPath) writeWarning(message + "\n", redirectPath);
+    else stderr.write(message + "\n");
   }
 
   interface ProcessWarning extends Error {

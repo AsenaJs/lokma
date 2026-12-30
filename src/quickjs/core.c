@@ -1115,7 +1115,7 @@ int64_t lk_runtime_destroy(JSRuntime *rt)
 /// Stands for the parser in a program that was cut without it: `eval`, `new Function` and a module of text end here.
 static JSValue lk_parser_missing(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
 {
-    return JS_ThrowTypeError(ctx, "the JavaScript parser was left out of this executable");
+    return JS_ThrowTypeError(ctx, "the JavaScript parser was left out of this executable. To keep it, build with --keep=g:eval");
 }
 
 /// Gives the engine its parser. A program that was cut without it has nothing in the place of this function

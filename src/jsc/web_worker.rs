@@ -343,6 +343,9 @@ impl WebWorker {
             }));
         }
         drop(temp_log);
+        if !preloads.is_empty() && !crate::lokma_preloads::are_there() {
+            return Err(StartError::Other(crate::lokma_preloads::left_out()));
+        }
 
         // The VM of the Worker is created for a program. The Worker resolves the specifier again and reports what is wrong with it.
         let specifier = spec_slice.slice();

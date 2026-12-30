@@ -1,0 +1,20 @@
+program	run	the program says	why
+c26-trace-warnings.ts		/$bunfs/root/program	by nature: other paths, no lines of the source
+c34-repl-like-loop.ts	< 1+1\nnew Intl.NumberFormat("de").format(1234.5)\nrequire\nnew WebAssembly.Memory({initial:1}).buffer.byteLength\nBun.gzipSync("a").length\nnew TextDecoder("big5").encoding\nprocess.getBuiltinModule("zlib") !== undefined	the language "de" was left out of this executable	on purpose: a language that no text names leaves, with a named error
+c35-eval-direct.ts	"1+2" "typeof Bun.serve" "new Date(0).toLocaleDateString('de')" "crypto.subtle !== undefined" "typeof Bun.Archive"	the language "de" was left out of this executable	the same
+c50-ipc-of-bun.ts	advanced	m: Map(1)	by nature: process.execPath is the program, and bun without a file for the other
+c50-ipc-of-bun.ts	json	ok: "1970-01-01T00:00:00.000Z"	the same
+b19-own-state.ts		lokma	by nature: other versions
+b26-plugin-registry.ts	EXTRA=./_nowhere.js	/$bunfs/root/program	by nature: other paths
+b30-deep-recursion.ts		undefined is not a function. (In 'undefined()'	by nature: the text of the program is the one that the bundler printed
+b39-main-and-paths.ts		file:///$bunfs/root/x	by nature: other paths
+d01.ts		/$bunfs/root/program	by nature: other paths, no lines of the source
+d02.ts		EventEmitter	by nature: other versions and paths
+d05.ts		lokma string	by nature: other versions
+d35.ts		functionundefinedfalseundefined	a bundled CommonJS file has no module.paths
+d39.ts		[] Module {} false	fault of Lokma, not of the build: a WebAssembly.Module prints its name
+e09.ts		] 3 false	by nature: the line in the text that the bundler printed
+e19.ts	x	outer [ "again" ]	by nature: process.execPath is the program
+a18-promisify-all.ts			fault of Lokma, not of the build: util.promisify(fs.ReadStream) throws
+a30-web-worker-throws.ts		/$bunfs/root/program	by nature: other paths, no lines of the source
+a48-clone-shapes.ts		// @bun @bytecode	by nature: the text of the program is the one that the bundler printed

@@ -37,13 +37,18 @@ typedef struct IntlOptionsRuntime {
 
 size_t Bun__intlLeftOut(uint8_t *out, size_t capacity);
 
-/// Throws the error of a language that was asked for and was left out of the executable, if that is what happened.
+/// Throws the error of a language that was asked for and was left out of the executable, if that is what happened. English
+/// is always there, but not each of its forms.
 static bool intl_options_throw_left_out(JSContext *ctx)
 {
     uint8_t language[16];
     int length = Bun__intlLeftOut(language, sizeof(language));
     if (!length)
         return false;
+    if (length == 2 && !memcmp(language, "en", 2)) {
+        JS_ThrowRangeError(ctx, "this form of the language \"en\", such as another calendar or numbering system, was left out of this executable. To keep it, build with --keep=locale:en");
+        return true;
+    }
     JS_ThrowRangeError(ctx, "the language \"%.*s\" was left out of this executable, because nothing in the program names it. To keep it, build with --keep=locale:%.*s", length, (const char *)language, length, (const char *)language);
     return true;
 }

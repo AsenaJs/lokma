@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isRelease, silentFunctions } from "../../../../scripts/build/lokma/cut-rules.ts";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
 import {
   armsIn,
@@ -116,6 +117,15 @@ for (const [code, places] of [
   ["ff", []],
 ] as const)
   assert.deepEqual([...methodsCalledIn(Buffer.from(code.replaceAll(" ", ""), "hex"))], [...places], code);
+for (const name of [
+  "core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<bun_runtime::bake::dev_server::DevServer>>>",
+  "core::mem::drop::<bun_watcher::watcher_impl::WatchItem>",
+  "<bun_http::ssl_config::SSLConfig as core::ops::drop::Drop>::drop",
+])
+  assert.ok(isRelease.test(name), name);
+for (const name of ["bun_bundler::transpiler::drop_all", "<bun_io::Pipe>::drop_reader", "lokma_tls_use"])
+  assert.ok(!isRelease.test(name), name);
+for (const name of silentFunctions) assert.ok(!isRelease.test(name), `${name} releases something`);
 assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
 assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
@@ -244,7 +254,7 @@ for (const name of [
   "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
   "bun_runtime::cli::lokma_start::is_cut",
 ])
-  assert.notEqual(conditionOf(name), "never", name);
+  assert.doesNotMatch(conditionOf(name) ?? "", /^never/, name);
 for (const name of [
   "lokma_icu_use",
   "bun_jsc::intl_format::languages::with_icu::<bun_jsc::intl_format::Bun__intlResolveLocale::{closure#1}, ()>",
@@ -257,6 +267,23 @@ for (const name of [
   "bun_jsc::intl_format::Bun__intlResolveLocale",
   "bun_icu::sys::lokma_package::take_removed",
   "bun_icu::lokma::locale::tag",
+  "bun_bundler::lokma_defines::say_that_nobody_reads_them",
+  "bun_bundler::lokma_defines::are_read",
+  "bun_http::lokma_left_out::has_http2",
+  "bun_jsc::lokma_clone::has_clone",
+  "bun_runtime::lokma_removed_parts::refuse_build_without_bundler",
+  "bun_runtime::lokma_removed_parts::refuse_ipc_without_channel",
+  "bun_jsc::lokma_preloads::are_there",
+  "bun_jsc::lokma_preloads::left_out",
+  "bun_jsc::lokma_server::refuse_what_nobody_serves",
+  "bun_react_compiler::lokma_left_out::is_there",
+  "bun_runtime::cli::lokma_start::refuse_debugger",
+  "bun_runtime::cli::lokma_start::refuse_installer",
+  "bun_runtime::cli::lokma_start::refuse_preconnect_without_fetch",
+  "bun_runtime::cli::lokma_start::tell_whether_defines_are_read",
+  "bun_runtime::lokma_absent::refuse_debugger",
+  "bun_runtime::lokma_data_files::load",
+  "<bun_runtime::lokma_removed_parts::PartOfOptions>::throw_if_left_out",
 ])
   assert.equal(conditionOf(name), "always", name);
 const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";
@@ -280,7 +307,7 @@ for (const name of [
   "Bun__preExecutionBootstrap",
   "lokma_command_line_use",
 ])
-  assert.equal(conditionOf(name), "never", name);
+  assert.match(conditionOf(name), /^never:[\w-]+$/, name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -294,10 +321,10 @@ for (const name of ["bun::N_AVX3::IndexOfCharImpl(", "bun::N_AVX3_DL::Crc32(", "
   assert.equal(conditionOf(name), holdsLargeData, name);
 assert.equal(conditionOf("bun::N_AVX2::MemMemImpl("), "always");
 for (const [condition, names] of [
+  ["never:/bun:info", ["<bun_runtime::server::NewServer<false>>::on_bun_info_request"]],
   [
-    "never",
+    "never:HTML-files-as-routes-of-Bun.serve",
     [
-      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
       "<bun_runtime::server::html_bundle::Route>::on_any_request",
       "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
     ],
@@ -324,7 +351,7 @@ for (const [condition, names] of [
       "bun_runtime::webcore::__s3_client::upload",
     ],
   ],
-  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+  ["never:the-command-line-of-Bun", ["bun_runtime::cli::arguments::parse_build_command_options"]],
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
   [
     "always",
@@ -349,11 +376,27 @@ for (const [condition, names] of [
     "q:h2 q:http2 m:node:http2 q:http3 q:h3 m:node:quic",
     ["bun_http::h2_client::dispatch::is_malformed_response_field"],
   ],
-  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames"]],
+  ["q:h2 q:http2 m:node:http2", ["bun_http::h2_client::dispatch::parse_frames", "lokma_http2_use", "uws_h2_create_app"]],
   [
     "q:perMessageDeflate n:WebSocket m:ws m:undici",
     ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
   ],
+  [conditionOf("us_internal_ssl_attach"), ["lokma_tls_use", "<bun_http::ssl_config::SSLConfig>::as_usockets", "SSL_new"]],
+  [conditionOf("<bun_brotli::encoder::Encoder>::compress"), ["lokma_packers_use", "bun_zstd::compress_append", "<bun_deflate::encoder::parser::Parser>::parse"]],
+  ["m:node:cluster p:process.channel.handle", ["lokma_channel_use"]],
+  [conditionOf("lk_profiler_sample_from_start"), ["lk_profiler_use"]],
+  ["build:options", ["bun_runtime::cli::compile_options::exit_with_error", "<bun_runtime::cli::compile_options::OptionError>::write_message"]],
+  [conditionOf("<bun_bundler::transpiler::Transpiler>::init"), ["bun_bundler::transpiler::Transpiler>"]],
+  [conditionOf("bun_http::http_thread::init"), ["lokma_fetch_use"]],
+  [conditionOf("bun_runtime::jsc_hooks::begin_preloads"), ["lokma_preloads_use"]],
+  ["g:Bun p:process.mainModule", ["lk_bun_object_use", "createBunObject"]],
+  ["g:File m:node:buffer", ["lk_file_class_use", "createJSDOMFileConstructor"]],
+  ["g:crypto m:node:crypto", ["lk_crypto_use", "CryptoObject__create"]],
+  [conditionOf("bun_sourcemap::mapping::parse"), ["lokma_source_maps_use"]],
+  [conditionOf("bun_bundler::defines::insert_define"), ["lokma_transpiler_use"]],
+  ["q:reactCompiler", ["lokma_react_compiler_use", "bun_react_compiler::program::maybe_compile_pending"]],
+  ["always", ["bun_react_compiler::lokma_left_out::is_left_out", "bun_react_compiler::program::finish", "<bun_react_compiler::program::ReactCompilerState>::may_compile"]],
+  ["w:localeCompare g:Intl q:reactCompiler", ["lk_collation_use", "collation_locale_compare", "bun_icu::bun_collation::compare::<u8>"]],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {

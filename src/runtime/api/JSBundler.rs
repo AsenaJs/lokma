@@ -329,6 +329,9 @@ pub(crate) mod js_bundler {
 
     #[allow(clippy::needless_pass_by_value)] // the end of the error
     fn throw_option_error(global_this: &JSGlobalObject, error: OptionError<'_>) -> JsError {
+        if let Err(error) = crate::removed_feature::throw_if_cut(global_this, "compile of Bun.build") {
+            return error;
+        }
         let mut message = Vec::new();
         error.write_message(RequestOrigin::BuildApi, &mut message);
         global_this.throw_invalid_arguments(format_args!("{}", bstr::BStr::new(&message)))
@@ -371,6 +374,7 @@ pub(crate) mod js_bundler {
         name: &str,
     ) -> JsResult<()> {
         use bun_removable_features::{Removal, removal_of};
+        crate::removed_feature::throw_if_cut(global_this, part)?;
         if removal_of(feature) == Removal::Present {
             return Ok(());
         }
@@ -745,6 +749,9 @@ pub(crate) mod js_bundler {
                 let Some(compile_value) = config.get_truthy(global_this, "compile")? else {
                     return Ok(None);
                 };
+                if compile_value.get_boolean() != Some(false) {
+                    crate::removed_feature::throw_if_cut(global_this, "compile of Bun.build")?;
+                }
 
                 if let Some(compile) = compile_value.get_boolean() {
                     if !compile {
@@ -997,6 +1004,7 @@ pub(crate) mod js_bundler {
                 }
                 let slice = target.to_utf8(global_this)?;
                 if slice.slice().starts_with(b"bun-") {
+                    crate::removed_feature::throw_if_cut(global_this, "compile of Bun.build")?;
                     this.compile = Some(CompileOptions {
                         compile_target: compile_target_from_slice(global_this, slice.slice())?,
                         ..Default::default()
@@ -2137,6 +2145,7 @@ pub(crate) mod js_bundler {
     /// `Bun.build(config)`
     pub(crate) fn build(cx: &mut JsScope<'_>, config: JsLocal<'_>) -> JsResult<JSValue> {
         let global_this = cx.global();
+        crate::removed_feature::refuse_build_without_bundler(global_this)?;
         let config = config.to_js();
         if !config.is_object() {
             return Err(global_this.throw_invalid_arguments(format_args!(
