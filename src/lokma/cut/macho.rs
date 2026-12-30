@@ -11,6 +11,8 @@
 use core::ops::Range;
 use std::collections::BTreeSet;
 
+use bun_sort::{SharedSort as _, SortByNumber as _};
+
 use crate::compact::{Order, align_up, shuffle};
 use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, put, u16_at, u32_at, u64_at};
 use crate::exports::{Export, read_exports, write_exports};
@@ -423,8 +425,8 @@ impl Chains {
                 }
             }
         }
-        chains.pointers.sort_unstable();
-        chains.imports.sort_unstable();
+        chains.pointers.sort_numbers();
+        chains.imports.sort_numbers();
         Ok(chains)
     }
 
@@ -433,7 +435,7 @@ impl Chains {
     fn write(&self, file: &mut [u8], segments: &[NewSegment], base: u64) -> Result<Vec<u8>, Error> {
         let mut places: Vec<(u64, Option<u64>)> = self.pointers.iter().map(|&place| (place, None)).collect();
         places.extend(self.imports.iter().map(|&(place, entry)| (place, Some(entry))));
-        places.sort_unstable();
+        places.shared_sort_unstable();
         let mut starts = Vec::new();
         let mut offsets = vec![0_u32; segments.len()];
         for (segment, offset) in segments.iter().zip(&mut offsets) {
@@ -721,7 +723,7 @@ impl<'c> Layout<'c> {
         let imports = image.chains.imports.iter();
         let imports = imports.filter_map(|&(place, entry)| Some((self.moved(image, tables, place)?, entry)));
         let mut imports: Vec<_> = imports.collect();
-        imports.sort_unstable();
+        imports.sort_numbers();
         Ok(Chains {
             pointers: pointers.into_iter().collect(),
             imports,

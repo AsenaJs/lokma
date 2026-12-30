@@ -485,7 +485,7 @@ impl<'c> Placement<'c> {
                 }
                 fields.push((at, reference.kind.width()));
             }
-            fields.sort_unstable();
+            fields.sort_numbers();
             let mut start = 0;
             for (at, width) in fields.into_iter().chain([(size, 0)]) {
                 if start < at && old[start..at] != new[start..at] {

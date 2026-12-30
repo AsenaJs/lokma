@@ -1,5 +1,7 @@
 //! The tree of names in a Mach-O executable that a library finds functions by: `dlsym` walks it letter by letter.
 
+use bun_sort::SharedSort as _;
+
 use crate::Error;
 use crate::tables::Stream;
 
@@ -64,7 +66,7 @@ pub(crate) fn read_exports(tree: &[u8]) -> Result<Vec<Export>, Error> {
             open.push((node.length()?, [&name, &letters[..length]].concat()));
         }
     }
-    exports.sort_unstable();
+    exports.shared_sort_unstable();
     Ok(exports)
 }
 
