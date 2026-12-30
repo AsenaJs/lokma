@@ -4,6 +4,7 @@
 /// - What a guard or a fact says of an object still holds where it is used, for the very name that is read behind it (j2_ask_claim).
 /// - A value whose count changes is alive (j2_ask_alive).
 /// - What is read from memory as a value of one kind has its tag there (j2_ask_tag). For values in registers the compiler asks itself (j2_payload_of).
+/// - A name that a walk has given lies where the layout of the walk says, in every object with that layout (j2_ask_walk).
 /// - The frame of the code is the current one wherever C is entered (j2_ask_frame).
 /// - Everything that the places remember may go at any call: every few calls it does (j2_ask_shaken, J2_SHAKES says how often).
 /// - Whoever holds what an address in the code points to does so as long as the code can be entered (j2_ask_freed, j2_ask_entry).
@@ -110,6 +111,22 @@ static void j2_ask_tag(J2 *j, B2V base, int32_t at, int tag)
     b2_call(b, B2_I64, b2_address(b, j2_do_ask_tag), 3, args, true);
 }
 
+static B2_CALLED no_inline void j2_do_ask_walk(const J2Asked *asked, const JSObject *p, const JSString *name, const JSObject *walk, uint64_t at)
+{
+    const JSForInIterator *it = walk->class_id == JS_CLASS_FOR_IN_ITERATOR && JS_REF_COUNT(walk) > 0 ? walk->u.for_in_iterator : NULL;
+    const uint64_t i = at / sizeof(JSProperty);
+    if (!it || !it->walked || it->walked != p->shape || JS_REF_COUNT(it->walked) < 2)
+        j2_ask_failed(asked, "the layout of a name is not that of a walk that goes on");
+    const JSShapeProperty *prs = get_shape_prop(it->walked);
+    if (it->names != prs || i >= it->walked->prop_count || it->count != it->walked->prop_count || it->idx != i + 1 || asked->ctx->rt->atom_array[prs[i].atom] != name || (prs[i].flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_REF_COUNT(name) < 2)
+        j2_ask_failed(asked, "a name does not lie where the walk says");
+}
+static void j2_ask_walk(J2 *j, B2V object, B2V name, B2V walk, B2V at)
+{
+    const B2V args[] = { b2_address(&j->b, j2_new_asked(j)), object, name, walk, at };
+    b2_call(&j->b, B2_I64, b2_address(&j->b, j2_do_ask_walk), 5, args, true);
+}
+
 static B2_CALLED no_inline void j2_do_ask_frame(const J2Asked *asked, const JSStackFrame *sf)
 {
     if (asked->ctx->rt->current_stack_frame != sf)
@@ -196,6 +213,7 @@ static void j2_ask_shaken(J2 *j)
 #else
 #define j2_ask_claim(j, object, place, to) ((void)0)
 #define j2_ask_alive(j, p) ((void)0)
+#define j2_ask_walk(j, object, name, walk, at) ((void)0)
 #define j2_ask_frame(j) ((void)0)
 #define j2_ask_shaken(j) ((void)0)
 #define j2_ask_entry(j) ((void)0)

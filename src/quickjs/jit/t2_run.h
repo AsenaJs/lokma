@@ -730,6 +730,8 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
         while (t2_dependent(rt)[i])
             t2_empty_known(rt, &rt->t2_lookups[i * 64 + ctz64(t2_dependent(rt)[i])]);
     j2_forget_names(rt);
+    if (!only_prototypes)
+        j2_free_walks(rt);
     init_list_head(&done);
     while (!list_empty(&rt->t2_codes)) {
         T2Code *code = list_entry(rt->t2_codes.next, T2Code, link);
@@ -2398,8 +2400,16 @@ static no_inline int t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue 
     argv[-2] = v;
     return JS_IsException(v);
 }
-static no_inline int t2_far_object(JSContext *ctx, JSValue *to)
+/// Something with a place of its own could not be born, because there is no memory for it. Only now the frame says where it is: as long as there is memory nobody asks behind a birth, and
+/// the unwinding does.
+static no_inline __attribute__((cold)) int t2_not_born(JSContext *ctx, const uint8_t *pc)
 {
+    ctx->rt->current_stack_frame->cur_pc = (uint8_t *)pc;
+    return 1;
+}
+static no_inline int t2_far_object(JSContext *ctx, JSStackFrame *sf, JSValue *to, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
     JSValue v = JS_NewObject(ctx);
     if (unlikely(JS_IsException(v)))
         return 1;
@@ -2412,10 +2422,10 @@ static no_inline int t2_far_literal(JSContext *ctx, JSValue *to, T2IC *ic)
 {
     JSShape *shape = ic->way.shape;
     if (!shape || unlikely(shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])))
-        return t2_far_object(ctx, to);
+        return t2_far_object(ctx, ctx->rt->current_stack_frame, to, ic->pc);
     JSValue v = JS_NewObjectFromShape(ctx, js_dup_shape(shape), JS_CLASS_OBJECT, NULL);
     if (unlikely(JS_IsException(v)))
-        return 1;
+        return t2_not_born(ctx, ic->pc);
     JSProperty *pr = JS_VALUE_GET_OBJ(v)->prop;
     for (int i = 0; i < shape->prop_count; i++)
         pr[i].u.value = JS_UNDEFINED;
@@ -2438,7 +2448,7 @@ static no_inline int t2_far_object_from(JSContext *ctx, const JSValue *values, J
         }
     }
     if (unlikely(JS_IsException(v)))
-        return 1;
+        return t2_not_born(ctx, ic->pc);
     *to = v;
     return 0;
 }

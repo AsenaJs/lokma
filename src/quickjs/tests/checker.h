@@ -445,7 +445,7 @@ static bool checker_finds_layout(const CheckerArea *a, size_t off)
     case CHECKER_SHAPE: return CHECKER_IS_AT(JSShape, shape_hash_next) || CHECKER_IS_AT(JSShape, next_shape) || CHECKER_IS_AT(JSShape, births);
     case CHECKER_RUNTIME:
         return CHECKER_IS_AT(JSRuntime, hash_key) || CHECKER_IS_AT(JSRuntime, prop_hash_seed) || CHECKER_IS_AT(JSRuntime, shape_hash_mul) || CHECKER_IS_AT(JSRuntime, shape_hash_bits) || CHECKER_IS_AT(JSRuntime, shape_hash_size)
-            || CHECKER_IS_AT(JSRuntime, shape_hash_count) || CHECKER_IS_AT(JSRuntime, shape_hash) || CHECKER_IS_AT(JSRuntime, shape_history) || CHECKER_IS_AT(JSRuntime, kept_shape_index)
+            || CHECKER_IS_AT(JSRuntime, shape_hash_count) || CHECKER_IS_AT(JSRuntime, shape_hash) || CHECKER_IS_AT(JSRuntime, shape_history) || CHECKER_IS_AT(JSRuntime, kept_shape_index) || CHECKER_IS_AT(JSRuntime, seen_coin)
             || CHECKER_IS_AT(JSRuntime, keeps_shapes) || CHECKER_IS_AT(JSRuntime, copied_shapes) || CHECKER_IS_AT(JSRuntime, learns_step) || CHECKER_IS_AT(JSRuntime, forgotten) || CHECKER_IS_AT(JSRuntime, forgets);
     default: return false;
     }

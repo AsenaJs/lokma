@@ -22,14 +22,14 @@ static B2_CALLED no_inline JSValue j2_add(JSContext *ctx, uint64_t a, int64_t ta
 }
 
 /// A text of one letter. Whoever goes through a text letter by letter meets few different ones.
-static JSValue j2_letter(JSContext *ctx, uint32_t letter)
+static JSValue j2_letter(JSContext *ctx, uint32_t letter, const uint8_t *pc)
 {
-    if (letter >= countof(ctx->rt->j2->letters))
-        return js_new_string_char(ctx, letter);
-    JSString **known = &ctx->rt->j2->letters[letter];
-    if (!*known) {
+    JSString **known = letter < countof(ctx->rt->j2->letters) ? &ctx->rt->j2->letters[letter] : NULL;
+    if (!known || !*known) {
         const JSValue made = js_new_string_char(ctx, letter);
         if (JS_IsException(made))
+            t2_not_born(ctx, pc);
+        if (JS_IsException(made) || !known)
             return made;
         *known = JS_VALUE_GET_STRING(made);
     }
@@ -104,10 +104,10 @@ static void j2_forget_names(JSRuntime *rt)
     }
 }
 
-/// Whether `for (name in object)` finds only what the layout of the object says: a plain object, and nothing to go through in any of its prototypes.
+/// Whether `for (name in object)` finds only what the layout of a plain object says: there is nothing to go through in any of its prototypes.
 static bool j2_has_plain_names(const JSObject *p)
 {
-    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || !p->shape->is_hashed)
+    if (!p->shape->is_hashed)
         return false;
     for (const JSObject *up = p->shape->proto; up; up = up->shape->proto) {
         const JSShapeProperty *prs = get_shape_prop(up->shape);
@@ -120,31 +120,98 @@ static bool j2_has_plain_names(const JSObject *p)
     return true;
 }
 
-/// The beginning of `for (name in object)`. What goes through the names is an object with all of them, whose layout follows from that of the other one.
+/// Whether the layout of a plain object is the list of its names as it stands: every property has a name that is a text and no number, is there, is one that a loop goes
+/// through, and is a value and no getter. Numbers go first in a loop, so a layout with one has another order. From now on the runtime has a text of its own for each of these
+/// names, which compiled code may count (js_atom_string).
+static bool j2_is_list_of_names(JSRuntime *rt, JSShape *shape)
+{
+    const JSShapeProperty *prs = get_shape_prop(shape);
+    if (shape->has_other_kinds || shape->deleted_prop_count)
+        return false;
+    for (int i = 0; i < shape->prop_count; i++)
+        if (!(prs[i].flags & JS_PROP_ENUMERABLE) || __JS_AtomIsTaggedInt(prs[i].atom) || rt->atom_array[prs[i].atom]->atom_type != JS_ATOM_TYPE_STRING
+            || js_may_be_number(js_atom_string(rt, prs[i].atom)))
+            return false;
+    return true;
+}
+
+/// Begins a walk through a plain object whose layout is the list of its names. The walk takes the object over from the stack and keeps the layout. Both are held before
+/// anything is born: a birth may collect, and that empties the table of the layouts.
+static int j2_begin_walk(JSContext *ctx, JSValue *sp)
+{
+    J2Runtime *own = ctx->rt->j2;
+    JSShape *shape = js_dup_shape(JS_VALUE_GET_OBJ(sp[-1])->shape);
+    JSObject *walk;
+    if (likely(own->walk_count)) {
+        walk = own->walks[--own->walk_count];
+    } else {
+        JSForInIterator *it = js_malloc(ctx, sizeof(*it));
+        const JSValue made = it ? JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_FOR_IN_ITERATOR) : JS_EXCEPTION;
+        if (JS_IsException(made)) {
+            js_free(ctx, it);
+            js_free_shape(ctx->rt, shape);
+            return 1;
+        }
+        walk = JS_VALUE_GET_OBJ(made);
+        walk->u.for_in_iterator = it;
+    }
+    *walk->u.for_in_iterator = (JSForInIterator){ .obj = sp[-1], .count = shape->prop_count, .walked = shape, .names = get_shape_prop(shape) };
+    sp[-1] = JS_MKPTR(JS_TAG_OBJECT, walk);
+    return 0;
+}
+
+/// Lets go of the object of a walk. If nobody else has it, it waits for the next walk. Any other object is let go of as always.
+static B2_CALLED no_inline void j2_end_walk(JSContext *ctx, JSObject *walk)
+{
+    J2Runtime *own = ctx->rt->j2;
+    JSForInIterator *it = walk->class_id == JS_CLASS_FOR_IN_ITERATOR ? walk->u.for_in_iterator : NULL;
+    if (unlikely(!it || !it->walked || JS_REF_COUNT(walk) != 1 || own->walk_count == J2_WALKS)) {
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, walk));
+        return;
+    }
+    const JSValue object = it->obj;
+    JSShape *walked = it->walked;
+    it->obj = JS_UNDEFINED;
+    it->walked = NULL;
+    own->walks[own->walk_count++] = walk;
+    js_free_shape(ctx->rt, walked);
+    JS_FreeValue(ctx, object);
+}
+
+static void j2_free_walks(JSRuntime *rt)
+{
+    while (rt->j2 && rt->j2->walk_count)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, rt->j2->walks[--rt->j2->walk_count]));
+}
+
+/// The beginning of `for (name in object)`. The names of most plain objects need no list, the layout is one. For the others what goes through the names is an object with all
+/// of them, whose layout follows from that of the other one.
 static no_inline int j2_for_in_start(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uint8_t *pc)
 {
     JSRuntime *rt = ctx->rt;
     J2Runtime *own = rt->j2;
 
     sf->cur_pc = (uint8_t *)pc + 1;
-    if (T2_TAG(sp[-1]) != JS_TAG_OBJECT)
+    if (T2_TAG(sp[-1]) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(sp[-1])->class_id != JS_CLASS_OBJECT || JS_VALUE_GET_OBJ(sp[-1])->is_exotic)
         return js_for_in_start(ctx, sp) != 0;
     JSShape *shape = JS_VALUE_GET_OBJ(sp[-1])->shape;
     J2Names *names = &own->names[(uint32_t)((uintptr_t)shape >> 5) * 0x9e3779b1u >> 26];
     if (names->of != shape) {
-        const bool is_plain = j2_has_plain_names(JS_VALUE_GET_OBJ(sp[-1])) && t2_may_count(rt, shape);
-        if (js_for_in_start(ctx, sp))
+        const bool is_plain = j2_has_plain_names(JS_VALUE_GET_OBJ(sp[-1])) && t2_may_count(rt, shape), is_list = is_plain && j2_is_list_of_names(rt, shape);
+        if (is_list ? j2_begin_walk(ctx, sp) : js_for_in_start(ctx, sp))
             return 1;
         const JSObject *made = JS_VALUE_GET_OBJ(sp[-1]);
         if (is_plain && made->shape->is_hashed && !made->u.for_in_iterator->is_array && JS_VALUE_GET_OBJ(made->u.for_in_iterator->obj)->shape == shape) {
             js_free_shape_null(rt, names->of);
             js_free_shape_null(rt, names->names);
-            *names = (J2Names){ js_dup_shape(shape), js_dup_shape(made->shape) };
+            *names = (J2Names){ js_dup_shape(shape), is_list ? NULL : js_dup_shape(made->shape) };
             own->has_names = true;
             rt->t2_uses_prototypes = true;
         }
         return 0;
     }
+    if (likely(!names->names))
+        return j2_begin_walk(ctx, sp);
     JSForInIterator *it = js_malloc(ctx, sizeof(*it));
     if (!it)
         return 1;
@@ -173,7 +240,7 @@ static no_inline int j2_for_in_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
     JSForInIterator *it = list->u.for_in_iterator;
     if (it->is_array || T2_TAG(it->obj) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(it->obj)->class_id != JS_CLASS_OBJECT || JS_VALUE_GET_OBJ(it->obj)->is_exotic)
         goto usual;
-    const JSShape *names = list->shape;
+    const JSShape *names = it->walked ? it->walked : list->shape;
     while (it->idx < names->prop_count) {
         const JSShapeProperty *prs = &get_shape_prop((JSShape *)names)[it->idx];
         const JSAtom name = prs->atom;
