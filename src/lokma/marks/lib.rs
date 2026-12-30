@@ -6,8 +6,11 @@
 //! of the code that makes a value with the tag, adds no byte to that code, and survives inlining.
 //! Whoever cuts a program reads them: an arm is needed only if a section that stays marks its tag.
 //!
-//! Other targets than x86-64 Linux have no marks. The classes that Rust asks for by number are marked
-//! by the generated code, with a relocation against the record of the class (`bindgen-emit.ts`).
+//! Mach-O has no such relocation. On macOS arm64 a mark is a record in the section `__DWARF,__lokma_marks`, which the linker
+//! leaves in the object: three words with the place of the mark, the address of the table and the tag.
+//!
+//! Other targets have no marks. The classes that Rust asks for by number are marked
+//! by the generated code, with a mark against the record of the class (`bindgen-emit.ts`).
 
 #![no_std]
 
@@ -35,6 +38,21 @@ macro_rules! made {
                 ".reloc ., R_X86_64_NONE, {} + {}",
                 sym $table,
                 const $tag,
+                options(nomem, nostack, preserves_flags),
+            )
+        };
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                ".pushsection __DWARF,__lokma_marks,regular,debug",
+                ".p2align 3",
+                ".quad 2b",
+                ".quad {}",
+                ".quad {}",
+                ".popsection",
+                sym $table,
+                const $tag as u64,
                 options(nomem, nostack, preserves_flags),
             )
         };

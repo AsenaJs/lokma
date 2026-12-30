@@ -8,7 +8,7 @@ import type { Graph } from "../graph.ts";
 import { quote } from "../shell.ts";
 
 export function sealedProgramsStamp(cfg: Config, exeName: string): string | undefined {
-  return cfg.engine === "quickjs" && cfg.trimmable && cfg.canRunOnHost
+  return cfg.engine === "quickjs" && cfg.trimmable && cfg.canRunOnHost && !cfg.darwin
     ? resolve(cfg.buildDir, `${exeName}.sealed-programs-run`)
     : undefined;
 }
