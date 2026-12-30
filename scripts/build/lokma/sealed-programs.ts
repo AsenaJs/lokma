@@ -7,9 +7,13 @@
  *
  * The programs: hello, `setTimeout`, a server that answers once, `node:fs`, `fetch`. Nothing goes over the network but
  * 127.0.0.1. Exit code 1 when one of the ten does not build or does not print what it should.
+ *
+ * hello is also built without `--sealed`, and neither of the two may be larger than `mostBytes`. One reference from code that
+ * always stays to a table of data brings the whole table into every program, and no output shows it: on 30 December 2026 that
+ * were 5.65 MB for a program that names no language.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -51,6 +55,14 @@ listener.stop(true);
   },
 ];
 
+/**
+ * The most bytes of hello, plain and with `--sealed`: what it had on Linux x64 on 30 December 2026, 16.9 and 3.4 MB, and some
+ * room. Whoever raises a number says in the commit what the bytes are for.
+ */
+const mostBytes: Record<string, { plain: number; sealed: number }> = {
+  "linux-x64": { plain: 17_500_000, sealed: 3_500_000 },
+};
+
 const [given] = process.argv.slice(2);
 if (!given) throw new Error("usage: bun scripts/build/lokma/sealed-programs.ts <lokma executable>");
 const executable = resolve(given);
@@ -69,6 +81,17 @@ function run(command: string, args: string[], timeout: number) {
   };
 }
 
+function checkSize(form: "plain" | "sealed", flags: string[]) {
+  const most = mostBytes[`${process.platform}-${process.arch}`]?.[form];
+  if (most === undefined) return;
+  const built = run(executable, ["build", "--compile", ...flags, "hello.js", "--outfile", "measured"], 120_000);
+  if (!built.ok) return void failures.push(`hello ${form} does not build, it ends with ${built.end}: ${built.said}`);
+  const { size } = statSync(join(folder, "measured"));
+  console.log(`hello ${form}: ${size} bytes, at most ${most}`);
+  if (size > most) failures.push(`hello ${form} has ${size} bytes, ${size - most} more than it may have`);
+  rmSync(join(folder, "measured"), { force: true });
+}
+
 try {
   for (const { name, prints, source } of programs) {
     writeFileSync(join(folder, `${name}.js`), source);
@@ -84,11 +107,13 @@ try {
       rmSync(join(folder, "program"), { force: true });
     }
   }
+  checkSize("plain", []);
+  checkSize("sealed", ["--sealed"]);
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }
 
 if (failures.length) {
-  console.error(`sealed programs: ${failures.length} of ${programs.length * 2} fail\n${failures.join("\n")}`);
+  console.error(`sealed programs: ${failures.length} of ${programs.length * 2 + 2} checks fail\n${failures.join("\n")}`);
   process.exit(1);
 }
