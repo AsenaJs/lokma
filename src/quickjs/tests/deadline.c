@@ -63,6 +63,16 @@ static int is_late(JSContext *c, void *opaque)
     return true;
 }
 
+static double begun;
+
+/// For a program that prepares something: only what comes behind this call is stopped.
+static JSValue begin(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    begun = processor_time();
+    wanted = begun + DEADLINE;
+    return JS_UNDEFINED;
+}
+
 static void run_one(int index)
 {
     Outcome *outcome = &outcomes[index];
@@ -72,10 +82,16 @@ static void run_one(int index)
     JS_SetMemoryLimit(r, (size_t)200 << 20);
     JS_SetInterruptHandler(r, is_late, NULL);
     wanted = 1e18;
+    JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "begin", JS_NewCFunction(c, begin, "begin", 0));
+    JS_FreeValue(c, global);
     JSValue all = JS_Eval(c, programs, strlen(programs), "programs.js", JS_EVAL_TYPE_GLOBAL);
     JSValue function = JS_GetPropertyStr(c, all, outcome->name);
-    double begun = processor_time();
-    wanted = begun + DEADLINE;
+    const char *source = JS_ToCString(c, function);
+    begun = processor_time();
+    if (source && !strstr(source, "begin()"))
+        wanted = begun + DEADLINE;
+    JS_FreeCString(c, source);
     JSValue result = JS_Call(c, function, JS_UNDEFINED, 0, NULL);
     outcome->late = processor_time() - begun - DEADLINE;
     wanted = 1e18;

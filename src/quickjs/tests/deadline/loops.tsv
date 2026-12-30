@@ -1,12 +1,16 @@
 function	loops	silent	how	how long
+js_skip_spaces	1	0	letters	the spaces in front of a number and behind it
+js_atof	5	1	letters	the digits; whether an old octal number is one
+js_text_beyond_bigint	2	0	letters	the digits
+JS_ToQuotedString	1	0	rounds	the letters of the text
 JS_GetOwnPropertyNamesInternal	6	6	work	the names of the object; counted before the pass over what is there
 js_allocate_fast_array	1	1	work	the length that the script gives; counted before the pass over what is there
 js_bigint_divrem	2	2	work	the digits of one times those of the other; counted before the pass over what is there
 js_bigint_pow	1	1	short	a power doubles its steps, and each multiplies: js_bigint_mul counts
-js_bigint_from_string	4	3	work open	the digits, each goes over the number so far; spaces in front of them and the digits of a power of two are not counted
+js_bigint_from_string	4	2	work letters	the digits, each goes over the number so far, and zeros in front of them; the digits of one part, and those of a power of two, which are as many as the largest number has
 js_bigint_to_string1	3	2	work	the digits, each goes over the number that is left; zeros in front, or each digit once for a power of two
 build_for_in_iterator	5	3	each	the length that the script gives; the names, JS_GetOwnPropertyNamesInternal has counted them
-JS_CopyDataProperties	5	5	work open	the names of the object are counted, those of an array or of a text as the source only where they are listed: three million are up to a second late
+JS_CopyDataProperties	5	3	rounds work	the names of the object; counted before the passes over what is there
 JS_ObjectDefineProperties	1	0	rounds	the names of the object
 js_object_getOwnPropertyDescriptors	1	0	rounds	the names of the object
 js_init_host_names	1	1	short	the names that a host object has
@@ -62,31 +66,31 @@ js_iterator_helper_mark	1	1	once	the values that one step holds
 js_iterator_helper_next	3	1	each iterator	the length that the script gives; the values that one step holds
 js_string_raw	1	0	rounds	the length that the script gives
 js_string_codePointRange	1	1	once	the arguments of one call
-string_cmp	1	1	open	the shorter text: the functions of arrays count it, `==` and `<` of a script do not
+string_cmp	1	1	once	the shorter text; js_string_cmp_counted and the search count it
 string_indexof_char	1	1	once	the text: who searches for a script counts it, js_string_indexof
 string_indexof	1	1	once	the text: who searches for a script counts it, js_string_indexof
 js_long_indexof	1	0	rounds work	the length that the script gives
-js_string_isWellFormed	1	1	work	the length of the text; counted before the pass over what is there
-js_string_toWellFormed	1	1	text	the length of the text
+js_string_isWellFormed	1	0	letters work	the letters of the text
+js_string_toWellFormed	1	0	letters	the letters of the text
 js_string_indexOf	1	0	rounds work	the length of the text
 js_string___GetSubstitution	1	1	text	the length of the text
 js_string_replace_usual	1	0	rounds work	the length of the text
 js_string_split	1	0	rounds work	the length of the text
 js_string_pad	1	1	text	the length of the text
 js_string_repeat	1	1	text	the length of the text
-js_string_trim	2	2	work	the length of the text; counted before the pass over what is there
+js_string_trim	2	0	letters work	the spaces
 test_final_sigma	2	2	text	the letters around one, which are skipped once for each sigma
-to_utf32_buf	1	1	once	the length of the texts, counted by localeCompare and normalize
-js_string_localeCompare	1	1	work	the length of the text; counted before the pass over what is there
-js_string_toLowerCase	2	2	text	the length of the text
-JS_NewUTF32String	1	1	text	the length of the text
-js_string_CreateHTML	1	1	open	the text, which nobody counts when it is read again and again
+to_utf32_buf	1	0	letters	the letters of the text
+js_string_localeCompare	1	0	letters work	the letters of the text
+js_string_toLowerCase	2	1	rounds	the letters of the text; the letters that one letter becomes
+JS_NewUTF32String	1	0	letters	the letters of the text
+js_string_CreateHTML	1	0	rounds	the letters of the text
 sum_precise_add	2	2	short	the digits of an exact sum
 sum_precise_get_result	3	3	short	the digits of an exact sum
 js_math_sumPrecise	1	0	iterator	as many steps as the iterator has
 js_compile_regexp	1	1	short	the letters of the flags
 js_regexp_get_source	1	1	text	the length of the text
-js_regexp_escape	1	1	open	the text, which nobody counts when it is read again and again
+js_regexp_escape	1	0	rounds	the letters of the text
 js_regexp_exec	1	1	short	the groups of a pattern
 JS_RegExpDelete	1	1	calls	each round runs the pattern, or goes over one match that is there
 js_regexp_Symbol_match	1	1	calls	each round runs the pattern, or goes over one match that is there
@@ -136,10 +140,10 @@ js_promise_mark	1	1	once	the functions bound around one, or those who wait for o
 js_promise_all	1	0	iterator	as many steps as the iterator has
 js_promise_race	1	0	iterator	as many steps as the iterator has
 string_get_hex	1	1	short	two hexadecimal digits
-js_global_decodeURI	2	2	open	the text, which nobody counts when it is read again and again
-js_global_encodeURI	1	1	text	the length of the text
-js_global_escape	1	1	text	the length of the text
-js_global_unescape	1	1	open	the text, which nobody counts when it is read again and again
+js_global_decodeURI	2	1	rounds	the letters of the text; the bytes of one letter
+js_global_encodeURI	1	0	rounds	the letters of the text
+js_global_escape	1	0	rounds	the letters of the text
+js_global_unescape	1	0	rounds	the letters of the text
 year_from_days	1	1	short	the parts of a date, or the first letters of its text
 set_date_fields	1	1	short	the parts of a date, or the first letters of its text
 set_date_field	1	1	short	the parts of a date, or the first letters of its text
@@ -180,12 +184,12 @@ js_ask_self_held	1	1	short	a fixed number of holders
 js_forget_self_held	1	1	short	a fixed number of holders
 js_free_dead_weak_values	1	1	once	the weak references to one object
 reset_weak_ref	2	2	once	the weak references to one object
-b64_encode	1	1	text	the length of the text
+b64_encode	1	0	letters	the bytes
 b64_decode	2	2	text	the length of the text
-js_btoa	1	1	text	the length of the text
+js_btoa	1	0	letters	the letters of the text
 js_atob	2	2	text	the length of the text
-b64_skip_ws	1	1	open	the text, which nobody counts when it is read again and again
-from_base64	2	2	open	the text, which nobody counts when it is read again and again
-u8a_hex_encode	1	1	text	the length of the text
-u8a_hex_decode	1	1	open	the text, which nobody counts when it is read again and again
+b64_skip_ws	1	0	letters	the spaces, unless the bytes belong to the script
+from_base64	2	0	letters	the letters of the text, unless the bytes belong to the script: they are written whole or not
+u8a_hex_encode	1	0	letters	the bytes
+u8a_hex_decode	1	0	letters	the letters of the text, unless the bytes belong to the script: they are written whole or not
 js_uint8array_to_base64	1	1	text	the length of the text

@@ -5,32 +5,30 @@
  *
  * - `rounds`: `js_poll_round()` in the loop, which asks after every 64 rounds.
  * - `work`: `js_poll_work()` counts what one pass over memory that is there costs, before it or in it.
+ * - `letters`: `js_poll_letter()` in a loop that does next to nothing with a letter, or `js_parse_goes_on()` in the parser, asks after every 65536.
  * - `each`: `js_poll_interrupts()` at every step.
  * - `iterator`: the steps are those of an iterator. A function of the script counts as a call, the iterators of the engine ask or count.
  * - `calls`: every round calls a function that asks: one of the script, the machine of regular expressions, a search.
  * - `text`: it makes a text, which counts when it is made (`js_alloc_long_string`).
  * - `once`: one pass over what this one call was given or made: arguments, names, records that it frees.
  * - `short`: a script cannot make it long.
- * - `open`: one pass over a long value that nobody counts. One call ends soon, but a script that makes such calls again and again is stopped
- *   seconds late or never.
  *
- * These are open too and have no row, as their pass is no loop in these functions: `new ArrayBuffer`, `slice` and `resize` of one, `slice` of a
- * `SharedArrayBuffer`, a typed array made from another, `with` of a typed array, `parseFloat`, `parseInt` and `Number` of a long text, `Symbol`
- * and `String.raw` of one, `JSON.parse` of one long text, number or gap, `JSON.rawJSON`, `eval` of a long comment, `test` of an expression over a
- * long text that has no match, `==`, `<`, `startsWith` and `endsWith` of long texts, `[...array]`, and a call with a list, `Math.max(...array)`.
+ * A pass that is no loop in these functions needs no row. It is counted when it is done, by `js_count_steps()` or `js_count_quietly()`, and the next
+ * place that asks does it sooner: at every block of memory of 4096 bytes and more, at the C string, the hash and the comparison of a text, and at the
+ * search with an expression. So a script that makes such calls again and again is stopped between two of them.
  *
  * `bun prepare.ts --found` prints the loops. `../deadline.c` runs the functions against a deadline.
  */
 import { join } from "node:path";
 
-const kinds = ["rounds", "work", "each", "iterator", "calls", "text", "once", "short", "open"];
-const outside = "js_bigint_from_string js_bigint_to_string1 js_bigint_mul js_bigint_divrem js_bigint_pow build_for_in_iterator JS_CopyDataProperties JS_GetOwnPropertyNamesInternal js_allocate_fast_array".split(" ");
+const kinds = ["rounds", "work", "each", "iterator", "calls", "text", "once", "short", "letters"];
+const outside = "js_bigint_from_string js_bigint_to_string1 js_bigint_mul js_bigint_divrem js_bigint_pow js_skip_spaces js_atof js_text_beyond_bigint JS_ToQuotedString build_for_in_iterator JS_CopyDataProperties JS_GetOwnPropertyNamesInternal js_allocate_fast_array".split(" ");
 const lines = (await Bun.file(join(import.meta.dir, "../../engine/quickjs.c")).text()).split("\n");
 const start = lines.findIndex(line => line.includes("/* Object class */"));
 const found = new Map<string, { count: number; silent: number; body: string }>();
 const isLoop = (text: string) =>
   /^\s*(for\s*\(|while\s*\(|do\s*\{|.*else for \()/.test(text) && !/countof|i < argc|i < 2;|list_for_each|NATIVE_ERROR|JS_CLASS_UINT8C|i < [0-9]+;/.test(text);
-const asks = /js_poll_|js_count_work\(|js_string_indexof\(|JS_IteratorNext1?\(/;
+const asks = /js_poll_|js_count_work\(|js_parse_goes_on\(|js_string_indexof\(|JS_IteratorNext1?\(/;
 const depth = (text: string) => text.length - text.trimStart().length;
 
 /** Whether something asks between the head of a loop and the line that is as far to the left as the head. */
@@ -61,7 +59,7 @@ if (process.argv.includes("--found")) {
   for (const [name, { count, silent }] of found) console.log(`${name}\t${count}\t${silent}`);
   process.exit(0);
 }
-const calls: Record<string, RegExp> = { rounds: /js_poll_round\(/, work: /js_poll_work\(|js_string_indexof\(|js_sort_counted\(/, each: /js_poll_interrupts\(/, iterator: /JS_IteratorNext1?\(/ };
+const calls: Record<string, RegExp> = { rounds: /js_poll_round\(/, work: /js_poll_work\(|js_string_indexof\(|js_sort_counted\(/, each: /js_poll_interrupts\(/, letters: /js_poll_letter\(|js_parse_goes_on\(/, iterator: /JS_IteratorNext1?\(/ };
 const wrong: string[] = [];
 const rows = (await Bun.file(join(import.meta.dir, "loops.tsv")).text()).trim().split("\n").slice(1).map(row => row.split("\t"));
 for (const [name, count, silent, how, why] of rows) {
@@ -73,7 +71,7 @@ for (const [name, count, silent, how, why] of rows) {
     if (!kinds.includes(kind)) wrong.push(`${name}: there is no kind ${kind}`);
     else if (loop && calls[kind] && !calls[kind].test(loop.body)) wrong.push(`${name} does not ask as loops.tsv says: ${kind}`);
   }
-  if (Number(silent) && !/short|once|text|calls|open/.test(how) && !why?.includes("; ")) wrong.push(`${name}: why nothing asks in ${silent} of its loops stands behind a semicolon`);
+  if (Number(silent) && !/short|once|text|calls/.test(how) && !why?.includes("; ")) wrong.push(`${name}: why nothing asks in ${silent} of its loops stands behind a semicolon`);
   if (!why) wrong.push(`${name}: how long the loop is stands in the last column`);
 }
 for (const [name, { count }] of found) if (!rows.some(row => row[0] === name)) wrong.push(`${name} has ${count} loops and no row in loops.tsv: who says how long they are, and how are they stopped?`);
@@ -81,4 +79,4 @@ if (wrong.length) {
   console.log(wrong.join("\n"));
   process.exit(1);
 }
-console.log(`loops: ${rows.length} built-in functions with ${rows.reduce((sum, row) => sum + Number(row[1]), 0)} loops, each is in loops.tsv, ${rows.filter(row => row[3].includes("open")).length} are open`);
+console.log(`loops: ${rows.length} built-in functions with ${rows.reduce((sum, row) => sum + Number(row[1]), 0)} loops, each is in loops.tsv`);
