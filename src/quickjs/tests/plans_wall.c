@@ -15,7 +15,7 @@ bool lre_check_stack_overflow(void *opaque, size_t size) { return false; }
 int lre_check_timeout(void *opaque) { return 0; }
 const uint64_t *lre_hash_key(void *opaque) { return NULL; }
 
-static PTicket (*volatile evaluator)(PDesk *d) = ev_run;
+static PTicket (*volatile evaluator)(PDesk *d) = ev_begin;
 
 int main(void)
 {

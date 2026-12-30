@@ -262,6 +262,7 @@ static void checker_object(const JSObject *p)
 
 static void checker_bytecode(const JSFunctionBytecode *b)
 {
+    checker_counted(b);
     checker_area(b, sizeof(*b), b, CHECKER_FIXED);
     checker_area(b->byte_code_buf, b->byte_code_len, b, CHECKER_FIXED);
     checker_area(b->vardefs, (b->arg_count + b->var_count) * sizeof(JSVarDef), b, CHECKER_FIXED);
@@ -308,6 +309,7 @@ static void checker_look_around(JSContext *ctx, JSValueConst this_obj, int argc,
             break;
         }
         case JS_GC_OBJ_TYPE_VAR_REF:
+            checker_counted(gp);
             checker_area(gp, sizeof(JSVarRef), gp, CHECKER_REF);
             checker_value(*((const JSVarRef *)gp)->pvalue, CHECKER_FIXED);
             break;
@@ -392,7 +394,7 @@ static bool checker_is_fixed(const CheckerArea *a, size_t off)
     }
     case CHECKER_REF: return off < offsetof(JSVarRef, pvalue);
     case CHECKER_CONTEXT:
-        return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, object_shape) || CHECKER_IS_AT(JSContext, array_shape) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
+        return CHECKER_IS_AT(JSContext, rt) || CHECKER_IS_AT(JSContext, class_proto) || CHECKER_IS_AT(JSContext, object_shape) || CHECKER_IS_AT(JSContext, array_shape) || CHECKER_IS_AT(JSContext, function_shape) || CHECKER_IS_AT(JSContext, global_obj) || CHECKER_IS_AT(JSContext, global_var_obj)
             || CHECKER_IS_AT(JSContext, interrupt_counter);
     case CHECKER_RUNTIME:
         return CHECKER_IS_AT(JSRuntime, class_array) || CHECKER_IS_AT(JSRuntime, class_count) || CHECKER_IS_AT(JSRuntime, atom_array) || CHECKER_IS_AT(JSRuntime, atom_size)
@@ -483,7 +485,7 @@ static bool checker_keeps_house(uintptr_t pc)
 {
     static const void *const house[] = {
         js_malloc_rt, js_calloc_rt, js_malloc_slow, js_free_rt, js_realloc_rt, js_arena_malloc, js_arena_calloc, js_arena_free, js_arena_realloc, js_trigger_gc,
-        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_empty, js_free_value_slow, js_free_first, js_count_growth,
+        JS_FreeValueRT, js_free_value_rt, js_dup, free_zero_refcount, arena_malloc_large, js_arena_usable_size, list_add_tail, __list_add, list_del, list_add, list_empty, js_free_value_slow, js_free_first, js_count_growth, arena_calloc_large, js_new_shape_nohash, js_open_var_ref,
 #ifdef LOKMA_PLANS
         p_asks, p_answer, p_open_plans,
 #endif

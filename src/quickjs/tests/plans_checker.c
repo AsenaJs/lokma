@@ -34,7 +34,7 @@ static uint64_t answers_so_far(void) { return p_counts.answers; }
 #include "plans/run.h"
 
 /// Functions that need all that their plans ask. Elsewhere a passport may say more than somebody wanted to know, and to forget it is no mistake.
-static const char needs[] = "const hot = (f, ...args) => { for (let i = 0; i < 8; i++) f(...args); };"
+static const char needs[] = "const hot = function (f, ...args) { for (let i = 0; i < 7 + (arguments.length > 0); i++) f(...args); };"
     "class A { constructor() { this.a = { b: { c: 5 } }; } get none() {} } A.prototype.above = 1; const silent = Object.defineProperty({}, 'g', { set() {}, configurable: true });"
     "hot(o => o.a, { a: 1 }); hot(o => o.a.b.c, new A()); hot(o => o.above, new A()); hot(o => o.nowhere, new A()); hot(l => l[7], [1, 2]);"
     "hot((a, b) => ({ x: a, y: b }), 1, 2); hot(a => [a, 5], 1); hot(o => ({ p: o.q, r: [o.z, 7] }), { q: 2, z: 3 }); hot(o => { const { q, ...r } = o; return [r, q]; }, { q: 2, z: 3, n: 4 });"

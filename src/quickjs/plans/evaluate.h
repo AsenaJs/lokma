@@ -1,6 +1,6 @@
 /// Runs the bytecode of a function on tickets. It is a table: for each operation what it takes, what it gives and when it throws. What stands in no table
-/// refuses, and so does everything that would throw, that writes to something that was there or that calls. What the function makes itself it may write to: that exists only on paper.
-/// Nothing here knows the engine (wall.h).
+/// refuses, and so does everything that would throw or that writes to something that was there. What the function makes itself it may write to: that exists only on paper. The functions of
+/// scripts that it calls run here too, and what they look at stands in the plan of the outermost one. Nothing here knows the engine (wall.h).
 #include "wall.h"
 
 typedef enum POpcode {
@@ -52,6 +52,9 @@ static P_SMALL PStep ev_decode(const uint8_t *code, int at)
     EV_FOUR(PO_put_arg0, PO_put_arg)
     EV_FOUR(PO_set_arg0, PO_set_arg)
     EV_FOUR(PO_get_var_ref0, PO_get_var_ref)
+    EV_FOUR(PO_put_var_ref0, PO_put_var_ref)
+    EV_FOUR(PO_set_var_ref0, PO_set_var_ref)
+    EV_FOUR(PO_call0, PO_call)
 #undef EV_FOUR
     if (op >= PO_push_minus1 && op <= PO_push_7)
         return EV_LONG(PO_push_i32, op - PO_push_0);
@@ -59,15 +62,18 @@ static P_SMALL PStep ev_decode(const uint8_t *code, int at)
     case PO_push_i8: return EV_LONG(PO_push_i32, ev_read(rest, 1));
     case PO_push_i16: return EV_LONG(PO_push_i32, ev_read(rest, 2));
     case PO_push_const8: return EV_LONG(PO_push_const, rest[0]);
+    case PO_fclosure8: return EV_LONG(PO_fclosure, rest[0]);
     case PO_get_loc8: return EV_LONG(PO_get_loc, rest[0]);
     case PO_put_loc8: return EV_LONG(PO_put_loc, rest[0]);
     case PO_set_loc8: return EV_LONG(PO_set_loc, rest[0]);
     case PO_inc_loc: case PO_dec_loc: case PO_add_loc: return EV_LONG(op, rest[0]);
     case PO_get_loc: case PO_put_loc: case PO_set_loc: case PO_get_arg: case PO_put_arg: case PO_set_arg: case PO_get_var_ref:
     case PO_get_loc_check: case PO_put_loc_check: case PO_set_loc_uninitialized: case PO_get_var_ref_check: case PO_array_from: case PO_object_from: case PO_rest:
+    case PO_put_loc_check_init: case PO_close_loc: case PO_put_var_ref: case PO_set_var_ref: case PO_put_var_ref_check: case PO_put_var_ref_check_init:
+    case PO_call: case PO_tail_call: case PO_call_method: case PO_tail_call_method: case PO_call_constructor: case PO_apply:
         return EV_LONG(op, ev_read(rest, 2) & 0xffff);
-    case PO_copy_data_properties: return EV_LONG(op, rest[0]);
-    case PO_push_i32: case PO_push_const: case PO_push_atom_value: case PO_get_field: case PO_get_field2: case PO_get_var: case PO_put_field: case PO_define_field: return EV_LONG(op, ev_read(rest, 4));
+    case PO_copy_data_properties: case PO_special_object: case PO_for_of_next: return EV_LONG(op, rest[0]);
+    case PO_push_i32: case PO_push_const: case PO_push_atom_value: case PO_get_field: case PO_get_field2: case PO_get_var: case PO_put_field: case PO_define_field: case PO_define_method: case PO_fclosure: return EV_LONG(op, ev_read(rest, 4));
     case PO_if_false8: return EV_LONG(PO_if_false, at + 1 + ev_read(rest, 1));
     case PO_if_true8: return EV_LONG(PO_if_true, at + 1 + ev_read(rest, 1));
     case PO_goto8: return EV_LONG(PO_goto, at + 1 + ev_read(rest, 1));
@@ -78,8 +84,10 @@ static P_SMALL PStep ev_decode(const uint8_t *code, int at)
 #undef EV_LONG
 }
 
-/// Looks for a name in an object and in the prototypes above it.
-static P_SMALL PTicket ev_find(PDesk *d, PTicket object, PName name)
+static P_SMALL PTicket ev_call(PDesk *d, PTicket function, PTicket this_value, PTicket new_target, int argc, const PTicket *argv);
+
+/// Looks for a name in an object and in the prototypes above it. A getter is called for `receiver`.
+static P_SMALL PTicket ev_find(PDesk *d, PTicket object, PName name, PTicket receiver)
 {
     PTicket value;
 
@@ -88,7 +96,7 @@ static P_SMALL PTicket ev_find(PDesk *d, PTicket object, PName name)
         door_pass(d, at);
         PFound found = door_own(d, at, name, &value);
         if (found == P_GETS)
-            door_refuse(d, P_WHY("a getter"));
+            return ev_call(d, value, receiver, P_NO_TICKET, 0, &receiver);
         if (found == P_VALUE)
             return value;
     }
@@ -96,6 +104,7 @@ static P_SMALL PTicket ev_find(PDesk *d, PTicket object, PName name)
 }
 
 /// `value.name`. Of a simple value only the length of a text is known here.
+static P_SMALL PTicket ev_undefined(PDesk *d) { return door_simple(d, P_UNDEFINED, false); }
 static P_SMALL PTicket ev_get(PDesk *d, PTicket of, PName name)
 {
     PKind kind = door_kind(d, of);
@@ -104,8 +113,8 @@ static P_SMALL PTicket ev_get(PDesk *d, PTicket of, PName name)
         return door_number(d, door_text_length(d, door_same(d, of)));
     if (kind != P_OBJECT)
         door_refuse(d, P_WHY("a name of a simple value"));
-    PTicket value = ev_find(d, of, name);
-    return value == P_NO_TICKET ? door_simple(d, P_UNDEFINED, false) : value;
+    PTicket value = ev_find(d, of, name, of);
+    return value == P_NO_TICKET ? ev_undefined(d) : value;
 }
 
 /// A key as a name. The conversion of any other kind could run a script.
@@ -126,7 +135,7 @@ static P_SMALL PTicket ev_global(PDesk *d, PName name)
     door_pass(d, declared);
     PFound found = door_own(d, declared, name, &value);
     if (found == P_NOT_THERE)
-        value = ev_find(d, door_globals(d, false), name);
+        value = ev_find(d, door_globals(d, false), name, door_globals(d, false));
     if (found == P_GETS || value == P_NO_TICKET)
         door_refuse(d, P_WHY("a name that nobody knows"));
     return value;
@@ -153,12 +162,12 @@ static P_SMALL bool ev_instance(PDesk *d, PTicket value, PTicket type)
     if (door_kind(d, type) != P_OBJECT)
         door_refuse(d, P_WHY("instanceof something simple"));
     PPass pass = door_pass(d, type);
-    PTicket test = ev_find(d, type, door_word(d, P_WORD_HAS_INSTANCE));
+    PTicket test = ev_find(d, type, door_word(d, P_WORD_HAS_INSTANCE), type);
     if (test == P_NO_TICKET || !door_is_engine(d, test, P_HAS_INSTANCE) || (pass != P_SCRIPT && pass != P_ENGINE))
         door_refuse(d, P_WHY("instanceof in another way"));
     if (door_kind(d, value) != P_OBJECT)
         return false;
-    PTicket wanted = ev_find(d, type, door_word(d, P_WORD_PROTOTYPE));
+    PTicket wanted = ev_find(d, type, door_word(d, P_WORD_PROTOTYPE), type);
     if (wanted == P_NO_TICKET || door_kind(d, wanted) != P_OBJECT)
         door_refuse(d, P_WHY("instanceof without a prototype"));
     for (;;) {
@@ -192,7 +201,7 @@ static P_SMALL void ev_set(PDesk *d, PTicket object, PName name, PTicket value)
     if (!door_is_made(d, object))
         door_refuse(d, P_WHY("a write to something that was there"));
     above = door_proto(d, object);
-    if (door_own(d, object, name, &held) == P_NOT_THERE && above != P_NO_TICKET && ev_find(d, above, name) != P_NO_TICKET)
+    if (door_own(d, object, name, &held) == P_NOT_THERE && above != P_NO_TICKET && ev_find(d, above, name, object) != P_NO_TICKET)
         door_refuse(d, P_WHY("a write over a prototype"));
     door_put(d, object, name, value);
 }
@@ -212,9 +221,7 @@ static P_SMALL void ev_copy(PDesk *d, PTicket to, PTicket from, PTicket without)
         door_step(d);
         if (!name || (leaves_out && door_own(d, without, name, &held) != P_NOT_THERE))
             continue;
-        if (found == P_GETS)
-            door_refuse(d, P_WHY("a getter"));
-        door_put(d, to, name, value);
+        door_put(d, to, name, found == P_GETS ? ev_call(d, value, from, P_NO_TICKET, 0, &from) : value);
     }
 }
 
@@ -271,23 +278,123 @@ static P_SMALL bool ev_moves(int op, PTicket **top)
     return false;
 }
 
-/// What the function gives back.
-static P_SMALL PTicket ev_run(PDesk *d)
+/// `object.#name`, which has to be there.
+static P_SMALL PTicket ev_private(PDesk *d, PTicket object, PName name)
 {
-    enum { MOST_PLACES = 200 };
-    const PCode f = door_own_code(d);
-    PTicket places[MOST_PLACES], *vars, *sp;
+    PTicket value;
 
-    if (f.arg_count + f.var_count + f.stack_size + 2 > MOST_PLACES)
+    if (door_kind(d, object) != P_OBJECT || (door_pass(d, object), door_own(d, object, name, &value)) != P_VALUE)
+        door_refuse(d, P_WHY("a private name that is not there"));
+    return value;
+}
+/// Gives something new a private name, which it may not have yet.
+static P_SMALL void ev_define_private(PDesk *d, PTicket object, PName name, PTicket value)
+{
+    PTicket held;
+
+    if (door_kind(d, object) != P_OBJECT || !door_is_made(d, object) || door_own(d, object, name, &held) != P_NOT_THERE)
+        door_refuse(d, P_WHY("a private name for something that was there"));
+    door_put(d, object, name, value);
+}
+/// The private name that says of which class the private methods of an object are.
+static P_SMALL PName ev_brand(PDesk *d, PTicket home) { return ev_name(d, ev_private(d, home, door_word(d, P_WORD_BRAND))); }
+
+/// The prototype as a value.
+static P_SMALL PTicket ev_above(PDesk *d, PTicket object)
+{
+    if (door_kind(d, object) != P_OBJECT)
+        door_refuse(d, P_WHY("the prototype of something simple"));
+    door_pass(d, object);
+    PTicket above = door_proto(d, object);
+    return above == P_NO_TICKET ? door_simple(d, P_NULL, false) : above;
+}
+
+/// `new function(...argv)`.
+static P_SMALL PTicket ev_construct(PDesk *d, PTicket function, PTicket new_target, int argc, const PTicket *argv)
+{
+    const bool is_derived = door_code(d, function).is_derived;
+    PTicket made = P_NO_TICKET;
+
+    if (!door_constructs(d, function) || door_kind(d, new_target) != P_OBJECT)
+        door_refuse(d, P_WHY("new of something else than a class"));
+    if (!is_derived) {
+        PTicket proto = ev_find(d, new_target, door_word(d, P_WORD_PROTOTYPE), new_target);
+        if (proto == P_NO_TICKET || door_kind(d, proto) != P_OBJECT)
+            door_refuse(d, P_WHY("a class without a prototype"));
+        made = door_make(d, P_PLAIN, door_same(d, proto));
+    }
+    PTicket given = ev_call(d, function, made, new_target, argc, argv);
+    return is_derived || door_kind(d, given) == P_OBJECT ? given : made;
+}
+
+/// What lies on the stack where the engine keeps a place to catch at.
+enum { EV_CATCH = 0xfffe, EV_MOST_PLACES = 200 };
+/// A call that runs: the arguments and variables, behind them the stack. `boxes`: the arguments and variables that other functions share.
+typedef struct EvFrame {
+    PCode code;
+    PTicket function;
+    PTicket places[EV_MOST_PLACES];
+    PBox boxes[EV_MOST_PLACES];
+} EvFrame;
+
+/// P_NO_TICKET for a variable that is not there yet.
+static P_SMALL PTicket ev_peek(PDesk *d, const EvFrame *f, int i) { return f->boxes[i] == P_NO_BOX ? f->places[i] : door_look(d, f->boxes[i]); }
+static P_SMALL PTicket ev_there(PDesk *d, PTicket value)
+{
+    if (value == P_NO_TICKET)
+        door_refuse(d, P_WHY("a variable that is not there yet"));
+    return value;
+}
+static P_SMALL PTicket ev_load(PDesk *d, const EvFrame *f, int i) { return ev_there(d, ev_peek(d, f, i)); }
+static P_SMALL void ev_store(PDesk *d, EvFrame *f, int i, PTicket value)
+{
+    if (f->boxes[i] == P_NO_BOX)
+        f->places[i] = value;
+    else
+        door_write(d, f->boxes[i], value);
+}
+
+/// Makes a function that stands in the one that runs. They share the variables that both use.
+static P_SMALL PTicket ev_close(PDesk *d, EvFrame *f, int constant)
+{
+    PTicket made = door_close(d, &f->code, constant);
+    const int count = door_code(d, made).captured_count;
+
+    for (int i = 0; i < count; i++) {
+        int place;
+        const PCaptured from = door_captures(d, made, i, &place);
+        if (from == P_OF_FUNCTION) {
+            door_capture(d, made, door_captured(d, f->function, place));
+            continue;
+        }
+        place += from == P_OF_LOCAL ? f->code.arg_count : 0;
+        if (f->boxes[place] == P_NO_BOX)
+            f->boxes[place] = door_box(d, f->places[place]);
+        door_capture(d, made, f->boxes[place]);
+    }
+    return made;
+}
+
+/// Runs a function and says what it gives back. `this_value` is P_NO_TICKET where the class above has to make it first, `new_target` where nobody says `new`.
+static P_SMALL PTicket ev_call(PDesk *d, PTicket function, PTicket this_value, PTicket new_target, int argc, const PTicket *argv)
+{
+    EvFrame frame, *f = &frame;
+    PTicket held;
+
+    door_enter(d);
+    f->code = door_code(d, function);
+    f->function = function;
+    const PCode code = f->code;
+    const int locals = code.arg_count, first = locals + code.var_count;
+    if (first + code.stack_size + 2 > EV_MOST_PLACES)
         door_refuse(d, P_WHY("a large frame"));
-    vars = places + f.arg_count;
-    sp = vars + f.var_count;
-    for (int i = 0; i < f.arg_count; i++)
-        places[i] = door_argument(d, i);
-    for (int i = 0; i < f.var_count; i++)
-        vars[i] = door_simple(d, P_UNDEFINED, false);
+    PTicket *sp = f->places + first;
+    for (int i = 0; i < first; i++) {
+        f->places[i] = i < argc && i < locals ? argv[i] : ev_undefined(d);
+        f->boxes[i] = P_NO_BOX;
+    }
     for (int at = 0;;) {
-        const PStep step = ev_decode(f.code, at);
+        const PStep step = ev_decode(code.code, at);
         const int n = step.n;
         door_step(d);
         at = step.next;
@@ -296,42 +403,47 @@ static P_SMALL PTicket ev_run(PDesk *d)
         switch (step.op) {
         case PO_nop: break;
         case PO_push_i32: *sp++ = door_number(d, n); break;
-        case PO_push_const: *sp++ = door_constant(d, n); break;
+        case PO_push_const: *sp++ = door_constant(d, &code, n); break;
         case PO_push_atom_value: *sp++ = door_text(d, n); break;
         case PO_push_empty_string: *sp++ = door_text(d, door_word(d, P_WORD_EMPTY)); break;
         case PO_undefined: *sp++ = door_simple(d, P_UNDEFINED, false); break;
         case PO_null: *sp++ = door_simple(d, P_NULL, false); break;
         case PO_push_false: case PO_push_true: *sp++ = ev_bool(d, step.op == PO_push_true); break;
         case PO_push_this:
-            if (!f.is_strict && door_kind(d, door_this(d)) != P_OBJECT)
+            if (!code.is_strict && door_kind(d, ev_there(d, this_value)) != P_OBJECT)
                 door_refuse(d, P_WHY("this is made an object"));
-            *sp++ = door_this(d);
+            *sp++ = ev_there(d, this_value);
             break;
         case PO_drop: sp--; break;
-        case PO_get_arg: *sp++ = places[n]; break;
-        case PO_put_arg: places[n] = *--sp; break;
-        case PO_set_arg: places[n] = sp[-1]; break;
-        case PO_set_loc_uninitialized: vars[n] = P_NO_TICKET; break;
-        case PO_get_loc0_loc1: case PO_get_loc: case PO_get_loc_check:
-            for (int i = n; i <= n + (step.op == PO_get_loc0_loc1); i++) {
-                if (vars[i] == P_NO_TICKET)
-                    door_refuse(d, P_WHY("a variable that is not there yet"));
-                *sp++ = vars[i];
-            }
+        case PO_get_arg: *sp++ = ev_load(d, f, n); break;
+        case PO_put_arg: ev_store(d, f, n, *--sp); break;
+        case PO_set_arg: ev_store(d, f, n, sp[-1]); break;
+        case PO_set_loc_uninitialized: ev_store(d, f, locals + n, P_NO_TICKET); break;
+        case PO_get_loc0_loc1: *sp++ = ev_load(d, f, locals); *sp++ = ev_load(d, f, locals + 1); break;
+        case PO_get_loc: case PO_get_loc_check: *sp++ = ev_load(d, f, locals + n); break;
+        case PO_put_loc_check: ev_load(d, f, locals + n); ev_store(d, f, locals + n, *--sp); break;
+        case PO_put_loc_check_init:
+            if (ev_peek(d, f, locals + n) != P_NO_TICKET)
+                door_refuse(d, P_WHY("this is made twice"));
+            ev_store(d, f, locals + n, *--sp);
             break;
-        case PO_put_loc_check:
-            if (vars[n] == P_NO_TICKET)
-                door_refuse(d, P_WHY("a variable that is not there yet"));
-            vars[n] = *--sp;
+        case PO_put_loc: ev_store(d, f, locals + n, *--sp); break;
+        case PO_set_loc: ev_store(d, f, locals + n, sp[-1]); break;
+        case PO_close_loc: f->places[locals + n] = ev_peek(d, f, locals + n); f->boxes[locals + n] = P_NO_BOX; break;
+        case PO_inc_loc: case PO_dec_loc: case PO_add_loc: {
+            const PTicket was = ev_load(d, f, locals + n);
+            ev_store(d, f, locals + n, step.op == PO_add_loc ? door_compute(d, PO_add, was, *--sp) : door_compute(d, step.op == PO_inc_loc ? PO_inc : PO_dec, was, was));
             break;
-        case PO_put_loc: vars[n] = *--sp; break;
-        case PO_set_loc: vars[n] = sp[-1]; break;
-        case PO_inc_loc: case PO_dec_loc: case PO_add_loc:
-            if (vars[n] == P_NO_TICKET)
-                door_refuse(d, P_WHY("a variable that is not there yet"));
-            vars[n] = step.op == PO_add_loc ? door_compute(d, PO_add, vars[n], *--sp) : door_compute(d, step.op == PO_inc_loc ? PO_inc : PO_dec, vars[n], vars[n]);
+        }
+        case PO_get_var_ref: case PO_get_var_ref_check: *sp++ = ev_there(d, door_cell(d, function, n)); break;
+        case PO_put_var_ref: case PO_set_var_ref: case PO_put_var_ref_check: case PO_put_var_ref_check_init: {
+            const PBox box = door_captured(d, function, n);
+            if ((step.op == PO_put_var_ref_check && door_look(d, box) == P_NO_TICKET) || (step.op == PO_put_var_ref_check_init && door_look(d, box) != P_NO_TICKET))
+                door_refuse(d, P_WHY("a variable that is not there yet, or is there already"));
+            door_write(d, box, sp[-1]);
+            sp -= step.op != PO_set_var_ref;
             break;
-        case PO_get_var_ref: case PO_get_var_ref_check: *sp++ = door_cell(d, door_function(d), n); break;
+        }
         case PO_get_var: *sp++ = ev_global(d, n); break;
         case PO_get_field: EV_ONE(ev_get(d, sp[-1], n));
         case PO_get_field2: sp[0] = ev_get(d, sp[-1], n); sp++; break;
@@ -341,7 +453,6 @@ static P_SMALL PTicket ev_run(PDesk *d)
             if (door_kind(d, sp[-1]) != P_OBJECT)
                 door_refuse(d, P_WHY("in something simple"));
             {
-                PTicket held = P_NO_TICKET;
                 PName name = ev_name(d, sp[-2]);
                 PFound found = P_NOT_THERE;
                 for (PTicket up = sp[-1]; up != P_NO_TICKET && found == P_NOT_THERE; up = door_proto(d, up)) {
@@ -376,24 +487,113 @@ static P_SMALL PTicket ev_run(PDesk *d)
                 at = n;
             break;
         case PO_goto: at = n; break;
-        case PO_return: return sp[-1];
-        case PO_return_undef: return door_simple(d, P_UNDEFINED, false);
+        case PO_return: door_leave(d); return sp[-1];
+        case PO_return_undef: door_leave(d); return ev_undefined(d);
+        case PO_call: case PO_tail_call: case PO_call_method: case PO_tail_call_method: {
+            const bool is_method = step.op == PO_call_method || step.op == PO_tail_call_method;
+            sp -= n + 1 + is_method;
+            *sp = ev_call(d, sp[is_method], is_method ? *sp : ev_undefined(d), P_NO_TICKET, n, sp + 1 + is_method);
+            sp++;
+            if (step.op == PO_call || step.op == PO_call_method)
+                break;
+            door_leave(d);
+            return sp[-1];
+        }
+        case PO_call_constructor:
+            sp -= n + 2;
+            *sp = ev_construct(d, sp[0], sp[1], n, sp + 2);
+            sp++;
+            break;
+        case PO_apply: {
+            PTicket given[EV_MOST_PLACES];
+            const int count = door_kind(d, sp[-1]) == P_OBJECT ? door_count(d, sp[-1]) : EV_MOST_PLACES;
+            if (count >= EV_MOST_PLACES)
+                door_refuse(d, P_WHY("apply with something else than a list"));
+            for (int i = 0; i < count; i++)
+                given[i] = ev_item(d, sp[-1], i);
+            sp[-3] = n & 1 ? ev_construct(d, sp[-3], sp[-2], count, given) : ev_call(d, sp[-3], sp[-2], P_NO_TICKET, count, given);
+            sp -= 2;
+            break;
+        }
+        case PO_fclosure: *sp++ = ev_close(d, f, n); break;
+        case PO_set_name: case PO_set_name_computed: door_set_home(d, sp[-1], door_home(d, sp[-1])); break;
+        case PO_set_home_object: door_set_home(d, sp[-1], sp[-2]); break;
+        case PO_define_method:
+            if (code.code[at - 1] != 4)
+                door_refuse(d, P_WHY("a getter or a hidden method is made"));
+            door_set_home(d, sp[-1], sp[-2]);
+            door_put(d, sp[-2], n, sp[-1]);
+            sp--;
+            break;
+        case PO_special_object:
+            if (n != P_THIS_FUNCTION && n != P_NEW_TARGET && n != P_HOME_OBJECT)
+                door_refuse(d, P_WHY("a special object"));
+            *sp++ = n == P_THIS_FUNCTION ? function : n == P_HOME_OBJECT ? door_home(d, function) : new_target == P_NO_TICKET ? ev_undefined(d) : new_target;
+            break;
+        case PO_get_super: EV_ONE(ev_above(d, sp[-1]));
+        case PO_get_super_value:
+            if (door_kind(d, sp[-2]) != P_OBJECT)
+                door_refuse(d, P_WHY("a name of a simple value"));
+            held = ev_find(d, sp[-2], ev_name(d, sp[-1]), sp[-3]);
+            sp -= 2;
+            sp[-1] = held == P_NO_TICKET ? ev_undefined(d) : held;
+            break;
+        case PO_check_ctor: case PO_init_ctor:
+            if (new_target == P_NO_TICKET)
+                door_refuse(d, P_WHY("a class that is called"));
+            if (step.op == PO_init_ctor)
+                *sp++ = ev_construct(d, ev_above(d, function), new_target, argc, argv);
+            break;
+        case PO_check_ctor_return: {
+            const PKind kind = door_kind(d, sp[-1]);
+            if (kind != P_OBJECT && kind != P_UNDEFINED)
+                door_refuse(d, P_WHY("a class that gives something simple"));
+            *sp++ = ev_bool(d, kind != P_OBJECT);
+            break;
+        }
+        case PO_get_private_field: EV_TWO(ev_private(d, sp[-2], ev_name(d, sp[-1])));
+        case PO_put_private_field: {
+            const PName name = ev_name(d, sp[-1]);
+            ev_private(d, sp[-3], name);
+            door_put(d, sp[-3], name, sp[-2]);
+            sp -= 3;
+            break;
+        }
+        case PO_define_private_field: ev_define_private(d, sp[-3], ev_name(d, sp[-2]), sp[-1]); sp -= 2; break;
+        case PO_add_brand: ev_define_private(d, sp[-2], ev_brand(d, sp[-1]), ev_undefined(d)); sp -= 2; break;
+        case PO_check_brand: ev_private(d, sp[-2], ev_brand(d, door_home(d, sp[-1]))); break;
+        case PO_for_of_start: ev_walk(d, sp[-1]); sp[0] = 0; sp[1] = EV_CATCH; sp += 2; break;
+        case PO_for_of_next: {
+            PTicket *over = sp - 3 - n;
+            const bool is_done = *over == P_NO_TICKET || over[1] >= door_count(d, *over);
+            *sp++ = is_done ? ev_undefined(d) : ev_item(d, *over, over[1]++);
+            *sp++ = ev_bool(d, is_done);
+            if (is_done)
+                *over = P_NO_TICKET;
+            break;
+        }
+        case PO_iterator_close: sp -= 3; break;
+        case PO_catch: *sp++ = EV_CATCH; break;
+        case PO_nip_catch:
+            held = *--sp;
+            while (*--sp != EV_CATCH)
+                if (sp == f->places + first)
+                    door_refuse(d, P_WHY("a place to catch at is missing"));
+            *sp++ = held;
+            break;
         case PO_object: *sp++ = ev_make(d, P_PLAIN); break;
         case PO_object_from: {
             PTicket made = ev_make(d, P_PLAIN);
             sp -= n;
             for (int i = 0; i < n; i++, at += 5)
-                door_put(d, made, ev_read(f.code + at + 1, 4), sp[i]);
+                door_put(d, made, ev_read(code.code + at + 1, 4), sp[i]);
             *sp++ = made;
             break;
         }
         case PO_array_from: sp -= n; *sp = ev_list(d, n, sp); sp++; break;
         case PO_rest: {
-            const int count = door_argument_count(d);
-            PTicket list = ev_make(d, P_LIST);
-            for (int i = n; i < count; i++)
-                door_put(d, list, door_index(d, i - n), door_argument(d, i));
-            *sp++ = list;
+            const int from = n < argc ? n : argc;
+            *sp++ = ev_list(d, argc - from, argv + from);
             break;
         }
         case PO_define_field: door_put(d, sp[-2], n, sp[-1]); sp--; break;
@@ -424,4 +624,17 @@ static P_SMALL PTicket ev_run(PDesk *d)
 #undef EV_ONE
 #undef EV_TWO
     }
+}
+
+/// The call itself. Says what the function gives back.
+static P_SMALL PTicket ev_begin(PDesk *d)
+{
+    PTicket given[EV_MOST_PLACES];
+    const int argc = door_argument_count(d);
+
+    if (argc > EV_MOST_PLACES)
+        door_refuse(d, P_WHY("very many arguments"));
+    for (int i = 0; i < argc; i++)
+        given[i] = door_argument(d, i);
+    return ev_call(d, door_function(d), door_this(d), P_NO_TICKET, argc, given);
 }

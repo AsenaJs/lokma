@@ -9,7 +9,7 @@ typedef struct PKnown {
     JSValue v;
     int32_t slot;
     uint8_t kind, truth;
-    bool constant, has_kind, has_truth;
+    bool constant, has_kind, has_truth, is_coded;
     /// Its slot owns it, and one of those who want it has taken it.
     bool is_owned, is_taken;
     /// The passport that it was let in with, or P_NOTHING, and for a list the number of its elements.
@@ -26,18 +26,26 @@ typedef struct PPaper {
     PTicket proto;
     uint16_t count, room, at;
     bool is_busy;
+    /// Of a function: its code and the object that it is a method of. Its entries are the boxes of its captured variables.
+    PTicket home;
+    const JSFunctionBytecode *b;
 } PPaper;
+/// A captured variable: its value, or variable `i` of a function that was there, which is not read before somebody wants it.
+typedef struct PVariable {
+    PTicket value, of;
+    uint16_t i;
+} PVariable;
 typedef struct PEntry {
     PName name;
     PTicket value;
 } PEntry;
 
 enum { P_MOST_TICKETS = 6000, P_MOST_SLOTS = 3000, P_MOST_LINES = 4000, P_MOST_HELD = 2000, P_MOST_PASSPORTS = 1000, P_MOST_STEPS = 50000, P_HEADS = 256, P_MOST_PAPERS = 1000, P_MOST_ENTRIES = 8000,
-    P_MOST_SOURCES = 8000, P_MOST_DEPTH = 60 };
+    P_MOST_SOURCES = 8000, P_MOST_BOXES = 2000, P_MOST_DEPTH = 60, P_STACK = 200 << 10 };
 struct PDesk {
     JSContext *ctx;
     const JSFunctionBytecode *b;
-    int argc, steps, known_count, slot_count, line_count, settled_count, held_count, passport_count, paper_count, entry_count, source_count;
+    int argc, steps, known_count, slot_count, line_count, settled_count, held_count, passport_count, paper_count, entry_count, source_count, box_count, depth;
     /// Whether it was asked how lists are walked.
     bool walks;
     const char *why;
@@ -54,6 +62,7 @@ struct PDesk {
     PPaper papers[P_MOST_PAPERS];
     PEntry entries[P_MOST_ENTRIES];
     uint16_t sources[P_MOST_SOURCES];
+    PVariable boxes[P_MOST_BOXES];
 };
 
 static P_SMALL _Noreturn void door_refuse(PDesk *d, const char *why)
@@ -179,18 +188,37 @@ static P_SMALL PTicket p_read(PDesk *d, PLineOp op, PTicket from, uint16_t place
     return t;
 }
 
-static P_SMALL PCode door_own_code(PDesk *d)
+static P_SMALL void door_enter(PDesk *d)
+{
+    if (++d->depth > P_MOST_DEPTH)
+        door_refuse(d, P_WHY("too many calls in each other"));
+}
+static P_SMALL void door_leave(PDesk *d) { d->depth--; }
+static P_SMALL PTicket door_function(PDesk *d) { return 0; }
+static P_SMALL PCode door_code(PDesk *d, PTicket t)
 {
     const JSFunctionBytecode *b = d->b;
-    if (b->func_kind != JS_FUNC_NORMAL || b->var_ref_count || b->is_derived_class_constructor)
+
+    if (d->known[t].paper != P_NOTHING) {
+        b = d->papers[d->known[t].paper].b;
+    } else if (t != door_function(d)) {
+        const JSObject *p = JS_VALUE_GET_OBJ(d->known[t].v);
+        if (door_kind(d, t) != P_OBJECT || p->class_id != JS_CLASS_BYTECODE_FUNCTION)
+            door_refuse(d, P_WHY("no function of a script is called"));
+        b = p->u.func.function_bytecode;
+        if (!d->known[t].is_coded)
+            p_insist(d, P_CODE, t, p_hold(d, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, (void *)b)), 0, true);
+        d->known[t].is_coded = true;
+    }
+    if (!b || b->func_kind != JS_FUNC_NORMAL || b->realm != d->ctx)
         door_refuse(d, P_WHY("a function of a rare kind"));
-    return (PCode){ b->byte_code_buf, b->byte_code_len, b->arg_count, b->var_count, b->stack_size, b->is_strict_mode };
+    return (PCode){ b->byte_code_buf, b, b->arg_count, b->var_count, b->stack_size, b->closure_var_count, b->is_strict_mode, b->is_derived_class_constructor };
 }
-static P_SMALL PTicket door_function(PDesk *d) { return 0; }
 static P_SMALL PTicket door_this(PDesk *d) { return 1; }
 static P_SMALL int door_argument_count(PDesk *d) { return d->argc; }
-static P_SMALL PTicket door_argument(PDesk *d, int i) { return i < d->argc ? 2 + i : door_simple(d, P_UNDEFINED, false); }
+static P_SMALL PTicket door_argument(PDesk *d, int i) { return 2 + i; }
 static P_SMALL PTicket door_number(PDesk *d, int32_t n) { return p_constant(d, js_int32(n)); }
+static P_SMALL PKind door_kind(PDesk *d, PTicket t);
 static P_SMALL PTicket door_simple(PDesk *d, PKind kind, bool truth) { return p_constant(d, kind == P_NULL ? JS_NULL : kind == P_BOOL ? js_bool(truth) : JS_UNDEFINED); }
 static P_SMALL PTicket door_text(PDesk *d, PName name)
 {
@@ -198,11 +226,12 @@ static P_SMALL PTicket door_text(PDesk *d, PName name)
         door_refuse(d, P_WHY("a text of a rare kind"));
     return p_constant(d, JS_MKPTR(JS_TAG_STRING, d->ctx->rt->atom_array[name]));
 }
-static P_SMALL PTicket door_constant(PDesk *d, uint32_t i)
+static P_SMALL PTicket door_constant(PDesk *d, const PCode *in, uint32_t i)
 {
-    if (!p_is_value(d->b->cpool[i]))
+    const JSValue v = ((const JSFunctionBytecode *)in->of)->cpool[i];
+    if (!p_is_value(v))
         door_refuse(d, P_WHY("a constant that is no value"));
-    return p_constant(d, d->b->cpool[i]);
+    return p_constant(d, v);
 }
 static P_SMALL PTicket door_globals(PDesk *d, bool declared) { return p_constant(d, declared ? d->b->realm->global_var_obj : d->b->realm->global_obj); }
 
@@ -303,6 +332,11 @@ static P_SMALL PEntry *p_entry(PDesk *d, PTicket made, PName name)
     const PPaper *paper = &d->papers[d->known[made].paper];
     PEntry *entries = &d->entries[paper->at];
 
+    if (paper->b) {
+        if (name == JS_ATOM_name || name == JS_ATOM_length || name == JS_ATOM_prototype)
+            door_refuse(d, P_WHY("a name of a new function"));
+        return NULL;
+    }
     if (d->known[made].pass == P_LIST)
         return __JS_AtomIsTaggedInt(name) && __JS_AtomToUInt32(name) < paper->count ? &entries[__JS_AtomToUInt32(name)] : NULL;
     for (int i = 0; i < paper->count; i++)
@@ -322,8 +356,23 @@ static P_SMALL PTicket door_make(PDesk *d, PPass pass, PTicket proto)
     known->pass = pass;
     known->kind = P_OBJECT;
     known->truth = known->has_kind = known->has_truth = true;
-    d->papers[d->paper_count++] = (PPaper){ .proto = proto, .at = d->entry_count };
+    d->papers[d->paper_count++] = (PPaper){ .proto = proto, .at = d->entry_count, .home = P_NO_TICKET };
     return t;
+}
+static P_SMALL void p_add_entry(PDesk *d, PPaper *paper, PEntry entry)
+{
+    if (paper->count == paper->room) {
+        const int room = paper->room * 2 + 4;
+        const bool is_last = paper->at + paper->room == d->entry_count;
+        if (d->entry_count + room > P_MOST_ENTRIES)
+            door_refuse(d, P_WHY("too large"));
+        if (!is_last)
+            memcpy(&d->entries[d->entry_count], &d->entries[paper->at], paper->count * sizeof(PEntry));
+        paper->at = is_last ? paper->at : d->entry_count;
+        paper->room = room;
+        d->entry_count = paper->at + room;
+    }
+    d->entries[paper->at + paper->count++] = entry;
 }
 static P_SMALL bool door_is_made(PDesk *d, PTicket t) { return d->known[t].paper != P_NOTHING; }
 static P_SMALL void door_put(PDesk *d, PTicket made, PName name, PTicket value)
@@ -336,21 +385,70 @@ static P_SMALL void door_put(PDesk *d, PTicket made, PName name, PTicket value)
         return;
     }
     PPaper *paper = &d->papers[d->known[made].paper];
+    if (paper->b)
+        door_refuse(d, P_WHY("a name of a new function"));
     if (d->known[made].pass == P_LIST ? name != __JS_AtomFromUInt32(paper->count) : __JS_AtomIsTaggedInt(name))
         door_refuse(d, P_WHY("a name that has an order of its own"));
-    if (paper->count == paper->room) {
-        const int room = paper->room * 2 + 4;
-        const bool is_last = paper->at + paper->room == d->entry_count;
-        if (d->entry_count + room > P_MOST_ENTRIES)
-            door_refuse(d, P_WHY("too large"));
-        if (!is_last)
-            memcpy(&d->entries[d->entry_count], &d->entries[paper->at], paper->count * sizeof(PEntry));
-        paper->at = is_last ? paper->at : d->entry_count;
-        paper->room = room;
-        d->entry_count = paper->at + room;
-    }
-    d->entries[paper->at + paper->count++] = (PEntry){ name, value };
+    p_add_entry(d, paper, (PEntry){ name, value });
 }
+static P_SMALL PTicket door_close(PDesk *d, const PCode *in, uint32_t i)
+{
+    const JSFunctionBytecode *b = JS_VALUE_GET_PTR(((const JSFunctionBytecode *)in->of)->cpool[i]);
+    PTicket t = door_make(d, P_SCRIPT, p_constant(d, d->ctx->function_proto));
+    if (b->func_kind != JS_FUNC_NORMAL)
+        door_refuse(d, P_WHY("a function of a rare kind"));
+    d->papers[d->known[t].paper].b = b;
+    return t;
+}
+static P_SMALL PCaptured door_captures(PDesk *d, PTicket made, int i, int *place)
+{
+    const JSClosureVar *cv = &d->papers[d->known[made].paper].b->closure_var[i];
+    _Static_assert((int)P_OF_LOCAL == JS_CLOSURE_LOCAL && (int)P_OF_ARGUMENT == JS_CLOSURE_ARG && (int)P_OF_FUNCTION == JS_CLOSURE_REF, "the wall says it with its own words");
+    if (cv->closure_type > JS_CLOSURE_REF)
+        door_refuse(d, P_WHY("a captured variable of a rare kind"));
+    *place = cv->var_idx;
+    return (PCaptured)cv->closure_type;
+}
+static P_SMALL PBox p_new_box(PDesk *d, PVariable variable)
+{
+    if (d->box_count == P_MOST_BOXES)
+        door_refuse(d, P_WHY("too large"));
+    d->boxes[d->box_count] = variable;
+    return d->box_count++;
+}
+static P_SMALL void door_capture(PDesk *d, PTicket made, PBox box) { p_add_entry(d, &d->papers[d->known[made].paper], (PEntry){ 0, box }); }
+static P_SMALL PBox door_box(PDesk *d, PTicket value) { return p_new_box(d, (PVariable){ value, P_NO_TICKET }); }
+static P_SMALL PBox door_captured(PDesk *d, PTicket function, int i)
+{
+    if (!door_is_made(d, function))
+        return p_new_box(d, (PVariable){ P_NO_TICKET, function, i });
+    return d->entries[d->papers[d->known[function].paper].at + i].value;
+}
+static P_SMALL PTicket door_look(PDesk *d, PBox box) { return d->boxes[box].of == P_NO_TICKET ? d->boxes[box].value : door_cell(d, d->boxes[box].of, d->boxes[box].i); }
+static P_SMALL void door_write(PDesk *d, PBox box, PTicket value)
+{
+    if (d->boxes[box].of != P_NO_TICKET)
+        door_refuse(d, P_WHY("a write to a captured variable"));
+    d->boxes[box].value = value;
+}
+_Static_assert((int)P_THIS_FUNCTION == OP_SPECIAL_OBJECT_THIS_FUNC && (int)P_NEW_TARGET == OP_SPECIAL_OBJECT_NEW_TARGET && (int)P_HOME_OBJECT == OP_SPECIAL_OBJECT_HOME_OBJECT, "the wall says it with its own words");
+static P_SMALL PTicket door_home(PDesk *d, PTicket function)
+{
+    if (door_is_made(d, function)) {
+        const PTicket home = d->papers[d->known[function].paper].home;
+        return home == P_NO_TICKET ? door_simple(d, P_UNDEFINED, false) : home;
+    }
+    door_code(d, function);
+    JSObject *home = JS_VALUE_GET_OBJ(d->known[door_same(d, function)].v)->u.func.home_object;
+    return home ? p_constant(d, JS_MKPTR(JS_TAG_OBJECT, home)) : door_simple(d, P_UNDEFINED, false);
+}
+static P_SMALL void door_set_home(PDesk *d, PTicket function, PTicket home)
+{
+    if (!door_is_made(d, function) || !d->papers[d->known[function].paper].b)
+        door_refuse(d, P_WHY("a write to something that was there"));
+    d->papers[d->known[function].paper].home = home;
+}
+static P_SMALL bool door_constructs(PDesk *d, PTicket function) { return door_pass(d, function) == P_SCRIPT && !door_is_made(d, function) && p_open(d, function)->is_constructor; }
 static P_SMALL PName door_index(PDesk *d, int i) { return __JS_AtomFromUInt32(i); }
 static P_SMALL int door_count(PDesk *d, PTicket t)
 {
@@ -416,6 +514,10 @@ static P_SMALL PFound door_next(PDesk *d, PTicket t, int i, PName *name, PTicket
     }
     if (!*name)
         return P_VALUE;
+    if (JS_AtomGetKind(d->ctx, *name) == JS_ATOM_KIND_PRIVATE) {
+        *name = 0;
+        return P_VALUE;
+    }
     if (__JS_AtomIsTaggedInt(*name) || d->ctx->rt->atom_array[*name]->atom_type != JS_ATOM_TYPE_STRING || js_may_be_number(d->ctx->rt->atom_array[*name]))
         door_refuse(d, P_WHY("a name that has an order of its own"));
     return door_own(d, t, *name, value);
@@ -444,8 +546,8 @@ static P_SMALL bool door_is_engine(PDesk *d, PTicket t, PEngine which)
 }
 static P_SMALL PTicket door_cell(PDesk *d, PTicket function, int i)
 {
-    if (function != door_function(d))
-        door_refuse(d, P_WHY("a captured variable of another function"));
+    if (door_is_made(d, function))
+        return door_look(d, door_captured(d, function, i));
     return p_read(d, P_CELL, function, i);
 }
 
@@ -487,7 +589,7 @@ static P_SMALL PName door_name(PDesk *d, PTicket t)
 }
 static P_SMALL PName door_word(PDesk *d, PWord word)
 {
-    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance, [P_WORD_ITERATOR] = JS_ATOM_Symbol_iterator,
+    static const JSAtom words[] = { [P_WORD_EMPTY] = JS_ATOM_empty_string, [P_WORD_LENGTH] = JS_ATOM_length, [P_WORD_PROTOTYPE] = JS_ATOM_prototype, [P_WORD_HAS_INSTANCE] = JS_ATOM_Symbol_hasInstance, [P_WORD_ITERATOR] = JS_ATOM_Symbol_iterator, [P_WORD_BRAND] = JS_ATOM_Private_brand,
         [P_WORD_OBJECT] = JS_ATOM_object, [P_WORD_FUNCTION] = JS_ATOM_function, [P_WORD_STRING] = JS_ATOM_string, [P_WORD_NUMBER] = JS_ATOM_number, [P_WORD_BOOLEAN] = JS_ATOM_boolean,
         [P_WORD_UNDEFINED] = JS_ATOM_undefined, [P_WORD_SYMBOL] = JS_ATOM_symbol };
     return words[word];
@@ -580,8 +682,8 @@ static P_SMALL void p_write_birth(PDesk *d, PTicket t, int depth)
     PPaper *paper = &d->papers[d->known[t].paper];
     const PEntry *entries = &d->entries[paper->at];
     const bool is_list = d->known[t].pass == P_LIST;
-    if (paper->is_busy)
-        door_refuse(d, P_WHY("a ring is given away"));
+    if (paper->is_busy || paper->b)
+        door_refuse(d, paper->b ? P_WHY("a new function is given away") : P_WHY("a ring is given away"));
     if (depth == P_MOST_DEPTH || d->source_count + paper->count > P_MOST_SOURCES || (!is_list && paper->count > P_MOST_COMPARED_NAMES))
         door_refuse(d, P_WHY("too large"));
     paper->is_busy = true;
@@ -625,12 +727,14 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
     PPlan *volatile plan = NULL;
 
     *why = P_WHY("no memory");
-    if (!d)
+    if (!d || js_check_stack_overflow(rt, P_STACK)) {
+        js_free_rt(rt, d);
         return NULL;
+    }
     d->ctx = ctx;
     d->b = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
     d->argc = argc;
-    d->steps = d->known_count = d->slot_count = d->line_count = d->settled_count = d->held_count = d->passport_count = d->paper_count = d->entry_count = d->source_count = 0;
+    d->steps = d->known_count = d->slot_count = d->line_count = d->settled_count = d->held_count = d->passport_count = d->paper_count = d->entry_count = d->source_count = d->box_count = d->depth = 0;
     d->walks = false;
     d->why = P_WHY("no memory");
     memset(d->heads, 0xff, sizeof(d->heads));
@@ -644,7 +748,7 @@ static P_SMALL PPlan *p_rehearse(JSContext *ctx, JSValue function, JSValueConst 
                 door_refuse(d, P_WHY("an argument that is no value"));
             p_ticket(d, v, p_new_slot(d, v, i), false);
         }
-        p_write_end(d, ev_run(d));
+        p_write_end(d, ev_begin(d));
         plan = p_new_plan(rt, argc, d->slot_count, d->held, d->held_count, d->passports, d->passport_count, d->lines, d->line_count, d->settled, d->settled_count, d->sources, d->source_count);
     }
     for (int i = 0; i < d->line_count; i++)

@@ -531,15 +531,19 @@ static P_SMALL void p_open_plans(JSRuntime *rt, JSFunctionBytecode *b)
     if (!plans)
         return;
     plans->b = b;
-    plans->is_given_up = b->func_kind != JS_FUNC_NORMAL || b->var_ref_count || b->parts;
+    plans->is_given_up = b->func_kind != JS_FUNC_NORMAL || b->parts;
     list_add_tail(&plans->link, &rt->plans->all);
     b->plans = plans;
 }
-/// The characters of a text, or of what a symbol is called, that a plan would keep in memory. A plan holds texts of the program and of its data, and nobody knows whether anybody else still does.
+/// The characters of a text, or of what a symbol is called, or the code of a function, that a plan would keep in memory. A plan holds texts of the program and of its data, and nobody knows whether anybody else still does.
 static P_SMALL size_t p_text_bytes(JSValueConst v)
 {
     if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
         return (size_t)JS_VALUE_GET_STRING_ROPE(v)->len << JS_VALUE_GET_STRING_ROPE(v)->is_wide_char;
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_FUNCTION_BYTECODE) {
+        const JSFunctionBytecode *b = JS_VALUE_GET_PTR(v);
+        return (size_t)b->byte_code_len + (b->source ? b->source_len : 0);
+    }
     if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING && JS_VALUE_GET_TAG(v) != JS_TAG_SYMBOL)
         return 0;
     const JSString *p = JS_VALUE_GET_STRING(v);

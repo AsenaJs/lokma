@@ -22,32 +22,45 @@ typedef enum PPass { P_PLAIN, P_LIST, P_SCRIPT, P_ENGINE } PPass;
 typedef enum PFound { P_NOT_THERE, P_VALUE, P_GETS } PFound;
 /// Functions of the engine that the evaluator knows.
 typedef enum PEngine { P_HAS_INSTANCE } PEngine;
+/// What a function can know of its own call, by the numbers of the bytecode.
+typedef enum PSpecial { P_THIS_FUNCTION = 2, P_NEW_TARGET, P_HOME_OBJECT } PSpecial;
 /// Names that the language itself asks for.
-typedef enum PWord { P_WORD_EMPTY, P_WORD_LENGTH, P_WORD_PROTOTYPE, P_WORD_HAS_INSTANCE, P_WORD_ITERATOR,
+typedef enum PWord { P_WORD_EMPTY, P_WORD_LENGTH, P_WORD_PROTOTYPE, P_WORD_HAS_INSTANCE, P_WORD_ITERATOR, P_WORD_BRAND,
     P_WORD_OBJECT, P_WORD_FUNCTION, P_WORD_STRING, P_WORD_NUMBER, P_WORD_BOOLEAN, P_WORD_UNDEFINED, P_WORD_SYMBOL } PWord;
 
 typedef struct PCode {
     const uint8_t *code;
-    int length, arg_count, var_count, stack_size;
-    bool is_strict;
+    /// Whose code it is, for the doors that want to know it.
+    const void *of;
+    int arg_count, var_count, stack_size, captured_count;
+    bool is_strict, is_derived;
 } PCode;
+/// A captured variable of a function that the call makes.
+typedef uint16_t PBox;
+enum { P_NO_BOX = 0xffff };
+/// Where a new function finds a variable: with a number of the frame that makes it, or of the function that runs there.
+typedef enum PCaptured { P_OF_LOCAL, P_OF_ARGUMENT, P_OF_FUNCTION } PCaptured;
 
 /// Ends the rehearsal: the function gets no plan for this call.
 PLANS_DOOR _Noreturn void door_refuse(PDesk *d, const char *why);
 /// One more operation is done.
 PLANS_DOOR void door_step(PDesk *d);
 
-PLANS_DOOR PCode door_own_code(PDesk *d);
+/// One more call inside of the call, and its end. Too many refuse.
+PLANS_DOOR void door_enter(PDesk *d);
+PLANS_DOOR void door_leave(PDesk *d);
+
+/// The bytecode of a function, and asks that it is the same in every call. Refuses everything but an ordinary function of a script of this realm.
+PLANS_DOOR PCode door_code(PDesk *d, PTicket function);
 PLANS_DOOR PTicket door_function(PDesk *d);
 PLANS_DOOR PTicket door_this(PDesk *d);
 PLANS_DOOR int door_argument_count(PDesk *d);
-/// `undefined` if fewer were given.
 PLANS_DOOR PTicket door_argument(PDesk *d, int i);
 /// What stands in the program is the same in every call.
 PLANS_DOOR PTicket door_number(PDesk *d, int32_t n);
 PLANS_DOOR PTicket door_simple(PDesk *d, PKind kind, bool truth);
 PLANS_DOOR PTicket door_text(PDesk *d, PName name);
-PLANS_DOOR PTicket door_constant(PDesk *d, uint32_t i);
+PLANS_DOOR PTicket door_constant(PDesk *d, const PCode *in, uint32_t i);
 /// The object that has the global names, or the one that has those of `let` and `class`.
 PLANS_DOOR PTicket door_globals(PDesk *d, bool declared);
 /// The prototype that a plain object or a list is born with.
@@ -59,6 +72,22 @@ PLANS_DOOR PTicket door_make(PDesk *d, PPass pass, PTicket proto);
 PLANS_DOOR bool door_is_made(PDesk *d, PTicket t);
 /// Gives something that was made a value, over the one that has this name or behind all others. The names of a list are the numbers of its elements.
 PLANS_DOOR void door_put(PDesk *d, PTicket made, PName name, PTicket value);
+
+/// The function that is constant `i` of the one that runs. It has no captured variables before each of them has got its box, in their order.
+PLANS_DOOR PTicket door_close(PDesk *d, const PCode *in, uint32_t i);
+PLANS_DOOR PCaptured door_captures(PDesk *d, PTicket made, int i, int *place);
+PLANS_DOOR void door_capture(PDesk *d, PTicket made, PBox box);
+/// A variable that several functions share. P_NO_TICKET is its value as long as it is not there.
+PLANS_DOOR PBox door_box(PDesk *d, PTicket value);
+PLANS_DOOR PTicket door_look(PDesk *d, PBox box);
+PLANS_DOOR void door_write(PDesk *d, PBox box, PTicket value);
+/// The box of captured variable `i`, to hand it on. That of a function that was there can only be read.
+PLANS_DOOR PBox door_captured(PDesk *d, PTicket function, int i);
+/// The object that a method stands in, or `undefined`.
+PLANS_DOOR PTicket door_home(PDesk *d, PTicket function);
+PLANS_DOOR void door_set_home(PDesk *d, PTicket function, PTicket home);
+/// Whether `new` can be said to it.
+PLANS_DOOR bool door_constructs(PDesk *d, PTicket function);
 
 /// Never P_ODD: whatever is odd refuses here.
 PLANS_DOOR PKind door_kind(PDesk *d, PTicket t);
@@ -77,6 +106,7 @@ PLANS_DOOR void door_walks(PDesk *d);
 /// P_NO_TICKET at the end of the chain.
 PLANS_DOOR PTicket door_proto(PDesk *d, PTicket t);
 PLANS_DOOR bool door_is_engine(PDesk *d, PTicket t, PEngine which);
+/// The value of captured variable `i`.
 PLANS_DOOR PTicket door_cell(PDesk *d, PTicket function, int i);
 /// Asks that this is the same value or the same text in every call. Only what comes back from here can be a name.
 PLANS_DOOR PTicket door_same(PDesk *d, PTicket t);
