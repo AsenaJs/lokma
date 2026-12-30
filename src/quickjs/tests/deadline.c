@@ -323,6 +323,35 @@ static void stop_before_a_thrown_error(void)
     }
 }
 
+static int is_always_wanted(JSContext *c, void *opaque)
+{
+    questions++;
+    return true;
+}
+
+/// Nobody is asked while a context is made: a stop would leave it half made. The host wants one all the time here, and much work is done already.
+static void a_context_is_made_whole(void)
+{
+    static const char source[] = "Object.isFrozen(Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get) && [3, 1].sort().join() === '1,3'";
+    JSRuntime *r = JS_NewRuntime();
+    JSContext *c = JS_NewContext(r);
+    JS_SetInterruptHandler(r, is_always_wanted, NULL);
+    questions = 0;
+    for (int i = 0; i < 20; i++) {
+        r->steps_done = i * 500;
+        JSContext *second = JS_NewContext(r);
+        CHECK(second && !questions && !JS_HasException(c));
+        JS_SetInterruptHandler(r, NULL, NULL);
+        JSValue result = JS_Eval(second, source, strlen(source), "whole.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_ToBool(second, result) == true);
+        JS_FreeValue(second, result);
+        JS_FreeContext(second);
+        JS_SetInterruptHandler(r, is_always_wanted, NULL);
+    }
+    JS_FreeContext(c);
+    JS_FreeRuntime(r);
+}
+
 static bool is_stop_wanted;
 
 static JSValue want_stop(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
@@ -562,6 +591,7 @@ int main(void)
         stop_at_every_token();
         stop_before_a_thrown_error();
         stop_where_errors_are_kept();
+        a_context_is_made_whole();
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

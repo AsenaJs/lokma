@@ -50476,6 +50476,7 @@ exception:
     return JS_EXCEPTION;
 }
 
+/// `freeze_flag`: 0 to seal, 1 to freeze, 2 to freeze while a context is made. Nobody is asked then, or the context would be left half made.
 static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv, int freeze_flag)
 {
@@ -50517,7 +50518,7 @@ static JSValue js_object_seal(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
 
     for(i = 0; i < len; i++) {
-        if (js_poll_round(ctx, i))
+        if (freeze_flag < 2 && js_poll_round(ctx, i))
             goto exception;
         int prop_flags;
         JSAtom prop = props[i].atom;
@@ -69620,7 +69621,7 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
                           JS_PROP_HAS_GET | JS_PROP_HAS_SET |
                           JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE) < 0)
         return -1;
-    JS_FreeValue(ctx, js_object_seal(ctx, JS_UNDEFINED, 1, vc(&ctx->throw_type_error), 1));
+    JS_FreeValue(ctx, js_object_seal(ctx, JS_UNDEFINED, 1, vc(&ctx->throw_type_error), 2));
 
     /* Object */
     obj1 = JS_NewCConstructor(ctx, JS_CLASS_OBJECT, "Object",
