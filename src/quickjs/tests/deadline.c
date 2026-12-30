@@ -162,6 +162,7 @@ static void stop_at_the_questions(void)
         { "set of a typed array", "new Int32Array(1 << 14).set(t)", 1 },
         { "normalize", "marks.normalize('NFC')", 5 },
         { "a class", "new RegExp('[' + '\\\\p{L}'.repeat(200) + ']', 'iv')", 20 },
+        { "a call of a BigInt", "(0, 1n << 200000n)()", 20 },
         { "an expression behind a parenthesis", "(0, eval)('(' + expression + ')')", 2 },
         { "an expression in the head of an arrow", "(0, eval)('((x = ' + expression + ') => x)')", 2 },
     };
@@ -325,6 +326,9 @@ static void stop_where_errors_are_kept(void)
         { "Symbol.asyncDispose of an iterator", "const i = async function* () {}(); i.return = () => { " STOP " }; i[Symbol.asyncDispose]().catch(log)" },
         { "a getter for Symbol.asyncDispose", "const i = async function* () {}(); Object.defineProperty(i, 'return', { get() { " STOP " } }); i[Symbol.asyncDispose]().catch(log)" },
         { "import() of a module", "import('m').then(log, log)" },
+        { "import() and a bound function", "import('m').catch(log.bind(null))" },
+        { "import() and a proxy", "import('m').catch(new Proxy(log, {}))" },
+        { "the stack of a SuppressedError", "Error.prepareStackTrace = () => { " STOP " }; const a = { async [Symbol.asyncDispose]() { throw 1 } }; (async () => { await using b = a, c = a, d = a; })().catch(log)" },
     };
 #undef STOP
     for (int i = 0; i < countof(kept); i++) {

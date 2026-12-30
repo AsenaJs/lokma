@@ -26944,7 +26944,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
 
     if (dbuf_error(message)) {
         dbuf_free(message);
-        return JS_ThrowOutOfMemory(ctx);
+        return js_is_stopped(ctx) ? JS_EXCEPTION : JS_ThrowOutOfMemory(ctx);
     }
     add_backtrace = !rt->in_out_of_memory &&
         (!sf || (JS_GetFunctionBytecode(sf->cur_func) == NULL));
@@ -27571,6 +27571,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
                                    ctx->rt->class_array[p->class_id].class_name));
 }
 
+/// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
 static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
 {
     const char *str;
@@ -27591,8 +27592,10 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
     }
     str = JS_ToCStringLen(ctx, &len, val);
     if (!str) {
-        if (js_ran_out_of_memory(ctx))
+        if (js_is_stopped(ctx) || js_ran_out_of_memory(ctx))
             dbuf_set_error(out);
+        if (js_is_stopped(ctx))
+            return;
         JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
@@ -64763,12 +64766,14 @@ typedef struct JSDisposableStack {
     JSDisposableResource *resources;
 } JSDisposableStack;
 
-/// A stop is no error of a resource. It stays what it is, and the error before it is forgotten.
+/// A stop is no error of a resource. It stays what it is, on either side, and the other error is forgotten.
 static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
                                        JSValueConst suppressed)
 {
     JSValue obj;
 
+    if (JS_IsUncatchableError(suppressed))
+        return js_dup(suppressed);
     if (JS_IsUncatchableError(error))
         return js_dup(error);
 
@@ -64847,6 +64852,11 @@ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
                 has_error = true;
             }
             if (JS_IsUncatchableError(error)) {
+                while (--i >= 0) {
+                    JS_FreeValue(ctx, ds->resources[i].value);
+                    JS_FreeValue(ctx, ds->resources[i].method);
+                }
+                ds->resource_count = 0;
                 JS_Throw(ctx, error);
                 return -1;
             }
@@ -65544,10 +65554,13 @@ static void js_leave_async_context(JSContext *ctx)
 }
 
 /// Whether a promise was rejected with a stop, as that of a module whose body was stopped. It goes on as a stop then: no function of a script hears
-/// of it. What the engine itself has waiting is told, a module behind another one would wait for ever.
+/// of it, nor through `bind()` or a proxy. What the engine or the host has waiting is told, a module behind another one would wait for ever.
 static bool js_is_reaction_to_stop(JSValueConst handler, JSValueConst error)
 {
-    return unlikely(JS_IsUncatchableError(error)) && JS_GetFunctionBytecode(handler);
+    if (likely(!JS_IsUncatchableError(error)) || !JS_IsObject(handler))
+        return false;
+    JSClassID class_id = JS_VALUE_GET_OBJ(handler)->class_id;
+    return js_class_has_bytecode(class_id) || class_id == JS_CLASS_BOUND_FUNCTION || class_id == JS_CLASS_PROXY;
 }
 
 static JSValue promise_reaction_job(JSContext *ctx, int argc,

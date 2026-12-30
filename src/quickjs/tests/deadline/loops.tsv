@@ -124,7 +124,7 @@ js_set_intersection	2	0	each iterator	the length that the script gives
 js_set_difference	2	0	each iterator	the length that the script gives
 js_set_symmetricDifference	1	0	iterator	as many steps as the iterator has
 js_set_union	1	0	iterator	as many steps as the iterator has
-js_dispose_resources	1	1	calls	each round calls the function of the script
+js_dispose_resources	2	2	calls	each round calls the function of the script; after a stop the ones that are left are only freed
 js_disposable_stack_clear	1	1	once	what was given to the stack
 js_disposable_stack_mark	1	1	once	what was given to the stack
 js_disposable_stack_dispose	2	2	calls	each round calls the function of the script

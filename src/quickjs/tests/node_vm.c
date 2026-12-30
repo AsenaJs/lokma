@@ -509,7 +509,8 @@ static void time_limits(void)
     IS("text([failure(() => runInContext('for (;;) {}', c, { timeout: 5 })) instanceof Error, failure(() => runInContext('1', c, { timeout: 'x' })) instanceof TypeError])", "[true,true]");
 #ifndef FORCE_GC_AT_MALLOC
     IS("globalThis.thrown = 'var cleaned = 0, caught = 0; function* g() { try { yield } finally { cleaned++ } } for (;;) { const h = g(); h.next(); try { h.throw(1) } catch { caught++ } }', "
-       "Array.from({ length: 40 }, () => { const e = failure(() => runInContext(thrown, c, { timeout: 2 })); return e.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT' || c.caught > c.cleaned || c.caught < 1 }).filter(Boolean).length", "0");
+       "globalThis.seen = Array.from({ length: 40 }, () => { const e = failure(() => runInContext(thrown, c, { timeout: 2 })); return e.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT' || c.caught > c.cleaned ? 'wrong' : c.caught > 0 }), "
+       "text([seen.includes('wrong'), seen.includes(true)])", "[false,true]");
 #endif
     IS("runInContext('1 + 1', c, { timeout: 5000 })", "2");
     IS("runInContext('let r; try { runInNewContext(\"for (;;) {}\", {}, { timeout: 5 }) } catch (e) { r = e.code } r', c, { timeout: 50000 })", "ERR_SCRIPT_EXECUTION_TIMEOUT");

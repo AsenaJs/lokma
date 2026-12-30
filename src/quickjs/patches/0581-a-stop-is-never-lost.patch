@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index eaa24a0a692..c63d57e4897 100644
+index eaa24a0a692..1f4b3589c2b 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -11333,14 +11333,16 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
@@ -65,7 +65,36 @@ index eaa24a0a692..c63d57e4897 100644
  } JSParseState;
  
  typedef struct JSOpCode {
-@@ -28022,10 +28025,10 @@ static int js_utf8_surplus(const uint8_t *p, const uint8_t *end)
+@@ -26941,7 +26944,7 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
+ 
+     if (dbuf_error(message)) {
+         dbuf_free(message);
+-        return JS_ThrowOutOfMemory(ctx);
++        return js_is_stopped(ctx) ? JS_EXCEPTION : JS_ThrowOutOfMemory(ctx);
+     }
+     add_backtrace = !rt->in_out_of_memory &&
+         (!sf || (JS_GetFunctionBytecode(sf->cur_func) == NULL));
+@@ -27568,6 +27571,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
+                                    ctx->rt->class_array[p->class_id].class_name));
+ }
+ 
++/// A stop that comes meanwhile stays pending, and js_throw_type_error_text() leaves it at that.
+ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
+ {
+     const char *str;
+@@ -27588,8 +27592,10 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
+     }
+     str = JS_ToCStringLen(ctx, &len, val);
+     if (!str) {
+-        if (js_ran_out_of_memory(ctx))
++        if (js_is_stopped(ctx) || js_ran_out_of_memory(ctx))
+             dbuf_set_error(out);
++        if (js_is_stopped(ctx))
++            return;
+         JS_FreeValue(ctx, JS_GetException(ctx));
+         return;
+     }
+@@ -28022,10 +28028,10 @@ static int js_utf8_surplus(const uint8_t *p, const uint8_t *end)
  
  /// Whether the parser has to end without a result. There was no room for the code of the function that is being read: the rest of it would lie
  /// where nobody looks for it. Or the host wants a stop: it is told once, so nobody would ask again, and what was misread behind it would run. No
@@ -78,7 +107,7 @@ index eaa24a0a692..c63d57e4897 100644
          return true;
      if (likely(!s->cur_func || !dbuf_error(&s->cur_func->byte_code)))
          return false;
-@@ -30998,7 +31001,7 @@ static bool is_regexp_allowed(int tok)
+@@ -30998,7 +31004,7 @@ static bool is_regexp_allowed(int tok)
  static bool js_parse_forget_error(JSParseState *s)
  {
      if (js_is_stopped(s->ctx))
@@ -87,7 +116,7 @@ index eaa24a0a692..c63d57e4897 100644
      if (js_ran_out_of_memory(s->ctx) && s->cur_func)
          dbuf_set_error(&s->cur_func->byte_code);
      JS_FreeValue(s->ctx, JS_GetException(s->ctx));
-@@ -45863,7 +45866,7 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
+@@ -45863,7 +45869,7 @@ static __exception int js_parse_statements_of_program(JSParseState *s)
      return 0;
  }
  
@@ -96,7 +125,7 @@ index eaa24a0a692..c63d57e4897 100644
  {
      if (js_count_script(s, s->cur_func->eval_type))
          return -1;
-@@ -45871,6 +45874,23 @@ static __exception int js_parse_program(JSParseState *s)
+@@ -45871,6 +45877,23 @@ static __exception int js_parse_program(JSParseState *s)
      return js_count_finish(s, !err && !s->counting_failed);
  }
  
@@ -120,7 +149,7 @@ index eaa24a0a692..c63d57e4897 100644
  #endif // QJS_DISABLE_PARSER
  
  static void js_parse_init(JSContext *ctx, JSParseState *s,
-@@ -45879,7 +45899,6 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
+@@ -45879,7 +45902,6 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
  {
      memset(s, 0, sizeof(*s));
      s->ctx = ctx;
@@ -128,7 +157,7 @@ index eaa24a0a692..c63d57e4897 100644
      s->filename = filename;
      s->line_num = line;
      s->col_num = 1;
-@@ -54838,6 +54857,8 @@ static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
+@@ -54838,6 +54860,8 @@ static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
  
      method = JS_GetProperty(ctx, this_val, JS_ATOM_return);
      if (JS_IsException(method)) {
@@ -137,7 +166,7 @@ index eaa24a0a692..c63d57e4897 100644
          JSValue exc = JS_GetException(ctx);
          JSValue p = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&exc), 1);
          JS_FreeValue(ctx, exc);
-@@ -54849,6 +54870,8 @@ static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
+@@ -54849,6 +54873,8 @@ static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
      ret = JS_Call(ctx, method, this_val, 0, NULL);
      JS_FreeValue(ctx, method);
      if (JS_IsException(ret)) {
@@ -146,23 +175,25 @@ index eaa24a0a692..c63d57e4897 100644
          JSValue exc = JS_GetException(ctx);
          JSValue p = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&exc), 1);
          JS_FreeValue(ctx, exc);
-@@ -64740,11 +64763,15 @@ typedef struct JSDisposableStack {
+@@ -64740,11 +64766,17 @@ typedef struct JSDisposableStack {
      JSDisposableResource *resources;
  } JSDisposableStack;
  
-+/// A stop is no error of a resource. It stays what it is, and the error before it is forgotten.
++/// A stop is no error of a resource. It stays what it is, on either side, and the other error is forgotten.
  static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
                                         JSValueConst suppressed)
  {
      JSValue obj;
  
++    if (JS_IsUncatchableError(suppressed))
++        return js_dup(suppressed);
 +    if (JS_IsUncatchableError(error))
 +        return js_dup(error);
 +
      if (JS_IsObject(suppressed) && JS_VALUE_GET_OBJ(suppressed)->class_id == JS_CLASS_THROWN)
          suppressed = ((JSThrown *)JS_VALUE_GET_OBJ(suppressed)->u.opaque)->value;
  
-@@ -64769,7 +64796,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
+@@ -64769,7 +64801,8 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
  
  /* Perform DisposeResources. Returns 0 on success, -1 on exception.
     completion_error is the pending error (JS_UNDEFINED if none).
@@ -172,18 +203,23 @@ index eaa24a0a692..c63d57e4897 100644
  static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
                                  JSValue completion_error)
  {
-@@ -64818,6 +64846,10 @@ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
+@@ -64818,6 +64851,15 @@ static int js_dispose_resources(JSContext *ctx, JSDisposableStack *ds,
                  error = new_error;
                  has_error = true;
              }
 +            if (JS_IsUncatchableError(error)) {
++                while (--i >= 0) {
++                    JS_FreeValue(ctx, ds->resources[i].value);
++                    JS_FreeValue(ctx, ds->resources[i].method);
++                }
++                ds->resource_count = 0;
 +                JS_Throw(ctx, error);
 +                return -1;
 +            }
          } else {
              JS_FreeValue(ctx, ret);
          }
-@@ -65122,6 +65154,8 @@ static JSValue js_async_dispose_step(JSContext *ctx, JSValueConst this_val,
+@@ -65122,6 +65164,8 @@ static JSValue js_async_dispose_step(JSContext *ctx, JSValueConst this_val,
      }
  
      if (JS_IsException(ret)) {
@@ -192,7 +228,7 @@ index eaa24a0a692..c63d57e4897 100644
          JSValue new_err = JS_GetException(ctx);
          if (has_prev_err) {
              JSValue se = js_new_suppressed_error(ctx, new_err, argv[0]);
-@@ -65226,7 +65260,9 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
+@@ -65226,7 +65270,9 @@ static JSValue js_disposable_stack_dispose(JSContext *ctx,
                      ret = JS_Call(ctx, res->method, res->value, 0, NULL);
                      break;
                  }
@@ -203,21 +239,24 @@ index eaa24a0a692..c63d57e4897 100644
                      JSValue err = JS_GetException(ctx);
                      chain = js_promise_resolve(ctx, ctx->promise_ctor, 1,
                                                 vc(&err), /*is_reject*/1);
-@@ -65507,6 +65543,13 @@ static void js_leave_async_context(JSContext *ctx)
+@@ -65507,6 +65553,16 @@ static void js_leave_async_context(JSContext *ctx)
          JS_SetAsyncContext(ctx->rt, js_dup(ctx->rt->async_context_of_jobs));
  }
  
 +/// Whether a promise was rejected with a stop, as that of a module whose body was stopped. It goes on as a stop then: no function of a script hears
-+/// of it. What the engine itself has waiting is told, a module behind another one would wait for ever.
++/// of it, nor through `bind()` or a proxy. What the engine or the host has waiting is told, a module behind another one would wait for ever.
 +static bool js_is_reaction_to_stop(JSValueConst handler, JSValueConst error)
 +{
-+    return unlikely(JS_IsUncatchableError(error)) && JS_GetFunctionBytecode(handler);
++    if (likely(!JS_IsUncatchableError(error)) || !JS_IsObject(handler))
++        return false;
++    JSClassID class_id = JS_VALUE_GET_OBJ(handler)->class_id;
++    return js_class_has_bytecode(class_id) || class_id == JS_CLASS_BOUND_FUNCTION || class_id == JS_CLASS_PROXY;
 +}
 +
  static JSValue promise_reaction_job(JSContext *ctx, int argc,
                                      JSValueConst *argv)
  {
-@@ -65527,7 +65570,7 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
+@@ -65527,7 +65583,7 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
      if (JS_IsUninitialized(handler))
          return js_promise_settle(ctx, argv[0], arg, is_reject);
  
