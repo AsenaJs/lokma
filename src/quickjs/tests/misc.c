@@ -473,7 +473,11 @@ static void sets_the_mode_of_a_terminal(void)
 
     int file = open("/dev/null", O_RDWR);
     char none[sizeof(MiscTtyState)] = { 0 };
+#ifdef __APPLE__
+    CHECK(Bun__ttySetMode(file, 1, none, 1) == ENODEV);
+#else
     CHECK(Bun__ttySetMode(file, 1, none, 1) == ENOTTY);
+#endif
     CHECK(((MiscTtyState *)none)->mode == 0);
     close(file);
     close(slave);
