@@ -900,6 +900,7 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
     vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
     JS_SetGCThreshold(rt, vm->threshold);
+    js_set_young_step(rt);
 }
 
 static __attribute__((noinline)) VmRuntime *vm_runtime_first(JSRuntime *rt)
@@ -1066,6 +1067,7 @@ static void vm_collect(JSRuntime *rt)
     lk_scope_close(runtime, mark);
     vm_give_back_stack(rt);
     vm_begin_cycle(rt, vm);
+    js_plan_young(rt);
     vm->used_at_collection = vm->used_after_collection;
     if (unlikely(lk_collection_observer))
         lk_collection_observer(rt, true);
