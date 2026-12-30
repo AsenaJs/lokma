@@ -505,9 +505,16 @@ static size_t v8_open(V8Isolate *isolate)
     return isolate->handles.next - isolate->slots;
 }
 
+/// Gives pages back to the system, and they are empty afterwards. On macOS MADV_DONTNEED does neither, so new pages take their place there.
 static void v8_forget_pages(void *memory, size_t used)
 {
-    madvise(memory, (used + 0xffff) & ~(size_t)0xffff, MADV_DONTNEED);
+    size_t size = (used + 0xffff) & ~(size_t)0xffff;
+#ifdef __APPLE__
+    if (mmap(memory, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
+        v8_fatal("no memory for the handles of an addon");
+#else
+    madvise(memory, size, MADV_DONTNEED);
+#endif
 }
 
 static void v8_close(V8Isolate *isolate, size_t mark)

@@ -872,7 +872,8 @@ typedef struct V8Store {
     JSValue buffer;
 } V8Store;
 
-/// `std::shared_ptr<v8::BackingStore>` of libstdc++, and the block that counts its references.
+/// `std::shared_ptr<v8::BackingStore>` and the block that counts its references. An addon counts by itself, so the block is the one of its C++ library: two
+/// numbers of 32 bits that begin at 1 in libstdc++, two of 64 bits that say how many there are beside the first one in libc++ of macOS.
 typedef struct V8Counted V8Counted;
 
 typedef struct V8SharedStore {
@@ -880,10 +881,18 @@ typedef struct V8SharedStore {
     V8Counted *counted;
 } V8SharedStore;
 
+#ifdef __APPLE__
+typedef int64_t V8Uses;
+enum { V8_ONE_USE = 0 };
+#else
+typedef int V8Uses;
+enum { V8_ONE_USE = 1 };
+#endif
+
 struct V8Counted {
     const void *methods;
-    _Atomic(int) uses;
-    _Atomic(int) weak_uses;
+    _Atomic(V8Uses) uses;
+    _Atomic(V8Uses) weak_uses;
     V8Store store;
 };
 
@@ -909,16 +918,21 @@ static void *v8_counted_deleter(V8Counted *counted, const void *type)
     return NULL;
 }
 
-/// The virtual functions of `std::_Sp_counted_base`: both destructors, `_M_dispose`, `_M_destroy` and `_M_get_deleter`,
-/// behind the offset to the top and the type.
+/// The virtual functions of `std::_Sp_counted_base` in libstdc++: both destructors, `_M_dispose`, `_M_destroy` and `_M_get_deleter`, behind the offset to the
+/// top and the type. Those of `std::__shared_weak_count` in libc++ are the same with the last two the other way round.
 static const struct {
     intptr_t offset;
     const void *type;
     void (*destructor)(V8Counted *);
     void (*deleting_destructor)(V8Counted *);
     void (*dispose)(V8Counted *);
+#ifdef __APPLE__
+    void *(*deleter)(V8Counted *, const void *);
+    void (*destroy)(V8Counted *);
+#else
     void (*destroy)(V8Counted *);
     void *(*deleter)(V8Counted *, const void *);
+#endif
 } v8_counted_methods = {
     .destructor = v8_counted_nothing,
     .deleting_destructor = v8_counted_free,
@@ -983,8 +997,8 @@ V8_EXPORT_INTO(V8SharedStore *, _ZN2v811ArrayBuffer15GetBackingStoreEv, V8_BEHIN
     }
     *counted = (V8Counted){
         .methods = &v8_counted_methods.destructor,
-        .uses = 1,
-        .weak_uses = 1,
+        .uses = V8_ONE_USE,
+        .weak_uses = V8_ONE_USE,
         .store = { .runtime = lk_thread_runtime, .buffer = kept },
     };
     *result = (V8SharedStore){ .store = &counted->store, .counted = counted };
